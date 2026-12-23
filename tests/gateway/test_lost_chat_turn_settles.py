@@ -13,9 +13,10 @@ STOPPED = 'interrupted before Hermes finished it'
 
 
 @asynccontextmanager
-async def _crashed_chat(tmp_path, monkeypatch, chats=('42',), send=None):
+async def _crashed_chat(tmp_path, monkeypatch, chats=('42',), send=None, viewer_batch=False):
     """A Telegram chat (or several) whose first message was running when the owner died, a second queued
-    behind it: ``(runner, booted authority, {chat: (lost, follower)}, sent)``."""
+    behind it: ``(runner, booted authority, {chat: (lost, follower)}, sent)``. ``viewer_batch``: a Desktop
+    viewer's message ran in the same lost execution, so it needs a person's decision and never settles."""
     from types import SimpleNamespace
     from gateway.config import GatewayConfig, Platform, PlatformConfig
     from gateway.platforms.base import SendResult
@@ -49,13 +50,21 @@ async def _crashed_chat(tmp_path, monkeypatch, chats=('42',), send=None):
         rows = {}
         for chat in chats:
             source = adapter.build_source(chat_id=chat, chat_type='dm', user_id='42')
-            admitted = []
+            admitted, batch = [], ()
             for text in (f'book the flight {chat}', f'and a hotel {chat}'):
                 event = MessageEvent(text=text, source=source, message_id=text)
                 with native_callback(runner, event, get_hermes_home()):
                     admitted.append(await dead.admit_native(event))
+                if viewer_batch and len(admitted) == 1:
+                    from gateway.session_contract import SessionActor, Submission
+                    viewer = SessionActor('desktop-viewer', dead.profile_id, frozenset({'session:submit'}), 'viewer')
+                    await dead.submit(viewer, Submission(request_id=f'viewer {chat}', ref=admitted[0].ref,
+                                                         payload={'text': 'and pick a window seat'}, intent='queue'))
+                    batch = tuple(row.admission_id for row in dead.persistence.admissions.list(
+                        session_id=admitted[0].ref.session_id) if row.request_id == f'viewer {chat}')
             # Running when the process died.
-            lost = dead.persistence.admissions.claim(epoch=dead.epoch, session_id=admitted[0].ref.session_id)
+            lost = dead.persistence.admissions.claim(epoch=dead.epoch, session_id=admitted[0].ref.session_id,
+                                                     **({'head': admitted[0].admission_id, 'batch': batch} if batch else {}))
             rows[chat] = SimpleNamespace(lost=lost, follower=admitted[1], source=source)
         booted = await initialize_session_authority(runner, profile_id=str(tmp_path), instance_id='booted')
         yield runner, booted, rows, sent
@@ -122,6 +131,56 @@ def test_a_stored_lost_turn_notice_is_still_a_failed_turn_after_its_wording_chan
     for text in (stored, LOST_CHAT_TURN_NOTICE):
         assert untyped_failed_turn_display_kind('assistant', text) == FAILED_TURN_DISPLAY_KIND
     assert untyped_failed_turn_display_kind('assistant', f'It said: {stored}') is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('settled_by_other_pass', [True, False])
+async def test_boot_rechecks_a_lost_turn_after_another_pass(tmp_path, monkeypatch, settled_by_other_pass):
+    """Deterministic order for the race above (#173715): pass B reads the lost turn ``unknown`` on the loop,
+    then parks before the settle's own SQLite re-read while pass A runs to completion. A settled the chat
+    turn: B's re-read finds nothing unknown and B must report ``ready`` and schedule the queue, not a
+    stale ``unknown_execution``. A Desktop viewer's message in the same lost execution: nothing settles it,
+    so both passes keep the queue paused."""
+    import threading
+    from gateway.run_runtime import recover_profile_native_sessions
+    async with _crashed_chat(tmp_path, monkeypatch, viewer_batch=not settled_by_other_pass) as (
+            runner, booted, rows, sent):
+        chat = rows['42']
+        sid = chat.lost.target_session_id
+        scheduled = []
+        booted._schedule = scheduled.append
+        store = booted.persistence.admissions
+        real_list, loop_read, parked, release = store.list, threading.Event(), threading.Event(), threading.Event()
+
+        def staged(*args, **kwargs):
+            # A gate on the real store, not a stand-in: every call returns real SQLite rows.
+            if threading.current_thread() is threading.main_thread():
+                loop_read.set()  # recover_native_sessions's on-loop read of the session's rows
+            elif loop_read.is_set() and not parked.is_set() and kwargs == {'session_id': sid}:
+                parked.set()     # the settle's off-loop re-read: hold pass B here
+                assert release.wait(10)
+            return real_list(*args, **kwargs)
+        monkeypatch.setattr(store, 'list', staged)
+        late = asyncio.create_task(recover_profile_native_sessions(runner, booted))
+        try:
+            assert await asyncio.to_thread(parked.wait, 10)
+            first = await recover_profile_native_sessions(runner, booted)
+        finally:
+            release.set()
+            second = await late
+        await _notices_sent(booted)
+        lost = booted.persistence.admissions.get(admission_id=chat.lost.admission_id)
+        follower = booted.persistence.admissions.get(admission_id=chat.follower.admission_id)
+        notices = [text for _, text in sent if STOPPED in text]
+        assert follower.status == 'queued'
+        if settled_by_other_pass:
+            assert (lost.status, lost.outcome) == ('terminal', 'interrupted') and len(notices) == 1, sent
+            assert (first[sid], second[sid]) == ('ready', 'ready')
+            assert {r.session_id for r in scheduled} == {sid}
+        else:
+            assert lost.status == 'unknown' and notices == [], sent
+            assert (first[sid], second[sid]) == ('unknown_execution', 'unknown_execution')
+            assert scheduled == []
 
 
 @pytest.mark.asyncio

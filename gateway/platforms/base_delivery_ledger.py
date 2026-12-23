@@ -129,15 +129,17 @@ async def finalize_final_obligation(adapter: Any, obligation_id: str, result: An
     replacement adapter live, trigger another redelivery sweep (the watcher's may have run
     before this failure landed; atomic claiming keeps it idempotent). On any other rejection arm
     the runner's timed redelivery, so the reply goes out once the flood penalty or the retry
-    backoff has passed instead of waiting for the next restart (#91653)."""
+    backoff has passed instead of waiting for the next restart (#91653). A send the platform refused
+    for good is settled: nothing is armed and no sweep picks it up."""
     try:
         from gateway.dead_targets import classify_dead_error
-        from gateway.delivery_ledger import is_reconnect_only, mark_delivered, mark_failed
+        from gateway.delivery_ledger import is_reconnect_only, mark_delivered, mark_refused
         if getattr(result, "success", False):
             await asyncio.to_thread(mark_delivered, obligation_id)
             return
         error = str(getattr(result, "error", "") or "")
-        await asyncio.to_thread(mark_failed, obligation_id, error)
+        if await asyncio.to_thread(mark_refused, obligation_id, result, error):
+            return
         if is_reconnect_only(error):
             redeliver = getattr(
                 adapter.gateway_runner, "_redeliver_failed_obligations_for_platform", None)

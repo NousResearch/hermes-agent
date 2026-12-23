@@ -21,8 +21,8 @@ Public imports from `hermes_sdk` and its submodules.
 
 [`CliArgument`](./commands.md#cli-argument), [`CliContext`](./commands.md#cli-context),
 [`CliResult`](./commands.md#cli-result), [`CliUI`](./commands.md#cli-ui),
-[`CommandContext`](./commands.md#command-context), [`CliValue`](./commands.md#cli-value),
-[`RpcContext`](./commands.md#rpc-context)
+[`CommandContext`](./commands.md#command-context), [`CliStyle`](./commands.md#cli-style),
+[`CliValue`](./commands.md#cli-value), [`RpcContext`](./commands.md#rpc-context)
 
 ## [Profile services and media](./services.md)
 
@@ -48,15 +48,25 @@ Public imports from `hermes_sdk` and its submodules.
 [`SessionService`](./services.md#session-service), [`SessionUsage`](./services.md#session-usage),
 [`SettingsService`](./services.md#settings-service), [`SetupContext`](./services.md#setup-context),
 [`SkillInfo`](./services.md#skill-info), [`StateService`](./services.md#state-service),
-[`ToolsService`](./services.md#tools-service), [`BlueprintSlot`](./services.md#blueprint-slot),
+[`ToolsService`](./services.md#tools-service),
+[`CURATED_MEMORY_DELIMITER`](./services.md#curated-memory-delimiter),
+[`BlueprintSlot`](./services.md#blueprint-slot), [`ClientInfo`](./services.md#client-info),
+[`ClientPresence`](./services.md#client-presence),
+[`CronAmbiguousError`](./services.md#cron-ambiguous-error),
 [`CronExecution`](./services.md#cron-execution), [`CuratedMemory`](./services.md#curated-memory),
+[`DashboardBackend`](./services.md#dashboard-backend),
+[`DashboardServices`](./services.md#dashboard-services),
 [`EventService`](./services.md#event-service), [`IdleTaskRun`](./services.md#idle-task-run),
 [`MediaKind`](./services.md#media-kind), [`NativeImage`](./services.md#native-image),
 [`OAuthFailure`](./services.md#oauth-failure), [`OAuthState`](./services.md#oauth-state),
 [`PluginInventory`](./services.md#plugin-inventory),
+[`RegisteredPlatform`](./services.md#registered-platform),
 [`RegisteredPlugin`](./services.md#registered-plugin),
-[`RegisteredTool`](./services.md#registered-tool), [`SpeechAudio`](./services.md#speech-audio),
-[`SpeechSettings`](./services.md#speech-settings), [`Transcript`](./services.md#transcript),
+[`RegisteredTool`](./services.md#registered-tool),
+[`SessionStoreError`](./services.md#session-store-error),
+[`SpeechAudio`](./services.md#speech-audio), [`SpeechSettings`](./services.md#speech-settings),
+[`Transcript`](./services.md#transcript), [`TranscriptView`](./services.md#transcript-view),
+[`configure_sqlite`](./services.md#configure_sqlite),
 [`is_default_soul`](./services.md#is_default_soul)
 
 ## [Model providers and CLI logins](./models.md)
@@ -129,10 +139,16 @@ Public imports from `hermes_sdk` and its submodules.
 ## [Terminal environments](./terminal.md)
 
 [`TerminalEnvironmentProvider`](./terminal.md#terminal-environment-provider),
+[`DEFAULT_SANDBOX_IMAGE`](./terminal.md#default-sandbox-image),
+[`SCRATCH_DIR_MARKER_ENV`](./terminal.md#scratch-dir-marker-env),
+[`SCRATCH_TMP_ENV_VARS`](./terminal.md#scratch-tmp-env-vars),
+[`EnvironmentConnectionError`](./terminal.md#environment-connection-error),
 [`HostLaunch`](./terminal.md#host-launch), [`HostSandbox`](./terminal.md#host-sandbox),
 [`ProcessHandle`](./terminal.md#process-handle), [`ScriptBackend`](./terminal.md#script-backend),
-[`ShellPolicy`](./terminal.md#shell-policy), [`ShellScript`](./terminal.md#shell-script),
+[`ShellBackend`](./terminal.md#shell-backend), [`ShellPolicy`](./terminal.md#shell-policy),
+[`ShellScript`](./terminal.md#shell-script),
 [`TerminalEnvironment`](./terminal.md#terminal-environment),
+[`sanitize_task_id_for_path`](./terminal.md#sanitize_task_id_for_path),
 [`transform_output`](./terminal.md#transform_output)
 
 ## [Hook targets](./hooks.md)
@@ -231,18 +247,20 @@ Public imports from `hermes_sdk` and its submodules.
 [`Authorized`](./platform.md#authorized), [`ButtonHandler`](./platform.md#button-handler),
 [`ButtonPress`](./platform.md#button-press), [`CardAdapter`](./platform.md#card-adapter),
 [`ChatInfo`](./platform.md#chat-info), [`ClarifyCard`](./platform.md#clarify-card),
-[`Dispatch`](./platform.md#dispatch), [`EditTransport`](./platform.md#edit-transport),
-[`HomeChat`](./platform.md#home-chat), [`HttpMethod`](./platform.md#http-method),
-[`Inbound`](./platform.md#inbound), [`Media`](./platform.md#media),
+[`DeleteTransport`](./platform.md#delete-transport), [`Dispatch`](./platform.md#dispatch),
+[`EditTransport`](./platform.md#edit-transport), [`HomeChat`](./platform.md#home-chat),
+[`HttpMethod`](./platform.md#http-method), [`Inbound`](./platform.md#inbound),
+[`IntakeAllowed`](./platform.md#intake-allowed), [`Media`](./platform.md#media),
 [`Outbound`](./platform.md#outbound), [`Platform`](./platform.md#platform),
 [`PlatformAdapter`](./platform.md#platform-adapter),
+[`PlatformDashboard`](./platform.md#platform-dashboard),
 [`PlatformSettings`](./platform.md#platform-settings),
 [`PlatformTraits`](./platform.md#platform-traits), [`PluginAdapter`](./platform.md#plugin-adapter),
 [`ProcessingTransport`](./platform.md#processing-transport), [`Receipt`](./platform.md#receipt),
 [`ReportFailure`](./platform.md#report-failure), [`ReportStatus`](./platform.md#report-status),
-[`RouteHandler`](./platform.md#route-handler), [`RouteRequest`](./platform.md#route-request),
-[`RouteResponse`](./platform.md#route-response), [`SendPolicy`](./platform.md#send-policy),
-[`TypingTransport`](./platform.md#typing-transport),
+[`ResumeTransport`](./platform.md#resume-transport), [`RouteHandler`](./platform.md#route-handler),
+[`RouteRequest`](./platform.md#route-request), [`RouteResponse`](./platform.md#route-response),
+[`SendPolicy`](./platform.md#send-policy), [`TypingTransport`](./platform.md#typing-transport),
 [`VoiceTransport`](./platform.md#voice-transport), [`button_data`](./platform.md#button_data),
 [`is_silent`](./platform.md#is_silent), [`strip_silence_marker`](./platform.md#strip_silence_marker)
 

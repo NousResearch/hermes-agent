@@ -3773,7 +3773,7 @@ tips:
   t064: "A hermes sessions browse interaktív, kereshető munkamenet-választót nyit meg."
   t065: "A hermes sessions stats platformonkénti munkamenetszámot és az adatbázis méretét mutatja."
   t066: "A hermes sessions prune --older-than 30 kitakarítja a régi munkameneteket."
-  t067: "A hermes skills search react --source skills-sh a skills.sh nyilvános katalógusában keres."
+  t067: "A hermes skills search airbnb --source browse-sh a browse.sh nyilvános katalógusában keres."
   t068: "A hermes skills check a telepített hub-skillek frissítéseit ellenőrzi."
   t069: "A hermes skills tap add myorg/skills-repo egyedi GitHub skill-forrást ad hozzá."
   t070: "A hermes skills snapshot export setup.json exportálja a skill-konfigurációdat biztonsági mentéshez vagy megosztáshoz."

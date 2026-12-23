@@ -200,10 +200,6 @@ _EXTRA_ENV_KEYS = frozenset({
     "SIGNAL_HOME_CHANNEL", "SIGNAL_HOME_CHANNEL_NAME", "SMS_HOME_CHANNEL", "SMS_HOME_CHANNEL_NAME",
     "DINGTALK_CLIENT_ID", "DINGTALK_CLIENT_SECRET",
     "BLUEBUBBLES_SERVER_URL", "BLUEBUBBLES_PASSWORD", "BLUEBUBBLES_HOME_CHANNEL", "BLUEBUBBLES_HOME_CHANNEL_NAME",
-    "QQ_APP_ID", "QQ_CLIENT_SECRET", "QQBOT_HOME_CHANNEL", "QQBOT_HOME_CHANNEL_NAME",
-    "QQ_HOME_CHANNEL", "QQ_HOME_CHANNEL_NAME",  # legacy aliases (pre-rename, still read for back-compat)
-    "QQ_ALLOWED_USERS", "QQ_GROUP_ALLOWED_USERS", "QQ_ALLOW_ALL_USERS", "QQ_MARKDOWN_SUPPORT",
-    "QQ_STT_API_KEY", "QQ_STT_BASE_URL", "QQ_STT_MODEL",
     "IRC_SERVER", "IRC_PORT", "IRC_NICKNAME", "IRC_CHANNEL", "IRC_USE_TLS", "IRC_SERVER_PASSWORD",
     "IRC_NICKSERV_PASSWORD", "TERMINAL_ENV", "TERMINAL_SSH_KEY", "TERMINAL_SSH_PORT",
     # Deprecated (replaced by display.tool_progress) but STILL READ by the gateway as a
@@ -217,6 +213,8 @@ _EXTRA_ENV_KEYS = frozenset({
     "MATRIX_RECOVERY_KEY", "BRV_API_KEY", "RETAINDB_API_KEY", "RETAINDB_BASE_URL",  # BRV/RETAINDB: Labs memory, /reload
     # ACP (Agent Client Protocol) keys — profile-isolable so profiles can use different backends.
     "HERMES_ACP_AUTH_METHOD", "HERMES_ACP_AUTO_APPROVE"}) | _left_core_profile_env()  # moved providers' env
+# The qqbot plugin's old home-channel names: cron still reads them, so reload_env() drops a deleted line.
+_LEGACY_HOME_ENV_KEYS = frozenset({"QQ_HOME_CHANNEL", "QQ_HOME_CHANNEL_NAME"})
 
 
 # ---- Managed mode (NixOS declarative config) ----
@@ -2458,7 +2456,8 @@ def reload_env() -> int:
     from hermes_cli.config_env_routing import loaded_plugin_env
     from hermes_cli.env_loader import _reapply_terminal_config_bridge, disown_launch_value, dotenv_unreadable, launch_supplied, publish_env_changes
     env_vars, before = {process_env_key(key): value for key, value in load_env().items()}, dict(os.environ)
-    known = set() if dotenv_unreadable(get_env_path()) else set(OPTIONAL_ENV_VARS) | _EXTRA_ENV_KEYS | loaded_plugin_env()
+    known = set() if dotenv_unreadable(get_env_path()) else (
+        set(OPTIONAL_ENV_VARS) | _EXTRA_ENV_KEYS | _LEGACY_HOME_ENV_KEYS | loaded_plugin_env())
     dropped = {key for key in set(map(process_env_key, known)) - env_vars.keys()  # keep launch-only / launch-supplied keys
                if key in before and not is_launch_only_env_key(key) and not launch_supplied(key)}
     staged = {key: value for key, value in before.items() if key not in dropped}

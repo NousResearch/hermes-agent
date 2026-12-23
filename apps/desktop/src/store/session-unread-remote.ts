@@ -25,7 +25,15 @@ import { getApiRequestConnection } from '@/api/client'
 import { type SessionInfo, setSessionUnreadRemote } from '@/hermes'
 
 import { nextDeltaFenceTick } from './delta-refresh-watermarks'
-import { ownerLookupSessionRows, setCronSessions, setMessagingSessions, setSessions } from './session'
+import {
+  $cronSessions,
+  $messagingSessions,
+  $sessions,
+  ownerLookupSessionRows,
+  setCronSessions,
+  setMessagingSessions,
+  setSessions
+} from './session'
 
 export const UNREAD_WRITE_GUARD_MS = 10_000
 
@@ -49,6 +57,16 @@ function rowFor(storedId: string) {
   // Messaging rows (telegram, …) live outside recents — resolve across every
   // slice or their unread toggle silently no-ops (#126732).
   return ownerLookupSessionRows().find(row => row.id === storedId)
+}
+
+/** True when `row` (matched by owner key + id) is currently held in a loaded sidebar slice that
+ *  `markSessionUnread` patches in place. */
+export function isSessionInUnreadSlices(row: SessionInfo): boolean {
+  const route = ownerKey(row)
+
+  return [$sessions.get(), $messagingSessions.get(), $cronSessions.get()].some(rows =>
+    rows.some(r => r.id === row.id && ownerKey(r) === route)
+  )
 }
 
 function patchUnread(row: SessionInfo, unread: boolean, owner: string): void {

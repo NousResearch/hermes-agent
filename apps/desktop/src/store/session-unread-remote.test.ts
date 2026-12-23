@@ -17,7 +17,13 @@ vi.mock('@/hermes', () => ({
 import { nextDeltaFenceTick } from '@/store/delta-refresh-watermarks'
 import { $messagingSessions, $sessions } from '@/store/session'
 
-import { $unreadWriteGuard, clearUnreadOnOpen, confirmUnreadWrites, markSessionUnread } from './session-unread-remote'
+import {
+  $unreadWriteGuard,
+  clearUnreadOnOpen,
+  confirmUnreadWrites,
+  isSessionInUnreadSlices,
+  markSessionUnread
+} from './session-unread-remote'
 
 const row = (id: string, extra: Partial<SessionInfo> = {}): SessionInfo =>
   ({ id, message_count: 1, source: 'cli', started_at: 0, title: id, ...extra }) as SessionInfo
@@ -135,5 +141,20 @@ describe('confirmUnreadWrites', () => {
     confirmUnreadWrites([row('a', { unread: false })], nextDeltaFenceTick())
 
     expect($unreadWriteGuard.get().has('a')).toBe(true)
+  })
+})
+
+describe('isSessionInUnreadSlices', () => {
+  it('detects rows held in loaded recents/messaging slices and ignores missing or other-owner rows', () => {
+    const local = row('a', { profile: 'default' })
+    const msg = row('m', { profile: 'default', source: 'telegram' })
+    const remote = row('a', { connection_id: 'machine-b', profile: 'default' })
+    $sessions.set([local])
+    $messagingSessions.set([msg])
+
+    expect(isSessionInUnreadSlices(local)).toBe(true)
+    expect(isSessionInUnreadSlices(msg)).toBe(true)
+    expect(isSessionInUnreadSlices(remote)).toBe(false)
+    expect(isSessionInUnreadSlices(row('missing'))).toBe(false)
   })
 })

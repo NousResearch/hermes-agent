@@ -5,7 +5,15 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { mutateSessionHttp } from '@/api/sessions'
 import type { SessionInfo } from '@/hermes'
 import { captureIaRecorder } from '@/store/ia-metrics'
-import { $cronSessions, $messagingSessions, $sessions, sessionPinId } from '@/store/session'
+import {
+  $cronSessions,
+  $messagingSessions,
+  $sessions,
+  sessionPinId,
+  setCronSessions,
+  setMessagingSessions,
+  setSessions
+} from '@/store/session'
 import { $sessionPinWriteIntent, capturePinEdits, settleRemotePinWrite } from '@/store/session-pin-sync'
 import {
   $removedSessionIds,
@@ -48,6 +56,31 @@ const pinIntentKey = (intent: { id: string; profile: string; connectionId: strin
     intent.id,
     'local'
   )
+
+/** Update `pinned` in place across every loaded sidebar slice matching `row`'s durable owner key,
+ *  leaving untouched row references intact. Returns true when at least one loaded slice held the
+ *  row (so callers can skip a full sidebar list reload after an acknowledged PATCH). */
+function patchPinnedInSlices(row: SessionInfo, pinned: boolean): boolean {
+  const key = pinRowKey(row)
+  let found = false
+  const patch = (rows: SessionInfo[]) => {
+    const index = rows.findIndex(r => pinRowKey(r) === key)
+
+    if (index < 0) {
+      return rows
+    }
+
+    found = true
+
+    return rows[index].pinned === pinned ? rows : rows.with(index, { ...rows[index], pinned })
+  }
+
+  setSessions(patch)
+  setMessagingSessions(patch)
+  setCronSessions(patch)
+
+  return found
+}
 
 /** Keep acknowledged pins visible while older list requests finish. */
 export function useSimplifiedPinWrites(owner: string | null, refresh: () => void | Promise<void>) {
@@ -221,6 +254,8 @@ export function useSimplifiedPinWrites(owner: string | null, refresh: () => void
     }
 
     // Hold through late list pages, then let server state win (same 10s window as classic pins).
+    let patchedInPlace = false
+
     if (!superseded.current.has(key)) {
       const retained = new Map($simplifiedPinnedRows.get())
 
@@ -232,6 +267,7 @@ export function useSimplifiedPinWrites(owner: string | null, refresh: () => void
 
       // The local pin set follows, or a stale id there re-pins an older chat when it next loads.
       settleRemotePinWrite(capturedRow, value, edits)
+      patchedInPlace = patchPinnedInSlices(capturedRow, value)
 
       $simplifiedPinnedRows.set(retained)
       setWrites(current =>
@@ -239,7 +275,12 @@ export function useSimplifiedPinWrites(owner: string | null, refresh: () => void
       )
     }
 
-    await refresh()
+    // Only reload the full sidebar when the write was superseded or touched an off-page row
+    // absent from every loaded slice (e.g. a search hit). Loaded rows are already updated in
+    // place above and survive past the 10 s write-guard window even if sessions.changed lags.
+    if (!patchedInPlace) {
+      await refresh()
+    }
   }
 
   // Stable identities: the sidebar's derived pin list memo keys on these instead of missing every render.

@@ -420,3 +420,31 @@ it('supersedes a bare local write with a local intent while a remote gateway is 
   expect(result.current.rows).toEqual([])
   expect($simplifiedPinnedRows.get().size).toBe(0)
 })
+
+it('patches a loaded sidebar row in place on pin/unpin without reloading the full list', async () => {
+  vi.useFakeTimers()
+  vi.spyOn(sessionsApi, 'mutateSessionHttp').mockResolvedValue({ ok: true })
+  const sibling = makeSessionInfo({ id: 'sibling', profile: 'research', connection_id: 'gateway-a', pinned: false })
+  const target = makeSessionInfo({ id: 'loaded', profile: 'research', connection_id: 'gateway-a', pinned: false })
+  $sessions.set([target, sibling])
+  const refresh = vi.fn()
+  const { result } = renderHook(() => useSimplifiedPinWrites('gateway-a', refresh))
+
+  await act(async () => {
+    await result.current.setPinned(target, true)
+  })
+  expect(refresh).not.toHaveBeenCalled()
+  expect($sessions.get()[0]?.pinned).toBe(true)
+  expect($sessions.get()[1]).toBe(sibling)
+
+  // Stays pinned after the 10 s write-guard window expires without a sessions.changed reload.
+  act(() => vi.advanceTimersByTime(10_000))
+  expect($sessions.get()[0]?.pinned).toBe(true)
+  expect($simplifiedPinnedRows.get().size).toBe(1)
+
+  await act(async () => {
+    await result.current.setPinned($sessions.get()[0], false)
+  })
+  expect(refresh).not.toHaveBeenCalled()
+  expect($sessions.get()[0]?.pinned).toBe(false)
+})

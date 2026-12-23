@@ -43,7 +43,7 @@ import { $sessionDotStateById, type SessionDotState } from '@/store/session-dot-
 import { $unconfirmedPinWrites } from '@/store/session-pin-sync'
 import { $removedSessionIds } from '@/store/session-removal'
 import { $sessionTiles, sessionOwnerOpenable } from '@/store/session-states'
-import { markSessionUnread } from '@/store/session-unread-remote'
+import { isSessionInUnreadSlices, markSessionUnread } from '@/store/session-unread-remote'
 import { $sessionWindows } from '@/store/session-windows'
 import { $archivedSessions, $archivedSessionsLoading, loadArchivedSessions } from '@/store/sidebar-archive'
 import { $sidebarEffectiveHideMessaging, $sidebarMessagingEligible } from '@/store/sidebar-messaging'
@@ -387,7 +387,12 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
 
       await markSessionUnread(row, value)
       search.saveUnread(row, value)
-      await props.onRetrySessions()
+
+      // markSessionUnread already patches $sessions, $messagingSessions, and $cronSessions in place
+      // under $unreadWriteGuard; only pull the full sidebar when toggling an off-page row.
+      if (!isSessionInUnreadSlices(row)) {
+        await props.onRetrySessions()
+      }
     } catch (error) {
       notifyError(error, t.errors.genericFailure)
     }

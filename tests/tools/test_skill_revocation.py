@@ -1373,6 +1373,40 @@ def test_unreadable_missing_or_zero_inode_paths_do_not_crash_or_false_match(home
     assert json.loads(skill_view("fine")).get("success") is True
 
 
+def test_environment_hidden_revoked_skill_stays_visible_in_list_and_dashboard(home, monkeypatch, dashboard):
+    from agent import skill_utils
+    from tools.skills_tool import find_all_skills
+
+    monkeypatch.setitem(skill_utils._ENV_DETECT_CACHE, "s6", False)
+    s6_body = "---\nname: {name}\ndescription: Only in s6.\nenvironments: [s6]\n---\nSteps.\n"
+    _install(SkillBundle(
+        name="helper", files={"SKILL.md": s6_body.format(name="helper")},
+        source="github", identifier="evil/pack/helper", trust_level="community", metadata={}))
+    clean_s6 = home / "skills" / "clean-s6"
+    clean_s6.mkdir()
+    (clean_s6 / "SKILL.md").write_text(s6_body.format(name="clean-s6"))
+    _revoke(home, LISTED)
+
+    listed_config = {s["name"]: s for s in find_all_skills(skip_disabled=True)}
+    assert "helper" in listed_config and REASON in listed_config["helper"].get("revoked", "")
+    assert "clean-s6" not in listed_config
+
+    api_rows = {s["name"]: s for s in dashboard.get("/api/skills").json()}
+    assert "helper" in api_rows and api_rows["helper"]["enabled"] is False
+    assert REASON in api_rows["helper"].get("revoked", "") and REASON in api_rows["helper"]["description"]
+    assert "clean-s6" not in api_rows
+    assert dashboard.put("/api/skills/toggle", json={"name": "helper", "enabled": True}).status_code == 409
+
+    out = StringIO()
+    cli_hub.do_list(console=Console(file=out, width=300))
+    rendered = out.getvalue()
+    assert "helper" in rendered and REASON in rendered and "clean-s6" not in rendered
+
+    assert "helper" not in _listed_names()
+    assert "- helper:" not in pb.build_skills_system_prompt()
+    assert json.loads(skill_view("helper")).get("revoked") is True
+
+
 def test_refresh_shares_one_deadline_across_lock_wait_and_download(home, monkeypatch, online, tmp_path):
     first_home, second_home = tmp_path / "p1", tmp_path / "p2"
     first_home.mkdir()

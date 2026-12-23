@@ -110,6 +110,15 @@ class TestInterruptedOutput(unittest.TestCase):
 
 
 class TestHermesToolsGeneration(unittest.TestCase):
+    def test_write_file_stub_omits_unused_alternative(self):
+        ns: dict = {}
+        exec(generate_hermes_tools_module(["write_file"], transport="file"), ns)
+        ns["_call"] = lambda name, args: args
+        self.assertEqual(ns["write_file"]("f", "", True),
+                         {"path": "f", "content": "", "cross_profile": True})
+        self.assertEqual(ns["write_file"]("f", draft_id="id"),
+                         {"path": "f", "draft_id": "id", "cross_profile": False})
+
     def test_patch_stub_keeps_its_positional_order(self):
         """Scripts written against the stub call it positionally; the order is a public contract."""
         ns = {}

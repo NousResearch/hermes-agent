@@ -53,6 +53,11 @@ _V4A_FILE_RE = re.compile(r'^\*\*\*\s*(?:Update|Add|Delete)\s+File:\s*(.+)$', re
 _V4A_MOVE_RE = re.compile(r'^\*\*\*\s*Move\s+File:\s*(.+?)\s*->\s*(.+)$', re.MULTILINE)
 
 
+def edit_approval_active() -> bool:
+    """Whether edits must supply their full proposal before file tool dispatch."""
+    return _EDIT_APPROVAL_REQUESTER.get() is not None
+
+
 def set_edit_approval_requester(requester: EditApprovalRequester | None) -> Token:
     """Bind an ACP edit approval requester for the current context."""
     return _EDIT_APPROVAL_REQUESTER.set(requester)

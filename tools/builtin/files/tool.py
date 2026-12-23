@@ -20,6 +20,7 @@ from contextlib import ExitStack
 from pathlib import Path, PurePath, PurePosixPath
 from typing import Any, Optional
 
+from acp_adapter.edit_approval import edit_approval_active
 from agent.file_safety import get_nt_namespace_error, get_read_block_error, is_blocked_device_path
 from tools.results import GUARDRAIL_REFUSAL_KEY
 from tools.user_device.routes import current_machine_shell
@@ -32,6 +33,7 @@ from tools.builtin.files.models import (
     normalize_read_pagination, normalize_search_pagination, settle_tail, tail_offset,
     tail_request, tail_start)
 from tools.builtin.files import state as file_state
+from hermes_constants import get_hermes_home
 from hermes_platform.host import facts
 from agent.redact import _is_secret_file_arg, redact_sensitive_text
 from terminal_backends.backends import task_env_type
@@ -608,7 +610,7 @@ def _dedup_stub_or_block(task_data: dict, dedup_key: tuple, path: str) -> str:
 
 
 def _record_successful_read(task_data: dict, task_id: str, path: str, resolved_str: str,
-                            offset: int, limit: int, dedup_key: tuple, *, partial: bool,
+                            offset: int, limit: int, dedup_key: tuple, *, reader: file_state.DraftOwner, partial: bool,
                             redacted: bool = False, end_line: int | None = None,
                             total_lines=None, version_before=None, snapshot=None,
                             uses_host: bool = True, content: str | None = None) -> int:
@@ -623,13 +625,13 @@ def _record_successful_read(task_data: dict, task_id: str, path: str, resolved_s
         task_data["read_history"].add((path, offset, limit))
         if stable and snap is not None and count < 4:
             dedup[dedup_key] = version_before
-            complete = ledger.has_complete_view(task_id, resolved_str, ledger_version)
-            if not complete:
-                complete = not partial
-                if partial and end_line is not None:
-                    complete, redacted = _note_read_coverage(
-                        task_data, resolved_str, snap, offset, end_line, total_lines, redacted)
-                complete = complete and not redacted
+            # FileLedger.saw preserves earlier complete views. Here we need to know
+            # what this reader actually received, independently of that shared view.
+            complete = not partial
+            if partial and end_line is not None:
+                complete, redacted = _note_read_coverage(
+                    task_data, (resolved_str, reader), snap, offset, end_line, total_lines, redacted)
+            complete = complete and not redacted
         elif not uses_host:
             complete = not partial and not redacted
         if not stable or count >= 4:
@@ -638,7 +640,7 @@ def _record_successful_read(task_data: dict, task_id: str, path: str, resolved_s
         _cap_read_tracker_data(task_data)
 
     if ledger_version != file_state.UNKNOWN or not uses_host:
-        ledger.saw(task_id, resolved_str, ledger_version, complete=complete)
+        ledger.saw(task_id, resolved_str, ledger_version, complete=complete, reader=reader)
 
     if complete and uses_host:
         try:
@@ -674,7 +676,8 @@ def _denied_or_directory_listing(resolved, task_id: str) -> str | None:
     return None
 
 
-def read_file_tool(path: str, offset: int = 1, limit: int = DEFAULT_READ_LIMIT, task_id: str = "default") -> str:
+def read_file_tool(path: str, offset: int = 1, limit: int = DEFAULT_READ_LIMIT, task_id: str = "default",
+                   *, session_id: str | None = None) -> str:
     """Read a file with pagination and line numbers.
 
     Guard order: NT/device-namespace prefix (raw string, no resolution) →
@@ -743,9 +746,10 @@ def read_file_tool(path: str, offset: int = 1, limit: int = DEFAULT_READ_LIMIT, 
         read_path = resolved_str if _file_ops_uses_host_paths(file_ops) else path
         offset = tail_offset(file_ops, read_path, tail, offset)
 
-        # Dedup: identical (path, offset, limit) on an unchanged file returns a
+        reader = (get_hermes_home(), session_id)
+        # Dedup: an identical read by this reader on an unchanged file returns a
         # lightweight stub instead of re-sending the content.
-        dedup_key = (resolved_str, offset, limit)
+        dedup_key = (resolved_str, offset, limit, reader)
         task_data, cached_version, content_served_in_generation = _dedup_lookup(task_id, dedup_key)
         # Same rule as skill_view: the review fork shares the parent's task_id and its
         # read-before-write guard needs a real read, which the stub path never records (#95976).
@@ -756,7 +760,7 @@ def read_file_tool(path: str, offset: int = 1, limit: int = DEFAULT_READ_LIMIT, 
 
         offset, result = settle_tail(file_ops, read_path, tail, offset, limit,
                                      file_ops.read_file(read_path, offset, limit))
-        dedup_key = (resolved_str, offset, limit)
+        dedup_key = (resolved_str, offset, limit, reader)
         result_dict = result.to_dict()
 
         # Failed reads cannot establish whole-file knowledge.
@@ -811,7 +815,7 @@ def read_file_tool(path: str, offset: int = 1, limit: int = DEFAULT_READ_LIMIT, 
             if isinstance(total_lines, int) and total_lines > 0:
                 end_line = min(end_line, total_lines)
         count = _record_successful_read(task_data, task_id, path, resolved_str, offset, limit,
-                                        dedup_key, partial=(offset > 1) or bool(result_dict.get("truncated")),
+                                        dedup_key, reader=reader, partial=(offset > 1) or bool(result_dict.get("truncated")),
                                         redacted=redacted or bool(result_dict.get("truncated_lines")),
                                         end_line=end_line, total_lines=total_lines,
                                         version_before=version_before,
@@ -1004,22 +1008,44 @@ def _whole_file_rewrite_hint(task_id: str, resolved: str | None, new_content: st
     )
 
 
-def write_file_tool(path: str, content: str, task_id: str = "default",
+def _refused_write(path: str, resolved: str | None, task_id: str, session_id: str | None,
+                   version: file_state.Version | None, blocker: tuple[file_state.Refusal, str],
+                   content: str | None) -> str:
+    kind, reason = blocker
+    result = _stale_write_refusal(path, reason, resolved)
+    # A stale or sibling edit needs an explicit merge. Only offer reuse for a missing read.
+    if (kind in (file_state.Refusal.UNSEEN, file_state.Refusal.PARTIAL)
+            and resolved and version and content and len(content) >= _REWRITE_HINT_MIN_CHARS
+            and not edit_approval_active()):
+        draft_id = file_state.get_ledger().retain_draft(
+            task_id, resolved, (get_hermes_home(), session_id), version, content)
+        if draft_id:
+            result["draft_id"] = draft_id
+            result["error"] += (
+                " After reading the whole file, if the exact proposed replacement preserves all "
+                "needed changes, retry write_file with the same path and draft_id instead of content. "
+                "Otherwise merge the changes explicitly. The draft is temporary and has not been applied.")
+    return json.dumps(result, ensure_ascii=False)
+
+
+def write_file_tool(path: str, content: str | None = None, task_id: str = "default",
                     cross_profile: bool = False,
-                    session_id: str | None = None) -> str:
-    """Write content to a file.
+                    session_id: str | None = None, *, draft_id: str | None = None) -> str:
+    """Write content or replay a refused draft after reviewing the unchanged target.
 
     ``cross_profile`` bypasses the sandbox-mirror lost-write guards only
     (unadvertised in the schema; the mirror rejection error teaches it — the
     cross-PROFILE guard it was named for no longer exists).
     """
+    if (content is None) == (draft_id is None):
+        return tool_error("write_file requires exactly one of content or draft_id.")
     # write_file checks the binary-document guard before the mirror guard.
     err = (_check_sensitive_path(path, task_id)
            or _check_binary_document_write(path, task_id)
            or _check_protected_instruction_write([path], task_id)
            or _check_approval_required_write([path], task_id)
            or (None if cross_profile else _check_cross_profile_path(path, task_id)))
-    if not err and _is_internal_file_tool_content(content):
+    if not err and content is not None and _is_internal_file_tool_content(content):
         err = ("Refusing to write internal read_file display text as file content. "
                "Strip read_file line-number prefixes or reconstruct the intended "
                "file contents before writing.")
@@ -1037,7 +1063,14 @@ def write_file_tool(path: str, content: str, task_id: str = "default",
             current_ver = _current_version_for_ops(_resolved, file_ops)
             blocker = _stale_overwrite_blocker(path, _resolved, task_id, current_version=current_ver)
             if blocker:
-                return json.dumps(_stale_write_refusal(path, blocker, _resolved), ensure_ascii=False)
+                return _refused_write(path, _resolved, task_id, session_id, current_ver, blocker, content)
+            if content is None:
+                assert draft_id is not None
+                content = file_state.get_ledger().take_draft(
+                    task_id, _resolved, (get_hermes_home(), session_id), current_ver, draft_id
+                ) if _resolved else None
+                if content is None:
+                    return tool_error("Draft unavailable or file changed. Read the file and send merged content.")
             warnings = _edit_warnings(
                 [path],
                 path_to_resolved,
@@ -1391,19 +1424,20 @@ READ_FILE_SCHEMA = {
 
 WRITE_FILE_SCHEMA = {
     "name": "write_file",
-    "description": "Write content to a file, completely replacing existing content. Use this instead of echo/cat heredoc in terminal. Creates parent directories automatically. OVERWRITES the entire file — use 'patch' for targeted edits. For an EXISTING file, call read_file first: write_file refuses (file untouched) when this task has no current full read/write of the file or the file changed on disk since; on refusal, read_file, merge, then retry. Auto-runs syntax checks on .py/.json/.yaml/.toml and other linted languages; only NEW errors introduced by this write are surfaced (pre-existing errors are filtered out). The result's verified:true means the on-disk content hash was confirmed — do NOT re-read the file to check the write landed.",
+    "description": "Create or replace a whole file, creating parent directories. Use this instead of shell redirection. Prefer patch for targeted edits. Read existing files in full first. Missing or stale reads block the overwrite without modifying the file. On refusal, read_file and merge before retrying. Syntax checks for .py/.json/.yaml/.toml and other linted files report only new errors. verified:true confirms the on-disk hash. Do not re-read to verify.",
     "parameters": {
         "type": "object",
         "properties": {
-            "path": {"type": "string", "description": "Path to the file to write (will be created if it doesn't exist, overwritten if it does)"},
+            "path": {"type": "string", "description": "File path to create or replace"},
             "content": {"type": "string", "description": "Complete content to write to the file"},
+            "draft_id": {"type": "string", "description": "Instead of content, reuse an unchanged refused draft after a full read of the same file."},
             # NOTE: the handler still accepts `cross_profile` (bool) — it now
             # bypasses only the #32049 sandbox-mirror lost-write guards, whose
             # rejection error teaches it. Unadvertised: the cross-PROFILE
             # guard it was named for was removed (profiles are not isolated,
             # maintainer decision), and mirror hits are rare + self-teaching.
         },
-        "required": ["path", "content"]
+        "required": ["path"]
     }
 }
 
@@ -1519,7 +1553,8 @@ SEARCH_FILES_SCHEMA = {
 
 def _handle_read_file(args, **kw):
     tid = kw.get("task_id") or "default"
-    return read_file_tool(path=args.get("path", ""), offset=args.get("offset", 1), limit=args.get("limit", DEFAULT_READ_LIMIT), task_id=tid)
+    return read_file_tool(path=args.get("path", ""), offset=args.get("offset", 1),
+                          limit=args.get("limit", DEFAULT_READ_LIMIT), task_id=tid, session_id=kw.get("session_id"))
 
 
 def _handle_write_file(args, **kw):
@@ -1529,7 +1564,10 @@ def _handle_write_file(args, **kw):
             "write_file: missing required field 'path'. Re-emit the tool call with "
             "both 'path' and 'content' set."
         )
-    if "content" not in args:
+    if "draft_id" in args:
+        if "content" in args or not isinstance(args["draft_id"], str) or not args["draft_id"]:
+            return tool_error("Pass a non-empty draft_id without content, or send content alone.")
+    elif "content" not in args:
         return tool_error(
             "write_file: missing required field 'content'. The tool call included a "
             "path but no content argument — this is almost always a dropped-arg bug "
@@ -1537,7 +1575,7 @@ def _handle_write_file(args, **kw):
             "payload, or use execute_code with hermes_tools.write_file() for very "
             "large files."
         )
-    if not isinstance(args["content"], str):
+    elif not isinstance(args["content"], str):
         return tool_error(
             f"write_file: 'content' must be a string, got "
             f"{type(args['content']).__name__}."
@@ -1545,7 +1583,7 @@ def _handle_write_file(args, **kw):
     from hermes_cli.observability.shared_metrics_harness import record_file_edit
 
     return record_file_edit("write_file", "whole_file", lambda: _owned(kw.get("session_id") or tid, write_file_tool,
-        path=args["path"], content=args["content"], task_id=tid,
+        path=args["path"], content=args.get("content"), draft_id=args.get("draft_id"), task_id=tid,
         cross_profile=bool(args.get("cross_profile", False)),
         session_id=kw.get("session_id"),
     ))

@@ -243,6 +243,16 @@ def _strip_unmanaged_plugin_tables(toml_text: str) -> str:
     return "".join(out)
 
 
+def _permission_default_beside(user_text: str, profile: Optional[str]) -> Optional[str]:
+    """*profile*, or None when the user's own text already chooses. Codex treats ``sandbox_mode`` and
+    ``default_permissions`` as alternatives and obeys the latter, so writing ours would override either."""
+    try:
+        user_config = tomllib.loads(user_text)
+    except tomllib.TOMLDecodeError:
+        return profile  # the final TOML validation reports the actual error
+    return None if user_config.keys() & {"default_permissions", "sandbox_mode"} else profile
+
+
 _INLINE_MCP_SERVERS_RE = re.compile(r"""\s*(?:mcp_servers|"mcp_servers"|'mcp_servers')\s*=\s*\{""")
 
 
@@ -328,7 +338,8 @@ def _strip_existing_managed_block(toml_text: str, hermes_servers: Optional[set[s
     permissions picker without claiming the surrounding user settings.
 
     ``codex mcp remove`` drops the end marker along with the first user table under it. With no end
-    marker, an ``[mcp_servers.<name>]`` table naming none of ``hermes_servers`` is therefore kept.
+    marker, only what Hermes itself writes back or once wrote goes: the ``hermes_servers`` tables and
+    a bare ``[permissions]``. Other servers, permission profiles and plugins may be the user's.
     """
     out: list[str] = []
     in_managed = keep_table = False
@@ -348,7 +359,8 @@ def _strip_existing_managed_block(toml_text: str, hermes_servers: Optional[set[s
                 continue
             stripped = line.lstrip()
             if unterminated and _looks_like_table_header(stripped):
-                keep_table = bool(_unmanaged_mcp_server_names(line) - hermes_servers)
+                keep_table = stripped.startswith(_LEGACY_MANAGED_HEADERS) and not (
+                    stripped.startswith("[permissions]") or _unmanaged_mcp_server_names(line) & hermes_servers)
             if keep_table:
                 out.append(line)
                 continue
@@ -536,15 +548,7 @@ def migrate(
         if plugin_query_succeeded:
             without_managed = _strip_unmanaged_plugin_tables(without_managed)
         without_managed = _expand_inline_mcp_servers(without_managed)
-        try:
-            user_config = tomllib.loads(without_managed)
-        except tomllib.TOMLDecodeError:
-            user_config = {}  # final TOML validation below reports the actual error
-        if "default_permissions" in user_config or "sandbox_mode" in user_config:
-            # Codex treats these as alternatives. A setting outside our block
-            # belongs to the user, so don't replace it with Hermes' workspace
-            # default on every migration.
-            default_permission_profile = None
+        default_permission_profile = _permission_default_beside(without_managed, default_permission_profile)
         # Preserve-user policy: a name the user already declares outside the managed block is
         # theirs; skip our projection for it instead of emitting a duplicate table header.
         for name in sorted(_unmanaged_mcp_server_names(without_managed) & set(translated)):

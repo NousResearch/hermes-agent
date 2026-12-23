@@ -461,7 +461,7 @@ def _catalog_entries() -> list[dict]:
     for entry in _skill_catalog(skip_disabled=True, include_hidden_revoked=True):
         if not entry.get("load_name"):
             continue
-        key = _folder_key(entry["path"].parent)
+        key = (entry["load_name"], _folder_key(entry["path"].parent))
         if key in seen:
             continue
         seen.add(key)

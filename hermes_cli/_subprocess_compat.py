@@ -250,15 +250,17 @@ def agent_job_prefix(command: str = "", *, program: str = "") -> list[str]:
     unprivileged process can never raise its own priority again. Empty on Windows, without
     ``nice``, and for a missing ``program``, so that the spawn itself fails and names it.
     """
-    if IS_WINDOWS or (program and shutil.which(program) is None):
+    if IS_WINDOWS:
+        return []
+    from hermes_platform.resolver import locate_command  # health: allow PLC0415 -- this module stays dependency-free for the update bootstrap
+
+    if program and not locate_command(program).command:
         return []
     if command:
         from hermes_cli.server_commands import starts_hermes_server  # health: allow PLC0415 -- this module stays dependency-free for the update bootstrap
 
         if starts_hermes_server(command):
             return []
-    from hermes_platform.resolver import locate_command  # health: allow PLC0415 -- this module stays dependency-free for the update bootstrap
-
     nice = locate_command("nice", known_dirs=("/usr/bin", "/bin")).command
     return [*nice, "-n", str(_AGENT_JOB_NICE)] if nice else []
 

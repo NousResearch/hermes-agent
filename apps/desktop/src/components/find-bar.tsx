@@ -1,5 +1,6 @@
 import { useStore } from '@nanostores/react'
 import { useEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { useLocation } from 'react-router'
 
 import { appViewForPath, isOverlayView } from '@/app/routes'
@@ -291,11 +292,12 @@ export function FindBar() {
 
   const barStyle = filesPaneRight != null ? { right: `calc(${filesPaneRight}px + 0.75rem)` } : undefined
 
-  return (
+  const bar = (
     <div
       className={cn(
-        // Floats BELOW the titlebar band (the root --titlebar-band-height: the
-        // bar mounts outside the shell subtree that scopes --titlebar-height).
+        // Floats BELOW the titlebar band (the root --titlebar-band-height:
+        // portaled to document.body outside the shell subtree that scopes
+        // --titlebar-height, avoiding a sidebar-wrapper style recalc on open).
         // Inside the band it would sit under the native min/max/close overlay
         // on Windows/Linux.
         'portal-find-bar pointer-events-auto fixed right-4 top-[calc(var(--titlebar-band-height)+0.5rem)] z-50',
@@ -363,4 +365,6 @@ export function FindBar() {
       </button>
     </div>
   )
+
+  return typeof document !== 'undefined' && document.body ? createPortal(bar, document.body) : bar
 }

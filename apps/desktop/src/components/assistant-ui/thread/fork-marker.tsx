@@ -149,13 +149,13 @@ function snapOutOfStandaloneRun(
 ): number {
   let cursor = index
 
-  while (
-    cursor > 0 &&
-    cursor < groups.length &&
-    groups[cursor - 1].kind === 'standalone' &&
-    groups[cursor].kind === 'standalone' &&
-    afterHiddenPromptFlags[groups[cursor].index] !== true
-  ) {
+  while (cursor > 0 && cursor < groups.length && groups[cursor - 1].kind === 'standalone') {
+    const current = groups[cursor]
+
+    if (current.kind !== 'standalone' || afterHiddenPromptFlags[current.index] === true) {
+      break
+    }
+
     cursor += 1
   }
 

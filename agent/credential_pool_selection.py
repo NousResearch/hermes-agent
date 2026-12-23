@@ -353,16 +353,22 @@ class CredentialPoolSelectionMixin:
         except (TimeoutError, OSError):  # a busy store or a failed save: the probe is optional, the request is not
             logger.debug("%s pool: renewing a cooling row for the quota probe failed", self.provider, exc_info=True)
 
-    def _hydrate_replacement_claude_code_row(self, rows: dict[str, dict[str, Any]], kept: list[PooledCredential]) -> None:
-        """Adopt a peer-minted ``claude_code`` row from disk so retiring an old id never empties peer pools."""
+    def _hydrate_replacement_claude_code_row(
+        self, rows: dict[str, dict[str, Any]], kept: list[PooledCredential]
+    ) -> Optional[str]:
+        """Adopt a peer-minted ``claude_code`` row from disk so retiring an old id never empties peer pools.
+
+        Returns a replacement row ID whose Keychain read transiently failed so callers omit it from
+        ``_store_seen`` and retry once the Keychain is readable again.
+        """
         provider = getattr(self, "provider", "")
         if provider != "anthropic" or any(e.source == "claude_code" for e in kept):
-            return
+            return None
         from agent.credential_pool import PooledCredential
         from agent.credential_sources import adopt_claude_code_login_enabled
         from hermes_cli import auth as auth_mod
         if not adopt_claude_code_login_enabled() or auth_mod.is_source_suppressed("anthropic", "claude_code"):
-            return
+            return None
         seen = getattr(self, "_store_seen", None) or {}
         # Only hydrate a brand-new peer-minted row id (never resurrect a row we already saw and removed).
         disk_row = next(
@@ -370,20 +376,21 @@ class CredentialPoolSelectionMixin:
             None,
         )
         if not disk_row:
-            return
+            return None
+        disk_id = str(disk_row["id"])
         disk_fp = disk_row.get("claude_owner_fp")
         if not disk_fp:
-            return
+            return None
         try:
             from agent.anthropic_credentials import claude_owner_fingerprint, read_claude_code_credentials
             creds = read_claude_code_credentials()
         except (OSError, ValueError, RuntimeError):
             creds = None
         if not creds or not creds.get("accessToken"):
-            return
+            return disk_id
         live_fp = claude_owner_fingerprint(creds.get("_owner"))
         if live_fp != disk_fp:
-            return
+            return None
         hydrated = {
             **disk_row,
             "access_token": creds["accessToken"],
@@ -393,16 +400,17 @@ class CredentialPoolSelectionMixin:
             "claude_owner_fp": live_fp,
         }
         kept.append(PooledCredential.from_dict(provider, hydrated))
+        return None
 
     def _adopt_store_rows(self, rows: dict[str, dict[str, Any]], *, counters: bool) -> None:
         seen = self._store_seen or {}
         kept = [_reconciled(e, rows[e.id], counters, health=seen.get(e.id) != _health(rows[e.id])) if e.id in rows else e
                 for e in self._entries if e.id in rows or e.id not in seen]
-        self._hydrate_replacement_claude_code_row(rows, kept)
+        deferred_id = self._hydrate_replacement_claude_code_row(rows, kept)
         if self._current_id is not None and self._current_id in seen and self._current_id not in rows:
             self._current_id = None
         self._entries = sorted(kept, key=lambda e: e.priority)
-        self._store_seen = seen_in_store(rows.values())
+        self._store_seen = seen_in_store(r for r in rows.values() if r.get("id") != deferred_id)
 
     def _adopt_written_rows(self, written: list[dict[str, Any]]) -> None:
         """After a write: take the rows the store overrode with a peer's newer token pair, and the written order."""
@@ -416,7 +424,10 @@ class CredentialPoolSelectionMixin:
                     self._persisted_token_pairs.fingerprints.get(entry.id)):
                 self._persisted_token_pairs.fingerprints[entry.id] = read_fingerprints[entry.id]
         if self._store_seen is not None:
-            self._store_seen = seen_in_store(written)
+            kept_ids = {e.id for e in self._entries}
+            self._store_seen = seen_in_store(
+                r for r in written if r.get("source") != "claude_code" or r.get("id") in kept_ids
+            )
         for entry in self._entries:
             row = rows.get(entry.id)
             pair = self._persisted_token_pairs.get(entry.id, (None, None))

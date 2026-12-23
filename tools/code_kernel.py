@@ -850,7 +850,7 @@ def _spawn(kernel: SessionKernel, *, child_python: str, child_cwd: str,
     from hermes_cli.process_identity import spawn_owned
     try:
         kernel.proc = spawn_owned(
-            [*agent_job_prefix(), child_python, os.path.join(kernel.tmpdir, "hermes_kernel_runner.py")], purpose="code-kernel",
+            [*agent_job_prefix(program=child_python), child_python, os.path.join(kernel.tmpdir, "hermes_kernel_runner.py")], purpose="code-kernel",
             # Strict mode passes an empty cwd: the kernel's staging dir plays the per-call tmpdir's role.
             cwd=child_cwd or kernel.tmpdir, env=child_env,
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, stdin=subprocess.PIPE,

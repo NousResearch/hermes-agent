@@ -694,7 +694,7 @@ class Searcher:
             return ExecuteResult(stdout=f"rg: {refusal}", exit_code=2)
         try:
             proc = subprocess.Popen(
-                [*agent_job_prefix(), *args], cwd=cwd, env=_make_run_env(self.shell.env.env), stdin=subprocess.DEVNULL,
+                [*agent_job_prefix(program=args[0]), *args], cwd=cwd, env=_make_run_env(self.shell.env.env), stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE, stderr=subprocess.PIPE if merge_stderr else subprocess.DEVNULL,
                 # detached-spawn: ok — awaited rg under a deadline; the group is killed on timeout or interrupt
                 start_new_session=True)

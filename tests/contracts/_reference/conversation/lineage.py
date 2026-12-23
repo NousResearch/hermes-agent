@@ -199,6 +199,20 @@ class InMemoryLineageRepository:
             row = parent
         return SessionId(row["session_id"]) if row is not None else session_id
 
+    def rotation_lineage(self, session_id: SessionId) -> tuple[SessionId, ...]:
+        table = _sessions_table(self._backend, self._backend.scope)
+        session = table.get(str(session_id))
+        if session is None or session["source"] != "tool":
+            return self.lineage(session_id)
+        current: Optional[dict[str, Any]] = table.get(str(self.tool_rotation_root(session_id)))
+        walked: list[str] = []
+        while current is not None and current["session_id"] not in walked:
+            walked.append(current["session_id"])
+            children = sorted((row for row in table.values() if row["parent_session_id"] == walked[-1] and row["source"] == "tool"),
+                              key=lambda row: row["started_at"])
+            current = next((row for row in children if _compression_child(table, {**row, "source": None})), None)
+        return tuple(SessionId(sid) for sid in walked) if session_id in walked else (session_id,)
+
     def is_fork_child(self, session_id: SessionId) -> bool:
         scope = self._backend.scope
         row = _sessions_table(self._backend, scope).get(str(session_id))

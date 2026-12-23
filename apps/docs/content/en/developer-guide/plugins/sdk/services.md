@@ -250,9 +250,11 @@ See [`CronJob`](./services.md#cron-job).
 
 This plugin's job named exactly `name`, created under the rules of `create` when it has none.
 
-A paused or finished job counts, and an existing one is returned as stored: the other arguments
-do not change it. An active one is registered with the scheduler again. More than one match
-raises `CronAmbiguousError`. Threads of one Hermes process cannot create a job twice; separate
+A paused or finished job counts while Hermes keeps it, and an existing one is returned as stored:
+the other arguments do not change it. Hermes removes a finished one-time job
+`cron.completed_retention_days` (7 by default) after its run; the next call then creates and
+schedules it again, so a plugin that wants it once must record that itself. An active job is
+registered with the scheduler again. More than one match raises `CronAmbiguousError`. Threads of one Hermes process cannot create a job twice; separate
 processes that may race need their own lock.
 
 ```python
@@ -1396,7 +1398,8 @@ SessionReader.lineage(session_id: str) -> tuple[str, ...]
 Sessions by last activity, newest first, skipping `offset` of them. `limit` is 1 to 100.
 
 `sources` keeps only those sources, such as `("cron", "webhook")`, and `exclude_sources` drops
-some. `include_internal` adds the background sources, which `sources` alone does not. Delegated
+some. `include_internal` adds the background sources, which `sources` alone does not. A compressed
+`tool` run is listed under its first session; `lineage` names the others. Delegated
 child sessions are never listed. `include_preview` fills `SessionInfo.preview`.
 
 ```python
@@ -1419,10 +1422,14 @@ See [`TranscriptView`](./services.md#transcript-view), [`SessionMessage`](./serv
 
 ### SessionReader.last_messages [#session-reader-last-messages]
 
-The newest displayed row of each session, for up to 100 sessions in one call.
+The newest message a chat shows for each session, for up to 100 sessions in one call.
 
-`roles` keeps only those roles, such as `("user", "assistant")`. A session with no such row, or
-one that is unknown, has no entry.
+Internal prompts, compaction summaries and replies without text are skipped, and a message sent
+during a turn reads as the user wrote it. When a session was just compressed and holds nothing
+else, its earlier segment answers. A picture sent without words has empty `text`.
+
+`roles` keeps only those roles, such as `("user", "assistant")`, and `None` can answer with a
+tool row. A session with no such message, or one that is unknown, has no entry.
 
 ```python
 SessionReader.last_messages(session_ids: Sequence[str], *, roles: Sequence[str] | None = None) -> Mapping[str, SessionMessage]
@@ -2135,7 +2142,8 @@ Transcript(text: str, provider: str)
 
 ## TranscriptView [#transcript-view]
 
-`display`: the rows people see, those a compaction archived included. `active`: the rows the model
+`display`: the conversation's stored rows, those a compaction archived included. Rows a chat does not
+show, such as internal prompts and compaction summaries, are among them. `active`: the rows the model
 still gets, so a compaction's summary stands for what it replaced.
 
 `from hermes_sdk.services import TranscriptView`

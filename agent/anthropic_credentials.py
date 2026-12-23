@@ -162,19 +162,57 @@ def renewed_claude_code_login(blocked: ClaudeCodeKeychainTooLarge, access: str) 
         return None
 
 
-def usable_claude_code_login(creds: dict[str, Any]) -> bool:
-    """Only adopt a replacement with a known future expiry and unspent tokens."""
-    if not creds["expiresAt"] or not is_claude_code_token_valid(creds):
-        return False
+def claude_owner_fingerprint(owner: Optional[tuple[str, str]]) -> Optional[str]:
+    """One-way 16-hex fingerprint of ``(accountUuid, organizationUuid)`` for auth.json; never raw IDs."""
+    if not owner or not owner[0]:
+        return None
+    return hashlib.sha256(f"{owner[0]}\x00{owner[1]}".encode()).hexdigest()[:16]
+
+
+def claude_code_owner_matches(
+    expected_owner: Optional[tuple[str, str]],
+    expected_access: str,
+    expected_refresh: str,
+    current: dict[str, Any],
+) -> bool:
+    """True when *current* belongs to the same login, including when only one store carries metadata
+    and both non-empty token pairs match exactly."""
+    current_owner = current.get("_owner")
+    if expected_owner == current_owner:
+        return True
+    if (expected_owner is None) != (current_owner is None):
+        cur_access = str(current.get("accessToken") or "").strip()
+        cur_refresh = str(current.get("refreshToken") or "").strip()
+        return bool(
+            expected_access and expected_refresh
+            and cur_access == expected_access.strip()
+            and cur_refresh == expected_refresh.strip()
+        )
+    return False
+
+
+def usable_claude_code_login(creds: dict[str, Any], *, allow_expired_with_refresh: bool = False) -> bool:
+    """Only adopt a replacement with a known future expiry (or an unspent refresh grant on owner switch)."""
+    refresh_tok = creds.get("refreshToken")
+    has_refresh = isinstance(refresh_tok, str) and bool(refresh_tok.strip())
+    if not (allow_expired_with_refresh and has_refresh):
+        if not creds["expiresAt"] or not is_claude_code_token_valid(creds):
+            return False
     values = [creds["accessToken"]]
-    if creds["refreshToken"] not in (None, ""):
-        values.append(creds["refreshToken"])
+    if refresh_tok not in (None, ""):
+        values.append(refresh_tok)
     for value in values:
         if not isinstance(value, str) or not value.strip():
             return False
         if is_rotation_consumed_uncommitted(value, source_path=claude_code_credentials_path()):
             return False
     return True
+
+
+def record_claude_code_refusal() -> None:
+    """Mark the active refusal capture (if any) when a Keychain size guard stopped a refresh."""
+    if _keychain_blocked.get() is not None:
+        _keychain_blocked.set(True)
 
 
 # The public token resolver is fail-soft and can still find another source. Keep just
@@ -622,7 +660,9 @@ def _refresh_oauth_token(creds: dict[str, Any]) -> Optional[str]:
         with _auth_store_lock(timeout_seconds=lock_timeout_seconds, target_path=cred_path):
             # Adopt only a DIFFERENT token with a real future expiry (0/absent expiresAt = managed key/unknown).
             current = read_claude_code_credentials() or {}
-            if current and current.get("_owner") != creds.get("_owner"):
+            if current and not claude_code_owner_matches(
+                creds.get("_owner"), str(creds.get("accessToken") or ""), str(creds.get("refreshToken") or ""), current
+            ):
                 return None  # The operator changed logins after this request selected its credential.
             current_token = current.get("accessToken", "")
             if (current_token and current_token != creds.get("accessToken", "")

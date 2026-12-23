@@ -1322,7 +1322,14 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
                 try:
                     if turn_abandoned(ctx):  # history and attachment preparation can outlive the turn
                         raise TurnAbandoned(ctx.session_key)
-                    result = agent.run_conversation(api_message, **kwargs)
+                    from agent.anthropic_credentials import capture_claude_code_refusal
+                    from hermes_cli.auth_constants import CLAUDE_CODE_REFRESH_BLOCKED
+                    with capture_claude_code_refusal() as claude_refused:
+                        result = agent.run_conversation(api_message, **kwargs)
+                        if (claude_refused() and isinstance(result, dict) and result.get("failed")
+                                and result.get("failure_reason") in ("auth", "auth_permanent")):
+                            result["failure_reason"] = CLAUDE_CODE_REFRESH_BLOCKED
+                            result["failure_retryable"] = True
                 finally:
                     agent._silence_marker_needs_reply = False
             if captured is not None:

@@ -353,10 +353,41 @@ class CredentialPoolSelectionMixin:
         except (TimeoutError, OSError):  # a busy store or a failed save: the probe is optional, the request is not
             logger.debug("%s pool: renewing a cooling row for the quota probe failed", self.provider, exc_info=True)
 
+    def _hydrate_replacement_claude_code_row(self, rows: dict[str, dict[str, Any]], kept: list[PooledCredential]) -> None:
+        """Adopt a peer-minted ``claude_code`` row from disk so retiring an old id never empties peer pools."""
+        provider = getattr(self, "provider", "")
+        if provider != "anthropic" or any(e.source == "claude_code" for e in kept):
+            return
+        from agent.credential_pool import PooledCredential
+        from agent.credential_sources import adopt_claude_code_login_enabled
+        if not adopt_claude_code_login_enabled():
+            return
+        disk_row = next((r for r in rows.values() if r.get("source") == "claude_code"), None)
+        if not disk_row:
+            return
+        try:
+            from agent.anthropic_credentials import claude_owner_fingerprint, read_claude_code_credentials
+            creds = read_claude_code_credentials()
+        except (OSError, ValueError, RuntimeError):
+            creds = None
+        if not creds or not creds.get("accessToken"):
+            return
+        hydrated = {
+            **disk_row,
+            "access_token": creds["accessToken"],
+            "refresh_token": creds.get("refreshToken") or None,
+            "expires_at_ms": creds.get("expiresAt"),
+            "claude_owner": creds.get("_owner"),
+        }
+        if fp := claude_owner_fingerprint(creds.get("_owner")):
+            hydrated["claude_owner_fp"] = fp
+        kept.append(PooledCredential.from_dict(provider, hydrated))
+
     def _adopt_store_rows(self, rows: dict[str, dict[str, Any]], *, counters: bool) -> None:
         seen = self._store_seen or {}
         kept = [_reconciled(e, rows[e.id], counters, health=seen.get(e.id) != _health(rows[e.id])) if e.id in rows else e
                 for e in self._entries if e.id in rows or e.id not in seen]
+        self._hydrate_replacement_claude_code_row(rows, kept)
         if self._current_id is not None and self._current_id in seen and self._current_id not in rows:
             self._current_id = None
         self._entries = sorted(kept, key=lambda e: e.priority)
@@ -435,7 +466,7 @@ class CredentialPoolSelectionMixin:
                 return self._select_unlocked(model=model, endpoint_url=endpoint_url)
             # Refresh due tokens first (network, outside the store lock), then pick and record the pick
             # in one store transaction, so runtimes resolving at once each see the others' uses.
-            self._available_entries(clear_expired=True, refresh=True, model=model)
+            self._available_entries(clear_expired=True, refresh=True, model=model, new_selection=True)
             with self._store_synced(counters=True):
                 return self._select_unlocked(model=model, endpoint_url=endpoint_url)
 
@@ -480,7 +511,7 @@ class CredentialPoolSelectionMixin:
         while True:
             # Every pass re-reads the live rows: a row removed or benched during the refresh is never returned.
             with self._lock:
-                listed, pending = self._available_entries(clear_expired=True, model=model)
+                listed, pending = self._available_entries(clear_expired=True, model=model, new_selection=True)
                 available = [e for e in listed if e.id not in tried]
                 entry = self._strategy_pick(available) if available else None
                 # Nothing usable: a cooling Codex row whose expired token the quota probe needs renewed may have

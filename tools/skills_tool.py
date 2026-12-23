@@ -1073,11 +1073,10 @@ def _skill_view_with_bump(args, **kw):
             if (stub := dedup_skill_view(dedup_task_id, name, args.get("file_path"), parsed, result)) is not None:
                 return stub
             if resolved := parsed.get("name") or name:  # qualified forms return the canonical name
-                from tools.skill_usage import bump_use, bump_view
-                bump_view(str(resolved))
+                from tools.skill_usage import bump_use  # health: allow PLC0415 -- optional telemetry stays inside best-effort boundary
                 # Viewing is actively loading the skill to act on it — that counts as use
                 # (the curator's stale timer keys off last_used_at).
-                bump_use(str(resolved), task_id=kw.get("task_id"), session_id=kw.get("session_id"))
+                bump_use(str(resolved), viewed=True, task_id=kw.get("task_id"), session_id=kw.get("session_id"))
     return result
 
 

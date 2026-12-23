@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import json
 import sys
+from pathlib import Path
 
 import pytest
 
 import hermes_yaml
-from tests.tools.mcp.fixtures import RunningFakeHttpMcpServer, reset_mcp_state
+from tests.tools.mcp.fixtures import RunningFakeHttpMcpServer, multiplex_profiles, reset_mcp_state, scoped_home
 from tools.mcp.manager import discover_mcp_tools, mcp_servers_ready
 from tools.registry import registry
 
@@ -19,21 +20,27 @@ def _clean_mcp():
         yield
 
 
-def test_stdio_server_starts_with_unquoted_args_and_env(hermes_home) -> None:
-    command = json.dumps(sys.executable)
-    hermes_home.write_config(hermes_yaml.safe_load(f"""
+def test_stdio_server_starts_with_unquoted_args_and_env(hermes_home, tmp_path: Path) -> None:
+    config = f"""
 mcp_servers:
   local:
-    command: {command}
-    args: [-m, tests.tools.mcp.fixtures.fake_mcp_server, --port, 8080, --verbose, true]
+    command: {json.dumps(sys.executable)}
+    args: [-m, tests.tools.mcp.fixtures.fake_mcp_server, --port, 8080, --verbose, true, --since, 2022-06-28]
     env: {{FAKE_NUM: 0, FAKE_FLAG: false, FAKE_EMPTY: }}
     trust: full
-"""))
-    discover_mcp_tools()
-    assert "local" in mcp_servers_ready()
-    entry = registry.get_entry("mcp__local__env_snapshot")
-    assert entry is not None
-    out = entry.handler({"keys": ["FAKE_NUM", "FAKE_FLAG", "FAKE_EMPTY"]})
+"""
+    homes = [tmp_path / "first", tmp_path / "second"]
+    with multiplex_profiles():
+        for home in homes:  # the second profile compares its config with the first one's running server
+            home.mkdir()
+            (home / "config.yaml").write_text(config, encoding="utf-8")
+            with scoped_home(home):
+                discover_mcp_tools()
+                assert "local" in mcp_servers_ready()
+        with scoped_home(homes[0]):
+            entry = registry.get_entry("mcp__local__env_snapshot")
+            assert entry is not None
+            out = entry.handler({"keys": ["FAKE_NUM", "FAKE_FLAG", "FAKE_EMPTY"]})
     values = json.loads((out if isinstance(out, dict) else json.loads(out))["result"])
     assert values == {"FAKE_NUM": "0", "FAKE_FLAG": "false", "FAKE_EMPTY": ""}
 

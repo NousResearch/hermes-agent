@@ -413,7 +413,8 @@ def config_fingerprint(config: dict) -> str:
         "tools_include": sorted(tools_filter.get("include") or []),
         "tools_exclude": sorted(tools_filter.get("exclude") or []),
     }
-    raw = json.dumps(payload, sort_keys=True, separators=(",", ":"))
+    # default=str: an unquoted date in ``args`` is a ``date`` here, and raising would fail every server's discovery.
+    raw = json.dumps(payload, sort_keys=True, default=str, separators=(",", ":"))
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
 
 

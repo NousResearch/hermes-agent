@@ -71,6 +71,9 @@ def _make_backend(session: _FakeSession):
     be._session = session               # type: ignore[attr-defined]
     be._session_id = "test-run"          # type: ignore[attr-defined]
     be._snapshot_tokens = {}             # type: ignore[attr-defined]
+    be._invalidated_indices = set()
+    be._write_only_indices = set()
+    be._snapshot_elements, be._snapshot_read = {}, None  # type: ignore[attr-defined]
     be._active_pid = 4242                # type: ignore[attr-defined]
     be._active_window_id = 7             # type: ignore[attr-defined]
     return be
@@ -189,7 +192,8 @@ def test_foreground_sent_when_schema_property_present():
     out = {"isError": False, "data": {}, "structuredContent": {"effect": "unverifiable"}}
     sess = _FakeSession(out, input_properties={"click": {"delivery_mode"}})
     be = _make_backend(sess)
-    res = be.click(element=1, delivery_mode="foreground", bring_to_front=True)
+    # Coordinates: an element index this capture-less backend never observed is refused (element_tokens tests).
+    res = be.click(x=10, y=20, delivery_mode="foreground", bring_to_front=True)
     assert [name for name, _ in sess.calls] == ["bring_to_front", "click"]
     assert sess.calls[0][1] == {"pid": 4242, "window_id": 7}
     assert sess.last_args.get("delivery_mode") == "foreground"

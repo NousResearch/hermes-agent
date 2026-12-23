@@ -441,10 +441,15 @@ def _looks_like_plugin_dir(target: Path) -> bool:
         or (target / "__init__.py").exists())
 
 
+_MANIFEST_NAMES = frozenset({"plugin.yaml", "plugin.yml", "plugin.json"})
+
+
 def _copy_example_files(plugin_dir: Path, console) -> None:
     """Copy ``*.example`` files to their real names (``config.yaml.example`` -> ``config.yaml``),
     never overwriting an existing file so reinstall keeps user config. A symlinked example or
-    destination is skipped: copying through it would read or write outside the plugin directory."""
+    destination is skipped: copying through it would read or write outside the plugin directory.
+    A manifest example is skipped too: install and update judge the manifest the plugin ships, before
+    this runs, so one appearing here would take effect without those checks."""
     for example_file in plugin_dir.glob("*.example"):
         real_name = example_file.stem
         real_path = plugin_dir / real_name
@@ -454,6 +459,10 @@ def _copy_example_files(plugin_dir: Path, console) -> None:
                           f"{escape(real_name)} or its example is a symlink", emoji=False)
             continue
         if real_path.exists():
+            continue
+        if real_name.lower() in _MANIFEST_NAMES:
+            console.print(f"[yellow]Warning:[/yellow] Skipped {example_file.name}: a plugin must ship its "
+                          f"manifest as {real_name}")
             continue
         try:
             shutil.copy2(example_file, real_path)
@@ -1299,6 +1308,11 @@ def _action_auto_update(args):
     console.print(f"Plugin auto-update: {word} ({cadence}; updates load in new sessions)")
 
 
+def _action_manifest(args):
+    from hermes_cli.plugin_sdk.manifest import manifest_command
+    manifest_command(Path(args.path), check=args.check)
+
+
 def _action_pack(args):
     from hermes_cli.plugin_packs import pack_command
     pack_command(args)
@@ -1322,9 +1336,10 @@ _PLUGIN_ACTIONS = {
     "search": lambda args: _catalog().cmd_search(
         getattr(args, "term", "") or "", json_output=getattr(args, "json", False)),
     "browse": lambda args: _catalog().cmd_search(""),
+    "manifest": _action_manifest,
     "validate": lambda args: _catalog().cmd_validate(
         args.path, as_json=getattr(args, "json", False), install_deps=getattr(args, "install_deps", False),
-        catalog_entry=getattr(args, "catalog_entry", None)),
+        catalog_entry=getattr(args, "catalog_entry", None), require_sdk=getattr(args, "require_sdk", False)),
     "update": _action_update,
     "auto-update": _action_auto_update,
     "autoupdate": _action_auto_update,

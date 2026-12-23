@@ -772,13 +772,18 @@ class _WireCallIds:
 
 def _replay_tool_call_items(
     msg: dict[str, Any], *, start_index: int, wire_ids: Optional[_WireCallIds] = None,
-    video_calls: Optional[dict[str, str]] = None,
+    video_calls: Optional[dict[str, str]] = None, active_variant_ids: Optional[dict[str, str]] = None,
 ) -> list[_ReplayItem]:
     """Convert an assistant message's ``tool_calls`` into ``function_call`` items; with ``video_calls``
     (client ``video_read`` route) a stored video call goes back as its original item, recorded there
     by call id so its tool result becomes the matching ``*_call_output``."""
     from agent.transports.video_read import VIDEO_READ_TOOL, call_item
+    from session_rules.recovery import unique_variant_map
+    from session_rules.turns import tool_call_id_variants
     replayed: list[_ReplayItem] = []
+    if active_variant_ids is not None:
+        active_variant_ids.clear()
+    variant_pairs: list[tuple[frozenset[str], str]] = []
     for tc in _as_list(msg.get("tool_calls")):
         if not isinstance(tc, dict):
             continue
@@ -788,6 +793,8 @@ def _replay_tool_call_items(
             continue
         index = start_index + len(replayed)
         call_id = _resolve_call_id(tc.get("call_id"), tc.get("id"), fn_name, str(arguments), index, canonicalize_fc=True)
+        if active_variant_ids is not None:
+            variant_pairs.append((tool_call_id_variants(tc), call_id))
         if video_calls is not None and fn_name == VIDEO_READ_TOOL:
             wire_call_id = wire_ids.for_call(call_id) if wire_ids else _clamp_responses_call_id(call_id)
             if (video_item := call_item(arguments, wire_call_id)) is not None:
@@ -799,25 +806,34 @@ def _replay_tool_call_items(
             "call_id": wire_ids.for_call(call_id) if wire_ids else _clamp_responses_call_id(call_id),
             "name": coerce_tool_name(fn_name, fallback="fn"), "arguments": _coerce_arguments(arguments),
         }))
+    if active_variant_ids is not None:
+        active_variant_ids.update(unique_variant_map(variant_pairs))
     return replayed
 
 
 def _tool_output_items(
     msg: dict[str, Any], *, tool_audio: bool = False, wire_ids: Optional[_WireCallIds] = None,
-    video_calls: Optional[dict[str, str]] = None,
+    video_calls: Optional[dict[str, str]] = None, active_variant_ids: Optional[dict[str, str]] = None,
 ) -> list[dict[str, Any]]:
     """Convert a tool-role message to ``[function_call_output]`` (``[]`` if unpairable). ``tool_audio``:
     the route takes ``input_audio`` in a tool result. Only the ChatGPT Codex backend is proven to (as Codex
     CLI sends it); the public Responses API documents audio in user messages only, so elsewhere the clip
     becomes an explicit omission rather than a part that could 400 every later turn."""
     raw_tool_call_id = msg.get("tool_call_id")
-    call_id, tool_response_item_id = _split_responses_tool_id(raw_tool_call_id)
-    if not _nonblank(call_id):
-        # Legacy fc_-only ids canonicalize to the same ``call_<suffix>`` the
-        # assistant side synthesizes, so a >64-char pair clamps identically.
-        call_id = _canonical_call_id_from_fc(tool_response_item_id)
-        if call_id is None and _nonblank(raw_tool_call_id):
-            call_id = raw_tool_call_id.strip()
+    mapped_call_id = (
+        active_variant_ids.get(raw_tool_call_id)
+        if (active_variant_ids and isinstance(raw_tool_call_id, str)) else None
+    )
+    if mapped_call_id:
+        call_id = mapped_call_id
+    else:
+        call_id, tool_response_item_id = _split_responses_tool_id(raw_tool_call_id)
+        if not _nonblank(call_id):
+            # Legacy fc_-only ids canonicalize to the same ``call_<suffix>`` the
+            # assistant side synthesizes, so a >64-char pair clamps identically.
+            call_id = _canonical_call_id_from_fc(tool_response_item_id)
+            if call_id is None and _nonblank(raw_tool_call_id):
+                call_id = raw_tool_call_id.strip()
     if not _nonblank(call_id):
         return []
     tool_content = msg.get("content")
@@ -890,6 +906,7 @@ def _chat_messages_to_responses_input(
     item_sources: list[Optional[dict[str, Any]]] = []
     seen_item_ids: set = set()
     wire_ids = _WireCallIds()
+    active_variant_ids: dict[str, str] = {}
     if client_video_read:
         from agent.transports.video_read import references_allowed, replace_video_groups
         # A tool-free request (``video_read.frames_only``) declares no video_read: keep the frames groups.
@@ -915,7 +932,8 @@ def _chat_messages_to_responses_input(
         role = msg.get("role")
         if role == "tool":
             emit(_tool_output_items(
-                msg, tool_audio=current_issuer_kind == "codex_backend", wire_ids=wire_ids, video_calls=video_calls,
+                msg, tool_audio=current_issuer_kind == "codex_backend", wire_ids=wire_ids,
+                video_calls=video_calls, active_variant_ids=active_variant_ids,
             ), msg)
             continue
         if role not in {"user", "assistant"}:
@@ -932,6 +950,7 @@ def _chat_messages_to_responses_input(
         def wire_content(value: Any) -> Any:
             return [{"type": text_type, "text": value}] if typed_text_only and isinstance(value, str) else value
         if role == "user":
+            active_variant_ids.clear()
             emit([_role_message_item(role, wire_content(content_parts or content_text))], msg)
             continue
         reasoning_items = [] if not replay_encrypted_reasoning else _replay_reasoning_items(
@@ -948,7 +967,10 @@ def _chat_messages_to_responses_input(
             msg, current_issuer_kind=current_issuer_kind, current_issuer_model=current_issuer_model,
         ) if msg_index > current_turn_start else []
         start_index = len(items) + len(reasoning_items) + len(message_items) + (fallback is not None)
-        tool_items = _replay_tool_call_items(msg, start_index=start_index, wire_ids=wire_ids, video_calls=video_calls)
+        tool_items = _replay_tool_call_items(
+            msg, start_index=start_index, wire_ids=wire_ids, video_calls=video_calls,
+            active_variant_ids=active_variant_ids,
+        )
         replay = [i.wire for i in sorted(
             [*reasoning_items, *timing_items, *message_items, *tool_items], key=lambda i: i.position,
         )]

@@ -146,6 +146,43 @@ def test_steer_transfers_a_queued_row_and_settle_decides_it(backend, scope_a):
     assert store.admissions.revert_steer(epoch=epoch, admission_id=delivered.admission_id, generation=claimed.generation) is False
 
 
+@pytest.mark.parametrize("ending", ["interrupted", "unknown"])
+def test_an_interrupted_transfer_keeps_its_delivery_evidence_by_admission_id(backend, scope_a, ending):
+    store = backend.open(scope_a)
+    epoch = _seed(store)
+    head = _admit(store, epoch, "r1")
+    answered, unanswered, legacy, back = (_admit(store, epoch, f"r{n}") for n in (2, 3, 4, 5))
+    claimed = store.admissions.claim(epoch=epoch, session_id=SESSION)
+    for row in (answered, unanswered, legacy, back):
+        store.admissions.steer(epoch=epoch, admission_id=row.admission_id, generation=claimed.generation)
+    # A delivered transfer may carry its evidence (truthy: the outcome is unchanged); a bare True is unknown.
+    transfers = {answered.admission_id: "consumed", unanswered.admission_id: "needs_confirmation",
+                 legacy.admission_id: True, back.admission_id: False}
+    if ending == "unknown":
+        store.admissions.mark_unknown(epoch=epoch, admission_id=head.admission_id, generation=claimed.generation,
+                                      transfers=transfers)
+    else:
+        store.admissions.settle(epoch=epoch, admission_id=head.admission_id, generation=claimed.generation,
+                                outcome="interrupted", transfers=transfers)
+    # CONTRACT: outcomes are unchanged; each delivered-then-interrupted admission answers its evidence.
+    assert {store.admissions.get(admission_id=r.admission_id).outcome for r in (answered, unanswered, legacy)} == {"interrupted"}
+    assert [store.admissions.steer_evidence(admission_id=r.admission_id) for r in (answered, unanswered, legacy, back)] == [
+        "consumed", "needs_confirmation", "unknown", None]
+    assert store.admissions.steer_evidence(admission_id=head.admission_id) is None
+
+
+def test_a_completed_claim_records_no_evidence_for_its_steered_transfers(backend, scope_a):
+    store = backend.open(scope_a)
+    epoch = _seed(store)
+    head, steered = _admit(store, epoch, "r1"), _admit(store, epoch, "r2")
+    claimed = store.admissions.claim(epoch=epoch, session_id=SESSION)
+    store.admissions.steer(epoch=epoch, admission_id=steered.admission_id, generation=claimed.generation)
+    store.admissions.settle(epoch=epoch, admission_id=head.admission_id, generation=claimed.generation,
+                            outcome="completed", transfers={steered.admission_id: "needs_confirmation"})
+    assert store.admissions.get(admission_id=steered.admission_id).outcome == "steered"
+    assert store.admissions.steer_evidence(admission_id=steered.admission_id) is None
+
+
 def test_mark_unknown_fences_the_owner_and_settles_transfers_as_unknown(backend, scope_a):
     store = backend.open(scope_a)
     epoch = _seed(store)

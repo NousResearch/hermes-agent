@@ -13,6 +13,7 @@ from agent.conversation_compression_scaffolding import HOOK_WAKE_PREFIX
 
 from agent.error_classifier_missing_model import names_missing_model
 from agent.subagents import config as delegate_tool_config
+from agent.subagents.receipts import receipt_lines
 
 _DONE = ("completed", "success")
 _REASON_STATUS = {"lost": "marked lost because the process backend disappeared"}
@@ -333,7 +334,7 @@ def _format_batch_delegation(evt: dict, deleg_id: str, completed_at: float) -> s
             lines += _auto_resume_lines(r) or _failure_recovery_lines(r)
         if r.get("live_transcript"):
             lines.append(f"Full live transcript (complete tool/assistant trace): {r['live_transcript']}")
-        lines += _process_accounting_lines(r)
+        lines += receipt_lines(r) + _process_accounting_lines(r)
     return "\n".join(lines)
 
 

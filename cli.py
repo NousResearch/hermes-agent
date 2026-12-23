@@ -1500,11 +1500,14 @@ class HermesCLI(CLIBacktrackMixin, CLIInitMixin, CLITuiRuntimeMixin, CLIProcessN
         # Wake word listener off-thread so a first-run engine install never blocks the prompt.
         threading.Thread(target=self._tui_wake_startup, daemon=True, name="wake-startup").start()
 
-        atexit.register(_run_cleanup)
+        # The gateway finalizes a session it owns, with its real id; this process must not do it as well.
+        from hermes_cli.cli_shutdown import _is_gateway_viewer
+        finalize_here = not _is_gateway_viewer(self)
+        atexit.register(_run_cleanup, notify_session_finalize=finalize_here)
         self._tui_install_signal_handlers()
 
         if not self._tui_stdin_usable():
-            _run_cleanup()
+            _run_cleanup(notify_session_finalize=finalize_here)
             self._print_exit_summary()
             return
 
@@ -1531,7 +1534,8 @@ class HermesCLI(CLIBacktrackMixin, CLIInitMixin, CLITuiRuntimeMixin, CLIProcessN
                 if self._tui_multiline_shortcuts:
                     _enable_extended_enter_keys(app.output)
                 self._pet_start_anim()
-                app.run()
+                from hermes_cli.cli_typeahead import replay_on_start
+                app.run(pre_run=lambda: replay_on_start(app))
         except (EOFError, KeyboardInterrupt, BrokenPipeError):
             pass
         except (KeyError, OSError) as _stdin_err:

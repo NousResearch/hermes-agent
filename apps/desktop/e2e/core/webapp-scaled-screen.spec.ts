@@ -3,8 +3,10 @@ import http from 'node:http'
 import type { Duplex } from 'node:stream'
 import { fileURLToPath } from 'node:url'
 
-import { type Browser, chromium, expect, type Page, test } from '@playwright/test'
+import { type Browser, expect, type Page, test } from '@playwright/test'
 import { createServer, type ViteDevServer } from 'vite'
+
+import { launchCoreChromium } from './harness'
 
 const desktopRoot = fileURLToPath(new URL('../..', import.meta.url))
 const FB_WIDTH = 1440
@@ -338,9 +340,7 @@ test.beforeAll(async () => {
   })
   await server.listen()
   baseUrl = `${server.resolvedUrls!.local[0]}webapp-scaled-screen-test?rfbPort=${rfbServer.port}`
-  browser = await chromium.launch({
-    executablePath: process.env.HERMES_E2E_CHROMIUM || undefined
-  })
+  browser = await launchCoreChromium()
 })
 
 test.afterAll(async () => {

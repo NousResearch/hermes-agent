@@ -581,16 +581,12 @@ def uniquify_tool_call_ids(tool_calls: list, taken: Iterable[str] = ()) -> list:
     is the ids already in this session's history: they are never rewritten (prompt cache), so
     the incoming call is renamed instead. Collisions get a deterministic ``<id>_d<n>`` suffix
     (never uuid4 — cache-prefix stability). Mutates entries (SDK models / SimpleNamespace /
-    dicts) in place. Blank ids are left for the deterministic fallback in
-    ``build_assistant_message``.
+    dicts) in place. Turn intake fills blank ids in ``repair_turn_tool_ids`` before calling
+    here; ``build_assistant_message`` remains the fallback for non-turn callers.
     """
     seen: set = set(taken)
     for tc in tool_calls or []:
-        # Same coalescing rule as coalesce_tool_call_id, tolerant of non-string ids.
-        raw = _tc_field(tc, "call_id") or _tc_field(tc, "id") or ""
-        raw = raw.strip() if isinstance(raw, str) else ""
-        # Composite Responses ids ("call_x|fc_y") collide on the call half — the pairing key.
-        cid = raw.split("|", 1)[0]
+        cid = coalesce_tool_call_id(tc)
         if not cid:
             continue
         if cid not in seen:

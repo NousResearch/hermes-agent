@@ -108,9 +108,11 @@ class GatewayGoalManager(_Remote):
     def pause(self, reason="user-paused"):
         return self._rpc("pause", reason=reason)
 
-    def resume(self, *, reset_budget=True, max_turns=None):
+    def resume(self, *, reset_budget=None, max_turns=None):
         kwargs = {"max_turns": max_turns} if max_turns is not None else {}
-        return self._rpc("resume", reset_budget=reset_budget, **kwargs)
+        if reset_budget is not None:
+            kwargs["reset_budget"] = reset_budget
+        return self._rpc("resume", **kwargs)
 
     def clear(self):
         self._rpc("clear")

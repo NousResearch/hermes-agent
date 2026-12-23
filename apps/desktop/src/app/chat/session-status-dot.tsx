@@ -116,6 +116,8 @@ export interface SessionStatusDotProps {
    *  Null on a new chat that has yet to reach the backend — no id to key by,
    *  and no turn behind it, which is the draft state by definition. */
   storedSessionId: null | string
+  /** Logical FIFO owner, even on a legacy roster without a connection marker. */
+  logicalSessionId?: string
   /** Turn status for a gateway outside the active socket's live feed, or
    *  idle when that owner could not identify the chat. Unread stays in core. */
   remoteStatus?: 'idle' | 'needs-input' | 'working'
@@ -145,6 +147,7 @@ export interface SessionStatusDotProps {
  */
 export function SessionStatusDot({
   storedSessionId,
+  logicalSessionId,
   session,
   branchStem,
   className,
@@ -178,23 +181,30 @@ export function SessionStatusDot({
         return 'draft'
       }
 
-      const state = $sessionDotStateById.get()[storedSessionId] ?? 'idle'
-      if (!ownerMarker || remoteStatus) {
+      const states = $sessionDotStateById.get()
+      const ownerId = logicalSessionId ?? ownerMarker?.id ?? storedSessionId
+
+      // active_list keys a reset chat by the FIFO owner. Older gateways
+      // can report its current segment instead. Scope both reads alike.
+      const scoped = $ownedSessionStatus.get()
+      const read = (id: string) => {
+        const state = states[id] ?? 'idle'
+        if (!ownerMarker || remoteStatus) {
+          return state
+        }
+        const claim = scoped[ownerUnreadId(id, ownerMarker.profile, ownerMarker.connectionId)]
+        if (!claim) {
+          return scoped[id] === undefined ? state : 'idle'
+        }
+        if (scoped[id] === null) {
+          return claim === 'working' && state === 'stalled' ? state : claim
+        }
+
         return state
       }
+      const owner = read(ownerId)
 
-      // Keep the full dot priority (including stalls and async delegation)
-      // unless a different gateway actually owns this runtime id.
-      const scoped = $ownedSessionStatus.get()
-      const claim = scoped[ownerUnreadId(storedSessionId, ownerMarker.profile, ownerMarker.connectionId)]
-      if (!claim) {
-        return scoped[storedSessionId] === undefined ? state : 'idle'
-      }
-      if (scoped[storedSessionId] === null) {
-        return claim === 'working' && state === 'stalled' ? state : claim
-      }
-
-      return state
+      return owner === 'idle' && ownerId !== storedSessionId ? read(storedSessionId) : owner
     }
   )
 

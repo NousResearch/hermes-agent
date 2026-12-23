@@ -19,19 +19,21 @@ import { atom } from 'nanostores'
 import { INBOX_ROUTE } from '@/app/routes'
 import { translateNow } from '@/i18n'
 import { isMissingRpcMethod } from '@/lib/gateway-rpc'
+import { normalizeChangeProfile } from '@/store/change-notice-keys'
 import { $activeConnectionId } from '@/store/connections'
 import { requestGatewayForAgent } from '@/store/gateway'
 import { recordIaAction } from '@/store/ia-metrics'
 import {
   $changeEventsAvailable,
   $sessionsChangeTick,
+  type SessionsChangeNotice,
   sessionsChangeNoticeForTick,
   sessionsNoticeMatchesOwner
 } from '@/store/live-sync'
 import { dispatchNativeNotification } from '@/store/native-notifications'
 import { notify } from '@/store/notifications'
 import { $activeGatewayProfile } from '@/store/profile'
-import { $gatewayState } from '@/store/session'
+import { $gatewayState, $messagingSessions, $sessions, sessionMatchesStoredId } from '@/store/session'
 
 export interface InboxItem {
   session_id: string
@@ -61,6 +63,9 @@ const INBOX_LIST_LIMIT = 200
 // A cron run's finish moves state.db several times in a row; one list read
 // after the burst settles is enough.
 const TICK_COALESCE_MS = 1_500
+// Cap back-to-back tick-driven inbox reads during sustained bursts (e.g. many
+// unknown subagent ids), while keeping the first cron finish at TICK_COALESCE_MS.
+export const INBOX_TICK_MIN_GAP_MS = 5_000
 // Older backends broadcast no change events: poll slowly instead.
 const BACKSTOP_POLL_MS = 60_000
 
@@ -283,14 +288,60 @@ export async function markInboxItemRead(sessionId: string, read = true): Promise
   }
 }
 
+/** True unless every changed/deleted session id in a scoped notice is already
+ *  known to be a non-cron chat outside `$inboxItems`. Inbox only tracks cron
+ *  runs (`gateway/session_inbox.py`), so routine chat/subagent activity need
+ *  not call `inbox.list`. Unknown ids, missing `source` (older backends), and
+ *  unscoped/full-refresh notices conservatively return `true`. */
+function noticeMayAffectInbox(notice: SessionsChangeNotice, scope: InboxScope): boolean {
+  if (notice.fullRefresh || !notice.changes || notice.changes.length === 0) {
+    return true
+  }
+
+  const targetProfile = normalizeChangeProfile(scope.profile)
+  const matching = notice.changes.filter(
+    entry =>
+      targetProfile === 'all' || targetProfile === '__all__' || normalizeChangeProfile(entry.profile) === targetProfile
+  )
+
+  if (matching.length === 0 || matching.some(entry => entry.fullRefresh)) {
+    return true
+  }
+
+  const ids = matching.flatMap(entry => [...(entry.sessionIds ?? []), ...(entry.deletedIds ?? [])]).filter(Boolean)
+
+  if (ids.length === 0) {
+    return true
+  }
+
+  const inboxIds = new Set($inboxItems.get().map(entry => entry.session_id))
+  const knownRows = [...$sessions.get(), ...$messagingSessions.get()]
+
+  for (const id of ids) {
+    if (inboxIds.has(id)) {
+      return true
+    }
+
+    const row = knownRows.find(candidate => sessionMatchesStoredId(candidate, id))
+
+    if (!row || !row.source || row.source.trim().toLowerCase() === 'cron') {
+      return true
+    }
+  }
+
+  return false
+}
+
 /** Keep the inbox live for the window's life: refetch on gateway open and on
- *  scope change, on each (coalesced) `sessions.changed` tick, and on a slow
- *  poll only while the backend cannot push change events. Call once at boot
- *  from each full-shell window; `announce` only in the one that owns alerts. */
+ *  scope change, on each (coalesced) `sessions.changed` tick that could touch
+ *  an inbox run, and on a slow poll only while the backend cannot push change
+ *  events. Call once at boot from each full-shell window; `announce` only in
+ *  the one that owns alerts. */
 export function watchInbox({ announce: raiseAlerts = true }: { announce?: boolean } = {}): () => void {
   announces = raiseAlerts
   let tickTimer: null | ReturnType<typeof setTimeout> = null
   let pollTimer: null | ReturnType<typeof setInterval> = null
+  let lastTickRefreshAt = -Infinity
 
   const open = () => $gatewayState.get() === 'open'
 
@@ -319,11 +370,18 @@ export function watchInbox({ announce: raiseAlerts = true }: { announce?: boolea
       return
     }
 
+    if (!noticeMayAffectInbox(notice, scope)) {
+      return
+    }
+
     if (tickTimer === null) {
+      const since = Date.now() - lastTickRefreshAt
+      const delay = Math.max(TICK_COALESCE_MS, INBOX_TICK_MIN_GAP_MS - since)
       tickTimer = setTimeout(() => {
         tickTimer = null
+        lastTickRefreshAt = Date.now()
         refreshIfOpen()
-      }, TICK_COALESCE_MS)
+      }, delay)
     }
   }
 

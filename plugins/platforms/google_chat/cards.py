@@ -60,8 +60,8 @@ def format_message(content: str) -> str:
         r"\[(" + MD_LINK_LABEL + r")\]\(([^)]+)\)",
         lambda m: _ph(f"<{m.group(2)}|{unescape_md_link_label(m.group(1))}>"), text)
     text = _INVISIBLE_RE.sub("", text)
-    # Collapse double spaces left over from stripped chars.
-    text = re.sub(r"  +", " ", text)
+    # Collapse double spaces left over from stripped chars, never a line's indentation (nested lists).
+    text = re.sub(r"(?<=\S)  +", " ", text)
     # Newest first: a link label or heading can hold the placeholder of code or bold stashed before it.
     for key, value in reversed(placeholders.items()):
         text = text.replace(key, value)

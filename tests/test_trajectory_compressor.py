@@ -15,6 +15,7 @@ from trajectory_compressor import (
     TrajectoryMetrics,
     AggregateMetrics,
     TrajectoryCompressor,
+    _SUMMARY_FALLBACK,
 )
 
 
@@ -309,6 +310,19 @@ class TestGenerateSummary:
         summary = tc._generate_summary("Turn content", metrics)
 
         assert summary == "[CONTEXT SUMMARY]:"
+
+    @pytest.mark.parametrize(("text_blocks", "expected"), [
+        ([{"type": "text", "text": "merged"}], "[CONTEXT SUMMARY]: merged"),
+        ([], _SUMMARY_FALLBACK),
+    ])
+    def test_generate_summary_reads_block_list_reply(self, text_blocks, expected):
+        tc = _make_compressor(CompressionConfig(max_retries=1))
+        content = [{"type": "thinking", "thinking": "must be dropped"}, *text_blocks]
+        tc.client = MagicMock()
+        tc.client.chat.completions.create.return_value = SimpleNamespace(
+            choices=[SimpleNamespace(message=SimpleNamespace(content=content))]
+        )
+        assert tc._generate_summary("Turn content", TrajectoryMetrics()) == expected
 
 
 

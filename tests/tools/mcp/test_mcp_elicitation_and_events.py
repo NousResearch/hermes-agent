@@ -197,3 +197,14 @@ def test_elicitation_invalid_answer_retry_and_sampling_handler_config() -> None:
 
     sampling = SamplingHandler("srv", {"enabled": True, "max_rpm": 5, "max_tokens_cap": 256})
     assert sampling.session_kwargs()["sampling_callback"] is sampling
+
+
+@pytest.mark.parametrize(("text_blocks", "expected"), [([{"type": "text", "text": "answer"}], "answer"), ([], "")])
+def test_sampling_reads_block_list_reply(monkeypatch, text_blocks, expected) -> None:
+    content = [{"type": "thinking", "thinking": "must be dropped"}, *text_blocks]
+    choice = SimpleNamespace(message=SimpleNamespace(content=content), finish_reason="stop")
+    monkeypatch.setattr(
+        "agent.auxiliary_client.call_llm", lambda **_kwargs: SimpleNamespace(choices=[choice], model="m"))
+    params = SimpleNamespace(messages=[], maxTokens=16, max_tokens=16)
+    result = asyncio.run(SamplingHandler("srv", {})(None, params))
+    assert result.content.text == expected

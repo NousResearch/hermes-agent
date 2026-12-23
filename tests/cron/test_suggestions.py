@@ -6,6 +6,7 @@ HERMES_HOME so the real suggestions.json is never touched.
 """
 
 import importlib
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
@@ -235,6 +236,25 @@ class TestCatalog:
         # scripts by module path instead.
         for entry in CATALOG:
             assert classify_items_script_path() not in entry.job_spec.get("prompt", ""), entry.key
+
+@pytest.mark.parametrize(("text_blocks", "exit_code", "printed"), [
+    ([{"type": "text", "text": '[{"index": 0, "score": 10, "reason": "outage"}]'}], 0, "## [10/10] Server down"),
+    ([], 4, ""),
+])
+def test_classify_items_block_list_reply_is_read_or_fails_loudly(
+    tmp_path, monkeypatch, capsys, text_blocks, exit_code, printed
+):
+    from cron.scripts import classify_items
+    items = tmp_path / "items.json"
+    items.write_text('[{"title": "Server down"}]', encoding="utf-8")
+    monkeypatch.setattr("sys.argv", ["classify_items", "--criteria", "outages", "--input-file", str(items)])
+    content = [{"type": "thinking", "thinking": "must be dropped"}, *text_blocks]
+    reply = SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=content))])
+    with patch("agent.auxiliary_client.call_llm", return_value=reply):
+        assert classify_items.main() == exit_code
+    out = capsys.readouterr().out
+    assert out.startswith(printed) and bool(out) == bool(printed)
+
 
 class TestBlueprintBridge:
     def test_blueprint_registers_suggestion(self, store):

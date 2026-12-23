@@ -194,6 +194,19 @@ class TestGenerateGeminiTts:
         assert prompt_text == "Hi there."
         assert "audio tag rewrite failed" in caplog.text
 
+    @pytest.mark.parametrize(("text_blocks", "spoken"), [
+        ([{"type": "text", "text": "[warm] Hi there."}], "[warm] Hi there."),
+        ([], "Hi there."),
+    ])
+    def test_audio_tag_rewrite_reads_block_list_reply(self, text_blocks, spoken):
+        from speech.synthesis.providers import _rewrite_with_auxiliary_model
+
+        reply = {"content": [{"type": "thinking", "thinking": "must be dropped"}, *text_blocks]}
+        with patch("agent.auxiliary_client.call_llm", return_value=MagicMock(choices=[MagicMock(message=reply)])):
+            assert _rewrite_with_auxiliary_model(
+                "system", "user", "Hi there.", label="Gemini", fallback_label="original text", level=10
+            ) == spoken
+
 
 class TestGeminiInCheckRequirements:
     def test_gemini_api_key_satisfies_requirements(self, monkeypatch):

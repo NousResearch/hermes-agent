@@ -164,7 +164,8 @@ def _auxiliary_reply_text(response: Any) -> str:
         content = message.get("content") if isinstance(message, dict) else getattr(message, "content", "")
     except Exception:
         return ""
-    clean = str(content or "").strip()
+    from agent.agent_runtime_helpers import _flatten_content_text  # health: allow PLC0415 -- costs ~690 ms at import; only rewrites need it
+    clean = _flatten_content_text(content or "").strip()
     fence = re.fullmatch(r"```(?:[A-Za-z0-9_-]+)?\s*(.*?)\s*```", clean, flags=re.DOTALL)
     return fence.group(1).strip() if fence else clean
 

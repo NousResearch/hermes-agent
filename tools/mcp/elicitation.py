@@ -521,13 +521,14 @@ class SamplingHandler:
         )
 
     def _build_text_result(self, choice, response):
+        from agent.agent_runtime_helpers import _flatten_content_text  # health: allow PLC0415 -- keeps the agent stack off the MCP import path
         from tools.mcp import connection as _conn  # health: allow PLC0415 -- avoid connection<->elicitation cycle
         self._tool_loop_count = 0
         self._log_response(response)
         return _conn.CreateMessageResult(
             role="assistant",
             model=response.model,
-            content=_conn.TextContent(type="text", text=_sanitize_error(choice.message.content or "")),
+            content=_conn.TextContent(type="text", text=_sanitize_error(_flatten_content_text(choice.message.content or ""))),
             stopReason=self._STOP_REASON_MAP.get(choice.finish_reason, "endTurn"),
         )
 

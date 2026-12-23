@@ -10,7 +10,7 @@ import { stubResizeObserver } from '@/test/jsdom'
 import type { SkillHubScanResult } from '@/types/skill-hub'
 
 import { $hubActions, HubInstallBlockedError, installHubSkill, notifyHubActionFailed } from './hub-actions'
-import { $notifications, clearNotifications } from './notifications'
+import { $notifications, clearNotifications, notify } from './notifications'
 
 // Real store, API helpers and toast; only the Electron bridge is fake.
 
@@ -362,32 +362,76 @@ it('replaces the progress with the error when the scan fails', async () => {
   expect(screen.getByText('source unavailable')).toBeTruthy()
 })
 
-const dismiss = () => fireEvent.click(screen.getByRole('button', { name: 'Dismiss notification' }))
-
-const succeed = () => scan.resolve(SCAN)
-
-it.each([
-  ['dismissed', 'result', dismiss, succeed],
-  ['dismissed', 'error', dismiss, () => scan.reject(new Error('source unavailable'))],
-  ['cleared', 'result', clearNotifications, succeed],
-  ['cleared', 'sign-in prompt', clearNotifications, () => scan.reject(new CloudSignInRequiredError('gw-a'))]
-])('stays quiet once the progress was %s: no %s', async (_how, _outcome, close, finish) => {
-  const signInPrompt = vi.fn()
-  const unsubscribe = onCloudSignInRefused(signInPrompt)
-
+async function startScan(): Promise<void> {
   await failInstall()
   fireEvent.click(screen.getByRole('button', { name: 'View scan' }))
   expect(await screen.findByText('Scanning...')).toBeTruthy()
+  // The blocked toast leaves with its animation.
   await waitFor(() => expect($notifications.get()).toHaveLength(1))
   await waitFor(() => expect(screen.queryByText('Details')).toBeNull())
+}
 
-  act(() => close())
+const dismiss = () => fireEvent.click(screen.getByRole('button', { name: 'Dismiss notification' }))
+
+function clearAll(): void {
+  // The button needs a second toast to appear.
+  act(() => void notify({ kind: 'warning', message: 'Another notice' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Clear all' }))
+}
+
+const succeed = () => scan.resolve(SCAN)
+const fail = () => scan.reject(new Error('source unavailable'))
+const refuseSignIn = () => scan.reject(new CloudSignInRequiredError('gw-a'))
+
+it.each([
+  ['its own button', 'result', dismiss, succeed],
+  ['its own button', 'error', dismiss, fail],
+  ['its own button', 'sign-in prompt', dismiss, refuseSignIn],
+  ['Clear all', 'result', clearAll, succeed]
+])('stays quiet once the user dismissed the progress with %s: no %s', async (_how, _outcome, close, finish) => {
+  const signInPrompt = vi.fn()
+  const unsubscribe = onCloudSignInRefused(signInPrompt)
+
+  await startScan()
+  close()
   await waitFor(() => expect($notifications.get()).toEqual([]))
   await act(async () => finish())
   unsubscribe()
 
   expect($notifications.get()).toEqual([])
   expect(signInPrompt).not.toHaveBeenCalled()
+})
+
+// Sending a message, opening a chat and similar actions call clearNotifications().
+it.each([
+  ['result', succeed, 'demo-skill: 2 findings'],
+  ['error', fail, 'source unavailable']
+])('keeps the progress when other toasts are cleared, then shows the %s, which clears', async (_name, finish, text) => {
+  await startScan()
+  act(() => clearNotifications())
+  // The store, not the screen: a removed toast stays on screen while it animates out.
+  expect($notifications.get()).toMatchObject([{ message: 'Scanning...' }])
+
+  await act(async () => finish())
+  expect(screen.queryByText('Scanning...')).toBeNull()
+  expect(screen.getByText(text)).toBeTruthy()
+
+  act(() => clearNotifications())
+  expect($notifications.get()).toEqual([])
+})
+
+it('swaps the progress for the sign-in prompt after other toasts are cleared', async () => {
+  const signInPrompt = vi.fn()
+  const unsubscribe = onCloudSignInRefused(signInPrompt)
+
+  await startScan()
+  act(() => clearNotifications())
+  expect($notifications.get()).toMatchObject([{ message: 'Scanning...' }])
+  await act(async () => refuseSignIn())
+  unsubscribe()
+
+  expect(signInPrompt).toHaveBeenCalledTimes(1)
+  expect($notifications.get()).toEqual([])
 })
 
 it.each([

@@ -445,6 +445,17 @@ def test_merged_formatted_heartbeat_origin_never_leaks_in_either_order():
     assert len(restored) == 1
     restored_quotes = _build_verbatim_user_section(restored)
     assert "human_followup" in restored_quotes and "job_marker" not in restored_quotes
+    # Store-read repair preserves all constituent boundaries even for three bare legacy rows.
+    bare_three = [
+        {"role": "user", "content": "[IMPORTANT: Background process p3 exited with code 0]"},
+        {"role": "user", "content": "Deploy staging"},
+        {"role": "user", "content": "Then run smoke tests"},
+    ]
+    repair_message_sequence(None, bare_three, store_read=True)
+    assert len(bare_three) == 1
+    bare_quotes = _build_verbatim_user_section(bare_three)
+    assert "Deploy staging" in bare_quotes and "Then run smoke tests" in bare_quotes
+    assert "Background process p3" not in bare_quotes
 
 
 def test_declared_user_presentation_preserves_runtime_lookalike_text():

@@ -381,6 +381,10 @@ export const arChat = {
       revertAll: 'التراجع عن الكل',
       revertConfirm: 'هل تريد تجاهل التغييرات على هذا الملف واستعادته إلى الحالة المُودعة؟ لا يمكن التراجع عن هذا.',
       revertAllConfirm: 'هل تريد تجاهل كل التغييرات واستعادة الملفات إلى الحالة المُودعة؟ لا يمكن التراجع عن هذا.',
+      revertAllCount: (count: number, newFolders: number) =>
+        `عدد التغييرات التي سيتم تجاهلها: ${count}${newFolders > 0 ? `، بما فيها مجلدات جديدة بكل محتوياتها: ${newFolders}` : ''}.`,
+      listTruncated: (shown: number, total: number) =>
+        `يتم عرض ${shown} من أصل ${total} من التغييرات. تشمل الإجراءات الجماعية والإيداع أيضًا التغييرات غير المعروضة.`,
       staged: 'مُدرَج',
       noChanges: 'لا توجد تغييرات',
       notRepo: 'ليس مستودع git',

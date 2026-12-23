@@ -2041,6 +2041,8 @@ export interface HermesReviewList {
   // The resolved base ref the scope diffed against (branch merge-base / turn
   // baseline), or null for the uncommitted scope.
   base: null | string
+  // Uncommitted changes in the repo when `files` is capped; absent when every change is listed.
+  total?: number
 }
 
 // The branch's PR (if any) as reported by `gh pr view`.

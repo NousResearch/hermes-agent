@@ -1113,6 +1113,7 @@ test('reviewList caps the file payload returned to the renderer', async () => {
   const result = await reviewList(dir, 'uncommitted', null, 'git')
 
   assert.equal(result.files.length, REVIEW_FILE_CAP)
+  assert.equal(result.total, REVIEW_FILE_CAP + 10)
 })
 
 const mockExecFile = vi.mocked(await import('node:child_process')).execFile

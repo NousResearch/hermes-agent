@@ -149,6 +149,17 @@ def test_stage_commit_roundtrip_clears_changes(client, repo):
 
 
 
+def test_review_lists_new_files_a_repo_config_hides_because_revert_all_deletes_them(client, repo):
+    subprocess.run(["git", "config", "status.showUntrackedFiles", "no"], cwd=repo, check=True)
+    (Path(repo) / "new-work.txt").write_text("work\n", encoding="utf-8")
+
+    listed = client.get("/api/git/review/list", params={"path": str(repo), "scope": "uncommitted"}).json()["files"]
+    client.post("/api/git/review/revert", json={"path": str(repo), "file": None}).raise_for_status()
+
+    assert not (Path(repo) / "new-work.txt").exists()
+    assert "new-work.txt" in [f["path"] for f in listed]
+
+
 def test_worktree_add_refuses_a_full_disk_with_507_until_told_to_ignore_it(client, repo):
     from hermes_constants import get_hermes_home
     # A margin no disk has: the real free space of the test disk is always short of it.

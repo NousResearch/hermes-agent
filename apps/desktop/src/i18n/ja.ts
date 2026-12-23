@@ -3140,6 +3140,10 @@ export const jaOverrides = {
       revertAll: 'すべて取り消し',
       revertConfirm: 'このファイルの変更を破棄してコミット済みの状態に戻しますか？この操作は元に戻せません。',
       revertAllConfirm: 'すべての変更を破棄してコミット済みの状態に戻しますか？この操作は元に戻せません。',
+      revertAllCount: (count: number, newFolders: number) =>
+        `破棄される変更: ${count} 件${newFolders > 0 ? `（新しいフォルダー ${newFolders} 件とその中身すべてを含む）` : ''}。`,
+      listTruncated: (shown: number, total: number) =>
+        `${total} 件中 ${shown} 件の変更を表示しています。一括操作とコミットは、表示されていない変更にも及びます。`,
       staged: 'ステージ済み',
       noChanges: '変更なし',
       notRepo: 'Git リポジトリではありません',

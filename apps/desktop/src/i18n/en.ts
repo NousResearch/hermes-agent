@@ -4048,6 +4048,10 @@ export const en: Translations = {
       revertAll: 'Revert all',
       revertConfirm: 'Discard changes to this file and restore it to the committed state? This cannot be undone.',
       revertAllConfirm: 'Discard every change and restore files to the committed state? This cannot be undone.',
+      revertAllCount: (count: number, newFolders: number) =>
+        `Discards ${count} change${count === 1 ? '' : 's'}${newFolders > 0 ? `, including ${newFolders} new folder${newFolders === 1 ? '' : 's'} and everything inside` : ''}.`,
+      listTruncated: (shown: number, total: number) =>
+        `Showing ${shown} of ${total} changes. Stage all, Revert all and Commit also reach the ones not shown.`,
       staged: 'Staged',
       noChanges: 'No changes',
       notRepo: 'Not a git repository',

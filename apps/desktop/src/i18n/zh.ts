@@ -3991,6 +3991,10 @@ export const zhOverrides = {
       revertAll: '全部还原',
       revertConfirm: '放弃对此文件的更改并将其恢复到已提交状态？此操作无法撤销。',
       revertAllConfirm: '放弃所有更改并将文件恢复到已提交状态？此操作无法撤销。',
+      revertAllCount: (count: number, newFolders: number) =>
+        `将放弃 ${count} 项更改${newFolders > 0 ? `，包括 ${newFolders} 个新文件夹及其全部内容` : ''}。`,
+      listTruncated: (shown: number, total: number) =>
+        `正在显示 ${total} 项更改中的 ${shown} 项。批量操作和提交也会涉及未显示的更改。`,
       staged: '已暂存',
       noChanges: '没有更改',
       notRepo: '不是 Git 仓库',

@@ -25,6 +25,7 @@ import {
   $reviewRevertTarget,
   $reviewScope,
   $reviewSelectedPath,
+  $reviewTotal,
   $reviewTreeMode,
   cancelRevert,
   clearReviewSelection,
@@ -67,7 +68,6 @@ export function ReviewPane() {
   const selectedPath = useStore($reviewSelectedPath)
   const diff = useStore($reviewDiff)
   const diffLoading = useStore($reviewDiffLoading)
-  const revertTarget = useStore($reviewRevertTarget)
   const treeMode = useStore($reviewTreeMode)
   const scope = useStore($reviewScope)
   // Stage / unstage / revert and the ship bar act on the working tree, so they
@@ -79,8 +79,6 @@ export function ReviewPane() {
   const hasFiles = files.length > 0
   // A repo (or a load that may reveal one) gets the header + scope chrome.
   const showChrome = loading || isRepo
-  // `{ path: null }` → revert all; `{ path: '…' }` → revert one file.
-  const revertingAll = revertTarget?.path == null
   // Delay the skeletons so fast loads (most project switches) just blank → content
   // instead of flashing a jarring loading state.
   const showTreeSkeleton = useDelayedTrue(loading && !hasFiles)
@@ -161,6 +159,7 @@ export function ReviewPane() {
         <>
           <ReviewPinnedChat />
           <ReviewScopeRow />
+          <ReviewTruncated />
         </>
       )}
 
@@ -236,31 +235,68 @@ export function ReviewPane() {
 
       <ReviewShipBar />
 
-      <ConfirmDialog
-        confirmLabel={revertingAll ? c.revertAll : c.revert}
-        description={
-          <>
-            {revertingAll ? c.revertAllConfirm : c.revertConfirm}
-            {!revertingAll && revertTarget?.path && (
-              <span
-                className="mt-2 block truncate font-mono text-[0.7rem] text-(--ui-text-secondary)"
-                title={displayPath(revertTarget.path)}
-              >
-                {displayPath(revertTarget.path)}
-              </span>
-            )}
-          </>
-        }
-        destructive
-        // confirmRevert closes the dialog itself, then reverts in the
-        // background — so the failure lands in a toast, not inline.
-        dismissOnConfirm
-        onClose={cancelRevert}
-        onConfirm={() => confirmRevert().catch(err => void notifyError(err, c.revert))}
-        open={revertTarget !== undefined}
-        title={revertingAll ? c.revertAll : c.revert}
-      />
+      <ReviewRevertDialog />
     </aside>
+  )
+}
+
+/** Says so when the list stops at the backend's cap: the bulk actions reach the rest too. */
+function ReviewTruncated() {
+  const { t } = useI18n()
+  const shown = useStore($reviewFiles).length
+  const total = useStore($reviewTotal)
+  const scope = useStore($reviewScope)
+
+  if (scope !== 'uncommitted' || shown === 0 || total <= shown) {
+    return null
+  }
+
+  return (
+    <div className="px-3 pb-1.5 text-[0.7rem] text-(--ui-text-secondary)" data-slot="review-truncated">
+      {t.statusStack.coding.listTruncated(shown, total)}
+    </div>
+  )
+}
+
+function ReviewRevertDialog() {
+  const { t } = useI18n()
+  const c = t.statusStack.coding
+  const files = useStore($reviewFiles)
+  const total = Math.max(useStore($reviewTotal), files.length)
+  const revertTarget = useStore($reviewRevertTarget)
+  // `{ path: null }` → revert all; `{ path: '…' }` → revert one file.
+  const revertingAll = revertTarget?.path == null
+  // git reports a wholly new folder as one row, with a trailing slash.
+  const newFolders = files.filter(file => file.path.endsWith('/')).length
+
+  return (
+    <ConfirmDialog
+      confirmLabel={revertingAll ? c.revertAll : c.revert}
+      description={
+        <>
+          {revertingAll ? c.revertAllConfirm : c.revertConfirm}
+          {revertingAll && (
+            <span className="mt-2 block text-(--ui-text-secondary)">{c.revertAllCount(total, newFolders)}</span>
+          )}
+          {!revertingAll && revertTarget?.path && (
+            <span
+              className="mt-2 block truncate font-mono text-[0.7rem] text-(--ui-text-secondary)"
+              title={displayPath(revertTarget.path)}
+            >
+              {displayPath(revertTarget.path)}
+            </span>
+          )}
+        </>
+      }
+      destructive
+      // confirmRevert closes the dialog itself, then reverts in the
+      // background — so the failure lands in a toast, not inline.
+      dismissOnConfirm
+      onClose={cancelRevert}
+      onConfirm={() => confirmRevert().catch(err => void notifyError(err, c.revert))}
+      open={revertTarget !== undefined}
+      title={revertingAll ? c.revertAll : c.revert}
+    />
   )
 }
 

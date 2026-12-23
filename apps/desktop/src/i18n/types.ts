@@ -3501,6 +3501,8 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       revertAll: string
       revertConfirm: string
       revertAllConfirm: string
+      revertAllCount: (count: number, newFolders: number) => string
+      listTruncated: (shown: number, total: number) => string
       staged: string
       noChanges: string
       notRepo: string

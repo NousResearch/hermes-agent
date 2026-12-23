@@ -15,7 +15,8 @@ import {
   $reviewOpen,
   $reviewScope,
   $reviewScopeTarget,
-  $reviewSelectedPath
+  $reviewSelectedPath,
+  $reviewTotal
 } from '@/store/review'
 import { $cronSessions, $selectedStoredSessionId, $sessions } from '@/store/session'
 
@@ -70,6 +71,21 @@ describe('ReviewPane header gating', () => {
 
     expect((screen.getByLabelText('Stage all') as HTMLButtonElement).disabled).toBe(true)
     expect((screen.getByLabelText('Revert all') as HTMLButtonElement).disabled).toBe(true)
+  })
+
+  it('says how much Revert all discards, and when the list is not every change', () => {
+    $reviewFiles.set([file('a.ts'), { ...file('env/'), status: '?' }])
+    $reviewTotal.set(2011)
+    renderPane()
+
+    expect(screen.getByText(/Showing 2 of 2011 changes/)).toBeTruthy()
+
+    fireEvent.click(screen.getByLabelText('Revert all'))
+
+    expect(screen.getByText('Discards 2011 changes, including 1 new folder and everything inside.')).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    $reviewTotal.set(0)
   })
 
   it('renders the three scope tabs and switches scope on selection', () => {

@@ -117,6 +117,9 @@ function recordTurnBase(cwd: string, sha: string): void {
 }
 
 export const $reviewFiles = atom<HermesReviewFile[]>([])
+// Every change behind the list, including rows past the backend's cap: what Stage all, Revert all
+// and Commit act on. Read it only next to a non-empty $reviewFiles.
+export const $reviewTotal = atom(0)
 export const $reviewLoading = atom(false)
 // False when the active session isn't in a local git repo (detached/fresh chat,
 // remote backend). Lets the pane say "not a repo" instead of stranding on a
@@ -253,6 +256,7 @@ export async function refreshReview(): Promise<boolean> {
     // committed without the user ever seeing it.
     const { files } = result
 
+    $reviewTotal.set(result.total ?? files.length)
     $reviewFiles.set(files)
 
     // Drop the selection if the file is gone (staged away, reverted) so the diff

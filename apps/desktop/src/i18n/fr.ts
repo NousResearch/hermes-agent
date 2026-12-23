@@ -4560,6 +4560,8 @@ export const frOverrides = {
       revertAll: 'Tout rétablir',
       revertConfirm:
         "Abandonner les modifications de ce fichier et le rétablir à l'état validé ? Cela ne peut pas être annulé.",
+      revertFolderConfirm:
+        'Tout ce dossier est nouveau. Le supprimer avec tout son contenu ? Cela ne peut pas être annulé.',
       revertAllConfirm:
         "Abandonner toutes les modifications et rétablir les fichiers à l'état validé ? Cela ne peut pas être annulé.",
       revertAllCount: (count: number, newFolders: number) =>

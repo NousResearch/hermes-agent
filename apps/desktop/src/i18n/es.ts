@@ -4543,6 +4543,8 @@ export const esOverrides = {
       revertAll: 'Revertir todo',
       revertConfirm:
         '¿Descartar los cambios en este archivo y restaurarlo al estado comprometido? Esto no se puede deshacer.',
+      revertFolderConfirm:
+        'Toda esta carpeta es nueva. ¿Eliminarla con todo su contenido? Esto no se puede deshacer.',
       revertAllConfirm:
         '¿Descartar todos los cambios y restaurar archivos al estado comprometido? Esto no se puede deshacer.',
       revertAllCount: (count: number, newFolders: number) =>

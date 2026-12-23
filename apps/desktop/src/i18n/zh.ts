@@ -3990,6 +3990,7 @@ export const zhOverrides = {
       revert: '还原',
       revertAll: '全部还原',
       revertConfirm: '放弃对此文件的更改并将其恢复到已提交状态？此操作无法撤销。',
+      revertFolderConfirm: '整个文件夹都是新建的。要删除它及其全部内容吗？此操作无法撤销。',
       revertAllConfirm: '放弃所有更改并将文件恢复到已提交状态？此操作无法撤销。',
       revertAllCount: (count: number, newFolders: number) =>
         `将放弃 ${count} 项更改${newFolders > 0 ? `，包括 ${newFolders} 个新文件夹及其全部内容` : ''}。`,

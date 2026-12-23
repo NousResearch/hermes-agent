@@ -21,6 +21,7 @@ import {
   $reviewFiles,
   $reviewIsRepo,
   $reviewLoading,
+  $reviewNewFolders,
   $reviewPinnedChatId,
   $reviewRevertTarget,
   $reviewScope,
@@ -261,20 +262,20 @@ function ReviewTruncated() {
 function ReviewRevertDialog() {
   const { t } = useI18n()
   const c = t.statusStack.coding
-  const files = useStore($reviewFiles)
-  const total = Math.max(useStore($reviewTotal), files.length)
+  const total = useStore($reviewTotal)
+  const newFolders = useStore($reviewNewFolders)
   const revertTarget = useStore($reviewRevertTarget)
   // `{ path: null }` → revert all; `{ path: '…' }` → revert one file.
   const revertingAll = revertTarget?.path == null
   // git reports a wholly new folder as one row, with a trailing slash.
-  const newFolders = files.filter(file => file.path.endsWith('/')).length
+  const revertOneConfirm = revertTarget?.path?.endsWith('/') ? c.revertFolderConfirm : c.revertConfirm
 
   return (
     <ConfirmDialog
       confirmLabel={revertingAll ? c.revertAll : c.revert}
       description={
         <>
-          {revertingAll ? c.revertAllConfirm : c.revertConfirm}
+          {revertingAll ? c.revertAllConfirm : revertOneConfirm}
           {revertingAll && (
             <span className="mt-2 block text-(--ui-text-secondary)">{c.revertAllCount(total, newFolders)}</span>
           )}

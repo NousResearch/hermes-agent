@@ -2043,6 +2043,8 @@ export interface HermesReviewList {
   base: null | string
   // Uncommitted changes in the repo when `files` is capped; absent when every change is listed.
   total?: number
+  // How many of those changes are wholly new folders, each reported as one row ending in `/`.
+  newFolders?: number
 }
 
 // The branch's PR (if any) as reported by `gh pr view`.

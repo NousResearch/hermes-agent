@@ -240,6 +240,65 @@ const normalizedPartText = (part: ChatMessagePart): string => {
   return text
 }
 
+const isAsciiSpace = (code: number) => code === 32 || (code >= 9 && code <= 13)
+
+const firstNonSpaceCode = (text: string): number => {
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i)
+    if (!isAsciiSpace(code)) {
+      return code
+    }
+  }
+  return -1
+}
+
+const lastNonSpaceCode = (text: string): number => {
+  for (let i = text.length - 1; i >= 0; i -= 1) {
+    const code = text.charCodeAt(i)
+    if (!isAsciiSpace(code)) {
+      return code
+    }
+  }
+  return -1
+}
+
+// Reject most mismatched text/reasoning pairs in O(1) before running the full
+// `\s+` regex collapse and allocating normalized strings.
+const sameTrimmedEdges = (a: string, b: string): boolean => {
+  const la = lastNonSpaceCode(a)
+  const lb = lastNonSpaceCode(b)
+  if (la !== lb && la < 128 && lb < 128) {
+    return false
+  }
+  const fa = firstNonSpaceCode(a)
+  const fb = firstNonSpaceCode(b)
+  return !(fa !== fb && fa < 128 && fb < 128)
+}
+
+const partTimingCanImprove = (
+  storedParts: readonly ChatMessagePart[],
+  localParts: readonly ChatMessagePart[],
+  kind: 'reasoning' | 'text'
+): boolean => {
+  for (const stored of storedParts) {
+    if (stored.type !== kind) {
+      continue
+    }
+    for (const local of localParts) {
+      if (local.type !== kind) {
+        continue
+      }
+      if (
+        latestBoundary(stored.completedAt, local.completedAt) !== stored.completedAt ||
+        earliestBoundary(stored.timestamp, local.timestamp) !== stored.timestamp
+      ) {
+        return true
+      }
+    }
+  }
+  return false
+}
+
 const timelinePartMatch = (stored: ChatMessagePart, local: ChatMessagePart) => {
   if (stored.type !== local.type) {
     return false
@@ -256,6 +315,10 @@ const timelinePartMatch = (stored: ChatMessagePart, local: ChatMessagePart) => {
       return true
     }
 
+    if (!sameTrimmedEdges(stored.text, local.text)) {
+      return false
+    }
+
     return normalizedPartText(stored) === normalizedPartText(local)
   }
 
@@ -269,6 +332,26 @@ const timelinePartMatch = (stored: ChatMessagePart, local: ChatMessagePart) => {
 // Both levels are weak: a streamed tail's view row is the previous snapshot,
 // so a strong reference to it would chain every snapshot of the reply.
 const timelineMergeByStored = new WeakMap<ChatMessage, WeakMap<ChatMessage, ChatMessage>>()
+
+function createTimingImproveChecker(
+  storedParts: readonly ChatMessagePart[],
+  localParts: readonly ChatMessagePart[]
+): (part: ChatMessagePart) => boolean {
+  let textCanImprove: boolean | undefined
+  let reasoningCanImprove: boolean | undefined
+
+  return part => {
+    if (part.type === 'text') {
+      return (textCanImprove ??= partTimingCanImprove(storedParts, localParts, 'text'))
+    }
+
+    if (part.type === 'reasoning') {
+      return (reasoningCanImprove ??= partTimingCanImprove(storedParts, localParts, 'reasoning'))
+    }
+
+    return true
+  }
+}
 
 /** Keep richer live timing when durable hydration has only one timestamp per
  *  row, returning the incoming object for every row the merge leaves alone. */
@@ -318,9 +401,18 @@ export function reconcileLocalAssistantTimeline(
     const unusedLocalParts = new Set(local.parts.map((_, index) => index))
     let parts: ChatMessagePart[] | null = null
     let sameOccurrence: boolean | undefined
+    const canImproveTiming = createTimingImproveChecker(message.parts, local.parts)
 
     for (let partIndex = 0; partIndex < message.parts.length; partIndex += 1) {
       const part = message.parts[partIndex]
+
+      // Text/reasoning parts only receive timing stamps from `local`. When no
+      // local part of the same kind can improve any stored part's timing (the
+      // steady state on every live streaming delta), skip the regex-backed text
+      // comparison against the growing tail.
+      if (!canImproveTiming(part)) {
+        continue
+      }
 
       const localIndex = local.parts.findIndex(
         (candidate, index) => unusedLocalParts.has(index) && timelinePartMatch(part, candidate)

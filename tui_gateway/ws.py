@@ -80,7 +80,66 @@ def _sanitize_ws_text(text: str) -> str:
 
     See #97288.
     """
-    return _sanitize_surrogates(text) if text else text
+    if not text or text.isascii():
+        return text
+    try:
+        text.encode("utf-8")
+        return text
+    except UnicodeEncodeError:
+        return _sanitize_surrogates(text)
+
+
+_WS_OFFLOAD_LIST_KEYS = ("messages", "display_messages", "events", "entries")
+_WS_OFFLOAD_LIST_LEN = 64
+_WS_PACK_CHUNK_LEN = 64
+_WS_PACK_SENTINEL_PREFIX = "__HERMES_WS_PACK_SLOT_"
+
+
+def _large_list_keys(obj: Any) -> list[str]:
+    if not isinstance(obj, dict):
+        return []
+    result = obj.get("result")
+    if not isinstance(result, dict):
+        return []
+    return [
+        key for key in _WS_OFFLOAD_LIST_KEYS
+        if isinstance(val := result.get(key), list) and len(val) >= _WS_OFFLOAD_LIST_LEN
+    ]
+
+
+def _pack_ws_frame(obj: dict, peer: str) -> str:
+    """Serialize and UTF-8-sanitize a JSON-RPC frame, chunking large list fields to yield the GIL.
+
+    Output is byte-identical to ``_sanitize_ws_text(serialize_frame(obj, peer, _log))``; on any
+    sentinel collision or serialization error, falls back to ``serialize_frame`` so the #92506
+    JSON-RPC error frame behavior is preserved.
+    """
+    keys = _large_list_keys(obj)
+    if keys:
+        result = obj["result"]
+        shell_result = dict(result)
+        sentinels = {key: f"{_WS_PACK_SENTINEL_PREFIX}{key}__" for key in keys}
+        shell_result.update(sentinels)
+        try:
+            outer = json.dumps({**obj, "result": shell_result}, ensure_ascii=False)
+            markers = {key: json.dumps(sent) for key, sent in sentinels.items()}
+            if all(outer.count(marker) == 1 for marker in markers.values()):
+                out = _sanitize_ws_text(outer)
+                for key in keys:
+                    items = result[key]
+                    parts = ["["]
+                    for idx in range(0, len(items), _WS_PACK_CHUNK_LEN):
+                        chunk = json.dumps(items[idx:idx + _WS_PACK_CHUNK_LEN], ensure_ascii=False)[1:-1]
+                        if idx:
+                            parts.append(", ")
+                        parts.append(_sanitize_ws_text(chunk))
+                        time.sleep(0)  # release the GIL between slices so the event loop keeps running
+                    parts.append("]")
+                    out = out.replace(markers[key], "".join(parts), 1)
+                return out
+        except (TypeError, ValueError):
+            pass
+    return _sanitize_ws_text(serialize_frame(obj, peer, _log))
 
 
 # Max seconds a pool-dispatched handler blocks waiting for the loop to flush a WS frame before we
@@ -317,13 +376,33 @@ class WSTransport:
 
     async def write_async(self, obj: dict) -> bool:
         """Send from the owning loop; awaits until the frame is on the wire. Buffered tokens are flushed
-        ahead of it in the SAME batch so nothing slips between."""
+        ahead of it in the SAME batch so nothing slips between. Large list-bearing frames (such as
+        ``session.resume`` with full history) are serialized and sanitized in a worker thread while
+        holding ``_send_lock`` in FIFO order so later frames on this socket cannot overtake them."""
         if self._closed:
             return False
+        if not _large_list_keys(obj):
+            line = serialize_frame(obj, self._peer, _log)
+            with self._token_lock:
+                batch, self._pending_tokens = self._pending_tokens, []
+                batch.append(line)
+            await self._safe_send_many(batch)
+            return not self._closed
+        # Drain tokens emitted before this reply synchronously (before any await) and claim the
+        # FIFO _send_lock slot before hopping off-loop so later frames wait behind this frame.
         with self._token_lock:
-            batch, self._pending_tokens = self._pending_tokens, []
-            batch.append(serialize_frame(obj, self._peer, _log))
-        await self._safe_send_many(batch)
+            prefix, self._pending_tokens = self._pending_tokens, []
+        async with self._send_lock:
+            if self._closed:
+                return False
+            if prefix:
+                await self._send_lines_locked(prefix)
+                if self._closed:
+                    return False
+            line = await asyncio.to_thread(_pack_ws_frame, obj, self._peer)
+            if self._closed:
+                return False
+            await self._send_lines_locked([line], sanitized=True)
         return not self._closed
 
     async def write_many_async(self, frames: list[dict]) -> bool:
@@ -349,35 +428,39 @@ class WSTransport:
                               unguarded_prefix: int = 0) -> None:
         """Send one indivisible batch of pre-serialized frames in wire order."""
         async with self._send_lock:
+            await self._send_lines_locked(lines, is_current=is_current, unguarded_prefix=unguarded_prefix)
+
+    async def _send_lines_locked(self, lines: list[str], *, is_current: Callable[[], bool] | None = None,
+                                 unguarded_prefix: int = 0, sanitized: bool = False) -> None:
+        if self._closed:
+            return
+        for index, line in enumerate(lines):
             if self._closed:
                 return
-            for index, line in enumerate(lines):
-                if self._closed:
-                    return
-                if is_current is not None and index >= unguarded_prefix and not is_current():
-                    return
-                payload = _sanitize_ws_text(line)
-                try:
-                    await asyncio.wait_for(self._ws.send_text(payload), timeout=_WS_SEND_DEADLINE_S)
-                except TimeoutError:
-                    # The loop is responsive (the timer fired) but the socket never drained: unlike the
-                    # loop-stall wait in write(), this is a dead peer. Latch under the writer lock so queued
-                    # batches bail, and close the socket so handle_ws's read loop ends and its teardown
-                    # (session detach/reap, client reconnect) runs. See #106369.
-                    self._closed = True
-                    _log.warning("ws send deadline exceeded (socket stalled, loop responsive) peer=%s deadline=%ss — closing",
-                                 self._peer, _WS_SEND_DEADLINE_S)
-                    self._loop.create_task(self._close_socket(1011, "send deadline"))
-                    return
-                except UnicodeEncodeError as exc:
-                    # A single illegal UTF-8 frame (lone surrogate) must not tear down the socket.
-                    _log.warning("ws send skipped invalid utf-8 frame peer=%s error=%s", self._peer, exc)
-                    continue
-                except Exception as exc:
-                    # Latch while holding the writer lock so queued batches observe the failure first.
-                    self._closed = True
-                    _log.warning("ws send failed peer=%s error_type=%s error=%s", self._peer, type(exc).__name__, exc)
-                    return
+            if is_current is not None and index >= unguarded_prefix and not is_current():
+                return
+            payload = line if sanitized else _sanitize_ws_text(line)
+            try:
+                await asyncio.wait_for(self._ws.send_text(payload), timeout=_WS_SEND_DEADLINE_S)
+            except TimeoutError:
+                # The loop is responsive (the timer fired) but the socket never drained: unlike the
+                # loop-stall wait in write(), this is a dead peer. Latch under the writer lock so queued
+                # batches bail, and close the socket so handle_ws's read loop ends and its teardown
+                # (session detach/reap, client reconnect) runs. See #106369.
+                self._closed = True
+                _log.warning("ws send deadline exceeded (socket stalled, loop responsive) peer=%s deadline=%ss — closing",
+                             self._peer, _WS_SEND_DEADLINE_S)
+                self._loop.create_task(self._close_socket(1011, "send deadline"))
+                return
+            except UnicodeEncodeError as exc:
+                # A single illegal UTF-8 frame (lone surrogate) must not tear down the socket.
+                _log.warning("ws send skipped invalid utf-8 frame peer=%s error=%s", self._peer, exc)
+                continue
+            except Exception as exc:  # health: allow BLE001 -- moved from _safe_send_many: latch _closed on send error
+                # Latch while holding the writer lock so queued batches observe the failure first.
+                self._closed = True
+                _log.warning("ws send failed peer=%s error_type=%s error=%s", self._peer, type(exc).__name__, exc)
+                return
 
     def close(self) -> None:  # loop thread (handle_ws finally), so the TimerHandle is safe
         self._closed = True

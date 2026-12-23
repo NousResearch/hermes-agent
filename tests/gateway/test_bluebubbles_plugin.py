@@ -849,11 +849,9 @@ class TestBlueBubblesAttachmentAuthorization:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("version, host, survives", [
-    ("1.9.12", "127.0.0.1", True), ("1.9.12", "192.168.1.20", True),
-    ("1.9.9", "127.0.0.1", False), ("1.9.12", "8.8.8.8", False)])
+@pytest.mark.parametrize("host, survives", [("127.0.0.1", True), ("192.168.1.20", True), ("8.8.8.8", False)])
 async def test_restart_keeps_a_local_webhook_the_server_would_refuse_to_recreate(
-        monkeypatch, caplog, version, host, survives):
+        monkeypatch, caplog, host, survives):
     """BlueBubbles 1.9.10+ answers 400 to a local callback, so deleting ours on shutdown ended inbound for good."""
     adapter = _make_adapter(monkeypatch, webhook_host=host)
     rows = [{"id": 1, "url": adapter._webhook_register_url}]
@@ -861,7 +859,7 @@ async def test_restart_keeps_a_local_webhook_the_server_would_refuse_to_recreate
     def server(request):
         path = request.url.path
         if path == "/api/v1/server/info":
-            return httpx.Response(200, json={"data": {"server_version": version}})
+            return httpx.Response(200, json={"data": {}})
         if request.method == "DELETE":
             rows.clear()
         elif request.method == "POST" and path == "/api/v1/webhook":
@@ -887,11 +885,11 @@ async def test_restart_keeps_a_local_webhook_the_server_would_refuse_to_recreate
 async def test_moving_to_a_tunnel_replaces_the_kept_local_webhook(monkeypatch, status):
     """BlueBubbles posts to every row: the kept local one goes once the tunnel is registered, and only then."""
     adapter = _make_adapter(monkeypatch, webhook_url="https://hermes.example.com/bb")
-    adapter._keep_local_webhook = True
     token = adapter._webhook_secret
     listed = [{"id": 1, "url": f"http://localhost:8645/bluebubbles-webhook?password={token}"},
               {"id": 2, "url": f"http://localhost:8645/p/work/bluebubbles-webhook?password={token}"},  # another agent
-              {"id": 3, "url": "http://localhost:8645/bluebubbles-webhook?password=other"}]
+              {"id": 3, "url": f"http://192.168.1.9:8645/bluebubbles-webhook?password={token}"},  # another machine
+              {"id": 4, "url": "http://[broken"}]
     deleted = []
 
     def server(request):

@@ -78,6 +78,7 @@ class SessionLiveInfo(OpenModel):
 
     model: str = ""
     provider: str = ""
+    model_follows_default: bool | None = None
     reasoning_effort: str = ""
     # The level the route's entry clamp actually sends for ``reasoning_effort`` ("" when unset/none;
     # equal when verbatim). Lets clients label a clamped Hermes step ("ultra sends max on this route").

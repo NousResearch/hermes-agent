@@ -408,7 +408,7 @@ export const arChrome = {
       search: 'البحث عن نموذج...',
       noModels: 'لا توجد نماذج',
       editModels: 'تحرير النماذج',
-      followDefault: 'استخدام الافتراضي من الإعدادات',
+      useDefault: (model: string) => (model ? `استخدام الافتراضي (${model})` : 'استخدام الافتراضي'),
       refreshModels: 'تحديث النماذج',
       favorites: 'المفضلة',
       addFavorite: 'إضافة إلى المفضلة',

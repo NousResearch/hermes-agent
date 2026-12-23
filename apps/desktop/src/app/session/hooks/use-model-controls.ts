@@ -1,4 +1,4 @@
-import type { ModelOptionsResult } from '@hermes/shared'
+import { LOCAL_CONNECTION_ID, type ModelOptionsResult } from '@hermes/shared'
 import { type QueryClient } from '@tanstack/react-query'
 import { useCallback, useRef } from 'react'
 
@@ -20,13 +20,16 @@ import {
 import { notifyModelSwitchError } from '@/lib/model-switch-error'
 import { isTimeoutError } from '@/lib/with-timeout'
 import { noteQueuedLaunchPick } from '@/store/composer-queued-pick'
+import { clearDraftOptionEdits } from '@/store/draft-option-edits'
+import { activeGatewayConnectionId } from '@/store/gateway'
 import { notify } from '@/store/notifications'
-import { $activeGatewayProfile } from '@/store/profile'
+import { $activeGatewayProfile, normalizeProfileKey } from '@/store/profile'
 import {
   $activeSessionId,
   $currentModel,
   $currentProvider,
   $currentReasoningEffortWire,
+  $defaultReasoningEffort,
   getComposerModelSelection,
   getComposerSelectionGeneration,
   getComposerSelectionScope,
@@ -43,7 +46,8 @@ import {
   setCurrentReasoningEffortWire,
   setCurrentServiceTier
 } from '@/store/session'
-import { $sessionStates, sessionTileDelegate } from '@/store/session-states'
+import { isSessionOwnerRoute, type SessionOwnerScope } from '@/store/session-request-router'
+import { $sessionStates, runtimeSessionOwner, sessionTileDelegate } from '@/store/session-states'
 
 import {
   type AuthoritativeModelState,
@@ -67,6 +71,7 @@ interface ModelControlsOptions {
   setupProfile?: string
   cacheProfile?: string
   queryClient: QueryClient
+  refreshHermesConfig?: (force?: boolean) => Promise<void>
   requestGateway: <T = unknown>(method: string, params?: Record<string, unknown>) => Promise<T>
 }
 
@@ -137,6 +142,7 @@ function paintLiveSessionState(
   liveSessionId: null | string,
   next: {
     model: string
+    modelFollowsDefault?: boolean
     policy?: AuthoritativePolicySnapshot
     provider: string
     reasoningEffortWire?: string
@@ -149,6 +155,8 @@ function paintLiveSessionState(
 
   sessionTileDelegate()?.updateSession(liveSessionId, state => {
     const routeChanged = state.model !== next.model || state.provider !== next.provider
+    const followsChanged =
+      next.modelFollowsDefault !== undefined && Boolean(state.modelFollowsDefault) !== next.modelFollowsDefault
 
     const wire =
       next.policy?.reasoningEffortWire ?? next.reasoningEffortWire ?? (routeChanged ? '' : state.reasoningEffortWire)
@@ -158,6 +166,7 @@ function paintLiveSessionState(
 
     if (
       !routeChanged &&
+      !followsChanged &&
       state.reasoningEffortWire === wire &&
       state.revision === revision &&
       state.modelRevision === modelRevision &&
@@ -169,6 +178,7 @@ function paintLiveSessionState(
     return {
       ...state,
       model: next.model,
+      ...(next.modelFollowsDefault !== undefined ? { modelFollowsDefault: next.modelFollowsDefault } : {}),
       provider: next.provider,
       reasoningEffortWire: wire,
       ...livePolicyPatch(next.policy),
@@ -260,11 +270,72 @@ function shouldDiscardModelRefresh(opts: {
   )
 }
 
+function readCachedDefaultRoute(
+  queryClient: QueryClient,
+  profile: string,
+  sessionId: string,
+  ownerConnectionId: string | undefined,
+  fallback: { model: string; provider: string }
+): { model: string; provider: string } {
+  const sessionCatalog = queryClient.getQueryData<ModelOptionsResult>(
+    modelOptionsQueryKey(profile, sessionId, ownerConnectionId)
+  )
+  const globalCatalog = queryClient.getQueryData<ModelOptionsResult>(
+    modelOptionsQueryKey(profile, null, ownerConnectionId)
+  )
+
+  return {
+    model: sessionCatalog?.default_model || globalCatalog?.default_model || globalCatalog?.model || fallback.model,
+    provider:
+      sessionCatalog?.default_provider || globalCatalog?.default_provider || globalCatalog?.provider || fallback.provider
+  }
+}
+
+function paintDefaultFollowRoute(
+  liveSessionId: string,
+  touchesPrimary: boolean,
+  route: { model: string; modelFollowsDefault?: boolean; provider: string; revision?: number }
+): void {
+  paintLiveSessionState(liveSessionId, route)
+
+  if (touchesPrimary && $activeSessionId.get() === liveSessionId) {
+    setCurrentModelTransient(route.model)
+    setCurrentProviderTransient(route.provider)
+  }
+}
+
+function sessionBelongsToSavedProfile(
+  owner: SessionOwnerScope,
+  profile: string,
+  connectionId: string | undefined
+): boolean {
+  if (!owner) {
+    return true
+  }
+
+  const savedProfile = normalizeProfileKey(profile)
+  const savedConn = (connectionId || activeGatewayConnectionId() || LOCAL_CONNECTION_ID).trim()
+
+  if (typeof owner === 'string') {
+    return savedConn === LOCAL_CONNECTION_ID && normalizeProfileKey(owner) === savedProfile
+  }
+
+  if (isSessionOwnerRoute(owner)) {
+    const ownerConn = owner.connectionId.trim() || LOCAL_CONNECTION_ID
+    const ownerTarget = normalizeProfileKey(owner.targetProfile ?? owner.profile)
+
+    return ownerConn === savedConn && (ownerTarget === savedProfile || normalizeProfileKey(owner.profile) === savedProfile)
+  }
+
+  return true
+}
+
 export function useModelControls({
   cacheOwnerConnectionId,
   cacheProfile,
   setupProfile,
   queryClient,
+  refreshHermesConfig,
   requestGateway
 }: ModelControlsOptions) {
   const { t } = useI18n()
@@ -307,14 +378,13 @@ export function useModelControls({
     [cacheOwnerConnectionId, cacheProfile, queryClient]
   )
 
-  // Settings → Model writes the profile default, which the backend applies to
-  // new sessions only. Keep a live session's renderer state and session-scoped
-  // model-options cache authoritative instead of briefly painting the saved
-  // default as if the active agent had switched. Marking the composer as
-  // default-derived still lets the next fresh draft reseed from profile config.
+  // Settings → Model writes the profile default. Sessions following the default
+  // adopt the new route immediately; pinned sessions keep their own model while
+  // their picker's "Use default (<model>)" label refreshes to the new default.
   const applySavedMainModel = useCallback(
     (provider: string, model: string) => {
       const liveSessionId = $activeSessionId.get()
+      const profile = cacheProfile || $activeGatewayProfile.get()
 
       setCurrentModelSource('default')
 
@@ -323,11 +393,42 @@ export function useModelControls({
         setCurrentModel(model)
       }
 
-      // A null session id is the profile-global model-options key. Never patch
-      // the live session key here: only config.set --session may change it.
-      updateModelOptionsCache(null, provider, model, false)
+      updateModelOptionsCache(null, provider, model, false, profile)
+      queryClient.setQueryData<ModelOptionsResult>(
+        modelOptionsQueryKey(profile, null, cacheOwnerConnectionId),
+        prev =>
+          prev && ('default_model' in prev || 'default_provider' in prev)
+            ? { ...prev, default_model: model, default_provider: provider }
+            : prev
+      )
+
+      const states = $sessionStates.get()
+
+      for (const [sid, state] of Object.entries(states)) {
+        if (!sessionBelongsToSavedProfile(state.owner ?? runtimeSessionOwner(sid), profile, cacheOwnerConnectionId)) {
+          continue
+        }
+
+        const key = modelOptionsQueryKey(profile, sid, cacheOwnerConnectionId)
+
+        queryClient.setQueryData<ModelOptionsResult>(key, prev =>
+          prev
+            ? {
+                ...prev,
+                ...(state.modelFollowsDefault ? { model, provider } : {}),
+                default_model: model,
+                default_provider: provider
+              }
+            : prev
+        )
+
+        if (state.modelFollowsDefault) {
+          paintDefaultFollowRoute(sid, sid === liveSessionId, { model, provider, modelFollowsDefault: true })
+          void queryClient.invalidateQueries({ exact: true, queryKey: key })
+        }
+      }
     },
-    [updateModelOptionsCache]
+    [cacheOwnerConnectionId, cacheProfile, queryClient, updateModelOptionsCache]
   )
 
   // Seed the composer's model state from the profile default. `force` reseeds
@@ -428,12 +529,98 @@ export function useModelControls({
     [cacheOwnerConnectionId, cacheProfile, queryClient, requestGateway]
   )
 
-  // Drop a sticky composer pick so new chats follow Settings → Model again,
-  // without making the user re-apply the default they already have (#107410).
-  const followDefaultModel = useCallback(() => {
-    setCurrentModelSource('default')
-    void refreshCurrentModel()
-  }, [refreshCurrentModel])
+  // Return a draft OR an open chat to following Settings → Model.
+  // On a draft this drops the sticky manual pin so the next session.create
+  // follows the profile default; on an open chat it sends `/model reset` so
+  // the session stops pinning a model and follows future default edits too.
+  const followDefaultModel = useCallback(
+    async (sessionId?: null | string): Promise<boolean> => {
+      const primaryRuntimeId = $activeSessionId.get()
+      const liveSessionId = sessionId !== undefined ? (sessionId ?? null) : primaryRuntimeId
+      const touchesPrimary = !liveSessionId || liveSessionId === primaryRuntimeId
+
+      if (touchesPrimary) {
+        setCurrentModelSource('default')
+      }
+
+      if (!liveSessionId) {
+        clearDraftOptionEdits()
+        setCurrentReasoningEffort($defaultReasoningEffort.get())
+        setCurrentFastMode(false)
+        setCurrentServiceTier('')
+        await Promise.all([refreshCurrentModel(), refreshHermesConfig?.()])
+
+        return true
+      }
+
+      const liveGatewayProfile = cacheProfile || $activeGatewayProfile.get()
+      const owner = modelSetupOwner(cacheOwnerConnectionId, liveGatewayProfile, setupProfile)
+      const prevState = $sessionStates.get()[liveSessionId]
+      const prev = {
+        follows: Boolean(prevState?.modelFollowsDefault),
+        model: prevState?.model ?? (touchesPrimary ? $currentModel.get() : ''),
+        provider: prevState?.provider ?? (touchesPrimary ? $currentProvider.get() : '')
+      }
+      const target = readCachedDefaultRoute(queryClient, liveGatewayProfile, liveSessionId, cacheOwnerConnectionId, prev)
+
+      if (target.model) {
+        paintDefaultFollowRoute(liveSessionId, touchesPrimary, { ...target, modelFollowsDefault: true })
+      }
+
+      try {
+        const result = await requestGateway<ModelSwitchResponse>('config.set', {
+          session_id: liveSessionId,
+          key: 'model',
+          value: 'reset'
+        })
+        const nextModel = result?.model || target.model || prev.model
+        const nextProvider = result?.provider || target.provider || prev.provider
+        const revision = !result?.deferred && typeof result?.revision === 'number' ? result.revision : undefined
+
+        paintDefaultFollowRoute(liveSessionId, touchesPrimary, {
+          model: nextModel,
+          modelFollowsDefault: true,
+          provider: nextProvider,
+          revision
+        })
+
+        if (result?.deferred) {
+          notify({
+            id: `model-pick-deferred-${liveSessionId}`,
+            kind: 'info',
+            message: t.shell.modelMenu.pickDeferred(nextModel)
+          })
+        } else {
+          const catalogKey = modelOptionsQueryKey(liveGatewayProfile, liveSessionId, cacheOwnerConnectionId)
+          updateModelOptionsCache(liveSessionId, nextProvider, nextModel, false, liveGatewayProfile)
+          void queryClient.invalidateQueries({ exact: true, queryKey: catalogKey })
+        }
+
+        return true
+      } catch (err) {
+        paintDefaultFollowRoute(liveSessionId, touchesPrimary, {
+          model: prev.model,
+          modelFollowsDefault: prev.follows,
+          provider: prev.provider
+        })
+        notifyModelSwitchError(err, copy.modelSwitchFailed, owner)
+
+        return false
+      }
+    },
+    [
+      cacheOwnerConnectionId,
+      cacheProfile,
+      copy.modelSwitchFailed,
+      queryClient,
+      refreshCurrentModel,
+      refreshHermesConfig,
+      requestGateway,
+      setupProfile,
+      t,
+      updateModelOptionsCache
+    ]
+  )
 
   // Returns whether the switch was applied so callers can await it before
   // applying follow-up changes. `true` means applied (or deferred/busy-queued
@@ -470,6 +657,7 @@ export function useModelControls({
         return {
           composerSelection: getComposerModelSelection(),
           model: liveState ? liveState.model : touchesPrimary ? $currentModel.get() : '',
+          ...(liveState ? { modelFollowsDefault: Boolean(liveState.modelFollowsDefault) } : {}),
           provider: liveState ? liveState.provider : touchesPrimary ? $currentProvider.get() : '',
           reasoningEffortWire: liveState
             ? (liveState.reasoningEffortWire ?? '')
@@ -496,6 +684,7 @@ export function useModelControls({
         // the old route, so it is withdrawn until session.info re-stamps it.
         paintLiveSessionState(liveSessionId, {
           model: selection.model,
+          modelFollowsDefault: false,
           provider: selection.provider,
           reasoningEffortWire: ''
         })
@@ -537,6 +726,9 @@ export function useModelControls({
         // so both must roll back even after the user navigated elsewhere.
         paintLiveSessionState(liveSessionId, {
           model: snapshot.model,
+          ...(snapshot.modelFollowsDefault !== undefined
+            ? { modelFollowsDefault: snapshot.modelFollowsDefault }
+            : {}),
           policy,
           provider: snapshot.provider,
           reasoningEffortWire: snapshot.reasoningEffortWire,

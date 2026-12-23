@@ -305,6 +305,7 @@ function buildTileView(storedSessionId: string, $heldRuntimeId: ReadableAtom<nul
     $messages,
     $messagesEmpty: computed($messages, messages => messages.length === 0),
     $model: computed($state, state => state?.model ?? ''),
+    $modelFollowsDefault: computed($state, state => Boolean(state?.modelFollowsDefault)),
     $provider: computed($state, state => state?.provider ?? ''),
     $reasoningEffort: computed($state, state => state?.reasoningEffort ?? ''),
     // No slice yet means the tile's resume is still in flight.
@@ -372,7 +373,7 @@ function TileChat({
     [ownerRoute, requestGateway]
   )
 
-  const { selectModel } = useModelControls({
+  const { followDefaultModel, selectModel } = useModelControls({
     cacheOwnerConnectionId: ownerRoute?.connectionId || undefined,
     setupProfile: ownerRoute?.profile,
     cacheProfile: ownerRoute?.targetProfile || ownerRoute?.profile || undefined,
@@ -477,6 +478,7 @@ function TileChat({
     () =>
       gatewayOpen ? (
         <ModelMenuPanel
+          onFollowDefaultModel={followDefaultModel}
           onSelectModel={selectModel}
           ownerConnectionId={ownerRoute?.connectionId || undefined}
           profile={ownerRoute?.targetProfile || ownerRoute?.profile || activeGatewayProfile}
@@ -486,6 +488,7 @@ function TileChat({
       ) : null,
     [
       activeGatewayProfile,
+      followDefaultModel,
       gatewayOpen,
       ownerRoute?.connectionId,
       ownerRoute?.profile,

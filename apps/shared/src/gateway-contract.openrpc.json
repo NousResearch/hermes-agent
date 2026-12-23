@@ -9906,6 +9906,18 @@
             "default": null,
             "title": "Follow Profile Config"
           },
+          "follow_model": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Follow Model"
+          },
           "service_tier": {
             "anyOf": [
               {
@@ -11813,6 +11825,18 @@
             "default": null,
             "title": "Model"
           },
+          "model_follows_default": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Model Follows Default"
+          },
           "lazy": {
             "title": "Lazy",
             "type": "boolean"
@@ -12748,6 +12772,18 @@
             ],
             "default": null,
             "title": "Model"
+          },
+          "model_follows_default": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Model Follows Default"
           },
           "lazy": {
             "anyOf": [
@@ -28725,6 +28761,30 @@
             "default": "",
             "title": "Provider",
             "type": "string"
+          },
+          "default_model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Default Model"
+          },
+          "default_provider": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Default Provider"
           }
         },
         "required": [
@@ -43347,6 +43407,18 @@
             "title": "Provider",
             "type": "string"
           },
+          "model_follows_default": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Model Follows Default"
+          },
           "reasoning_effort": {
             "default": "",
             "title": "Reasoning Effort",
@@ -44390,6 +44462,18 @@
             "default": "",
             "title": "Provider",
             "type": "string"
+          },
+          "model_follows_default": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Model Follows Default"
           },
           "reasoning_effort": {
             "default": "",

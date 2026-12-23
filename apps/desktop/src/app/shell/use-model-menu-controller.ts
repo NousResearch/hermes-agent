@@ -17,6 +17,7 @@ import { useI18n } from '@/i18n'
 import { modelOptionsQueryKey, requestModelOptions } from '@/lib/model-options'
 import { currentPickerSelection } from '@/lib/model-status-label'
 import { $daybreakByProfile, daybreakKey, setDaybreak, syncDaybreak } from '@/store/daybreak'
+import { markDraftOptionEdited } from '@/store/draft-option-edits'
 import {
   $modelPresets,
   applyModelPreset,
@@ -27,11 +28,12 @@ import {
   setModelPreset
 } from '@/store/model-presets'
 import { notify } from '@/store/notifications'
-import { $defaultReasoningEffort, markComposerSelectionManual } from '@/store/session'
+import { $currentModelSource, $defaultReasoningEffort } from '@/store/session'
 
 import type { ModelMenuController } from './model-catalog-menu'
 
 const UNKNOWN_SERVICE_TIER = atom('')
+const UNKNOWN_FOLLOWS_DEFAULT = atom(false)
 const optionEdits = new Map<string, symbol>()
 const selectCallEpochs = new Map<number, number>()
 let nextSelectCallId = 0
@@ -54,6 +56,8 @@ export interface ModelSelection {
 export interface ModelMenuHostProps {
   gateway?: HermesGateway
   ownerConnectionId?: string
+  /** Return this draft or open chat to following Settings → Model. */
+  onFollowDefaultModel?: (sessionId?: null | string) => Promise<boolean | void> | void
   onSelectModel: (selection: ModelSelection) => Promise<boolean> | void
   profile?: string
   requestGateway: <T>(method: string, params?: Record<string, unknown>) => Promise<T>
@@ -68,6 +72,7 @@ export interface ModelMenuHostProps {
  */
 export function useModelMenuController({
   gateway,
+  onFollowDefaultModel,
   onSelectModel,
   ownerConnectionId,
   profile = 'default',
@@ -83,6 +88,8 @@ export function useModelMenuController({
   const currentServiceTier = useStore(view.$serviceTier ?? UNKNOWN_SERVICE_TIER)
   const currentModel = useStore(view.$model)
   const currentProvider = useStore(view.$provider)
+  const viewFollowsDefault = useStore(view.$modelFollowsDefault ?? UNKNOWN_FOLLOWS_DEFAULT)
+  const modelSource = useStore($currentModelSource)
   const currentReasoningEffort = useStore(view.$reasoningEffort)
   const currentReasoningEffortWire = useStore(view.$reasoningEffortWire)
   const currentReasoningEffortPending = useStore(view.$reasoningEffortPending)
@@ -101,10 +108,26 @@ export function useModelMenuController({
       requestModelOptions({ catalog, gateway, profile, request: requestGateway, sessionId: activeSessionId })
   })
 
+  // Fallback for gateways that predate `default_model` on session-scoped `model.options`:
+  // read the profile-global catalog only when the session payload omitted `default_model`.
+  const globalModelOptions = useQuery({
+    enabled: Boolean(onFollowDefaultModel && activeSessionId && !modelOptions.data?.default_model),
+    queryKey: modelOptionsQueryKey(profile, null, ownerConnectionId),
+    queryFn: (catalog): Promise<ModelOptionsResult> =>
+      requestModelOptions({ catalog, gateway, profile, request: requestGateway, sessionId: null })
+  })
+
   const { model: optionsModel, provider: optionsProvider } = currentPickerSelection(
     { model: currentModel, provider: currentProvider },
     modelOptions.data
   )
+
+  const followingDefault = !activeSessionId && touchesPrimary ? modelSource !== 'manual' : viewFollowsDefault
+  const defaultModel =
+    modelOptions.data?.default_model ||
+    globalModelOptions.data?.default_model ||
+    globalModelOptions.data?.model ||
+    (!activeSessionId && modelSource !== 'manual' ? optionsModel : '')
 
   const hostScope = `${ownerConnectionId ?? ''}::${profile}`
   const latestHostScope = useRef(hostScope)
@@ -176,10 +199,6 @@ export function useModelMenuController({
     )
 
     setModelPreset(row.provider, row.model, patch)
-
-    if (touchesPrimary) {
-      markComposerSelectionManual()
-    }
 
     void applyModelPreset(patch, {
       failMessage,
@@ -278,6 +297,16 @@ export function useModelMenuController({
       provider: optionsProvider
     },
 
+    ...(onFollowDefaultModel
+      ? {
+          defaultOption: {
+            active: followingDefault,
+            model: defaultModel,
+            select: () => onFollowDefaultModel(activeSessionId || null)
+          }
+        }
+      : {}),
+
     presetFor: (provider, model) => modelPresets[modelPresetKey(provider, model)] ?? {},
 
     daybreak: {
@@ -345,6 +374,10 @@ export function useModelMenuController({
         }
 
         return
+      }
+
+      if (touchesPrimary && !activeSessionId && (patch.effort !== undefined || modelPresetServiceTier(patch))) {
+        markDraftOptionEdited()
       }
 
       patchPreset(patch, row, t.shell.modelOptions.updateFailed)

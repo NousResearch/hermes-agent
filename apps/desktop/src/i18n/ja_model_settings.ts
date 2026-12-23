@@ -32,7 +32,7 @@ export const jaModelSettings: TranslationOverride<ModelSettingsTranslations> = {
   moaAddReference: '参照モデルを追加',
   loading: 'モデル設定を読み込み中...',
   appliesDesc:
-    '新しいセッションに適用されます。コンポーザーのモデルピッカーを使ってアクティブなチャットをホットスワップできます。',
+    '新しいセッションと「デフォルトを使用」に設定されたチャットに適用されます。コンポーザーのモデルピッカーを使ってアクティブなチャットをホットスワップできます。',
   provider: 'プロバイダー',
   model: 'モデル',
   applying: '適用中...',

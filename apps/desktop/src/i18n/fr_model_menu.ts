@@ -3,7 +3,7 @@ export const frModelMenu = {
   search: 'Rechercher des modèles',
   noModels: 'Aucun modèle trouvé',
   editModels: 'Modifier les modèles…',
-  followDefault: 'Utiliser le modèle par défaut des Réglages',
+  useDefault: (model: string) => (model ? `Utiliser par défaut (${model})` : 'Utiliser par défaut'),
   refreshModels: 'Actualiser les modèles',
   favorites: 'Favoris',
   addFavorite: 'Ajouter aux favoris',

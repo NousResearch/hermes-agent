@@ -209,6 +209,12 @@ export interface ModelMenuController {
   /** Allocate an ownership token for a model pick so its trailing applyPreset
    *  can verify no newer pick started on the same surface while it was in flight. */
   beginSelect?: () => number
+  /** Optional top-of-menu "Use default (<model>)" choice for chat surfaces. */
+  defaultOption?: {
+    active: boolean
+    model: string
+    select: () => Promise<boolean | void> | void
+  }
   current: ModelChoice
   presetFor: (provider: string, model: string) => { effort?: string; fast?: boolean; serviceTier?: string }
   /** Commit a model row. Return false to abort (a failed session switch). */
@@ -337,6 +343,194 @@ function CatalogGroupHeading({
       {heading}
       <PersistentUsageHeading menu provider={provider} />
     </div>
+  )
+}
+
+interface DefaultOptionView {
+  active: boolean
+  label: string
+  select: () => Promise<boolean | void> | void
+}
+
+function resolveDefaultOptionView(
+  defaultOption: ModelMenuController['defaultOption'],
+  q: string,
+  formatLabel: (model: string) => string
+): DefaultOptionView | null {
+  if (!defaultOption) {
+    return null
+  }
+
+  const label = formatLabel(defaultOption.model ? displayModelName(defaultOption.model) : '')
+
+  if (q && !foldIncludes(`${label} ${defaultOption.model} default`, q)) {
+    return null
+  }
+
+  return { active: defaultOption.active, label, select: defaultOption.select }
+}
+
+type KbRow =
+  | { key: string; kind: 'default' }
+  | { key: string; kind: 'reauth'; provider: ModelOptionProvider }
+  | { key: string; kind: 'custom'; provider: ModelOptionProvider; slug: string }
+  | { family: ModelFamily; key: string; kind: 'family'; provider: ModelOptionProvider }
+
+function buildKbRows(opts: {
+  collapsedProviders: readonly string[]
+  customProviders: readonly ModelOptionProvider[]
+  customSlug: null | string
+  defaultRow: DefaultOptionView | null
+  expired: readonly ModelOptionProvider[]
+  favoriteRows: readonly FavoriteRow[]
+  groups: readonly ProviderGroup[]
+  search: string
+}): KbRow[] {
+  return [
+    ...opts.expired.map((provider): KbRow => ({ key: `reauth:${provider.slug}`, kind: 'reauth', provider })),
+    ...(opts.defaultRow ? [{ key: 'use-default', kind: 'default' } as KbRow] : []),
+    ...opts.favoriteRows.map(({ family, provider }): KbRow => ({
+      family,
+      key: `${provider.slug}:${family.id}`,
+      kind: 'family',
+      provider
+    })),
+    ...opts.groups.flatMap(group =>
+      opts.collapsedProviders.includes(group.provider.slug) && !opts.search
+        ? []
+        : group.families.map((family): KbRow => ({
+            family,
+            key: `${group.provider.slug}:${family.id}`,
+            kind: 'family',
+            provider: group.provider
+          }))
+    ),
+    ...(opts.customSlug
+      ? opts.customProviders.map((provider): KbRow => ({
+          key: `custom:${provider.slug}`,
+          kind: 'custom',
+          provider,
+          slug: opts.customSlug!
+        }))
+      : [])
+  ]
+}
+
+function activateKbRow(
+  row: KbRow | undefined,
+  opts: {
+    closeMenu: () => void
+    defaultRow: DefaultOptionView | null
+    isCurrent: (row: KbRow) => boolean
+    reauthenticate: (provider: ModelOptionProvider) => void
+    reselectDefault: boolean
+    selectCustom: (slug: string, provider: ModelOptionProvider) => Promise<void>
+    selectFamily: (family: ModelFamily, provider: ModelOptionProvider) => Promise<boolean | void> | void
+  }
+): void {
+  if (!row) {
+    return
+  }
+
+  if (row.kind === 'default') {
+    if (opts.defaultRow && (!opts.defaultRow.active || opts.reselectDefault)) {
+      void opts.defaultRow.select()
+    }
+
+    opts.closeMenu()
+
+    return
+  }
+
+  if (row.kind === 'reauth') {
+    opts.reauthenticate(row.provider)
+
+    return
+  }
+
+  if (row.kind === 'custom') {
+    void opts.selectCustom(row.slug, row.provider)
+
+    return
+  }
+
+  if (!opts.isCurrent(row)) {
+    void opts.selectFamily(row.family, row.provider)
+  }
+
+  opts.closeMenu()
+}
+
+function isKbRowCurrent(row: KbRow, current: ModelChoice, defaultActive: boolean): boolean {
+  if (defaultActive) {
+    return row.kind === 'default'
+  }
+
+  return (
+    row.kind === 'family' &&
+    catalogProviderMatches(row.provider, current.provider) &&
+    familyModelIds(row.family).includes(current.model)
+  )
+}
+
+function DefaultModelRow({
+  closeMenu,
+  expired,
+  hasSections,
+  kbRowProps,
+  option,
+  reauthenticate,
+  reselectActive,
+  search
+}: {
+  closeMenu: () => void
+  expired: readonly ModelOptionProvider[]
+  hasSections: boolean
+  kbRowProps: (key: string) => KbRowProps
+  option: DefaultOptionView | null
+  reauthenticate: (provider: ModelOptionProvider) => void
+  reselectActive: boolean
+  search: string
+}): ReactElement | null {
+  if (expired.length === 0 && !option) {
+    return null
+  }
+
+  return (
+    <>
+      {expired.map(provider => (
+        <DropdownMenuItem
+          key={provider.slug}
+          onSelect={() => reauthenticate(provider)}
+          {...kbRowProps(`reauth:${provider.slug}`)}
+        >
+          <ExpiredProviderLabel provider={provider} />
+        </DropdownMenuItem>
+      ))}
+      {expired.length > 0 && (option || hasSections) ? <DropdownMenuSeparator className="mx-0" /> : null}
+      {option ? (
+        <>
+          <DropdownMenuItem
+            data-model-default-option="true"
+            data-selected={option.active ? 'true' : 'false'}
+            onSelect={() => {
+              if (!option.active || reselectActive) {
+                void option.select()
+              }
+
+              closeMenu()
+            }}
+            {...kbRowProps('use-default')}
+          >
+            <span className="min-w-0 flex-1 truncate">
+              <HighlightMatches foldSeparators query={search} text={option.label} />
+            </span>
+            {option.active ? <Codicon className="text-foreground" name="check" size="0.75rem" /> : null}
+          </DropdownMenuItem>
+          {hasSections ? <DropdownMenuSeparator className="mx-0" /> : null}
+        </>
+      ) : null}
+    </>
   )
 }
 
@@ -489,12 +683,14 @@ export function ModelCatalogMenu({
 
   const hideCatalog = slugEntry && !search
 
+  const defaultRow = resolveDefaultOptionView(controller.defaultOption, q, copy.useDefault)
+
   // The scrolling catalog list only mounts when it has rows; otherwise a
   // section below it (custom slug) would sit under two separators.
   // Favorites count: a catalog whose every curated family is starred has
   // groups but no group rows, and the section must still paint.
   const hasSections = [groups, shownDownloads, favoriteRows].some(rows => rows.length > 0)
-  const hasList = !hideCatalog && (hasSections || expired.length > 0)
+  const hasList = !hideCatalog && [Boolean(defaultRow), hasSections, expired.length > 0].some(Boolean)
 
   // A typed id no provider lists is still a model to the backend. Offer it as
   // a row per configured provider (the current one first) so a slug the
@@ -525,40 +721,19 @@ export function ModelCatalogMenu({
   // ── Keyboard selection (cmdk semantics on a Radix menu) ───────────────────
   // One flat list mirroring EXACTLY what's rendered (Favorites section,
   // collapse, filter), so the selection can never sit on a hidden row.
-  type KbRow =
-    | { key: string; kind: 'reauth'; provider: ModelOptionProvider }
-    | { key: string; kind: 'custom'; provider: ModelOptionProvider; slug: string }
-    | { family: ModelFamily; key: string; kind: 'family'; provider: ModelOptionProvider }
-
   const kbRows = useMemo<KbRow[]>(
-    () => [
-      ...expired.map((provider): KbRow => ({ key: `reauth:${provider.slug}`, kind: 'reauth', provider })),
-      ...favoriteRows.map(({ family, provider }): KbRow => ({
-        family,
-        key: `${provider.slug}:${family.id}`,
-        kind: 'family',
-        provider
-      })),
-      ...groups.flatMap(group =>
-        collapsedProviders.includes(group.provider.slug) && !search
-          ? []
-          : group.families.map((family): KbRow => ({
-              family,
-              key: `${group.provider.slug}:${family.id}`,
-              kind: 'family',
-              provider: group.provider
-            }))
-      ),
-      ...(customSlug
-        ? customProviders.map((provider): KbRow => ({
-            key: `custom:${provider.slug}`,
-            kind: 'custom',
-            provider,
-            slug: customSlug
-          }))
-        : [])
-    ],
-    [expired, favoriteRows, groups, collapsedProviders, search, customSlug, customProviders]
+    () =>
+      buildKbRows({
+        collapsedProviders,
+        customProviders,
+        customSlug,
+        defaultRow,
+        expired,
+        favoriteRows,
+        groups,
+        search
+      }),
+    [expired, defaultRow, favoriteRows, groups, collapsedProviders, search, customSlug, customProviders]
   )
 
   useModelPickerSearchTelemetry({ pickerOpenId, portal, resultCount: kbRows.length, search })
@@ -570,10 +745,7 @@ export function ModelCatalogMenu({
     setKbOverride(kbRows[0].key)
   }
 
-  const rowIsCurrent = (row: KbRow) =>
-    row.kind === 'family' &&
-    catalogProviderMatches(row.provider, current.provider) &&
-    familyModelIds(row.family).includes(current.model)
+  const rowIsCurrent = (row: KbRow) => isKbRowCurrent(row, current, Boolean(controller.defaultOption?.active))
 
   const overrideIndex = kbRows.findIndex(row => row.key === kbOverride)
   const kbIndex = q || overrideIndex >= 0 ? overrideIndex : kbRows.findIndex(rowIsCurrent)
@@ -589,31 +761,16 @@ export function ModelCatalogMenu({
     setKbOverride(kbRows[(from + delta + kbRows.length) % kbRows.length].key)
   }
 
-  const commitKbRow = () => {
-    const row = kbIndex >= 0 ? kbRows[kbIndex] : undefined
-
-    if (!row) {
-      return
-    }
-
-    if (row.kind === 'reauth') {
-      reauthenticate(row.provider)
-
-      return
-    }
-
-    if (row.kind === 'custom') {
-      void selectCustom(row.slug, row.provider)
-
-      return
-    }
-
-    if (!rowIsCurrent(row)) {
-      void selectFamily(row.family, row.provider)
-    }
-
-    closeMenu()
-  }
+  const commitKbRow = () =>
+    activateKbRow(kbIndex >= 0 ? kbRows[kbIndex] : undefined, {
+      closeMenu,
+      defaultRow,
+      isCurrent: rowIsCurrent,
+      reauthenticate,
+      reselectDefault: !sessionId,
+      selectCustom,
+      selectFamily
+    })
 
   // Shift+Enter stars the highlighted model — the keyboard twin of
   // shift-clicking a row. Pinning the highlight to its key lets it follow
@@ -811,16 +968,16 @@ export function ModelCatalogMenu({
         </DropdownMenuItem>
       ) : hasList ? (
         <div className="max-h-[max(150px,30dvh)] overflow-y-auto py-0.5" data-slot="model-catalog-menu" ref={listRef}>
-          {expired.map(provider => (
-            <DropdownMenuItem
-              key={provider.slug}
-              onSelect={() => reauthenticate(provider)}
-              {...kbRowProps(`reauth:${provider.slug}`)}
-            >
-              <ExpiredProviderLabel provider={provider} />
-            </DropdownMenuItem>
-          ))}
-          {expired.length > 0 && hasSections && <DropdownMenuSeparator className="mx-0" />}
+          <DefaultModelRow
+            closeMenu={closeMenu}
+            expired={expired}
+            hasSections={hasSections}
+            kbRowProps={kbRowProps}
+            option={defaultRow}
+            reauthenticate={reauthenticate}
+            reselectActive={!sessionId}
+            search={search}
+          />
           {/* Favorites first — the shortcut the star exists for. The section
               paints nothing with no favorites, and nothing while searching,
               where every match is listed in its provider's place instead. */}
@@ -1152,13 +1309,12 @@ function ModelFamilyRow({
   const hasSecondaryFacts =
     limit.reset !== null || Boolean(loadProgress) || priceShown || Boolean(windowPlan && chip) || settings.length > 0
 
-  // Clicking the row commits the model and closes; the edit submenu
-  // (reasoning/fast) is reached by HOVER, so you can tweak those without
-  // the click dismissing everything. The trailing caret is what advertises
-  // that submenu — without it the row's effort badge reads as a fixed
-  // model+effort combo rather than an editable setting (#86966).
+  // Clicking the row commits the model and closes; even when this model happens
+  // to match the current profile default, clicking it explicitly pins the chat
+  // to this model when "Use default" is currently active.
+  const isPinnedCurrent = isCurrent && !controller.defaultOption?.active
   const activate = () => {
-    if (!isCurrent) {
+    if (!isPinnedCurrent) {
       void onSelect(family, provider)
     }
 
@@ -1265,7 +1421,7 @@ function ModelFamilyRow({
             ))}
           </span>
         ) : null}
-        {isCurrent ? <Codicon className="text-foreground" name="check" size="0.75rem" /> : null}
+        {isPinnedCurrent ? <Codicon className="text-foreground" name="check" size="0.75rem" /> : null}
       </DropdownMenuSubTrigger>
       <ModelEditSubmenu
         canDisableReasoning={caps?.can_disable_reasoning ?? undefined}

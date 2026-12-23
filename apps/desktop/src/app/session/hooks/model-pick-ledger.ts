@@ -6,6 +6,7 @@ import { type ComposerModelSelection, composerScopeForOwner, getComposerSelectio
 export interface ModelPickSnapshot {
   composerSelection: ComposerModelSelection
   model: string
+  modelFollowsDefault?: boolean
   provider: string
   reasoningEffortWire: string
 }

@@ -55,6 +55,7 @@ import { openWorktreeDialog } from '@/store/coding-status'
 import { $commandPaletteOpen, openCommandPalettePage, toggleCommandPalette } from '@/store/command-palette'
 import { $activeConnectionId } from '@/store/connections'
 import { recordAction, recordDislike } from '@/store/desktop-metrics'
+import { markDraftOptionEdited } from '@/store/draft-option-edits'
 import {
   $findInPage,
   findNext as findNextMatch,
@@ -98,7 +99,6 @@ import {
   $currentReasoningEffort,
   $defaultReasoningEffort,
   $selectedStoredSessionId,
-  markComposerSelectionManual,
   setCurrentReasoningEffort,
   setModelPickerOpen
 } from '@/store/session'
@@ -366,10 +366,11 @@ export function useKeybinds(deps: KeybindRuntimeDeps): void {
       return
     }
 
-    markComposerSelectionManual()
     setCurrentReasoningEffort(next)
 
     if (!sessionId) {
+      markDraftOptionEdited()
+
       return
     }
 

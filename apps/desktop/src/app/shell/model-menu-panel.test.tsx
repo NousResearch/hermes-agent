@@ -6,6 +6,7 @@ import { DropdownMenu, DropdownMenuContent } from '@/components/ui/dropdown-menu
 import { $customModels } from '@/store/custom-models'
 import { $collapsedProviders, toggleCollapsedProvider } from '@/store/provider-collapse'
 import { $activeSessionId, $currentModel, $currentProvider, setCurrentModelSource } from '@/store/session'
+import { $sessionStates } from '@/store/session-states'
 
 import { ModelMenuPanel } from './model-menu-panel'
 
@@ -551,30 +552,105 @@ describe('ModelMenuPanel provider collapse', () => {
   })
 })
 
-describe('ModelMenuPanel pinned draft', () => {
-  afterEach(() => setCurrentModelSource(''))
+describe('ModelMenuPanel Use default row', () => {
+  afterEach(() => {
+    setCurrentModelSource('')
+    $sessionStates.set({})
+  })
 
-  it('offers the way back to the Settings default only while a draft carries a manual pick (#107410)', async () => {
+  it('shows "Use default (<current default>)" at the top of the menu for drafts and open chats', async () => {
     $activeSessionId.set(null)
     setCurrentModelSource('manual')
+    $currentModel.set('deepseek-chat')
+    $currentProvider.set('deepseek')
+    getGlobalModelOptions.mockResolvedValue({
+      default_model: 'gemini-3.1-pro',
+      default_provider: 'google',
+      model: 'deepseek-chat',
+      provider: 'deepseek',
+      providers: MOCK_PROVIDERS
+    })
+
     const onFollowDefaultModel = vi.fn()
     const { content } = renderPanel(vi.fn(), onFollowDefaultModel)
 
-    fireEvent.click(await content.findByText('Use Settings default'))
-    expect(onFollowDefaultModel).toHaveBeenCalledTimes(1)
+    const defaultRow = await content.findByText('Use default (Gemini 3.1 Pro)')
+    const firstItem = content.baseElement.querySelector('[data-slot="model-catalog-menu"] [role="menuitem"]')
+    expect(firstItem?.textContent).toContain('Use default (Gemini 3.1 Pro)')
+    expect(defaultRow.closest('[role="menuitem"]')?.querySelector('.codicon-check')).toBeNull()
+
+    fireEvent.click(defaultRow)
+    expect(onFollowDefaultModel).toHaveBeenCalledWith(null)
     cleanup()
 
-    setCurrentModelSource('default')
-    const unpinned = renderPanel(vi.fn(), vi.fn())
-    await unpinned.content.findByText('Refresh models')
-    expect(unpinned.content.queryByText('Use Settings default')).toBeNull()
-    cleanup()
-
-    // A live session runs its own model; the pin only decides the NEXT new chat.
+    // Active session following the profile default: top row is checked and no duplicate check on model row.
     $activeSessionId.set('runtime-1')
-    setCurrentModelSource('manual')
-    const live = renderPanel(vi.fn(), vi.fn())
-    await live.content.findByText('Refresh models')
-    expect(live.content.queryByText('Use Settings default')).toBeNull()
+    $sessionStates.set({
+      'runtime-1': {
+        model: 'gemini-3.1-pro',
+        modelFollowsDefault: true,
+        provider: 'google'
+      } as never
+    })
+    const following = renderPanel(vi.fn(), onFollowDefaultModel)
+    const activeDefault = (await following.content.findByText('Use default (Gemini 3.1 Pro)')).closest(
+      '[role="menuitem"]'
+    )
+    expect(activeDefault?.querySelector('.codicon-check')).not.toBeNull()
+    expect(following.content.baseElement.querySelectorAll('.codicon-check')).toHaveLength(1)
+    cleanup()
+
+    // Active session with a pinned model: clicking "Use default" resets that session to follow default.
+    $sessionStates.set({
+      'runtime-1': {
+        model: 'deepseek-chat',
+        modelFollowsDefault: false,
+        provider: 'deepseek'
+      } as never
+    })
+    const onReset = vi.fn()
+    const pinned = renderPanel(vi.fn(), onReset)
+    fireEvent.click(await pinned.content.findByText('Use default (Gemini 3.1 Pro)'))
+    expect(onReset).toHaveBeenCalledWith('runtime-1')
+  })
+
+  it('calls onFollowDefaultModel when Use default is already active in a draft, but skips redundant reset in an open chat', async () => {
+    getGlobalModelOptions.mockResolvedValue({
+      default_model: 'gemini-3.1-pro',
+      default_provider: 'google',
+      model: 'gemini-3.1-pro',
+      provider: 'google',
+      providers: MOCK_PROVIDERS
+    })
+
+    // Draft already on Use default (e.g. after a draft effort/speed edit): click and Enter both fire reset.
+    $activeSessionId.set(null)
+    setCurrentModelSource('default')
+    $currentModel.set('gemini-3.1-pro')
+    $currentProvider.set('google')
+    const onDraftReset = vi.fn()
+    const draft = renderPanel(vi.fn(), onDraftReset)
+    const draftRow = await draft.content.findByText('Use default (Gemini 3.1 Pro)')
+    expect(draftRow.closest('[role="menuitem"]')?.querySelector('.codicon-check')).not.toBeNull()
+    fireEvent.click(draftRow)
+    expect(onDraftReset).toHaveBeenCalledTimes(1)
+    expect(onDraftReset).toHaveBeenCalledWith(null)
+    fireEvent.keyDown(screen.getByRole('textbox', { name: 'Search models' }), { key: 'Enter' })
+    expect(onDraftReset).toHaveBeenCalledTimes(2)
+    cleanup()
+
+    // Open chat already following default: clicking active Use default does not re-send reset.
+    $activeSessionId.set('runtime-1')
+    $sessionStates.set({
+      'runtime-1': {
+        model: 'gemini-3.1-pro',
+        modelFollowsDefault: true,
+        provider: 'google'
+      } as never
+    })
+    const onOpenReset = vi.fn()
+    const open = renderPanel(vi.fn(), onOpenReset)
+    fireEvent.click(await open.content.findByText('Use default (Gemini 3.1 Pro)'))
+    expect(onOpenReset).not.toHaveBeenCalled()
   })
 })

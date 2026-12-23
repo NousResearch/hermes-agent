@@ -304,7 +304,7 @@ export const zhHantChrome = {
       search: '搜尋模型',
       noModels: '找不到模型',
       editModels: '編輯模型…',
-      followDefault: '使用設定中的預設模型',
+      useDefault: (model: string) => (model ? `使用預設模型 (${model})` : '使用預設模型'),
       refreshModels: '重新整理模型',
       favorites: '我的最愛',
       addFavorite: '加入我的最愛',

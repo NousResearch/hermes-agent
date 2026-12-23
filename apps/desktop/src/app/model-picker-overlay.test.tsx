@@ -6,9 +6,9 @@ import { afterEach, expect, it, vi } from 'vitest'
 import { I18nProvider } from '@/i18n'
 import { requestModelOptions } from '@/lib/model-options'
 import { startManualOnboarding } from '@/store/onboarding'
-import { $gatewayState, $modelPickerOpen, $selectedStoredSessionId } from '@/store/session'
+import { $activeSessionId, $currentModel, $currentProvider, $gatewayState, $modelPickerOpen, $selectedStoredSessionId, setCurrentModelSource } from '@/store/session'
 import { $focusedTreePaneId as $focusedTreePaneIdMock } from '@/store/session-focus'
-import { $sessionTiles } from '@/store/session-states'
+import { $sessionStates, $sessionTiles } from '@/store/session-states'
 import { stubMenuDomApis, stubResizeObserver } from '@/test/jsdom'
 
 import { ModelPickerOverlay } from './model-picker-overlay'
@@ -51,6 +51,11 @@ stubMenuDomApis()
 afterEach(() => {
   cleanup()
   vi.clearAllMocks()
+  $activeSessionId.set(null)
+  $currentModel.set('')
+  $currentProvider.set('')
+  setCurrentModelSource('')
+  $sessionStates.set({})
   $sessionTiles.set([])
   $focusedTreePaneId.set(null)
   $selectedStoredSessionId.set(null)
@@ -89,5 +94,92 @@ it('reads the catalog from the backend profile but hands the Desktop alias to pr
 
   fireEvent.click(await screen.findByRole('button', { name: 'Add provider' }))
   expect(startManualOnboarding).toHaveBeenCalledWith(undefined, { connectionId: 'connection-b', profile: 'desktop-b' })
+  client.clear()
+})
+
+it('shows Use default in the overlay for drafts and open chats and routes clicks to onFollowDefault', async () => {
+  $gatewayState.set('open')
+  $modelPickerOpen.set(true)
+  $activeSessionId.set(null)
+  $currentModel.set('model-beta')
+  $currentProvider.set('custom')
+  setCurrentModelSource('manual')
+
+  vi.mocked(requestModelOptions).mockResolvedValue({
+    default_model: 'model-alpha',
+    default_provider: 'custom',
+    model: 'model-beta',
+    provider: 'custom',
+    providers: [{ authenticated: true, models: ['model-alpha', 'model-beta'], name: 'Custom', slug: 'custom' }]
+  })
+
+  const onFollowDefault = vi.fn()
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+
+  const overlayProps = {
+    onFollowDefault,
+    onSelect: () => undefined,
+    profile: 'default',
+    requestGateway: async () => undefined as never
+  }
+
+  const first = render(
+    <QueryClientProvider client={client}>
+      <I18nProvider>
+        <ModelPickerOverlay {...overlayProps} />
+      </I18nProvider>
+    </QueryClientProvider>
+  )
+
+  const draftRow = await screen.findByText('Use default (Model Alpha)')
+  expect(draftRow.closest('[role="option"]')?.querySelector('.codicon-check')).toBeNull()
+  fireEvent.click(draftRow)
+  expect(onFollowDefault).toHaveBeenCalledWith(null)
+  first.unmount()
+
+  // Open chat following default: Use default row is checked.
+  $modelPickerOpen.set(true)
+  $activeSessionId.set('runtime-1')
+  $sessionStates.set({
+    'runtime-1': {
+      model: 'model-alpha',
+      modelFollowsDefault: true,
+      provider: 'custom'
+    } as never
+  })
+
+  const second = render(
+    <QueryClientProvider client={client}>
+      <I18nProvider>
+        <ModelPickerOverlay {...overlayProps} />
+      </I18nProvider>
+    </QueryClientProvider>
+  )
+
+  const openFollowRow = (await screen.findByText('Use default (Model Alpha)')).closest('[role="option"]')
+  expect(openFollowRow?.querySelector('.codicon-check')).not.toBeNull()
+  second.unmount()
+
+  // Open pinned chat: clicking Use default resets that session id.
+  $modelPickerOpen.set(true)
+  $sessionStates.set({
+    'runtime-1': {
+      model: 'model-beta',
+      modelFollowsDefault: false,
+      provider: 'custom'
+    } as never
+  })
+  onFollowDefault.mockClear()
+
+  render(
+    <QueryClientProvider client={client}>
+      <I18nProvider>
+        <ModelPickerOverlay {...overlayProps} />
+      </I18nProvider>
+    </QueryClientProvider>
+  )
+
+  fireEvent.click(await screen.findByText('Use default (Model Alpha)'))
+  expect(onFollowDefault).toHaveBeenCalledWith('runtime-1')
   client.clear()
 })

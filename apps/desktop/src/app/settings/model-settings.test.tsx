@@ -633,7 +633,7 @@ describe('ModelSettings', () => {
         expect.objectContaining({
           kind: 'success',
           title: 'Main model updated',
-          message: 'New sessions will use hermes-4.'
+          message: 'New sessions and chats set to "Use default" will use hermes-4.'
         })
       )
     )

@@ -320,7 +320,7 @@ export const zhHantRedesign: RedesignOverlay = {
           inactivePlugin: label => `${label} 決定每個子智慧體的模型，因此此設定不適用。`
         }
       },
-      appliesDesc: '套用至新對話。可在輸入框的模型選擇器中臨時切換目前對話。'
+      appliesDesc: '套用至新對話及設為「使用預設模型」的對話。可在輸入框的模型選擇器中臨時切換目前對話。'
     },
     billing: {
       errors: {

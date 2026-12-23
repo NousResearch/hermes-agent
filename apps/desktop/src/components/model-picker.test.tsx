@@ -834,3 +834,150 @@ describe('Enter with no query', () => {
     expect(onSelect.mock.calls[0][0]).toMatchObject({ model: 'gemini-test', provider: 'google' })
   })
 })
+
+describe('ModelPickerDialog Use default row', () => {
+  it('omits the Use default row when onFollowDefault is not provided (onboarding) and checks the current model without bg-primary', async () => {
+    vi.mocked(requestModelOptions).mockResolvedValue({
+      default_model: 'Hermes-4.5',
+      default_provider: 'nous',
+      ...OPTIONS
+    })
+
+    const { baseElement } = renderPicker()
+
+    await screen.findByText('Hermes-4.5')
+    expect(screen.queryByText(/Use default/i)).toBeNull()
+    expect(baseElement.querySelector('[data-model-default-option="true"]')).toBeNull()
+
+    const currentRow = screen.getByText('Qwen3.6-27B-UD-Q4_K_XL').closest('[role="option"]')
+    expect(currentRow?.className).not.toContain('bg-primary')
+    expect(currentRow?.className).not.toContain('text-primary-foreground')
+    expect(currentRow?.querySelector('.codicon-check')).not.toBeNull()
+    expect(baseElement.querySelectorAll('.codicon-check')).toHaveLength(1)
+  })
+
+  it('renders Use default at the top with checked state and calls onFollowDefault when clicked', async () => {
+    vi.mocked(requestModelOptions).mockResolvedValue({
+      default_model: 'Hermes-4.5',
+      default_provider: 'nous',
+      ...OPTIONS
+    })
+
+    const onFollowDefault = vi.fn()
+    const onOpenChange = vi.fn()
+    const first = renderPicker({
+      currentModel: 'Qwen3.6-27B-UD-Q4_K_XL',
+      currentProvider: 'llamacpp',
+      followingDefault: false,
+      onFollowDefault,
+      onOpenChange
+    })
+    const defaultRow = await screen.findByText('Use default (Hermes 4.5)')
+    const options = screen.getAllByRole('option')
+    expect(options[0].textContent).toContain('Use default (Hermes 4.5)')
+    expect(options[0].getAttribute('data-model-default-option')).toBe('true')
+    expect(options[0].querySelector('.codicon-check')).toBeNull()
+
+    const pickedRow = screen.getByText('Qwen3.6-27B-UD-Q4_K_XL').closest('[role="option"]')
+    expect(pickedRow?.className).not.toContain('bg-primary')
+    expect(pickedRow?.className).not.toContain('text-primary-foreground')
+    expect(pickedRow?.querySelector('.codicon-check')).not.toBeNull()
+    expect(first.baseElement.querySelectorAll('.codicon-check')).toHaveLength(1)
+
+    fireEvent.click(defaultRow)
+    expect(onFollowDefault).toHaveBeenCalledTimes(1)
+    expect(onOpenChange).toHaveBeenCalledWith(false)
+    first.unmount()
+
+    // When already following default, the top row is checked and no duplicate active highlight sits on the model row.
+    const onFollowAgain = vi.fn()
+    const { baseElement } = renderPicker({
+      currentModel: 'Hermes-4.5',
+      currentProvider: 'nous',
+      followingDefault: true,
+      onFollowDefault: onFollowAgain,
+      onOpenChange: vi.fn()
+    })
+
+    const checkedRow = (await screen.findByText('Use default (Hermes 4.5)')).closest('[role="option"]')
+    expect(checkedRow?.getAttribute('data-model-default-option')).toBe('true')
+    expect(checkedRow?.className).not.toContain('bg-primary')
+    expect(checkedRow?.querySelector('.codicon-check')).not.toBeNull()
+    expect(baseElement.querySelectorAll('.codicon-check')).toHaveLength(1)
+    const modelRow = screen.getByText('Hermes-4.5').closest('[role="option"]')
+    expect(modelRow?.className).not.toContain('bg-primary')
+    expect(modelRow?.querySelector('.codicon-check')).toBeNull()
+  })
+
+  it('keeps current model row badges and pricing off inverted primary-foreground colours', async () => {
+    setShowModelPricing(true)
+    vi.mocked(requestModelOptions).mockResolvedValue({
+      providers: [
+        {
+          slug: 'nous',
+          name: 'Nous',
+          models: ['example/model-d', 'example/model-b'],
+          authenticated: true,
+          plan_usage: WINDOW_USAGE,
+          ...WINDOW_CHIPS,
+          pricing: {
+            'example/model-d': { input: '$1.00', output: '$5.00', free: false, discount_percent: 20, was_input: '$1.25', was_output: '$6.25' },
+            'example/model-b': { input: '$3.00', output: '$15.00', free: false }
+          }
+        }
+      ]
+    })
+
+    const { baseElement } = renderPicker({
+      currentModel: 'example/model-d',
+      currentProvider: 'nous',
+      followingDefault: false,
+      onFollowDefault: vi.fn()
+    })
+
+    const currentRow = (await screen.findByText('example/model-d')).closest('[role="option"]')
+    expect(currentRow?.className).not.toContain('bg-primary')
+    expect(currentRow?.querySelector('.codicon-check')).not.toBeNull()
+    expect(currentRow?.innerHTML).not.toContain('primary-foreground')
+    expect(baseElement.querySelectorAll('.codicon-check')).toHaveLength(1)
+  })
+
+  it('calls onFollowDefault when Use default is already active in a draft, but skips in an open chat', async () => {
+    vi.mocked(requestModelOptions).mockResolvedValue({
+      default_model: 'Hermes-4.5',
+      default_provider: 'nous',
+      ...OPTIONS
+    })
+
+    const onDraftFollow = vi.fn()
+    const onDraftOpenChange = vi.fn()
+    const draft = renderPicker({
+      currentModel: 'Hermes-4.5',
+      currentProvider: 'nous',
+      followingDefault: true,
+      onFollowDefault: onDraftFollow,
+      onOpenChange: onDraftOpenChange,
+      sessionId: null
+    })
+
+    fireEvent.click(await screen.findByText('Use default (Hermes 4.5)'))
+    expect(onDraftFollow).toHaveBeenCalledTimes(1)
+    expect(onDraftOpenChange).toHaveBeenCalledWith(false)
+    draft.unmount()
+
+    const onOpenFollow = vi.fn()
+    const onOpenChange = vi.fn()
+    renderPicker({
+      currentModel: 'Hermes-4.5',
+      currentProvider: 'nous',
+      followingDefault: true,
+      onFollowDefault: onOpenFollow,
+      onOpenChange,
+      sessionId: 'runtime-1'
+    })
+
+    fireEvent.click(await screen.findByText('Use default (Hermes 4.5)'))
+    expect(onOpenFollow).not.toHaveBeenCalled()
+    expect(onOpenChange).toHaveBeenCalledWith(false)
+  })
+})

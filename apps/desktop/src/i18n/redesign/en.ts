@@ -407,8 +407,9 @@ export const enRedesign: RedesignOverlay = {
             "Agent routes choose which agent each subagent runs as. Subagents that make no selection use the main agent's model."
         }
       },
-      appliesDesc: 'Applies to new chats. Use the model picker in the composer to hot-swap the active chat.',
-      mainAppliedMessage: model => `New chats will use ${model}.`
+      appliesDesc:
+        'Applies to new chats and those set to "Use default". Use the model picker in the composer to hot-swap the active chat.',
+      mainAppliedMessage: model => `New chats and those set to "Use default" will use ${model}.`
     },
     billing: {
       errors: {

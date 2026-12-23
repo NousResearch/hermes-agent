@@ -581,14 +581,13 @@ export function ContribWiring({ children }: { children: ReactNode }) {
   })
 
   const { refreshHermesConfig, sttEnabled } = useHermesConfig({ activeSessionIdRef })
-
   const { applySavedMainModel, followDefaultModel, refreshCurrentModel, selectModel } = useModelControls({
     cacheOwnerConnectionId: activeConnectionId || undefined,
     cacheProfile: activeGatewayProfile,
     queryClient,
+    refreshHermesConfig,
     requestGateway
   })
-
   const openProviderSettings = useCallback(() => navigate(`${SETTINGS_ROUTE}?tab=providers`), [navigate])
 
   useOpenKeybindsListener(navigate)
@@ -1333,6 +1332,7 @@ export function ContribWiring({ children }: { children: ReactNode }) {
         />
         <ModelPickerOverlay
           gateway={gateway || undefined}
+          onFollowDefault={followDefaultModel}
           onSelect={selectModel}
           ownerConnectionId={activeConnectionId || undefined}
           profile={activeGatewayProfile}

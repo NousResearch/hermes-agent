@@ -31,9 +31,11 @@ from typing import Any, Callable
 
 from terminal_backends.environment import FileFetchError
 from tools.computer_use.cua_backend import CuaDriverBackend
-from tools.computer_use.cua_backend_session import _NO_JSON, _AsyncBridge, _CuaDriverSession, _cli_result, cli_json
+from tools.computer_use.cua_backend_session import (
+    _NO_JSON, _AsyncBridge, _CuaDriverSession, _cli_result, _outcome_unknown, cli_json)
 from tools.builtin.files.tool import _get_file_ops
 from tools.user_device.binding import env_route_for_task
+from tools.user_device.routes import NOT_RUN_PREFIX
 
 logger = logging.getLogger("tools.computer_use.cua_backend")
 
@@ -50,6 +52,10 @@ _MCP_LIST_TOOLS = "\n".join(json.dumps(m) for m in (
      "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "hermes", "version": "1"}}},
     {"jsonrpc": "2.0", "method": "notifications/initialized"},
     {"jsonrpc": "2.0", "id": 2, "method": "tools/list"})) + "\n"
+
+
+class _ReplyLost(RuntimeError):
+    """The driver call may have run, but its answer never arrived."""
 
 
 class _DeviceCuaSession(_CuaDriverSession):
@@ -124,7 +130,12 @@ class _DeviceCuaSession(_CuaDriverSession):
     def call_tool(self, name: str, args: dict[str, Any], timeout: float = 30.0) -> dict[str, Any]:
         if not self._started:
             self.start()
-        result = self._call_tool_via_cli(name, args, timeout)
+        try:
+            result = self._call_tool_via_cli(name, args, timeout)
+        except _ReplyLost as exc:
+            if name in self._TRANSPORT_REPLAY_SAFE_TOOLS | _SHOT_TOOLS | self._LIFECYCLE_CALLS:
+                raise
+            return _outcome_unknown(name, exc, "transport_outcome_unknown")
         if name == "start_session" and result.get("isError") is not True and isinstance(args.get("session"), str):
             self._declared_session_id = args["session"]
         return result
@@ -143,11 +154,14 @@ class _DeviceCuaSession(_CuaDriverSession):
         output = str(ran.get("output") or "").strip()
         try:
             parsed = cli_json(output, "", name)
-        except RuntimeError:
+        except RuntimeError as exc:
             self._started = False  # the daemon died: the next call starts (and redeclares) a fresh one; this one
-            raise                  # is not replayed, its outcome is unknown
+            raise _ReplyLost(str(exc)) from exc  # is not replayed, its outcome is unknown
         if parsed is _NO_JSON:
-            raise RuntimeError(f"cua-driver {name} on the user's computer printed no JSON: {output[-300:]}")
+            # Only an explicit refusal or a missing driver (the shell's 127) proves it was never called.
+            never_ran = output.startswith(NOT_RUN_PREFIX) or ran.get("returncode") == 127
+            lost = RuntimeError if never_ran else _ReplyLost
+            raise lost(f"cua-driver {name} on the user's computer printed no JSON: {output[-300:]}")
         if not isinstance(parsed, dict) or parsed.get("screenshot_png_b64"):
             return _cli_result(parsed, None)
         # Fetch our generated file via Git Bash, not the extended Windows path returned by the driver.

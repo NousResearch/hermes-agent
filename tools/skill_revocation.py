@@ -184,7 +184,7 @@ def _download(httpx: Any) -> bytes:
         try:
             done.append((plugin_catalog.download_published_json(
                 httpx, LIVE_URLS, _check_payload, _DOWNLOAD_SECONDS), None))
-        except Exception as exc:
+        except Exception as exc:  # health: allow BLE001 -- the waiting caller re-raises it
             done.append((None, exc))
 
     worker = spawn_context_thread(run, name="revoked-skills-download")
@@ -311,7 +311,8 @@ def _install_dir(skills: Path, name: str, record: Mapping[str, Any]) -> Optional
     from tools.skills_hub_models import _normalize_lock_install_path  # health: allow PLC0415 -- only a listed record needs it
 
     try:  # a link back up the tree would cover every skill; an unencodable name cannot be resolved
-        folder = skills / _normalize_lock_install_path(str(record.get("install_path") or name), name)
+        recorded = record.get("install_path")  # None: an older record, installed under its name
+        folder = skills / _normalize_lock_install_path(name if recorded is None else str(recorded), name)
         return None if skills.resolve().is_relative_to(folder.resolve()) else folder
     except (OSError, ValueError, RuntimeError):
         return None

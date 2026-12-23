@@ -167,6 +167,8 @@ export const $reviewFiles = atom<HermesReviewFile[]>([])
 // Every change behind the list, including rows past the backend's cap: what Stage all, Revert all
 // and Commit act on. Read it only next to a non-empty $reviewFiles.
 export const $reviewTotal = atom(0)
+// How many of those are wholly new folders, which a revert deletes with everything inside.
+export const $reviewNewFolders = atom(0)
 export const $reviewLoading = atom(false)
 // False when the targeted cwd isn't a git repo (detached/fresh chat, non-repo
 // home dir, remote non-repo). Lets the pane hide empty git tabs unless showing
@@ -509,9 +511,10 @@ function handleMissingReviewCtx(): void {
 
 // ── Reads ────────────────────────────────────────────────────────────────────
 
-// The list and its count always come from the same read, whichever path opened the pane.
+// The list and its counts always come from the same read, whichever path opened the pane.
 function setListedChanges(result: HermesReviewList): void {
   $reviewTotal.set(result.total ?? result.files.length)
+  $reviewNewFolders.set(result.newFolders ?? result.files.filter(file => file.path.endsWith('/')).length)
   $reviewFiles.set(result.files)
 }
 

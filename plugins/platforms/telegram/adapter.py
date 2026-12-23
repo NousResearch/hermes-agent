@@ -314,7 +314,7 @@ from plugins.platforms.telegram.telegram_markdown import (
     degrade_unrenderable_links, escape_rich_currency_dollars, normalize_rich_latex, to_markdown_v2)
 from plugins.platforms.telegram.rich_markdown import (
     RICH_EMAIL_TOKEN_RE, escape_literal_hash_prefixes, rich_normalize_linebreaks)
-from plugins.platforms.telegram.rich_parts import edit_rich_parts, resume_rich_parts, send_rich_parts
+from plugins.platforms.telegram.rich_parts import edit_rich_parts, fits_rich_markdown, resume_rich_parts, send_rich_parts
 
 
 from plugins.platforms.telegram.telegram_chunking import (
@@ -1162,9 +1162,9 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
     # RAW agent markdown so tables, task lists, <details>, math render natively; legacy MarkdownV2 send()
     # is the fallback. Streaming edits stay on the MarkdownV2 edit path.
     def _content_fits_rich_limits(self, content: str) -> bool:
-        """Pre-check the 32,768-char cap on the markdown actually sent (normalization adds hard breaks,
+        """Check character and byte caps on the markdown actually sent (normalization adds hard breaks,
         spacer rows and escapes); other rich limits surface as BadRequest (permanent)."""
-        return len(self._rich_message_payload(content)["markdown"]) <= self.RICH_MESSAGE_MAX_CHARS
+        return fits_rich_markdown(self._rich_message_payload(content)["markdown"], self.RICH_MESSAGE_MAX_CHARS)
 
     def _bot_supports_rich(self) -> bool:
         """True when ``do_api_request`` is an *async* callable (real Bot or AsyncMock); plain MagicMock

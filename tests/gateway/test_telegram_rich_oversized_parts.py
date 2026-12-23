@@ -541,3 +541,48 @@ async def test_opted_out_split_rich_reply_sends_no_anchor():
     calls = _rich_calls(adapter)
     assert len(calls) >= 2
     assert all("reply_parameters" not in call.kwargs["api_kwargs"] for call in calls)
+
+
+def test_rich_wire_limits_are_independent():
+    adapter = _make_adapter()
+    assert adapter._content_fits_rich_limits("a" * 32768)
+    assert not adapter._content_fits_rich_limits("a" * 32769)
+    assert adapter._content_fits_rich_limits("я" * 17498)
+    assert not adapter._content_fits_rich_limits("я" * 17498 + "a")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("finalize", [False, True])
+@pytest.mark.parametrize("body", ["Это вывод. " * 2500, "🌍" * 20000, "漢" * 24000])
+async def test_utf8_overflow_keeps_all_rich_parts(body, finalize):
+    # CJK rendering is opt-in due to Telegram Desktop #47653.
+    adapter = _make_adapter({"allow_cjk_rich_messages": body.startswith("漢")})
+    content = "| A | B |\n|---|---|\n| 1 | 2 |\n\n" + body + "END"
+    assert len(content) < adapter.RICH_MESSAGE_MAX_CHARS
+    metadata = {"thread_id": "444"}
+    if finalize:
+        result = await adapter.edit_message("12345", "100", content, finalize=True, metadata=metadata)
+    else:
+        result = await adapter.send("12345", content, metadata=metadata)
+    calls = adapter._bot.do_api_request.await_args_list
+    assert result.success and len(calls) >= 2
+    for call in calls[1:] if finalize else calls:
+        assert call.kwargs["api_kwargs"]["message_thread_id"] == 444
+    assert calls[0].args[0] == ("editMessageText" if finalize else "sendRichMessage")
+    assert all(c.args[0] == "sendRichMessage" for c in calls[1:])
+    parts = [_rich_markdown(c) for c in calls]
+    assert all(len(p.encode()) <= 34996 and len(p) <= 32768 for p in parts)
+    expected = adapter._rich_message_payload(content)["markdown"]
+    assert "".join("".join(parts).split()) == "".join(expected.split())
+    adapter._bot.send_message.assert_not_called()
+
+
+def test_oversized_fence_opener_does_not_discard_body():
+    text = "```" + "x" * 80 + "\nKEEP\n```"
+    assert "KEEP" in "".join(split_rich_parts(text, 40))
+
+
+def test_long_prose_prefers_complete_sentences():
+    text = "Первое предложение. Второе предложение! Третье предложение."
+    parts = split_rich_parts(text, 28)
+    assert [p.strip() for p in parts] == ["Первое предложение.", "Второе предложение!", "Третье предложение."]

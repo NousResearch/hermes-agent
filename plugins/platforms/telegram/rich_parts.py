@@ -109,7 +109,31 @@ def _split_blocks(lines: list[str]) -> list[tuple[str, list[str]]]:
     return blocks
 
 
-def _greedy_lines(lines: list[str], budget: int) -> list[list[str]]:
+# TDLib's RichMessage.cpp cleans the Markdown source before parsing. In
+# td/telegram/misc.cpp clean_input_string stops at the first code point
+# starting at byte 35_000 - 3 (one-based), silently dropping the suffix.
+_MAX_SOURCE_BYTES = 35_000 - 4
+_SENTENCE_END = re.compile(r"[.!?…。！？][»”’\"')\]]*(?=\s)|[。！？]")
+
+
+def fits_rich_markdown(markdown: str, cap: int) -> bool:
+    return len(markdown) <= cap and len(markdown.encode("utf-8")) <= _MAX_SOURCE_BYTES
+
+
+def _prose_cut(line: str, start: int, end: int) -> int:
+    """Prefer a sentence, then a word, without creating tiny leading fragments."""
+    middle = (start + end) // 2
+    cut = 0
+    for match in _SENTENCE_END.finditer(line, middle, end + 1):
+        if match.end() <= end:
+            cut = match.end()
+    if cut:
+        return cut + int(cut < end and line[cut].isspace())
+    space = line.rfind(" ", middle, end)
+    return space + 1 if space >= 0 else end
+
+
+def _greedy_lines(lines: list[str], budget: int, *, prose: bool = False) -> list[list[str]]:
     """Group *lines* into runs whose joined length is at most *budget* (an over-wide line is cut)."""
     groups: list[list[str]] = []
     current: list[str] = []
@@ -119,8 +143,13 @@ def _greedy_lines(lines: list[str], budget: int) -> list[list[str]]:
             if current:
                 groups.append(current)
             current, current_len = [], 0
-            for start in range(0, len(line), max(1, budget)):
-                groups.append([line[start:start + max(1, budget)]])
+            start = 0
+            while start < len(line):
+                end = start + max(1, budget)
+                if prose and end < len(line):
+                    end = _prose_cut(line, start, end)
+                groups.append([line[start:end]])
+                start = end
             logger.warning("Telegram rich part: a %d-char line exceeds the %d-char cap; cut mid-line",
                            len(line), budget)
             continue
@@ -143,7 +172,7 @@ def _fit_fence(block: list[str], limit: int) -> list[str]:
     closer = f"\n{marker}" if has_closer else ""
     budget = limit - len(opener) - len(closer) - 2
     if budget < 1:
-        return ["\n".join(block[:1] + block[1:])[:limit]]
+        return ["\n".join(group) for group in _greedy_lines(block, limit)]
     return [opener + "\n" + "\n".join(group) + closer for group in _greedy_lines(body, budget)]
 
 
@@ -193,7 +222,7 @@ def _fit_block(kind: str, block: list[str], limit: int) -> list[str]:
         fitted = _fit_details(block, limit)
         if fitted is not None:
             return fitted
-    return ["\n".join(group) for group in _greedy_lines(block, limit)]
+    return ["\n".join(group) for group in _greedy_lines(block, limit, prose=kind == "paragraph")]
 
 
 def _details_balanced(text: str) -> bool:
@@ -398,10 +427,23 @@ def _fitting_parts(adapter: Any, content: str) -> Optional[list[str]]:
     smaller budget, including raw text under the cap whose sent markdown is over it (one part at
     the full cap). ``None`` when even the smallest budget overflows, or one part already fits."""
     cap = adapter.RICH_MESSAGE_MAX_CHARS
-    for budget in (cap, cap * 7 // 8, cap * 3 // 4):
+    budget = cap
+    # Estimate a raw budget from the actual expansion of each overflowing
+    # part. Mixed scripts can change the ratio after splitting; always
+    # revalidate, bounding retries even for pathological markup.
+    for attempt in range(8):
         parts = split_rich_parts(content, budget)
-        if all(adapter._content_fits_rich_limits(part) for part in parts):
+        next_budget = budget
+        for part in parts:
+            markdown = adapter._rich_message_payload(part)["markdown"]
+            if not fits_rich_markdown(markdown, cap):
+                next_budget = min(next_budget, len(part) * cap // len(markdown),
+                                  len(part) * _MAX_SOURCE_BYTES // len(markdown.encode("utf-8")))
+        if next_budget == budget:
             break
+        budget = min(next_budget, budget * 7 // 8) if attempt else next_budget
+        if budget < 1:
+            return None
     else:
         return None
     if len(parts) <= 1:

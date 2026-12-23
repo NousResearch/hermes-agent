@@ -472,10 +472,9 @@ async def toggle_skill(body: SkillToggle, profile: Optional[str] = None):
 
     def _run():
         with config_write_scope(body.profile or profile):
-            notice = next((s["revoked"] for s in find_all_skills(skip_disabled=True)
-                           if s["name"] == body.name and "revoked" in s), "")
-            if body.enabled and notice:
-                raise HTTPException(status_code=409, detail=notice)
+            named = [s.get("revoked", "") for s in find_all_skills(skip_disabled=True) if s["name"] == body.name]
+            if body.enabled and named and all(named):  # not when a skill that is not revoked shares the name
+                raise HTTPException(status_code=409, detail=named[0])
             config = load_config()
             disabled = get_disabled_skills(config)
             if body.enabled:

@@ -13,11 +13,13 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import posixpath
 import re
 import threading
 import time
-from collections.abc import Mapping
+from collections import Counter
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Optional
@@ -25,7 +27,8 @@ from urllib.parse import unquote, urlsplit
 
 from agent.memory_provider import spawn_context_thread
 from hermes_cli import plugin_catalog
-from hermes_constants import get_hermes_home, mkdir_under_hermes_home
+from hermes_constants import (get_hermes_home, mkdir_under_hermes_home, profile_name_for_home,
+                              reset_hermes_home_override, set_hermes_home_override)
 from utils import atomic_write_text, file_cache_version
 
 logger = logging.getLogger(__name__)
@@ -60,7 +63,8 @@ _REPO_METADATA = ("source_url", "repo_url", "upstream_repo")
 
 _refresh_lock = threading.Lock()
 _fetch_failed_until = 0.0
-_installed_memo: dict[Path, tuple[tuple, dict[Path, tuple[str, Revocation]]]] = {}
+# (skills tree, home reading it) -> (file versions, its revoked installs)
+_installed_memo: dict[tuple[str, Path], tuple[tuple, list[_Install]]] = {}
 
 
 @dataclass(frozen=True)
@@ -73,6 +77,15 @@ class Revocation:
 
     def why(self) -> str:
         return f"{self.reason.rstrip('. ') or 'no reason recorded'} (listed {self.date or 'undated'})"
+
+
+@dataclass(frozen=True)
+class _Install:
+    """One revoked hub install: its folder as the lock names it, and with links resolved."""
+    folder: str
+    resolved: str
+    name: str
+    entry: Revocation
 
 
 class SkillRevoked(Exception):
@@ -185,12 +198,13 @@ def _download(httpx: Any) -> bytes:
     return body
 
 
-def refresh_in_background(home: Optional[Path] = None) -> None:
-    """Start a refresh when the saved copy is stale, and return at once. A home with no hub lock file
-    (``hermes skills`` creates one) has nothing to match by source, so it makes no request."""
+def refresh_in_background(home: Optional[Path] = None, skill_md: Optional[Path] = None) -> None:
+    """Start a refresh when the saved copy is stale, and return at once. With no hub lock file in this
+    home or in a skill tree it shares (``hermes skills`` creates one) nothing can match by source, so it
+    makes no request. *skill_md*, the skill being loaded, spares looking through every skill for one."""
     root = _home(home)
-    if (_refresh_lock.locked() or time.monotonic() < _fetch_failed_until or not _lock_path(root).is_file()
-            or _is_fresh(_saved_path(root), REFRESH_SECONDS)):
+    if (_refresh_lock.locked() or time.monotonic() < _fetch_failed_until
+            or _is_fresh(_saved_path(root), REFRESH_SECONDS) or not _has_hub_lock(root, skill_md)):
         return
     spawn_context_thread(refresh, name="revoked-skills-refresh", args=(root,),
                          kwargs={"max_age": REFRESH_SECONDS}).start()
@@ -266,8 +280,8 @@ def refuse_resolved(identifier: str, meta: Any = None, bundle: Any = None) -> No
 
 # ── Installed skills ─────────────────────────────────────────────────────────
 
-def _lock_path(home: Path) -> Path:
-    return home / "skills" / ".hub" / "lock.json"
+def _lock_path(skills: Path) -> Path:
+    return skills / ".hub" / "lock.json"
 
 
 def _version(path: Path) -> tuple:
@@ -275,6 +289,11 @@ def _version(path: Path) -> tuple:
         return file_cache_version(path)
     except OSError:
         return ()
+
+
+def list_version(home: Optional[Path] = None) -> tuple:
+    """Changes when either list does, for caches of what the lists refused."""
+    return tuple(map(_version, (SHIPPED_LIST, _saved_path(_home(home)))))
 
 
 def match_installed(record: Mapping[str, Any], entries: list[Revocation]) -> Optional[Revocation]:
@@ -285,47 +304,154 @@ def match_installed(record: Mapping[str, Any], entries: list[Revocation]) -> Opt
                   str(record.get("content_hash") or ""))
 
 
-def _install_rel(name: str, raw: str) -> str:
-    """*raw*, a lock record's install path, as a relative POSIX path ending in *name*, or ``""`` when it
-    is not one. The installer and uninstaller hold records to the same rule; a damaged one must not name
-    ``skills/`` itself, a category or another skill, on Windows either."""
-    rel = posixpath.normpath(raw.replace("\\", "/"))
-    # ":" marks a Windows drive. Windows also drops trailing dots and spaces, so ".. " names the parent.
-    unsafe = "\0" in rel or ":" in rel or rel.startswith("/") or any(not part.rstrip(". ") for part in rel.split("/"))
-    return "" if unsafe or rel.rsplit("/", 1)[-1] != name else rel
-
-
 def _install_dir(skills: Path, name: str, record: Mapping[str, Any]) -> Optional[Path]:
-    """The directory a lock record installed to, or None when it names none strictly below *skills*."""
-    rel = _install_rel(name, str(record.get("install_path") or name))
+    """The directory a lock record installed to, or None when it names none strictly below *skills*. The
+    installer and uninstaller hold records to the same path rule."""
+    from tools.skills_hub_models import _normalize_lock_install_path  # health: allow PLC0415 -- only a listed record needs it
+
     try:  # a link back up the tree would cover every skill; an unencodable name cannot be resolved
-        return skills / rel if rel and not skills.resolve().is_relative_to((skills / rel).resolve()) else None
+        folder = skills / _normalize_lock_install_path(str(record.get("install_path") or name), name)
+        return None if skills.resolve().is_relative_to(folder.resolve()) else folder
     except (OSError, ValueError, RuntimeError):
         return None
 
 
-def installed_revocations(home: Optional[Path] = None) -> dict[Path, tuple[str, Revocation]]:
-    """``{install dir: (skill name, entry)}`` for every hub-installed skill on the list. Re-read only when
-    the lock file or either list changed."""
-    root = _home(home)
-    lock = _lock_path(root)
-    versions = tuple(map(_version, (lock, SHIPPED_LIST, _saved_path(root))))
-    cached = _installed_memo.get(root)
+def _tree_installs(tree: str, home: Path) -> list[_Install]:
+    """The revoked installs recorded by ``<tree>/.hub/lock.json``, as *home* judges them: its lists, plus
+    the saved list of the profile that owns the tree. Re-read only when the lock or a list changed."""
+    skills, owner = Path(tree), Path(tree).parent
+    lock = _lock_path(skills)
+    lists = (SHIPPED_LIST, _saved_path(home), _saved_path(owner))
+    versions = tuple(map(_version, (lock, *lists)))
+    cached = _installed_memo.get((tree, home))
     if cached is not None and cached[0] == versions:
         return cached[1]
     try:
         installed = json.loads(lock.read_text(encoding="utf-8-sig")).get("installed")
-    except (OSError, ValueError, AttributeError):
+    except (OSError, ValueError, AttributeError, RecursionError):
         installed = None
     installed = installed if isinstance(installed, dict) else {}
-    found: dict[Path, tuple[str, Revocation]] = {}
-    entries = revocations(root) if installed else []
+    found: list[_Install] = []
+    entries = revocations(home) + (_read(lists[2]) if owner != home else []) if installed else []
     for name, record in installed.items():
         entry = match_installed(record, entries) if isinstance(record, dict) else None
-        if entry is not None and (folder := _install_dir(root / "skills", name, record)) is not None:
-            found[folder] = (name, entry)
-    _installed_memo[root] = (versions, found)
+        if entry is not None and (folder := _install_dir(skills, name, record)) is not None:
+            found.append(_Install(str(folder), os.path.realpath(folder), name, entry))
+    _installed_memo[tree, home] = (versions, found)
     return found
+
+
+def _within(path: str, folder: str) -> bool:
+    path, folder = os.path.normcase(path), os.path.normcase(folder)
+    return path == folder or path.startswith(folder + os.sep)
+
+
+class _Installed:
+    """Revoked hub installs as one home sees them. The record that counts is in the ``.hub/lock.json``
+    that owns a skill's tree, which may be another profile's (``skills.external_dirs``, a linked skill).
+    Make one per check: it looks at each folder once."""
+
+    def __init__(self, home: Optional[Path] = None):
+        self.home = _home(home)
+        self.own = str(self.home / "skills")
+        self._real: dict[str, str] = {}
+        self._trees: dict[str, tuple[str, ...]] = {}
+        self._installs: dict[str, list[_Install]] = {}
+
+    def real(self, path: str) -> str:
+        """*path* with links resolved, a parent at a time so shared parents cost one look."""
+        if (found := self._real.get(path)) is None:
+            parent, name = os.path.split(path)
+            found = path
+            if name:
+                found = os.path.join(self.real(parent), name)
+                if os.path.islink(found) or getattr(os.path, "isjunction", lambda _p: False)(found):
+                    found = os.path.realpath(found)
+            self._real[path] = found
+        return found
+
+    def trees(self, folder: str) -> tuple[str, ...]:
+        """The skill trees with a hub lock at or above *folder*."""
+        if (found := self._trees.get(folder)) is None:
+            parent = os.path.dirname(folder)
+            above = self.trees(parent) if parent != folder else ()
+            owns = folder and os.path.isfile(os.path.join(folder, ".hub", "lock.json"))
+            found = self._trees[folder] = (folder, *above) if owns else above
+        return found
+
+    def installs(self, tree: str) -> list[_Install]:
+        if (found := self._installs.get(tree)) is None:
+            found = self._installs[tree] = _tree_installs(tree, self.home)
+        return found
+
+    def describe(self, tree: str, install: _Install) -> str:
+        """The notice for *install*; the removal command names the profile that owns *tree*."""
+        if tree == self.own or self.real(tree) == self.real(self.own):
+            return installed_notice(install.name, install.entry)
+        owner = Path(tree)
+        profile = profile_name_for_home(owner.parent) if owner.name == "skills" else None
+        remove = (f"Remove it with `hermes -p {profile} skills uninstall {install.name}`." if profile
+                  else f"Remove it by deleting {install.folder}.")
+        return _notice(install.name, install.entry, remove)
+
+    def notice(self, skill_md: Path) -> str:
+        """Why the hub install holding *skill_md* is revoked, else ``""``. Looked for where the skill's
+        directory was found, where that directory leads and where the file leads."""
+        path = os.fspath(skill_md)
+        folder, base = os.path.split(path)
+        for at in dict.fromkeys((path, os.path.join(self.real(folder), base), self.real(path))):
+            for tree in dict.fromkeys((self.own, *self.trees(os.path.dirname(at)))):
+                for install in self.installs(tree):
+                    if _within(at, install.folder) or _within(at, install.resolved):
+                        return self.describe(tree, install)
+        return ""
+
+    def hash_refusal(self, skill_dir: Path, entries: list[Revocation]) -> str:
+        """Why the files in *skill_dir* match a listed hash, else ``""``: a hand copy has no lock record."""
+        hashed = [entry for entry in entries if entry.hash]
+        if not hashed:
+            return ""
+        from tools.skills_guard import content_hash  # health: allow PLC0415 -- only a hash entry needs the scanner module
+
+        try:
+            entry = _match(hashed, set(), content_hash(skill_dir))
+        except (OSError, ValueError, RuntimeError):
+            return ""
+        return _notice(skill_dir.name, entry, f"Remove it by deleting {skill_dir}.") if entry else ""
+
+
+def _skill_roots(home: Path) -> list[Path]:
+    """Every folder *home* loads skills from."""
+    from agent.skill_utils import get_skill_search_roots  # health: allow PLC0415 -- import cycle
+
+    token = set_hermes_home_override(str(home)) if home != get_hermes_home() else None
+    try:
+        return [root for _tier, root in get_skill_search_roots(home / "skills")]
+    except (OSError, ValueError, RuntimeError):
+        logger.debug("Revoked skills: could not list the skill folders", exc_info=True)
+        return [home / "skills"]
+    finally:
+        if token is not None:
+            reset_hermes_home_override(token)
+
+
+def _skill_files(roots: Iterable[Path]) -> Iterable[Path]:
+    from agent.skill_utils import iter_skill_index_files  # health: allow PLC0415 -- import cycle
+
+    for root in roots:
+        yield from iter_skill_index_files(root, "SKILL.md")
+
+
+def _has_hub_lock(home: Path, skill_md: Optional[Path]) -> bool:
+    if os.path.isfile(_lock_path(home / "skills")):
+        return True
+    seen = _Installed(home)
+    roots = _skill_roots(home)
+    if any(seen.trees(seen.real(str(root))) for root in roots):
+        return True
+    skills = [skill_md] if skill_md is not None else _skill_files(roots)
+    return any(seen.trees(os.path.dirname(seen.real(str(path)))) or
+               seen.trees(seen.real(os.path.dirname(str(path)))) for path in skills)
 
 
 def _notice(name: str, entry: Revocation, remove: str) -> str:
@@ -339,30 +465,51 @@ def installed_notice(name: str, entry: Revocation) -> str:
 
 
 def installed_notices(home: Optional[Path] = None) -> dict[Path, str]:
-    """``{install dir: what to tell the user}`` for every revoked skill installed under *home*."""
-    return {path: installed_notice(name, entry)
-            for path, (name, entry) in installed_revocations(home).items()}
+    """``{skill dir: what to tell the user}`` for every revoked install *home* has or can load from a
+    shared tree. Walks the skill folders."""
+    seen = _Installed(home)
+    found = {Path(install.folder): seen.describe(seen.own, install) for install in seen.installs(seen.own)}
+    roots = _skill_roots(seen.home)
+    for root in roots:  # a shared subfolder: the lock sits above it
+        real_root = seen.real(str(root))
+        for tree in seen.trees(real_root):
+            if seen.real(tree) == seen.real(seen.own):
+                continue
+            for install in seen.installs(tree):
+                if _within(install.resolved, real_root):
+                    found.setdefault(root / os.path.relpath(install.resolved, real_root), seen.describe(tree, install))
+    for skill_md in _skill_files(roots):
+        if notice := seen.notice(skill_md):
+            found.setdefault(skill_md.parent, notice)
+    return found
 
 
-def notice_for(skill_path: Path, notices: Mapping[Path, str]) -> str:
-    """The notice covering *skill_path* (a revoked install dir or anything in it), else ``""``."""
-    return next((text for path, text in notices.items() if skill_path.is_relative_to(path)), "")
+def revoked_skills(skill_mds: Iterable[Path], home: Optional[Path] = None) -> dict[str, str]:
+    """``{SKILL.md: notice}`` for those of *skill_mds* that belong to a revoked hub install."""
+    seen = _Installed(home)
+    return {str(path): notice for path in skill_mds if (notice := seen.notice(path))}
+
+
+def split_revoked(entries: list[dict], home: Optional[Path] = None) -> tuple[list[dict], list[tuple[dict, str]]]:
+    """Scanned catalog entries (``name``, ``path`` = SKILL.md) as ``(others, [(revoked, notice)])``, taken
+    out before names are resolved so a revoked skill takes none from another."""
+    seen = _Installed(home)
+    notices = [seen.notice(entry["path"]) for entry in entries]
+    lists = revocations(seen.home)
+    if any(item.hash for item in lists):  # hashing is slow: only skills that contest a name
+        aliases = [{str(entry["name"]), Path(entry["path"]).parent.name} for entry in entries]
+        uses = Counter(alias for names, notice in zip(aliases, notices) if not notice for alias in names)
+        for index, entry in enumerate(entries):
+            if not notices[index] and any(uses[alias] > 1 for alias in aliases[index]):
+                notices[index] = seen.hash_refusal(Path(entry["path"]).parent, lists)
+    return ([entry for entry, notice in zip(entries, notices) if not notice],
+            [(entry, notice) for entry, notice in zip(entries, notices) if notice])
 
 
 def load_refusal(skill_md: Path, skill_dir: Optional[Path], home: Optional[Path] = None) -> str:
     """Why this skill must not load, or ``""``. Hub installs match through their lock record. Any skill,
     a hand-copied one included, also matches by the hash of the files on disk."""
-    notices = installed_notices(home)
-    resolved = skill_md.resolve()
-    if notice := notice_for(resolved, {path.resolve(): text for path, text in notices.items()}):
+    seen = _Installed(home)
+    if notice := seen.notice(skill_md):
         return notice
-    hashed = [entry for entry in revocations(home) if entry.hash]
-    if not hashed or skill_dir is None:
-        return ""
-    from tools.skills_guard import content_hash  # health: allow PLC0415 -- only a hash entry needs the scanner module
-
-    try:
-        entry = _match(hashed, set(), content_hash(skill_dir))
-    except OSError:
-        return ""
-    return _notice(skill_dir.name, entry, f"Remove it by deleting {skill_dir}.") if entry else ""
+    return seen.hash_refusal(skill_dir, revocations(seen.home)) if skill_dir is not None else ""

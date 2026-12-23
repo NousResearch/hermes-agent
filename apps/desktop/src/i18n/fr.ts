@@ -4778,6 +4778,11 @@ export const frOverrides = {
     viewDocs: "Voir la documentation d'installation",
     installTo: 'Sera installé dans',
     retryAfterRun: "Je l'ai exécuté — réessayer",
+    chooseCloudAgents: 'Choisissez les agents à connecter. Le premier sélectionné s’ouvrira maintenant.',
+    runLocally: 'Exécuter Hermes en local',
+    fullDesktopDownload: 'Ouvrir la page de téléchargement de l’application de bureau complète.',
+    remoteAccessOff: 'Par défaut, les agents distants n’ont pas accès à cet ordinateur.',
+    changeCloudAccount: 'Utiliser un autre compte ou une autre équipe',
     setupChoiceTitle: 'Configurer Hermes Desktop',
     setupChoiceDesc:
       'Connectez cette application à un gateway Hermes que vous exécutez déjà, ou installez Hermes localement sur cet ordinateur.',

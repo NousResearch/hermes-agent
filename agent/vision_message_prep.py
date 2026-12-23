@@ -109,26 +109,24 @@ class VisionMessagePrepMixin:
         is_data_url = vision_source.startswith("data:")
         cleanup_path: Optional[Path] = None
 
-        try:
-            if is_data_url:
-                # Malformed payloads raise here (after unlinking their temp file). Keeping
-                # the call inside this try: degrades only that one image to
-                # "Image analysis failed: ..." instead of failing the whole request build.
+        if is_data_url:
+            try:
                 vision_source, cleanup_path = self._materialize_data_url_for_vision(vision_source)
+            except Exception as e:
+                # Fail this image, not the request. Not cached: a full disk can clear, and retrying is free.
+                return f"[The {role_label} attached an image. Image analysis failed: {e}]"
             if not vision_source:
-                # Oversized data URLs are skipped by _materialize_data_url_for_vision and come
-                # back empty; sending that to the vision tool would misreport the image as
-                # corrupt, so state the actual size reason instead.
-                cap_mb = VisionMessagePrepMixin._MAX_DATA_URL_BASE64_BYTES // (1024 * 1024)
+                # Only the size guard returns an empty source. It counts base64; people see file size (3/4).
+                limit_mib = VisionMessagePrepMixin._MAX_DATA_URL_BASE64_BYTES * 3 // 4 // 1024 ** 2
                 note = (
-                    f"[The {role_label} attached an image, but its inline payload is over the "
-                    f"{cap_mb} MB cap for text-fallback analysis, so it was not described. "
-                    f"The image itself was not rejected as corrupt; if its contents matter, "
-                    f"ask for a smaller copy.]"
+                    f"[The {role_label} attached an image, but it is over the {limit_mib} MiB limit for describing "
+                    "inline images, so it was not described. It was not rejected as corrupt; if its contents "
+                    "matter, ask for a smaller copy.]"
                 )
                 self._anthropic_image_fallback_cache[cache_key] = note
                 return note
 
+        try:
             from tools.vision_tools import vision_analyze_tool
 
             result_json = asyncio.run(vision_analyze_tool(image_url=vision_source, user_prompt=analysis_prompt))

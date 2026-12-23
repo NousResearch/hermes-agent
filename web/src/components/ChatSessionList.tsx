@@ -22,12 +22,13 @@ import { Button } from "@nous-research/ui/ui/components/button";
 import { ListItem } from "@nous-research/ui/ui/components/list-item";
 import { Spinner } from "@nous-research/ui/ui/components/spinner";
 import { AlertCircle, MessageSquarePlus, RefreshCw } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { useSearchParams } from "react-router";
 
 import { ChatWorkspacePicker } from "@/components/ChatWorkspacePicker";
 import { useI18n } from "@/i18n";
 import { api, type SessionInfo } from "@/lib/api";
+import { pollSessionData } from "@/lib/session-refresh";
 import { cn, timeAgo } from "@/lib/utils";
 
 const SESSION_LIMIT = 30;
@@ -82,7 +83,7 @@ export function ChatSessionList({
   const [sessions, setSessions] = useState<SessionInfo[] | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  // Bumped to force a refetch (after switching, on Refresh, on mount).
+  // An explicit refresh supersedes any pending background read.
   const [reloadNonce, setReloadNonce] = useState(0);
 
   // `profile` is read inside the fetch; it's part of the scope key so a
@@ -90,54 +91,33 @@ export function ChatSessionList({
   // stable when no profile is selected (default profile).
   const scopeKey = profile ?? "";
 
-  // Monotonic request token: only the most recent fetch is allowed to
-  // commit state, so a fast profile switch (or Refresh spam) can't land a
-  // stale list out of order.
-  const reqRef = useRef(0);
-
-  const load = useCallback(() => {
-    const myReq = ++reqRef.current;
-    setLoading(true);
-    setError(null);
-    api
-      .getSessions(SESSION_LIMIT, 0, scopeKey, "recent")
-      .then((res) => {
-        if (reqRef.current !== myReq) return;
-        setSessions(res.sessions);
-      })
-      .catch((e: Error) => {
-        if (reqRef.current !== myReq) return;
-        setError(e.message || "failed to load sessions");
-      })
-      .finally(() => {
-        if (reqRef.current === myReq) setLoading(false);
-      });
-  }, [scopeKey]);
-
   const reload = useCallback(() => setReloadNonce((n) => n + 1), []);
 
   useEffect(() => {
     if (!isActive) return;
-    // Dashboard data surfaces fetch from an effect on mount + scope change;
-    // keep this local and explicit until the shared lint profile is updated
-    // for async loaders (matches FilesPage).
-    // eslint-disable-next-line react-hooks/set-state-in-effect
-    load();
-    // `reloadNonce` is a manual refetch trigger (Refresh button / row pick).
-  }, [isActive, load, reloadNonce]);
-
-  useEffect(() => {
-    if (!isActive) return;
-    const interval = window.setInterval(reload, SESSION_REFRESH_MS);
-    const onVisibilityChange = () => {
-      if (document.visibilityState === "visible") reload();
-    };
-    document.addEventListener("visibilitychange", onVisibilityChange);
-    return () => {
-      window.clearInterval(interval);
-      document.removeEventListener("visibilitychange", onVisibilityChange);
-    };
-  }, [isActive, reload]);
+    let first = true;
+    return pollSessionData(SESSION_REFRESH_MS, async (signal) => {
+      // Only mount, profile changes and explicit refreshes spin the button.
+      const foreground = first;
+      first = false;
+      if (foreground) {
+        setLoading(true);
+        setError(null);
+      }
+      try {
+        const result = await api.getSessions(SESSION_LIMIT, 0, scopeKey, "recent");
+        if (signal.aborted) return;
+        setSessions(result.sessions);
+        setError(null);
+      } catch (err) {
+        if (!signal.aborted) {
+          setError(err instanceof Error && err.message ? err.message : "failed to load sessions");
+        }
+      } finally {
+        if (foreground && !signal.aborted) setLoading(false);
+      }
+    });
+  }, [isActive, scopeKey, reloadNonce]);
 
   // Picking a row sets `/chat?resume=<id>`. Re-picking the row already in
   // the terminal is a no-op (avoids a needless PTY teardown).

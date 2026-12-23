@@ -31,7 +31,7 @@ import {
 } from "lucide-react";
 import { api } from "@/lib/api";
 import { formatSessionPruneResult } from "@/lib/session-prune";
-import { shouldRefreshSessions } from "@/lib/session-refresh";
+import { pollSessionData, shouldRefreshSessions } from "@/lib/session-refresh";
 import {
   importSummary,
   parseImportSessions,
@@ -43,7 +43,7 @@ import type {
   SessionStoreStats,
   StatusResponse,
 } from "@/lib/api";
-import { timeAgo } from "@/lib/utils";
+import { isoTimeAgo, timeAgo } from "@/lib/utils";
 import { Markdown } from "@/components/Markdown";
 import {
   AUTOMATION_SESSION_SOURCES,
@@ -752,7 +752,7 @@ export default function SessionsPage() {
   const importInputRef = useRef<HTMLInputElement | null>(null);
   const logScrollRef = useRef<HTMLPreElement | null>(null);
   const [status, setStatus] = useState<StatusResponse | null>(null);
-  const [overviewSessions, setOverviewSessions] = useState<SessionInfo[]>([]);
+  const [recentSessions, setRecentSessions] = useState<SessionInfo[]>([]);
   const [view, setView] = useState<SessionsView>("overview");
   const [sessionCategory, setSessionCategory] =
     useState<SessionFilterCategory>("chats");
@@ -1054,40 +1054,42 @@ export default function SessionsPage() {
   }, [loadSessions, page, refreshEmptyCount]);
 
   useEffect(() => {
-    let cancelled = false;
-    const loadOverview = () => {
-      api
-        .getStatus()
-        .then((nextStatus) => {
-          if (!cancelled) setStatus(nextStatus);
-        })
-        .catch(() => {});
-      api
-        .getSessions(50, 0, sessionQueryOptions)
-        .then((r) => {
-          if (cancelled) return;
-          setOverviewSessions(r.sessions);
-          // The dashboard server and a terminal CLI are separate
-          // processes sharing one session DB — there is no push channel,
-          // so we detect sessions created in another process here. The
-          // overview poll already fetches the 50 newest sessions, so we
-          // reuse its head id as a cheap change signal: when it changes,
-          // silently refresh the paginated list so the new session shows
-          // up in real time without a visible loading flicker.
-          const newest = r.sessions[0]?.id ?? null;
-          if (shouldRefreshSessions(newestSeenRef.current, newest)) {
-            loadSessions(pageRef.current, true);
-          }
-          newestSeenRef.current = newest;
-        })
-        .catch(() => {});
-    };
-    loadOverview();
-    const id = setInterval(loadOverview, 5000);
-    return () => {
-      cancelled = true;
-      clearInterval(id);
-    };
+    let lastStatus: string | undefined;
+    let lastRecent: string | undefined;
+    return pollSessionData(
+      5000,
+      (signal) => api.getStatus().then((next) => {
+        if (signal.aborted) return;
+        // Other status fields (e.g. heartbeat age) change even on an idle dashboard.
+        const key = JSON.stringify([
+          next.gateway_state,
+          next.gateway_exit_reason,
+          Object.entries(next.gateway_platforms ?? {}).map(([name, info]) => [
+            name, info.state, info.error_message, info.updated_at && isoTimeAgo(info.updated_at),
+          ]),
+        ]);
+        if (key === lastStatus) return;
+        lastStatus = key;
+        setStatus(next);
+      }).catch(() => {}),
+      (signal) => api.getSessions(50, 0, sessionQueryOptions).then(({ sessions }) => {
+        if (signal.aborted) return;
+        // A new active session can move the list head without changing any recent card.
+        const newest = sessions[0]?.id ?? null;
+        if (shouldRefreshSessions(newestSeenRef.current, newest)) {
+          loadSessions(pageRef.current, true);
+        }
+        newestSeenRef.current = newest;
+
+        const recent = sessions.filter((s) => !s.is_active).slice(0, 5);
+        const key = JSON.stringify(recent.map((s) => [
+          s.id, s.title, s.preview, s.model, s.message_count, s.source, timeAgo(s.last_active),
+        ]));
+        if (key === lastRecent) return;
+        lastRecent = key;
+        setRecentSessions(recent);
+      }).catch(() => {}),
+    );
   }, [loadSessions, sessionQueryOptions]);
 
   useEffect(() => {
@@ -1411,7 +1413,7 @@ export default function SessionsPage() {
         setSessions((prev) =>
           prev.map((s) => (s.id === id ? { ...s, title } : s)),
         );
-        setOverviewSessions((prev) =>
+        setRecentSessions((prev) =>
           prev.map((s) => (s.id === id ? { ...s, title } : s)),
         );
         showToast("Session renamed", "success");
@@ -1490,10 +1492,6 @@ export default function SessionsPage() {
   const platformEntries = status
     ? Object.entries(status.gateway_platforms ?? {})
     : [];
-  const recentSessions = overviewSessions
-    .filter((s) => !s.is_active)
-    .slice(0, 5);
-
   const isSearching = Boolean(search.trim());
   const showOverviewTab =
     platformEntries.length > 0 || recentSessions.length > 0;

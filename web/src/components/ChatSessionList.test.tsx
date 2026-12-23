@@ -110,6 +110,57 @@ describe('ChatSessionList', () => {
     vi.useRealTimers()
   })
 
+  it('pauses while hidden and keeps a slow refresh single and quiet across ticks and tab returns', async () => {
+    let finish!: (value: ReturnType<typeof response>) => void
+    getSessions
+      .mockResolvedValueOnce(response('first', 'First session'))
+      .mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+      .mockResolvedValue(response('third', 'Next session'))
+    await act(async () => {
+      root.render(<MemoryRouter><ChatSessionList activeSessionId={null} /></MemoryRouter>)
+    })
+
+    const visibility = async (value: DocumentVisibilityState) => {
+      Object.defineProperty(document, 'visibilityState', { configurable: true, value })
+      await act(async () => { document.dispatchEvent(new Event('visibilitychange')) })
+    }
+    await visibility('hidden')
+    await act(async () => { await vi.advanceTimersByTimeAsync(40_000) })
+    expect(getSessions).toHaveBeenCalledTimes(1)
+
+    await visibility('visible')
+    expect(getSessions).toHaveBeenCalledTimes(2)
+    expect(container.querySelector('.animate-spin')).toBeNull()
+    await act(async () => { await vi.advanceTimersByTimeAsync(40_000) })
+    await visibility('hidden')
+    await visibility('visible')
+    expect(getSessions).toHaveBeenCalledTimes(2)
+    expect(container.textContent).toContain('First session')
+
+    await act(async () => { finish(response('second', 'Slow session')) })
+    expect(container.textContent).toContain('Slow session')
+    await act(async () => { await vi.advanceTimersByTimeAsync(20_000) })
+    expect(container.textContent).toContain('Next session')
+  })
+
+  it('does not let a pending refresh block or overwrite a new profile', async () => {
+    let finish!: (value: ReturnType<typeof response>) => void
+    getSessions
+      .mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+      .mockResolvedValue(response('second', 'Other profile'))
+    const render = async (profile: string) => {
+      await act(async () => {
+        root.render(<MemoryRouter><ChatSessionList activeSessionId={null} profile={profile} /></MemoryRouter>)
+      })
+    }
+    await render('one')
+    await render('two')
+    expect(getSessions).toHaveBeenLastCalledWith(30, 0, 'two', 'recent')
+    await act(async () => { finish(response('first', 'Late reply')) })
+    expect(container.textContent).toContain('Other profile')
+    expect(container.textContent).not.toContain('Late reply')
+  })
+
   it('renders sessions returned by an automatic refresh', async () => {
     getSessions
       .mockResolvedValueOnce(response('first', 'First session'))

@@ -24,3 +24,28 @@ export function shouldRefreshSessions(
     prevNewestId !== currentNewestId
   );
 }
+
+type SessionPoll = (signal: AbortSignal) => Promise<void>;
+
+/** One visible-tab schedule per surface. A slow endpoint skips its own ticks only.
+ * Cleanup invalidates late responses on navigation, profile changes and manual refresh. */
+export function pollSessionData(intervalMs: number, ...loads: SessionPoll[]) {
+  const controller = new AbortController();
+  const pending = new Set<SessionPoll>();
+  const tick = () => {
+    if (document.visibilityState !== "visible") return;
+    for (const load of loads) {
+      if (pending.has(load)) continue;
+      pending.add(load);
+      void load(controller.signal).finally(() => pending.delete(load));
+    }
+  };
+  tick();
+  const id = window.setInterval(tick, intervalMs);
+  document.addEventListener("visibilitychange", tick);
+  return () => {
+    controller.abort();
+    window.clearInterval(id);
+    document.removeEventListener("visibilitychange", tick);
+  };
+}

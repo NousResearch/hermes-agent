@@ -1050,6 +1050,17 @@ def _scroll(persistence, session_id: str, around_message_id: int, window: int = 
               "means you've hit that end of the session."), **extra)
 
 
+def _in_one_generation(persistence, read):
+    """``read()`` with every row it reads from one stored state where the store can pin one (WAL); elsewhere each
+    read is its own, as before."""
+    for _ in range(3):
+        with persistence.messages.read_snapshot(pin_only=True) as check:
+            out = read()
+            if check() or not check.pinned:
+                return out
+    return tool_error("the session store read kept ending early; try again", success=False)
+
+
 def _dispatch(query, role_filter, limit, persistence, current_session_id, session_id,
               around_message_id, window, sort, profile, detail,
               after=None, before=None, exclude_session_ids=None, scope=None) -> str:
@@ -1136,9 +1147,13 @@ def session_search(query: str = "", role_filter: str | None = None, limit: int |
             persistence = _quiet(_open_own, None, "session store unavailable for session_search")
             if persistence is None:
                 return tool_error(format_session_db_unavailable(), success=False)
-        return _dispatch(query, role_filter, limit, persistence, current_session_id, session_id,
-                         around_message_id, window, sort, profile, detail,
-                         after=after, before=before, exclude_session_ids=exclude_session_ids, scope=scope)
+        def read():
+            return _dispatch(query, role_filter, limit, persistence, current_session_id, session_id,
+                             around_message_id, window, sort, profile, detail,
+                             after=after, before=before, exclude_session_ids=exclude_session_ids, scope=scope)
+        # Browse lists rows of one bounded query; every other shape joins several reads.
+        browse = not any(isinstance(v, str) and v.strip() for v in (query, session_id))
+        return read() if browse else _in_one_generation(persistence, read)
     finally:
         _quiet(handles.close, None, "Failed to close the session_search store")
 

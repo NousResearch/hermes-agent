@@ -63,6 +63,27 @@ function groupDurableRowId(group: MessageGroup, messageRowIds: readonly (number 
   return undefined
 }
 
+/**
+ * True when `index` sits exactly on a durable fork boundary: the group before it is the last
+ * inherited row and the group at it is the first post-fork row. Such a boundary is real even
+ * between two standalone (widget) groups, so it must not be snapped past.
+ */
+function isExactDurableForkBoundary(
+  groups: readonly MessageGroup[],
+  messageRowIds: readonly (number | undefined)[],
+  index: number,
+  forkAfterRowId: number
+): boolean {
+  if (index <= 0 || index >= groups.length) {
+    return false
+  }
+
+  return (
+    groupDurableRowId(groups[index - 1], messageRowIds) === forkAfterRowId &&
+    (groupDurableRowId(groups[index], messageRowIds) ?? 0) > forkAfterRowId
+  )
+}
+
 function resolveIndexByRowId(
   groups: readonly MessageGroup[],
   messageRowIds: readonly (number | undefined)[],
@@ -149,6 +170,13 @@ export function resolveBranchForkIndex(
     const byRowId = resolveIndexByRowId(groups, messageRowIds, forkInfo.forkAfterRowId)
 
     if (byRowId !== null) {
+      // A boundary that lands exactly between the last inherited durable row and the next
+      // durable row is a real fork point even when both sides are standalone (widget) rows;
+      // only slide past runs whose boundary has no durable row of its own.
+      if (isExactDurableForkBoundary(groups, messageRowIds, byRowId, forkInfo.forkAfterRowId)) {
+        return byRowId
+      }
+
       return snapOutOfStandaloneRun(groups, byRowId)
     }
   }

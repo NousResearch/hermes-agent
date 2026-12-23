@@ -171,6 +171,30 @@ describe('resolveBranchForkIndex', () => {
       )
     ).toBe(3)
   })
+
+  it('keeps an exact durable row boundary between standalone groups instead of snapping past it', () => {
+    const inheritedReplyThenWidgets = buildGroups('0:a1:assistant:1\n1:a2:assistant:1\n2:a3:assistant:1\n3:u1:user:1')
+    const allStandalone = buildGroups('0:a1:assistant:1\n1:a2:assistant:1\n2:a3:assistant:1\n3:a4:assistant:1')
+
+    // Fork after inherited row 11: rows 50+ belong to the branch's own widget replies, so the
+    // divider must stay before row 50 rather than sliding to the end of the standalone run.
+    expect(
+      resolveBranchForkIndex(
+        inheritedReplyThenWidgets,
+        [100, 105, 110, 115],
+        { forkAfterRowId: 11, forkMessageCount: null, startedAt: 200 },
+        [10, 11, 50, 60]
+      )
+    ).toBe(2)
+    expect(
+      resolveBranchForkIndex(
+        allStandalone,
+        [100, 105, 110, 115],
+        { forkAfterRowId: 11, forkMessageCount: null, startedAt: 200 },
+        [10, 11, 50, 51]
+      )
+    ).toBe(2)
+  })
 })
 
 describe('BranchForkMarker inside Portal ThreadMessageList (HADESK-472)', () => {

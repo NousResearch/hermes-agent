@@ -168,7 +168,8 @@ async def test_results_the_agent_already_read_do_not_come_back(tmp_path, monkeyp
         for name in ('proc_first', 'proc_second'):
             evt = _process_event(authority, ref, target, name)
             assert await runner._deliver_completion_notification(f'[finished] RESULT_{name}', evt) is True
-            registry._finished[name] = ProcessSession(id=name, command='make', exited=True, exit_code=0)
+            registry._finished[name] = ProcessSession(
+                id=name, command='make', started_at=evt['started_at'], exited=True, exit_code=0)
         _human(authority, ref, 'next', 'NEXT')
         # The running turn reads the results after the watcher queued them. A plain poll is not a read.
         registry.poll('proc_first', acknowledge=True)

@@ -102,15 +102,69 @@ async def test_a_prompt_queued_between_completions_keeps_them_apart(tmp_path, mo
 @pytest.mark.asyncio
 async def test_a_messaging_chat_drops_a_batch_only_once_every_result_was_read(tmp_path, monkeypatch):
     from gateway.session_automation import withdraw_read_completions
-    from terminal_backends.process_registry import process_registry
+    from terminal_backends.process_registry import ProcessRegistry, ProcessSession
+    registry = ProcessRegistry()
+    monkeypatch.setattr('terminal_backends.process_registry.process_registry', registry)
     authority, _human, complete, queued = await _discord_session(tmp_path, monkeypatch)
     try:
-        await complete('proc_a')
-        await complete('proc_b')
-        monkeypatch.setattr(process_registry, '_completion_consumed', {'proc_a'})
+        for name in ('proc_a', 'proc_b'):
+            registry._finished[name] = ProcessSession(id=name, command='make', started_at=1.0, exited=True, exit_code=0)
+            await complete(name)
+        registry.read_log('proc_a')
+        registry.poll('proc_b')
         assert await withdraw_read_completions(authority, queued()) is False
-        process_registry._completion_consumed.add('proc_b')
+        registry.poll('proc_b', acknowledge=True)
         assert await withdraw_read_completions(authority, queued()) is True
         assert [row.payload['text'] for row in queued()] == ['running turn']
+    finally:
+        authority.persistence.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('action, expect_notice', [
+    ('wait', False), ('log', False), ('ack', False), ('poll', True), ('partial', True), ('unread', True),
+    ('reused', True), ('mixed', True),
+])
+async def test_queue_remembers_reads_after_finished_processes_are_pruned(tmp_path, monkeypatch, action, expect_notice):
+    """#157901: another spawn can prune a long job between reading its output and draining its admission."""
+    from gateway.session_contract import SessionRef
+    from terminal_backends.process_registry import ProcessRegistry, ProcessSession
+
+    registry = ProcessRegistry()
+    monkeypatch.setattr('terminal_backends.process_registry.process_registry', registry)
+    authority, human, complete, queued = await _discord_session(tmp_path, monkeypatch)
+    ref = SessionRef(authority.profile_id, queued()[0].target_session_id)
+    executed = []
+
+    async def execute(_authority, _ref, row):
+        text = row['payload']['text']
+        executed.append(text)
+        if text != 'running turn':
+            return
+        for name in (('proc_a', 'proc_b') if action == 'mixed' else ('proc_a',)):
+            await complete(name)  # The durable queue already holds the exit from started_at=1.0.
+            registry._finished[name] = ProcessSession(
+                id=name, command='make', started_at=2.0 if action == 'reused' else 1.0,
+                exited=True, exit_code=0, output_buffer='first\nlast')
+        assert len(queued()) == 1
+        if action in ('poll', 'ack'):
+            registry.poll('proc_a', acknowledge=action == 'ack')
+        elif action in ('log', 'partial'):
+            registry.read_log('proc_a', offset=0, limit=1 if action == 'partial' else 2)
+        elif action != 'unread':
+            assert registry.wait('proc_a', timeout=1)['status'] == 'exited'
+        with registry._lock:
+            registry._prune_if_needed()
+        assert not registry._finished
+        await human('next prompt')
+
+    monkeypatch.setattr('gateway.session_finite.execute_finite_admission', execute)
+    try:
+        await authority._drain(ref)
+        assert executed[0] == 'running turn' and executed[-1] == 'next prompt'
+        assert len(executed) == (3 if expect_notice else 2)
+        if expect_notice:
+            assert ('proc_b finished' if action == 'mixed' else 'proc_a finished') in executed[1]
+        assert not queued()
     finally:
         authority.persistence.close()

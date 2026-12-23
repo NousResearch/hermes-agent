@@ -15,8 +15,10 @@ import pytest
 
 from gateway import systemd_scope
 from gateway.session_context import scoped_current_session_id
+from session_rules.automation import encode_completion_identity
 import terminal_backends.process_registry as module
 from terminal_backends.process_registry import ProcessRegistry, ProcessSession
+from terminal_backends.process_registry_results import CompletionReads
 
 
 def _session(sid: str, **fields) -> ProcessSession:
@@ -513,3 +515,16 @@ def test_capacity_pruning_keeps_a_session_whose_scope_stop_is_pending(monkeypatc
 
     assert session.id in registry._finished
     assert "proc_newer_0" not in registry._finished  # the oldest prunable one goes instead
+
+
+def test_completion_read_history_is_bounded_and_distinguishes_reused_ids():
+    reads = CompletionReads(limit=2)
+    first, second, third = [encode_completion_identity(("completion", "proc_a", t)) for t in (1.0, 2.0, 3.0)]
+    reads.record("proc_a", 1.0)
+    assert not reads.covers([first, second])
+    reads.record("proc_a", 2.0)
+    reads.record("proc_a", 1.0)  # Reading again refreshes the entry.
+    reads.record("proc_a", 3.0)
+    assert reads.covers([first, third])
+    assert not reads.covers([second])
+    assert not reads.covers([])

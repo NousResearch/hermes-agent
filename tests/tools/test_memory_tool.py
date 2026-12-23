@@ -145,6 +145,20 @@ def test_memory_join_cannot_move_a_section_sign_into_the_next_entry(store):
     assert store.add("memory", "coffee")["success"]
 
 
+@pytest.mark.parametrize("target", ["memory", "user"])
+def test_spaces_after_a_section_sign_cannot_block_later_saves(store, target):
+    """A reload drops the spaces that hid the separator, and every later save was then refused."""
+    for entry in ("tea", "coffee"):
+        assert store.add(target, entry)["success"]
+    before = store._path_for(target).read_bytes()
+    ops = [{"action": "patch", "old_text": "tea", "content": "tea\n§ "}, {"action": "add", "content": "milk"}]
+    for result in (store.resolve_batch_entries(target, ops), store.apply_batch(target, ops)):
+        assert not result["success"] and "separator" in result["error"]
+    assert store._path_for(target).read_bytes() == before
+    ops[0]["content"] = "tea § "  # an inline section sign still saves
+    assert store.apply_batch(target, ops)["success"] and store.add(target, "sugar")["success"]
+
+
 def test_single_pending_patch_defers_budget_and_keeps_lookup_evidence(store):
     from tools.memory_tool import _pin_matched_entries
 

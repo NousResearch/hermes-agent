@@ -39,8 +39,10 @@ def _separator_error(entries: list[str]) -> Optional[dict[str, Any]]:
     # Disk reads normalize CRLF and bare CR. A patch can also assemble the
     # separator across the boundary of its replacement and existing text.
     # The joining newline can itself complete a separator in the prior entry.
+    # The next write rejoins entries as _parse_entries stripped them, so check that form too.
     normalized = list(map(_disk_text, entries))
-    if entries and ENTRY_DELIMITER.join(normalized).split(ENTRY_DELIMITER) != normalized:
+    if any(rows and ENTRY_DELIMITER.join(rows).split(ENTRY_DELIMITER) != rows
+           for rows in (normalized, [entry.strip() for entry in normalized])):
         return _error("A line containing only § is the memory entry separator. "
                       "Use separate add operations or keep § inline. Nothing saved.", "invalid_args")
     return None

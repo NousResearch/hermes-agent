@@ -24,6 +24,7 @@ import { requestMcpInstallFromDeepLink } from '@/store/mcp-deeplink-install'
 import { requestPluginCatalogInstallFromDeepLink } from '@/store/plugin-catalog-install'
 import { openPluginInstallRequest } from '@/store/plugin-install-request'
 import {
+  $connection,
   $selectedStoredSessionId,
   _resetLegacyDiscardForTests,
   _resetSessionOwnerHintsForTests,
@@ -96,6 +97,7 @@ describe('useDesktopIntegrations', () => {
     vi.mocked(requestMcpInstallFromDeepLink).mockClear()
     vi.mocked(requestPluginCatalogInstallFromDeepLink).mockClear()
     vi.mocked(openPluginInstallRequest).mockClear()
+    $connection.set({ baseUrl: '', mode: 'local' } as NonNullable<ReturnType<typeof $connection.get>>)
     navigate = vi.fn()
     // Every test starts as a main window; only the HUD describe flips this.
     hudWindowMock.mockReturnValue(false)

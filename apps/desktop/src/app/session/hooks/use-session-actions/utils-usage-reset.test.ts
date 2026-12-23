@@ -9,7 +9,7 @@ import { applyStoredSessionPreviewRuntimeInfo } from './utils'
 const PREVIOUS_SESSION_USAGE = {
   avg_tps: 42,
   cache_hit_pct: 87,
-  cache_miss: { expected: 0, observed: 'miss', requests: 2, scope: 'main', surprises: 1 },
+  cache_miss: { expected: 0, observed: 'miss', recached_tokens: 4096, requests: 2, scope: 'main', surprises: 1 },
   calls: 3,
   compressions: 2,
   input: 100,

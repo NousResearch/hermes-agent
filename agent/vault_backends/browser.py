@@ -48,11 +48,17 @@ class BrowserProfileLoginBackend(LoginBackend):
 
     @staticmethod
     def _identity() -> tuple[Optional[str], Optional[str]]:
-        """``(browser, source profile)`` the next browser call uses: the running browser's, else what is chosen."""
+        """``(browser, source profile)`` the next browser call uses: the running browser's, else what is chosen;
+        None for what is unknown."""
         from browser.session_real_profile import running_real_profile
         from hermes_cli.browser_connect import (
-            _resolve_source_profile, real_profile_choice, real_profile_data_dir, resolve_real_profile_browser)
-        choice = real_profile_choice()
+            RealProfileSettingsUnreadable, _resolve_source_profile, real_profile_choice, real_profile_data_dir,
+            resolve_real_profile_browser)
+        try:
+            choice = real_profile_choice()
+        except RealProfileSettingsUnreadable as exc:
+            logger.debug("real-profile logins: %s", exc)
+            return None, None
         if (running := running_real_profile(choice)) is not None:
             return running
         browser = resolve_real_profile_browser(choice=choice)[0]
@@ -70,8 +76,13 @@ class BrowserProfileLoginBackend(LoginBackend):
         browser, source = self._identity()
         if not browser or not source:
             return None
-        copy_dir = real_profile_copy_dir(browser, source)
-        return copy_dir if _snapshot_source(copy_dir) == source and self._login_data_present(copy_dir) else None
+        try:
+            copy_dir = real_profile_copy_dir(browser, source)
+            holds = _snapshot_source(copy_dir)
+        except OSError as exc:
+            logger.debug("real-profile logins: whose copy it is can't be read: %s", exc)
+            return None
+        return copy_dir if holds == source and self._login_data_present(copy_dir) else None
 
     def _ensure_snapshot(self) -> Optional[str]:
         """``_ready_copy()``, prepared first when there is none: a source just turned on, or a profile just picked,
@@ -89,11 +100,12 @@ class BrowserProfileLoginBackend(LoginBackend):
         return self._ready_copy()
 
     @staticmethod
-    def _copy_version(copy_dir: str) -> Optional[int]:
-        """Changes when the copy is refreshed; None while it is not complete (its deletion removes the marker first)."""
-        from hermes_cli.browser_connect import _SNAPSHOT_DONE_MARKER
+    def _copy_version(copy_dir: str) -> Optional[tuple[int, Optional[str]]]:
+        """Changes when the copy is refreshed or replaced; None while it is not complete (its deletion removes the
+        marker first)."""
+        from hermes_cli.browser_connect import _SNAPSHOT_DONE_MARKER, _snapshot_source
         try:
-            return os.stat(os.path.join(copy_dir, _SNAPSHOT_DONE_MARKER)).st_mtime_ns
+            return os.stat(os.path.join(copy_dir, _SNAPSHOT_DONE_MARKER)).st_mtime_ns, _snapshot_source(copy_dir)
         except OSError:
             return None
 
@@ -106,6 +118,10 @@ class BrowserProfileLoginBackend(LoginBackend):
             if not copy_dir:
                 return []
             version = self._copy_version(copy_dir)
+            # Checked after the version is taken: an older Hermes may put another profile in the dir they share, and
+            # a version taken from that one would vouch for it.
+            if self._ready_copy() != copy_dir:
+                continue
             rows = read_login_metadata(copy_dir)
             if version is not None and self._copy_version(copy_dir) == version:
                 return rows

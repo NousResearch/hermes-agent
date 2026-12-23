@@ -25,10 +25,11 @@ import threading
 import uuid
 from typing import Any, Callable, Optional
 
+from bots.desktop import placement, runtime as desktop_runtime
+from browser import lightpanda, session_real_profile
+from browser.session_real_profile import real_profile_consented, real_profile_key, sandbox_fallback_note, served_choice
 from hermes_cli import browser_connect
 from hermes_cli.config import DEFAULT_CONFIG
-from browser import session_cloud
-from browser.session_real_profile import real_profile_key, serving_choice
 from hermes_constants import hermes_home_key
 from utils import env_int
 
@@ -38,6 +39,8 @@ LOCAL_SUFFIX = "::local"
 # browser_exec's ``local=true`` real-profile route under a cloud backend: its own key, so the cloud route's key
 # never resolves to the user's profile (and vice versa).
 REAL_PROFILE_SUFFIX = "::rp"
+# ``real_profile_choice`` of a session whose choice is not known: it is never reused for the next call.
+UNKNOWN_CHOICE = "unknown"
 
 # Inactivity timeout: config.yaml is authoritative; BROWSER_INACTIVITY_TIMEOUT stays a legacy env fallback.
 DEFAULT_SESSION_INACTIVITY_TIMEOUT = int(DEFAULT_CONFIG.get("browser", {}).get("inactivity_timeout", 120))
@@ -201,12 +204,27 @@ def _launch_target(cache_key: str) -> tuple[str, dict[str, Any], bool]:
     return cache_key, {}, False
 
 
-def _create_chromium_session(cache_key: str) -> dict[str, Any]:
-    from bots.desktop import placement, runtime
+def keeps_sign_ins(cache_key: str) -> bool:
+    """Whether the local browser ``cache_key`` has or would get keeps a profile between sessions, so it may be signed
+    in as somebody: it can't stand in for a fresh one."""
+    with _cleanup_lock:
+        existing = _active_sessions.get(cache_key)
+    if existing is not None:
+        return bool(existing.get("shared_profile"))
+    if lightpanda.using_lightpanda_engine():
+        return False
+    if desktop_runtime.tool_placement() == placement.TERMINAL:
+        return True
+    ensure_screen_for_headed_chromium()  # as the launch does: an auto-started screen selects the Bot Desktop profile
+    return _launch_target(cache_key)[2]
+
+
+def _create_chromium_session(cache_key: str, *, fresh: bool = False) -> dict[str, Any]:
+    """``fresh``: a throwaway profile even where a persistent one is configured, which may be signed in."""
     try:
         # Policy first: a refused placement raises, a terminal placement starts its sandbox screen; neither
         # ever falls back to a host browser.
-        where = runtime.tool_placement()
+        where = desktop_runtime.tool_placement()
     except RuntimeError as exc:
         raise RuntimeError(f"The browser cannot run here: {exc}") from exc
     if where == placement.TERMINAL:
@@ -214,7 +232,7 @@ def _create_chromium_session(cache_key: str) -> dict[str, Any]:
         return create_sandbox_session(cache_key)
     from browser.launcher import launch_chromium
     ensure_screen_for_headed_chromium()  # first: an auto-started screen selects the Bot Desktop profile
-    launcher_key, kwargs, shared = _launch_target(cache_key)
+    launcher_key, kwargs, shared = (cache_key, {}, False) if fresh else _launch_target(cache_key)
     browser, err = launch_chromium(launcher_key, **kwargs)
     if browser is None:
         raise RuntimeError(err or "the local browser could not be started")
@@ -241,24 +259,31 @@ def _create_local_session(cache_key: str, allow_real_profile: bool = True) -> di
     can't load, the fresh browser carries ``real_profile_unavailable`` so the first result tells the model it
     is signed out. The hybrid sidecar passes ``allow_real_profile=False``: the user's cookie jar must not
     reach an arbitrary internal host the model chose."""
-    fallback_note = None
-    if allow_real_profile:
-        from browser.session_real_profile import real_profile_cdp, real_profile_fallback_note, real_profile_key
-        choice = _real_profile_choice()  # before the launch: one saved meanwhile must read as a change
-        cdp_url, err = real_profile_cdp()
-        if err:
-            logger.warning("real-profile unavailable for %s, using a fresh browser: %s", cache_key, err)
-            fallback_note = real_profile_fallback_note(err)
-        elif cdp_url:
-            info = _session_record("rp", cdp_url, {"local": True, "real_profile": True})
-            info.update(launcher_key=real_profile_key(), shared_profile=True, real_profile_choice=choice)
-            logger.info("Created real-profile local session %s for %s", info["session_name"], cache_key)
-            return info
-    from browser.lightpanda import using_lightpanda_engine
-    info = _create_lightpanda_session(cache_key) if using_lightpanda_engine() else _create_chromium_session(cache_key)
-    if fallback_note:
-        info.update(real_profile_unavailable=fallback_note, real_profile_choice=choice)
+    if not allow_real_profile:
+        return _create_engine_session(cache_key)
+    asked = _choice_or_unknown()
+    cdp_url, err = session_real_profile.real_profile_cdp()
+    if cdp_url and not err:
+        info = _session_record("rp", cdp_url, {"local": True, "real_profile": True})
+        info.update(launcher_key=real_profile_key(), shared_profile=True,
+                    real_profile_choice=served_choice(cdp_url) or UNKNOWN_CHOICE)
+        logger.info("Created real-profile local session %s for %s", info["session_name"], cache_key)
+        return info
+    if not err:  # consent is off; the record says so, and turning it on replaces this session
+        return {**_create_engine_session(cache_key), "real_profile_choice": None}
+    logger.warning("real-profile unavailable for %s, using a fresh browser: %s", cache_key, err)
+    info = _create_engine_session(cache_key, fresh=True)
+    note = sandbox_fallback_note if info["features"].get("sandbox") else session_real_profile.real_profile_fallback_note
+    # One saved during the launch may be the one that failed: then neither is on record as tried.
+    info.update(real_profile_unavailable=note(err),
+                real_profile_choice=asked if asked == _choice_or_unknown() else UNKNOWN_CHOICE)
     return info
+
+
+def _create_engine_session(cache_key: str, *, fresh: bool = False) -> dict[str, Any]:
+    if lightpanda.using_lightpanda_engine():
+        return _create_lightpanda_session(cache_key)
+    return _create_chromium_session(cache_key, fresh=True) if fresh else _create_chromium_session(cache_key)
 
 
 def _create_cloud_session_or_fallback(cache_key: str, provider) -> dict[str, Any]:
@@ -324,14 +349,25 @@ def _backend_dead(session_info: dict[str, Any]) -> bool:
 
 
 def _real_profile_choice() -> Optional[tuple]:
-    """Whose browser the user chose for the agent; None with real-profile browsing off."""
-    return browser_connect.real_profile_choice() if session_cloud.use_real_profile() else None
+    """Whose browser the user chose for the agent; None with real-profile browsing off. Raises
+    ``RealProfileSettingsUnreadable``."""
+    return browser_connect.real_profile_choice() if real_profile_consented() else None
+
+
+def _choice_or_unknown() -> Any:
+    try:
+        return _real_profile_choice()
+    except browser_connect.RealProfileSettingsUnreadable:
+        return UNKNOWN_CHOICE
 
 
 def _choice_changed(session_info: dict[str, Any]) -> bool:
-    """True for a session on the real profile, or on the fresh browser that stood in for it, made for an earlier
-    choice: however alive its browser is, it is the wrong one now."""
-    return "real_profile_choice" in session_info and session_info["real_profile_choice"] != _real_profile_choice()
+    """True for a local session made for an earlier choice, on the real profile or not: however alive its browser is,
+    it is the wrong one now. Raises when the choice can't be read: neither reusing nor closing it would be right."""
+    if "real_profile_choice" not in session_info:
+        return False
+    made_for = session_info["real_profile_choice"]
+    return made_for == UNKNOWN_CHOICE or made_for != _real_profile_choice()
 
 
 def _reuse_or_evict(cache_key: str, *, choice_only: bool = False) -> Optional[dict[str, Any]]:
@@ -373,7 +409,7 @@ def register_real_profile_session(cache_key: str, cdp_url: str) -> dict[str, Any
                                      or not (existing.get("features") or {}).get("real_profile")):
             return existing
         info = _session_record("rp", cdp_url, {"local": True, "real_profile": True})
-        info.update(launcher_key=real_profile_key(), shared_profile=True, real_profile_choice=serving_choice())
+        info.update(launcher_key=real_profile_key(), shared_profile=True, real_profile_choice=served_choice(cdp_url) or UNKNOWN_CHOICE)
         return _publish(cache_key, info, hermes_home_key())
 
 

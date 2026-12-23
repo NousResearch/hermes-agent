@@ -36,7 +36,7 @@ from tools.browser_harness_dirs import (
     namespace_harness_dirs, sidecar_daemon_name)
 from browser.lightpanda import merge_sane_path
 from browser import session_lifecycle
-from browser.session import REAL_PROFILE_SUFFIX, register_real_profile_session
+from browser.session import REAL_PROFILE_SUFFIX, keeps_sign_ins, register_real_profile_session
 from browser.session_lifecycle import record_session_created_targets
 from browser.session_real_profile import superseded_copy_endpoints
 from terminal_backends.local import served_profile_child_env
@@ -607,6 +607,10 @@ def _route_backend(env: dict, session: str, task_id: Optional[str], local: bool,
     # (the sidecar, which never loads the profile), never the cloud one. Without ``local`` the session
     # layer makes the one real-profile-or-fresh decision and reports it (_resolve_local_cdp).
     if local and not _has_cdp_env(env) and (rp_err or not real_profile):
+        if keeps_sign_ins(_backend_cache_key(task_id, session, sidecar=True)):
+            return (f"{rp_err or 'The chosen browser profile could not be used.'} Nothing was run: the only other local "
+                    "browser keeps its own sign-ins (browser.user_data_dir or the bot's screen), so it is not a fresh one. "
+                    "Tell the user, or call again without local=true.")
         if rp_err:
             from browser.session_real_profile import real_profile_fallback_note
             env[_REAL_PROFILE_FALLBACK_SENTINEL] = real_profile_fallback_note(rp_err)
@@ -950,12 +954,20 @@ def _own_harness_daemon(env: dict) -> Optional[bool]:
     return True
 
 
+def _saved_real_profile_choice() -> Optional[tuple]:
+    """The chosen browser and profile; None when the settings can't be read, which matches no choice."""
+    try:
+        return browser_connect.real_profile_choice()
+    except browser_connect.RealProfileSettingsUnreadable:
+        return None
+
+
 def _route_exec(env: dict, session: str, task_id: Optional[str], local: bool, local_sidecar: bool,
                 route_key: str) -> tuple[Optional[str], bool]:
     """``_route_backend`` for one browser_exec call; returns ``(error, runs on the local sidecar)``.
     A real-profile fallback is remembered per route: the route keeps its fresh browser and the note
     waits until a result carries it (``_take_real_profile_note``). A new browser or profile choice is tried again."""
-    choice = browser_connect.real_profile_choice()
+    choice = _saved_real_profile_choice()
     if _real_profile_fallback_choice.get(route_key, choice) != choice:
         _real_profile_fallback_choice.pop(route_key, None)
         _real_profile_fallback.pop(route_key, None)
@@ -965,7 +977,8 @@ def _route_exec(env: dict, session: str, task_id: Optional[str], local: bool, lo
     note = env.pop(_REAL_PROFILE_FALLBACK_SENTINEL, None)
     if note:
         _real_profile_fallback.setdefault(route_key, note)
-        _real_profile_fallback_choice.setdefault(route_key, choice)
+        # One saved meanwhile may be the one that failed: then the next call tries again.
+        _real_profile_fallback_choice.setdefault(route_key, choice if choice == _saved_real_profile_choice() else None)
     return route_err, local_sidecar or bool(env.pop(_LOCAL_FALLBACK_SENTINEL, None))
 
 

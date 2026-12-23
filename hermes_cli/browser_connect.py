@@ -375,7 +375,10 @@ def _installed_default_chromium() -> str | None:
 def real_profile_blocker() -> RealProfileBlocker | None:
     """None when ``browser.use_real_profile`` can work on this machine, else why it cannot: the same
     preconditions ``snapshot_real_profile`` fails on later, checked before the user turns it on."""
-    browser = real_profile_choice()[0]
+    try:
+        browser = real_profile_choice()[0]
+    except RealProfileSettingsUnreadable:
+        return None  # says nothing about this machine; a launch reports it
     if browser is None:
         browser = _installed_default_chromium()
     elif chromium_executable(browser) is None:
@@ -406,18 +409,29 @@ def browser_label(browser: str) -> str:
 RealProfileChoice = tuple[str | None, str | None]
 
 
+class RealProfileSettingsUnreadable(RuntimeError):
+    """The saved choice is unknown. That is not "no choice": following the defaults could browse as someone else."""
+
+
 def real_profile_choice() -> RealProfileChoice:
     """``browser.real_profile_browser`` and ``browser.real_profile_pin`` from ONE read of the config: Settings saves
-    both together, and half of each save would name a profile nobody picked. Callers read it once and pass it on."""
-    from browser.session_cloud import browser_section
-    try:
-        section = browser_section()
-    except Exception as e:  # health: allow BLE001 -- an unreadable config reads as unset, like _browser_setting
-        logger.debug("could not read the real-profile choice: %s", e)
-        section = {}
+    both together, and half of each save would name a profile nobody picked. Callers read it once and pass it on.
+    Raises ``RealProfileSettingsUnreadable`` when the config can't be read."""
+    section = real_profile_settings()
     browser, pin = (v.strip() if isinstance(v := section.get(key), str) else ""
                     for key in ("real_profile_browser", "real_profile_pin"))
     return browser.lower() or None, pin or None
+
+
+def real_profile_settings() -> dict:
+    """The ``browser:`` config section, or ``RealProfileSettingsUnreadable``."""
+    from browser.session_cloud import browser_section
+    try:
+        return browser_section()
+    except Exception as e:  # health: allow BLE001 -- whatever the loader raised, the choice is unknown; re-raised as that
+        raise RealProfileSettingsUnreadable(
+            f"the browser settings in config.yaml could not be read ({e}), so the chosen profile is unknown. "
+            "Retry, or fix the file.") from e
 
 
 def _readable_dir(path: str | None) -> bool:
@@ -442,7 +456,10 @@ def resolve_real_profile_browser(system: str | None = None, *,
     wrong-principal bug the pin exists to prevent. Unset: the OS default, whose own
     non-Chromium / pre-release-channel outcomes the caller reports.
     """
-    override = (real_profile_choice() if choice is None else choice)[0]
+    try:
+        override = (real_profile_choice() if choice is None else choice)[0]
+    except RealProfileSettingsUnreadable as e:
+        return None, str(e)
     if override is None:
         return detect_default_chromium(system), None
     if override not in _BROWSER_BY_KEY:
@@ -488,7 +505,7 @@ def list_profiles_in_data_dir(src: str | None) -> list[dict]:
         info_cache = {}
     if not isinstance(info_cache, dict):
         info_cache = {}
-    last_used = _last_used_profile(src)
+    last_used = _read_last_used(src)
     rows = []
     for entry in entries:
         if entry != "Default" and not entry.startswith("Profile "):
@@ -513,15 +530,21 @@ def list_real_profile_candidates(system: str | None = None) -> dict:
     unreadable one is ``access_denied``), the
     ``data_dir``, and its ``profiles`` (see ``list_profiles_in_data_dir``). ``resolved_*``
     are what the next browser call uses (this process's running browser, else what a launch would), so
-    the UI can name the identity instead of saying "your default browser". ``supported`` is False on a platform where real-profile browsing
-    cannot work at all, and ``error`` carries the same fail-closed message the launch path
+    the UI can name the identity instead of saying "your default browser". ``supported`` is False on a
+    platform where real-profile browsing cannot work at all, and ``error`` carries the same fail-closed message the launch path
     would give (unknown pin, missing profile dir, non-Chromium default, pre-release channel).
     """
     from browser.session_real_profile import running_real_profile
     system = system or platform.system()
-    choice = real_profile_choice()
     detected = detect_default_chromium(system)
-    resolved, error = resolve_real_profile_browser(system, choice=choice)
+    choice: RealProfileChoice = (None, None)
+    resolved: str | None = None
+    try:
+        choice = real_profile_choice()
+        resolved, error = resolve_real_profile_browser(system, choice=choice)
+        running = running_real_profile(choice)
+    except RealProfileSettingsUnreadable as e:
+        error, running = str(e), None
     if error is None:
         if resolved is None:
             error = (
@@ -554,7 +577,7 @@ def list_real_profile_candidates(system: str | None = None) -> dict:
             profile, resolve_err = _resolve_source_profile(src, choice)
             resolved_profile = profile
             error = error or resolve_err
-    if (running := running_real_profile(choice)) is not None:
+    if running is not None:
         # An unpinned browser stays on its profile while the user switches profile in their own browser. ``error``
         # stays too: the next launch fails on it, and the user can only fix what Settings shows.
         resolved_key, resolved_profile = running
@@ -610,30 +633,41 @@ _AUTH_REFRESH_PROFILE_FILES = (
     "Cookies", "Network/Cookies", "Login Data", "Login Data For Account", "Web Data", "Preferences")
 
 
+def _own_copy_dir(browser: str, source_profile: str) -> Path:
+    own_name = re.sub(r"[/\\]", "_", source_profile)  # a separator could lead out of the store
+    return get_hermes_home() / "browser-profile" / f"{browser}@{own_name}"
+
+
 def real_profile_copy_dir(browser: str, source_profile: str) -> str:
     """The Hermes-owned copy of ``browser``'s ``source_profile``. Named by the profile inside it, never by how it was
     chosen: pinning the last-used profile is no change, and no copy ever turns into another profile's.
 
     Hermes used to keep one dir per browser. While that one still holds ``source_profile`` it stays in use where it
-    is, with the site data only it has: an older Hermes may still run on it, so it can be neither moved nor rebuilt."""
-    store = get_hermes_home() / "browser-profile"
-    own_name = re.sub(r"[/\\]", "_", source_profile)  # a separator could lead out of the store
-    own = store / f"{browser}@{own_name}"
-    if _snapshot_source(str(own)) is None and _snapshot_source(str(store / browser)) == source_profile:
-        return str(store / browser)
+    is, with the site data only it has: an older Hermes may still run on it, so it can be neither moved nor rebuilt.
+    Raises OSError when a done marker can't be read: whose copy that is, is unknown."""
+    own = _own_copy_dir(browser, source_profile)
+    shared = own.parent / browser
+    if _snapshot_source(str(own)) is None and _snapshot_source(str(shared)) == source_profile:
+        return str(shared)
     return str(own)
 
 
-def _last_used_profile(src: str) -> str:
-    """Profile dir Chrome last used (``Local State`` → profile.last_used), else ``Default``. The
-    signed-in session usually lives in the profile actually browsed (``Profile 6``), not Default."""
+def _read_last_used(src: str) -> str | None:
+    """Profile dir the browser last used (``Local State`` → profile.last_used); ``Default`` when none is recorded or
+    the recorded one is gone, None when the record can't be read. The signed-in session usually lives in the profile
+    actually browsed (``Profile 6``), not Default."""
     try:
         with open(os.path.join(src, "Local State"), encoding="utf-8-sig", errors="replace") as fh:
-            state = json.load(fh)
-        last = ((state.get("profile") or {}).get("last_used")) or "Default"
+            last = (json.load(fh).get("profile") or {}).get("last_used")
+    except (FileNotFoundError, NotADirectoryError):
+        return "Default"
     except (OSError, ValueError, AttributeError):
-        last = "Default"
-    return last if isinstance(last, str) and os.path.isdir(os.path.join(src, last)) else "Default"
+        return None
+    return last if isinstance(last, str) and last and os.path.isdir(os.path.join(src, last)) else "Default"
+
+
+def _last_used_profile(src: str) -> str:
+    return _read_last_used(src) or "Default"
 
 
 def _secure_snapshot(path: str, *, contents: bool = False) -> None:
@@ -789,10 +823,13 @@ def _resolve_source_profile(src: str, choice: RealProfileChoice | None = None) -
     """``(profile_dir_name, error)``: the pin of ``choice`` (default: the saved settings), else last_used. A pin
     missing under ``src``, or that is not a plain directory name, FAILS CLOSED — falling back would silently
     browse as the wrong identity (wrong-principal)."""
-    pin = (real_profile_choice() if choice is None else choice)[1]
+    try:
+        pin = (real_profile_choice() if choice is None else choice)[1]
+    except RealProfileSettingsUnreadable as e:
+        return None, str(e)
     plain = not pin or pin not in (".", "..") and not set(pin) & set("/\\")
-    profile = pin or _last_used_profile(src)
-    for path in (src, os.path.join(src, profile)) if plain else (src,):
+    profile = pin or _read_last_used(src)
+    for path in (src, os.path.join(src, profile)) if plain and profile else (src,):
         if os.path.isdir(path) and not _readable_dir(path):
             return None, (f"The browser's profile directory {path!r} cannot be read by this account. Fix its "
                           "permissions, or pick a different browser or profile.")
@@ -802,6 +839,9 @@ def _resolve_source_profile(src: str, choice: RealProfileChoice | None = None) -
             f"exist under {src!r}. Profile directories are named like 'Default' or 'Profile 2' "
             "— list them with: hermes browser profiles. Fix the pin, or remove it to fall back to the "
             "last-used profile.")
+    if profile is None or os.path.isdir(src) and not os.path.isdir(os.path.join(src, profile)):
+        return None, (f"Hermes can't tell which profile was last used under {src!r}. Pick one in Settings → Browser, "
+                      "or set browser.real_profile_pin (list them with: hermes browser profiles).")
     return profile, None
 
 
@@ -950,12 +990,18 @@ def _drop_singleton_leftovers(dst: str) -> None:
 
 
 def _snapshot_source(copy_dir: str) -> str | None:
-    """Source profile of the COMPLETED copy in ``copy_dir`` (its done marker), else None."""
+    """Source profile of the COMPLETED copy in ``copy_dir`` (its done marker), None when it has none. Raises OSError
+    when the marker is there but can't be read: that copy may be complete, so nothing may rebuild or delete it."""
     try:
-        with open(os.path.join(copy_dir, _SNAPSHOT_DONE_MARKER), encoding="utf-8-sig") as fh:
+        with open(os.path.join(copy_dir, _SNAPSHOT_DONE_MARKER), encoding="utf-8-sig", errors="replace") as fh:
             return fh.read().strip() or None
-    except OSError:
+    except (FileNotFoundError, NotADirectoryError):
         return None
+
+
+def _unknown_copy_error(exc: OSError) -> str:
+    return (f"Hermes can't tell whose profile a saved copy holds ({exc}). It was left untouched. Retry, or fix the "
+            "permissions of that file.")
 
 
 def _mark_snapshot_complete(copy_dir: str, source_profile: str) -> None:
@@ -992,10 +1038,13 @@ def snapshot_real_profile(browser: str, src: str | None = None, choice: RealProf
     source_profile, resolve_err = _resolve_source_profile(src, choice)
     if resolve_err or not source_profile:
         return None, resolve_err
-    dst = dst or real_profile_copy_dir(browser, source_profile)
-    # Only a copy that previously COMPLETED counts as populated; a half-written tree is
-    # rebuilt — otherwise a torn first copy poisons freshness forever.
-    holds = _snapshot_source(dst)
+    try:
+        dst = dst or real_profile_copy_dir(browser, source_profile)
+        # Only a copy that previously COMPLETED counts as populated; a half-written tree is
+        # rebuilt — otherwise a torn first copy poisons freshness forever.
+        holds = _snapshot_source(dst)
+    except OSError as e:
+        return None, _unknown_copy_error(e)
     if holds != source_profile:
         if os.path.basename(dst) == browser:  # an older Hermes rebuilt the one dir it keeps while this waited for it
             return None, f"the copy in {dst} was replaced by another Hermes process. Retry."
@@ -1051,9 +1100,16 @@ def stale_real_profile_snapshots(browser: str = "", source_profile: str = "") ->
     root = get_hermes_home() / "browser-profile"
     if not root.is_dir():
         return []
-    current = real_profile_copy_dir(browser, source_profile) if browser else ""
-    return [str(d) for d in sorted(root.iterdir()) if d.is_dir() and str(d) != current
-            and not (d.name.partition("@")[0] == browser and _snapshot_source(str(d)) == source_profile)]
+
+    def current(copy: Path) -> bool:
+        if not browser or copy.name != browser:
+            return bool(browser) and copy == _own_copy_dir(browser, source_profile)
+        try:  # the one dir an older Hermes keeps: only its marker says whose it is
+            return _snapshot_source(str(copy)) == source_profile
+        except OSError:
+            return True  # may be the current profile's, with data only it has
+
+    return [str(d) for d in sorted(root.iterdir()) if d.is_dir() and not current(d)]
 
 
 def _debug_candidate_paths(system: str):

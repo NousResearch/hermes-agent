@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -63,6 +64,13 @@ vi.mock('../hooks/use-config-record', () => ({
   useHermesConfigRecord: () => ({ data: mocks.loadedConfig, writeScope: { profile: 'work' } })
 }))
 
+const renderPanel = () =>
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <BrowserRealProfilePanel />
+    </QueryClientProvider>
+  )
+
 describe('BrowserRealProfilePanel in-app browser sign-ins', () => {
   beforeEach(() => {
     mocks.order.length = 0
@@ -82,7 +90,7 @@ describe('BrowserRealProfilePanel in-app browser sign-ins', () => {
 
   it('syncs the in-app browser only after the consent save lands, for the scope it was saved to', async () => {
     mocks.loadedConfig = { browser: {} }
-    render(<BrowserRealProfilePanel />)
+    renderPanel()
 
     await act(async () => {
       fireEvent.click(screen.getByRole('switch', { name: 'Use My Real Browser Profile' }))
@@ -95,7 +103,7 @@ describe('BrowserRealProfilePanel in-app browser sign-ins', () => {
 
   it('Re-import sign-ins asks main again and reports counts only', async () => {
     mocks.loadedConfig = { browser: { use_real_profile: true } }
-    render(<BrowserRealProfilePanel />)
+    renderPanel()
 
     await act(async () => {
       fireEvent.click(screen.getByRole('button', { name: 'Re-import sign-ins' }))
@@ -107,7 +115,7 @@ describe('BrowserRealProfilePanel in-app browser sign-ins', () => {
 
   it('offers no Re-import while the toggle is off', () => {
     mocks.loadedConfig = { browser: { use_real_profile: false } }
-    render(<BrowserRealProfilePanel />)
+    renderPanel()
 
     expect(screen.queryByRole('button', { name: 'Re-import sign-ins' })).toBeNull()
   })

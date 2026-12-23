@@ -1,7 +1,9 @@
+import { LOCAL_CONNECTION_ID } from '@hermes/shared'
 import { atom, computed } from 'nanostores'
 
 import { readKey, writeKey } from '@/lib/storage'
 import { setModeContext } from '@/store/interface-mode'
+import { $connection } from '@/store/session'
 import { launchesOnThisMachine } from '@/store/windows'
 
 type OnboardingSurface = 'intro' | 'onboarding' | 'setup-guide'
@@ -30,8 +32,20 @@ export function resetOnboardingDecided(): void {
 
 const NOT_DUE_KEY = 'hermes-desktop-onboarding-not-due-v1'
 
-/** Keep the backend's answer for the next launch (`onboardingWasNotDue`). */
-export function rememberOnboardingDue(due: boolean): void {
+/** Keep this machine's backend answer for the next local launch (`onboardingWasNotDue`).
+ *  Remote launches, auxiliary windows, and onboarding scopes targeting a remote connection
+ *  never overwrite the local machine's hint. */
+export function rememberOnboardingDue(due: boolean, connectionId?: null | string): void {
+  if (!launchesOnThisMachine()) {
+    return
+  }
+
+  const target = connectionId?.trim()
+
+  if (target ? target !== LOCAL_CONNECTION_ID : $connection.get()?.mode === 'remote') {
+    return
+  }
+
   writeKey(NOT_DUE_KEY, due ? null : '1')
 }
 

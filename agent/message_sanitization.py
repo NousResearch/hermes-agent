@@ -362,8 +362,37 @@ def serialized_messages_bytes(messages: list) -> int:
         return sum(len(str(m)) for m in messages)
 
 
-def _strip_images_from_messages(messages: list) -> bool:
-    """Remove image content parts from all messages in-place (server rejected images).
+def _undecodable_inline_image(part: dict) -> bool:
+    """Probe only embedded bytes after rejection. Never fetch a remote URL."""
+    import base64
+    from io import BytesIO
+
+    from agent.conversation_compression_image_shrink import _extract_part_data_url
+    from tools.vision_tools_image_prep import _validate_raster_image_decodable
+
+    url = _extract_part_data_url(part)
+    if not url:
+        if part.get("type") in {"image_url", "input_image"}:
+            value = part.get("image_url")
+            ref = value.get("url") if isinstance(value, dict) else value
+            return isinstance(ref, str) and not ref.strip()
+        # Empty base64 sources have no extractable URL, unlike a remote reference.
+        source = part.get("source")
+        return part.get("type") == "image" and isinstance(source, dict) and source.get("type") == "base64"
+    header, _, payload = url.partition(",")
+    if not header.lower().endswith(";base64"):
+        return False
+    try:
+        # Accept transport wrapping and omitted padding, but not stray punctuation.
+        payload = "".join(payload.split())
+        raw = base64.b64decode(payload + "=" * (-len(payload) % 4), validate=True)
+    except ValueError:
+        return True
+    return _validate_raster_image_decodable(BytesIO(raw), allow_inconclusive=True) is not None
+
+
+def _strip_images_from_messages(messages: list, *, corrupt_only: bool = False) -> bool:
+    """Remove image parts in-place, optionally only inline images that fail validation.
 
     ``tool`` / ``tool_calls`` messages left empty get a placeholder, NOT deleted (deleting
     orphans the paired ``tool_call_id`` → HTTP 400); other now-empty messages are dropped.
@@ -380,7 +409,10 @@ def _strip_images_from_messages(messages: list) -> bool:
         content = msg.get("content") if isinstance(msg, dict) else None
         if not isinstance(content, list):
             continue
-        new_parts = [p for p in content if not (isinstance(p, dict) and p.get("type") in _IMAGE_PART_TYPES)]
+        new_parts = [p for p in content if not (
+            isinstance(p, dict) and p.get("type") in _IMAGE_PART_TYPES
+            and (not corrupt_only or _undecodable_inline_image(p))
+        )]
         if len(new_parts) < len(content):
             found = True
             if new_parts:
@@ -432,6 +464,7 @@ _IMAGE_REJECTION_PHRASES = (
 # recovers the same way (strip and retry) but must NOT remember the model as image-rejecting,
 # or the next request with a good image would be needlessly stripped for the rest of the session.
 _IMAGE_CORRUPT_PHRASES = (
+    "input_image image_url unsupported image format", "you uploaded an unsupported image. please make sure",
     # ChatGPT-account Codex backend's wording for corrupt/unsupported native image payloads.
     "image data you provided does not represent a valid image",
     # Kimi/Moonshot et al. reject truncated/corrupt image bytes baked into history.

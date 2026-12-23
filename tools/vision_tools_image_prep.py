@@ -249,9 +249,11 @@ _VISION_MAX_VALIDATED_AGGREGATE_PIXELS = 100_000_000
 
 
 def _validate_raster_image_decodable(
-    image_path: Path,
+    image_path: Path | BytesIO,
     max_frames: int = _VISION_MAX_VALIDATED_FRAME_COUNT,
-    max_pixels: int = _VISION_MAX_VALIDATED_AGGREGATE_PIXELS) -> Optional[str]:
+    max_pixels: int = _VISION_MAX_VALIDATED_AGGREGATE_PIXELS,
+    *, allow_inconclusive: bool = False,
+) -> Optional[str]:
     """Return an error unless Pillow can fully decode every frame. Header sniffing and ``Image.open``
     only inspect containers: a timed-out download can look like a valid PNG with a truncated pixel
     stream. Without Pillow the image passes unvalidated rather than rejecting everything."""
@@ -266,12 +268,16 @@ def _validate_raster_image_decodable(
             validated_pixels = 0
             for frame_number, frame in enumerate(_PILImageSequence.Iterator(image), start=1):
                 if frame_number > max_frames:
+                    if allow_inconclusive:  # A local inspection limit is not evidence of corrupt bytes.
+                        return None
                     return (
                         "Image validation rejected animation: "
                         f"frame {frame_number} exceeds the maximum "
                         f"{max_frames} validated frames.")
                 next_validated_pixels = validated_pixels + frame.width * frame.height
                 if next_validated_pixels > max_pixels:
+                    if allow_inconclusive:
+                        return None
                     return (
                         "Image validation rejected animation: aggregate decoded "
                         f"pixel count would reach {next_validated_pixels} at frame "

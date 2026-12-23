@@ -235,7 +235,14 @@ def _strip_request_images_and_retry(agent: Any, api_messages: Any) -> bool:
 
     Shared by the corrupt-image recoveries: a bad payload says nothing about the model, so it
     is stripped for this attempt only and the model is never recorded as image-rejecting."""
-    if isinstance(api_messages, list) and _strip_images_from_messages(api_messages):
+    if not isinstance(api_messages, list):
+        return False
+    # If the provider rejects the remaining parts too, the next pass falls through
+    # to the original text-only retry. Each retry must remove at least one part.
+    if _strip_images_from_messages(api_messages, corrupt_only=True):
+        _vlines(agent, "⚠️  Retrying without damaged image data; other attachments are unchanged.")
+        return True
+    if _strip_images_from_messages(api_messages):
         _vlines(agent, "⚠️  Provider rejected a corrupted image — stripped images from the retry payload and retrying...")
         return True
     return False

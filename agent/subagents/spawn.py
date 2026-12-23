@@ -388,6 +388,10 @@ def _build_child_agent(
         child._delegate_parent_ref = weakref.ref(parent_agent)
     except TypeError:
         child._delegate_parent_ref = None  # non-weakref-able test doubles
+    # The parent session this child's spend belongs to: a reused parent agent that resets (/new) before a late
+    # settlement must not take the old child's cost (``settle_child_cost``).
+    from agent.subagents.results import session_reset_epoch
+    child._delegate_parent_epoch = session_reset_epoch(parent_agent)
     # Sidebar marker: subagent sessions stay out of session pickers even when a
     # parent delete orphans them (mirrors /branch's ``_branched_from``). The
     # subagent_id lets a viewer find the stored transcript once the live registry

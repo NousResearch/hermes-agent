@@ -19,6 +19,7 @@ import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+from functools import partial
 from pathlib import Path
 from collections.abc import Collection
 from typing import Any, Callable, Dict, List, Optional
@@ -759,28 +760,38 @@ def delegation_outcomes_for_session(
     finished outside the read is left out whole; one whose other units still run keeps its finished tasks.
     *parent_session_ids*: more stored ids of the same conversation (a caller's trusted compression lineage),
     read in that one newest-first bounded read, so calls dispatched before a rotating compression still settle."""
-    rows = _finished_rows(origin_ui_session_id, parent_session_id, _OUTCOME_ROW_LIMIT, now, parent_session_ids)
+    read = partial(_finished_rows, origin_ui_session_id, parent_session_id, _OUTCOME_ROW_LIMIT, now, parent_session_ids)
+    rows = read()
+    if _missing_tasks(rows):
+        # A unit can finish between two reads. Rows only move inflight -> finished, so the running units read
+        # BEFORE a fresh finished read cover every unit that read misses; the other order hides the whole call.
+        running = _running_task_indexes()
+        rows = read()
+        rows = _uncut_calls(rows, running)
     failed = _failed_tasks(rows[:failed_limit], failed_limit)
-    rows = _uncut_calls(rows)
     outcomes = [{"delegation_id": row.delegation_id, "task_index": index, "status": status}
                 for row in reversed(rows) for index, status, _entry, _result in _finished_tasks(row)]
     return failed, outcomes
 
 
-def _uncut_calls(rows) -> tuple:
-    """The rows of each call that is whole or still ongoing. A call expects the tasks it handed to units
-    (``call_task_indexes``; absent: every goal): a refused task never ran and is not expected, and a unit that
-    fell back inline records a row of its own (``persist_inline_unit``). A call missing an expected task is
-    ongoing when its running units hold every missing task, else truncated (a unit was pruned by the ledger's
-    terminal cap or finished outside the read window) and left out whole."""
+def _missing_tasks(rows) -> dict[str, set[int]]:
+    """Per call: the expected tasks no finished row of *rows* covers."""
     covered: dict[str, set[int]] = {}
     expected: dict[str, set[int]] = {}
     for row in rows:
         call = _call_key(row.delegation_id)
         covered.setdefault(call, set()).update(_task_indexes(row.task, "task_indexes"))
         expected.setdefault(call, set()).update(_task_indexes(row.task, "call_task_indexes"))
-    missing = {call: want - covered[call] for call, want in expected.items() if want - covered[call]}
-    running = _running_task_indexes(set(missing)) if missing else {}
+    return {call: want - covered[call] for call, want in expected.items() if want - covered[call]}
+
+
+def _uncut_calls(rows, running: dict[str, set[int]]) -> tuple:
+    """The rows of each call that is whole or still ongoing. A call expects the tasks it handed to units
+    (``call_task_indexes``; absent: every goal): a refused task never ran and is not expected, and a unit that
+    fell back inline records a row of its own (``persist_inline_unit``). A call missing an expected task is
+    ongoing when its running units hold every missing task, else truncated (a unit was pruned by the ledger's
+    terminal cap or finished outside the read window) and left out whole."""
+    missing = _missing_tasks(rows)
     cut = {call for call, gap in missing.items() if not gap <= running.get(call, set())}
     return tuple(row for row in rows if _call_key(row.delegation_id) not in cut)
 
@@ -794,14 +805,13 @@ def _task_indexes(task: dict[str, Any], key: str) -> set[int]:
     return set(range(len(goals) if isinstance(goals, list) and goals else 1))
 
 
-def _running_task_indexes(calls: set[str]) -> dict[str, set[int]]:
-    """Task indexes held by the still-running units of *calls*."""
+def _running_task_indexes() -> dict[str, set[int]]:
+    """Task indexes held by still-running units, by call."""
     with _DB_LOCK, _ledger() as store:
         inflight = store.coordination.list_inflight_delegations()
     held: dict[str, set[int]] = {}
     for row in inflight:
-        if (call := _call_key(row.delegation_id)) in calls:
-            held.setdefault(call, set()).update(_task_indexes(row.task, "task_indexes"))
+        held.setdefault(_call_key(row.delegation_id), set()).update(_task_indexes(row.task, "task_indexes"))
     return held
 
 
@@ -828,7 +838,7 @@ def _finished_tasks(row) -> list[tuple[int, str, dict[str, Any], dict[str, Any]]
     if waiting_on_resume(result):  # every child waits on its automatic resume (or its one give-up failure)
         return []
     if not tasks and str(row.state).lower() in _FAILED_TASK_STATES:  # crash, stall or owner exit: no per-task rows
-        tasks = [{"task_index": i, "error": result.get("error")} for i in task.get("task_indexes") or [0]]
+        tasks = [{"task_index": i, "error": result.get("error")} for i in sorted(_task_indexes(task, "task_indexes"))]
     settled = []
     for entry in tasks:
         if waiting_on_resume(entry):
@@ -893,7 +903,8 @@ def _uncount() -> None:
         _submitted = max(0, _submitted - 1)
 
 
-def _join_lane(slot: str, limit: Optional[int], delegation_id: str, start: Callable[[bool], None]) -> bool:
+def _join_lane(slot: str, limit: Optional[int], delegation_id: str, start: Callable[[bool], None],
+               cancel: Optional[Callable[[str], None]] = None) -> bool:
     """Run ``start(False)`` now when the call's lane has room (True), else queue it until a unit of the call releases
     its place and run ``start(True)`` then. An ungated unit (``limit`` None) never waits. A start run now raises to
     its caller; a waited one must settle its own unit on failure."""
@@ -904,7 +915,7 @@ def _join_lane(slot: str, limit: Optional[int], delegation_id: str, start: Calla
         lane = _lanes.setdefault(slot, {"limit": max(1, limit), "running": set(), "waiting": collections.deque()})
         _lane_of[delegation_id] = slot
         if len(lane["running"]) >= lane["limit"]:
-            lane["waiting"].append((delegation_id, start))
+            lane["waiting"].append((delegation_id, start, cancel))
             return False
         lane["running"].add(delegation_id)
     try:
@@ -916,27 +927,72 @@ def _join_lane(slot: str, limit: Optional[int], delegation_id: str, start: Calla
 
 
 def _leave_lane(delegation_id: str, *, start_next: bool = True) -> None:
-    """Release ``delegation_id``'s lane place (idempotent) and start the call's next waiting units in order."""
-    starts: list[tuple[str, Callable[[bool], None]]] = []
+    """Release ``delegation_id``'s lane place (idempotent) and start the call's next waiting units in order. A
+    refused start releases its place in this same loop, not a nested call: a long run of refusals (a shut-down
+    executor) must not grow the stack."""
+    leaving = collections.deque([delegation_id])
+    while leaving:
+        starts: list[tuple[str, Callable[[bool], None]]] = []
+        with _lanes_lock:
+            left = leaving.popleft()
+            slot = _lane_of.pop(left, None)
+            lane = _lanes.get(slot) if slot is not None else None
+            if slot is None or lane is None:
+                continue
+            lane["running"].discard(left)
+            while start_next and lane["waiting"] and len(lane["running"]) < lane["limit"]:
+                next_id, start, _cancel = lane["waiting"].popleft()
+                lane["running"].add(next_id)
+                starts.append((next_id, start))
+            if not lane["running"] and not lane["waiting"]:
+                del _lanes[slot]
+        for next_id, start in starts:
+            try:
+                start(True)
+            except Exception:  # health: allow BLE001 -- start() settled the unit; keep draining the call's lane
+                logger.warning("Async delegation %s could not start after waiting for its call's lane", next_id,
+                               exc_info=True)
+                leaving.append(next_id)
+
+
+def _withdraw_waiting(delegation_id: str) -> Optional[Callable[[str], None]]:
+    """Take a unit still waiting in its call's lane out of the lane; its settle hook, or None once it was started
+    (or never waited). Exactly one of a lane start and a withdrawal wins: both pop under ``_lanes_lock``."""
     with _lanes_lock:
-        slot = _lane_of.pop(delegation_id, None)
+        slot = _lane_of.get(delegation_id)
         lane = _lanes.get(slot) if slot is not None else None
-        if slot is None or lane is None:
-            return
-        lane["running"].discard(delegation_id)
-        while start_next and lane["waiting"] and len(lane["running"]) < lane["limit"]:
-            next_id, start = lane["waiting"].popleft()
-            lane["running"].add(next_id)
-            starts.append((next_id, start))
-        if not lane["running"] and not lane["waiting"]:
-            del _lanes[slot]
-    for next_id, start in starts:
-        try:
-            start(True)
-        except Exception:  # health: allow BLE001 -- start() settled the unit; keep draining the call's lane
-            logger.warning("Async delegation %s could not start after waiting for its call's lane", next_id,
-                           exc_info=True)
-            _leave_lane(next_id)
+        if lane is None:
+            return None
+        for entry in lane["waiting"]:
+            if entry[0] == delegation_id:
+                lane["waiting"].remove(entry)
+                del _lane_of[delegation_id]
+                if not lane["running"] and not lane["waiting"]:
+                    del _lanes[slot]
+                return entry[2]
+    return None
+
+
+STOPPED_WAITING = "Stopped before it started: it was still waiting for a free slot."
+
+
+def _settle_waiting(delegation_id: str, why: str = STOPPED_WAITING) -> bool:
+    """Settle a stopped unit that is still waiting in its call's lane now (cancelled, never started) instead of when
+    an earlier unit of the call leaves. False when it is no longer waiting."""
+    cancel = _withdraw_waiting(delegation_id)
+    if cancel is None:
+        return False
+    cancel(why)
+    return True
+
+
+def settle_stopped_waiting(agent: Any) -> bool:
+    """Stop by id: once every child of a unit still waiting in its call's lane is stopped, settle that unit now."""
+    with _records_lock:
+        ids = [r["delegation_id"] for r in _records.values()
+               if r.get("status") in _LIVE_STATES and any(c is agent for c in r.get("_children") or ())
+               and all(getattr(c, "_delegate_stop_requested", False) is True for c in r["_children"])]
+    return any([_settle_waiting(did) for did in ids])
 
 
 def active_count(*, home: Optional[Path] = None) -> int:
@@ -1165,12 +1221,13 @@ def _dispatch_record(
     task_transcripts: Optional[dict[str, str]] = None, unit_limit: Optional[int] = None,
     task_keys: Optional[dict[str, str]] = None,
     never_started: Optional[Callable[[str], dict[str, Any]]] = None,
-    abandon_fn: Optional[Callable[[], None]] = None,
+    abandon_fn: Optional[Callable[[], None]] = None, children: tuple = (),
 ) -> dict[str, Any]:
     """The in-memory record of one single (``goals is None``) or batch unit. ``unit_limit``: at most this many of the
     slot's units hold a worker thread; the rest wait in its lane. ``never_started(why)``: the result of a unit that was
     handed out but whose runner never ran (its waited submit failed, or its future was cancelled); it releases what the
-    runner would have and reports each task. ``abandon_fn``: called once the stale monitor force-finalizes the unit,
+    runner would have and reports each task. A stop that withdrew the unit from its lane calls ``never_started(why,
+    "cancelled")``. ``abandon_fn``: called once the stale monitor force-finalizes the unit,
     before its lane place is released, so the call's launch control stops waiting on workers that no longer report
     (``waves.WaveGate.abandon``)."""
     is_batch = goals is not None
@@ -1197,7 +1254,7 @@ def _dispatch_record(
         "_context": contextvars.copy_context(),
         # Stale-monitor bookkeeping (see _stale_monitor_loop).
         "_progress_token": None, "_progress_ts": dispatched_at, "_interrupted_at": None, "_abandon_fn": abandon_fn,
-        "_never_started": never_started, "_unit_limit": unit_limit,
+        "_never_started": never_started, "_unit_limit": unit_limit, "_children": tuple(children),
         "_home": hermes_home_key(get_hermes_home())}  # the profile that dispatched it (``active_count(home=...)``)
 
 
@@ -1246,12 +1303,13 @@ def _submit_dispatch(record: dict[str, Any], runner: Callable[[], dict[str, Any]
     def settle_unstarted(why: str, status: str) -> None:
         """Settle a handed-out unit whose runner never ran. Its cleanup and completion run under the dispatcher's
         Context (its profile's store): a lane releaser or pool callback thread carries another unit's, or none."""
-        dispatch_context.copy().run(lambda: _finalize(delegation_id, never_ran(why), status))
+        dispatch_context.copy().run(lambda: _finalize(delegation_id, never_ran(why, status), status))
 
-    def never_ran(why: str) -> dict[str, Any]:
+    def never_ran(why: str, status: str = "error") -> dict[str, Any]:
         if never_started is not None:
             try:
-                return never_started(why)
+                # ``status`` only for a stop: the documented one-argument call stays the scheduler-refusal path.
+                return never_started(why, "cancelled") if status == "interrupted" else never_started(why)
             except Exception:  # health: allow BLE001 -- the unit must still settle and emit its completion
                 logger.warning("Async delegation%s %s: never-started cleanup failed", label, delegation_id, exc_info=True)
         return crash_result(why, 0)
@@ -1282,8 +1340,14 @@ def _submit_dispatch(record: dict[str, Any], runner: Callable[[], dict[str, Any]
             raise
         future.add_done_callback(worker_done)
 
+    def cancel_waiting(why: str) -> None:
+        """A stop withdrew the unit from its call's lane before it started: settle it as cancelled."""
+        retirement.release()
+        lease.release()
+        settle_unstarted(why, "interrupted")
+
     try:
-        _join_lane(record["slot_key"], unit_limit, delegation_id, start)
+        _join_lane(record["slot_key"], unit_limit, delegation_id, start, cancel_waiting)
     except Exception as exc:
         logger.exception("Executor refused delegation %s", delegation_id)
         retirement.release()
@@ -1347,7 +1411,7 @@ def dispatch_async_delegation_batch(
     task_transcripts: Optional[dict[str, str]] = None, unit_limit: Optional[int] = None,
     task_keys: Optional[dict[str, str]] = None,
     never_started: Optional[Callable[[str], dict[str, Any]]] = None,
-    abandon_fn: Optional[Callable[[], None]] = None, registration: Optional[Callable] = None,
+    abandon_fn: Optional[Callable[[], None]] = None, registration: Optional[Callable] = None, children: tuple = (),
 ) -> dict[str, Any]:
     """Dispatch a fan-out unit (a whole batch, or one ``group`` of a delegate_task call) as ONE
     background unit: ``runner`` runs its tasks and returns the combined ``{"results": [...],
@@ -1361,7 +1425,8 @@ def dispatch_async_delegation_batch(
         return registration(delegation_id, runner)
     unit = dict(delegation_id=delegation_id, model=model, interrupt_fn=interrupt_fn, progress_fn=progress_fn,
                 task_indexes=task_indexes, call_task_indexes=call_task_indexes, task_transcripts=task_transcripts,
-                unit_limit=unit_limit, task_keys=task_keys, never_started=never_started, abandon_fn=abandon_fn)
+                unit_limit=unit_limit, task_keys=task_keys, never_started=never_started, abandon_fn=abandon_fn,
+                children=children)
     with registered_batch(
         [unit], goals=goals, context=context, toolsets=toolsets, role=role, session_key=session_key,
         parent_session_id=parent_session_id, origin_ui_session_id=origin_ui_session_id, origin_session_id=origin_session_id,
@@ -1764,13 +1829,19 @@ def list_async_delegations() -> list[dict[str, Any]]:
     return items
 
 
-def _interrupt_records(targets: list[dict[str, Any]], caller: str, reason: str, msg: str) -> int:
+def _interrupt_records(targets: list[dict[str, Any]], caller: str, reason: str, msg: str, *,
+                       settle_waiting: bool = True) -> int:
     """Call ``interrupt_fn`` on each record; log ``msg`` once; returns how many succeeded."""
+    # A unit still waiting in its call's lane never started: settle it now (cancelled), not when an earlier unit of
+    # the call leaves. Its own hook releases its lease and retirement reservation.
+    withdrawn = {r.get("delegation_id") for r in targets if settle_waiting and _settle_waiting(r.get("delegation_id"))}
+    settled = len(withdrawn)
+    targets = [r for r in targets if r.get("delegation_id") not in withdrawn]
     for record in targets:
         lease = record.get("_approval_lease")
         if lease is not None:
             lease.release()
-    count = sum(
+    count = settled + sum(
         _call_interrupt(r.get("interrupt_fn"), "%s: %s interrupt failed: %s", caller, r.get("delegation_id"))
         for r in targets)
     if count:
@@ -1788,7 +1859,9 @@ def interrupt_all(reason: str = "shutdown", *, resumable: bool = False) -> int:
         note_gateway_shutdown()
     with _records_lock:
         targets = [r for r in _records.values() if r.get("status") in _ACTIVE_STATES]
-    return _interrupt_records(targets, "interrupt_all", reason, "Interrupted %d async delegation(s) (%s)")
+    # A restart (``resumable``) is not a person's stop: waiting units keep their prior restart handling.
+    return _interrupt_records(targets, "interrupt_all", reason, "Interrupted %d async delegation(s) (%s)",
+                              settle_waiting=not resumable)
 
 
 def interrupt_for_session(

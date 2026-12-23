@@ -91,7 +91,9 @@ def test_a_split_unit_that_failed_before_any_task_reported_lists_its_own_tasks(s
 
     assert [(r["task_index"], r["goal"]) for r in ad.failed_delegations_for_session("ui-1")] == [
         (1, "B goal"), (2, "C goal")]
-    assert [r["delegation_id"] for r in ad.failed_delegations_for_session("ui-2")] == ["d-whole"]
+    # A whole batch names no task_indexes: every one of its tasks failed with it, not task 0 alone.
+    assert [(r["delegation_id"], r["task_index"]) for r in ad.failed_delegations_for_session("ui-2")] == [
+        ("d-whole", 0), ("d-whole", 1)]
 
 
 def test_a_split_unit_that_stalls_after_one_task_finished_lists_only_the_stalled_task(monkeypatch):

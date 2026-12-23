@@ -119,7 +119,9 @@ async def worker_request(connection, ref, params, *, operation):
     require_serving(authority)
     if operation == 'adopt':
         return asdict(await authority_persistence(authority).aio.worker_executions.adopt(
-            epoch=authority.epoch, **scope, adoption_secret=claim)) | {'dispatch_receipts': True}
+            epoch=authority.epoch, **scope, adoption_secret=claim)) | {
+                'dispatch_receipts': True, 'publish_excluded_tail_ids': True,
+            }
     result = await authority_persistence(authority).aio.call(
         persist_tracked, authority_persistence(authority), _flight_key(authority.profile_id, params, params['sequence']),
         epoch=params['epoch'], **scope, sequence=params['sequence'], operation=params['operation'],

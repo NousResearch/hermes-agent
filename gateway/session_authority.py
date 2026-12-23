@@ -149,6 +149,7 @@ class LiveSession:
     retire_timer: object = None
     # Last-viewer detaches between losing their subscriber and recording the close (``detach``).
     detaching: int = 0
+    parked: set = field(default_factory=set)  # subscriptions an archive parked (session_viewer_close.park_viewers)
     viewer_revision: int = 0  # an attach invalidates startup's prepared close, even after a live handoff
     # Set while a plugin's turn waits for the session's background work (run_plugin_injection
     # ``admission_turn_scope``): a person's input queued behind it sets it and ends that wait.
@@ -506,12 +507,13 @@ class SessionAuthority:
 
     def _join_viewer(self, actor, ref, live, replay_from, handle, pending, history, target, restored=()):
         """``attach``'s join, on the loop under the stream lock: in-memory state only."""
+        from gateway.session_viewer_close import cancel_orphan_close, unpark_viewers
+        unpark_viewers(self, ref.session_id, actor)
         subscription = next((key for key, member in live.subscribers.items()
                              if member == actor), None) or uuid.uuid4().hex
         live.subscribers[subscription] = actor
         live.viewer_revision += 1
         self.pending_closes.pop(ref.session_id, None)
-        from gateway.session_viewer_close import cancel_orphan_close
         cancel_orphan_close(self, ref.session_id)
         from agent.subagents.background import allow_for_session
         allow_for_session((self.profile_id, ref.session_id))  # a closed session's work may start again
@@ -1123,8 +1125,8 @@ class SessionAuthority:
             session_queue_hold.retire(self, request.ref, request.request_id, committed=created)  # an edit's successor
             if created and _trace is not None and row is not None:
                 park_turn_trace(row['admission_id'], _trace.mark('admitted'))
-            if resumes_hold and created:
-                await accept_person_input(self, actor, request, stops=stops, kept=kept)
+            if created:  # a person's new input lifts a held queue and dismisses a job suggestion
+                await accept_person_input(self, actor, request, row, stops=stops, kept=kept, resumed=bool(resumes_hold))
             return self._admitted(request.ref, None, row)
 
         def refused(exc):  # in the write's tracked task, as ``admitted``: a cancelled caller still retires it
@@ -1431,7 +1433,8 @@ class SessionAuthority:
         resident one is the previous turn's cached agent, which this turn may replace, so *text* is
         latched for the agent this generation adopts (adopt_agent, under the same lock):
         ``(None, True)``. A claim with no steer seam (cron, managed worker) latches nothing, nor does
-        a returned one: its agent is done and the route's may be the next turn's (``(None, False)``)."""
+        a returned one: its agent is done and the route's may be the next turn's (``(None, False)``).
+        So is one whose loop ended and is only settling its job card (``cronjob_turn_proposals.finish``)."""
         if self._execution_returned(ref, generation):
             return None, False
         from gateway.run_plugin_injection import wake_background_wait
@@ -1439,6 +1442,8 @@ class SessionAuthority:
         adopted_generation, agent = self.adopted.get(ref.session_id, (None, None))
         if adopted_generation != generation:
             agent = self.agent(ref) if self._runs_own_agent(ref) else None
+        if getattr(agent, '_job_card_settling', False) is True:
+            return None, False
         from gateway.session_busy_controls import adopts_owner_agent
         if agent is not None or text is None or not adopts_owner_agent(self, ref):
             return agent, False
@@ -1457,6 +1462,8 @@ class SessionAuthority:
         # The turn's executor thread runs this; the stream lock orders it against session.steer's latch.
         with live.event_stream.lock if live is not None else contextlib.nullcontext():
             self.adopted[session_id] = (generation, agent)
+            if getattr(agent, '_job_card_settling', False) is True:
+                agent._job_card_settling = False  # the cached agent's previous turn
             clear = getattr(agent, 'clear_interrupt', None)
             if self.delivered_stops.pop(session_id, generation) != generation and clear is not None:
                 clear()
@@ -1616,13 +1623,11 @@ class SessionAuthority:
                 # SessionStore would route a stamped row as stale onto a FRESH session. A write: off-loop,
                 # tracked so retirement and the shutdown close gate count it.
                 from gateway.session_local_recovery import reopen_local_session
-                from gateway.session_completion_notes import noted_completion
+                from gateway.session_completion_notes import reopens_at_claim
                 from gateway.session_cron import refuses_input
-                # A note leaves a closed row closed (session_completion_notes); so does input a scheduled
-                # job's session is about to refuse: reopening for it would leave a finished run looking
-                # unfinished, and its Inbox item no longer continuable. Decided on the owner loop (only
-                # reads owner-owned maps, and skips the off-loop write entirely when refused).
-                if not noted_completion(prepared) and not refuses_input(self, ref, prepared):
+                # A note leaves a closed row closed; so does input a scheduled job's session is about to
+                # refuse: a finished run would look unfinished, its Inbox item no longer continuable.
+                if not refuses_input(self, ref, prepared) and reopens_at_claim(self, ref, prepared):
                     await tracked_write(self, partial(reopen_local_session, self, ref), runner=store.aio.call)
             if first is not None and 'native_text_v1' in first['payload']:
                 from gateway.session_envelope import check_native_route
@@ -1641,8 +1646,8 @@ class SessionAuthority:
             elif first is not None and live.detached:
                 # The chat's /new ended its row; the app's turn makes it live again, as an API row's
                 # does. A note leaves it closed, as a local one's does (session_completion_notes).
-                from gateway.session_completion_notes import noted_completion, reopen_for_turn
-                if not noted_completion(first):
+                from gateway.session_completion_notes import reopen_for_turn, reopens_at_claim
+                if reopens_at_claim(self, ref, first):
                     await reopen_for_turn(self, ref)
             if first is not None and await self._classic_turn_holds(live.route):
                 # A classic turn (fallback wake, CLI handoff, legacy resume) holds the route's slot:

@@ -1,0 +1,39 @@
+name: ics-calendar
+title: ICS Calendar & Free Slots
+repo: https://github.com/WissiW/hermes-ics-calendar
+sha: 4b264ea0de715b23be5ceeea9b884dd1730f6a00
+version: "0.1.0"
+maintainer: WissiW
+tier: community
+category: tools
+requires_hermes: ">=1.0.0"
+docs_url: https://github.com/WissiW/hermes-ics-calendar#readme
+readme: true
+platforms:
+  - windows
+  - macos
+  - linux
+description: >-
+  Zero-dependency, read-only ICS (RFC 5545) calendar agenda, next event,
+  conflict check, and multi-calendar free-slot finder for Hermes Agent, with
+  CLDR Windows TZID mapping and DST-safe recurrence expansion. Disclosure —
+  read-only; performs HTTPS GET requests only to the feed URLs you configure
+  and their validated HTTPS redirect targets (webcal:// upgraded to https://;
+  plain HTTP, userinfo, localhost, loopback, link-local, and private RFC1918 IP
+  addresses are blocked on initial requests and every redirect hop, max 5
+  redirects, 12 s socket timeout, 10 MiB max body), plus optional reads of local
+  .ics files you list under local_files; reads
+  ICS_CALENDAR_FEEDS exclusively through agent.secret_scope.get_secret and
+  never writes raw URLs to config.yaml, cache filenames, metadata, logs, or
+  tool outputs; caches fetched feeds and ETag/Last-Modified headers under
+  plugin-data/ics-calendar/cache keyed by SHA-256 hash; no write tools, no
+  shell commands, no self-updater, no background daemon, no telemetry.
+capabilities:
+  provides_tools:
+    - ics_agenda
+    - ics_next_event
+    - ics_free_slots
+    - ics_conflicts
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

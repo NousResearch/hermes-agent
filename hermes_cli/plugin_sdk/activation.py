@@ -12,6 +12,7 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING
 
 from .adapters import DISPOSED_ERROR, _rebuilt
+from .delivery import event_delivered
 from .services import bind_services
 from .sessions import bind_session
 
@@ -116,7 +117,8 @@ class Activation:
         from tools.registry import tool_error
 
         def handle(
-            args: dict[str, object], session_id: str = "", task_id: str | None = None
+            args: dict[str, object], session_id: str = "", task_id: str | None = None,
+            conversation_id: str | None = None, user_task: str | None = None,
         ) -> str:
             try:
                 values = tool.parse(args)
@@ -129,6 +131,8 @@ class Activation:
             call = ToolCall(
                 session_id or "",
                 task_id=task_id,
+                conversation_id=conversation_id or None,
+                user_task=user_task or None,
                 _interrupted=self.ctx.tool_interrupted,
                 _services=self.services,
                 _session=self.session(session_id or ""),
@@ -162,7 +166,11 @@ class Activation:
 
         def apply(event: "Event | ModelOutput | dict[str, object]", session_id: str) -> object:
             hook = subscription.hook
-            snapshot = hook.restore(event) if isinstance(event, dict) else event
+            try:
+                snapshot = hook.restore(event) if isinstance(event, dict) else event
+            except (TypeError, ValueError) as exc:
+                return {"uninspectable": str(exc)}  # an exception would lose its type on the plugin host wire
+            event_delivered()
             ctx = HookContext(
                 self.ctx.plugin_id,
                 _services=self.services,
@@ -226,11 +234,11 @@ class Activation:
             *,
             cli_echo: Callable[[str], object],
             cli_wait: Callable[[float | None], object],
-            cli_choose: Callable[[str, list[str], int], int | None],
+            cli_choose: Callable[..., int | None],
             cli_checklist: Callable[[str, list[str], list[int]], list[int] | None],
             cli_ask: Callable[[str, str, bool], str | None],
             cli_confirm: Callable[[str, bool], bool],
-            cli_model: Callable[[list[str], str, str], str | None],
+            cli_model: Callable[..., str | None],
         ) -> tuple[str, int] | None:
             frozen: dict[str, CliValue] = {
                 key: tuple(value) if isinstance(value, list) else value
@@ -375,7 +383,7 @@ class Activation:
         if declaration.surfaces:
             from hermes_cli.plugin_sdk.surface import bind_surfaces
 
-            bind_surfaces(self.ctx, declaration)
+            bind_surfaces(self.ctx, declaration, self.services)
         if declaration.platforms or declaration.endpoints:
             from hermes_cli.plugin_sdk.platform import bind_endpoints, bind_platforms
 
@@ -424,6 +432,7 @@ class Activation:
                 check_fn=self.availability(tool),
                 strict_args=True,
                 validate_args=tool.validate,
+                default_platforms=tool.default_platforms,
             )
         for sub in declaration.subscriptions:
             self.ctx.register_hook(

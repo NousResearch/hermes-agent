@@ -6,11 +6,17 @@ worker thread in either plugin host, so Ctrl-C reaches it the same way: the firs
 """
 
 import argparse
+import logging
 import threading
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import Future, wait
 from types import MappingProxyType
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from hermes_sdk.commands import CliUI
+
+logger = logging.getLogger(__name__)
 
 INTERRUPTED_STATUS = 130
 _KINDS = MappingProxyType({"str": str, "int": int, "float": float})
@@ -45,7 +51,7 @@ def _add_level(parser: argparse.ArgumentParser, by_path: Mapping[tuple[str, ...]
     children = list(dict.fromkeys(p[depth] for p in by_path if len(p) > depth and p[:depth] == path))
     destinations = list(inherited)
     for field in action["fields"] if action is not None else ():
-        if children and not field["name"].startswith("--"):
+        if children and not field["name"].startswith("-"):
             raise ValueError(f"{parser.prog}: a command with subcommands takes only options")
         dest = _add_field(parser, field)
         if dest in destinations:
@@ -102,14 +108,24 @@ def run_action(namespace: argparse.Namespace) -> int:
     return 0
 
 
+def run_setup(handler: Callable[..., CliOutcome]) -> None:
+    """Run a platform's ``setup`` in the gateway wizard, with the terminal a CLI action gets."""
+    _run_interruptible(handler, {})
+
+
 def _echo(text: str) -> None:
     print(text, flush=True)
 
 
-def _choose(title: str, items: list[str], selected: int) -> int | None:
-    from hermes_cli.curses_ui import curses_single_select
+def _choose(title: str, items: list[str], selected: int, description: str = "",
+            searchable: bool = False) -> int | None:
+    from hermes_cli.curses_ui import curses_radiolist, curses_single_select
 
-    return curses_single_select(title, items, selected)
+    if not (description or searchable):
+        return curses_single_select(title, items, selected)
+    answer = curses_radiolist(title, [*items], selected, cancel_returns=-1, description=description or None,
+                              searchable=searchable)
+    return None if answer < 0 else answer
 
 
 def _checklist(title: str, items: list[str], selected: list[int]) -> list[int] | None:
@@ -135,10 +151,27 @@ def _confirm(prompt: str, default: bool) -> bool:
     return answer is not None and answer.strip().lower() in {"y", "yes"}
 
 
-def _model(models: list[str], current: str, title: str) -> str | None:
+def _model(models: list[str], current: str, title: str, provider: str | None = None) -> str | None:
     from hermes_cli.auth_model_picker import prompt_model_selection
 
-    return prompt_model_selection(models, current_model=current, title=title)
+    if not provider:
+        return prompt_model_selection(models, current_model=current, title=title)
+    from hermes_cli.models_pricing import get_pricing_for_provider
+
+    try:
+        pricing = get_pricing_for_provider(provider)
+    except Exception:
+        logger.debug("No prices for %s in the model picker", provider, exc_info=True)
+        pricing = None
+    return prompt_model_selection(
+        models, current_model=current, title=title, pricing=pricing or None, confirm_provider=provider)
+
+
+def terminal_ui() -> "CliUI":
+    """The pickers bound to this terminal, for host setup flows that call a plugin."""
+    from hermes_sdk.commands import CliUI
+
+    return CliUI(_choose, _checklist, _ask, _confirm, _model)
 
 
 def _run_interruptible(handler: Callable[..., CliOutcome], values: dict[str, Any]) -> CliOutcome:

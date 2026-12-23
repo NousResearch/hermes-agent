@@ -54,6 +54,7 @@
         "hermes_sdk",
         "hermes_sdk.commands",
         "hermes_sdk.context",
+        "hermes_sdk.gemini",
         "hermes_sdk.hooks",
         "hermes_sdk.memory",
         "hermes_sdk.middleware",

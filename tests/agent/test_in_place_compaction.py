@@ -14,6 +14,8 @@ import tempfile
 from pathlib import Path
 from unittest.mock import patch
 
+import pytest
+
 from persistence.conversation.messages import NewMessage, TranscriptRead, TranscriptView
 from tests.fixtures.storage_holder import raw_holder
 from tests.fixtures.storage_read import conversation, session_row, transcript_rows
@@ -238,6 +240,70 @@ class TestInPlaceAntiGrowthGuard:
             # Session identity untouched.
             assert agent.session_id == sid
             assert session_row(db, sid)["end_reason"] is None
+
+    @pytest.mark.parametrize("grows, in_place", [(True, True), (True, False), (False, True)])
+    def test_prompt_changes_only_when_the_compaction_commits(self, tmp_path, grows, in_place):
+        """A refusal must leave the running prompt, tools and stored prompt as they were; a commit
+        refreshes the prompt from disk and stores exactly those bytes."""
+        from agent.agent_init_session import agent_interface
+        from agent.conversation_compression import compress_context
+        from tools.memory_tool import MemoryStore
+
+        db = storage_handle(tmp_path)
+        sid = "20261222_prompt_admission"
+        _seed(db, sid, "prompt-admission")
+        agent = _make_agent(db, sid, in_place=in_place)
+        agent._memory_store, agent._memory_enabled = MemoryStore(), True
+        before = agent._cached_system_prompt = agent._build_system_prompt("sys")
+        static, tools = agent._cached_system_prompt_static, agent.tools
+        agent_interface(agent).sessions.update_system_prompt(sid, before)
+        # Another session saves a fact this one has not loaded.
+        other = MemoryStore()
+        other.load_from_disk()
+        assert other.add("memory", "fact saved elsewhere")["success"]
+        if grows:
+            agent.context_compressor.compress = lambda *a, **k: [{"role": "user", "content": "X" * 200_000}]
+
+        messages = [{"role": "user", "content": f"m{i} " * 50} for i in range(8)]
+        _, returned = compress_context(agent, messages, approx_tokens=100_000, system_message="sys")
+
+        assert agent.session_id == sid
+        assert returned == agent._cached_system_prompt == session_row(db, sid)["system_prompt"]
+        assert ("fact saved elsewhere" in returned) is not grows
+        if grows:
+            assert returned is before
+            assert agent._cached_system_prompt_static is static
+            assert agent.tools is tools
+
+    @pytest.mark.parametrize("force", [False, True])
+    @pytest.mark.parametrize("in_place", [True, False])
+    def test_unmeasurable_candidate_is_a_failed_attempt(self, tmp_path, in_place, force):
+        """An engine row the size estimator cannot read keeps the conversation and arms the cooldown;
+        raising instead would end the turn and retry the same summary on the next one."""
+        from agent.agent_init_session import agent_interface
+        from agent.conversation_compression import compress_context
+
+        db = storage_handle(tmp_path)
+        sid = "20261222_malformed_engine"
+        _seed(db, sid, "malformed-engine")
+        agent = _make_agent(db, sid, in_place=in_place)
+        before = agent._cached_system_prompt = agent._build_system_prompt("sys")
+        agent_interface(agent).sessions.update_system_prompt(sid, before)
+        malformed = [{"role": "user", "content": [{"type": ["text"], "text": "bad part"}]}]
+        agent.context_compressor.compress = lambda *a, **k: malformed
+
+        messages = [{"role": "user", "content": f"msg {i}"} for i in range(8)]
+        original = [dict(m) for m in messages]
+        returned, prompt = compress_context(
+            agent, messages, approx_tokens=100_000, system_message="sys", force=force)
+
+        assert returned == original
+        assert prompt is agent._cached_system_prompt is before
+        assert session_row(db, sid)["system_prompt"] == before
+        assert [m["content"] for m in conversation(db, sid)] == [m["content"] for m in original]
+        assert agent.session_id == sid
+        assert agent.context_compressor.get_active_compression_failure_cooldown()
+        assert agent_interface(agent).coordination.get_compression_lock_holder(session_id=sid) is None
 
     def test_in_place_salvages_near_break_even_growth(self):
         """Fat retained tool output + todo state should be salvaged and committed."""

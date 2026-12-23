@@ -43,7 +43,7 @@ import {
 import { HighlightMatches } from '@/components/ui/highlight-matches'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Tip, TipHintLabel } from '@/components/ui/tooltip'
-import { hasPersistentUsage, usePickerUsage } from '@/components/use-picker-usage'
+import { hasPersistentUsage, useAccountUsageCatchUp, usePickerUsage } from '@/components/use-picker-usage'
 import type { HermesGateway } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { contextBudgetLabel } from '@/lib/context-variant'
@@ -381,6 +381,8 @@ export function ModelCatalogMenu({
     refetchOnMount: query => nousRefetchOnMount(query.state.data),
     refetchInterval: query => nousPricingPoll(query.state.data, query.state.dataUpdateCount)
   })
+
+  useAccountUsageCatchUp(modelOptions.data?.providers, modelOptions.refetch)
 
   const loading = modelOptions.isPending && !modelOptions.data
 

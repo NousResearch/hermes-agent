@@ -19,7 +19,7 @@ import hashlib
 import json
 import re
 import time
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Literal, Mapping, Optional, TypeVar
@@ -352,7 +352,8 @@ def _provider_row(state: Mapping[str, Any]) -> dict:
     row = {"access_token": state.get("access_token"), "refresh_token": state.get("refresh_token"),
            "expires_at_ms": int(expires * 1000) if expires is not None else 0,
            "fingerprint": state.get("fingerprint"), "client_id": state.get("client_id"),
-           "accounts_base_url": state.get("accounts_base_url"), "api_base_url": state.get("api_base_url")}
+           "accounts_base_url": state.get("accounts_base_url"), "api_base_url": state.get("api_base_url"),
+           "granted_scopes": state.get("granted_scopes")}
     error = state.get("last_auth_error")
     if isinstance(error, dict) and not (row["access_token"] or row["refresh_token"]):
         row["dead"] = str(error.get("code") or "revoked")
@@ -446,6 +447,8 @@ def _provider_state(slot: _Slot, previous: Mapping[str, Any], fields: Mapping[st
         "expires_at": _iso(expires) if expires else None, "expires_in": max(0, int(expires - now)) if expires else 0,
         "client_id": _env(slot.client.client_id_env, "oauth_client_id_missing", slot.key),
         "fingerprint": slot.client.fingerprint})
+    if "granted_scopes" in fields:
+        state["granted_scopes"] = fields["granted_scopes"]
     return state
 
 
@@ -593,7 +596,7 @@ def _token_request(client: OAuthClient, key: str) -> Callable[[dict[str, str]], 
     return post
 
 
-def _pkce_config(client: OAuthClient, key: str, *, timeout: Optional[float] = None):
+def _pkce_config(client: OAuthClient, key: str, *, timeout: Optional[float] = None, redirect_tls: bool = False):
     from hermes_cli.auth_oauth_pkce_plugin import OAuthPKCEConfig
 
     return OAuthPKCEConfig(
@@ -601,7 +604,7 @@ def _pkce_config(client: OAuthClient, key: str, *, timeout: Optional[float] = No
         token_url=client.token_url, scopes=client.scopes, extra_authorize_params=dict(client.authorize_params),
         label=key, token_request=_token_request(client, key), timeout_seconds=timeout or 180.0,
         scope_separator=client.scope_separator, redirect_port=client.redirect_port, redirect_path=client.redirect_path,
-        redirect_host=client.redirect_host)
+        redirect_host=client.redirect_host, redirect_tls=redirect_tls)
 
 
 # ── Bearer for signed requests ─────────────────────────────────────────────────────────────────────
@@ -745,11 +748,42 @@ def _unattended() -> bool:
     return _no_user_can_answer() or _is_gateway_approval_context()
 
 
-def _sign_in(slot: _Slot, *, open_browser: bool, timeout: Optional[float]) -> None:
-    """Run the browser login in this terminal; the new grant replaces the stored one."""
+def _with_redirect(client: OAuthClient, redirect_uri: str) -> tuple[OAuthClient, bool]:
+    """*client* listening on *redirect_uri*, and whether over TLS. Loopback only: the authorization code
+    arrives there, so it must never leave this machine."""
+    parsed = _parse_url(redirect_uri)
+    if (parsed is None or parsed.scheme not in ("http", "https") or parsed.hostname not in ("127.0.0.1", "localhost")
+            or parsed.username is not None or parsed.password is not None or parsed.query or parsed.fragment
+            or parsed.port is None or parsed.port < 1024 or not _REDIRECT_PATH_RE.fullmatch(parsed.path or "/")):
+        raise ValueError("redirect_uri must be http(s)://127.0.0.1:<port>/<path> or http(s)://localhost:<port>/<path>, "
+                         "with a port from 1024 to 65535")
+    # An IdP compares the redirect URI as text, and Hermes rebuilds it from these parts.
+    if redirect_uri != f"{parsed.scheme}://{parsed.hostname}:{parsed.port}{parsed.path}" or not parsed.path:
+        raise ValueError("redirect_uri must be written exactly as registered, in lowercase and with a path")
+    return replace(client, redirect_host=parsed.hostname, redirect_port=parsed.port,
+                   redirect_path=parsed.path), parsed.scheme == "https"
+
+
+def _with_scopes(client: OAuthClient, scopes: Any) -> OAuthClient:
+    """*client* asking for a subset of its declared scopes: the manifest is what the user consented to."""
+    if isinstance(scopes, str) or not scopes or not all(isinstance(scope, str) for scope in scopes):
+        raise ValueError("scopes must be a non-empty list of scope strings")
+    if undeclared := sorted(set(scopes) - set(client.scopes)):
+        raise PermissionError(f"oauth {client.id!r} does not declare these scopes: {', '.join(undeclared)}")
+    return replace(client, scopes=tuple(dict.fromkeys(scopes)))
+
+
+def _sign_in(slot: _Slot, *, open_browser: bool, timeout: Optional[float], redirect_uri: Optional[str] = None,
+             scopes: Optional[list[str]] = None) -> None:
+    """Run the browser login in this terminal; the new grant replaces the stored one. *redirect_uri* and
+    *scopes* shape this login only: the grant keeps the declared entry's fingerprint."""
     from hermes_cli.auth_oauth_pkce_plugin import login
 
-    client, key = slot.client, slot.key
+    client, key, redirect_tls = slot.client, slot.key, False
+    if scopes is not None:
+        client = _with_scopes(client, scopes)
+    if redirect_uri is not None:
+        client, redirect_tls = _with_redirect(client, redirect_uri)
     if _unattended():
         raise PermissionError(f"`hermes auth add {key}` signs you in through a browser; run it in your own "
                               "terminal, not from a gateway, cron job or agent session.")
@@ -757,8 +791,11 @@ def _sign_in(slot: _Slot, *, open_browser: bool, timeout: Optional[float]) -> No
     print(f"Plugin '{key.rsplit(':', 1)[0]}' signs in to {client.id} at {urlparse(client.authorize_url).hostname}. "
           f"The sign-in code{secret} go to {urlparse(client.token_url).hostname}; the token is sent only to "
           f"{', '.join(client.hosts)}.")
-    fields = login(key, _pkce_config(client, key, timeout=timeout), open_browser=open_browser)
-    _save(slot, fields, replace=True)
+    if redirect_tls:
+        print("Your browser will warn about the certificate of the sign-in page on this machine: Hermes made it "
+              "for this sign-in only. Continue past the warning to finish.")
+    fields = login(key, _pkce_config(client, key, timeout=timeout, redirect_tls=redirect_tls), open_browser=open_browser)
+    _save(slot, {**fields, "granted_scopes": list(client.scopes)}, replace=True)
 
 
 # ── ctx.oauth ──────────────────────────────────────────────────────────────────────────────────────
@@ -768,8 +805,15 @@ def _status(slot: _Slot) -> OAuthStatus:
 
     row = _read(slot)
     state = _state_of(slot, row)
-    expires = (row or {}).get("expires_at_ms") if state == "signed_in" else None
-    return OAuthStatus(slot.client.id, state, int(expires) / 1000 if expires else None)
+    held = row if row is not None and state == "signed_in" else {}
+    expires, scopes = held.get("expires_at_ms"), held.get("granted_scopes")
+    if scopes is None and held and held.get("fingerprint") == slot.client.fingerprint:
+        scopes = list(slot.client.scopes)  # signed in before scopes were recorded, when the entry's were all requested
+    return OAuthStatus(
+        slot.client.id, state, int(expires) / 1000 if expires else None,
+        scopes=tuple(str(scope) for scope in scopes) if isinstance(scopes, list) else (),
+        refreshable=bool(held.get("refresh_token")),
+        revoked_reason=str((row or {}).get("dead")) if state == "revoked" else None)
 
 
 class PluginOAuth:
@@ -799,9 +843,10 @@ class PluginOAuth:
 
         return self._run(client, send)
 
-    def sign_in(self, client: str, *, open_browser: bool = True, timeout: Optional[float] = None) -> OAuthStatus:
+    def sign_in(self, client: str, *, open_browser: bool = True, timeout: Optional[float] = None,
+                redirect_uri: Optional[str] = None, scopes: Optional[list[str]] = None) -> OAuthStatus:
         def run(slot: _Slot) -> OAuthStatus:
-            _sign_in(slot, open_browser=open_browser, timeout=timeout)
+            _sign_in(slot, open_browser=open_browser, timeout=timeout, redirect_uri=redirect_uri, scopes=scopes)
             return _status(slot)
 
         return self._run(client, run)

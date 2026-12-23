@@ -41,10 +41,12 @@ interface BackgroundResultProps {
   text: string
   report: string
   process?: boolean
+  /** Render the report verbatim (tool output) even without the process glyph. */
+  literal?: boolean
   scheduled?: ScheduledReportContent
 }
 
-export const BackgroundResult: FC<BackgroundResultProps> = ({ text, report, process, scheduled }) => {
+export const BackgroundResult: FC<BackgroundResultProps> = ({ text, report, process, literal, scheduled }) => {
   const [open, setOpen] = useState(false)
 
   if (scheduled && !process) {
@@ -83,7 +85,7 @@ export const BackgroundResult: FC<BackgroundResultProps> = ({ text, report, proc
         </ScaffoldRow>
       </div>
       {open &&
-        (process ? (
+        (process || literal ? (
           // A cron/background report is only on screen because the reader opened
           // it, so it renders at its natural height. A capped inner scroller here
           // trapped long job output in a box the reader could not expand
@@ -258,7 +260,8 @@ const SystemMessageBody: FC = () => {
   const text = useTimelineText(locale)
   const failedTurn = useAuiState(s => s.message.metadata.custom?.failedTurn === true)
   const asyncResult = useAuiState(s => s.message.metadata.custom?.asyncResult)
-  const processResult = useAuiState(s => s.message.metadata.custom?.asyncResultKind === 'process')
+  const resultKind = useAuiState(s => s.message.metadata.custom?.asyncResultKind)
+  const processResult = resultKind === 'process'
   const pluginCard = useClaimedPluginCard()
   const scheduledReport = useAuiState(s => s.message.metadata.custom?.scheduledReport) as
     | ScheduledReportContent
@@ -294,6 +297,7 @@ const SystemMessageBody: FC = () => {
         data-slot="aui_system-message-root"
       >
         <BackgroundResult
+          literal={resultKind === 'log'}
           process={processResult}
           report={typeof asyncResult === 'string' ? asyncResult : ''}
           scheduled={scheduledReport}

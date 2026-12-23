@@ -121,6 +121,9 @@ class _HomeLayer:
     # plugin module base name -> the package directory last loaded under it: a scan that no longer loads it
     # (removed, disabled, recalled, or its parent plugin is off) disposes of it
     packages: dict[str, Path] = field(default_factory=dict)
+    # plugin module base name -> its package directory, for the packages the last scan found without their
+    # ``__init__.py``: rebuilt by every scan, reported as load errors on top of ``errors``
+    incomplete: dict[str, Path] = field(default_factory=dict)
 
 
 _HOME_LAYERS: dict[str, _HomeLayer] = {}
@@ -652,36 +655,57 @@ def _scan_home_layer(layer: _HomeLayer, key: str) -> None:
     """
     token = _REGISTRATION_TARGET.set(layer)
     _SCANNING_HOME.depth = getattr(_SCANNING_HOME, "depth", 0) + 1
-    live: set[str] = set()
+    live: dict[str, Path] = {}
+    incomplete: dict[str, Path] = {}
     try:
         user_dir = _user_plugins_dir()
         if user_dir is not None:
             for child in sorted(user_dir.iterdir()):
                 if child.is_dir() and not child.name.startswith(("_", ".")):
-                    _scan_package(layer, child, child.name, key, live)
+                    _scan_package(layer, child, child.name, key, live, incomplete)
         installed_dir = _installed_plugins_dir()
         if installed_dir is not None:
             for child in sorted(installed_dir.iterdir()):
                 if not child.is_dir() or child.name.startswith(("_", ".")) or child.name == "model-providers":
                     continue
                 if _declares_model_provider_kind(child):
-                    _scan_package(layer, child, child.name, key, live)
+                    _scan_package(layer, child, child.name, key, live, incomplete)
                     continue
                 for companion in _companion_packages(layer, child):
-                    _scan_package(layer, companion, f"{child.name}/{companion.name}", key, live)
-        for base_name in layer.packages.keys() - live:
+                    _scan_package(layer, companion, f"{child.name}/{companion.name}", key, live, incomplete)
+        # A half-written update is no removal: like a failed import, the previous version keeps serving.
+        kept = {base for base, path in incomplete.items() if _same_package(layer.packages.get(base), path)}
+        for base_name in layer.packages.keys() - live.keys() - kept:
             _dispose_package(layer, base_name)
+        layer.incomplete = {base: path for base, path in incomplete.items() if base not in live}
     finally:
         _REGISTRATION_TARGET.reset(token)
         _SCANNING_HOME.depth -= 1
 
 
-def _scan_package(layer: _HomeLayer, plugin_dir: Path, label: str, home_key: str, live: set[str]) -> None:
-    """Load one ``$HERMES_HOME`` provider package under its *label* and record it in *live* when it may serve."""
-    if _import_plugin_dir(plugin_dir, "user", home_key=home_key, label=label):
-        base_name = _user_module_name(label, home_key)
-        layer.packages[base_name] = plugin_dir
-        live.add(base_name)
+def _scan_package(layer: _HomeLayer, plugin_dir: Path, label: str, home_key: str, live: dict[str, Path],
+                  incomplete: dict[str, Path]) -> None:
+    """Load one ``$HERMES_HOME`` provider package under its *label* and record it in *live* when it may serve, or in
+    *incomplete* when its code is missing. ``plugins/`` and ``plugins/model-providers/`` can both hold the label:
+    the directory it was last loaded from is the one whose missing code counts."""
+    from providers.plugin_reload import tree_fingerprint
+
+    loaded = _import_plugin_dir(plugin_dir, "user", home_key=home_key, label=label)
+    base_name = _user_module_name(label, home_key)
+    if loaded:
+        live[base_name] = plugin_dir
+        # A failed import also counts as loaded: the previous version keeps serving, and stays its own directory's.
+        owner, tree = layer.packages.get(base_name), layer.trees.get(base_name)
+        if owner is None or tree is None or _same_package(owner, plugin_dir) or tree[0] == tree_fingerprint(plugin_dir):
+            layer.packages[base_name] = plugin_dir
+    elif loaded is None and (base_name not in incomplete or _same_package(layer.packages.get(base_name), plugin_dir)):
+        incomplete[base_name] = plugin_dir
+
+
+def _same_package(loaded: Path | None, plugin_dir: Path) -> bool:
+    """Whether a label's *loaded* directory is *plugin_dir*. The home in front of it is not compared: a linked
+    profile's changes when the link is renamed."""
+    return loaded is not None and loaded.parts[-2:] == plugin_dir.parts[-2:]
 
 
 def _companion_packages(layer: _HomeLayer, plugin_dir: Path) -> list[Path]:
@@ -720,6 +744,10 @@ def _discovery_active() -> bool:
     this thread is inside a home scan. Mirroring into auth or re-checking the home then would read it
     half-built (or re-enter the scan)."""
     return _discovering or getattr(_SCANNING_HOME, "depth", 0) > 0
+
+
+def _has_manifest(plugin_dir: Path) -> bool:
+    return any((plugin_dir / name).is_file() for name in ("plugin.yaml", "plugin.yml"))
 
 
 def _plugin_disabled(plugin_dir: Path) -> bool:
@@ -764,8 +792,9 @@ def _user_module_name(label: str, home_key: str) -> str:
     return f"_hermes_user_provider_{digest}_{package}_{re.sub(r'[^0-9A-Za-z]+', '_', label)}"
 
 
-def _import_plugin_dir(plugin_dir: Path, source: str, *, home_key: str = "", label: str = "") -> bool:
-    """Import a single plugin directory so it self-registers; False when its gates keep it out.
+def _import_plugin_dir(plugin_dir: Path, source: str, *, home_key: str = "", label: str = "") -> bool | None:
+    """Import a single plugin directory so it self-registers; False when it is gone or its gates keep it out,
+    None when it is an installed plugin whose code is missing.
 
     ``source`` is "bundled" or "user"; it is recorded per registered profile (``_SOURCES``).
     """
@@ -773,10 +802,13 @@ def _import_plugin_dir(plugin_dir: Path, source: str, *, home_key: str = "", lab
         if (layer := _REGISTRATION_TARGET.get()) is not None:
             layer.errors.pop(plugin_dir.name, None)  # disabling is not a failed import
         return False
-    if not (plugin_dir / "__init__.py").exists():
+    incomplete = not (plugin_dir / "__init__.py").exists()
+    if incomplete and (source == "bundled" or not _has_manifest(plugin_dir)):
         return False
     if source != "bundled" and _plugin_recalled(plugin_dir):
         return False
+    if incomplete:
+        return None
     if source == "bundled":
         # A stable import path (``plugins.model_providers.<name>``) so relative imports work.
         _exec_plugin_module(plugin_dir, source, f"plugins.model_providers.{plugin_dir.name.replace('-', '_')}")
@@ -887,12 +919,14 @@ def _note_load_result(plugin_dir: Path, exc: BaseException | None) -> None:
 
 def plugin_load_error(plugin: str) -> str:
     """The error the bound home's provider plugin dir *plugin* raised on its last import, else ``""``."""
-    return _home_layer().errors.get(plugin, "")
+    return plugin_load_errors().get(plugin, "")
 
 
 def plugin_load_errors() -> dict[str, str]:
-    """Every bound-home provider plugin dir whose last import raised, mapped to its error."""
-    return dict(_home_layer().errors)
+    """Every bound-home provider plugin dir whose last import raised or whose code is missing, mapped to its error."""
+    layer = _home_layer()
+    return layer.errors | {path.name: f"incomplete plugin: {path / '__init__.py'} is missing"
+                           for path in layer.incomplete.values()}
 
 
 def _discover_entry_point_providers() -> None:

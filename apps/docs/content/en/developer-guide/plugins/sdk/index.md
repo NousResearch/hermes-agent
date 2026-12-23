@@ -49,26 +49,65 @@ Public imports from `hermes_sdk` and its submodules.
 [`SettingsService`](./services.md#settings-service), [`SetupContext`](./services.md#setup-context),
 [`SkillInfo`](./services.md#skill-info), [`StateService`](./services.md#state-service),
 [`ToolsService`](./services.md#tools-service), [`BlueprintSlot`](./services.md#blueprint-slot),
-[`CronExecution`](./services.md#cron-execution), [`IdleTaskRun`](./services.md#idle-task-run),
+[`CronExecution`](./services.md#cron-execution), [`CuratedMemory`](./services.md#curated-memory),
+[`EventService`](./services.md#event-service), [`IdleTaskRun`](./services.md#idle-task-run),
 [`MediaKind`](./services.md#media-kind), [`NativeImage`](./services.md#native-image),
 [`OAuthFailure`](./services.md#oauth-failure), [`OAuthState`](./services.md#oauth-state),
 [`PluginInventory`](./services.md#plugin-inventory),
 [`RegisteredPlugin`](./services.md#registered-plugin),
 [`RegisteredTool`](./services.md#registered-tool), [`SpeechAudio`](./services.md#speech-audio),
-[`SpeechSettings`](./services.md#speech-settings), [`Transcript`](./services.md#transcript)
+[`SpeechSettings`](./services.md#speech-settings), [`Transcript`](./services.md#transcript),
+[`is_default_soul`](./services.md#is_default_soul)
 
 ## [Model providers and CLI logins](./models.md)
 
-[`AccountUsage`](./models.md#account-usage), [`AcpOptions`](./models.md#acp-options),
-[`ApiEndpoint`](./models.md#api-endpoint), [`AsyncCompletions`](./models.md#async-completions),
+[`DEFAULT_OAUTH_TIMEOUT_SECONDS`](./models.md#default-oauth-timeout-seconds),
+[`POOL_SOURCE`](./models.md#pool-source), [`AccountUsage`](./models.md#account-usage),
+[`AcpOptions`](./models.md#acp-options), [`ApiEndpoint`](./models.md#api-endpoint),
+[`AsyncCompletions`](./models.md#async-completions), [`AuthError`](./models.md#auth-error),
 [`CallUsage`](./models.md#call-usage), [`ClientFactory`](./models.md#client-factory),
 [`ClientOptions`](./models.md#client-options), [`Completions`](./models.md#completions),
-[`ExternalLogin`](./models.md#external-login), [`ExternalLogins`](./models.md#external-logins),
-[`ExternalProcess`](./models.md#external-process), [`LoginState`](./models.md#login-state),
-[`ModelFacts`](./models.md#model-facts), [`ModelRoute`](./models.md#model-route),
-[`ProcessClient`](./models.md#process-client), [`ProviderRow`](./models.md#provider-row),
+[`CostBreakdown`](./models.md#cost-breakdown), [`ExternalLogin`](./models.md#external-login),
+[`ExternalLogins`](./models.md#external-logins), [`ExternalProcess`](./models.md#external-process),
+[`LoginState`](./models.md#login-state), [`ModelFacts`](./models.md#model-facts),
+[`ModelRoute`](./models.md#model-route), [`OAuthLoginCancelled`](./models.md#oauth-login-cancelled),
+[`OAuthPKCEConfig`](./models.md#oauth-pkceconfig), [`ProcessClient`](./models.md#process-client),
+[`ProviderRow`](./models.md#provider-row), [`ReasoningEffort`](./models.md#reasoning-effort),
 [`RequestContext`](./models.md#request-context), [`UsageCost`](./models.md#usage-cost),
-[`UsageWindow`](./models.md#usage-window)
+[`UsageWindow`](./models.md#usage-window), [`clamp_effort`](./models.md#clamp_effort),
+[`default_httpx_verify`](./models.md#default_httpx_verify), [`login`](./models.md#login),
+[`make_user_dir`](./models.md#make_user_dir),
+[`parse_retry_after_seconds`](./models.md#parse_retry_after_seconds),
+[`provider_http_client`](./models.md#provider_http_client),
+[`read_streaming_error_body`](./models.md#read_streaming_error_body),
+[`start_pkce_session`](./models.md#start_pkce_session)
+
+## [Gemini helpers](./gemini.md)
+
+[`DEFAULT_GEMINI_BASE_URL`](./gemini.md#default-gemini-base-url),
+[`GEMINI_DEFAULT_MAX_OUTPUT_TOKENS`](./gemini.md#gemini-default-max-output-tokens),
+[`OUTPUT_BUDGET_HOP_TOKENS`](./gemini.md#output-budget-hop-tokens),
+[`VERTEX_EXPRESS_BASE_URL`](./gemini.md#vertex-express-base-url),
+[`bare_gemini_model_id`](./gemini.md#bare_gemini_model_id),
+[`build_gemini_thinking_config`](./gemini.md#build_gemini_thinking_config),
+[`effective_gemini_max_output_tokens`](./gemini.md#effective_gemini_max_output_tokens),
+[`gemini_accepts_parameters_json_schema`](./gemini.md#gemini_accepts_parameters_json_schema),
+[`gemini_requires_tool_call_ids`](./gemini.md#gemini_requires_tool_call_ids),
+[`gemini_sampling_deprecated`](./gemini.md#gemini_sampling_deprecated),
+[`gemini_thinking_config`](./gemini.md#gemini_thinking_config),
+[`gemini_top_thinking_level`](./gemini.md#gemini_top_thinking_level),
+[`gemini_uses_thinking_level`](./gemini.md#gemini_uses_thinking_level),
+[`gemini_version`](./gemini.md#gemini_version),
+[`is_gemini_openai_compat_base_url`](./gemini.md#is_gemini_openai_compat_base_url),
+[`is_gemini_studio_base_url`](./gemini.md#is_gemini_studio_base_url),
+[`is_native_gemini_base_url`](./gemini.md#is_native_gemini_base_url),
+[`is_vertex_express_base_url`](./gemini.md#is_vertex_express_base_url),
+[`normalize_gemini_base_url`](./gemini.md#normalize_gemini_base_url),
+[`normalize_gemini_thinking_config`](./gemini.md#normalize_gemini_thinking_config),
+[`output_budget_hops`](./gemini.md#output_budget_hops),
+[`output_budget_stale_multiplier`](./gemini.md#output_budget_stale_multiplier),
+[`snake_case_gemini_thinking_config`](./gemini.md#snake_case_gemini_thinking_config),
+[`thinking_requests_output_headroom`](./gemini.md#thinking_requests_output_headroom)
 
 ## [Context engines](./context.md)
 
@@ -189,16 +228,23 @@ Public imports from `hermes_sdk` and its submodules.
 ## [Gateway platforms](./platform.md)
 
 [`ApprovalCard`](./platform.md#approval-card), [`Attachment`](./platform.md#attachment),
-[`ButtonHandler`](./platform.md#button-handler), [`ButtonPress`](./platform.md#button-press),
-[`CardAdapter`](./platform.md#card-adapter), [`ChatInfo`](./platform.md#chat-info),
-[`ClarifyCard`](./platform.md#clarify-card), [`Dispatch`](./platform.md#dispatch),
-[`HttpMethod`](./platform.md#http-method), [`Inbound`](./platform.md#inbound),
-[`Media`](./platform.md#media), [`Outbound`](./platform.md#outbound),
-[`Platform`](./platform.md#platform), [`PlatformAdapter`](./platform.md#platform-adapter),
-[`PluginAdapter`](./platform.md#plugin-adapter), [`Receipt`](./platform.md#receipt),
-[`ReportFailure`](./platform.md#report-failure), [`RouteHandler`](./platform.md#route-handler),
-[`RouteRequest`](./platform.md#route-request), [`RouteResponse`](./platform.md#route-response),
-[`VoiceTransport`](./platform.md#voice-transport), [`button_data`](./platform.md#button_data)
+[`Authorized`](./platform.md#authorized), [`ButtonHandler`](./platform.md#button-handler),
+[`ButtonPress`](./platform.md#button-press), [`CardAdapter`](./platform.md#card-adapter),
+[`ChatInfo`](./platform.md#chat-info), [`ClarifyCard`](./platform.md#clarify-card),
+[`Dispatch`](./platform.md#dispatch), [`EditTransport`](./platform.md#edit-transport),
+[`HomeChat`](./platform.md#home-chat), [`HttpMethod`](./platform.md#http-method),
+[`Inbound`](./platform.md#inbound), [`Media`](./platform.md#media),
+[`Outbound`](./platform.md#outbound), [`Platform`](./platform.md#platform),
+[`PlatformAdapter`](./platform.md#platform-adapter),
+[`PlatformSettings`](./platform.md#platform-settings),
+[`PlatformTraits`](./platform.md#platform-traits), [`PluginAdapter`](./platform.md#plugin-adapter),
+[`ProcessingTransport`](./platform.md#processing-transport), [`Receipt`](./platform.md#receipt),
+[`ReportFailure`](./platform.md#report-failure), [`ReportStatus`](./platform.md#report-status),
+[`RouteHandler`](./platform.md#route-handler), [`RouteRequest`](./platform.md#route-request),
+[`RouteResponse`](./platform.md#route-response), [`SendPolicy`](./platform.md#send-policy),
+[`TypingTransport`](./platform.md#typing-transport),
+[`VoiceTransport`](./platform.md#voice-transport), [`button_data`](./platform.md#button_data),
+[`is_silent`](./platform.md#is_silent), [`strip_silence_marker`](./platform.md#strip_silence_marker)
 
 ## [Provider interfaces](./providers.md)
 
@@ -226,7 +272,7 @@ Public imports from `hermes_sdk` and its submodules.
 [`UIElement`](./providers.md#uielement), [`VideoGenProvider`](./providers.md#video-gen-provider),
 [`WebSearchProvider`](./providers.md#web-search-provider),
 [`error_response`](./providers.md#error_response), [`image_result`](./providers.md#image_result),
-[`is_page_value`](./providers.md#is_page_value),
+[`interrupted`](./providers.md#interrupted), [`is_page_value`](./providers.md#is_page_value),
 [`normalize_reference_images`](./providers.md#normalize_reference_images),
 [`resolve_aspect_ratio`](./providers.md#resolve_aspect_ratio),
 [`resolve_output_format`](./providers.md#resolve_output_format),
@@ -252,8 +298,9 @@ Public imports from `hermes_sdk` and its submodules.
 
 ## [Testing a plugin offline](./testing.md)
 
-[`FakeLlm`](./testing.md#fake-llm), [`FakeOAuth`](./testing.md#fake-oauth),
-[`FakePolicy`](./testing.md#fake-policy), [`FakeRedaction`](./testing.md#fake-redaction),
-[`FakeSecrets`](./testing.md#fake-secrets), [`FakeServices`](./testing.md#fake-services),
-[`FakeSession`](./testing.md#fake-session), [`FakeSettings`](./testing.md#fake-settings),
-[`FakeState`](./testing.md#fake-state), [`TestHost`](./testing.md#test-host)
+[`FakeEvents`](./testing.md#fake-events), [`FakeLlm`](./testing.md#fake-llm),
+[`FakeOAuth`](./testing.md#fake-oauth), [`FakePolicy`](./testing.md#fake-policy),
+[`FakeRedaction`](./testing.md#fake-redaction), [`FakeSecrets`](./testing.md#fake-secrets),
+[`FakeServices`](./testing.md#fake-services), [`FakeSession`](./testing.md#fake-session),
+[`FakeSettings`](./testing.md#fake-settings), [`FakeState`](./testing.md#fake-state),
+[`TestHost`](./testing.md#test-host)

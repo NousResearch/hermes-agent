@@ -15,6 +15,7 @@ from dataclasses import dataclass, field
 from typing import IO, Literal, Protocol
 
 from agent.provider_base import ProviderBase
+from hermes_sdk.commands import CliUI  # at runtime: the plugin host rebuilds the argument from this annotation
 
 
 class ProcessHandle(Protocol):
@@ -254,7 +255,19 @@ class TerminalEnvironmentProvider(ProviderBase):
         return []
 
     def post_setup(self) -> None:
-        """Optional interactive hook run by ``hermes setup`` after selection (prompt for tokens, install SDKs)."""
+        """Optional interactive hook run by ``hermes setup`` after selection (prompt for tokens, install SDKs).
+
+        An override that declares a ``ui`` parameter receives this terminal's pickers, a ``hermes_sdk.CliUI``."""
+
+    def post_setup_with_ui(self, ui: CliUI) -> None:
+        """What ``hermes setup`` calls. Runs :meth:`post_setup`, with *ui* when the override declares it."""
+        from hermes_sdk.tools import declaration
+
+        hook: Callable[..., None] = self.post_setup
+        if "ui" in declaration(hook).parameters:
+            hook(ui=ui)
+        else:
+            hook()
 
     def doctor_checks(self) -> list[tuple[bool, str, str]]:
         """``hermes doctor`` rows ``(ok, label, detail)``; default reflects :meth:`is_available`."""

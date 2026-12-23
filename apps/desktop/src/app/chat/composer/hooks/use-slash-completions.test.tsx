@@ -187,4 +187,65 @@ describe('useSlashCompletions', () => {
     expect(groupOf('/compress')).toBe('Commands')
     expect(groupOf('/docx')).toBe('Skills')
   })
+
+  it('reuses commands.catalog across chats sharing owner and folder, and isolates different folders, stale cwd props, and unknown folders', async () => {
+    const { setSessions } = await import('@/store/session')
+    const { $sessionStates } = await import('@/store/session-states')
+    const catalogA = { categories: [], pairs: [['/skill-a', 'Repo A skill']] }
+    const catalogB = { categories: [], pairs: [['/skill-b', 'Repo B skill']] }
+    const catalogU1 = { categories: [], pairs: [['/skill-u1', 'Unknown 1']] }
+    const catalogU2 = { categories: [], pairs: [['/skill-u2', 'Unknown 2']] }
+
+    $sessionStates.set({
+      's-a1': { cwd: '/repo/a' } as never,
+      's-a2': { cwd: '/repo/a/' } as never,
+      's-b': { cwd: '/repo/b' } as never
+    })
+    setSessions([
+      { id: 's-u1', cwd: null } as never,
+      { id: 's-u2', cwd: '' } as never
+    ])
+
+    const request = vi.fn(async (_method: string, params: { session_id?: string }) => {
+      if (params.session_id === 's-a1' || params.session_id === 's-a2') {return catalogA}
+      if (params.session_id === 's-b') {return catalogB}
+      if (params.session_id === 's-u1') {return catalogU1}
+
+      return catalogU2
+    })
+    const gateway = { request } as unknown as HermesGateway
+
+    try {
+      const api: { search?: (q: string) => readonly Unstable_TriggerItem[] } = {}
+      function Probe({ sessionId, cwd }: { sessionId: string; cwd?: string }) {
+        api.search = useSlashCompletions({ cwd, gateway, sessionId }).adapter?.search
+
+        return null
+      }
+
+      const view = render(<Probe cwd="/repo/a" sessionId="s-a1" />)
+      expect(commandsOf(await completions(api as never, ''))).toContain('/skill-a')
+      expect(request).toHaveBeenCalledTimes(1)
+
+      // Second chat in same folder (even with trailing slash): reuses cached catalog (0 extra RPCs).
+      view.rerender(<Probe cwd="/repo/a" sessionId="s-a2" />)
+      expect(commandsOf(await completions(api as never, ''))).toContain('/skill-a')
+      expect(request).toHaveBeenCalledTimes(1)
+
+      // Chat in /repo/b even while transition prop still carries stale /repo/a: fetches /repo/b's catalog.
+      view.rerender(<Probe cwd="/repo/a" sessionId="s-b" />)
+      expect(commandsOf(await completions(api as never, ''))).toContain('/skill-b')
+      expect(request).toHaveBeenCalledTimes(2)
+
+      // Chats with unknown cwd stay isolated per session.
+      view.rerender(<Probe sessionId="s-u1" />)
+      expect(commandsOf(await completions(api as never, ''))).toContain('/skill-u1')
+      view.rerender(<Probe sessionId="s-u2" />)
+      expect(commandsOf(await completions(api as never, ''))).toContain('/skill-u2')
+      expect(request).toHaveBeenCalledTimes(4)
+    } finally {
+      $sessionStates.set({})
+      setSessions([])
+    }
+  })
 })

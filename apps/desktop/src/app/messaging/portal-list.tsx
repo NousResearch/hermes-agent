@@ -61,8 +61,7 @@ export function clampMessagingFilter(
 }
 
 /** Team Gateway owns the platform's connection, so it is set up from the relay, not a direct bot. */
-const platformIsSetUp = (platform: MessagingPlatformInfo) =>
-  platform.configured || Boolean(platform.relay_exclusive)
+const platformIsSetUp = (platform: MessagingPlatformInfo) => platform.configured || Boolean(platform.relay_exclusive)
 
 const CHIP_TONES: Record<StatusTone, 'danger' | 'good' | 'neutral' | 'warn'> = {
   bad: 'danger',
@@ -111,13 +110,7 @@ export function platformChip(
 }
 
 /** A platform status chip (Figma `2937:10668`): reads as plain text, painted by tone. */
-export function MessagingChips({
-  pending,
-  platform
-}: {
-  pending?: number
-  platform: MessagingPlatformInfo
-}) {
+export function MessagingChips({ pending, platform }: { pending?: number; platform: MessagingPlatformInfo }) {
   const { t } = useI18n()
   const m = t.messaging
   const chip = platformChip(platform, m)
@@ -212,9 +205,7 @@ export function MessagingToolbar({
                 >
                   <span>{m.filter}</span>
                   {activeFilter === 'all' ? null : <span className="conn-filter-badge msg-filter-dot">·</span>}
-                  {activeFilter === 'all' ? null : (
-                    <span className="conn-filter-badge msg-filter-count">{active}</span>
-                  )}
+                  {activeFilter === 'all' ? null : <span className="conn-filter-badge msg-filter-count">{active}</span>}
                   <Codicon aria-hidden className="msg-filter-chevron" name="chevron-down" size="0.75rem" />
                 </button>
               </PopoverTrigger>
@@ -271,11 +262,7 @@ function MessagingRow({
     <div className="conn-app-row msg-app-row">
       <button className="conn-app-trigger" onClick={onOpen} type="button">
         <span className="conn-logo-tile">
-          <PlatformAvatar
-            className="conn-logo-mark"
-            platformId={platform.id}
-            platformName={platform.name}
-          />
+          <PlatformAvatar className="conn-logo-mark" platformId={platform.id} platformName={platform.name} />
         </span>
         <span className="conn-app-text">
           <span className="msg-app-name-row">
@@ -293,13 +280,7 @@ function MessagingRow({
   )
 }
 
-function CatalogRow({
-  onOpen,
-  row
-}: {
-  onOpen: () => void
-  row: MessagingCatalogPlatform
-}) {
+function CatalogRow({ onOpen, row }: { onOpen: () => void; row: MessagingCatalogPlatform }) {
   const { t } = useI18n()
 
   return (

@@ -7,12 +7,7 @@ import { isSharedPreferenceKey } from '@/lib/ui-preferences/keys'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { $firstTimeSplashPlace } from '@/store/first-time-splash'
 import { $connection } from '@/store/session'
-import {
-  $webAppNudgeDismissed,
-  cloudWebAppUrl,
-  WEB_APP_NUDGE_DISMISSED_KEY,
-  webAppUrl
-} from '@/store/web-app-nudge'
+import { $webAppNudgeDismissed, cloudWebAppUrl, WEB_APP_NUDGE_DISMISSED_KEY, webAppUrl } from '@/store/web-app-nudge'
 import { ThemeProvider } from '@/themes/context'
 
 import { firstTimeCopy } from './first-time-copy'
@@ -22,7 +17,14 @@ const copy = firstTimeCopy('en').splash
 const CLOUD = 'https://atlas.agents.nousresearch.com'
 
 function live(patch: Partial<HermesConnection>): HermesConnection {
-  return { baseUrl: 'http://127.0.0.1:9119', mode: 'local', token: '', wsUrl: '', logs: [], ...patch } as HermesConnection
+  return {
+    baseUrl: 'http://127.0.0.1:9119',
+    mode: 'local',
+    token: '',
+    wsUrl: '',
+    logs: [],
+    ...patch
+  } as HermesConnection
 }
 
 function entry(patch: Partial<DesktopRegistryConnection> & Pick<DesktopRegistryConnection, 'id' | 'kind'>) {
@@ -70,9 +72,9 @@ afterEach(() => {
 
 describe('which cloud machine the nudge opens', () => {
   it('takes the live cloud connection first, by its kind or its Hermes Cloud host', () => {
-    expect(cloudWebAppUrl(live({ baseUrl: 'https://my.box.example/', mode: 'remote', remoteKind: 'cloud' }), null)).toBe(
-      'https://my.box.example'
-    )
+    expect(
+      cloudWebAppUrl(live({ baseUrl: 'https://my.box.example/', mode: 'remote', remoteKind: 'cloud' }), null)
+    ).toBe('https://my.box.example')
     expect(cloudWebAppUrl(live({ baseUrl: `${CLOUD}/`, mode: 'remote', remoteKind: 'url' }), null)).toBe(CLOUD)
   })
 
@@ -106,8 +108,12 @@ describe('which cloud machine the nudge opens', () => {
 
   it('has none for local only, SSH only, or a cloud entry without an http(s) address', () => {
     expect(cloudWebAppUrl(live({}), registry([LOCAL]))).toBeNull()
-    expect(cloudWebAppUrl(live({ baseUrl: 'http://127.0.0.1:9200', mode: 'remote', remoteKind: 'ssh' }), registry([SSH]))).toBeNull()
-    expect(cloudWebAppUrl(live({ baseUrl: 'ftp://x.agents.nousresearch.com', mode: 'remote', remoteKind: 'cloud' }), null)).toBeNull()
+    expect(
+      cloudWebAppUrl(live({ baseUrl: 'http://127.0.0.1:9200', mode: 'remote', remoteKind: 'ssh' }), registry([SSH]))
+    ).toBeNull()
+    expect(
+      cloudWebAppUrl(live({ baseUrl: 'ftp://x.agents.nousresearch.com', mode: 'remote', remoteKind: 'cloud' }), null)
+    ).toBeNull()
     expect(cloudWebAppUrl(live({}), registry([entry({ id: 'x', kind: 'cloud', url: 'not a url' })]))).toBeNull()
     expect(cloudWebAppUrl(live({}), registry([entry({ id: 'x', kind: 'cloud' })]))).toBeNull()
     expect(cloudWebAppUrl(null, null)).toBeNull()

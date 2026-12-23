@@ -48,12 +48,15 @@ const $tabAvatar = computed(
 
 /** `AgentOrb` (agent-orb.css) on a canvas. The tint is the mask's own hue, not its light-mode
  *  variant: the icon sits on the browser's tab strip, whatever theme the app wears. */
-function drawAvatar(source: HTMLImageElement, avatar: ResolvedPortalAgentAvatar): string {
+function drawAvatar(source: HTMLImageElement, avatar: ResolvedPortalAgentAvatar): null | string {
   const canvas = document.createElement('canvas')
 
   canvas.width = canvas.height = ICON_SIZE
-  const context = canvas.getContext('2d')!
+  const context = canvas.getContext('2d')
 
+  if (!context) {
+    return null
+  }
   const paint = (blend: GlobalCompositeOperation, color: string) => {
     context.globalCompositeOperation = blend
     context.fillStyle = color
@@ -91,15 +94,19 @@ function drawAvatar(source: HTMLImageElement, avatar: ResolvedPortalAgentAvatar)
 
 /** Keep the favicon on the focused agent. A no-op outside a browser host; returns the unsubscribe. */
 export function installBrowserTabIcon(): () => void {
+  if (!hostHas('tabTitleStatus')) {
+    return () => {}
+  }
+
   const hermesIcon = document.querySelector<HTMLLinkElement>('link[rel~="icon"]')?.href
 
-  if (!hermesIcon || !hostHas('tabTitleStatus')) {
+  if (!hermesIcon) {
     return () => {}
   }
 
   let wanted: null | ResolvedPortalAgentAvatar = null
 
-  return $tabAvatar.subscribe(avatar => {
+  const unsub = $tabAvatar.subscribe(avatar => {
     // The session list behind the focused agent changes far more often than its avatar does.
     if (
       avatar?.image === wanted?.image &&
@@ -121,8 +128,19 @@ export function installBrowserTabIcon(): () => void {
     const image = new Image()
 
     // Only the latest agent's artwork may land, however the loads finish.
-    image.onload = () => wanted === avatar && setTabIcon(drawAvatar(image, avatar))
+    image.onload = () => {
+      if (wanted !== avatar) {
+        return
+      }
+
+      setTabIcon(drawAvatar(image, avatar) ?? hermesIcon)
+    }
     image.onerror = () => wanted === avatar && setTabIcon(hermesIcon)
     image.src = avatar.image ?? avatarSheet
   })
+
+  return () => {
+    unsub()
+    wanted = null
+  }
 }

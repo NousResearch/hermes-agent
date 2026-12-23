@@ -1,19 +1,18 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
-import { setWorkspaceOwnerLabel } from '@/components/pane-shell/workspace-scope'
+import { $workspaceOwnerLabels, setWorkspaceOwnerLabel } from '@/components/pane-shell/workspace-scope'
 import type { DesktopConnectionsRegistry } from '@/global'
 import { createClientSessionState } from '@/lib/chat-runtime'
 import type { SessionInfo } from '@/types/hermes'
 
 import { makeSessionInfo } from '../test/session-info'
 
-import { type BrowserTabStatus, browserTabTitle, installBrowserTabTitle } from './browser-tab-title'
+import { $browserTabAgent, type BrowserTabStatus, browserTabTitle, installBrowserTabTitle } from './browser-tab-title'
 import { $connectionsRegistry } from './connection-registry-state'
 import { $selectedStoredSessionId, $sessions, $unreadFinishedSessionIds, setSessions } from './session'
-import { $sessionTiles, clearAllSessionStates, publishSessionState } from './session-states'
+import { $botChatScopes, $sessionTiles, clearAllSessionStates, publishSessionState } from './session-states'
 import { $sessionSeenCounts, $unreadFinishedMarkers } from './session-unread'
-
 const row = (over: Partial<SessionInfo>): SessionInfo => makeSessionInfo({ message_count: 3, ...over })
 
 const state = (storedId: string, over: { busy?: boolean; needsInput?: boolean } = {}) => ({
@@ -32,6 +31,8 @@ function reset() {
   uninstall = () => {}
   clearAllSessionStates()
   $connectionsRegistry.set(null)
+  $botChatScopes.set({})
+  $workspaceOwnerLabels.set({})
   $sessionTiles.set([])
   $sessions.set([])
   $selectedStoredSessionId.set(null)
@@ -137,6 +138,31 @@ describe('installBrowserTabTitle', () => {
     expect(document.title).toBe('Research Assistant')
   })
 
+  it("names a main-pane Bot Chat's agent and connection from $botChatScopes when no tile exists", () => {
+    document.documentElement.dataset.hermesDesktopHost = 'browser'
+    $connectionsRegistry.set({
+      connections: [{ id: 'mini', kind: 'ssh', label: 'Mac Mini' }],
+      primary: 'local'
+    } as unknown as DesktopConnectionsRegistry)
+    setWorkspaceOwnerLabel('remote-bot', 'Research Assistant')
+    $botChatScopes.set({
+      'b-main': {
+        ownerRoute: { connectionId: 'mini', profile: 'writer' },
+        workspaceMode: 'bots',
+        workspaceOwnerKey: 'remote-bot',
+        workspaceTabTitle: 'Bot Chat'
+      }
+    })
+    $selectedStoredSessionId.set('b-main')
+    uninstall = installBrowserTabTitle()
+
+    expect(document.title).toBe('Research Assistant (Mac Mini)')
+    expect($browserTabAgent.get()).toMatchObject({
+      connectionId: 'mini',
+      ownerLabel: 'Research Assistant',
+      profile: 'writer'
+    })
+  })
   it('never puts unsent or untitled text in the tab', () => {
     document.documentElement.dataset.hermesDesktopHost = 'browser'
     setSessions([row({ id: 's1', preview: 'my bank password is', title: null })])

@@ -32,8 +32,7 @@ import { $profiles } from './profile'
 import { $sessions, sessionMatchesStoredId } from './session'
 import { $unreadSessionCount } from './session-dot-state'
 import { $focusedStoredSessionId } from './session-focus'
-import { $attentionSessionIds, $sessionTiles, $workingSessionIds } from './session-states'
-
+import { $attentionSessionIds, $botChatScopes, $sessionTiles, $workingSessionIds } from './session-states'
 export interface BrowserTabStatus {
   /** The focused chat's agent, with its machine when that has a real name. */
   agent: string
@@ -57,35 +56,45 @@ export function browserTabTitle({ agent, caption, needsInput, unread, working }:
 }
 
 const $focusedCaption = computed(
-  [$focusedStoredSessionId, $sessions, $sessionTiles, $workspaceOwnerLabels],
-  (focused, sessions, tiles) => {
+  [$focusedStoredSessionId, $sessions, $sessionTiles, $botChatScopes, $workspaceOwnerLabels],
+  (focused, sessions, tiles, botChatScopes) => {
     if (!focused) {
       return ''
     }
 
     const row = sessions.find(session => sessionMatchesStoredId(session, focused))
-    const tile = tiles.find(candidate => candidate.storedSessionId === focused)
+    const scope = tiles.find(candidate => candidate.storedSessionId === focused) ?? botChatScopes[focused]
     // Hidden relationship chats (canonical Bot Chats) are absent from the list;
-    // their tab keeps a stable title, which the owner label stands in for.
-    const title = row?.title?.trim() || tile?.workspaceTabTitle || ''
+    // their tab or botChatScope keeps a stable title, which the owner label stands in for.
+    const title = row?.title?.trim() || scope?.workspaceTabTitle || ''
 
     // A tab captioned with its bot's name has nothing to add to the agent's.
-    return workspaceOwnerTitle(title, tile) === title ? title : ''
+    return workspaceOwnerTitle(title, scope) === title ? title : ''
   }
 )
 
 /** The agent the browser tab stands for, in its title and its icon. */
 export const $browserTabAgent = computed(
-  [$focusedStoredSessionId, $sessionTiles, $focusedAgentOwner, $focusedAgentProfile, $workspaceOwnerLabels],
-  (focused, tiles, focusedOwner, focusedProfile, ownerLabels) => {
-    // A hidden Bot Chat has no list row to name its agent; its tab records the owner.
-    const tile = tiles.find(candidate => candidate.storedSessionId === focused)
-    const owner = tile?.ownerRoute ?? focusedOwner
+  [
+    $focusedStoredSessionId,
+    $sessionTiles,
+    $botChatScopes,
+    $focusedAgentOwner,
+    $focusedAgentProfile,
+    $activeConnectionId,
+    $workspaceOwnerLabels
+  ],
+  (focused, tiles, botChatScopes, focusedOwner, focusedProfile, activeConnectionId, ownerLabels) => {
+    // A hidden Bot Chat has no list row to name its agent; its tile or main-pane
+    // botChatScope records the owner and workspace owner label.
+    const scope =
+      tiles.find(candidate => candidate.storedSessionId === focused) ?? (focused ? botChatScopes[focused] : undefined)
+    const owner = scope?.ownerRoute ?? focusedOwner
 
     return {
-      connectionId: owner?.connectionId,
-      ownerLabel: ownerLabels[tile?.workspaceOwnerKey ?? ''],
-      profile: owner?.profile ?? tile?.ownerProfile ?? focusedProfile
+      connectionId: owner?.connectionId || activeConnectionId,
+      ownerLabel: ownerLabels[scope?.workspaceOwnerKey ?? ''],
+      profile: owner?.profile ?? scope?.ownerProfile ?? focusedProfile
     }
   }
 )
@@ -96,7 +105,7 @@ const $browserTabAgentName = computed(
     agentNameWithMachine({
       activeConnectionId,
       browserHost: window.location.host,
-      connectionId: agent.connectionId || activeConnectionId,
+      connectionId: agent.connectionId,
       ownerLabel: agent.ownerLabel,
       profile: agent.profile,
       profiles,

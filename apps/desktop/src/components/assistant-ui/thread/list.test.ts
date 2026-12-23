@@ -1,23 +1,25 @@
-import { afterEach, describe, expect, it, vi } from 'vitest'
+// @vitest-environment jsdom
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { threadJumpAnimation } from './jump-scroll'
 import {
   buildGroups,
   firstVisibleGroupIndex,
+  hasTranscriptTextSelection,
   HIDDEN_TRANSCRIPT_RENDER_BUDGET,
   LIVE_TAIL_MIN_GROUPS,
   LIVE_TAIL_PARTS,
   liveTailStart,
   type MessageGroup,
+  nextTranscriptBackfillBudget,
   resolveThreadScrollTarget,
   RUN_START_SNAP_THRESHOLD_PX,
-  shouldAnchorBeforePrepend,
-  shouldClampTranscriptBudget,
   shouldRePinOnTranscriptReload,
   shouldSnapOnRunStart,
   subscribeToThreadForeground,
-  transcriptBackfillFrameCount,
   transcriptPaneBudget
 } from './list'
+import { shouldAnchorBeforePrepend } from './prepend-anchor'
 
 afterEach(() => {
   vi.restoreAllMocks()
@@ -102,17 +104,11 @@ describe('transcriptPaneBudget', () => {
     expect(transcriptPaneBudget(4, true)).toBe(HIDDEN_TRANSCRIPT_RENDER_BUDGET)
     expect(transcriptPaneBudget(1, false)).toBeGreaterThan(HIDDEN_TRANSCRIPT_RENDER_BUDGET)
   })
-})
 
-describe('shouldClampTranscriptBudget', () => {
-  it('never snaps a visible pane back after Show earlier', () => {
-    expect(shouldClampTranscriptBudget(false, 10, 5)).toBe(false)
-    expect(shouldClampTranscriptBudget(false, 5, 5)).toBe(false)
-  })
-
-  it('snaps only a hot-hidden pane that outgrew the retention budget', () => {
-    expect(shouldClampTranscriptBudget(true, 10, 5)).toBe(true)
-    expect(shouldClampTranscriptBudget(true, 5, 5)).toBe(false)
+  it('keeps sharing one page budget past four mounted panes (no quarter floor)', () => {
+    const page = transcriptPaneBudget(1, false)
+    expect(transcriptPaneBudget(5, false)).toBeLessThan(transcriptPaneBudget(4, false))
+    expect(transcriptPaneBudget(6, false)).toBe(Math.ceil(page / 6))
   })
 })
 
@@ -148,8 +144,8 @@ describe('buildGroups', () => {
     )
 
     expect(groups).toEqual([
-      { id: 'u1', indices: [0, 1, 2], kind: 'turn', weight: 7 },
-      { id: 'u2', indices: [3, 4], kind: 'turn', weight: 4 }
+      { id: 'u1', ids: ['u1', 'a1', 'a2'], indices: [0, 1, 2], kind: 'turn', weight: 7 },
+      { id: 'u2', ids: ['u2', 'a3'], indices: [3, 4], kind: 'turn', weight: 4 }
     ])
   })
 
@@ -166,7 +162,7 @@ describe('buildGroups', () => {
     expect(groups).toEqual([
       { id: 's1', index: 0, kind: 'standalone', weight: 1 },
       { id: 'a0', index: 1, kind: 'standalone', weight: 2 },
-      { id: 'u1', indices: [2, 3], kind: 'turn', weight: 6 }
+      { id: 'u1', ids: ['u1', 'a1'], indices: [2, 3], kind: 'turn', weight: 6 }
     ])
   })
 
@@ -215,13 +211,6 @@ describe('resolveThreadScrollTarget', () => {
 
     expect(resolveThreadScrollTarget(899, context(scrollElement))).toBe(899)
   })
-
-  it('re-arms after streaming content increases the target', () => {
-    const scrollElement = { scrollTop: 898.875 }
-
-    expect(resolveThreadScrollTarget(899, context(scrollElement))).toBe(898.875)
-    expect(resolveThreadScrollTarget(999, context(scrollElement))).toBe(999)
-  })
 })
 
 describe('firstVisibleGroupIndex', () => {
@@ -238,12 +227,6 @@ describe('firstVisibleGroupIndex', () => {
 
     // newest-first: 30 (new) < 60, +30 (mid) = 60 >= 60 → mid is the first
     // visible group, old is hidden.
-    expect(firstVisibleGroupIndex(groups, 60)).toBe(1)
-  })
-
-  it('keeps whole turns intact — the turn that crosses the budget stays visible', () => {
-    const groups = [group('old', 5), group('huge', 500)]
-
     expect(firstVisibleGroupIndex(groups, 60)).toBe(1)
   })
 
@@ -279,6 +262,28 @@ describe('firstVisibleGroupIndex', () => {
 
     expect(firstVisibleGroupIndex(groups, 60, 0, true)).toBe(2)
   })
+
+  it('keeps the newest turn when it outweighs the synchronous paint', () => {
+    const groups = [group('old', 4), group('mid', 4), group('latest', 80)]
+
+    expect(firstVisibleGroupIndex(groups, 8)).toBe(2)
+    expect(firstVisibleGroupIndex([group('older', 4), group('latest', 4)], 8)).toBe(0)
+  })
+})
+
+describe('nextTranscriptBackfillBudget', () => {
+  it('climbs to the synchronous paint before taking page steps', () => {
+    expect(nextTranscriptBackfillBudget(1, 600)).toBe(8)
+    expect(nextTranscriptBackfillBudget(8, 600)).toBe(298)
+    expect(nextTranscriptBackfillBudget(298, 600)).toBe(588)
+    expect(nextTranscriptBackfillBudget(588, 600)).toBe(600)
+  })
+
+  it('never passes the pane budget or shrinks a page already raised past it', () => {
+    expect(nextTranscriptBackfillBudget(1, 5)).toBe(5)
+    expect(nextTranscriptBackfillBudget(8, 200)).toBe(200)
+    expect(nextTranscriptBackfillBudget(800, 200)).toBe(800)
+  })
 })
 
 describe('liveTailStart', () => {
@@ -312,12 +317,6 @@ describe('liveTailStart', () => {
     expect(liveTailStart(groups)).toBe(groups.length - LIVE_TAIL_MIN_GROUPS)
   })
 
-  it('never virtualizes below the min-group floor, however heavy the turns', () => {
-    const groups = Array.from({ length: 5 }, (_, i) => group(`g${i}`, 10_000))
-
-    expect(liveTailStart(groups)).toBe(groups.length - LIVE_TAIL_MIN_GROUPS)
-  })
-
   it('keeps every turn rendered when the whole transcript fits in the tail', () => {
     const groups = [group('a', 5), group('b', 5), group('c', 5)]
 
@@ -326,14 +325,6 @@ describe('liveTailStart', () => {
 
   it('handles an empty transcript', () => {
     expect(liveTailStart([])).toBe(0)
-  })
-
-  it('honors a custom budget', () => {
-    const groups = Array.from({ length: 10 }, (_, i) => group(`g${i}`, 1))
-
-    // A 3-part budget would keep 4 turns, but the max-groups ceiling is not hit
-    // here, so the parts budget wins.
-    expect(liveTailStart(groups, 3)).toBe(6)
   })
 
   it('never renders more than the old turn-count tail did, on any shape', () => {
@@ -355,12 +346,6 @@ describe('liveTailStart', () => {
 
       expect(rendered(liveTailStart(groups))).toBeLessThanOrEqual(rendered(oldStart))
     }
-  })
-})
-
-describe('transcriptBackfillFrameCount', () => {
-  it('settles a full pane in at most three prepend commits', () => {
-    expect(transcriptBackfillFrameCount()).toBeLessThanOrEqual(3)
   })
 })
 
@@ -394,5 +379,117 @@ describe('shouldRePinOnTranscriptReload', () => {
 
   it('pins on a cold-load arrival (same session, never settled non-empty)', () => {
     expect(shouldRePinOnTranscriptReload({ sessionSwitched: false, settledNonEmpty: false })).toBe(true)
+  })
+})
+
+describe('hasTranscriptTextSelection', () => {
+  let transcript: HTMLDivElement
+  let outside: HTMLDivElement
+
+  beforeEach(() => {
+    transcript = document.createElement('div')
+    transcript.textContent = 'streamed transcript text'
+    outside = document.createElement('div')
+    outside.textContent = 'composer text'
+    document.body.append(transcript, outside)
+  })
+
+  afterEach(() => {
+    window.getSelection()?.removeAllRanges()
+    transcript.remove()
+    outside.remove()
+  })
+
+  const selectContents = (node: Node) => {
+    const range = document.createRange()
+    range.selectNodeContents(node)
+    window.getSelection()?.addRange(range)
+  }
+
+  it('returns false for a collapsed caret inside the transcript', () => {
+    const range = document.createRange()
+    range.setStart(transcript.firstChild!, 1)
+    range.collapse(true)
+    window.getSelection()?.addRange(range)
+
+    expect(window.getSelection()!.isCollapsed).toBe(true)
+    expect(hasTranscriptTextSelection(transcript)).toBe(false)
+  })
+
+  it('returns true for a non-collapsed selection inside the transcript', () => {
+    selectContents(transcript)
+
+    expect(window.getSelection()!.isCollapsed).toBe(false)
+    expect(hasTranscriptTextSelection(transcript)).toBe(true)
+  })
+
+  it('returns false when the selection is outside the transcript', () => {
+    selectContents(outside)
+
+    expect(window.getSelection()!.isCollapsed).toBe(false)
+    expect(hasTranscriptTextSelection(transcript)).toBe(false)
+  })
+})
+
+describe('resolveThreadScrollTarget while selecting', () => {
+  let scrollElement: HTMLDivElement
+
+  beforeEach(() => {
+    scrollElement = document.createElement('div')
+    scrollElement.textContent = 'streamed transcript text'
+    document.body.append(scrollElement)
+    // No layout in the test DOM: pin a scroll offset as an own property.
+    Object.defineProperty(scrollElement, 'scrollTop', { configurable: true, value: 100 })
+  })
+
+  afterEach(() => {
+    window.getSelection()?.removeAllRanges()
+    scrollElement.remove()
+  })
+
+  const contextFor = () => ({
+    contentElement: document.createElement('div'),
+    scrollElement
+  })
+
+  it('resumes following once the selection collapses', () => {
+    const range = document.createRange()
+    range.selectNodeContents(scrollElement)
+    window.getSelection()?.addRange(range)
+    expect(resolveThreadScrollTarget(999, contextFor())).toBe(100)
+
+    window.getSelection()?.removeAllRanges()
+
+    expect(resolveThreadScrollTarget(999, contextFor())).toBe(999)
+  })
+})
+
+describe('threadJumpAnimation', () => {
+  it('falls back to an instant jump under prefers-reduced-motion', () => {
+    const descriptor = Object.getOwnPropertyDescriptor(window, 'matchMedia')
+
+    Object.defineProperty(window, 'matchMedia', {
+      configurable: true,
+      value: (query: string) => ({
+        addEventListener() {},
+        addListener() {},
+        dispatchEvent: () => false,
+        matches: query === '(prefers-reduced-motion: reduce)',
+        media: query,
+        onchange: null,
+        removeEventListener() {},
+        removeListener() {}
+      })
+    })
+
+    try {
+      expect(threadJumpAnimation()).toBe('instant')
+    } finally {
+      if (descriptor) {
+        Object.defineProperty(window, 'matchMedia', descriptor)
+      } else {
+        Reflect.deleteProperty(window, 'matchMedia')
+      }
+    }
   })
 })

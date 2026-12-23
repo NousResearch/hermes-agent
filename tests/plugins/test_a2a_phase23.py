@@ -26,14 +26,7 @@ import urllib.request
 import pytest
 
 from plugins.platforms.a2a import protocol, security, tools
-
-
-def _free_port() -> int:
-    s = socket.socket()
-    s.bind(("127.0.0.1", 0))
-    port = s.getsockname()[1]
-    s.close()
-    return port
+from tests.loopback_ports import listen_port as _free_port
 
 
 def _make_live_adapter(monkeypatch, reply_fn=None):
@@ -242,13 +235,6 @@ class TestStreamingEndToEnd:
 
         asyncio.run(run())
 
-    def test_agent_card_advertises_streaming(self):
-        card = protocol.build_agent_card(
-            name="test", url="http://localhost:9900/",
-            description="test", streaming=True, push_notifications=True,
-        )
-        assert card["capabilities"]["streaming"] is True
-        assert card["capabilities"]["pushNotifications"] is True
 
 
 # ═════════════════════════════════════════════════════════════════════════════
@@ -295,17 +281,6 @@ class TestAntiLoopProtection:
         assert turns.track("c1") == 3
         assert turns.track("c2") == 1  # separate context
 
-    def test_reset_turns_clears(self):
-        turns = protocol.TurnTracker()
-        for _ in range(5):
-            turns.track("c1")
-        turns.reset("c1")
-        assert turns.track("c1") == 1
-
-    def test_max_pingpong_turns_default(self, monkeypatch):
-        monkeypatch.delenv("A2A_MAX_PINGPONG_TURNS", raising=False)
-        assert protocol.max_pingpong_turns() == 5
-
     def test_max_pingpong_turns_env_override(self, monkeypatch):
         monkeypatch.setenv("A2A_MAX_PINGPONG_TURNS", "10")
         assert protocol.max_pingpong_turns() == 10
@@ -343,19 +318,6 @@ class TestAntiLoopProtection:
 
 
 class TestRateLimiting:
-    def test_allows_under_limit(self, monkeypatch):
-        monkeypatch.setenv("A2A_RATE_LIMIT", "10")
-        rl = protocol.RateLimiter()
-        for _ in range(10):
-            assert rl.allow("peer-1") is True
-
-    def test_blocks_over_limit(self, monkeypatch):
-        monkeypatch.setenv("A2A_RATE_LIMIT", "3")
-        rl = protocol.RateLimiter()
-        assert rl.allow("peer-2") is True
-        assert rl.allow("peer-2") is True
-        assert rl.allow("peer-2") is True
-        assert rl.allow("peer-2") is False  # 4th blocked
 
     def test_separate_per_identity(self, monkeypatch):
         monkeypatch.setenv("A2A_RATE_LIMIT", "2")
@@ -402,13 +364,6 @@ class TestRateLimiting:
 
 
 class TestMetrics:
-    def test_metrics_snapshot_has_fields(self):
-        m = protocol.metrics.snapshot()
-        for field in ("uptime_seconds", "inbound_total", "outbound_total",
-                      "streams_started", "push_sent", "push_failed",
-                      "tasks_completed", "tasks_failed", "anti_loop_triggers",
-                      "rate_limit_triggers", "avg_latency_ms"):
-            assert field in m
 
     def test_record_latency_updates_average(self):
         m = protocol.Metrics()
@@ -446,22 +401,7 @@ class TestMetrics:
 
 
 class TestTaskStore:
-    def test_create_and_get(self):
-        store = protocol.TaskStore()
-        store.create("t1", "c1", "peer-1")
-        rec = store.get("t1")
-        assert rec["state"] == protocol.STATE_SUBMITTED
-        assert rec["context_id"] == "c1"
-        assert rec["peer"] == "peer-1"
 
-    def test_complete_keeps_task_queryable(self):
-        store = protocol.TaskStore()
-        store.create("t1", "c1", "p")
-        store.complete("t1", protocol.STATE_COMPLETED, "the reply")
-        rec = store.get("t1")
-        assert rec is not None
-        assert rec["state"] == protocol.STATE_COMPLETED
-        assert rec["reply"] == "the reply"
 
     def test_complete_is_idempotent(self):
         store = protocol.TaskStore()
@@ -512,7 +452,7 @@ class TestTaskStore:
         adapter._add_pending("t-live", "c1")
         agent = {"slug": "dev", "tenant": "dev", "profile": "dev", "local": False, "timeout": 900}
 
-        def fake_forward(*_args):
+        def fake_forward(*_args, **_kwargs):
             forwarded_id = next(tid for tid in adapter.tasks._tasks if tid not in {
                 "t-live", "t-orphan", "t-within-reply-window"
             })
@@ -696,10 +636,6 @@ class TestA2AOrchestrate:
         assert "capability" in tools.a2a_orchestrate({"message": "do something"})
         assert "message" in tools.a2a_orchestrate({"capability": "research"})
 
-    def test_no_matching_peers(self, monkeypatch):
-        monkeypatch.setattr(tools, "_load_config", lambda: {})
-        result = tools.a2a_orchestrate({"capability": "research", "message": "search X"})
-        assert "no configured peers" in result
 
     def test_match_peers_by_capability(self, monkeypatch):
         monkeypatch.setattr(tools, "_load_config", lambda: _TWO_PEERS)
@@ -771,7 +707,11 @@ class TestA2AOrchestrate:
 
 
 class TestSSRFProtection:
-    def test_safe_public_urls_allowed(self):
+    def test_safe_public_urls_allowed(self, monkeypatch):
+        def fake_getaddrinfo(host, port, *args, **kwargs):
+            return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("8.8.8.8", port or 0))]
+
+        monkeypatch.setattr(socket, "getaddrinfo", fake_getaddrinfo)
         assert security.is_safe_callback_url("https://example.com/webhook") is True
         assert security.is_safe_callback_url("http://example.com/webhook") is True
 

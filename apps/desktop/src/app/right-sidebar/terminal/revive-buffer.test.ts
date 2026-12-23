@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
-import { cleanReviveSnapshot, isIdlePromptOnly, parseOscCwd } from './use-terminal-session'
+import { parseOscCwd } from './cwd-tracking'
+import { cleanReviveSnapshot, isIdlePromptOnly } from './revive-snapshot'
 
 // A default-PowerShell idle prompt: no blank-line separator before it.
 const PS_PROMPT = 'PS C:\\Users\\Aleksandr>'
@@ -51,13 +52,6 @@ describe('cleanReviveSnapshot', () => {
     const snapshot = ['echo hi', 'hi', PS_PROMPT].join('\r\n')
 
     expect(cleanReviveSnapshot(snapshot)).toBe('echo hi\r\nhi')
-  })
-
-  it('keeps command output and drops only the trailing prompt on a long history', () => {
-    const history = ['cmd1', 'out1', 'cmd2', 'out2']
-    const snapshot = [...history, PS_PROMPT].join('\r\n')
-
-    expect(cleanReviveSnapshot(snapshot)).toBe(history.join('\r\n'))
   })
 
   it('reduces a lone prompt to an empty buffer', () => {

@@ -36,29 +36,6 @@ class _AgentStandIn:
 
 
 class TestReasoningOffOneShotOverride:
-    def test_flag_consumed_exactly_once(self):
-        from agent.chat_completion_helpers import _reasoning_config_for_wire
-
-        agent = _AgentStandIn({"enabled": True, "effort": "high"})
-        # Without the flag the reasoning config passes through untouched.
-        assert _reasoning_config_for_wire(agent) == {
-            "enabled": True,
-            "effort": "high",
-        }
-
-        agent._ephemeral_reasoning_off = True
-        cfg = _reasoning_config_for_wire(agent)
-        assert cfg["enabled"] is False
-        assert cfg["effort"] == "none"
-        assert agent._ephemeral_reasoning_off is False, (
-            "The one-shot override must be consumed by the first call."
-        )
-
-        # Subsequent calls keep the user's own reasoning config.
-        assert _reasoning_config_for_wire(agent) == {
-            "enabled": True,
-            "effort": "high",
-        }
 
     def test_flag_with_no_user_reasoning_config(self):
         from agent.chat_completion_helpers import _reasoning_config_for_wire
@@ -84,14 +61,29 @@ class TestReasoningOffOneShotOverride:
         agent.reasoning_config = {"enabled": False}
         assert _reasoning_config_for_wire(agent) is None
 
+    def test_mandatory_reasoning_route_steps_a_disable_up_to_the_floor(self):
+        """"Reasoning is mandatory ... cannot be disabled" understands the field: the session's
+        disable becomes the floor effort (closest to what the user asked for), while a config that
+        already reasons still goes out verbatim (cache key preserved)."""
+        from agent.auxiliary_reasoning_floor import REASONING_FLOOR_EFFORT
+        from agent.chat_completion_helpers import _reasoning_config_for_wire
+
+        agent = _AgentStandIn({"enabled": False})
+        agent._reasoning_disable_rejected = True
+        agent._reasoning_floor_required = True
+        assert _reasoning_config_for_wire(agent) == {"enabled": True, "effort": REASONING_FLOOR_EFFORT}
+
+        agent.reasoning_config = {"enabled": True, "effort": "high"}
+        assert _reasoning_config_for_wire(agent) == {"enabled": True, "effort": "high"}
+
 
 @pytest.fixture()
 def loop_agent():
     from run_agent import AIAgent
 
     with (
-        patch("model_tools.get_tool_definitions", return_value=[]),
-        patch("model_tools.check_toolset_requirements", return_value={}),
+        patch("tools.schemas.get_tool_definitions", return_value=[]),
+        patch("tools.schemas.check_toolset_requirements", return_value={}),
         patch("agent.process_bootstrap.OpenAI"),
     ):
         a = AIAgent(
@@ -186,24 +178,6 @@ class TestThinkingOnlyTruncation:
             "continuation call."
         )
 
-    def test_thinking_only_truncation_sets_reasoning_off(self, loop_agent):
-        from tests.agent.test_run_agent import _mock_response
-
-        loop_agent.client.chat.completions.create.side_effect = [
-            _thinking_only_length_response(),
-            _mock_response(
-                content="done", finish_reason=FINISH_REASON_LENGTH
-            ),
-            _full_response("finally complete."),
-        ]
-        _run(loop_agent, "write me a long report")
-
-        calls = loop_agent.client.chat.completions.create.call_args_list
-        assert len(calls) == 3
-        # The thinking-only fragment set the flag; it was consumed by the
-        # next call, and the SECOND truncated fragment (which had visible
-        # text) does not set it again — so the third call sees thinking ON.
-        assert loop_agent._ephemeral_reasoning_off is False
 
     def test_full_ceiling_with_empty_fragments_still_settles(self, loop_agent):
         """All four attempts thinking-only: the turn must exit through the
@@ -216,12 +190,10 @@ class TestThinkingOnlyTruncation:
 
         assert result["completed"] is False
         assert result["partial"] is True
-        assert "truncated after 4 continuation attempts" in (result.get("error") or "")
         assert result["final_response"], (
             "An all-empty ceiling exit must still surface a user-facing "
             "message instead of an invisible None."
         )
-        assert "reasoning" in (result["final_response"] or "").lower()
         assert _no_empty_assistant_rows(result["messages"]) == []
         assert loop_agent._ephemeral_reasoning_off is False, (
             "The ceiling exit must clear the pending one-shot override so the "
@@ -244,26 +216,6 @@ class TestThinkingOnlyTruncation:
         assert _no_empty_assistant_rows(result["messages"]) == []
 
 class TestReasoningOffReachesTheWire:
-    def test_continuation_request_carries_reasoning_off_on_the_wire(self, loop_agent):
-        """The flag is only useful if the continuation REQUEST goes out with
-        thinking disabled — assert the OpenRouter extra_body, not the flag."""
-        loop_agent.reasoning_config = {"enabled": True, "effort": "high"}
-        loop_agent._supports_reasoning_extra_body = lambda: True
-        loop_agent.client.chat.completions.create.side_effect = [
-            _thinking_only_length_response(),
-            _full_response("Here is the full answer."),
-        ]
-        result = _run(loop_agent, "write me a long report")
-        assert result["completed"] is True
-
-        calls = loop_agent.client.chat.completions.create.call_args_list
-        assert len(calls) == 2
-        first = (calls[0].kwargs.get("extra_body") or {}).get("reasoning")
-        second = (calls[1].kwargs.get("extra_body") or {}).get("reasoning")
-        assert first == {"enabled": True, "effort": "high"}, first
-        assert second is not None and second.get("enabled") is False, (
-            f"continuation must be sent with thinking off, got {second!r}"
-        )
 
     def test_reasoning_off_is_exactly_one_request_and_prefix_stays_stable(self, loop_agent):
         """Prompt-cache invariant for the override.

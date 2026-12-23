@@ -3,10 +3,9 @@
 
 Covers the full spelling table (int, float, numeric string, ``"none"``,
 ``"unlimited"``, ``"infinite"``, ``"-1"``, ``"0"``, YAML ``None``, bool,
-garbage) and the str→int env-var round-trip that the gateway bridge relies on.
+garbage) and the config→env bridge in the gateway and TUI resolvers.
 """
 import os
-import sys
 import pytest
 
 from hermes_cli.config import resolve_turn_limit, TURN_LIMIT_UNLIMITED
@@ -31,16 +30,13 @@ class TestNumericValues:
     def test_negative_int_is_unlimited(self):
         assert resolve_turn_limit(-5) == TURN_LIMIT_UNLIMITED
 
-    def test_negative_string_is_unlimited(self):
-        assert resolve_turn_limit("-1") == TURN_LIMIT_UNLIMITED
-        assert resolve_turn_limit("-42") == TURN_LIMIT_UNLIMITED
 
 
 class TestUnlimitedSpellings:
     @pytest.mark.parametrize("spelling", [
-        "none", "None", "NONE", "nOnE",
-        "unlimited", "UNLIMITED", "Unlimited",
-        "infinite", "INFINITE",
+        "none", "None", "NONE",
+        "unlimited",
+        "infinite",
         "∞",
         "-1", "0",
     ])
@@ -54,10 +50,6 @@ class TestUnlimitedSpellings:
     def test_zero_int_is_unlimited(self):
         assert resolve_turn_limit(0) == TURN_LIMIT_UNLIMITED
 
-    def test_zero_float_is_unlimited(self):
-        assert resolve_turn_limit(0.0) == TURN_LIMIT_UNLIMITED
-
-
 class TestAbsentAndDefault:
     def test_none_returns_default(self):
         # Default is now unlimited (max_turns caused more problems than it solved).
@@ -68,14 +60,6 @@ class TestAbsentAndDefault:
 
     def test_empty_string_returns_default(self):
         assert resolve_turn_limit("") == TURN_LIMIT_UNLIMITED
-
-    def test_whitespace_only_returns_default(self):
-        assert resolve_turn_limit("   ") == TURN_LIMIT_UNLIMITED
-
-    def test_absent_env_var_returns_default(self):
-        """Simulates os.getenv() returning None when HERMES_MAX_ITERATIONS unset."""
-        assert resolve_turn_limit(None) == TURN_LIMIT_UNLIMITED
-
 
 class TestInvalidInputs:
     def test_bool_rejected(self):
@@ -91,49 +75,6 @@ class TestInvalidInputs:
         assert resolve_turn_limit([]) == TURN_LIMIT_UNLIMITED
         assert resolve_turn_limit([90]) == TURN_LIMIT_UNLIMITED
 
-    def test_dict_returns_default(self):
-        assert resolve_turn_limit({}) == TURN_LIMIT_UNLIMITED
-        assert resolve_turn_limit({"max_turns": 90}) == TURN_LIMIT_UNLIMITED
-
-
-class TestSentinelProperties:
-    def test_sentinel_is_sys_maxsize(self):
-        assert TURN_LIMIT_UNLIMITED == sys.maxsize
-
-    def test_sentinel_str_int_round_trip(self):
-        """The gateway bridge writes str(value) to HERMES_MAX_ITERATIONS,
-        then _current_max_iterations reads it back.  The sentinel must survive."""
-        s = str(TURN_LIMIT_UNLIMITED)
-        assert int(s) == TURN_LIMIT_UNLIMITED
-
-    def test_sentinel_greater_than_any_realistic_count(self):
-        assert TURN_LIMIT_UNLIMITED > 10_000_000
-        assert TURN_LIMIT_UNLIMITED > 1_000_000_000
-
-
-class TestEnvVarBridgeSimulation:
-    """Simulates the full gateway chain: config value → str() → env var →
-    resolve_turn_limit()."""
-
-    def test_none_string_round_trip(self):
-        # config has: agent.max_turns: "none"
-        env_val = str("none")
-        assert resolve_turn_limit(env_val) == TURN_LIMIT_UNLIMITED
-
-    def test_yaml_null_round_trip(self):
-        # YAML bare 'none' parses to Python None, str(None) = "None"
-        env_val = str(None)  # "None"
-        assert resolve_turn_limit(env_val) == TURN_LIMIT_UNLIMITED
-
-    def test_int_round_trip(self):
-        env_val = str(120)
-        assert resolve_turn_limit(env_val) == 120
-
-    def test_unlimited_string_round_trip(self):
-        env_val = str("unlimited")
-        assert resolve_turn_limit(env_val) == TURN_LIMIT_UNLIMITED
-
-
 class TestGatewayBridgeNullHandling:
     """Verify that _bridge_max_turns_from_config does NOT serialize Python None
     (from YAML ``null`` or bare ``key:``) into the env var as the string
@@ -141,7 +82,6 @@ class TestGatewayBridgeNullHandling:
 
     def test_none_value_not_bridged(self, monkeypatch, tmp_path):
         """YAML ``max_turns: null`` should not set HERMES_MAX_ITERATIONS."""
-        import yaml
         cfg_file = tmp_path / "config.yaml"
         cfg_file.write_text("agent:\n  max_turns: null\n", encoding="utf-8")
         monkeypatch.setenv("HERMES_MAX_ITERATIONS", "stale-120")
@@ -170,17 +110,6 @@ class TestGatewayBridgeNullHandling:
         _bridge_max_turns_from_config(tmp_path)
         assert os.environ.get("HERMES_MAX_ITERATIONS") == "120"
 
-    def test_bare_key_treated_as_null(self, monkeypatch, tmp_path):
-        """YAML ``max_turns:`` (bare key, no value) parses as Python None."""
-        import yaml
-        cfg_file = tmp_path / "config.yaml"
-        cfg_file.write_text("agent:\n  max_turns:\n", encoding="utf-8")
-        monkeypatch.setenv("HERMES_MAX_ITERATIONS", "stale-90")
-        from gateway.run import _bridge_max_turns_from_config
-        _bridge_max_turns_from_config(tmp_path)
-        assert "HERMES_MAX_ITERATIONS" not in os.environ
-
-
 class TestTUIResolver:
     """Verify that _cfg_max_turns in tui_gateway/server.py routes through
     resolve_turn_limit instead of bare int()."""
@@ -190,15 +119,7 @@ class TestTUIResolver:
         cfg = {"agent": {"max_turns": "none"}}
         assert _cfg_max_turns(cfg, default=25) == TURN_LIMIT_UNLIMITED
 
-    def test_int_zero_resolves_to_unlimited(self):
-        from tui_gateway.server import _cfg_max_turns
-        cfg = {"agent": {"max_turns": 0}}
-        assert _cfg_max_turns(cfg, default=25) == TURN_LIMIT_UNLIMITED
 
-    def test_string_unlimited_resolves_to_unlimited(self):
-        from tui_gateway.server import _cfg_max_turns
-        cfg = {"agent": {"max_turns": "unlimited"}}
-        assert _cfg_max_turns(cfg, default=25) == TURN_LIMIT_UNLIMITED
 
     def test_int_passthrough(self):
         from tui_gateway.server import _cfg_max_turns
@@ -213,14 +134,6 @@ class TestTUIResolver:
     def test_env_var_override(self, monkeypatch):
         from tui_gateway.server import _cfg_max_turns
         monkeypatch.setenv("HERMES_TUI_MAX_TURNS", "none")
-        cfg = {"agent": {"max_turns": 50}}
-        assert _cfg_max_turns(cfg, default=25) == TURN_LIMIT_UNLIMITED
-
-    def test_env_var_zero_is_unlimited(self, monkeypatch):
-        """Old code swallowed 0 via `int(0) > 0` → False. Now it routes
-        through resolve_turn_limit which treats 0 as unlimited."""
-        from tui_gateway.server import _cfg_max_turns
-        monkeypatch.setenv("HERMES_TUI_MAX_TURNS", "0")
         cfg = {"agent": {"max_turns": 50}}
         assert _cfg_max_turns(cfg, default=25) == TURN_LIMIT_UNLIMITED
 

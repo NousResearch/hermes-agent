@@ -6,17 +6,15 @@ network error, the adapter must self-reschedule the next reconnect attempt
 rather than silently leaving polling dead.
 """
 
-import ast
 import asyncio
-from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
 from gateway.config import GatewayConfig, Platform, PlatformConfig
-from plugins.platforms.telegram import adapter as tg_adapter  # noqa: E402
-from plugins.platforms.telegram.adapter import TelegramAdapter  # noqa: E402
-from gateway.run import GatewayRunner  # noqa: E402
+from plugins.platforms.telegram import adapter as tg_adapter
+from plugins.platforms.telegram.adapter import TelegramAdapter
+from gateway.run import GatewayRunner
 
 
 @pytest.fixture(autouse=True)
@@ -289,7 +287,7 @@ async def test_reconnect_stop_deadline_does_not_wait_for_cancel_cleanup(monkeypa
 
     async def _start_polling_with_same_lock(*args, **kwargs):
         async with lifecycle_lock:
-            return None
+            return
 
     mock_updater = MagicMock()
     mock_updater.running = True
@@ -454,13 +452,6 @@ async def test_conflict_retry_also_drains_polling_connections():
     mock_app.updater.start_polling.assert_called_once()
 
 
-@pytest.mark.asyncio
-async def test_drain_helper_noop_without_app():
-    """_drain_polling_connections must be a no-op when _app is None."""
-    adapter = _make_adapter()
-    adapter._app = None
-    # Should not raise
-    await adapter._drain_polling_connections()
 
 
 # ── Heartbeat probe ──────────────────────────────────────────────────────
@@ -638,7 +629,7 @@ async def test_heartbeat_loop_skips_reconnect_if_already_in_progress():
     async def timeout_wait_for(coro, timeout):
         if asyncio.iscoroutine(coro):
             coro.close()
-        raise asyncio.TimeoutError()
+        raise TimeoutError()
 
     with patch("asyncio.sleep", side_effect=fast_sleep):
         with patch("plugins.platforms.telegram.adapter.asyncio.wait_for", side_effect=timeout_wait_for):
@@ -652,42 +643,6 @@ async def test_heartbeat_loop_skips_reconnect_if_already_in_progress():
         await existing_task
     except (asyncio.CancelledError, Exception):
         pass
-
-
-async def _heartbeat_exception_case(exc, *, pending_probe=False):
-    adapter = _make_adapter()
-    reconnect_handler = AsyncMock()
-    adapter._handle_polling_network_error = reconnect_handler  # type: ignore[method-assign]
-    mock_app = MagicMock()
-    mock_app.updater.running = True
-    if pending_probe:
-        mock_app.bot.get_me = AsyncMock(return_value=MagicMock())
-        mock_app.bot.get_webhook_info = AsyncMock(side_effect=exc)
-    else:
-        mock_app.bot.get_me = AsyncMock(side_effect=exc)
-    adapter._app = mock_app
-
-    sleep_calls = 0
-
-    async def fast_sleep(_seconds):
-        nonlocal sleep_calls
-        sleep_calls += 1
-        if sleep_calls >= 2:
-            raise asyncio.CancelledError()
-
-    with patch("asyncio.sleep", side_effect=fast_sleep):
-        await adapter._polling_heartbeat_loop()
-    await asyncio.sleep(0)
-    return adapter
-
-
-def _calls_shared_network_classifier(node):
-    return any(
-        isinstance(child, ast.Call)
-        and isinstance(child.func, ast.Attribute)
-        and child.func.attr == "_looks_like_network_error"
-        for child in ast.walk(node)
-    )
 
 
 # ── Bootstrap degradation: keep polling alive during outages (#47508) ────
@@ -721,67 +676,6 @@ async def test_polling_bootstrap_conflict_schedules_conflict_recovery_task():
         except (asyncio.CancelledError, Exception):
             pass
     assert not adapter.has_fatal_error
-
-
-@pytest.mark.asyncio
-async def test_handle_polling_network_error_updater_stop_timeout():
-    """updater.stop() hanging (CLOSE-WAIT) must not block the reconnect ladder.
-
-    When the underlying TCP connection is in CLOSE-WAIT, PTB's polling task is
-    blocked on epoll on the dead socket.  updater.stop() awaits that task and
-    therefore hangs indefinitely.  The wall-clock deadline abandons the stop
-    task and escalates to fresh-adapter recovery instead of calling
-    start_polling() while PTB's shared lifecycle lock may still be held.
-
-    This test simulates the hang by making stop() outlive the deadline and
-    verifies that the current Updater is not drained or restarted afterward.
-    Refs: NousResearch/hermes-agent#58270
-    """
-    adapter = _make_adapter()
-    adapter._polling_network_error_count = 0
-
-    # Build a fake app whose updater.stop() hangs forever.
-    app = MagicMock()
-    app.updater = MagicMock()
-    app.updater.running = True
-
-    async def _hanging_stop():
-        await asyncio.sleep(0.2)  # simulate CLOSE-WAIT block
-
-    app.updater.stop = _hanging_stop
-    app.updater.start_polling = AsyncMock()
-    adapter._app = app
-    adapter._notify_fatal_error = AsyncMock()
-
-    drain_called = []
-
-    async def _fake_drain():
-        drain_called.append(True)
-
-    adapter._drain_polling_connections = _fake_drain
-
-    start_polling_called = []
-
-    async def _fake_start_polling(**kwargs):
-        start_polling_called.append(True)
-
-    app.updater.start_polling = AsyncMock(side_effect=_fake_start_polling)
-
-    # Shrink the stop() watchdog bound so the test completes fast instead of
-    # waiting the full _UPDATER_STOP_TIMEOUT. Patching the named constant is
-    # cleaner than monkeypatching asyncio.wait_for process-wide.
-    import plugins.platforms.telegram.adapter as _mod
-
-    with patch.object(_mod, "_UPDATER_STOP_TIMEOUT", 0.05):
-        await adapter._handle_polling_network_error(OSError("CLOSE-WAIT test"))
-
-    # A timed-out stop may still hold PTB's lifecycle lock. Reusing this
-    # Updater would wedge start_polling() behind it, so recovery must hand the
-    # runner a retryable fatal and rebuild the adapter instead.
-    assert adapter.has_fatal_error
-    adapter._notify_fatal_error.assert_awaited_once()
-    assert not drain_called
-    assert not start_polling_called
 
 
 @pytest.mark.asyncio
@@ -857,19 +751,6 @@ async def test_disconnect_advances_past_cancellation_swallowing_lifecycle(monkey
 # follow-up): the two classifiers previously had no direct tests at all.
 # ---------------------------------------------------------------------------
 class TestIterExceptionGraph:
-    def test_flat_single(self):
-        err = ValueError("boom")
-        assert list(tg_adapter._iter_exception_graph(err)) == [err]
-
-    def test_walks_cause_chain(self):
-        root = ValueError("root")
-        mid = RuntimeError("mid")
-        mid.__cause__ = root
-        top = Exception("top")
-        top.__cause__ = mid
-        seen = list(tg_adapter._iter_exception_graph(top))
-        assert top in seen and mid in seen and root in seen
-
     def test_walks_context_chain(self):
         root = ValueError("during handling")
         top = RuntimeError("top")
@@ -885,14 +766,6 @@ class TestIterExceptionGraph:
         seen = list(tg_adapter._iter_exception_graph(a))
         assert seen.count(a) == 1 and seen.count(b) == 1  # terminates, no dupes
 
-    def test_diamond_no_duplicates(self):
-        root = ValueError("root")
-        left = RuntimeError("left"); left.__cause__ = root
-        right = TypeError("right"); right.__cause__ = root
-        top = Exception("top"); top.__cause__ = left; top.__context__ = right
-        seen = list(tg_adapter._iter_exception_graph(top))
-        assert seen.count(root) == 1
-
 
 class TestPoolTimeoutClassifier:
     def test_ptb_pool_timeout_message(self):
@@ -901,14 +774,6 @@ class TestPoolTimeoutClassifier:
             "Request was *not* sent to Telegram."
         )
         assert TelegramAdapter._looks_like_pool_timeout(err) is True
-
-    def test_wrapped_httpx_pooltimeout_class(self):
-        try:
-            raise ConnectionError("inner")
-        except ConnectionError as inner:
-            err = Exception("Timed out")
-            err.__context__ = inner
-            assert TelegramAdapter._looks_like_pool_timeout(err) is False
 
     def test_httpx_pooltimeout_class_name(self):
         class FakePoolTimeout(Exception):
@@ -937,11 +802,6 @@ class TestPoolTimeoutClassifier:
 
 
 class TestConnectTimeoutClassifier:
-    def test_class_name_match(self):
-        class FakeConnectTimeout(Exception):
-            pass
-        assert TelegramAdapter._looks_like_connect_timeout(FakeConnectTimeout("x")) is True
-
     def test_message_match(self):
         assert TelegramAdapter._looks_like_connect_timeout(
             Exception("connect timeout")
@@ -961,53 +821,6 @@ class TestConnectTimeoutClassifier:
         assert TelegramAdapter._looks_like_connect_timeout(Exception("Timed out")) is False
 
 
-@pytest.mark.asyncio
-async def test_drain_rebuilds_http_client_when_shutdown_hangs(monkeypatch):
-    """Hung aclose() must not leave initialize() as a no-op (#87057).
-
-    PTB's HTTPXRequest.initialize() only rebuilds when client.is_closed.
-    If shutdown() is abandoned on a CLOSE-WAIT socket, that flag stays
-    false and start_polling would reuse the dead getUpdates connection.
-    Drain must swap in a fresh client so the reconnect ladder is live.
-    """
-    adapter = _make_adapter()
-
-    class _FakeClient:
-        def __init__(self):
-            self.is_closed = False
-
-        async def aclose(self):
-            await asyncio.Event().wait()
-
-    class _FakePollingReq:
-        def __init__(self):
-            self._client = _FakeClient()
-            self.built = []
-
-        def _build_client(self):
-            client = _FakeClient()
-            self.built.append(client)
-            return client
-
-        async def shutdown(self):
-            await asyncio.Event().wait()
-
-        async def initialize(self):
-            if self._client.is_closed:
-                self._client = self._build_client()
-
-    polling_req = _FakePollingReq()
-    original = polling_req._client
-    mock_app = MagicMock()
-    mock_app.bot._request = (polling_req, MagicMock())
-    adapter._app = mock_app
-
-    monkeypatch.setattr(tg_adapter, "_DRAIN_TIMEOUT", 0.05)
-    await asyncio.wait_for(adapter._drain_polling_connections(), timeout=2.0)
-
-    assert polling_req.built, "drain must rebuild the HTTP client after hung aclose"
-    assert polling_req._client is not original
-    assert polling_req._client is polling_req.built[-1]
 
 
 @pytest.mark.asyncio

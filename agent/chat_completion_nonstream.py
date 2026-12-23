@@ -1,6 +1,7 @@
 """Request-local worker lifecycle, watchdog polling, and wait status."""
 
 from agent import chat_completion_helpers as h
+from agent import chat_completion_wait_notice as wn
 
 
 class _NonStreamRequest:
@@ -19,6 +20,7 @@ class _NonStreamRequest:
         # boundaries but this daemon worker can outlive the turn, so it must know THIS
         # request was force-closed and not surface the transport error as a bug (#6600).
         self.cancelled = False
+        self.retired = False
         # Codex retirement token: the worker checks ``agent._active_codex_stream_request_token``
         # to know it still owns the turn; a watchdog kill clears it so a worker still
         # draining SSE raises instead of returning partial output as "completed"
@@ -40,6 +42,7 @@ class _NonStreamRequest:
         )
         self.call_start = h.time.time()
         self.wait_notice_started_ts = None
+        self.wait_notice = wn.WaitNoticeState()
         self.thread = None
 
     def _install_codex_request_token(self) -> None:
@@ -53,6 +56,11 @@ class _NonStreamRequest:
         if getattr(self.agent, "_active_codex_stream_request_token", None) is self.codex_token:
             self.agent._active_codex_stream_request_token = None
 
+    def _check_not_retired(self) -> None:
+        if self.cancelled or self.retired:
+            self.clients.close_once("retired_before_dispatch")
+            raise TimeoutError("Non-streaming request timed out: retired before provider send")
+
     def _make_client(self, reason: str, kind: str = "openai"):
         # Per-request clients are registered with the abort machinery so the watchdogs
         # force-close the worker's connection, never the shared client (#67142).
@@ -60,7 +68,9 @@ class _NonStreamRequest:
             client = self.agent._create_request_anthropic_client(reason=reason)
         else:
             client = self.agent._create_request_openai_client(reason=reason, api_kwargs=self.api_kwargs)
-        return self.clients.set_client(client, kind=kind)
+        registered = self.clients.set_client(client, kind=kind)
+        self._check_not_retired()
+        return registered
 
     def _call(self):
         watchdog_state_var = watchdog_context_token = None
@@ -72,7 +82,11 @@ class _NonStreamRequest:
                 watchdog_state_var = _codex_watchdog_state_var
                 watchdog_context_token = watchdog_state_var.set(self.codex_watchdog_state)
             self.result["response"] = h._dispatch_nonstreaming_api_request(
-                self.agent, self.api_kwargs, make_client=self._make_client)
+                self.agent,
+                self.api_kwargs,
+                make_client=self._make_client,
+                check_retired=self._check_not_retired,
+            )
         except Exception as e:
             # Our own force-close caused this error: swallow it, the main
             # thread raises InterruptedError (#6600). Retirement logs at info
@@ -103,6 +117,7 @@ class _NonStreamRequest:
         """Watchdog/interrupt kill: abort the request client (kind-aware, #67142)
         and retire the codex token; the worker sees its own forced close via
         the cancel flags."""
+        self.retired = True
         with h.contextlib.suppress(Exception):
             self.clients.close_once(reason)
         self._retire_codex_request_token()
@@ -117,23 +132,36 @@ class _NonStreamRequest:
         return self.api_kwargs.get("model", "unknown")
 
     def _codex_watchdog_snapshot(self):
+        """``(last_event_ts, last_progress_ts, retry_started_ts, attempt_started_ts)`` under one lock.
+
+        ``attempt_started_ts`` is the physical attempt's origin (the reconnect marker, else
+        ``call_start``); the notice and the kill loop must anchor to the same value."""
         state = self.codex_watchdog_state
         if state is None:  # non-codex request: no watchdog reads these
-            return (None, None, None)
+            return (None, None, None, self.call_start)
         with state.lock:
-            return state.last_event_ts, state.last_progress_ts, state.retry_started_ts
+            retry_started_ts = state.retry_started_ts
+            return (state.last_event_ts, state.last_progress_ts, retry_started_ts,
+                    retry_started_ts if retry_started_ts is not None else self.call_start)
+
+    def _pre_progress(self, last_event_ts, last_progress_ts) -> bool:
+        """Stream open on this attempt, but no substantive model progress yet."""
+        return self.wd.progress_timeout > 0 and last_event_ts is not None and last_progress_ts is None
 
     def _emit_wait_notice(self, elapsed: float, *, heartbeat: bool = True) -> None:
         wd = self.wd
         try:
-            last_event_ts, last_progress_ts, retry_started_ts = self._codex_watchdog_snapshot()
-            activity_ts = retry_started_ts if retry_started_ts is not None else last_event_ts
-            # Only undo a notice this request owns, promptly rather than at the
-            # next heartbeat: reasoning callbacks do not reset the CLI spinner.
+            last_event_ts, last_progress_ts, retry_started_ts, attempt_started_ts = self._codex_watchdog_snapshot()
+            pre_progress = self._pre_progress(last_event_ts, last_progress_ts)
+            activity_ts = attempt_started_ts if pre_progress else (
+                retry_started_ts if retry_started_ts is not None else last_event_ts)
+            # Lifecycle chatter is not progress: once pre-progress begins it must not
+            # clear/reset this notice. Real progress changes phase and clears it.
             if (self.wait_notice_started_ts is not None and activity_ts is not None
                     and activity_ts > self.wait_notice_started_ts):
                 self.agent._emit_wait_notice("")
                 self.wait_notice_started_ts = None
+                self.wait_notice.reset()
             if not heartbeat:
                 return
             silence = self.call_start + elapsed - (
@@ -143,23 +171,27 @@ class _NonStreamRequest:
                     "waiting for first stream event after reconnect"
                     if retry_started_ts is not None else "waiting for provider response")
                 return
-            status = "no response yet"
-            if retry_started_ts is not None:
-                status = "no response after reconnect"
+            phase = "first_event"
+            if pre_progress:
+                phase = "pre_progress"
+            elif retry_started_ts is not None:
+                phase = "reconnect"
             elif last_event_ts is not None:
-                status = "no stream events"
-            recovery = h._codex_wait_notice_recovery(stale_timeout=wd.stale_timeout,
+                phase = "post_event"
+            watchdog = wn.codex_watchdog_deadline(stale_timeout=wd.stale_timeout,
                 ttfb_enabled=wd.ttfb_enabled, ttfb_timeout=wd.ttfb_timeout,
                 last_event_ts=last_event_ts, last_progress_ts=last_progress_ts,
                 retry_started_ts=retry_started_ts,
                 call_start=self.call_start, idle_enabled=wd.idle_enabled, idle_timeout=wd.idle_timeout,
-                idle_requires_progress=wd.idle_requires_progress,
+                idle_requires_progress=wd.idle_requires_progress, progress_timeout=wd.progress_timeout,
                 elapsed=elapsed)
-            if recovery and activity_ts is not None:
-                recovery += " total elapsed"
-            self.agent._emit_wait_notice(
-                f"⏳ waiting on {self.api_kwargs.get('model', 'the provider')} — "
-                f"{int(silence)}s with {status} (provider may be slow or overloaded{recovery})")
+            # One neutral notice per silence; repeating it every heartbeat made
+            # healthy long calls read as provider trouble (#92550).
+            if not self.wait_notice.should_emit(phase, watchdog):
+                self.agent._touch_activity(f"waiting for provider response ({int(silence)}s, {phase})")
+                return
+            self.agent._emit_wait_notice(wn.wait_notice_text(
+                self.api_kwargs.get('model', 'the provider'), silence, phase, watchdog))
             self.wait_notice_started_ts = self.call_start + elapsed
         except Exception:
             h.logger.debug("wait-notice construction failed", exc_info=True)
@@ -183,6 +215,21 @@ class _NonStreamRequest:
             f"Codex stream produced no parsed stream event within {int(elapsed)}s "
             f"(TTFB threshold: {int(wd.ttfb_timeout)}s)"
             + (f". {silent_hint}" if silent_hint else ""))
+
+    def _progress_kill(self, elapsed: float) -> None:
+        """The stream opened, but this physical attempt never made model progress."""
+        agent, wd = self.agent, self.wd
+        h.logger.warning("Codex stream produced lifecycle events but no substantive model progress "
+            "for %.0fs (threshold %.0fs, model=%s, context=~%s tokens). Reconnecting.",
+            elapsed, wd.progress_timeout, self._model(), f"{wd.est_tokens:,}")
+        agent._buffer_diagnostic_status(
+            f"⚠️ Codex stream opened but made no model progress for {int(elapsed)}s "
+            f"(model: {self._model()}). Reconnecting.")
+        self._abort_request("codex_progress_kill")
+        agent._touch_activity(f"codex stream killed after {int(elapsed)}s without model progress")
+        self._await_worker_after_kill(
+            f"Codex stream produced no substantive model progress for {int(elapsed)}s "
+            f"(progress threshold: {int(wd.progress_timeout)}s)")
 
     def _idle_kill(self, event_stale_elapsed: float) -> None:
         """SSE events stopped after the phase-specific idle arm point.
@@ -221,7 +268,7 @@ class _NonStreamRequest:
 
     def _interrupt(self, elapsed: float) -> None:
         agent = self.agent
-        last_event_ts, _, _ = self._codex_watchdog_snapshot()
+        last_event_ts, _, _, _ = self._codex_watchdog_snapshot()
         h._record_interrupted_provider_wait(agent, elapsed,
             response_started=self.wd.codex and last_event_ts is not None
         )
@@ -237,7 +284,7 @@ class _NonStreamRequest:
 
     def run(self):
         agent, wd = self.agent, self.wd
-        if wd.codex:
+        if wd.codex and self.codex_watchdog_state is not None:
             # Reset before the worker starts so a marker left over from a previous
             # call on this agent can't be misread as the first event for this one.
             with self.codex_watchdog_state.lock:
@@ -257,14 +304,14 @@ class _NonStreamRequest:
             now = h.time.time()
             elapsed = now - self.call_start
             self._emit_wait_notice(elapsed, heartbeat=poll_count % 100 == 0)
-            last_event_ts, last_progress_ts, retry_started_ts = self._codex_watchdog_snapshot()
-            retry_ttfb_elapsed = now - retry_started_ts if retry_started_ts is not None else None
-            if wd.ttfb_enabled and retry_ttfb_elapsed is not None and retry_ttfb_elapsed > wd.ttfb_timeout:
-                self._ttfb_kill(retry_ttfb_elapsed)
+            last_event_ts, last_progress_ts, retry_started_ts, attempt_started_ts = self._codex_watchdog_snapshot()
+            attempt_elapsed = now - attempt_started_ts
+            if (wd.ttfb_enabled and last_event_ts is None and attempt_elapsed > wd.ttfb_timeout):
+                self._ttfb_kill(attempt_elapsed)
                 break
-            if (retry_started_ts is None and wd.ttfb_enabled
-                    and elapsed > wd.ttfb_timeout and last_event_ts is None):
-                self._ttfb_kill(elapsed)
+            if (self._pre_progress(last_event_ts, last_progress_ts)
+                    and attempt_elapsed > wd.progress_timeout):
+                self._progress_kill(attempt_elapsed)
                 break
             idle_elapsed = now - last_event_ts if last_event_ts is not None else None
             if (retry_started_ts is None and wd.idle_enabled and idle_elapsed is not None

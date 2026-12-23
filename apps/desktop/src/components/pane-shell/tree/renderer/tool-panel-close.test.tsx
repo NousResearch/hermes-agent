@@ -119,6 +119,25 @@ describe('right-clicking a tool panel tab', () => {
   })
 })
 
+describe('zone menu shortcut', () => {
+  it('shows the tab-strip chord in the menu', async () => {
+    declareDefaultTree(
+      split('column', [
+        group(['workspace'], { active: 'workspace', id: 'grp-main' }),
+        group(['terminal', 'logs'], { active: 'logs', id: 'grp-tools' })
+      ])
+    )
+    render(<TreeGroup node={zoneAt(1)} parentAxis="column" />)
+
+    openContextMenu(tabEl('logs')!)
+
+    // jsdom is not a Mac, so the default `mod+alt+t` renders as Ctrl+Alt+T.
+    const item = await screen.findByRole('menuitem', { name: /(?:show|hide) tabs/i })
+
+    expect(item.textContent).toContain('Ctrl+Alt+T')
+  })
+})
+
 describe('⌘W over a focused tool panel', () => {
   it('closes the logs tab and the toggle brings it back', async () => {
     const { closeActiveTab } = await import('@/app/chat/close-tab')

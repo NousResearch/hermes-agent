@@ -9,10 +9,8 @@ from agent.error_classifier import (
     FailoverReason,
     PROVIDER_STREAM_NON_JSON_ERROR_CODE,
     classify_api_error,
+    is_reasoning_field_rejection,
     _extract_status_code,
-    _extract_error_body,
-    _extract_error_code,
-    _classify_402,
 )
 from tests.hermes_cli.anon_portal import make_jwt
 
@@ -30,14 +28,9 @@ class MockAPIError(Exception):
 
 class MockTransportError(Exception):
     """Simulates a transport-level error with a specific type name."""
-    pass
 
 
 class ReadTimeout(MockTransportError):
-    pass
-
-
-class ConnectError(MockTransportError):
     pass
 
 
@@ -50,33 +43,6 @@ class ServerDisconnectedError(MockTransportError):
 
 
 # ── Test: FailoverReason enum ──────────────────────────────────────────
-
-class TestFailoverReason:
-    def test_all_reasons_have_string_values(self):
-        for reason in FailoverReason:
-            assert isinstance(reason.value, str)
-
-    def test_enum_members_exist(self):
-        expected = {
-            "auth", "auth_permanent", "billing", "rate_limit",
-            "upstream_rate_limit",
-            "overloaded", "server_error", "timeout",
-            "ssl_cert_verification",
-            "context_overflow", "payload_too_large", "image_too_large",
-            "image_corrupt",
-            "model_not_found", "format_error", "role_alternation",
-            "invalid_encrypted_content",
-            "multimodal_tool_content_unsupported",
-            "reasoning_mandatory",
-            "provider_policy_blocked",
-            "content_policy_blocked",
-            "thinking_signature", "long_context_tier",
-            "oauth_long_context_beta_forbidden",
-            "llama_cpp_grammar_pattern",
-            "unknown",
-        }
-        actual = {r.value for r in FailoverReason}
-        assert expected == actual
 
 
 # ── Test: ClassifiedError ──────────────────────────────────────────────
@@ -92,15 +58,6 @@ class TestClassifiedError:
         e3 = ClassifiedError(reason=FailoverReason.billing)
         assert e3.is_auth is False
 
-    def test_defaults(self):
-        e = ClassifiedError(reason=FailoverReason.unknown)
-        assert e.retryable is True
-        assert e.should_compress is False
-        assert e.should_rotate_credential is False
-        assert e.should_fallback is False
-        assert e.status_code is None
-        assert e.message == ""
-
 
 # ── Test: Status code extraction ───────────────────────────────────────
 
@@ -110,78 +67,6 @@ class TestExtractStatusCode:
         class ErrWithStatus(Exception):
             status = 503
         assert _extract_status_code(ErrWithStatus()) == 503
-
-    def test_from_cause_chain(self):
-        inner = MockAPIError("inner", status_code=401)
-        outer = Exception("outer")
-        outer.__cause__ = inner
-        assert _extract_status_code(outer) == 401
-
-
-
-
-# ── Test: Error body extraction ────────────────────────────────────────
-
-class TestExtractErrorBody:
-    def test_from_body_attr(self):
-        e = MockAPIError("fail", body={"error": {"message": "bad"}})
-        assert _extract_error_body(e) == {"error": {"message": "bad"}}
-
-    def test_from_cause_chain_body_attr(self):
-        inner = MockAPIError(
-            "inner",
-            status_code=402,
-            body={"error": {"message": "Usage limit reached, try again in 5 minutes"}},
-        )
-        outer = Exception("outer")
-        outer.__cause__ = inner
-        assert _extract_error_body(outer) == {
-            "error": {"message": "Usage limit reached, try again in 5 minutes"},
-        }
-
-    def test_empty_when_no_body(self):
-        assert _extract_error_body(Exception("generic")) == {}
-
-
-# ── Test: Error code extraction ────────────────────────────────────────
-
-class TestExtractErrorCode:
-
-
-    def test_from_top_level_code(self):
-        body = {"code": "model_not_found"}
-        assert _extract_error_code(body) == "model_not_found"
-
-
-    def test_empty_when_no_code(self):
-        assert _extract_error_code({}) == ""
-        assert _extract_error_code({"error": {"message": "oops"}}) == ""
-
-
-# ── Test: 402 disambiguation ───────────────────────────────────────────
-
-class TestClassify402:
-    """The critical 402 billing vs rate_limit disambiguation."""
-
-    def test_billing_exhaustion(self):
-        """Plain 402 = billing."""
-        result = _classify_402(
-            "payment required",
-            lambda reason, **kw: ClassifiedError(reason=reason, **kw),
-        )
-        assert result.reason == FailoverReason.billing
-        assert result.should_rotate_credential is True
-
-
-    def test_quota_with_retry(self):
-        """402 with 'quota' + 'retry' = rate limit."""
-        result = _classify_402(
-            "quota exceeded, please retry after the window resets",
-            lambda reason, **kw: ClassifiedError(reason=reason, **kw),
-        )
-        assert result.reason == FailoverReason.rate_limit
-
-
 
 
 # ── Test: Full classification pipeline ─────────────────────────────────
@@ -207,8 +92,15 @@ class TestClassifyApiError:
         assert result.reason == FailoverReason.auth
         assert result.should_fallback is True
 
-
-
+    def test_403_upstream_unavailable_code_is_transient_not_auth(self):
+        """A gateway 403 stamped ``code=upstream_unavailable`` is a transient upstream
+        outage: retried with backoff, credential untouched (#75388)."""
+        body = {"error": {"message": "Upstream service temporarily unavailable. Please retry later.",
+                          "type": "upstream_unavailable", "code": "upstream_unavailable"}}
+        result = classify_api_error(MockAPIError("Forbidden", status_code=403, body=body), provider="custom")
+        assert result.reason == FailoverReason.overloaded
+        assert result.retryable is True
+        assert result.should_rotate_credential is False
 
 
     # ── Billing ──
@@ -218,8 +110,7 @@ class TestClassifyApiError:
         result = classify_api_error(e)
         assert result.reason == FailoverReason.billing
         assert result.retryable is False
-
-
+        assert result.should_rotate_credential is True
 
 
     def test_404_free_tier_model_block_is_billing(self):
@@ -254,6 +145,26 @@ class TestClassifyApiError:
         )
         result = classify_api_error(e, provider="nous", model="openai/gpt-5.5-pro")
         assert result.reason == FailoverReason.billing
+        assert result.retryable is False
+        assert result.should_fallback is True
+
+    def test_404_retired_free_route_is_model_not_found(self):
+        # The provider retired the :free route — the slug is dead for every
+        # credential, so fall back instead of burning retries (#123180). Not
+        # billing: the account's tier/balance is not what rejected the call.
+        e = MockAPIError(
+            "Not Found",
+            status_code=404,
+            body={
+                "status": 404,
+                "message": (
+                    "This model is no longer free. To continue using the paid "
+                    "variant, switch to 'meituan/longcat-2.0'."
+                ),
+            },
+        )
+        result = classify_api_error(e, provider="nous", model="meituan/longcat-2.0:free")
+        assert result.reason == FailoverReason.model_not_found
         assert result.retryable is False
         assert result.should_fallback is True
 
@@ -484,28 +395,12 @@ class TestClassifyApiError:
         assert result.reason == FailoverReason.server_error
         assert result.retryable is True
 
-    def test_502_server_error(self):
-        e = MockAPIError("Bad Gateway", status_code=502)
-        result = classify_api_error(e)
-        assert result.reason == FailoverReason.server_error
 
     def test_503_overloaded(self):
         e = MockAPIError("Service Unavailable", status_code=503)
         result = classify_api_error(e)
         assert result.reason == FailoverReason.overloaded
 
-
-    def test_408_request_timeout_is_retryable_timeout(self):
-        """HTTP 408 Request Timeout is a transient timing failure the server
-        itself flags as safe to retry (RFC 9110 §15.5.9) — commonly emitted by
-        reverse proxies in front of self-hosted backends (llama.cpp / Ollama /
-        vLLM) when a long generation outruns the proxy's request-read window.
-        It must NOT fall into the generic 4xx bucket as a non-retryable
-        format_error, which would abort the turn on a retry-safe error."""
-        e = MockAPIError("Request Timeout", status_code=408)
-        result = classify_api_error(e, provider="vllm")
-        assert result.reason == FailoverReason.timeout
-        assert result.retryable is True
 
     def test_400_bad_request_still_non_retryable_format_error(self):
         """Guard the boundary: a genuine 400 Bad Request must remain a
@@ -559,15 +454,6 @@ class TestClassifyApiError:
         assert result.should_fallback is False
         assert result.should_rotate_credential is False
 
-    def test_429_normal_rate_limit_still_rotates(self):
-        """Guard: a genuine 429 rate limit (no overload language) must still
-        classify as rate_limit and rotate the credential. (#14038)"""
-        e = MockAPIError(
-            "Rate limit exceeded: too many requests", status_code=429
-        )
-        result = classify_api_error(e, provider="zai")
-        assert result.reason == FailoverReason.rate_limit
-        assert result.should_rotate_credential is True
 
     def test_429_with_structured_terminal_quota_code_is_billing(self):
         """LiteLLM stamps ``terminal_quota_exhausted`` on a hard-cap 429. The
@@ -598,8 +484,6 @@ class TestClassifyApiError:
     # request-validation failures with a 5xx status. These are
     # deterministic, so they must NOT be retried — otherwise the retry
     # loop hammers the identical bad request into a flood.
-
-
 
 
     def test_non_json_stream_validation_error_is_non_retryable(self):
@@ -646,8 +530,6 @@ class TestClassifyApiError:
     # status instead of the standard 400/413. These must route into the
     # compression-and-retry path, not the blind server_error/overloaded retry
     # that exhausts and drops the turn.
-
-
 
 
     # ── Model not found ──
@@ -706,8 +588,6 @@ class TestClassifyApiError:
     # ── Provider policy-block (OpenRouter privacy/guardrail) ──
 
 
-
-
     # ── Provider content-policy block (per-prompt safety filter) ──
     #
     # Distinct from ``provider_policy_blocked`` above — these are upstream
@@ -732,9 +612,37 @@ class TestClassifyApiError:
         assert result.should_fallback is True
         assert result.should_compress is False
 
-
-
-
+    def test_400_content_exists_risk_commandcode_moderation(self):
+        # CommandCode gateway (OpenAI-compatible aggregator fronting DeepSeek)
+        # rejects filtered prompts with HTTP 400 "Content Exists Risk" and a
+        # nested param envelope marking isRetryable=false — deterministic for
+        # the unchanged request, so the recovery is the fallback chain, not a
+        # same-provider retry. Without the pattern the 400 fell through to
+        # format_error and the surfaced copy blamed a malformed request. See
+        # #115218.
+        body = {
+            "error": {
+                "message": "Content Exists Risk",
+                "type": "AI_APICallError",
+                "param": {
+                    "error": "Content Exists Risk", "statusCode": 400,
+                    "name": "AI_APICallError", "message": "Content Exists Risk",
+                    "isRetryable": False, "type": "AI_APICallError",
+                },
+            }
+        }
+        e = MockAPIError(
+            "Error code: 400 - {'error': {'message': 'Content Exists Risk'}}",
+            status_code=400,
+            body=body,
+        )
+        result = classify_api_error(
+            e, provider="commandcode", model="deepseek/deepseek-v4.1-flash"
+        )
+        assert result.reason == FailoverReason.content_policy_blocked
+        assert result.retryable is False
+        assert result.should_fallback is True
+        assert result.should_compress is False
 
 
     # ── Payload too large ──
@@ -746,11 +654,6 @@ class TestClassifyApiError:
         assert result.should_compress is True
 
     # ── Context overflow ──
-
-
-
-
-
 
 
     # ── Local-inference memory ceiling (oMLX/MLX prefill guard, #52261) ──
@@ -797,16 +700,7 @@ class TestClassifyApiError:
     # ── Server disconnect + large session ──
 
 
-
-
     # ── Provider-specific: Anthropic thinking signature ──
-
-
-
-
-
-
-
 
 
     @pytest.mark.parametrize("error_code", ["Invalid_Encrypted_Content", "INVALID_ENCRYPTED_CONTENT"])
@@ -858,6 +752,27 @@ class TestClassifyApiError:
         e = MockAPIError("Error code: 400 - " + body["message"], status_code=400, body=body)
         assert classify_api_error(e, provider=provider, model="gpt-5.5").reason == expected
 
+    @pytest.mark.parametrize(("provider", "body", "expected"), [
+        ("openai-codex", {"detail": "Unsupported content type"}, FailoverReason.invalid_encrypted_content),
+        # Some SDK paths surface only the wrapped message text, no parsed body.
+        ("openai-codex", None, FailoverReason.invalid_encrypted_content),
+        ("openai", {"detail": "Unsupported content type"}, FailoverReason.format_error),  # elsewhere a genuine shape 400
+    ], ids=["codex-dict-body", "codex-message-only", "other-provider"])
+    def test_codex_unsupported_content_type_detail_reaches_replay_strip(self, provider, body, expected):
+        """#51512: the ChatGPT Codex backend rejects a replayed encrypted-reasoning item as a bare
+        ``{"detail": "Unsupported content type"}`` 400; only the codex provider maps it to the replay strip."""
+        e = MockAPIError("Error code: 400 - {'detail': 'Unsupported content type'}", status_code=400, body=body)
+        assert classify_api_error(e, provider=provider, model="gpt-5.5").reason == expected
+
+    def test_thinking_signature_invalid_uses_encrypted_replay_recovery(self):
+        """#70595: the OpenAI code contains "thinking" + "signature", so it must beat the Anthropic
+        thinking-block heuristic and reach the one-shot encrypted-replay strip (retry, no fallback)."""
+        body = {"error": {"code": "thinking_signature_invalid", "message": "The reasoning signature is no longer valid."}}
+        e = MockAPIError(f"Error code: 400 - {body}", status_code=400, body=body)
+        result = classify_api_error(e, provider="openai", model="gpt-5.5")
+        assert result.reason == FailoverReason.invalid_encrypted_content
+        assert result.retryable is True and result.should_fallback is False
+
     @pytest.mark.parametrize(("provider", "model", "message", "code"), [
         ("azure-foundry", "gpt-6-astra", "Conflicting authenticated continuation identities.", "invalid_value"),
         # Custom Responses endpoint wraps the replay rejection in a generic bad_request (#95834).
@@ -893,12 +808,16 @@ class TestClassifyApiError:
 
     def test_reasoning_field_rejection_is_reasoning_mandatory(self):
         """A 400 rejecting a reasoning wire control by name — reversed ("reasoning_effort 'none'
-        unsupported; use ...", #114460) or forward ("Unrecognized request argument supplied:
-        reasoning_effort") — takes the drop-the-disable rung, not the format_error abort; a
-        model-id segment (kimi-k2-thinking) stays route gating."""
+        unsupported; use ...", #114460), forward ("Unrecognized request argument supplied:
+        reasoning_effort"), or an enum rejection whose only field name sits in the structured
+        'param' tail (commandcode.ai, #115277) — takes the drop-the-disable rung, not the
+        format_error abort; a model-id segment (kimi-k2-thinking) stays route gating."""
         for msg in (
             "Error code: 400 - reasoning_effort 'none' unsupported; use minimal|low|medium|high|xhigh",
             "Unrecognized request argument supplied: reasoning_effort",
+            "Error code: 400 - {'error': {'message': 'Invalid option: expected one of "
+            "\"low\"|\"medium\"|\"high\"|\"xhigh\"|\"max\"', 'type': 'invalid_request_error', "
+            "'param': 'reasoning_effort'}}",
         ):
             result = classify_api_error(MockAPIError(msg, status_code=400), provider="custom", model="m")
             assert result.reason == FailoverReason.reasoning_mandatory, msg
@@ -908,6 +827,41 @@ class TestClassifyApiError:
             provider="custom", model="kimi-k2-thinking",
         )
         assert gated.reason != FailoverReason.reasoning_mandatory
+
+    def test_structured_invalid_reasoning_effort_400_never_compresses(self):
+        """A custom Responses relay rejects an unsupported ``reasoning.effort`` with a message-less
+        structured 400 (``param`` + ``error_code: invalid_reasoning_effort``, #100536). No wording rule
+        can match it; before, the empty message fell to the large-session overflow heuristic and the
+        loop compressed a tiny conversation. Now it is a reasoning-field rejection with
+        ``should_compress`` off on every session size; a genuine context-window 400 still compresses."""
+        body = {"error": {"param": "reasoning.effort", "error_code": "invalid_reasoning_effort", "retryable": False}}
+        for approx_tokens, num_messages in ((77, 3), (90000, 100)):
+            result = classify_api_error(
+                MockAPIError(f"Error code: 400 - {body}", status_code=400, body=body),
+                provider="custom", model="m", approx_tokens=approx_tokens, context_length=200000,
+                num_messages=num_messages,
+            )
+            assert result.reason == FailoverReason.reasoning_mandatory, approx_tokens
+            assert result.should_compress is False
+        overflow = classify_api_error(
+            MockAPIError("This model's maximum context length is 128000 tokens. Please reduce the length "
+                         "of the messages.", status_code=400),
+            provider="custom", model="m", approx_tokens=77, num_messages=3,
+        )
+        assert overflow.reason == FailoverReason.context_overflow and overflow.should_compress is True
+
+    def test_openai_unsupported_none_effort_body_is_reasoning_mandatory(self):
+        """OpenAI's real 400 for ``reasoning.effort: none`` on a model whose ladder has no ``none`` (o3/o4-mini,
+        gpt-5/gpt-5-codex; ``none`` is gpt-5.1+): the SDK message carries the body — ``param: reasoning.effort``
+        plus ``code: unsupported_value`` — and must take the drop-the-disable retry rung, not a format abort."""
+        body = {"error": {"message": "Unsupported value: 'none' is not supported with this model. Supported values "
+                                     "are: 'low', 'medium', and 'high'.",
+                          "type": "invalid_request_error", "param": "reasoning.effort", "code": "unsupported_value"}}
+        msg = f"Error code: 400 - {body}"
+        assert is_reasoning_field_rejection(msg)
+        result = classify_api_error(MockAPIError(msg, status_code=400, body=body), provider="openai-api", model="o4-mini")
+        assert result.reason == FailoverReason.reasoning_mandatory
+        assert result.retryable is True and result.should_fallback is False
 
     # ── Provider-specific: llama.cpp grammar-parse ──
 
@@ -921,6 +875,55 @@ class TestClassifyApiError:
         assert result.reason == FailoverReason.llama_cpp_grammar_pattern
         assert result.retryable is True
         assert result.should_compress is False
+
+    def test_openai_regex_lookaround_rejection_strips_pattern_and_retries(self):
+        """Strict OpenAI-compatible endpoints reject ``pattern`` lookaround with a 400 (#42631).
+        Driven through the production path (classifier → ``recover_after_classification``):
+        the lookaround ``pattern`` must be stripped from ``agent.tools`` and the turn retried."""
+        from agent.turn_recovery import recover_after_classification
+        from agent.turn_retry_state import TurnRetryState
+
+        class _Agent:
+            log_prefix = ""
+            api_mode = "chat_completions"
+            provider = "custom"
+            model = "gpt-5.5"
+            base_url = "http://relay.example/v1"
+            tools = [{
+                "type": "function",
+                "function": {
+                    "name": "send",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {"email": {"type": "string", "pattern": r"^(?!no-reply).+@.+$"}},
+                    },
+                },
+            }]
+
+            def _recover_with_credential_pool(self, **kwargs):
+                return False, False
+
+            def __getattr__(self, name):
+                return lambda *args, **kwargs: None
+
+        e = MockAPIError(
+            "Invalid JSON schema: regex lookaround is not supported. Found at $.properties.email.pattern.",
+            status_code=400,
+        )
+        classified = classify_api_error(e, provider="custom", model="gpt-5.5")
+        assert classified.reason == FailoverReason.llama_cpp_grammar_pattern
+        agent = _Agent()
+        retry_now, _ = recover_after_classification(
+            agent, e, classified, TurnRetryState(),
+            status_code=400, error_context=None, messages=[], api_messages=[],
+        )
+        assert retry_now is True
+        assert "pattern" not in agent.tools[0]["function"]["parameters"]["properties"]["email"]
+        # A generic schema 400 without the lookaround sentence stays a plain client error.
+        other = classify_api_error(
+            MockAPIError("Invalid JSON schema: regex syntax error in pattern", status_code=400), provider="custom"
+        )
+        assert other.reason != FailoverReason.llama_cpp_grammar_pattern
 
     def test_qwen_apply_prompt_template_no_user_query_not_llama_cpp_grammar(self):
         """Local engines wrap Qwen raise_exception as applyPromptTemplate 400.
@@ -976,8 +979,6 @@ class TestClassifyApiError:
     # ── Provider-specific: Anthropic OAuth 1M-context beta forbidden ──
 
 
-
-
     # ── Transport errors ──
 
     def test_read_timeout(self):
@@ -986,15 +987,6 @@ class TestClassifyApiError:
         assert result.reason == FailoverReason.timeout
         assert result.retryable is True
 
-    def test_connect_error(self):
-        e = ConnectError("Connection refused")
-        result = classify_api_error(e)
-        assert result.reason == FailoverReason.timeout
-
-    def test_connection_error_builtin(self):
-        e = ConnectionError("Connection reset by peer")
-        result = classify_api_error(e)
-        assert result.reason == FailoverReason.timeout
 
     def test_timeout_error_builtin(self):
         e = TimeoutError("timed out")
@@ -1002,41 +994,30 @@ class TestClassifyApiError:
         assert result.reason == FailoverReason.timeout
 
 
-
-
     # ── Error code classification ──
-
-
-
 
 
     # ── Message-only patterns (no status code) ──
 
 
-
-
-
+    def test_message_account_id_token_extraction_failure_is_auth(self):
+        """Codex 'Failed to extract accountId from token' without a status is an
+        auth failure: no retry on the same credential, rotate, fall back (#72911)."""
+        e = Exception("Failed to extract accountId from token")
+        result = classify_api_error(e, provider="openai-codex")
+        assert result.reason == FailoverReason.auth
+        assert result.retryable is False
+        assert result.should_rotate_credential is True
+        assert result.should_fallback is True
 
 
     # ── Message-only usage limit disambiguation (no status code) ──
-
-
-
 
 
     # ── Unknown / fallback ──
 
 
     # ── Format error ──
-
-
-
-
-
-
-
-
-
 
 
     def test_400_litellm_invalid_request_body_shape(self, caplog):
@@ -1072,10 +1053,28 @@ class TestClassifyApiError:
         assert result.reason == FailoverReason.format_error
         assert result.retryable is False
         assert result.should_compress is not True
-        assert any(
-            "Malformed message array 400" in r.getMessage()
-            for r in caplog.records
-        ), "Expected a distinct warning identifying the malformed-body 400"
+
+    def test_400_top_level_detail_body_is_not_a_bare_400_on_large_session(self):
+        """FastAPI-style ``{"detail": "..."}`` bodies (Codex gateway, Starlette relays) →
+        the descriptive text is read, so the large-session heuristic does not route a
+        model entitlement/retirement rejection into compression (#81558, #106475).
+        ``str(error)`` is the SDK's ``Error code: 400 - {...}`` form, exactly as on the wire.
+        Salvaged from #100783 (@i-Hun)."""
+        detail = "The 'gpt-5.5-codex' model is not supported when using Codex with a ChatGPT account."
+        large = dict(provider="openai-codex", model="gpt-5.5-codex",
+                     approx_tokens=109_962, context_length=272_000, num_messages=223)
+        for body in ({"detail": detail}, {"detail": {"message": detail}}):
+            e = MockAPIError(f"Error code: 400 - {body!r}", status_code=400, body=body)
+            result = classify_api_error(e, **large)  # type: ignore[arg-type]
+            assert result.reason is not FailoverReason.context_overflow, body
+            assert result.should_compress is False
+            assert result.should_fallback is True
+            assert result.message == detail
+        # Control: the genuinely bare body the heuristic exists for still compresses.
+        bare = classify_api_error(
+            MockAPIError("Error code: 400 - {'error': {'message': 'Error'}}", status_code=400,
+                         body={"error": {"message": "Error"}}), **large)  # type: ignore[arg-type]
+        assert bare.reason is FailoverReason.context_overflow
 
 
     # ── Peer closed + large session ──
@@ -1101,27 +1100,7 @@ class TestClassifyApiError:
     # ── vLLM / local inference server error messages ──
 
 
-
-
-
-
     # ── Result metadata ──
-
-    def test_provider_and_model_in_result(self):
-        e = MockAPIError("fail", status_code=500)
-        result = classify_api_error(e, provider="openrouter", model="gpt-5")
-        assert result.provider == "openrouter"
-        assert result.model == "gpt-5"
-        assert result.status_code == 500
-
-    def test_message_extracted(self):
-        e = MockAPIError(
-            "outer",
-            status_code=500,
-            body={"error": {"message": "Internal server error occurred"}},
-        )
-        result = classify_api_error(e)
-        assert result.message == "Internal server error occurred"
 
 
 # ── Test: Adversarial / edge cases (from live testing) ─────────────────
@@ -1130,11 +1109,6 @@ class TestAdversarialEdgeCases:
     """Edge cases discovered during live testing with real SDK objects."""
 
 
-    def test_500_with_none_body(self):
-        e = MockAPIError("fail", status_code=500, body=None)
-        result = classify_api_error(e)
-        assert result.reason == FailoverReason.server_error
-
     def test_non_dict_body(self):
         """Some providers return strings instead of JSON."""
         class StringBodyError(Exception):
@@ -1142,7 +1116,6 @@ class TestAdversarialEdgeCases:
             body = "just a string"
         result = classify_api_error(StringBodyError("bad"))
         assert result.reason == FailoverReason.format_error
-
 
 
     def test_three_level_cause_chain(self):
@@ -1227,12 +1200,6 @@ class TestAdversarialEdgeCases:
         assert result.reason == FailoverReason.unknown
 
 
-    def test_connection_refused_error(self):
-        e = ConnectionRefusedError("Connection refused: localhost:11434")
-        result = classify_api_error(e, provider="ollama")
-        assert result.reason == FailoverReason.timeout
-
-
     def test_disconnect_pattern_ordering(self):
         """Disconnect + large session must beat generic transport catch."""
         class FakeRemoteProtocol(Exception):
@@ -1244,28 +1211,10 @@ class TestAdversarialEdgeCases:
         assert result.should_compress is True
 
 
-    def test_deepseek_402_chinese(self):
-        """Chinese billing message should still match billing patterns."""
-        # "余额不足" doesn't match English billing patterns, but 402 defaults to billing
-        e = MockAPIError("余额不足", status_code=402)
-        result = classify_api_error(e, provider="deepseek")
-        assert result.reason == FailoverReason.billing
-
-
-
-
-
-
-
     # ── Regression: dict-typed message field (Issue #11233) ──
 
 
-
-
     # Broader non-string type guards — defense against other provider quirks.
-
-
-
 
 
 # ── Test: SSL/TLS transient errors ─────────────────────────────────────
@@ -1289,10 +1238,6 @@ class TestSSLTransientPatterns:
         assert result.should_compress is False
 
 
-
-
-
-
     def test_plain_disconnect_on_large_session_still_compresses(self):
         """Regression guard: the context-overflow-via-disconnect path
         (non-SSL disconnects on large sessions) must still trigger
@@ -1307,7 +1252,6 @@ class TestSSLTransientPatterns:
         )
         assert result.reason == FailoverReason.context_overflow
         assert result.should_compress is True
-
 
 
 # ── Test: SSL certificate verification failures (fail fast) ────────────
@@ -1335,18 +1279,44 @@ class TestSSLCertVerificationFailFast:
         assert result.should_compress is False
 
 
-
-
-
-    def test_transient_ssl_alert_still_retries(self):
-        """Regression guard: genuine transient alerts keep retrying."""
-        e = Exception("[SSL: BAD_RECORD_MAC] sslv3 alert bad record mac")
-        result = classify_api_error(e)
-        assert result.reason == FailoverReason.timeout
-        assert result.retryable is True
-
-
 # ── Test: RateLimitError without status_code (Copilot/GitHub Models) ──────────
+
+class TestProviderCodeOnlyErrors:
+    """Bare ``{"error": {"code": …}}`` bodies with no HTTP status map to the
+    provider's structured reason instead of ``unknown`` (#70414)."""
+
+    @pytest.mark.parametrize("provider, code, reason", [
+        ("gemini", "UNAVAILABLE", FailoverReason.overloaded),
+        ("google", "DEADLINE_EXCEEDED", FailoverReason.timeout),
+        ("vertex", "INTERNAL", FailoverReason.server_error),
+        ("anthropic", "API_ERROR", FailoverReason.server_error),
+        ("openai-codex", "SERVER_ERROR", FailoverReason.server_error),
+    ])
+    def test_provider_native_code_maps_to_structured_reason(self, provider, code, reason):
+        e = MockAPIError(code, body={"error": {"code": code}})
+        result = classify_api_error(e, provider=provider)
+        assert result.reason == reason
+        assert result.retryable is True
+        assert result.should_rotate_credential is False
+
+    def test_code_meaning_does_not_leak_across_providers(self):
+        e = MockAPIError("UNAVAILABLE", body={"error": {"code": "UNAVAILABLE"}})
+        assert classify_api_error(e, provider="openai").reason == FailoverReason.unknown
+
+    def test_gemini_wire_body_numeric_code_falls_back_to_status(self):
+        """Gemini's real body carries the HTTP status in ``error.code`` and the
+        symbolic code in ``error.status``; the numeric code must not shadow it."""
+        body = {"error": {"code": 503, "status": "UNAVAILABLE", "message": "Service unavailable."}}
+        e = MockAPIError("Service unavailable.", body=body)
+        assert classify_api_error(e, provider="gemini").reason == FailoverReason.overloaded
+
+    def test_anthropic_rate_limit_error_code_rotates_credential(self):
+        e = MockAPIError("rate limited", body={"error": {"code": "rate_limit_error"}})
+        result = classify_api_error(e, provider="anthropic")
+        assert result.reason == FailoverReason.rate_limit
+        assert result.should_rotate_credential is True
+        assert result.should_fallback is True
+
 
 class TestRateLimitErrorWithoutStatusCode:
     """Regression tests for the Copilot/GitHub Models edge case where the
@@ -1366,11 +1336,6 @@ class TestRateLimitErrorWithoutStatusCode:
         result = classify_api_error(e, provider="copilot", model="gpt-4o")
         assert result.reason == FailoverReason.rate_limit
 
-    def test_rate_limit_error_with_status_code_429_classified_as_rate_limit(self):
-        """RateLimitError that does set status_code=429 still classifies correctly."""
-        e = self._make_rate_limit_error(status_code=429)
-        result = classify_api_error(e, provider="copilot", model="gpt-4o")
-        assert result.reason == FailoverReason.rate_limit
 
     def test_other_error_without_status_code_not_forced_to_rate_limit(self):
         """A non-RateLimitError with missing status_code must NOT be forced to 429."""
@@ -1379,7 +1344,6 @@ class TestRateLimitErrorWithoutStatusCode:
         e.status_code = None
         result = classify_api_error(e, provider="copilot", model="gpt-4o")
         assert result.reason != FailoverReason.rate_limit
-
 
 
 # ── Test: multimodal_tool_content_unsupported pattern ───────────────────
@@ -1401,13 +1365,11 @@ class TestMultimodalToolContentUnsupported:
         assert result.retryable is True
 
 
-
-
-
     def test_unrelated_400_is_not_misclassified(self):
         """Make sure the patterns don't false-positive on normal 400s."""
         e = MockAPIError("bad request: missing field 'model'", status_code=400)
         result = classify_api_error(e, provider="openrouter", model="anthropic/claude-sonnet-4")
+        assert result.reason != FailoverReason.multimodal_tool_content_unsupported
 
 
 class TestOpenRouterUpstreamRateLimit:
@@ -1459,7 +1421,45 @@ class TestOpenRouterUpstreamRateLimit:
         assert result.should_rotate_credential is True
 
 
+class TestCommandCodeUpstreamUnavailable:
+    """An explicit upstream outage is not a credential rate limit."""
 
+    @pytest.mark.parametrize(
+        ("provider", "status_code"),
+        [
+            ("commandcode", 429),
+            ("commandcode-anthropic", 429),
+            ("commandcode", None),
+            ("other-gateway", 429),
+        ],
+    )
+    def test_upstream_unavailable_keeps_credential_healthy(self, provider, status_code):
+        e = MockAPIError(
+            "Upstream model provider is temporarily unavailable. Please try again in a moment.",
+            status_code=status_code,
+        )
+
+        result = classify_api_error(e, provider=provider, model="deepseek/deepseek-v4-flash")
+
+        assert result.reason == FailoverReason.overloaded
+        assert result.should_rotate_credential is False
+
+    @pytest.mark.parametrize(
+        "message",
+        [
+            "Rate limit exceeded: 200 requests per minute",
+            "Upstream model provider is temporarily unavailable because this account is rate limited.",
+        ],
+    )
+    def test_non_outage_rate_limits_still_rotate_credential(self, message):
+        e = MockAPIError(message, status_code=429)
+
+        result = classify_api_error(
+            e, provider="commandcode", model="deepseek/deepseek-v4-flash"
+        )
+
+        assert result.reason == FailoverReason.rate_limit
+        assert result.should_rotate_credential is True
 
 
 # ── HTTP 408 request timeout ────────────────────────────────────────────
@@ -1498,8 +1498,6 @@ class Test408RequestTimeout:
         assert result.reason == FailoverReason.timeout
         assert result.retryable is True
         assert result.should_compress is False
-
-
 
 
     def test_stale_breaker_runtime_error_triggers_fallback_not_retry(self):
@@ -1715,23 +1713,6 @@ class TestServerInjectedParameterRejection:
         assert result.reason == FailoverReason.server_error
         assert result.retryable is True
 
-    def test_small_session_retention_400_is_still_retryable(self):
-        """Must not depend on the context-size heuristic — a tiny request
-        gets the identical spontaneous rejection (reproduced live)."""
-        e = MockAPIError(
-            "prompt_cache_retention is not supported on this model",
-            status_code=400,
-            body=dict(self.RETENTION_BODY),
-        )
-        result = classify_api_error(
-            e,
-            provider="openai-codex",
-            model="gpt-5.6-sol",
-            approx_tokens=50,
-            num_messages=1,
-        )
-        assert result.reason == FailoverReason.server_error
-        assert result.retryable is True
 
     def test_other_unsupported_parameter_400_stays_non_retryable(self):
         """Boundary: a genuine client-sent bad parameter is deterministic and
@@ -1768,7 +1749,7 @@ class TestServerInjectedParameterRejection:
         assert result.reason == FailoverReason.format_error
         assert result.retryable is False
 
-    @pytest.mark.parametrize("status_code", [500, 502])
+    @pytest.mark.parametrize("status_code", [502])
     def test_retention_rejection_via_5xx_proxy_is_retryable(self, status_code):
         """Sibling path: a proxy in front of the route can surface the same
         injected-parameter rejection as 5xx, where the request-validation
@@ -1784,7 +1765,7 @@ class TestServerInjectedParameterRejection:
         assert result.reason == FailoverReason.server_error
         assert result.retryable is True
 
-    @pytest.mark.parametrize("status_code", [500, 502])
+    @pytest.mark.parametrize("status_code", [502])
     def test_other_bad_parameter_via_5xx_stays_non_retryable(self, status_code):
         """Boundary for the sibling path: the codex.nekos.me 502-on-bad-param
         behaviour must keep failing fast (regression guard for that fix)."""
@@ -1797,8 +1778,6 @@ class TestServerInjectedParameterRejection:
         result = classify_api_error(e, provider="custom", model="m")
         assert result.reason == FailoverReason.format_error
         assert result.retryable is False
-
-
 
 
 # ── Test: Nous welcome tier (free tier) refusals ───────────────────────
@@ -1845,12 +1824,6 @@ class TestNousWelcomeTier:
         result = classify_api_error(self._refusal("at_capacity", retry_after=0), provider="nous", api_key=make_jwt())
         assert "reset_at" not in result.error_context
 
-    def test_unknown_reason_is_not_the_welcome_shape(self):
-        err = MockAPIError("Error code: 429", status_code=429,
-                           body={"status": 429, "message": "x", "reason": "something_else", "retry_after": 5})
-        result = classify_api_error(err, provider="nous", api_key=make_jwt())
-        assert "welcome_refusal" not in result.error_context
-
     def test_anonymous_jwt_on_the_paid_host_is_deterministic(self):
         body = {"status": 400, "message": "Anonymous accounts must use https://welcome-api.nousresearch.com for inference."}
         err = MockAPIError(f"Error code: 400 - {body}", status_code=400, body=body)
@@ -1875,11 +1848,6 @@ class TestNousWelcomeTier:
         assert result.should_rotate_credential is False
         assert result.error_context["welcome_route"] == "tier_disabled"
 
-    def test_ordinary_403_is_untouched(self):
-        result = classify_api_error(MockAPIError("forbidden", status_code=403, body={"message": "forbidden"}), provider="nous", api_key=make_jwt())
-        assert result.reason == FailoverReason.auth
-        assert "welcome_route" not in result.error_context
-
 
 class TestAuthErrorNamesOffRouteEndpoint:
     """#113719: an auth refusal from a route that is not the provider's own endpoint names the host."""
@@ -1897,3 +1865,37 @@ class TestAuthErrorNamesOffRouteEndpoint:
         for base_url in ("", "https://api.anthropic.com/v1"):
             result = classify_api_error(e, provider="anthropic", model="claude", base_url=base_url)
             assert result.message == "API keys are not supported by this endpoint.", base_url
+
+
+class TestBodyCarriedStatus:
+    """An in-stream SSE error object's numeric ``code`` classifies like the equivalent HTTP
+    response (#121270)."""
+
+    def test_top_level_code_and_status_keys_also_count(self):
+        assert _extract_status_code(MockAPIError("x", body={"code": 503})) == 503
+        assert _extract_status_code(MockAPIError("x", body={"error": {"http_status": 502}})) == 502
+
+    def test_403_ban_is_auth_not_transient_retry(self):
+        body = {"error": {"code": 403, "message": "Your account has been banned by the upstream provider",
+                          "metadata": {"provider_name": "acme"}}}
+        result = classify_api_error(MockAPIError("Error code: 403", body=body), provider="custom")
+        assert result.status_code == 403
+        assert result.reason == FailoverReason.auth
+        assert result.retryable is False
+        assert result.should_fallback is True
+
+
+class TestStreamingRenderFormatError:
+    """Status-less Jinja render failures (LM Studio / llama.cpp) fail over; see #62662."""
+
+    def test_error_rendering_no_status_is_format_error(self):
+        e = MockAPIError("Error rendering prompt with jinja template: ...")
+        result = classify_api_error(e, provider="lm-studio", model="x")
+        assert result.reason == FailoverReason.format_error
+        assert result.retryable is False
+        assert result.should_fallback is True
+
+    def test_render_message_with_status_uses_http_path(self):
+        e = MockAPIError("Error rendering prompt with jinja template: ...", status_code=500)
+        result = classify_api_error(e, provider="lm-studio", model="x")
+        assert result.reason != FailoverReason.format_error

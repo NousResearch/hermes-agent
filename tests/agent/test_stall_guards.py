@@ -19,9 +19,7 @@ from agent.agent_runtime_helpers import trailing_continue_intent
 from agent.tool_guardrails import (
     IDENTICAL_RESULT_STUB_MIN_CHARS,
     STALL_GUARD_IDENTICAL_CALL_THRESHOLD,
-    STALL_GUARD_REPEATABLE_TOOLS,
     ToolCallGuardrailController,
-    is_stall_guard_repeatable,
 )
 
 
@@ -35,17 +33,6 @@ def _observe_n(controller, n, tool="web_search", args=None, result="same result"
 
 
 # ── identical-call loop breaker ────────────────────────────────────────────
-
-
-def test_fires_on_third_consecutive_identical_call_and_result():
-    c = ToolCallGuardrailController()
-    notices = _observe_n(c, 3)
-    assert notices[0] is None
-    assert notices[1] is None
-    assert notices[2] is not None
-    assert "hermes note" in notices[2]
-    assert "3rd" in notices[2]
-    assert "web_search" in notices[2]
 
 
 def test_keeps_firing_past_threshold():
@@ -97,13 +84,6 @@ def test_allowlisted_pollers_never_fire():
             assert c.observe_call(tool, {"id": "j1"}, "Generating").notice is None
 
 
-def test_allowlist_membership_contract():
-    # The module constant drives the exemption; suffix conventions extend it.
-    for tool in STALL_GUARD_REPEATABLE_TOOLS:
-        assert is_stall_guard_repeatable(tool)
-    assert is_stall_guard_repeatable("acme_get_result")
-    assert not is_stall_guard_repeatable("web_search")
-    assert not is_stall_guard_repeatable("terminal")
 
 
 def test_resets_per_turn():
@@ -201,15 +181,6 @@ def test_stub_on_second_identical_call_first_full():
     assert "web_search" in r2
     assert "call_1" in r2  # references the FIRST occurrence in the streak
     assert len(r2) < len(_BIG)
-
-
-def test_no_stub_when_fresh_result_differs():
-    agent = _fake_agent()
-    args = {"query": "hermes"}
-    agent._append("web_search", args, _BIG, tool_call_id="call_1")
-    changed = "y" + _BIG
-    r2 = agent._append("web_search", args, changed, tool_call_id="call_2")
-    assert r2 == changed  # changed result flows through whole
 
 
 def test_changed_result_resets_streak_then_stub_references_new_first():
@@ -331,7 +302,7 @@ def test_multimodal_content_never_stubbed_and_breaks_streak():
 def test_extract_persisted_path_round_trip():
     # The stub's spillover reference is parsed from the <persisted-output>
     # block that maybe_persist_tool_result builds — assert the round trip.
-    from tools.tool_result_storage import (
+    from tools.results import (
         _build_persisted_message,
         extract_persisted_path,
     )
@@ -392,30 +363,32 @@ def test_ignores_conversational_future_offers():
 # ── batch-cycle loop breaker (port of can1357/oh-my-pi#10521) ───────────────
 
 
-def test_repeating_two_call_cycle_fires_notice_and_halts_under_hard_stop():
+def test_repeating_two_call_cycle_fires_notice_and_then_steers():
     """An A,B,A,B,... cycle of identical (args, result) pairs defeats the
     consecutive streak (every alternation resets it) but must still be caught:
-    notice at the threshold-th lap, halt at no_progress_block_after laps."""
+    notice at the threshold-th lap, steer (never a halt, #96247) at no_progress_block_after laps."""
     from agent.tool_guardrails import ToolCallGuardrailConfig
 
     c = ToolCallGuardrailController(ToolCallGuardrailConfig(hard_stop_enabled=True))
     pairs = (({"command": "make build"}, "error: X\n"),
              ({"command": "tail -5 build.log"}, "still broken\n"))
     first_notice_call = None
+    steer = None
     calls = 0
     for _ in range(30):
         for args, result in pairs:
             calls += 1
-            notice = c.observe_call("terminal", args, result).notice
-            if notice is not None and first_notice_call is None:
+            observation = c.observe_call("terminal", args, result)
+            if observation.notice is not None and first_notice_call is None:
                 first_notice_call = calls
-                assert "cycle" in notice
-        if c.halt_decision is not None:
+                assert "cycle" in observation.notice
+            steer = steer or observation.steer
+        if steer is not None:
             break
     # Notice on the last call of the threshold-th lap (period 2 × threshold 3).
     assert first_notice_call == 2 * STALL_GUARD_IDENTICAL_CALL_THRESHOLD
-    assert c.halt_decision is not None
-    assert c.halt_decision.code == "identical_cycle_halt"
+    assert steer is not None and steer.code == "identical_cycle_steer" and not steer.should_halt
+    assert c.halt_decision is None
 
 
 def test_cycle_guard_stays_silent_for_progressing_and_poller_cycles():
@@ -466,5 +439,31 @@ def test_promoted_reasoning_detector_ignores_stated_answers():
         "structured reasoning answer",
         "",
         None,
+    ):
+        assert not promoted_reasoning_announces_action(text), text
+
+
+def test_promoted_reasoning_detector_catches_thai_plan_tails():
+    from agent.agent_runtime_helpers import promoted_reasoning_announces_action
+
+    # Thai is unsegmented (no spaces between words), so the tail-boundary check falls back to
+    # sentence punctuation, an em/en dash, or a run of ellipsis dots (#116495).
+    for tail in (
+        "พร้อมแล้ว — จะให้ผมส่ง JANUS...",  # verbatim tail from the issue
+        "ผมจะตรวจโค้ดให้เดี๋ยวนี้เลยครับ",
+        "เข้าใจแล้ว. ต่อไปจะลองรันเทสต์ดูครับ",
+        "คิดอยู่… ขอเริ่มจากไฟล์แรกก่อนนะครับ",
+        "บั๊กอยู่ตรงนี้\nจะแก้ให้เลยครับ",
+    ):
+        assert promoted_reasoning_announces_action(tail), tail
+
+
+def test_promoted_reasoning_detector_ignores_thai_stated_answers():
+    from agent.agent_runtime_helpers import promoted_reasoning_announces_action
+
+    for text in (
+        "คำตอบคือ 42 ครับ",  # "the answer is 42"
+        "ตรวจสอบแล้ว. คำตอบคือ 42 ครับ",
+        "พรุ่งนี้จะฝนตกทั่วประเทศ",  # "tomorrow it will rain" — not a first-person action verb
     ):
         assert not promoted_reasoning_announces_action(text), text

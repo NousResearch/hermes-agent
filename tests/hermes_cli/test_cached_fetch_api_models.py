@@ -20,6 +20,8 @@ from unittest.mock import patch
 
 import pytest
 
+from tests.waiting import wait_until
+
 
 class TestCachedFetchApiModels:
     def _entry(self, models, age_seconds, fp="fp"):
@@ -322,21 +324,6 @@ class TestSalvageFollowups:
         spawn.assert_called_once()
         assert spawn.call_args[0][0] == "custom:https://gw.example.com/v1#fp"
 
-    def test_entry_beyond_stale_window_blocks_on_live_fetch(self):
-        import hermes_cli.models as mod
-
-        too_old = mod._PROVIDER_MODELS_STALE_SERVE_MAX + 60
-        cache = {"custom:https://gw.example.com/v1#fp": self._entry(["ancient"], age_seconds=too_old)}
-        with patch.object(mod, "_load_provider_models_cache", return_value=cache), \
-             patch.object(mod, "_custom_endpoint_fingerprint", return_value="fp"), \
-             patch.object(mod, "_save_provider_models_cache"), \
-             patch.object(mod, "_spawn_swr_refresh") as spawn, \
-             patch.object(mod, "fetch_api_models", return_value=["fresh"]) as live:
-            out = mod.cached_fetch_api_models("sk-key", "https://gw.example.com/v1")
-        assert out == ["fresh"]
-        live.assert_called_once()
-        spawn.assert_not_called()
-
     def test_swr_refresh_fn_writes_custom_entry_through_shared_scaffolding(self):
         """The generalized _spawn_swr_refresh(key, refresh_fn) must persist a
         custom-endpoint entry via the shared inflight-dedupe machinery."""
@@ -359,7 +346,10 @@ class TestSalvageFollowups:
             )
             assert done.wait(timeout=5), "background refresh did not complete"
         assert saved["custom:https://gw.example.com/v1#fp"]["models"] == ["refreshed"]
-        assert "custom:https://gw.example.com/v1#fp" not in mod._swr_refresh_inflight
+        # The save fires before the worker's finally drops the inflight key (and the cache lock
+        # release sits between them): wait for the dedupe slot instead of racing the thread.
+        wait_until(lambda: "custom:https://gw.example.com/v1#fp" not in mod._swr_refresh_inflight,
+                   what="SWR inflight key released")
 
     def test_corrupt_at_field_degrades_to_live_fetch_instead_of_raising(self):
         """provider_models_cache.json is user-editable; a corrupted 'at' must

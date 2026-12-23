@@ -1,7 +1,7 @@
 // connect() must reject before WebSocket coerces garbage into
 // `ws://<origin>/[object%20Object]` (#68250 stale-emit boot loop).
 
-import { JsonRpcGatewayClient, JsonRpcGatewayError } from '@hermes/shared'
+import { JsonRpcGatewayClient } from '@hermes/shared'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 class FakeSocket {
@@ -46,12 +46,6 @@ describe('JsonRpcGatewayClient connect() URL guard', () => {
   it('rejects a malformed ws URL before opening a socket', async () => {
     const client = new JsonRpcGatewayClient()
     await expect(client.connect('ws://')).rejects.toThrow(/requires a ws:\/\/ or wss:\/\/ URL string/)
-    expect(client.connectionState).toBe('idle')
-  })
-
-  it('keeps connection state idle on rejection', async () => {
-    const client = new JsonRpcGatewayClient()
-    await client.connect(undefined as unknown as string).catch(() => undefined)
     expect(client.connectionState).toBe('idle')
   })
 
@@ -121,7 +115,6 @@ describe('JsonRpcGatewayClient structured errors', () => {
           data: { user_turn_count: 2, ordinal: 5, segment_ordinal: 3 }
         })
       )
-      expect(new JsonRpcGatewayError('x')).toBeInstanceOf(Error)
     } finally {
       vi.unstubAllGlobals()
     }

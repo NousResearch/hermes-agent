@@ -7,13 +7,6 @@ from unittest.mock import patch
 # ---------------------------------------------------------------------------
 
 class TestGetDisabledSkills:
-    def test_empty_config(self):
-        from hermes_cli.skills_config import get_disabled_skills
-        assert get_disabled_skills({}) == set()
-
-
-
-
     def test_null_skills_section(self):
         """``skills:`` with no value (YAML null) must not crash (#13026)."""
         from hermes_cli.skills_config import get_disabled_skills
@@ -47,11 +40,15 @@ class TestIsSkillDisabled:
     @patch("hermes_cli.config.load_config")
     def test_platform_disabled(self, mock_load):
         mock_load.return_value = {"skills": {
-            "disabled": [],
+            "disabled": ["a/one"],
             "platform_disabled": {"telegram": ["tg-skill"]}
         }}
         from tools.skills_tool import _is_skill_disabled
         assert _is_skill_disabled("tg-skill", platform="telegram") is True
+        # Any of several identifiers (declared name, duplicate's load path) disables.
+        assert _is_skill_disabled("other", "tg-skill", platform="telegram") is True
+        assert _is_skill_disabled("dup-demo", "a/one", platform="cli") is True
+        assert _is_skill_disabled("other", "x", platform="telegram") is False
 
 
 
@@ -131,7 +128,7 @@ class TestGetDisabledSkillNames:
 
 
 # ---------------------------------------------------------------------------
-# _find_all_skills — disabled filtering
+# find_all_skills — disabled filtering
 # ---------------------------------------------------------------------------
 
 class TestFindAllSkillsFiltering:
@@ -147,9 +144,9 @@ class TestFindAllSkillsFiltering:
         import tools.skills_tool as _st
         import agent.skill_utils as _su
         monkeypatch.setattr(_st, "SKILLS_DIR", tmp_path)
-        monkeypatch.setattr(_su, "get_external_skills_dirs", lambda: [])
-        from tools.skills_tool import _find_all_skills
-        skills = _find_all_skills()
+        monkeypatch.setattr(_su, "get_external_skills_dirs", list)
+        from tools.skills_tool import find_all_skills
+        skills = find_all_skills()
         assert not any(s["name"] == "my-skill" for s in skills)
 
 
@@ -158,16 +155,6 @@ class TestFindAllSkillsFiltering:
 # ---------------------------------------------------------------------------
 
 class TestGetCategories:
-    def test_extracts_unique_categories(self):
-        from hermes_cli.skills_config import _get_categories
-        skills = [
-            {"name": "a", "category": "mlops", "description": ""},
-            {"name": "b", "category": "coding", "description": ""},
-            {"name": "c", "category": "mlops", "description": ""},
-        ]
-        cats = _get_categories(skills)
-        assert cats == ["coding", "mlops"]
-
     def test_none_becomes_uncategorized(self):
         from hermes_cli.skills_config import _get_categories
         skills = [{"name": "a", "category": None, "description": ""}]

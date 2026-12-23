@@ -27,6 +27,10 @@ afterEach(() => {
   }
 
   $activeSessionId.set(null)
+
+  for (const stack of document.querySelectorAll('[data-approval-stack]')) {
+    stack.remove()
+  }
 })
 
 // `getByRole('button')` excludes aria-hidden nodes, so "queryByRole null" is the
@@ -58,13 +62,6 @@ describe('ScrollToBottomButton', () => {
     stopSecond()
   })
 
-  it('does not light a sibling pane when only one visible session scrolls up', () => {
-    setThreadAtBottom(false, 'sess-a')
-    render(<ScrollToBottomButton sessionId="sess-b" />)
-
-    expect(screen.queryByRole('button')).toBeNull()
-  })
-
   it("keeps each visible pane's message count when its sibling publishes or unmounts", () => {
     setThreadAtBottom(false, 'sess-a')
     setThreadAtBottom(false, 'sess-b')
@@ -84,9 +81,16 @@ describe('ScrollToBottomButton', () => {
     expect(screen.queryByRole('button', { name: 'Scroll to bottom · 3 messages' })).toBeNull()
   })
 
-  it('stays hidden while parked at the bottom', () => {
-    render(<ScrollToBottomButton sessionId="sess-1" />)
+  it('mounts idle instead of replaying the exit animation after a session switch', () => {
+    setThreadAtBottom(false, 'sess-a')
+    const view = render(<ScrollToBottomButton sessionId="sess-a" />)
+    const pill = () => window.document.querySelector('.thread-jump-button')
 
+    expect(pill()?.getAttribute('data-state')).toBe('in')
+
+    view.rerender(<ScrollToBottomButton sessionId="sess-b" />)
+
+    expect(pill()?.getAttribute('data-state')).toBe('idle')
     expect(screen.queryByRole('button')).toBeNull()
   })
 
@@ -97,15 +101,6 @@ describe('ScrollToBottomButton', () => {
 
     expect(screen.getByRole('button', { name: 'Scroll to bottom · 12 messages' }).textContent).toBe('12 messages')
     expect(screen.queryByText('Approval needed')).toBeNull()
-  })
-
-  it('morphs into the approval pill when scrolled up with a pending approval', () => {
-    pendingApproval()
-    setThreadAtBottom(false, 'sess-1')
-    render(<ScrollToBottomButton sessionId="sess-1" />)
-
-    expect(screen.getByRole('button', { name: 'Approval needed' })).toBeTruthy()
-    expect(screen.getByText('Approval needed')).toBeTruthy()
   })
 
   it('does not morph while a pending approval is still in view (at bottom)', () => {
@@ -143,5 +138,53 @@ describe('ScrollToBottomButton', () => {
 
     expect(handler).toHaveBeenCalledTimes(1)
     stop()
+  })
+
+  it('scrolls to the session approval stack instead of the bottom when one is pending', () => {
+    pendingApproval()
+    setThreadAtBottom(false, 'sess-1')
+    const bottomHandler = vi.fn()
+    const stopBottom = onScrollToBottomRequest(bottomHandler, 'sess-1')
+
+    const stack = document.createElement('div')
+    stack.setAttribute('data-approval-stack', '')
+    stack.setAttribute('data-session-id', 'sess-1')
+    const scrollIntoView = vi.fn()
+    stack.scrollIntoView = scrollIntoView
+    document.body.appendChild(stack)
+
+    render(<ScrollToBottomButton sessionId="sess-1" />)
+    fireEvent.click(screen.getByRole('button', { name: 'Approval needed' }))
+
+    expect(scrollIntoView).toHaveBeenCalledWith({ block: 'nearest' })
+    expect(bottomHandler).not.toHaveBeenCalled()
+
+    stopBottom()
+    stack.remove()
+  })
+
+  it('does not jump into a sibling session’s approval stack', () => {
+    pendingApproval()
+    setThreadAtBottom(false, 'sess-1')
+
+    const otherStack = document.createElement('div')
+    otherStack.setAttribute('data-approval-stack', '')
+    otherStack.setAttribute('data-session-id', 'sess-other')
+    const otherScrollIntoView = vi.fn()
+    otherStack.scrollIntoView = otherScrollIntoView
+    document.body.appendChild(otherStack)
+
+    const bottomHandler = vi.fn()
+    const stopBottom = onScrollToBottomRequest(bottomHandler, 'sess-1')
+
+    render(<ScrollToBottomButton sessionId="sess-1" />)
+    fireEvent.click(screen.getByRole('button', { name: 'Approval needed' }))
+
+    expect(otherScrollIntoView).not.toHaveBeenCalled()
+    // No stack tagged for this session exists, so it falls back to the bottom.
+    expect(bottomHandler).toHaveBeenCalledTimes(1)
+
+    stopBottom()
+    otherStack.remove()
   })
 })

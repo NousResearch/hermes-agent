@@ -18,6 +18,7 @@ def _agent(max_tokens: int | None = 2000):
     agent.quiet_mode = True
     agent.log_prefix = ""
     agent._codex_incomplete_retries = 0
+    agent._codex_reasoning_only_streak = 0
     agent._ephemeral_reasoning_off = False
     agent._ephemeral_max_output_tokens = None
     agent._build_assistant_message.side_effect = lambda msg, fr: {
@@ -76,3 +77,20 @@ def test_no_configured_cap_seeds_escalation_from_observed_ceiling():
                               conversation_history=None, api_call_count=1, response=exhausted)
     assert agent._ephemeral_reasoning_off is False
     assert agent._ephemeral_max_output_tokens is None
+
+
+def test_quiet_continuation_leaves_a_log_record_without_content(caplog):
+    """A quiet (gateway/TUI) agent skips ``_vprint``: the continuation's extra request must still be
+    in agent.log, or the turn's prompt_built -> http_send gap has no recorded cause."""
+    agent = _agent()
+    reasoning_only = SimpleNamespace(status="completed", incomplete_details=None, usage=None)
+    with caplog.at_level("INFO", logger="agent.conversation_loop"):
+        assert _run(agent, reasoning_only) is None
+        assert _run(agent, reasoning_only) is None
+    lines = [r.getMessage() for r in caplog.records if "Codex response incomplete" in r.getMessage()]
+    assert lines == [
+        "Codex response incomplete (reasoning_only=True streak=1 incomplete_status=False) — continuing turn (attempt 1)",
+        "Codex response incomplete (reasoning_only=True streak=2 incomplete_status=False) — continuing turn (attempt 2)",
+    ]
+    assert not any("essay" in r.getMessage() for r in caplog.records)
+    agent._vprint.assert_not_called()

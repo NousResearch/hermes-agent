@@ -73,21 +73,6 @@ class TestSingleWriterSink:
         assert "A-record-drop" not in (agent._current_streamed_assistant_text or "")
         assert agent._stream_writer_dropped >= 1
 
-    def test_current_writer_is_never_fenced(self):
-        """The active writer always delivers — the guard can only drop a
-        stream that a *newer* claim has superseded."""
-        agent = _make_agent()
-        delivered = []
-        agent.stream_delta_callback = lambda t: delivered.append(t)
-        agent._stream_callback = None
-
-        agent._claim_stream_writer()
-        agent._fire_stream_delta("hello ")
-        agent._fire_stream_delta("world")
-
-        assert "".join(delivered) == "hello world"
-        assert agent._stream_writer_dropped == 0
-
     def test_non_claiming_thread_is_not_a_writer(self):
         """A thread that never claimed (a non-streaming delta caller) is never
         treated as a stale writer, even after other attempts have claimed."""

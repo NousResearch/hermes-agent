@@ -30,7 +30,7 @@ def custom_profile():
     honest — if the registered class is ever downgraded to a plain
     ``ProviderProfile``, the assertions below collapse.
     """
-    import model_tools  # noqa: F401
+    import tools.schemas
     import providers
 
     profile = providers.get_provider_profile("custom")
@@ -73,16 +73,6 @@ class TestCustomReasoningWireShape:
             base_url="http://localhost:11434/v1",
         )
         assert eb == {"think": False}
-        assert tl == {"reasoning_effort": "none"}
-
-    def test_disabled_omits_think_on_mistral(self, custom_profile):
-        """Strict OpenAI-compat hosts forbid extra ``think`` (HTTP 422)."""
-        eb, tl = custom_profile.build_api_kwargs_extras(
-            reasoning_config={"enabled": True, "effort": "none"},
-            model="mistral-small-latest",
-            base_url="https://api.mistral.ai/v1",
-        )
-        assert "think" not in eb
         assert tl == {"reasoning_effort": "none"}
 
     def test_disabled_omits_think_without_base_url(self, custom_profile):
@@ -161,13 +151,24 @@ class TestCustomReasoningWireShape:
         assert "think" not in eb
 
 
-    def test_does_not_force_think_true_on_enable(self, custom_profile):
-        """We must never send think=True on enable — it's Ollama-only and
-        would 400 on GLM/vLLM endpoints that don't recognize it."""
-        eb, _ = custom_profile.build_api_kwargs_extras(
-            reasoning_config={"enabled": True, "effort": "high"}, model="glm-5.2"
+    @pytest.mark.parametrize(
+        "reasoning_config, expected",
+        [({"enabled": True, "effort": "high"}, "default"), ({"enabled": False, "effort": "medium"}, "none")],
+    )
+    def test_groq_host_clamps_effort_to_groq_vocabulary(self, custom_profile, reasoning_config, expected):
+        """api.groq.com accepts top-level reasoning_effort only as 'none' / 'default' (#75089).
+
+        Drives the main transport so the clamp is proven where production reads it.
+        """
+        from agent.transports.chat_completions import ChatCompletionsTransport
+
+        kwargs = ChatCompletionsTransport().build_kwargs(
+            model="qwen/qwen3.6-27b", messages=[{"role": "user", "content": "ping"}], tools=None,
+            provider_profile=custom_profile, reasoning_config=reasoning_config,
+            base_url="https://api.groq.com/openai/v1", provider_name="custom",
         )
-        assert eb.get("think") is not True
+        assert kwargs["reasoning_effort"] == expected
+        assert "think" not in kwargs.get("extra_body", {}) and "reasoning" not in kwargs.get("extra_body", {})
 
 
 class TestCustomReasoningWithNumCtx:

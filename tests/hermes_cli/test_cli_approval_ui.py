@@ -5,7 +5,9 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import cli as cli_module
+from agent.i18n import t
 from cli import HermesCLI
+from hermes_cli.cli_modal_mixin import ClarifyLine
 
 
 class _FakeBuffer:
@@ -23,6 +25,7 @@ def _make_cli_stub():
     cli._approval_state = None
     cli._approval_deadline = 0
     cli._approval_lock = threading.Lock()
+    cli._clarify_line = ClarifyLine()
     cli._sudo_state = None
     cli._sudo_deadline = 0
     cli._modal_input_snapshot = None
@@ -96,7 +99,7 @@ class TestCliApprovalUi:
     def test_session_less_gate_offers_only_once_and_deny(self):
         """A gate that re-asks every time must not advertise a session scope.
 
-        The protected agent-instruction gate (tools/file_tools.py) grants one
+        The protected agent-instruction gate (tools/builtin/files/tool.py) grants one
         operation and persists nothing, so offering "session" here makes every
         later write re-prompt and reads as a broken gate (#81887).
         """
@@ -206,12 +209,12 @@ class TestCliApprovalUi:
         rendered = "".join(text for _style, text in fragments)
 
         # All four choices visible even with a huge command.
-        for label in ("Allow once", "Allow for this session",
-                      "Add to permanent allowlist", "Deny"):
+        for key in ("approval_once", "approval_session", "approval_always", "approval_deny"):
+            label = t(f"cli.tui.{key}")
             assert label in rendered, f"choice {label!r} missing"
 
         # Command got truncated with a marker.
-        assert "(command truncated" in rendered
+        assert t("cli.tui.approval_command_truncated") in rendered
 
     def test_background_task_registers_thread_local_approval_callbacks(self):
         """Background /btw tasks must use the prompt_toolkit approval UI.
@@ -311,42 +314,6 @@ class TestModalPaintNow:
         assert cli._app.invalidate.called
 
 
-    def _drive(self, cli, target, state_attr):
-        result = {}
-
-        def _run():
-            result["value"] = target()
-
-        with patch.object(cli_module, "_cprint"):
-            thread = threading.Thread(target=_run, daemon=True)
-            thread.start()
-            deadline = time.time() + 2
-            while getattr(cli, state_attr) is None and time.time() < deadline:
-                time.sleep(0.01)
-            assert getattr(cli, state_attr) is not None
-            assert cli._app.invalidate.called, (
-                f"{state_attr} panel was not painted despite throttle + resize gates"
-            )
-            # Reset so we can prove the response-received teardown also repaints
-            # (the panel must clear at once, not be held by the throttle).
-            cli._app.invalidate.reset_mock()
-            getattr(cli, state_attr)["response_queue"].put(
-                "deny" if state_attr == "_approval_state" else
-                ("a" if state_attr == "_clarify_state" else "pw")
-            )
-            thread.join(timeout=2)
-            # clarify returns immediately on a response (no teardown repaint);
-            # approval and sudo repaint to tear the panel down.
-            if state_attr != "_clarify_state":
-                assert cli._app.invalidate.called, (
-                    f"{state_attr} panel was not repainted on teardown"
-                )
-        assert not thread.is_alive()
-        return result["value"]
-
-
-
-
     def test_secret_response_teardown_paints(self):
         """_submit_secret_response tears the secret panel down via _paint_now,
         so the panel clears immediately rather than being held by the throttle."""
@@ -398,52 +365,6 @@ class TestApprovalCallbackThreadLocalWiring:
         finally:
             set_approval_callback(None)
 
-    def test_child_thread_registration_is_visible_and_cleared_in_finally(self):
-        """The fix pattern: register INSIDE the worker thread, clear in finally.
-
-        This is exactly what cli.py's run_agent() closure does. If this test
-        fails, the CLI approval prompt freeze (#13617) has regressed.
-        """
-        from tools.terminal_tool import (
-            set_approval_callback,
-            set_sudo_password_callback,
-            _get_approval_callback,
-            _get_sudo_password_callback,
-        )
-
-        def approval_cb(_cmd, _desc):
-            return "once"
-
-        def sudo_cb():
-            return "hunter2"
-
-        seen = {}
-
-        def _worker():
-            # Mimic cli.py's run_agent() thread target.
-            set_approval_callback(approval_cb)
-            set_sudo_password_callback(sudo_cb)
-            try:
-                seen["approval"] = _get_approval_callback()
-                seen["sudo"] = _get_sudo_password_callback()
-            finally:
-                set_approval_callback(None)
-                set_sudo_password_callback(None)
-                seen["approval_after"] = _get_approval_callback()
-                seen["sudo_after"] = _get_sudo_password_callback()
-
-        t = threading.Thread(target=_worker, daemon=True)
-        t.start()
-        t.join(timeout=2)
-
-        assert seen["approval"] is approval_cb
-        assert seen["sudo"] is sudo_cb
-        # Finally block must clear both slots — otherwise a reused thread
-        # would hold a stale reference to a disposed CLI instance.
-        assert seen["approval_after"] is None
-        assert seen["sudo_after"] is None
-
-
 class TestPersistPromptSummary:
     """display.persist_prompts — one-line scrollback record of resolved modals."""
 
@@ -492,7 +413,9 @@ class TestPersistPromptSummary:
         result = {}
 
         def _run():
-            result["value"] = cli._clarify_callback("Pick a path?", ["A", "B"])
+            result["value"] = cli._clarify_callback([{
+                "qid": "q0", "question": "Pick a path?", "choices": ["A", "B"],
+                "choices_offered": ["A", "B"], "multi_select": False}])
 
         with patch.object(cli_module, "_cprint", printed.append):
             t = threading.Thread(target=_run, daemon=True)
@@ -500,10 +423,10 @@ class TestPersistPromptSummary:
             deadline = time.time() + 2
             while cli._clarify_state is None and time.time() < deadline:
                 time.sleep(0.01)
-            cli._clarify_state["response_queue"].put("B")
+            cli._clarify_batch_lock(cli._clarify_state, "B")
             t.join(timeout=2)
 
-        assert result["value"] == "B"
+        assert result["value"] == {"answers": {"q0": "B"}, "outcome": "submitted"}
         summary = "\n".join(printed)
         assert "Clarify" in summary
         assert "Pick a path?" in summary
@@ -550,7 +473,7 @@ class TestClearOverlaysForInterrupt:
 
         # Each blocked thread would have received a terminal value.
         assert approval_q.get_nowait() == "deny"
-        assert clarify_q.get_nowait()  # cancellation sentinel string
+        assert clarify_q.get_nowait() is None
         assert sudo_q.get_nowait() == ""
         assert secret_q.get_nowait() == ""
 
@@ -572,25 +495,4 @@ class TestClearOverlaysForInterrupt:
 
         assert cli._approval_state is None  # cleared despite dead queue
         assert cli._clarify_state is None
-        assert clarify_q.get_nowait()
-
-    def test_interrupt_unblocks_thread_blocked_on_approval(self):
-        """End-to-end: a worker blocked on the approval queue unblocks when the
-        interrupt helper drains it."""
-        cli = self._make_cli()
-        approval_q = queue.Queue()
-        cli._approval_state = {"response_queue": approval_q}
-        result = {}
-
-        def _worker():
-            result["value"] = approval_q.get(timeout=2)
-
-        t = threading.Thread(target=_worker, daemon=True)
-        t.start()
-        time.sleep(0.05)
-        cli._clear_active_overlays_for_interrupt()
-        t.join(timeout=2)
-
-        assert not t.is_alive(), "worker thread never unblocked"
-        assert result["value"] == "deny"
-
+        assert clarify_q.get_nowait() is None

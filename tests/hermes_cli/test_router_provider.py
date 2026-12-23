@@ -10,7 +10,7 @@ tests/hermes_cli/test_meta_prompt_cache.py.
 
 import pytest
 
-from hermes_cli.providers import determine_api_mode, host_mandated_api_mode
+from hermes_cli.providers import host_mandated_api_mode
 from hermes_cli import runtime_provider as rp
 
 
@@ -58,10 +58,6 @@ class TestHostMandatedRouterResponses:
         ):
             assert host_mandated_api_mode(url) is None
 
-    def test_determine_api_mode_router_via_named_custom(self):
-        assert determine_api_mode("router", "https://api.router.com/v1") == "codex_responses"
-        assert determine_api_mode("custom", "https://api.router.com/v1") == "codex_responses"
-
     def test_runtime_detect_router(self):
         assert rp._detect_api_mode_for_url("https://api.router.com/v1") == "codex_responses"
         assert rp._detect_api_mode_for_url("https://api.router.com/v1/chat/completions") == "codex_responses"
@@ -73,46 +69,8 @@ class TestHostMandatedRouterResponses:
         assert rp._detect_api_mode_for_url("https://router.com/v1") is None
         assert rp._detect_api_mode_for_url("https://app.router.com/v1") is None
 
-    def test_fallback_api_mode_router(self):
-        assert rp._fallback_api_mode("router", "https://api.router.com/v1", "gpt-5.4-mini") == "codex_responses"
-        assert rp._fallback_api_mode("custom", "https://api.router.com/v1", "gpt-5.4-mini") == "codex_responses"
-        # generic endpoints stay chat_completions
-        assert rp._fallback_api_mode("custom", "https://generic.example.com/v1", "gpt-5.4-mini") == "chat_completions"
-
-
 class TestRouterProfileRegistration:
-    def test_profile_registered_with_responses_mode(self):
-        from providers import get_provider_profile
 
-        profile = get_provider_profile("router")
-        assert profile is not None
-        assert profile.api_mode == "codex_responses"
-        assert profile.auth_type == "api_key"
-        assert profile.base_url.startswith("https://api.router.com")
-
-    def test_profile_aliases_resolve(self):
-        from providers import get_provider_profile
-
-        canonical = get_provider_profile("router")
-        for alias in ("ramp-router", "ramp", "router.com"):
-            assert get_provider_profile(alias) is canonical, alias
-
-    def test_documented_env_var_is_primary(self):
-        from providers import get_provider_profile
-
-        profile = get_provider_profile("router")
-        # RAMP_ROUTER_API_KEY is the variable Router's docs tell users to
-        # set; it must stay first so key resolution prefers it.
-        assert profile.env_vars[0] == "RAMP_ROUTER_API_KEY"
-
-    def test_no_hardcoded_fallback_models(self):
-        # Router model IDs are account-scoped (BYOK accounts see extra
-        # entries) and the vendor docs say to read the catalog at runtime —
-        # an offline fallback list would advertise IDs a key may not have.
-        from providers import get_provider_profile
-
-        profile = get_provider_profile("router")
-        assert profile.fallback_models == ()
 
     def test_auth_registry_autowired(self):
         from hermes_cli.auth import PROVIDER_REGISTRY

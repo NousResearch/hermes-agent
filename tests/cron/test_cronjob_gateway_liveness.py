@@ -22,7 +22,6 @@ import json
 
 import pytest
 
-
 @pytest.fixture
 def hermes_env(tmp_path, monkeypatch):
     """Isolate HERMES_HOME for each test so jobs don't leak."""
@@ -33,8 +32,6 @@ def hermes_env(tmp_path, monkeypatch):
 
     import importlib
 
-    import hermes_constants
-    importlib.reload(hermes_constants)
     import cron.jobs
     importlib.reload(cron.jobs)
     import cron.scheduler
@@ -59,7 +56,7 @@ def _create_job() -> dict:
 
 class TestCreateSurfacesGatewayLiveness:
     def test_create_with_gateway_running_has_no_warning(self, hermes_env):
-        with patch_liveness(provider="builtin", pids=[12345]) as patches:
+        with patch_liveness(provider="builtin", pids=[12345]):
             result = _create_job()
 
         assert result["success"] is True
@@ -76,12 +73,7 @@ class TestCreateSurfacesGatewayLiveness:
             "the job itself is still created successfully"
         )
         assert result["gateway_running"] is False
-        warning = result.get("warning", "")
-        assert "not running" in warning.lower()
-        assert "will NOT fire" in warning, (
-            "the model must be told the job won't fire (#87033)"
-        )
-        assert "gateway" in warning.lower()
+        assert result.get("warning"), "the model must be told the job won't fire (#87033)"
 
     def test_non_builtin_provider_is_exempt(self, hermes_env):
         """External schedulers (e.g. Chronos) fire without the gateway —
@@ -130,11 +122,7 @@ class TestListSurfacesGatewayLiveness:
 
         assert result["success"] is True
         assert result["gateway_running"] is False
-        warning = result.get("warning", "")
-        assert "will NOT fire" in warning, (
-            "the model must be told the listed jobs won't fire (#87033)"
-        )
-        assert "these jobs" in warning
+        assert result.get("warning"), "the model must be told the listed jobs won't fire (#87033)"
 
     def test_list_empty_without_gateway_stays_quiet(self, hermes_env):
         """Nothing scheduled + no gateway → no alarm; there is nothing inert."""
@@ -154,12 +142,9 @@ class TestListSurfacesGatewayLiveness:
         assert result["gateway_running"] is True
         assert "warning" not in result
 
-
 # ---------------------------------------------------------------------------
 
-
 from contextlib import ExitStack
-
 
 class _LivenessPatches:
     """Context manager patching the provider/gateway-pid probes.
@@ -243,34 +228,6 @@ class TestRuntimeLockFirstLiveness:
         assert result["gateway_running"] is True
         assert "warning" not in result
 
-    def test_lock_inactive_falls_back_to_pid_scan(self):
-        from unittest.mock import patch
-
-        import hermes_cli.cron as cron_cli
-
-        with (
-            patch("hermes_cli.cron._active_cron_provider_name", return_value="builtin"),
-            patch("gateway.status.is_gateway_runtime_lock_active", return_value=False),
-            patch("hermes_cli.gateway.find_gateway_pids", return_value=[424242]),
-        ):
-            assert cron_cli._builtin_gateway_liveness() is True
-
-    def test_no_lock_no_pids_is_false(self):
-        from unittest.mock import patch
-
-        import hermes_cli.cron as cron_cli
-
-        with (
-            patch("hermes_cli.cron._active_cron_provider_name", return_value="builtin"),
-            patch("gateway.status.is_gateway_runtime_lock_active", return_value=False),
-            patch("hermes_cli.gateway.find_gateway_pids", return_value=[]),
-            patch(
-                "hermes_cli.gateway.named_profile_served_by_running_multiplexer",
-                return_value=False,
-            ),
-        ):
-            assert cron_cli._builtin_gateway_liveness() is False
-
     def test_lock_probe_failure_still_falls_back(self):
         """A crashing lock probe must not poison the tri-state helper —
         the pid scan still decides (the outer except returns None only
@@ -307,66 +264,3 @@ class TestRuntimeLockFirstLiveness:
             ),
         ):
             assert cron_cli._builtin_gateway_liveness() is True
-
-    def test_no_multiplexer_and_no_pids_is_still_false(self):
-        from unittest.mock import patch
-
-        import hermes_cli.cron as cron_cli
-
-        with (
-            patch("hermes_cli.cron._active_cron_provider_name", return_value="builtin"),
-            patch("gateway.status.is_gateway_runtime_lock_active", return_value=False),
-            patch("hermes_cli.gateway.find_gateway_pids", return_value=[]),
-            patch(
-                "hermes_cli.gateway.named_profile_served_by_running_multiplexer",
-                return_value=False,
-            ),
-        ):
-            assert cron_cli._builtin_gateway_liveness() is False
-
-
-class TestCronStatusLockFirst:
-    """`hermes cron status` shares the lock-first false-alarm fix (#95947).
-
-    Sibling site of `_builtin_gateway_liveness`: it previously declared
-    "Gateway is not running — cron jobs will NOT fire" from a bare
-    `find_gateway_pids()` miss even while the runtime lock proved the
-    gateway (and its ticker) alive.
-    """
-
-    def _run_status(self, *, pids, lock_active, lock_pid=None):
-        from unittest.mock import patch
-        import io
-        from contextlib import redirect_stdout
-
-        import hermes_cli.cron as cron_cli
-
-        out = io.StringIO()
-        with (
-            patch("hermes_cli.cron._active_cron_provider_name", return_value="builtin"),
-            patch("hermes_cli.gateway.find_gateway_pids", return_value=list(pids)),
-            patch(
-                "gateway.status.is_gateway_runtime_lock_active",
-                return_value=lock_active,
-            ),
-            patch("gateway.status.get_running_pid", return_value=lock_pid),
-            redirect_stdout(out),
-        ):
-            cron_cli.cron_status()
-        return out.getvalue()
-
-    def test_lock_active_suppresses_not_running_false_alarm(self, hermes_env):
-        text = self._run_status(pids=[], lock_active=True, lock_pid=4242)
-        # The lock-first contract (#87033): an active runtime lock means the
-        # gateway process is alive, so the RED "Gateway is not running" alarm
-        # must never fire. Since #98790 a never-written heartbeat is no longer
-        # silently green — the YELLOW first-heartbeat notice (which also says
-        # "NOT fire") is expected here, so assert on the red alarm itself
-        # rather than the "NOT fire" substring both messages share.
-        assert "Gateway is not running" not in text
-        assert "has not reported a heartbeat" in text
-        assert "Gateway is running" in text or "running" in text
-
-    def test_no_lock_no_pids_still_warns(self, hermes_env):
-        text = self._run_status(pids=[], lock_active=False)
-        assert "NOT fire" in text

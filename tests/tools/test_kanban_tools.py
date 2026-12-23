@@ -679,6 +679,76 @@ def test_heartbeat_extends_claim_expires(worker_env):
     )
 
 
+def test_stale_attempt_heartbeat_does_not_extend_successor_claim(monkeypatch, tmp_path):
+    """A stale attempt's heartbeat must not extend the successor's claim when
+    both share the same dispatcher claim_lock."""
+    from pathlib import Path as _Path
+    from hermes_cli import kanban_db as kb
+    from hermes_cli import kanban_db_connect as kbc
+    from tools import kanban_tools as kt
+
+    home = tmp_path / ".hermes"
+    home.mkdir()
+    kanban_home = tmp_path / "kanban-home"
+    kanban_home.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.setenv("HERMES_KANBAN_HOME", str(kanban_home))
+    monkeypatch.setattr(_Path, "home", lambda: tmp_path)
+    monkeypatch.delenv("HERMES_SESSION_ID", raising=False)
+    kb._INITIALIZED_PATHS.clear()
+    kb.init_db()
+
+    with kbc.connect_closing() as conn:
+        tid = kb.create_task(conn, title="stale heartbeat", assignee="test-worker")
+        old = kb.claim_task(conn, tid)
+        assert old is not None and old.current_run_id is not None
+        assert kb.reclaim_task(conn, tid, reason="retry", signal_fn=lambda *_args: None) is True
+        new = kb.claim_task(conn, tid)
+        assert new is not None and new.current_run_id is not None
+        assert new.claim_lock == old.claim_lock
+        assert new.claim_expires is not None
+
+        rewound = new.claim_expires - 60
+        with kb.write_txn(conn):
+            conn.execute("UPDATE tasks SET claim_expires = ? WHERE id = ?", (rewound, tid))
+            conn.execute(
+                "UPDATE task_runs SET claim_expires = ? WHERE id = ?",
+                (rewound, new.current_run_id),
+            )
+
+        def expires():
+            task_exp = conn.execute(
+                "SELECT claim_expires FROM tasks WHERE id = ?", (tid,)
+            ).fetchone()["claim_expires"]
+            run_exp = conn.execute(
+                "SELECT claim_expires FROM task_runs WHERE id = ?",
+                (new.current_run_id,),
+            ).fetchone()["claim_expires"]
+            return task_exp, run_exp
+
+        assert expires() == (rewound, rewound)
+
+        monkeypatch.setenv("HERMES_KANBAN_TASK", tid)
+        monkeypatch.setenv("HERMES_KANBAN_RUN_ID", str(old.current_run_id))
+        monkeypatch.setenv("HERMES_KANBAN_CLAIM_LOCK", old.claim_lock)
+
+        out = kt._handle_heartbeat({})
+        payload = json.loads(out)
+        assert payload.get("ok") is not True and "error" in payload, payload
+        assert expires() == (rewound, rewound)
+
+        monkeypatch.setattr(kt, "_auto_heartbeat_last_attempt", 0.0)
+        assert kt.heartbeat_current_worker_from_env() is False
+        assert expires() == (rewound, rewound)
+
+        monkeypatch.setenv("HERMES_KANBAN_RUN_ID", str(new.current_run_id))
+        out = kt._handle_heartbeat({})
+        assert json.loads(out).get("ok") is True, out
+        task_exp, run_exp = expires()
+        assert task_exp > rewound and run_exp > rewound
+        assert task_exp == run_exp
+
+
 def _expire_claim(conn, tid):
     conn.execute("UPDATE tasks SET claim_expires = 1 WHERE id = ?", (tid,))
     conn.commit()

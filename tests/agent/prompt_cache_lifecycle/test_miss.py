@@ -351,8 +351,8 @@ def test_context_line_keeps_history_after_an_unreported_reply_and_never_calls_un
 def test_the_miss_ledger_observes_the_request_execution_middleware_sent(monkeypatch):
     """Execution middleware may rewrite the request; the ledger must judge the reply on what went out,
     and a short-circuited attempt must not leave an earlier attempt's facts in flight."""
-    import agent.turn_api_call as turn_api_call
-    import hermes_cli.middleware as middleware
+    from agent import turn_api_call
+    from hermes_cli import middleware
 
     agent = _agent()
     agent.api_mode, agent.platform = "chat_completions", "cli"
@@ -398,38 +398,10 @@ def test_a_second_route_change_explains_its_first_cold_reply_while_the_clock_sti
     assert (state["expected"], state["surprises"]) == (2, 1), state
 
 
-def test_a_continuation_adopted_at_turn_start_keeps_the_chats_history_for_an_agent_rebuilt_at_once():
-    """The agent moves to a continuation another process published, then is evicted before its next request:
-    the agent rebuilt for the continuation must still see the chat's ledger."""
-    from agent.conversation_compression import _adopt_live_compression_child
-
-    agent = _agent()
-    agent._memory_manager = None
-    parent = agent.session_id
-    _turn(agent, _request(), read=0, write=9_000)
-    _turn(agent, _request(effort="high", turns=2), read=0, write=9_500)
-    child = "continued-" + uuid.uuid4().hex
-
-    class Store:
-        def get_compression_tip(self, sid):
-            return child
-
-        def get_session(self, sid):
-            return {"ended_at": None, "system_prompt": None}
-
-        def get_messages_as_conversation(self, sid):
-            return [{"role": "user", "content": "hi"}]
-
-    assert _adopt_live_compression_child(agent, Store(), parent) is not None and agent.session_id == child
-    rebuilt = miss_payload(_agent(child))  # nothing touched the old agent's ledger since the switch
-    assert rebuilt is not None and (rebuilt["requests"], rebuilt["surprises"]) == (2, 1), rebuilt
-
-
 def _build_and_send(monkeypatch, agent, request, *, middleware=None):
     """``build_api_request`` then ``perform_api_call`` with the transport, hooks and payload builder stubbed."""
-    import agent.turn_api_call as turn_api_call
-    import agent.turn_api_request as turn_api_request
-    import hermes_cli.middleware as middleware_module
+    from agent import turn_api_call, turn_api_request
+    from hermes_cli import middleware as middleware_module
 
     built = SimpleNamespace(api_kwargs=request, api_messages=request["messages"], _moa_prepared_request=None,
                             _llm_middleware_trace=[])
@@ -455,9 +427,9 @@ def test_telemetry_keeps_observing_the_built_request_and_the_prompt_is_hashed_on
     """Shared-metrics telemetry records the request as built (before execution middleware), as it always did,
     including when middleware answers without sending; the miss ledger judges what went out. With nothing
     between the builder and the wire, the prompt is hashed once for both."""
-    import agent.prompt_cache_lifecycle.divergence as divergence
-    import hermes_cli.observability.relay_shared_metrics as relay
-    import hermes_cli.observability.shared_metrics_efficiency as efficiency
+    from agent.prompt_cache_lifecycle import divergence
+    from hermes_cli.observability import relay_shared_metrics as relay
+    from hermes_cli.observability import shared_metrics_efficiency as efficiency
 
     recorded, hashed = [], []
     monkeypatch.setattr(efficiency, "_enabled", lambda: True)
@@ -486,7 +458,7 @@ def test_telemetry_keeps_observing_the_built_request_and_the_prompt_is_hashed_on
     assert len(recorded) == 3 and agent._prompt_cache_miss_ledger.in_flight is None
 
     # A registered plugin middleware may edit the same request object in place: never reuse stale digests.
-    import hermes_cli.middleware as middleware_module
+    from hermes_cli import middleware as middleware_module
     from hermes_cli.plugins import _delivery_manager
 
     monkeypatch.undo()

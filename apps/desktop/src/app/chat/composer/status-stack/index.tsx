@@ -29,7 +29,8 @@ import {
 import { $freeTierRoute, $freeTierStatus, freeTierStripPending } from '@/store/free-tier'
 import { $interfaceMode, shownInMode, type Tiered } from '@/store/interface-mode'
 import { $previewStatusBySession, dismissPreviewArtifact } from '@/store/preview-status'
-import { $sessionControlBySession, refreshSessionControl, visibleControlError } from '@/store/session-control'
+import { $gatewayState } from '@/store/session'
+import { $sessionControlBySession, hasFreshSessionControl, refreshSessionControl, visibleControlError } from '@/store/session-control'
 import { $sessionSubagentSummaryById } from '@/store/session-subagent-summary'
 import { usePortalShell } from '@/store/shell-variant'
 import { $retainedTodosBySession } from '@/store/todos'
@@ -192,9 +193,19 @@ export function ComposerStatusStack({ onSubmit, queue, sessionId }: ComposerStat
   useBackgroundProcessSync(sessionId, hasRunningBackground, storedSessionId)
 
   useEffect(() => {
-    if (actionSessionId) {
+    if (!actionSessionId) {
+      return
+    }
+
+    if (!hasFreshSessionControl(actionSessionId)) {
       void refreshSessionControl(actionSessionId)
     }
+
+    return $gatewayState.listen((state, oldState) => {
+      if (state === 'open' && oldState !== 'open') {
+        void refreshSessionControl(actionSessionId, { background: true })
+      }
+    })
   }, [actionSessionId])
 
   // Drop localhost previews once no dev server is left running — that's what made

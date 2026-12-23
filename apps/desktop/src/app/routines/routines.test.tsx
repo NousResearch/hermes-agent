@@ -304,6 +304,14 @@ describe('the Routines page', () => {
     expect(heading().textContent).toContain(en.cron.title)
   })
 
+  it.each([true, false])('only suggests a stopped local ticker for local overdue jobs (external: %s)', external => {
+    setCronJobs([{ ...brief, external_scheduler: external, next_run_at: '2020-01-01T07:00:00Z' }])
+    renderPage()
+    fireEvent.click(screen.getByRole('button', { name: /Daily brief/ }))
+    expect(screen.queryAllByText(copy.banner.overdueHint)).toHaveLength(external ? 0 : 1)
+    expect(screen.queryAllByText(copy.externalSchedulerHint)).toHaveLength(external ? 1 : 0)
+  })
+
   it('groups a routine configured for an external scheduler apart, with no warning, and explains it in detail', () => {
     setCronJobs([review, { ...brief, external_scheduler: true }])
     renderPage()

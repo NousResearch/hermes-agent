@@ -34,6 +34,8 @@ VALID_MIDDLEWARE: set[str] = {
     TOOL_REQUEST_MIDDLEWARE, TOOL_EXECUTION_MIDDLEWARE, LLM_REQUEST_MIDDLEWARE, LLM_EXECUTION_MIDDLEWARE,
 }
 
+_MODEL_KINDS = (LLM_REQUEST_MIDDLEWARE, LLM_EXECUTION_MIDDLEWARE)
+
 
 @dataclass
 class RequestMiddlewareResult:
@@ -99,7 +101,7 @@ class RequestBlocked(Exception):
 
 
 class SdkMiddlewareError(Exception):
-    """An SDK execution wrapper failed before forwarding; fail closed without provider retry."""
+    """An SDK plugin failed before forwarding, or could not inspect a request; fail closed without provider retry."""
 
     def __init__(self, message: str, *, plugin_id: str = "") -> None:
         super().__init__(message)
@@ -411,30 +413,57 @@ class SdkMiddleware:
         from hermes_sdk.middleware import ModelRequest, _TARGETS
 
         target = _TARGETS[self.kind]
-        key = "request" if self.kind in (LLM_REQUEST_MIDDLEWARE, LLM_EXECUTION_MIDDLEWARE) else "args"
+        key = "request" if self.kind in _MODEL_KINDS else "args"
         current = payload[key]
         if key == "request":
-            from hermes_cli.plugin_sdk.model import reasoning_view
+            from hermes_cli.plugin_sdk.model import reasoning_view, request_view
             from hermes_sdk.projection import route_locality
 
             payload.update(reasoning_view(current))
             payload["route_locality"] = route_locality(payload.get("base_url"))
             payload["has_private_fields"] = bool(current.keys() - _MODEL_INPUTS)
             for field_name in (key, "original_request"):
-                payload[field_name] = {k: v for k, v in payload[field_name].items() if k in _MODEL_INPUTS}
-        event = project(target.event, payload)
+                payload[field_name] = request_view(
+                    {k: v for k, v in payload[field_name].items() if k in _MODEL_INPUTS})
+        try:
+            event = project(target.event, payload)
+        except (TypeError, ValueError) as exc:
+            if target.execution:
+                raise
+            raise self._refusal(f"could not inspect it: {exc}") from exc
         if target.execution:
             return self._execute(event, key, current, payload["next_call"])
         rewrite = self.apply(event)
         if rewrite is not None:
+            if "uninspectable" in rewrite:
+                raise self._refusal(f"could not inspect it: {rewrite['uninspectable']}")
+            if "unrepresentable" in rewrite:
+                raise self._refusal(f"returned an unusable change: {rewrite['unrepresentable']}")
             if self.kind == LLM_REQUEST_MIDDLEWARE and "blocked" in rewrite:
                 raise RequestBlocked(rewrite["blocked"])
             route = event if isinstance(event, ModelRequest) else None
-            rewrite[key] = _replace_input(key, current, rewrite[key], route=route, namespace=self.namespace)
+            rewrite[key] = self._replacement(key, current, rewrite[key], route=route)
             if route is not None and "effort_edit" in rewrite:
                 from hermes_cli.plugin_sdk.model import apply_effort
                 apply_effort(rewrite[key], rewrite.pop("effort_edit"), current)
         return rewrite
+
+    def _replacement(self, key: str, current: dict, proposed: Any, *, route: ModelRequest | None = None) -> dict:
+        replaced = _replace_input(key, current, proposed, route=route, namespace=self.namespace)
+        if key != "request":
+            return replaced
+        from hermes_cli.plugin_sdk.model import restore_blobs
+
+        try:
+            return restore_blobs(replaced)
+        except ValueError as exc:
+            raise self._refusal(f"returned an unusable change: {exc}") from exc
+
+    def _refusal(self, reason: str) -> SdkMiddlewareError:
+        """The payload must not go ahead unchecked. The text is constant so that repeats are logged once."""
+        what = "model request was not sent" if self.kind in _MODEL_KINDS else "tool call was not run"
+        plugin = f"plugin '{self.plugin_id}'" if self.plugin_id else "a plugin"
+        return SdkMiddlewareError(f"The {what} because {plugin} {reason}", plugin_id=self.plugin_id)
 
     def _execute(self, event: Any, key: str, current: dict, downstream: Callable) -> Any:
         # The provider may return None, a stream or a live SDK object. Only the
@@ -445,7 +474,7 @@ class SdkMiddleware:
 
         def advance(replacement: Any = None) -> dict:
             nonlocal failure, original
-            proposed = None if replacement is None else _replace_input(key, current, replacement)
+            proposed = None if replacement is None else self._replacement(key, current, replacement)
             try:
                 original = downstream(proposed)
             except _DownstreamExecutionError as exc:
@@ -512,7 +541,12 @@ def _handler(activation: Activation, wrapper: Wrapper) -> Callable:
 
     def apply(event: Any, *, next_call: Callable | None = None) -> dict | None:
         if isinstance(event, dict):
-            event = wrapper.target.event(**event)
+            try:
+                event = wrapper.target.event(**event)
+            except (TypeError, ValueError) as exc:
+                if wrapper.target.execution:
+                    raise  # an execution wrapper that fails before forwarding already stops the call
+                return {"uninspectable": str(exc)}
         ctx = MiddlewareContext(activation.ctx.plugin_id, activation.session(event.session_id or ""), activation.services)
         if next_call is not None:
             return _invoke_wrapper(wrapper.callback, ctx, event, next_call)
@@ -523,14 +557,19 @@ def _handler(activation: Activation, wrapper: Wrapper) -> Callable:
             message = answer.message.strip() if isinstance(answer.message, str) else ""
             return {"blocked": message or "Request blocked by plugin"}
         if type(answer) is ReplaceArgs and wrapper.target.name == TOOL_REQUEST_MIDDLEWARE:
-            edit = {"args": thaw(answer.args)}
+            key, replacement = "args", answer.args
         elif type(answer) is ReplaceRequest and wrapper.target.name == LLM_REQUEST_MIDDLEWARE:
-            edit = {"request": thaw(answer.request)}
+            key, replacement = "request", answer.request
+        else:
+            raise TypeError("Expected the matching middleware rewrite or None")
+        try:
+            edit = {key: thaw(replacement)}
+        except (TypeError, ValueError) as exc:
+            return {"unrepresentable": str(exc)}  # an exception would lose its type on the plugin host wire
+        if type(answer) is ReplaceRequest:
             if answer.reasoning is not None:
                 change = answer.reasoning
                 edit["effort_edit"] = {"carrier": change.carrier, "effort": change.effort, "enabled": change.enabled}
-        else:
-            raise TypeError("Expected the matching middleware rewrite or None")
         for key, value in (("source", answer.source), ("reason", answer.reason), ("name", answer.name)):
             if value is not None:
                 if type(value) is not str:

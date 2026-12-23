@@ -31,7 +31,8 @@ Lanes:
 * ``frontend``    — TS typecheck matrix + desktop build, and the WhatsApp
   bridge's ``node --test`` suites.
 * ``site``        — docs app (Next.js server build) + generated skill docs and the plugin SDK
-  reference, including the core files it renders (``_SDK_DOC_SOURCES``).
+  reference, including the core files it renders (``_SDK_DOC_SOURCES``), and the published
+  revoked skills list.
 * ``scan``        — supply-chain scan (Python files, .pth, setup hooks).
 * ``deps``        — pyproject.toml dependency bounds check.
 * ``uv_lock``     — ``PM lock check``. Re-resolves the whole graph against
@@ -148,11 +149,13 @@ _DOCKER_META = ("docker/", ".hadolint.yaml", "Dockerfile", ".dockerignore") # do
 _DOCKER_LINT = "scripts/ci/lint_docker.sh"
 _NIX_PATHS = ("nix/",) # nix files
 _NIX_FILES = {"flake.nix", "flake.lock"} # base nix files
-_SITE = ("apps/docs/", "website/", "skills/", "optional-skills/", "hermes_sdk/")
+# The revoked skills list is published as a docs feed: only the site lane runs the feed validation the deploy runs.
+_SITE = ("apps/docs/", "website/", "skills/", "optional-skills/", "hermes_sdk/", "hermes_cli/data/revoked-skills.json")
 # Sources outside hermes_sdk/ that apps/docs/scripts/generate-sdk-docs.py renders into the SDK
 # reference: the module list, and the files defining the classes and types the SDK re-exports.
 # The site lane is the only one that checks the generated pages for drift.
 _SDK_DOC_SOURCES = frozenset({
+    "agent/bounded_response.py",
     "agent/browser_page_backend.py",
     "agent/browser_provider.py",
     "agent/context_engine/__init__.py",
@@ -160,13 +163,22 @@ _SDK_DOC_SOURCES = frozenset({
     "agent/context_references.py",
     "agent/credential_pool/logins.py",
     "agent/delegation_provider.py",
+    "agent/fast_mode.py",
+    "agent/gemini_model_family.py",
+    "agent/gemini_urls.py",
     "agent/image_gen_provider.py",
     "agent/memory_provider.py",
+    "agent/output_budget_timeout.py",
+    "agent/prompt_cache_scope.py",
     "agent/provider_base.py",
+    "agent/reasoning_effort.py",
+    "agent/retry_utils.py",
+    "agent/secret_scope.py",
     "agent/secret_sources/base.py",
     "agent/terminal_env_provider.py",
     "agent/transcription_provider.py",
     "agent/tts_provider.py",
+    "agent/usage_pricing.py",
     "agent/video_gen_provider.py",
     "agent/web_search_provider.py",
     "cron/blueprint_catalog.py",
@@ -175,13 +187,22 @@ _SDK_DOC_SOURCES = frozenset({
     "gateway/platforms/base.py",
     "gateway/platforms/plugin.py",
     "gateway/platforms/session_model.py",
+    "hermes_cli/auth.py",
+    "hermes_cli/auth_constants.py",
+    "hermes_cli/auth_device_flow.py",
+    "hermes_cli/auth_oauth_pkce_plugin.py",
     "hermes_cli/data/plugin_api.json",
     "hermes_cli/plugin_events.py",
     "hermes_cli/plugin_media.py",
     "hermes_cli/plugins_idle_tasks.py",
+    "hermes_constants.py",
+    "hermes_dir_acl.py",
     "providers/base.py",
     "providers/model.py",
     "tools/computer_use/backend.py",
+    "tools/environments/base.py",
+    "tools/environments/path_utils.py",
+    "tools/schema_sanitizer.py",
 })
 # CI configuration outside .github/: workflows run their commands as just recipes
 # through this wrapper, so a change here can break any lane, as a workflow edit can.

@@ -84,6 +84,15 @@ class SessionEvents:
                 progress['omitted'] = progress.get('omitted', 0) + 1
         progress['at'] = now
 
+    def turn_wire_id(self, generation):
+        """The wire id of ``generation``'s turn (``None`` when it is not the minted one).
+
+        ``SessionAuthority._stamp_claim`` publishes ``message.start`` with it, so a reader inside
+        the claim (``TurnContext.wire_turn_id``) shares the identity the start frame announced."""
+        with self.lock:
+            segments = self.turn_segments
+            return segments[1].turn_id if segments is not None and segments[0] == generation else None
+
     def progress_for(self, generation):
         """``{"tool", "progress_at"}`` for *generation*'s execution: the newest open tool call
         (absent between tools) and its last frame time; ``{}`` before its first frame."""

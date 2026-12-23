@@ -259,8 +259,8 @@ while the review ran stays pending for the next one.
 ### Oversized prefetch results
 
 External `prefetch()` results are returned in full by default, preserving the
-provider's relevance-ranked recall, up to a safety ceiling of 10×
-`hooks.output_spill.max_chars` (at least 100,000 characters) above which they
+provider's relevance-ranked recall, up to a safety ceiling of 100,000 characters
+(or 10× `hooks.output_spill.max_chars` when that is set and more) above which they
 still spill. Keep your own recall budget well under that. To opt into spilling oversized results for
 the active agent, set:
 
@@ -269,8 +269,8 @@ memory:
   prefetch_spill_enabled: true  # default: false
 ```
 
-When enabled, results above the shared `hooks.output_spill.max_chars` threshold
-(default `10,000` characters) are written to a private spill file and replaced
+When enabled, results above `10,000` characters (or above
+`hooks.output_spill.max_chars` when it is set) are written to a private spill file and replaced
 with the configured head/tail preview plus its path. The default preview keeps
 only the first and last `500` characters; the model must read the file to recover
 the middle. Results at or below the threshold remain unchanged.

@@ -5,6 +5,7 @@ import {
   assistantTextPart,
   type ChatMessage,
   chatMessageText,
+  isTurnPrompt,
   mergeFinalAssistantText,
   renderMediaTags
 } from '@/lib/chat-messages'
@@ -30,7 +31,7 @@ export function extendInterruptedReply(messages: ChatMessage[], rawText: string,
     return messages
   }
 
-  const lastUserIndex = messages.findLastIndex(message => message.role === 'user')
+  const lastUserIndex = messages.findLastIndex(isTurnPrompt)
 
   const turn = messages.filter(
     (message, index) => index > lastUserIndex && message.role === 'assistant' && !message.hidden
@@ -136,7 +137,7 @@ export function bindStoppedTurnReceipt(
   }
 
   const bound = dropStoredCopiesOfTheTurn(bindReceiptUserRows(messages, receipt), receipt)
-  const lastUserIndex = bound.findLastIndex(message => message.role === 'user')
+  const lastUserIndex = bound.findLastIndex(isTurnPrompt)
   const target = bound.findLastIndex(message => message.role === 'assistant' && !message.hidden)
 
   if (target < 0 || target < lastUserIndex || bound[target].persistedTurn) {

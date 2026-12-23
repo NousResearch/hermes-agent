@@ -622,20 +622,20 @@ def _dispatch_skill(rid, params, session, name, arg):
     try:
         sc = _tools_mod("agent.skill_commands")
         cmds = sc.get_interactive_skill_commands()
+        if key not in cmds:
+            notice = sc.revoked_command_notice(name)
+            return _err(rid, 5031, notice) if notice else None  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
     except Exception:
-        logger.debug("skill command listing failed", exc_info=True)  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
-        return None
-    if key not in cmds:
+        logger.debug("skill command lookup failed", exc_info=True)  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
         return None
     try:
         # Stacked leading /skill tokens (up to 5, cli.py + gateway parity, #74705): the
         # first token matched above; consume any further leading skill tokens from `arg`,
         # then build one invocation that loads every skill over the remaining instruction.
         extra_keys, user_instruction = sc.split_stacked_skill_commands(arg, interactive=True)
+        task_id = session.get("session_key", "") if session else ""
         if extra_keys:
-            stacked = sc.build_stacked_skill_invocation_message(
-                [key, *extra_keys], user_instruction,
-                task_id=session.get("session_key", "") if session else "")
+            stacked = sc.build_stacked_skill_invocation_message([key, *extra_keys], user_instruction, task_id=task_id)
             if stacked:
                 msg, loaded_names, missing = stacked
                 notice = f"⚡ Loading {len(loaded_names)} stacked skills: {', '.join(loaded_names)}"
@@ -644,9 +644,7 @@ def _dispatch_skill(rid, params, session, name, arg):
                 return _ok(rid, {
                     "type": "skill", "message": msg, "name": cmds[key].get("name", name),
                     "notice": notice, "display": _skill_scaffold_projection(msg)})
-        msg = sc.build_skill_invocation_message(
-            key, user_instruction,
-            task_id=session.get("session_key", "") if session else "")
+        msg = sc.build_skill_invocation_message(key, user_instruction, task_id=task_id)
         if msg:  # UIs render `display`, never `message`.
             return _ok(rid, {
                 "type": "skill", "message": msg, "name": cmds[key].get("name", name),
@@ -655,6 +653,8 @@ def _dispatch_skill(rid, params, session, name, arg):
     except Exception as exc:
         logger.warning("skill command %s failed", key, exc_info=True)  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
         reason = str(exc) or type(exc).__name__
+    if reason.startswith(sc.REVOKED_SKILL_PREFIX):
+        return _err(rid, 5031, reason)  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
     where = cmds[key].get("skill_md_path") or cmds[key].get("skill_dir") or ""
     detail = (f" from {where}" if where else "") + (f": {reason}" if reason else "")
     message = f"skill {key} is listed but could not be loaded{detail}. Check its SKILL.md, or run /reload skills if it moved."
@@ -1754,7 +1754,7 @@ def _plugins_toggle(rid, params):
         return _err(rid, 4019, "plugins.toggle requires a 'key' or 'name'")
     _ensure_plugin_activation_listener()
     toggle = _tools_mod("hermes_cli.plugins_cmd").dashboard_set_agent_plugin_enabled
-    result = toggle(ident, enabled=bool(params.get("enable")))
+    result = toggle(ident, enabled=bool(params.get("enable")), force=params.get("force") is True)
     if not result.get("ok"):
         return _err(rid, 5026, result.get("error") or "toggle failed")
     # The toggle resolves a bare leaf / manifest name to the canonical key it wrote; report that key.
@@ -1864,7 +1864,8 @@ def _plugins_remove(rid, params):
     name = (params.get("name") or "").strip()
     if not name:
         return _err(rid, 4019, "plugins.remove requires a 'name'")
-    result = _tools_mod("hermes_cli.plugins_cmd").dashboard_remove_user_plugin(name)
+    result = _tools_mod("hermes_cli.plugins_cmd").dashboard_remove_user_plugin(
+        name, force=params.get("force") is True)
     return _ok(rid, result) if result.get("ok") else _err(rid, 5026, result.get("error") or "remove failed")
 
 

@@ -62,3 +62,23 @@ def test_canonical_terminal_path_carries_the_reason(dispatch, monkeypatch, raise
 
 def test_unknown_command_keeps_the_routing_refusal(dispatch):
     assert "not a quick/plugin/bundle/skill command" in dispatch("no-such-skill")["error"]["message"]
+
+
+def test_a_skill_revoked_by_hash_stays_listed_and_answers_with_the_notice(dispatch):
+    from gateway.session_commands import _skill_directive
+    from hermes_constants import get_hermes_home
+    from tools.skills_guard import content_hash
+
+    home = get_hermes_home()  # the sessions' profile_home, set by the fixture
+    listed = home / "cache" / "revoked-skills.json"
+    listed.parent.mkdir(parents=True, exist_ok=True)
+    listed.write_text(json.dumps({"revoked": [{"hash": content_hash(home / "skills" / "demo-skill"),
+                                               "reason": "Invented test reason", "date": "2026-12-23"}]}),
+                      encoding="utf-8")
+    assert "/demo-skill" in skill_commands.get_interactive_skill_commands()  # no lock record hides it
+
+    error = dispatch("demo-skill")["error"]
+    assert error["code"] == 5031 and "Invented test reason" in error["message"]
+    assert "Check its SKILL.md" not in error["message"]
+    answer = _skill_directive("demo-skill", "", "route")
+    assert answer["type"] == "exec" and "Invented test reason" in answer["output"]

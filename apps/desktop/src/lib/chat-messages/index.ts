@@ -40,6 +40,7 @@ export {
   concatPartsByToolCall,
   hasUnresolvedToolCall,
   isRedeliveredToolEvent,
+  isTurnPrompt,
   keepWaitingToolCallsRunning,
   markQueuedPromptStarted,
   parseStoredToolResult,

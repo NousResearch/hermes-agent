@@ -269,12 +269,15 @@ def _skill_directive(name, arg, route):
     from agent.i18n import t
     from agent.skill_commands import (
         build_skill_invocation_message, build_stacked_skill_invocation_message,
-        get_interactive_skill_commands, resolve_slash_key, skill_load_error, split_stacked_skill_commands,
+        REVOKED_SKILL_PREFIX, get_interactive_skill_commands, resolve_slash_key, revoked_command_notice,
+        skill_load_error, split_stacked_skill_commands,
     )
     from session_rules.turns import describe_skill_invocation
     skills = get_interactive_skill_commands()
     key = resolve_slash_key(name, skills)
     if key is None:
+        if notice := revoked_command_notice(name):  # typed, or what a quick alias points at
+            return {'type': 'exec', 'output': notice}
         raise AuthorityRefusal('unsupported_command')
     extra, instruction = split_stacked_skill_commands(arg, interactive=True)
     try:
@@ -285,6 +288,8 @@ def _skill_directive(name, arg, route):
         logger.warning('Skill command %s failed', key, exc_info=True)
         message, reason = None, str(exc) or type(exc).__name__
     if not message:
+        if reason.startswith(REVOKED_SKILL_PREFIX):
+            return {'type': 'exec', 'output': reason}
         failed = t('cli.skills.skill_load_failed', command=key)
         raise AuthorityRefusal('command_unavailable', detail=f'{failed}: {reason}' if reason else failed)
     missing = stacked[2] if stacked else []

@@ -113,16 +113,13 @@ def _is_plain_http_remote(url: str) -> bool:
 
 def _is_local_callback(url: str) -> bool:
     """A callback on this machine or a private network, by its literal host."""
-    host = (urlsplit(url).hostname or "").lower()
+    try:
+        host = (urlsplit(url).hostname or "").lower()
+    except ValueError:  # e.g. a mistyped IPv6 bind host
+        return False
     with suppress(ValueError):
         return not ipaddress.ip_address(host).is_global
     return "." not in host or host.endswith(".local")
-
-
-def _refuses_local_webhooks(version: Any) -> bool:
-    """BlueBubbles Server 1.9.10+ refuses, by default, to register a local callback over its REST API."""
-    parts = re.match(r"(\d+)\.(\d+)\.(\d+)", str(version or ""))
-    return bool(parts) and tuple(map(int, parts.groups())) >= (1, 9, 10)
 
 
 def _advertised_callback(raw: str) -> str:
@@ -195,7 +192,6 @@ class BlueBubblesAdapter(BasePlatformAdapter):
         self._runner = None
         self._private_api_enabled: Optional[bool] = None
         self._helper_connected: bool = False
-        self._keep_local_webhook = False
         self._guid_cache: OrderedDict[str, str] = OrderedDict()
 
     # --- API helpers ---
@@ -273,7 +269,6 @@ class BlueBubblesAdapter(BasePlatformAdapter):
             server_data = (info or {}).get("data", {})
             self._private_api_enabled = bool(server_data.get("private_api"))
             self._helper_connected = bool(server_data.get("helper_connected"))
-            self._keep_local_webhook = _refuses_local_webhooks(server_data.get("server_version"))
             logger.info("[bluebubbles] connected to %s (private_api=%s, helper=%s)",
                         self.server_url, self._private_api_enabled, self._helper_connected)
         except Exception as exc:
@@ -309,7 +304,10 @@ class BlueBubblesAdapter(BasePlatformAdapter):
             self.client = None
 
     async def disconnect(self) -> None:
-        await self._unregister_webhook()
+        # A local callback stays registered and the next start reuses it: BlueBubbles Server 1.9.10+ refuses, by
+        # default, to register one over its API, and the server can be updated while the gateway runs.
+        if not _is_local_callback(self._webhook_url):
+            await self._unregister_webhook()
         await self._close_client()
         if self._runner:
             await self._runner.cleanup()
@@ -378,17 +376,12 @@ class BlueBubblesAdapter(BasePlatformAdapter):
             except httpx.HTTPError as exc:
                 logger.warning("[bluebubbles] could not remove old webhook registration: %s", _safe_error(exc, self.server_url))
 
-    async def _remove_replaced_webhooks(self, registrations: list) -> None:
-        """Once the current callback is registered, drop the local ones kept for this listener under an earlier
-        address: BlueBubbles posts to every row, so both would deliver each message."""
-        if not self._keep_local_webhook or self.client is None:
-            return
-        path = urlsplit(self._listener_url).path
-        for wh in registrations:
-            url = str(wh.get("url") or "")
-            parts = urlsplit(url)
-            if (wh.get("id") and url != self._webhook_register_url and parts.path == path and _is_local_callback(url)
-                    and parse_qs(parts.query).get("password") == [self._webhook_secret]):
+    async def _remove_replaced_webhook(self, registrations: list) -> None:
+        """Once an advertised callback is registered, drop the one kept for this listener's own address:
+        BlueBubbles posts to every row, so both would deliver each message."""
+        own = f"{self._listener_url}?password={self._webhook_secret}"
+        for wh in registrations if self.client and own != self._webhook_register_url else ():
+            if wh.get("id") and wh.get("url") == own:
                 try:
                     (await self.client.delete(self._api_url(f"/api/v1/webhook/{wh['id']}"))).raise_for_status()
                 except httpx.HTTPError as exc:
@@ -408,7 +401,7 @@ class BlueBubblesAdapter(BasePlatformAdapter):
         webhook_url, log_url = self._webhook_register_url, self._webhook_register_url_for_log
         if any(wh.get("url") == webhook_url for wh in registrations):
             logger.info("[bluebubbles] webhook already registered: %s", log_url)
-            await self._remove_replaced_webhooks(registrations)
+            await self._remove_replaced_webhook(registrations)
             return True
         try:
             res = await self._api_post("/api/v1/webhook",
@@ -416,7 +409,7 @@ class BlueBubblesAdapter(BasePlatformAdapter):
             status = res.get("status", 0)
             if 200 <= status < 300:
                 logger.info("[bluebubbles] webhook registered with server: %s", log_url)
-                await self._remove_replaced_webhooks(registrations)
+                await self._remove_replaced_webhook(registrations)
                 return True
             logger.warning("[bluebubbles] webhook registration returned status %s: %s", status, res.get("message"))
             return False
@@ -430,12 +423,8 @@ class BlueBubblesAdapter(BasePlatformAdapter):
             return False
 
     async def _unregister_webhook(self) -> bool:
-        """Remove *all* registrations matching our URL (cleans up crash duplicates). A local callback on a
-        server that would refuse to register it again stays, and the next start reuses it."""
+        """Remove *all* registrations matching our URL (cleans up crash duplicates)."""
         if not self.client:
-            return False
-        if self._keep_local_webhook and _is_local_callback(self._webhook_url):
-            logger.info("[bluebubbles] webhook registration kept for the next start: %s", self._webhook_register_url_for_log)
             return False
         removed = False
         try:

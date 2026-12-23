@@ -80,3 +80,27 @@ def test_windows_capture_and_click_share_one_pipe():
 def test_backend_defaults_to_a_unix_socket():
     session = device.DeviceCuaBackend(Mock, "/tmp")._session
     assert shlex.split(session._driver("status"))[-1].endswith(".sock")
+
+
+@pytest.mark.parametrize("windows,supports_delay,override,expected", [
+    (True, True, {}, {"delay_ms": 20}),
+    (True, True, {"delay_ms": 0}, {"delay_ms": 0}),
+    (True, False, {}, {}),
+    (False, True, {}, {}),
+])
+def test_device_typing_paces_windows_input_in_one_call(windows, supports_delay, override, expected):
+    env = Mock()
+    env.execute.return_value = {"returncode": 0, "output": '{"ok": true}'}
+    session = device._DeviceCuaSession(lambda: env, "/tmp", "standard", windows=windows)
+    properties = {"delay_ms": {"type": "integer"}} if supports_delay else {}
+    session._record_tool_list([SimpleNamespace(name="type_text", inputSchema={"properties": properties})])
+    # 51 UTF-16 units need just over one extra second at 20 ms per unit.
+    text = "ğ" * 49 + "🌍"
+    args = {"text": text, **override}
+    session._call_tool_via_cli("type_text", args, 30)
+
+    env.execute.assert_called_once()
+    command = shlex.split(env.execute.call_args.args[0])
+    assert json.loads(command[command.index("type_text") + 1]) == {"text": text, **expected}
+    assert env.execute.call_args.kwargs["timeout"] == (32 if expected.get("delay_ms") else 30)
+    assert args == {"text": text, **override}

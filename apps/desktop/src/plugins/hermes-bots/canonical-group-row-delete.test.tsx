@@ -81,7 +81,7 @@ it.each(['Rename', 'Group chat settings'])('opens the bound room from %s', async
   fireEvent.click(await screen.findByRole('menuitem', { name: label }))
   expect(onOpen).toHaveBeenCalledWith('canonical:local:default:room-1', 'key')
   await waitFor(() => expect($roomMenuAction.get()?.action).toBe(label === 'Rename' ? 'rename' : 'settings'))
-  expect(document.activeElement).not.toBe(screen.getByRole('button', { name: 'Launch crew' }))
+  expect(trigger.ownerDocument.activeElement).not.toBe(trigger)
 })
 
 async function openDisbandConfirm() {

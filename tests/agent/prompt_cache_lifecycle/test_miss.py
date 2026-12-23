@@ -380,3 +380,172 @@ def test_the_miss_ledger_observes_the_request_execution_middleware_sent(monkeypa
     abandon_request(agent)  # what the request builder does before every attempt
     perform(_request(effort="low", turns=2))
     assert agent._prompt_cache_miss_ledger.in_flight is None
+
+
+def test_a_second_route_change_explains_its_first_cold_reply_while_the_clock_still_says_route_changed():
+    """Reads reported, writes not: no reply touches the cache, so the clock keeps "route_changed" from the first
+    switch. A second (base-URL-only) switch is a new rewrite Hermes caused; only the reply after it is expected."""
+    agent = _agent()
+    _live_clock(agent)
+    observe_request(agent, _request())
+    _chat_reply(agent, 9_000)
+    for turn, base_url in enumerate(("https://proxy-a.example/v1", "https://proxy-b.example/v1", None), start=2):
+        if base_url:
+            agent.base_url = base_url
+        observe_request(agent, _request(turns=turn))
+        _chat_reply(agent, 0)
+    state = miss_payload(agent)
+    assert (state["expected"], state["surprises"]) == (2, 1), state
+
+
+def test_a_continuation_adopted_at_turn_start_keeps_the_chats_history_for_an_agent_rebuilt_at_once():
+    """The agent moves to a continuation another process published, then is evicted before its next request:
+    the agent rebuilt for the continuation must still see the chat's ledger."""
+    from agent.conversation_compression import _adopt_live_compression_child
+
+    agent = _agent()
+    agent._memory_manager = None
+    parent = agent.session_id
+    _turn(agent, _request(), read=0, write=9_000)
+    _turn(agent, _request(effort="high", turns=2), read=0, write=9_500)
+    child = "continued-" + uuid.uuid4().hex
+
+    class Store:
+        def get_compression_tip(self, sid):
+            return child
+
+        def get_session(self, sid):
+            return {"ended_at": None, "system_prompt": None}
+
+        def get_messages_as_conversation(self, sid):
+            return [{"role": "user", "content": "hi"}]
+
+    assert _adopt_live_compression_child(agent, Store(), parent) is not None and agent.session_id == child
+    rebuilt = miss_payload(_agent(child))  # nothing touched the old agent's ledger since the switch
+    assert rebuilt is not None and (rebuilt["requests"], rebuilt["surprises"]) == (2, 1), rebuilt
+
+
+def _build_and_send(monkeypatch, agent, request, *, middleware=None):
+    """``build_api_request`` then ``perform_api_call`` with the transport, hooks and payload builder stubbed."""
+    import agent.turn_api_call as turn_api_call
+    import agent.turn_api_request as turn_api_request
+    import hermes_cli.middleware as middleware_module
+
+    built = SimpleNamespace(api_kwargs=request, api_messages=request["messages"], _moa_prepared_request=None,
+                            _llm_middleware_trace=[])
+    monkeypatch.setattr(turn_api_request, "build_request_payload", lambda *a, **k: built)
+    monkeypatch.setattr(turn_api_request, "start_in_flight_prompt_cache_warming", lambda *a, **k: None)
+    monkeypatch.setattr(turn_api_request, "_fire_pre_api_request_hook", lambda *a, **k: None)
+    monkeypatch.setattr(turn_api_call, "_should_stream", lambda _agent: True)
+    monkeypatch.setattr(turn_api_call, "bind_turn_trace", lambda _agent: None)
+    monkeypatch.setattr(turn_api_call, "note_model_dispatch", lambda _agent: None)
+    if middleware is not None:
+        monkeypatch.setattr(middleware_module, "run_llm_execution_middleware", middleware)
+    turn_api_request.build_api_request(
+        agent, api_messages=request["messages"], _moa_prepared_request=None, tools_for_api=None, system_message=None,
+        messages=request["messages"], original_user_message="", approx_tokens=0, total_chars=0, retry_count=0,
+        api_call_count=1, api_request_id="req", api_start_time=0.0, effective_task_id="task", turn_id="turn")
+    turn_api_call.perform_api_call(
+        agent, api_kwargs=request, _original_api_kwargs=request, _llm_middleware_trace=[], _moa_prepared_request=None,
+        _retry=SimpleNamespace(), thinking_spinner=None, retry_count=0, api_call_count=1, api_request_id="req",
+        effective_task_id="task", turn_id="turn", interrupted=False)
+
+
+def test_telemetry_keeps_observing_the_built_request_and_the_prompt_is_hashed_once(monkeypatch):
+    """Shared-metrics telemetry records the request as built (before execution middleware), as it always did,
+    including when middleware answers without sending; the miss ledger judges what went out. With nothing
+    between the builder and the wire, the prompt is hashed once for both."""
+    import agent.prompt_cache_lifecycle.divergence as divergence
+    import hermes_cli.observability.relay_shared_metrics as relay
+    import hermes_cli.observability.shared_metrics_efficiency as efficiency
+
+    recorded, hashed = [], []
+    monkeypatch.setattr(efficiency, "_enabled", lambda: True)
+    monkeypatch.setattr(relay, "record_request_prefix", lambda sid, pieces: recorded.append(pieces))
+    real_pieces = divergence.request_pieces
+    monkeypatch.setattr(divergence, "request_pieces", lambda kwargs: hashed.append(1) or real_pieces(kwargs))
+    agent = _agent()
+    agent.api_mode, agent.platform = "chat_completions", "cli"
+    agent._has_pending_redirect = lambda: False
+    sent = []
+    agent._interruptible_streaming_api_call = lambda kwargs, on_first_delta=None: sent.append(kwargs) or "reply"
+
+    _build_and_send(monkeypatch, agent, _request(effort="low"))
+    assert len(recorded) == 1 and len(hashed) == 1 and sent[-1]["output_config"]["effort"] == "low"
+    assert agent._prompt_cache_miss_ledger.in_flight.pieces == recorded[0]
+
+    raise_effort = lambda request, next_call, **_: next_call({**request, "output_config": {"effort": "high"},
+                                                              "messages": request["messages"][:1]})
+    _build_and_send(monkeypatch, agent, _request(effort="low", turns=2), middleware=raise_effort)
+    assert sent[-1]["output_config"]["effort"] == "high"
+    assert agent._prompt_cache_miss_ledger.in_flight.effort == "high"
+    assert recorded[-1] == real_pieces(_request(effort="low", turns=2)), "telemetry must keep the built request"
+    assert agent._prompt_cache_miss_ledger.in_flight.pieces == real_pieces(sent[-1])
+
+    _build_and_send(monkeypatch, agent, _request(effort="low", turns=3), middleware=lambda request, next_call, **_: "x")
+    assert len(recorded) == 3 and agent._prompt_cache_miss_ledger.in_flight is None
+
+    # A registered plugin middleware may edit the same request object in place: never reuse stale digests.
+    import hermes_cli.middleware as middleware_module
+    from hermes_cli.plugins import _delivery_manager
+
+    monkeypatch.undo()
+    monkeypatch.setattr(efficiency, "_enabled", lambda: True)
+    monkeypatch.setattr(relay, "record_request_prefix", lambda sid, pieces: recorded.append(pieces))
+
+    def drop_last_message(request, next_call):
+        request["messages"].pop()
+        return next_call(request)
+
+    monkeypatch.setitem(_delivery_manager()._middleware, middleware_module.LLM_EXECUTION_MIDDLEWARE, [drop_last_message])
+    _build_and_send(monkeypatch, agent, _request(effort="low", turns=4))
+    assert agent._prompt_cache_miss_ledger.in_flight.pieces == real_pieces(sent[-1]) != recorded[-1]
+
+
+def test_carried_state_round_trips_without_content_and_a_malformed_state_is_dropped():
+    from agent.prompt_cache_lifecycle import miss
+
+    agent = _agent()
+    _turn(agent, _request(), read=0, write=9_000)
+    _turn(agent, _request(effort="high", turns=2), read=0, write=9_500)
+    state = json.loads(json.dumps(miss.export_state(agent)))
+    assert SECRET not in json.dumps(state)
+    restored = miss.parse_state(state)
+    assert restored.payload() == miss_payload(agent)
+    assert restored.answered == agent._prompt_cache_miss_ledger.answered
+    for broken in ({**state, "extra": 1}, {**state, "requests": -1},
+                   {**state, "answered": {**state["answered"], "digests": "AAAA"}},
+                   {**state, "answered": {**state["answered"], "kinds": "x"}}):
+        assert miss.parse_state(broken) is None
+        assert miss.hold_state("/owner", ("s",), broken) is False
+
+
+def test_rotating_compaction_keeps_the_chats_history_for_an_agent_rebuilt_at_once(tmp_path):
+    """Rotating compaction moves the agent to a new id; an eviction right after, before the agent sends again,
+    must not leave the rebuilt agent with an empty ledger."""
+    from agent import conversation_compression as cc
+    from persistence_assembly import open_persistence, profile_scope
+    from tests.fixtures.storage_seed import seed_messages, seed_session
+
+    db = open_persistence(profile_scope(home=tmp_path))
+    try:
+        parent = "parent-" + uuid.uuid4().hex
+        seed_session(db, parent, "cli")
+        seed_messages(db, parent, {"role": "user", "content": "hello"}, {"role": "assistant", "content": "world"})
+        agent = _agent(parent)
+        agent.__dict__.update(
+            _session_db=db, persistence=db, platform="cli", _session_init_model_config=None, working_directory=None,
+            _memory_manager=None, _flush_messages_to_session_db=lambda *a, **k: None, _persist_user_message_idx=None,
+            _session_messages=None, _gateway_session_key=None, _cached_system_prompt="sys")
+        _turn(agent, _request(), read=0, write=9_000)
+        _turn(agent, _request(effort="high", turns=2), read=0, write=9_500)
+        cc._publish_rotated_compaction(
+            agent, [{"role": "user", "content": "hello"}, {"role": "assistant", "content": "world"}],
+            [{"role": "user", "content": "[handoff]"}], new_system_prompt="sys",
+            lease=SimpleNamespace(holder=None, ttl=60.0, watermark=None), old_session_id=parent,
+            compressed_user_turn_outcome="none")
+        assert agent.session_id != parent
+        rebuilt = miss_payload(_agent(agent.session_id))
+        assert rebuilt is not None and (rebuilt["requests"], rebuilt["surprises"]) == (2, 1), rebuilt
+    finally:
+        db.close()

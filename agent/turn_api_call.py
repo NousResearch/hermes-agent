@@ -72,13 +72,13 @@ def _should_stream(agent: Any) -> bool:
     return True
 
 
-def _observe_sent_request(agent: Any, api_kwargs: Any) -> None:
-    """The request as it goes to the wire, after execution middleware and transport preflight. The prompt is
-    hashed once: the local miss explanation always observes it, telemetry reuses its pieces behind its gate."""
+def _observe_sent_request(agent: Any, api_kwargs: Any, *, untouched: bool) -> None:
+    """The local miss explanation observes the request as it goes to the wire, after execution middleware and
+    transport preflight. ``untouched``: nothing could have changed the built request on the way, so the digests
+    telemetry took of it at build time are reused (the prompt is hashed once)."""
     from agent.prompt_cache_lifecycle.miss import observe_request as observe_cache_miss_request
-    from hermes_cli.observability.shared_metrics_efficiency import observe_request_prefix
 
-    observe_request_prefix(agent, api_kwargs, pieces=observe_cache_miss_request(agent, api_kwargs))
+    observe_cache_miss_request(agent, api_kwargs, untouched=untouched)
 
 
 def perform_api_call(
@@ -106,6 +106,9 @@ def perform_api_call(
     _use_streaming = _should_stream(agent)
 
     def _perform_api_call(next_api_kwargs):
+        from hermes_cli.middleware import llm_execution_middleware_active
+
+        untouched = agent.api_mode != "codex_responses" and not llm_execution_middleware_active()
         if agent.api_mode == "codex_responses":
             from agent.codex_responses_adapter import drops_replay_item_ids
 
@@ -113,7 +116,7 @@ def perform_api_call(
                 next_api_kwargs, allow_stream=False, drop_replay_item_ids=drops_replay_item_ids(agent.base_url),
                 sanitize_harmony_tokens=agent._is_codex_backend(),
             )
-        _observe_sent_request(agent, next_api_kwargs)
+        _observe_sent_request(agent, next_api_kwargs, untouched=untouched)
         if _use_streaming:
             return agent._interruptible_streaming_api_call(
                 next_api_kwargs, on_first_delta=_stop_spinner

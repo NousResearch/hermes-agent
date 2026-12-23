@@ -265,6 +265,56 @@ def _bound(db, sid="s1"):
     return c
 
 
+@pytest.mark.parametrize(("issuer", "large_suffix"), [
+    ("codex_backend", True), ("codex_backend", False), ("xai_responses", True),
+])
+def test_cold_prune_preserves_only_the_replayed_reasoning_prefix(tmp_path, monkeypatch, issuer, large_suffix):
+    """An expired prompt cache does not retire reasoning replay (#175224)."""
+    from agent.transports.codex import ResponsesApiTransport
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    db = open_persistence(profile_scope(home=tmp_path), eager=True)
+    try:
+        model = "gpt-6.3-astra"
+        seed_session(db, "s1", "cli", model=model)
+        history = _history(16, big={2, 8} if large_suffix else {2}, chars=100_000)
+        history[9]["codex_reasoning_items"] = [
+            {"type": "reasoning", "encrypted_content": "placeholder", "summary": [],
+             "_issuer_kind": issuer, "_issuer_model": model}
+        ]
+        seed_messages(db, "s1", *history)
+        saved = conversation(db, "s1", _WITH_ROW_IDS)
+        monkeypatch.setattr(__name__ + "._ROUTE", ("openai-codex", "https://chatgpt.com/backend-api/codex", model))
+        agent = _site_agent(None, cold=True)
+        agent.api_mode = "codex_responses"
+        agent.request_overrides = {}
+        agent.context_compressor = _bound(db)
+        out = _outcome(*_with_turn(saved))
+        transport = ResponsesApiTransport()
+
+        def wire():
+            return transport.build_kwargs(model, out.messages, is_codex_backend=True, base_url=agent.base_url)["input"]
+
+        before = wire()
+        with patch("agent.turn_context._preflight_request_tokens", return_value=100_000):
+            turn_start_cold_prune(agent, out, None)
+        after = wire()
+        stored = conversation(db, "s1", _WITH_ROW_IDS)
+        if large_suffix:
+            assert len(stored[18]["content"]) < 1_000
+        else:
+            assert stored == saved
+            assert after == before
+        if issuer == "codex_backend":
+            end = next(i for i, item in enumerate(before) if item["type"] == "reasoning") + 1
+            assert after[:end] == before[:end]
+            assert stored[6]["content"] == history[6]["content"]
+        else:
+            assert len(stored[6]["content"]) < 1_000
+    finally:
+        db.close()
+
+
 def test_engine_refuses_a_store_without_a_session_row():
     """Engine invariant (not only the call site): a store with no bound row cannot archive the originals."""
     c = _bound(MagicMock(), sid="")

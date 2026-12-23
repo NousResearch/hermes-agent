@@ -1042,6 +1042,29 @@ class NativeReplayRoute(NamedTuple):
     current_issuer_model: Optional[str]
 
 
+def reasoning_prefix_length(agent: Any, messages: list[dict[str, Any]]) -> int:
+    """Rows preceding the last replayed reasoning item must survive even a prompt cache expiry."""
+    if getattr(agent, "api_mode", None) != "codex_responses" or not getattr(agent, "_codex_reasoning_replay_enabled", True):
+        return 0
+    from agent.fast_mode import effective_request_overrides
+
+    route = classify_responses_route(agent)
+    issuer = _classify_responses_issuer(base_url=getattr(agent, "base_url", None), **route._asdict())
+    model = _wire_model_identity(effective_request_overrides(agent).get("model", getattr(agent, "model", None)))
+    seen: set[str] = set()
+    boundary = 0
+    for i, msg in enumerate(messages):
+        if msg.get("role") != "assistant" or not msg.get("codex_reasoning_items"):
+            continue
+        items = _replay_reasoning_items(
+            msg, seen_item_ids=seen, current_issuer_kind=issuer, current_issuer_model=model,
+            native_compaction_eligible=False,
+        )
+        if any(item.wire["type"] == "reasoning" for item in items):
+            boundary = i
+    return boundary
+
+
 def native_replay_route(agent: Any) -> Optional[NativeReplayRoute]:
     """Resolve eligibility and provenance before looking at any stored checkpoint."""
     if getattr(agent, "api_mode", None) != "codex_responses":

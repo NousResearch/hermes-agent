@@ -200,6 +200,7 @@ def _changed_rows(messages: list[dict[str, Any]], pruned: list[dict[str, Any]]) 
 
 def _keep_running_turn(
     messages: list[dict[str, Any]], pruned: list[dict[str, Any]], turn_start: int | None,
+    protect_prefix: int = 0,
 ) -> tuple[list[dict[str, Any]], int] | None:
     """*pruned* with the turn in progress (from its user row at *turn_start*) put back whole, and how many
     shortened rows that restored; ``None`` when *turn_start* names no user row (skip this round).
@@ -209,12 +210,15 @@ def _keep_running_turn(
     no running turn (the turn-start site prunes only the history before it). An index that is not a user
     row (``reanchor_current_turn_user_idx`` answers -1 when no user row survived a compaction) cannot say
     where the running turn starts, so the round fails closed instead of falling back to the count."""
-    if turn_start is None:
-        return pruned, 0
-    if not (isinstance(turn_start, int) and 0 <= turn_start < len(messages)
+    if turn_start is not None and not (isinstance(turn_start, int) and 0 <= turn_start < len(messages)
             and isinstance(messages[turn_start], dict) and messages[turn_start].get("role") == "user"):
         return None
-    return [*pruned[:turn_start], *messages[turn_start:]], _changed_rows(messages[turn_start:], pruned[turn_start:])
+    restored = _changed_rows(messages[:protect_prefix], pruned[:protect_prefix])
+    pruned[:protect_prefix] = messages[:protect_prefix]
+    if turn_start is not None:
+        restored += _changed_rows(messages[turn_start:], pruned[turn_start:])
+        pruned[turn_start:] = messages[turn_start:]
+    return pruned, restored
 
 
 # Tools whose result is a JSON envelope ({"output": "...", "exit_code": N}) rather than bare text, so a
@@ -303,7 +307,7 @@ class ProactivePruneMixin:
 
     def prune_tool_results_only(
         self, messages: list[dict[str, Any]], current_tokens: int | None = None, *, cold_cache: bool = False,
-        turn_start: int | None = None,
+        turn_start: int | None = None, protect_prefix: int = 0,
     ) -> tuple[list[dict[str, Any]], int]:
         """Deterministic, no-LLM tool-result prune: on an already-expired provider cache (``cold_cache``,
         on by default), else gated on ``proactive_prune_tokens`` (off by default).
@@ -315,7 +319,8 @@ class ProactivePruneMixin:
         result whose write fails is left whole, so no committed prune loses an original (unflushed rows
         included: the store never needs to have seen the body).
 
-        Protects the tail by message COUNT only. A warm commit breaks the prompt cache, so it requires
+        The first ``protect_prefix`` rows anchor replayed reasoning independently of cache expiry.
+        A warm commit breaks the prompt cache, so it requires
         ``proactive_prune_min_reclaim_tokens`` (less what cold prunes freed since the last warm one) and a
         full regrowth runway; otherwise returns the INPUT object as ``(messages, 0)``. ``cold_cache`` (the
         provider cache has already expired) has nothing to break: no token trigger, the gate is
@@ -362,7 +367,7 @@ class ProactivePruneMixin:
         pruned_msgs, pruned_count = self._prune_old_tool_results(
             messages, protect_tail_count=protect_tail, protect_tail_tokens=None, min_prune_chars=self.proactive_prune_min_result_chars,
         )
-        kept = _keep_running_turn(messages, pruned_msgs, turn_start)
+        kept = _keep_running_turn(messages, pruned_msgs, turn_start, protect_prefix)
         if kept is None:
             self._warn_reclamation_no_op("prune:running_turn_unknown", current_tokens)
             return messages, 0

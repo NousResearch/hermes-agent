@@ -201,6 +201,23 @@ class TestApplyProfileOverrideHermesHomeGuard:
             f"Expected HERMES_HOME to end with 'coder', got: {result!r}"
         )
 
+    @pytest.mark.parametrize("custom_root", [False, True])
+    def test_profile_home_spelled_with_dotdot_is_trusted_as_is(self, tmp_path, monkeypatch, custom_root):
+        """<root>/profiles/x/../w is the profile w: the root's sticky active_profile does not re-home it."""
+        root = tmp_path / "deployment" if custom_root else tmp_path / ".hermes"
+        for name in ("x", "w", "coder"):
+            (root / "profiles" / name).mkdir(parents=True)
+            (root / "profiles" / name / "config.yaml").write_text("{}\n", encoding="utf-8")
+        (root / "config.yaml").write_text("{}\n", encoding="utf-8")
+        (root / "active_profile").write_text("coder", encoding="utf-8")
+        spelled = f"{root}/profiles/x/../w"
+
+        result = _run_apply_profile_override(
+            tmp_path, monkeypatch, hermes_home=spelled, active_profile=None, argv=["hermes", "config", "path"],
+        )
+
+        assert result == spelled
+
 
     @pytest.mark.platforms("posix")
     def test_sudo_explicit_profile_resolves_invoking_users_profile(self, tmp_path, monkeypatch):

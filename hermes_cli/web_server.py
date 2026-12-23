@@ -69,6 +69,7 @@ _log = logging.getLogger(__name__)
 
 from hermes_cli.web_server_lifecycle import (
     _dashboard_forwarded_allow_ips,
+    _announce_launch_link,
     _eager_reconcile_own_session_db,
     _maybe_open_browser,
     _port_bind_conflict,
@@ -228,8 +229,8 @@ from hermes_cli.memory_oauth import router as _memory_oauth_router
 app.include_router(_memory_oauth_router)
 
 # Session token for sensitive endpoints. Resolution lives in the
-# web_server_session_token sibling; it dies with the process and is injected
-# into the SPA HTML so only the web UI can use it.
+# web_server_session_token sibling; it dies with the process unless provisioned. No page carries
+# it: a browser receives it through a one-use launch link (``web_routers.webapp``).
 _SESSION_TOKEN = resolve_session_token()
 _SESSION_HEADER_NAME = "X-Hermes-Session-Token"
 _SSH_OWNER_NONCE: Optional[str] = None
@@ -310,11 +311,13 @@ def _has_valid_session_token(request: Request) -> bool:
     ``Authorization`` (Caddy ``basic_auth``); the legacy Bearer path stays for
     older dashboard bundles.
     """
+    from hermes_cli.web_server_boundary import matches_loopback_session_token
+    state = request.app.state
     session_header = request.headers.get(_SESSION_HEADER_NAME, "")
-    if session_header and hmac.compare_digest(session_header.encode(), _SESSION_TOKEN.encode()):
+    if session_header and matches_loopback_session_token(session_header, _SESSION_TOKEN, state):
         return True
     auth = request.headers.get("authorization", "")
-    return hmac.compare_digest(auth.encode(), f"Bearer {_SESSION_TOKEN}".encode())
+    return auth.startswith("Bearer ") and matches_loopback_session_token(auth[7:], _SESSION_TOKEN, state)
 
 
 # Routes that may also authenticate via ``?token=`` for Electron's remote
@@ -330,8 +333,8 @@ def _has_valid_query_token(request: Request, path: str) -> bool:
         return True
     if path not in _QUERY_TOKEN_API_PATHS:
         return False
-    token = request.query_params.get("token", "")
-    return bool(token) and hmac.compare_digest(token.encode(), _SESSION_TOKEN.encode())
+    from hermes_cli.web_server_boundary import matches_loopback_session_token
+    return matches_loopback_session_token(request.query_params.get("token", ""), _SESSION_TOKEN, request.app.state)
 
 
 def _require_token(request: Request) -> None:
@@ -390,6 +393,95 @@ def should_require_dashboard_auth(
     if trusted_public_hosts is None:
         trusted_public_hosts = _dashboard_public_hosts()
     return should_require_auth(host) or public_hosts_engage_gate(trusted_public_hosts)
+
+
+# Compress finite JSON/text payloads >= 1 KiB when the client negotiates gzip (RFC 9110 q-values).
+# Registered BEFORE all ``@app.middleware("http")`` (BaseHTTPMiddleware) layers so it runs
+# closest to the route handlers where single-shot responses still carry exact Content-Length
+# and ``more_body=False`` (otherwise BaseHTTPMiddleware turns every response into a stream,
+# bypassing minimum_size). Excludes Range requests, Content-Disposition downloads, Accept-Ranges
+# media, text/event-stream, WebSockets, and already-compressed types; offloads >= 128 KiB to a worker.
+from fastapi.middleware.gzip import GZipMiddleware
+from starlette.datastructures import Headers as _StarletteHeaders
+from starlette.middleware.gzip import GZipResponder as _GZipResponder, IdentityResponder as _IdentityResponder
+
+_GZIP_CODING_RE = re.compile(r"^(?:x-)?gzip(?:\s*;\s*q=(0(?:\.\d{0,3})?|1(?:\.0{0,3})?))?$", re.IGNORECASE)
+
+
+def _offers_gzip(accept_encoding: str) -> bool:
+    """True iff Accept-Encoding explicitly permits gzip/x-gzip with q > 0 (RFC 9110 §12.5.3)."""
+    for item in accept_encoding.split(","):
+        match = _GZIP_CODING_RE.fullmatch(item.strip())
+        if match and float(match.group(1) or 1) > 0:
+            return True
+    return False
+
+
+class _NegotiatedGZipResponder(_GZipResponder):
+    async def send_with_compression(self, message):
+        if message["type"] == "http.response.start":
+            headers = _StarletteHeaders(raw=message.setdefault("headers", []))
+            if "content-disposition" in headers or "accept-ranges" in headers:
+                self.initial_message = message
+                # Mark started and set both flags so Starlette 1.3.1/1.6.0 and 1.10+
+                # all forward exactly one response start and pass bodies uncompressed.
+                self.started = True
+                self.content_encoding_set = True
+                self.content_type_is_excluded = True
+                await self.send(self.initial_message)
+                return
+        await super().send_with_compression(message)
+
+
+class _NegotiatedGZipMiddleware(GZipMiddleware):
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        headers = _StarletteHeaders(scope=scope)
+        if "range" in headers:
+            await self.app(scope, receive, send)
+            return
+        if _offers_gzip(headers.get("accept-encoding", "")):
+            scope["hermes.gzip_minimum"] = self.minimum_size
+            gzip_kwargs = {
+                key: getattr(self, key)
+                for key in ("thread_minimum_size", "exclude_content_types")
+                if hasattr(self, key)
+            }
+            responder = _NegotiatedGZipResponder(
+                self.app, self.minimum_size, compresslevel=self.compresslevel, **gzip_kwargs
+            )
+        else:
+            id_kwargs = (
+                {"exclude_content_types": self.exclude_content_types}
+                if hasattr(self, "exclude_content_types")
+                else {}
+            )
+            responder = _IdentityResponder(self.app, self.minimum_size, **id_kwargs)
+        await responder(scope, receive, send)
+app.add_middleware(_NegotiatedGZipMiddleware, minimum_size=1024, compresslevel=5)
+
+@app.middleware("http")
+async def _requested_profile_secrets(request: Request, call_next):
+    """Registered before the auth middlewares (runs after every auth gate): an authenticated
+    ``?profile=`` request waits off the loop for that profile's secret-source pull before its handler
+    binds the scope (#152902). Public unauthenticated routes and OPTIONS preflights are skipped."""
+    path = request.url.path
+    if (
+        request.method != "OPTIONS"
+        and path.startswith("/api/")
+        and path not in _PUBLIC_API_PATHS
+        and (profile := request.query_params.get("profile"))
+    ):
+        from hermes_cli.web_server_profiles import _PULLED_FOR_REQUEST, prepare_requested_profile_secrets
+        token = _PULLED_FOR_REQUEST.set(None)
+        try:
+            await prepare_requested_profile_secrets(profile)
+            return await call_next(request)
+        finally:
+            _PULLED_FOR_REQUEST.reset(token)
+    return await call_next(request)
 
 
 @app.middleware("http")
@@ -794,6 +886,7 @@ def _get_dashboard_plugins(force_rescan: bool = False) -> list:
 # templated siblings (e.g. /api/sessions/bulk-delete before /api/sessions/{id}).
 from hermes_cli.web_routers import (
     files as _files_routes,
+    report_export as _report_export_routes,
     git as _git_routes,
     linear as _linear_routes,
     local_models as _local_models_routes,
@@ -834,9 +927,10 @@ from hermes_cli.web_routers import (
 import hermes_cli.web_routers.desktop_plugins as _desktop_plugin_routes
 import hermes_cli.web_routers.uploads as _upload_routes
 from fastapi import Depends as _Depends
-from hermes_cli.web_server_surface import route_on as _route_on
+from hermes_cli.web_server_surface import private_launch, route_on as _route_on
 
 app.include_router(_files_routes.router)
+app.include_router(_report_export_routes.router)
 # The Webapp's routes exist only on the surfaces whose policy names them (404 elsewhere).
 app.include_router(_upload_routes.router, dependencies=[_Depends(_route_on("browser_files"))])
 app.include_router(_desktop_plugin_routes.router, dependencies=[_Depends(_route_on("desktop_plugins"))])
@@ -1063,6 +1157,7 @@ def _configure_auth_gate(
     if app.state.auth_required:
         # No escape hatch serves a gated dashboard without a provider.
         from hermes_cli.dashboard_auth import list_providers
+        from hermes_cli.dashboard_auth.registry import list_provider_entries
         if not list_providers():
             gaps = _sign_in_plugin_load_gaps()
             message = _no_auth_provider_message(host)
@@ -1072,7 +1167,7 @@ def _configure_auth_gate(
         _log.info(
             "Dashboard binding to %s with auth gate enabled. Providers: %s",
             host,
-            ", ".join(p.name for p in list_providers()),
+            ", ".join(entry.name for entry in list_provider_entries()),
         )
         from hermes_cli.dashboard_auth.single_owner import multi_account_providers, multi_account_warning
         if multi_account := multi_account_providers():
@@ -1102,7 +1197,7 @@ def _build_uvicorn_server(host: str, port: int, *, ssh_isolated: bool = False, e
     # (#165247); an explicit null/0 turns it off for a local-only 0.0.0.0 bind
     # (#88617). Both rules live in web_server_keepalive, shared with
     # web_server_lifecycle.build_listener_server.
-    from hermes_cli.web_server_keepalive import listener_ws_ping, strike_keepalive_protocol
+    from hermes_cli.web_server_keepalive import listener_ws_ping, listener_ws_protocol
 
     _is_loopback = host in _LOOPBACK_HOST_VALUES
     try:
@@ -1139,9 +1234,10 @@ def _build_uvicorn_server(host: str, port: int, *, ssh_isolated: bool = False, e
         # spoofed X-Forwarded-* from arbitrary callers is never honoured.
         forwarded_allow_ips=_dashboard_forwarded_allow_ips(_dash_cfg),
         # Two-strike policy (web_server_keepalive): fails a non-ponging peer only after two
-        # consecutive missed cycles when that still detects inside the tunnel idle cap; "auto"
-        # otherwise (pings off; the SSH-tunnel 60/600 cycle already owns its budget).
-        ws=strike_keepalive_protocol((ping_interval, ping_timeout)),
+        # consecutive missed cycles when that still detects inside the tunnel idle cap; uvicorn's
+        # own transport otherwise (pings off; the SSH-tunnel 60/600 cycle already owns its
+        # budget). Either way the drain guard aborts a peer that stopped reading.
+        ws=listener_ws_protocol((ping_interval, ping_timeout)),
         ws_ping_interval=ping_interval,
         ws_ping_timeout=ping_timeout,
         # Per-frame zlib on the loop buys nothing for a local client (build_listener_server); a peer
@@ -1376,7 +1472,10 @@ def _on_server_started(
         print(f"  Hermes Web UI → http://{format_url_host(host)}:{actual_port}")
     from hermes_cli.subcommands.dashboard import print_deprecation_notice  # after the sentinel: it stays line 1
     print_deprecation_notice(headless=headless, isolated=isolated)
-    _maybe_open_browser(host, actual_port, open_browser, initial_profile)
+    if not headless and private_launch(app.state):
+        _announce_launch_link(app.state, host, actual_port, open_browser, initial_profile)
+    else:
+        _maybe_open_browser(host, actual_port, open_browser, initial_profile)
 
     if start_mcp_discovery_after_bind:
         # Desktop `serve`: the ~350ms `mcp` SDK import holds the GIL while the
@@ -1545,6 +1644,8 @@ def _start_server_runtime(
     # The SPA bootstrap reads this so profile-less deep links (/chat?resume=<id>) inherit the
     # launcher's preselected profile instead of silently running in the launch scope (#73085).
     app.state.initial_profile = str(initial_profile or "")
+    if headless:  # the JSON-RPC/WS backend: none of the browser surface's handoff routes
+        app.state.ui_surface = "serve"
     # Before multi-profile activation can mirror a turn's profile into HERMES_HOME.
     from hermes_cli.isolated_scope import record_launch_scope
     record_launch_scope(isolated=isolated, desktop_owned=is_desktop_owned_backend())

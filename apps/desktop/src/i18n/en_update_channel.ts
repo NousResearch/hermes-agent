@@ -2,7 +2,9 @@ import type { UpdateChannelCopy } from './types_update_channel'
 
 export const enUpdateChannel: UpdateChannelCopy = {
   title: 'Update channel',
-  description: 'Stable installs published releases only. Every commit follows the main branch as changes land.',
+  backendTitle: 'Backend update channel',
+  description:
+    'Stable installs published releases only. Canary tracks nightly preview builds. Every commit follows the main branch as changes land.',
   stable: 'Stable releases',
   main: 'Every commit',
   stableConfirmTitle: 'Switch to stable releases?',
@@ -14,11 +16,11 @@ export const enUpdateChannel: UpdateChannelCopy = {
   branch: (b: string) => `Branch: ${b}`,
   change: 'Change',
   latestRelease: (v: string) => `You’re on the latest stable release (${v}).`,
-  rollbackTitle: (v: string) => `Back to stable release ${v}`,
+  rollbackTitle: (v: string) => `Back to release ${v}`,
   rollbackBody: (v: string) =>
-    `This build is newer than the stable release ${v}. Installing it moves Hermes back to that release.`,
+    `This build is newer than release ${v}. Installing it moves Hermes back to that release.`,
   heldBody: (v: string) =>
-    `This build is newer than stable release ${v}. Your sessions already use a gateway runtime that ${v} cannot open, so Hermes stays on this build until a newer stable release ships.`,
+    `This build is newer than release ${v}. Your sessions already use a gateway runtime that ${v} cannot open, so Hermes stays on this build until a newer release ships.`,
   rollbackAction: (v: string) => `Roll back to ${v}`,
   allChanges: 'See all changes',
   packagedStableDescription:

@@ -77,7 +77,7 @@ print(js("[...document.querySelectorAll('article h2 a')].slice(0, 10).map(a => a
 **使用哪个 Chromium。** Hermes 按顺序选择第一个存在的：
 
 1. `browser.executable_path`（如已设置）。
-2. Hermes 包管理器安装的 Chromium（Chrome for Testing）——源码安装脚本和 `hermes update` 默认会安装它。桌面应用安装包（macOS、Windows 和 Linux）不预装它：首次使用浏览器时会自动下载（约 200 MB，受 `security.allow_lazy_installs` 控制）到 Hermes 的可写工具目录（macOS/Linux 为 `~/.hermes/tools`，Windows 为 `%LOCALAPPDATA%\hermes\tools`）。
+2. Hermes 包管理器安装的 Chromium（Chrome for Testing）——源码安装脚本和 `hermes update` 默认会安装它。Windows 桌面应用在安装包中预装它，并使用应用证书签名，因此智能应用控制（Smart App Control）会放行。macOS 和 Linux 桌面应用安装包不预装它：首次使用浏览器时会自动下载（约 200 MB，受 `security.allow_lazy_installs` 控制）到 Hermes 的可写工具目录（`~/.hermes/tools`）。
 3. 官方 Docker 镜像中的 `/etc/hermes/chromium-executable-path`。
 4. `PATH` 上的系统 `chromium` / `chromium-browser`（Android/Termux，以及包管理器没有 Chromium 构建的平台）。
 

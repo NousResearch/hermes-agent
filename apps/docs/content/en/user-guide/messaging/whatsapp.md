@@ -246,7 +246,7 @@ addresses by LID matches through the phone number Baileys supplies alongside it,
 `allowlist` trusts the group-JID list alone and admits every participant of a listed group, while `open` still
 needs the participant paired or `WHATSAPP_ALLOW_ALL_USERS=true`. By default the bot answers every admitted group
 message; set `require_mention: true` / `WHATSAPP_REQUIRE_MENTION=true` to answer only @mentions, replies to the
-bot, or `/commands` (groups in `free_response_chats` are exempt). Regex wake words go in `mention_patterns`.
+bot, or slash commands such as `/help` (groups in `free_response_chats` are exempt). Regex wake words go in `mention_patterns`.
 A captionless voice note can only match them with `voice_mention_patterns: true`, which transcribes the group
 voice note first (off by default: every unaddressed voice note then goes to your speech-to-text provider; the
 turn reuses that transcript).
@@ -260,6 +260,42 @@ sudo hermes gateway install --system   # Linux only: boot-time system service
 ```
 
 The gateway starts the WhatsApp bridge automatically using the saved session.
+
+### Environment variables
+
+Set these in the agent's `.env`. Most also have a `config.yaml` key under `whatsapp:` (for example `require_mention`, `reply_prefix`, `send_read_receipts`, `web_version`).
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `WHATSAPP_ENABLED` | — | Enable the WhatsApp platform |
+| `WHATSAPP_MODE` | `self-chat` | `bot` (separate number) or `self-chat` |
+| `WHATSAPP_ALLOWED_USERS` | — | Comma-separated phone numbers allowed to message the bot, or `*` |
+| `WHATSAPP_ALLOW_ALL_USERS` | `false` | Allow every sender |
+| `WHATSAPP_DM_POLICY` | `pairing` | DM admission policy |
+| `WHATSAPP_GROUP_POLICY` | `pairing` | Group admission policy: `pairing`, `allowlist` or `open` |
+| `WHATSAPP_GROUP_ALLOWED_USERS` | — | Comma-separated group JIDs admitted by `allowlist` (`WHATSAPP_GROUP_ALLOW_FROM` is accepted too) |
+| `WHATSAPP_REQUIRE_MENTION` | `false` | In groups, answer only @mentions, replies to the bot, or slash commands such as `/help` |
+| `WHATSAPP_MENTION_PATTERNS` | — | JSON array of regex wake words for groups |
+| `WHATSAPP_FREE_RESPONSE_CHATS` | — | Comma-separated group JIDs exempt from the mention requirement |
+| `WHATSAPP_REPLY_PREFIX` | `☤ **Hermes Agent**` header | Prefix on every reply; empty disables it |
+| `WHATSAPP_SEND_READ_RECEIPTS` | `false` | Mark accepted inbound messages as read (blue ticks) |
+| `WHATSAPP_WEB_VERSION` | automatic | Pin the WhatsApp Web build (see [WhatsApp Web version](#whatsapp-web-version)) |
+| `WHATSAPP_FORWARD_OWNER_MESSAGES` | `false` | Bot mode: forward messages you type from the linked phone in allowlisted chats to Hermes as owner messages, instead of dropping them |
+| `WHATSAPP_MAX_MESSAGE_LENGTH` | `4096` | Characters per outgoing chunk |
+| `WHATSAPP_CHUNK_DELAY_MS` | `300` | Delay between chunks of a long reply |
+| `WHATSAPP_SEND_TIMEOUT_MS` | `60000` | Per-message send timeout in the bridge |
+| `WHATSAPP_NPM_INSTALL_TIMEOUT` | `300` | Seconds allowed for the bridge's first `npm install` |
+| `WHATSAPP_DEBUG` | `false` | Log raw message events to `bridge.log` |
+
+### Sending from scripts with @mentions
+
+`hermes send` can mention group participants natively. Repeat `--mention` for each person (a phone number or participant JID) and include the matching `@<number>` near the start of the text:
+
+```bash
+hermes send --to whatsapp:120363001234567890@g.us --mention 15551234567 "@15551234567 the build is green"
+```
+
+`--mention` works only for WhatsApp targets.
 
 ---
 
@@ -397,7 +433,7 @@ All of this works out of the box in bot (Baileys) mode; no configuration needed.
 
 ### Message Batching (Debounce)
 
-WhatsApp delivers each message individually, so a rapid burst (forwarded batches, paste-splits, multi-line text) would otherwise trigger a separate agent invocation per fragment — wasting tokens and producing several disjointed replies. The adapter buffers successive text messages from the same chat and dispatches them as one combined request after a short quiet period (default **0.3s**, extended to **1s** for very long fragments; capped at 2s / 4s). Tune via `config.yaml`:
+WhatsApp delivers each message individually, so a rapid burst (forwarded batches, paste-splits, multi-line text) would otherwise trigger a separate agent invocation per fragment — wasting tokens and producing several disjointed replies. The adapter buffers successive text messages from the same sender in the same chat and dispatches them as one combined request after a short quiet period (default **0.3s**, extended to **1s** for very long fragments; capped at 2s / 4s). Tune via `config.yaml`:
 
 ```yaml
 # ~/.hermes/config.yaml

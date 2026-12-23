@@ -63,7 +63,10 @@ function viewport(page: Page) {
   return page.locator('[data-slot="aui_thread-viewport"]').filter({ visible: true }).first()
 }
 
-const ROW = '[data-session-key]:not([data-provisional="true"])'
+// A provisional draft's `data-provisional` row sits INSIDE its `data-session-key`
+// item (#167522 wrapped it for the row menu), so match it as a descendant.
+const PROVISIONAL = '[data-provisional="true"]'
+const ROW = `[data-session-key]:not(:has(${PROVISIONAL}))`
 
 /** Visible stored sidebar SESSION rows (the Portal agent cards tag each chat with `data-session-key`, excluding provisional unsent-draft placeholders from #165763). */
 function sessionRowsInSidebar(page: Page) {
@@ -224,7 +227,7 @@ test('lineage: a real compression rotation is one sidebar row per conversation (
       await expect.poll(() => currentSessionId(page)).toBe('')
       // Wait for `#/` to mount its provisional draft row so it cannot shift the
       // stored row mid-click or emit a late route update after `__routes` starts.
-      await expect(page.locator('[data-session-key][data-provisional="true"][aria-current="page"]')).toBeVisible()
+      await expect(page.locator(`[data-session-key] ${PROVISIONAL}[aria-current="page"]`)).toBeVisible()
       await page.evaluate(() => {
         const w = window as unknown as { __routes: string[] }
         w.__routes = []

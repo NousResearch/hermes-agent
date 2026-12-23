@@ -11,9 +11,11 @@ import threading
 import time
 from typing import Callable, Iterable
 
+from agent import secret_scope
 from terminal_backends.environment_session_env import _SHELL_ENV_NAME_RE
 from terminal_backends.local_env_policy import (
     _is_hermes_internal_secret, _is_provider_env_blocklisted, _plugin_terminal_env_strip_folded)
+from hermes_cli import profile_env
 
 logger = logging.getLogger(__name__)
 
@@ -42,11 +44,9 @@ def resolve_passthrough_env(explicit_forward: Iterable[str] = (),
     passthrough_keys: set[str] = set()
     resolve_passthrough_value = None
     multiplex_active = False
-    is_global_env = lambda _name: False
     try:
         from terminal_backends.env_passthrough import get_all_passthrough, resolve_passthrough_value
-        from agent.secret_scope import _is_global_env as is_global_env, is_multiplex_active
-        multiplex_active = is_multiplex_active()
+        multiplex_active = secret_scope.is_multiplex_active()
         passthrough_keys = set(get_all_passthrough())
     except Exception:
         pass
@@ -70,7 +70,7 @@ def resolve_passthrough_env(explicit_forward: Iterable[str] = (),
                 value = resolve_passthrough_value(key, value)
         if value is not None:
             exec_env[key] = value
-        elif multiplex_active and not is_global_env(key) and _SHELL_ENV_NAME_RE.fullmatch(key):
+        elif multiplex_active and not profile_env.is_global_env(key) and _SHELL_ENV_NAME_RE.fullmatch(key):
             unset_names.add(key)
     return exec_env, unset_names
 
@@ -142,16 +142,17 @@ REMOTE_KILL_TIMEOUT_S = 5.0
 
 
 def launch_remote_kill(argv: list[str], *, timeout: float = REMOTE_KILL_TIMEOUT_S,
-                       label: str = "remote-kill") -> subprocess.Popen | None:
+                       label: str = "remote-kill", env: dict[str, str] | None = None) -> subprocess.Popen | None:
     """Start ``argv`` (a kill that runs on the far side: ``ssh … bash -c``, ``docker exec …``) and
     return at once. ``_kill_process`` runs inside the timeout path of ``_wait_for_process``, under
     the ``run_bounded_sync`` backstop that allows only ``_EXECUTE_WAIT_BOUND_GRACE_S`` past the
     command's timeout, and ``kill_live_foreground_processes`` calls it once per live command on exit
     paths, so a kill that waited for its round trip made timeouts late and serialized shutdown.
     A daemon thread reaps the client and kills it after ``timeout`` so a dead link cannot leave it
-    behind; its own session lets it finish if this host exits first."""
+    behind; its own session lets it finish if this host exits first. ``env``: the client's
+    environment (``None`` inherits this process's)."""
     try:
-        proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env,
                                 # its own session lets the kill land if this host hard-exits first
                                 # detached-spawn: ok — bounded by the reaper thread below
                                 start_new_session=True)

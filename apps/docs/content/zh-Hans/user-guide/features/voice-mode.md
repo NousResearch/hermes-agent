@@ -136,6 +136,35 @@ hermes                # 启动交互式 CLI
 录音键可通过 `~/.hermes/config.yaml` 中的 `voice.record_key` 配置（默认：`ctrl+b`）。
 :::
 
+### 回复指引
+
+当回复会被朗读而不是阅读时，Hermes 会在这一条消息上附加一条简短说明，让模型像说话一样作答：几句短句，不用表格或代码块，开始耗时较长的工具操作前用一句话预告，最后给出简短的口头答复。适用于：
+
+- CLI、TUI 或 Desktop 语音对话中的语音轮次；
+- 回复以音频发出的消息平台聊天（`/voice tts`、`/voice on` 下的语音消息，或聊天未设置 `/voice` 模式时的 `voice.auto_tts`）。
+
+键入的消息和纯文本聊天不受影响。该说明附在用户消息上，从不进入系统提示词，因此不影响提示词缓存。要让口述像键入一样处理，可关闭该说明：
+
+```yaml
+voice:
+  concise_responses: false
+```
+
+这不会改变语音识别、语言提示、可编辑的转录文本、TTS、工具使用、`auxiliary.voice_chat` 模型路由或会话历史。
+
+### 语音指令
+
+用你自己的话告诉 Hermes 在每次语音对话中如何与你交谈。它们随每个语音轮次发送（位于上面的回复指引之后，冲突时以它们为准），在 `gpt-live` 模式下也会追加到 GPT-Live 人设中。键入的消息不会带上它们。
+
+```yaml
+voice:
+  instructions: "I speak English, sometimes Indonesian. Always reply in English."
+```
+
+可以用来指定回答语言、朗读时需要多少细节，或名字的读法。`concise_responses: false` 时 `voice.instructions` 依然生效；`voice.gpt_live.instructions` 仍是仅用于 GPT-Live 的补充。在 Desktop 应用中，这两项设置位于 **设置 → 语音 → 对话**。
+
+**订阅还是 API 密钥：** GPT-Live 和 Grok Voice 可以使用消费级订阅登录（GPT-Live 用 ChatGPT 登录，Grok Voice 用 `hermes auth add xai-oauth` 的 SuperGrok / X Premium+ 登录），也可以使用你自己的 API 密钥。`voice.gpt_live.auth` 与 `voice.grok_live.auth` 按引擎选择：`auto`（默认）先用订阅，当套餐拒绝通话或语音额度用完时改用 API 密钥（按分钟计费）并提示；`subscription` 只用订阅，失败时提示可一键切换到 API 密钥；`api_key` 只用 API 密钥。Desktop 应用的 **设置 → 语音 → 对话** 在引擎选择器下方显示每个引擎的登录与密钥状态、这一选择，以及下次通话将使用哪种凭据。Gemini Live 没有订阅选项：没有任何 Google 套餐包含 Live API，必须使用 Gemini API 密钥。
+
 ### 静音检测
 
 两阶段算法检测您是否已停止说话：
@@ -380,6 +409,8 @@ voice:
   record_key: "ctrl+b"            # 开始/停止录音的按键
   max_recording_seconds: 120       # 最大录音时长
   auto_tts: false                  # 启用语音模式时自动开启 TTS
+  concise_responses: true          # 回复会被朗读时保持简短、适合口语（CLI、TUI、Desktop、消息平台）
+  instructions: ""                 # 你自己为每次语音对话写的指令（语音轮次 + GPT-Live）
   beep_enabled: true               # 播放录音开始/结束提示音
   silence_threshold: 200           # 静音判定的 RMS 电平（0-32767）
   silence_duration: 3.0            # 自动停止前的静音秒数

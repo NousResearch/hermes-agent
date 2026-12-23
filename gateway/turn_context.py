@@ -7,10 +7,21 @@ single-element lists so mutation stays visible to the outer body.
 
 from __future__ import annotations
 
+import threading
 from dataclasses import dataclass, field
 from typing import Any, Callable, List, Optional
 
 from agent.session_activity import AwakeIdleMeter
+
+
+class TurnAbandoned(Exception):
+    """The turn was closed while its worker was still building or adopting the agent."""
+
+
+def turn_abandoned(ctx) -> bool:
+    """True once ``_cancel_abandoned_tasks`` closed this turn (stub contexts never are)."""
+    flag = getattr(ctx, "abandoned", None)
+    return isinstance(flag, threading.Event) and flag.is_set()
 
 
 @dataclass
@@ -37,6 +48,9 @@ class TurnContext:
     repeat_count: list = field(default_factory=lambda: [0])
     long_tool_hint_fired: list = field(default_factory=lambda: [False])
     agent_holder: list = field(default_factory=lambda: [None])
+    # Set (from any thread) once the turn is closed. The worker checks it before caching its agent and
+    # after publishing agent_holder[0], so either the closer sees the agent or the worker sees the flag.
+    abandoned: threading.Event = field(default_factory=threading.Event)
     # Turn-scoped so the poll loop and stale-agent eviction both discount host sleep from idle.
     awake_idle: AwakeIdleMeter = field(default_factory=AwakeIdleMeter)
     _LONG_TOOL_THRESHOLD_S: float = 30.0
@@ -59,7 +73,6 @@ class TurnContext:
     event_message_id: Optional[str] = None
     # Raw inbound platform id (not the event_message_id reply anchor); stamped on the user turn.
     inbound_message_id: Optional[str] = None
-    moa_config: Optional[dict] = None
     title_user_message: Optional[str] = None
     persist_user_message: Optional[Any] = None
     persist_user_timestamp: Optional[float] = None
@@ -67,9 +80,18 @@ class TurnContext:
     # "internal_notification" for async-delegation/background notifications (#82888).
     persist_user_display_kind: Optional[str] = None
     persist_user_display_metadata: Optional[dict] = None
+    # The wire ``turn_id`` the claim's ``message.start`` carried; a background notice's
+    # persisted user row reuses it as ``message_uid`` so Desktop's hydrate-then-replay
+    # recognises the card instead of painting a second one.
+    wire_turn_id: Optional[str] = None
     user_config: Any = None
     mute_notification_reply: bool = False
     voice_turn: bool = False  # a voice-note turn: runs on auxiliary.voice_chat
+    # A Grok Voice hand-off turn (resolved once at turn start): the voice speaks for it, so no
+    # classic TTS. ``voice_consult_silent``: also no text (stream, commentary, tool progress) in the
+    # bound channel unless ``voice.grok_live.discord_text_mirror`` is on.
+    voice_consult_turn: bool = False
+    voice_consult_silent: bool = False
     enabled_toolsets: Any = None
     disabled_toolsets: Any = None
     log_mode_enabled: bool = False
@@ -97,6 +119,8 @@ class TurnContext:
     _status_chat_id: Any = None
     _status_thread_metadata: Optional[dict] = None
     # bound TurnRunner callbacks read via ctx
+    seal_streamed_reply: Optional[Callable[[], None]] = None
+    queued_held_reply: str = ""
     progress_callback: Optional[Callable] = None
     voice_ack_callback: Optional[Callable] = None
     _step_callback_sync: Optional[Callable] = None

@@ -158,8 +158,13 @@ Switching mode changes where scripts run and which interpreter runs them, not wh
 ## Persistent session kernel
 
 Calls reuse a Python child for the same session, execution mode, interpreter,
-working directory, and tool set. Imports, variables, and loaded data can persist
-between cells. The child environment is fixed when the kernel starts.
+and tool set. Imports, variables, and loaded data can persist between cells.
+The child environment is fixed when the kernel starts.
+
+Changing directory with `terminal` (`cd some/dir`) keeps the same kernel: the
+next cell runs in the new directory with its variables intact. A cell's own
+`os.chdir()` also carries over to later cells until the terminal directory
+changes again.
 
 Pass `reset: true` to discard that kernel state. A timeout or interrupted kernel
 can also lose it. Do not assume that a later terminal environment change is
@@ -172,10 +177,10 @@ setting is no longer a separate switch.
 |----------|-------|-------|
 | **Timeout** | 5 minutes (300s) | Script is killed with SIGTERM, then SIGKILL after 5s grace |
 | **Stdout** | 50 KB | Shown head-and-tail inline; the full output is saved to `~/.hermes/cache/exec/` and the path is included in the result |
-| **Stderr** | 10 KB | Included in output on non-zero exit for debugging |
+| **Stderr** | 10 KB from subprocesses | Included in the output. Past the limit, the start is kept with a notice of how much is missing |
 | **Tool calls** | 50 per execution | Error returned when limit reached |
 
-All limits are configurable via `config.yaml`:
+The table shows defaults. The tool description shows the limits in effect when Hermes builds it. After editing the limits, start a new session to refresh that description. Execution uses the current configuration. Use a positive integer for the timeout because local and remote kernels handle zero differently. Set both limits in `config.yaml`:
 
 ```yaml
 # In ~/.hermes/config.yaml
@@ -193,7 +198,9 @@ What ends a kernel:
 
 - **Timeout or interrupt.** A cell that hits the timeout (or is interrupted) kills the kernel process and its state is lost on purpose; the result says so and the next call starts a fresh kernel.
 - **`reset=true`.** The agent can pass `reset: true` to discard the kernel's state and start clean. This is also the way to pick up environment changes: a kernel's environment is frozen when it spawns, so a newly allowlisted passthrough variable is invisible until the kernel is reset.
-- **Idle timeout and eviction.** Kernels die with the session, after `code_execution.kernel_idle_timeout` idle seconds (default 1800), or when more than `code_execution.max_session_kernels` (default 4) top-level sessions' kernels are alive and the oldest is evicted (running subagents' kernels do not count against the cap).
+- **Idle timeout and eviction.** Kernels die with the session, after `code_execution.kernel_idle_timeout` idle seconds (default 1800), or when more than `code_execution.max_session_kernels` (default 4) top-level sessions' kernels are alive and the oldest is evicted (running subagents' kernels do not count against the cap). A kernel can also exit on its own. In each of these cases the session's next call that starts a replacement reports `state_lost: true` and a `note` naming the cause, so the agent knows why its earlier variables are gone instead of guessing from a `NameError`. A report that cannot be delivered (the replacement fails to start and the call falls back to a one-shot run) waits for the following call. `reset=true`, `/new` and session close are deliberate and report nothing.
+
+Every desktop chat, and every chat a gateway serves, shares one backend process and therefore one cap (local and remote-backend kernels are counted separately). If more chats use `execute_code` at the same time than the cap allows, raise `max_session_kernels`: an idle kernel costs tens of MB.
 
 **Edited modules.** A kernel keeps every module it has imported, so after a project file is edited the next cell still runs the code that was loaded earlier. When that happens the result carries a warning naming the edited modules (`warning` on the local kernel, `kernel.warning` on remote backends), and the agent can either `importlib.reload()` them or pass `reset: true`. Kernel state is never discarded for this; standard-library and installed packages are not watched.
 
@@ -208,7 +215,7 @@ code_execution:
 
 **Remote backends** (Docker, SSH, Modal) run a remote session kernel with the same contract. If the kernel cannot be spawned on the backend, Hermes falls back to running each call as a standalone script and says so in the result.
 
-**Large output.** Stdout over 50 KB is shown head-and-tail inline, and the full text is saved under `~/.hermes/cache/exec/` with the path included in the result, so the agent can page through it with `read_file` instead of re-running the script.
+**Large output.** Stdout over 50 KB, including what subprocesses print, is shown head-and-tail inline, and the full text is saved under `~/.hermes/cache/exec/` with the path included in the result, so the agent can page through it with `read_file` instead of re-running the script.
 
 ## How Tool Calls Work Inside Scripts
 
@@ -228,7 +235,7 @@ When a script fails, the agent receives structured error information:
 - **Non-zero exit code**: stderr is included in the output so the agent sees the full traceback
 - **Timeout**: Script is killed and the agent sees `"Script timed out after 300s and was killed."`
 - **Interruption**: If the user sends a new message during execution, the script is terminated and the agent sees `[execution interrupted — user sent a new message]`
-- **Tool call limit**: When the 50-call limit is hit, subsequent tool calls return an error message
+- **Tool call limit**: Calls beyond the limit (default 50) return an error without running. The first such refusal also appears in `tool_errors`, even if the script finishes normally. `tool_calls_made` counts only dispatched calls. Check for incomplete results and continue with the remaining work in a new cell.
 
 The response always includes `status` (success/error/timeout/interrupted), `output`, `tool_calls_made`, and `duration_seconds`.
 

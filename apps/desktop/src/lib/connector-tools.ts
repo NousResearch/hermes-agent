@@ -4,10 +4,10 @@ import type { ToolLabel } from '@hermes/shared'
 
 export interface McpTarget {
   name: string
-  action: 'authorize' | 'enable' | 'install'
+  action: 'authorize' | 'disable' | 'enable' | 'install' | 'remove'
 }
 
-const MCP_ACTIONS: readonly McpTarget['action'][] = ['install', 'enable', 'authorize']
+const MCP_ACTIONS: readonly McpTarget['action'][] = ['install', 'enable', 'disable', 'remove', 'authorize']
 
 /** Reads args so live and settled rows classify alike. */
 export function mcpTargets(toolName: string, args: ToolCallMessagePart['result']): McpTarget[] {
@@ -180,6 +180,15 @@ export function connectorCalls(name: string, args: ToolCallMessagePart['result']
 
     return callName !== undefined && connectorToolName(callName) ? [{ name: callName, arguments: call.arguments }] : []
   })
+}
+
+/** The one code a connector call fails under when it was sent and no answer showed how it ended, so it may
+ *  already have run in the app (`REPLAY_STOPPED_CODE` in tools/connectors/gateway/errors.py; its saved row
+ *  carries `effect_disposition: "unknown"`). */
+const OUTCOME_UNKNOWN_CODE = 'OUTCOME_UNKNOWN'
+
+export function connectorOutcomeUnknown(result: ToolCallMessagePart['result']): boolean {
+  return connectorText(recordOf(recordOf(result).error).code) === OUTCOME_UNKNOWN_CODE
 }
 
 /** Authorization URLs may carry tokens; reject non-HTTPS or embedded credentials. */

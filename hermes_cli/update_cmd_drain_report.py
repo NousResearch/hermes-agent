@@ -10,6 +10,7 @@ that into progress lines.
 
 from __future__ import annotations
 
+import os
 import time
 from pathlib import Path
 from typing import Callable, Optional
@@ -26,12 +27,39 @@ def _fmt_elapsed(seconds: object) -> str:
     return f"{total // 60}m{total % 60:02d}s" if total >= 60 else f"{total}s"
 
 
-def _cron_job_name(job_id: str, home: Optional[Path]) -> Optional[str]:
-    """``name`` from the profile's ``jobs.json`` (None when unreadable — the id alone still identifies it)."""
+def _own_store(home: Path) -> bool:
+    """Whether *home*'s cron store is this account's own: the home is not a system unit's home declared
+    for another account, and the home, ``cron/`` and ``cron/jobs.json`` (those present) are this uid's,
+    the last two not links. Only such a store may go through ``load_jobs``, which creates and repairs."""
+    from hermes_cli.gateway_service_owner import foreign_service_home_account
+    if foreign_service_home_account(home):
+        return False
+    euid = getattr(os, "geteuid", None)  # Windows has no uid: the selected home is the caller's
+    if euid is None:
+        return True
     try:
-        from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+        if home.stat().st_uid != euid():
+            return False
+        for path in (home / "cron", home / "cron" / "jobs.json"):
+            if path.is_symlink() or (path.exists() and path.lstat().st_uid != euid()):
+                return False
+    except OSError:
+        return False
+    return True
+
+
+def _cron_job_name(job_id: str, home: Optional[Path]) -> Optional[str]:
+    """``name`` from the profile's ``jobs.json`` (None when unreadable — the id alone still identifies it).
+
+    Only this account's own store is read (``_own_store``): any other home's job is named by its id
+    alone, so a diagnostic never opens, follows or repairs a store it does not own.
+    """
+    try:
+        from hermes_constants import get_hermes_home, reset_hermes_home_override, set_hermes_home_override
         from cron.jobs import load_jobs
 
+        if not _own_store(home or get_hermes_home()):
+            return None
         token = set_hermes_home_override(home) if home else None
         try:
             for job in load_jobs():

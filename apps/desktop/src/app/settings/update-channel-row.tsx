@@ -1,25 +1,36 @@
 import { useStore } from '@nanostores/react'
 import { type ReactElement, useState } from 'react'
 
+import { resolveOwnerNow } from '@/api/client'
 import { Button } from '@/components/ui/button'
 import { SegmentedControl } from '@/components/ui/segmented-control'
+import type { HermesConnection } from '@/global'
 import { useI18n } from '@/i18n'
 import { openExternalLink } from '@/lib/external-link'
 import { triggerHaptic } from '@/lib/haptics'
 import { ExternalLink } from '@/lib/icons'
-import { confirm } from '@/store/confirm'
+import { confirm, confirmInScope } from '@/store/confirm'
 import { notifyError } from '@/store/notifications'
+import { $connection } from '@/store/session'
 import { usePortalShell } from '@/store/shell-variant'
 import {
+  $backendUpdateChecking,
+  $backendUpdateStatus,
   $desktopVersion,
   $updateChecking,
   $updateStatus,
+  checkBackendUpdates,
   checkUpdates,
+  setBackendUpdateChannel,
   setUpdateChannel,
+  type UpdateTarget
+} from '@/store/updates'
+import {
+  type PackagedUpdateChannel,
+  packagedUpdateChannel,
   type SourceUpdateChannel,
   sourceUpdateChannel
-} from '@/store/updates'
-import { type PackagedUpdateChannel, packagedUpdateChannel } from '@/store/updates-channel'
+} from '@/store/updates-channel'
 
 import { ListRow, Pill } from './primitives'
 
@@ -27,42 +38,61 @@ export const CANARY_DOWNLOADS_URL = 'https://hermes-assets.nousresearch.com/rele
 export const CANARY_DOCS_URL = 'https://hermesagent.com/docs/getting-started/updating#canary-nightly-builds'
 export const STABLE_DOWNLOADS_URL = 'https://hermesagent.com/'
 
-function SourceUpdateChannelRow({ saved }: { saved: SourceUpdateChannel }): ReactElement {
+interface SourceUpdateChannelRowProps {
+  saved: SourceUpdateChannel
+  target: UpdateTarget
+  title?: string
+}
+
+const connectionScope = (conn: HermesConnection | null): string =>
+  `${conn?.mode ?? ''}|${conn?.baseUrl ?? ''}|${conn?.connectionId ?? ''}`
+
+function SourceUpdateChannelRow({ saved, target, title }: SourceUpdateChannelRowProps): ReactElement {
   const { t } = useI18n()
   const a = t.settings.about.channel
-  const checking = useStore($updateChecking)
+  const checking = useStore(target === 'backend' ? $backendUpdateChecking : $updateChecking)
+  const connection = useStore($connection)
+  const scope = target === 'backend' ? connectionScope(connection) : 'client'
   // The confirmed choice paints at once; the check that follows the save can be slow.
-  const [pending, setPending] = useState<SourceUpdateChannel | null>(null)
-  const channel = pending ?? saved
+  const [pending, setPending] = useState<{ channel: SourceUpdateChannel; scope: string } | null>(null)
+  const activePending = pending?.scope === scope ? pending.channel : null
+  const channel = activePending ?? saved
 
   const change = async (next: SourceUpdateChannel): Promise<void> => {
     if (next === channel) {
       return
     }
 
-    // Main → stable can land on an older commit than the one running now.
-    if (
-      next === 'stable' &&
-      !(await confirm({
+    const ownerAtAsk =
+      target === 'backend' ? resolveOwnerNow({ connectionId: connection?.connectionId ?? undefined }) : undefined
+
+    // Moving to stable releases can land on an older commit than the one running now.
+    if (next === 'stable') {
+      const ask = target === 'backend' ? confirmInScope : confirm
+      const confirmed = await ask({
         title: a.stableConfirmTitle,
         description: a.stableConfirmBody,
         confirmLabel: a.stableConfirm
-      }))
-    ) {
-      return
+      })
+
+      if (!confirmed || (target === 'backend' && connectionScope($connection.get()) !== scope)) {
+        return
+      }
     }
 
     triggerHaptic('crisp')
-    setPending(next)
+    setPending({ channel: next, scope })
 
     try {
-      await setUpdateChannel(next)
+      await (target === 'backend' ? setBackendUpdateChannel(next, ownerAtAsk) : setUpdateChannel(next))
     } catch (error) {
       // A throw may still follow a save, so re-read the install instead of guessing.
       notifyError(error, a.failed)
-      void checkUpdates()
+      if (target !== 'backend' || connectionScope($connection.get()) === scope) {
+        void (target === 'backend' ? checkBackendUpdates({ force: true }) : checkUpdates())
+      }
     } finally {
-      setPending(null)
+      setPending(current => (current?.scope === scope ? null : current))
     }
   }
 
@@ -70,17 +100,19 @@ function SourceUpdateChannelRow({ saved }: { saved: SourceUpdateChannel }): Reac
     <ListRow
       action={
         <SegmentedControl
-          disabled={checking || pending !== null}
+          disabled={checking || activePending !== null}
           onChange={id => void change(id)}
           options={[
             { id: 'stable', label: a.stable },
+            { id: 'canary', label: t.updates.channels.canary },
             { id: 'main', label: a.main }
           ]}
+          sizing="content"
           value={channel}
         />
       }
       description={a.description}
-      title={a.title}
+      title={title ?? a.title}
     />
   )
 }
@@ -141,20 +173,34 @@ function PackagedUpdateChannelRow({ packaged }: { packaged: PackagedUpdateChanne
   )
 }
 
-/**
- * Interactive channel selector for source checkouts; read-only baked channel
- * badge plus side-by-side installer or docs link for packaged builds.
- */
-export function UpdateChannelRow(): ReactElement | null {
-  const status = useStore($updateStatus)
-  const version = useStore($desktopVersion)
-  const saved = sourceUpdateChannel(status)
+interface UpdateChannelRowProps {
+  target?: UpdateTarget
+  title?: string
+}
 
-  if (saved !== null) {
-    return <SourceUpdateChannelRow saved={saved} />
+/**
+ * Interactive channel selector for source checkouts (local client or remote/Webapp
+ * source backend); read-only baked channel badge plus side-by-side installer or
+ * docs link for packaged client builds.
+ */
+export function UpdateChannelRow({ target = 'client', title }: UpdateChannelRowProps = {}): ReactElement | null {
+  const clientStatus = useStore($updateStatus)
+  const backendStatus = useStore($backendUpdateStatus)
+  const version = useStore($desktopVersion)
+
+  if (target === 'backend') {
+    const saved = sourceUpdateChannel(backendStatus, 'backend')
+
+    return saved !== null ? <SourceUpdateChannelRow saved={saved} target="backend" title={title} /> : null
   }
 
-  const packaged = packagedUpdateChannel(status, version)
+  const saved = sourceUpdateChannel(clientStatus, 'client')
+
+  if (saved !== null) {
+    return <SourceUpdateChannelRow saved={saved} target="client" title={title} />
+  }
+
+  const packaged = packagedUpdateChannel(clientStatus, version)
 
   return packaged ? <PackagedUpdateChannelRow packaged={packaged} /> : null
 }

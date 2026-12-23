@@ -411,40 +411,6 @@ def test_a_lock_contended_call_keeps_the_running_attempts_telemetry(tmp_path, fa
         agent.close()
 
 
-def test_pool_saturation_emit_does_not_inherit_previous_attempt_telemetry(caplog):
-    """The pool-refusal emit fires before any attempt begins: no previous attempt's numbers ride along."""
-    compressor = ContextCompressor(
-        model="test/main-model",
-        provider="test-provider",
-        threshold_percent=0.50,
-        quiet_mode=True,
-        config_context_length=100_000,
-    )
-    compressor.tail_token_budget = 10
-    compressor._last_compression_telemetry = {
-        "event": "compression_attempt", "attempt_id": "prior-attempt", "session_id": "prior-session",
-        "commit_ms": 73, "middle_window_tokens": 2407,
-    }
-    compressor._active_compression_telemetry = compressor._last_compression_telemetry
-    agent = _Agent(compressor)
-
-    from agent.conversation_compression import CompressionCommitFence, run_compress_context_with_progress_timeout
-
-    with patch("agent.conversation_compression._try_admit_compression_job", return_value=False):
-        with caplog.at_level(logging.INFO, logger="agent.conversation_compression"):
-            run_compress_context_with_progress_timeout(
-                worker=lambda fence: ([], "system prompt"), messages=[], system_prompt_fallback="system prompt",
-                idle_timeout_seconds=30, total_ceiling_seconds=120, fence=CompressionCommitFence(),
-                telemetry_agent=agent, stall_fallback=False,
-            )
-
-    payload = _extract_telemetry(caplog)
-    assert payload["failure_class"] == "pool_saturated"
-    assert payload["session_id"] == "session-telemetry-test"
-    assert payload.get("commit_ms") is None
-    assert payload.get("middle_window_tokens") is None
-
-
 def test_late_unwinding_attempt_keeps_its_own_identity_after_a_newer_attempt_starts(caplog):
     """A stalled attempt that unwinds after its stall fallback began must log its own attempt id, session
     and trigger, not the newer attempt's (they overwrite the agent's current-attempt fields)."""

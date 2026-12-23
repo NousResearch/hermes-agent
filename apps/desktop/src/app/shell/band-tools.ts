@@ -6,7 +6,7 @@ import { $narrowViewport } from '@/components/pane-shell/tree/store'
 import { $chromiumAppWindow } from '@/lib/keybinds/app-window'
 import { canUseHud } from '@/store/hud'
 import { $interfaceMode, type InterfaceMode } from '@/store/interface-mode'
-import { $leftSideOpen, $sidebarOpen } from '@/store/layout'
+import { $leftSideOpen } from '@/store/layout'
 import { $portalShell } from '@/store/shell-variant'
 import { $titlebarAppActionsSide, type BandToolId, titlebarAppActionsClusterCounts } from '@/store/titlebar-app-actions'
 
@@ -14,19 +14,15 @@ import { $workspaceIsPage } from '../routes'
 
 import { bandOffersHistory } from './history-position'
 
-/** Where a wide redesigned window offers the way back to a hidden chat sidebar: Advanced in the band,
- *  Simple as the floating button at the stage's corner (PanelRevealButton). The open Chats rail button
- *  folds it (Figma 1054:20985); pages have no sidebar to bring back. The floating button names the
- *  chats, so it follows the sidebar itself; the band's is positional. */
+/** Where a wide redesigned window still offers the band's positional sidebar tool: only Advanced
+ *  when the column left of main is folded. Simple's conversation header carries its own chats
+ *  toggle, and pages have no sidebar to bring back. The open Chats rail button folds the same list
+ *  (Figma 1054:20985). */
 export const $sidebarRevealSurface = computed(
-  [$portalShell, $narrowViewport, $workspaceIsPage, $interfaceMode, $sidebarOpen, $leftSideOpen],
-  (portal, narrow, workspacePage, mode, sidebarOpen, leftSideOpen): 'band' | 'floating' | null => {
-    if (!portal || narrow || workspacePage) {
+  [$portalShell, $narrowViewport, $workspaceIsPage, $interfaceMode, $leftSideOpen],
+  (portal, narrow, workspacePage, mode, leftSideOpen): 'band' | null => {
+    if (!portal || narrow || workspacePage || mode === 'simple') {
       return null
-    }
-
-    if (mode === 'simple') {
-      return sidebarOpen ? null : 'floating'
     }
 
     return leftSideOpen ? null : 'band'

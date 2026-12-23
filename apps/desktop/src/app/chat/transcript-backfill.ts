@@ -472,12 +472,30 @@ interface StoredRowSlot {
 /** A running turn has no receipt yet. When the page stores its send, drop that live prompt and
  *  everything trailing it from the grafted window so the pending-turn reconcilers every caller
  *  runs next see the same boundary as the short-chat path and re-attach live streams and queued
- *  follow-ups in order. */
+ *  follow-ups in order. A mid-turn send opens no turn: only its bubble and the narration the page
+ *  holds go, since a `/btw` answer or newer narration below it may be stored nowhere. */
 function withoutLiveTurnsThePageStores(trailing: ChatMessage[], page: ChatMessage[]): ChatMessage[] {
   const stored = new Set(page.flatMap(message => heldSubmissionIds(message).map(id => `user-${id}`)))
-  const start = trailing.findIndex(message => message.role === 'user' && stored.has(optimisticSend(message)))
+  const start = trailing.findIndex(message => message.role === 'user' && stored.has(message.id))
+  const kept = start < 0 ? trailing : trailing.slice(0, start)
+  const isStoredSend = (message: ChatMessage) => message.role === 'user' && stored.has(optimisticSend(message))
+  const sent = kept.findIndex(isStoredSend)
 
-  return start < 0 ? trailing : trailing.slice(0, start)
+  if (sent < 0) {
+    return kept
+  }
+
+  const send = optimisticSend(kept[sent])
+  const prompt = page.findIndex(message => heldSubmissionIds(message).some(id => `user-${id}` === send))
+  const saved = page.slice(prompt + 1).map(message => (message.role === 'assistant' ? chatMessageText(message) : ''))
+
+  const isSavedNarration = (message: ChatMessage) => {
+    const text = message.role === 'assistant' && message.interim ? chatMessageText(message).trim() : ''
+
+    return text !== '' && saved.some(stored => stored.includes(text))
+  }
+
+  return kept.filter((message, index) => index < sent || !(isStoredSend(message) || isSavedNarration(message)))
 }
 
 /** Without a named final row, partial/live bubbles may still hold an uncommitted suffix. */

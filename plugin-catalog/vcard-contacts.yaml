@@ -1,0 +1,21 @@
+name: vcard-contacts
+title: vCard Contacts
+repo: https://github.com/nftpoetrist/hermes-vcard-contacts
+sha: bec5fa1c59748d671903bccce24e6b1cedcf2735
+description: "Lets the agent read the user's vCard address books (.vcf files exported from Apple Contacts, Google Contacts, Outlook, Android or Thunderbird, or a folder a CardDAV sync tool keeps), offline and read-only. contact_search finds people by name or nickname, part of an e-mail address, a phone number in any format (+1 905 555 1234 finds 905-555-1234), organization, place, category or any words, with accents ignored in matching, and returns their e-mail addresses, numbers and postal addresses with their types, organization, birthday and a short note; contact_birthdays lists the birthdays, anniversaries and other labelled dates in a period, in date order, with the age someone turns. Reads vCard 2.1, 3.0 and 4.0 as the address books write them: folded lines, quoted-printable values in their own character set, escapes, Apple's item labels and custom dates, Outlook's and Evolution's anniversaries, year-less birthdays. Standard library only. Not affiliated with any address book, e-mail or CardDAV provider. Disclosure — contact details are returned to the model, on request with every property of a contact, which can include notes, addresses and phone numbers of people other than the user; photos and keys are never returned; reads only the .vcf files in plugins.entries.vcard-contacts.settings.paths (folders are listed to find them; hidden folders and symbolic links are skipped); writes nothing, keeps nothing between calls, makes no network calls, needs no credentials and runs no commands."
+maintainer: nftpoetrist
+tier: community
+category: tools
+requires_hermes: ">=0.23.4"
+version: "0.1.0"
+docs_url: https://github.com/nftpoetrist/hermes-vcard-contacts#readme
+readme: true
+known_issues:
+  - "Reads .vcf files, not an address book's own database or a CardDAV server, so answers are as fresh as the last export or sync."
+capabilities:
+  provides_tools:
+    - contact_search
+    - contact_birthdays
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

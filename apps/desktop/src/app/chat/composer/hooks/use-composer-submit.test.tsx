@@ -218,7 +218,7 @@ describe('useComposerSubmit external request routing', () => {
     expect(h.onSteer).not.toHaveBeenCalled()
   })
 
-  it.each(['draft', 'chat', 'connection'])('drops a held Enter when the %s changes', async change => {
+  it.each(['draft', 'chat', 'connection', 'open question', 'Stop'])('drops a held Enter on a change of: %s', async change => {
     const h = renderSubmitHook({ busy: true, busyInputMode: null, text: 'after the drop' })
     act(() => h.hook.result.current.submitDraft())
 
@@ -226,6 +226,10 @@ describe('useComposerSubmit external request routing', () => {
       h.editor.textContent = 'after the drop, edited'
     } else if (change === 'chat') {
       h.draftScopeRef.current = 'another-chat'
+    } else if (change === 'open question') {
+      $clarifyRequests.set({ 'runtime-session': { requestId: 'q' } } as never)
+    } else if (change === 'Stop') {
+      h.hook.result.current.dropHeldEnter()
     }
 
     await act(async () => h.hook.rerender({ disabled: change === 'connection' }))
@@ -234,6 +238,16 @@ describe('useComposerSubmit external request routing', () => {
     expect(h.onSubmit).not.toHaveBeenCalled()
     expect(h.queueCurrentDraft).not.toHaveBeenCalled()
     expect(h.clearDraft).not.toHaveBeenCalled()
+    $clarifyRequests.set({})
+  })
+
+  it('queues once when Queue is pressed while an Enter is held', async () => {
+    const h = renderSubmitHook({ busy: true, busyInputMode: null, text: 'after the drop' })
+    act(() => h.hook.result.current.submitDraft())
+    act(() => h.hook.result.current.queueDraft())
+    await act(async () => h.hook.rerender({ busyInputMode: 'interrupt' }))
+    expect(h.queueCurrentDraft).toHaveBeenCalledTimes(1)
+    expect(h.onSteer).not.toHaveBeenCalled()
   })
 
   it('routes a refused native steer through canonical queue admission', async () => {

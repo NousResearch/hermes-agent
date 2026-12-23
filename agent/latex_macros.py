@@ -1,8 +1,8 @@
 """LaTeX macros in prose become the Unicode symbols they name.
 
-Models such as gemma-4 write ``A \\rightarrow B`` or ``$x \\leq y$`` in ordinary chat replies.
-MarkdownV2 has no math, so Telegram showed the raw backslash macro. Macros outside code are mapped
-to their symbol, and an inline ``$...$`` span that held one loses its now-pointless dollar signs
+Models write ``A \\rightarrow B`` or ``$x \\leq y$`` in ordinary chat replies. Telegram's MarkdownV2
+and the classic CLI have no math, so they showed the raw backslash macro. Macros outside code are
+mapped to their symbol, and an inline ``$...$`` span that held one loses its now-pointless dollar signs
 once no macro is left in it. Rich messages typeset math themselves, so there only macros outside
 every math span are mapped. Unknown macros, code, paths (``C:\\in``, ``a/\\to``, ``.\\to\\x``,
 ``%APPDATA%\\top``) and URLs (link targets, bare ``https://`` links) stay as written.

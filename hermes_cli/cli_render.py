@@ -380,6 +380,26 @@ def _rich_text_from_ansi(text: str) -> _RichText:
     return _RichText.from_ansi(text or "")
 
 
+_INLINE_CODE_RE = re.compile(r"(`[^`]*`)")
+
+
+def math_as_unicode(text: str, fence: tuple[str, int] | None = None) -> tuple[str, tuple[str, int] | None]:
+    """LaTeX macros in the prose rows of *text* as the symbols they name, plus the fence state after it.
+
+    A terminal has no math, so ``$x \\leq y$`` would print as typed. Code keeps its backslashes; a
+    streamed answer passes the returned *fence* back in with its next row."""
+    from agent.latex_macros import normalize_latex_macros
+    from hermes_cli.cli_modern_layout import _LIST_MARKER_RE, _next_fence
+    rows = []
+    for row in text.split("\n"):
+        is_code, fence = _next_fence(row, fence)
+        if is_code and fence is None and _LIST_MARKER_RE.match(row.lstrip()):
+            is_code = False  # a nested list item is indented like code
+        rows.append(row if is_code or "\\" not in row else "".join(
+            part if part.startswith("`") else normalize_latex_macros(part) for part in _INLINE_CODE_RE.split(row)))
+    return "\n".join(rows), fence
+
+
 def _strip_markdown_syntax(text: str) -> str:
     """Best-effort markdown marker removal for plain-text display."""
     from cli import _rich_text_from_ansi
@@ -442,6 +462,8 @@ def _render_final_assistant_content(text: str, mode: str = "render"):
     panel_width = max(20, _terminal_columns() - 4)
 
     normalized_mode = str(mode or "render").strip().lower()
+    if normalized_mode != "raw":
+        text = math_as_unicode(text or "")[0]
     if normalized_mode == "strip":
         # Strip first (inline markdown changes cell width), then re-align padding.
         return _RichText(realign_markdown_tables(_strip_markdown_syntax(text), panel_width))

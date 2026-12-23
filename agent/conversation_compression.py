@@ -3584,13 +3584,9 @@ def _commit_compaction(
                 # the turns it summarized; the next resume reloads both, the token count goes UP, preflight
                 # fires again, and each failed attempt appends another copy of the protected head + tail
                 # (#99477: ~15 real turns stored as 3,814 rows, the first user message repeated 893 times).
-                # Gate on ``split_status`` rather than ``compacted_in_place``: it is assigned on the
-                # statement immediately after the atomic commit returns, so a committed compaction can never
-                # be rolled back into a live/durable mismatch of the opposite sign. The deepcopy carries
-                # each row's _DB_PERSISTED_MARKER from the pre-compression snapshot, so the restored
-                # transcript is correctly skipped by the flush, and replacing every dict breaks
-                # _db_flush_scan_prefix identity (same reasoning as the rotation branch — no explicit clear
-                # needed).
+                # split_status is set immediately after commit, so never undo a committed compaction.
+                # Deepcopy preserves _DB_PERSISTED_MARKER while breaking _db_flush_scan_prefix identity.
+                # A rotation may also have flushed rows since that snapshot.
                 flushed = messages[:]
                 messages[:] = copy.deepcopy(messages_before_compression) if messages_before_compression is not None else messages
                 if rotation_rollback:  # the rotation's own flush of the parent landed and stays

@@ -44,7 +44,11 @@ export interface NativePkcePair {
 
 // Keep a local fingerprint through legacy rotations, never a gateway-issued identity.
 export const nativeLoginKey = (tokens?: NativeTokenSet | null) =>
-  tokens?.loginId ? `login:${tokens.loginId}` : tokens ? tokens.legacyKey ?? createHash('sha256').update(tokens.accessToken).digest('hex') : ''
+  tokens?.loginId
+    ? `login:${tokens.loginId}`
+    : tokens
+      ? (tokens.legacyKey ?? createHash('sha256').update(tokens.accessToken).digest('hex'))
+      : ''
 
 export interface NativeTokenSet {
   legacyKey?: string

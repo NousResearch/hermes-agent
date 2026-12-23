@@ -1,10 +1,5 @@
 import { capabilityScoped, hermesApi } from '@/api/client'
-import type {
-  CronJob,
-  CronJobCreatePayload,
-  CronJobUpdates,
-  MessagingPlatformsResponse
-} from '@/hermes'
+import type { CronJob, CronJobCreatePayload, CronJobUpdates, MessagingPlatformsResponse } from '@/hermes'
 
 export interface AgentSettingsOwner {
   connectionId?: string

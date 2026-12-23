@@ -1,0 +1,39 @@
+name: famulor
+repo: https://github.com/Famulor-SI/hermes-plugin-famulor
+sha: "3fe38bf0b08951da6dedffc7a0fe4ff1260cf589"
+description: "Official Famulor API v1 tools for Hermes Agent: AI voice assistants, call history (transcripts, summaries, recordings), outbound calls, campaigns and leads, phone numbers, knowledge bases and signed webhooks. Published by Famulor (BEK Service GmbH). Disclosure — calls only the Famulor API v1 HTTPS origin (https://app.famulor.io/api/v1, or an HTTPS white-label host from the optional FAMULOR_BASE_URL) with the profile-scoped secret FAMULOR_API_KEY; the six write tools (create assistant, update assistant, start a REAL outbound phone call that consumes Famulor credits, add a campaign lead that a running campaign may call or message, create webhook, delete webhook) escalate to Hermes human approval and fail closed when no person is present. Read tools may return personal data such as phone numbers and call transcripts. No third-party dependencies, shell commands, telemetry, or self-updater."
+maintainer: Famulor-SI
+tier: community
+category: tools
+requires_hermes: ">=0.21.4"
+version: "0.1.0"
+readme: true
+docs_url: https://github.com/Famulor-SI/hermes-plugin-famulor#readme
+platforms: []
+capabilities:
+  provides_tools:
+    - famulor_get_account
+    - famulor_get_balance
+    - famulor_list_assistants
+    - famulor_get_assistant
+    - famulor_list_calls
+    - famulor_get_call
+    - famulor_get_call_recording
+    - famulor_list_campaigns
+    - famulor_get_campaign
+    - famulor_list_campaign_leads
+    - famulor_list_phone_numbers
+    - famulor_list_knowledge_bases
+    - famulor_get_knowledge_base
+    - famulor_list_webhooks
+    - famulor_create_assistant
+    - famulor_update_assistant
+    - famulor_start_call
+    - famulor_add_campaign_lead
+    - famulor_create_webhook
+    - famulor_delete_webhook
+  provides_hooks:
+    - pre_tool_call
+  provides_middleware: []
+  requires_env:
+    - FAMULOR_API_KEY

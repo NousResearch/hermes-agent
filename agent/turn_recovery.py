@@ -40,6 +40,7 @@ from agent.turn_failure_copy import (
 )
 from agent.route_verdicts import route_visit
 from agent.turn_interrupt_exit import end_turn_on_compression_interrupt, is_interrupt_requested, restart_after_compression
+from agent.fallback_notice import format_skipped_fallbacks_appendix
 from agent.turn_retry_state import TurnRetryState
 from agent.turn_recovery_codex import (
     _codex_soft_failure_error, _is_codex_token_expired, _is_xai_bad_credentials_403, _recover_stale_codex_reasoning,
@@ -1159,11 +1160,13 @@ def nonretryable_client_error_result(
     # Billing walls get the same structured recovery descriptor as the max-retries path
     # so every surface renders one consistent signal.
     if classified.reason == FailoverReason.billing:
-        return _billing_failure_result(
+        result = _billing_failure_result(
             classified=classified, summary=_nonretryable_summary, messages=messages,
             api_call_count=api_call_count, provider=provider, base_url=base_url, model=model,
             usage_window=_usage_window_refusal(agent, classified, api_messages),
         )
+        result["final_response"] += format_skipped_fallbacks_appendix(agent)
+        return result
     if _welcome_hint:
         # A free-tier refusal is fully explained by its own sentence; the raw provider summary
         # (status codes, JSON) is for the log, not for a first-time user's chat.
@@ -1177,6 +1180,7 @@ def nonretryable_client_error_result(
     # Same verdict fields as the max-retries path: without them the UI descriptor
     # (agent/error_surface.py) reads a rejected OAuth token as a retryable
     # "Provider error" and offers Retry instead of a re-login.
+    _final_response += format_skipped_fallbacks_appendix(agent)
     _final_response, _keep_partial = _with_delivered_partial(
         _final_response, _nonretryable_summary, delivered,
     )
@@ -1320,6 +1324,7 @@ def max_retries_exhausted_result(
             "happens when it writes a very large file in one go. Ask me to write the file in "
             "smaller sections (or via execute_code with Python's open())."
         )
+    _final_response += format_skipped_fallbacks_appendix(agent)
     result = _failed_turn_result(_final_response, messages, api_call_count, _final_summary)
     result.update({
         # Classified reason so callers (kanban worker in cli.py) can tell a quota wall

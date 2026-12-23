@@ -1737,6 +1737,8 @@ def _run_conversation_turn(
     # thinking-only-truncation one-shot must not survive an interrupted turn; credential-
     # pool refresh tallies cap same-entry refreshes on a persistent 401 (#26080); usage
     # for on_turn_complete() stays None on turns that never reach a response.
+    from agent.fallback_notice import clear_turn_skipped_fallback_notices
+    clear_turn_skipped_fallback_notices(agent)
     agent._delivered_interim_texts = set()
     agent._incremental_persistence_failed = False
     agent._last_persistence_error_cause = None

@@ -49,6 +49,12 @@ def cap_to_run_budget(agent: Any, timeout: float) -> float:
     return min(timeout, remaining)
 
 
+def require_remaining_time(agent: Any) -> None:
+    """Raise before sending another model request once the turn deadline has elapsed."""
+    if run_budget_expired(agent):
+        raise TimeoutError("Configured run budget expired before model API dispatch")
+
+
 def maybe_inject_run_budget_wrapup(agent: Any, messages: list[dict[str, Any]]) -> bool:
     """Inject the one-time wall-clock wrap-up notice when past 80% of budget.
 

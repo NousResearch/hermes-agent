@@ -137,6 +137,10 @@ def _stamp_unsaved(agent, result: dict, saved) -> None:
     result.setdefault("warning", unsaved_reply_notice(cause))
 
 
+def _run_budget_expired_response(agent) -> str:
+    return f"The configured run time budget ({agent.run_budget_seconds:g}s) expired. Hermes stopped the turn."
+
+
 def _resolve_budget_fallback(
     agent, *, final_response, api_call_count, interrupted, failed, messages, _turn_exit_reason,
     _pending_verification_response, _pending_verification_response_previewed, logger,
@@ -165,10 +169,7 @@ def _resolve_budget_fallback(
             preserved_verification_fallback = True
         elif run_budget.run_budget_expired(agent):
             _turn_exit_reason = "run_budget_exhausted"
-            final_response = (
-                f"The configured run time budget ({agent.run_budget_seconds:g}s) expired. "
-                "Hermes stopped before requesting an iteration summary."
-            )
+            final_response = _run_budget_expired_response(agent)
         else:
             # _handle_max_iterations makes one extra toolless request for a summary.
             agent._emit_diagnostic_status(
@@ -186,10 +187,22 @@ def _resolve_budget_fallback(
                 from agent.interrupt_control import note_model_dispatch, note_model_response
                 # The summary request carries ``messages`` (including any staged steer) directly through
                 # ``_interruptible_api_call`` without ``perform_api_call``: close staging before dispatch.
-                note_model_dispatch(agent)
-                final_response = agent._handle_max_iterations(messages, api_call_count)
-                if len(messages) > _pre_summary_len and messages[-1].get("role") == "assistant":
-                    note_model_response(agent)
+                if run_budget.run_budget_expired(agent):
+                    _turn_exit_reason = "run_budget_exhausted"
+                    final_response = _run_budget_expired_response(agent)
+                else:
+                    note_model_dispatch(agent)
+                    final_response = agent._handle_max_iterations(messages, api_call_count)
+                    summary_completed = (
+                        len(messages) > _pre_summary_len and messages[-1].get("role") == "assistant"
+                    )
+                    if summary_completed:
+                        note_model_response(agent)
+                    # If the dispatch guard refused after prep work consumed the remaining
+                    # time, surface the run-budget outcome instead of generic failure copy.
+                    elif run_budget.run_budget_expired(agent):
+                        _turn_exit_reason = "run_budget_exhausted"
+                        final_response = _run_budget_expired_response(agent)
             except InterruptedError:
                 # The turn ends interrupted, so the pending interrupt message is returned
                 # for requeue instead of being cleared behind a fallback summary. A redirect

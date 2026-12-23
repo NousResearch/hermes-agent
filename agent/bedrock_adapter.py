@@ -234,6 +234,69 @@ def invalidate_runtime_client(region: str) -> bool:
     return bool(stale)
 
 
+def _close_provider_event_stream(event_stream: Any) -> None:
+    """Close the botocore response body so a blocked stream worker can unwind."""
+    close = getattr(event_stream, "close", None)
+    if callable(close):
+        try:
+            close()
+        except Exception:
+            logger.debug("bedrock: provider stream close after run-budget expiry failed", exc_info=True)
+
+
+def expire_stream_for_run_budget(stream_owner: Any) -> None:
+    """Mark a Bedrock stream expired and close its active provider response body."""
+    with stream_owner._provider_event_stream_lock:
+        stream_owner._run_budget_expired = True
+        event_stream, stream_owner._provider_event_stream = stream_owner._provider_event_stream, None
+    stream_owner.result["error"] = TimeoutError(
+        "Configured run budget expired during Bedrock streaming API call")
+    if event_stream is not None:
+        # EventStream.close() closes its StreamingBody and releases a blocked read.
+        _close_provider_event_stream(event_stream)
+
+
+def register_provider_event_stream(stream_owner: Any, event_stream: Any) -> None:
+    """Publish a Bedrock event stream or close it if expiry already won the race."""
+    with stream_owner._provider_event_stream_lock:
+        close_now = stream_owner._run_budget_expired
+        if not close_now:
+            stream_owner._provider_event_stream = event_stream
+    if close_now:
+        _close_provider_event_stream(event_stream)
+        return
+    from agent.run_budget import run_budget_expired
+    if run_budget_expired(stream_owner.agent):
+        expire_stream_for_run_budget(stream_owner)
+
+
+def fail_stale_stream(
+    stream_owner: Any, stale_elapsed: float, *, bump_stale_streak, check_stale_giveup,
+) -> None:
+    """Close out the current call's stale path and preserve the cross-turn breaker."""
+    agent = stream_owner.agent
+    logger.warning("Bedrock stream stale for %.0fs (threshold %.0fs) — no events "
+        "received. region=%s model=%s. Aborting call.", stale_elapsed, stream_owner.stale_timeout,
+        stream_owner.region, stream_owner._model())
+    agent._buffer_diagnostic_status(
+        f"⚠️ No events from Bedrock for {int(stale_elapsed)}s (model: {stream_owner._model()}). Aborting...")
+    bump_stale_streak(agent)
+    # Evict the region's cached client so the NEXT call gets a fresh pool. The
+    # in-flight body still unwinds on its configured socket timeout.
+    try:
+        invalidate_runtime_client(stream_owner.region)
+    except Exception:
+        logger.debug("bedrock: stale client eviction failed", exc_info=True)
+    stream_owner.last_event = time.time()
+    # Raises RuntimeError past HERMES_STREAM_STALE_GIVEUP; otherwise end THIS
+    # call with a TimeoutError and let the streak carry forward.
+    check_stale_giveup(agent)
+    stream_owner.result["error"] = TimeoutError(
+        f"Bedrock stream produced no events for {int(stale_elapsed)}s "
+        f"(threshold {int(stream_owner.stale_timeout)}s) "
+        "— aborting stalled stream so the retry/fallback path can recover.")
+
+
 
 # --- Bedrock Mantle / OpenAI Responses support ---
 

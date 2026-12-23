@@ -314,6 +314,18 @@ def test_bedrock_stream_cuts_off_at_absolute_deadline_while_events_continue(monk
     call.last_event = clock["now"]
     call.stale_timeout = 30.0
     call._run_budget_expired = False
+    from threading import Lock
+    call._provider_event_stream_lock = Lock()
+
+    class _ProviderEventStream:
+        def __init__(self):
+            self.closed = False
+
+        def close(self):
+            self.closed = True
+
+    provider_stream = _ProviderEventStream()
+    call._provider_event_stream = provider_stream
 
     class _EmittingWorker:
         def __init__(self, target, daemon):
@@ -338,6 +350,34 @@ def test_bedrock_stream_cuts_off_at_absolute_deadline_while_events_continue(monk
 
     assert call._run_budget_expired is True
     assert clock["now"] == 102.0
+    assert provider_stream.closed is True
+
+
+def test_bedrock_stream_created_after_budget_expiry_is_closed():
+    from threading import Lock
+    from types import SimpleNamespace
+    from agent import bedrock_adapter
+    from agent.chat_completion_helpers import _BedrockStream
+
+    call = object.__new__(_BedrockStream)
+    call.agent = SimpleNamespace(run_budget_seconds=1.0, _run_budget_started_at=100.0)
+    call.result = {"response": None, "error": None}
+    call._run_budget_expired = True
+    call._provider_event_stream = None
+    call._provider_event_stream_lock = Lock()
+
+    class _ProviderEventStream:
+        def __init__(self):
+            self.closed = False
+
+        def close(self):
+            self.closed = True
+
+    provider_stream = _ProviderEventStream()
+    bedrock_adapter.register_provider_event_stream(call, provider_stream)
+
+    assert provider_stream.closed is True
+    assert call._provider_event_stream is None
 
 
 def test_expired_run_budget_skips_iteration_summary(monkeypatch):
@@ -362,6 +402,62 @@ def test_expired_run_budget_skips_iteration_summary(monkeypatch):
     assert reason == "run_budget_exhausted"
     assert "budget" in final.lower()
     assert interrupted is False
+
+
+def test_iteration_summary_rechecks_budget_after_status_output(monkeypatch):
+    from types import SimpleNamespace
+    from agent import run_budget, turn_finalizer
+
+    checks = {"count": 0}
+
+    def _expired_after_status(_agent):
+        checks["count"] += 1
+        return checks["count"] >= 2
+
+    monkeypatch.setattr(run_budget, "run_budget_expired", _expired_after_status)
+    agent = SimpleNamespace(
+        max_iterations=2,
+        iteration_budget=SimpleNamespace(remaining=0),
+        run_budget_seconds=3.0,
+        quiet_mode=False,
+    )
+    agent._emit_diagnostic_status = lambda *_args: None
+    agent._safe_print = lambda *_args, **_kwargs: None
+    agent._handle_max_iterations = lambda *_args: pytest.fail("summary request exceeded the run budget")
+
+    final, reason, _preserved, interrupted = turn_finalizer._resolve_budget_fallback(
+        agent, final_response=None, api_call_count=2, interrupted=False, failed=False,
+        messages=[], _turn_exit_reason="unknown", _pending_verification_response=None,
+        _pending_verification_response_previewed=False, logger=None,
+    )
+
+    assert reason == "run_budget_exhausted"
+    assert "budget" in final.lower()
+    assert interrupted is False
+
+
+def test_nonstream_dispatch_rechecks_run_budget_at_provider_send(monkeypatch):
+    from types import SimpleNamespace
+    from agent import chat_completion_helpers as helpers, run_budget
+
+    checks = {"count": 0}
+
+    def _expired_at_send(_agent):
+        checks["count"] += 1
+        return checks["count"] >= 2
+
+    monkeypatch.setattr(run_budget, "run_budget_expired", _expired_at_send)
+    sent = []
+    monkeypatch.setattr(
+        helpers, "_bedrock_converse_call",
+        lambda *_args, **_kwargs: sent.append(True),
+    )
+    agent = SimpleNamespace(api_mode="bedrock_converse", provider="bedrock")
+
+    with pytest.raises(TimeoutError, match="run budget"):
+        helpers._dispatch_nonstreaming_api_request(agent, {}, make_client=None)
+
+    assert sent == []
 
 
 # ── wrap-up injection one-time-ness ────────────────────────────────────────

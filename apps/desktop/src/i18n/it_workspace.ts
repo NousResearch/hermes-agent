@@ -543,8 +543,6 @@ export const itWorkspace = {
       statusNeedsInput: 'Serve una risposta',
       statusDelegatingSimple: count => `${count} in corso`,
       statusDelegatingAdvanced: count => `${count} ${count === 1 ? 'subagente' : 'subagenti'}`,
-      statusBackgroundSimple: 'In corso',
-      statusBackgroundAdvanced: 'Attività in background',
       popoverWorkingSimple: count => `Scrive la risposta · ${count} attività in corso`,
       popoverWorkingAdvanced: count =>
         `Scrive la risposta · ${count} ${count === 1 ? 'subagente in esecuzione' : 'subagenti in esecuzione'}`,
@@ -925,7 +923,17 @@ export const itWorkspace = {
     workerLeavePaused: 'Lascia in pausa',
     workerCheckFailed: 'Impossibile controllare l’esecuzione precedente. Questa chat resta in pausa.',
     workerNoProgress: 'Nessun progresso ancora salvato.',
-    workerReadFailed: 'Impossibile leggere i progressi salvati.'
+    workerReadFailed: 'Impossibile leggere i progressi salvati.',
+    steerAnsweredTitle: 'La correzione è arrivata all’agente',
+    steerAnsweredBody: 'La connessione è caduta, ma a Hermes risulta che l’agente ha ricevuto la correzione e ha risposto prima della fine del turno. Non è stata inviata di nuovo: controlla la risposta per vedere se ha avuto effetto.',
+    steerUnansweredTitle: 'Correzione inviata, nessuna risposta',
+    steerUnansweredBody: 'La correzione è stata inviata, ma il turno è finito prima che l’agente rispondesse. Non è stata inviata di nuovo: controlla se ha avuto effetto prima di ripeterla.',
+    steerUnknownTitle: 'Impossibile confermare la correzione',
+    steerUnknownBody: 'La connessione è caduta prima che Hermes confermasse la correzione, e non è possibile verificare se è arrivata. Non è stata inviata di nuovo: controlla la chat prima di ripeterla.',
+    steerRanSeparatelyTitle: 'Inviata come messaggio a sé',
+    steerRanSeparatelyBody: 'La connessione è caduta prima che Hermes inserisse la correzione nel turno in corso, quindi la coda l’ha eseguita come turno a sé. È stata consegnata e non viene inviata di nuovo: la risposta è nella chat.',
+    steerRanSeparatelyFailedTitle: 'Inviata come messaggio a sé, ma non riuscita',
+    steerRanSeparatelyFailedBody: 'La connessione è caduta prima che Hermes inserisse la correzione nel turno in corso, quindi la coda l’ha eseguita come turno a sé, che è terminato con un errore. È stata consegnata e non viene inviata di nuovo: l’errore è nella chat.'
   },
   statusStack: {
     hideStack: 'Nascondi lo stack di stato',
@@ -1039,7 +1047,8 @@ export const itWorkspace = {
       goalIdleDays: days => `inattivo da ${days} g`,
       copyGoal: 'Copia obiettivo',
       editGoal: 'Modifica obiettivo',
-      stopGoal: 'Interrompi obiettivo'
+      stopGoal: 'Interrompi obiettivo',
+      goalChangedReopen: 'Questo obiettivo è cambiato da quando l’hai aperto. Annulla e riaprilo per modificare quello attuale.'
     },
     coding: {
       title: 'Albero di lavoro',
@@ -1585,6 +1594,7 @@ export const itWorkspace = {
     zoneCount: count => `${count} zone`,
     tabCount: count => `${count} schede`,
     tabActions: (title) => `Azioni per ${title}`,
+    closePane: 'Chiudi il riquadro e mantieni le schede',
 
 
   },
@@ -1725,7 +1735,8 @@ export const itWorkspace = {
     stopHoldNotStored: 'Fermato, ma non è stato possibile salvare la pausa della coda: riavviando Hermes i messaggi in coda verrebbero eseguiti.',
     machineUnreachable: (machine: string) => (machine ? `${machine} non è raggiungibile` : 'Macchina non raggiungibile'),
     chatUpdatesPaused: 'Aggiornamenti e invio in pausa',
-    sessionReconnectFailed: 'Impossibile riconnettersi a questa sessione'
+    sessionReconnectFailed: 'Impossibile riconnettersi a questa sessione',
+    chatReconnecting: 'Riconnessione a questa chat…'
   },
   gatewayGroupOpen: {
     lookupFailed: 'Impossibile cercare questo gruppo sul gateway. Riprova.',

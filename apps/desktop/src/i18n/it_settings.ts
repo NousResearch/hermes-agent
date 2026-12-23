@@ -636,7 +636,8 @@ export const itSettings = {
         voiceChatMode: 'Modalità chat vocale',
         gptLive: {
           voice: 'Voce di GPT-Live',
-          instructions: 'Personalità di GPT-Live'
+          instructions: 'Personalità di GPT-Live',
+          model: 'Modello GPT-Live'
         },
         instructions: 'Istruzioni per la voce',
         conciseResponses: 'Risposte parlate brevi',
@@ -852,7 +853,8 @@ export const itSettings = {
         gptLive: {
           voice: 'Voce della modalità GPT-Live. Sono accettati ID voce personalizzati.',
           instructions:
-            'Frasi aggiuntive per la personalità della voce live (tono, ritmo, lingua). Hermes mantiene il proprio prompt di sistema.'
+            'Frasi aggiuntive per la personalità della voce live (tono, ritmo, lingua). Hermes mantiene il proprio prompt di sistema.',
+          model: 'Modello vocale dal vivo di OpenAI. Lascia vuoto per usare gpt-live-1.2 con i crediti Nous e gpt-live-1.1 con una chiave API di OpenAI; un accesso ChatGPT usa sempre il proprio modello. gpt-live-1 è deprecato.'
         },
         greeting: 'La voce dal vivo dice un breve saluto (“Ciao, cosa posso fare?”) appena la chiamata si collega.',
         instructions: 'Come Hermes deve parlare con te in ogni conversazione vocale, con parole tue (lingua, livello di dettaglio, pronuncia). Vengono inviate a ogni turno parlato e aggiunte alla persona di ogni voce dal vivo; i messaggi scritti non le vedono.',
@@ -1445,6 +1447,8 @@ export const itSettings = {
       overviewDescription: 'Esegui comandi, modifica file e usa app su questo computer',
       notAsked: 'Non ancora chiesto: Hermes lo chiede la prima volta che questo agente prova a usare questo computer.'
     },
+      signOutUnconfirmed: 'Disconnesso su questo computer. La disconnessione remota non è stata confermata.',
+      sshRetryPaused: (seconds: number) => `Nuovo tentativo in pausa per ${seconds} s.`,
 
 
 

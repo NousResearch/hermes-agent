@@ -131,5 +131,35 @@ export const itCatalog: CatalogTranslations = {
   filtersActive: count => `Filtri (${count} attivi)`,
   sortedBy: label => `Ordina: ${label}`,
   updatesFilter: count => `Aggiornamenti ${count}`,
-  updateAllCount: count => `Aggiorna tutti (${count})`
+  updateAllCount: count => `Aggiorna tutti (${count})`,
+  provider: {
+      review: (action: string) => `Rivedi ${action}`,
+      confirm: (action: string) => `Conferma ${action}`,
+      actions: { install: 'installazione', update: 'aggiornamento', uninstall: 'disinstallazione' },
+      managed: 'Installata da questa fonte. Aggiornamenti e rimozione vengono prima rivisti; è la fonte a decidere come gestire le modifiche locali.',
+      loading: 'Caricamento della fonte…',
+      empty: 'Questa fonte non ha skill corrispondenti.',
+      signIn: 'Accedi dal plugin che fornisce questa fonte per sfogliarla.',
+      unavailable: 'Questa fonte non è disponibile. Le tue skill locali non sono cambiate.',
+      incomplete: 'La revisione è incompleta oppure le regole della fonte non consentono la conferma.',
+      changed: 'Questa revisione non è più attuale. Chiudila e richiedine una nuova.',
+      unknown: 'L’esito non è ancora noto. Recupera la conferma originale prima di avviare un’altra azione.',
+      recover: 'Recupera l’operazione originale',
+      setup: 'Sono solo indicazioni per la configurazione. Confermando non vengono eseguite.',
+      more: (source: string) => `Carica altro da ${source}`,
+      scanVerdict: 'Esito della scansione',
+      verdicts: { safe: 'sicura', caution: 'attenzione', dangerous: 'pericolosa', unknown: 'sconosciuto' },
+      preview: 'Anteprima della skill',
+      status: {
+        not_installed: 'Non installata',
+        installed: 'Installata',
+        removed: 'Rimossa al di fuori di questa fonte',
+        unmanaged_local: 'Copia locale non gestita',
+        pending: 'Operazione in corso',
+        unavailable: 'Fonte non disponibile',
+        unknown: 'Esito sconosciuto',
+        completed: 'Completata',
+        failed: 'Operazione rifiutata'
+      }
+    }
 }

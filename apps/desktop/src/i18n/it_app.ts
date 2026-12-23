@@ -80,7 +80,8 @@ export const itApp = {
       receiptNone: 'Nessuna nuova app connessa',
       receiptTimedOut: 'Chiuso dopo 5 minuti',
       signInFailed: 'Connessione non riuscita. Clicca per riprovare'
-    }
+    },
+    skipRemaining: 'Salta i rimanenti'
   },
   connectorsPage: {
     title: 'Connettori',
@@ -660,7 +661,8 @@ export const itApp = {
       gatewayConnectionChanged: 'Hermes si è riconnesso mentre l’operazione era in corso. Riprova.',
       gatewayNotConnected: 'Hermes non è ancora connesso. Riprova tra un momento.',
       gatewayUnreachable: 'Impossibile raggiungere Hermes. Verifica che sia in esecuzione e riprova.',
-      gatewayRestarting: 'Hermes si sta riavviando. Riprova tra un momento.'
+      gatewayRestarting: 'Hermes si sta riavviando. Riprova tra un momento.',
+      tooLarge: 'Il messaggio di errore era troppo grande per essere mostrato.'
     },
     actions: {
       restartHermes: 'Riavvia Hermes',

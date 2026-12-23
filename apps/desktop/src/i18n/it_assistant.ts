@@ -464,7 +464,7 @@ export const itAssistant = {
         local_runtime_unavailable: {
           title: 'Impossibile raggiungere il server del modello locale',
           body: 'Il server del modello locale non risponde ancora: potrebbe essere in avvio. Riprova tra un momento, oppure passa a un altro modello.',
-          bodyNoRetry: 'Il server del modello locale è spento. Avvialo dall’app desktop di Hermes o con `hermes model` in un terminale, oppure passa a un altro modello.'
+          bodyNoRetry: 'Nell’app desktop di Hermes scegli Installa runtime se manca, oppure Accendi se è già installato. Puoi anche eseguire `hermes model` in un terminale o cambiare modello.'
         },
         SESSION_OWNER_UNCONFIRMED: {
           title: 'Il tuo messaggio potrebbe essere già in coda',
@@ -630,7 +630,27 @@ export const itAssistant = {
       replyingTo: (author: string) => `Risposta a ${author}`,
       replyTargetUser: 'Tu',
       replyTargetAgent: 'Hermes',
-      cancelReply: 'Annulla risposta'
+      cancelReply: 'Annulla risposta',
+      work: {
+              authorized: (name: string) => `${name}: autorizzato`,
+              checkedConnections: 'Connessioni controllate',
+              checking: 'Controllo in corso',
+              complete: 'Completata',
+              connected: (name?: string) => (name ? `${name}: connesso` : 'Connesso'),
+              couldNotConnect: (name?: string) => (name ? `Impossibile connettere ${name}` : 'Impossibile connettersi'),
+              disabled: (name: string) => `${name}: disattivato`,
+              dispatched: 'Avviata',
+              enabled: (name: string) => `${name}: attivato`,
+              failed: 'Non riuscita',
+              installed: (name: string) => `${name}: installato`,
+              openTask: (goal: string) => `Apri ${goal} in una nuova finestra`,
+              reconnected: (name: string) => `${name}: riconnesso`,
+              removed: (name: string) => `${name}: rimosso`,
+              renamed: (name: string) => `${name}: rinominato`,
+              skipped: (name?: string) => (name ? `${name}: saltato` : 'Saltato'),
+              tasksComplete: (count: number) => `${count} ${count === 1 ? 'attività completata' : 'attività completate'}`,
+              tasksFinished: (done: number, total: number) => `${done} attività su ${total} completate`
+            }
     },
     approval: {
       gatewayDisconnected:
@@ -684,7 +704,57 @@ export const itAssistant = {
         allow: 'Permetti',
         deny: 'Non permettere',
         askFailed: 'Impossibile salvare la risposta'
-      }
+      },
+      effect: {
+              sendsTo: 'Invia a',
+              draftFor: 'Bozza per',
+              draftNotSent: 'Salvato come bozza. Non viene inviato nulla.',
+              deletesIn: 'Elimina in',
+              actsAs: 'Agisce come',
+              accountUnknown: 'l’account connesso (non noto finché non viene eseguita una chiamata a questa app)',
+              undoable: 'Si può annullare.',
+              notUndoable: 'Non si può annullare.',
+              recipientsUnread: 'destinatari non letti da Hermes',
+              undoUnknown: 'Hermes non può stabilire se si può annullare.',
+              unread: 'Non letto da Hermes'
+            },
+      runsOn: {
+              device: 'Viene eseguito sul tuo computer',
+              deviceHint:
+                'Tramite questa app, fuori dal computer o dalla sandbox in cui gira l’agente. Approva solo ciò che vuoi venga fatto su questo computer.',
+              ssh: 'Viene eseguito sull’host SSH dell’agente',
+              docker: 'Viene eseguito nel container Docker dell’agente',
+              sandbox: 'Viene eseguito nella sandbox cloud dell’agente',
+              other: (name: string) => `Viene eseguito nell’ambiente ${name} dell’agente`,
+              agentHint: 'I file montati potrebbero subire modifiche.'
+            },
+      boundary: {
+              hostLabel: 'Dove',
+              toolHost: 'L’host degli strumenti dell’agente',
+              device: 'Il tuo computer',
+              availabilityLabel: 'Disponibilità',
+              availability: {
+                verified: 'Verificata ora',
+                configured: 'Configurata, non ancora controllata',
+                unavailable: 'Non disponibile',
+                unknown: 'Sconosciuta'
+              },
+              unavailableNotice:
+                'Non disponibile in questo momento. Questo comando non verrà eseguito e Hermes non lo eseguirà altrove al suo posto.',
+              filesLabel: 'File',
+              files: { host: 'L’intero host', device: 'Tutto il tuo computer', unknown: 'Non indicato' },
+              filesNone: 'Nessuna cartella montata',
+              filesMore: (count: number) => `+${count} in più`,
+              hostAccess: 'accesso all’host attivo',
+              networkLabel: 'Rete',
+              network: {
+                unrestricted: 'Nessun limite della sandbox',
+                on: 'Attiva',
+                off: 'Disattivata',
+                unknown: 'Non indicata'
+              },
+              source: { verified: 'verificato', configured: 'configurato', unknown: 'sconosciuto' }
+            }
     },
     clarify: itClarify,
     themePicker: itThemePicker,
@@ -713,8 +783,8 @@ export const itAssistant = {
       hideNames: 'nascondi nomi',
       skill: (name: string) => `skill ${name}`,
       kind: {
-        plugin: 'plugin',
-        skill: 'skill'
+        plugin: 'Plugin',
+        skill: 'Skill'
       },
       tier: {
         official: 'ufficiale',
@@ -953,7 +1023,12 @@ export const itAssistant = {
       previewSummary: (size: string) => `Anteprima (${size} in totale)`,
       previewSummaryUnknown: 'Anteprima',
       retryLoadFullOutput: 'Riprova',
-      showAllOutput: 'Mostra tutto'
+      showAllOutput: 'Mostra tutto',
+      connectorOutcome: {
+              unknown: 'Esito sconosciuto',
+              unknownDetail:
+                'Non è arrivata risposta, quindi l’azione potrebbe essere già avvenuta nell’app. Se modifica qualcosa lì, controlla prima di riprovare.'
+            }
     }
   },
   prompts: {

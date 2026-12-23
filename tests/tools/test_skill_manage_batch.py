@@ -10,6 +10,7 @@ import shutil
 import sys
 import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", ".."))
@@ -85,6 +86,73 @@ class TestSkillManageBatch(unittest.TestCase):
         ])
         self.assertFalse(r["success"])
         self.assertFalse(os.path.exists(os.path.join(self.home, "skills", "fresh")))
+
+    def _seed(self, folder, label):
+        path = Path(self.home, "skills", folder)
+        path.mkdir(parents=True)
+        (path / "SKILL.md").write_text(SK.format(n=label), encoding="utf-8")
+        return path
+
+    def test_failed_batch_leaves_no_history_or_patch_count(self):
+        from tools import skill_ledger, skill_usage
+
+        self._seed("probe", "probe")
+        good = {"action": "patch", "old_string": "Step 1.", "new_string": "Step 2."}
+        # The second name is longer than a filesystem allows: the op raises instead of returning an error.
+        for bad in ("../escape.md", "references/" + "x" * 300):
+            r = self._call("probe", [good, {"action": "write_file", "file_path": bad, "file_content": "x"}])
+            self.assertEqual(r.get("failed_index"), 1, r)
+            self.assertEqual(skill_ledger.list_entries("probe"), [])
+            self.assertEqual(skill_usage.load_usage().get("probe", {}).get("patch_count", 0), 0)
+        r = self._call("probe", [good, {**good, "old_string": "Step 2.", "new_string": "Step 3."}])
+        self.assertTrue(r["success"], r)
+        self.assertEqual(skill_usage.load_usage()["probe"]["patch_count"], 2)
+        # Each committed step keeps its own rollback point.
+        marker = Path(self.home, "skills", "probe", "SKILL.md")
+        for entry, step in zip(skill_ledger.list_entries("probe"), ("Step 2.", "Step 1."), strict=True):
+            self.assertTrue(skill_ledger.rollback_entry(entry["id"])[0])
+            self.assertIn(step, marker.read_text(encoding="utf-8"))
+
+    def test_undoing_a_display_rename_keeps_untouched_files(self):
+        from tools import skill_ledger
+
+        folder = self._seed("alpha", "first")
+        note = folder / "references" / "note.md"
+        note.parent.mkdir()
+        note.write_text("before", encoding="utf-8")
+        rename = {"action": "patch", "old_string": "name: first", "new_string": "name: fresh"}
+        r = self._call("first", [rename, {"action": "write_file", "name": "alpha",
+                                          "file_path": "references/note.md", "file_content": "later"}])
+        self.assertTrue(r["success"], r)
+        entry, = skill_ledger.list_entries("first")
+        self.assertTrue(skill_ledger.rollback_entry(entry["id"])[0])
+        self.assertIn("name: first", (folder / "SKILL.md").read_text(encoding="utf-8"))
+        self.assertEqual(note.read_text(encoding="utf-8"), "later")
+        # Without a before-image, undo would treat every file in the folder as new and delete it.
+        capture, calls = skill_ledger.capture_before, []
+
+        def fail_first(*args, **kwargs):
+            calls.append(args)
+            return None if len(calls) == 1 else capture(*args, **kwargs)
+
+        with patch.object(skill_ledger, "capture_before", fail_first):
+            self.assertTrue(self._call("first", [rename])["success"])
+        self.assertEqual([e["id"] for e in skill_ledger.list_entries("first") if e["action"] == "patch"],
+                         [entry["id"]])
+
+    def test_failed_batch_undoes_writes_made_through_a_new_display_name(self):
+        folder = Path(self.home, "skills", "cat", "foo")
+        create = {"action": "create", "name": "foo", "category": "cat", "content": SK.format(n="bar")}
+        write = {"action": "write_file", "file_path": "references/a.md", "file_content": "a"}
+        # The last write fails after making its folder: its name is longer than a filesystem allows.
+        for bad in ({"action": "patch", "old_string": "absent", "new_string": "x"},
+                    {**write, "file_path": "scripts/" + "x" * 300}):
+            folder.mkdir(parents=True, exist_ok=True)  # empty leftover: create adopts it
+            r = self._call("bar", [create, write, bad])
+            self.assertEqual(r["failed_index"], 2)
+            self.assertIn("all touched skills rolled back", r["error"])
+            self.assertFalse(folder.exists())
+        self.assertTrue(self._call("foo", [create])["success"])
 
     def test_validation_rules(self):
         # delete as SOLE op routes to the real delete (works)

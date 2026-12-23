@@ -145,7 +145,7 @@ _TOOL_STUBS = {
         '"""Targeted find-and-replace (path + old_string + new_string) or a V4A multi-file patch (patch alone). Returns dict with status."""',
         '{"path": path, "old_string": old_string, "new_string": new_string, "replace_all": replace_all, "mode": mode, "patch": patch, "cross_profile": cross_profile}'),
     "terminal": ("command: str, timeout: int = None, workdir: str = None",
-        '"""Run a shell command (foreground only). Returns dict with "output" and "exit_code"."""',
+        '"""Run a shell command (foreground only). Returns dict with "output" (whole up to 5,000,000 chars) and "exit_code"."""',
         '{"command": command, "timeout": timeout, "workdir": workdir}'),
 }
 

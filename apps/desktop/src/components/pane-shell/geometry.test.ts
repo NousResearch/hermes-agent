@@ -62,4 +62,26 @@ describe('publishWorkspaceGeometry under Webapp CSS zoom', () => {
       }
     }
   )
+
+  it('skips :root --workspace-left/right writes when CSS anchor positioning is supported', () => {
+    vi.stubGlobal('CSS', {
+      supports: (prop: string, val: string) =>
+        (prop === 'right' && val.includes('anchor(')) || (prop === 'width' && val.includes('anchor-size('))
+    })
+
+    const workspace = window.document.createElement('div')
+    workspace.setAttribute('data-session-anchor', 'workspace')
+    workspace.getBoundingClientRect = () =>
+      ({ bottom: 600, height: 600, left: 260, right: 1100, toJSON: () => ({}), top: 0, width: 840, x: 260, y: 0 }) as DOMRect
+    window.document.body.appendChild(workspace)
+
+    const stop = publishWorkspaceGeometry()
+
+    try {
+      expect(window.document.documentElement.style.getPropertyValue('--workspace-left')).toBe('')
+      expect(window.document.documentElement.style.getPropertyValue('--workspace-right')).toBe('')
+    } finally {
+      stop()
+    }
+  })
 })

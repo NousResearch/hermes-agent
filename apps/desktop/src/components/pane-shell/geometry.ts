@@ -240,18 +240,31 @@ const CHAT_SIDEBAR_PANE = 'sessions'
  * measured-var idiom (--composer-measured-height), not per-component JS
  * geometry. Call once from the tree root; returns the disposer.
  */
+/** True when the engine anchors `.portal-session-tab-cluster` and `.hermes-toast-region`
+ *  directly to `--portal-workspace`, so writing `--workspace-left/right` onto `:root`
+ *  (which invalidates style for the entire document on every pane toggle/resize) is unnecessary. */
+function supportsWorkspaceAnchor(): boolean {
+  return (
+    typeof CSS !== 'undefined' &&
+    typeof CSS.supports === 'function' &&
+    CSS.supports('right', 'anchor(--a right, 0px)') &&
+    CSS.supports('width', 'anchor-size(--a width, 0px)')
+  )
+}
+
 export function publishWorkspaceGeometry(): () => void {
   const root = document.documentElement
+  const publishEdges = !supportsWorkspaceAnchor()
   let el: HTMLElement | null = null
   let lastLeft = NaN
   let lastRight = NaN
 
-  const ro = new ResizeObserver(() => measure())
+  const ro = publishEdges ? new ResizeObserver(() => measure()) : null
 
   const measure = () => {
     // DEFER during a sash drag (see beginSashDrag above) — republished once on
     // release via the onSashDragEnd hook registered below.
-    if (sashDragging()) {
+    if (!publishEdges || sashDragging()) {
       return
     }
 
@@ -259,13 +272,13 @@ export function publishWorkspaceGeometry(): () => void {
 
     if (next !== el) {
       if (el) {
-        ro.unobserve(el)
+        ro?.unobserve(el)
       }
 
       el = next
 
       if (el) {
-        ro.observe(el)
+        ro?.observe(el)
       }
     }
 
@@ -317,18 +330,21 @@ export function publishWorkspaceGeometry(): () => void {
   // Tree mutations move zones without resizing them (⌘\ flip) — re-measure a
   // frame later, after the DOM committed. RO covers width changes (sash drags,
   // side collapses); window resize covers the rest.
-  const unsubTree = $layoutTree.listen(() => requestAnimationFrame(measure))
+  const unsubTree = publishEdges ? $layoutTree.listen(() => requestAnimationFrame(measure)) : () => {}
   const unsubPanes = $paneStates.subscribe(publishSidebarWidth)
   const unsubShell = $portalShell.listen(publishSidebarWidth)
-  const unsubZoom = onBrowserZoomSettled(measure)
+  const unsubZoom = publishEdges ? onBrowserZoomSettled(measure) : () => {}
   // Drag released → publish the final geometry the deferral above skipped.
   onSashDragEnd = () =>
     requestAnimationFrame(() => {
       measure()
       publishSidebarWidth()
     })
-  window.addEventListener('resize', measure)
-  measure()
+
+  if (publishEdges) {
+    window.addEventListener('resize', measure)
+    measure()
+  }
 
   return () => {
     unsubTree()
@@ -336,10 +352,14 @@ export function publishWorkspaceGeometry(): () => void {
     unsubShell()
     unsubZoom()
     onSashDragEnd = null
-    window.removeEventListener('resize', measure)
-    ro.disconnect()
-    root.style.removeProperty('--workspace-left')
-    root.style.removeProperty('--workspace-right')
+
+    if (publishEdges) {
+      window.removeEventListener('resize', measure)
+      ro?.disconnect()
+      root.style.removeProperty('--workspace-left')
+      root.style.removeProperty('--workspace-right')
+    }
+
     root.style.removeProperty('--portal-sidebar-width')
   }
 }

@@ -1083,10 +1083,10 @@ def _cell_result(kernel: SessionKernel, key: tuple, status: str, payload: dict[s
     )
     def clean(text: str) -> str:
         return _sanitize_output_text(text)
+    in_flight = in_flight_fields(kernel.tool_call_log)  # snapshot before teardown can finish a call
     if status in ("timeout", "interrupted"):
         # No safe way to interrupt one cell in place: kill the kernel, report the loss, respawn next call.
         _REGISTRY.discard(key, kernel)
-    in_flight = in_flight_fields(kernel.tool_call_log)  # read before the count, so a call is never in neither
     duration = round(time.monotonic() - exec_start, 2)
     kernel.execution_count = int(payload.get("execution_count", kernel.execution_count + 1))
     stderr_raw = kernel.stderr.drain()
@@ -1105,8 +1105,6 @@ def _cell_result(kernel: SessionKernel, key: tuple, status: str, payload: dict[s
     tool_errors = tool_errors_since(kernel.tool_call_log, kernel.cell_log_start)
     if tool_errors:
         result["tool_errors"] = tool_errors
-    if status != "success":
-        result.update(in_flight)
     # Cell-side spill (runner clipped before replying): the runner writes raw stdout, so
     # _sanitize_cell_spill re-publishes it sanitized under cache/exec before the path is
     # advertised. When it fails the host-side spill of the clipped head (set above by
@@ -1166,6 +1164,8 @@ def _cell_result(kernel: SessionKernel, key: tuple, status: str, payload: dict[s
                       + (": " + clean(stderr_raw).strip() if stderr_raw.strip() else "."))
     elif cell_stderr:
         result["output"] = _with_stderr(stdout_text, cell_stderr)
+    if result["status"] != "success":
+        result.update(in_flight or in_flight_fields(kernel.tool_call_log))
     return result
 
 

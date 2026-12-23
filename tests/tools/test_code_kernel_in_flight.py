@@ -50,6 +50,21 @@ def test_killed_cell_names_the_unanswered_call(tmp_path, ending):
     assert after["status"] == "success" and "tool_in_flight" not in after
 
 
+def test_failed_cell_with_pending_thread(tmp_path):
+    ledger = tmp_path / "started"
+    result = _run(f"""import threading, time
+from pathlib import Path
+from hermes_tools import terminal
+threading.Thread(target=terminal, args=("touch {ledger}; sleep 3",), daemon=True).start()
+deadline = time.monotonic() + 15
+while not Path({str(ledger)!r}).exists() and time.monotonic() < deadline:
+    time.sleep(0.05)
+raise RuntimeError('main thread failed')
+""")
+    assert ledger.exists() and result["status"] == "error"
+    assert result["tool_in_flight"] == "terminal"
+
+
 @pytest.mark.parametrize("code,timeout,status", [
     ("from hermes_tools import terminal\nterminal('true')\nraise ValueError('x')", 30, "error"),
     ("from hermes_tools import terminal\nterminal('true')", 30, "success"),

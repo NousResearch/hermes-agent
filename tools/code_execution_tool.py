@@ -652,6 +652,7 @@ def _run_remote_per_call(env, env_type: str, code: str, effective_task_id: str,
     except Exception as exc:
         return _remote_failure(exc, exec_start, tool_call_counter[0])
     finally:
+        in_flight = in_flight_fields(tool_call_log)
         stop_event.set()
         if rpc_thread is not None:
             rpc_thread.join(timeout=5)
@@ -659,13 +660,13 @@ def _run_remote_per_call(env, env_type: str, code: str, effective_task_id: str,
             env.execute(f"rm -rf {quoted_sandbox_dir}", cwd="/", timeout=15)
         except Exception:
             logger.debug("Failed to clean up remote sandbox %s", sandbox_dir)
-    in_flight = in_flight_fields(tool_call_log) if status != "success" else {}
     result = _remote_result(status, stdout_text, exec_start,
                             {"exit_code": exit_code, "tool_calls_made": tool_call_counter[0]}, env=env)
     tool_errors = tool_errors_since(tool_call_log)
     if tool_errors:
         result["tool_errors"] = tool_errors
-    result.update(in_flight)
+    if status != "success" or exit_code != 0:
+        result.update(in_flight or in_flight_fields(tool_call_log))
     if status == "timeout":
         _apply_timeout(result, f"Script timed out after {timeout}s and was killed.")
         logger.warning("execute_code (remote) timed out after %ss (limit %ss) with %d tool calls",

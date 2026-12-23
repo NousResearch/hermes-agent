@@ -1,12 +1,25 @@
 import { atom } from 'nanostores'
 
-import { getLastFocusedChat } from './last-focused-chat'
-import { $activeGatewayProfile } from './profile'
-import { getRememberedSessionId } from './session'
-import { isMainWindow } from './windows'
+import { savedResumeLastSession } from '@/app/contrib/hooks/use-resume-last-session'
 
-const reopensLastChat = (): boolean =>
-  isMainWindow() && Boolean(getLastFocusedChat() || getRememberedSessionId($activeGatewayProfile.get()))
+import { getLastFocusedChat } from './last-focused-chat'
+import { $activeGatewayProfile, normalizeProfileKey } from './profile'
+import { getRememberedSessionId } from './session'
+import { isMainWindow, launchesOnThisMachine } from './windows'
+
+const reopensLastChat = (): boolean => {
+  if (!isMainWindow()) {
+    return false
+  }
+
+  const profile = normalizeProfileKey(window.hermesDesktop?.localProfile || $activeGatewayProfile.get())
+
+  if (launchesOnThisMachine() && savedResumeLastSession(profile) === false) {
+    return false
+  }
+
+  return Boolean(getLastFocusedChat() || getRememberedSessionId(profile))
+}
 
 /**
  * A launch lands on the new chat and, once its agent has listed it, moves to the chat that was open

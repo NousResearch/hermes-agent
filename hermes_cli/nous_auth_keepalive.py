@@ -141,6 +141,11 @@ def _refresh_selected_pool_entry(*, min_key_ttl_seconds: int, min_access_ttl_sec
     key_usable = _agent_key_is_usable(_entry_state(entry), min_key_ttl_seconds)
     if access_expiring or not key_usable:
         if pool.try_refresh_current() is None:
+            if getattr(pool, "peek", lambda: None)() is None:
+                from hermes_cli.provider_auth_monitor import report_provider_auth_failure
+                report_provider_auth_failure(
+                    "nous", detail="Nous Portal sign-in expired during background refresh."
+                )
             return False
         logger.debug("Nous auth keepalive: refreshed credential pool entry")
     return True
@@ -182,6 +187,8 @@ def refresh_nous_auth_keepalive_once(
         except Exception as exc:
             if isinstance(exc, AuthError) and exc.relogin_required:
                 logger.info("Nous auth keepalive requires re-login: %s", exc)
+                from hermes_cli.provider_auth_monitor import report_provider_auth_failure
+                report_provider_auth_failure("nous", detail=str(exc))
             else:
                 logger.debug("Nous auth keepalive failed: %s", exc)
             return False

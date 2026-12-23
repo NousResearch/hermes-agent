@@ -203,3 +203,34 @@ def test_keepalive_binds_launch_scope_for_multiplexed_pool_refresh(tmp_path, mon
         set_multiplex_active(previous_multiplex)
 
     assert seen == ["https://inference.example/v1"]
+
+
+def test_keepalive_reports_relogin_required_to_auth_health_monitor(monkeypatch):
+    """#145231: terminal keepalive refresh failures immediately notify the auth health monitor."""
+    from hermes_cli.auth import AuthError
+
+    reported: list[tuple[str, str]] = []
+    monkeypatch.setattr("agent.credential_pool.load_pool", lambda _p: None)
+    monkeypatch.setattr(keepalive, "get_provider_auth_state", lambda _p: {"access_token": "tok"})
+    monkeypatch.setattr(
+        "hermes_cli.provider_auth_monitor.report_provider_auth_failure",
+        lambda provider, detail="": reported.append((provider, detail)),
+    )
+
+    # Terminal relogin_required error notifies immediately.
+    def _raise_relogin(**_kw):
+        raise AuthError("Invalid refresh token", code="invalid_grant", relogin_required=True)
+
+    monkeypatch.setattr(keepalive, "resolve_nous_runtime_credentials", _raise_relogin)
+    assert keepalive.refresh_nous_auth_keepalive_once() is False
+    assert reported == [("nous", "Invalid refresh token")]
+
+    # Transient (relogin_required=False) error must NOT emit a stale-auth failure.
+    reported.clear()
+
+    def _raise_transient(**_kw):
+        raise AuthError("Upstream 503", code="http_503", relogin_required=False)
+
+    monkeypatch.setattr(keepalive, "resolve_nous_runtime_credentials", _raise_transient)
+    assert keepalive.refresh_nous_auth_keepalive_once() is False
+    assert reported == []

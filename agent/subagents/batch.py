@@ -15,7 +15,10 @@ from functools import partial
 from typing import Any, Dict, List, Optional
 
 from hermes_cli.observability.shared_metrics_loop import begin_delegation_run, finish_delegation_unit
-from agent.subagents.background import ADMISSION_FAILED, REPORTS_FULL, RETIRING, _new_delegation_id, record_unit_child
+from agent.subagents.background import (
+    ADMISSION_FAILED, REPORTS_FULL, RETIRING, STOPPED_WAITING, _new_delegation_id, record_unit_child,
+    withdrawn_children,
+)
 from agent.subagents.child_run import (
     _attach_child, _close_child, _detach_child, _fabricated_entry, _register_child, _signal_child_stop,
 )
@@ -178,6 +181,32 @@ def _release_refused_child(batch: _Batch, child: Any, why: str, *, admission_fai
         child._delegate_claim = None
     _release_unstarted_child(batch.parent_agent, child, why, admission_failed=admission_failed)
 
+def _stopped_pending(child: Any) -> bool:
+    """A child stopped (by id, or by its unit's/parent's interrupt) — the stop check both launch gates apply."""
+    return (getattr(child, "_delegate_stop_requested", False) is True
+            or getattr(child, "_interrupt_requested", False) is True)
+
+def _withdrawn_entry(batch: _Batch, i: int, child: Any) -> dict[str, Any]:
+    """The entry of a child a stop cancelled before it started (the same one the wave gate reports)."""
+    entry = {**_fabricated_entry(i, "cancelled", STOPPED_WAITING, child), "not_started": True}
+    _stamp_key(batch, entry)
+    return entry
+
+def _release_pending_child(batch: _Batch, i: int, child: Any) -> None:
+    """Teardown of a stopped child that never started, once: the call's wave gate may have claimed it already
+    (``WaveGate.abandon``)."""
+    if batch.waves is None or batch.waves._claim_release(i):
+        _release_unstarted_child(batch.parent_agent, child, STOPPED_WAITING)
+
+def _release_withdrawn_child(unit: _Batch, child: Any) -> None:
+    """A stop withdrew ``child`` while its unit still waited in the call's lane: release it now and record its
+    cancelled entry on the unit's row (a restart's recovery reports it the same way). The runner skips it."""
+    i = next((i for i, _, c in unit.children if c is child), None)
+    if i is None:
+        return
+    _release_pending_child(unit, i, child)
+    _record_finished_child(unit, _withdrawn_entry(unit, i, child), False)
+
 def _run_gated(batch: _Batch, gate: Any, honor_parent_interrupt: bool, run: Any, i: int, task: dict[str, Any],
                child: Any) -> dict[str, Any]:
     """``run`` behind the prompt-cache warm-up gate; a child stopped while it waited never starts. A follower waits
@@ -218,11 +247,14 @@ def _abandon_unit(unit: _Batch) -> None:
     for i in unit.waves.abandon(unit.unit_key):
         _release_unstarted_child(unit.parent_agent, by_index[i], STALLED_NOT_STARTED)
 
-def _run_children_parallel(batch: _Batch, results: list, *, honor_parent_interrupt: bool) -> None:
+def _run_children_parallel(batch: _Batch, results: list, *, honor_parent_interrupt: bool,
+                           withdrawn: tuple = ()) -> None:
     """Run the batch's children in parallel, appending entries to ``results`` (sorted by task_index on return, one
     completion line printed per child). Polls futures with a short ``wait()`` timeout instead of ``as_completed()``
     so a wedged child cannot block the parent forever after an interrupt; on parent interrupt the still-pending
-    children are reported ``interrupted`` and abandoned (they already got the interrupt signal)."""
+    children are reported ``interrupted`` and abandoned (they already got the interrupt signal). A child stopped
+    while still queued behind the executor's busy workers is cancelled on the next poll (its future never starts),
+    not when a worker frees. ``withdrawn``: children a stop released while the unit waited in its lane; never run."""
     # Daemon workers (agent.daemon_pool): the `with` block still joins normally, but if the parent is interrupted
     # while a child is wedged, the abandoned worker must not block interpreter exit.
     from agent.daemon_pool import DaemonThreadPoolExecutor
@@ -249,57 +281,82 @@ def _run_children_parallel(batch: _Batch, results: list, *, honor_parent_interru
     # uninterruptible call defeats the interrupt fast-path: the poll loop marks
     # it interrupted and returns, then the join hangs forever. Shutdown without
     # waiting on the interrupt path instead (same shape as moa_loop).
-    interrupted, futures = False, {}
+    interrupted, futures, cancelled = False, {}, set()
+
+    def _settle(entry):
+        results.append(entry)
+        # Detached unit: a crash before the join must not lose children that already finished.
+        delivery = _record_finished_child(batch, entry, honor_parent_interrupt)
+        _report_child_done(parent_agent, spinner_ref, entry, _tag, task_labels, n_tasks, n_here - len(results))
+        if (not honor_parent_interrupt and batch.unit_id and entry.get("status") in SUBAGENT_FAILURE_STATUSES
+                and delivery != "dropped" and len(results) < n_here and not _waiting_on_resume(entry)
+                and (batch.waves is None or batch.waves.trigger_for(batch.unit_key) is None)):
+            # Detached unit, a sibling is still running: tell the parent NOW, not when the last one finishes.
+            # Non-durable and separate from the unit's final result (which is still delivered once). A child
+            # promised an automatic resume is not failed: it reports once, later (auto_resume). A fail-fast
+            # group is already cancelling the rest, so its own result is about to land instead.
+            with _quiet("task failure notice failed", exc_info=True):
+                from agent.subagents.background import push_task_failure_notice
+                _i = entry.get("task_index", -1)
+                _live = batch.live_paths[_i] if isinstance(_i, int) and 0 <= _i < len(batch.live_paths) else None
+                push_task_failure_notice(
+                    batch.unit_id, {**entry, **({"live_transcript": _live} if _live else {})}, n_tasks=n_tasks)
+
     try:
         from agent.subagents.config import _get_prefix_stagger_seconds
         from agent.subagents.prefix_gate import PrefixCacheGate
-        gate = PrefixCacheGate.for_children(batch.children, _get_prefix_stagger_seconds())
+        skip = {id(c) for c in withdrawn}
+        live = [(i, t, c) for i, t, c in batch.children if id(c) not in skip]
+        for i, _, child in batch.children:
+            if id(child) in skip:  # released and recorded when withdrawn: only its entry joins the result
+                results.append(_withdrawn_entry(batch, i, child))
+        # Cohorts of the children that run: a withdrawn leader leaves its next member to lead.
+        gate = PrefixCacheGate.for_children(live, _get_prefix_stagger_seconds())
         run = batch.run_child
         if batch.waves is not None:
             run = partial(_run_waved, batch, run, honor_parent_interrupt)
         if gate is not None:  # outermost: a cache follower takes no slot while it waits for its leader
             run = partial(_run_gated, batch, gate, honor_parent_interrupt, run)
-        futures = {executor.submit(contextvars.copy_context().run, run, i, t, child): i for i, t, child in batch.children}
+        futures = {executor.submit(contextvars.copy_context().run, run, i, t, child): i for i, t, child in live}
         pending = set(futures)
         while pending:
             if honor_parent_interrupt and getattr(parent_agent, "_interrupt_requested", False) is True:
                 results.extend(_entry_of(f, futures[f]) for f in pending)
                 interrupted = True
                 break
+            for future in [f for f in pending if _stopped_pending(_child_by_index.get(futures[f]))]:
+                if not future.cancel():  # its worker already started it: the run's own stop path settles it
+                    continue
+                # Never started (exactly one of its worker's start and this cancel wins): settle it now.
+                pending.discard(future)
+                cancelled.add(future)
+                idx = futures[future]
+                child = _child_by_index.get(idx)
+                _release_pending_child(batch, idx, child)
+                if gate is not None:
+                    gate.never_runs(child)
+                _settle(_withdrawn_entry(batch, idx, child))
+            if not pending:
+                break
             done, pending = _cf_wait(pending, timeout=0.5, return_when=FIRST_COMPLETED)
             for future in done:
-                entry = _entry_of(future, futures[future])
-                results.append(entry)
-                # Detached unit: a crash before the join must not lose children that already finished.
-                delivery = _record_finished_child(batch, entry, honor_parent_interrupt)
-                _report_child_done(parent_agent, spinner_ref, entry, _tag, task_labels, n_tasks, n_here - len(results))
-                if (not honor_parent_interrupt and batch.unit_id and entry.get("status") in SUBAGENT_FAILURE_STATUSES
-                        and delivery != "dropped" and len(results) < n_here and not _waiting_on_resume(entry)
-                        and (batch.waves is None or batch.waves.trigger_for(batch.unit_key) is None)):
-                    # Detached unit, a sibling is still running: tell the parent NOW, not when the last one finishes.
-                    # Non-durable and separate from the unit's final result (which is still delivered once). A child
-                    # promised an automatic resume is not failed: it reports once, later (auto_resume). A fail-fast
-                    # group is already cancelling the rest, so its own result is about to land instead.
-                    with _quiet("task failure notice failed", exc_info=True):
-                        from agent.subagents.background import push_task_failure_notice
-                        _i = entry.get("task_index", -1)
-                        _live = batch.live_paths[_i] if isinstance(_i, int) and 0 <= _i < len(batch.live_paths) else None
-                        push_task_failure_notice(
-                            batch.unit_id, {**entry, **({"live_transcript": _live} if _live else {})}, n_tasks=n_tasks)
+                _settle(_entry_of(future, futures[future]))
     finally:
         # Abandoned workers unwind on their own (daemon threads, and the
         # child-run layer already applies the deferred-close transport drain).
         executor.shutdown(wait=not interrupted, cancel_futures=interrupted)
         for future, idx in futures.items() if interrupted else ():
-            if future.cancelled():  # queued behind max_concurrent_children: never started, so never cleaned up
+            # Queued behind max_concurrent_children: never started, so never cleaned up (unless a stop already did).
+            if future.cancelled() and future not in cancelled:
                 _release_unstarted_child(batch.parent_agent, _child_by_index.get(idx), "Parent agent interrupted before this task started")
     results.sort(key=lambda r: r["task_index"])  # match input order
 
-def _execute_and_aggregate(batch: _Batch, *, honor_parent_interrupt: bool = True) -> dict:
+def _execute_and_aggregate(batch: _Batch, *, honor_parent_interrupt: bool = True, withdrawn: tuple = ()) -> dict:
     """Run the batch's built children, join, finalize (hooks + cost rollup), return the combined dict. Shared by the
     sync path and the background runner; a background runner receives a per-group unit (a subset of the call's
     children) so each group JOINS only on itself. Live transcripts are finalized but retained as the full-fidelity
-    record (retention pruning happens on future dispatches)."""
+    record (retention pruning happens on future dispatches). ``withdrawn``: children a stop already released while
+    the unit waited in its call's lane (never run; a single-child unit is withdrawn whole instead)."""
     from agent.subagents.live_log import update_manifest_statuses
     if batch.live_paths and not show_transcript_paths():
         # Suppress paths for early notices and final results, retaining the host writers.
@@ -315,7 +372,7 @@ def _execute_and_aggregate(batch: _Batch, *, honor_parent_interrupt: bool = True
         # transcript, manifest, then the durable write — is still owner-lifetime: record before any of it (#116000).
         _record_finished_child(batch, results[-1], honor_parent_interrupt)
     else:
-        _run_children_parallel(batch, results, honor_parent_interrupt=honor_parent_interrupt)
+        _run_children_parallel(batch, results, honor_parent_interrupt=honor_parent_interrupt, withdrawn=withdrawn)
 
     children_by_index = {i: child for i, _, child in batch.children}
     for entry in results:
@@ -366,7 +423,11 @@ def _never_started_unit(batch: _Batch, why: str, status: str = "error") -> dict:
     refused the delayed start, ``cancelled`` when a stop withdrew it while it waited for a slot."""
     from agent.subagents.live_log import update_manifest_statuses
     results = []
+    withdrawn = {id(c) for c in withdrawn_children(batch.unit_id)}  # released when a stop withdrew them
     for i, _, child in batch.children:
+        if id(child) in withdrawn:
+            results.append(_withdrawn_entry(batch, i, child))
+            continue
         _release_unstarted_child(batch.parent_agent, child, why)
         entry = {**_fabricated_entry(i, status, why, child), "not_started": True}
         _stamp_key(batch, entry)
@@ -608,6 +669,8 @@ def _unit_fields(unit: _Batch, unit_id: Optional[str], call_task_indexes: Option
                           and unit.live_writers[i].path is not None},
         task_keys={str(i): t["key"] for i, t, _ in unit.children if t.get("key")},
         progress_fn=_progress, children=tuple(child_agents),
+        # A stop withdrew one child while the unit waits in the call's lane (``settle_stopped_waiting``).
+        release_child=partial(_release_withdrawn_child, unit),
     )
 
 
@@ -616,7 +679,8 @@ def _run_registered_unit(unit: _Batch) -> dict:
     # a unit that falls back inline never names (or promises a resume through) a row that was withdrawn.
     for _, _, child in unit.children:
         child._delegation_unit_id = unit.unit_id
-    return _execute_and_aggregate(unit, honor_parent_interrupt=False)
+    # The lane started the unit, so no stop withdraws another child: take the ones withdrawn while it waited.
+    return _execute_and_aggregate(unit, honor_parent_interrupt=False, withdrawn=withdrawn_children(unit.unit_id))
 
 def _restore_parent_cancellation(unit: _Batch) -> None:
     """Rejected children stay owned by the parent: re-attach them (``_attach_child`` replays a stop that

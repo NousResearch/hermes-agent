@@ -200,8 +200,9 @@ def _request_stop(subagent_id: str, *, agent: Any = None, surface: str = "TUI") 
         logger.debug("interrupt_child(%s) failed: %s", subagent_id, exc, exc_info=True)
         ok = False
     if never_starts:
-        # A background unit still waiting in its call's lane has no runner to read the flag: once all of its
-        # children are stopped, settle it now (cancelled) so list and the durable row stop saying queued/running.
+        # A background unit still waiting in its call's lane has no runner to read the flag: settle this child now
+        # (cancelled), or the whole unit once all of its children are stopped, so list and the durable row stop
+        # saying queued/running. A unit already running cancels its queued child on its next poll instead.
         try:
             from agent.subagents.background import settle_stopped_waiting
             settle_stopped_waiting(agent)

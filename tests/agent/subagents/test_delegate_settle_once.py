@@ -237,3 +237,179 @@ def test_a_failed_launch_releases_every_queued_child(monkeypatch, background):
         dt.delegate_task(tasks=_tasks(2), background=background, parent_agent=parent)
     assert not [s for s in _active_subagents if s.startswith("sa-")]
     assert sorted(closed) == [0, 1]
+
+
+# ── per-child cancellation of pending children (5034188611 decision) ─────────────────────────────────────────
+def _pending_call(monkeypatch, config, tasks, build=None):
+    """A background call whose task 0 blocks until released. The fake run keeps the real run's first step (a stop
+    that landed first means it never starts). Returns (parent, handle, release_first, launched, closed, started)."""
+    from agent.subagents.registry import _claim_queued_start
+
+    release_first, launched, closed, started = threading.Event(), [], [], {}
+
+    def run(task_index, goal, child=None, parent_agent=None, **kw):
+        if not _claim_queued_start(getattr(child, "_subagent_id", None), child):
+            return dt._stopped_before_start(task_index, child, parent_agent)
+        launched.append(task_index)
+        started[task_index] = time.monotonic()
+        assert task_index != 0 or release_first.wait(30)
+        return _entry(task_index)
+
+    def built(**kw):
+        child = (build or (lambda **k: _Child(k["task_index"])))(**kw)
+        child.close = lambda: closed.append(kw["task_index"])
+        return child
+
+    _install(monkeypatch, config, run)
+    monkeypatch.setattr(dt, "_build_child_agent", built)
+    parent = _parent()
+    handle = json.loads(dt.delegate_task(tasks=tasks, background=True, parent_agent=parent))
+    assert handle["status"] == "dispatched", handle
+    return parent, handle, release_first, launched, closed, started
+
+
+def _until(predicate, timeout=5.0):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if predicate():
+            return True
+        time.sleep(0.02)
+    return False
+
+
+def _recorded(delegation_id):
+    with bg._records_lock:
+        return dict((bg._records.get(delegation_id) or {}).get("_finished_children") or {})
+
+
+@pytest.mark.parametrize("how", ["stop_by_id", "unit_stop"])
+def test_a_stopped_child_queued_behind_a_running_sibling_settles_at_once(monkeypatch, how):
+    """One unit, one worker: tasks 1 and 2 wait in the unit's executor queue behind task 0. A stop settles them
+    now (cancelled, never started, released once, recorded on the unit's row), not when task 0's worker frees."""
+    from agent.subagents.registry import _active_subagents
+    from tests.tools.test_async_delegation import _drain_one
+
+    parent, handle, release_first, launched, closed, _ = _pending_call(
+        monkeypatch, {"max_concurrent_children": 1, "max_tasks_per_call": 3}, _tasks(3))
+    did = handle["delegation_id"]
+    stopped = [1] if how == "stop_by_id" else [1, 2]
+    try:
+        assert _until(lambda: launched == [0])
+        if how == "stop_by_id":
+            dt.delegate_task(action="stop", subagent_id="sa-1", parent_agent=parent)
+        else:  # the unit's own stop (session end) signals every child; task 0 keeps running here
+            bg.interrupt_for_session(parent_session_id="waves-parent")
+        assert _until(lambda: all(f"sa-{i}" not in _active_subagents for i in stopped)), "still queued"
+        assert _until(lambda: {i: e["status"] for i, e in _recorded(did).items()} == {i: "cancelled" for i in stopped})
+        assert launched == [0] and sorted(closed) == stopped
+    finally:
+        release_first.set()
+    done = _drain_one(timeout=30)
+    assert done is not None and done["delegation_id"] == did, done
+    by_index = {e["task_index"]: e for e in done["results"]}
+    assert sorted(by_index) == [0, 1, 2]
+    for i in stopped:
+        assert by_index[i]["status"] == "cancelled" and by_index[i]["not_started"] is True, by_index[i]
+    assert launched == [i for i in (0, 1, 2) if i not in stopped]
+    assert sorted(closed) == stopped  # the never-started teardown ran exactly once per stopped child
+
+
+def _waiting_split(monkeypatch, deaf=False):
+    """Two units behind one slot: unit 1 runs task 0 (group a), unit 2 (group b: tasks 1, 2) waits in the lane."""
+    def build(**kw):  # deaf: a child whose interrupt hook ignores the stop (only the stop flag is set)
+        child = _Child(kw["task_index"])
+        if deaf:
+            child.interrupt = lambda message=None: None
+        return child
+
+    tasks = [{**t, "group": g} for t, g in zip(_tasks(3), "abb")]
+    parent, handle, release_first, launched, closed, _started = _pending_call(
+        monkeypatch, {"max_concurrent_children": 1, "max_tasks_per_call": 3, "independent_completions": True}, tasks,
+        build)
+    assert len(handle["units"]) == 2, handle
+    return parent, handle["units"][1]["delegation_id"], release_first, launched, closed
+
+
+@pytest.mark.parametrize("then", ["unit_starts", "unit_starts_deaf", "rest_stopped"])
+def test_a_partly_stopped_waiting_unit_releases_that_child_now(monkeypatch, then):
+    from agent.subagents.registry import _active_subagents
+    from tests.tools.test_async_delegation import _drain_for
+
+    parent, waiting, release_first, launched, closed = _waiting_split(monkeypatch, deaf=then.endswith("deaf"))
+    then = then.removesuffix("_deaf")
+    try:
+        assert _until(lambda: launched == [0])
+        stop = json.loads(dt.delegate_task(action="stop", subagent_id="sa-1", parent_agent=parent))
+        assert "never start" in stop["note"], stop
+        # Released now while its unit still waits; recorded on the unit's row; the sibling stays queued.
+        assert "sa-1" not in _active_subagents and "sa-2" in _active_subagents
+        assert closed == [1] and waiting in bg._lane_of
+        assert {i: e["status"] for i, e in _recorded(waiting).items()} == {1: "cancelled"}
+        if then == "rest_stopped":  # the last child stopped: the whole unit settles now, child 1 not released again
+            dt.delegate_task(action="stop", subagent_id="sa-2", parent_agent=parent)
+            done = _drain_for(waiting, timeout=5)
+            assert done is not None and waiting not in bg._lane_of
+    finally:
+        release_first.set()
+    if then == "unit_starts":
+        done = _drain_for(waiting, timeout=30)
+        assert done is not None
+    by_index = {e["task_index"]: e for e in done["results"]}
+    assert by_index[1]["status"] == "cancelled" and by_index[1]["not_started"] is True
+    if then == "unit_starts":
+        assert by_index[2]["status"] == "completed"
+        assert _until(lambda: sorted(launched) == [0, 2])
+        assert closed == [1]
+    else:
+        assert by_index[2]["status"] == "cancelled" and sorted(closed) == [1, 2]
+
+
+def test_a_restart_after_a_partial_withdrawal_reports_that_child_cancelled(monkeypatch):
+    """Boot recovery of a unit that died waiting replays the withdrawn child from its recorded row (cancelled, once),
+    and only the child that never got a result is unknown."""
+    from tests.tools.test_async_delegation import _drain_for
+
+    parent, waiting, release_first, launched, closed = _waiting_split(monkeypatch)
+    try:
+        assert _until(lambda: launched == [0])
+        dt.delegate_task(action="stop", subagent_id="sa-1", parent_agent=parent)
+        assert closed == [1]
+        monkeypatch.setattr(bg, "_owner_liveness", lambda: lambda *_: False)  # the owner process is gone
+        assert bg.recover_abandoned_delegations() >= 1
+        row = bg.get_durable_delegation(waiting)
+        results = {r["task_index"]: r["status"] for r in (row.get("result") or {}).get("results") or ()}
+        assert results == {1: "cancelled", 2: "unknown"}, row
+    finally:
+        dt.delegate_task(action="stop", subagent_id="sa-2", parent_agent=parent)
+        release_first.set()
+    assert _drain_for(waiting, timeout=10) is not None  # (the live process settles it too; leave no event behind)
+    assert closed.count(1) == 1
+
+
+def test_a_stopped_queued_cache_leader_does_not_hold_its_followers(monkeypatch):
+    """End to end: the cohort leader (task 1) is stopped while queued behind task 0. Its follower (task 2) starts as
+    soon as a worker frees, not after the 5 s stagger cap."""
+    from tests.tools.test_async_delegation import _drain_for
+
+    def build(**kw):
+        i = kw["task_index"]
+        child = _Child(i)
+        child._use_prompt_caching, child._credential_pool = i != 0, None
+        child.provider, child.base_url, child.api_mode, child.tools, child.api_key = "p", "u", "chat", None, None
+        child.ephemeral_system_prompt = "cohort"
+        return child
+
+    parent, handle, release_first, launched, closed, started = _pending_call(
+        monkeypatch, {"max_concurrent_children": 1, "max_tasks_per_call": 3, "prefix_stagger_seconds": 5.0},
+        _tasks(3), build)
+    try:
+        assert _until(lambda: launched == [0])
+        dt.delegate_task(action="stop", subagent_id="sa-1", parent_agent=parent)
+        assert _until(lambda: closed == [1])
+    finally:
+        released = time.monotonic()
+        release_first.set()
+    done = _drain_for(handle["delegation_id"], timeout=30)
+    assert done is not None
+    assert {e["task_index"]: e["status"] for e in done["results"]} == {0: "completed", 1: "cancelled", 2: "completed"}
+    assert started[2] - released < 2.0, started[2] - released

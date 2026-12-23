@@ -11,6 +11,7 @@ import os
 import threading
 import time
 from agent.subagents.redaction import redact_child_result, redact_child_text
+from agent.subagents.required_context import propagate_failure
 from concurrent.futures import TimeoutError as FuturesTimeoutError
 from typing import Any, Dict, List, Optional
 from agent.compression_marker import elide
@@ -629,6 +630,28 @@ def _merge_late_steer(result: dict[str, Any], subagent_id: Optional[str], child:
         result["pending_steer"] = f"{existing}\n{late}" if isinstance(existing, str) and existing else late
 
 
+# Turn-result keys describing how a turn ENDED (vs. what it produced); the schema-retry turn replaces them.
+_TURN_OUTCOME_KEYS = (
+    "failed", "error", "completed", "partial", "interrupted", "turn_exit_reason",
+    "failure_reason", "failure_retryable", "failure_resets_at", "usage_limit",
+)
+
+
+def _adopt_schema_outcome(result: dict[str, Any], retry: dict[str, Any], text: str) -> None:
+    """An empty correction cannot turn the first error into a successful answer."""
+    answered = text.strip() not in ("", "(empty)")
+    stopped = retry.get("failed") or retry.get("error") or retry.get("interrupted")
+    if not answered and not stopped:
+        return
+    if answered:
+        result["final_response"] = text
+    for key in _TURN_OUTCOME_KEYS:
+        if key in retry:
+            result[key] = retry[key]
+        else:
+            result.pop(key, None)
+
+
 @dataclass
 class _SchemaOutcome:
     schema: Optional[dict[str, Any]]
@@ -642,6 +665,8 @@ def _validate_child_output_schema(
     """Validate the final answer against the attached output_schema with ONE bounded retry. Schema-less children (no
     dict on ``child._delegate_output_schema``) take no branch here so their result entry stays byte-identical."""
     _output_schema = getattr(child, "_delegate_output_schema", None)
+    if propagate_failure(result):  # stopped on a missing/oversize mandatory reference: no correction turn
+        return _SchemaOutcome(_output_schema, False if isinstance(_output_schema, dict) else None, [], 0)
     if not isinstance(_output_schema, dict):
         return _SchemaOutcome(_output_schema, None, [], 0)
     from agent.subagents.output_schema import append_output_contract, build_retry_message, validate_output
@@ -672,8 +697,7 @@ def _validate_child_output_schema(
         logger.warning("Subagent %d schema-retry turn failed: %s", task_index, _retry_exc)
     if isinstance(_retry_result, dict):
         _retry_text = _retry_result.get("final_response") or ""
-        if _retry_text.strip():
-            result["final_response"] = _retry_text
+        _adopt_schema_outcome(result, _retry_result, _retry_text)
         try:
             result["api_calls"] = int(result.get("api_calls", 0) or 0) + int(_retry_result.get("api_calls", 0) or 0)
         except (TypeError, ValueError):
@@ -690,6 +714,8 @@ def _validate_child_output_schema(
             if _start < len(_history) and _retry_messages[:len(_history)] == _history:
                 _start = len(_history)
             result["messages"] = _history + _retry_messages[_start:]
+        if propagate_failure(result, _retry_result):  # the correction turn hit the stop: fail, never "unvalidated"
+            return _SchemaOutcome(_output_schema, False, [], 1)
         _schema_valid, _schema_errors = validate_output(_retry_text, _output_schema)
     return _SchemaOutcome(_output_schema, _schema_valid, _schema_errors, 1)
 
@@ -889,7 +915,7 @@ def _build_result_entry(
             entry["schema_retries"] = schema.retries
         if not schema.valid and schema.errors:
             entry["schema_errors"] = schema.errors
-        if schema.valid is False and usable_summary:
+        if schema.valid is False and usable_summary and status == "completed":
             entry["schema_note"] = (
                 "Final answer does not satisfy the declared output_schema"
                 + (" (after 1 retry)" if schema.retries else "")

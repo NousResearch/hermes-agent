@@ -2172,6 +2172,7 @@ export interface SkillInfo {
   category: string;
   enabled: boolean;
   path?: string;
+  revoked?: string;
 }
 
 export interface SkillContent {

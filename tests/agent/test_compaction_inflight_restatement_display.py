@@ -226,6 +226,22 @@ def _carrier(prior):
             "## Goal\nshards")
 
 
+@pytest.mark.parametrize("carrier", [True, False])
+def test_an_untitled_chat_is_listed_by_the_restated_request_as_typed(db, carrier):
+    """An untitled chat is named by its first request; a compaction re-states it behind a model-only frame."""
+    from session_rules.turns import SUMMARY_PREFIX, _SUMMARY_END_MARKER
+    from tests.fixtures.storage_seed import seed_messages, seed_session
+
+    typed = "Chart " + "every shard " * 8
+    content = _framed(typed)
+    if carrier:
+        content = f"{SUMMARY_PREFIX}\n## Goal\nshards\n\n{_SUMMARY_END_MARKER}\n\n{content}"
+    seed_session(db, "sid", "cli")
+    seed_messages(db, "sid", {"role": "user", "content": content, "_compressed_summary": carrier})
+
+    assert db.sessions.previews_for(["sid"]) == {"sid": typed[:60] + "..."}
+
+
 @pytest.mark.parametrize("shape", ["text", "parts", "indented", "carrier_prior", "steer"])
 def test_stored_restatement_shapes_show_the_request_once(db, shape):
     """Rows written before the flag (most stored ones), multimodal parts, a prompt whose indentation matters,

@@ -7,9 +7,18 @@ import { setComposerDraft } from '@/store/composer'
 import { enqueueQueuedPrompt, getQueuedPrompts, serverOwnsComposerQueue } from '@/store/composer-queue'
 import { $sessions, resolveComposerSessionKey } from '@/store/session'
 import { $sessionStates } from '@/store/session-states'
+import { flushStreamDeltas } from '@/store/stream-delta-flush'
 
+import { sealLiveStream } from './rewind'
+import type { createSlashMessage } from './slash-message'
 import type { SubmissionDestination } from './submission-destination'
-import { type GatewayRequest, isTargetSessionBusy, type SubmitTextOptions } from './utils'
+import {
+  type GatewayRequest,
+  isCompressionBusyError,
+  isSessionBusyError,
+  isTargetSessionBusy,
+  type SubmitTextOptions
+} from './utils'
 
 // Typed /undo, /retry, /steer and /queue: one behaviour per command on every surface, mirroring the
 // Ink TUI on the same shared gateway (ui-tui/src/app/slash/commands/core.ts +
@@ -22,6 +31,7 @@ const TEXT_PARTS = new Set(['input_text', 'output_text', 'text'])
 const PREVIEW_CHARS = 50
 
 interface SnapshotRow {
+  archived?: unknown
   content?: unknown
   display_kind?: unknown
   role?: unknown
@@ -29,9 +39,13 @@ interface SnapshotRow {
 }
 
 interface RewindReceipt {
+  /** Client-side: the target was derived but not rewound; the resend is a separate turn. */
+  deferred?: boolean
+  /** Client-side: the snapshot row a freshly derived rewind named (a replayed receipt has none). */
+  derivedRowId?: number
   rewound_count?: number
   status?: string
-  target_message?: { content?: unknown } | null
+  target_message?: { content?: unknown; id?: unknown; timestamp?: unknown } | null
 }
 
 interface SlashOutput {
@@ -44,6 +58,11 @@ export interface SessionCommandEnv<C extends { arg: string }> {
   activeSessionIdRef: MutableRefObject<null | string>
   busyRef: MutableRefObject<boolean>
   destination: SubmissionDestination
+  attachments?: SubmitTextOptions['attachments']
+  prepareSlashMessage?: ReturnType<typeof createSlashMessage>
+  onMessageAccepted?: () => void
+  /** A side send whose delivery is unknown: its command text (and unconsumed files) return to the draft. */
+  returnUnsent?: (text: string) => void
   requestGateway: GatewayRequest
   /** Legacy (non-owner) gateways still serve these through the slash worker. */
   runExec: (ctx: C) => Promise<void>
@@ -58,10 +77,22 @@ export interface SessionCommandEnv<C extends { arg: string }> {
 
 const copy = () => runtimeTranslations().promptNotices.sessionCommands
 
+// The cut (`turnsBack`) of each session's derived rewind still awaiting its reply. A repeat after a
+// lost reply replays THAT request, so an unbound view cuts by its count, not the repeat's own.
+const pendingRewindCuts = new Map<string, number>()
+
 /** Clip a queued/steered prompt for the confirmation line (Ink's previewOf). */
 const previewOf = (text: string) => `${text.slice(0, PREVIEW_CHARS)}${text.length > PREVIEW_CHARS ? '…' : ''}`
 
 const errorText = (err: unknown) => `error: ${err instanceof Error ? err.message : String(err)}`
+
+/** A refused rewind: main's busy text (wait for a running /compress, else stop the reply), or the raw error. */
+const rewindErrorText = (err: unknown, command: 'retry' | 'undo') =>
+  isCompressionBusyError(err)
+    ? copy().busyCompressing(command)
+    : isSessionBusyError(err)
+      ? copy().busy(command)
+      : errorText(err)
 
 /** A human-authored user turn (`split_user_originated_turn`): no display-only kind other than a
  *  typed /steer, a durable row id, and not a compaction handoff carrier. */
@@ -70,6 +101,8 @@ function isUserTurn(row: SnapshotRow): boolean {
     row.role === 'user' &&
     (!row.display_kind || row.display_kind === 'steer') &&
     Number.isSafeInteger(row.row_id) &&
+    // A live row only: a row a compression archived is history the snapshot shows, never a turn to rewind to.
+    !row.archived &&
     !(typeof row.content === 'string' && COMPACTION_MARKERS.some(marker => String(row.content).includes(marker)))
   )
 }
@@ -107,14 +140,25 @@ export function userTurnFromEnd(rows: readonly SnapshotRow[], turnsBack: number)
 }
 
 /** Drop the rewound rows from the rendered transcript: everything from the first message bound to a
- *  durable row at or after the target. Unbound bubbles fall back to the Nth newest user bubble. */
+ *  durable row at or after the target. A view bound to durable rows that holds none of them already
+ *  shows the cut (a refresh after reconnect): only unbound live bubbles after it fall back to the Nth
+ *  newest user bubble, and a wholly unbound view falls back by position. */
 export function truncateRewoundMessages(messages: ChatMessage[], rowId: number, turnsBack: number): ChatMessage[] {
+  const bound = (message: ChatMessage) =>
+    message.rowId !== undefined || message.parts.some(part => part.sourceRowId !== undefined)
+
   let cut = messages.findIndex(
     message => (message.rowId ?? -1) >= rowId || message.parts.some(part => (part.sourceRowId ?? -1) >= rowId)
   )
 
   if (cut < 0) {
-    const users = messages.flatMap((message, index) => (message.role === 'user' && !message.hidden ? [index] : []))
+    const tail = messages.length - [...messages].reverse().findIndex(bound)
+    const after = tail > messages.length ? 0 : tail
+
+    const users = messages.flatMap((message, index) =>
+      index >= after && message.role === 'user' && !message.hidden ? [index] : []
+    )
+
     cut = users[users.length - turnsBack] ?? -1
   }
 
@@ -129,9 +173,68 @@ export function sessionCommandHandlers<C extends { arg: string }>(env: SessionCo
   async function rewind(
     out: SlashOutput,
     turnsBack: number,
-    intent: 'retry' | 'undo'
-  ): Promise<undefined | { count: number; content: unknown }> {
+    intent: 'retry' | 'undo',
+    // An attached /retry: derive the target only and never rewind; the resend is a new turn.
+    deriveOnly = false
+  ): Promise<undefined | { count: number; content: unknown; deferred?: boolean; id?: unknown; timestamp?: unknown }> {
     const { render, sessionId, storedSessionId } = out
+    const nothing = intent === 'retry' ? copy().retryNothing : copy().undoNothing
+
+    // An earlier /undo or /retry whose reply was lost is resolved FIRST: the owner already rewound, so
+    // the transcript a new target would come from may hold no turn this command accepts. The protocol
+    // re-sends that retained rewind (the owner answers with the original receipt), or answers
+    // 'nothing' locally, without a request, when none is retained.
+    const replayed = await requestGateway<RewindReceipt>('session.rewind', {
+      session_id: sessionId,
+      derived_target: true,
+      replay_only: true
+    })
+
+    const replay = Number(replayed?.rewound_count ?? 0) > 0
+    const receipt = replay ? replayed : await deriveAndRewind(out, turnsBack, intent, deriveOnly)
+    const cut = replay ? (pendingRewindCuts.get(sessionId) ?? turnsBack) : turnsBack
+    pendingRewindCuts.delete(sessionId)
+
+    if (!receipt) {
+      return
+    }
+
+    if (receipt.deferred) {
+      return { count: 1, content: receipt.target_message?.content, deferred: true, id: receipt.derivedRowId }
+    }
+
+    const count = Number(receipt?.rewound_count ?? 0)
+
+    if (receipt?.status === 'nothing' || count <= 0) {
+      return void render(nothing)
+    }
+
+    // The receipt names the row the owner rewound; a replayed receipt's row is not this snapshot's.
+    const receiptRowId = receipt?.target_message?.id
+    const rowId = Number.isSafeInteger(receiptRowId) ? (receiptRowId as number) : receipt.derivedRowId
+
+    if (rowId !== undefined) {
+      updateSessionState(
+        sessionId,
+        state => ({ ...state, messages: truncateRewoundMessages(state.messages, rowId, cut) }),
+        storedSessionId
+      )
+    }
+
+    const target = receipt?.target_message
+
+    return { count, content: target?.content, id: target?.id, timestamp: target?.timestamp }
+  }
+
+  // Derive the Nth newest user turn from the owner's snapshot and rewind it. Resolves undefined after
+  // it rendered why nothing was rewound.
+  async function deriveAndRewind(
+    out: SlashOutput,
+    turnsBack: number,
+    intent: 'retry' | 'undo',
+    deferred = false
+  ): Promise<RewindReceipt | undefined> {
+    const { render, sessionId } = out
     const nothing = intent === 'retry' ? copy().retryNothing : copy().undoNothing
     // The resume snapshot carries every row's durable id and primes the CAS revision/generation the
     // rewind mutation presents, as Ink's mutateCanonical does.
@@ -154,26 +257,36 @@ export function sessionCommandHandlers<C extends { arg: string }>(env: SessionCo
       }
     }
 
-    const rowId = target.row_id as number
+    if (deferred) {
+      return { deferred: true, derivedRowId: target.row_id as number, target_message: { content: target.content } }
+    }
+
+    // A derived target: retained by operation alone, so a repeat after a lost reply re-sends it.
+    pendingRewindCuts.set(sessionId, turnsBack)
 
     const receipt = await requestGateway<RewindReceipt>('session.rewind', {
       session_id: sessionId,
-      target_message_id: rowId
+      target_message_id: target.row_id,
+      derived_target: true
     })
 
-    const count = Number(receipt?.rewound_count ?? 0)
+    return { ...receipt, derivedRowId: target.row_id as number }
+  }
 
-    if (receipt?.status === 'nothing' || count <= 0) {
-      return void render(nothing)
+  // Main's /undo never touches files: the owner names the files the undone turns changed and points at /rollback.
+  // The rewound row's id pins the span to the rewind's own boundary: a turn started since cannot move it.
+  async function undoRollbackHint(out: SlashOutput, target: { id?: unknown; timestamp?: unknown }): Promise<string> {
+    if (typeof target.timestamp !== 'number') {
+      return ''
     }
 
-    updateSessionState(
-      sessionId,
-      state => ({ ...state, messages: truncateRewoundMessages(state.messages, rowId, turnsBack) }),
-      storedSessionId
-    )
+    const listed = await requestGateway<{ undo_hint?: { text?: string } | null }>('rollback.list', {
+      session_id: out.sessionId,
+      undo_since: target.timestamp,
+      ...(typeof target.id === 'number' ? { undo_message_id: target.id } : {})
+    }).catch(() => undefined) // advisory: an older owner refuses `undo_since`, and main printed nothing
 
-    return { count, content: receipt?.target_message?.content }
+    return listed?.undo_hint?.text ?? ''
   }
 
   // The next-turn queue the composer uses while busy: the owner's durable FIFO for a canonical
@@ -181,11 +294,28 @@ export function sessionCommandHandlers<C extends { arg: string }>(env: SessionCo
   async function enqueue(out: SlashOutput, text: string): Promise<boolean> {
     const { sessionId, storedSessionId } = out
 
-    if (serverOwnsComposerQueue(storedSessionId ?? sessionId)) {
-      return submitPromptText(text, { destination, fromQueue: true, sessionId, storedSessionId })
+    const accepted = serverOwnsComposerQueue(storedSessionId ?? sessionId)
+      ? await submitPromptText(text, {
+          destination,
+          fromQueue: true,
+          sessionId,
+          storedSessionId,
+          ...(env.attachments?.length ? { attachments: env.attachments } : {})
+        })
+      : Boolean(enqueueQueuedPrompt(queueKeyFor(out), { attachments: env.attachments ?? [], text }))
+
+    if (accepted) {
+      env.onMessageAccepted?.()
     }
 
-    return Boolean(enqueueQueuedPrompt(queueKeyFor(out), { attachments: [], text }))
+    return accepted
+  }
+
+  // Nothing took the words: hand the command back to its draft, then show why.
+  const unsent = (command: string, notice: string) => {
+    env.returnUnsent?.(command)
+
+    return notice
   }
 
   const canonical = (out: SlashOutput) => serverOwnsComposerQueue(out.storedSessionId ?? out.sessionId)
@@ -222,9 +352,11 @@ export function sessionCommandHandlers<C extends { arg: string }>(env: SessionCo
           setComposerDraft(text)
         }
 
-        out.render(rewound.count === 1 ? copy().undidOne('1') : copy().undidOther(String(rewound.count)))
+        const undid = rewound.count === 1 ? copy().undidOne('1') : copy().undidOther(String(rewound.count))
+        const hint = await undoRollbackHint(out, rewound)
+        out.render(hint ? `${undid}\n${hint}` : undid)
       } catch (err) {
-        out.render(errorText(err))
+        out.render(rewindErrorText(err, 'undo'))
       }
     },
     retry: async (ctx: C) => {
@@ -239,7 +371,8 @@ export function sessionCommandHandlers<C extends { arg: string }>(env: SessionCo
       }
 
       try {
-        const rewound = await rewind(out, 1, 'retry')
+        const attached = Boolean(env.attachments?.length)
+        const rewound = await rewind(out, 1, 'retry', attached)
 
         if (!rewound) {
           return
@@ -252,9 +385,22 @@ export function sessionCommandHandlers<C extends { arg: string }>(env: SessionCo
           return out.render(copy().retryNothing)
         }
 
-        await submitPromptText(text, { destination, sessionId: out.sessionId, storedSessionId: out.storedSessionId })
+        // Attached: the canonical owner has no atomic rewind+admit (its closed `prompt.submit` takes no
+        // truncation keys, and the client would split one into `session.mutate rewind` THEN submit, so
+        // a refused upload or admission would already have destroyed the turn). The resend is therefore
+        // a plain, non-destructive new turn: the old turn stays, and a refusal loses nothing.
+        const accepted = await submitPromptText(text, {
+          destination,
+          sessionId: out.sessionId,
+          storedSessionId: out.storedSessionId,
+          ...(env.attachments?.length ? { attachments: env.attachments } : {})
+        })
+
+        if (accepted) {
+          env.onMessageAccepted?.()
+        }
       } catch (err) {
-        out.render(errorText(err))
+        out.render(rewindErrorText(err, 'retry'))
       }
     },
     steer: async (ctx: C) => {
@@ -272,28 +418,42 @@ export function sessionCommandHandlers<C extends { arg: string }>(env: SessionCo
 
       // No running turn: queue the words as the next turn so they are not lost (Ink, gateway).
       if (!isTargetSessionBusy($sessionStates.get(), out.sessionId, busyRef.current)) {
-        return out.render((await enqueue(out, text)) ? copy().steerNoActiveTurn(previewOf(text)) : copy().queueFailed)
+        return out.render(
+          (await enqueue(out, text)) ? copy().steerNoActiveTurn(previewOf(text)) : unsent(`/steer ${text}`, copy().queueFailed)
+        )
       }
 
       let accepted = false
 
       try {
-        const result = await requestGateway<SessionRedirectResponse>('session.steer', {
-          session_id: out.sessionId,
-          text
-        })
+        const params = env.prepareSlashMessage
+          ? await env.prepareSlashMessage(text, out.sessionId, out.storedSessionId, requestGateway)
+          : { session_id: out.sessionId, text }
+        const result = await requestGateway<SessionRedirectResponse>('session.steer', params)
 
         accepted = result?.status === 'queued'
-      } catch {
-        accepted = false
+      } catch (err) {
+        // A failed upload or a lost receipt is not a refused steer: the words may already be in the
+        // live turn, so they are never queued as a second copy. The command and its files go back
+        // to the draft they were typed in for the user to resend or drop.
+        env.returnUnsent?.(`/steer ${text}`)
+
+        return out.render(errorText(err))
       }
 
       if (accepted) {
+        env.onMessageAccepted?.()
+        // The notice marks where the steer arrived: seal the live reply above it so the
+        // output the model writes after reading the steer streams below, not above it.
+        flushStreamDeltas(out.sessionId)
+        updateSessionState(out.sessionId, state => sealLiveStream(state, { keepRunningTools: true }))
+
         return out.render(copy().steerQueued(previewOf(text)))
       }
 
-      // The turn ended before the steer landed (#64578): keep the words as the next turn.
-      out.render((await enqueue(out, text)) ? copy().steerRejected : copy().queueFailed)
+      // The owner answered that it did not take the steer: the turn ended before it landed
+      // (#64578). Definitively undelivered, so the words and files become the next turn.
+      out.render((await enqueue(out, text)) ? copy().steerRejected : unsent(`/steer ${text}`, copy().queueFailed))
     },
     queue: async (ctx: C) => {
       const out = await env.withSlashOutput(ctx)
@@ -310,7 +470,7 @@ export function sessionCommandHandlers<C extends { arg: string }>(env: SessionCo
         return out.render(count === 1 ? copy().countOne('1') : copy().countOther(String(count)))
       }
 
-      out.render((await enqueue(out, text)) ? copy().queued(previewOf(text)) : copy().queueFailed)
+      out.render((await enqueue(out, text)) ? copy().queued(previewOf(text)) : unsent(`/queue ${text}`, copy().queueFailed))
     }
   }
 }

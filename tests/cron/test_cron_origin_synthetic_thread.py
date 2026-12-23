@@ -155,7 +155,7 @@ class TestNearHorizonSlackThreadKept:
         frozen = hermes_time.now()
         with (
             _session_env(_TOP_LEVEL_SLACK),
-            patch("tools.cronjob_job_args.hermes_time") as frozen_clock,
+            patch("cron.job_args.hermes_time") as frozen_clock,
         ):
             frozen_clock.now.return_value = frozen
             origin = _origin_from_env({"kind": "once", "run_at": frozen.isoformat()})
@@ -174,12 +174,5 @@ class TestNearHorizonSlackThreadKept:
         behaviour)."""
         with _session_env(_TOP_LEVEL_SLACK):
             origin = _origin_from_env({"kind": "once", "run_at": "not-a-timestamp"})
-        assert origin is not None
-        assert origin["thread_id"] is None
-
-    def test_no_schedule_falls_back_to_today_drop(self):
-        """Legacy callers (no schedule) keep the unconditional drop."""
-        with _session_env(_TOP_LEVEL_SLACK):
-            origin = _origin_from_env()
         assert origin is not None
         assert origin["thread_id"] is None

@@ -1,8 +1,10 @@
 import { stripAnsi } from '@hermes/shared/ansi'
 
 import { type ToolTitleKey, translateNow } from '@/i18n'
+import { connectorOutcomeUnknown } from '@/lib/connector-tools'
 import { normalizeExternalUrl } from '@/lib/external-link'
-import { isFileMediaPath, mediaKind } from '@/lib/media'
+import { isLocalFilesystemImageTarget, mediaKind } from '@/lib/media'
+import { shellCopy } from '@/lib/shell-copy'
 import { summarizeShellCommand } from '@/lib/summarize-command'
 import { capitalize, firstStringField, normalize } from '@/lib/text'
 import { CONNECTION_CARD_KEY, isCardTool, isFileEditTool, isSilentTool } from '@/lib/tool-render-class'
@@ -16,6 +18,7 @@ import {
   compactPreview,
   contextValue,
   formatDurationSeconds,
+  isNeutralFailure,
   isRecord,
   numberValue,
   parseMaybeObject,
@@ -701,6 +704,17 @@ function toolErrorText(part: ToolPart, result: Record<string, unknown>): string 
   return ''
 }
 
+/** The row's word for an app call that may have run although it failed, so it never reads like a plain
+ *  failure, and the sentence the expanded row leads with. Every other failure keeps the plain error row. */
+function outcomeCopy(part: ToolPart, status: ToolStatus): { detail: string; label?: string } {
+  return status !== 'success' && connectorOutcomeUnknown(part.result)
+    ? {
+        detail: translateNow('assistant.tool.connectorOutcome.unknownDetail'),
+        label: translateNow('assistant.tool.connectorOutcome.unknown')
+      }
+    : { detail: '' }
+}
+
 function toolStatus(part: ToolPart, resultRecord: Record<string, unknown>): ToolStatus {
   if (part.result === undefined && part.completedAt === undefined) {
     return 'running'
@@ -724,6 +738,11 @@ function toolStatus(part: ToolPart, resultRecord: Record<string, unknown>): Tool
     return 'success'
   }
 
+  // An app call that may have run is not a plain failure: retrying it blindly could repeat it.
+  if (connectorOutcomeUnknown(part.result)) {
+    return 'warning'
+  }
+
   // A guessed read path missing is routine exploration, not a broken tool.
   // Keep the explanation available without a destructive alarm. Writes and
   // permission failures deliberately do not take this path.
@@ -732,6 +751,10 @@ function toolStatus(part: ToolPart, resultRecord: Record<string, unknown>): Tool
   }
 
   if (part.toolName === 'terminal' && error === 'Command failed with exit code 1.') {
+    return 'notice'
+  }
+
+  if (isNeutralFailure(part.toolName, part.result)) {
     return 'notice'
   }
 
@@ -799,7 +822,7 @@ function toolPreviewTarget(toolName: string, args: Record<string, unknown>, resu
 
 function toolImageUrl(args: Record<string, unknown>, result: Record<string, unknown>): string {
   const candidate =
-    firstStringField(result, ['image_url', 'url', 'path', 'image_path']) ||
+    firstStringField(result, ['image_url', 'screenshot_path', 'url', 'path', 'image_path']) ||
     firstStringField(args, ['image_url', 'url', 'path'])
 
   if (!candidate) {
@@ -811,7 +834,7 @@ function toolImageUrl(args: Record<string, unknown>, result: Record<string, unkn
   // vision_analyze, whose input commonly lives on the local or remote gateway.
   const isDataImage = candidate.toLowerCase().startsWith('data:image/')
   const isRemoteImage = /^https?:\/\//i.test(candidate) && /\.(png|jpe?g|gif|webp|bmp|svg)(\?|#|$)/i.test(candidate)
-  const isLocalImage = isFileMediaPath(candidate) && mediaKind(candidate) === 'image'
+  const isLocalImage = isLocalFilesystemImageTarget(candidate) && mediaKind(candidate) === 'image'
 
   return isDataImage || isRemoteImage || isLocalImage ? candidate : ''
 }
@@ -928,7 +951,12 @@ function cronjobSubtitle(argsRecord: Record<string, unknown>, resultRecord: Reco
   const jobs = Array.isArray(resultRecord.jobs) ? resultRecord.jobs : null
 
   if (jobs) {
-    return jobs.length ? `${jobs.length} cron job${jobs.length === 1 ? '' : 's'}` : 'No cron jobs'
+    return jobs.length
+      ? shellCopy({
+          classic: `${jobs.length} cron job${jobs.length === 1 ? '' : 's'}`,
+          redesign: translateNow('cron.count', jobs.length)
+        })
+      : shellCopy({ classic: 'No cron jobs', redesign: translateNow('cron.emptyTitleNew') })
   }
 
   const message = firstStringField(resultRecord, ['message'])
@@ -941,7 +969,9 @@ function cronjobSubtitle(argsRecord: Record<string, unknown>, resultRecord: Reco
   const name = firstStringField(resultRecord, ['name']) || firstStringField(argsRecord, ['name', 'job_id'])
   const label = capitalize(action)
 
-  return name ? `${label} ${name}` : `Cron ${action}`
+  return name
+    ? `${label} ${name}`
+    : shellCopy({ classic: `Cron ${action}`, redesign: `${translateNow('cron.title')} · ${action}` })
 }
 
 function cronjobDetail(argsRecord: Record<string, unknown>, resultRecord: Record<string, unknown>): string {
@@ -949,14 +979,18 @@ function cronjobDetail(argsRecord: Record<string, unknown>, resultRecord: Record
 
   if (jobs) {
     if (!jobs.length) {
-      return 'No cron jobs scheduled'
+      return shellCopy({ classic: 'No cron jobs scheduled', redesign: translateNow('cron.emptyTitleNew') })
     }
 
     return jobs
       .slice(0, 20)
       .map(job => {
         const row = isRecord(job) ? job : {}
-        const name = firstStringField(row, ['name', 'id']) || 'job'
+
+        const name =
+          firstStringField(row, ['name', 'id']) ||
+          shellCopy({ classic: 'job', redesign: translateNow('assistant.tool.titles.cronjob.done') })
+
         const sched = firstStringField(row, ['schedule_display', 'schedule'])
 
         return sched ? `- ${name} · ${sched}` : `- ${name}`
@@ -1528,8 +1562,10 @@ export function buildToolView(part: ToolPart, inlineDiff: string): ToolView {
   const subtitle = titleEnriched && !error && !keepSubtitleWithTitle ? '' : baseSubtitle
   const detailBody = stripDividerLines(toolDetailText(part, argsRecord, resultRecord))
 
+  const outcome = outcomeCopy(part, status)
+
   const detail = error
-    ? [error, detailBody]
+    ? [outcome.detail, error, detailBody]
         .filter(Boolean)
         .filter((value, index, list) => list.findIndex(entry => entry.trim() === value.trim()) === index)
         .join('\n\n')
@@ -1567,6 +1603,7 @@ export function buildToolView(part: ToolPart, inlineDiff: string): ToolView {
     icon: meta.icon,
     imageUrl: toolImageUrl(argsRecord, resultRecord),
     inlineDiff,
+    outcomeLabel: outcome.label,
     previewTarget: toolPreviewTarget(part.innerToolName || part.toolName, argsRecord, resultRecord),
     rendersAnsi: rendersAnsi || undefined,
     searchQuery: searchQuery || undefined,

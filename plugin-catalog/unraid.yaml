@@ -1,0 +1,30 @@
+name: unraid
+title: Unraid
+repo: https://github.com/Anunnaki-Astronaut/hermes-unraid
+sha: 726eea75e41f020fcbd36e3825867ecc0f932930
+description: "Read-only Unraid monitoring for Hermes Desktop: server metadata, array capacity, Docker containers, virtual machines, and grouped alerts. Disclosure — sends fixed GraphQL queries to the user-configured Unraid host and stores a VIEWER key through Hermes secret scope; no telemetry, background process, shell, SSH, MCP, or mutations."
+maintainer: Anunnaki-Astronaut
+tier: community
+category: desktop
+requires_hermes: ">=0.22.2"
+docs_url: https://github.com/Anunnaki-Astronaut/hermes-unraid#readme
+version: "0.4.2"
+image: https://raw.githubusercontent.com/Anunnaki-Astronaut/hermes-unraid/726eea75e41f020fcbd36e3825867ecc0f932930/docs/media/hermes-for-unraid.jpg
+screenshots:
+  - https://raw.githubusercontent.com/Anunnaki-Astronaut/hermes-unraid/726eea75e41f020fcbd36e3825867ecc0f932930/docs/screenshots/overview.png
+  - https://raw.githubusercontent.com/Anunnaki-Astronaut/hermes-unraid/726eea75e41f020fcbd36e3825867ecc0f932930/docs/screenshots/overview-anunnaki.png
+  - https://raw.githubusercontent.com/Anunnaki-Astronaut/hermes-unraid/726eea75e41f020fcbd36e3825867ecc0f932930/docs/screenshots/array.png
+  - https://raw.githubusercontent.com/Anunnaki-Astronaut/hermes-unraid/726eea75e41f020fcbd36e3825867ecc0f932930/docs/screenshots/docker.png
+  - https://raw.githubusercontent.com/Anunnaki-Astronaut/hermes-unraid/726eea75e41f020fcbd36e3825867ecc0f932930/docs/screenshots/vms.png
+  - https://raw.githubusercontent.com/Anunnaki-Astronaut/hermes-unraid/726eea75e41f020fcbd36e3825867ecc0f932930/docs/screenshots/alerts.png
+readme: true
+platforms: []
+known_issues:
+  - When Hermes Desktop uses a remote backend, install the Desktop part locally and the Agent/backend part on the remote Hermes host.
+  - The Unraid GraphQL schema can vary by release. The monitor was previously tested with Unraid 7.3; the 0.4.0 hardware and transport changes were tested with offline fixtures.
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env:
+    - UNRAID_API_KEY

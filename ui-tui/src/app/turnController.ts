@@ -1,4 +1,5 @@
 import type { MessageCompletePayload, SubagentEventPayload, ToolLabel } from '@hermes/shared/gateway-events'
+import type { SessionInterruptResponse } from '@hermes/shared/gateway-types'
 
 import {
   REASONING_PULSE_MS,
@@ -7,10 +8,10 @@ import {
   STREAM_SCROLL_BATCH_MS,
   STREAM_TYPING_BATCH_MS
 } from '../config/timing.js'
-import type { SessionInterruptResponse } from '../gatewayTypes.js'
 import { t } from '../i18n/runtime.js'
 import { appendToolShelfMessage, isToolShelfMessage } from '../lib/liveProgress.js'
-import { hasReasoningTag, splitReasoning } from '../lib/reasoning.js'
+import { $turnOutcome, completionOutcome, errorOutcome } from '../lib/programStatus.js'
+import { hasReasoningTag, openReasoningBlock, splitReasoning } from '../lib/reasoning.js'
 import { rpcErrorMessage } from '../lib/rpc.js'
 import {
   boundedLiveRenderText,
@@ -125,6 +126,13 @@ const finalTail = (finalText: string, segments: Msg[]) => {
   return tail
 }
 
+// Whether the streamed tail is a segment of its own: only when the gateway's final text does not
+// already carry it — otherwise the tail IS the answer and flushing would move the tool shelf/trail
+// under it. Never without a final text (`rawText` is then the buffer, #16391), nor when a
+// transform_llm_output plugin rewrote the reply: the tail is the raw text the rewrite replaces.
+const keepsStreamedTail = (tail: string, completionText: null | string | undefined, transformed?: boolean | null) =>
+  Boolean(tail && completionText != null && !transformed && !completionText.includes(tail))
+
 const interruptedText = (partial: string) => (partial ? `${partial}\n\n*[interrupted]*` : '*[interrupted]*')
 
 // What interruptTurn sealed into the transcript: `text` is the bubble it
@@ -172,6 +180,10 @@ const clear = (t: Timer): null => {
 
 class TurnController {
   bufRef = ''
+  // Whether this turn/segment's visible text has painted yet (the first visible delta skips the batch timer).
+  private visibleShown = false
+  // The buffer is a leading reasoning block with no close tag yet (its visible text is empty).
+  private inReasoning = false
   interrupted = false
   sealedInterrupt: null | SealedInterrupt = null
   lastStatusNote = ''
@@ -314,13 +326,18 @@ class TurnController {
     this.applyNotice(notice)
   }
 
-  // Drop all notice state — pending + timer + visible (R3-H5). Called by
-  // reset()/fullReset() so a session A notice can't bleed into session B.
+  // Drop session-scoped notice state — pending + timer + visible (R3-H5). Called by
+  // reset()/fullReset() so a session A notice can't bleed into session B, while preserving
+  // account-wide OAuth health notices (`provider.auth.*`) across chat resets and startup.
   private clearNoticeState() {
-    this.pendingNotice = null
-    this.clearNoticeTimer()
+    if (!this.pendingNotice?.key?.startsWith('provider.auth.')) {
+      this.pendingNotice = null
+    }
 
-    if (getUiState().notice) {
+    const current = getUiState().notice
+
+    if (current && !current.key?.startsWith('provider.auth.')) {
+      this.clearNoticeTimer()
       patchUiState({ notice: null })
     }
   }
@@ -343,6 +360,7 @@ class TurnController {
     this.activeTools = []
     this.streamTimer = clear(this.streamTimer)
     this.bufRef = ''
+
     // `keepTurnArchive`: the turn-over signal arrived before the final; the sealed segments
     // and finished tool rows wait for `recordMessageComplete` to archive them.
     if (!opts.keepTurnArchive) {
@@ -367,7 +385,7 @@ class TurnController {
   // while `interrupted`) instead of racing the still-unwinding turn — the race
   // duplicated the user bubble, leaked a "queued: …" note, and surfaced the
   // cancelled turn's "[interrupted]" reply.
-  async interruptTurn({ appendMessage, gw, sid, sys }: InterruptDeps, opts: { keepBusy?: boolean } = {}) {
+  async interruptTurn({ appendMessage, gw, sid, sys }: InterruptDeps, opts: { keepBusy?: boolean; userStop?: boolean } = {}) {
     if (gw.isCanonical) {
       const destination = captureDestination()
       const info = getUiState().info
@@ -382,7 +400,9 @@ class TurnController {
 
       try {
         const response = await gw.request<SessionInterruptResponse>('session.interrupt', {
-          session_id: sid, execution_generation: info?.execution_generation
+          session_id: sid, execution_generation: info?.execution_generation,
+          // Ink stops the goal, not the FIFO. Older owners reject even an explicit false.
+          ...(opts.userStop && typeof info?.queue_held === 'boolean' ? { hold_queue: false } : {})
         })
 
         // An already-settled handle is a successful no-op, not a cancelled turn.
@@ -618,6 +638,21 @@ class TurnController {
     patchTurnState({ streamSegments: this.segmentMessages })
   }
 
+  // A tool's image lands right under the trail line of the call that made it,
+  // ahead of whatever the agent streams next (same anchoring as diffs).
+  pushImageSegment(path?: null | string, toolId?: string) {
+    if (!path || this.interrupted) {
+      return
+    }
+
+    this.flushStreamingSegment()
+    this.segmentMessages = [
+      ...this.segmentMessages,
+      { images: [path], kind: 'image', role: 'system', text: '', ...(toolId && { imageRevision: toolId }) }
+    ]
+    patchTurnState({ streamSegments: this.segmentMessages })
+  }
+
   pushActivity(text: string, tone: ActivityItem['tone'] = 'info', replaceLabel?: string) {
     patchTurnState(state => {
       const base = replaceLabel
@@ -652,10 +687,11 @@ class TurnController {
     })
   }
 
-  recordError() {
+  recordError(reason?: string) {
     // A failed turn discards the whole unsealed turn (flushed segments AND the
     // streaming tail) — unlike recordMessageComplete, which must keep the tail
     // (#61520), and interruptTurn, which preserves it as `partial`.
+    $turnOutcome.set(errorOutcome(reason))
     this.idle()
     this.clearReasoning()
     this.clearStatusTimer()
@@ -683,13 +719,8 @@ class TurnController {
     const rawText = (completionText ?? this.bufRef).trimStart()
 
     // Text still in `this.bufRef` streamed after the last segment flush; `idle()`
-    // below would wipe it (#61520). Flush it as a segment only when the
-    // gateway's final text does not already carry it — otherwise the tail IS
-    // the answer and flushing would move the tool shelf/trail under it. Skipped
-    // when `completionText` is absent: `rawText` is then the buffer (#16391).
-    const tail = this.bufRef.trim()
-
-    if (tail && completionText != null && !completionText.includes(tail)) {
+    // below would wipe it (#61520).
+    if (keepsStreamedTail(this.bufRef.trim(), completionText, payload.response_transformed)) {
       this.flushStreamingSegment()
     }
 
@@ -775,6 +806,8 @@ class TurnController {
       void this.persistSpawnTree?.(finishedSubagents, sessionId)
     }
 
+    // Before idle() drops busy, so the terminal reads done/error, never a passing idle.
+    $turnOutcome.set(completionOutcome(wasInterrupted, payload))
     this.idle()
     this.clearReasoning()
     this.turnTools = []
@@ -788,7 +821,8 @@ class TurnController {
     // idle() flips busy=false so applyNotice() reaches the visible slot.
     this.flushPendingNotice()
 
-    return { finalMessages, finalText, interruptedReply, wasInterrupted }
+    // The whole answer (reasoning stripped), also when its head already rendered as an interim.
+    return { finalMessages, finalText, interruptedReply, spokenText: split.text, wasInterrupted }
   }
 
   recordMessageDelta({ text }: { rendered?: string | null; text?: string | null }) {
@@ -804,9 +838,24 @@ class TurnController {
     // fragment), which on every tick discarded everything streamed so far
     // — visible as overlapping coloured text and lost prose under
     // `display.final_response_markdown: render`.
+    if (!this.bufRef) {
+      this.visibleShown = this.inReasoning = false
+    }
+
     this.bufRef += text
 
-    if (getUiState().streaming) {
+    if (!getUiState().streaming) {
+      return
+    }
+
+    // The first VISIBLE words of a turn/segment paint now (one commit with the
+    // endReasoningPhase patch above → Ink's leading-edge frame); leading blank
+    // lines or reasoning never use that up, and later deltas batch.
+    // Inside a leading reasoning block, only a delta with a `>` can close it: the others
+    // skip the whole-buffer split (a reasoning-only segment would rescan it per delta).
+    if (!this.visibleShown && !(this.inReasoning && !text.includes('>')) && this.visibleStream()) {
+      this.paintStreaming()
+    } else {
       this.scheduleStreaming()
     }
   }
@@ -1025,6 +1074,7 @@ class TurnController {
     // Session boundary: drop notice state so session A's sticky can't bleed
     // into session B (R3-H5). reset()/fullReset() CLEAR — they never flush.
     this.clearNoticeState()
+    $turnOutcome.set(null)
     patchTurnState({ activity: [], outcome: '' })
   }
 
@@ -1052,23 +1102,31 @@ class TurnController {
       return
     }
 
-    this.streamTimer = setTimeout(() => {
-      this.streamTimer = null
-      const raw = this.bufRef.trimStart()
-      const visible = hasReasoningTag(raw) ? splitReasoning(raw).text : raw
-      patchTurnState({ streaming: boundedLiveRenderText(visible) })
-    }, this.streamDelay)
+    this.streamTimer = setTimeout(() => this.paintStreaming(), this.streamDelay)
   }
 
-  hydrateStreamingText(text: string) {
-    this.streamTimer = clear(this.streamTimer)
-    this.bufRef = text
+  private visibleStream() {
     const raw = this.bufRef.trimStart()
     const visible = hasReasoningTag(raw) ? splitReasoning(raw).text : raw
+    this.inReasoning = !visible && openReasoningBlock(raw)
+
+    return visible
+  }
+
+  private paintStreaming() {
+    this.streamTimer = clear(this.streamTimer)
+    const visible = this.visibleStream()
+    this.visibleShown = Boolean(visible)
     patchTurnState({ streaming: boundedLiveRenderText(visible) })
   }
 
+  hydrateStreamingText(text: string) {
+    this.bufRef = text
+    this.paintStreaming()
+  }
+
   startMessage() {
+    $turnOutcome.set(null)
     this.endReasoningPhase()
     this.clearReasoning()
     this.activeTools = []

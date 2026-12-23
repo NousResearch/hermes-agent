@@ -1,0 +1,21 @@
+name: chatway
+title: "Chatway - Omnichannel Customer Support"
+repo: https://github.com/Chatway-app/chatway-mcp-server
+sha: 31033111ead44dc5724788c5ce82416f274dd7b6
+version: "1.3.4"
+description: "Manage customer support directly from Hermes across website live chat, WhatsApp Business, Instagram DMs, Facebook Messenger, and email. Search conversations, reply to customers, add private notes, assign conversations to teammates, hand off to human agents, manage tags, resolve and reopen conversations, look up contacts, and search your help center. Official plugin submitted by Chatway, the service provider. Built using Portable Agent Plugins v1 (plugin.json, Streamable HTTP mcp.json, and 8 ready-to-use workflow skills). Disclosure: No plugin code runs locally in Hermes. The plugin connects to Chatway’s hosted MCP server at https://mcp.chatway.app/mcp using Hermes’ remote MCP client. Authentication uses browser-based OAuth 2.1 with PKCE, supporting client ID metadata documents and dynamic client registration. Tokens are stored in Hermes’ own MCP token store. Only workspace owners and admins can connect, with full control over which widgets, channels, and permissions to authorize. The send-message tool sends customer-facing replies. Assignment, handoff, resolve, reopen, note, tag, and custom-data tools modify the user’s inbox. The send-feedback tool sends feedback to the Chatway team. The server is marked as untrusted, requiring approval before each tool call and blocking calls when approval cannot be obtained. Conversation, contact, and help center data retrieved by the tools are shared with the user’s model provider. Available remote tools may change independently of the pinned plugin version. No plugin telemetry, background processes, or automatic updates."
+maintainer: Chatway
+tier: community
+category: tools
+requires_hermes: ">=0.21.6"
+docs_url: https://github.com/Chatway-app/chatway-mcp-server#hermes-agent
+readme: true
+platforms: []
+known_issues:
+  - "The bundled server answers 401 until you sign in. Run hermes mcp login chatway after enabling the plugin."
+  - "Sign-in opens a browser on the machine running Hermes. Cron, the messaging gateway and other unattended runs cannot complete the first sign-in."
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

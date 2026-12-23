@@ -1,12 +1,12 @@
 """Transcript-ledger harness for the conversation-history (C3) and prompt-cache (C17) suites.
 
-Everything real except the model: a real ``AIAgent`` + ``SessionDB`` on disk in-process, the
+Everything real except the model: a real ``AIAgent`` + its store on disk in-process, the
 real ``tui_gateway`` stdio JSON-RPC server and the real ``hermes chat -q`` oneshot CLI as
 subprocesses, all pointed at one recording ``FakeLLMServer``. The invariants below read the
 three durable/observable projections of a conversation and cross-check them:
 
 * what the model was sent (the fake's recorded request bodies),
-* what the model will be sent on resume (``SessionDB.get_resume_conversations`` model view),
+* what the model will be sent on resume (``messages.read_resume_conversations`` model view),
 * what a user sees on resume (the display view, compaction archive included),
 * what was billed (``sessions`` / ``session_model_usage`` vs the fake's reported usage).
 """
@@ -25,6 +25,7 @@ import threading
 import time
 from pathlib import Path
 from typing import Any, Iterable
+from tests.fixtures.child_env import hermes_child_env
 
 REPO_ROOT = Path(__file__).resolve().parents[4]
 
@@ -86,7 +87,7 @@ def short(ident: tuple) -> str:
     role, text, tcid, calls = ident
     extra = f" tool_call_id={tcid}" if tcid else ""
     extra += f" calls={list(calls)}" if calls else ""
-    return f"{role}:{text[:70]!r}{extra} #{hashlib.sha1(text.encode()).hexdigest()[:8]}"
+    return f"{role}:{text[:70]!r}{extra} #{hashlib.sha1(text.encode(), usedforsecurity=False).hexdigest()[:8]}"
 
 
 def first_divergence(a: str, b: str) -> str:
@@ -106,13 +107,11 @@ def db_connect(hermes_home: Path) -> sqlite3.Connection:
 
 def views(hermes_home: Path, sid: str) -> tuple[list[dict], list[dict]]:
     """(model_history, display_history) exactly as a resuming surface loads them."""
-    from hermes_state import SessionDB
+    from persistence_assembly import open_persistence, profile_scope
 
-    db = SessionDB(db_path=hermes_home / "state.db")
-    try:
-        return db.get_resume_conversations(sid)
-    finally:
-        db.close()
+    with open_persistence(profile_scope(home=hermes_home)) as db:
+        resumed = db.messages.read_resume_conversations(sid)
+    return ([m.as_openai_message() for m in resumed.model], [m.as_openai_message() for m in resumed.display])
 
 
 def model_only_identities(hermes_home: Path, model: list[dict]) -> set[tuple]:
@@ -283,11 +282,16 @@ def assert_inputs_shown_once(inputs: list[str], display: list[dict], model: list
 
 
 def billed_usage(records: list[dict[str, Any]], kind: str = "main") -> dict[str, int]:
-    """What the fake provider reported for completed requests of ``kind``."""
+    """The calls of ``kind`` that answered, and the usage the fake provider reported for them. A reply cut
+    mid-stream is a call whose usage never arrived: it counts, with no tokens (#172478). A request that
+    failed before any output (a 500, a hang) is not a call."""
     tot = {"calls": 0, "prompt": 0, "completion": 0, "cached": 0}
     for r in records:
         u = r.get("usage")
-        if r["kind"] != kind or not u:
+        if r["kind"] != kind:
+            continue
+        if not u:
+            tot["calls"] += r.get("response") == "DropMidStream"
             continue
         tot["calls"] += 1
         tot["prompt"] += u.get("prompt_tokens", 0)
@@ -297,7 +301,7 @@ def billed_usage(records: list[dict[str, Any]], kind: str = "main") -> dict[str,
 
 
 def assert_usage_matches(hermes_home: Path, sids: list[str], records: list[dict[str, Any]], where: str) -> None:
-    """(f) state.db usage equals what the provider billed: main-loop totals on ``sessions`` and in
+    """(f) state.db usage equals what the provider served: main-loop totals on ``sessions`` and in
     the per-model ledger, no double count, no drop; cache reads are split out of input tokens."""
     want = billed_usage(records, "main")
     marks = ",".join("?" * len(sids))
@@ -312,8 +316,8 @@ def assert_usage_matches(hermes_home: Path, sids: list[str], records: list[dict[
     got_s = tuple(int(x or 0) for x in s)
     got_u = tuple(int(x or 0) for x in u)
     cols = "(input, output, cache_read, api_calls)"
-    assert got_s == expect, f"{where}: sessions usage {cols} {got_s} != provider-billed {expect}"
-    assert got_u == expect, f"{where}: session_model_usage main rows {cols} {got_u} != provider-billed {expect}"
+    assert got_s == expect, f"{where}: sessions usage {cols} {got_s} != provider-served {expect}"
+    assert got_u == expect, f"{where}: session_model_usage main rows {cols} {got_u} != provider-served {expect}"
 
 
 # ---------------------------------------------------------------------------------------------
@@ -321,7 +325,7 @@ def assert_usage_matches(hermes_home: Path, sids: list[str], records: list[dict[
 
 
 def child_env(home: Path, hermes_home: Path, workdir: Path) -> dict[str, str]:
-    env = {k: os.environ[k] for k in _ENV_ALLOW if k in os.environ}
+    env = hermes_child_env(_ENV_ALLOW)
     env.update(
         HOME=str(home), HERMES_HOME=str(hermes_home), PWD=str(workdir),
         HERMES_TEST_ISOLATION=str(hermes_home),
@@ -577,21 +581,21 @@ def big(label: str, n: int = 12000) -> str:
 
 
 class InProcessSession:
-    """A real ``AIAgent`` + ``SessionDB`` driven the way the classic CLI drives it: the surface
+    """A real ``AIAgent`` + its store driven the way the classic CLI drives it: the surface
     owns ``history`` and hands it back each turn; ``/compress`` goes through ``compress_now``."""
 
     def __init__(self, base_url: str, hermes_home: Path, sid: str, *, platform: str = "cli") -> None:
         from hermes_cli.config import load_config
-        from hermes_cli.tools_config import _get_platform_tools
-        from hermes_state import SessionDB
+        from tools.toolsets import _get_platform_tools
+        from persistence_assembly import open_persistence, profile_scope
         from run_agent import AIAgent
 
-        self.db = SessionDB(db_path=hermes_home / "state.db")
+        self.db = open_persistence(profile_scope(home=hermes_home))
         # The CLI entrypoints enable the platform's configured toolsets; a bare AIAgent would
         # advertise a different tools array than every real surface resuming this session.
         toolsets = sorted(_get_platform_tools(load_config(), platform))
         self.agent = AIAgent(provider="custom", base_url=base_url, api_key="sk-fake-e2e", model="fake-model",
-                             session_db=self.db, session_id=sid, quiet_mode=True, platform=platform,
+                             persistence=self.db, session_id=sid, quiet_mode=True, platform=platform,
                              enabled_toolsets=toolsets)
         self.history: list[dict[str, Any]] = []
 

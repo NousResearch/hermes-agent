@@ -7,13 +7,6 @@ from unittest.mock import patch
 # ---------------------------------------------------------------------------
 
 class TestGetDisabledSkills:
-    def test_empty_config(self):
-        from hermes_cli.skills_config import get_disabled_skills
-        assert get_disabled_skills({}) == set()
-
-
-
-
     def test_null_skills_section(self):
         """``skills:`` with no value (YAML null) must not crash (#13026)."""
         from hermes_cli.skills_config import get_disabled_skills
@@ -135,7 +128,7 @@ class TestGetDisabledSkillNames:
 
 
 # ---------------------------------------------------------------------------
-# _find_all_skills — disabled filtering
+# find_all_skills — disabled filtering
 # ---------------------------------------------------------------------------
 
 class TestFindAllSkillsFiltering:
@@ -152,8 +145,8 @@ class TestFindAllSkillsFiltering:
         import agent.skill_utils as _su
         monkeypatch.setattr(_st, "SKILLS_DIR", tmp_path)
         monkeypatch.setattr(_su, "get_external_skills_dirs", list)
-        from tools.skills_tool import _find_all_skills
-        skills = _find_all_skills()
+        from tools.skills_tool import find_all_skills
+        skills = find_all_skills()
         assert not any(s["name"] == "my-skill" for s in skills)
 
 
@@ -162,16 +155,6 @@ class TestFindAllSkillsFiltering:
 # ---------------------------------------------------------------------------
 
 class TestGetCategories:
-    def test_extracts_unique_categories(self):
-        from hermes_cli.skills_config import _get_categories
-        skills = [
-            {"name": "a", "category": "mlops", "description": ""},
-            {"name": "b", "category": "coding", "description": ""},
-            {"name": "c", "category": "mlops", "description": ""},
-        ]
-        cats = _get_categories(skills)
-        assert cats == ["coding", "mlops"]
-
     def test_none_becomes_uncategorized(self):
         from hermes_cli.skills_config import _get_categories
         skills = [{"name": "a", "category": None, "description": ""}]

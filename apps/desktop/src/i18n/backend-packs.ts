@@ -11,10 +11,12 @@
  * leaves whatever the registry already holds (never blank the UI over i18n).
  */
 
+import type { LocaleSurface } from '@hermes/shared'
 import { isRecord } from '@hermes/shared/i18n'
 
 import { isMissingRpcMethod } from '@/lib/gateway-rpc'
 
+import { isBundledLocale } from './catalog'
 import { type AppLocaleRegistration, normalizeLocaleId, replaceAppLocaleSource } from './registry'
 
 export type BackendLocaleRequest = <T>(method: string, params: Record<string, unknown>) => Promise<T>
@@ -25,6 +27,16 @@ export interface BackendLanguageOption {
   endonym?: string
   rtl?: boolean
   source?: string
+  /** Surfaces some backend layer has strings for. Absent on older backends. */
+  surfaces?: LocaleSurface[]
+}
+
+/** The backend lists every language it translates for any surface (core,
+ *  TUI). A language the Desktop does not bundle renders in English unless the
+ *  backend has Desktop strings for it, so only those enter the picker. Rows
+ *  without `surfaces` (older backends) are kept. */
+function hasDesktopStrings(id: string, row: BackendLanguageOption): boolean {
+  return isBundledLocale(id) || !Array.isArray(row.surfaces) || row.surfaces.includes(DESKTOP_SURFACE)
 }
 
 /** `i18n.catalog` reply: the pack + overlay layer for one surface, flat. */
@@ -76,13 +88,14 @@ async function tolerant<T>(call: () => Promise<T>): Promise<T | null> {
  * Pull the backend's language list plus the desktop pack for `lang` and swap
  * them into the registry's `backend` layer. `isCurrent` guards the apply: a
  * profile switch or a newer language pick mid-flight must not write a stale
- * pack over the winner's.
+ * pack over the winner's. Resolves whether the backend answered (and its
+ * layer is now the registry's).
  */
 export async function syncBackendLocalePacks(
   request: BackendLocaleRequest,
   lang: null | string,
   isCurrent: () => boolean = () => true
-): Promise<void> {
+): Promise<boolean> {
   const wanted = lang ? normalizeLocaleId(lang) : ''
 
   const [languages, catalog] = await Promise.all([
@@ -91,12 +104,12 @@ export async function syncBackendLocalePacks(
   ])
 
   if (!isCurrent()) {
-    return
+    return false
   }
 
   if (languages === null && catalog === null) {
     // Nothing answered (old backend, socket dropped): keep the current layer.
-    return
+    return false
   }
 
   const registrations = new Map<string, { id: string } & AppLocaleRegistration>()
@@ -104,7 +117,7 @@ export async function syncBackendLocalePacks(
   for (const row of languageRows(languages)) {
     const id = normalizeLocaleId(row.id)
 
-    if (id) {
+    if (id && hasDesktopStrings(id, row)) {
       registrations.set(id, {
         id,
         endonym: typeof row.endonym === 'string' ? row.endonym : undefined,
@@ -121,4 +134,6 @@ export async function syncBackendLocalePacks(
   }
 
   replaceAppLocaleSource('backend', [...registrations.values()])
+
+  return true
 }

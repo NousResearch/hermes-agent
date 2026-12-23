@@ -48,6 +48,91 @@ def test_outbox_has_private_posix_mode(tmp_path):
         store.close()
 
 
+def _recording_rpc(seen, durable=None):
+    """An owner stand-in that enforces the owner's sequence rule.
+
+    The owner accepts a receipt only when its sequence is exactly one past the
+    last one it acknowledged, and it returns the stored result for an exact
+    retry. The store's sequence counter advances only over entries the journal
+    admitted, so a refused row never gets a sequence — the owner cannot see
+    that gap. ``durable`` records the transcript rows the owner accepted.
+    """
+    state = {'last': 0}
+
+    def rpc(method, **params):
+        if method != 'worker.persist':
+            return {'value': True}
+        seen.append(params)
+        sequence = params['sequence']
+        if sequence != state['last'] + 1:
+            raise RuntimeError(f'invalid_params: sequence={sequence} last={state["last"]}')
+        state['last'] = sequence
+        operation = params.get('operation')
+        payload = params.get('payload') or {}
+        if operation == 'transcript.append':
+            messages = payload.get('messages') or []
+            if durable is not None:
+                durable.extend(m.get('content') for m in messages)
+            return {'count': len(messages), 'annotations': [None] * len(messages)}
+        # Every other operation answers with the value its caller reads.
+        return {'value': True, 'count': 0, 'annotations': []}
+
+    return rpc
+
+
+def test_outbox_capacity_refusal_releases_only_a_releasable_archive(tmp_path):
+    """An oversized ``compression.archive`` must not latch the whole store.
+
+    The archive is the one operation whose own caller keeps the original
+    transcript when the write is refused (context_compressor_prune: "keeping
+    the original transcript"), so refusing it loses nothing durable — but the
+    latch it used to set also vetoed ``turn.renew``, the lease whose expiry
+    hard-interrupted the whole turn.
+    """
+    seen = []
+    durable = []
+    rpc = _recording_rpc(seen, durable)
+    store = RuntimeSessionStore(rpc, {'session_id': 's'}, tmp_path / 'private', max_bytes=4096)
+    try:
+        before = store.path.read_bytes()
+        sequence_before = store.journal['next_sequence']
+        with pytest.raises(WorkerPersistenceError, match='outbox_full'):
+            store._apply('compression.archive', {'messages': [{'role': 'user', 'content': 'x' * 8000}]})
+        # The refusal left the journal untouched, so it advanced nothing and wrote nothing.
+        assert store.path.read_bytes() == before
+        assert store.journal['next_sequence'] == sequence_before
+        assert store.journal['pending'] == []
+        # ... and it did not latch the store.
+        assert store.failure is None
+        # The turn lease stays renewable, which is what the old latch broke.
+        assert store.refresh_session_turn_lease('s', 'holder', ttl_seconds=300.0) is True
+        assert [params['operation'] for params in seen] == ['turn.renew']
+    finally:
+        store.close()
+
+
+
+
+
+
+def test_outbox_capacity_refusal_does_not_clear_an_earlier_failure(tmp_path):
+    """An archive refusal must not wash out an earlier operation's failure."""
+    def rpc(method, **params):
+        raise TimeoutError('offline')
+
+    store = RuntimeSessionStore(rpc, {'session_id': 's'}, tmp_path / 'private', max_bytes=4096)
+    try:
+        with pytest.raises(TimeoutError):
+            store.append_messages_batch('s', [{'role': 'user', 'content': 'small'}])
+        assert store.failure == 'offline'
+        with pytest.raises(WorkerPersistenceError, match='offline'):
+            store._apply('compression.archive', {'messages': [{'role': 'user', 'content': 'x' * 8000}]})
+        assert store.failure == 'offline'
+    finally:
+        with pytest.raises(WorkerPersistenceError, match='offline'):
+            store.close()
+
+
 def test_outbox_capacity_failure_does_not_advance_or_discard(tmp_path):
     def unavailable(*args, **kwargs):
         raise TimeoutError('offline')
@@ -120,25 +205,30 @@ def test_worker_store_persists_and_restores_the_tools_prefix_pin(tmp_path):
     agent reads it back from the same row (F26). Without the facade method the pin stays NULL
     and a config flip between turns silently forks the cached tools[] prefix."""
     from types import SimpleNamespace
-    from hermes_state import SessionDB
-    from hermes_state_runtime import begin_runtime_epoch, mutate_worker_execution, register_worker_execution
-    from tools.mcp_tool_agent import persist_agent_tool_names
-    db = SessionDB(tmp_path / 'state.db')
+    from persistence_assembly import open_persistence, profile_scope
+    from tests.fixtures.storage_read import session_row
+    from tests.fixtures.storage_seed import seed_session
+    from agent.tool_snapshot import persist_agent_tool_names
+    db = open_persistence(profile_scope(home=tmp_path))
     try:
-        db.create_session('owned', 'cli', system_prompt='prefix')
-        epoch = begin_runtime_epoch(db, instance_id='fixture')
+        seed_session(db, 'owned', 'cli', system_prompt='prefix')
+        epoch = db.runtime.begin_epoch(instance_id='fixture')
         scope = dict(epoch=epoch, execution_id='worker', session_id='owned', generation=0)
-        register_worker_execution(db, **scope, kind='compute', adoption_secret='test-secret')
-        store = RuntimeSessionStore(lambda method, **p: mutate_worker_execution(db, **p), scope, tmp_path / 'outbox')
+        db.worker_executions.register(**scope, kind='compute', adoption_secret='test-secret')
+        store = RuntimeSessionStore(lambda method, **p: db.worker_executions.persist_operation(**p), scope,
+                                    tmp_path / 'outbox')
         try:
             tools = [{'type': 'function', 'function': {'name': n, 'parameters': {}}}
                      for n in ('terminal', 'tool_search', 'tool_describe', 'tool_call')]
             persist_agent_tool_names(SimpleNamespace(_session_db=store, session_id='owned', tools=tools))
-            db.create_session('direct', 'cli', system_prompt='prefix')
-            persist_agent_tool_names(SimpleNamespace(_session_db=db, session_id='direct', tools=tools))
+            seed_session(db, 'direct', 'cli', system_prompt='prefix')
+            with open_persistence(profile_scope(home=tmp_path)) as persistence:
+                persist_agent_tool_names(SimpleNamespace(_session_db=db, persistence=persistence,
+                                                         session_id='direct', tools=tools))
             # The same pin the direct store writes (the RPC canonicalizes key order for its receipt
             # digest): a worker-pinned session rebuilt in-process reads back version + tools intact.
-            assert json.loads(db.get_session('owned')['tool_names']) == json.loads(db.get_session('direct')['tool_names'])
+            assert (json.loads(session_row(db, 'owned')['tool_names'])
+                    == json.loads(session_row(db, 'direct')['tool_names']))
             assert json.loads(store.get_session('owned')['tool_names'])['tools'] == tools
             with pytest.raises(WorkerPersistenceError, match='permission_denied'):
                 store.update_session_tool_names('foreign', ['terminal'])

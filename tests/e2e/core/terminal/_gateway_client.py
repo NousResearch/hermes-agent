@@ -27,6 +27,7 @@ from typing import Any, Callable, Iterable
 from websockets.sync.client import connect as ws_connect
 
 from tests.fakes.fake_llm_provider import FakeLLMServer, write_hermes_home
+from tests.fixtures.child_env import hermes_child_env
 
 REPO_ROOT = Path(__file__).resolve().parents[4]
 READY_RE = re.compile(r"HERMES_BACKEND_READY port=(\d+)")
@@ -71,7 +72,7 @@ def _operator_home() -> str:
 
 def _minimal_env(home: Path, hermes_home: Path, token: str, extra: dict[str, str] | None) -> dict[str, str]:
     """A clean child env: nothing Hermes-, provider- or credential-shaped leaks in from the test runner."""
-    env = {k: os.environ[k] for k in ("PATH", "LANG", "LC_ALL", "TERM", "SYSTEMROOT") if k in os.environ}
+    env = hermes_child_env(("PATH", "LANG", "LC_ALL", "TERM", "SYSTEMROOT"))
     tmpdir = home.parent / "tmp"
     tmpdir.mkdir(parents=True, exist_ok=True)
     env.update(
@@ -108,7 +109,10 @@ class Backend:
         assert operator_root not in (self.hermes_home.resolve(), *self.hermes_home.resolve().parents), (
             f"sandbox {self.hermes_home} sits inside the operator's Hermes home {operator_root}")
         self.llm.start()
-        write_hermes_home(self.hermes_home, self.llm.base_url, extra_config=self.extra_config)
+        # These suites drive serve's own session path (its events, leases, reaper and approvals). Under the
+        # default (``dashboard.sessions: gateway``) a standalone serve hands ``/api/ws`` to the home's gateway.
+        write_hermes_home(self.hermes_home, self.llm.base_url,
+                          extra_config="dashboard:\n  sessions: legacy\n" + self.extra_config)
         self._stdout = open(self.root / "serve.stdout.log", "wb")
         self._stderr = open(self.root / "serve.stderr.log", "wb")
         # Own process group: stop() signals exactly the tree this fixture spawned, never a pattern match.

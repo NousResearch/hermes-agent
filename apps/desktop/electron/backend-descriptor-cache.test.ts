@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest'
 
-import { assertDescriptorStillOwned, forgetFailedDescriptor } from './backend-descriptor-cache'
+import { assertDescriptorStillOwned, forgetFailedDescriptor, forgetStaleConnectionDescriptor, forgetStaleDescriptor, sameGatewayDescriptor } from './backend-descriptor-cache'
+import { backendScopeKey } from './connection-registry'
+import { resolveSharedSshProfileBackend } from './ssh-shared-profile-backend'
 
 // The descriptor cache never owns a process: an entry is a promise for a
 // gateway descriptor. Two invariants keep concurrent dials and profile
@@ -42,5 +44,87 @@ describe('backend descriptor cache ownership', () => {
     cache.set('research', { connectionPromise: null })
 
     expect(() => assertDescriptorStillOwned(cache, 'research', entry)).toThrow(/cancelled/)
+  })
+})
+
+describe('retiring the descriptor a redial found stale', () => {
+  const endpoint = { instance_id: 'gw-1', transport: 'ssh' }
+  const failed = { baseUrl: 'http://127.0.0.1:5556', gatewayEndpoint: endpoint }
+
+  it('matches the failed descriptor or a shallow copy of it, nothing else', () => {
+    expect(sameGatewayDescriptor(failed, failed)).toBe(true)
+    // The registry hands out `{ ...descriptor, connectionId }`: the endpoint object is shared.
+    expect(sameGatewayDescriptor({ ...failed, connectionId: 'office' }, failed)).toBe(true)
+    expect(sameGatewayDescriptor({ ...failed, gatewayEndpoint: { ...endpoint } }, failed)).toBe(false)
+    expect(sameGatewayDescriptor(null, failed)).toBe(false)
+  })
+
+  it('retires the cached entry only when it holds the failed descriptor', async () => {
+    const cache = new Map<string, { connectionPromise: Promise<unknown> | null }>()
+    const local = { connectionPromise: Promise.resolve({ baseUrl: 'http://127.0.0.1:9', gatewayEndpoint: { instance_id: 'local' } }) }
+    const remote = { connectionPromise: Promise.resolve({ ...failed, connectionId: 'office' }) }
+    cache.set('default', local)
+    cache.set('conn:office::default', remote)
+
+    // The local key never holds the failed remote descriptor: it is left alone.
+    expect(await forgetStaleDescriptor(cache, 'default', failed)).toBe(false)
+    expect(await forgetStaleDescriptor(cache, 'conn:office::default', failed)).toBe(true)
+    expect([...cache.keys()]).toEqual(['default'])
+  })
+
+  it('leaves a newer descriptor installed under the same key while the check awaited', async () => {
+    const cache = new Map<string, { connectionPromise: Promise<unknown> | null }>()
+    let resolve: (value: unknown) => void = () => undefined
+    const stale = { connectionPromise: new Promise(r => { resolve = r }) }
+    const fresh = { connectionPromise: Promise.resolve({ baseUrl: 'x' }) }
+    cache.set('k', stale)
+    const pending = forgetStaleDescriptor(cache, 'k', failed)
+    cache.set('k', fresh)
+    resolve(failed)
+    expect(await pending).toBe(false)
+    expect(cache.get('k')).toBe(fresh)
+  })
+
+  it('without a failed descriptor the caller named the key: its entry is retired', async () => {
+    const cache = new Map<string, { connectionPromise: Promise<unknown> | null }>([['k', { connectionPromise: null }]])
+    expect(await forgetStaleDescriptor(cache, 'k')).toBe(true)
+    expect(cache.size).toBe(0)
+    expect(await forgetStaleDescriptor(cache, 'missing')).toBe(false)
+  })
+})
+
+describe('retiring a named profile that rides an SSH connection\'s default backend', () => {
+  // A default attached to the host's gateway (`transport: 'ssh'`) is not shared any more
+  // (ssh-gateway-named-profile.test.ts); the retire rule still holds for a shared default.
+  const endpoint = { instance_id: 'gw-1' }
+  const scope = (profile: string) => backendScopeKey('box', profile)
+
+  async function pooledDefault() {
+    const cache = new Map<string, { connectionPromise: Promise<unknown> | null }>()
+    const entry = { connectionPromise: Promise.resolve({ baseUrl: 'http://127.0.0.1:5556', connectionId: 'box', gatewayEndpoint: endpoint }) }
+    cache.set(scope('default'), entry)
+    // The descriptor a request for "work" gets, exactly as main hands it out.
+    const shared = await resolveSharedSshProfileBackend({ id: 'box', kind: 'ssh', remoteProfile: '' }, 'work', {
+      ensureDefault: () => entry.connectionPromise as Promise<{ baseUrl: string }>,
+      listProfiles: async () => ({ profiles: [{ name: 'default' }, { name: 'work' }] })
+    })
+
+    return { cache, shared }
+  }
+
+  it('a stale shared descriptor retires the connection\'s default entry, so the redial attaches again', async () => {
+    const { cache, shared } = await pooledDefault()
+    expect(shared).toMatchObject({ profile: 'work', sharedRemote: true })
+    expect(cache.has(scope('work'))).toBe(false)
+
+    expect(await forgetStaleConnectionDescriptor(cache, scope, 'work', shared)).toBe(scope('default'))
+    expect(cache.size).toBe(0)
+  })
+
+  it('leaves the default entry when it holds another descriptor, and without a failed one', async () => {
+    const { cache, shared } = await pooledDefault()
+    expect(await forgetStaleConnectionDescriptor(cache, scope, 'work', { ...shared, gatewayEndpoint: { ...endpoint } })).toBeNull()
+    expect(await forgetStaleConnectionDescriptor(cache, scope, 'work')).toBeNull()
+    expect(cache.has(scope('default'))).toBe(true)
   })
 })

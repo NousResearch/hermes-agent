@@ -97,8 +97,8 @@ def ensure_bundled_skill(name: str) -> dict:
     # SKILL.md counts as present too.
     skill_md = dest / "SKILL.md"
     active = next((md.parent for md in ss._iter_active_skill_mds()
-                   if ss._read_skill_name(md, md.parent.name) == name), None) or (
-        dest if skill_md.is_file() and ss._read_skill_name(skill_md, name) == name else None)
+                   if ss.read_skill_name(md, md.parent.name) == name), None) or (
+        dest if skill_md.is_file() and ss.read_skill_name(skill_md, name) == name else None)
     if active is not None or name in ss._build_external_skill_index():
         return {"ok": True, "action": "present", "path": active, "message": ""}
     try:  # the hub's containment check: a symlinked category must not carry the copy out of skills/
@@ -119,7 +119,7 @@ def ensure_bundled_skill(name: str) -> dict:
     except (OSError, ValueError) as e:
         return {"ok": False, "action": "not_restored", "path": dest,
                 "message": f"Could not copy the built-in skill '{name}' to {dest}: {e}"}
-    manifest[name] = ss._dir_hash(src)
+    manifest[name] = ss.dir_hash(src)
     ss._write_manifest(manifest)
     skill_usage._toggle_suppressed_name(name, add=False)  # lift a curator prune the way restore_skill does
     skill_usage.set_state(name, skill_usage.STATE_ACTIVE)
@@ -134,10 +134,13 @@ def list_user_modified_bundled_skills() -> list[dict]:
         return []
     bundled_dir = ss._get_bundled_dir()
     modified: list[dict] = []
+    inventory = ss.read_reference_inventory(ss._manifest_file())
     for skill_name, skill_dir in ss._discover_bundled_skills(bundled_dir):
         origin_hash = manifest.get(skill_name, "")  # empty = untracked/un-baselined v1: next sync handles it
         dest = ss._compute_relative_dest(skill_dir, bundled_dir)
-        if origin_hash and dest.exists() and not ss._matches_origin_hash(dest, origin_hash):
+        if origin_hash and dest.exists() and ss.local_reference_additions(
+            dest, skill_dir, origin_hash, inventory.get(skill_name, {})
+        ) is None:
             modified.append({"name": skill_name, "dest": dest, "bundled_src": skill_dir})
     return sorted(modified, key=lambda e: e["name"])
 

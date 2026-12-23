@@ -101,3 +101,17 @@ def test_respawn_guard_survives_blob_comment_body_and_failure_error(board):
             )
         # BLOB last_failure_error still matches the quota/auth blocker pattern.
         assert kbd.check_respawn_guard(conn, tid) == "blocker_auth"
+
+        # Once a run ended, ITS error is the evidence: a BLOB there decodes too.
+        kb.claim_task(conn, tid)
+        run_id = kb.get_task(conn, tid).current_run_id
+        with kb.write_txn(conn):
+            conn.execute(
+                "UPDATE task_runs SET outcome='spawn_failed', status='failed', ended_at=?, error=? WHERE id=?",
+                (1000, sqlite3.Binary(b"429 quota exceeded"), run_id),
+            )
+            conn.execute(
+                "UPDATE tasks SET status='ready', current_run_id=NULL, claim_lock=NULL, claim_expires=NULL, "
+                "worker_pid=NULL WHERE id=?", (tid,),
+            )
+        assert kbd.check_respawn_guard(conn, tid) == "blocker_auth"

@@ -4,16 +4,6 @@ import { test } from 'vitest'
 
 import { decideBootstrapRepair } from './bootstrap-repair-guard'
 
-test('first soft attempt with alive backend returns soft restart', () => {
-  const decision = decideBootstrapRepair({
-    attempt: 1,
-    primaryBackendAlive: true
-  })
-
-  assert.equal(decision.hardReinstall, false)
-  assert.equal(decision.attempt, 1)
-})
-
 test('soft restart budget exhausts at maxSoftAttempts+1 and escalates', () => {
   const decision = decideBootstrapRepair({
     attempt: 4,

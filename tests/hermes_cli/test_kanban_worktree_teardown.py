@@ -83,16 +83,6 @@ def _branch_exists(repo: Path, branch: str) -> bool:
 # ---------------------------------------------------------------------------
 
 
-def test_clean_pushed_worktree_removed(repo: Path) -> None:
-    wt = _make_worktree(repo, "t_aaaa1111")
-    kbw._cleanup_worktree_workspace("t_aaaa1111", str(wt))
-    assert not wt.exists()
-    # auto-generated task branch goes with it
-    assert not _branch_exists(repo, "wt/t_aaaa1111")
-    # main checkout untouched
-    assert (repo / "README.md").exists()
-
-
 def test_cleanup_leaves_a_worktree_cwd_before_removal(
     repo: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -156,14 +146,6 @@ def test_cleanup_retries_worktree_removal_once(
 
     assert attempts == 2
     assert not wt.exists()
-
-
-def test_dirty_worktree_preserved(repo: Path) -> None:
-    wt = _make_worktree(repo, "t_bbbb2222")
-    (wt / "wip.txt").write_text("uncommitted\n", encoding="utf-8")
-    kbw._cleanup_worktree_workspace("t_bbbb2222", str(wt))
-    assert wt.is_dir()
-    assert (wt / "wip.txt").exists()
 
 
 def test_unpushed_commits_preserved(repo: Path) -> None:

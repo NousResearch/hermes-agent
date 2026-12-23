@@ -28,7 +28,8 @@ from agent.skill_utils import (
     can_read_skills,
     SKILL_PROMPT_DESC_LIMIT, TIER_LOCAL, clip_skill_description, extract_skill_conditions, extract_skill_description,
     frontmatter_list, frontmatter_str_list, get_disabled_skill_names, get_skill_desc_limit, get_skill_search_roots,
-    iter_skill_index_files, parse_frontmatter, read_skill_text, scan_matches_manifest, skill_matches_apps, skill_matches_environment,
+    get_skills_loading_mode,
+    iter_skill_index_files, parse_frontmatter, read_skill_text, render_lazy_skills_pointer, scan_matches_manifest, skill_matches_apps, skill_matches_environment,
     skill_matches_platform, skill_matches_platform_list,
 )
 from approval.threat_patterns import scan_for_threats as _scan_for_threats
@@ -1548,6 +1549,7 @@ def _build_skills_system_prompt_inner(
         tuple(sorted(str(ts) for ts in (available_toolsets or set()))),
         _platform_hint, tuple(sorted(disabled)), tuple(sorted(compact_categories or ())),
         _oneshot_prompt_variant(), tuple(plugin_rows), tuple(gateway_rows), get_skill_desc_limit(),
+        get_skills_loading_mode(),
     )
     # App presence and runtime environments are not in the key. An index with an app-gated row (any tier) is
     # re-derived on every build; one with environment-gated rows is reused only while every tag it saw keeps
@@ -1649,7 +1651,10 @@ def _build_skills_system_prompt_inner(
             logger.debug("Could not write skills prompt snapshot: %s", e)
 
     unloadable = sorted({e["name"] for e in visible_entries if not e["load_name"]})
-    result = _render_skills_index(skills_by_category, compact_categories, available_tools, unloadable)
+    if get_skills_loading_mode() == "lazy":
+        result = render_lazy_skills_pointer(skills_by_category, available_tools)
+    else:
+        result = _render_skills_index(skills_by_category, compact_categories, available_tools, unloadable)
     app_gated = any(entry.get("requires_apps") for entry, _ in rows)
     if not consistent:
         logger.debug("Skills changed while the index was built; not caching it")

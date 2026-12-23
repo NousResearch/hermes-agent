@@ -20,6 +20,8 @@ See also:
 
 `skills.index_desc_limit` limits the description shown for each skill in the model’s index (default 60 characters, range 60–1024). It does not truncate the instructions loaded when the skill is used.
 
+`skills.loading` controls how the index itself reaches the system prompt: `eager` (default) injects every skill row; `lazy` replaces the rows with a single pointer line (skill count + category names + the activation protocol) so large profiles stop paying for the full listing on every session. Discovery stays live either way — `skills_list` scans the disk on call, and `skill_view(name)` loads any skill regardless of mode. A capability-catalog plugin that provides `capability_search`/`capability_detail` is named in the pointer line automatically when present (issue #2045).
+
 ## Desktop install links [#install-from-the-website]
 
 Skill cards on the [Hermes Marketplace](https://hermesagent.com/marketplace) have an **Install in Hermes**

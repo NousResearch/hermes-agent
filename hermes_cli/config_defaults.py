@@ -1386,8 +1386,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "skills": {
         "external_dirs": [],   # e.g. ["~/.agents/skills", "/shared/team-skills"]
         "index_desc_limit": 60,  # skill-index description chars (60..1024); wider routes better, costs tokens
-        # Where skill_manage-created skills go (empty = profile-local dir). When set, new skills land here
-        # AND agent-facing instructions name this path; expanded (~, ${VAR}), relative to HERMES_HOME.
+        "loading": "eager",  # "eager" injects the full per-skill index; "lazy" one pointer line + skills_list / capability-catalog plugin (issue #2045)
+        # Where skill_manage-created skills go (empty = profile-local dir); new skills land here AND agent-facing instructions name this path.
         "create_dir": "",
         # In a git checkout, <root>/.hermes/skills/ and <root>/.agents/skills/ load as the highest-precedence
         # tier — ONLY if the root is in trusted_project_dirs. false = no scan, no untrusted-skills notice.

@@ -907,6 +907,67 @@ def get_skill_desc_limit() -> int:
     return max(SKILL_PROMPT_DESC_LIMIT, min(val, _SKILL_PROMPT_DESC_LIMIT_MAX))
 
 
+# ``skills.loading`` selects how the skill catalog reaches the system prompt: "eager" (default —
+# the full per-skill index) or "lazy" (one pointer line; discovery stays live via skills_list and,
+# when installed, a capability-catalog plugin). Issue #2045.
+_SKILLS_LOADING_MODES = frozenset({"eager", "lazy"})
+
+
+def get_skills_loading_mode() -> str:
+    """``skills.loading`` from the active profile's config.yaml: "eager" (default) or "lazy".
+    Anything unrecognized (missing, malformed, other strings) falls back to "eager". Read per
+    call, like get_skill_desc_limit, so a config flip takes effect on the next prompt build."""
+    val = _skills_cfg_get("loading")
+    if isinstance(val, str):
+        mode = val.strip().lower()
+        if mode in _SKILLS_LOADING_MODES:
+            return mode
+    return "eager"
+
+
+# Lazy pointer: category names are the cheap routing signal that stays; cap the line so a
+# hundreds-of-categories profile cannot grow the pointer back into an index.
+_LAZY_POINTER_MAX_CATEGORIES = 24
+
+
+def render_lazy_skills_pointer(
+    skills_by_category: dict[str, list[tuple[str, str]]], available_tools: set[str] | None,
+) -> str:
+    """``skills.loading: lazy`` — collapse the index to a pointer line (issue #2045).
+
+    Count + category names stay as the routing signal; per-skill description rows are NOT
+    rendered. Discovery lives in ``skills_list`` (live disk scan) and, when the session has
+    them, a capability-catalog plugin's ``capability_search``/``capability_detail`` — named
+    here only when present, so the pointer never dangles. Empty catalog → "" like the eager
+    path. Same visibility gates as the eager index: disabled/incompatible skills are already
+    filtered out of ``skills_by_category`` before this renders, so the count never over-promises.
+    """
+    if not skills_by_category:
+        return ""
+    total = sum(len(entries) for entries in skills_by_category.values())
+    categories = sorted(skills_by_category)
+    shown = categories[:_LAZY_POINTER_MAX_CATEGORIES]
+    cat_line = ", ".join(shown)
+    if len(categories) > len(shown):
+        cat_line += f", +{len(categories) - len(shown)} more"
+    noun = "skill" if total == 1 else "skills"
+    cat_noun = "category" if len(categories) == 1 else "categories"
+    catalog = ""
+    if {"capability_search", "capability_detail"} <= (available_tools or set()):
+        catalog = "capability_search(capability) -> capability_detail(name); or "
+    return (
+        "## Skills (lazy mode)\n"
+        "<available_skills>\n"
+        f"{total} {noun} available across {len(categories)} {cat_noun}: {cat_line}\n"
+        "The full listing is NOT injected (skills.loading: lazy) to save context.\n"
+        f"Activate: {catalog}skills_list(category?) lists every skill (name + description, live "
+        "disk scan); skill_view(name) loads one. Before claiming no skill exists for a task, "
+        "check skills_list first.\n"
+        "Skills in skills.disabled are fully off — skill_view refuses them.\n"
+        "</available_skills>"
+    )
+
+
 def _normalize_skill_description(frontmatter: dict[str, Any]) -> str:
     """Normalize a skill's description field for comparison/truncation."""
     raw_desc = frontmatter.get("description", "")

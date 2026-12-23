@@ -1009,6 +1009,17 @@ skills:
 
 Longer rows cost prompt tokens on every session (about one token per four extra characters, per skill whose description is longer than 60). `skill_manage`, `/learn` and the curator use the same width, so the agent may write descriptions up to it. Bundled skills still follow the 60-character authoring standard. Applies to new sessions; agent-scoped.
 
+### Lazy skill index (pointer line)
+
+Large skill profiles pay for the full `name: description` index on every session start. `skills.loading: lazy` replaces the per-skill rows with a single pointer line — the skill count, the category names (the cheap routing signal), and the activation protocol — while discovery stays fully live: `skills_list` scans the disk on call and `skill_view(name)` loads any skill regardless of mode.
+
+```yaml
+skills:
+  loading: lazy   # default: eager; eager | lazy
+```
+
+The pointer line never dangles: a capability-catalog plugin's `capability_search`/`capability_detail` tools are named in it only when the session actually has them. Disabled skills (`skills.disabled`) stay fully off in both modes and the pointer count reflects the same visibility gates as the eager index, so it never over-promises. Applies to new sessions; agent-scoped. See [issue #2045](https://github.com/NousResearch/hermes-agent/issues/2045).
+
 ### Guard on agent-created skill writes
 
 When the agent uses `skill_manage` to create, edit, patch, or delete a skill, Hermes can optionally scan the new/updated content for dangerous keyword patterns (credential harvesting, obvious prompt injection, exfil instructions). The scanner is **off by default** — real agent workflows that legitimately touch `~/.ssh/` or mention `$OPENAI_API_KEY` were tripping the heuristic too often. Turn it back on if you want the scanner to prompt you before the agent's skill writes land:

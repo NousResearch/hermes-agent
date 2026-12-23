@@ -46,6 +46,7 @@ class SQLiteLineageRepository:
         require_lease_refresh: bool = False, lease_ttl_seconds: float = 300.0, watermark: Optional[MessageId] = None,
         watermark_ceiling: Optional[MessageId] = None,
         excluded_tail_ids: Optional[Sequence[MessageId]] = None,
+        excluded_tail_uids: Optional[Sequence[str]] = None,
     ) -> tuple[RowStamp, ...]:
         holder = self._store.holder()
         messages = [_message_dict(message) for message in handoff]
@@ -61,7 +62,8 @@ class SQLiteLineageRepository:
                     lease_ttl_seconds=lease_ttl_seconds,
                     watermark=int(watermark) if watermark is not None else None,
                     watermark_ceiling=int(watermark_ceiling) if watermark_ceiling is not None else None,
-                    excluded_tail_ids=tuple(int(i) for i in excluded_tail_ids) if excluded_tail_ids else None)
+                    excluded_tail_ids=tuple(int(i) for i in excluded_tail_ids) if excluded_tail_ids else None,
+                    excluded_tail_uids=tuple(str(u) for u in excluded_tail_uids) if excluded_tail_uids else None)
             except sqlite3.IntegrityError as exc:
                 if "sessions.id" not in str(exc):
                     raise

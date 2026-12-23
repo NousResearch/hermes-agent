@@ -352,7 +352,8 @@ def publish_compression_child(
     compression_lock_holder: str | None = None, require_compression_lease: bool = True,
     require_lease_refresh: bool = False, lease_ttl_seconds: float = 300.0,
     watermark: Optional[int] = None, watermark_ceiling: Optional[int] = None,
-    excluded_tail_ids: Optional[Collection[int]] = None) -> None:
+    excluded_tail_ids: Optional[Collection[int]] = None,
+    excluded_tail_uids: Optional[Collection[str]] = None) -> None:
     """Atomically close a parent and publish its durable compression child: closure, child row, and
     handoff commit in one transaction, so readers see the live parent or a complete child, never an
     ended parent with a missing/empty child. *watermark* (the parent's highest row already represented
@@ -374,7 +375,7 @@ def publish_compression_child(
         cwd=cwd, profile_name=profile_name, compression_lock_holder=compression_lock_holder,
         require_compression_lease=require_compression_lease, require_lease_refresh=require_lease_refresh,
         lease_ttl_seconds=lease_ttl_seconds, watermark=watermark, watermark_ceiling=watermark_ceiling,
-        excluded_tail_ids=excluded_tail_ids), messages)
+        excluded_tail_ids=excluded_tail_ids, excluded_tail_uids=excluded_tail_uids), messages)
 
 
 def _publish_compression_child_on_conn(
@@ -384,7 +385,8 @@ def _publish_compression_child_on_conn(
         compression_lock_holder: str | None = None, require_compression_lease: bool = True,
         require_lease_refresh: bool = False, lease_ttl_seconds: float = 300.0,
         watermark: Optional[int] = None, watermark_ceiling: Optional[int] = None,
-        excluded_tail_ids: Optional[Collection[int]] = None) -> None:
+        excluded_tail_ids: Optional[Collection[int]] = None,
+    excluded_tail_uids: Optional[Collection[str]] = None) -> None:
     """:meth:`publish_compression_child` on the caller's write transaction (never commits). The
     owner and the worker/canonical-mutation verbs share this one body so they cannot drift."""
     from persistence.sqlite._state.errors import CompressionSessionBusyError
@@ -439,19 +441,14 @@ def _publish_compression_child_on_conn(
     if watermark is not None:
         bounded = watermark_ceiling is not None
         excl = sorted({int(i) for i in excluded_tail_ids}) if excluded_tail_ids else []
+        excl_uids = sorted({str(u) for u in excluded_tail_uids if u}) if excluded_tail_uids else []
         exclude_clause = f" AND id NOT IN ({_placeholders(excl)})" if excl else ""
+        uid_clause = f" AND (message_uid IS NULL OR message_uid NOT IN ({_placeholders(excl_uids)}))" if excl_uids else ""
         tail_ids, tail_tool_calls = _tail_rows_after_watermark(holder,
             conn, "SELECT id, tool_calls FROM messages "
             "WHERE session_id = ? AND active = 1 AND id > ?"
-            f"{' AND id <= ?' if bounded else ''}{exclude_clause} ORDER BY id",
-            [parent_session_id, int(watermark), *([int(watermark_ceiling)] if bounded else []), *excl])
-        if tail_ids and not bounded:
-            from persistence.sqlite.conversation._store.coverage import _carried_tail_ids
-            carried_tail, _ = _carried_tail_ids(holder, conn, tail_ids, messages)
-            if carried_tail:
-                tail_ids = [row_id for row_id in tail_ids if row_id not in carried_tail]
-                tail_ids, tail_tool_calls = ([], 0) if not tail_ids else _tail_rows_after_watermark(holder,
-                    conn, f"SELECT id, tool_calls FROM messages WHERE id IN ({_placeholders(tail_ids)}) ORDER BY id", tail_ids)
+            f"{' AND id <= ?' if bounded else ''}{exclude_clause}{uid_clause} ORDER BY id",
+            [parent_session_id, int(watermark), *([int(watermark_ceiling)] if bounded else []), *excl, *excl_uids])
     # The child's summary sorts with the tail it precedes, cloned tail included, not at rotation time (#156992).
     _stamp_compaction_summary_timestamps(messages, cloned_after_ts=_min_timestamp(conn, tail_ids))
     total_messages, total_tool_calls = _insert_message_rows(

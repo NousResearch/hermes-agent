@@ -3113,11 +3113,9 @@ def _publish_rotated_compaction(
     store = agent_interface(agent)
     if _parent_deliberately_ended(agent._session_db, old_session_id, store):
         raise RuntimeError(f"Compression parent already ended: {old_session_id}")
-    from agent.conversation_compression_archive import reserve_rotation_uids, rotation_tail_terms
-    reserve_rotation_uids(messages, compressed)
-    pre_flush_ceiling = None
-    with contextlib.suppress(Exception):
-        pre_flush_ceiling = _active_watermark(store, agent._session_db, agent.session_id)
+    from agent.conversation_compression_archive import prepare_rotation_tail, rotation_tail_terms
+    supports_exclusions, own_uids, pre_flush_ceiling = prepare_rotation_tail(
+        messages, lambda: _active_watermark(store, agent._session_db, agent.session_id), agent._session_db)
     with contextlib.suppress(Exception):  # best-effort — don't block compression on a flush error
         agent._flush_messages_to_session_db(messages, conversation_history=persisted_history)
     # Publish closure + child + handoff in one transaction so no reader sees an empty child; child keeps parent profile and live /yolo.
@@ -3141,7 +3139,8 @@ def _publish_rotated_compaction(
         require_lease_refresh=lease.holder is not None, lease_ttl_seconds=lease.ttl,
         **rotation_tail_terms(
             messages, compressed, watermark=lease.watermark,
-            pre_flush_ceiling=pre_flush_ceiling, session_db=agent._session_db,
+            pre_flush_ceiling=pre_flush_ceiling, excluded_tail_uids=own_uids,
+            supports_exclusions=supports_exclusions,
         ),
     )
     from session_rules.recovery import without_projected_orphans

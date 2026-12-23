@@ -3,8 +3,7 @@
 A turn may start while another attempt still holds the session's compression lock only when the
 attempt cannot lose that turn's rows. An in-place attempt with a captured lease watermark is the one
 such case: its commit archives up to the watermark and keeps every later row live. A rotating attempt
-creates a new child session and falls back to a pre-flush tail ceiling on unacknowledged flushes or
-older owners, so it is not attested for zero-wait credit. An attempt whose watermark capture failed
+falls back to a pre-flush tail ceiling only for older owners, so it is not attested for zero-wait credit. An attempt whose watermark capture failed
 archives everything. A holder from another process cannot be identified at all. Each attempt attests
 here itself, after it captures the watermark for its own fixed mode, and withdraws when it releases
 the lock. Configuration is never read.

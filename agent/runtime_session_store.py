@@ -470,7 +470,7 @@ class RuntimeSessionStore(RuntimeSessionCompressionMixin, RuntimeSessionLifecycl
 
     def _unsupported_dispatch(self, operation, payload):
         return ((operation == 'delegation.dispatch' and not self.dispatch_receipts and ('refusal_receipt' in payload or 'siblings' in payload))
-                or (operation == 'compression.publish' and not self.publish_excluded_tail_ids and 'excluded_tail_ids' in payload))
+                or (operation == 'compression.publish' and not self.publish_excluded_tail_ids and ('excluded_tail_ids' in payload or 'excluded_tail_uids' in payload)))
 
     def _apply(self, operation, payload):
         with self.lock:

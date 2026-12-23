@@ -203,47 +203,57 @@ def coverage_for_commit(
     return covered, unresolved
 
 
-def reserve_rotation_uids(messages: Sequence[Any], compressed: Sequence[Any]) -> None:
-    """Ensure unflushed dicts in *messages* and their tail copies in *compressed* share a ``message_uid``
-    before the pre-publish flush runs, so an unacknowledged committed flush is deduplicated in-transaction
-    by ``_carried_tail_ids`` without falling back to a pre-flush ceiling."""
-    from session_rules.turns import MESSAGE_UID, message_uid_or_none, stamp_message_uid
+def supports_rotation_exclusions(session_db: Any) -> bool:
+    """True when *session_db* accepts ``excluded_tail_ids`` / ``excluded_tail_uids`` on rotation publish."""
+    from agent.runtime_session_store import RuntimeSessionStore
+    return not isinstance(session_db, RuntimeSessionStore) or session_db.publish_excluded_tail_ids
 
-    by_sig: dict[tuple[Any, Any, Any], list[str]] = {}
+
+def stamp_unflushed_uids(messages: Sequence[Any]) -> tuple[str, ...]:
+    """Stamp a durable ``message_uid`` onto every unflushed dict in *messages* before the pre-publish
+    flush runs, returning their sorted UIDs for ``excluded_tail_uids``."""
+    from session_rules.turns import stamp_message_uid
+
+    uids: list[str] = []
     for msg in messages or ():
-        if not isinstance(msg, dict) or msg.get("_projected_orphan") or msg.get("_row_id") is not None:
-            continue
-        uid = stamp_message_uid(msg)
-        sig = (msg.get("role"), msg.get("content") if isinstance(msg.get("content"), str) else None, msg.get("tool_call_id"))
-        by_sig.setdefault(sig, []).append(uid)
-    for msg in compressed or ():
-        if not isinstance(msg, dict) or msg.get("_projected_orphan") or message_uid_or_none(msg):
-            continue
-        sig = (msg.get("role"), msg.get("content") if isinstance(msg.get("content"), str) else None, msg.get("tool_call_id"))
-        uids = by_sig.get(sig)
-        if uids and len(uids) == 1:
-            msg[MESSAGE_UID] = uids[0]
+        if isinstance(msg, dict) and not msg.get("_projected_orphan") and msg.get("_row_id") is None:
+            uids.append(stamp_message_uid(msg))
+    return tuple(sorted(set(uids)))
+
+
+def prepare_rotation_tail(messages: Sequence[Any], active_watermark_fn: Any, session_db: Any) -> tuple[bool, tuple[str, ...], Optional[int]]:
+    """Pre-flush setup: stamp unflushed UIDs on new owners, or read legacy ceiling on older owners."""
+    import contextlib
+
+    supports = supports_rotation_exclusions(session_db)
+    if supports:
+        return True, stamp_unflushed_uids(messages), None
+    ceiling = None
+    with contextlib.suppress(Exception):
+        ceiling = active_watermark_fn()
+    return False, (), ceiling
 
 
 def rotation_tail_terms(
     messages: Sequence[Any], compressed: Sequence[Any], *, watermark: Optional[int],
-    pre_flush_ceiling: Optional[int], flushed: bool = True, supports_exclusions: Optional[bool] = None,
-    session_db: Any = None,
+    pre_flush_ceiling: Optional[int], excluded_tail_uids: Sequence[str] = (),
+    supports_exclusions: Optional[bool] = None, session_db: Any = None,
 ) -> dict[str, Any]:
     """Tail-cloning kwargs for ``publish_compression_child``: unbounded concurrent-tail cloning with
-    exact own-row exclusions whenever the owner supports ``excluded_tail_ids`` (in-transaction
-    ``_carried_tail_ids`` deduplicates any own row whose flush ACK was lost without stranding
-    competing appends), else the legacy pre-flush ceiling for older owners."""
+    exact own-row ``excluded_tail_ids`` and pre-minted ``excluded_tail_uids`` whenever the owner
+    supports exclusions (so unacknowledged flushes — including persist-override and summarized rows —
+    are never duplicated without stranding competing appends), else the legacy pre-flush ceiling."""
     if supports_exclusions is None:
-        from agent.runtime_session_store import RuntimeSessionStore
-        supports_exclusions = not isinstance(session_db, RuntimeSessionStore) or session_db.publish_excluded_tail_ids
+        supports_exclusions = supports_rotation_exclusions(session_db)
     if supports_exclusions:
         covered, _ = held_archive_coverage(messages, compressed)
         own = () if watermark is None else tuple(sorted(i for i in covered if i > watermark))
+        uids = tuple(sorted({str(u) for u in excluded_tail_uids if u}))
         return {
             "watermark": watermark,
             "watermark_ceiling": None,
-            **({"excluded_tail_ids": own} if own else {}),
+            "excluded_tail_ids": own,
+            **({"excluded_tail_uids": uids} if uids else {}),
         }
     return {
         "watermark": watermark if pre_flush_ceiling is not None else None,

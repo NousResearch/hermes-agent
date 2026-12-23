@@ -166,6 +166,7 @@ import {
   titlebarControlsPosition,
   titlebarControlsYNudge,
   titlebarToolsRightCss,
+  TitlebarToolsWidthContext,
   titlebarToolsWidthCss,
   TOUCH_TITLEBAR_HEIGHT
 } from '../shell/titlebar'
@@ -443,6 +444,49 @@ function openStoredSessionFromWiring(
     navigate,
     intent,
     ownerRoute ? { ownerRoute, workspaceMode: 'sessions' } : { workspaceMode: 'sessions' }
+  )
+}
+
+/** Scope dynamic titlebar tool-width CSS vars to the tiny siblings that read
+ *  them so toggling the sidebar or right panel does not invalidate inherited
+ *  custom properties across all of `children`. */
+function ScopedTitlebarBody({
+  children,
+  controls,
+  leftToolsWidth,
+  showChrome,
+  systemToolsWidth,
+  titlebarToolsWidth
+}: {
+  children: ReactNode
+  controls: ReactNode
+  leftToolsWidth: string
+  showChrome: boolean
+  systemToolsWidth: string
+  titlebarToolsWidth: string
+}) {
+  return (
+    <>
+      {showChrome && (
+        <div className="contents" style={{ '--shell-preview-toolbar-gap': systemToolsWidth } as CSSProperties}>
+          {controls}
+        </div>
+      )}
+      <TitlebarToolsWidthContext.Provider value={titlebarToolsWidth}>{children}</TitlebarToolsWidthContext.Provider>
+      {showChrome && (
+        <div
+          className="contents"
+          style={
+            {
+              '--titlebar-controls-width': leftToolsWidth,
+              '--titlebar-tools-width': titlebarToolsWidth
+            } as CSSProperties
+          }
+        >
+          <TitlebarSessionTab />
+        </div>
+      )}
+    </>
   )
 }
 
@@ -1290,26 +1334,26 @@ export function ContribWiring({ children }: { children: ReactNode }) {
           style={
             {
               ...controlsVars,
-              '--titlebar-controls-width': leftToolsWidth,
               '--titlebar-controls-y-nudge': titlebarControlsYNudge(titlebarChrome),
-              '--titlebar-tools-right': titlebarToolsRight,
-              '--titlebar-tools-width': titlebarToolsWidth,
-              '--shell-preview-toolbar-gap': systemToolsWidth
+              '--titlebar-tools-right': titlebarToolsRight
             } as CSSProperties
           }
         >
-          {/* HUD and the popped-out Browser have no titlebar to hang these off —
-            the clusters are `fixed`, so without this they'd float over the
-            surface as orphaned buttons. */}
-          {!isHudWindow() && !isBrowserWindow() && (
-            <TitlebarControls
-              leftTools={leftTitlebarTools}
-              onOpenSettings={() => navigate(SETTINGS_ROUTE)}
-              tools={rightTitlebarTools}
-            />
-          )}
-          {children}
-          {!isHudWindow() && !isBrowserWindow() && <TitlebarSessionTab />}
+          <ScopedTitlebarBody
+            controls={
+              <TitlebarControls
+                leftTools={leftTitlebarTools}
+                onOpenSettings={() => navigate(SETTINGS_ROUTE)}
+                tools={rightTitlebarTools}
+              />
+            }
+            leftToolsWidth={leftToolsWidth}
+            showChrome={!isHudWindow() && !isBrowserWindow()}
+            systemToolsWidth={systemToolsWidth}
+            titlebarToolsWidth={titlebarToolsWidth}
+          >
+            {children}
+          </ScopedTitlebarBody>
           {!isHudWindow() && customWindowControls && (
             <WindowControls
               isFullscreen={Boolean(connection?.isFullscreen)}

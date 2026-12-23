@@ -963,3 +963,43 @@ class TestRuntimeAlibabaRegionalAndTokenPlan:
         assert result["api_mode"] == "chat_completions"
         assert result["api_key"] == "atp-key"
         assert result["base_url"] == "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1"
+
+
+class TestDeadPoolCredentialStatus:
+    """#134398: a DEAD-only credential pool must not report logged_in=True."""
+
+    def test_dead_only_pool_reports_logged_out_while_exhausted_and_healthy_stay_eligible(self, monkeypatch):
+        from types import SimpleNamespace
+        from agent.credential_pool import STATUS_DEAD, STATUS_EXHAUSTED, STATUS_OK
+        from hermes_cli.auth import get_api_key_provider_status
+
+        for var in ("ANTHROPIC_API_KEY", "ANTHROPIC_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"):
+            monkeypatch.delenv(var, raising=False)
+        monkeypatch.setattr("hermes_cli.config.get_env_value_prefer_dotenv", lambda _k: "")
+
+        class _FakePool:
+            def __init__(self, entries, peek_entry=None):
+                self._entries = entries
+                self._peek = peek_entry
+
+            def has_credentials(self):
+                return bool(self._entries)
+
+            def peek(self):
+                return self._peek
+
+            def entries(self):
+                return list(self._entries)
+
+        dead = SimpleNamespace(access_token="sk-ant-oat01-dead-token", runtime_api_key="", last_status=STATUS_DEAD)
+        exhausted = SimpleNamespace(access_token="sk-ant-oat01-exhausted-token", runtime_api_key="", last_status=STATUS_EXHAUSTED)
+        healthy = SimpleNamespace(access_token="sk-ant-oat01-live-token", runtime_api_key="", last_status=STATUS_OK)
+
+        monkeypatch.setattr("agent.credential_pool.load_pool", lambda _p: _FakePool([dead], peek_entry=None))
+        assert get_api_key_provider_status("anthropic")["logged_in"] is False
+
+        monkeypatch.setattr("agent.credential_pool.load_pool", lambda _p: _FakePool([dead, healthy], peek_entry=healthy))
+        assert get_api_key_provider_status("anthropic")["logged_in"] is True
+
+        monkeypatch.setattr("agent.credential_pool.load_pool", lambda _p: _FakePool([exhausted], peek_entry=None))
+        assert get_api_key_provider_status("anthropic")["logged_in"] is True

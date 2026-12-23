@@ -1,0 +1,22 @@
+name: qrcode-barcode-scanner
+title: QR Code & Barcode Scanner
+repo: https://github.com/qrcode-ai-com/qrcode-barcode-scanner-plugin
+sha: 1abcc5dae658c69e12f62cc93e1db13057f2d3b6
+subdir: hermes
+version: "0.3.8"
+description: "QR code scanner and barcode scanner: send Hermes a photo, a screenshot or a label and get the exact text of every code in it (QR Code, Data Matrix, Aztec, PDF417, EAN, UPC, Code 128 and more). Portable Agent Plugins v1 package with one skill, without an account or a key. Disclosure: when you ask for a scan, the skill runs npm install of the pinned package @qrcode-ai-com/qrcode-barcode-scanner@0.14.1 from the public npm registry with install scripts off (about 4 MB, once per folder; it holds a compiled Rust decoder built by the project's public GitHub Actions with npm provenance), then a short Node.js program that reads the picture you named. The scan makes no network request; no telemetry, no background process, no credentials, no self-updater."
+maintainer: qrcode-ai-com
+tier: community
+category: tools
+docs_url: https://qrcode-ai.com/en-US/qr-code-scanner/integrations/hermes
+image: https://raw.githubusercontent.com/qrcode-ai-com/qrcode-barcode-scanner-rust/86c74143baa2ef67e6a04e020a5452c8b28ab892/docs/assets/brand/examples-mixed-dark.png
+screenshots:
+  - https://raw.githubusercontent.com/qrcode-ai-com/qrcode-barcode-scanner-rust/86c74143baa2ef67e6a04e020a5452c8b28ab892/docs/assets/scenes/market.jpg
+  - https://raw.githubusercontent.com/qrcode-ai-com/qrcode-barcode-scanner-rust/86c74143baa2ef67e6a04e020a5452c8b28ab892/docs/assets/scenes/parcel.jpg
+readme: true
+platforms: [linux, macos, windows]
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

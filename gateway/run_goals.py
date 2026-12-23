@@ -11,6 +11,7 @@ import asyncio
 import dataclasses
 import functools
 import logging
+import re
 import time
 import uuid
 from contextlib import nullcontext, suppress
@@ -44,6 +45,64 @@ def _goal_reply(event: Any, is_internal: bool) -> str | tuple[tuple[int, str], .
         return reply
     reply = getattr(event, "text", None)
     return reply if isinstance(reply, str) else ""
+
+
+def _loop_wakeup_transcript_len(runner, session_key) -> int:
+    """Transcript length before injection — the attempt-scoped floor for the landed probe
+    (sys-8xces5 review). -1 = unprovable (no session / store error): the probe then returns
+    False and the tick rolls back — pre-fix behaviour, which can only duplicate, never wedge."""
+    try:
+        entry = runner.session_store.lookup_by_session_key(session_key) if session_key else None
+        if entry is None:
+            return -1
+        return len(runner.session_store.load_transcript(entry.session_id))
+    except Exception:
+        logger.debug("loop wakeup: transcript probe failed; rolling back tick", exc_info=True)
+        return -1
+
+
+_LOOP_RELAY_LABEL = re.compile(r"^\[[^\]\[]{1,64}\]\s+")  # a shared-thread relay's '[sender] ' prefix
+
+
+def _loop_wakeup_prompt_landed(runner, session_key, text: str, since: int) -> bool:
+    """True when THIS attempt persisted the wakeup prompt as this route's role=user turn (sys-8xces5).
+
+    The dedupe ledger is the transcript itself — ``admit_route_wake``'s identity is a per-attempt
+    uuid, useless for dedupe. Scan only turns appended after ``since`` (the pre-injection snapshot):
+    a byte-identical turn from an EARLIER attempt — a slash loop repeating the same raw command
+    every tick, or a re-set loop restarting at '#1' — must not false-land a pre-persist failure,
+    or ``awaiting_response`` wedges the loop across restarts. False = not provable -> caller rolls
+    the tick back (one possible duplicate beats burning the tick on a genuine pre-persist failure)."""
+    from hermes_cli.loops import wakeup_payload_digest
+
+    if since < 0:
+        return False
+    try:
+        entry = runner.session_store.lookup_by_session_key(session_key) if session_key else None
+        if entry is None:
+            return False
+        turns = runner.session_store.load_transcript(entry.session_id)[since:]
+    except Exception:
+        logger.debug("loop wakeup: landed probe failed; rolling back tick", exc_info=True)
+        return False
+    want = wakeup_payload_digest(text)
+    for turn in reversed(turns[-50:]):  # a landed prompt is seconds old; the tail is enough
+        if not isinstance(turn, dict) or turn.get("role") != "user":
+            continue
+        content = turn.get("content")
+        if not isinstance(content, str):
+            continue
+        if wakeup_payload_digest(content) == want:
+            return True
+        # Shared-thread relays persist the sender label ahead of the payload
+        # ('[Alice] [/loop wakeup #1, ...]'): the digest ledger must still see the landed
+        # turn or every post-persist raise duplicates (sys-8xces5 review). Only ONE leading
+        # '[label] ' is stripped, and only turns appended after `since` are compared, so a
+        # label-stripped match stays attempt-scoped.
+        stripped = _LOOP_RELAY_LABEL.sub("", content, count=1)
+        if stripped != content and wakeup_payload_digest(stripped) == want:
+            return True
+    return False
 
 
 class GatewayGoalsMixin:
@@ -792,12 +851,34 @@ class GatewayGoalsMixin:
         # fired. The context-preserving executor keeps the profile HERMES_HOME override under multiplex.
         wakeup = await self._run_in_executor_with_context(mgr.fire_tick)
         if not wakeup:
+            # A coalesced release that FINISHED the loop (the last --times/--max_ticks run) carries
+            # its user-visible one-liner on the release decision fire_tick exposes — deliver it.
+            # Silently flipping the loop to done reads as a dead session (sys-8xces5 review).
+            decision = getattr(mgr, "last_coalesce_decision", None)
+            if decision and decision.get("message"):
+                await self._defer_goal_status_notice_after_delivery(source, decision["message"])
+                await self._publish_local_control(source)
             return
         # The claim token fire_tick wrote (one compare-and-set write with the claim) names the tick's turn:
         # no other turn completes the tick, and a /loop stop or replace drops the claim and with it the turn.
         claim = getattr(mgr.state, "queued_turn", "") or None
         quiet = bool(getattr(mgr.state, "quiet", False))
+
         slash = wakeup.lstrip().startswith("/")
+        # sys-8xces5 review: snapshot the transcript length BEFORE injection so the landed probe
+        # below only sees turns THIS attempt appended — an identical turn from an earlier attempt,
+        # or a slash command that repeats verbatim every tick, must not false-land a pre-persist
+        # failure. Slash wakeups (snapshot -1) skip the probe entirely: the digest cannot
+        # distinguish attempts, so a raise always rolls back (worst case one duplicate command).
+        # The snapshot await is under its OWN suppress (sys-8xces5 review): it runs after
+        # fire_tick persisted awaiting_response=True but before the try/except that calls
+        # abandon_tick, so an executor raise here must degrade to snapshot=-1 (probe unprovable
+        # -> always roll back), not escape and wedge the loop with a persisted True.
+        snapshot = -1
+        if not slash:
+            with suppress(Exception):
+                snapshot = await self._run_in_executor_with_context(  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+                    _loop_wakeup_transcript_len, self, session_key)
         # #85957: after the parent turn's event.complete the CLIENT owns the next turn on this stateless
         # surface. Persist the completion as a durable delivery row — never self-post it as a new role=user
         # prompt.
@@ -833,8 +914,21 @@ class GatewayGoalsMixin:
                 await self._run_in_executor_with_context(mgr.complete_tick, "")
         except Exception as exc:
             logger.warning("loop wakeup injection failed for %s: %s", sid, exc)
+            # sys-8xces5: the raise may have come AFTER the prompt persisted as this session's
+            # role=user turn (admit/handle_message commit then raise) — a blind rollback
+            # re-renders the same '#N' next pass and duplicates the turn. The persisted
+            # transcript is the dedupe ledger: roll back only when the prompt is provably
+            # absent FOR THIS ATTEMPT — only post-snapshot turns count, and slash wakeups
+            # (payload repeats verbatim every tick) are never probed, so their raises always
+            # roll back rather than risk wedging awaiting_response. The probe runs under its OWN
+            # suppress: if the executor itself raises, abandon_tick must still run (landed
+            # defaults False), or awaiting_response persists True and wedges the loop.
+            landed = False
             with suppress(Exception):
-                mgr.abandon_tick()
+                landed = snapshot >= 0 and await self._run_in_executor_with_context(  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+                    _loop_wakeup_prompt_landed, self, session_key, wakeup, snapshot)
+            with suppress(Exception):
+                mgr.abandon_tick(wakeup if landed else None)
         # Viewers swap the countdown for "running now" (or re-anchor it after a slash tick settled).
         await self._publish_local_control(source)
 

@@ -75,14 +75,26 @@ describe('preview script wake scope', () => {
 
   it('gives up on a guest that never attaches when the action is cancelled', async () => {
     const view = guest()
+    let attached = false
+
     view.getWebContentsId = () => {
-      throw new Error('The WebView must be attached to the DOM')
+      if (!attached) {
+        throw new Error('The WebView must be attached to the DOM')
+      }
+
+      return 42
     }
 
     const controller = new AbortController()
     const rejected = expect(runPreviewGuestScript(view, 'early script', controller.signal)).rejects.toBe('interrupted')
     controller.abort('interrupted')
     await rejected
+
+    // Attaching later must not wake the page for a call that is gone.
+    attached = true
+    view.dispatchEvent(new Event('dom-ready'))
+    await Promise.resolve()
+    await Promise.resolve()
     expect(begin).not.toHaveBeenCalled()
   })
 

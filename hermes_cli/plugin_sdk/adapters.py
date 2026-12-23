@@ -1,9 +1,12 @@
 """What every `Services` adapter shares, and adapters for host facades implemented outside this package."""
 
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import replace
 from typing import TYPE_CHECKING, Literal, TypeVar
 from urllib.parse import urlsplit, urlunsplit
+
+from hermes_cli.plugin_host_wire import PluginHostError
 
 if TYPE_CHECKING:
     from hermes_sdk import OAuthResponse, OAuthStatus
@@ -37,6 +40,22 @@ def _rebuilt(cls: type[_Value], value: object) -> _Value:
     if isinstance(value, Mapping):
         return cls(**{str(key): field for key, field in value.items()})
     raise TypeError(f"Expected {cls.__name__}, got {type(value).__name__}")
+
+
+@contextmanager
+def _sdk_error(cls: type[RuntimeError]) -> Iterator[None]:
+    """Raise *cls* for one a host facade raised: across the plugin host it arrives as its name and message."""
+    try:
+        yield
+    except PluginHostError as error:
+        if error.type_name != cls.__name__:
+            raise
+        raise cls(error.remote_message) from None
+
+
+def _names(names: Sequence[str]) -> tuple[str, ...]:
+    """``names`` as a tuple; a bare string is one name, not a sequence of letters."""
+    return (names,) if isinstance(names, str) else tuple(names)
 
 
 def _public_url(url: object) -> str | None:

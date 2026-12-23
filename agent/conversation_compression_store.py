@@ -164,14 +164,16 @@ def _cover_unseen_rows(agent: Any, lease: Any, messages: list, in_place: bool) -
     except Exception as exc:  # health: allow BLE001 -- unread rows are never archived; the caller releases the lease
         logger.warning("compression skipped: rows of session=%s could not be read (%s)", lease.sid, exc)
         return in_place, False
-    uids = {m["_row_id"]: m.get("message_uid") for m in rows if isinstance(m.get("_row_id"), int)}
+    uids: dict[int, Any] = {rid: m.get("message_uid") for m in rows if isinstance(rid := m.get("_row_id"), int)}
     if saved_row not in uids:
         return in_place, True  # an earlier in-place pass replaced it, and that commit already kept such rows
     below = sorted(row_id for row_id in uids if row_id < saved_row)
-    held, folded = {saved_row}, {}
+    held: set[int] = {saved_row}
+    folded: dict[int, int] = {}
     by_uid = {uid: row_id for row_id, uid in uids.items() if uid}
     for m in filter(lambda m: isinstance(m, dict), messages):
-        row_id = m.get("_row_id") if m.get("_row_id") in uids else by_uid.get(m.get("message_uid"))
+        named = m.get("_row_id")
+        row_id = named if isinstance(named, int) and named in uids else by_uid.get(m.get("message_uid"))
         if row_id is None:
             continue
         absorbed = m.get(ABSORBED_ROW_IDS) or ()
@@ -190,7 +192,7 @@ def _cover_unseen_rows(agent: Any, lease: Any, messages: list, in_place: bool) -
         held.update(behind if len(behind) == count else [r for r in below if r < newest])
     if below[-1] in held:
         return in_place, True
-    lease.covered_ids = sorted(held & uids.keys())
+    lease.covered_ids = sorted(row_id for row_id in uids if row_id in held)
     return True, True
 
 

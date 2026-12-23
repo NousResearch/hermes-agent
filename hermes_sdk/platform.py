@@ -33,6 +33,7 @@ if TYPE_CHECKING:
         ReportStatus,
         RouteRequest,
         RouteResponse,
+        ToolsetTransport,
         TypingTransport,
         VoiceTransport,
     )
@@ -59,6 +60,7 @@ _GATEWAY_ADAPTER_EXPORTS = frozenset({
     "ReportStatus",
     "RouteRequest",
     "RouteResponse",
+    "ToolsetTransport",
     "TypingTransport",
     "VoiceTransport",
 })
@@ -114,6 +116,7 @@ __all__ = [
     "RouteRequest",
     "RouteResponse",
     "SendPolicy",
+    "ToolsetTransport",
     "TypingTransport",
     "VoiceTransport",
     "button_data",
@@ -258,7 +261,9 @@ class Platform:
     policy needs `GATEWAY_ALLOW_ALL_USERS` or `allow_all_env`, which defaults to
     `<NAME>_ALLOW_ALL_USERS`, or the gateway refuses to start.
     `streaming_voice` plays spoken replies while they are generated; `create` must then
-    return a `VoiceTransport`.
+    return a `VoiceTransport`. `limits_chats` lets the transport name each chat's toolsets;
+    `create` must then return a `ToolsetTransport`, and the platform gives a chat whose answer
+    cannot be reached no tools rather than the platform's own.
 
     `standalone_send` delivers one message without a connected transport, for example from a
     scheduled job in another process; `send_policy` widens when it is used. `parse_target` turns
@@ -282,6 +287,7 @@ class Platform:
     cards: bool = False
     access_policy: bool = False
     streaming_voice: bool = False
+    limits_chats: bool = False
     configured: (
         Callable[[], bool]
         | Callable[[Services], bool]

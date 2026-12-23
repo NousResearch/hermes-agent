@@ -242,6 +242,7 @@ Public imports from `hermes_sdk` and its submodules.
 [`ReportFailure`](./platform.md#report-failure), [`ReportStatus`](./platform.md#report-status),
 [`RouteHandler`](./platform.md#route-handler), [`RouteRequest`](./platform.md#route-request),
 [`RouteResponse`](./platform.md#route-response), [`SendPolicy`](./platform.md#send-policy),
+[`ToolsetTransport`](./platform.md#toolset-transport),
 [`TypingTransport`](./platform.md#typing-transport),
 [`VoiceTransport`](./platform.md#voice-transport), [`button_data`](./platform.md#button_data),
 [`is_silent`](./platform.md#is_silent), [`strip_silence_marker`](./platform.md#strip_silence_marker)

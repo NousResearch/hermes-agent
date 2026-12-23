@@ -20,7 +20,7 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
-from gateway.config import PlatformConfig
+from gateway.config import Platform, PlatformConfig
 from gateway.platforms.webhook import WebhookAdapter
 from gateway.run import GatewayRunner
 from tools.toolsets import _get_platform_tools
@@ -29,6 +29,7 @@ from tools.toolsets import _get_platform_tools
 class _Src:
     def __init__(self, chat_id):
         self.chat_id = chat_id
+        self.platform = Platform("webhook")
         # What _dispatch_agent_run stamps: exactly the authenticated route, no delivery id.
         self.user_id = chat_id.rsplit(":", 1)[0] if chat_id.startswith("webhook:") else None
 

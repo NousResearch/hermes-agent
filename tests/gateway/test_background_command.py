@@ -4,14 +4,17 @@ Tests the _handle_background_command handler (run a prompt in a separate
 background session) across gateway messenger platforms.
 """
 
+import asyncio
 import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from gateway.config import Platform
+from gateway.config import Platform, PlatformConfig
+from gateway.platform_adapter import Receipt
 from gateway.platforms.event import MessageEvent
+from gateway.platforms.plugin import ToolsetAdapter
 from gateway.session import SessionSource
 
 def _make_event(text="/bg", platform=Platform.TELEGRAM,
@@ -103,6 +106,46 @@ class TestRunBackgroundTask:
         detached.assert_not_called()
         assert "child work product" in json.dumps(adapter.send.call_args.kwargs)
         agent.close.assert_called_once()
+
+    @pytest.mark.asyncio
+    async def test_toolset_policy_may_wait_for_the_gateway_loop(self):
+        """A hosted transport answers over a pipe, and what it calls back needs the loop to be free."""
+        runner = _make_runner()
+        loop = asyncio.get_running_loop()
+        asked: list[tuple[str, str]] = []
+
+        class LoopBoundTransport:
+            async def connect(self, dispatch, *, report_failure, is_reconnect):
+                return True
+
+            async def disconnect(self):
+                pass
+
+            async def get_chat_info(self, chat_id):
+                return None
+
+            def toolsets_for_chat(self, chat_id, chat_type):
+                asked.append((chat_id, chat_type))
+
+                async def narrow():
+                    return ["web"]
+
+                return asyncio.run_coroutine_threadsafe(narrow(), loop).result(timeout=5)
+
+            async def send(self, message):
+                return Receipt(True, message_id="sent")
+
+        adapter = ToolsetAdapter(PlatformConfig(enabled=True), Platform.TELEGRAM, LoopBoundTransport())
+        runner.adapters[Platform.TELEGRAM] = adapter
+        agent = MagicMock()
+        agent.run_conversation.return_value = {"final_response": "done", "messages": []}
+        with patch("gateway.run._resolve_runtime_agent_kwargs", return_value={"api_key": "test-key"}), \
+             patch("gateway.run._load_gateway_config",
+                   return_value={"platform_toolsets": {"telegram": ["web"]}}), \
+             patch("run_agent.AIAgent", return_value=agent) as built:
+            await runner._run_background_task("inspect workspace", _make_event().source, "bg_test")
+        assert asked and asked[0][0] == "67890"
+        assert built.call_args.kwargs["enabled_toolsets"] == ["web"]
 
     @pytest.mark.asyncio
     async def test_successful_task_sends_result(self):

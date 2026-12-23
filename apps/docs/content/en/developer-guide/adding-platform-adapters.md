@@ -84,6 +84,10 @@ key together. Clarification cards include the prompt ID and whether multiple cho
 allowed. Rendering a card does not authorize a response. Apply the same sender checks and
 answer handling as a native adapter. Open questions still use the text path.
 
+Set `limits_chats=True` on the adapter factory and implement `toolsets_for_chat(chat_id,
+chat_type)` on the transport (a `ToolsetTransport`) to limit the toolsets of individual chats.
+See [Providers and platforms](./plugins/sdk-guide.md#providers-and-platforms).
+
 ### plugin.yaml
 
 Plugin metadata. The `requires_env` and `optional_env` blocks auto-populate `hermes config` UI entries (see [Surfacing Env Vars](#surfacing-env-vars-in-hermes-config) below).

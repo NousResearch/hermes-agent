@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from typing import Annotated, Any, Literal, Mapping, Optional
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, ValidatorFunctionWrapHandler, field_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, ValidationInfo, ValidatorFunctionWrapHandler, field_validator
 
 CONNECTORS_PATH = "v1/connectors"
 CONNECTOR_SEARCH_PATH = f"{CONNECTORS_PATH}/search"
@@ -76,6 +76,31 @@ def execute_error_family(code: str, family: Optional[str] = None) -> Optional[st
         return family
     known = EXECUTE_ERROR_CODES.get(code)
     return known[0] if known else FILE_ERROR_FAMILIES.get(code)
+
+
+# Failures that say the gateway never learned what the upstream did with the call: the provider did
+# not answer in time, the gateway itself failed, or it says outside the contract that it does not know.
+OUTCOME_MISSING_CODES = frozenset({"PROVIDER_TIMEOUT", "GATEWAY_ERROR", "OUTCOME_UNKNOWN"})
+# Backend failures that still settle the call: the provider answered with its own failure or rate
+# limit, or the gateway's policy check, which comes before the call runs, could not be made.
+SETTLED_BACKEND_CODES = frozenset({"PROVIDER_ERROR", "PROVIDER_RATE_LIMITED", "POLICY_UNAVAILABLE"})
+
+
+def failure_settles_call(code: str, family: Optional[str], status: Optional[int]) -> bool:
+    """Whether an execute failure read whole says how the call ended, so its guidance can stand.
+
+    *status* is the HTTP status of a single-call or route failure, ``None`` for a per-call entry of a
+    2xx array envelope. A complete answer is not enough by itself: a 504 (or any 3xx/5xx) without a
+    failure the contract defines as settled says only that the gateway, or a proxy in front of it,
+    got no answer from upstream. A 4xx refuses the request itself, so the call never ran."""
+    if code in OUTCOME_MISSING_CODES:
+        return False
+    if status is not None and 400 <= status < 500:
+        return True
+    family = execute_error_family(code, family)
+    if family == "product" or code in SETTLED_BACKEND_CODES:
+        return True
+    return status is None and family is None
 
 
 class _Wire(BaseModel):
@@ -316,6 +341,8 @@ class ConnectorExecuteSingleResult(_Wire):
     # The alias of the account the call ran under; null when that account has no alias.
     account: Optional[str] = None
     data_use: Optional[ConnectorDataUse] = Field(default=None, alias="dataUse")
+    # The gateway's per-tool verdict that this result carries text a stranger can write (an email body).
+    untrusted: StrictBool = False
     files: list[DeliveredFile] | None = Field(default=None, max_length=TREE_MAX_FILES)
 
 

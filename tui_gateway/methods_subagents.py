@@ -4,7 +4,19 @@ Async projection adapted from JoaoMarcos44's PR #70899; controls reuse the
 existing subagent.steer RPC rather than introducing a second steering runtime.
 """
 
+from typing import TYPE_CHECKING
+
 from .method_ctx import HandlerRegistry, bind_module
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+    from contextlib import AbstractContextManager
+
+    # Installed by bind_module against the owning server namespace.
+    _session_home_scope: Callable[..., AbstractContextManager]
+    _ok: Callable[..., dict]
+    _err: Callable[..., dict]
+    _current_session_steer_authority: Callable[[str], tuple[object | None, dict | None]]
 
 _registry = HandlerRegistry()
 method = _registry.method
@@ -16,14 +28,15 @@ _SUBAGENT_SNAPSHOT_FIELDS = (
 _SUBAGENT_TAIL_BYTES = 16384
 
 
-def _owned_subagent_records(session_id, transport, owner):
+def _owned_subagent_record(session_id, transport, owner, subagent_id):
     from agent.subagents.registry import _active_subagents, _active_subagents_lock, _subagent_transport_matches
 
     with _active_subagents_lock:
-        return [dict(r) for r in _active_subagents.values()
-                if r.get("owner_session_id") == session_id
-                and _subagent_transport_matches(r, transport)
-                and r.get("owner_session_record") is owner]
+        return next((dict(r) for r in _active_subagents.values()
+                     if r.get("subagent_id") == subagent_id
+                     and r.get("owner_session_id") == session_id
+                     and _subagent_transport_matches(r, transport)
+                     and r.get("owner_session_record") is owner), None)
 
 
 def _visible_subagent_records(session_id, transport, owner):
@@ -138,6 +151,15 @@ def _(rid, params):
     process hosts several profiles, so only conversations stored in the requested profile's state.db (and
     children positively owned by that profile's home) are returned — a caller never learns another profile's
     session ids or task labels."""
+    from persistence.core.answering import answering_client
+
+    # One stored-session read per child and process: Desktop's sidebar waits for the answer, so none of them
+    # waits for queued token totals (each could take the 5 s flush budget).
+    with answering_client():
+        return _roster(rid, params)
+
+
+def _roster(rid, params):
     from persistence_assembly import store_home_key
 
     children, processes = _live_work_snapshot()
@@ -194,7 +216,7 @@ def _failed_delegations(session_id, owner):
 
 @method("subagent.interrupt")
 def _(rid, params):
-    from agent.interrupt_compat import request_hard_interrupt
+    from agent.subagents.registry import interrupt_child
 
     subagent_id = _str_param(params, "subagent_id")
     if not subagent_id:
@@ -203,16 +225,22 @@ def _(rid, params):
     transport, owner = _current_session_steer_authority(session_id)
     if transport is None or owner is None:
         return _err(rid, 4001, "session not found or not owned by this transport")
-    record = next((r for r in _owned_subagent_records(session_id, transport, owner)
-                   if r.get("subagent_id") == subagent_id), None)
+    record = _owned_subagent_record(session_id, transport, owner, subagent_id)
+    if record is None:  # not live yet: this session's own continue may hold it between its claim and its start
+        from agent.subagents.auto_resume import stop_unregistered_continue
+        with _session_home_scope(owner):
+            recorded = stop_unregistered_continue(owner.get("agent"), subagent_id)
+        current_transport, current_owner = _current_session_steer_authority(session_id)
+        if current_owner is not owner or current_transport is not transport:
+            return _err(rid, 4001, "session not found or not owned by this transport")
+        if recorded:
+            return _ok(rid, {"found": True, "subagent_id": subagent_id})
+        record = _owned_subagent_record(session_id, transport, owner, subagent_id)
+        if record is None and recorded is None:
+            return _err(rid, 5001, "storage_unavailable")
     agent = record.get("agent") if record else None
     # Interrupt the authorized object, never re-resolve a globally recyclable id.
-    found = False
-    if agent is not None:
-        try:
-            found = bool(request_hard_interrupt(agent, f"Interrupted via TUI ({subagent_id})"))
-        except Exception:
-            logger.debug("subagent interrupt failed", exc_info=True)
+    found = interrupt_child(agent, subagent_id)
     return _ok(rid, {"found": found, "subagent_id": subagent_id})
 
 
@@ -226,8 +254,7 @@ def _(rid, params):
     if transport is None or owner is None:
         return _err(rid, 4001, "session not found or not owned by this transport")
     result = {"subagent_id": subagent_id, "available": False, "text": "", "truncated": False}
-    record = next((r for r in _owned_subagent_records(session_id, transport, owner)
-                   if r.get("subagent_id") == subagent_id), None)
+    record = _owned_subagent_record(session_id, transport, owner, subagent_id)
     path = getattr(record.get("agent"), "_live_transcript_path", None) if record else None
     if not path:
         return _ok(rid, result)

@@ -1,46 +1,39 @@
 name: shinjuku-ai
 title: Shinjuku private AI
 repo: https://github.com/ShinjukuStaition/hermes-shinjuku-ai
-sha: 78d545fe641cb85f02f93aeb5fece562dca88aee
+sha: c23a24070c67ed127b04f759644e26504aa5b7bc
 description: >-
-  Private AI models in Hermes, paid per request in USDC from your own Shinjuku wallet on this
-  computer: no account and no card. Disclosure — sends
-  your prompts, tool definitions, tool results and SHINJUKU_API_KEY to the wallet's address on this
-  computer (127.0.0.1). Hermes holds the key and makes the requests; the plugin sets the address and
-  refuses when it sees a proxy variable without NO_PROXY=127.0.0.1, or a model.base_url that points
-  elsewhere. It cannot stop every Hermes setting that sends them elsewhere, such as a providers block
-  named shinjuku; the README lists them. The wallet, a separate closed-source program that you
-  install yourself, sends each request without that key to Shinjuku's server, which asks the AI
-  service Lyber; both read each question, and it is not end-to-end encryption. With Tor off in the
-  wallet, Shinjuku's server sees your IP address and keeps no log of it. Web search and page reads
-  (Exa, Parallel, Firecrawl or Keenable), links typed in the desktop app, browser tools and network
-  commands leave this path and show your IP address. Each request is paid in USDC from your own
-  wallet with no question before it, also in sub-agents and scheduled jobs. The wallet can first move
-  USDC into an AI credit (beta) that Shinjuku holds for you. The plugin reads the
-  wallet's model list with your key and keeps it in memory only. To make /retry a new answer, it adds an Idempotency-Key
-  header to a chat request that repeats one whose whole answer it saw, and keeps a hash of recent requests in memory only. Its hermes
-  model step saves your key, model, provider, address and chat mode, which makes Hermes sign out another
-  provider's login that was active, after a yes turns off outside tools in config.yaml, and after another yes sets auxiliary.title_generation.model_upgrade_enabled: false (a free chat title in place of a paid model call); nothing else writes files. It reads Hermes's config, read-only, for that check and for model.max_tokens.
+  Shinjuku private AI - private models, paid per answer in USDC from a prepaid balance on a
+  Shinjuku key: no account, no email and no card. You get the key and add USDC at
+  https://shinjukustaition.com/ai-key. Disclosure - this provider sends your prompts, tool
+  definitions, tool results and SHINJUKU_API_KEY to Shinjuku's server at pay.shinjukustaition.com
+  (not behind Cloudflare), which sends each request, without your key, to the AI service Lyber;
+  both read each question, and it is not end-to-end encryption. Shinjuku's server sees the IP
+  address each request comes from (your computer, or the Hermes Cloud server) and keeps no log of it, writes no question or answer to disk, and stores only a SHA-256
+  of your key. All questions of one key are linked to each other; a key moved to a new key on the
+  key page stays linked to it on Shinjuku's server. Shinjuku holds your prepaid
+  balance; an unused balance is not paid back yet. Hermes keeps the key in your profile's .env; a
+  key pasted in hermes model in a terminal, and the model chosen there, are saved by Hermes's own
+  functions; the plugin reads a saved key only through Hermes's secret scope, and a key pasted in
+  hermes model is read back from there after Hermes saves it. The plugin installs and starts no
+  program and downloads no code; it reads data only: the model list (with your key in hermes model,
+  without it for the side-task model; with a 1.x wallet key, from that wallet on this computer),
+  Shinjuku's public price list (without your key) and the balance of a key from the key page for /usage, and keeps that data
+  in memory only. Payments are in USDC only. A key
+  of a Shinjuku wallet on this computer from version 1.x (48 letters and digits) goes to that
+  wallet's address on this computer (127.0.0.1), as in version 1.x, and the wallet pays; if
+  Hermes's settings lose that address, Hermes sends that key to Shinjuku's server, which refuses
+  it and charges nothing.
 maintainer: Shinjuku Staition
 tier: community
 category: models
-requires_hermes: ">=0.23.6"
+requires_hermes: ">=1.0.8"
 docs_url: https://github.com/ShinjukuStaition/hermes-shinjuku-ai#readme
 readme: true
-image: https://raw.githubusercontent.com/ShinjukuStaition/hermes-shinjuku-ai/78d545fe641cb85f02f93aeb5fece562dca88aee/docs/hermes-ai-card.png
-screenshots:
-  - https://raw.githubusercontent.com/ShinjukuStaition/hermes-shinjuku-ai/78d545fe641cb85f02f93aeb5fece562dca88aee/docs/screenshots/1-provider-list.png
-  - https://raw.githubusercontent.com/ShinjukuStaition/hermes-shinjuku-ai/78d545fe641cb85f02f93aeb5fece562dca88aee/docs/screenshots/2-model-list.png
-  - https://raw.githubusercontent.com/ShinjukuStaition/hermes-shinjuku-ai/78d545fe641cb85f02f93aeb5fece562dca88aee/docs/screenshots/3-free-title-question.png
-  - https://raw.githubusercontent.com/ShinjukuStaition/hermes-shinjuku-ai/78d545fe641cb85f02f93aeb5fece562dca88aee/docs/screenshots/4-answer.png
-version: "1.0.2"
-platforms: [linux]
+version: "2.0.5"
 known_issues:
-  - "With a proxy variable set (HTTP_PROXY, HTTPS_PROXY, ALL_PROXY), the plugin refuses, and Hermes can show only 'Something went wrong'. Set NO_PROXY=127.0.0.1, then start Hermes again."
-  - "After a restart, check that the wallet's private AI address runs: type shinjuku in a terminal and press i. If it asks to start the private AI address, answer y; if it says the address runs, press Enter (a y there stops it)."
-  - "With tool search turned off and more than 32 tools, the wallet refuses the request and pays nothing."
-  - "With Hermes's provider set to auto (the default), the saved key can make Shinjuku the provider in place of the free model. Run hermes model and pick a private model before the first chat."
-  - "/retry gives one new, paid answer; a second /retry of the same message within 10 minutes shows that answer again, for free. This rule was checked against Hermes 0.23.6."
+  - "A version 1.x setup keeps working: with your wallet's key and the address 127.0.0.1 that 1.x saved, Hermes keeps sending to your wallet. If Hermes's settings lose that address (for example after you choose another provider and then Shinjuku again), Hermes sends the wallet key to Shinjuku's server, which refuses it and charges nothing: run hermes model, choose Shinjuku private AI and press Enter at the key question: a wallet key gets the wallet's address again."
+  - "If Shinjuku's server does not answer at all, Hermes shows no message and does not stop by itself (tested with Hermes 1.0.8). Press Ctrl+C, then ask again later."
 capabilities:
   provides_tools: []
   provides_hooks: []

@@ -155,7 +155,8 @@ _PREFIX_PATTERNS = [
     r"ghs_[A-Za-z0-9]{10,}",            # GitHub server-to-server token
     r"ghr_[A-Za-z0-9]{10,}",            # GitHub refresh token
     r"xapp-\d+-[A-Za-z0-9-]{10,}",      # Slack app-Level token
-    r"xox[baprs]-[A-Za-z0-9-]{10,}",    # Slack bot/app/user tokens
+    r"xoxd-[A-Za-z0-9%+/=-]{10,}",      # Slack browser cookie d: URL-encoded body; before the family line
+    r"xox[a-eprs]-[A-Za-z0-9-]{10,}",    # Slack bot/user/app/refresh/session, client c, rotation e
     r"AIza[A-Za-z0-9_-]{30,}",          # Google API keys
     r"GOCSPX-[A-Za-z0-9_-]{8,}",        # Google OAuth client secret (pasted client_secret.json, #64351)
     r"ya29\.(?:[a-z]\.)?[A-Za-z0-9_-]{20,}",  # Google OAuth access token: user a0…, service-account c., STS d. (#64351)
@@ -895,6 +896,11 @@ _PREFIX_SUB_RE = _compile_prefix_sub_matcher(_PREFIX_PATTERNS)
 # A real key body has a 16+ char run with no separator mixing two of lower/upper/digit;
 # ``sk-prod-deployment-01`` and ``fc-feature-flags-v2`` do not.
 _LONG_ALNUM_RUN_RE = re.compile(r"[A-Za-z0-9]{16,}+")
+
+
+def contains_secret_prefix(text: str) -> bool:
+    """Match built-in and registered token patterns without returning matched values."""
+    return _PREFIX_RE.search(text) is not None
 
 
 def _is_opaque_prefixed_token(token: str) -> bool:
@@ -1877,12 +1883,8 @@ def _has_known_prefix_substring(text: str) -> bool:
     return any(p in text for p in _PREFIX_SUBSTRINGS)
 
 
-# --- Plugin-registered redaction patterns -----------------------------------
-# ADDITIVE-ONLY: a plugin can extend what gets masked but cannot weaken a
-# built-in, so it can only over-redact. Keyed by registration source so plugin
-# unload has a clean seam to drop ONE plugin's patterns.
-# There is deliberately no public removal API — additive-only stands; unload is a host-owned lifecycle
-# concern. See #64229.
+# Plugins can add masks but cannot weaken built-ins. Only the host removes a
+# source's patterns on unload (#64229).
 _PLUGIN_PREFIX_PATTERNS: dict = {}
 _registry_lock = threading.Lock()
 

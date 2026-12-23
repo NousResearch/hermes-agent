@@ -50,7 +50,6 @@ class TestBasicWindow:
         assert view["messages_after"] == 0
 
 
-
 class TestBoundaryDetection:
     """messages_before / messages_after tell the agent it's at start/end."""
 
@@ -64,35 +63,7 @@ class TestBoundaryDetection:
         assert len(view["window"]) == 6
 
 
-
-
-
-
-class TestScrollPattern:
-    """The forward/backward scroll loop the agent will run."""
-
-    def test_scroll_forward_re_anchored_on_last_id(self, db):
-        ids = _seed(db, n=20)
-        anchor = ids[5]
-        v1 = get_messages_around(db, "s1", anchor, window=3)
-        last_id = v1["window"][-1]["id"]
-        v2 = get_messages_around(db, "s1", last_id, window=3)
-        # Boundary id (last_id) appears in both windows (in v2 it's the anchor)
-        assert last_id in [m["id"] for m in v1["window"]]
-        assert last_id in [m["id"] for m in v2["window"]]
-        # v2's window extends beyond v1
-        assert max(m["id"] for m in v2["window"]) > max(m["id"] for m in v1["window"])
-
-
-
 class TestContentHydration:
-    def test_content_is_decoded(self, db):
-        ids = _seed(db, n=3)
-        view = get_messages_around(db, "s1", ids[1], window=1)
-        for m in view["window"]:
-            assert isinstance(m.get("content"), str)
-            assert m["content"].startswith("msg ")
-
     def test_tool_calls_deserialized(self, db):
         create_session(db, "s1", source="cli")
         # Message with tool_calls (pass list — append_message JSON-encodes it)

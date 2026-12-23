@@ -223,7 +223,8 @@ export const zhHantSettings = {
         notInstalled: name => `未偵測到。安裝 ${name} 命令列工具並登入後，Hermes 會自動偵測。`,
         disabledDesc: '已偵測到，但已為 Hermes 關閉。',
         lockedDesc: '已偵測到。代理需要登入資訊時會請你解鎖，也可立即解鎖。',
-        unlockedDesc: '本工作階段已解鎖。閒置 30 分鐘或關閉 Hermes 後會自動鎖定。',
+        unlockedDesc:
+          '在你選擇「鎖定」或 Hermes 停止執行之前，密碼管理員會保持解鎖，排程工作和聊天可繼續存取。1Password 的互動式工作階段可能會提前到期。',
         statusLocked: '已鎖定',
         statusNotDetected: '未偵測到',
         statusOff: '已關閉',
@@ -569,6 +570,7 @@ export const zhHantSettings = {
         autoTts: '朗讀回覆',
         voiceChatMode: '語音聊天模式',
         gptLive: {
+          model: 'GPT-Live 模型',
           voice: 'GPT-Live 音色',
           instructions: 'GPT-Live 人設'
         },
@@ -769,8 +771,10 @@ export const zhHantSettings = {
         conciseResponses: '回覆會被朗讀時，要求用幾句簡短、適合口語的話作答（不用表格或程式碼區塊）。關閉後口述視同輸入。',
         autoTts: '自動朗讀助手回覆。',
         voiceChatMode:
-          'chained：語音轉文字 → Hermes → 文字轉語音，使用下方的提供方。gpt-live：由全雙工 OpenAI 語音模型（gpt-live-1.1）負責聆聽與說話，並將每個實際請求交給 Hermes——由你選擇的任意模型使用完整工具集作答。可使用 ChatGPT 登入或 OpenAI API 金鑰（使用金鑰時語音層每分鐘收費 $0.05）；由下方的帳戶設定決定使用哪一個。 Auto 下 gpt-live 先使用登入，再使用金鑰，最後使用 Nous 額度（有付費權限的 Nous 帳戶，按秒計費），其他方式無法接通時也會改用它。',
+          'chained：語音轉文字 → Hermes → 文字轉語音，使用下方的提供方。gpt-live：由全雙工 OpenAI 語音模型負責聆聽與說話，並將每個實際請求交給 Hermes——由你選擇的任意模型使用完整工具集作答。可使用 ChatGPT 登入或 OpenAI API 金鑰（使用金鑰時語音層每分鐘收費 $0.05）；由下方的帳戶設定決定使用哪一個。 Auto 下 gpt-live 先使用登入，再使用金鑰，最後使用 Nous 額度（有付費權限的 Nous 帳戶，按秒計費），其他方式無法接通時也會改用它。',
         gptLive: {
+          model:
+            'OpenAI 即時語音模型。留空時，使用 Nous 額度執行 gpt-live-1.2，使用 OpenAI API 金鑰執行 gpt-live-1.1；ChatGPT 登入一律使用其自帶的模型。gpt-live-1 已停用。',
           voice: 'GPT-Live 模式使用的音色，可填入自訂音色 ID。',
           instructions: '附加至即時語音人設的句子（語氣、語速、語言）。Hermes 會保留自己的系統提示詞。'
         },
@@ -1093,6 +1097,7 @@ export const zhHantSettings = {
       connectedTo: (baseUrl, version) => `已連線至 ${baseUrl}${version ? ` · Hermes ${version}` : ''}`,
       reachableTitle: '遠端閘道可連線',
       signedOutTitle: '已登出',
+      signOutUnconfirmed: '已在本機登出。無法確認是否已從遠端登出。',
       signedOutMessage: '已清除遠端閘道工作階段。',
       failedLoad: '閘道設定載入失敗',
       signInFailed: '登入失敗',
@@ -1132,6 +1137,7 @@ export const zhHantSettings = {
       sshErrNotInstalled:
         '遠端主機上未安裝 Hermes。請在遠端安裝（curl -fsSL https://hermes-agent.nousresearch.com/install.sh | sh）或設定 Hermes 路徑。',
       sshErrPlatform: '不支援的遠端平台。Hermes Desktop 的 SSH 模式支援 Linux、macOS 和 Windows 遠端主機。',
+      sshRetryPaused: (seconds: number) => `重試已暫停，請在 ${seconds} 秒後再試。`,
       sshErrTimeout: 'SSH 連線逾時。主機可能無法存取或處於睡眠狀態。',
       sshErrUpdateRequired: '使用 Desktop SSH 連線前，請更新遠端主機上的 Hermes。',
       sshErrInteractiveAuth:
@@ -1192,7 +1198,8 @@ export const zhHantSettings = {
           '需要 Git for Windows 才能在此執行命令。請從 git-scm.com 安裝，然後重新啟動 Hermes。',
         computerUseOn: '電腦操控可用。',
         computerUseOff: '此電腦未安裝電腦操控。',
-        failed: '無法變更此設定'
+        failed: '無法變更此設定',
+        notAsked: '尚未詢問：該代理第一次想使用這台電腦時，Hermes 會先問你。'
       }
     },
     keys: {
@@ -1758,8 +1765,28 @@ export const zhHantSettings = {
       clearDirFailed: '無法清除預設目錄'
     },
     backup: {
-      restoreUnknown: '無法確認還原是否完成。此代理仍被占用。「重新檢查」只會查詢狀態，不會重新啟動還原。',
       sourceChanged: '來源位址已變更或無法驗證。請重新開始，在移轉前確認來源。',
+      allowAccessTitle: '允許存取你的 Hermes Cloud 機器',
+      allowAccessHelp: '你已登入 Nous Portal。允許此 Hermes 開啟你的 Hermes Cloud 機器一次，它們就會顯示在這裡。',
+      allowAccess: '允許存取你的 Hermes Cloud 機器',
+      machinesNotListed: '暫時無法列出你的雲端機器。',
+      newAgentTitle: '新的雲端機器',
+      pitchTitle: '為什麼移到 Hermes Cloud？',
+      pitchPoints: [
+        '永遠在線：即使這台電腦休眠或關機，你的代理也會繼續工作、回覆並執行例行工作。',
+        '行動 App 中無縫使用：在手機上與同樣的代理聊天，歷史紀錄一併保留。',
+        '到處都是同一批代理：桌面版、網頁和行動裝置都連到同一個地方。',
+        '你的電腦維持原樣：這只是複製你的代理，不會把它們移走。'
+      ],
+      agentsTitle: '要複製的代理',
+      collision: (cloud, name) => `${cloud} 上已有名為 ${name} 的代理。請為這個代理選一個新名稱。`,
+      invalidName: '請使用小寫字母、數字、- 和 _（不能是「default」）。',
+      duplicateName: '這裡的另一個代理已經使用這個名稱。',
+      renameLabel: agent => `${agent} 的新名稱`,
+      copyAgents: (count, cloud) => `將 ${count} 個代理複製到 ${cloud}`,
+      doneAgents: (count, cloud) => `${count} 個代理現已在 ${cloud} 上，與原有的代理並列。`,
+      signInsAgain: (providers, cloud) => `請在 ${cloud} 上重新登入 ${providers}：登入資訊絕不會離開這台電腦。`,
+      notAdded: (name, error) => `未新增：${name}。${error}`,
       unavailableHere:
         '此代理無法使用：它的設定儲存在遠端設定中，而不是其機器上的設定檔，而備份與轉移需要複製該檔案。'
     },

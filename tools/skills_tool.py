@@ -279,14 +279,18 @@ def check_skills_requirements() -> bool:
     return True  # always available: the directory is created on first use
 
 
-def _get_category_from_path(skill_path: Path) -> Optional[str]:
-    """``~/.hermes/skills/mlops/axolotl/SKILL.md`` -> ``"mlops"``; active profile dir first
-    (respects test monkeypatching), then skills.external_dirs."""
+def _category_search_dirs() -> list[Path]:
+    """Category roots in precedence order, captured once for each catalog scan."""
     dirs_to_check = [_skills_dir()]
     with suppress(Exception):
-        from agent.skill_utils import get_external_skills_dirs
-        dirs_to_check.extend(get_external_skills_dirs())
-    for skills_dir in dirs_to_check:
+        dirs_to_check.extend(skill_utils.get_external_skills_dirs())
+    return dirs_to_check
+
+
+def _get_category_from_path(skill_path: Path, *, roots: list[Path] | None = None) -> Optional[str]:
+    """``~/.hermes/skills/mlops/axolotl/SKILL.md`` -> ``"mlops"``; active profile dir first
+    (respects test monkeypatching), then skills.external_dirs."""
+    for skills_dir in _category_search_dirs() if roots is None else roots:
         with suppress(ValueError):
             if len(parts := skill_path.relative_to(skills_dir).parts) >= 3:
                 return parts[0]
@@ -328,11 +332,14 @@ def _memo_parse(kind: str, path: Path, text: str, compute):
     return value
 
 
-def _declared_skill_name(skill_md: Path):
-    """``_safe_frontmatter(skill_md).get("name")`` with the parse memoized by content digest."""
+def _declared_skill_name(skill_md: Path, wanted: str | None = None):
+    """``_safe_frontmatter(skill_md).get("name")`` with the parse memoized by content digest.
+    With ``wanted``, a header that cannot declare that name is None without a YAML parse."""
     try:
         text = skills_tool_plugin._read_skill_text(skill_md)
     except (OSError, UnicodeError):
+        return None
+    if wanted is not None and not skill_utils.may_declare_name(text, wanted):
         return None
     return _memo_parse("name", skill_md, text, lambda t: _safe_frontmatter(content=t).get("name"))
 
@@ -403,7 +410,12 @@ def _skill_catalog(*, skip_disabled: bool = False, include_hidden: bool = False)
     signature = _skills_scan_signature([d for _t, d in roots], disabled)
     now = time.monotonic()
     cached = _SKILLS_CACHE.get(cache_key)
-    if cached is not None and cached[0] == signature and (now - cached[1]) < _SKILLS_CACHE_TTL_SECONDS:
+    # ``environments:`` verdicts (e.g. kanban) change without any file changing: the cached view
+    # holds only while every detector it was filtered with still answers the same. One call reads
+    # each detector once, so a change mid-call cannot split equivalent gates.
+    environment: dict[str, bool] = {}
+    if cached is not None and cached[0] == signature and (now - cached[1]) < _SKILLS_CACHE_TTL_SECONDS and all(
+            skill_matches_environment({"environments": [tag]}, environment) == active for tag, active in cached[3]):
         # Shallow copies: callers mutate the returned dicts (web_server annotates
         # s["enabled"]/s["usage"]); handing out cached objects would poison the cache.
         return [dict(s) for s in cached[2]]
@@ -413,6 +425,7 @@ def _skill_catalog(*, skip_disabled: bool = False, include_hidden: bool = False)
         and len(signature[0]) == len(roots)
         else None
     )
+    category_roots = _category_search_dirs()
     scanned = []
     for idx, (tier, scan_dir) in enumerate(roots):  # project dirs go through the quarantine chokepoint
         root_sig = root_sigs[idx] if (root_sigs is not None and tier != TIER_PROJECT) else None
@@ -450,15 +463,15 @@ def _skill_catalog(*, skip_disabled: bool = False, include_hidden: bool = False)
             scanned.append({
                 "name": name,
                 "description": description,
-                "category": _get_category_from_path(skill_md), "tier": tier, "root": scan_dir,
+                "category": _get_category_from_path(skill_md, roots=category_roots), "tier": tier, "root": scan_dir,
                 "path": skill_md, "visible": bool(skill_matches_platform(frontmatter)
-                                                  and skill_matches_environment(frontmatter)
+                                                  and skill_matches_environment(frontmatter, environment)
                                                   and skill_matches_apps(frontmatter))})
     skills = [s for s in resolve_skill_catalog(scanned)
               if (s.pop("visible") or include_hidden) and not is_disabled_entry(s, disabled)]
     # Keyed by the signature computed BEFORE the scan: a write racing the scan changes the
     # signature, so the next call re-scans instead of serving a torn result.
-    _SKILLS_CACHE[cache_key] = (signature, now, skills)
+    _SKILLS_CACHE[cache_key] = (signature, now, skills, tuple(environment.items()))
     return [dict(s) for s in skills]
 
 
@@ -500,7 +513,8 @@ def skills_list(category: str | None = None, task_id: str | None = None) -> str:
             discover_plugins()
             for plugin_skill in get_plugin_manager().list_plugin_skill_metadata():
                 frontmatter = plugin_skill.pop("frontmatter", {})
-                if not skill_matches_platform(frontmatter) or _is_skill_disabled(plugin_skill["name"]):
+                if (not (skill_matches_platform(frontmatter) and skill_matches_environment(frontmatter)
+                         and skill_matches_apps(frontmatter)) or _is_skill_disabled(plugin_skill["name"])):
                     continue
                 all_skills.append(plugin_skill)
         except Exception:
@@ -617,6 +631,46 @@ def _is_package_owned_markdown(path: Path, search_root: Path) -> bool:
     )
 
 
+def _iter_legacy_flat_md(search_root: Path, filename: str):
+    """``search_root.rglob(filename)`` that never enters a directory skill below the root.
+
+    Every match at or under a directory holding ``SKILL.md`` is package-owned
+    (``_is_package_owned_markdown``) and rejected anyway. On Python 3.13+, this matches CPython
+    3.13+'s ``rglob`` walk for a literal name: per directory an ``lexists`` probe (the filesystem's
+    own case rule, so case-insensitive on Windows/macOS; directories and dangling links
+    match), a LIFO stack in scandir order, directory symlinks never entered. On Python <3.13, or
+    for anything other than a plain single-component name (glob metacharacters, ``/`` or ``\\``
+    separators, drive colons, NUL, a leading dot), this delegates to ``rglob`` itself, so matches,
+    order, duplicates, case rules and errors stay exactly ``rglob``'s on every supported Python
+    version. Read fresh on every call.
+    """
+    if (sys.version_info < (3, 13) or not filename or filename.startswith(".")
+            or any(ch in filename for ch in "*?[/\\:\0")):
+        yield from search_root.rglob(filename)
+        return
+    root = str(search_root)
+    if os.path.lexists(os.path.join(root, filename)):
+        yield Path(root, filename)
+    stack = [root]
+    while stack:
+        try:
+            with os.scandir(stack.pop()) as it:
+                entries = list(it)
+        except OSError:
+            continue
+        for entry in entries:
+            try:
+                if not entry.is_dir(follow_symlinks=False):
+                    continue
+            except OSError:
+                continue
+            if os.path.isfile(os.path.join(entry.path, "SKILL.md")):
+                continue  # a directory skill: everything inside it is package-owned
+            if os.path.lexists(found := os.path.join(entry.path, filename)):
+                yield Path(found)
+            stack.append(entry.path)
+
+
 def _collect_skill_candidates(name, local_category_name, all_dirs):
     """ALL (skill_dir, skill_md) candidates across every dir and lookup strategy (direct path,
     recursive by dir / frontmatter name, legacy flat <name>.md), deduped by resolved path.
@@ -649,11 +703,11 @@ def _collect_skill_candidates(name, local_category_name, all_dirs):
         # exposes the frontmatter name, so skill_view(name) must accept it too.
         for found_skill_md in iter_skill_index_files(search_dir, "SKILL.md"):
             if (found_skill_md.parent.name == name
-                    or _declared_skill_name(found_skill_md) == name):
+                    or _declared_skill_name(found_skill_md, name) == name):
                 _record(found_skill_md.parent, found_skill_md)
         # Legacy flat <name>.md anywhere under the dir. Markdown owned by an ancestor
         # directory skill loads through file_path and must not shadow a real skill.
-        for found_md in search_dir.rglob(f"{name}.md"):
+        for found_md in _iter_legacy_flat_md(search_dir, f"{name}.md"):
             if (found_md.name != "SKILL.md" and not _is_skill_support_path(found_md)
                     and not _is_package_owned_markdown(found_md, search_dir)):
                 _record(None, found_md)

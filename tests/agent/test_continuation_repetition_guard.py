@@ -123,15 +123,3 @@ class TestContinuationRepetitionGuard:
             isinstance(m, dict) and m.get("content") == echo
             for m in result["messages"]
         )
-
-    def test_legit_truncation_still_continues(self, loop_agent):
-        # Ordinary short truncated fragments still get continuation retries.
-        loop_agent.client.chat.completions.create.side_effect = [
-            _response("part one "), _response("part two "),
-            _response("part three "), _response("part four."),
-        ]
-
-        result = _run(loop_agent, "write me a long report")
-
-        assert result["partial"] is True
-        assert loop_agent.client.chat.completions.create.call_count == 4

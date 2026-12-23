@@ -13,23 +13,10 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from persistence.conversation.messages import HeldCoverage, HeldMessage, NewMessage, Watermark, stamp_live
 from persistence.core.identity import MessageId, SessionId
+from session_rules.turns import MERGED_DURABLE_ROWS, OWN_ROW, RETIRED_DURABLE_ROWS, RETIRED_ROW, UNNAMED_DURABLE_ROWS
+
 
 ABSORBED_ROW_IDS = "_absorbed_row_ids"
-# How many durable rows an alternation repair folded into one user dict. A reload without row ids
-# has no other way to tell that dict from a prompt that was never persisted.
-MERGED_DURABLE_ROWS = "_merged_durable_rows"
-# How many more durable rows a dict stands for on a reload without row ids, besides a merged user
-# run: rows the repair dropped behind it (a tool call with no result, a result with no call) or
-# folded into an assistant turn. The caller was handed them, and nothing else names them.
-UNNAMED_DURABLE_ROWS = "_unnamed_durable_rows"
-# What names those rows at commit: role, content and tool-call ids of each, one per counted row.
-# The commit matches each to one active row, so the rest of the held history keeps exact coverage.
-RETIRED_DURABLE_ROWS = "_retired_durable_rows"
-# Tags an entry of RETIRED_DURABLE_ROWS once coverage_for_commit hands it to the commit as unresolved.
-RETIRED_ROW = "_retired_row"
-# Marks the entry for the dict's own row: an assistant fold rewrote its text, so content no longer names it.
-# It stands in the dict's own tail slot and is not one of the counted rows behind it.
-OWN_ROW = "_own_row"
 
 
 def _positive_id(value: Any) -> Optional[int]:
@@ -52,7 +39,7 @@ def held_message(message: dict[str, Any]) -> HeldMessage:
     if isinstance(tool_calls, str):
         try:
             tool_calls = json.loads(tool_calls)
-        except ValueError:
+        except (ValueError, RecursionError):
             tool_calls = []
     timestamp, row_id = message.get("timestamp"), _positive_id(message.get("_row_id"))
     snapshot, uid = message.get("_db_row_snapshot"), message.get("message_uid")
@@ -86,6 +73,19 @@ def commit_compaction(
     storage interface handle *persistence*, which stamps each dict with the row state the commit gave it as
     the store's own writer does, else the method of *session_db*, a client of the file's owner. Held dicts
     become held records; a ``None`` ``covered_ids`` keeps the watermark path."""
+    # A replay notice has no original to rewind or copy. The surviving partial
+    # batch regenerates its notice on the next read. Keep the caller's view intact.
+    def projected(m):
+        return isinstance(m, dict) and m.get("_projected_orphan")
+
+    if any(map(projected, compacted_messages)):
+        start = max(0, len(compacted_messages) - kwargs.get("tail_count", 0))
+        kwargs["tail_count"] = kwargs.get("tail_count", 0) - sum(
+            bool(projected(m)) for m in compacted_messages[start:])
+        compacted_messages = [m for m in compacted_messages if not projected(m)]
+    for key in ("held_for_cas", "carried_messages"):
+        if kwargs.get(key):
+            kwargs[key] = [m for m in kwargs[key] if not projected(m)]
     if persistence is None:
         session_db.archive_and_compact(session_id, compacted_messages, **kwargs)
         return
@@ -120,7 +120,8 @@ def held_archive_coverage(
     unresolved: list[dict[str, Any]] = []
     for batch in (messages or (), verbatim_tail or ()):
         for message in batch:
-            if not isinstance(message, dict):
+            # Replay-only notices skip the append scan but have no durable row to claim.
+            if not isinstance(message, dict) or message.get("_projected_orphan"):
                 continue
             row_id = _positive_id(message.get("_row_id"))
             if row_id is None:
@@ -200,3 +201,61 @@ def coverage_for_commit(
     if not covered and not marked:
         return None, None
     return covered, unresolved
+
+
+def supports_rotation_exclusions(session_db: Any) -> bool:
+    """True when *session_db* accepts ``excluded_tail_ids`` / ``excluded_tail_uids`` on rotation publish."""
+    from agent.runtime_session_store import RuntimeSessionStore
+    return not isinstance(session_db, RuntimeSessionStore) or session_db.publish_excluded_tail_ids
+
+
+def stamp_unflushed_uids(messages: Sequence[Any]) -> tuple[str, ...]:
+    """Stamp a durable ``message_uid`` onto every unflushed dict in *messages* before the pre-publish
+    flush runs, returning their sorted UIDs for ``excluded_tail_uids``."""
+    from session_rules.turns import stamp_message_uid
+
+    uids: list[str] = []
+    for msg in messages or ():
+        if isinstance(msg, dict) and not msg.get("_projected_orphan") and msg.get("_row_id") is None:
+            uids.append(stamp_message_uid(msg))
+    return tuple(sorted(set(uids)))
+
+
+def prepare_rotation_tail(messages: Sequence[Any], active_watermark_fn: Any, session_db: Any) -> tuple[bool, tuple[str, ...], Optional[int]]:
+    """Pre-flush setup: stamp unflushed UIDs on new owners, or read legacy ceiling on older owners."""
+    import contextlib
+
+    supports = supports_rotation_exclusions(session_db)
+    if supports:
+        return True, stamp_unflushed_uids(messages), None
+    ceiling = None
+    with contextlib.suppress(Exception):
+        ceiling = active_watermark_fn()
+    return False, (), ceiling
+
+
+def rotation_tail_terms(
+    messages: Sequence[Any], compressed: Sequence[Any], *, watermark: Optional[int],
+    pre_flush_ceiling: Optional[int], excluded_tail_uids: Sequence[str] = (),
+    supports_exclusions: Optional[bool] = None, session_db: Any = None,
+) -> dict[str, Any]:
+    """Tail-cloning kwargs for ``publish_compression_child``: unbounded concurrent-tail cloning with
+    exact own-row ``excluded_tail_ids`` and pre-minted ``excluded_tail_uids`` whenever the owner
+    supports exclusions (so unacknowledged flushes — including persist-override and summarized rows —
+    are never duplicated without stranding competing appends), else the legacy pre-flush ceiling."""
+    if supports_exclusions is None:
+        supports_exclusions = supports_rotation_exclusions(session_db)
+    if supports_exclusions:
+        covered, _ = held_archive_coverage(messages, compressed)
+        own = () if watermark is None else tuple(sorted(i for i in covered if i > watermark))
+        uids = tuple(sorted({str(u) for u in excluded_tail_uids if u}))
+        return {
+            "watermark": watermark,
+            "watermark_ceiling": None,
+            "excluded_tail_ids": own,
+            **({"excluded_tail_uids": uids} if uids else {}),
+        }
+    return {
+        "watermark": watermark if pre_flush_ceiling is not None else None,
+        "watermark_ceiling": pre_flush_ceiling,
+    }

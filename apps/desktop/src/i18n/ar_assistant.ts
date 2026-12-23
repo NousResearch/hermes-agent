@@ -72,6 +72,11 @@ export const arAssistant = {
       moreActions: 'إجراءات إضافية',
       branchNewChat: 'تفريع إلى محادثة جديدة',
       react: 'تفاعل',
+      reply: 'رد',
+      replyingTo: author => `الرد على ${author}`,
+      replyTargetUser: 'أنت',
+      replyTargetAgent: 'Hermes',
+      cancelReply: 'إلغاء الرد',
       dismissError: 'تجاهل الخطأ',
       errorLayers: {
         auth: 'خطأ في المصادقة',
@@ -245,7 +250,7 @@ export const arAssistant = {
           title: 'تعذّر الوصول إلى خادم النماذج المحلي',
           body: 'خادم النماذج المحلي لا يعمل بعد: ربما لا يزال قيد التشغيل. أعد المحاولة بعد لحظة، أو انتقل إلى نموذج آخر.',
           bodyNoRetry:
-            'خادم النماذج المحلي متوقف. شغّله من تطبيق Hermes لسطح المكتب أو عبر `hermes model` في الطرفية، أو انتقل إلى نموذج آخر.'
+            'ثبّت بيئة التشغيل إن كانت مفقودة أو شغّل الخادم المحلي من تطبيق Hermes لسطح المكتب. يمكنك أيضًا تنفيذ `hermes model` في الطرفية أو اختيار نموذج آخر.'
         }
       },
       errorAuthKinds: {
@@ -368,7 +373,58 @@ export const arAssistant = {
       },
       device: {
         badge: 'حاسوبك',
-        badgeHint: 'تم التشغيل على حاسوبك، وليس على جهاز الوكيل.'
+        badgeHint: 'تم التشغيل على حاسوبك، وليس على جهاز الوكيل.',
+        askTitle: (agent, machine) => `السماح لـ ${agent} على ${machine} باستخدام هذا الحاسوب؟`,
+        askBody:
+          'سيتمكن من تشغيل الأوامر وتعديل الملفات واستخدام التطبيقات هنا، عبر موافقات الأوامر المعتادة. «عدم السماح» يوقف ذلك لهذا الوكيل؛ ويمكنك إعادة تشغيله من صفحته.',
+        allow: 'السماح',
+        deny: 'عدم السماح',
+        askFailed: 'تعذّر حفظ إجابتك'
+      },
+      schedule: {
+        title: 'جدولة هذه المهمة؟',
+        allowSession: 'السماح لهذه المحادثة',
+        alwaysAllowMenu: 'السماح دائمًا بالمهام الجديدة…',
+        alwaysTitle: 'السماح دائمًا بالمهام المجدولة الجديدة؟',
+        alwaysDescription:
+          'سينشئ Hermes مهام مجدولة دون أن يسأل أولًا. يمكنك إعادة تفعيل السؤال بإزالة cron_create من command_allowlist في config.yaml.',
+        timedOutSystemLine:
+          'انتهت مهلة الموافقة — لم تُنشأ المهمة. اطلب من Hermes المحاولة مرة أخرى، أو ارفع الحد من الإعدادات ← الأمان ← مهلة الموافقة.',
+        editTitle: 'تعديل هذه المهمة؟',
+        editTimedOutSystemLine:
+          'انتهت مهلة الموافقة — لم تُعدَّل المهمة. اطلب من Hermes المحاولة مرة أخرى، أو ارفع الحد من الإعدادات ← الأمان ← مهلة الموافقة.',
+        batchTitle: 'جدولة هذه المهام؟',
+        batchSelected: (kept: number, total: number) => `تم اختيار ${kept} من ${total}`,
+        batchNone: 'اختر مهمة واحدة على الأقل للسماح',
+        savedJob: (name: string) => `تم حفظ «${name}»`,
+        undo: 'تراجع',
+        undone: 'تمت الإزالة',
+        undoFailed: 'تعذّرت الإزالة'
+      },
+      runsOn: {
+        device: 'يعمل على حاسوبك',
+        deviceHint: 'عبر هذا التطبيق، خارج جهاز الوكيل أو بيئته المعزولة. وافق فقط على ما تريد تنفيذه على هذا الحاسوب.',
+        ssh: 'يعمل على مضيف SSH الخاص بالوكيل',
+        docker: 'يعمل في حاوية Docker الخاصة بالوكيل',
+        sandbox: 'يعمل في البيئة السحابية المعزولة للوكيل',
+        other: name => `يعمل في بيئة ${name} الخاصة بالوكيل`,
+        agentHint: 'قد تتأثر الملفات المثبّتة.'
+      },
+      boundary: {
+        hostLabel: 'أين',
+        toolHost: 'مضيف أدوات الوكيل',
+        device: 'حاسوبك',
+        availabilityLabel: 'التوفر',
+        availability: { verified: 'تم التحقق الآن', configured: 'مُعدّ، لم يُفحص بعد', unavailable: 'غير متاح', unknown: 'غير معروف' },
+        unavailableNotice: 'غير متاح الآن. لن يُنفَّذ هذا الأمر، ولن ينفّذه Hermes في مكان آخر بدلًا من ذلك.',
+        filesLabel: 'الملفات',
+        files: { host: 'ذلك الجهاز بالكامل', device: 'حاسوبك بالكامل', unknown: 'غير مُبلَّغ عنه' },
+        filesNone: 'لا مجلدات مركّبة',
+        filesMore: count => `+${count} أخرى`,
+        hostAccess: 'الوصول إلى المضيف مفعّل',
+        networkLabel: 'الشبكة',
+        network: { unrestricted: 'بلا قيود صندوق رمل', on: 'مفعّلة', off: 'معطّلة', unknown: 'غير مُبلَّغ عنه' },
+        source: { verified: 'تم التحقق', configured: 'مُعدّ', unknown: 'غير معروف' }
       }
     },
     clarify: {
@@ -424,6 +480,10 @@ export const arAssistant = {
       statusDone: 'تم',
       resultUnavailable: 'النتيجة غير متاحة',
       resultInterrupted: 'تمت المقاطعة',
+      connectorOutcome: {
+        unknown: 'النتيجة غير معروفة',
+        unknownDetail: 'لم يصل أي رد، لذا ربما حدث هذا بالفعل في التطبيق. إذا كان يغيّر شيئًا هناك، فتحقّق من ذلك قبل المحاولة مرة أخرى.'
+      },
       memoryWriteNoted: 'تم تسجيل كتابة الذاكرة',
       previewSummary: size => `عرض المعاينة (${size} إجمالاً)`,
       previewSummaryUnknown: 'عرض المعاينة',
@@ -454,6 +514,28 @@ export const arAssistant = {
         prefixedDone: (prefix, action) => `${prefix} ${action}`,
         runningPrefixedTool: (prefix, action) => `جار تشغيل ${prefix.toLowerCase()} ${action.toLowerCase()}`,
         runningTool: action => `جار تشغيل ${action.toLowerCase()}`
+      },
+      cronRow: {
+        savedNotScheduled: 'تم الحفظ لكن لم تتم الجدولة',
+        running: 'جارٍ جدولة مهمة',
+        leftOut: name => `مستبعدة: "${name}"`,
+        leftOutUnnamed: 'مهمة مستبعدة',
+        proposed: name => `مقترحة: "${name}"`,
+        proposedUnnamed: 'مهمة مقترحة',
+        done: {
+          create: name => `تمت جدولة "${name}"`,
+          update: name => `تم تحديث "${name}"`,
+          remove: name => `تمت إزالة "${name}"`,
+          pause: name => `تم إيقاف "${name}" مؤقتًا`,
+          resume: name => `تم استئناف "${name}"`
+        },
+        unnamed: {
+          create: 'تمت جدولة مهمة',
+          update: 'تم تحديث مهمة',
+          remove: 'تمت إزالة مهمة',
+          pause: 'تم إيقاف مهمة مؤقتًا',
+          resume: 'تم استئناف مهمة'
+        }
       },
       titles: {
         browser_click: {

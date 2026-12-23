@@ -223,6 +223,20 @@ def test_cross_file_teardown_forgets_a_previous_files_failed_catalog_fetch(monke
     assert not plugin_catalog.live_fetch_recently_failed()
 
 
+def test_cross_file_teardown_forgets_the_inherited_path(monkeypatch):
+    """The next file's doctor PATH check reads its own PATH, not the previous file's."""
+    from pm import environments
+
+    monkeypatch.setenv("PATH", "/previous-file")
+    monkeypatch.setattr(environments, "_inherited_path", None)
+    environments.remember_inherited_path()
+
+    reset_test_state_after_teardown(types.SimpleNamespace(path=Path("tests/hermes_cli/test_a.py")),
+                                    types.SimpleNamespace(path=Path("tests/hermes_cli/test_b.py")))
+    monkeypatch.setenv("PATH", "/next-file")
+    assert environments.inherited_path() == "/next-file"
+
+
 def test_cross_file_teardown_forgets_a_failed_endpoint_probe(monkeypatch):
     from agent import model_metadata
 

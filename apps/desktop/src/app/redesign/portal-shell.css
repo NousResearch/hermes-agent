@@ -1138,6 +1138,13 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
   padding-inline-start: 0.5rem;
 }
 
+/* A chat tab's live mark takes the same 13px lead lane as a tool icon: the label keeps the icon-lane
+   inset as it appears, and the 11px spinner never crowds the first glyph. */
+:root[data-shell='portal'] [data-zone-tabstrip] [role='tab'] .portal-row-mark {
+  inline-size: 0.8125rem;
+  block-size: 0.8125rem;
+}
+
 /* The leading tool icon keeps its 16px inset from the tab's edge (12px padding + 4px) so the wider
    padding leaves the icon lane — and the × the side-panel strip swaps over it — where it was. */
 :root[data-shell='portal']
@@ -1350,6 +1357,14 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
   padding: 0.5rem 0.75rem 0.25rem;
   pointer-events: auto;
   user-select: none;
+}
+
+/* Compact Simple chat: the band is the same 48px navigation row every page opens with, its one
+   44px menu target centred (2px over and under), the identity chip beside it (HADESK-999). */
+@media (max-width: 639.98px) {
+  :root[data-shell='portal'] .portal-simple-panel-toggle-wrap {
+    padding-block: 0.125rem;
+  }
 }
 
 /* Only the Simple chat zone sitting on the window's top edge drags; a sheet scrim or a split below
@@ -1673,10 +1688,22 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
 }
 
 @supports (bottom: anchor(--a top, 0px)) {
-  :where(:root[data-shell='portal']) .hermes-toast-region {
+  :where(:root[data-shell='portal']:not([data-discovery-splash])) .hermes-toast-region {
     /* The dock's own floor band is stage-coloured padding: rest on the card, not on that band. */
     bottom: calc(anchor(--portal-toast-floor top, var(--portal-workspace-inset-bottom)) + 0.75rem);
   }
+}
+
+/* Reserve the region at the stage floor under a splash and keep long/expanded notices scrollable. */
+:root[data-shell='portal'][data-discovery-splash] .hermes-toast-region {
+  max-height: 50vh;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+/* In this reversed column a shrinking deck pushes older cards out of the scroll range. */
+:root[data-shell='portal'][data-discovery-splash] .hermes-toast-region > * {
+  flex-shrink: 0;
 }
 
 /* A sheet's action row sits in that corner, portalled after the toast region, so it cannot be the

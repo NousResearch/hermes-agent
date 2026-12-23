@@ -543,6 +543,7 @@ class CLIInitMixin:
         """Per-run mutable UI state; must exist before any chat() call since -q never goes through run()."""
         from cli import CLI_CONFIG, _status_bar_visible_from_display_config
         self._pending_input = queue.Queue()
+        # The agent thread's end-of-turn wake puts a None here: consumers must skip falsy items.
         self._interrupt_queue = queue.Queue()
         self._agent_running = self._should_exit = False
         self._detach_on_exit = False  # Ctrl+D mid-turn: leave the gateway turn running (LC-6b)
@@ -575,7 +576,7 @@ class CLIInitMixin:
         self._pending_agent_seed = None  # one-shot seed from a slash handler
         self._secret_deadline = 0
         self._tool_start_time: float = 0.0
-        self._pending_tool_info: dict = {}  # function_name -> [(preview, args)] for stacked scrollback
+        self._pending_tool_info: dict = {}  # function_name -> [(tool_call_id, args)] for stacked scrollback
         self._spinner_text = self._command_status = ""
         self._last_scrollback_tool: str = ""  # "new" mode dedup
         self._command_running = self._command_blocks_input = False

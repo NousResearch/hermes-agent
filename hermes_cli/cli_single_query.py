@@ -14,6 +14,7 @@ import sys
 import time
 from agent.i18n import t
 from agent.interrupt_compat import request_hard_interrupt
+from hermes_cli.gateway_tools_notify import gateway_store
 from contextlib import suppress
 from pathlib import Path
 from typing import Any
@@ -375,6 +376,7 @@ def _run_quiet_single_query(cli, effective_query, emitter=None):
                     getattr(cli, "session_id", "") or "",
                     _follow_up,
                     owns_event=getattr(cli, "_owns_process_notification", None),
+                    include_delegations=gateway_store(cli) is None,
                     linger_budget=quiet_notify_linger_seconds(),
                 )
             finally:
@@ -659,6 +661,8 @@ def _run_single_query_mode(
             len(seeded_images),
         )
         cli._seeded_first_message = _SeededQueryMessage(seeded_query, seeded_images)
+        from hermes_cli.cli_typeahead import keep_as_draft
+        keep_as_draft()  # that message's turn is running when the prompt appears
         return cli.run()
     cli._single_query_mode = (
         True  # agent waits the full MCP cold-start before its only tool snapshot

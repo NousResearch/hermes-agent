@@ -55,8 +55,9 @@ import {
   type RegistryConnection,
   uniqueLabel
 } from './connection-registry'
+import { tightenSecretFileMode } from './hardening'
 import { NativeAuthChangedError } from './native-access-token'
-import { type NativeTokenSet, parseStoredTokenSet } from './native-oauth'
+import { nativeLoginKey, type NativeTokenSet, parseStoredTokenSet } from './native-oauth'
 import type { NativeTokenStoreIo } from './native-token-store'
 import { CLOUD_AGENT_TOKEN_PROVIDER } from './portal-oauth'
 
@@ -134,6 +135,27 @@ interface DocRead<T> {
   doc: null | T
 }
 
+// A file another writer replaced arrives with a new DACL; re-tighten when its
+// mtime moves instead of spawning icacls on every 1.5 s watch poll. POSIX chmod
+// moves ctime, not mtime, so this also avoids re-checking an unchanged file.
+const tightenedSecretMtimes = new Map<string, number>()
+
+function tightenSecretFileOnRead(file: string): void {
+  try {
+    const mtimeMs = fs.statSync(file).mtimeMs
+
+    if (tightenedSecretMtimes.get(file) === mtimeMs) {
+      return
+    }
+
+    if (tightenSecretFileMode(file)) {
+      tightenedSecretMtimes.set(file, mtimeMs)
+    }
+  } catch {
+    // Missing or unreadable: tightenSecretFileMode reports the same failure.
+  }
+}
+
 function readDoc<T>(file: string): DocRead<T> {
   let raw: string
 
@@ -146,6 +168,11 @@ function readDoc<T>(file: string): DocRead<T> {
 
     throw new Error(`gateway connections store is unreadable: ${(error as Error).message}`)
   }
+
+  // The upgrade path: a store written before Windows ACLs were tightened (or
+  // by a writer that only set mode bits) is narrowed here, before its secrets
+  // are parsed or announced.
+  tightenSecretFileOnRead(file)
 
   try {
     const doc = JSON.parse(raw.replace(/^\uFEFF/, '')) as unknown
@@ -232,6 +259,17 @@ function replaceDoc(file: string, doc: unknown, corrupt: boolean, stillOurs: () 
 
   try {
     fs.writeFileSync(temp, `${JSON.stringify(doc, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 })
+    // Rename carries the TEMP file's permissions to the destination, so this
+    // must happen before it becomes visible under the real name (Windows DACL;
+    // POSIX create-time mode is already owner-only).
+    tightenSecretFileMode(temp)
+    // A slow Windows ACL call can outlast the lock: another writer can evict
+    // this lock and save in the meantime. Re-check ownership so the rename
+    // below does not overwrite that newer save.
+    if (!stillOurs()) {
+      throw new Error('gateway connections store is busy')
+    }
+
     fs.renameSync(temp, file)
   } catch (error) {
     fs.rmSync(temp, { force: true })
@@ -980,7 +1018,7 @@ export function createGatewayConnectionsStore(deps: GatewayConnectionsStoreDeps)
 
     // Use the import lock order. Neither the watcher cache nor lastRead
     // describes the sign-in that started a network round trip.
-    function commitRefresh(url: string, expected: NativeTokenSet | null, next: NativeTokenSet | null) {
+    function commitRefresh(url: string, expected: NativeTokenSet | null, next: NativeTokenSet | null, logout?: string) {
       return withStoreLockSync(file, registryOurs => withStoreLockSync(tokensFile, tokensOurs => {
         const registry = readDoc<StoreDoc>(file).doc
         const read = readDoc<TokensDoc>(tokensFile)
@@ -995,20 +1033,31 @@ export function createGatewayConnectionsStore(deps: GatewayConnectionsStoreDeps)
         const doc = emptyTokens(read.doc)
         const bound = id && doc.tokens[id]
         const usable = bound && boundSet(bound, entry)
+        const removeSelected = () => {
+          const entries = usable ? doc.tokens : doc.unbound[url] ? doc.unbound : doc.undecrypted
+          delete entries[usable ? id! : url]
+        }
         let stored = usable || doc.unbound[url]
 
         if (!stored && doc.undecrypted[url]) {
           stored = JSON.parse(deps.decrypt(doc.undecrypted[url]))
         }
 
+        if (logout !== undefined && nativeLoginKey(stored) !== logout) {
+          return false
+        }
         if (
-          !sameJson(stored && parseStoredTokenSet(stored), expected && parseStoredTokenSet(expected)) ||
+          (logout === undefined && !sameJson(stored && parseStoredTokenSet(stored), expected && parseStoredTokenSet(expected))) ||
           (next && !matchesMachine(next, entry))
         ) {
           throw new NativeAuthChangedError()
         }
 
-        replaceUrlTokens(doc, url, id, next)
+        if (logout === undefined) {
+          replaceUrlTokens(doc, url, id, next)
+        } else {
+          removeSelected()
+        }
         doc.revision += 1
         const ownsBoth = () => registryOurs() && tokensOurs()
 

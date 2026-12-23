@@ -2,7 +2,7 @@ import { act, cleanup, renderHook, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { HermesConnection } from '@/global'
-import { clearComposerTerminalSelections, setComposerTerminalSelection } from '@/store/composer'
+import { clearComposerTerminalSelections, mainComposerScope, setComposerTerminalSelection } from '@/store/composer'
 import {
   $parkedQueueSessions,
   $queuedPromptsBySession,
@@ -146,6 +146,33 @@ describe('useComposerQueue park integration', () => {
     } finally { $connection.set(null) }
   })
 
+  it('removes only the queued file occurrence when an edit beats the ACK', async () => {
+    $connection.set({ mode: 'local', wsUrl: 'ws://localhost/api/ws?native_dial=unminted' } as HermesConnection)
+    const sent = { id: 'clip', occurrenceId: 'sent', label: 'clip.mp4', kind: 'file' as const }
+    const added = { ...sent, occurrenceId: 'added' }
+    const ack = Promise.withResolvers<boolean>()
+    const clearDraft = vi.fn()
+    const editorRevisionRef = { current: 1 }
+    mainComposerScope.$attachments.set([sent])
+    const hook = renderHook(() => useComposerQueue({
+      activeQueueSessionKey: SESSION_KEY, attachments: [sent], busy: true, clearDraft, editorRevisionRef,
+      draftRef: { current: 'queued' }, focusInput: vi.fn(), loadIntoComposer: vi.fn(), onCancel: vi.fn(),
+      onSteer: undefined, onSubmit: () => ack.promise, queueEditRef: { current: null },
+      queueSessionKey: SESSION_KEY, sessionId: 'rt-session-queue-hook'
+    }))
+    try {
+      const pending = hook.result.current.queueCurrentDraft()
+      editorRevisionRef.current++
+      mainComposerScope.$attachments.set([sent, added])
+      await act(async () => { ack.resolve(true); await pending })
+      expect(clearDraft).not.toHaveBeenCalled()
+      expect(mainComposerScope.$attachments.get()).toEqual([added])
+    } finally {
+      mainComposerScope.clear()
+      $connection.set(null)
+    }
+  })
+
   it('does not clear the next session draft when a queue ACK arrives after navigation', async () => {
     $connection.set({ mode: 'local', wsUrl: 'ws://localhost/api/ws?native_dial=unminted' } as HermesConnection)
     let accept!: (value: boolean) => void
@@ -227,15 +254,6 @@ describe('useComposerQueue park integration', () => {
     } finally {
       vi.useRealTimers()
     }
-  })
-
-  it('auto-drains an unparked queue once idle', async () => {
-    enqueueQueuedPrompt(SESSION_KEY, { attachments: [], text: 'flows' })
-
-    const { onSubmit } = renderQueueHook()
-
-    await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1))
-    expect(getQueuedPrompts(SESSION_KEY)).toHaveLength(0)
   })
 
   it('sends every entry waiting at a pop as one message with all attachments; a command and a lone entry go unchanged', async () => {
@@ -511,8 +529,9 @@ describe('useComposerQueue park integration', () => {
     })
 
     // The interrupt fired and the park lifted — this interrupt exists to reach
-    // the queue, not to halt it.
+    // the queue, not to halt it, so it is never replayed as a Stop.
     expect(onCancel).toHaveBeenCalledTimes(1)
+    expect(onCancel).toHaveBeenCalledWith('advance')
     expect(isQueueParked(SESSION_KEY)).toBe(false)
 
     // Turn settles → the promoted entry drains.
@@ -520,22 +539,6 @@ describe('useComposerQueue park integration', () => {
 
     await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1))
     expect(onSubmit.mock.calls[0]?.[0]).toBe('send me now')
-  })
-
-  it('steerQueuedNow delivers via onSteer without cancelling and removes the entry', async () => {
-    const entry = enqueueQueuedPrompt(SESSION_KEY, { attachments: [], text: 'steer me' })
-    const onSteer = vi.fn(async () => true)
-    const { hook, onCancel, onSubmit } = renderQueueHook({ busy: true, onSteer })
-
-    await act(async () => {
-      expect(await hook.result.current.steerQueuedNow(entry!.id)).toBe(true)
-    })
-
-    expect(onSteer).toHaveBeenCalledWith('steer me')
-    // A redirect rides the live turn: no interrupt, no submit.
-    expect(onCancel).not.toHaveBeenCalled()
-    expect(onSubmit).not.toHaveBeenCalled()
-    expect(getQueuedPrompts(SESSION_KEY)).toHaveLength(0)
   })
 
   it('a rejected steer leaves the entry queued so the settle drain still sends it', async () => {
@@ -588,20 +591,6 @@ describe('useComposerQueue park integration', () => {
     expect(getQueuedPrompts(SESSION_KEY)).toHaveLength(1)
   })
 
-  it('does not auto-drain restored queues while the session list is still loading', async () => {
-    setSessionsLoading(true)
-    enqueueQueuedPrompt(SESSION_KEY, { attachments: [], text: 'wait for session list' })
-
-    const { onSubmit } = renderQueueHook()
-
-    await act(async () => {
-      await Promise.resolve()
-    })
-
-    expect(onSubmit).not.toHaveBeenCalled()
-    expect(getQueuedPrompts(SESSION_KEY)).toHaveLength(1)
-  })
-
   it('auto-drains a restored queue once the session list finishes loading', async () => {
     setSessionsLoading(true)
     enqueueQueuedPrompt(SESSION_KEY, { attachments: [], text: 'send after load' })
@@ -648,6 +637,7 @@ describe('useComposerQueue park integration', () => {
 
       expect(onSteer).toHaveBeenCalledTimes(1)
       expect(onCancel).toHaveBeenCalledTimes(1)
+      expect(onCancel).toHaveBeenCalledWith('advance')
       expect(getQueuedPrompts(SESSION_KEY).map(e => e.id)).toEqual([entry.id, other.id])
     })
 

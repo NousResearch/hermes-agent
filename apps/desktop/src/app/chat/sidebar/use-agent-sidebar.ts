@@ -17,7 +17,6 @@ import {
   $sidebarStatusFilter
 } from '@/store/layout'
 import { notifyError } from '@/store/notifications'
-import { machineOrderKey } from '@/store/portal-agent-order'
 import { $portalNonExplicitShelfSessions, $portalProjectSessions } from '@/store/portal-projects'
 import {
   $portalCarriedSessions,
@@ -410,14 +409,10 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
   }
 
   function resumePinned(id: string, row?: SessionInfo) {
+    // A pinned click only reveals the row's twin when its agent list is already open: expanding a
+    // group the user collapsed would overwrite that choice (HADESK-996).
     if (row) {
       setRevealSession({ key: sessionRowKey(row) })
-      const owner = row.connection_id || agents.owner
-      setExpanded(current => ({
-        ...current,
-        [JSON.stringify(['gateway', machineOrderKey(owner)])]: true,
-        [sessionAgentKey(row, agents.owner)]: true
-      }))
     }
 
     props.onResumeSession(id, row)

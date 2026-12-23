@@ -19,7 +19,7 @@ from contextlib import ExitStack
 from itertools import islice, zip_longest
 from pathlib import Path
 from datetime import datetime, timezone, UTC
-from typing import Any, Dict, List, Optional, Union
+from typing import Any, Collection, Dict, List, Optional, Union
 
 from agent.message_metadata import DATA_USE
 from agent.redact import redact_derived_text
@@ -498,14 +498,22 @@ def _in_scope(persistence, scope: Optional[SenderScope], session_id: Optional[st
 
 
 def _title_match_result(persistence, query: str, current_lineage_root: Optional[str],
-                        scope: Optional[SenderScope] = None) -> Optional[dict[str, Any]]:
-    """Discovery-shaped result when the query matches a session title, else None."""
+                        scope: Optional[SenderScope] = None, excluded_roots: Collection[str] = (),
+                        after_ts: Optional[int] = None, before_ts: Optional[int] = None) -> Optional[dict[str, Any]]:
+    """Discovery-shaped result when the query matches a session title, else None. FTS rows are excluded and
+    time-bounded elsewhere; a title match bypasses that query, so both filters apply here, before hydration."""
     title_query = query.strip().strip("`'\"")  # models often quote a remembered title
     session_id = title_query and _quiet(lambda: persistence.sessions.resolve_by_title(title_query), None,
                                         "resolve_session_by_title failed for %r", title_query)
     if not session_id or not _in_scope(persistence, scope, session_id):
         return None
     lineage_root = _resolve_lineage(persistence, session_id)
+    if session_id in excluded_roots or lineage_root in excluded_roots:
+        return None
+    if after_ts is not None or before_ts is not None:
+        root_meta = _get_session_meta(persistence, lineage_root) or _get_session_meta(persistence, session_id)
+        if not _in_time_window(_coerce_started_ts(root_meta.started_at if root_meta else None), after_ts, before_ts):
+            return None
     # Same-lineage title hits are in-context only while the session is live;
     # /new-reset and compression-ended parents are not.
     if current_lineage_root and lineage_root == current_lineage_root and not _session_left_live_context(persistence, session_id):
@@ -515,12 +523,18 @@ def _title_match_result(persistence, query: str, current_lineage_root: Optional[
                           "get_session failed for title match %s", session_id)
     if session_meta is not None and session_meta.source in _HIDDEN_SESSION_SOURCES:
         return None
-    messages = _quiet(lambda: persistence.messages.read_transcript(session_id), (),
+    def transcript(**page):
+        return _quiet(lambda: persistence.messages.read_transcript(session_id, TranscriptRead(**page)), (),
                       "get_messages failed for title match %s", session_id)
+    # The response shows at most the first five rows and the last three: page them, never the whole session.
+    messages = transcript(limit=5)
     anchor_id = messages[0].id if messages else None
     view = None if anchor_id is None else _quiet(
         lambda: persistence.messages.read_anchored_view(session_id, anchor_id, window=5, bookend=3), None,
         "get_anchored_view failed for title match %s/%s", session_id, anchor_id)
+    if messages and view is None:
+        messages = transcript()  # no view: messages_after is counted from the transcript itself
+    tail = messages[-3:] if view is None or view.bookend_end or len(messages) < 5 else transcript(latest=True, limit=3)
     title = redact_derived_text((session_meta and session_meta.title) or title_query)
     # Same caps as FTS hits (_bookend / _hydrate_hit): a title match is a discovery entry too.
     def shape(rows, fallback, anchor=None, max_content_len=1200):
@@ -535,7 +549,7 @@ def _title_match_result(persistence, query: str, current_lineage_root: Optional[
         snippet=f"Session title matched: {title}",
         bookend_start=shape(view and view.bookend_start, messages[:3]),
         messages=shape(view and view.window, messages[:5], anchor_id, max_content_len=4000),
-        bookend_end=shape(view and view.bookend_end, messages[-3:]), messages_before=view.before if view else 0,
+        bookend_end=shape(view and view.bookend_end, tail), messages_before=view.before if view else 0,
         messages_after=view.after if view else max(len(messages) - 5, 0), detail="full"),
         "_lineage_root": lineage_root}
 
@@ -653,15 +667,7 @@ def _discover(persistence, query: str, role_filter: Optional[list[str]], limit: 
     one any-term retry and names the query that matched only rows already in context."""
     current_lineage_root = _resolve_lineage(persistence, current_session_id) if current_session_id else None
     excluded_roots = _excluded_lineage_roots(persistence, exclude_session_ids or [])
-    title_result = _title_match_result(persistence, query, current_lineage_root, scope)
-    # FTS rows are time-bounded in SQL (_search_filter_clauses); the title match bypasses that
-    # query, so it is the one place the window is re-checked in Python.
-    if title_result:
-        title_sid, title_root = title_result["session_id"], title_result.get("_lineage_root") or title_result["session_id"]
-        title_meta = _get_session_meta(persistence, title_root) or _get_session_meta(persistence, title_sid)
-        title_started = _coerce_started_ts(title_meta.started_at if title_meta else None)
-        if {title_sid, title_root} & excluded_roots or not _in_time_window(title_started, after_ts, before_ts):
-            title_result = None
+    title_result = _title_match_result(persistence, query, current_lineage_root, scope, excluded_roots, after_ts, before_ts)
     raw_results, err = _loud(lambda: _search_rows(
         persistence, query, role_filter, _DISCOVER_SCAN_LIMIT, sort, after_ts, before_ts,
         exclude_sources=list(_HIDDEN_SESSION_SOURCES), sender_scope=scope), "FTS5 search failed: %s", "Search failed")

@@ -192,26 +192,24 @@ DEFAULT_AGENT_IDENTITY = (
     "it. Depth is earned — give it when the user asks for detail, teaches, or the stakes demand it, not by default."
 )
 
-HERMES_AGENT_HELP_GUIDANCE = (
-    # Injected only when skill_view exists AND the hermes-agent skill is installed (system_prompt.py slot
-    # resolution). No "when the two differ" clause: docs-are-authoritative already carries the precedence.
-    # Names Hermes Agent without restating identity: SOUL.md line 1 already says who you are, while a custom
-    # persona (no Hermes identity line) still learns from "Hermes Agent itself" + "your own features" what it runs on.
+_HERMES_HELP_REFERENCE = (
     "For help with Hermes Agent itself — configuring, setting up, using, extending, or troubleshooting it — "
-    "or to understand your own features, tools, or capabilities, the documentation at "
-    "https://hermes-agent.nousresearch.com/docs is your "
-    "authoritative reference and always holds the latest, most up-to-date information. The `hermes-agent` "
-    "skill has the actual commands and proven workflows — load it with skill_view(name='hermes-agent') "
-    "before configuring, modifying, or troubleshooting Hermes so you don't guess or invent workarounds."
+    "or to understand your own features, tools, or capabilities, use "
+    "https://hermes-agent.nousresearch.com/docs as the authoritative reference. "
+    "The docs may describe a newer release. Before recommending a version-specific feature, "
+    "check the installed version's command help or source when available."
 )
 
-# Variant for sessions without the skills toolset (e.g. Blank Slate): naming skill_view() there would dangle.
+# Only mention skill_view when the tool and the hermes-agent skill are available.
+HERMES_AGENT_HELP_GUIDANCE = (
+    _HERMES_HELP_REFERENCE
+    + " The `hermes-agent` skill has the actual commands and proven workflows — "
+    "load it with skill_view(name='hermes-agent') before configuring, modifying, or troubleshooting "
+    "Hermes so you don't guess or invent workarounds."
+)
+
 HERMES_AGENT_HELP_GUIDANCE_NO_SKILLS = (
-    "For help with Hermes Agent itself — configuring, setting up, using, extending, or troubleshooting it — "
-    "or to understand your own features, tools, or capabilities, the documentation at "
-    "https://hermes-agent.nousresearch.com/docs is the "
-    "authoritative reference and always holds the latest, most up-to-date information. Point the user there "
-    "(or read it yourself if you have a way to fetch web content)."
+    _HERMES_HELP_REFERENCE + " Point the user there (or read it yourself if you have a way to fetch web content)."
 )
 
 

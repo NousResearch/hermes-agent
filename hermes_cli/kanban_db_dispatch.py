@@ -2190,7 +2190,10 @@ def _dispatch_once_locked(
             per_profile_running[prow["assignee"]] = int(prow["n"])
     if not may_spawn:
         # Host budget spent: lane loop never runs — record the per-profile verdict here (#172347).
-        _note_per_profile_capped(conn, ready_rows, per_profile_cap, per_profile_running, dry_run=dry_run)
+        # Review-lane cards share the per-profile cap with ready cards, so they
+        # get the same verdict on a tick the lane loop never reaches.
+        _note_per_profile_capped(conn, ready_rows + review_rows, per_profile_cap,
+                                  per_profile_running, dry_run=dry_run)
         return result
     # Review-lane reservation: the ready loop runs first and would otherwise
     # consume the ENTIRE shared budget, starving reviews under a sustained ready

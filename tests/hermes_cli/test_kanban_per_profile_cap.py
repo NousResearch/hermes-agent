@@ -208,3 +208,60 @@ def test_capped_event_written_when_host_budget_is_spent(isolated_kanban_home_wit
     assert payload["cap"] == 1
 
 
+def test_capped_event_written_for_review_lane_when_host_budget_is_spent(
+    isolated_kanban_home_with_profiles,
+):
+    """Review-lane cards share the per-profile cap with ready cards, so the
+    host-budget-spent tick must record their verdict too — the lane loop that
+    normally writes it never runs on that tick."""
+    kb = isolated_kanban_home_with_profiles
+    from hermes_cli import kanban_db_connect as kbc
+    from hermes_cli import kanban_db_dispatch as kbd
+    import json
+
+    with kbc.connect_closing() as conn:
+        kb.create_board(slug="default", name="Test")
+        for i in range(2):
+            kb.create_task(conn, title=f"a{i}", assignee="alpha")
+        review_id = kb.create_task(conn, title="r0", assignee="alpha")
+        kb.request_review(conn, review_id, summary="handoff", force=True)
+        kb.create_task(conn, title="b0", assignee="beta")
+
+    # Tick 1: one alpha starts (host cap 2, per-profile cap 1); the alpha
+    # review card is capped out.
+    with kbc.connect_closing() as conn:
+        res = kbd.dispatch_once(conn, spawn_fn=_fake_spawn, dry_run=False,
+                                max_in_progress=2, max_in_progress_per_profile=1)
+    assert len(res.spawned) == 1
+
+    # Tick 2: beta starts — the host budget is now spent (2 running).
+    with kbc.connect_closing() as conn:
+        res2 = kbd.dispatch_once(conn, spawn_fn=_fake_spawn, dry_run=False,
+                                 max_in_progress=2, max_in_progress_per_profile=1)
+    assert len(res2.spawned) == 1
+
+    # Drop the events so only the host-cap-saturated tick can satisfy the
+    # assertion below — the fix is about the path that never reaches the lane loop.
+    with kbc.connect_closing() as conn:
+        conn.execute("DELETE FROM task_events WHERE kind = 'skipped_per_profile_capped'")
+        conn.commit()
+
+    # Tick 3: the host budget is spent, so the lane loop never runs.
+    with kbc.connect_closing() as conn:
+        res3 = kbd.dispatch_once(conn, spawn_fn=_fake_spawn, dry_run=False,
+                                 max_in_progress=2, max_in_progress_per_profile=1)
+    assert res3.spawned == []
+
+    with kbc.connect_closing() as conn:
+        rows = list(conn.execute(
+            "SELECT task_id, payload FROM task_events "
+            "WHERE kind = 'skipped_per_profile_capped' AND task_id = ?",
+            (review_id,),
+        ))
+    assert rows, "review card at the per-profile cap must get its verdict too"
+    payload = json.loads(rows[0]["payload"])
+    assert payload["assignee"] == "alpha"
+    assert payload["running"] == 1
+    assert payload["cap"] == 1
+
+

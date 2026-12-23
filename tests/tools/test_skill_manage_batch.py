@@ -290,6 +290,20 @@ class TestSkillManageBatch(unittest.TestCase):
             self.assertTrue(result["success"], result)
             self.assertEqual((root / "right/references/a.md ").read_text(), "two")
 
+    def test_freed_display_name_cannot_reach_a_skill_the_batch_did_not_copy(self):
+        markers = [self._seed(name, "same") / "SKILL.md" for name in ("alpha", "beta")]
+        free = {"action": "patch", "name": "alpha", "old_string": "name: same", "new_string": "name: fresh"}
+        edit = {"action": "patch", "name": "same", "old_string": "Step 1", "new_string": "Step 2"}
+        r = self._call("", [free, edit])
+        self.assertEqual(r.get("failed_index"), 1, r)
+        self.assertIn("all touched skills rolled back", r["error"])
+        for marker in markers:
+            self.assertEqual(marker.read_text(encoding="utf-8"), SK.format(n="same"))
+        # Named by its folder as well, beta is copied up front: the same edit goes through.
+        note = {"action": "write_file", "name": "beta", "file_path": "references/a.md", "file_content": "a"}
+        self.assertTrue(self._call("", [note, free, edit])["success"])
+        self.assertIn("Step 2", markers[1].read_text(encoding="utf-8"))
+
     def test_cross_skill_batch_and_rollback(self):
         """Ops may target DIFFERENT skills; a late failure rolls back
         every touched skill, including removing a batch-created one — but a dir

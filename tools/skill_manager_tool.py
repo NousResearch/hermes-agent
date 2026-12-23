@@ -875,10 +875,12 @@ def skill_manage(
     action: str, name: str, content: str | None = None, category: str | None = None, file_path: str | None = None,
     file_content: str | None = None, old_string: str | None = None, new_string: str | None = None,
     replace_all: bool = False, absorbed_into: str | None = None, task_id: str | None = None,
-    session_id: str | None = None, operations=None, _pending: list | None = None) -> str:
+    session_id: str | None = None, operations=None, _pending: list | None = None,
+    _folders: set | None = None) -> str:
     """Dispatch to the action handler -> JSON string. ``operations`` (atomic batch shape,
     see _skill_manage_batch) overrides the flat fields. A batch passes ``_pending`` to collect each
-    op's ``(folder written, publish step)`` instead of publishing an edit it may still undo."""
+    op's ``(folder written, publish step)`` instead of publishing an edit it may still undo, and
+    ``_folders``, the only folders it can undo."""
     if operations is not None:
         return _skill_manage_batch(
             operations, default_name=name or None, task_id=task_id, session_id=session_id)
@@ -911,6 +913,10 @@ def skill_manage(
             _pre = _find_skill(name)
             _ledger_before = skill_ledger.capture_before(
                 _pre["path"] if _pre else None, complete_package=(action == "delete"), skill=name)
+        if _folders is not None and _pre and Path(_pre["path"]).resolve() not in _folders:
+            return json.dumps(_err(
+                f"'{name}' now means the skill in {_pre['path']}, because an earlier operation changed a display "
+                "name. This batch has no copy of that skill to undo to. Name it by its folder and retry."))
         handler = _ACTION_HANDLERS.get(action, lambda a: _err(
             f"Unknown action '{action}'. Use: create, edit, patch, delete, write_file, remove_file"))
         result = handler({"name": name, **args})

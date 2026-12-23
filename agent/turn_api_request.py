@@ -236,6 +236,23 @@ def build_api_request(
     return built
 
 
+def deferred_request_fits(agent: Any, payload: Any, pressure: int) -> bool:
+    """Recheck each built attempt, including post-hook changes, tools and output reservation."""
+    from agent.chat_completion_helpers import estimate_request_context_tokens
+    from agent.conversation_compression_deadline import request_exceeds_model_window
+
+    if not isinstance(payload, dict) or type(pressure) is not int or pressure <= 0:
+        return False
+    outputs = [payload.get(k) for k in ("max_tokens", "max_output_tokens", "max_completion_tokens")]
+    reserve = next((value for value in outputs if value is not None), None)
+    if reserve is None:
+        reserve = getattr(agent.context_compressor, "max_tokens", None) or getattr(agent, "max_tokens", None)
+    if type(reserve) is not int or reserve <= 0:
+        return False
+    wire = estimate_request_context_tokens(payload)
+    return wire > 0 and request_exceeds_model_window(agent, max(pressure, wire) + reserve) is False
+
+
 def refund_unsent_api_attempt(agent: Any, state: Any) -> None:
     """Undo one unsent iteration's API counter and budget charge (never a retry or grace call)."""
     if state.retry_count:

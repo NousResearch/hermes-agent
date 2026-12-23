@@ -1177,6 +1177,29 @@ def _caller_identity_for_target(platform: str, chat_id: str, thread_id, user_id,
             get_session_env("HERMES_SESSION_USER_ID_ALT", "") or None)
 
 
+def _pinned_notifier_profile(platform: str, chat_id: str, thread_id=None,
+                             parent_chat_id=None, guild_id=None) -> Optional[str]:
+    """Profile the gateway's ``profile_routes`` pins this chat to, or ``None`` for unrouted rooms.
+
+    A notify subscription stamped with a profile that isn't pinned for its chat is undeliverable:
+    the notifier's fail-closed route gate skips it every tick. Worker processes commonly run as
+    the ``default`` profile, so the historical ``--notifier-profile or calling-profile`` default
+    mis-stamps any routed room's subscription. Best-effort: any config/route failure falls back
+    to ``None`` so the caller keeps its legacy default.
+    """
+    try:
+        from gateway.profile_routing import parse_profile_routes
+        from hermes_cli.config import load_config
+        routes = parse_profile_routes((load_config().get("gateway") or {}).get("profile_routes") or [])
+    except Exception:  # health: allow BLE001 -- best-effort pin resolution: any config/route failure falls back to None, keeping the legacy calling-profile default
+        return None
+    for route in routes:
+        if route.matches(str(platform or "").lower(), guild_id=guild_id, chat_id=chat_id,
+                         thread_id=thread_id, parent_chat_id=parent_chat_id):
+            return route.profile
+    return None
+
+
 def _cmd_notify_subscribe(args: argparse.Namespace) -> int:
     delivery_metadata = {
         key: value
@@ -1193,15 +1216,31 @@ def _cmd_notify_subscribe(args: argparse.Namespace) -> int:
         thread_id = resolve_subscribe_thread(conn, args)
         user_id, user_id_alt = _caller_identity_for_target(
             args.platform, args.chat_id, thread_id, args.user_id, getattr(args, "user_id_alt", None))
+        pinned = _pinned_notifier_profile(
+            args.platform, args.chat_id, thread_id,
+            delivery_metadata.get("parent_chat_id"), delivery_metadata.get("guild_id"))
+        if args.notifier_profile:
+            if pinned and pinned != args.notifier_profile:
+                print(f"WARNING: subscription stamped with profile {args.notifier_profile} but a "
+                      f"profile_routes entry pins {args.platform}:{args.chat_id} to profile "
+                      f"{pinned}; the notifier's route gate will refuse delivery. Re-subscribe "
+                      f"with --notifier-profile {pinned} unless this is deliberate.", file=sys.stderr)
+            notifier_profile = args.notifier_profile
+        else:
+            notifier_profile = pinned or _profile_author()
         kbn.add_notify_sub(
             conn, task_id=args.task_id, platform=args.platform, chat_id=args.chat_id,
             chat_type=args.chat_type, thread_id=thread_id, user_id=user_id,
             user_id_alt=user_id_alt,
-            notifier_profile=args.notifier_profile or _profile_author(),
+            notifier_profile=notifier_profile,
             delivery_mode=getattr(args, "delivery_mode", None),
             delivery_metadata=delivery_metadata or None,
         )
-    print(f"Subscribed {args.platform}:{args.chat_id}" + (f":{thread_id}" if thread_id else "") + f" to {args.task_id}")
+    suffix = ""
+    if pinned and not args.notifier_profile:
+        suffix = f" (auto-stamped pinned profile {pinned})"
+    print(f"Subscribed {args.platform}:{args.chat_id}" + (f":{thread_id}" if thread_id else "")
+          + f" to {args.task_id}{suffix}")
     return 0
 
 

@@ -7,12 +7,13 @@ import { $apiRequestScope } from '@/api/client'
 import { StableNavigateProvider } from '@/app/stable-navigate'
 import { PaneVisibleContext } from '@/components/pane-shell/pane-visibility'
 import { RootTooltipProvider } from '@/components/ui/tooltip'
-import type { SessionInfo } from '@/hermes'
+import type { ProjectInfo, SessionInfo } from '@/hermes'
 import { createClientSessionState } from '@/lib/chat-runtime'
 import { PROFILE_SWATCHES } from '@/lib/profile-color'
 import { setInterfaceMode } from '@/store/interface-mode'
 import { $liveWorkRoster } from '@/store/live-work-roster'
 import { $activeGatewayProfile } from '@/store/profile'
+import { $projects } from '@/store/projects'
 import { $activeSessionId, $selectedStoredSessionId, $sessions, sessionPinId } from '@/store/session'
 import { $sessionColorOverrides, setSessionColorOverride } from '@/store/session-color'
 import { $sessionTiles, clearAllSessionStates, publishSessionState } from '@/store/session-states'
@@ -52,6 +53,24 @@ function mount(sessions: SessionInfo[], activeSessionId: null | string = null, b
   )
 }
 
+function makeProject(id: string, folders: string[], color: null | string): ProjectInfo {
+  return {
+    archived: false,
+    board_slug: null,
+    color,
+    created_at: 0,
+    description: null,
+    folders: folders.map((path, i) => ({ added_at: 0, is_primary: i === 0, label: null, path })),
+    icon: null,
+    id,
+    name: id,
+    primary_path: folders[0] ?? null,
+    slug: id
+  }
+}
+
+const rowItem = (container: HTMLElement) => container.querySelector<HTMLElement>('.portal-session-item')!
+
 const idleMark = (container: HTMLElement) =>
   container.querySelector<HTMLElement>('.portal-row-mark[data-state="idle"]')!
 
@@ -80,6 +99,7 @@ beforeEach(() => {
   $selectedStoredSessionId.set(null)
   $activeSessionId.set(null)
   $sessions.set([])
+  $projects.set([])
   $sessionTiles.set([])
   $sessionColorOverrides.set({})
 })
@@ -93,9 +113,44 @@ afterEach(() => {
   setInterfaceMode('simple')
   $subagentsBySession.set({})
   $sessions.set([])
+  $projects.set([])
   $sessionTiles.set([])
   $sessionColorOverrides.set({})
   $apiRequestScope.set({ connectionId: null, profile: null })
+})
+
+describe('the row project stamp', () => {
+  it('stamps the owning project id and the resolved color on the row, and neither without them', () => {
+    const session = makeCwdSession('/www/app', {
+      connection_id: 'local',
+      id: 'stamped',
+      profile: 'default',
+      title: 'Stamped row'
+    })
+
+    $sessions.set([session])
+    const { container } = mount([session])
+
+    const item = rowItem(container)
+
+    // Unfiled: the row names its folder's auto project, the way the sidebar files it. No color
+    // resolved, so no custom property for a skin to read.
+    expect(item.dataset.projectId).toBe('/www/app')
+    expect(item.style.getPropertyValue('--session-color')).toBe('')
+
+    // Filing the row under a project lands the id in place, with no remount.
+    act(() => $projects.set([makeProject('p_app', ['/www/app'], null)]))
+    expect(rowItem(container)).toBe(item)
+    expect(item.dataset.projectId).toBe('p_app')
+    expect(item.style.getPropertyValue('--session-color')).toBe('')
+
+    // The resolved color rides along as a custom property, whatever resolved it.
+    act(() => setSessionColorOverride(sessionPinId(session), SWATCH))
+    const expected = painted(SWATCH)
+
+    expect(expected).not.toBe('')
+    expect(item.style.getPropertyValue('--session-color')).not.toBe('')
+  })
 })
 
 describe('the settled row mark', () => {

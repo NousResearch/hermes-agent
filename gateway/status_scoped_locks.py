@@ -142,18 +142,19 @@ def _publish_json_excl(path: Path, record: dict[str, Any]) -> None:
 def _remove_dead_scoped_lock(path: Path) -> None:
     """Remove a dead owner's leftover, never the live lock a racing starter put in its place since
     the caller read it. The flock is on the leftover's own inode, so of N starters taking over the
-    same one, the first removes it and the rest find the path naming another file and leave it."""
+    same one, the first removes it and the rest find it taken, or the path naming another file, and
+    leave it. Never waits: adapters call this on the event loop."""
     try:
         import fcntl
         with open(path, "rb") as leftover:
-            fcntl.flock(leftover, fcntl.LOCK_EX)
-            if os.path.samestat(os.fstat(leftover.fileno()), os.stat(path)):
-                record = _status._read_json_file(path)
-                if record is None or _scoped_lock_record_is_stale(record, _status._pid_from_record(record)):
-                    os.unlink(path)
+            fcntl.flock(leftover, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            record = _status._read_json_file(path)
+            if (record is None or _scoped_lock_record_is_stale(record, _status._pid_from_record(record))) \
+                    and os.path.samestat(os.fstat(leftover.fileno()), os.stat(path)):
+                os.unlink(path)
         return
-    except FileNotFoundError:
-        return  # another starter removed it; the exclusive create decides
+    except (FileNotFoundError, BlockingIOError):
+        return  # another starter removed it or is removing it; the exclusive create decides
     except (ImportError, OSError):
         pass
     # Windows, or a mount without flock: one rename wins, but a live lock published since can go with it.

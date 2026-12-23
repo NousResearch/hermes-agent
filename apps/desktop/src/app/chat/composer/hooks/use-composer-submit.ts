@@ -792,8 +792,9 @@ export function useComposerSubmit({
   }
 
   // The held Enter runs the normal submit once the policy is read, or once the turn has ended. Another
-  // chat, other words or a lost connection drop it; the draft itself stays. No deps: the draft lives in
-  // refs, and every render without a held Enter returns at once.
+  // chat, other words, a lost connection or a question that opened meanwhile (the words would answer it)
+  // drop it; the draft itself stays. No deps: the draft lives in refs, and every render without a held
+  // Enter returns at once.
   // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- legitimate non-atom ref write (see eslint rule comment)
   useEffect(() => {
     const held = heldEnterRef.current
@@ -802,21 +803,27 @@ export function useComposerSubmit({
       return
     }
 
-    const sameDraft =
+    const stillMeant =
+      !disabled &&
+      !hasClarifyRequest(sessionId) &&
       held.scope === draftKey(draftScopeRef.current) &&
       held.text === pathifyRefs(liveComposerDraft(editorRef.current, draftRef.current)) &&
       !attachments.length
 
-    if (sameDraft && !disabled && (sessionLoading || (busy && busyInputMode === null))) {
+    if (stillMeant && (sessionLoading || (busy && busyInputMode === null))) {
       return
     }
 
-    if (sameDraft && !disabled) {
+    if (stillMeant) {
       submitDraft()
     }
 
     heldEnterRef.current = null
   })
+
+  const dropHeldEnter = () => {
+    heldEnterRef.current = null
+  }
 
   const sendDraftNow = (text: string, interruptTurn = false) => {
     const submittedAttachments = cloneAttachments(attachments)
@@ -965,6 +972,9 @@ export function useComposerSubmit({
       return
     }
 
+    // The draft can stay visible until the queue is acknowledged, so it still matches a held Enter.
+    dropHeldEnter()
+
     const editorHadFocus = editorHasFocus()
     const retry = takeDraftRetry?.(draftRef.current, cloneAttachments(attachments))
 
@@ -977,5 +987,5 @@ export function useComposerSubmit({
     refocusAfterSend(editorHadFocus)
   }
 
-  return { dispatchSubmit, queueDraft, steerDraft, submitDraft }
+  return { dispatchSubmit, dropHeldEnter, queueDraft, steerDraft, submitDraft }
 }

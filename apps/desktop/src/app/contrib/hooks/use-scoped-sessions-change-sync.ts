@@ -130,6 +130,27 @@ function runDeltaFollowUps(
   refreshStalePortalProjects(result.stalePortalProjects)
 }
 
+function isDeletionOnlyTreeBatch(
+  listMatch: ReturnType<typeof matchingBatchEntries>,
+  treeMatch: ReturnType<typeof matchingBatchEntries>
+): boolean {
+  if (listMatch.fullRefresh || treeMatch.fullRefresh || !treeMatch.treeChanged) {
+    return false
+  }
+
+  if (listMatch.entries.length === 0 || treeMatch.entries.length === 0) {
+    return false
+  }
+
+  return treeMatch.entries.every(
+    entry =>
+      !entry.fullRefresh &&
+      entry.sessionIds.size === 0 &&
+      entry.deletedIds.size > 0 &&
+      listMatch.entries.includes(entry)
+  )
+}
+
 function executeScopedSessionsChangeBatch(
   batch: MergedSessionsChangeBatch,
   ctx: ScopedSessionsChangeSyncParams
@@ -164,7 +185,12 @@ function executeScopedSessionsChangeBatch(
     new Set([normalizeChangeConnectionId(ctx.activeConnectionId)]),
     treeScope
   )
-  const treeAlreadyRefreshed = treeMatch.fullRefresh || treeMatch.treeChanged
+  // A deletion-only delta cannot create a new auto project or move an existing
+  // session between projects; let applySessionsChangeDelta prune $projectTree
+  // in place via removeProjectTreeSessionRow and only pull the full ~88 KB
+  // projects.tree when it reports ambiguity (e.g. a truncated bucket).
+  const deletionOnlyTreeBatch = isDeletionOnlyTreeBatch(listMatch, treeMatch)
+  const treeAlreadyRefreshed = treeMatch.fullRefresh || (treeMatch.treeChanged && !deletionOnlyTreeBatch)
 
   if (listMatch.fullRefresh) {
     runFullListRefresh()

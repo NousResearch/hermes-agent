@@ -380,6 +380,24 @@ describe('HADESK-357 scoped change-notice routing in Desktop', () => {
     expect(mockState.refreshProjectTree).toHaveBeenCalledTimes(1)
     expect(refreshActiveTranscript).toHaveBeenCalledTimes(1)
 
+    // Deletion-only tree_changed batch for a chat not in any truncated project prunes in place
+    // without pulling the full projects.tree RPC.
+    mockState.refreshProjectTree.mockClear()
+    await act(async () => {
+      vi.advanceTimersByTime(10_100)
+      notifySessionsChanged(
+        {
+          broadcast_id: 'delta-3',
+          changes: [{ deleted_ids: ['s-unfiled-del'], profile: 'default', seq: 3, tree_changed: true }],
+          profiles: ['default']
+        },
+        { connectionId: 'local', replayEpoch: 'ep-1' }
+      )
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    expect(mockState.refreshProjectTree).not.toHaveBeenCalled()
+
     unmount()
   })
 

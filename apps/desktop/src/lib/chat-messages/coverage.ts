@@ -128,15 +128,19 @@ export function withoutCoveredAssistantPrefix(stored: ChatMessage[], local: Chat
       // are coverage, not identity: skip them. Stored TEXT is not skippable —
       // that would let a later equal paragraph stand in for prose the run
       // never streamed — and the anchor rule below still demands at least one
-      // matched tool before anything folds.
+      // matched tool before anything folds. The one exception is a run that
+      // opens on a tool: the window came back after the prose, and the call id
+      // alone proves where it joins the stored turn.
+      const opensOnTool = cursor === 0 && part.type === 'tool-call'
+
       for (;;) {
         const stored = parts[cursor]
 
-        if (!stored || stored.type !== 'tool-call') {
+        if (!stored || (stored.type !== 'tool-call' && !opensOnTool)) {
           break
         }
 
-        if (part.type === 'tool-call' && stored.toolCallId === part.toolCallId) {
+        if (sameOccurrencePart(stored, part)) {
           break
         }
 

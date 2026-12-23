@@ -114,6 +114,23 @@ describe('withoutCoveredAssistantPrefix', () => {
 
     expect(withoutCoveredAssistantPrefix(durable, local)).toBe(local)
   })
+
+  // Field capture (2026-12-23): a window left and re-entered mid-turn held the
+  // run from its first tool on, without the sentence stored before it. The walk
+  // stalled on that sentence and drew every finished tool a second time.
+  it('folds a live run that opens on a stored tool, and keeps what the page lacks', () => {
+    const call = (tool_id: string) => upsertToolPart([], { name: 'terminal', tool_id }, 'complete', 2)[0]
+    const durable = [assistant([assistantTextPart('lead'), call('one'), call('two'), call('three')])]
+    const fresh = [reasoningPart('next round'), call('four')]
+
+    expect(withoutCoveredAssistantPrefix(durable, [assistant([call('one'), call('three'), ...fresh])])).toEqual([
+      assistant(fresh)
+    ])
+
+    const unknown = [assistant([call('four'), assistantTextPart('lead')])]
+    expect(withoutCoveredAssistantPrefix(durable, unknown)).toBe(unknown)
+  })
+
   it('preserves a new reasoning-only suffix after a covered tool occurrence', () => {
     const call = upsertToolPart([], { name: 'search_files', tool_id: 'call-new-suffix' }, 'complete', 2)[0]
     const durable = [assistant([assistantTextPart('same reply'), call], 'stored')]

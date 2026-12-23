@@ -180,7 +180,7 @@ export function AdvancedFields({ draft, routineId, scriptOnly, set }: AdvancedFi
           <span>{copy.runsUnit}</span>
         </span>
       </Field>
-      <div className="routines-label-row">
+      <div className="routines-label-row" data-sheet-reveal="line">
         <label className="routines-check">
           <Checkbox checked={draft.remember} onCheckedChange={next => set({ remember: next === true })} />
           <span>{copy.rememberLastRun}</span>
@@ -188,7 +188,7 @@ export function AdvancedFields({ draft, routineId, scriptOnly, set }: AdvancedFi
         <InfoTip hint={copy.rememberHint} label={copy.rememberLastRun} />
       </div>
       {routineId && (
-        <p className="routines-field-note">
+        <p className="routines-field-note" data-sheet-reveal="line">
           {copy.routineId}: <code>{routineId}</code>
         </p>
       )}

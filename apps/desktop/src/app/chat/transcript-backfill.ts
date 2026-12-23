@@ -479,6 +479,18 @@ function withoutLiveTurnsThePageStores(trailing: ChatMessage[], page: ChatMessag
   return start < 0 ? trailing : trailing.slice(0, start)
 }
 
+/** Without a named final row, partial/live bubbles may still hold an uncommitted suffix. */
+function isAddressedByItsFinalRow(message: ChatMessage): boolean {
+  if (message.pending || message.interim || message.error) {
+    return false
+  }
+
+  return (
+    message.persistedTurn?.final_assistant_row_id !== undefined ||
+    (message.durableComplete !== false && message.persistedTurn?.complete !== false)
+  )
+}
+
 /**
  * Stored-id merge for a page that overlaps the window but does not anchor in
  * front of it. A row with no stored id travels with the next stored row after
@@ -564,14 +576,9 @@ function mergeOverlappingTail(previous: ChatMessage[], refreshedTail: ChatMessag
       // A completed live reply is addressed by its final row; hydration can
       // fold that row into an earlier tool bubble. Give both the fold's slot,
       // so the fresh copy replaces the live one without losing its leading rows.
-      // Partial/live bubbles may still hold an uncommitted suffix.
       const covered =
         !fresh &&
-        !message.pending &&
-        !message.interim &&
-        !message.error &&
-        message.durableComplete !== false &&
-        message.persistedTurn?.complete !== false &&
+        isAddressedByItsFinalRow(message) &&
         folded?.role === message.role &&
         sourceIds.every(id => refreshedBySource.get(id) === folded)
 
@@ -712,13 +719,31 @@ export function olderPageReader(
   }
 }
 
+/** The page would replace a settled live reply, but starts too late to hold every tool call it drew. */
+function cutsReplyItReplaces(page: ChatMessage[], previous: ChatMessage[]): boolean {
+  const rowIds = new Set(page.flatMap(transcriptRowIds))
+
+  const toolIds = new Set(
+    page.flatMap(row => row.parts.flatMap(part => (part.type === 'tool-call' ? [part.toolCallId] : [])))
+  )
+
+  return previous.some(
+    message =>
+      !message.pending &&
+      rowIds.has(message.persistedTurn?.final_assistant_row_id ?? -1) &&
+      message.parts.some(part => part.type === 'tool-call' && !toolIds.has(part.toolCallId))
+  )
+}
+
 /**
  * A refresh begins at the newest persisted row. A tool-heavy turn can fill
  * that page entirely, putting its first durable row after the rendered
  * transcript. Read a small, bounded number of older pages until one shares a
  * durable row, so graftRefreshedTailOntoBackfill can retain the live prefix.
  * Stored ids only grow, so once a page reaches below the oldest rendered id
- * no older page can overlap.
+ * no older page can overlap. A newer turn can share a row while the page still
+ * cuts an older reply it replaces, so keep reading until that reply is whole:
+ * the retained history would leave no way to scroll to the missing calls.
  */
 export async function extendRefreshPageToOverlap(
   refreshedTail: ChatMessage[],
@@ -739,7 +764,9 @@ export async function extendRefreshPageToOverlap(
   const sharesPrevious = (messages: ChatMessage[]) =>
     messages.some(message => message.rowId !== undefined && previousRowIds.has(message.rowId))
 
-  if (sharesPrevious(refreshedTail)) {
+  let shared = sharesPrevious(refreshedTail)
+
+  if (shared && !cutsReplyItReplaces(refreshedTail, previous)) {
     return refreshedTail
   }
 
@@ -753,25 +780,26 @@ export async function extendRefreshPageToOverlap(
       older = await readOlderPage()
     } catch {
       // A refresh failure must retain today's newest-page behavior.
-      return refreshedTail
+      break
     }
 
     if (!older.length) {
-      return refreshedTail
+      break
     }
 
     extended = [...older, ...extended]
+    shared ||= sharesPrevious(older)
 
-    if (sharesPrevious(older)) {
+    if (shared && !cutsReplyItReplaces(extended, previous)) {
       return extended
     }
 
-    if (older.some(message => message.rowId !== undefined && message.rowId < oldestPrevious)) {
-      return refreshedTail
+    if (!shared && older.some(message => message.rowId !== undefined && message.rowId < oldestPrevious)) {
+      break
     }
   }
 
-  return refreshedTail
+  return shared ? extended : refreshedTail
 }
 
 export interface BackfillRequest {

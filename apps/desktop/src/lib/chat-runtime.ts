@@ -536,6 +536,7 @@ function userRuntimeMessage(
         ...reactionMeta,
         ...timelineMeta,
         ...submissionMeta(message),
+        ...(message.legacyProcessNotice ? { legacyProcessNotice: true } : {}),
         ...(message.replyTo ? { replyTo: message.replyTo } : {})
       }
     }

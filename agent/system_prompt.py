@@ -21,13 +21,14 @@ from agent.delegation_context import owned_kanban_task
 from agent.prompt_cache_scope import conversation_id
 from agent.prompt_builder import (
     DEFAULT_AGENT_IDENTITY, EXECUTION_GUIDANCE_MODELS, GOOGLE_MODEL_OPERATIONAL_GUIDANCE,
-    HERMES_AGENT_HELP_GUIDANCE, HERMES_AGENT_HELP_GUIDANCE_NO_SKILLS, KANBAN_GUIDANCE,
+    HERMES_AGENT_HELP_GUIDANCE, HERMES_AGENT_HELP_GUIDANCE_NO_SKILLS, KANBAN_GUIDANCE, CRON_PROACTIVE_GUIDANCE, CRON_PROACTIVE_GUIDANCE_GRANTED,
     PARALLEL_TOOL_CALL_GUIDANCE, PLATFORM_HINTS, SESSION_SEARCH_GUIDANCE,
     SKILLS_GUIDANCE, STEER_CHANNEL_NOTE, TASK_COMPLETION_GUIDANCE, TELEGRAM_RICH_MESSAGES_HINT,
     TOOL_USE_ENFORCEMENT_GUIDANCE, TOOL_USE_ENFORCEMENT_MODELS, drain_truncation_warnings,
 )
 from agent import prompt_builder as _pb
 from agent.runtime_cwd import resolve_agent_cwd, resolve_context_cwd
+from agent.tool_snapshot import undo_tool_refresh
 from tools.toolsets import _select_tool_names
 from hermes_constants import get_default_hermes_root, get_hermes_home
 from utils import is_truthy_value
@@ -310,6 +311,7 @@ def _tool_guidance_block(agent: Any) -> Optional[str]:
         SESSION_SEARCH_GUIDANCE if "session_search" in names else None,
         SKILLS_GUIDANCE if "skill_manage" in names else None,
         _kanban_guidance,
+        _cron_guidance(agent),
     ]
     return " ".join(g for g in tool_guidance if g) or None
 
@@ -323,6 +325,36 @@ def gateway_guides_in_reach(agent: Any) -> bool:
         return False
     return "manage_connections" in names or ("tool_call" in names and "manage_connections" in _select_tool_names(
         getattr(agent, "enabled_toolsets", None), getattr(agent, "disabled_toolsets", None), quiet_mode=True))
+
+
+def _cron_guidance(agent: Any) -> Optional[str]:
+    """Proactive-scheduling line when ``cron.proactive`` is on, the session can create jobs (directly or
+    through the tool_call bridge) and a card could be answered here (``schedule_card_skip_reason``: not
+    cron runs, ``-q`` one-shots, kanban workers, side agents or unattended platforms). A standing
+    "Always allow new jobs" grant picks the variant that says such jobs save without a card. Built once
+    per session (prompt cache), so it reads only the session's fixed facts. The bridged case reads the
+    toolset selection and the tool's own check, never the built definitions: building them runs dynamic
+    schema hooks that load plugins, which a safe-mode worker must never read."""
+    from agent.oneshot_footprint import agent_is_oneshot
+    from approval.gate import is_approved
+    from approval.schedule_card import schedule_card_skip_reason
+    from tools.cronjob_consent import CREATE_KEY, proactive_enabled
+    # A side agent (a /background task) runs outside the turn wiring that binds an approval notifier.
+    if agent_is_oneshot(agent) or getattr(agent, "side_agent", False) or not proactive_enabled() \
+            or schedule_card_skip_reason(platform=getattr(agent, "platform", None)):
+        return None
+    names = agent.valid_tool_names
+    if "cronjob_manage" not in names:
+        if "tool_call" not in names:
+            return None
+        from tools import registry as _registry
+        from tools.toolsets import _select_tool_names
+        selected = _select_tool_names(
+            getattr(agent, "enabled_toolsets", None), getattr(agent, "disabled_toolsets", None), True)
+        entry = _registry.registry.get_entry("cronjob_manage") if "cronjob_manage" in selected else None
+        if entry is None or (entry.check_fn is not None and not _registry._check_fn_cached(entry.check_fn)):
+            return None
+    return CRON_PROACTIVE_GUIDANCE_GRANTED if is_approved("", CREATE_KEY) else CRON_PROACTIVE_GUIDANCE
 
 
 def _skills_prompt(agent: Any) -> str:
@@ -903,6 +935,46 @@ def invalidate_system_prompt(agent: Any) -> None:
         del agent._plugin_system_prompt_sections_snapshot
     if agent._memory_store:
         agent._memory_store.load_from_disk()
+
+
+_PROMPT_STATE_FIELDS = (
+    "_cached_system_prompt", "_cached_system_prompt_static", "_static_rebuild_failed_for",
+    "_plugin_system_prompt_sections_snapshot", "_plugin_system_prompt_sections_previous",
+)
+
+
+def capture_prompt_state(agent: Any) -> dict[str, Any]:
+    """What ``invalidate_system_prompt`` and a rebuild replace, for ``restore_prompt_state``."""
+    return {name: vars(agent)[name] for name in _PROMPT_STATE_FIELDS if name in vars(agent)}
+
+
+def restore_prompt_state(agent: Any, state: dict[str, Any]) -> None:
+    """Put a captured prompt back, same objects; a field absent at capture is removed again."""
+    for name in _PROMPT_STATE_FIELDS:
+        if name in state:
+            setattr(agent, name, state[name])
+        else:
+            vars(agent).pop(name, None)
+
+
+class RequestState:
+    """The prompt and tools an agent was sending before a compaction rebuilt them, to put back if nothing was
+    stored. Create before the boundary rebuild, pass ``tool_refresh`` to its tool refresh, then ``settle`` with
+    the commit's outcome."""
+
+    def __init__(self, agent: Any) -> None:
+        self._agent = agent
+        self._prompt = capture_prompt_state(agent)
+        self.tool_refresh: dict[str, Any] = {}
+
+    def settle(self, rolled_back: bool, new_prompt: str, system_message: str) -> str:
+        """The prompt to send next. After an aborted commit the stored one is still the previous one: sending the
+        rebuilt one would change the prompt now and change it back when the session is reopened."""
+        if not rolled_back:
+            return new_prompt
+        restore_prompt_state(self._agent, self._prompt)
+        undo_tool_refresh(self._agent, self.tool_refresh)
+        return self._agent._cached_system_prompt or self._agent._build_system_prompt(system_message)
 
 
 def reconstruct_static_prefix(agent: Any, system_message: Optional[str] = None, *, log_label: str = "restore") -> None:

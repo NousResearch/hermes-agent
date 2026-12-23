@@ -699,7 +699,7 @@ _strip_leaked_bracketed_paste_wrappers = _lazy_shim(
 
 
 # OSC sequences (e.g. OSC-8 links): pt's ANSI parser strips the ESC but leaks the payload as text.
-_OSC_ESCAPE_RE = re.compile(r"\x1b\][\s\S]*?(?:\x07|\x1b\\)")
+_OSC_ESCAPE_RE = re.compile(r"\x1b\][^\x07\x1b\r\n]*(?:\x07|\x1b\\)")
 
 
 def _looks_like_slash_command(text: str) -> bool:

@@ -25,6 +25,14 @@ describe('stripAnsi', () => {
     expect(sanitizeAnsiForRender(sample)).toBe('ABCD')
   })
 
+  it('keeps the lines after an unterminated OSC title, and drops a wrapped clipboard payload', () => {
+    const sample = `${ESC}]0;build\nerror: keep\n${ESC}]8;;http://u${BEL}docs${ESC}]8;;${BEL}`
+
+    expect(stripAnsi(sample)).toContain('error: keep')
+    expect(sanitizeAnsiForRender(sample)).toContain('error: keep')
+    expect(stripAnsi(`a${ESC}]52;c;QUJD\nREVG\n${BEL}b`)).toBe('ab')
+  })
+
   // Desktop's former SGR-only stripper left OSC-8 hyperlink payloads, DCS strings and
   // truncated CSI tails visible in chat system messages; every surface now gets the
   // full coverage.

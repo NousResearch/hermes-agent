@@ -1642,6 +1642,20 @@ function GroupPickedRow({
   )
 }
 
+function groupMachineFilter(selectableRoster: readonly RosterRow[], connectionId: string | null, machine: string, thisDevice: string) {
+  const machineId = (bot: RosterRow) => `machine:${bot.connectionId || bot.route?.connectionId || connectionId || ''}`
+  const machineName = (bot: RosterRow) => bot.connectionLabel || (botOnConnection(bot, connectionId) ? thisDevice : bot.connectionId || bot.route?.connectionId || thisDevice)
+  const machines = new Map<string, { label: string; count: number }>()
+  for (const bot of selectableRoster) {
+    const id = machineId(bot)
+    machines.set(id, { label: machineName(bot), count: (machines.get(id)?.count ?? 0) + 1 })
+  }
+  const scope = machines.size > 1 && machines.has(machine) ? machine : 'all'
+  const inScope = (bot: RosterRow) => scope === 'all' || machineId(bot) === scope
+
+  return { machines, machineName, scope, inScope }
+}
+
 /** Discord-style group chat creation: pick 2+ routable bots via checkboxes
  *  (with search), name the group, create. Every group chat is created on and run
  *  by this connection's gateway, which keeps it running with Desktop closed; bots
@@ -1697,15 +1711,7 @@ export function CreateGroupChatDialog({ open, roster, onClose, onCreated, seed }
   const owner = selectableRoster.find(bot => botOnConnection(bot, connectionId))?.connectionLabel ||
     (connectionId === 'local' ? b.bot.thisDevice : connectionId || b.bot.thisDevice)
 
-  const machineId = (bot: RosterRow) => `machine:${bot.connectionId || bot.route?.connectionId || connectionId || ''}`
-  const machineName = (bot: RosterRow) => bot.connectionLabel || (botOnConnection(bot, connectionId) ? b.bot.thisDevice : bot.connectionId || bot.route?.connectionId || b.bot.thisDevice)
-  const machines = new Map<string, { label: string; count: number }>()
-  for (const bot of selectableRoster) {
-    const id = machineId(bot)
-    machines.set(id, { label: machineName(bot), count: (machines.get(id)?.count ?? 0) + 1 })
-  }
-  const scope = machines.size > 1 && machines.has(machine) ? machine : 'all'
-  const inScope = (bot: RosterRow) => scope === 'all' || machineId(bot) === scope
+  const { machines, machineName, scope, inScope } = groupMachineFilter(selectableRoster, connectionId, machine, b.bot.thisDevice)
   const candidates = selectableRoster.filter(inScope)
   const visible = filterBots(candidates, allMeta, query)
   const unseated = unseatedGroupBots(roster, selectableRoster, allMeta, query).filter(inScope)

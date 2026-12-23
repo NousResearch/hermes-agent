@@ -1646,6 +1646,12 @@ class GoogleChatAdapter(BasePlatformAdapter):
         """``execute()`` kwargs: the bot's client needs its own http per call, a user client carries one."""
         return {} if identity else {"http": self._new_authed_http()}
 
+    async def _retire_typing_card_for_file(self, chat_id: str, caption: Optional[str], metadata: Any) -> None:
+        try:
+            await self._consume_typing_card_with_text(chat_id, caption or " ", metadata)
+        except Exception as exc:
+            logger.debug("[GoogleChat] _send_file pre-patch typing-card failed", exc_info=not _proxy_error(exc))
+
     async def _send_file(
         self, chat_id: str, path: str, caption: Optional[str], mime_hint: Optional[str],
         thread_id: Optional[str] = None, override_filename: Optional[str] = None, metadata: Any = None,
@@ -1665,7 +1671,9 @@ class GoogleChatAdapter(BasePlatformAdapter):
         chat_api, identity = await self._acquire_user_chat_api(sender or None)
         # The user's grant when there is one, else (or when it is refused) the bot's own upload. Google allows
         # that only for private apps, in spaces of their organization without external users.
-        uploaders = ([(chat_api, identity)] if chat_api is not None else []) + [(self._chat_api, None)]
+        uploaders = [(api, who) for api, who in ((chat_api, identity), (self._chat_api, None)) if api is not None]
+        if chat_api is not None:
+            await self._retire_typing_card_for_file(chat_id, caption, metadata)
         uploader: Any = self._chat_api
         upload_resp: dict[str, Any] = {}
         for uploader, identity in uploaders:
@@ -1677,21 +1685,19 @@ class GoogleChatAdapter(BasePlatformAdapter):
                 break
             except HttpError as exc:
                 status = _http_status(exc)
-                if identity is None:
-                    if status not in {400, 401, 403, 404}:
-                        return SendResult(success=False, error=_exc_text(exc))
-                    logger.warning("[GoogleChat] bot upload refused (status=%s): %s", status, _exc_text(exc))
-                    return await self._post_attachment_fallback(chat_id, path, filename, caption, thread_id)
-                if status not in {401, 403}:
+                if identity is not None and status not in {400, 401, 403, 404}:
                     return SendResult(success=False, error=_exc_text(exc))
-                logger.warning(
-                    "[GoogleChat] media.upload auth failure for identity=%s (token revoked or scope missing) — "
-                    "trying the bot's own upload. Status=%s", identity, status)
-                self._invalidate_user_creds(identity)
-        try:
-            await self._consume_typing_card_with_text(chat_id, caption or " ", metadata)
-        except Exception as exc:
-            logger.debug("[GoogleChat] _send_file pre-patch typing-card failed", exc_info=not _proxy_error(exc))
+                logger.warning("[GoogleChat] media.upload auth failure for identity=%s, status=%s: %s",
+                               identity or "the bot", status, _exc_text(exc))
+                if status in {401, 403}:  # token revoked or scope missing
+                    self._invalidate_user_creds(identity)
+            except Exception as exc:
+                if identity is not None:
+                    raise
+                logger.warning("[GoogleChat] bot upload failed: %s", _exc_text(exc), exc_info=not _proxy_error(exc))
+        else:
+            return await self._post_attachment_fallback(chat_id, path, filename, caption, thread_id)
+        await self._retire_typing_card_for_file(chat_id, caption, metadata)  # no-op once retired
         attachment_ref = upload_resp.get("attachmentDataRef")
         if not attachment_ref:
             return SendResult(success=False, error="upload returned no attachmentDataRef")
@@ -1724,7 +1730,7 @@ class GoogleChatAdapter(BasePlatformAdapter):
         except Exception as exc:
             logger.debug("[GoogleChat] attachment fallback notice send failed", exc_info=not _proxy_error(exc))
         return SendResult(
-            success=False, error="google_chat: native attachment refused for the bot — run /setup-files in chat")
+            success=False, error="google_chat: native attachment requires user OAuth here — run /setup-files in chat")
 
     async def get_chat_info(self, chat_id: str) -> dict[str, Any]:
         """Return {name, type, chat_id} for a space."""

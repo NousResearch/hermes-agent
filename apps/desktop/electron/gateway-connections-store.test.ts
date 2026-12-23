@@ -879,6 +879,27 @@ test('Webapp saves preserve Light’s Portal pick without granting it machine-sy
   assert.equal(edited?.cloudMachineId, undefined)
   assert.equal(await web('g.remove_connection(g.read_registry()["primary"])'), undefined)
   assert.deepEqual(store.read().disconnectedCloudMachines ?? [], [])
+
+  const rePicked = reconcileAppliedGlobalConnection(
+    store.read(),
+    { mode: 'cloud', remote: { name: 'Atlas', url: 'https://atlas.example', authMode: 'oauth' } },
+    'agent-atlas'
+  )
+  store.write(rePicked)
+  const { stdout: switched } = await promisify(execFile)(
+    python,
+    [
+      '-c',
+      'import json; from hermes_cli import gateway_connections as g; pub, _ = g.save_connection({"kind": "remote", "id": g.read_registry()["primary"], "label": "New", "url": "https://atlas.example", "token": "tok"}); print(json.dumps(pub))'
+    ],
+    { env: { HERMES_HOME: root, HOME: dir, PATH: process.env.PATH, PYTHONPATH: repo } }
+  )
+  assert.equal(JSON.parse(switched).portalAgentId, undefined)
+  assert.equal(
+    readJson(path.join(root, GATEWAY_CONNECTIONS_FILE)).connections.find((row: any) => row.id === rePicked.primary)
+      ?.portalAgentId,
+    undefined
+  )
 })
 
 test('the Python writer and this module share one file, one lock and each other’s saves', async () => {

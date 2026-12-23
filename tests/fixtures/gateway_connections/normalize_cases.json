@@ -286,6 +286,14 @@
           "portalAgentId": " agt_3 ",
           "cloudAccountId": "user-1:org-a",
           "autoDiscovered": true
+        },
+        {
+          "id": "self-hosted",
+          "kind": "remote",
+          "label": "Self hosted",
+          "url": "http://box.lan:9119",
+          "authMode": "token",
+          "portalAgentId": "agt_4"
         }
       ]
     },
@@ -835,6 +843,13 @@
           "url": "https://a3.agents.nousresearch.com",
           "authMode": "oauth",
           "portalAgentId": "agt_3"
+        },
+        {
+          "id": "self-hosted",
+          "kind": "remote",
+          "label": "Self hosted",
+          "url": "http://box.lan:9119",
+          "authMode": "token"
         }
       ]
     },

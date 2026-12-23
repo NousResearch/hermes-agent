@@ -548,33 +548,35 @@ def test_a_compaction_the_owner_publishes_keeps_the_chats_history_and_explains_o
 
 
 def test_a_published_compaction_follows_the_held_ledger_and_every_alias_reads_the_latest_hold():
-    """Managed workers: the owner holds the chat's ledger. After a rotating manual compaction the next worker is
-    handed the chat's state with the rewrite witness, and once its result is held, the chat's logical id and tip
-    read the same ledger (message.complete and session.stats agree). Another chat is never touched."""
-    from agent.prompt_cache_lifecycle.miss import (follow_published_compaction, held_payload, held_state,
+    """Managed workers: the owner holds the chat's ledger. After a manual compaction (rotating or in place) the next
+    worker, which never sees the owner's compaction count, is handed the chat's state with the rewrite witness; once
+    its result is held, the chat's logical id and tip read the same ledger (message.complete and session.stats
+    agree). Another chat is never touched."""
+    from agent.prompt_cache_lifecycle.miss import (export_state, follow_published_compaction, held_payload, held_state,
                                                    hold_state, parse_state)
 
-    home = "/profiles/" + uuid.uuid4().hex
-    chat, tip, other = ("s-" + uuid.uuid4().hex for _ in range(3))
-    worker = _agent(chat)
-    _turn(worker, _request(), read=0, write=9_000)
-    _turn(worker, _request(turns=2), read=9_000, write=500)
-    from agent.prompt_cache_lifecycle.miss import export_state
-    hold_state(home, (chat, chat), export_state(worker))
-    lone = _agent(other)
-    _turn(lone, _request(), read=0, write=4_000)
-    hold_state(home, (other, other), export_state(lone))
-    before_other = held_payload(home, other)
+    for rotating in (True, False):
+        home = "/profiles/" + uuid.uuid4().hex
+        chat, other = ("s-" + uuid.uuid4().hex for _ in range(2))
+        tip = "s-" + uuid.uuid4().hex if rotating else chat
+        worker = _agent(chat)
+        _turn(worker, _request(), read=0, write=9_000)
+        _turn(worker, _request(turns=2), read=9_000, write=500)
+        hold_state(home, (chat, chat), export_state(worker))
+        lone = _agent(other)
+        _turn(lone, _request(), read=0, write=4_000)
+        hold_state(home, (other, other), export_state(lone))
+        before_other = held_payload(home, other)
 
-    follow_published_compaction(home, (chat, chat), tip)
-    handed = held_state(home, tip)
-    assert handed and handed["requests"] == 2, handed
-    assert held_state(home, other)["requests"] == 1
+        follow_published_compaction(home, (chat, chat), tip)
+        handed = held_state(home, tip)
+        assert handed and handed["requests"] == 2, handed
+        assert held_state(home, other)["requests"] == 1
 
-    nxt = _agent(tip)  # the next worker: its own process restores the handed state (restore_state there)
-    nxt._prompt_cache_miss_ledger = parse_state(handed)
-    state = _turn(nxt, _request(turns=1), read=0, write=10_000)
-    assert (state["observed"], state["requests"], state["expected"], state["surprises"]) == ("miss", 3, 1, 0), state
-    hold_state(home, (tip, tip), export_state(nxt))
-    assert held_payload(home, chat) == held_payload(home, tip) == state
-    assert held_payload(home, other) == before_other
+        nxt = _agent(tip)  # the next worker: its own process restores the handed state (restore_state there)
+        nxt._prompt_cache_miss_ledger = parse_state(handed)
+        state = _turn(nxt, _request(turns=1), read=0, write=10_000)
+        assert (state["observed"], state["requests"], state["expected"], state["surprises"]) == ("miss", 3, 1, 0), state
+        hold_state(home, (tip, tip), export_state(nxt))
+        assert held_payload(home, chat) == held_payload(home, tip) == state
+        assert held_payload(home, other) == before_other

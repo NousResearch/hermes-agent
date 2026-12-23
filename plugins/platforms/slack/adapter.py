@@ -393,14 +393,15 @@ def check_slack_requirements() -> bool:
     return ensure_and_bind("slack", _import, globals())
 
 
-def _collect_slack_block_mentions(blocks: list) -> list:
-    """``<@UID>`` mentions authored in non-quoted Block Kit text (flat ``text`` omits block-only
-    mentions); ``rich_text_quote`` is ignored so quoted/forwarded text can't summon the bot.
+# mrkdwn that shows text instead of addressing anyone: ``>>>`` to the end, fences, code spans, ``>`` lines.
+_SLACK_MRKDWN_VERBATIM_RE = re.compile(
+    r"^[ \t]*(?:>>>|&gt;&gt;&gt;).*|```.*?```|`[^`\n]+`|^[ \t]*(?:>|&gt;)[^\n]*", re.DOTALL | re.MULTILINE)
 
-    Slack's flat top-level ``text`` field does NOT contain mentions that were authored only inside Block Kit
-    ``blocks`` (e.g. a ``rich_text_section`` with a ``user`` element). This walker recovers those mentions
-    so the gates can see Block-Kit-only mentions instead of silently dropping them (#52387).
-    """
+
+def _collect_slack_block_mentions(blocks: list, bot_uid: Optional[str]) -> list:
+    """``<@UID>`` mentions authored only in Block Kit, which the flat ``text`` omits (#52387): ``user``
+    elements, plus ``bot_uid`` in mrkdwn text objects (only ours: naming someone else in an alert doesn't
+    address it to them). Quotes and mrkdwn code are ignored so shown text can't summon the bot."""
     mentions: list = []
 
     def _walk(node, in_quote: bool) -> None:
@@ -414,7 +415,11 @@ def _collect_slack_block_mentions(blocks: list) -> list:
         quoted = in_quote or node_type == "rich_text_quote"
         if node_type == "user" and not quoted and node.get("user_id", ""):
             mentions.append(f"<@{node['user_id']}>")
-        for key in ("elements", "element"):
+        if node_type == "mrkdwn" and bot_uid and not quoted:
+            authored = _SLACK_MRKDWN_VERBATIM_RE.sub(" ", node.get("text") or "")
+            if re.search(rf"<@{re.escape(bot_uid)}(?:\|[^>]*)?>", authored):
+                mentions.append(f"<@{bot_uid}>")
+        for key in ("elements", "element", "text", "fields"):
             child = node.get(key)
             if child is not None:
                 _walk(child, quoted)
@@ -426,16 +431,11 @@ def _collect_slack_block_mentions(blocks: list) -> list:
     return mentions
 
 
-def _slack_mention_detection_text(event: dict) -> str:
-    """Text for @mention detection: flat ``text`` plus non-quoted Block-Kit-only mentions.
-
-    Combines the flat top-level ``text`` with any ``<@UID>`` mentions recovered from non-quoted Block Kit
-    blocks (#52387), so a genuine Block-Kit-only mention reaches the gates while quoted/forwarded mentions
-    stay ignored.
-    """
+def _slack_mention_detection_text(event: dict, bot_uid: Optional[str]) -> str:
+    """Text for @mention detection: flat ``text`` plus non-quoted Block-Kit-only mentions (#52387)."""
     flat = event.get("text", "") or ""
     blocks = event.get("blocks")
-    extra = [m for m in _collect_slack_block_mentions(blocks) if m not in flat] if blocks else []
+    extra = [m for m in _collect_slack_block_mentions(blocks, bot_uid) if m not in flat] if blocks else []
     return (flat.strip() + "\n" + " ".join(extra)).strip() if extra else flat
 
 
@@ -4547,7 +4547,7 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
         if allow_bots == "mentions":
             # Mentions may live only in Block Kit, not the flat text.
             # See #52387.
-            text_check = _slack_mention_detection_text(event)
+            text_check = _slack_mention_detection_text(event, self._bot_user_id)
             if self._bot_user_id and f"<@{self._bot_user_id}>" not in text_check:
                 logger.debug(
                     "[Slack] Dropping bot message under allow_bots=mentions: "
@@ -4754,7 +4754,7 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
         bot_uid = self._team_bot_user_ids.get(team_id, self._bot_user_id)
         # Mentions may live only in Block Kit blocks.
         # See #52387.
-        routing_text = _slack_mention_detection_text(event) or original_text or ""
+        routing_text = _slack_mention_detection_text(event, bot_uid) or original_text or ""
         is_mentioned = bool(
             (bot_uid and f"<@{bot_uid}>" in routing_text)
             or self._slack_message_matches_mention_patterns(routing_text))

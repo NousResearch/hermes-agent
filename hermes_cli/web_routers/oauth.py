@@ -289,7 +289,7 @@ def _codex_full_login_worker(session_id: str) -> None:
             if _codex_cancelled(sess, session_id, " before token save"):
                 return
             if sess.get("add_account"):
-                _add_codex_account(tokens)
+                sess["warning"] = _add_codex_account(tokens)
             else:
                 _save_codex_tokens(tokens, set_active=False)
             mark_provider_active_if_unset("openai-codex")
@@ -467,18 +467,22 @@ async def _start_nous_device_code(profile: Optional[str]) -> dict[str, Any]:
     }
 
 
-def _add_codex_account(tokens: dict[str, str]) -> None:
+def _add_codex_account(tokens: dict[str, str]) -> Optional[str]:
+    """Add the login as its own pool row; returns the CLI's warning when it repeats a pooled account."""
     from uuid import uuid4
     from agent.credential_pool import PooledCredential, load_pool
     from hermes_cli.auth import DEFAULT_CODEX_BASE_URL
+    from hermes_cli.auth_commands import same_codex_account_warning
 
     pool = load_pool("openai-codex")
+    warning = same_codex_account_warning(tokens["access_token"], pool.entries())
     row_id = uuid4().hex[:6]
     pool.add_entry(PooledCredential(
         provider="openai-codex", id=row_id, label=f"Codex {row_id}", auth_type="oauth",
         priority=0, source="manual:device_code", access_token=tokens["access_token"],
         refresh_token=tokens.get("refresh_token"), base_url=DEFAULT_CODEX_BASE_URL,
     ))
+    return warning
 
 
 async def _start_codex_device_code(profile: Optional[str], *, add_account: bool = False) -> dict[str, Any]:
@@ -999,6 +1003,8 @@ async def poll_oauth_session(provider_id: str, session_id: str, profile: Optiona
         # What the replaced free tier's handoff did: one user-facing line each (moved, reconnect),
         # and the same result as fields (``guest_handoff.wire_status``; None without a handoff).
         "handoff": sess.get("handoff"), "handoff_status": sess.get("handoff_status"),
+        # Approved, but the user should know something (a Codex login that repeats a pooled account).
+        "warning": sess.get("warning"),
         # Failed Nous sign-ins: can a later attempt succeed, and after how long.
         "retryable": sess.get("retryable"), "retry_after": sess.get("retry_after"),
     }

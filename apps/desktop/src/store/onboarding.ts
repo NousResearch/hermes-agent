@@ -1172,10 +1172,8 @@ export async function startProviderOAuth(provider: OAuthProvider, ctx: Onboardin
   setFlow({ status: 'starting', provider })
 
   try {
-    const start =
-      provider.id === 'openai-codex' && account === 'new'
-        ? await startOAuthLogin(provider.id, ctx.scope, 'new')
-        : await startOAuthLogin(provider.id, ctx.scope)
+    const added = provider.id === 'openai-codex' && account === 'new' ? account : undefined
+    const start = await startOAuthLogin(provider.id, ctx.scope, added)
 
     if (generation !== flowGeneration) {
       void cancelOAuthSession(start.session_id, ctx.scope).catch(() => undefined)
@@ -1263,6 +1261,11 @@ async function pollSession(
       if (result.status === 'approved') {
         clearPoll()
         setFlow({ status: 'success', provider })
+
+        if (result.warning) {
+          notify({ durationMs: 0, kind: 'warning', message: result.warning, title: provider.name })
+        }
+
         await completeWithModelConfirm(
           ctx,
           provider.name,

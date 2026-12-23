@@ -552,8 +552,8 @@ def _add_credential(args, provider: str, pool, requested_type: str) -> PooledCre
     return entry
 
 
-def _warn_same_codex_account(token: str, existing: list[PooledCredential]) -> None:
-    """Tell the user when a fresh Codex login is the same OpenAI account as a pooled credential.
+def same_codex_account_warning(token: str, existing: list[PooledCredential]) -> str | None:
+    """The warning for a fresh Codex login that is the same OpenAI account as a pooled credential, else None.
 
     Two logins of one account share a single token family upstream: the provider revokes the
     older grant, so the second credential adds no quota and silently kills the first (#47096).
@@ -561,14 +561,20 @@ def _warn_same_codex_account(token: str, existing: list[PooledCredential]) -> No
     """
     identity = _codex_principal_identity(token)
     if identity is None:
-        return
+        return None
     for position, sibling in enumerate(existing, start=1):
         if _codex_principal_identity(sibling.access_token) == identity:
-            print(f'warning: this login is the same OpenAI account as openai-codex credential #{position} '
-                  f'("{sibling.label}"). Both logins share one token family, so OpenAI will revoke the older one '
-                  "and you gain no extra quota. Log into a different account instead, or keep just one "
-                  f"(`hermes auth remove openai-codex {position}`).", file=sys.stderr)
-            return
+            return (f'this login is the same OpenAI account as openai-codex credential #{position} '
+                    f'("{sibling.label}"). Both logins share one token family, so OpenAI will revoke the older one '
+                    "and you gain no extra quota. Log into a different account instead, or keep just one "
+                    f"(`hermes auth remove openai-codex {position}`).")
+    return None
+
+
+def _warn_same_codex_account(token: str, existing: list[PooledCredential]) -> None:
+    warning = same_codex_account_warning(token, existing)
+    if warning:
+        print(f"warning: {warning}", file=sys.stderr)
 
 
 def _report_priority(provider: str, pool, moved, requested: int, verb: str, prep: str) -> None:

@@ -53,8 +53,9 @@ def run(words, current=""):
 
 
 def command(args):
+    from hermes_cli.runtime_provider import resolve_requested_provider
     try:
-        run(args.account_args)
+        run(args.account_args, "" if args.account_args else resolve_requested_provider())
     except accounts.AccountError as exc:
         raise SystemExit(str(exc)) from exc
 

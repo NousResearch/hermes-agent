@@ -360,10 +360,19 @@ class CredentialPoolSelectionMixin:
             return
         from agent.credential_pool import PooledCredential
         from agent.credential_sources import adopt_claude_code_login_enabled
-        if not adopt_claude_code_login_enabled():
+        from hermes_cli import auth as auth_mod
+        if not adopt_claude_code_login_enabled() or auth_mod.is_source_suppressed("anthropic", "claude_code"):
             return
-        disk_row = next((r for r in rows.values() if r.get("source") == "claude_code"), None)
+        seen = getattr(self, "_store_seen", None) or {}
+        # Only hydrate a brand-new peer-minted row id (never resurrect a row we already saw and removed).
+        disk_row = next(
+            (r for r in rows.values() if r.get("source") == "claude_code" and r.get("id") and r.get("id") not in seen),
+            None,
+        )
         if not disk_row:
+            return
+        disk_fp = disk_row.get("claude_owner_fp")
+        if not disk_fp:
             return
         try:
             from agent.anthropic_credentials import claude_owner_fingerprint, read_claude_code_credentials
@@ -372,15 +381,17 @@ class CredentialPoolSelectionMixin:
             creds = None
         if not creds or not creds.get("accessToken"):
             return
+        live_fp = claude_owner_fingerprint(creds.get("_owner"))
+        if live_fp != disk_fp:
+            return
         hydrated = {
             **disk_row,
             "access_token": creds["accessToken"],
             "refresh_token": creds.get("refreshToken") or None,
             "expires_at_ms": creds.get("expiresAt"),
             "claude_owner": creds.get("_owner"),
+            "claude_owner_fp": live_fp,
         }
-        if fp := claude_owner_fingerprint(creds.get("_owner")):
-            hydrated["claude_owner_fp"] = fp
         kept.append(PooledCredential.from_dict(provider, hydrated))
 
     def _adopt_store_rows(self, rows: dict[str, dict[str, Any]], *, counters: bool) -> None:

@@ -3594,8 +3594,8 @@ def _commit_compaction(
                 flushed = messages[:]
                 messages[:] = copy.deepcopy(messages_before_compression) if messages_before_compression is not None else messages
                 if rotation_rollback:  # the rotation's own flush of the parent landed and stays
-                    from agent.transcript_repair import carry_flushed_markers
-                    carry_flushed_markers(messages, flushed)
+                    from agent.transcript_repair import carry_flushed_identity
+                    carry_flushed_identity(messages, flushed)
                 compressed = messages
                 made_progress = False
                 _restore_prune_rearm_tokens(agent.context_compressor, attempt.snapshot)

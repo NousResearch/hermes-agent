@@ -1802,6 +1802,7 @@ stt:
   # prompt: "Hermes, Teknium, Nous Research, kanban"
   local:
     model: "base"              # tiny | base | small | medium | large-v3 | turbo
+    # beam_size: 5             # 1 = greedy (fastest on CPU), 5 = default quality/speed balance
     # language: ""             # blank = inherit stt.language; set "en", "es", "fr", etc. to force
     # initial_prompt: ""       # Optional faster-whisper prompt, e.g. bias Chinese output to simplified Chinese
     # --- Anti-hallucination hardening (whisper decodes junk from silence without these) ---

@@ -1140,6 +1140,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "cloud_trim_keep_ms": 300,  # how much of each pause survives (natural pacing)
         "local": {
             "model": "base",  # tiny, base, small, medium, large-v3, turbo
+            "beam_size": 5,  # 1 = greedy (fastest on CPU), 5 = default quality/speed balance
             "language": "",  # blank = inherit stt.language; set "en", "es", ... to force
             "initial_prompt": "",
             # Anti-hallucination (faster-whisper decodes junk from silence). vad: Silero filter

@@ -78,6 +78,13 @@ class TestBuildLocalTranscribeKwargs:
         assert kwargs["vad_filter"] is True
         assert kwargs["vad_parameters"] == {"min_silence_duration_ms": 500}
 
+    def test_beam_size_invalid_values_fall_back_or_clamp(self):
+        assert build_local_transcribe_kwargs({"local": {"beam_size": -3}})["beam_size"] == 1
+        assert build_local_transcribe_kwargs({"local": {"beam_size": "abc"}})["beam_size"] == 5
+        assert build_local_transcribe_kwargs({"local": {"beam_size": None}})["beam_size"] == 5
+        assert build_local_transcribe_kwargs({"local": {"beam_size": True}})["beam_size"] == 5
+        assert build_local_transcribe_kwargs({"local": {"beam_size": float("inf")}})["beam_size"] == 5
+
 
 class TestConfidenceGate:
 

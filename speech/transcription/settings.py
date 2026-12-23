@@ -147,6 +147,10 @@ def _log_prompt_unsupported(label: str) -> None:
 def _config_number(cfg: dict[str, Any], key: str, default, cast=float):
     """Read ``cfg[key]`` through *cast*, falling back to *default* on bad values."""
     try:
-        return cast(cfg.get(key, default))
-    except (TypeError, ValueError):
+        value = cfg.get(key, default)
+        if cast is int and isinstance(value, bool):
+            return default
+        result = cast(value)
+    except (TypeError, ValueError, OverflowError):
         return default
+    return result

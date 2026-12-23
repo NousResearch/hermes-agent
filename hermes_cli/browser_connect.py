@@ -555,6 +555,11 @@ def list_real_profile_candidates(system: str | None = None) -> dict:
             error = (
                 "Your default browser is a pre-release Chromium channel (Beta / Dev / Canary), "
                 "which real-profile browsing does not support. Pick a stable browser below.")
+        elif chromium_executable(resolved, system) is None:  # uninstalled, but still the system default
+            error = (
+                f"Your default browser, {browser_label(resolved)}, is not installed on this machine. Install it, or "
+                "pick a different browser.")
+            resolved = None
     browsers = []
     for b in _BROWSERS:
         data_dir = real_profile_data_dir(b.key, system)

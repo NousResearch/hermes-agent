@@ -685,6 +685,14 @@ class TestRunningBrowserFollowsTheChoice:
         cdp_url, err = env.rp.real_profile_cdp()
         assert cdp_url is None and "real_profile_pin is set to" not in err
 
+    def test_an_uninstalled_default_browser_is_never_named(self, env, bc, monkeypatch):
+        env.choose()
+        monkeypatch.setattr(bc, "chromium_executable", lambda browser, system=None: None)
+        info = bc.list_real_profile_candidates(system="Linux")
+        assert info["resolved_browser"] is None and info["resolved_profile"] is None
+        assert "is not installed" in info["error"]
+        assert env.rp.real_profile_cdp()[0] is None
+
     def test_the_browser_standing_in_for_a_refused_profile_is_a_fresh_one(self, env, monkeypatch):
         """``browser.user_data_dir`` may be signed in as somebody."""
         from browser import session

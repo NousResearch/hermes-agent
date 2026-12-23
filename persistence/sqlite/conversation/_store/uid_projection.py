@@ -425,3 +425,10 @@ SUPERSEDED_ORIGINAL_SQL = (
     "(m.active = 0 AND m.compacted = 0 AND m.message_uid IS NOT NULL AND EXISTS ("
     "SELECT 1 FROM messages twin WHERE twin.session_id = m.session_id AND twin.message_uid = m.message_uid "
     "AND twin.id <> m.id AND (twin.active = 1 OR twin.compacted = 1) AND twin.content IS NOT m.content))")
+
+# A later surviving copy proves that this id was retired by compaction, not undo.
+# Unlike original-text search, scrolling must also preserve unchanged copies.
+RECALL_VISIBLE_SQL = (
+    "(m.active = 1 OR m.compacted = 1 OR (m.message_uid IS NOT NULL AND EXISTS ("
+    "SELECT 1 FROM messages twin WHERE twin.session_id = m.session_id AND twin.message_uid = m.message_uid "
+    "AND twin.id > m.id AND (twin.active = 1 OR twin.compacted = 1))))")

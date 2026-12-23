@@ -104,6 +104,29 @@ def test_rewound_turn_not_in_recall(db, persistence, mode):
     assert "Choose cyan" in raw and json.loads(raw)["success"]
 
 
+def test_recall_keeps_original_ids_across_carried_tail(db, persistence):
+    from agent.context_compressor import _rewritten
+    from persistence.conversation.messages import ConversationRequest
+
+    sid = "carry"
+    seed_session(db, sid, "cli", title="Deployment notebook")
+    seed_session(db, "foreign", "cli")
+    first = seed_messages(db, sid, {"role": "user", "content": "launch checklist"})[0]
+    gap = seed_messages(db, "foreign", {"role": "user", "content": "other"})[0]
+    original, unchanged = seed_messages(db, sid, {"role": "tool", "tool_name": "terminal", "content": "original log"},
+                                        {"role": "assistant", "content": "original reply"})
+    live = [m.as_openai_message() for m in db.messages.read_conversation(sid, ConversationRequest(include_row_ids=True))]
+    db.messages.compact(sid, [NewMessage.from_live(m) for m in [
+        {"role": "user", "content": "[CONTEXT COMPACTION] summary"}, _rewritten(live[1], "stub"), live[2]]],
+        carried_tail_count=2)
+    for requested, expected in ((unchanged, unchanged), (gap, original), (first, first)):
+        out = json.loads(session_search(session_id=sid, around_message_id=requested, window=2, persistence=persistence))
+        assert out["around_message_id"] == expected
+        assert [m["id"] for m in out["messages"]][:3] == [first, original, unchanged]
+    view = persistence.messages.read_anchored_view(sid, first, window=0, bookend=5, keep_roles=None, exclude_rewound=True)
+    assert [m.id for m in view.bookend_end][:2] == [original, unchanged]
+
+
 def _seed_modpack_sessions(db):
     """Create three sessions about a modpack so FTS5 has hits to dedupe."""
     now = int(time.time())

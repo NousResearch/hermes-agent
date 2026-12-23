@@ -4,7 +4,6 @@ import asyncio
 import contextvars
 import json
 import os
-import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -32,13 +31,15 @@ from plugins.config_backends import remote
 from plugins.config_backends.remote import credentials as remote_credentials
 from tests.hermes_cli.plugin_host_support import _home_with_plugins
 from tests.plugins.config_backends.stub_plane import StubPlane, remote_env
+from tests.waiting import wait_until
 from tools.calls import handle_function_call
 
 # One entry runs `[method path, args, kwargs]` steps, so the tool and the command try exactly the same calls.
 _KIT = """
-import contextvars, json, os, pathlib, threading, time
+import contextvars, json, os, pathlib, threading
 from hermes_sdk import CommandContext, Plugin, ToolCall
 from hermes_sdk.providers import BrowserProvider, DelegationProvider, TranscriptionProvider, TTSProvider, WebSearchProvider
+from tests.waiting import wait_until
 
 class Voice(TTSProvider):
     name = "voice-kit"
@@ -134,8 +135,8 @@ def kit_tool(ctx: ToolCall, steps: str, how: str = "direct"):
         return run(ctx.services, steps)
     out = pathlib.Path(how)
     def work():
-        while out.suffix == ".late" and not out.with_suffix(".go").exists():
-            time.sleep(0.02)
+        if out.suffix == ".late":
+            wait_until(out.with_suffix(".go").exists, timeout=30, what="the tool call to return")
         answers = json.dumps(run(ctx.services, steps))
         out.with_suffix(".tmp").write_text(answers)
         out.with_suffix(".tmp").replace(out)
@@ -652,9 +653,7 @@ def test_a_hosted_thread_or_late_callback_cannot_select(kit, tmp_path: Path, how
     before, out = _stored(home), tmp_path / f"answers.{how}"
     handle_function_call("kit_tool", {"steps": json.dumps(steps + rest), "how": str(out)})
     out.with_suffix(".go").touch()  # the tool has returned; only now does the late one call back
-    deadline = time.monotonic() + 30
-    while not out.exists() and time.monotonic() < deadline:
-        time.sleep(0.02)
+    wait_until(out.exists, timeout=30, what=f"the {how} callback's answers")
     assert json.loads(out.read_text())[1:] == ["PermissionError"] * len(steps) + [None, None]
     stored = _stored(home)
     assert stored["tts"].pop("voice-kit") == {"model": "t1", "speed": 3}
@@ -665,8 +664,9 @@ def test_a_hosted_thread_or_late_callback_cannot_select(kit, tmp_path: Path, how
 
 
 _PICKER = """
-import asyncio, pathlib, sys
+import pathlib, sys
 from hermes_sdk.providers import TTSProvider
+from tests.waiting import async_wait_until
 
 class Voice(TTSProvider):
     name = "picker"
@@ -687,8 +687,7 @@ def register(ctx):
     async def soon():
         return pick()
     async def late():
-        while not (root / "go").exists():
-            await asyncio.sleep(0.02)
+        await async_wait_until((root / "go").exists, timeout=30, what="the command to return")
         (root / "tmp").write_text(pick())
         (root / "tmp").replace(root / "answer")
     def command(args):
@@ -738,9 +737,7 @@ def test_a_users_action_on_a_fresh_thread_may_select(tmp_path: Path, monkeypatch
         _edit_config(home, lambda config: config.update(tts={"provider": "edge"}))
         assert contextvars.Context().run(command, "late") == "scheduled"
         (root / "go").touch()
-        deadline = time.monotonic() + 30
-        while not (root / "answer").exists() and time.monotonic() < deadline:
-            time.sleep(0.02)
+        wait_until((root / "answer").exists, timeout=30, what="the late task's answer")
         assert (root / "answer").read_text() == "refused"
         assert _stored(home)["tts"]["provider"] == "edge"
     finally:

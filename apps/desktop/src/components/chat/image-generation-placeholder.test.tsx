@@ -161,7 +161,11 @@ describe('DiffusionCanvas scheduling', () => {
     const { DiffusionCanvas: Placeholder } = await import('./image-generation-placeholder')
 
     render([1, 2, 3, 4].map(n => <Placeholder key={n} />))
-    const resize = () => deliver(observed.map(target => ({ target }) as ResizeObserverEntry), {} as ResizeObserver)
+    const resize = () =>
+      deliver(
+        observed.map(target => ({ target }) as ResizeObserverEntry),
+        {} as ResizeObserver
+      )
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
 
     // First delivery: the size the mount already drew.
@@ -172,7 +176,10 @@ describe('DiffusionCanvas scheduling', () => {
     expect(canvases.map(canvas => painted.has(canvas))).toEqual([true, true, true, true])
 
     // A real size change refits every canvas and still leaves it drawn.
-    vi.spyOn(HTMLCanvasElement.prototype, 'getBoundingClientRect').mockReturnValue({ height: 300, width: 300 } as DOMRect)
+    vi.spyOn(HTMLCanvasElement.prototype, 'getBoundingClientRect').mockReturnValue({
+      height: 300,
+      width: 300
+    } as DOMRect)
     resize()
     vi.runAllTimers()
     expect(canvases.every(canvas => canvas.width >= 300)).toBe(true)

@@ -33,9 +33,13 @@ export const IMAGE_EXTENSION_BY_MIME: Record<string, string> = Object.fromEntrie
 )
 
 function normalizedExtension(value: string): string {
-  const clean = String(value || '').trim().toLowerCase()
+  const clean = String(value || '')
+    .trim()
+    .toLowerCase()
 
-  if (!clean) {return ''}
+  if (!clean) {
+    return ''
+  }
 
   return clean.startsWith('.') ? clean : `.${clean}`
 }
@@ -115,7 +119,9 @@ function stageResponse(text: string): StageResponse {
 }
 
 function uploadFailure(status: number, detail: unknown): string {
-  if (typeof detail === 'string' && detail) {return detail}
+  if (typeof detail === 'string' && detail) {
+    return detail
+  }
 
   return status === 413
     ? 'File upload failed (413): the file is larger than the server or a proxy in front of it accepts'
@@ -294,7 +300,13 @@ export function createBrowserUploadsBridge({
   previewUrls
 }: BrowserUploadsOptions): Pick<
   Window['hermesDesktop'],
-  'getStagedFileDisplayName' | 'getStagedFileForAttach' | 'getStagedMediaMime' | 'saveImageBuffer' | 'savePastedText' | 'selectPaths' | 'stageFileForAttach'
+  | 'getStagedFileDisplayName'
+  | 'getStagedFileForAttach'
+  | 'getStagedMediaMime'
+  | 'saveImageBuffer'
+  | 'savePastedText'
+  | 'selectPaths'
+  | 'stageFileForAttach'
 > {
   const displayNames = new Map<string, string>()
   const stagedUploads = new Map<string, HermesStagedUpload>()
@@ -331,7 +343,9 @@ export function createBrowserUploadsBridge({
     const imageMime = IMAGE_MIME_BY_EXTENSION[extension]
 
     if (UNSENDABLE_IMAGE_EXTENSIONS.has(extension)) {
-      throw new Error("SVG and ICO images can't be attached in the browser. Attach a PNG, JPEG, GIF, WebP or BMP instead.")
+      throw new Error(
+        "SVG and ICO images can't be attached in the browser. Attach a PNG, JPEG, GIF, WebP or BMP instead."
+      )
     }
 
     // /api/chat/image-upload stores images up to 25 MiB, but the send reads the staged image back
@@ -368,7 +382,9 @@ export function createBrowserUploadsBridge({
     const url = URL.createObjectURL(blob)
     objectUrls.add(url)
 
-    if (isHtml) { previewUrls.add(url) }
+    if (isHtml) {
+      previewUrls.add(url)
+    }
 
     return url
   }
@@ -380,7 +396,9 @@ export function createBrowserUploadsBridge({
     saveImageBuffer: saveBuffer,
     savePastedText: (text: string) => stageFileForAttach(new File([text], 'pasted.txt', { type: 'text/plain' })),
     selectPaths: async options => {
-      if (options?.directories) {return []}
+      if (options?.directories) {
+        return []
+      }
 
       const { bootstrap, profile } = currentTarget()
 

@@ -19,7 +19,9 @@ export const PROVIDER_PREVIEW_KEY = 'skill-provider-preview'
 /** One source's page of a search, tagged with the source that answered. */
 type SourcePage = ProviderSearchPage & { source: string }
 /** The pages one source has shown for one query, in order. Each source pages on its own. */
-interface SourcePages { pages: SourcePage[] }
+interface SourcePages {
+  pages: SourcePage[]
+}
 
 /**
  * The `/hub/updates` check. Upstream check fetches every hub skill's source: cache it for a
@@ -29,8 +31,15 @@ interface SourcePages { pages: SourcePage[] }
  * becoming ready re-checks its installs instead of reading a stale answer as current.
  * Profiles without managed installs keep the stock mount-time check.
  */
-export function useProviderUpdates(profile: ProfileScope, flags: { hasHubSkills: boolean; hasManagedSkills: boolean; bootstrapPending: boolean }, sources: CatalogSource[], inventory: Record<string, string> = {}) {
-  const checkSources = flags.hasManagedSkills ? sources.filter(source => source.state === 'ready').map(source => source.id) : []
+export function useProviderUpdates(
+  profile: ProfileScope,
+  flags: { hasHubSkills: boolean; hasManagedSkills: boolean; bootstrapPending: boolean },
+  sources: CatalogSource[],
+  inventory: Record<string, string> = {}
+) {
+  const checkSources = flags.hasManagedSkills
+    ? sources.filter(source => source.state === 'ready').map(source => source.id)
+    : []
   const scope = profileScopeKey(profile)
   const checkKey = checkSources.join('\n')
 
@@ -38,7 +47,9 @@ export function useProviderUpdates(profile: ProfileScope, flags: { hasHubSkills:
   // for another set belongs to an earlier source lifecycle: A → AB → A must ask again rather
   // than read A's first answer after AB reported something newer. Only the current key stays.
   useEffect(() => {
-    if (!flags.bootstrapPending) { retireUpdateChecks(scope, checkKey ? checkKey.split('\n') : []) }
+    if (!flags.bootstrapPending) {
+      retireUpdateChecks(scope, checkKey ? checkKey.split('\n') : [])
+    }
   }, [scope, checkKey, flags.bootstrapPending])
 
   const check = useQuery({
@@ -47,12 +58,14 @@ export function useProviderUpdates(profile: ProfileScope, flags: { hasHubSkills:
     // names neither version nor revision cannot be read against a later install.
     queryFn: async (): Promise<CheckedUpdates> => {
       const asked = inventory
-      return { ...await getSkillHubUpdates(profile), inventory: asked }
+      return { ...(await getSkillHubUpdates(profile)), inventory: asked }
     },
-    enabled: flags.hasManagedSkills ? !flags.bootstrapPending && (flags.hasHubSkills || checkSources.length > 0) : flags.hasHubSkills,
+    enabled: flags.hasManagedSkills
+      ? !flags.bootstrapPending && (flags.hasHubSkills || checkSources.length > 0)
+      : flags.hasHubSkills,
     // An answer naming a checked source whose check failed leaves that source's installs without
     // a verdict: it is shown with a retry and not kept for the stale time, so the next mount re-asks.
-    staleTime: query => checkFailures(query.state.data, checkSources).length ? 0 : 15 * 60_000,
+    staleTime: query => (checkFailures(query.state.data, checkSources).length ? 0 : 15 * 60_000),
     retry: false
   })
 
@@ -70,7 +83,10 @@ export function retireUpdateChecks(scope: string, current: string[]) {
     predicate: query => {
       const checked = query.queryKey[3]
 
-      return Array.isArray(checked) && (checked.length !== current.length || checked.some((id, index) => id !== current[index]))
+      return (
+        Array.isArray(checked) &&
+        (checked.length !== current.length || checked.some((id, index) => id !== current[index]))
+      )
     }
   })
 }
@@ -102,24 +118,52 @@ export function retireSourceCaches(scope: string, live: string[]) {
 // once per set of them so the installed feed, keyed by these entries' identities, is not rebuilt
 // on every render.
 const providerEntries = memoArgs((...sources: (SourcePages | undefined)[]) =>
-  parseCatalog('skills', sources.flatMap(data => data?.pages ?? []).flatMap(page => page.results).map(row => ({
-    ...row, author: row.provider?.author, version: row.provider?.version, installIdentifier: row.identifier
-  })))
+  parseCatalog(
+    'skills',
+    sources
+      .flatMap(data => data?.pages ?? [])
+      .flatMap(page => page.results)
+      .map(row => ({
+        ...row,
+        author: row.provider?.author,
+        version: row.provider?.version,
+        installIdentifier: row.identifier
+      }))
+  )
 )
 
-const providerKey = (scope: string, source: string, query: string) => [PROVIDER_CATALOG_KEY, scope, source, query] as const
+const providerKey = (scope: string, source: string, query: string) =>
+  [PROVIDER_CATALOG_KEY, scope, source, query] as const
 
 /** One source page. A failure is that source's notice, never the other sources' loss. */
-async function sourcePage(profile: ProfileScope, source: string, query: string, cursor: string | null, signal?: AbortSignal): Promise<SourcePage> {
-  try { return { source, ...await searchProvider(profile, source, query, cursor, signal) } }
-  catch (error) { return { source, results: [], next_cursor: null, provider_errors: [{ source, code: 'provider_unavailable', message: String(error instanceof Error ? error.message : error) }] } }
+async function sourcePage(
+  profile: ProfileScope,
+  source: string,
+  query: string,
+  cursor: string | null,
+  signal?: AbortSignal
+): Promise<SourcePage> {
+  try {
+    return { source, ...(await searchProvider(profile, source, query, cursor, signal)) }
+  } catch (error) {
+    return {
+      source,
+      results: [],
+      next_cursor: null,
+      provider_errors: [
+        { source, code: 'provider_unavailable', message: String(error instanceof Error ? error.message : error) }
+      ]
+    }
+  }
 }
 
 /** The cursor a source's latest page left, unless an earlier page already followed it; `null` ends that source. */
 function nextCursor(pages: SourcePage[] | undefined): string | null {
   const latest = pages?.[pages.length - 1]
 
-  return latest?.next_cursor && !pages!.slice(0, -1).some(page => page.next_cursor === latest.next_cursor) ? latest.next_cursor : null
+  return latest?.next_cursor && !pages!.slice(0, -1).some(page => page.next_cursor === latest.next_cursor)
+    ? latest.next_cursor
+    : null
 }
 
 /**
@@ -142,7 +186,10 @@ export function useProviderCatalog(sources: CatalogSource[], profile: ProfileSco
     queries: ready.map(source => ({
       queryKey: providerKey(scope, source.id, query),
       queryFn: async ({ signal }: { signal?: AbortSignal }): Promise<SourcePages> => {
-        const depth = Math.max(1, queryClient.getQueryData<SourcePages>(providerKey(scope, source.id, query))?.pages.length ?? 1)
+        const depth = Math.max(
+          1,
+          queryClient.getQueryData<SourcePages>(providerKey(scope, source.id, query))?.pages.length ?? 1
+        )
         const pages: SourcePage[] = [await sourcePage(profile, source.id, query, null, signal)]
 
         for (let cursor = nextCursor(pages); cursor && pages.length < depth; cursor = nextCursor(pages)) {
@@ -173,12 +220,24 @@ export function useProviderCatalog(sources: CatalogSource[], profile: ProfileSco
       const before = queryClient.getQueryData<SourcePages>(key)
       const cursor = nextCursor(before?.pages)
 
-      if (!before || !cursor || loadingMore.has(id)) { continue }
+      if (!before || !cursor || loadingMore.has(id)) {
+        continue
+      }
 
       setLoadingMore(current => new Set(current).add(id))
-      void sourcePage(profile, id, query, cursor).then(page => {
-        if (queryClient.getQueryData(key) === before) { queryClient.setQueryData<SourcePages>(key, { pages: [...before.pages, page] }) }
-      }).finally(() => setLoadingMore(current => { const next = new Set(current); next.delete(id); return next }))
+      void sourcePage(profile, id, query, cursor)
+        .then(page => {
+          if (queryClient.getQueryData(key) === before) {
+            queryClient.setQueryData<SourcePages>(key, { pages: [...before.pages, page] })
+          }
+        })
+        .finally(() =>
+          setLoadingMore(current => {
+            const next = new Set(current)
+            next.delete(id)
+            return next
+          })
+        )
     }
   }
 

@@ -1239,7 +1239,14 @@ describe('useVoiceConversation parks a take captured when the call ends (#166440
     act(() => {
       ending = hook.result.current.end()
     })
-    resolveBarge('interruption words')
+    // Resolve on a macrotask tick, after End's synchronous teardown path has
+    // had its chance to run: if End stopped awaiting the in-flight barge
+    // transcription, teardown clears the conversation first and the late
+    // transcript is fenced out instead of parked — this test then fails.
+    await act(async () => {
+      await new Promise(resolve => setTimeout(resolve, 25))
+      resolveBarge('interruption words')
+    })
     await act(async () => {
       await ending
     })

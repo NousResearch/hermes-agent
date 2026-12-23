@@ -1,9 +1,9 @@
 name: agentmemory
 title: AgentMemory
 repo: https://github.com/rohitg00/agentmemory
-sha: d82d75da76a93c84a9be7044c8b8a4b18aa5168a
+sha: 43a6748da1d8237b271fe6263e18e6311bc77198
 subdir: integrations/hermes
-version: "0.9.36"
+version: "0.9.39"
 description: >-
   Persistent memory provider with automatic recall, conversation capture, and native
   memory_save, memory_recall, and memory_search tools. Memory is scoped to the active
@@ -19,8 +19,8 @@ description: >-
 maintainer: rohitg00
 tier: community
 category: memory
-docs_url: https://github.com/rohitg00/agentmemory/blob/d82d75da76a93c84a9be7044c8b8a4b18aa5168a/integrations/hermes/README.md
-image: https://raw.githubusercontent.com/rohitg00/agentmemory/d82d75da76a93c84a9be7044c8b8a4b18aa5168a/assets/banner.png
+docs_url: https://github.com/rohitg00/agentmemory/blob/43a6748da1d8237b271fe6263e18e6311bc77198/integrations/hermes/README.md
+image: https://raw.githubusercontent.com/rohitg00/agentmemory/43a6748da1d8237b271fe6263e18e6311bc77198/assets/banner.png
 platforms:
   - linux
   - macos

@@ -956,12 +956,12 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
 
     def register_sdk_platform(
         self, name: str, label: str, *, available: Callable[[], bool],
-        create: Callable[[PlatformSettings], PlatformAdapter], required_env: Sequence[str] | None = None,
+        create: Callable[[PlatformSettings], PlatformAdapter], required_env: Sequence[str] = (),
         **declared: Any,
     ) -> PluginRegistration | None:
         """``create`` builds one transport per gateway adapter; in the host it returns a hosted proxy.
-        ``required_env`` defaults to the manifest's ``requires_env``. ``declared`` is the rest of the
-        declaration (``hermes_cli.plugin_sdk.platform_entry``)."""
+        ``required_env`` names must be in the manifest. ``declared`` is the rest of the declaration
+        (``hermes_cli.plugin_sdk.platform_entry``)."""
         from hermes_cli.plugin_sdk.platform_entry import platform_entry, required_env_names
 
         factory, fields = platform_entry(name, label, create, **declared)

@@ -7,13 +7,15 @@ import json
 import os
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
 import hermes_yaml as yaml
+from cron import scheduler_delivery
 from agent.delegation_context import delegated_child_context
 from agent.secret_scope import set_multiplex_active
-from gateway import session_context
+from gateway import delivery_ledger, session_context
 from gateway.config import GatewayConfig, Platform, PlatformConfig, platform_binds_port
 from gateway.outbound.send import _send_live_adapter_media, _send_to_platform
 from gateway.outbound.targets import _parse_target_ref, resolve_send_target
@@ -22,9 +24,11 @@ from gateway.platform_registry import platform_registry
 from gateway.platforms._shared import NONE, delivery_state, get_scoped_secret
 from gateway.platforms.base import BasePlatformAdapter, SendResult, get_audio_cache_dir
 from gateway.platforms.plugin import PluginAdapter, send_result
+from gateway.platforms.event import MessageEvent
 from gateway.platforms.plugin_send import StandaloneSender
-from gateway.run import _profile_runtime_scope
+from gateway.run import GatewayRunner, _profile_runtime_scope
 from gateway.run_turn_final_reconcile import edit_preview_to_final
+from gateway.session import SessionSource
 from gateway.stream_consumer import GatewayStreamConsumer, StreamConsumerConfig
 from hermes_cli import plugins
 from hermes_cli.gateway_migrate import platform_serves_profile_prefix
@@ -32,6 +36,7 @@ from hermes_cli.web_routers.messaging import _env_value_rules, _validate_messagi
 from hermes_constants import get_hermes_home
 from hermes_sdk.platform import Platform as Declaration
 from hermes_sdk.platform import PlatformDashboard, SendPolicy
+from persistence_assembly import profile_scope
 from tests.hermes_cli.plugin_host_support import _home_with_plugins
 
 _FERRY = """
@@ -103,6 +108,8 @@ async def deliver(services, message):
         raise RuntimeError("POST https://api.invalid/?access_token=hunter2secret failed")
     if message.text == "refuse":
         return Receipt(False, error="https://api.invalid/?access_token=hunter2secret", never_sent=True, permanent=True)
+    if message.text == "offline":
+        return Receipt(False, error="no route", never_sent=True)
     return Receipt(True, message_id=json.dumps([
         "standalone", media and [os.path.basename(media.source), os.path.exists(media.source)],
         message.origin, message.origin_session_id, message.delegated]))
@@ -191,7 +198,7 @@ async def _log(adapter: PluginAdapter) -> list[dict]:
 
 def test_the_declaration_reaches_setup_dashboard_and_routing(ferry):
     entry = platform_registry.get("ferry")
-    assert entry.required_env == ["FERRY_TOKEN", "FERRY_ACCOUNT"]  # the manifest's own list
+    assert entry.required_env == []  # the manifest's names may belong to the plugin's tools
     assert platform_registry.get("editor").required_env == ["FERRY_ROOM"]
     assert (entry.dashboard_label, entry.dashboard_description, entry.docs_url, entry.dashboard_env_vars) == (
         "Ferry card", "Chat by ferry", "https://ferry.invalid", ("FERRY_TOKEN", "FERRY_ROOM"))
@@ -311,6 +318,41 @@ def test_callbacks_from_a_foreign_context_read_the_owning_profile(ferry, tmp_pat
     assert routed == [owned, launched, owned, launched]
 
 
+def test_authorized_asks_as_the_profile_that_owns_the_connection(ferry, tmp_path, monkeypatch):
+    monkeypatch.setenv("FERRY_USERS", "launch-user")
+    work = tmp_path / "work"
+    work.mkdir()
+    (work / ".env").write_text("FERRY_USERS=work-user\n")
+
+    def connecting() -> PluginAdapter:
+        adapter = _adapter()
+        adapter.set_authorization_check(lambda user, *_args, **_facts: user == get_scoped_secret("FERRY_USERS"))
+        return adapter
+
+    async def allowed(adapter: PluginAdapter) -> list[str]:
+        assert adapter._callbacks is not None
+        authorized = adapter._callbacks[3]
+        return [user for user in ("launch-user", "work-user") if await authorized(user)]
+
+    async def exercise() -> None:
+        loop = asyncio.get_running_loop()
+        monkeypatch.setattr("gateway.run._gateway_runner_ref", lambda: SimpleNamespace(_gateway_loop=loop))
+        secondary, launch = connecting(), connecting()
+        assert await launch.connect()
+        with _profile_runtime_scope(work, hydrate_secrets=False):
+            assert await secondary.connect()
+            assert (await allowed(launch), await allowed(secondary)) == (["launch-user"], ["work-user"])
+        assert (await allowed(launch), await allowed(secondary)) == (["launch-user"], ["work-user"])
+        await launch.disconnect()
+        assert await allowed(launch) == []
+
+    set_multiplex_active(True)
+    try:
+        asyncio.run(exercise())
+    finally:
+        set_multiplex_active(False)
+
+
 def test_a_permanent_refusal_is_sent_once(ferry):
     async def exercise() -> None:
         result = await ferry._send_with_retry("blocked", "hello", max_retries=2, base_delay=0)
@@ -352,6 +394,220 @@ def test_a_partial_send_resumes_with_the_plugins_token(ferry):
         assert failed.raw_response["delivered_prefix"] == "one "
 
     asyncio.run(exercise())
+
+
+class _Scripted:
+    """A transport that answers ``send`` and each ``resume`` from a list, raising what is an exception."""
+
+    def __init__(self, *replies: Any) -> None:
+        self.replies, self.calls = list(replies), list[str]()
+
+    def _reply(self, call: str) -> Receipt | None:
+        self.calls.append(call)
+        reply = self.replies.pop(0)
+        if isinstance(reply, Exception):
+            raise reply
+        return reply
+
+    async def connect(self, dispatch, *, report_failure, is_reconnect):
+        return True
+
+    async def disconnect(self):
+        pass
+
+    async def get_chat_info(self, chat_id):
+        raise NotImplementedError
+
+    async def send(self, message):
+        return self._reply(message.text)
+
+    async def resume(self, chat_id, token, *, reply_to):
+        return self._reply(token)
+
+
+@pytest.fixture
+def no_jitter(monkeypatch):
+    monkeypatch.setattr("gateway.platforms.base.random.uniform", lambda low, high: 0.0)
+
+
+def _scripted(*replies: Any) -> tuple[_Scripted, PluginAdapter]:
+    transport = _Scripted(*replies)
+    adapter = AdapterFactory("telegram", lambda config: transport)(PlatformConfig(enabled=True))
+    assert isinstance(adapter, PluginAdapter)
+    return transport, adapter
+
+
+@pytest.mark.parametrize("first, second, prefix, ids", [
+    ({"delivered_ids": ("m1",), "delivered_text": "one "}, {"delivered_ids": ("m2",), "delivered_text": "two "},
+     "one two ", ["m1", "m2"]),
+    ({"message_id": "m1", "delivered_text": "one "}, {"message_id": "m2", "delivered_text": "two "},
+     "one two ", ["m1", "m2"]),
+    ({"message_id": "m1", "delivered_text": "one "}, {}, "one ", ["m1"]),
+    # Once a part of unknown text is on screen, nobody can say where to continue.
+    ({"delivered_ids": ("m1",)}, {"delivered_ids": ("m2",), "delivered_text": "two "}, None, ["m1", "m2"]),
+    ({"delivered_ids": ("m1",), "delivered_text": "one "}, {"delivered_ids": ("m2",)}, None, ["m1", "m2"]),
+    ({"message_id": "m1", "delivered_text": "one "}, {"message_id": "m2"}, None, ["m1", "m2"]),
+])
+def test_every_partial_attempt_adds_to_what_the_chat_shows(no_jitter, first, second, prefix, ids):
+    transport, adapter = _scripted(Receipt(False, error="lost", retry_after=0.0, resume_token="t1", **first),
+                                   Receipt(False, error="lost", retry_after=0.0, resume_token="t2", **second))
+    result = asyncio.run(adapter._send_with_retry("c", "one two three", max_retries=1))
+    assert transport.calls == ["one two three", "t1"] and not result.success
+    assert result.raw_response["delivered_message_ids"] == ids and result.message_id == ids[-1]
+    assert result.raw_response.get("delivered_prefix") == prefix
+    assert result.raw_response["delivery_uncertain"] is (prefix is None)
+
+
+@pytest.fixture
+def ledgered(tmp_path, monkeypatch):
+    """Send one final reply through the delivery ledger; returns the result, the platforms a redelivery timer was
+    armed for and the runner that would redeliver."""
+    monkeypatch.setattr(delivery_ledger, "_scope", lambda: profile_scope(home=tmp_path))
+    monkeypatch.setattr(delivery_ledger, "ledger_enabled", lambda config=None: True)
+
+    async def send(adapter: PluginAdapter) -> tuple[SendResult, list, GatewayRunner]:
+        armed: list = []
+        runner = object.__new__(GatewayRunner)
+        runner.adapters = {adapter.platform: adapter}
+        runner._schedule_flood_redelivery = lambda platform, *, profile=None: armed.append(platform)
+        adapter.gateway_runner = runner
+        event = MessageEvent(text="q", message_id="q1",
+                             source=SessionSource(platform=adapter.platform, chat_id="c", chat_type="dm"))
+        result, _ = await adapter.send_final_ledgered(event, "s1", "one two three", {}, reply_to=None)
+        return result, armed, runner
+
+    return send
+
+
+@pytest.mark.parametrize("broken", [ConnectionError("socket lost"), ValueError("bad token"), "not a receipt"])
+def test_a_resume_that_breaks_leaves_the_partial_reply_to_the_ledger(no_jitter, ledgered, broken):
+    transport, adapter = _scripted(
+        Receipt(False, error="lost", retry_after=0.0, delivered_ids=("m1",), delivered_text="one ", resume_token="t1"),
+        Receipt(False, error="lost", retry_after=0.0, delivered_ids=("m2",), delivered_text="two ", resume_token="t2"),
+        broken)
+    result, armed, _runner = asyncio.run(ledgered(adapter))
+    assert transport.calls == ["one two three", "t1", "t2"]
+    assert not result.success and result.raw_response["delivered_prefix"] == "one two "
+    assert result.raw_response["delivered_message_ids"] == ["m1", "m2"]
+    assert armed == [adapter.platform]
+    assert [row["platform"] for row in delivery_ledger.pending_retries()] == ["telegram"]
+
+
+def test_a_cancelled_resume_stays_cancelled(no_jitter):
+    transport, adapter = _scripted(Receipt(False, delivered_ids=("m1",), resume_token="t1", retry_after=0.0))
+
+    async def cancelled(chat_id, token, *, reply_to):
+        raise asyncio.CancelledError
+
+    transport.resume = cancelled
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(adapter._send_with_retry("c", "one two"))
+
+
+@pytest.mark.parametrize("fields", [
+    {}, {"delivered_ids": ("m1",), "delivered_text": "one "}, {"never_sent": True}])
+def test_no_ledger_sweep_repeats_a_permanent_refusal(ledgered, monkeypatch, fields):
+    """The error text reads like something to retry; only the receipt's own verdict says otherwise."""
+    transport, adapter = _scripted(Receipt(False, error="account suspended (rate limit)", permanent=True, **fields))
+    result, armed, _runner = asyncio.run(ledgered(adapter))
+    assert not result.success and transport.calls == ["one two three"]
+    assert armed == [] and delivery_ledger.pending_retries() == []
+    later = delivery_ledger.time.time() + 3600
+    assert delivery_ledger.sweep_failed_for_runtime("telegram", later) == []
+    monkeypatch.setattr(delivery_ledger, "_owner_alive", lambda *_: False)  # the next boot
+    assert delivery_ledger.sweep_recoverable(later) == [] and delivery_ledger.pending_resume_sessions() == set()
+
+
+def test_a_redelivery_refused_for_good_is_the_last_one(ledgered):
+    transport, adapter = _scripted(Receipt(False, error="lost", never_sent=True, uncertain=True),
+                                   Receipt(False, error="account suspended", permanent=True))
+
+    async def exercise() -> None:
+        _result, armed, runner = await ledgered(adapter)
+        assert armed == [adapter.platform]
+        claimed = delivery_ledger.sweep_failed_for_runtime("telegram", delivery_ledger.time.time() + 3600)
+        assert len(claimed) == 1 and await runner._redeliver_claimed_obligations(claimed) == 0
+        assert len(transport.calls) == 2 and armed == [adapter.platform]
+
+    asyncio.run(exercise())
+    assert delivery_ledger.pending_retries() == []
+
+
+@pytest.mark.parametrize("permanent", [True, False])
+@pytest.mark.parametrize("follow_up_queued", [False, True])
+def test_a_streamed_final_refused_for_good_is_not_redelivered(tmp_path, monkeypatch, follow_up_queued, permanent):
+    """Parts of it are on screen, but which text is unknown: only a refusal that may pass is sent once more."""
+    monkeypatch.setattr(delivery_ledger, "_scope", lambda: profile_scope(home=tmp_path))
+    monkeypatch.setattr(delivery_ledger, "ledger_enabled", lambda config=None: True)
+    text = "one two three"
+    transport, adapter = _scripted(Receipt(False, error="part two rejected", delivered_ids=("m1",), permanent=permanent),
+                                   Receipt(True, message_id="again"))
+    armed: list = []
+    runner: Any = object.__new__(GatewayRunner)
+    runner.adapters = {adapter.platform: adapter}
+    runner._schedule_flood_redelivery = lambda platform, *, profile=None: armed.append(platform)
+    runner._delivery_adapter_for = lambda source: adapter
+    runner._voice_realtime_controller_for_event = lambda event: None
+    runner._should_send_voice_reply = lambda *args, **kwargs: False
+    adapter.gateway_runner = runner
+    source = SessionSource(platform=adapter.platform, chat_id="c", chat_type="dm")
+
+    async def exercise() -> None:
+        consumer = GatewayStreamConsumer(adapter, "c", StreamConsumerConfig(cursor=""))
+        consumer.on_delta(text)
+        consumer.finish()
+        await asyncio.wait_for(consumer.run(), timeout=10)
+        if follow_up_queued:
+            assert await runner._deliver_queued_first_response(
+                text, source, adapter, text_already_delivered=True, deliver_media=False, stream_consumer=consumer,
+                session_key="s1", inbound_message_id="q1")
+        else:
+            response: dict[str, Any] = {"final_response": text}
+            turn: Any = SimpleNamespace(stream_consumer_holder=[consumer], source=source, session_key="s1")
+            await runner._run_agent_mark_streamed_delivery(response, turn)
+            assert response["already_sent"] is True
+            event = MessageEvent(text="q", message_id="q1", source=source)
+            assert await runner._hmwa_deliver_turn_response(
+                event, source, SimpleNamespace(session_id="s1"), "s1", 1, response, [], text, "", False) is None
+        assert transport.calls == [text]
+        assert armed == ([] if permanent else [adapter.platform])
+        assert len(delivery_ledger.pending_retries()) == (not permanent)
+        claimed = delivery_ledger.sweep_failed_for_runtime("telegram", delivery_ledger.time.time() + 3600)
+        assert await runner._redeliver_claimed_obligations(claimed) == (not permanent)
+
+    asyncio.run(exercise())
+    assert len(transport.calls) == (1 if permanent else 2)
+
+
+@pytest.mark.parametrize("finalize", [True, False])
+def test_only_a_refused_final_settles_a_streamed_reply(finalize):
+    """A preview refused for good leaves the answer owed; a new segment starts without the old verdict."""
+    refusal = Receipt(False, error="refused", delivered_ids=("m1",), permanent=True)
+    _transport, adapter = _scripted(refusal, Receipt(False, error="lost", uncertain=True))
+
+    async def exercise() -> None:
+        consumer = GatewayStreamConsumer(adapter, "c", StreamConsumerConfig(cursor=""))
+        await consumer._first_send("one", finalize=finalize)
+        assert consumer.delivery_uncertain is (not finalize)
+        consumer._reset_segment_state()
+        await consumer._first_send("two", finalize=True)
+        assert consumer.delivery_uncertain is True
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("text, queued", [("refuse", False), ("offline", True)])
+def test_cron_does_not_queue_a_permanent_refusal_for_the_reconnect(ferry, monkeypatch, text, queued):
+    calls: list[tuple] = []
+    monkeypatch.setattr(scheduler_delivery, "_queue_for_live_reconnect", lambda *args: calls.append(args) or True)
+    target: Any = SimpleNamespace(
+        job={"id": "j1"}, platform=Platform("ferry"), platform_name="ferry", chat_id="c", thread_id=None,
+        transport=None, pconfig=PlatformConfig(enabled=True), where="ferry:c", is_relay=False, notify_delivery=False,
+        force_document=False, live_error="Not connected", live_retryable=True, standalone_in_flight=False,
+        mirror_this_target=False, mirror_text="", origin_user_id=None)
+    errors: list[str] = []
+    reached = scheduler_delivery._deliver_standalone(target, text, [], [], errors)
+    assert errors and (bool(reached), bool(calls)) == (queued, queued)
 
 
 def test_edit_and_delete_are_separate_abilities(ferry):
@@ -527,7 +783,7 @@ def test_standalone_errors_are_redacted_and_a_refusal_is_not_queued(ferry):
     raised, refused = send("raise"), send("refuse")
     for result in (raised, refused):
         assert "api.invalid" in result["error"] and "hunter2secret" not in result["error"]
-    assert delivery_state(refused) == NONE and "retryable" not in refused
+    assert delivery_state(refused) == NONE and "retryable" not in refused and refused["permanent"] is True
 
 
 def test_text_direct_passes_a_connected_adapter(ferry, monkeypatch):

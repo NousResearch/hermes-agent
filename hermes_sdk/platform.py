@@ -322,13 +322,14 @@ class Platform:
     `credential` returns the account the transport signs in with. Hermes keeps only a hash of it
     and refuses to connect a second profile to the same account.
 
-    `required_env` names the variables the platform needs, all declared in `plugin.yaml`; left out, it
-    is the manifest's `requires_env`. Setup asks for them, and Hermes keeps secret ones from the
-    commands an agent runs. `env_enable_credentials` names those that turn the platform on.
-    `env_value_rules` maps a variable to a check and the message the dashboard shows when the check
-    refuses a value. `shared_env_prefixes` lists prefixes of variables that the plugin's tools also
-    use, so cloning a profile keeps them unless the platform is on. `install_hint` tells the user how
-    to install what `available` misses, and `dashboard` fills the platform's dashboard card.
+    `required_env` names the variables the platform needs, all declared in `plugin.yaml`. Setup asks for
+    them, and Hermes keeps secret ones from the commands an agent runs. Hermes does not copy the
+    manifest's `requires_env`, which may also list keys for the plugin's tools.
+    `env_enable_credentials` names those that turn the platform on. `env_value_rules` maps a variable to
+    a check and the message the dashboard shows when the check refuses a value. `shared_env_prefixes`
+    lists prefixes of variables that the plugin's tools also use, so cloning a profile keeps them unless
+    the platform is on. `install_hint` tells the user how to install what `available` misses, and
+    `dashboard` fills the platform's dashboard card.
 
     `config_connected` decides from the settings alone whether the gateway counts the platform as
     connected, even with a saved token. `binds_port` says whether these settings open a port, when only
@@ -385,7 +386,7 @@ class Platform:
         Callable[[Services], bool] | Callable[[Services, "PlatformSettings"], bool] | None
     ) = None
     binds_port: Callable[["PlatformSettings"], bool] | None = None
-    required_env: tuple[str, ...] | None = None
+    required_env: tuple[str, ...] = ()
     env_enable_credentials: tuple[str, ...] = ()
     env_value_rules: Mapping[str, tuple[Callable[[str], bool], str]] = field(
         default_factory=dict, hash=False
@@ -407,7 +408,7 @@ class Platform:
             if (value := getattr(self, name)) and not _ENV_NAME.fullmatch(value):
                 raise ValueError(f"{name} must name an environment variable")
         for name in ("required_env", "env_enable_credentials", "env_value_rules"):
-            _check_env_names(name, getattr(self, name) or ())
+            _check_env_names(name, getattr(self, name))
         if not all(prefix.strip() for prefix in self.shared_env_prefixes):
             raise ValueError("shared_env_prefixes cannot contain an empty prefix")
         if (self.dm_policy_env or self.group_policy_env) and not self.access_policy:

@@ -124,6 +124,7 @@ class StandaloneSender:
                                           never_sent=receipt.never_sent)
                 if receipt.permanent:
                     failure.pop("retryable", None)
+                    failure["permanent"] = True  # nothing was sent, yet nobody may queue it for later either
                 return failure
             message_id = receipt.message_id or (ids[-1] if ids else message_id)  # the newest part, as ``send_result``
         media_delivered = {"media_delivered": True} if payloads else {}

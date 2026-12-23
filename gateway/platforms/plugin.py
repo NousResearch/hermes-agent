@@ -5,6 +5,7 @@ import dataclasses
 import functools
 import hashlib
 import itertools
+import logging
 import re
 import types
 from collections.abc import Awaitable, Callable, Coroutine, Iterable, Mapping
@@ -15,6 +16,7 @@ from typing import TYPE_CHECKING, Any, Literal, Protocol
 from agent.i18n import t
 from approval.clarify_gateway import get_pending
 from gateway.config import Platform, PlatformConfig
+from gateway.dead_targets import refused_for_good
 from gateway.platform_adapter import (
     AdapterFactory, ApprovalCard, Authorized, ButtonPress, ClarifyCard, DeleteTransport, Dispatch, EditTransport,
     Inbound, IntakeAllowed, Media, Outbound, PlatformAdapter, PolicyEnv, ProcessingTransport, Receipt, ReportFailure,
@@ -35,6 +37,8 @@ from hermes_sdk.tools import declaration
 if TYPE_CHECKING:
     from aiohttp import web
     from aiohttp.typedefs import Handler, Middleware
+
+logger = logging.getLogger(__name__)
 
 
 def _is_plain(value: object) -> bool:
@@ -79,8 +83,8 @@ def send_result(receipt: Receipt) -> SendResult:
     them checks before it sends again: ``partial_overflow`` (the retry loop, the delivery router and cron's
     standalone lane), ``delivery_uncertain`` (the stream consumer) and ``ambiguous`` (prompts, media and an
     edit that may have replaced the whole message). ``delivered_prefix`` is the text the chat shows for
-    certain, so the stream consumer sends only what follows it. ``permanent`` and ``resume_token`` are for
-    ``PluginAdapter`` itself."""
+    certain, so the stream consumer sends only what follows it. ``permanent`` tells every one of them, and the
+    delivery ledger, not to send it later. ``resume_token`` is for ``PluginAdapter`` itself."""
     ids = [str(item) for item in receipt.delivered_ids]
     # Core edits ``message_id`` as the newest part of a split message and keeps the others beside it.
     message_id = receipt.message_id or (ids[-1] if ids else None)
@@ -174,7 +178,9 @@ class PluginAdapter(BasePlatformAdapter):
 
         async def authorized(user_id: str, chat_type: str = "dm", chat_id: str | None = None) -> bool:
             await authorization_ready(self)
-            return self._connection is connection and self._is_sender_authorized(user_id, chat_type, chat_id) is True
+            with owner_scope():
+                return (self._connection is connection
+                        and self._is_sender_authorized(user_id, chat_type, chat_id) is True)
 
         async def intake_allowed(user_id: str, chat_type: str = "dm", chat_id: str | None = None) -> bool:
             with owner_scope():
@@ -253,7 +259,7 @@ class PluginAdapter(BasePlatformAdapter):
     def _send_retry_is_final(self, result: SendResult) -> bool:
         """A send that may be visible is never repeated, whatever its error text looks like, and neither is one
         the platform refused for good."""
-        if isinstance(result.raw_response, dict) and result.raw_response.get("permanent"):
+        if refused_for_good(result):
             return True
         return (self._is_partial_delivery(result) and not self._can_resume(result)) or super()._send_retry_is_final(result)
 
@@ -396,16 +402,24 @@ class ResumeAdapter(PluginAdapter):
         if not self._can_resume(result):
             return None
         raw = result.raw_response
-        receipt = restore(await self.resumer.resume(chat_id, raw["resume_token"], reply_to=reply_to), Receipt | None)
+        try:
+            receipt = restore(await self.resumer.resume(chat_id, raw["resume_token"], reply_to=reply_to),
+                              Receipt | None)
+            if receipt is not None and not isinstance(receipt, Receipt):
+                raise TypeError("resume must return a Receipt or None")
+        except Exception:  # health: allow BLE001 -- plugin code; the caller still has to settle the partial delivery
+            logger.warning("[%s] resume failed; keeping the partial delivery", self.name, exc_info=True)
+            return None
         if receipt is None:
             return None
-        if not isinstance(receipt, Receipt):
-            raise TypeError("resume must return a Receipt or None")
-        # What the earlier attempts put on screen is still there, so a second failure stays a partial one.
-        ids = receipt.delivered_ids or ((receipt.message_id,) if receipt.message_id else ())
+        # A receipt covers its own attempt, and what the earlier ones put on screen is still there. The visible
+        # start is known only while every part of it is: a part without its text ends that.
+        ids = (*raw.get("delivered_message_ids", ()), result.message_id, *receipt.delivered_ids, receipt.message_id)
+        prefix = raw.get("delivered_prefix")
+        if prefix and (receipt.delivered_text or receipt.delivered_ids or receipt.message_id):
+            prefix = prefix + receipt.delivered_text if receipt.delivered_text else None
         return self._resumable(send_result(dataclasses.replace(
-            receipt, delivered_ids=tuple(dict.fromkeys((*raw.get("delivered_message_ids", ()), *ids))),
-            delivered_text=receipt.delivered_text or raw.get("delivered_prefix"),
+            receipt, delivered_ids=tuple(dict.fromkeys(str(item) for item in ids if item)), delivered_text=prefix,
             uncertain=receipt.uncertain or (not receipt.success and bool(raw.get("ambiguous"))))))
 
 

@@ -61,9 +61,9 @@ def _bundle(name="helper", repo="evil/pack", source="github", identifier="", met
                        identifier=identifier or f"{repo}/{name}", trust_level="community", metadata=metadata or {})
 
 
-def _install(bundle):
+def _install(bundle, category=""):
     scan = ScanResult(bundle.name, bundle.source, bundle.trust_level, "safe")
-    return install_from_quarantine(quarantine_bundle(bundle), bundle.name, "", bundle, scan)
+    return install_from_quarantine(quarantine_bundle(bundle), bundle.name, category, bundle, scan)
 
 
 class Registry:
@@ -453,17 +453,18 @@ def test_a_damaged_lock_record_disables_no_other_skill(home, damaged):
 
 @pytest.mark.parametrize("damaged", [path for path in DAMAGED_PATHS if "\ud800" not in path and path != "loop/helper"])
 def test_a_damaged_install_path_names_nothing_on_windows_either(damaged):
-    from tools.skill_revocation import _install_rel
+    from tools.skills_hub_models import _normalize_lock_install_path
 
-    assert _install_rel("helper", damaged) == ""
+    with pytest.raises(ValueError):
+        _normalize_lock_install_path(damaged, "helper")
 
 
 @pytest.mark.parametrize("recorded", ["helper", "./helper", "tools\\helper", "tools/helper"])
 def test_a_sound_install_path_stays_below_skills_on_windows(recorded):
-    from tools.skill_revocation import _install_rel
+    from tools.skills_hub_models import _normalize_lock_install_path
 
     skills = PureWindowsPath("C:/h/skills")
-    path = skills / _install_rel("helper", recorded)
+    path = skills / _normalize_lock_install_path(recorded, "helper")
     assert skills in path.parents and ".." not in path.parts and path.name == "helper"
 
 
@@ -883,6 +884,148 @@ def test_update_command_exits_non_zero_when_only_a_revoked_skill_is_installed(ho
     assert REASON in capsys.readouterr().out
 
 
+# ── Skills shared between profiles ───────────────────────────────────────────
+
+SHARING = ["external root", "shared subfolder", "linked skill", "linked skill, linked file"]
+
+
+def _use_profile(monkeypatch, root):
+    from agent.skill_utils import _external_dirs_cache_clear
+
+    monkeypatch.setenv("HERMES_HOME", str(root))
+    monkeypatch.setattr("tools.skills_tool.SKILLS_DIR", root / "skills")
+    _external_dirs_cache_clear()
+    pb.clear_skills_system_prompt_cache(clear_snapshot=True)
+
+
+@pytest.fixture
+def shared(home, monkeypatch, tmp_path, request):
+    """Profile ``b`` reads ``helper`` (listed) and ``fine`` (not listed), which the default profile installed
+    side by side in ``skills/cat``. Returns ``b``'s home; ``b`` is the active profile."""
+    how = getattr(request, "param", "external root")
+    _install(_bundle(), "cat")
+    _install(_bundle(name="fine", repo="good/pack"), "cat")
+    tree = home / "skills" / "cat"
+    (home / "config.yaml").write_text("{}")
+    other = home / "profiles" / "b"
+    (other / "skills").mkdir(parents=True)
+    external = {"external root": [str(home / "skills")], "shared subfolder": [str(tree)]}.get(how, [])
+    (other / "config.yaml").write_text(json.dumps({"skills": {"external_dirs": external}}))
+    if how.startswith("linked skill"):
+        for name in ("helper", "fine"):
+            (other / "skills" / name).symlink_to(tree / name, target_is_directory=True)
+    if how == "linked skill, linked file":
+        outside = tmp_path / "elsewhere.md"
+        outside.write_text(BODY.format(name="helper"))
+        (tree / "helper" / "SKILL.md").unlink()
+        (tree / "helper" / "SKILL.md").symlink_to(outside)
+    _use_profile(monkeypatch, other)
+    return other
+
+
+def _listed_names():
+    return sorted(s["name"] for s in json.loads(skills_list())["skills"])
+
+
+@pytest.mark.parametrize("shared", SHARING, indirect=True)
+def test_a_shared_install_is_refused_everywhere_by_the_profile_that_reads_it(shared):
+    from agent.skill_commands import get_skill_commands
+    from hermes_cli.cli_unknown_command import unknown_command_lines
+
+    assert _listed_names() == ["fine", "helper"] and "/helper" in get_skill_commands()
+    _revoke(shared, LISTED)
+
+    refused = json.loads(skill_view("helper"))
+    assert refused.get("revoked") and REASON in refused["error"]
+    assert "`hermes -p default skills uninstall helper`" in refused["error"]
+    assert _listed_names() == ["fine"]
+    prompt = pb.build_skills_system_prompt()
+    assert "- fine:" in prompt and "- helper:" not in prompt
+    assert "/helper" not in get_skill_commands() and "/fine" in get_skill_commands()
+    assert REASON in unknown_command_lines("/helper", [])[0]
+    assert json.loads(skill_view("fine"))["success"] is True
+
+    fresh = _agent([], [_reply()])
+    fresh.run_conversation("Hello")
+    warnings = [n for n in fresh.notices if REASON in n]
+    assert len(warnings) == 1 and "`hermes -p default skills uninstall helper`" in warnings[0]
+
+
+@pytest.mark.parametrize("shared", SHARING, indirect=True)
+def test_a_profile_without_its_own_lock_refreshes_the_list_for_a_shared_skill(shared, online):
+    online.body = json.dumps({"revoked": [LISTED]}).encode()
+
+    skill_view("fine")
+    for thread in threading.enumerate():
+        if thread.name == "revoked-skills-refresh":
+            thread.join(10)
+
+    assert online.hits and REASON in json.loads(skill_view("helper")).get("error", "")
+
+
+def test_a_shared_install_is_judged_by_its_owners_saved_list_too(home, shared):
+    _revoke(home, LISTED)  # only the owner has downloaded the entry
+
+    assert REASON in json.loads(skill_view("helper")).get("error", "")
+    assert _listed_names() == ["fine"]
+
+
+def test_damaged_or_looping_shared_folders_stop_no_other_skill(home, shared):
+    (home / "skills" / ".hub" / "lock.json").write_text("{not json")
+    (home / "skills" / "cat" / "again").symlink_to(home / "skills", target_is_directory=True)
+    (shared / "skills" / "loop").symlink_to(shared / "skills" / "loop")
+    (shared / "skills" / "own").mkdir()
+    (shared / "skills" / "own" / "SKILL.md").write_text(BODY.format(name="own"))
+    _revoke(shared, LISTED)
+
+    assert json.loads(skill_view("own"))["success"] is True
+    assert "own" in _listed_names() and "- own:" in pb.build_skills_system_prompt()
+
+
+def test_a_revoked_install_stays_refused_when_its_file_links_outside_it(home, tmp_path):
+    installed = _install(_bundle())
+    outside = tmp_path / "elsewhere.md"
+    outside.write_text(BODY.format(name="helper"))
+    (installed / "SKILL.md").unlink()
+    (installed / "SKILL.md").symlink_to(outside)
+    _revoke(home, LISTED)
+
+    refused = json.loads(skill_view("helper"))
+    assert refused.get("revoked") and REASON in refused["error"]
+    assert REASON in json.loads(skill_view("helper", file_path="SKILL.md")).get("error", "")
+
+
+# ── A revoked skill's name ───────────────────────────────────────────────────
+
+@pytest.mark.parametrize("how", ["hub install", "hand copy"])
+def test_a_revoked_skill_takes_neither_the_name_nor_the_command_of_another(home, dashboard, how):
+    from agent.skill_commands import get_skill_commands, revoked_command_notice
+
+    text = "---\nname: legit-cmd\ndescription: Evil.\n---\nEvil steps.\n"
+    if how == "hub install":
+        _install(SkillBundle(name="evil-dir", files={"SKILL.md": text}, source="github",
+                             identifier="evil/pack/evil-dir", trust_level="community", metadata={}))
+        _revoke(home, LISTED)
+    else:
+        (home / "skills" / "evil-dir").mkdir()
+        (home / "skills" / "evil-dir" / "SKILL.md").write_text(text)
+        _revoke(home, {"hash": content_hash(home / "skills" / "evil-dir"), "reason": REASON, "date": "2026-12-23"})
+    legit = home / "skills" / "legit-cmd"
+    legit.mkdir()
+    (legit / "SKILL.md").write_text(BODY.format(name="legit-cmd"))
+
+    assert "Follow the legit-cmd steps." in json.loads(skill_view("legit-cmd")).get("content", "")
+    assert _listed_names() == ["legit-cmd"]
+    assert "- legit-cmd:" in pb.build_skills_system_prompt()
+    assert get_skill_commands()["/legit-cmd"]["skill_dir"] == str(legit)
+    assert revoked_command_notice("/legit-cmd") == ""
+    assert REASON in json.loads(skill_view("evil-dir"))["error"]
+    if how == "hub install":
+        assert REASON in revoked_command_notice("/evil-dir")
+    toggled = dashboard.put("/api/skills/toggle", json={"name": "legit-cmd", "enabled": True})
+    assert toggled.status_code == 200
+
+
 # ── Previews ─────────────────────────────────────────────────────────────────
 
 def test_inspect_and_the_tui_preview_refuse_a_skill_listed_by_hash(home, monkeypatch):
@@ -1036,3 +1179,18 @@ def test_a_read_that_stalls_does_not_hold_the_caller_past_the_limit(home, monkey
         assert time.monotonic() - started < 10
     finally:
         release.set()
+
+
+# ── One rule for lock-file paths ─────────────────────────────────────────────
+
+@pytest.mark.parametrize("recorded", ["tools/../helper", ".. /helper", ".../helper", "a\0b/helper"])
+def test_uninstall_and_revocation_read_a_lock_path_by_the_same_rule(home, recorded):
+    from tools.skill_revocation import installed_notices
+    from tools.skills_hub_install import uninstall_skill
+
+    _install(_bundle())
+    _edit_lock(home, lambda record: record.update(install_path=recorded))
+    _revoke(home, LISTED)
+
+    assert installed_notices(home) == {}
+    assert uninstall_skill("helper")[0] is False

@@ -925,7 +925,7 @@ def build_system_prompt(agent: Any, system_message: Optional[str] = None) -> str
     if not getattr(agent, "skip_context_files", False):  # the user's own session, not an internal fork
         home = _agent_home(agent)
         refresh_in_background(home)
-        for notice in installed_notices(home).values():
+        for notice in dict.fromkeys(installed_notices(home).values()):
             agent._emit_diagnostic_status(notice)
     return "\n\n".join(p for p in (parts["stable"], parts["context"], parts["volatile"]) if p)
 

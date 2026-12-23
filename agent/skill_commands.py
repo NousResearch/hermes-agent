@@ -219,12 +219,17 @@ def _missing_skill_label(identifier: str) -> str:
 
 def revoked_command_notices() -> dict[str, str]:
     """``{"/command": why it will not load}`` for every installed skill that was revoked, under its folder's
-    name and its declared one."""
-    from tools.skills_tool import _declared_skill_name, _skills_dir
+    name and its declared one, unless a skill that is not revoked declares that name."""
+    from tools.skills_tool import _declared_skill_name, _skill_catalog, _skills_dir
+    revoked = installed_notices(_skills_dir().parent)
+    if not revoked:
+        return {}
+    live = {slugify_skill_name(str(row["name"]))
+            for row in _skill_catalog(skip_disabled=True, include_hidden=True) if not row["revoked"]}
     notices: dict[str, str] = {}
-    for path, notice in installed_notices(_skills_dir().parent).items():
+    for path, notice in revoked.items():
         for name in (path.name, _declared_skill_name(path / "SKILL.md")):
-            if slug := slugify_skill_name(str(name or "")):
+            if (slug := slugify_skill_name(str(name or ""))) and slug not in live:
                 notices.setdefault(f"/{slug}", notice)
     return notices
 

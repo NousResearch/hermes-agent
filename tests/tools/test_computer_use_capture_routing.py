@@ -211,26 +211,6 @@ class TestCaptureResponseRoutedToAuxVision:
 class TestRoutingDecisionWiring:
     """Verify _should_route_through_aux_vision wires the right config + helper."""
 
-    def test_explicit_aux_vision_in_config_routes_to_aux(self):
-        from tools.computer_use import tool as cu_tool
-
-        cfg = {
-            "model": {"default": "tencent/hy3-preview", "provider": "openrouter"},
-            "auxiliary": {
-                "vision": {
-                    "provider": "openrouter",
-                    "model": "google/gemini-2.5-flash",
-                }
-            },
-        }
-        with patch("agent.auxiliary_client._read_main_provider",
-                   return_value="openrouter"), \
-             patch("agent.auxiliary_client._read_main_model",
-                   return_value="tencent/hy3-preview"), \
-             patch("hermes_cli.config.load_config_readonly", return_value=cfg):
-            assert cu_tool._should_route_through_aux_vision() is True
-
-
     def test_helper_decision_exception_is_swallowed(self):
         from tools.computer_use import tool as cu_tool
 

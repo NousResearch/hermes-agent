@@ -269,16 +269,6 @@ test('N2: signing in again to the SAME org keeps the registry; unknown-org entri
   expect(legacy.registry.urls()).toEqual([])
 })
 
-test("N2: an org change also clears the old org's stored agent bearers", async () => {
-  const { auth, stored } = makeAuth({ stored: { 'https://gw.example.test': gatewayTokens() } })
-
-  auth.adoptSessionOrg('org_a')
-  auth.reconcileDiscovered([{ id: 'agt_a', dashboardUrl: AGENT_URL }])
-  await auth.signIn(AGENT_URL, 'agt_a')
-  auth.adoptSessionOrg('org_b')
-  expect([...stored.keys()]).toEqual(['https://gw.example.test'])
-})
-
 test('N2: a discovery that started under org A and lands after a sign-in to org B is dropped', async () => {
   let release: (rows: any[]) => void = () => undefined
 

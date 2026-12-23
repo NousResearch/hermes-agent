@@ -169,6 +169,34 @@ def adopt_unanswered_turn(
     return True
 
 
+def resume_unanswered_history(history: list[dict], user_message: Any, agent: Any) -> list[dict]:
+    """Adopt a bare or prunable-read-only-scaffolding user suffix on retry (#115325), then repair.
+
+    Shared by direct API-server retries and ``TurnRunner``: a surviving tool suffix is completed or
+    uncertain work the re-run must keep visible rather than popping, while prunable read-only
+    scaffolding behind the DM collapses back to a bare user tail and is adopted from the raw
+    history first so lease UID validation matches the stored durable suffix.
+    """
+    if isinstance(history, list) and history:
+        from session_rules.turns import repair_message_sequence
+        last_user = next(
+            (i for i in range(len(history) - 1, -1, -1)
+             if isinstance(history[i], dict) and history[i].get("role") == "user"),
+            None,
+        )
+        if last_user is not None:
+            if last_user == len(history) - 1:
+                adopt_unanswered_turn(history, user_message, agent)
+            else:
+                from copy import deepcopy
+                suffix = deepcopy(history[last_user:])
+                repair_message_sequence(None, suffix, store_read=True)
+                if len(suffix) == 1 and isinstance(suffix[0], dict) and suffix[0].get("role") == "user":
+                    adopt_unanswered_turn(history, user_message, agent)
+        repair_message_sequence(None, history, store_read=True)
+    return history
+
+
 # --- flush phases (module-level so the flush also works bound onto duck-typed agents) ---
 
 def _db_flush_seed_ids(agent) -> set:

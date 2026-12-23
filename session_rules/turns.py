@@ -10,13 +10,15 @@ import json
 import logging
 import re
 import threading
-from collections import Counter, OrderedDict
+from collections import OrderedDict
 from collections.abc import Callable, Mapping, MutableMapping
 from typing import Any, Optional
 from uuid import uuid4
 
 from persistence.conversation.messages import CONTENT_JSON_PREFIX, CONTENT_REFUSED_DISPLAY_KIND
-from session_rules.recovery import project_partial_batches
+from session_rules.recovery import (
+    PROVISIONAL_FINISH_REASONS, is_projected_orphan, project_partial_batches, project_store_read_batches,
+)
 from session_rules.replay_blocks import (
     ORDERED_REPLAY_SIDECARS, carry_into_codex_items, carry_into_ordered_sidecar, resync_ordered_sidecar,
 )
@@ -1028,6 +1030,7 @@ ABSORBED_MESSAGE_UIDS = "_absorbed_message_uids"
 # ``tool_calls`` (``messages.tool_call_uids``) and its tool-result rows carry the matching uid
 # (``messages.tool_call_uid``). The provider-facing ``id`` is untouched; these never reach the wire.
 TOOL_CALL_UIDS = "_tool_call_uids"
+TOOL_CALL_UID = "_tool_call_uid"
 
 
 def mint_uid() -> str:
@@ -1115,31 +1118,17 @@ def turn_row_index(messages: Any, turn_uid: Any) -> int:
     return -1
 
 
-def merge_tool_call_uids(into: Mapping[str, Any], extra: Mapping[str, Any]) -> dict:
-    """Union two ``_tool_call_uids`` maps without losing an occurrence. Folding two assistant turns that
-    reuse a provider id (llama.cpp-style constant ids) leaves both calls in ``tool_calls``; the id then maps
-    to every occurrence's uid, in call order, as a list. Provider ids themselves are never rewritten."""
-    merged = dict(into)
-    for call_id, uid in extra.items():
-        merged[call_id] = _uid_occurrences(merged[call_id]) + _uid_occurrences(uid) if call_id in merged else uid
-    return merged
-
-
-def _uid_occurrences(value: Any) -> list:
-    return list(value) if isinstance(value, list) else [value]
-
-
-def per_occurrence_tool_call_uids(uids: Mapping[str, Any], tool_calls: list[Mapping[str, Any]]) -> dict:
-    """*uids* with every provider id this row names more than once spelled out as one uid per occurrence. A
-    single response that repeats an id shares ONE uid (its results carry it, so every call stays paired);
-    before a fold appends another turn's occurrences, the shared uid must fill each of this row's slots or
-    the appended uids would align with the wrong calls."""
-    counts = Counter(call_id for tc in tool_calls if (call_id := coalesce_tool_call_id(tc)))
-    expanded = dict(uids)
-    for call_id, count in counts.items():
-        if count > 1 and isinstance(uid := uids.get(call_id), str):
-            expanded[call_id] = [uid] * count
-    return expanded
+def valid_uid_map_value(value: Any) -> bool:
+    """True when *value* is a valid ``_tool_call_uids`` entry: a non-empty string uid, or a non-empty list
+    of per-occurrence uids (allowing ``None`` holes for mixed legacy + UID-bearing folded rows, provided at
+    least one slot carries a non-empty string uid)."""
+    if isinstance(value, str):
+        return bool(value)
+    return (
+        isinstance(value, list) and bool(value)
+        and all(u is None or (isinstance(u, str) and bool(u)) for u in value)
+        and any(isinstance(u, str) and bool(u) for u in value)
+    )
 
 
 def ordered_tool_call_uids(calls, uids) -> list[Optional[str]]:
@@ -1156,36 +1145,99 @@ def ordered_tool_call_uids(calls, uids) -> list[Optional[str]]:
     return out
 
 
-def index_tool_call_uids(index: MutableMapping[str, str], assistant: Mapping[str, Any]) -> frozenset:
+def pack_tool_call_uids(calls, uids) -> dict:
+    """Inverse of ``ordered_tool_call_uids``: pack positional *uids*, preserving ``None`` holes when a
+    folded or pruned batch mixes UID-bearing and legacy UID-less occurrences of the same provider id."""
+    grouped: dict[str, list[Optional[str]]] = {}
+    for tc, uid in zip(calls, uids):
+        cid = coalesce_tool_call_id(tc)
+        if cid:
+            grouped.setdefault(cid, []).append(uid if isinstance(uid, str) and uid else None)
+    return {
+        cid: (vals[0] if len(vals) == 1 else vals)
+        for cid, vals in grouped.items()
+        if any(v is not None for v in vals)
+    }
+
+
+def index_tool_call_uids(
+    index: MutableMapping[str, Any], assistant: Mapping[str, Any], *, extend: bool = False,
+) -> frozenset:
     """Register an assistant dict's ``_tool_call_uids`` under every pairing-id variant of its tool calls, so a
     later tool-result row can be resolved by any spelling of its ``tool_call_id``. Provider ids repeat, so
-    every id this assistant names first shadows an earlier occurrence's entry: a result pairs with the
-    NEAREST preceding call, and a call without a uid (a legacy row) pairs its result with nothing. A
-    provider id repeated inside one row (two folded turns) maps each call to its own occurrence's uid.
+    every id this assistant names shadows an earlier turn's entry when ``extend=False``: a result pairs with
+    the NEAREST preceding call, and a call without a uid (a legacy row) pairs its result with nothing. When
+    ``extend=True`` (a consecutive assistant row in the same contiguous mergeable run), occurrences are
+    appended to the existing candidate list so separate-row and folded-row representations resolve identically.
     Returns every pairing-id variant the assistant names."""
+    from session_rules.recovery import _call_names
+
     calls = list(assistant.get("tool_calls") or ())
     aliases = [tool_call_id_variants(tc) for tc in calls]
     named = frozenset(variant for variants in aliases for variant in variants)
-    for variant in named:
-        index.pop(variant, None)
+    state = index.get("")
+    if extend and isinstance(state, tuple) and len(state) == 2 and isinstance(state[1], set):
+        gen, run_variants = state
+    else:
+        max_gen = max((c[3] for k, v in index.items() if k and isinstance(v, list) for c in v), default=0)
+        gen, run_variants = max_gen + 1, set()
+        index[""] = (gen, run_variants)
+    new_variants = {v for v in named if v not in run_variants}
+    if new_variants:
+        for variant in new_variants:
+            index.pop(variant, None)
+            run_variants.add(variant)
+        for stale in [k for k in index if k and "|" in k and any(p.strip() in new_variants for p in k.split("|", 1))]:
+            index.pop(stale, None)
     uids = assistant.get(TOOL_CALL_UIDS)
-    if not isinstance(uids, dict) or not uids:
-        return named
-    for uid, variants in zip(ordered_tool_call_uids(calls, uids), aliases):
-        if uid:
-            for variant in variants:
-                index[variant] = uid
+    call_uids = ordered_tool_call_uids(calls, uids) if isinstance(uids, dict) and uids else [None] * len(calls)
+    for tc, uid, variants in zip(calls, call_uids, aliases):
+        cnames = _call_names(tc)
+        cand = (uid, cnames, variants, gen, coalesce_tool_call_id(tc))
+        for variant in variants:
+            prev = index.get(variant)
+            if isinstance(prev, list):
+                prev.append(cand)
+            elif isinstance(prev, str) and prev:
+                index[variant] = [(prev, frozenset(), frozenset({variant}), 0, variant), cand]
+            else:
+                index[variant] = [cand]
     return named
 
 
-def resolve_tool_call_uid(index: MutableMapping[str, str], tool_call_id: Any) -> Optional[str]:
-    """The uid an indexed assistant dict minted for ``tool_call_id`` (any variant), else ``None``."""
+def resolve_tool_call_uid(
+    index: MutableMapping[str, Any], tool_call_id: Any, *, tool_name: Optional[str] = None,
+) -> Optional[str]:
+    """Resolve the uid an indexed assistant dict minted for ``tool_call_id`` (any variant), else ``None``."""
+    from session_rules.tool_call_entries import LEGACY_TOOL_ALIASES
+    from session_rules.tool_call_uids import pick_uid_candidate, resolve_composite_uid
+
     if not index or not isinstance(tool_call_id, str) or not tool_call_id:
         return None
-    for variant in tool_result_id_variants(tool_call_id):
-        uid = index.get(variant)
-        if uid:
+    raw = tool_call_id.strip()
+    if not raw:
+        return None
+    left_s = right_s = ""
+    candidates: list[str] = [raw]
+    if "|" in raw:
+        left, right = raw.split("|", 1)
+        left_s, right_s = left.strip(), right.strip()
+        if right_s and right_s not in candidates:
+            candidates.append(right_s)
+        if left_s and left_s not in candidates:
+            candidates.append(left_s)
+    res_name = tool_name.strip() if isinstance(tool_name, str) and tool_name.strip() else None
+    canon_name = LEGACY_TOOL_ALIASES.get(res_name, res_name) if res_name else None
+    if left_s and right_s and left_s != right_s:
+        matched, uid = resolve_composite_uid(index, candidates, left_s, right_s, res_name, canon_name)
+        if matched:
             return uid
+    for variant in candidates:
+        entry = index.get(variant)
+        if isinstance(entry, str) and entry:
+            return entry
+        if isinstance(entry, list) and entry:
+            return pick_uid_candidate(entry, res_name, canon_name)
     return None
 
 
@@ -1377,12 +1429,12 @@ def _merge_assistant_into(prev: dict, msg: dict) -> bool:
     calls_changed = False
     if new_calls:
         prev["tool_calls"] = prev_calls + new_calls
-        # The absorbed turn's calls keep the per-occurrence ids they were persisted with.
-        if isinstance(extra := msg.get(TOOL_CALL_UIDS), dict) and extra:
-            prev[TOOL_CALL_UIDS] = merge_tool_call_uids(
-                per_occurrence_tool_call_uids(
-                    own if isinstance(own := prev.get(TOOL_CALL_UIDS), dict) else {}, prev_calls),
-                per_occurrence_tool_call_uids(extra, new_calls))
+        # Preserve exact positional occurrence UIDs (including None holes for mixed legacy + UID rows).
+        prev_uids = ordered_tool_call_uids(prev_calls, prev.get(TOOL_CALL_UIDS))
+        new_uids = ordered_tool_call_uids(new_calls, msg.get(TOOL_CALL_UIDS))
+        merged_uids = pack_tool_call_uids(prev["tool_calls"], [*prev_uids, *new_uids])
+        if merged_uids:
+            prev[TOOL_CALL_UIDS] = merged_uids
         calls_changed = True
     elif prev_calls:
         prev["tool_calls"] = prev_calls
@@ -1507,18 +1559,27 @@ def _retire_dropped_row(kept: list[dict], dropped: dict[str, Any], leading: list
     """A durable row the repair drops was still handed to the caller, so the survivor before it stands
     for it. Left unnamed, an in-place compaction takes it for a row another surface appended and
     re-sequences it behind the running turn. A drop with no survivor before it waits in *leading*."""
-    if not kept:
+    if is_projected_orphan(dropped):
+        return
+    # Skip replay-only projected notices so compaction coverage never drops real absorbed IDs.
+    target = next((r for r in reversed(kept) if isinstance(r, dict) and not is_projected_orphan(r)), None)
+    if target is None:
         leading.append(dropped)
-    elif isinstance(kept[-1], dict):
-        _count_unnamed_row(kept[-1], dropped)
-        _remember_absorbed_row(kept[-1], dropped, folded=False)
+    else:
+        _count_unnamed_row(target, dropped)
+        _remember_absorbed_row(target, dropped, folded=False)
 
 
 def _retire_leading_drops(kept: list[dict], leading: list[dict]) -> None:
     """Rows dropped ahead of the first survivor sit right before its own row, so it stands for them."""
-    for dropped in leading if kept and isinstance(kept[0], dict) else ():
-        _count_unnamed_row(kept[0], dropped)
-        _remember_absorbed_row(kept[0], dropped, folded=False)
+    target = next((r for r in kept if isinstance(r, dict) and not is_projected_orphan(r)), None)
+    if target is None:
+        return
+    for dropped in leading:
+        if is_projected_orphan(dropped):
+            continue
+        _count_unnamed_row(target, dropped)
+        _remember_absorbed_row(target, dropped, folded=False)
 
 
 def _merge_consecutive_assistants(messages: list[dict]) -> tuple[list[dict], int]:
@@ -1533,7 +1594,7 @@ def _merge_consecutive_assistants(messages: list[dict]) -> tuple[list[dict], int
             and not _is_codex_interim(msg) and not _is_codex_interim(prev)
         ):
             # A provisional verification candidate is superseded, not unioned.
-            if prev.get("finish_reason") in {"verification_required", "verify_hook_continue"}:
+            if prev.get("finish_reason") in PROVISIONAL_FINISH_REASONS:
                 _count_unnamed_row(msg, prev)
                 _remember_absorbed_row(msg, prev, folded=False)
                 collapsed[-1] = msg
@@ -1633,10 +1694,12 @@ def _merge_consecutive_users(messages: list[dict]) -> tuple[list[dict], int]:
     return merged, repairs
 
 
-_SEQUENCE_REPAIR_PASSES = (
-    project_partial_batches, _merge_consecutive_assistants, drop_stray_tool_results, prune_unanswered_tool_calls,
+_COMMON_REPAIR_PASSES = (
+    _merge_consecutive_assistants, drop_stray_tool_results, prune_unanswered_tool_calls,
     order_tool_results_by_call, _merge_consecutive_users,
 )
+_SEQUENCE_REPAIR_PASSES = (project_partial_batches, *_COMMON_REPAIR_PASSES)
+_STORE_READ_REPAIR_PASSES = (project_store_read_batches, *_COMMON_REPAIR_PASSES)
 
 def _normalize_sentinel_encoded_content(messages: list[dict]) -> None:
     """Decode any sentinel-encoded row content in place before the alternation passes run, so an
@@ -1654,13 +1717,14 @@ def _normalize_sentinel_encoded_content(messages: list[dict]) -> None:
             # it makes the append-only flush re-append this user turn as a duplicate.
 
 
-def repair_message_sequence(agent, messages: list[dict]) -> int:
+def repair_message_sequence(agent, messages: list[dict], *, store_read: bool = False) -> int:
     """Collapse malformed role-alternation left in the live history; returns repair count.
     Providers require strict alternation after the system message (violations: silent empty
     responses or 400s); this is the pre-call belt for host-fed, resumed or replayed histories.
     Passes in order: decode any sentinel-encoded multimodal rows (so an image is not merged as text);
-    project missing effects from durable batches; merge consecutive assistants (so the tool_call-id union is
-    known); the tool-run passes of ``session_rules.tool_result_order``; merge consecutive user turns.
+    project missing effects from durable batches (including zero-result batches when ``store_read=True``);
+    merge consecutive assistants (so the tool_call-id union is known); the tool-run passes of
+    ``session_rules.tool_result_order``; merge consecutive user turns.
     A user turn directly after an assistant turn is valid and left alone.
     """
     if not messages:
@@ -1668,7 +1732,7 @@ def repair_message_sequence(agent, messages: list[dict]) -> int:
     _normalize_sentinel_encoded_content(messages)
     repairs = 0
     current = messages
-    for repair_pass in _SEQUENCE_REPAIR_PASSES:
+    for repair_pass in (_STORE_READ_REPAIR_PASSES if store_read else _SEQUENCE_REPAIR_PASSES):
         current, made = repair_pass(current)
         repairs += made
     if repairs > 0:

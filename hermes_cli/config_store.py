@@ -225,6 +225,21 @@ def check_key_write_locks(
                 )
 
 
+_CONFIG_SCALARS = frozenset({str, int, float, bool, type(None)})
+
+
+def copy_config(value: Any) -> Any:
+    """``copy.deepcopy`` for a loaded config, ~3x faster: a parsed config is plain dicts, lists and scalars, so
+    it needs no memo table. One new chat reads the config ~60 times; anything else (the ``FailedConfigRead`` /
+    ``EmptyConfigRead`` markers, YAML dates) still goes through ``deepcopy``."""
+    kind = type(value)
+    if kind is dict:
+        return {k: v if type(v) in _CONFIG_SCALARS else copy_config(v) for k, v in value.items()}
+    if kind is list:
+        return [v if type(v) in _CONFIG_SCALARS else copy_config(v) for v in value]
+    return value if kind in _CONFIG_SCALARS else copy.deepcopy(value)
+
+
 class ConfigStore:
     """Layered read surface for one profile home's ``config.yaml``.
 

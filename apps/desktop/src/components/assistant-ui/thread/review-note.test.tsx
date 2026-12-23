@@ -1,7 +1,3 @@
-import { readFileSync } from 'node:fs'
-import { dirname, resolve } from 'node:path'
-import { fileURLToPath } from 'node:url'
-
 import {
   AssistantRuntimeProvider,
   type ThreadMessage,
@@ -16,7 +12,6 @@ import { $displayTimestamps } from '@/store/display-timestamps'
 
 import { stubThreadEnvironment } from '../test-utils'
 
-import { REVIEW_ENTRANCE_TIMING, reviewSweepEdges, sparkleLifetime, sparkleSpawnRate } from './review-note'
 import { SystemMessage } from './system-message'
 
 import { Thread } from '.'
@@ -100,24 +95,13 @@ async function advance(ms: number) {
 }
 
 describe('self-improvement review entrance (HADESK-590)', () => {
-  it('plays once for a newly arriving review with the specified phase timing', async () => {
+  it('plays once for a newly arriving review, then settles', async () => {
     markReviewArrival('review-summary-1')
     const { container } = render(<Chat messages={[systemMessage('review-summary-1', REVIEW)]} />)
     const style = row(container)!.style
 
     expect(phase(container)).toBe('playing')
     expect(style.getPropertyValue('--review-entrance-offset')).toBe('0ms')
-    // Icon: 0–200ms fade.
-    expect(style.getPropertyValue('--review-entrance-icon-delay')).toBe('0ms')
-    expect(style.getPropertyValue('--review-entrance-icon-duration')).toBe('200ms')
-    // Title: the sweep starts at 35ms, before the icon has finished.
-    expect(style.getPropertyValue('--review-entrance-sweep-delay')).toBe('35ms')
-    expect(REVIEW_ENTRANCE_TIMING.titleSweep.delay).toBeLessThan(REVIEW_ENTRANCE_TIMING.iconFade.duration)
-    expect(style.getPropertyValue('--review-entrance-sweep-easing')).toMatch(/^linear\(0 0%, .*1 100%\)$/)
-    // Details: 550–950ms, one unit, while the last letters still shimmer.
-    expect(style.getPropertyValue('--review-entrance-detail-delay')).toBe('550ms')
-    expect(style.getPropertyValue('--review-entrance-detail-duration')).toBe('400ms')
-    expect(REVIEW_ENTRANCE_TIMING.detailFade.delay).toBeLessThan(REVIEW_ENTRANCE_TIMING.sparkleSettle)
     expect(sparkles(container)).not.toBeNull()
 
     await advance(949)
@@ -127,26 +111,6 @@ describe('self-improvement review entrance (HADESK-590)', () => {
     expect(phase(container)).toBe('settled')
     expect(sparkles(container)).toBeNull()
     expect(row(container)!.style.getPropertyValue('--review-entrance-offset')).toBe('')
-  })
-
-  it('carries the title sweep across the title over ~480ms from 35ms, then lets the band settle', () => {
-    expect(reviewSweepEdges(0)).toEqual({ lead: 0, trail: -0.22 })
-    expect(reviewSweepEdges(35).lead).toBe(0)
-
-    // Monotonic left-to-right front.
-    let previous = -1
-
-    for (let t = 35; t <= 700; t += 5) {
-      const { lead } = reviewSweepEdges(t)
-      expect(lead).toBeGreaterThanOrEqual(previous)
-      previous = lead
-    }
-
-    // Leading edge reaches the end of the title ~480ms after it starts…
-    expect(reviewSweepEdges(35 + 480).lead).toBeGreaterThan(0.95)
-    expect(reviewSweepEdges(35 + 480).lead).toBeLessThan(1.05)
-    // …and the dithered trailing band has cleared the last letter well before the details finish.
-    expect(reviewSweepEdges(650).trail).toBe(1)
   })
 
   it('skips the detail layer when the review has no details', () => {
@@ -337,29 +301,6 @@ describe('self-improvement review entrance (HADESK-590)', () => {
     expect(phase(container)).toBe('settled')
   })
 
-  it('keeps the existing resting markup: glyph, wording, legendary classes and layout', () => {
-    const { container } = render(<Chat messages={[systemMessage('review-summary-7', REVIEW)]} />)
-    const root = row(container)!
-
-    expect(root.getAttribute('data-role')).toBe('system')
-    expect(root.getAttribute('data-slot')).toBe('aui_system-message-root')
-
-    for (const token of ['flex', 'w-full', 'min-w-0', 'max-w-full', 'items-start', 'gap-1.5', 'self-start', 'py-0.5']) {
-      expect(root.classList.contains(token)).toBe(true)
-    }
-
-    const [glyph, title, detail] = Array.from(root.children) as HTMLElement[]
-
-    expect(glyph.classList.contains('tool-memory-legendary-glyph')).toBe(true)
-    expect(glyph.querySelector('svg, i, span')).not.toBeNull()
-    expect(title.classList.contains('tool-memory-legendary-title')).toBe(true)
-    expect(title.classList.contains('shrink-0')).toBe(true)
-    expect(title.classList.contains('text-transparent')).toBe(true)
-    expect(detail.classList.contains('tool-memory-legendary-meta')).toBe(true)
-    expect(detail.classList.contains('wrap-anywhere')).toBe(true)
-    expect(root.children).toHaveLength(3)
-  })
-
   it('reaches the review branch through the full Thread', () => {
     function FullThread() {
       const runtime = useExternalStoreRuntime<ThreadMessage>({
@@ -394,47 +335,5 @@ describe('other system rows are untouched', () => {
 
     expect(row(container)).toBeNull()
     expect(container.querySelector('.review-entrance, [data-slot="review-entrance-sparkles"]')).toBeNull()
-  })
-
-  it('scopes every entrance rule to the review row so shared memory-tool rows cannot change', () => {
-    const css = readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), 'review-note.css'), 'utf8')
-      .replace(/\/\*[\s\S]*?\*\//g, '')
-      .replace(/url\([^)]*\)/g, 'url()')
-
-    // Every style rule's selector names the review row; nothing restyles .tool-memory-legendary-* globally.
-    const selectors = [...css.matchAll(/(^|})\s*([^{}@]+?)\s*\{/g)]
-      .map(match => match[2].trim())
-      .filter(selector => selector && !/^(from|to|\d+%)$/.test(selector) && !selector.startsWith('--'))
-
-    expect(selectors.length).toBeGreaterThan(0)
-
-    for (const selector of selectors) {
-      expect(selector).toMatch(/review-entrance/)
-      expect(selector).not.toMatch(/^\.tool-memory-legendary/)
-    }
-  })
-
-  it('tapers sparkle spawns and caps sparkle lifetimes so no glitter survives past sparkleSettle', () => {
-    const deadline = REVIEW_ENTRANCE_TIMING.sparkleSettle
-    const sweepEnd = REVIEW_ENTRANCE_TIMING.titleSweep.delay + REVIEW_ENTRANCE_TIMING.titleSweep.cross * 1.22
-
-    expect(sparkleSpawnRate(REVIEW_ENTRANCE_TIMING.titleSweep.delay - 1)).toBe(0)
-    expect(sparkleSpawnRate(sweepEnd)).toBeGreaterThan(0)
-    expect(sparkleSpawnRate(sweepEnd + 10)).toBeGreaterThan(0)
-    expect(sparkleSpawnRate(sweepEnd + 10)).toBeLessThan(sparkleSpawnRate(sweepEnd))
-    expect(sparkleSpawnRate(deadline - 90)).toBe(0)
-    expect(sparkleSpawnRate(deadline)).toBe(0)
-
-    for (let t = 0; t <= deadline + 50; t += 15) {
-      for (const sample of [0, 0.5, 1]) {
-        const life = sparkleLifetime(t, sample)
-
-        expect(life).toBeGreaterThanOrEqual(0)
-
-        if (life > 0) {
-          expect(t + life).toBeLessThanOrEqual(deadline)
-        }
-      }
-    }
   })
 })

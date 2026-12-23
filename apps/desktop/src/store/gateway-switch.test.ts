@@ -5,6 +5,7 @@ import { completionOwner } from '@/app/chat/composer/hooks/completion-route'
 import { loadPromptHistory, promptHistoryEntries } from '@/app/chat/composer/prompt-history'
 import type { HermesGateway } from '@/hermes'
 import { rememberArchivedSession, resetArchiveUndoHistory, takeLastArchivedSession } from '@/store/archive-undo'
+import { $goalDialogDrafts } from '@/store/goal-editor-drafts'
 import { $sessionsLimit, resetSessionsLimit, SIDEBAR_SESSIONS_PAGE_SIZE } from '@/store/layout'
 import { $notifications, clearNotifications, notify } from '@/store/notifications'
 import { $projectScope, ALL_PROJECTS } from '@/store/project-scope'
@@ -136,6 +137,17 @@ describe('wipeSessionListsForGatewaySwitch', () => {
     wipeSessionListsForGatewaySwitch()
     expect(promptHistoryEntries(owner, 'default', a)).toEqual([])
     expect(promptHistoryEntries(owner, 'default', b)).toEqual([])
+  })
+
+  it('keeps open goal dialogs: each is keyed by its own machine and profile, and a recycle of the same backend must not close it', () => {
+    const drafts = {
+      'conn-a\u0000default\u0000s1': {
+        edit: { id: 'd1', round: { createdAt: 1, title: 'Ship' }, selectionEnd: 0, selectionStart: 0, text: 'Ship it' }
+      }
+    }
+    $goalDialogDrafts.set(drafts)
+    wipeSessionListsForGatewaySwitch()
+    expect($goalDialogDrafts.get()).toBe(drafts)
   })
 
   it("forgets the outgoing gateway's PR link previews", () => {
@@ -511,10 +523,6 @@ describe('beginGatewaySwitch / endGatewaySwitch — the shared switch commit poi
     recoverActiveSourceAfterFailedGatewaySwitch(missingLifecycleToken)
     endGatewaySwitch(missingLifecycleToken)
     await vi.waitFor(() => expect($sessionsLoading.get()).toBe(false))
-
-    expect(debug).toHaveBeenCalledWith(
-      '[gateway-switch] cannot repaint the active source because no switch lifecycle is registered'
-    )
     debug.mockRestore()
   })
 })

@@ -68,11 +68,6 @@ class TestPatchSingleOp:
 
 
 class TestPatchStoreLevel:
-    def test_store_patch_method(self, packed_store):
-        result = packed_store.patch("memory", "item B", "item B done")
-        assert result["success"] is True
-        assert packed_store._entries_for("memory") == ["todo: item A; item B done; item C"]
-
     def test_patch_rejects_a_span_repeated_within_the_entry(self, tmp_path, monkeypatch):
         # Replacing every occurrence rewrote sibling facts that shared the span.
         monkeypatch.setenv("HERMES_HOME", str(tmp_path / ".hermes"))

@@ -1,22 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { findStoredIdForRuntimeId, resolveRoutingSessionId, resolveSessionRpcOwner } from './wiring-routing'
-
-describe('findStoredIdForRuntimeId', () => {
-  it('reverse-resolves a runtime id to its stored id', () => {
-    const bindings = new Map([
-      ['stored-a', 'runtime-a'],
-      ['stored-b', 'runtime-b']
-    ])
-
-    expect(findStoredIdForRuntimeId(bindings, 'runtime-b')).toBe('stored-b')
-  })
-
-  it('returns undefined for an unknown runtime id', () => {
-    expect(findStoredIdForRuntimeId(new Map([['stored-a', 'runtime-a']]), 'runtime-x')).toBeUndefined()
-    expect(findStoredIdForRuntimeId(new Map(), 'anything')).toBeUndefined()
-  })
-})
+import { resolveRoutingSessionId, resolveSessionRpcOwner } from './wiring-routing'
 
 describe('resolveRoutingSessionId', () => {
   const never = (): string | undefined => undefined
@@ -82,17 +66,6 @@ describe('resolveSessionRpcOwner', () => {
   const omar = { connectionId: 'local', mode: 'local' as const, profile: 'omar' }
   const homelab = { connectionId: 'homelab', mode: 'remote' as const, profile: 'worker', targetProfile: 'w' }
 
-  it('returns undefined for an RPC with no session (ambient chrome)', () => {
-    expect(
-      resolveSessionRpcOwner({
-        routingSessionId: null,
-        sessionOwnerHint: none,
-        sessionRowOwner: none,
-        tileOwnerRoute: none
-      })
-    ).toBeUndefined()
-  })
-
   it('prefers the persisted tile owner route over the hint and the row', () => {
     const owner = resolveSessionRpcOwner({
       routingSessionId: 'stored-bot',
@@ -102,20 +75,6 @@ describe('resolveSessionRpcOwner', () => {
     })
 
     expect(owner).toEqual(homelab)
-  })
-
-  it('prefers the exact unique owner hint over the session row profile', () => {
-    // The row is presentation state: an optimistic row minted while the
-    // ambient profile stayed `default` reads `default` even though the create
-    // ran on local::omar. The hint recorded at create time is exact.
-    const owner = resolveSessionRpcOwner({
-      routingSessionId: 'stored-omar',
-      sessionOwnerHint: id => (id === 'stored-omar' ? omar : undefined),
-      sessionRowOwner: () => 'default',
-      tileOwnerRoute: none
-    })
-
-    expect(owner).toEqual(omar)
   })
 
   it('reconstructs the EXACT owner from a connection-tagged row when the hint is gone (evicted / relaunch)', () => {

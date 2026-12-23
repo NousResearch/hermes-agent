@@ -56,7 +56,6 @@ export interface RoutinesCopy {
   sendResultsTo: string
   keptInRuns: string
   scriptRoutine: string
-  advanced: string
   model: string
   modelDefault: string
   runLimit: string
@@ -211,7 +210,6 @@ const en: RoutinesCopy = {
   sendResultsTo: 'Send results to',
   keptInRuns: 'Kept in Runs only',
   scriptRoutine: 'Runs a script on its own, without the agent.',
-  advanced: 'Advanced',
   model: 'Model',
   modelDefault: 'Default model',
   runLimit: 'Run limit',
@@ -360,7 +358,6 @@ const fr: RoutinesCopy = {
   sendResultsTo: 'Envoyer les résultats à',
   keptInRuns: 'Conservés dans les exécutions uniquement',
   scriptRoutine: 'Exécute un script seul, sans l’agent.',
-  advanced: 'Avancé',
   model: 'Modèle',
   modelDefault: 'Modèle par défaut',
   runLimit: 'Limite d’exécutions',
@@ -509,7 +506,6 @@ const de: RoutinesCopy = {
   sendResultsTo: 'Ergebnisse senden an',
   keptInRuns: 'Nur in den Läufen gespeichert',
   scriptRoutine: 'Führt ein Skript allein aus, ohne den Agenten.',
-  advanced: 'Erweitert',
   model: 'Modell',
   modelDefault: 'Standardmodell',
   runLimit: 'Laufgrenze',
@@ -658,7 +654,6 @@ const es: RoutinesCopy = {
   sendResultsTo: 'Enviar resultados a',
   keptInRuns: 'Solo se guardan en Ejecuciones',
   scriptRoutine: 'Ejecuta un script por su cuenta, sin el agente.',
-  advanced: 'Avanzado',
   model: 'Modelo',
   modelDefault: 'Modelo predeterminado',
   runLimit: 'Límite de ejecuciones',
@@ -807,7 +802,6 @@ const ja: RoutinesCopy = {
   sendResultsTo: '結果の送信先',
   keptInRuns: '実行履歴にのみ保存',
   scriptRoutine: 'エージェントを使わずにスクリプトだけを実行します。',
-  advanced: '詳細',
   model: 'モデル',
   modelDefault: 'デフォルトのモデル',
   runLimit: '実行回数の上限',
@@ -956,7 +950,6 @@ const zh: RoutinesCopy = {
   sendResultsTo: '结果发送至',
   keptInRuns: '仅保存在运行记录中',
   scriptRoutine: '单独运行一个脚本，不调用智能体。',
-  advanced: '高级',
   model: '模型',
   modelDefault: '默认模型',
   runLimit: '运行次数上限',
@@ -1105,7 +1098,6 @@ const zhHant: RoutinesCopy = {
   sendResultsTo: '結果傳送至',
   keptInRuns: '僅保存在執行紀錄中',
   scriptRoutine: '單獨執行一個腳本，不呼叫智慧體。',
-  advanced: '進階',
   model: '模型',
   modelDefault: '預設模型',
   runLimit: '執行次數上限',
@@ -1270,7 +1262,6 @@ const ru: RoutinesCopy = {
   sendResultsTo: 'Куда отправлять результаты',
   keptInRuns: 'Только в истории запусков',
   scriptRoutine: 'Выполняет скрипт сам по себе, без агента.',
-  advanced: 'Дополнительно',
   model: 'Модель',
   modelDefault: 'Модель по умолчанию',
   runLimit: 'Лимит запусков',
@@ -1420,7 +1411,6 @@ const ar: RoutinesCopy = {
   sendResultsTo: 'إرسال النتائج إلى',
   keptInRuns: 'تُحفظ في سجل التشغيل فقط',
   scriptRoutine: 'تشغّل نصًا برمجيًا وحده، دون الوكيل.',
-  advanced: 'متقدم',
   model: 'النموذج',
   modelDefault: 'النموذج الافتراضي',
   runLimit: 'حد التشغيل',

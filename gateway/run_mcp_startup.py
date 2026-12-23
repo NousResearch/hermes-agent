@@ -63,26 +63,29 @@ async def _run_queued(queued: dict[str, Optional[Path]]) -> None:
         mcp_startup.drop_boot_mcp_discovery(queued)
 
 
+def queue_mcp_discovery(profile_homes: Iterable[tuple[str, Optional[Path]]]) -> dict[str, Optional[Path]]:
+    """Owe these profiles a discovery: from here on their agent builds wait for it, and start it if
+    nothing has. Before anything can run a turn for them."""
+    queued = {hermes_home_key(home): (name, home) for name, home in profile_homes}
+    mcp_startup.queue_boot_mcp_discovery({key: partial(_discover, *entry) for key, entry in queued.items()})
+    return {key: home for key, (_name, home) in queued.items()}
+
+
 def _discover_gateway_mcp_tools(
     config: Any, profile_homes: Optional[Iterable[tuple[str, Path]]] = None,
 ) -> Coroutine[Any, Any, None]:
-    """Owe *profile_homes* (default: every profile *config* serves) a discovery, and return the coroutine
-    that runs them. They are queued before this returns, so no turn can build its agent in the gap before
-    that coroutine's task runs. Cancelled at shutdown: profiles that have not started never do, and the
-    MCP teardown ends the ones still connecting."""
+    """Queue *profile_homes* (default: every profile *config* serves) and return the coroutine that runs
+    their discoveries. Cancelled at shutdown: profiles that have not started never do, and the MCP
+    teardown ends the ones still connecting."""
     from gateway.run import _multiplex_profile_homes
-    homes: list[tuple[str, Optional[Path]]]
     if profile_homes is None and not getattr(config, "multiplex_profiles", False):
-        homes = [("default", None)]
-    else:
-        served = _multiplex_profile_homes(config) if profile_homes is None else profile_homes
-        homes = [(name, Path(home)) for name, home in served]
-    queued = {hermes_home_key(home): (name, home) for name, home in homes}
-    mcp_startup.queue_boot_mcp_discovery({key: partial(_discover, *entry) for key, entry in queued.items()})
-    return _run_queued({key: home for key, (_name, home) in queued.items()})
+        return _run_queued(queue_mcp_discovery([("default", None)]))
+    served = _multiplex_profile_homes(config) if profile_homes is None else profile_homes
+    return _run_queued(queue_mcp_discovery([(name, Path(home)) for name, home in served]))
 
 
 def start_mcp_discovery(runner: Any, profile_homes: Optional[Iterable[tuple[str, Path]]] = None) -> None:
     """``_discover_gateway_mcp_tools`` in a task the runner's stop cancels."""
-    runner._retain_background_task(asyncio.create_task(
+    from gateway.run_adapters import GatewayAdapterLifecycleMixin
+    GatewayAdapterLifecycleMixin._retain_background_task(runner, asyncio.create_task(
         _discover_gateway_mcp_tools(runner.config, profile_homes), name="gateway-mcp-discovery"))

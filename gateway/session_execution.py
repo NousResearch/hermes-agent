@@ -11,7 +11,6 @@ import threading
 import time
 from contextlib import nullcontext, suppress
 from datetime import datetime
-from functools import partial
 from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
 from ruamel.yaml.error import YAMLError
@@ -39,13 +38,23 @@ if TYPE_CHECKING:  # string annotations only; never imported at runtime (cycle)
 logger = logging.getLogger("gateway.run")
 
 
-def _show_build_status(turn: Any, text: str) -> None:
-    """A lifecycle status from before the turn's agent exists, where the agent's own would be shown."""
-    status = turn._ctx._status_callback_sync
-    if turn._approval_owner is not None and api_execution.get() is not None:
-        status = observed_status_callback(turn._approval_owner, status)
-    if status is not None:
-        status("lifecycle", text)
+def wait_for_mcp_servers(turn: Any) -> bool:
+    """The agent's own wait for its profile's MCP servers, ahead of its build: only the turn can show a
+    status, or be stopped, while no agent exists. False when it was stopped."""
+    ctx, owner = turn._ctx, turn._approval_owner
+
+    def show(text: str) -> None:
+        status = ctx._status_callback_sync
+        if owner is not None and api_execution.get() is not None:
+            status = observed_status_callback(owner, status)
+        if status is not None:
+            status("lifecycle", text)
+
+    def stopped() -> bool:
+        return (turn_abandoned(ctx) or not ctx._run_still_current()
+                or (owner is not None and owner[0].pending_stops.get(owner[1]) == owner[2]))
+
+    return wait_for_boot_mcp_discovery(show, stopped)
 
 
 def _refresh_local_compaction(agent: Any) -> None:
@@ -284,7 +293,6 @@ class GatewaySessionAgentMixin:
         if found.evicted is not None:
             self._release_evicted_agent(found.evicted)
         if agent is None:
-            wait_for_boot_mcp_discovery(partial(_show_build_status, self))
             from agent.subagents.config import gateway_delegation_inline, gateway_delegation_inline_scope
             # delegation.gateway_mode from this turn's own (profile-scoped) config and the chat's resolved interim
             # setting (never muted for a heartbeat turn, which shares the user's session and its cached agent);

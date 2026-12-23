@@ -375,7 +375,8 @@ def stop_boot_mcp_discovery(home_key: str, timeout: float = 5.0) -> None:
 
 
 def interrupt_boot_mcp_discovery() -> None:
-    """Shutdown's interrupt for turns still in the wait below: they have no agent to interrupt yet."""
+    """The whole gateway is stopping and its grace is spent: end every discovery, and with it the waits
+    of turns that have no agent to interrupt yet."""
     from tools.context import set_interrupt
     with _mcp_discovery_lock:
         running = [_mcp_discovery_thread.get(key) for key in _boot_discoveries]
@@ -385,9 +386,10 @@ def interrupt_boot_mcp_discovery() -> None:
             set_interrupt(True, thread.ident)
 
 
-def wait_for_boot_mcp_discovery(on_status: Callable[[str], None]) -> None:
+def wait_for_boot_mcp_discovery(on_status: Callable[[str], None], stopped: Callable[[], bool] = lambda: False) -> bool:
     """Before an agent fixes its tool list: wait until this profile's own first discovery has finished,
-    ahead of any profile queued before it. No-op once that is done, and outside a gateway.
+    ahead of any profile queued before it. False when *stopped* ended the wait (that turn, not the
+    discovery others share). No-op once discovery is done, and outside a gateway.
 
     No limit of its own: the pass ends by the connect limits that held up a whole start when the gateway
     connected first, so a server that connects within them is in the first tool list. A wait someone would
@@ -395,16 +397,20 @@ def wait_for_boot_mcp_discovery(on_status: Callable[[str], None]) -> None:
     """
     home_key = hermes_home_key()
     if home_key not in _boot_discoveries or asyncio._get_running_loop() is not None:
-        return
+        return True
     thread = start_boot_mcp_discovery(home_key)
     if thread is None:
-        return
+        return True
     thread.join(_WAIT_NOTICE_AFTER_S)
     if thread.is_alive():
         from tools.mcp.manager import get_mcp_status
         names = ", ".join(row["name"] for row in get_mcp_status() if row["status"] == "connecting")
         on_status(f"Waiting for MCP servers to connect{': ' + names if names else ''}")
-        thread.join()
+    while thread.is_alive():
+        if stopped():
+            return False
+        thread.join(0.25)
+    return True
 
 
 def ensure_mcp_discovery_before_agent_build(

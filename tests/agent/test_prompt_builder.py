@@ -354,7 +354,7 @@ class TestParseSkillFile:
         def boom(*args, **kwargs):
             raise OSError("read exploded")
 
-        monkeypatch.setattr(type(skill_file), "read_text", boom)
+        monkeypatch.setattr(type(skill_file), "read_bytes", boom)
         with caplog.at_level(logging.DEBUG, logger="agent.prompt_builder"):
             is_compat, frontmatter, desc = _parse_skill_file(skill_file)
 

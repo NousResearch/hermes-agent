@@ -39,7 +39,7 @@ def held_message(message: dict[str, Any]) -> HeldMessage:
     if isinstance(tool_calls, str):
         try:
             tool_calls = json.loads(tool_calls)
-        except ValueError:
+        except (ValueError, RecursionError):
             tool_calls = []
     timestamp, row_id = message.get("timestamp"), _positive_id(message.get("_row_id"))
     snapshot, uid = message.get("_db_row_snapshot"), message.get("message_uid")

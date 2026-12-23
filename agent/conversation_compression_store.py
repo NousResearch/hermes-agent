@@ -136,6 +136,156 @@ def _read_conversation(store: Any, session_id: str, *, include_row_ids: bool = F
         session_id, ConversationRequest(include_row_ids=include_row_ids))]
 
 
+class RetainedTail(list):
+    """The exchanges ``/compress here N`` keeps verbatim, as ``compress_now`` hands them to ``_compress_context``.
+    ``adopted_parent`` is the explicit adoption state: ``None`` while the list holds the caller's copies, else the
+    session whose stored rows a rotation re-cut it from (``_adopted_head``). While the agent is still on that session
+    nothing was published, and the list, not the caller's tail, follows the head handed back.
+
+    A re-cut list holds stored rows, so its media are the stored text markers: that is what the child stores, a
+    resume replays and the memory commit reads. ``live_media`` keeps the caller's attachments by row identity, and
+    only ``with_live_media`` puts them back, on the history ``compress_now`` returns to the open chat."""
+    adopted_parent: Optional[str] = None
+    live_media: Optional[dict] = None
+
+    @staticmethod
+    def memory_input(head: list, tail: Optional[list]) -> list:
+        """A re-cut parent held the late appends and retained rows as well as the summary input."""
+        if isinstance(tail, RetainedTail) and tail.adopted_parent is not None:
+            return [*head, *copy.deepcopy(tail)]
+        return head
+
+    @property
+    def starts_with_media(self) -> bool:
+        """The first stored marker still represents a live attachment at the join."""
+        return bool(self and self.live_media and _row_identity(self[0]) in self.live_media)
+
+    def with_live_media(self, rows: list) -> list:
+        """``rows`` with each kept row's original attachment in place of its stored marker, once per row."""
+        pending = dict(self.live_media or {})
+        restored = []
+        for row in rows:
+            key = _row_identity(row) if isinstance(row, dict) else None
+            if key in pending:
+                row = {**row, "content": copy.deepcopy(pending.pop(key))}
+            restored.append(row)
+        return restored
+
+
+def _row_identity(row: dict) -> tuple:
+    from session_rules.turns import ABSORBED_MESSAGE_UIDS, message_uid_or_none, uid_list
+    return row.get("role"), message_uid_or_none(row), tuple(uid_list(row.get(ABSORBED_MESSAGE_UIDS)))
+
+
+def _stored_form(role: Any, content: Any) -> Any:
+    """``content`` as storing it and reading it back yields: images and audio become their text markers, lone
+    surrogates become U+FFFD, and user/assistant text is sanitized and stripped on load. A live row the session
+    flushed unedited equals its row."""
+    from agent.message_sanitization import _sanitize_surrogates
+    from session_rules.turns import _durable_content, _loaded_view_content, decode_content
+    durable = _durable_content(content)
+    if isinstance(durable, str):
+        durable = _sanitize_surrogates(durable)
+    return _loaded_view_content(role, decode_content(durable))
+
+
+def _replay_view(row: dict, owned_calls: set, content: Any = None) -> Optional[tuple]:
+    """What a kept row says to the model and which stored rows it names: role, content in its stored form (or
+    ``content`` when given), tool pairing, each tool call's id/name/arguments, its identities, and whether it is a
+    replay-only notice. ``None`` for a notice naming no call in the tail (replay drops it)."""
+    from session_rules.recovery import is_projected_orphan
+    from session_rules.turns import ABSORBED_MESSAGE_UIDS, message_uid_or_none, uid_list
+
+    notice = is_projected_orphan(row)
+    if notice and row.get("tool_call_id") not in owned_calls:
+        return None
+    calls = tuple((c.get("id"), (c.get("function") or {}).get("name"), (c.get("function") or {}).get("arguments"))
+                  for c in row.get("tool_calls") or () if isinstance(c, dict))
+    text = _stored_form(row.get("role"), row.get("content") if content is None else content)
+    return (row.get("role"), text, row.get("tool_call_id"), calls, message_uid_or_none(row),
+            tuple(uid_list(row.get(ABSORBED_MESSAGE_UIDS))), notice)
+
+
+def _adopted_head(adopted: list, verbatim_tail: Optional[list], parent_session_id: str) -> list:
+    """The part of an adopted durable parent to summarize. ``/compress here N`` hands rotation only the head, so the
+    parent always looks grown and also carries the kept exchanges: cut it at the earliest row naming a kept row by
+    ``message_uid`` or an absorbed uid (a resume merge may sit on either side) and make everything from there, later
+    appends included, the tail. Only when the parent's rows from there, projected the way a resume projects
+    stored rows (merges, UNKNOWN notices for interrupted calls), open with exactly the kept rows: text, tool call
+    arguments and notices alike. A merge naming a row never stored, any edit, a receipt or turn stored since the
+    tail was loaded that changes its projection, or a row with no identity leaves the parent whole (a repeat beats
+    a lost row). The new tail is that projection, so its notices survive; its rows keep their stored markers (they
+    are the parent's rows), so an exit that publishes nothing hands them back once, never beside the caller's
+    copies."""
+    if not isinstance(verbatim_tail, RetainedTail) or not verbatim_tail:
+        return adopted
+    from session_rules.recovery import is_projected_orphan
+    from session_rules.turns import ABSORBED_MESSAGE_UIDS, message_uid_or_none, repair_message_sequence, uid_list
+
+    def _uids(row: dict) -> set:
+        return {message_uid_or_none(row), *uid_list(row.get(ABSORBED_MESSAGE_UIDS))} - {None}
+
+    at = {uid: i for i, row in reversed(list(enumerate(adopted))) for uid in _uids(row)}
+    named = [_uids(row) for row in verbatim_tail if not is_projected_orphan(row)]
+    if not named or not all(uids and uids <= at.keys() for uids in named):
+        return adopted
+    if not (cut := min(at[u] for uids in named for u in uids)):
+        return adopted
+    owned = {c.get("id") for row in verbatim_tail for c in row.get("tool_calls") or () if isinstance(c, dict)}
+    # Compare the held snapshot before adding late rows. A late user turn would otherwise merge
+    # into the unanswered prompt; a receipt would replace its call's projected UNKNOWN notice.
+    last = max(at[u] for uids in named for u in uids) + 1
+    projected = copy.deepcopy(adopted[cut:last])
+    repair_message_sequence(None, projected, store_read=True)
+
+    def _views(rows: list) -> list:
+        return [(row, view) for row in rows if (view := _replay_view(row, owned)) is not None]
+
+    def _same(held_view: tuple, stored: tuple) -> bool:
+        # A persist override stores the clean prompt and keeps the bytes the live row still holds as api_content.
+        row, view = stored
+        return held_view == view or ("api_content" in row and held_view == _replay_view(row, owned, row["api_content"]))
+
+    held = _views(verbatim_tail)
+    stored = _views(projected)
+    if len(stored) != len(held) or not all(_same(view, entry) for (_, view), entry in zip(held, stored)):
+        return adopted
+    # Storage replaces media with text markers. A matching marker proves the cut, not that the open chat should
+    # discard the original attachment, but the re-cut rows are what the child stores and memory reads: keep the
+    # markers here and the live attachment (a part list or a tool's ``_multimodal`` envelope) beside them.
+    live_media = {
+        _row_identity(saved): copy.deepcopy(live["content"])
+        for (live, _), (saved, _) in zip(held, stored) if not isinstance(live.get("content"), (str, type(None)))}
+    # Resolve a contiguous receipt run together with its calls, re-projected from the stored rows (a projection
+    # already merged and noticed would lose an unanswered call). The ordinary replay code owns alias matching,
+    # occurrence IDs and result ordering; repairing the run alone loses receipts.
+    from session_rules.recovery import tool_run_end
+    end = tool_run_end(adopted, last)
+    if end != last:
+        projected = copy.deepcopy(adopted[cut:end])
+        repair_message_sequence(None, projected, store_read=True)
+    later = copy.deepcopy(adopted[end:])
+    repair_message_sequence(None, later, store_read=True)
+    tail = [*projected, *later]
+
+    def _inventory(rows: list) -> tuple:
+        calls = {c.get("id") for row in rows for c in row.get("tool_calls") or () if isinstance(c, dict)}
+        receipts = [message_uid_or_none(row) or (row.get("tool_call_id"), str(row.get("content")))
+                    for row in rows if row.get("role") == "tool" and not is_projected_orphan(row)]
+        return calls, receipts
+
+    # A call or receipt stored from the cut on that this projection drops (a result past a later turn, say)
+    # leaves the parent whole: the summary then reads it, and a repeat beats a lost row.
+    (source_calls, source_receipts), (kept_calls, kept_receipts) = _inventory(adopted[cut:]), _inventory(tail)
+    if not (source_calls <= kept_calls and len(kept_receipts) >= len(source_receipts)
+            and set(source_receipts) <= set(kept_receipts)):
+        return adopted
+    verbatim_tail.live_media = live_media
+    verbatim_tail[:] = tail
+    verbatim_tail.adopted_parent = parent_session_id
+    return adopted[:cut]
+
+
 def _reopen_orphaned_parent(session_db: Any, session_id: str, store: Any = None) -> None:
     """Reopen a compression-ended parent that has no continuation and no lease holder."""
     orphan_reopener = getattr(type(session_db), "reopen_orphaned_compression_session", None)

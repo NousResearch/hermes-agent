@@ -35,7 +35,7 @@ import {
 import { MessageHoverTime } from '@/components/assistant-ui/thread/message-hover-time'
 import { MESSAGE_PARTS_COMPONENTS } from '@/components/assistant-ui/thread/message-parts'
 import { ReactionPicker } from '@/components/assistant-ui/thread/message-reactions'
-import { ResponseMessageIds } from '@/components/assistant-ui/thread/response-group'
+import { answersDeliveredResult, ResponseMessageIds } from '@/components/assistant-ui/thread/response-group'
 import { useResponseHover } from '@/components/assistant-ui/thread/response-hover'
 import { ResponseLoadingIndicator, TurnActivityIndicator } from '@/components/assistant-ui/thread/status'
 import { threadMessageIndex } from '@/components/assistant-ui/thread/thread-message-index'
@@ -1208,14 +1208,19 @@ const ErrorDetailsBlock: FC<{ errorText: string; hidden: boolean; id: string; su
   )
 }
 
+/** False on a reply to a delivered result: its turn has no prompt of the user's to resend. */
+const useCanRerunTurn = () => useAuiState(s => !answersDeliveredResult(s.thread.messages, s.message.id))
+
 const ErrorCardActionRow: FC<{ surface?: ErrorSurface }> = ({ surface }) => {
   const inRouter = useInRouterContext()
   const remote = useOwnerRemote()
-  const actions = errorCardActions(surface)
+  const canRerun = useCanRerunTurn()
+  const actions = errorCardActions(surface, canRerun)
   // A remote disk has no folder on this machine to open: Retry is the action
   // left once the user frees space there, so it takes the primary slot.
   const folderActionHidden = remote && actions.primary === 'open_hermes_folder'
-  const primary = folderActionHidden ? (actions.secondary ?? (surface?.toolsMayHaveRun ? null : 'retry')) : actions.primary
+  const retryFallback = canRerun && !surface?.toolsMayHaveRun ? 'retry' : null
+  const primary = folderActionHidden ? (actions.secondary ?? retryFallback) : actions.primary
   const secondary = folderActionHidden ? undefined : actions.secondary
 
   return (
@@ -1534,7 +1539,8 @@ const AssistantActionBar: FC<MessageActionProps & { durationS?: number }> = ({
   const replyRowId = useAuiState(state => state.message.metadata?.custom?.rowId as number | undefined)
   const surface = useErrorSurface()
   const { reload: reloadMessage, disabled: actionBarReloadDisabled } = useActionBarReload()
-  const reloadDisabled = actionBarReloadDisabled || surface?.toolsMayHaveRun === true
+  const canRerun = useCanRerunTurn()
+  const reloadDisabled = actionBarReloadDisabled || !canRerun || surface?.toolsMayHaveRun === true
   const touch = useStore($touchPointer)
 
   const startReply = () => {

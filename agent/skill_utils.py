@@ -80,7 +80,7 @@ def drop_replaced_restore_backups(skills_dir: Path, paths: list[str]) -> list[st
     if not backups:
         return paths
     try:
-        record = Path(backups_dir, RESTORE_BACKUPS_RECORD).read_text(encoding="utf-8").splitlines()
+        record = Path(backups_dir, RESTORE_BACKUPS_RECORD).read_text(encoding="utf-8-sig").splitlines()
     except (OSError, UnicodeDecodeError):
         record = []
     hidden = backups & {os.path.join(backups_dir, *line.split("/"), "SKILL.md") for line in record if line}
@@ -88,7 +88,7 @@ def drop_replaced_restore_backups(skills_dir: Path, paths: list[str]) -> list[st
     def declared(path: str) -> str:
         fallback = os.path.basename(os.path.dirname(path))
         try:
-            text = Path(path).read_text(encoding="utf-8-sig", errors="replace")[:4000]
+            text = Path(path).read_text(encoding="utf-8-sig", errors="replace")
         except OSError:
             return fallback
         return str(parse_frontmatter(text)[0].get("name") or fallback)

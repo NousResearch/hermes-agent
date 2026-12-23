@@ -348,7 +348,9 @@ and list `groups.peer.invite` in `methods`.
 That needs the `api_server` platform with durable run storage, an advertised
 endpoint (`gateway.room_link_url`, reachable from the home), and approvals not
 turned off (`approvals.mode: off` is refused; `manual` asks a person, `smart` may
-approve on its own). Otherwise `room_link.reason` names the first missing piece.
+approve on its own). Otherwise `room_link.reason` names the first missing piece — run `hermes doctor`
+on the member gateway to see that reason and the command that fixes it (the check appears once
+`API_SERVER_KEY` or `gateway.room_link_url` is set).
 Keep its `room_link.catalog`; the home pins it, endpoint included.
 
 When an agent on the member gateway needs command approval, the home gateway now

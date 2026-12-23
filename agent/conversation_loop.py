@@ -46,7 +46,7 @@ from agent.turn_scripted_prelude import Prelude, play_prelude
 # skewed phase mid-turn.
 from agent.turn_api_call import handle_api_interrupt, nous_rate_limit_guard, perform_api_call, stop_thinking_spinner
 from agent.turn_api_error import handle_api_error
-from agent.turn_api_request import build_api_request, handle_refused_api_attempt
+from agent.turn_api_request import RequestDeferred, build_api_request, handle_refused_api_attempt
 from agent.turn_failure_copy import failed_turn_notice, site_copy
 from agent.turn_final_response import finish_text_response
 from agent.turn_finalizer import finalize_turn
@@ -1446,8 +1446,7 @@ def _preflight_timeout_result(agent, exc, conversation_history) -> dict[str, Any
     logger.warning(
         "Turn-start preflight compression timed out — ending turn with typed recovery result: %s", exc,
     )
-    # Clear the tripwire slot note_turn_start registered (the early return skips the persist
-    # funnel). The user row is deliberately NOT persisted (#7100).
+    # Clear note_turn_start's tripwire slot: the early return skips the persist funnel (#7100).
     from agent.agent_runtime_helpers import note_turn_persisted
     note_turn_persisted(agent)
     # Not _COMPRESSION_TIMEOUT_FINAL_RESPONSE — that describes a different state
@@ -1456,6 +1455,7 @@ def _preflight_timeout_result(agent, exc, conversation_history) -> dict[str, Any
         str(exc), list(conversation_history or []), 0,
         failed=True, compression_exhausted=True, turn_exit_reason="context_compression_timeout",
         failure_reason="context_overflow", failure_retryable=False,
+        **({} if exc.unsent_row_id is None else {"refused_turn_boundary_row_id": exc.unsent_row_id}),
     )
 
 
@@ -1603,7 +1603,7 @@ def _run_api_retry_loop(agent, s: _LoopState) -> Optional[dict[str, Any]]:
                 return _rc.result
             if _rc.action == "break":
                 return None
-        except (RequestBlocked, SdkMiddlewareError) as refusal:
+        except (RequestBlocked, SdkMiddlewareError, RequestDeferred) as refusal:
             return handle_refused_api_attempt(agent, s, refusal)
         except InterruptedError:
             if _run_phase(handle_api_interrupt, agent, s).action == "break":

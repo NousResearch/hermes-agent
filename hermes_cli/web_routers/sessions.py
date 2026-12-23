@@ -166,11 +166,17 @@ def _is_active(row: dict, now: float) -> bool:
 def _encode_conditional_list(payload: dict) -> tuple[bytes, str]:
     """Serialize a list payload to compact UTF-8 JSON bytes and its raw SHA-256 hex digest.
 
-    Encoded identically to FastAPI's default JSON response. Storing the raw digest without
-    the ``-gzip`` suffix lets one cached encoding serve both compressed and identity callers.
+    Encoded identically to FastAPI's default JSON response (trying ``json.dumps`` directly
+    for plain-JSON payloads and falling back to ``jsonable_encoder`` only on ``TypeError``).
+    Storing the raw digest without the ``-gzip`` suffix lets one cached encoding serve both
+    compressed and identity callers.
     """
-    body = json.dumps(jsonable_encoder(payload), ensure_ascii=False, allow_nan=False,
-                      indent=None, separators=(",", ":")).encode("utf-8")
+    try:
+        encoded = json.dumps(payload, ensure_ascii=False, allow_nan=False, indent=None, separators=(",", ":"))
+    except TypeError:
+        encoded = json.dumps(jsonable_encoder(payload), ensure_ascii=False, allow_nan=False,
+                             indent=None, separators=(",", ":"))
+    body = encoded.encode("utf-8")
     return body, hashlib.sha256(body).hexdigest()
 
 
@@ -848,7 +854,7 @@ async def get_session_detail(session_id: str, profile: Optional[str] = None, req
         return session
 
     detail = await asyncio.to_thread(_detail_with_repo_root)
-    return detail if request is None else _conditional_list_response(request, detail)
+    return detail if request is None else await asyncio.to_thread(_conditional_list_response, request, detail)
 
 
 @manage_router.get("/api/sessions/{session_id}/mutation-snapshot")
@@ -1148,7 +1154,7 @@ async def get_session_messages(
         "messages": projected_messages,
         "pagination": pagination,
     }
-    return payload if request is None else _conditional_list_response(request, payload)
+    return payload if request is None else await _on_transcript_pool(_conditional_list_response, request, payload)
 
 
 def _timeline_session_id(store, session_id: str, owner: str) -> tuple[str, str]:

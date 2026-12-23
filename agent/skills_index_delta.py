@@ -31,6 +31,9 @@ _ROW = "    - "
 
 _BLOCK_RE = re.compile(r"<available_skills>\n?(.*?)</available_skills>", re.DOTALL)
 _NAMES_ONLY_RE = re.compile(r"\[names only\]:\s*(.+)$")
+# Category rows written from DESCRIPTION.md: ``  oficina — documentos: docx, xlsx`` (see
+# agent.prompt_builder._render_skills_index). Names only; the branch description precedes the colon.
+_CATEGORY_ROW_RE = re.compile(r"^\s+\S[^\n]*—[^\n]*:\s*(.+)$")
 
 _Delta = tuple[frozenset, frozenset]
 
@@ -51,6 +54,9 @@ def index_entries(prompt: Any) -> dict[str, str]:
             entries.setdefault(name, line.rstrip())
         elif names_only := _NAMES_ONLY_RE.search(line):
             for name in filter(None, (n.strip() for n in names_only.group(1).split(","))):
+                entries.setdefault(name, "")
+        elif category_row := _CATEGORY_ROW_RE.match(line):
+            for name in filter(None, (n.strip() for n in category_row.group(1).split(","))):
                 entries.setdefault(name, "")
     return entries
 

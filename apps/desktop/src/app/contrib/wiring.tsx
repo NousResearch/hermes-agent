@@ -137,7 +137,6 @@ import { SessionImportView } from '../session-import'
 import { SessionPickerOverlay } from '../session-picker-overlay'
 import { SessionSwitcher } from '../session-switcher'
 import { useBackgroundQueueDrain } from '../session/hooks/use-background-queue-drain'
-import { useContextSuggestions } from '../session/hooks/use-context-suggestions'
 import { useCwdActions } from '../session/hooks/use-cwd-actions'
 import { useHermesConfig } from '../session/hooks/use-hermes-config'
 import { useMessageStream } from '../session/hooks/use-message-stream'
@@ -654,15 +653,6 @@ export function ContribWiring({ children }: { children: ReactNode }) {
   const { handleDesktopGatewayEvent, restartPreviewServer } = usePreviewRouting({
     baseHandleGatewayEvent: handleGatewayEvent,
     currentCwd,
-    requestGateway
-  })
-
-  // Composer @-mention context suggestions (files/dirs under the cwd).
-  useContextSuggestions({
-    activeSessionId,
-    activeSessionIdRef,
-    currentCwd,
-    gatewayState,
     requestGateway
   })
 

@@ -31,7 +31,6 @@ import { $activeGatewayProfile, $gatewaySwapTarget, $hydrationSyncProfile } from
 import { $profileSwitchFailure } from '@/store/profile-switch-state'
 import {
   $connection,
-  $contextSuggestions,
   $freshDraftKey,
   $freshDraftReady,
   $gatewayState,
@@ -591,7 +590,6 @@ const ChatViewContent = memo(function ChatViewContent({
   const awaitingResponse = useStore(view.$awaitingResponse)
   const busy = useStore(view.$busy)
   const activeGatewayProfile = useStore($activeGatewayProfile)
-  const contextSuggestions = useStore($contextSuggestions)
   // Per-session (SessionView) reads — a tile IS its session, so these come
   // from the view slice, not the global atoms (which track the primary only).
   const currentCwd = useStore(view.$cwd)
@@ -720,7 +718,6 @@ const ChatViewContent = memo(function ChatViewContent({
   const chatBarState = useChatBarState({
     activeGatewayProfile,
     activeSessionId,
-    contextSuggestions,
     currentModel,
     currentProvider,
     gateway,

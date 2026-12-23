@@ -177,7 +177,7 @@ setting is no longer a separate switch.
 |----------|-------|-------|
 | **Timeout** | 5 minutes (300s) | Script is killed with SIGTERM, then SIGKILL after 5s grace |
 | **Stdout** | 50 KB | Shown head-and-tail inline; the full output is saved to `~/.hermes/cache/exec/` and the path is included in the result |
-| **Stderr** | 10 KB from subprocesses | Included in the output. Past the limit, the start and the end are kept around a notice of how much is missing |
+| **Stderr** | 10 KB from subprocesses | Included in the output. Past the limit, the start is kept with a notice of how much is missing |
 | **Tool calls** | 50 per execution | Error returned when limit reached |
 
 The table shows defaults. The tool description shows the limits in effect when Hermes builds it. After editing the limits, start a new session to refresh that description. Execution uses the current configuration. Use a positive integer for the timeout because local and remote kernels handle zero differently. Set both limits in `config.yaml`:

@@ -1268,6 +1268,13 @@ class TestLargePayload:
         assert len(context) < 120_000
         assert all(f'"event-{i}"' in context for i in range(11))
 
+    def test_batched_events_with_several_fields_stay_near_the_old_size(self):
+        from gateway.platforms.webhook_batch import QueuedEvent, batch_context
+        adapter, payload = _make_adapter(), {k: {"text": k * 20_000} for k in "abc"}
+        def render(limit=None):
+            return adapter._render_prompt("{a} {b} {c}", payload, "t", "r", reader="agent", limit=limit)
+        assert len(batch_context([QueuedEvent(str(i), "r", "t", render(), render) for i in range(20)])) < 160_000
+
     @pytest.mark.asyncio
     async def test_a_chat_post_is_cut_visibly_and_names_no_file(self):
         from tools.results import get_spillover_dir

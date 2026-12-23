@@ -16,6 +16,7 @@ from hermes_time import now as _hermes_now
 from typing import Optional
 
 from agent.hook_output_spill import spill_injected
+from cron import prompt_scan
 from cron.scheduler_failure_copy import script_failure_summary
 from terminal_backends.terminal_scope import terminal_env
 from tools.results import DEFAULT_RESULT_SIZE_CHARS
@@ -136,19 +137,23 @@ def _archive_answer(archive: str) -> str | None:
 def _clip_to_context_budget(text: str, output_file: Path, limit: int) -> str:
     """Clip oversized context head+tail; conclusions and summaries sit at the end. The marker names the
     run document that already holds the whole text; a sandboxed agent, which has no ``cron/output``
-    mount, gets the shared preview and a copy it can open."""
+    mount, gets the shared preview and a copy it can open. Text the injection scanner flags is never
+    pointed at: the scan of the finished prompt would not see the omitted part."""
     if len(text) <= limit:
         return text
-    if (terminal_env("TERMINAL_ENV") or "local").strip().lower() != "local":
-        return spill_injected(text, source="job output", limit=limit)
+    cleaned, flagged = prompt_scan._scan_cron_skill_assembled(text)
+    if not flagged and (terminal_env("TERMINAL_ENV") or "local").strip().lower() != "local":
+        return spill_injected(cleaned, source="job output", limit=limit)
     keep = limit // 2
     omitted = len(text) - 2 * keep
-    return (f"{text[:keep]}\n\n[... {omitted} chars omitted; the full output is in {output_file} (open it with "
-            f"read_file) ...]\n\n{text[-keep:]}")
+    where = ("withheld by the prompt-injection scan" if flagged
+             else f"the full output is in {output_file} (open it with read_file)")
+    return f"{text[:keep]}\n\n[... {omitted} chars omitted; {where} ...]\n\n{text[-keep:]}"
 
 
 def _bound_script_output(job: dict, output: str) -> str:
-    """Script output by the tool-result limit; whole for a job that could not open the saved file."""
+    """Script output by the tool-result limit; whole for a job that could not open the saved file. Scanned
+    before it is saved, because the scan of the finished prompt only sees the preview."""
     from hermes_cli.config import load_config_readonly
     from tools.toolsets import _select_tool_names
     if len(output) <= DEFAULT_RESULT_SIZE_CHARS:
@@ -156,7 +161,11 @@ def _bound_script_output(job: dict, output: str) -> str:
     cfg = load_config_readonly()
     names = _select_tool_names(_sched._resolve_cron_enabled_toolsets(job, cfg),
                                _sched._resolve_cron_disabled_toolsets(cfg), quiet_mode=True)
-    return spill_injected(output, source="script output") if names & {"read_file", "terminal"} else output
+    if not names & {"read_file", "terminal"}:
+        return output
+    output = _scan_assembled_cron_prompt(output, job, has_injected_data=True)
+    preview = spill_injected(output, source="script output")
+    return preview if "full content saved to" in preview.partition("\n")[0] else output
 
 
 def _inject_context_from(job: dict, prompt: str) -> tuple[str, bool]:

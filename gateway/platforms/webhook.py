@@ -1144,11 +1144,12 @@ class WebhookAdapter(BasePlatformAdapter):
         if reader == "agent" and dumps:
             from agent.hook_output_spill import DEFAULT_MAX_CHARS, INJECTED_PREVIEW_CHARS, spill_injected
             limit = limit or DEFAULT_MAX_CHARS
-            head = min(8 * INJECTED_PREVIEW_CHARS, max(INJECTED_PREVIEW_CHARS, limit // (3 * len(dumps))))
+            share = min(8 * INJECTED_PREVIEW_CHARS, limit // (3 * len(dumps)))
             # Per value, never the finished prompt: the route's own instructions stay in full.
             for key in sorted(dumps, key=lambda k: len(rendered[k]), reverse=True):
                 if len(prompt) <= limit:
                     break
+                head = max(share, 3200 if key == "__raw__" else 1600)  # both ends: at least the caps in _value
                 rendered[key] = spill_injected(rendered[key], source="webhook payload" if key == "__raw__"
                                                else f"webhook payload field {key}",
                                                limit=head + head // 4, head=head, tail=head // 4)

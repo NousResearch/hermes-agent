@@ -17,7 +17,7 @@ export interface ServerRequestContext {
   request: ScopedServerRequest
   /** The session the request names ('' when unscoped). */
   sessionId: string
-  /** The named session is the one on screen. */
+  /** The named session is the primary chat or the chat tab in front. */
   isActiveSession: boolean
 }
 

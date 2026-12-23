@@ -195,6 +195,73 @@ describe('resolveBranchForkIndex', () => {
       )
     ).toBe(2)
   })
+
+  it('keeps the divider before a branch reply that starts a turn after a hidden prompt', () => {
+    const standaloneReplies = buildGroups('0:a1:assistant:1\n1:a2:assistant:1\n2:a3:assistant:1')
+    const hiddenPromptFlags = [false, false, true]
+
+    // Two inherited standalone replies, then a child reply after a hidden prompt: the hidden
+    // prompt makes the child reply a real turn boundary in every fallback tier.
+    expect(
+      resolveBranchForkIndex(
+        standaloneReplies,
+        [100, 110, 300],
+        { forkAfterRowId: null, forkMessageCount: 2, startedAt: 200 },
+        [],
+        hiddenPromptFlags
+      )
+    ).toBe(2)
+    expect(
+      resolveBranchForkIndex(
+        standaloneReplies,
+        [100, 110, 300],
+        { forkAfterRowId: null, forkMessageCount: null, startedAt: 200 },
+        [],
+        hiddenPromptFlags
+      )
+    ).toBe(2)
+    // Durable-row tier lands on the same synthetic-row boundary; the flag keeps it at 2.
+    expect(
+      resolveBranchForkIndex(
+        standaloneReplies,
+        [100, 110, 300],
+        { forkAfterRowId: 11, forkMessageCount: null, startedAt: 200 },
+        [10, undefined, 12],
+        hiddenPromptFlags
+      )
+    ).toBe(2)
+
+    // Inherited standalone tool runs without the hidden-prompt flag still snap cleanly past the run.
+    expect(
+      resolveBranchForkIndex(
+        standaloneReplies,
+        [100, 110, 300],
+        { forkAfterRowId: null, forkMessageCount: 2, startedAt: 200 }
+      )
+    ).toBe(3)
+    expect(
+      resolveBranchForkIndex(
+        standaloneReplies,
+        [100, 110, 300],
+        { forkAfterRowId: null, forkMessageCount: null, startedAt: 200 }
+      )
+    ).toBe(3)
+  })
+
+  it('keeps the divider before branch replies when folded rows sit between the visible rows and the fork row', () => {
+    const replies = buildGroups('0:a1:assistant:1\n1:a2:assistant:1')
+
+    // Folded role='tool' rows or an empty closing row put the previous visible row (10) below
+    // forkAfterRowId (11); row 50 is still the branch's own reply, so the divider stays at 1.
+    expect(
+      resolveBranchForkIndex(
+        replies,
+        [100, 300],
+        { forkAfterRowId: 11, forkMessageCount: null, startedAt: 200 },
+        [10, 50]
+      )
+    ).toBe(1)
+  })
 })
 
 describe('BranchForkMarker inside Portal ThreadMessageList (HADESK-472)', () => {

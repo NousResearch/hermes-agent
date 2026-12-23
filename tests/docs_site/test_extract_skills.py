@@ -20,6 +20,7 @@ import importlib.util
 import json
 import os
 import subprocess
+from datetime import datetime
 from pathlib import Path
 
 import pytest
@@ -190,6 +191,14 @@ def _git(repo: Path, *args: str, date: str) -> None:
     subprocess.run(["git", *args], cwd=repo, env=env, check=True, capture_output=True)
 
 
+def _utc(rec: dict[str, str]) -> dict[str, datetime]:
+    """Parse git's committer dates so the comparison holds on every git version.
+
+    Older git prints ``%cI`` in UTC as ``+00:00``, newer git prints ``Z``.
+    """
+    return {key: datetime.fromisoformat(value) for key, value in rec.items()}
+
+
 def _write_skill(repo: Path, rel_dir: str, name: str) -> None:
     skill = repo / rel_dir
     skill.mkdir(parents=True, exist_ok=True)
@@ -209,9 +218,9 @@ def test_git_dates_added_is_first_commit_updated_is_last_and_renames_keep_added(
     monkeypatch.setattr(mod, "REPO_ROOT", str(repo))
     dates = mod.load_git_dates()
 
-    assert dates["skills/creative/new-name"] == {
+    assert _utc(dates["skills/creative/new-name"]) == _utc({
         "addedAt": "2026-01-01T00:00:00Z", "updatedAt": "2026-03-01T00:00:00Z",
-    }
+    })
     assert "skills/creative/old-name" not in dates
 
 
@@ -238,7 +247,7 @@ def test_git_dates_reused_path_name_still_resolves_to_true_origin(mod, tmp_path,
     monkeypatch.setattr(mod, "REPO_ROOT", str(repo))
     dates = mod.load_git_dates()
 
-    assert dates["skills/c"] == {"addedAt": "2025-01-01T00:00:00Z", "updatedAt": "2025-01-04T00:00:00Z"}
+    assert _utc(dates["skills/c"]) == _utc({"addedAt": "2025-01-01T00:00:00Z", "updatedAt": "2025-01-04T00:00:00Z"})
     assert "skills/a" not in dates and "skills/b" not in dates
 
 
@@ -258,7 +267,7 @@ def test_git_dates_cyclic_alias_does_not_hang(mod, tmp_path, monkeypatch):
     monkeypatch.setattr(mod, "REPO_ROOT", str(repo))
     dates = mod.load_git_dates()  # must return promptly, not hang
 
-    assert dates["skills/a"] == {"addedAt": "2025-01-01T00:00:00Z", "updatedAt": "2025-01-03T00:00:00Z"}
+    assert _utc(dates["skills/a"]) == _utc({"addedAt": "2025-01-01T00:00:00Z", "updatedAt": "2025-01-03T00:00:00Z"})
 
 
 def test_git_dates_are_empty_outside_a_repository(mod, tmp_path, monkeypatch):

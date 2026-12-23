@@ -96,3 +96,49 @@ def test_interrupted_deferred_init_skips_command_and_retries_next_call(tmp_path)
             assert r3["returncode"] == 0 and r3["output"] == "persisted_ok"
     finally:
         env.cleanup()
+
+
+def _hang_login_bash(monkeypatch):
+    """Make every login shell hang; plain ``bash -c`` keeps working."""
+    orig_run = LocalEnvironment._run_bash
+    logins = []
+
+    def run_bash(self, cmd, *, login=False, **kwargs):
+        if login:
+            logins.append(cmd)
+        return orig_run(self, "sleep 300" if login else cmd, login=False, **kwargs)
+
+    monkeypatch.setattr(LocalEnvironment, "_run_bash", run_bash)
+    return logins
+
+
+def test_hung_login_bash_falls_back_on_first_command(tmp_path, monkeypatch):
+    """A login shell that never returns costs one startup limit, then commands run without it."""
+    logins = _hang_login_bash(monkeypatch)
+    monkeypatch.setattr(LocalEnvironment, "_snapshot_timeout", 2)
+    env = LocalEnvironment(cwd=str(tmp_path), timeout=60)
+    try:
+        for text in ("first", "second"):
+            res = env.execute(f"echo {text}")
+            assert res["returncode"] == 0 and text in res["output"], res
+        assert env._prefer_nonlogin is True
+        assert len(logins) == 1
+    finally:
+        env.cleanup()
+
+
+def test_short_command_deadlines_do_not_retry_hung_login_bash_forever(tmp_path, monkeypatch):
+    """Commands whose own deadline is shorter than the startup limit still reach the fallback."""
+    logins = _hang_login_bash(monkeypatch)
+    monkeypatch.setattr(LocalEnvironment, "_snapshot_timeout", 4)
+    env = LocalEnvironment(cwd=str(tmp_path), timeout=60)
+    try:
+        early = env.execute("echo early", timeout=2)
+        assert early["returncode"] == 124 and env._session_initialized is False
+        env.execute("true", timeout=2)
+        assert env._session_initialized is True and env._prefer_nonlogin is True
+        res = env.execute("echo recovered")
+        assert res["returncode"] == 0 and "recovered" in res["output"], res
+        assert len(logins) == 2
+    finally:
+        env.cleanup()

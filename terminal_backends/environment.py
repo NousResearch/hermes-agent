@@ -302,6 +302,8 @@ class BaseEnvironment(LongLivedProcessMixin, ABC):
         # True when login bash is unusable (e.g. broken Git-for-Windows startup)
         # so execute() must fall back to non-login ``bash -c``, not ``bash -l``.
         self._prefer_nonlogin = False
+        # Seconds of login startup already lost to timeouts, across deferred retries.
+        self._login_startup_timed_out_s = 0
 
     # --- Abstract methods ---
     def _run_bash(
@@ -423,8 +425,10 @@ class BaseEnvironment(LongLivedProcessMixin, ABC):
 
         ``move_session=False`` keeps deferred startup from mutating ``self.cwd`` before
         ``execute()`` decides whether a deleted directory fails (126) or falls back.
-        Transient interrupts/timeouts record ``_init_session_transient_result`` without
-        probing non-login bash so deferred startup can retry on the next command."""
+        An interrupt, or a caller deadline shorter than ``_snapshot_timeout``, records
+        ``_init_session_transient_result`` so deferred startup can retry on the next command.
+        Once timeouts add up to ``_snapshot_timeout`` the login shell counts as hung and takes
+        the non-login probe like any other failure; retrying it would time out every command."""
         self._init_session_transient_result = None
         eff_timeout = min(self._snapshot_timeout, timeout) if timeout is not None else self._snapshot_timeout
         bootstrap = _snapshot_bootstrap_script(
@@ -433,7 +437,10 @@ class BaseEnvironment(LongLivedProcessMixin, ABC):
         try:
             proc = self._run_bash(bootstrap, login=True, timeout=eff_timeout)
             result = self._wait_for_process(proc, timeout=eff_timeout)
-            if result.get("hermes_interrupted") or result.get("hermes_timed_out"):
+            if result.get("hermes_timed_out"):
+                self._login_startup_timed_out_s += eff_timeout
+            if result.get("hermes_interrupted") or (
+                    result.get("hermes_timed_out") and self._login_startup_timed_out_s < self._snapshot_timeout):
                 self._snapshot_ready = False
                 self._init_session_transient_result = result
                 return

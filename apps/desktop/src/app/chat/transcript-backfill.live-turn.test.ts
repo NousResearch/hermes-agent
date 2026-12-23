@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { graftRefreshedTailOntoBackfill } from '@/app/chat/transcript-backfill'
+import { extendRefreshPageToOverlap, graftRefreshedTailOntoBackfill } from '@/app/chat/transcript-backfill'
 import {
   preserveLocalPendingTurnMessages,
   reconcileDurableHistory
@@ -398,6 +398,25 @@ describe.each(Object.entries(compositions))('a woken turn whose opening row comp
       expect(chatMessageText(window.at(-3)!)).toContain('notes tidied')
       expect(count(window, 'notes tidied')).toBe(2)
     }
+  })
+
+  it('keeps every tool call when a settled follow-up is all the newest page shares', async () => {
+    const older = toChatMessages([...history, narration(28, 'first one', 'call-1'), tool(29, 'call-1')])
+    const page = toChatMessages([...steps, answer(34, 'notes tidied'), ...later])
+    const window = [...toChatMessages(history), live, ...toChatMessages(later)]
+    const pages = [older]
+    const read = await extendRefreshPageToOverlap(page, window, async () => pages.shift() ?? [])
+    const shown = refresh(read, window)
+
+    const calls = shown.flatMap(row =>
+      row.parts.flatMap(part => (part.type === 'tool-call' ? [part.toolCallId] : []))
+    )
+
+    for (const call of ['call-1', 'call-2', 'call-3']) {
+      expect(calls.filter(id => id === call), call).toHaveLength(1)
+    }
+
+    expect(count(shown, 'notes tidied')).toBe(2)
   })
 
   it('keeps the reply while the page does not hold its final row', () => {

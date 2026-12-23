@@ -194,7 +194,7 @@ export function ImageLightbox({
   const cursor = scale > 1 ? (panning ? 'grabbing' : 'grab') : 'zoom-out'
 
   return (
-    <Dialog onOpenChange={onOpenChange} open={open}>
+    <Dialog modal={false} onOpenChange={onOpenChange} open={open}>
       <DialogContent
         bodyClassName="flex flex-col items-center gap-4 overflow-visible p-0"
         className="w-auto max-h-[calc(100vh-4rem)] max-w-[calc(100vw-2rem)] border-0 bg-transparent! shadow-none! sm:max-h-[calc(100vh-8rem)] sm:max-w-[calc(100vw-12rem)]"
@@ -238,6 +238,7 @@ export function ImageLightbox({
           openerRef.current = opener instanceof HTMLElement ? opener : null
         }}
         overlayClassName="media-lightbox-overlay bg-black/60"
+        scrimBackdrop
         showCloseButton={false}
       >
         <div

@@ -3,6 +3,7 @@ import * as React from 'react'
 
 import { Button } from '@/components/ui/button'
 import { DialogPortalContainerContext } from '@/components/ui/dialog-portal-context'
+import { MenuBackdropScrim } from '@/components/ui/menu-scrim'
 import { useI18n } from '@/i18n'
 import { X } from '@/lib/icons'
 import { cn } from '@/lib/utils'
@@ -101,14 +102,21 @@ function DialogContent({
   bannerTone = 'error',
   chrome,
   overlayClassName,
+  scrimBackdrop = false,
   onOpenAutoFocus,
   onCloseAutoFocus,
   onFocusCapture,
+  onFocusOutside,
+  onKeyDown,
+  onPointerDownOutside,
   ...props
 }: React.ComponentProps<typeof DialogPrimitive.Content> & {
   showCloseButton?: boolean
   // Backdrop skin, e.g. a heavier scrim for media viewers.
   overlayClassName?: string
+  // Replace Radix's modal overlay with MenuBackdropScrim (paired with `<Dialog modal={false}>`)
+  // so opening avoids body pointer-events / data-scroll-locked / #root aria-hidden mutations.
+  scrimBackdrop?: boolean
   // Controls pinned to the shell rather than the scrolling body (e.g. prev/next
   // pagers). The shell doesn't clip, so these may sit past its edges.
   chrome?: React.ReactNode
@@ -182,9 +190,76 @@ function DialogContent({
   // Shared z tokens alone would slot this backdrop under the parent's content.
   const nested = React.useContext(DialogPortalContainerContext) !== null
 
-  const overlay = (
+  const overlay = scrimBackdrop ? (
+    <MenuBackdropScrim
+      className={cn(
+        'z-(--z-modal-backdrop) bg-black/22',
+        blurBackdrop && 'backdrop-blur-[0.125rem]',
+        nested && 'z-[calc(var(--z-modal)+1)]',
+        overlayClassName
+      )}
+      dataSlot="dialog-overlay"
+    />
+  ) : (
     <DialogOverlay blur={blurBackdrop} className={cn(nested && 'z-[calc(var(--z-modal)+1)]', overlayClassName)} />
   )
+
+  const handleKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    onKeyDown?.(event)
+
+    if (!scrimBackdrop || event.defaultPrevented || event.key !== 'Tab') {
+      return
+    }
+
+    const focusables = [
+      ...event.currentTarget.querySelectorAll<HTMLElement>(
+        'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+      )
+    ]
+
+    if (focusables.length === 0) {
+      event.preventDefault()
+
+      return
+    }
+
+    const first = focusables[0]!
+    const last = focusables[focusables.length - 1]!
+    const active = document.activeElement
+
+    if (event.shiftKey && (active === first || !event.currentTarget.contains(active))) {
+      event.preventDefault()
+      last.focus()
+    } else if (!event.shiftKey && (active === last || !event.currentTarget.contains(active))) {
+      event.preventDefault()
+      first.focus()
+    }
+  }
+
+  // Match DialogContentModal when running under modal={false} + MenuBackdropScrim:
+  // ignore focusin outside the dialog (e.g. a programmatic opener button without
+  // DialogTrigger receiving focus on click) and ignore right-click outside.
+  const handleFocusOutside = (event: Parameters<NonNullable<typeof onFocusOutside>>[0]) => {
+    onFocusOutside?.(event)
+
+    if (scrimBackdrop) {
+      event.preventDefault()
+    }
+  }
+
+  const handlePointerDownOutside = (event: Parameters<NonNullable<typeof onPointerDownOutside>>[0]) => {
+    onPointerDownOutside?.(event)
+
+    if (!scrimBackdrop) {
+      return
+    }
+
+    const originalEvent = event.detail.originalEvent
+
+    if (originalEvent.button === 2 || (originalEvent.button === 0 && originalEvent.ctrlKey)) {
+      event.preventDefault()
+    }
+  }
 
   const layerClass = nested && 'z-[calc(var(--z-modal)+2)]'
 
@@ -204,6 +279,7 @@ function DialogContent({
       <DialogPortal>
         {overlay}
         <DialogPrimitive.Content
+          aria-modal={scrimBackdrop ? 'true' : undefined}
           className={cn(
             // The same split as the plain variant. The shell must not clip,
             // because it crops the popovers that portal into it. The banner
@@ -219,7 +295,10 @@ function DialogContent({
           data-slot="dialog-content"
           onCloseAutoFocus={handleCloseAutoFocus}
           onFocusCapture={handleFocusCapture}
+          onFocusOutside={handleFocusOutside}
+          onKeyDown={handleKeyDown}
           onOpenAutoFocus={handleOpenAutoFocus}
+          onPointerDownOutside={handlePointerDownOutside}
           ref={setContentNode}
           {...props}
         >
@@ -260,6 +339,7 @@ function DialogContent({
     <DialogPortal>
       {overlay}
       <DialogPrimitive.Content
+        aria-modal={scrimBackdrop ? 'true' : undefined}
         className={cn(
           // The SHELL: position, size, and skin. It has no overflow of its own,
           // and that is deliberate. It is the portal container for the popovers
@@ -275,7 +355,10 @@ function DialogContent({
         data-slot="dialog-content"
         onCloseAutoFocus={handleCloseAutoFocus}
         onFocusCapture={handleFocusCapture}
+        onFocusOutside={handleFocusOutside}
+        onKeyDown={handleKeyDown}
         onOpenAutoFocus={handleOpenAutoFocus}
+        onPointerDownOutside={handlePointerDownOutside}
         ref={setContentNode}
         {...props}
       >

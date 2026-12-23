@@ -60,7 +60,10 @@ export function useMenuDragLock(active: boolean) {
  *  content inside its portal. Catches outside pointerdown (letting Radix's
  *  `DismissableLayer` dismiss without firing clicks/hover underneath) and blocks
  *  wheel/touch scroll on background panes, without mutating `body` or `#root`. */
-export function MenuBackdropScrim({ className }: { className?: string } = {}) {
+export function MenuBackdropScrim({
+  className,
+  dataSlot = 'menu-backdrop-scrim'
+}: { className?: string; dataSlot?: string } = {}) {
   const ref = React.useRef<HTMLDivElement>(null)
 
   useMenuDragLock(true)
@@ -92,7 +95,7 @@ export function MenuBackdropScrim({ className }: { className?: string } = {}) {
         'pointer-events-auto fixed inset-0 z-(--z-modal-popover) bg-transparent [-webkit-app-region:no-drag]',
         className
       )}
-      data-slot="menu-backdrop-scrim"
+      data-slot={dataSlot}
       onContextMenu={event => event.preventDefault()}
       onPointerDown={event => event.preventDefault()}
       ref={ref}

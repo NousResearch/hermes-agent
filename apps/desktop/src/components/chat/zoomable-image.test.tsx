@@ -501,4 +501,49 @@ describe('ZoomableImage zoomSrc', () => {
     expect(bar).toBeTruthy()
     expect(bar?.className).not.toContain('fixed')
   })
+
+  it('uses the dialog-overlay scrim without mutating body pointer-events or data-scroll-locked', async () => {
+    await renderWithI18n(<ZoomableImage alt="scrim-check" src={THUMB} />)
+    expect(globalThis.document.querySelector('[data-slot="dialog-overlay"]')).toBeNull()
+    expect(globalThis.document.body.hasAttribute('data-hermes-drag-lock')).toBe(false)
+
+    const opener = screen.getByRole('button', { name: /open image/i })
+    opener.focus()
+    fireEvent.click(screen.getByAltText('scrim-check'))
+    const dialog = await screen.findByRole('dialog')
+
+    expect(dialog.getAttribute('aria-modal')).toBe('true')
+    const overlay = globalThis.document.querySelector('[data-slot="dialog-overlay"].media-lightbox-overlay')
+    expect(overlay).not.toBeNull()
+    expect(globalThis.document.body.hasAttribute('data-hermes-drag-lock')).toBe(true)
+    expect(globalThis.document.body.style.pointerEvents).toBe('')
+    expect(globalThis.document.body.hasAttribute('data-scroll-locked')).toBe(false)
+
+    // Focus staying on/moving to an outside opener button must not immediately dismiss the lightbox.
+    fireEvent.focusIn(opener)
+    expect(screen.getByRole('dialog')).toBeTruthy()
+
+    // Tab cycles inside the scrim-backed lightbox instead of escaping to background content.
+    const buttons = Array.from(dialog.querySelectorAll<HTMLButtonElement>('button:not([disabled])'))
+    expect(buttons.length).toBeGreaterThanOrEqual(2)
+    buttons.at(-1)!.focus()
+    const tab = new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'Tab' })
+    buttons.at(-1)!.dispatchEvent(tab)
+    expect(tab.defaultPrevented).toBe(true)
+    expect(globalThis.document.activeElement).toBe(buttons[0])
+
+    // Right-click on the scrim does not dismiss (matching DialogContentModal).
+    await new Promise(resolve => window.setTimeout(resolve, 0))
+    const rightDown = new PointerEvent('pointerdown', { bubbles: true, button: 2, cancelable: true, pointerType: 'mouse' })
+    overlay!.dispatchEvent(rightDown)
+    expect(rightDown.defaultPrevented).toBe(true)
+    expect(screen.getByRole('dialog')).toBeTruthy()
+
+    // Escape closes the lightbox from inside focus, releases drag-lock, and returns focus to the opener.
+    expect(globalThis.document.activeElement).toBe(buttons[0])
+    fireEvent.keyDown(dialog, { key: 'Escape' })
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(globalThis.document.body.hasAttribute('data-hermes-drag-lock')).toBe(false)
+    expect(globalThis.document.activeElement).toBe(opener)
+  })
 })

@@ -1250,7 +1250,8 @@ def _build_uvicorn_server(host: str, port: int, *, ssh_isolated: bool = False, e
         # leaves room for lifespan shutdown + cron_stop before the kill.
         timeout_graceful_shutdown=3,
     )
-    return config, uvicorn.Server(config)
+    from hermes_cli.web_server_idle_loop import quiet_when_idle
+    return config, quiet_when_idle(uvicorn.Server(config))
 
 
 def _best_effort(what: str, fn) -> None:

@@ -11,6 +11,8 @@ description: "配置 Hermes Agent — config.yaml、providers、模型、API 密
 
 所有设置均存储在 `~/.hermes/` 目录中，便于访问。
 
+恢复、显示、工具与诊断的默认值见[高级设置](../reference/advanced-settings.md)。
+
 ## 目录结构
 
 ```text
@@ -731,17 +733,17 @@ context:
 
 ## 迭代预算
 
-当 agent 在处理具有许多工具调用的复杂任务时，它可能会耗尽其迭代预算（默认：500 轮）。Hermes **不会**在任务中途注入压力警告 —— 早期版本会在预算达到 70%/90% 时警告模型，这会导致模型过早放弃复杂任务，该机制已于 2026 年 4 月移除。
+`agent.max_turns` 默认不限制单轮对话的迭代次数。设为正整数可限制工具调用循环；这与 `/goal` 的续跑轮数是两个不同的预算。
 
-取而代之的是，当预算真正耗尽（500/500）时，Hermes 注入一条消息要求模型收尾，并允许一次**宽限调用**以便其给出最终响应。如果该宽限调用仍未产生文本，则会要求 agent 总结已完成的工作。
+如果设置了上限且预算耗尽，Hermes 会要求模型收尾，并允许一次额外调用以给出最终响应。
 
 ```yaml
 agent:
-  max_turns: 500               # 每次对话轮次的最大迭代次数（默认：500）
+  max_turns: null              # 默认不限；正整数表示迭代上限
   api_max_retries: 3           # 回退启动前每个 provider 的重试次数（默认：3）
 ```
 
-当迭代预算完全耗尽时，CLI 向用户显示通知：`⚠ Iteration budget reached (500/500) — response may be incomplete`。
+例如，只有显式设置了 500 次上限，才可能看到 `Iteration budget reached (500/500)`。
 
 `agent.api_max_retries` 控制 Hermes 在回退 provider 切换启动**之前**对瞬时错误（速率限制、连接断开、5xx）重试 provider API 调用的次数。默认为 `3` —— 总共四次尝试。如果您配置了[回退 providers](./features/fallback-providers.md) 并希望更快地故障转移，请将其降至 `0`，这样主 provider 上的第一个瞬时错误会立即切换到回退，而不是对不稳定的端点进行重试。
 
@@ -1243,24 +1245,8 @@ display:
   runtime_footer:         # Gateway：在最终回复中附加运行时上下文页脚
     enabled: false
     fields: ["model", "context_pct", "cwd"]
-  file_mutation_verifier: true    # 当本轮 write_file/patch 调用失败时附加建议性页脚
   language: en            # 静态消息的 UI 语言（审批提示、部分 gateway 回复）。en | zh | zh-hant | ja | de | es | fr | tr | uk | af | ko | it | ga | pt | ru | hu
 ```
-
-### 文件变更验证器
-
-当 `display.file_mutation_verifier` 为 `true`（默认）时，每当本轮中 `write_file` 或 `patch` 调用失败且从未被对同一路径的成功写入取代时，Hermes 会在 assistant 的最终响应中附加一行建议。这捕获了"批量并行补丁，一半静默失败，模型总结成功"这类过度声明，而无需您在每次编辑后手动运行 `git status`。
-
-示例页脚：
-
-```
-⚠️ File-mutation verifier: 3 file edit(s) FAILED this turn despite any wording above that may suggest otherwise. Run `git status` or `read_file` to confirm what actually landed.
-  • concepts/automatic-organization.md — [patch] Could not find match for old_string
-  • concepts/lora.md — [patch] Could not find match for old_string
-  • concepts/rag-pipeline.md — [patch] Could not find match for old_string
-```
-
-设置 `file_mutation_verifier: false`（或 `HERMES_FILE_MUTATION_VERIFIER=0`）以禁止页脚。验证器仅在轮次结束时有真实失败未解决时触发 —— 在同一轮次内重试失败补丁并成功的模型不会为该文件触发它。
 
 ### 静态消息的 UI 语言
 
@@ -1364,7 +1350,7 @@ Provider 行为：
 - `groq` 使用 Groq 的 Whisper 兼容端点，读取 `GROQ_API_KEY`。
 - `openai` 使用 OpenAI 语音 API，读取 `VOICE_TOOLS_OPENAI_KEY`。
 
-如果请求的 provider 不可用，Hermes 按此顺序自动回退：`local` → `groq` → `openai`。
+从未选择 provider 时：本配置已登录包含语音转文字的 Nous Portal 套餐则使用 Nous Subscription，否则使用本地 Whisper（首次使用时自动安装）。仅设置云端 API 密钥（Groq、OpenAI 等）不会自动选用该付费 provider，需设置 `stt.provider`。
 
 Groq 和 OpenAI 模型覆盖由环境变量驱动：
 
@@ -1382,12 +1368,14 @@ voice:
   record_key: "ctrl+b"         # CLI 内的按键通话键
   max_recording_seconds: 120    # 长录音的硬停止
   auto_tts: false               # /voice on 时自动启用口语回复
+  concise_responses: true       # 回复会被朗读的轮次使用简短、适合口语的回复
+  instructions: ""              # 你自己为每次语音对话写的指令（语音轮次 + GPT-Live）
   beep_enabled: true            # 在 CLI 语音模式中播放录音开始/停止提示音
   silence_threshold: 200        # 语音检测的 RMS 阈值
   silence_duration: 3.0         # 自动停止前的静默秒数
 ```
 
-在 CLI 中使用 `/voice on` 启用麦克风模式，使用 `record_key` 开始/停止录音，使用 `/voice tts` 切换口语回复。端到端设置和平台特定行为请参阅[语音模式](./features/voice-mode.md)。
+在 CLI 中使用 `/voice on` 启用麦克风模式，使用 `record_key` 开始/停止录音，使用 `/voice tts` 切换口语回复。将 `concise_responses` 设为 `false` 可让口述像键入一样处理：Hermes 不再在回复会被朗读的轮次（CLI/TUI/Desktop 语音、消息平台的 `/voice` 模式）上附加简短口语回复说明。`voice.instructions` 是你自己为每次语音对话写的指令。这不会改变转录语言、TTS、工具或持久会话历史。端到端设置和平台特定行为请参阅[语音模式](./features/voice-mode.md)。
 
 ## 流式传输
 
@@ -1706,8 +1694,8 @@ delegation:
   # api_key: "local-key"                    # base_url 的 API 密钥（回退到 OPENAI_API_KEY）
   # api_mode: ""                            # base_url 的线路协议："chat_completions"、"codex_responses" 或 "anthropic_messages"。空 = 从 URL 自动检测（例如 /anthropic 后缀 → anthropic_messages）。对启发式无法检测的非标准端点显式设置。
   max_concurrent_children: 10               # 每批并行子 agent 数（下限 1，无上限）。
-  max_spawn_depth: 1                        # 委托树深度上限（1-3，截断）。1 = 扁平（默认）：父级生成无法委托的叶子。2 = 编排器子级可以生成叶子孙级。3 = 三级。
-  orchestrator_enabled: true                # 全局终止开关。为 false 时，role="orchestrator" 被忽略，每个子级无论 max_spawn_depth 如何都被强制为叶子。
+  max_spawn_depth: 1                        # 委派树深度上限（最小值为 1，没有固定上限）。1 = 扁平（默认）：父级生成无法委托的叶子。2 = 编排器子级可以生成叶子孙级。3 = 三级。
+  orchestrator_enabled: true                # 全局终止开关。为 false 时，所有子智能体均无法继续委派。
 ```
 
 **子 agent provider:model 覆盖：** 默认情况下，子 agent 继承父 agent 的 provider 和模型。设置 `delegation.provider` 和 `delegation.model` 将子 agent 路由到不同的 provider:model 对 —— 例如，在您的主 agent 运行昂贵推理模型时，为范围较窄的子任务使用便宜/快速的模型。
@@ -1720,7 +1708,7 @@ delegation:
 
 **优先级：** 配置中的 `delegation.base_url` → 配置中的 `delegation.provider` → 父 provider（继承）。配置中的 `delegation.model` → 父模型（继承）。仅设置 `model` 而不设置 `provider` 仅更改模型名称，同时保留父级凭据（适用于在同一 provider（如 OpenRouter）内切换模型）。
 
-**宽度和深度：** `max_concurrent_children` 限制每批并行运行的子 agent 数量（默认 `10`，下限 1，无上限）。当模型提交的 `tasks` 数组超过上限时，`delegate_task` 返回工具错误解释限制，而不是静默截断。`max_spawn_depth` 控制委托树深度（截断到 1-3）。在默认 `1` 时，委托是扁平的：子级无法生成孙级，传递 `role="orchestrator"` 静默降级为 `leaf`。提升到 `2` 使编排器子级可以生成叶子孙级；`3` 用于三级树。Agent 通过 `role="orchestrator"` 按调用选择编排；`orchestrator_enabled: false` 强制每个子级回到叶子，无论如何。成本呈乘法增长 —— 在 `max_spawn_depth: 3` 和 `max_concurrent_children: 3` 时，树可以达到 3×3×3 = 27 个并发叶子 agent。使用模式请参阅[子 Agent 委托 → 深度限制和嵌套编排](features/delegation.md#depth-limit-and-nested-orchestration)。
+**宽度和深度：** `max_concurrent_children` 限制每批并行运行的子 agent 数量（默认 `10`，下限 1，无上限）。当模型提交的 `tasks` 数组超过上限时，`delegate_task` 返回工具错误解释限制，而不是静默截断。`max_spawn_depth` 控制委派树深度，最小值和默认值均为 1，没有固定上限。默认情况下子智能体不能再次委派；设为 2 时，第一层子智能体可以继续委派，第二层则不能。运行时根据深度决定权限，忽略旧的 `role` 参数。设为 `orchestrator_enabled: false` 可禁止所有子智能体继续委派。成本呈乘法增长 —— 在 `max_spawn_depth: 3` 和 `max_concurrent_children: 3` 时，树可以达到 3×3×3 = 27 个并发叶子 agent。使用模式请参阅[子 Agent 委托 → 深度限制和嵌套编排](features/delegation.md#depth-limit-and-nested-orchestration)。
 
 ## 澄清
 

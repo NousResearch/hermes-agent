@@ -247,6 +247,10 @@ def _fsync_parent_dir(path: Path) -> None:
             os.close(fd)
 
 
+# Above this the staged copy gets the header + schema probe instead of quick_check; mirrors
+# persistence's DEFAULT_INTEGRITY_CHECK_MAX_BYTES, which this stdlib-only file cannot import.
+_QUICK_CHECK_MAX_BYTES = 2 << 30  # 2 GiB
+
 # Staging files a SIGTERM exit must remove (see _exit_on_sigterm).
 _STAGING: set[Path] = set()
 
@@ -279,14 +283,20 @@ def preflight_state_db(home: Path) -> dict:
     try:
         if not _safe_copy_db(source, staged):
             raise RuntimeError("SQLite safe copy failed; previous emergency snapshots were retained")
+        size = staged.stat().st_size
         connection = sqlite3.connect(str(staged))  # health: allow HX015 -- staged copy written by this function
         try:
-            result = connection.execute("PRAGMA quick_check").fetchall()
-            if result != [("ok",)]:
-                raise RuntimeError(f"SQLite snapshot integrity check failed: {result}")
+            if size > _QUICK_CHECK_MAX_BYTES:
+                # Stdlib twin of verify_sqlite_integrity's capped probe: a full walk of a multi-GB copy outlasts
+                # the Desktop's pre-flight deadline. A bad header or schema still raises sqlite3.DatabaseError.
+                connection.execute("PRAGMA schema_version").fetchone()
+                connection.execute("SELECT count(*) FROM sqlite_master").fetchone()
+            else:
+                result = connection.execute("PRAGMA quick_check").fetchall()
+                if result != [("ok",)]:
+                    raise RuntimeError(f"SQLite snapshot integrity check failed: {result}")
         finally:
             connection.close()
-        size = staged.stat().st_size
         os.replace(staged, destination)
         _fsync_parent_dir(destination)
     finally:

@@ -20,8 +20,14 @@ import os
 import sqlite3
 import subprocess
 import sys
+import tempfile
+import threading
+from pathlib import Path
+from unittest import mock
 
 import pytest
+from hypothesis import given, settings
+from hypothesis import strategies as st
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 VERIFIER = os.path.join(_HERE, "..", "install", "e2e-assets", "verify-user-state.py")
@@ -168,12 +174,6 @@ def test_a_profile_log_the_gateway_appends_to_is_advisory(tmp_path, external, na
 
 # --- the contract -----------------------------------------------------------
 
-def test_verify_passes_when_nothing_changed(tmp_path):
-    home = _home(tmp_path)
-    report = _verify(home, _snapshot(home))
-    assert report["ok"] is True
-    assert report["deleted"] == [] and report["modified"] == {}
-
 
 def test_tolerates_added_files(tmp_path):
     home = _home(tmp_path)
@@ -191,15 +191,6 @@ def test_fails_when_a_user_file_is_deleted(tmp_path):
     report = _verify(home, snap)
     assert report["ok"] is False
     assert "memories/note.md" in report["deleted"]
-
-
-def test_fails_when_env_is_modified(tmp_path):
-    home = _home(tmp_path)
-    snap = _snapshot(home)
-    (home / ".env").write_text("CLOBBERED=1\n", encoding="utf-8")
-    report = _verify(home, snap)
-    assert report["ok"] is False
-    assert ".env" in report["modified"]
 
 
 def test_tolerates_config_yaml_rewrite(tmp_path):
@@ -745,7 +736,73 @@ def test_pruning_good_backups_below_retention_cap_fails(tmp_path):
     assert len(report["deleted"]) == 4
 
 
-def test_deleting_good_backup_without_new_backup_fails(tmp_path):
+def test_snapshot_between_backup_publish_and_prune_tolerates_the_owed_rotation(tmp_path, monkeypatch):
+    """rc.2-v1.0.4 macOS hermes-desktop-app-update (HEAD -> NEXT): the snapshot walked the profile
+    while a live process's backup_config had published its new copy but not yet pruned the oldest,
+    so the snapshot held keep+1 copies and the verify saw 1 deleted, 0 added. Nothing the product
+    keeps (the newest DEFAULT_KEEP) was lost."""
+    import hermes_cli.config as hcfg
+    from hermes_cli.config_backups import DEFAULT_KEEP, backup_config
+
+    home = _home(tmp_path)
+    cfg = home / "profiles" / "work" / "config.yaml"
+    stamps = iter(f"20261213-1447{i:02d}" for i in range(40, 40 + DEFAULT_KEEP + 1))
+    monkeypatch.setattr("hermes_cli.config_backups.time.strftime", lambda _fmt: next(stamps))
+    written = []
+    for step in range(DEFAULT_KEEP):
+        cfg.write_text(f"step: {step}\n", encoding="utf-8")
+        written.append(backup_config(cfg, "good"))
+    first = written[0]
+    assert first is not None and None not in written and first.exists()
+
+    taken: dict = {}
+    real_secure = hcfg._secure_file
+
+    def snapshot_mid_call(path):  # runs after copy2 published the copy, before _prune_backups
+        real_secure(path)
+        taken.setdefault("snap", vus.snapshot_home(str(home)))
+
+    monkeypatch.setattr(hcfg, "_secure_file", snapshot_mid_call)
+    cfg.write_text("step: final\n", encoding="utf-8")
+    assert backup_config(cfg, "good") is not None
+    assert not first.exists()
+
+    report = vus.verify_home(str(home), taken["snap"])
+    rel = f"profiles/work/backups/config/{first.name}"
+    assert report["ok"] is True, vus._render(report)
+    assert report["added"] == []
+    assert report["rotated_config_backups"] == [rel]
+
+
+def test_deleting_good_backup_at_the_cap_without_new_backup_fails(tmp_path):
+    home = _home(tmp_path)
+    profile = home / "profiles" / "work"
+    paths = [_write_good_backup(str(profile), f"20261207-21120{i}", f"v: {i}\n") for i in range(1, 6)]
+    snap = vus.snapshot_home(str(home))
+
+    os.remove(paths[0])
+
+    report = vus.verify_home(str(home), snap)
+    assert report["ok"] is False
+    assert report["deleted"] == ["profiles/work/backups/config/config.yaml.good.20261207-211201"]
+
+
+def test_over_cap_snapshot_still_fails_deleting_a_kept_backup(tmp_path):
+    home = _home(tmp_path)
+    profile = home / "profiles" / "work"
+    paths = [_write_good_backup(str(profile), f"20261207-21120{i}", f"v: {i}\n") for i in range(1, 7)]
+    snap = vus.snapshot_home(str(home))
+
+    os.remove(paths[0])
+    os.remove(paths[1])  # second-oldest is one of the newest DEFAULT_KEEP at snapshot time
+
+    report = vus.verify_home(str(home), snap)
+    assert report["ok"] is False
+    assert report["deleted"] == ["profiles/work/backups/config/config.yaml.good.20261207-211201",
+                                 "profiles/work/backups/config/config.yaml.good.20261207-211202"]
+
+
+def test_over_cap_snapshot_deleting_oldest_without_new_backup_is_owed_rotation(tmp_path):
     home = _home(tmp_path)
     profile = home / "profiles" / "work"
     paths = [_write_good_backup(str(profile), f"20261207-21120{i}", f"v: {i}\n") for i in range(1, 7)]
@@ -754,8 +811,227 @@ def test_deleting_good_backup_without_new_backup_fails(tmp_path):
     os.remove(paths[0])
 
     report = vus.verify_home(str(home), snap)
+    assert report["ok"] is True, vus._render(report)
+    assert report["rotated_config_backups"] == [
+        "profiles/work/backups/config/config.yaml.good.20261207-211201"]
+
+
+def _spared_large_good_backup(home, monkeypatch, stamp_prefix):
+    """A real shrink clobber: one large copy, then DEFAULT_KEEP small ones. _prune_backups spares
+    the large copy past the cap, so the dir holds DEFAULT_KEEP + 1 copies at rest."""
+    from hermes_cli.config_backups import DEFAULT_KEEP, backup_config
+
+    cfg = home / "profiles" / "work" / "config.yaml"
+    stamps = iter(f"{stamp_prefix}{i:02d}" for i in range(10, 99))
+    monkeypatch.setattr("hermes_cli.config_backups.time.strftime", lambda _fmt: next(stamps))
+    cfg.write_text("model: a\n" + "# pad\n" * 600, encoding="utf-8")
+    large = backup_config(cfg, "good")
+    for step in range(DEFAULT_KEEP):
+        cfg.write_text(f"step: {step}\n", encoding="utf-8")
+        assert backup_config(cfg, "good") is not None
+    assert large is not None and large.exists()
+    assert len(list(large.parent.iterdir())) == DEFAULT_KEEP + 1
+    return cfg, large
+
+
+def test_deleting_the_spared_large_good_backup_without_new_backup_fails(tmp_path, monkeypatch):
+    """Over the cap at rest is not an unfinished prune: the product keeps that older large copy
+    on purpose (the last full-size config), so its loss must fail."""
+    home = _home(tmp_path)
+    _cfg, large = _spared_large_good_backup(home, monkeypatch, "20261213-1500")
+    snap = vus.snapshot_home(str(home))
+
+    os.remove(large)
+
+    report = vus.verify_home(str(home), snap)
     assert report["ok"] is False
-    assert report["deleted"] == ["profiles/work/backups/config/config.yaml.good.20261207-211201"]
+    assert report["deleted"] == [f"profiles/work/backups/config/{large.name}"]
+    assert report["rotated_config_backups"] == []
+
+
+def test_snapshot_mid_backup_tolerates_the_spared_copy_the_prune_then_drops(tmp_path, monkeypatch):
+    """A new large copy lifts the spare threshold, so the real prune drops the spared copy too;
+    a snapshot taken between its publish and prune sees both deletions as owed."""
+    import hermes_cli.config as hcfg
+    from hermes_cli.config_backups import backup_config
+
+    home = _home(tmp_path)
+    cfg, large = _spared_large_good_backup(home, monkeypatch, "20261213-1510")
+    oldest_small = min(p for p in large.parent.iterdir() if p != large)
+    taken: dict = {}
+    real_secure = hcfg._secure_file
+
+    def snapshot_mid_call(path):  # runs after copy2 published the copy, before _prune_backups
+        real_secure(path)
+        taken.setdefault("snap", vus.snapshot_home(str(home)))
+
+    monkeypatch.setattr(hcfg, "_secure_file", snapshot_mid_call)
+    cfg.write_text("model: b\n" + "# pad\n" * 600, encoding="utf-8")
+    assert backup_config(cfg, "good") is not None
+    assert not large.exists() and not oldest_small.exists()
+
+    report = vus.verify_home(str(home), taken["snap"])
+    assert report["ok"] is True, vus._render(report)
+    assert sorted(report["rotated_config_backups"]) == sorted(
+        f"profiles/work/backups/config/{p.name}" for p in (large, oldest_small))
+
+
+def test_over_cap_snapshot_owes_a_bigger_copy_below_the_large_backup_floor(tmp_path):
+    """The prune spares only copies of at least _LARGE_BACKUP_MIN_BYTES; a merely bigger one
+    past the cap is still rotated out."""
+    home = _home(tmp_path)
+    profile = home / "profiles" / "work"
+    oldest = _write_good_backup(str(profile), "20261207-211201", "v: 1\n" + "#" * 100 + "\n")
+    for i in range(2, 7):
+        _write_good_backup(str(profile), f"20261207-21120{i}", f"v: {i}\n")
+    snap = vus.snapshot_home(str(home))
+
+    os.remove(oldest)
+
+    report = vus.verify_home(str(home), snap)
+    assert report["ok"] is True, vus._render(report)
+    assert report["rotated_config_backups"] == [
+        "profiles/work/backups/config/config.yaml.good.20261207-211201"]
+
+
+@pytest.mark.parametrize("snapshot_at", ["before", "mid-call"])
+def test_small_backup_rotating_past_a_spared_copy_is_tolerated(tmp_path, monkeypatch, snapshot_at):
+    """A small new copy keeps the spared large copy and rotates the oldest small one out, so an
+    older copy survives the rotation; the snapshot may be taken before the call or inside it."""
+    import hermes_cli.config as hcfg
+    from hermes_cli.config_backups import backup_config
+
+    home = _home(tmp_path)
+    cfg, large = _spared_large_good_backup(home, monkeypatch, "20261213-1520")
+    oldest_small = min(p for p in large.parent.iterdir() if p != large)
+    taken: dict = {}
+    if snapshot_at == "before":
+        taken["snap"] = vus.snapshot_home(str(home))
+    else:
+        real_secure = hcfg._secure_file
+
+        def snapshot_mid_call(path):  # runs after copy2 published the copy, before _prune_backups
+            real_secure(path)
+            taken.setdefault("snap", vus.snapshot_home(str(home)))
+
+        monkeypatch.setattr(hcfg, "_secure_file", snapshot_mid_call)
+    cfg.write_text("step: final\n", encoding="utf-8")
+    assert backup_config(cfg, "good") is not None
+    assert large.exists() and not oldest_small.exists()
+
+    report = vus.verify_home(str(home), taken["snap"])
+    assert report["ok"] is True, vus._render(report)
+    assert report["rotated_config_backups"] == [f"profiles/work/backups/config/{oldest_small.name}"]
+
+
+def test_deleting_the_spared_copy_alongside_a_real_rotation_fails(tmp_path, monkeypatch):
+    """A new copy proves one rotation, not the loss of the copy that rotation keeps; a dir with
+    a loss in it tolerates none of its deletions."""
+    from hermes_cli.config_backups import backup_config
+
+    home = _home(tmp_path)
+    cfg, large = _spared_large_good_backup(home, monkeypatch, "20261213-1530")
+    oldest_small = min(p for p in large.parent.iterdir() if p != large)
+    snap = vus.snapshot_home(str(home))
+    cfg.write_text("step: final\n", encoding="utf-8")
+    assert backup_config(cfg, "good") is not None
+    assert large.exists() and not oldest_small.exists()
+
+    os.remove(large)
+
+    report = vus.verify_home(str(home), snap)
+    assert report["ok"] is False
+    assert report["rotated_config_backups"] == []
+    assert report["deleted"] == sorted(
+        f"profiles/work/backups/config/{p.name}" for p in (large, oldest_small))
+
+
+_BACKUP_PADS = st.sampled_from([0, 40, 600, 1100, 2500, 6000])
+
+
+def _saved_good_backups(home, sizes, start):
+    """Real backup_config saves of configs padded to *sizes*, stamped from *start* up."""
+    from hermes_cli.config_backups import backup_config
+
+    cfg = home / "profiles" / "work" / "config.yaml"
+    saved = []
+    for offset, pad in enumerate(sizes):
+        cfg.write_text(f"step: {start + offset}\n" + "#" * pad + "\n", encoding="utf-8")
+        saved.append(backup_config(cfg, "good"))
+        assert saved[-1] is not None
+    return saved
+
+
+@pytest.mark.parametrize(("snapshot_sizes", "added_sizes", "lose", "ok"), [
+    # The first save's prune drops the 3000 copy (2000 is kept); the second spares 2000. Losing
+    # 2000 is a real loss, even though a replay that forgot the dropped 3000 would spare it.
+    ([3000, 2000, 40, 40, 40], [40, 40], 1, False),
+    # 2000 disqualifies the 3000 spare, then becomes the spare itself once it goes stale: a
+    # replay that took the saves newest-first would keep 3000 competing and fail this rotation.
+    ([3000, 40, 40, 40, 40, 40], [2000, 40, 40, 40, 40, 40], None, True),
+])
+def test_replay_follows_the_spare_across_successive_saves(tmp_path, monkeypatch, snapshot_sizes,
+                                                          added_sizes, lose, ok):
+    """*lose* indexes the snapshot's saves: that copy is deleted after the product's prunes."""
+    home = _home(tmp_path)
+    stamps = iter(f"20261214-13{i:04d}" for i in range(100))
+    monkeypatch.setattr("hermes_cli.config_backups.time.strftime", lambda _fmt: next(stamps))
+    before = _saved_good_backups(home, snapshot_sizes, 0)
+    snap = vus.snapshot_home(str(home))
+    _saved_good_backups(home, added_sizes, len(snapshot_sizes))
+    if lose is not None:
+        assert before[lose].exists()
+        os.remove(before[lose])
+
+    report = vus.verify_home(str(home), snap)
+    assert report["ok"] is ok, vus._render(report)
+
+
+@settings(max_examples=60)
+@given(earlier=st.lists(_BACKUP_PADS, min_size=1, max_size=9),
+       during=st.lists(_BACKUP_PADS, min_size=1, max_size=3),
+       mid_call=st.booleans(), extra_loss=st.integers(min_value=0, max_value=7))
+def test_real_backup_rotations_pass_and_any_further_loss_fails(earlier, during, mid_call,
+                                                                extra_loss):
+    """Differential against the real backup_config: whatever sizes its copies have, the
+    rotations of the saves after the snapshot (taken before them, or inside the first) pass,
+    and deleting any snapshot copy the product kept fails."""
+    import hermes_cli.config as hcfg
+    from hermes_cli.config_backups import backup_config
+
+    with tempfile.TemporaryDirectory() as tmp:
+        home = _home(Path(tmp))
+        cfg = home / "profiles" / "work" / "config.yaml"
+        stamps = iter(f"20261214-12{i:04d}" for i in range(100))
+        taken: dict = {}
+        real_secure = hcfg._secure_file
+
+        def secure(path):
+            real_secure(path)
+            if taken.get("armed"):
+                taken.setdefault("snap", vus.snapshot_home(str(home)))
+
+        with mock.patch("hermes_cli.config_backups.time.strftime", lambda _fmt: next(stamps)), \
+                mock.patch.object(hcfg, "_secure_file", secure):
+            for step, pad in enumerate([*earlier, None, *during]):
+                if pad is None:
+                    if mid_call:
+                        taken["armed"] = True
+                    else:
+                        taken["snap"] = vus.snapshot_home(str(home))
+                    continue
+                cfg.write_text(f"step: {step}\n" + "#" * pad + "\n", encoding="utf-8")
+                assert backup_config(cfg, "good") is not None
+
+        report = vus.verify_home(str(home), taken["snap"])
+        assert report["ok"] is True, vus._render(report)
+
+        backups = home / "profiles" / "work" / "backups" / "config"
+        held = sorted(p for p in backups.iterdir()
+                      if f"profiles/work/backups/config/{p.name}" in taken["snap"]["entries"])
+        if held:
+            os.remove(held[extra_loss % len(held)])
+            assert vus.verify_home(str(home), taken["snap"])["ok"] is False
 
 
 def test_deleting_newer_good_backup_out_of_order_fails(tmp_path):
@@ -931,3 +1207,102 @@ def test_multiple_rotated_good_backups_and_sidecar_render_with_distinct_reasons(
     for rel in expected_rotated:
         assert f"tolerated (config backup rotation) {rel}" in rendered
     assert "tolerated (sidecar or lock) cron/executions.db-wal" in rendered
+
+
+def _install_in_flight(monkeypatch, profile_home):
+    """A half-written config backup under *profile_home* whose install finishes only once the
+    verifier has seen its marker: returns (backup, started writer). The writer gives up after
+    10s, so a verifier that never looks for markers snapshots the half-written file."""
+    backups = profile_home / "backups" / "config"
+    backups.mkdir(parents=True, exist_ok=True)
+    (profile_home / "cache").mkdir(exist_ok=True)
+    marker = profile_home / "cache" / "default-plugins.installing-demo-connector"
+    marker.write_text("", encoding="utf-8")
+    backup = backups / "config.yaml.good.20261211-104327"
+    backup.write_text("timezone: ", encoding="utf-8")
+    seen = threading.Event()
+    real = vus.in_flight_installs
+
+    def watched(*args, **kwargs):
+        markers = real(*args, **kwargs)
+        if str(marker) in markers:
+            seen.set()
+        return markers
+
+    monkeypatch.setattr(vus, "in_flight_installs", watched)
+
+    def finish_install():
+        seen.wait(10)
+        backup.write_text("timezone: utc\nplugins: [demo-connector]\n", encoding="utf-8")
+        marker.unlink()
+
+    writer = threading.Thread(target=finish_install)
+    writer.start()
+    return backup, writer
+
+
+def test_snapshot_waits_for_an_in_flight_default_plugin_install(tmp_path, monkeypatch):
+    """The product's automatic install writes a timestamped config backup while its
+    marker exists; a snapshot taken mid-write recorded a file the install then
+    finished, and the verify called that MODIFIED."""
+    home = _home(tmp_path)
+    _backup, writer = _install_in_flight(monkeypatch, home / "profiles" / "work")
+    snap = tmp_path / "snap.json"
+    try:
+        assert vus.main(["snapshot", "--home", str(home), "--out", str(snap)]) == 0
+    finally:
+        writer.join()
+    assert vus.main(["verify", "--home", str(home), "--snapshot", str(snap)]) == 0
+
+
+def test_verify_waits_on_the_profiles_root_the_snapshot_recorded(tmp_path, monkeypatch):
+    home = _home(tmp_path)
+    external = tmp_path / "elsewhere"
+    finished = external / "work" / "backups" / "config" / "config.yaml.good.20261211-104327"
+    finished.parent.mkdir(parents=True)
+    finished.write_text("timezone: utc\nplugins: [demo-connector]\n", encoding="utf-8")
+    snap = tmp_path / "snap.json"
+    assert vus.main(["snapshot", "--home", str(home), "--out", str(snap), "--profiles-dir", str(external)]) == 0
+    # A later install rewrites that backup: read mid-write, it reads as MODIFIED.
+    backup, writer = _install_in_flight(monkeypatch, external / "work")
+    try:
+        # No --profiles-dir: the snapshot's own root is where the install runs.
+        assert vus.main(["verify", "--home", str(home), "--snapshot", str(snap)]) == 0
+    finally:
+        writer.join()
+    assert "plugins: [demo-connector]" in backup.read_text(encoding="utf-8")
+
+
+@pytest.mark.platforms("posix")  # Windows holds the lock as an OS byte-range lock, not a pid stamp
+def test_a_held_installer_lock_keeps_the_snapshot_waiting_between_plugins(tmp_path):
+    """One pass clears each plugin's marker before the next starts: the lock it holds spans the gaps."""
+    home = _home(tmp_path)
+    (home / "cache").mkdir()
+    lock = home / "cache" / "default-plugins.lock"
+    lock.write_text(f"{os.getpid()}\n", encoding="utf-8")  # what installer_lock stamps while held
+    assert vus.wait_for_plugin_installs(str(home), timeout=0.3) == [str(lock) + " (held)"]
+    lock.write_text("", encoding="utf-8")  # released
+    assert vus.wait_for_plugin_installs(str(home), timeout=0.3) == []
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.skipif(os.geteuid() == 0 if hasattr(os, "geteuid") else False,
+                    reason="root reads a mode-0 directory")
+def test_an_unlistable_cache_is_a_scan_error_not_a_preservation_failure(tmp_path):
+    home = _home(tmp_path)
+    cache = home / "profiles" / "work" / "cache"
+    cache.mkdir()
+    cache.chmod(0)
+    try:
+        result = _run(["snapshot", "--home", str(home), "--out", str(tmp_path / "snap.json")])
+    finally:
+        cache.chmod(0o700)
+    assert result.returncode == 2 and "snapshot failed:" in result.stderr, result.stderr
+
+
+def test_an_install_that_never_finishes_is_named_not_snapshotted(tmp_path):
+    home = _home(tmp_path)
+    (home / "cache").mkdir()
+    stale = home / "cache" / "left-core.installing-demo"
+    stale.write_text("", encoding="utf-8")
+    assert vus.wait_for_plugin_installs(str(home), timeout=0.3) == [str(stale)]

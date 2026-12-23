@@ -87,6 +87,10 @@ export interface Secondary {
   /** Consecutive automatic dials that stalled (slot wait / dial timeout)
    *  rather than failing fast; see SECONDARY_STALLED_DIAL_BUDGET. */
   stalledDials: number
+  /** Consecutive stall parkings since the last open; paces the keeper's slow retry. */
+  stallParks: number
+  /** When the keeper may retry a stall-parked scope; null when not stall-parked. */
+  stallRetryAt: null | number
   reconnecting: boolean
   /** A material connection edit is waiting for live owners to drain. */
   pendingConnectionRedial: boolean
@@ -111,6 +115,8 @@ export interface Secondary {
    * see retainGatewayForRelay.
    */
   relayRetainCount: number
+  /** A one-off request on this dial went unanswered: its close line is never skipped (`noteOneOff`). */
+  unansweredRequest?: boolean
   // While true the entry auto-reconnects on drop; pruning flips it off so a
   // deliberate close doesn't trigger the backoff loop.
   wantOpen: boolean

@@ -6,6 +6,7 @@ import { mkdir, open, rename, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { Transform, Readable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
+import { setTimeout as sleep } from 'node:timers/promises'
 import { parseArgs } from 'node:util'
 import { pathToFileURL } from 'node:url'
 import { FORMATS, SHA256, artifactUrl, validateBundleInputs } from './bundle-manifest.cjs'
@@ -43,7 +44,24 @@ const RECOVERABLE_TRANSPORT_CODES = new Set([
   'UND_ERR_BODY_TIMEOUT',
   'UND_ERR_SOCKET',
   'UND_ERR_ABORTED',
+  // Node 26's fetch speaks HTTP/2 to the CDN: a reset or cancelled stream, or a session the edge
+  // tore down, ends the body as `TypeError: terminated` caused by one of these (release A/B: the
+  // background NEW download died on a ClientHttp2Stream error and was never retried).
+  'ERR_HTTP2_STREAM_ERROR',
+  'ERR_HTTP2_STREAM_CANCEL',
+  'ERR_HTTP2_SESSION_ERROR',
+  'ERR_HTTP2_GOAWAY_SESSION',
+  'ERR_HTTP2_INVALID_SESSION',
+  // What Node 26's undici actually reports when an HTTP/2 body is cut mid-stream (RST_STREAM, GOAWAY,
+  // session or socket teardown) on a response carrying Content-Length: `TypeError: terminated` caused
+  // by ResponseContentLengthMismatchError. Its h2 client also ends streams with InformationalError
+  // (UND_ERR_INFO: "stream closed before the response was complete", GOAWAY NO_ERROR, idle reset).
+  // The release A/B's NEW .msixbundle download died on the first one, unretried.
+  'UND_ERR_RES_CONTENT_LENGTH_MISMATCH',
+  'UND_ERR_INFO',
 ])
+// A CDN edge that just cut a stream needs a moment: retries back off 1 s, then 2 s.
+const RETRY_BACKOFF_MS = 1000
 
 function isRecoverableTransportError(error) {
   if (!error || error?.[TERMINAL]) return false
@@ -58,6 +76,16 @@ function isRecoverableTransportError(error) {
     cursor = cursor.cause
   }
   return false
+}
+
+// `TypeError: terminated` alone says nothing; the cause chain names the transport failure.
+export function describeError(error) {
+  const parts = []
+  for (let cursor = error, depth = 0; cursor && depth < 6; cursor = cursor.cause, depth++) {
+    const code = cursor.code === undefined ? '' : ` [${cursor.code}]`
+    parts.push(`${cursor.name ?? typeof cursor}${code}: ${cursor.message ?? String(cursor)}`)
+  }
+  return parts.join(' <- caused by ')
 }
 
 function isRecoverableRangeError(error) {
@@ -128,7 +156,9 @@ async function withRetries(attempt, tries = 3, signal) {
       return await attempt()
     } catch (error) {
       if (signal?.aborted || error?.[TERMINAL] || !error?.[TRANSIENT] || n >= tries) throw error
-      console.error(`transient network failure (attempt ${n} of ${tries}): ${error.cause?.code ?? error.message}`)
+      console.error(`transient network failure (attempt ${n} of ${tries}): ${describeError(error)}`)
+      // An abort mid-wait ends the wait; the check above then throws the abort's reason.
+      await sleep(RETRY_BACKOFF_MS * n, undefined, { signal }).catch(() => {})
     }
   }
 }

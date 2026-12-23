@@ -1,4 +1,8 @@
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
+
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { atom } from 'nanostores'
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 
@@ -7,10 +11,28 @@ import { group, split } from '@/components/pane-shell/tree/model'
 import { $activeTreeGroup, $hiddenTreePanes, $layoutTree } from '@/components/pane-shell/tree/store'
 import { registry } from '@/contrib/registry'
 import { $approvalModes } from '@/store/approval-mode'
+import type * as Gateway from '@/store/gateway'
 import { $focusedTreePaneId } from '@/store/session-focus'
+import { providePortalPresentation } from '@/store/shell-presentation'
 import { stubMenuDomApis, stubResizeObserver } from '@/test/jsdom'
 
 import { useApprovalModeStatusbarItem } from './approval-mode-menu'
+
+type Requester = (method: string, params?: Record<string, unknown>) => Promise<unknown>
+
+// The chip dials its owner's gateway itself; each harness render names the requester that answers.
+const gatewayAnswer = vi.hoisted(() => ({ current: null as null | Requester }))
+
+vi.mock('@/store/gateway', async importOriginal => ({
+  ...(await importOriginal<typeof Gateway>()),
+  gatewayRouteState: () => ({ gateway: {}, key: 'local', open: true }),
+  requestGatewayForAgent: (
+    _connectionId: null | string,
+    _profile: string,
+    method: string,
+    params?: Record<string, unknown>
+  ) => gatewayAnswer.current!(method, params)
+}))
 
 beforeAll(() => {
   stubResizeObserver()
@@ -29,9 +51,10 @@ function Harness({
 }: {
   gatewayState?: string
   profile?: string
-  requestGateway: (method: string, params?: Record<string, unknown>) => Promise<unknown>
+  requestGateway: Requester
 }) {
-  const item = useApprovalModeStatusbarItem(profile, requestGateway, gatewayState)
+  gatewayAnswer.current = requestGateway
+  const item = useApprovalModeStatusbarItem({ connectionId: 'local', profile }, gatewayState)
 
   return (
     <MemoryRouter>
@@ -133,7 +156,7 @@ describe('approval mode statusbar item', () => {
     const requestGateway = vi.fn(async (_method, params) => ({ value: params?.value ?? 'smart' }))
     render(<Harness profile="work" requestGateway={requestGateway} />)
 
-    fireEvent.pointerDown(screen.getByRole('button', { name: /smart/i }), { button: 0 })
+    fireEvent.pointerDown(await screen.findByRole('button', { name: /^smart$/i }), { button: 0 })
     fireEvent.click(await screen.findByRole('menuitemradio', { name: /manual/i }))
 
     await waitFor(() => {
@@ -160,7 +183,8 @@ describe('approval mode statusbar item', () => {
     const { rerender } = render(<Harness gatewayState="connecting" profile="boot" requestGateway={requestGateway} />)
 
     expect(requestGateway).not.toHaveBeenCalled()
-    expect(screen.getByRole('button', { name: /smart/i })).toBeTruthy()
+    // Not read yet: the chip says so rather than showing an assumed Smart.
+    expect(screen.getByRole('button', { name: /^unknown$/i })).toBeTruthy()
 
     rerender(<Harness gatewayState="open" profile="boot" requestGateway={requestGateway} />)
 
@@ -168,5 +192,84 @@ describe('approval mode statusbar item', () => {
       expect(requestGateway).toHaveBeenCalledWith('config.get', { key: 'approvals.mode', profile: 'boot' })
       expect(screen.getByRole('button', { name: /off/i })).toBeTruthy()
     })
+  })
+})
+
+/** The redesign's real stylesheets for the bar: its design tokens and the status bar's own rules. */
+const BAR_CSS = [
+  'styles.css',
+  ...['raw', 'color', 'type', 'space', 'shape', 'motion', 'layers', 'bridge'].map(
+    name => `app/redesign/tokens/${name}.css`
+  ),
+  'app/redesign/portal-status-bar.css'
+].map(path => readFileSync(resolve(process.cwd(), 'src', path), 'utf8'))
+
+/** A computed value with every `var()` replaced by the root's computed custom property, recursively. A
+ *  property only the running app sets (the skin's `--theme-*` colours) stays as its `var()`. */
+function resolveVars(value: string, root: Element, depth = 0): string {
+  return value.replace(/var\((--[\w-]+)\)/g, (reference, name: string) => {
+    const next = getComputedStyle(root).getPropertyValue(name).trim()
+
+    return next && depth < 12 ? resolveVars(next, root, depth + 1) : reference
+  })
+}
+
+describe('approval mode Off on the redesign status bar', () => {
+  afterEach(() => {
+    providePortalPresentation(atom(false))
+    delete window.document.documentElement.dataset.shell
+  })
+
+  // The bar restyles every chip the same (`portal-status-bar.css`), so Off must win its own fill and ink
+  // there, and keep the slashed shield the classic bar draws: a chat running without approvals stands out.
+  it('gives Off its own fill, ink and slashed shield, while Smart and Manual stay alike', async () => {
+    const doc = window.document
+    const sheets = BAR_CSS.map(css => {
+      const style = doc.createElement('style')
+      style.textContent = css
+      doc.head.append(style)
+
+      return style
+    })
+
+    window.document.documentElement.dataset.shell = 'portal'
+    providePortalPresentation(atom(true))
+
+    const chipFor = async (mode: 'manual' | 'off' | 'smart') => {
+      act(() => $approvalModes.set({ 'local::default': mode }))
+      const view = render(<Harness requestGateway={vi.fn(async () => ({ value: mode }))} />)
+      const button = await waitFor(() => screen.getByRole('button', { name: new RegExp(`^${mode}$`, 'i') }))
+      // The bar puts each item's element straight into its chip box.
+      const chip = button.ownerDocument.createElement('div')
+      chip.dataset.slot = 'portal-status-bar-chip'
+      button.ownerDocument.body.append(chip)
+      chip.append(button)
+
+      // jsdom runs the real cascade (specificity included); custom properties resolve against the root.
+      const computed = getComputedStyle(button)
+
+      const look = {
+        background: resolveVars(computed.getPropertyValue('background'), doc.documentElement),
+        color: resolveVars(computed.color, doc.documentElement),
+        glyph: button.querySelector('svg')?.innerHTML
+      }
+
+      chip.remove()
+      view.unmount()
+
+      return look
+    }
+
+    const smart = await chipFor('smart')
+    const manual = await chipFor('manual')
+    const off = await chipFor('off')
+
+    sheets.forEach(sheet => sheet.remove())
+
+    expect(manual).toEqual(smart)
+    expect(off.background).not.toBe(smart.background)
+    expect(off.color).not.toBe(smart.color)
+    expect(off.glyph).toBeTruthy()
+    expect(off.glyph).not.toBe(smart.glyph)
   })
 })

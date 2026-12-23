@@ -146,7 +146,7 @@ def test_delegation_spawns_no_child_agent():
 
 
 def test_document_extraction_is_not_done_on_the_host(monkeypatch):
-    from tools import file_tools, read_extract
+    from tools.builtin.files import tool as file_tools, extract as read_extract
 
     monkeypatch.setattr(read_extract, "extract_document_bytes",
                         lambda *a, **k: (_ for _ in ()).throw(AssertionError("extracted on the host")))

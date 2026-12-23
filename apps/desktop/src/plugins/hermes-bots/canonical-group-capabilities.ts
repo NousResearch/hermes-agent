@@ -115,7 +115,7 @@ export function groupCreationSource(route: { connectionId: string; profile: stri
   activationEpoch = gatewayActivationEpoch()) {
   return () => gatewayActivationEpoch() === activationEpoch &&
     route.connectionId === host.state.connectionId.get() &&
-    route.profile === host.state.profile.get() && host.state.gateway.get() === 'open'
+    route.profile === host.state.gatewayProfile.get() && host.state.gateway.get() === 'open'
 }
 
 export interface GroupCapabilityState {
@@ -130,7 +130,7 @@ export interface GroupCapabilityState {
  *  source so an answer from a source the window has left is never used. */
 export function useGroupCapability(active: boolean, attempt = 0) {
   const connectionId = useValue(host.state.connectionId)
-  const profile = useValue(host.state.profile)
+  const profile = useValue(host.state.gatewayProfile)
   const gateway = useValue(host.state.gateway)
   const activationEpoch = useGatewayActivationEpoch()
   const source = JSON.stringify([connectionId, profile, gateway, activationEpoch])

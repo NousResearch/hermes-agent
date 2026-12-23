@@ -15,7 +15,9 @@ interface PortalAnnouncementsOptions {
   conversationActive: boolean
   conversationMuted: boolean
   conversationStatus: ConversationStatus
-  draftText: string
+  getDraftLength: () => number
+  /** Live draft length while transcribing, or `-1` otherwise (avoids per-keystroke subscriptions when idle). */
+  transcribingDraftLength: number
   voiceStatus: VoiceStatus
 }
 
@@ -32,7 +34,8 @@ export function usePortalAnnouncements({
   conversationActive,
   conversationMuted,
   conversationStatus,
-  draftText,
+  getDraftLength,
+  transcribingDraftLength,
   voiceStatus
 }: PortalAnnouncementsOptions) {
   const { t } = useI18n()
@@ -43,15 +46,24 @@ export function usePortalAnnouncements({
     conversationActive,
     conversationMuted,
     conversationStatus,
-    draftText,
+    draftLength: transcribingDraftLength >= 0 ? transcribingDraftLength : 0,
     voiceStatus
   })
 
   useEffect(() => {
     const before = previous.current.voiceStatus
-    const beforeText = previous.current.draftText
+    const beforeLength = previous.current.draftLength
+    const nextLength =
+      voiceStatus === 'transcribing'
+        ? transcribingDraftLength >= 0
+          ? transcribingDraftLength
+          : getDraftLength()
+        : voiceStatus === 'idle' && before === 'transcribing'
+          ? getDraftLength()
+          : beforeLength
+
     previous.current.voiceStatus = voiceStatus
-    previous.current.draftText = draftText
+    previous.current.draftLength = nextLength
 
     if (voiceStatus === 'recording' && before === 'idle') {
       announce(c.dictationStarted)
@@ -59,11 +71,10 @@ export function usePortalAnnouncements({
 
     // A silent, failed or canceled take leaves the draft untouched: only a transcript that actually
     // landed in the message earns "Dictation added".
-    if (voiceStatus === 'idle' && before === 'transcribing' && draftText.length > beforeText.length) {
+    if (voiceStatus === 'idle' && before === 'transcribing' && nextLength > beforeLength) {
       announce(c.dictationAdded)
     }
-  }, [announce, c.dictationAdded, c.dictationStarted, draftText, voiceStatus])
-
+  }, [announce, c.dictationAdded, c.dictationStarted, getDraftLength, transcribingDraftLength, voiceStatus])
   useEffect(() => {
     const wasBusy = previous.current.busy
     previous.current.busy = busy

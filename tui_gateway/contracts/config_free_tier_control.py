@@ -191,6 +191,47 @@ class FreeTierChallengePayload(OpenModel):
     attempt: int = 0
 
 
+class FreeTierNoticePlacement(WireEnum):
+    """Where Desktop draws a free-tier notice: the rail's Notifications popover, or in the
+    composer's place on a chat owned by the connection that sent it."""
+
+    LIMIT_CARD = "limit_card"
+    TRAY = "tray"
+
+
+class FreeTierNoticeTone(WireEnum):
+    NEUTRAL = "neutral"
+    WARNING = "warning"
+    DANGER = "danger"
+    SUCCESS = "success"
+
+
+class FreeTierNotice(Result):
+    """One backend-authored free-tier announcement (trial heads-up, trial ended, payment
+    confirmed). Desktop drops a malformed entry and any link off the Portal origin."""
+
+    id: str
+    placement: FreeTierNoticePlacement
+    title: str
+    body: str | None = None
+    # The compact read-only bar's copy on a chat that already has messages.
+    compact_title: str | None = None
+    compact_body: str | None = None
+    badge: str | None = None
+    tone: FreeTierNoticeTone | None = None
+    cta_label: str | None = None
+    cta_url: str | None = None
+    secondary_cta_label: str | None = None
+    secondary_cta_url: str | None = None
+    dismissible: bool | None = None
+    # Epoch milliseconds; Desktop retires the notice at this instant without another read.
+    expires_at: int | None = None
+    # Cohort gate: shown only when the viewer's assignment for ``experiment`` is a treatment
+    # (or exactly ``experiment_variant`` when set).
+    experiment: str | None = None
+    experiment_variant: str | None = None
+
+
 class FreeTierStatusResult(Result):
     """``available`` = an identity exists AND the tier is on; whether inference runs on it is
     ``setup.runtime_check.free_tier_route``'s question."""
@@ -212,6 +253,8 @@ class FreeTierStatusResult(Result):
     nudge_due_in: int | None = None
     # The same for the connector offer: a guest with no trial that has connected an app.
     connector_nudge_due_in: int | None = None
+    # Optional backend-authored notices; absent from a backend that sends none.
+    notices: list[FreeTierNotice] | None = None
 
 
 method("free_tier.status", params=ProfileParams, result=FreeTierStatusResult,
@@ -340,7 +383,7 @@ class SharedMetricsUpdateRunParams(ProfileParams):
     """One Desktop PACKAGED self-update (electron-updater / App Installer / Store). Source-checkout
     hand-offs run ``hermes update`` and are counted from its receipt, never here. Raw words; the
     backend buckets them: ``outcome`` success|failed|noop|refused, ``failed_stage``
-    download|verify|apply|restart, ``mechanism`` the updater strategy kind, ``duration_ms`` wall
+    download|prepare|verify|apply|restart (``prepare`` = checks before the installer ran), ``mechanism`` the updater strategy kind, ``duration_ms`` wall
     time, ``from_commit_date`` the updated-from build's commit time (epoch seconds) when known."""
 
     outcome: str
@@ -392,9 +435,13 @@ class SharedMetricsDesktopOnboardingParams(ProfileParams):
     event: str
 
 
+class SharedMetricsDesktopOnboardingResult(OkResult):
+    recorded: bool
+
+
 method("shared_metrics.desktop_onboarding", params=SharedMetricsDesktopOnboardingParams,
-       result=OkResult,
-       doc="Count one Desktop first-run step transition (fire-and-forget; once per step+event; a no-op unless on).")
+       result=SharedMetricsDesktopOnboardingResult,
+       doc="Count one Desktop first-run step transition, once per step+event; recorded=false keeps it for a retry.")
 
 
 class SharedMetricsDesktopDislikeParams(ProfileParams):
@@ -458,6 +505,8 @@ class SharedMetricsDesktopLongFramesParams(ProfileParams):
     day: str
     frames: list[SharedMetricsDesktopLongFrameCount] = Field(default_factory=list)
     visible_ms: float = 0
+    # The OS the window runs on, read in the renderer (the backend may run elsewhere); absent when unknown.
+    desktop_os: Literal["linux", "macos", "windows"] | None = None
 
 
 method("shared_metrics.desktop_long_frames", params=SharedMetricsDesktopLongFramesParams,
@@ -469,7 +518,7 @@ _ConnectionKind = Literal["cloud", "local", "remote", "ssh"]
 
 
 class SharedMetricsDesktopConnectionInventory(Params):
-    """Counts read from the saved-connection registry when the day is reported; no label, host, URL or id."""
+    """Saved connection counts and optional layout at report time; no label, host, URL or id."""
 
     saved_ssh: int = 0
     saved_remote: int = 0
@@ -482,6 +531,11 @@ class SharedMetricsDesktopConnectionInventory(Params):
     cloud_synced: int = 0
     cloud_manual: int = 0
     access_headers: int = 0
+    # Older renderers send no layout. Never infer their preferences from current defaults.
+    sidebar_style: Literal["cards", "slim", "rows"] | None = None
+    portal_density: Literal["comfortable", "compact"] | None = None
+    session_list_density: Literal["compact", "comfortable", "detailed"] | None = None
+    shell: Literal["redesign", "classic"] | None = None
 
 
 class SharedMetricsDesktopConnectionSwitch(Params):
@@ -512,6 +566,7 @@ method("shared_metrics.desktop_connections", params=SharedMetricsDesktopConnecti
 
 
 class ModelOptionsParams(ProfileParams):
+    picker_usage: bool = Field(False, description="Only the on-demand providers' usage rows; builds no catalog.")
     session_id: str | None = None
     explicit_only: bool = False
     include_unconfigured: bool = False
@@ -544,6 +599,8 @@ class ModelCapabilities(Result):
     context_window: int | None = None
     reasoning: bool
     can_disable_reasoning: bool | None = None
+    # Route/model supports Persistent reasoning mode (``gpt-6.3-astra`` on OpenAI Responses / Codex OAuth).
+    persistent_reasoning: bool = False
     # The model's explicitly declared effort levels (config ``reasoning_efforts`` or the managed
     # catalog, ``agent.reasoning_effort.explicit_route_efforts``); absent = the full ladder.
     reasoning_efforts: list[str] | None = None
@@ -572,6 +629,20 @@ class ProviderUsageWindow(Result):
     scope: Literal["account", "model"] = "account"
 
 
+class ProviderUsageLastKnown(Result):
+    """``hermes_cli/model_picker_usage.py::wire_last_known`` — the single-account provider's last
+    good reading after a refresh that started later failed: a dated reference, never a live gauge.
+    ``reason`` says whether the usage endpoint throttled the read (HTTP 429) or it failed otherwise;
+    ``retry_at`` is when the next background read is allowed (ISO); ``expires_at`` (ISO) is when the
+    reading reaches its bounded age and must no longer be shown, even if no new catalog arrives."""
+
+    windows: list[ProviderUsageWindow]
+    as_of: str
+    expires_at: str
+    reason: Literal["throttled", "failed"]
+    retry_at: str
+
+
 class ProviderUsageAccount(Result):
     """One account of a provider's credential pool (``hermes_cli/inventory.py::_pool_usage_accounts``).
     ``id`` is a stable non-secret account identity (never a key or URL); ``label`` may be empty (UI
@@ -594,6 +665,13 @@ class ProviderUsageAccount(Result):
     resets_at: str | None = None
 
 
+class ProviderUsageShare(Result):
+    """One model's share of the usage so far: a proportion of one allowance, not a per-model cap."""
+
+    model_id: str
+    percent: float
+
+
 class ProviderUsage(Result):
     """``hermes_cli/inventory.py::_apply_usage`` — the provider's subscription usage, from cache.
 
@@ -603,11 +681,25 @@ class ProviderUsage(Result):
 
     windows: list[ProviderUsageWindow] = Field(default_factory=list)
     accounts: list[ProviderUsageAccount] | None = None
+    # Set only after a failed refresh (``windows`` is then empty): the last reading, dated.
+    last_known: ProviderUsageLastKnown | None = None
+    # Additive, from the provider's ``account_usage_policy()``: ``on_demand`` rows are read only by
+    # the open picker's ``picker_usage`` request; the rest is display config for that heading.
+    on_demand: bool | None = None
+    unavailable: bool | None = None
+    model_shares: list[ProviderUsageShare] | None = None
+    display_mode: Literal["low_only", "persistent"] | None = None
+    precision: int | None = None
+    warn_used_percent: float | None = None
+    danger_used_percent: float | None = None
+    show_unavailable: bool | None = None
+    summary_label: str | None = None
 
 
 class ModelOptionProvider(OpenModel):
     """One ``hermes_cli/inventory.py::build_models_payload`` provider row (the union of every field
-    the builder sets; ``pricing_pending`` / ``free_tier_pending`` mark the cached-only path)."""
+    the builder sets; ``pricing_pending`` / ``free_tier_pending`` mark the cached-only path,
+    ``usage_pending`` a single login whose usage is still being read in the background)."""
 
     slug: str
     name: str
@@ -626,6 +718,7 @@ class ModelOptionProvider(OpenModel):
     capabilities: dict[str, ModelCapabilities] | None = None
     pricing: dict[str, ModelPricing] | None = None
     pricing_pending: bool | None = None
+    usage_pending: bool | None = None
     free_tier: bool | None = None
     free_tier_pending: bool | None = None
     free_tier_row: bool | None = None
@@ -712,7 +805,7 @@ method("image.render", params=ImageRenderParams, result=ImageRenderResult,
 
 
 class GoalContractSnapshot(Result):
-    """``hermes_cli/goals.py::GoalContract.to_dict``."""
+    """``hermes_cli/goals/manager.py::GoalContract.to_dict``."""
 
     outcome: str = ""
     verification: str = ""
@@ -813,6 +906,7 @@ method("session.control.read", params=SessionControlReadParams, result=SessionCo
 
 
 class SessionControlAction(WireEnum):
+    goal_edit = "goal.edit"
     goal_pause = "goal.pause"
     goal_resume = "goal.resume"
     goal_clear = "goal.clear"
@@ -829,7 +923,11 @@ class SessionControlAction(WireEnum):
 
 
 class SessionControlArgs(Params):
-    """``subgoal.add`` reads ``text``; ``subgoal.remove`` reads the 1-based ``index``."""
+    """Goal edits compare the original title before applying text; subgoal indices are 1-based.
+    ``expected_created_at`` names the goal round (a goal set again with the same text is another)."""
+
+    expected_title: str | None = None
+    expected_created_at: float | None = None
 
     text: str | None = None
     index: int | None = None
@@ -857,6 +955,7 @@ class SessionControlDispatch(Result):
 class SessionControlResult(Result):
     control: SessionControlSnapshot
     dispatch: SessionControlDispatch
+    goal_resume: str | None = None
 
 
 method("session.control", params=SessionControlParams, result=SessionControlResult,

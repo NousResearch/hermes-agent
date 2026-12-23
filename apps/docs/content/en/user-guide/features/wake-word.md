@@ -134,7 +134,17 @@ that fans out of it. The ear is solid when the wake word is listening.
 
 The toggle IS the setting: turning the wake word on or off — via `/wake` or the
 desktop ear button — also writes `wake_word.enabled` to `~/.hermes/config.yaml`,
-so your choice persists across sessions. You can also flip it by hand:
+so your choice persists across sessions. Turning it on writes the setting only
+once the gateway's listener has started; if that cannot start (no phrase it can
+hear, the engine fails, scoped to another surface, another surface owns it), the
+config file is left as it was. When the desktop app captures audio itself, it
+opens the microphone after that point, so a denied or missing microphone there
+leaves the setting on; the switch shows the error, and you can turn it off. If
+another surface turns the wake word off while it arms, that later choice wins
+and the listener stops. If the setting cannot be written (a read-only config,
+for example), the wake word stays on for this session, the switch says it
+couldn't be saved, and the next re-arm tries the save again. You can also flip
+it by hand:
 
 ```yaml
 wake_word:
@@ -247,7 +257,28 @@ agent can set its own phrase — "hey \<agent\>" for every agent you run.
 
 With the sherpa engine, ONE listener can wake ANY agent. Every agent
 whose config has `wake_word.enabled: true` is enrolled automatically; its
-phrase defaults to `hey <profile name>` when unset. Say an agent's phrase
+phrase defaults to `hey <profile name>` when unset (`hey hermes` for the
+default agent). The default agent answers to its phrase even if the wake
+word was only ever turned on with another agent on screen; set
+`wake_word.enabled: false` in the default agent's own config to stop
+"hey hermes" reaching it from other agents' listeners. The
+phrases route the same whichever agent is on screen when the listener
+arms, and they match regardless of case, spacing or compatibility forms
+("Hey  Hermes" and fullwidth "Ｈey Hermes" are "hey hermes"). Each agent's
+phrase and on/off setting are read from its loaded config, so `${VAR}`
+values (from that agent's `.env`) and managed settings apply. If two
+agents claim the same phrase, a phrase an agent set itself beats a default
+one (`hey <name>`, or the default agent's `hey hermes`); between two set
+phrases, or two defaults, the first agent in profile order wins, with the
+default agent first. Which agent armed the listener never matters. A phrase
+the keyword model cannot spell (for example one with accented letters or
+non-Latin script) is skipped too. The gateway log names every phrase that
+is not heard, and so does the desktop app's wake word switch: "'Hey Team'
+is also set for b; it opens a", or "The wake model can't recognise 'Hey
+José' (Hermes)". If no phrase can be heard at all, the listener does not
+start and the switch lists why. `wake.status` and `wake.start` return these
+under `unheard`, each with a `reason` of `cannot_spell` or `taken_by` (plus
+the agent that keeps the phrase). Say an agent's phrase
 and the desktop app live-switches to that agent, opens a fresh session
 there, and starts hands-free voice:
 
@@ -256,7 +287,7 @@ there, and starts hands-free voice:
 - "hey trader" → the `trader` agent
 
 Set `wake_word.profile_routing: false` on the listener's agent to opt out
-and listen only for its own phrase. The CLI and TUI are single-agent
+and listen only for its own phrase (`hey <its name>` unless it sets one). The CLI and TUI are single-agent
 processes: a wake phrase belonging to another agent prints the switch
 command (`hermes -p <profile>`) instead of routing.
 

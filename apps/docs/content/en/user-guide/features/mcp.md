@@ -78,9 +78,23 @@ If the server cannot be reached, Hermes offers to save it disabled so you can
 fix the problem and run `hermes mcp test <name>` later. Start a new session,
 or run `/reload mcp`, to load a newly added server into a running session.
 
-Once a server is configured you can also ask in chat to enable it or to
-authorize it again. The agent calls `manage_connections` with an `mcp: true`
-target. For an OAuth server a setup card appears in the desktop app (a
+### Managing servers from chat
+
+You can also ask the agent in chat to add a plain MCP server, check on it,
+enable, disable or remove it, or authorize it again. The agent calls
+`manage_connections` with an `mcp: true` target and the `install`, `status`,
+`enable`, `disable`, `remove` or `authorize` action. Every change asks you
+first, and a cron job or other run with nobody to approve can only check
+status. A server that needs API keys is installed only where a setup card can
+collect them (the desktop app, the terminal UI and the classic CLI), so keys
+never pass through the chat. Removing a server also deletes its stored OAuth
+tokens. Servers that come from an installed plugin are not plain servers: the
+agent cannot change them, so manage them through the plugin. Hosted app
+connections (Gmail and other apps signed in through the Nous Portal) use the
+same tool without `mcp: true`; the agent can connect them but cannot
+disconnect them, which you do from the desktop app or the Portal.
+
+For an OAuth server a setup card appears in the desktop app (a
 dialog), the terminal UI (`hermes --tui`, a callout above the composer) and
 the classic CLI (a panel). The card shows the authorization link; Hermes never
 opens the browser by itself: click **Open in browser** on the desktop, or
@@ -247,6 +261,8 @@ Use HTTP servers when:
 - your organization exposes internal MCP endpoints
 - you do not want Hermes spawning a local subprocess for that integration
 
+A server with `headers` and no `auth: oauth` authenticates with those headers only: an OAuth authorization for it (asked of the agent, or from the Desktop/dashboard *Authorize* button) is refused and its entry is left as it is. If an older Hermes left such an entry with `auth: oauth` (the gateway then logs `non-interactive environment and no cached tokens found` at every start), delete that line and the server connects with its headers again.
+
 HTTP and SSE servers honor the standard proxy settings: `HTTPS_PROXY` / `HTTP_PROXY` / `ALL_PROXY` (a `socks://` alias is normalized to `socks5://`, and a value without a scheme such as `proxy.corp:3128` is read as `http://proxy.corp:3128`, as `curl` reads it), then the OS proxy (Windows registry, macOS system settings), with `NO_PROXY` hosts — including CIDR ranges and `*.example.com` patterns — connecting directly.
 
 ### OAuth-authenticated HTTP servers
@@ -275,9 +291,15 @@ mcp_servers:
     auth: oauth
 ```
 
-On first connect, Hermes prints an authorize URL, opens your browser when possible, and waits for the OAuth callback on a local loopback port. Tokens are cached at `~/.hermes/mcp-tokens/<server>.json` with 0o600 perms; subsequent runs reuse them silently until refresh fails.
+On first connect, Hermes prints an authorize URL, opens your browser when possible, and waits for the OAuth callback on a local loopback port. OAuth state is cached per profile and reused across sessions.
+
+OAuth JSON state is stored in the active profile's `$HERMES_HOME/mcp-tokens/` directory (`~/.hermes/mcp-tokens/` for the default profile): `<server>.json` stores tokens, `<server>.client.json` stores client registration, and `<server>.meta.json` stores discovered authorization-server metadata, including the token endpoint. Here `<server>` is the sanitized server name used for filenames. Files are created as needed; internal lock, marker, or backup files may also be present. On Unix, JSON state files are written with mode `0600`.
+
+Hermes restores cached metadata on startup. If it is missing and stored tokens exist, Hermes attempts metadata discovery before refresh; keeping the metadata file avoids that extra discovery step and preserves the discovered token endpoint. Missing metadata does not by itself require a new login, but failed discovery or refresh can still require re-authorization.
 
 Refresh tokens are bound to the authorization server that granted them: Hermes records the discovered issuer alongside the cached tokens and, if a server's advertised authorization server ever changes (server migration, metadata edit, or hijack), the stored refresh token is dropped instead of being sent to the new issuer. The current access token keeps working until it expires, then a normal re-authorization runs against the new issuer.
+
+Stored tokens are also tied to the server `url` they were granted for. If you change the `url` but keep the server name, Hermes won't use the old tokens at the new URL. You can switch back to the original URL and reuse valid tokens before starting a new sign-in. To use the new URL, run `hermes mcp login <server>` or select *Authorize* in Desktop or the dashboard. The CLI browser flow clears the old tokens when login starts, even if you cancel. Older token files without a URL record adopt the first URL they're used with.
 
 The redirect back from the authorization server is checked against RFC 9207: when the server's metadata advertises `authorization_response_iss_parameter_supported`, a redirect without a matching `iss` is rejected. Figma's authorization server (`https://api.figma.com`) advertises that support and then omits `iss`; Hermes fills the missing value from the discovered issuer for that one issuer and logs a warning, so `hermes mcp login figma` completes. A present-but-different `iss` is still rejected, and no other server gets the exemption.
 
@@ -676,6 +698,19 @@ plugins:
 A pass with more servers than the cap runs in waves; each wave keeps the usual 120 s budget (whole
 pass capped at 300 s), so a slow fleet finishes later rather than timing out.
 
+Discovery runs in the background, so the first turn does not wait for every server. Two top-level keys
+set how long the first turn waits before it goes ahead with the servers that are already connected:
+
+```yaml
+mcp_discovery_timeout: 1.5                # interactive sessions, in seconds
+mcp_single_query_discovery_timeout: 15    # one-shot `hermes -q` / `hermes -z` runs
+```
+
+In an interactive session a server that misses that window still gets its tools registered and picked up
+between turns. A one-shot run has only one turn, so it waits longer by default. These keys bound only
+that startup wait. They are not per-server connection timeouts (`connect_timeout`) or tool call
+timeouts (`timeout`).
+
 ### Lazy start
 
 A server with `lazy: true` is registered from the on-disk schema cache instead: its tools appear in the registry immediately, and the process is spawned (or the HTTP endpoint connected) on the first tool call. The cache is written on every live connect, so the first run of a new or changed server is always eager. The banner and the TUI session panel show such a server as **lazy** with its cached tool count (`3 tool(s) (lazy, starts on first use)`) — it is a working server, not a failed one — and the startup discovery summary counts it as `N lazy, not spawned yet`.
@@ -697,6 +732,8 @@ If you change MCP config, use:
 ```
 
 This reloads MCP servers from config and refreshes the available tool list. It is also the explicit way to re-probe availability-gated tools (Docker, plugin credentials such as `HASS_TOKEN`, OAuth…): a session's tool set is otherwise frozen, so a credential or daemon that appears mid-session is only picked up on `/reload mcp`, `/new`, or context compaction. For runtime tool changes pushed by the server itself, see [Dynamic Tool Discovery](#dynamic-tool-discovery) above.
+
+Reloading rebuilds the tool list baked into the system prompt, so it invalidates the provider's prompt cache and asks first (Approve Once / Always Approve / Cancel; `approvals.mcp_reload_confirm: false` turns the question off). A word typed after the command answers it in the CLI, the TUI and chat platforms: `/reload mcp now` reloads without asking, `/reload mcp always` reloads and then turns the question off, and `/reload mcp cancel` reloads nothing. Any confirm word of your display language works the same way.
 
 A running messaging gateway (`hermes gateway run`) also watches `config.yaml` on its own: within about a minute of you removing an `mcp_servers` entry or setting `enabled: false`, that server's connection is torn down; a newly added entry is connected. A server whose first connect failed (an unreachable host, or an OAuth server on a headless box that had no token yet) is retried automatically on its connect cooldown schedule (30 s, doubling up to 10 min) once you fix the cause. No restart or `/reload mcp` needed for the edit to take effect.
 
@@ -897,7 +934,10 @@ mcp_servers:
       max_tool_rounds: 5       # Max tool-use rounds in sampling loops (default: 5)
       allowed_models: []       # Allowlist of model names the server may request (empty = any)
       log_level: "info"        # Audit log level: debug, info, or warning (default: info)
+      expose_client_tools: false  # Advertise tool use in sampling requests (default: false)
 ```
+
+Sampling and tool use in sampling are separate switches. With `enabled: true` Hermes answers plain text sampling requests. It only tells a server that it may attach tool definitions to a sampling request (the MCP `sampling.tools` capability) when you set `expose_client_tools: true`. With that on, the model can answer a sampling request with tool calls for the tools the server supplied. The server runs those tools, not Hermes, and `max_tool_rounds` caps how many rounds a loop can take.
 
 The sampling handler includes a sliding-window rate limiter, per-request timeouts, and tool-loop depth limits to prevent runaway usage. Metrics (request count, errors, tokens used) are tracked per server instance.
 

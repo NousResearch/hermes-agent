@@ -24,14 +24,13 @@ import copy
 from pathlib import Path
 from typing import Any, Dict, Optional, Tuple
 
-from agent.runtime_scope import bind_profile_scope
 from agent.safe_worker_policy import worker_config_snapshot
 from hermes_cli import config as _config
 from hermes_cli import managed_scope
-from hermes_cli.config_backend import config_cache_version_or_none, read_config_doc, user_config_ignored
-from hermes_cli.config_env_refs import _env_ref_lookup, one_override_scope_per_read
+from hermes_cli.config_backend import (
+    config_cache_version_or_none, read_config_doc, user_config_ignored, versioned_cache_entry)
+from hermes_cli.config_env_refs import env_snapshot_current, one_override_scope_per_read
 from hermes_cli.config_read_errors import FailedConfigRead, _warn_config_parse_failure, section_mapping
-from hermes_constants import get_default_hermes_root, get_hermes_home
 
 # path -> raw user mapping from the last successful parse in this process; served (through the
 # normal pipeline) when the file is later found mid-edit as broken YAML.
@@ -45,7 +44,8 @@ _RAW_RECOVERED: dict[str, tuple[tuple[Any, ...], dict[str, Any]]] = {}
 
 
 def _record_parsed_user_raw(config_path: Path, path_key: str, user_sig: tuple[Any, ...],
-                            raw: dict[str, Any], backup: bool) -> None:
+                            raw: dict[str, Any], backup: bool,
+                            allow_backup: Optional[bool] = None) -> None:
     if not backup:
         return
     _config._raw_config_cache_store(path_key, user_sig, copy.deepcopy(raw))
@@ -53,7 +53,8 @@ def _record_parsed_user_raw(config_path: Path, path_key: str, user_sig: tuple[An
     # Same copy load_config keeps: a fresh process recovers from it (see _recover_user_raw).
     # Only for the ACTIVE home — a read of another profile's file (doctor, TUI cwd lookup)
     # must not create backups/ inside that profile.
-    if config_path == _config.get_config_path():
+    write_backup = (config_path == _config.get_config_path()) if allow_backup is None else allow_backup
+    if write_backup:
         from hermes_cli.config_backups import backup_config
         backup_config(config_path, "good")
 
@@ -78,13 +79,10 @@ def _effective_cache_hit(
 ) -> Optional[tuple[dict[str, Any], dict[str, Any], Optional[bool]]]:
     """``(effective, env_snapshot, root_is_mapping)`` cached for ``path_key`` while ``cache_sig``
     and every referenced env value still match, else ``None``. Never mutate ``effective``."""
-    cached = _EFFECTIVE_CACHE.get(path_key)
-    if cached is None:
+    payload = versioned_cache_entry(_EFFECTIVE_CACHE, path_key, cache_sig)
+    if payload is None or not env_snapshot_current(payload[1]):
         return None
-    n = len(cache_sig)
-    if cached[:n] != cache_sig or not all(_env_ref_lookup(k) == v for k, v in cached[n + 1].items()):
-        return None
-    return cached[n], cached[n + 1], cached[n + 2]
+    return payload[0], payload[1], payload[2]
 
 
 def _unlocked_effective_hit(config_path: Path, path_key: str, fail_closed: bool) -> Optional[dict[str, Any]]:
@@ -136,7 +134,7 @@ def _recover_user_raw(
 
 @one_override_scope_per_read
 def load_user_config_effective(config_path: Optional[Path] = None, *, fail_closed: bool = False,
-                               backup: bool = True) -> dict[str, Any]:
+                               backup: bool = True, allow_backup: Optional[bool] = None) -> dict[str, Any]:
     """User ``config.yaml`` → ``${VAR}`` expansion → managed overlay → model-key canonicalization.
     NO ``DEFAULT_CONFIG`` merge: a key absent from the file (and from the managed layer) is absent
     here, so ``{}`` sentinels and presence-sensitive bridges keep working. An absent file is an
@@ -198,7 +196,7 @@ def load_user_config_effective(config_path: Optional[Path] = None, *, fail_close
                 if fail_closed and not root_is_mapping:
                     raise TypeError("config.yaml root is not a mapping")
                 raw = loaded if isinstance(loaded, dict) else {}
-                _record_parsed_user_raw(config_path, path_key, user_sig, raw, backup)
+                _record_parsed_user_raw(config_path, path_key, user_sig, raw, backup, allow_backup=allow_backup)
 
         if fail_closed and root_is_mapping is None:
             # Raw-config cache hits contain only normalized dicts, not the root shape.
@@ -218,37 +216,43 @@ def load_user_config_effective(config_path: Optional[Path] = None, *, fail_close
         return effective
 
 
-def load_user_config_raw_last_good() -> dict[str, Any]:
+def load_user_config_raw_last_good(
+    config_path: Optional[Path] = None,
+    *,
+    want_deepcopy: bool = False,
+) -> dict[str, Any]:
     """The user ``config.yaml`` as written (no defaults, managed overlay or ``${VAR}`` expansion),
     from the shared raw-read cache. While the file cannot be read or parsed: the last good parse
     instead (this process's, then the newest ``backups/config/*.good`` copy a ``load_config()`` or
     effective load left, else ``{}``), warned once per file signature, so a torn write never reads
     as "nothing configured". For read-only callers that expand values themselves (skill paths
-    expand against the tool HOME, #12260). The result may be the shared cached object: never mutate."""
-    if _RAW_RECOVERED and worker_config_snapshot() is None:
-        config_path = _config.get_config_path()
-        path_key = str(config_path)
+    expand against the tool HOME, #12260). When *want_deepcopy* is False the result may alias the
+    shared cache: never mutate."""
+    if _RAW_RECOVERED and (config_path is not None or worker_config_snapshot() is None):
+        target_path = config_path if config_path is not None else _config.get_config_path()
+        path_key = str(target_path)
         cached = _RAW_RECOVERED.get(path_key)
-        if cached is not None and cached[0] == config_cache_version_or_none(config_path):
-            return cached[1]
+        if cached is not None and cached[0] == config_cache_version_or_none(target_path):
+            return copy.deepcopy(cached[1]) if want_deepcopy else cached[1]
         _RAW_RECOVERED.pop(path_key, None)
 
-    raw = _config._read_raw_config_impl(want_deepcopy=False, warn=False)
+    raw = _config._read_raw_config_impl(want_deepcopy=want_deepcopy, warn=False, config_path=config_path)
     if not isinstance(raw, FailedConfigRead):
         if _RAW_RECOVERED:
-            _RAW_RECOVERED.pop(str(_config.get_config_path()), None)
+            target_path = config_path if config_path is not None else _config.get_config_path()
+            _RAW_RECOVERED.pop(str(target_path), None)
         return raw
     error = raw.read_error
     assert isinstance(error, Exception)
     with _config._CONFIG_LOCK:
-        config_path = _config.get_config_path()
-        path_key = str(config_path)
+        target_path = config_path if config_path is not None else _config.get_config_path()
+        path_key = str(target_path)
         recovered = _recover_user_raw(
-            config_path, path_key, error, want_deepcopy=False, include_raw_cache=True
+            target_path, path_key, error, want_deepcopy=False, include_raw_cache=True
         )
         if not isinstance(error, OSError) and raw.cache_key is not None:
             _RAW_RECOVERED[path_key] = (raw.cache_key, recovered)
-        return recovered
+        return copy.deepcopy(recovered) if want_deepcopy else recovered
 
 
 class RootConfigUnavailable(RuntimeError):
@@ -258,23 +262,10 @@ class RootConfigUnavailable(RuntimeError):
 def load_root_config() -> dict[str, Any]:
     """The root home's merged config (``DEFAULT_CONFIG`` included).
 
-    The root comes from ``HERMES_HOME`` (``get_default_hermes_root``), never from the
-    context-local profile override, so a multiplexed ``/p/<profile>/`` request and a process
-    launched as a profile read the same file. ``${VAR}`` references resolve against the root's
-    own secrets, not the caller's profile ``.env``. External secret sources are not run: a
-    config read must not spawn them.
-
-    A managed worker's only config is its session's frozen snapshot. That snapshot IS the root's
-    config when the session runs in the root home, so it is returned there; a worker serving a
-    named profile raises :class:`RootConfigUnavailable` instead of handing back the profile's
-    snapshot as if it were the root's.
+    Thin facade over :meth:`hermes_cli.config_store.ConfigStore.root`: reads the root home's
+    config under a root profile scope (``hydrate_secrets=False``) and raises
+    :class:`RootConfigUnavailable` in a managed worker serving a named profile.
     """
-    root = get_default_hermes_root()
-    if worker_config_snapshot() is not None:
-        if get_hermes_home().resolve() != root.resolve():
-            raise RootConfigUnavailable("a managed worker serving a named profile cannot read the root config")
-        # Binding the root scope would read its live .env and config.yaml (secrets, terminal
-        # policy) that the worker is detached from; the snapshot read needs neither.
-        return _config.load_config()
-    with bind_profile_scope(root, hydrate_secrets=False):
-        return _config.load_config()
+    from hermes_cli.config_store import ConfigLayer, ConfigStore
+
+    return ConfigStore.root().read(ConfigLayer.MERGED)

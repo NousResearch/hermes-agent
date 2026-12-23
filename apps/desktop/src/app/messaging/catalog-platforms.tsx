@@ -166,7 +166,12 @@ export function CatalogPlatformDetail({
         return
       }
 
-      notify({ kind: 'success', title: c.installed(target.title), message: c.installedDetail })
+      const warning = result.warnings?.join('\n')
+      notify({
+        kind: warning ? 'warning' : 'success',
+        title: c.installed(target.title),
+        message: warning || c.installedDetail
+      })
       await onInstalled(target, result.platforms ?? [], profile)
     } catch (err) {
       if (stillShown()) {

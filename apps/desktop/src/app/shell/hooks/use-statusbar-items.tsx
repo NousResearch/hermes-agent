@@ -1,19 +1,21 @@
 import { gaugeTitle, type ModelOptionsResult } from '@hermes/shared'
 import { useStore } from '@nanostores/react'
-import { useCallback, useMemo, useSyncExternalStore } from 'react'
+import { useMemo, useSyncExternalStore } from 'react'
 import { useNavigate } from 'react-router'
 
 import { $apiRequestScope } from '@/api/client'
+import { tileOwnerRoute } from '@/app/chat/session-tile-owner'
 import { ConnectionSwitcher } from '@/app/chat/sidebar/connection-switcher'
 import { ProfileSwitcher } from '@/app/chat/sidebar/profile-dropdown-switcher'
 import type { CommandCenterSection } from '@/app/command-center'
 import { toggleTerminalPane } from '@/app/right-sidebar/terminal/reveal-focus'
 import { useApprovalModeStatusbarItem } from '@/app/shell/approval-mode-menu'
+import { useFocusedApprovalOwner } from '@/app/shell/approval-owner'
 import { ContextMeterDetail, ContextUsagePanel } from '@/app/shell/context-usage-panel'
 import { GatewayMenuPanel } from '@/app/shell/gateway-menu-panel'
 import { useCompactConversation } from '@/app/shell/hooks/use-compact-conversation'
 import { useContextBreakdown } from '@/app/shell/hooks/use-context-breakdown'
-import { useFocusedSessionRow } from '@/app/shell/hooks/use-focused-session-row'
+import { rowOnOtherGateway, useFocusedSessionRow } from '@/app/shell/hooks/use-focused-session-row'
 import { usePromptCacheStatusbarItem } from '@/app/shell/prompt-cache-statusbar'
 import { useSystemResourcesStatusbarItem } from '@/app/shell/system-resources-statusbar'
 import { useWorkspaceStatusbarItem } from '@/app/shell/workspace-statusbar-item'
@@ -23,6 +25,7 @@ import { Codicon } from '@/components/ui/codicon'
 import { GlyphSpinner } from '@/components/ui/glyph-spinner'
 import type { DesktopUpdateStatus } from '@/global'
 import { type Translations, useI18n } from '@/i18n'
+import { shouldOfferLocalReveal } from '@/lib/desktop-fs'
 import { statusBarGatewayHealth } from '@/lib/gateway-health-pill'
 import {
   Activity,
@@ -44,15 +47,12 @@ import { resolveSessionTimerSince } from '@/lib/session-timer-since'
 import { cacheHitLabel, contextBarLabel, LiveDuration, tokensPerSecondLabel, usageContextLabel } from '@/lib/statusbar'
 import { rollbackSentence } from '@/lib/update-copy'
 import { formatPercentUsed, formatResetsIn } from '@/lib/usage-percent'
-import { useStoreSelector } from '@/lib/use-session-slice'
+import { useStoreSelector, useStoresSelector } from '@/lib/use-session-slice'
 import { cn } from '@/lib/utils'
 import { resolveVersionStatus } from '@/lib/version-status'
-import { requestGatewayForActiveRoute } from '@/store/active-route-request'
-import type { ApprovalModeRequester } from '@/store/approval-mode'
 import { $backendTransitions, backendTransitionLabel, transitionProfileKey } from '@/store/backend-transition'
 import { $backendUpdateWait } from '@/store/backend-update-wait'
 import { $cloudOwnsUpdates } from '@/store/cloud-updates'
-import { shouldOfferLocalReveal } from '@/store/file-actions'
 import { $freeTierSignInOpen, $freeTierStatus, FREE_TIER_MODEL } from '@/store/free-tier'
 import { openFreeTierSignIn } from '@/store/free-tier-sign-in'
 import { $gateway } from '@/store/gateway'
@@ -62,8 +62,10 @@ import {
   $activeSessionId,
   $busy,
   $connection,
+  $cronSessions,
   $currentCwd,
   $currentUsage,
+  $messagingSessions,
   $selectedStoredSessionId,
   $sessions,
   $sessionStartedAt,
@@ -332,10 +334,8 @@ export function useStatusbarItems({
   const focusedUsage = useStoreSelector($focusedSessionState, state => state?.usage ?? null)
   const focusedStateCwd = useStoreSelector($focusedSessionState, state => state?.cwd?.trim() || '')
 
-  // Runtime slices carry the stored id they were bound for. During a primary
-  // tab switch the runtime id can lag a frame behind the new selection — the
-  // slice still describes the PREVIOUS chat. Gate live cwd on ownership so we
-  // never paint session A's workspace while the tab already shows session B.
+  // Selection can lead the runtime handoff. Neither the workspace nor the
+  // context meter should describe the previous chat during that gap.
   const focusedStateStoredId = useStoreSelector($focusedSessionState, state => state?.storedSessionId?.trim() || null)
 
   const selectedStoredSessionId = useStore($selectedStoredSessionId)
@@ -354,6 +354,7 @@ export function useStatusbarItems({
   const { focusedRowConnectionId, focusedRowCwd, focusedRowStartedAt } = useFocusedSessionRow(focusedStoredSessionId)
 
   const offerLocalReveal = shouldOfferLocalReveal(focusedRowConnectionId, connection?.mode === 'remote')
+  const focusedOnOtherGateway = rowOnOtherGateway(focusedRowConnectionId, connection?.connectionId)
 
   // Live runtime cwd is authoritative once it belongs to the focused chat
   // (agent can relocate mid-turn). Until then — cold tabs, mid-switch lag —
@@ -365,23 +366,16 @@ export function useStatusbarItems({
   // Lineage match is a pure derivation of ($sessions + the two ids). Select it
   // so a session-list write only re-renders when the answer actually flips —
   // not on every title/archive refresh of an unrelated row.
-  const liveCwdSharesFocusLineage = useStoreSelector($sessions, sessions => {
-    if (!focusedStoredSessionId || !focusedStateStoredId) {
-      return false
-    }
-
-    return idsShareLineage(focusedStoredSessionId, focusedStateStoredId, sessions)
-  })
-
-  const liveCwdBelongsToFocus =
-    Boolean(focusedStateCwd) &&
-    (!focusedStoredSessionId ||
+  const runtimeBelongsToFocus = useStoreSelector(
+    $sessions,
+    sessions =>
+      !focusedStoredSessionId ||
       !focusedStateStoredId ||
-      focusedStateStoredId === focusedStoredSessionId ||
-      liveCwdSharesFocusLineage)
+      idsShareLineage(focusedStoredSessionId, focusedStateStoredId, sessions)
+  )
 
   const currentCwd = (
-    (liveCwdBelongsToFocus ? focusedStateCwd : '') ||
+    (runtimeBelongsToFocus ? focusedStateCwd : '') ||
     focusedRowCwd ||
     (primaryFocused ? primaryCwd : '') ||
     ''
@@ -391,7 +385,7 @@ export function useStatusbarItems({
     busy,
     changeSessionCwd,
     currentCwd,
-    focusedRowConnectionId,
+    focusedOnOtherGateway,
     focusedRuntimeId,
     focusedWorkspaceRemote,
     offerLocalReveal,
@@ -414,45 +408,39 @@ export function useStatusbarItems({
   // screen. Gated on the gauge being shown — the bar itself is unmounted while
   // toggled off, so this covers the rest.
   const contextItemHidden = useStore($statusbarHiddenIds).includes('context-usage')
+  const contextSessionId = runtimeBelongsToFocus ? activeSessionId : null
 
   const { breakdown: contextBreakdown, loading: contextBreakdownLoading } = useContextBreakdown({
     busy,
     compressions: currentUsage.compressions,
     enabled: !contextItemHidden,
     requestGateway,
-    sessionId: activeSessionId
+    sessionId: contextSessionId
   })
 
-  const compactConversation = useCompactConversation({ busy, sessionId: activeSessionId })
+  const compactConversation = useCompactConversation({ busy, sessionId: contextSessionId })
 
-  // The breakdown wins whenever we have one, for two reasons: it reports the
-  // MEASURED occupancy once the backend has it (falling back to the estimate
-  // only before that), and it is keyed to the session it describes. The global
-  // `$currentUsage` is neither — a resumed session reports no context fields,
-  // and the store merges rather than replaces, so the PREVIOUS session's gauge
-  // numbers survive the switch. Mid-turn useContextBreakdown returns null (the
-  // snapshot is pre-turn), so the streamed usage carries the gauge.
-  //
-  // An agentless breakdown (no resident agent) knows no window: it carries
-  // categories for the popover but zeroed header figures. The header then
-  // stays this session's own streamed reading — never the merged global,
-  // which can still hold the previous session's numbers.
+  // Stored totals merge into `$currentUsage` and can leave another chat's
+  // context fields behind. Only the focused runtime can bridge a pending
+  // breakdown or a live turn. An agentless breakdown still sizes the prompt,
+  // but its zeroed window must not displace a real reading.
   const gaugeUsage = useMemo<UsageStats>(() => {
-    if (!contextBreakdown) {
-      return currentUsage
+    const live = (contextSessionId && focusedUsage) || EMPTY_USAGE
+
+    if (!contextBreakdown || (!contextBreakdown.context_max && live.context_used)) {
+      return live
     }
 
-    const reading = contextBreakdown.context_max > 0 ? contextBreakdown : (focusedUsage ?? EMPTY_USAGE)
+    const estimateOnly = !contextBreakdown.context_max && !contextBreakdown.context_used
 
     return {
-      ...currentUsage,
-      context_estimated: reading.context_estimated,
-      context_source: reading.context_source,
-      context_max: reading.context_max,
-      context_percent: reading.context_percent,
-      context_used: reading.context_used
+      ...EMPTY_USAGE,
+      ...contextBreakdown,
+      compressions: currentUsage.compressions,
+      context_estimated: estimateOnly || contextBreakdown.context_estimated,
+      context_used: estimateOnly ? contextBreakdown.estimated_total : contextBreakdown.context_used
     }
-  }, [contextBreakdown, currentUsage, focusedUsage])
+  }, [contextBreakdown, contextSessionId, currentUsage.compressions, focusedUsage])
 
   const contextUsage = useMemo(() => usageContextLabel(gaugeUsage), [gaugeUsage])
   const contextBar = useMemo(() => contextBarLabel(gaugeUsage), [gaugeUsage])
@@ -465,8 +453,33 @@ export function useStatusbarItems({
   // gauges on a Nous usage-window plan — so read that cache (never fetch) and
   // fall back to it; the right-click menu's Plan usage row follows the same
   // gauge, so it does not silently disappear while the chat sits idle.
-  const cachedModelOptions = useSyncExternalStore(subscribeQueryCache, () =>
-    queryClient.getQueryData<ModelOptionsResult>(modelOptionsQueryKey(activeGatewayProfile, activeSessionId))
+  // Read the exact entry the focused chat's composer fills: a tile's catalog lives under its own
+  // owner route (profile + connection), the primary's under the window's connection. Never
+  // substitute a different owner's bare catalog while the focused route is loading.
+  const focusedCatalogKey = useStoresSelector(
+    [$sessionTiles, $sessions, $cronSessions, $messagingSessions, $connection],
+    () => {
+      const route =
+        !primaryFocused && focusedStoredSessionId
+          ? tileOwnerRoute(
+              $sessionTiles.get(),
+              [...$sessions.get(), ...$cronSessions.get(), ...$messagingSessions.get()],
+              focusedStoredSessionId
+            )
+          : undefined
+
+      const profile = route ? route.targetProfile || route.profile || activeGatewayProfile : activeGatewayProfile
+      const owner = route ? route.connectionId : $connection.get()?.connectionId
+
+      return JSON.stringify(modelOptionsQueryKey(profile, activeSessionId, owner))
+    }
+  )
+  const cachedModelOptions = useSyncExternalStore(
+    subscribeQueryCache,
+    () =>
+      focusedStoredSessionId && !activeSessionId
+        ? undefined
+        : queryClient.getQueryData<ModelOptionsResult>(JSON.parse(focusedCatalogKey) as unknown[])
   )
   const accountPlanGauge = useMemo(
     () => planGaugeFromPlanUsage(cachedModelOptions?.providers.find(provider => provider.slug === 'nous')?.plan_usage),
@@ -476,24 +489,11 @@ export function useStatusbarItems({
   const planUsed = planGauge ? Math.min(1, Math.max(0, planGauge.used_bp / 10_000)) : 0
   const tokensPerSecond = tokensPerSecondLabel(currentUsage)
 
-  // Dial the viewed route directly: the ambient `requestGateway` is the
-  // session-routed dispatcher, which re-scopes `params.profile` to the FOCUSED
-  // session's owner — a profile other than the one this menu shows.
-  const requestApprovalModeGateway = useCallback<ApprovalModeRequester>(
-    (method, params) => requestGatewayForActiveRoute(activeGatewayProfile, method, params),
-    [activeGatewayProfile]
-  )
-
   // The active socket is part of the route: `default` on Box and `default` on
   // This device share a name, so the profile alone would not re-read the mode.
   const activeSocket = useStore($gateway)
 
-  const approvalModeItem = useApprovalModeStatusbarItem(
-    activeGatewayProfile,
-    requestApprovalModeGateway,
-    gatewayState,
-    activeSocket
-  )
+  const approvalModeItem = useApprovalModeStatusbarItem(useFocusedApprovalOwner(), gatewayState, activeSocket)
 
   const systemResourcesItem = useSystemResourcesStatusbarItem()
   const promptCacheItem = usePromptCacheStatusbarItem(currentUsage.cache_warm_until)
@@ -794,6 +794,7 @@ export function useStatusbarItems({
             breakdown={contextBreakdown}
             compact={compactConversation}
             loading={contextBreakdownLoading}
+            routeCatalog={cachedModelOptions}
             usage={gaugeUsage}
           />
         ),
@@ -875,6 +876,7 @@ export function useStatusbarItems({
       backendVersionItem,
       busy,
       cacheHit,
+      cachedModelOptions,
       chatOpen,
       clientVersionItem,
       compactConversation,

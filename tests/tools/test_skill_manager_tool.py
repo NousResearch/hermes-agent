@@ -502,7 +502,7 @@ class TestSkillMutationLock:
         calls = 0
         results = []
 
-        from tools.fuzzy_match import fuzzy_find_and_replace as real_replace
+        from tools.builtin.files.fuzzy import fuzzy_find_and_replace as real_replace
 
         def delayed_replace(*args, **kwargs):
             nonlocal calls
@@ -522,7 +522,7 @@ class TestSkillMutationLock:
 
         with _skill_dir(tmp_path):
             _create_skill("my-skill", VALID_SKILL_CONTENT)
-            with patch("tools.fuzzy_match.fuzzy_find_and_replace", side_effect=delayed_replace):
+            with patch("tools.builtin.files.fuzzy.fuzzy_find_and_replace", side_effect=delayed_replace):
                 first = threading.Thread(target=run_patch, args=("# Test Skill", "# Test Skill Updated"))
                 second = threading.Thread(target=run_patch, args=("Step 1:", "Step 1 Updated:"))
                 first.start()
@@ -1727,7 +1727,8 @@ def test_profiles_sharing_a_symlinked_skill_serialize_on_one_lock(tmp_path):
 
 
 @pytest.mark.require_symlinks
-def test_failed_batch_restores_external_skill_md_symlink_target_bytes(tmp_path):
+@pytest.mark.parametrize("aliased", [False, True])
+def test_failed_batch_restores_external_skill_md_symlink_target_bytes(tmp_path, aliased):
     """A SKILL.md that is a symlink to a file outside the skill is written through by patch;
     rollback must put the external file's pre-edit bytes back, not just the link."""
     external = tmp_path / "external" / "SKILL.md"
@@ -1735,12 +1736,17 @@ def test_failed_batch_restores_external_skill_md_symlink_target_bytes(tmp_path):
     external.write_text(VALID_SKILL_CONTENT, encoding="utf-8")
     original = external.read_bytes()
     skills = tmp_path / "skills"
-    skill = skills / "jc-context"
+    skill = (skills / "custom" if aliased else skills) / "jc-context"
     skill.mkdir(parents=True)
     (skill / "SKILL.md").symlink_to(external)
 
+    operations = _failing_patch_batch()
+    if aliased:
+        operations[0]["name"] = "custom/jc-context"
+        operations.insert(0, {"name": "jc-context", "action": "write_file",
+                              "file_path": "references/new.md", "file_content": "new"})
     with _skill_dir(skills):
-        failed = json.loads(skill_manage(action="", name="", operations=_failing_patch_batch()))
+        failed = json.loads(skill_manage(action="", name="", operations=operations))
     assert failed["success"] is False
     assert "rolled back" in failed["error"], failed
     assert external.read_bytes() == original

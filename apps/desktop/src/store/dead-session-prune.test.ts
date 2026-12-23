@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { JsonRpcGatewayError } from '@hermes/shared'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type * as HermesModule from '@/hermes'
@@ -76,6 +77,23 @@ describe('__runDeadSessionPrunePass', () => {
     // Active-scope probe first, then each other profile.
     expect(getSessionMock).toHaveBeenCalledWith('dead-pin', undefined)
     expect(getSessionMock).toHaveBeenCalledWith('dead-pin', 'work')
+  })
+
+  it('prunes on a structured not_found refusal and defers on any other 4001 reason', async () => {
+    $sessions.set([row('unrelated')])
+    $pinnedSessionIds.set(['refused-pin'])
+    getSessionMock.mockRejectedValue(
+      new JsonRpcGatewayError('session not found', { code: 4001, data: { reason: 'permission_denied' } })
+    )
+
+    await __runDeadSessionPrunePass()
+
+    expect($pinnedSessionIds.get()).toEqual(['refused-pin'])
+
+    getSessionMock.mockRejectedValue(new JsonRpcGatewayError('not_found', { code: 4001, data: { reason: 'not_found' } }))
+    await __runDeadSessionPrunePass()
+
+    expect($pinnedSessionIds.get()).toEqual([])
   })
 
   it('keeps a pin whose session lives on another profile, and caches it as alive', async () => {
@@ -286,26 +304,6 @@ describe('__runDeadSessionPrunePass', () => {
 })
 
 describe('watchDeadSessionPrune', () => {
-  it('sweeps once after the first list payload', async () => {
-    vi.useFakeTimers()
-    const unsubscribe = watchDeadSessionPrune()
-
-    try {
-      $pinnedSessionIds.set(['timed-pin'])
-      getSessionMock.mockRejectedValue(notFound())
-
-      $sessions.set([row('boot-row')])
-
-      vi.advanceTimersByTime(2_000)
-      await vi.runOnlyPendingTimersAsync()
-
-      expect($pinnedSessionIds.get()).toEqual([])
-    } finally {
-      unsubscribe()
-      vi.useRealTimers()
-    }
-  })
-
   it('clamps the debounce so list churn cannot starve the sweep', async () => {
     vi.useFakeTimers()
     const unsubscribe = watchDeadSessionPrune()

@@ -541,6 +541,22 @@ describe('createGatewayEventHandler', () => {
     expect(appended[1]).toMatchObject({ role: 'assistant', text: 'final answer' })
   })
 
+  it('shows the latest progress on the call that reported it, as one plain line, until it finishes', () => {
+    const onEvent = createGatewayEventHandler(buildCtx([]))
+    const emit = (type: string, payload: any) => onEvent({ payload, type } as any)
+    const shown = () => getTurnState().tools.map(tool => tool.progress)
+
+    emit('tool.start', { name: 'mcp__ci__deploy', tool_id: 'a' })
+    emit('tool.start', { name: 'mcp__ci__test', tool_id: 'b' })
+    emit('tool.progress', { message: 'queued', name: 'mcp__ci__deploy', progress: 1, tool_id: 'a' })
+    emit('tool.progress', { message: '\u001b[31mstep 2\nof 3', name: 'mcp__ci__deploy', percent: 66.7, progress: 2, tool_id: 'a' })
+    expect(shown()).toEqual(['67% · step 2 of 3', undefined])
+
+    emit('tool.complete', { name: 'mcp__ci__deploy', tool_id: 'a' })
+    emit('tool.progress', { message: 'late', name: 'mcp__ci__deploy', progress: 3, tool_id: 'a' })
+    expect(shown()).toEqual([undefined])
+  })
+
   it('groups sequential completed tools into one trail when the turn completes', () => {
     const appended: Msg[] = []
     const onEvent = createGatewayEventHandler(buildCtx(appended))

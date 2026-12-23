@@ -105,7 +105,7 @@ profile's does not, and that `os.environ` is unchanged afterwards.
 | Surface | Ink component | Gateway method / event |
 |---|---|---|
 | Chat streaming | `streamingAssistant.tsx` + `messageLine.tsx` | `prompt.submit` → `message.delta` / `message.complete` |
-| Tool activity | `thinking.tsx` | `tool.start` / `tool.generating` / `tool.complete` |
+| Tool activity | `thinking.tsx` | `tool.start` / `tool.generating` / `tool.progress` / `tool.complete` |
 | Approvals | `prompts.tsx` | gateway: `approval.request` event → `approval.respond`; standalone: server→client request `approval` |
 | Clarify / sudo / secret | `prompts.tsx`, `maskedPrompt.tsx` | server→client requests `clarify` / `sudo` / `secret` (`server_requests.py`) |
 | Session picker | `activeSessionSwitcher.tsx` | `session.list` / `session.resume` |

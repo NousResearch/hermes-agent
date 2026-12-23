@@ -7,6 +7,8 @@ export interface ActiveTool {
   id: string
   labels?: ToolLabel[]
   name: string
+  /** Latest status the running tool reported (`tool.progress`): `42% · refining mesh`. */
+  progress?: string
   verboseArgs?: string
   startedAt?: number
 }

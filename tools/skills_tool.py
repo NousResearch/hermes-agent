@@ -475,10 +475,11 @@ def _skill_catalog(*, skip_disabled: bool = False, include_hidden: bool = False)
     others, revoked = skill_revocation.split_revoked(scanned, _skills_dir().parent)
     skills = [{**s, "revoked": ""} for s in resolve_skill_catalog(others)
               if (s.pop("visible") or include_hidden) and not is_disabled_entry(s, disabled)]
-    if skip_disabled:  # config UIs show revoked ones, marked; first, so a live skill wins a map by name
-        skills[:0] = [{**s, "status": "revoked", "load_name": s["name"], "revoked": notice,
+    if skip_disabled:  # config UIs keep revoked rows visible even when hidden by platform/environment/apps
+        skills[:0] = [{**{k: v for k, v in s.items() if k != "visible"},
+                       "status": "revoked", "load_name": s["name"], "revoked": notice,
                        "relative_path": s["path"].parent.relative_to(s["root"]).as_posix()}
-                      for s, notice in revoked if s.pop("visible") or include_hidden]
+                      for s, notice in revoked]
     # Keyed by the signature computed BEFORE the scan: a write racing the scan changes the
     # signature, so the next call re-scans instead of serving a torn result.
     _SKILLS_CACHE[cache_key] = (signature, now, skills, tuple(environment.items()))

@@ -508,6 +508,18 @@ declare global {
       /** Main-process fact: the profile this machine serves the window's first connection as. Null when
        *  that connection is to another machine. */
       localProfile?: null | string
+      /** Secret-free descriptor of the remote primary this window will dial, when credentials are stored. */
+      remoteLaunch?: null | {
+        connectionId: null | string
+        baseUrl: string
+        remoteKind: 'cloud' | 'ssh' | 'url'
+        authMode: 'oauth' | 'ssh' | 'token'
+        remoteHost?: string
+        sshPort?: number
+        profile: string
+        identityFingerprint: string
+        isCloud?: boolean
+      }
       /** Sanitized local `display.skin`, available before any gateway connects. */
       localSkin?: { profile: string; skin: HermesSkin } | null
       /** This machine's shared UI preferences store (#145213): preload IPC natively,

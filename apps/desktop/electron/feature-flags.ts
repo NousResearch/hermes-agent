@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 
 import { isLightVariant } from './install-stamp'
 
@@ -53,17 +53,56 @@ export function resolveFeatureFlags(input: FeatureFlagInput): FeatureFlags {
  *  new one. The renderer keys per-launch choices on it (the redesign's rotating artwork). */
 const LAUNCH_ID = randomUUID()
 
+/** Secret-free descriptor of the remote primary a main window will dial, resolved before first paint. */
+export interface RemoteLaunchTarget {
+  /** Registry connection id when bound to a saved entry, else null (global/profile/env). */
+  connectionId: null | string
+  /** Normalized remote base URL for url/cloud; empty for ssh (whose loopback tunnel port rotates). */
+  baseUrl: string
+  remoteKind: 'cloud' | 'ssh' | 'url'
+  authMode: 'oauth' | 'ssh' | 'token'
+  /** SSH destination (`user@host`) when remoteKind === 'ssh'. */
+  remoteHost?: string
+  /** Non-default SSH port (omitted for 22) when remoteKind === 'ssh'. */
+  sshPort?: number
+  /** Target agent profile name (e.g. 'default'). */
+  profile: string
+  /** Domain-separated SHA-256 digest of the bound credential/account; never a raw secret. */
+  identityFingerprint: string
+  isCloud?: boolean
+}
+
+/** Compute a non-secret, domain-separated fingerprint binding saved launch state to one credential/identity. */
+export function remoteLaunchIdentityFingerprint(
+  kind: 'oauth' | 'ssh' | 'token',
+  parts: readonly string[]
+): string {
+  const hash = createHash('sha256')
+  hash.update(`hermes-desktop-launch-id-v1\0${kind}`)
+
+  for (const part of parts) {
+    hash.update('\0')
+    hash.update(String(part.length))
+    hash.update(':')
+    hash.update(part)
+  }
+
+  return `${kind}:${hash.digest('hex').slice(0, 32)}`
+}
+
 export interface LaunchFacts extends FeatureFlags {
   assumeFreshInstall: boolean
   launchId: string
   /** The profile this machine serves the window's first connection as; null when that is elsewhere. */
   localProfile: null | string
   remoteOnlyBackend: boolean
+  /** The remote primary this window will dial when credentials are already stored; null otherwise. */
+  remoteLaunch: null | RemoteLaunchTarget
 }
 
 /** What `hermes:feature-flags` answers each window's preload before its first paint. */
 export function resolveLaunchFacts(
-  input: FeatureFlagInput & { localProfile?: null | string; packaged: boolean }
+  input: FeatureFlagInput & { localProfile?: null | string; packaged: boolean; remoteLaunch?: null | RemoteLaunchTarget }
 ): LaunchFacts {
   const remoteOnlyBackend = isLightVariant()
 
@@ -73,6 +112,7 @@ export function resolveLaunchFacts(
     // Dev-only: `--fresh-install` makes onboarding treat this launch as a fresh install.
     assumeFreshInstall: !input.packaged && input.argv.includes('--fresh-install'),
     launchId: LAUNCH_ID,
-    localProfile: remoteOnlyBackend ? null : (input.localProfile ?? null)
+    localProfile: remoteOnlyBackend ? null : (input.localProfile ?? null),
+    remoteLaunch: input.remoteLaunch ?? null
   }
 }

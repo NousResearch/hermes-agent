@@ -20,6 +20,51 @@ const translucencySupport = ipcRenderer.sendSync('hermes:translucency:support')
 const hudWindowing = ipcRenderer.sendSync('hermes:hud:windowing')
 const hudNativeDrag = hudWindowing?.nativeDrag === true
 
+interface PreloadRemoteLaunchTarget {
+  connectionId: null | string
+  baseUrl: string
+  remoteKind: 'cloud' | 'ssh' | 'url'
+  authMode: 'oauth' | 'ssh' | 'token'
+  remoteHost?: string
+  sshPort?: number
+  profile: string
+  identityFingerprint: string
+  isCloud?: boolean
+}
+
+const REMOTE_KINDS = new Set<PreloadRemoteLaunchTarget['remoteKind']>(['cloud', 'ssh', 'url'])
+const REMOTE_AUTH_MODES = new Set<PreloadRemoteLaunchTarget['authMode']>(['oauth', 'ssh', 'token'])
+const nonEmptyString = (value: unknown): value is string => typeof value === 'string' && value.length > 0
+const validSshPort = (value: unknown): value is number => typeof value === 'number' && Number.isInteger(value) && value > 0
+
+function sanitizeRemoteLaunch(value: unknown): null | PreloadRemoteLaunchTarget {
+  if (!value || typeof value !== 'object') {
+    return null
+  }
+
+  const raw = value as Record<string, unknown>
+  const validConnectionId = raw.connectionId === null || typeof raw.connectionId === 'string'
+  const validKinds =
+    REMOTE_KINDS.has(raw.remoteKind as PreloadRemoteLaunchTarget['remoteKind']) &&
+    REMOTE_AUTH_MODES.has(raw.authMode as PreloadRemoteLaunchTarget['authMode'])
+
+  if (typeof raw.baseUrl !== 'string' || !nonEmptyString(raw.profile) || !nonEmptyString(raw.identityFingerprint) || !validConnectionId || !validKinds) {
+    return null
+  }
+
+  return {
+    authMode: raw.authMode as PreloadRemoteLaunchTarget['authMode'],
+    baseUrl: raw.baseUrl,
+    connectionId: raw.connectionId as null | string,
+    identityFingerprint: raw.identityFingerprint,
+    ...(raw.isCloud === true ? { isCloud: true } : {}),
+    profile: raw.profile,
+    ...(nonEmptyString(raw.remoteHost) ? { remoteHost: raw.remoteHost } : {}),
+    remoteKind: raw.remoteKind as PreloadRemoteLaunchTarget['remoteKind'],
+    ...(validSshPort(raw.sshPort) ? { sshPort: raw.sshPort } : {})
+  }
+}
+
 const launchFlags: Partial<LaunchFacts> | undefined = ipcRenderer.sendSync('hermes:feature-flags')
 
 // Local, sanitized skin payload for the first renderer theme paint. This does
@@ -59,6 +104,8 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
   launchId: typeof launchFlags?.launchId === 'string' ? launchFlags.launchId : undefined,
   // The profile this machine serves the window's first connection as, before that connection exists.
   localProfile: typeof launchFlags?.localProfile === 'string' ? launchFlags.localProfile : null,
+  // Secret-free identity of the remote primary this window will dial when credentials are already stored.
+  remoteLaunch: sanitizeRemoteLaunch(launchFlags?.remoteLaunch),
   localSkin: localSkin && typeof localSkin === 'object' ? localSkin : null,
   uiPreferences: {
     snapshot: uiPreferencesSnapshot && typeof uiPreferencesSnapshot === 'object' ? uiPreferencesSnapshot : null,

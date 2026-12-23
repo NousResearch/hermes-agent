@@ -6,7 +6,13 @@ import assert from 'node:assert/strict'
 
 import { test } from 'vitest'
 
-import { isCanaryTag, releaseTagVersion, resolveFeatureFlags, resolveLaunchFacts } from './feature-flags'
+import {
+  isCanaryTag,
+  releaseTagVersion,
+  remoteLaunchIdentityFingerprint,
+  resolveFeatureFlags,
+  resolveLaunchFacts
+} from './feature-flags'
 
 const shipsLocalModels: boolean =
   process.platform === 'win32' ||
@@ -60,4 +66,24 @@ test('--fresh-install is honoured only by an unpackaged app', () => {
     resolveLaunchFacts({ argv: ['--fresh-install'], canary: false, packaged: true }).assumeFreshInstall,
     false
   )
+})
+
+test('remoteLaunchIdentityFingerprint is secret-free, domain-separated, and length-prefixed', () => {
+  const secret = 'super-secret-token-value'
+  const fpA = remoteLaunchIdentityFingerprint('token', ['https://a.example', secret])
+  const fpB = remoteLaunchIdentityFingerprint('token', ['https://a.example', 'other-token'])
+  const fpHost = remoteLaunchIdentityFingerprint('token', ['https://b.example', secret])
+  const fpOauth = remoteLaunchIdentityFingerprint('oauth', ['https://a.example', secret])
+  // Length-prefixing prevents boundary ambiguity between ['ab', 'c'] and ['a', 'bc'].
+  const fpSplit1 = remoteLaunchIdentityFingerprint('ssh', ['ab', 'c'])
+  const fpSplit2 = remoteLaunchIdentityFingerprint('ssh', ['a', 'bc'])
+
+  assert.ok(fpA.startsWith('token:'))
+  assert.ok(!fpA.includes(secret))
+  assert.notEqual(fpA, fpB)
+  assert.notEqual(fpA, fpHost)
+  assert.notEqual(fpA, fpOauth)
+  assert.notEqual(fpSplit1, fpSplit2)
+  assert.equal(fpA, remoteLaunchIdentityFingerprint('token', ['https://a.example', secret]))
+  assert.equal(resolveLaunchFacts({ argv: [], canary: false, packaged: true }).remoteLaunch, null)
 })

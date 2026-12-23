@@ -661,4 +661,44 @@ describe('useStatusSnapshot on a signed-out status read', () => {
     expect(getStatus).toHaveBeenCalledTimes(2)
     expect(result.current.statusSnapshot).toEqual(full)
   })
+
+  it('shares one live subscription across concurrent callers for the same scope', async () => {
+    const snap = { version: '2.0.0' }
+    vi.mocked(getStatus).mockResolvedValue(snap as never)
+    const requestA = vi.fn(async (method: string) =>
+      (method === 'setup.runtime_check' ? { ok: true } : { provider_configured: true }) as never
+    ) as unknown as GatewayRequester
+    const requestB = vi.fn(async (method: string) =>
+      (method === 'setup.runtime_check' ? { ok: true } : { provider_configured: true }) as never
+    ) as unknown as GatewayRequester
+
+    const first = renderHook(() => useStatusSnapshot('open', requestA, 'remote\0default'))
+    await flushAsync()
+    expect(getStatus).toHaveBeenCalledTimes(1)
+    expect(requestA).toHaveBeenCalledTimes(3)
+
+    // Mounting a second consumer (e.g. Settings ▸ System) reads the snapshot synchronously with no extra RPCs.
+    const second = renderHook(() => useStatusSnapshot('open', requestB, 'remote\0default'))
+    expect(second.result.current.statusSnapshot).toEqual(snap)
+    expect(second.result.current.inferenceStatus).toMatchObject({ ready: true })
+    await flushAsync()
+    expect(getStatus).toHaveBeenCalledTimes(1)
+    expect(requestA).toHaveBeenCalledTimes(3)
+    expect(requestB).not.toHaveBeenCalled()
+
+    // One 60 s tick serves both subscribers.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_000)
+    })
+    expect(getStatus).toHaveBeenCalledTimes(2)
+    expect(second.result.current.statusSnapshot).toEqual(snap)
+
+    // Unmounting the second leaves the first alive; unmounting the last stops polling.
+    second.unmount()
+    first.unmount()
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_000)
+    })
+    expect(getStatus).toHaveBeenCalledTimes(2)
+  })
 })

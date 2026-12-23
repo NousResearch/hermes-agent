@@ -51,7 +51,7 @@ def has_scaffolding_flag(message: dict) -> bool:
 def is_user_role_scaffolding(message: dict) -> bool:
     """A runtime row in the user role, delegating provenance and constituent projection to session_rules.turns."""
     verdict = user_row_provenance(message)
-    if verdict.is_synthetic:
+    if verdict.is_synthetic and not verdict.is_summary:
         return True
     if verdict.has_merged_human or verdict.explicit_user:
         return False

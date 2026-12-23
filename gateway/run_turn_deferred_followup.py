@@ -14,6 +14,7 @@ receipt instead, as on the compression-exhausted reset.
 
 from __future__ import annotations
 
+import logging
 from typing import Any, Optional
 
 from agent.compression_lock_attestation import deferred_session
@@ -21,18 +22,29 @@ from gateway.platforms.event import MessageEvent
 from gateway.session import SessionSource
 
 
+def stale_goal(runner: Any, session_id: str | None, event: MessageEvent | None) -> bool:
+    """Discard obsolete goals before either recursion or queue hand-back."""
+    return (event is not None and runner._is_goal_continuation_event(event)
+            and not runner._goal_still_active_for_session(session_id, event._goal_round))
+
+
 def defers_to_admission() -> bool:
     """True for any follow-up queued behind a turn that ran on a deferred snapshot."""
     return deferred_session.get() is not None
 
 
-def hand_back_to_admission(
-    runner: Any, session_key: Optional[str], source: SessionSource,
-    pending_event: Optional[MessageEvent], pending: Optional[str], result: Any,
-) -> Any:
-    """Return the dequeued follow-up to the FIFO head for the adapter drain; *result* ends this chain."""
+def finish_without_recursion(
+    runner: Any, session_id: str | None, session_key: Optional[str], source: SessionSource,
+    pending_event: Optional[MessageEvent], pending: Optional[str],
+) -> bool:
+    """Finish stale goals or hand detached follow-ups back before reusing in-memory history."""
+    if stale_goal(runner, session_id, pending_event):
+        logging.getLogger("gateway.run").info("Discarding stale goal continuation for session %s", session_key or "?")
+        return True
+    if not defers_to_admission():
+        return False
     if pending_event is None and pending and session_key and not runner._adapter_drains_after_turn(session_key):
         runner._return_steer_on_receipt(session_key, pending)
     else:
         runner._requeue_at_depth_cap(session_key, source, pending_event, pending)
-    return result
+    return True

@@ -32,9 +32,23 @@ vi.mock('@hermes/plugin-sdk', async () => {
 })
 
 import { $groupOverviews } from './canonical-group-overview'
+import { canonicalGroupKey, requestRoomMenuAction } from './canonical-group-registry'
 import { CanonicalGroupWorkspace } from './canonical-group-workspace'
 
 const originalDesktop = window.hermesDesktop
+
+it.each(['rename', 'settings'] as const)('opens the requested %s editor only once the target room is visible', async action => {
+  const binding = { connectionId: 'local', profile: 'team', roomId: 'target' }
+  request.mockImplementation(async (_route, method) => method === 'groups.state'
+    ? { room: { name: 'Release room', members: [] }, context: { purpose: 'Ship', notes: '' }, driver_status: {} }
+    : method === 'groups.log' ? { events: [] } : {})
+  requestRoomMenuAction(canonicalGroupKey(binding, binding.roomId), action)
+  const view = render(<CanonicalGroupWorkspace binding={binding} visible={false} />)
+  const value = action === 'rename' ? 'Release room' : 'Ship'
+  expect(screen.queryByDisplayValue(value)).toBeNull()
+  view.rerender(<CanonicalGroupWorkspace binding={binding} />)
+  expect(await screen.findByDisplayValue(value)).toBeTruthy()
+})
 beforeEach(() => {
   portalMode.value = false
   Object.defineProperty(window, 'hermesDesktop', { configurable: true, writable: true, value: undefined })

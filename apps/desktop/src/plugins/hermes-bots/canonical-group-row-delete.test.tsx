@@ -71,6 +71,14 @@ afterEach(() => {
   dropGroupMainTab('Other crew')
 })
 
+it.each(['Rename', 'Group chat settings'])('opens the bound room from %s', async label => {
+  const onOpen = vi.fn()
+  renderGatewayRooms(onOpen)
+  fireEvent.contextMenu(await screen.findByRole('button', { name: 'Launch crew' }))
+  fireEvent.click(await screen.findByRole('menuitem', { name: label }))
+  expect(onOpen).toHaveBeenCalledWith('canonical:local:default:room-1', 'key')
+})
+
 async function openDisbandConfirm() {
   fireEvent.contextMenu(await screen.findByRole('button', { name: 'Launch crew' }))
   fireEvent.click(await screen.findByRole('menuitem', { name: 'Disband' }))

@@ -17,7 +17,7 @@ import { useState } from 'react'
 
 import { $canonicalRoomLive, canonicalRoomLiveKey } from './canonical-group-details'
 import { useCanonicalGroupLabels } from './canonical-group-labels'
-import { disbandGatewayGroupRoom, type GatewayGroupRoom } from './canonical-group-registry'
+import { disbandGatewayGroupRoom, type GatewayGroupRoom, requestRoomMenuAction } from './canonical-group-registry'
 import { RoomBotAvatar } from './group-room-avatar'
 import { AvatarStack } from './group-room-ui'
 import { useBots } from './i18n'
@@ -40,6 +40,11 @@ export function CanonicalGroupRow({ active, onOpen, room }: CanonicalGroupRowPro
   const live = useValue($canonicalRoomLive)[canonicalRoomLiveKey(room.binding, room.binding.roomId)]
   const state = live?.needsYou ? 'needsYou' : live?.failed ? 'failed' : live?.working ? 'working' : null
   const memberCount = group.memberCount(room.members.length)
+
+  const edit = (action: 'rename' | 'settings') => {
+    requestRoomMenuAction(room.key, action)
+    onOpen()
+  }
 
   const open = () => {
     haptic('tap')
@@ -113,6 +118,8 @@ export function CanonicalGroupRow({ active, onOpen, room }: CanonicalGroupRowPro
         </ContextMenuTrigger>
         <ContextMenuContent>
           <ContextMenuItem onSelect={onOpen}>{labels.openGroup}</ContextMenuItem>
+          <ContextMenuItem onSelect={() => edit('rename')}>{labels.rename}</ContextMenuItem>
+          <ContextMenuItem onSelect={() => edit('settings')}>{labels.roomSettings}</ContextMenuItem>
           <ContextMenuSeparator />
           <ContextMenuItem onSelect={() => setConfirming(true)} variant="destructive">
             {group.disbandAction}

@@ -13,7 +13,7 @@ import { markRoomLead } from './canonical-group-lead'
 import { useCanonicalGroupMemberEditor } from './canonical-group-member-editor'
 import { publishGroupOverview, unpublishGroupOverview } from './canonical-group-overview'
 import { peerRenewalBeforeSend, usePeerRenewal } from './canonical-group-peer-join'
-import { canonicalGroupKey, endCanonicalGroup, registerCanonicalGroup } from './canonical-group-registry'
+import { $roomMenuAction, canonicalGroupKey, endCanonicalGroup, refreshGatewayGroupRooms, registerCanonicalGroup } from './canonical-group-registry'
 import { CanonicalGroupRoomSettingsDialog } from './canonical-group-room-settings'
 import { attemptCanonicalGroupSend, prepareCanonicalGroupSend, readCanonicalGroupSend, replaceCanonicalGroupSend, retireCanonicalGroupSend, withdrawCanonicalGroupSend } from './canonical-group-send'
 import type { PreparedCanonicalGroupSend } from './canonical-group-send'
@@ -278,6 +278,22 @@ function CanonicalRoomView({ binding: initialBinding, visible, onBack, onReplace
   const draftThread = useRef<string | undefined>(undefined)
   const composerInput = useRef<HTMLTextAreaElement>(null)
   const [settingsOpen, setSettingsOpen] = useState(false)
+  const startRename = useRef<() => void>(null)
+  const menuAction = useValue($roomMenuAction)
+  useEffect(() => {
+    if (!visible || !menuAction || menuAction.key !== canonicalGroupKey(binding, binding.roomId)) {return}
+    if (!state?.room || busy || (menuAction.action === 'rename' && methods === undefined)) {return}
+    if ($roomMenuAction.get() !== menuAction) {return}
+    $roomMenuAction.set(null)
+    const settings = menuAction.action === 'settings'
+    if (settings ? state.context == null : !offersGroupMethod(methods, 'groups.rename')) {
+      setError(`${settings ? labels.roomSettings : labels.rename}: ${labels.statusUnavailable}`)
+    } else if (settings) {
+      setSettingsOpen(true)
+    } else {
+      startRename.current?.()
+    }
+  }, [binding, busy, labels, menuAction, methods, state, visible])
   const scroller = useStickToBottom()
   // An intent handed back for editing (nothing of it admitted): the next Send replaces it.
   const editing = useRef<string | null>(null)
@@ -753,6 +769,7 @@ function CanonicalRoomView({ binding: initialBinding, visible, onBack, onReplace
     void mutate(async () => {
       const { room } = await canonicalGroupRequest<{ room: CanonicalRoom }>(binding, 'groups.rename', { room_id: binding.roomId, event_id: randomUuid(), name })
       registerCanonicalGroup(binding, room)
+      refreshGatewayGroupRooms()
     })
 
   // Rejects so ConfirmDialog stays open with the error; a disbanded room no longer reads back, so leave it.
@@ -860,7 +877,7 @@ function CanonicalRoomView({ binding: initialBinding, visible, onBack, onReplace
         canStop={canStopRoom} detailsOpen={detailsOpen} driver={driver} methods={methods} onBack={onBack}
         onChanged={() => void refreshAfterChange().catch(e => setReadError(readFailure(e)))} onDetails={toggleOverview}
         onDisband={end} onManageMembers={openMembers} onRename={rename} onReplaced={onReplaced} onStop={() => void stop()}
-        room={state ? { ...state.room, members: markRoomLead(state.room.members, state.context) } : undefined} statuses={statuses} stopping={stopping} working={roomWorking} />
+        room={state ? { ...state.room, members: markRoomLead(state.room.members, state.context) } : undefined} startRenameRef={startRename} statuses={statuses} stopping={stopping} working={roomWorking} />
       <CanonicalGroupNotices error={error} journalError={journalError} labels={labels}
         notice={notice ? labels[notice] : ''} onJournalReload={() => setJournalAttempt(value => value + 1)} onRefresh={() => void refresh().catch(e => setReadError(readFailure(e)))}
         readError={readError} unavailable={Boolean(state && !driver)} />

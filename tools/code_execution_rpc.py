@@ -223,6 +223,22 @@ def _rpc_server_loop(server_sock: socket.socket, task_id: str, tool_call_log: li
                 logger.debug("RPC conn close error: %s", e)
 
 
+def _send_reply(env, path: str, tool_result: str) -> None:
+    """Write one reply for the waiting script. A backend that cannot take a multi-megabyte result
+    gets a short error instead: with no reply file the script waits out its whole RPC timeout."""
+    try:
+        failed = _remote_write(env, path, tool_result, atomic=True, timeout=60).get("returncode", 0) != 0
+    except Exception:
+        logger.warning("execute_code: sending a %d-character result raised", len(tool_result), exc_info=True)
+        failed = True
+    if failed:
+        logger.warning("execute_code: a %d-character result could not be sent to the sandbox", len(tool_result))
+        _remote_write(env, path, tool_error(
+            f"The call ran, but its {len(tool_result):,}-character result could not be sent back to this script. "
+            "Do not repeat a call that changes something. Write large output to a file in the sandbox and read it there."),
+            atomic=True, timeout=30)
+
+
 def _rpc_poll_loop(env, rpc_dir: str, task_id: str, tool_call_log: list, tool_call_counter: list,
                    max_tool_calls: int, allowed_tools: frozenset, stop_event: threading.Event,
                    rpc_token: str, session_id=None, turn_id=None, conversation_id=None):
@@ -272,9 +288,10 @@ def _rpc_poll_loop(env, rpc_dir: str, task_id: str, tool_call_log: list, tool_ca
                 )
                 # Atomic (tmp + rename) and owner-only; results carry tool output
                 # on a shared-host backend.
-                _remote_write(env, f"{rpc_dir}/res_{seq:06d}", tool_result,
-                              atomic=True, timeout=60)
-                env.execute(f"rm -f {quoted_req_file}", cwd="/", timeout=5)
+                try:
+                    _send_reply(env, f"{rpc_dir}/res_{seq:06d}", tool_result)
+                finally:  # the call has run: a request left behind would run it again
+                    env.execute(f"rm -f {quoted_req_file}", cwd="/", timeout=5)
         except Exception as e:
             if not stop_event.is_set():
                 logger.debug("RPC poll error: %s", e, exc_info=True)

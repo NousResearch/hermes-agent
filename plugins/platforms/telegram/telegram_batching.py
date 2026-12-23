@@ -17,12 +17,51 @@ def pad_inline_flags(event: MessageEvent) -> list[Optional[bool]]:
     return flags + [None] * (len(event.media_urls) - len(flags))
 
 
-def adopt_routing(event: MessageEvent, routed: MessageEvent) -> None:
+_GENERAL_TOPIC_IDS = frozenset({"", "1"})
+
+
+def _is_lobby_dm(source: Any) -> bool:
+    """True when ``source`` is a DM message with no explicit non-General topic (a recovery candidate)."""
+    return bool(
+        source is not None
+        and getattr(source, "chat_type", None) == "dm"
+        and getattr(source, "chat_id", None)
+        and getattr(source, "user_id", None)
+        and str(getattr(source, "thread_id", None) or "") in _GENERAL_TOPIC_IDS
+    )
+
+
+def _is_unbound_lobby(adapter: Any, event: MessageEvent, before: Optional[str]) -> bool:
+    """True only for a DM lobby event that topic recovery left untouched and could still recover
+    once a topic binds later — never explicit topics, groups, or bare adapters without recovery."""
+    return bool(
+        getattr(adapter, "_topic_recovery_fn", None) is not None
+        and _is_lobby_dm(event.source)
+        and event.source.thread_id == before
+        and not str((event.metadata or {}).get("gateway_session_key") or "").strip()
+    )
+
+
+def adopt_routing(event: MessageEvent, routed: MessageEvent, *, adapter: Any = None) -> None:
     """Give ``event`` the session routing already resolved on ``routed``: its source (identity kept)
     and the topic's prompt inputs, marked so a later merge keeps it. Every site that folds a
     question's turn into another event goes through here, so the merged turn never re-derives its
     topic from the newest binding at dispatch (a question recovered into topic 10 must not move)."""
-    event._routing_unbound = routed.source.thread_id == event.source.thread_id  # type: ignore[attr-defined]
+    before = event.source.thread_id if event.source is not None else None
+    has_explicit_key = bool(str((event.metadata or {}).get("gateway_session_key") or "").strip())
+    if has_explicit_key:
+        unbound = False
+    elif adapter is not None:
+        unbound = _is_unbound_lobby(adapter, routed, before)
+    elif getattr(routed, "_routing_pinned", False):
+        unbound = bool(getattr(routed, "_routing_unbound", False))
+    else:
+        unbound = bool(
+            _is_lobby_dm(routed.source)
+            and routed.source.thread_id == before
+            and not str((routed.metadata or {}).get("gateway_session_key") or "").strip()
+        )
+    event._routing_unbound = unbound  # type: ignore[attr-defined]
     event.source = routed.source
     event.auto_skill, event.channel_prompt = routed.auto_skill, routed.channel_prompt
     event._routing_pinned = True  # type: ignore[attr-defined]
@@ -46,7 +85,10 @@ def resolve_routing(adapter: Any, event: MessageEvent, *, unbound_again: bool = 
     before = event.source.thread_id
     if not str((event.metadata or {}).get("gateway_session_key") or "").strip():
         adapter._apply_topic_recovery(event)
-        event._routing_unbound = event.source.thread_id == before  # type: ignore[attr-defined]
+        unbound = _is_unbound_lobby(adapter, event, before)
+    else:
+        unbound = False
+    event._routing_unbound = unbound  # type: ignore[attr-defined]
     event._routing_pinned = True  # type: ignore[attr-defined]
 
 

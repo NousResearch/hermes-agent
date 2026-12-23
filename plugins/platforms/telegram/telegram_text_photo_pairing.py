@@ -28,11 +28,13 @@ import itertools
 import logging
 import os
 from typing import Any, Optional
+import weakref
 
 from gateway.chat_mute import any_mutes, event_muted
 from gateway.platforms.base import coerce_plaintext_gateway_command
 from gateway.platforms.event import MessageEvent, MessageType, TextBatchKey
 from gateway.platforms.helpers import caption_is_command
+from gateway.session_identity import replace_source
 from plugins.platforms.telegram.telegram_batching import (
     MEDIA_RANK_ATTR as _MEDIA_RANK_ATTR, RESET_BARRIER_ATTR as _RESET_BARRIER_ATTR,
     RESET_GEN_ATTR as _RESET_GEN_ATTR, adopt_routing, resolve_routing)
@@ -45,10 +47,24 @@ logger = logging.getLogger(__name__)
 CLAIM_MAX_WAIT_SECONDS = 8.0
 
 _MIN_MEDIA_RANK_ATTR = "_telegram_pairing_min_media_rank"
+_RESET_BARRIER_TOKEN_ATTR = "_telegram_pairing_reset_barrier_token"
 # Soft cap on retained per-session reset epochs: entries newer than the oldest active media stay
 # until those downloads/batches finish so eviction never resurrects stale media.
 _MAX_RESET_GENERATION_KEYS = 256
 _RESET_GEN_COUNTER = itertools.count(1)
+
+
+class _DMBarrier:
+    """Immutable weakref-able reset-barrier token for one DM lobby scope.
+
+    Active unbound lobby media events keep a strong reference to their token; the adapter's
+    ``WeakValueDictionary`` retains the scope only while at least one event in that scope is live.
+    """
+
+    __slots__ = ("__weakref__", "epoch")
+
+    def __init__(self, epoch: int) -> None:
+        self.epoch = epoch
 
 
 def _claims(adapter: Any) -> dict[int, tuple[str, MessageEvent, asyncio.Event]]:
@@ -61,6 +77,21 @@ def _inflight_media(adapter: Any) -> dict[int, tuple[MessageEvent, MessageEvent,
 
 def _reset_generations(adapter: Any) -> dict[str, int]:
     return adapter.__dict__.setdefault("_pairing_reset_generations", {})
+
+
+def _dm_barriers(adapter: Any) -> weakref.WeakValueDictionary[str, _DMBarrier]:
+    return adapter.__dict__.setdefault("_pairing_dm_barriers", weakref.WeakValueDictionary())
+
+
+def _dm_lobby_root_key(adapter: Any, event: MessageEvent) -> str:
+    """Canonical DM root session key (without ``thread_id``) so ``None`` and General ``"1"``
+    lobby items share one chat-scoped reset barrier that matches ``root`` and ``root:<tid>``."""
+    source = event.source
+    if source is not None and source.thread_id is not None:
+        probe = copy.copy(event)
+        probe.source = replace_source(source, thread_id=None)
+        return adapter._event_session_key(probe)
+    return adapter._event_session_key(event)
 
 
 def _media_rank(event: MessageEvent) -> int:
@@ -327,7 +358,11 @@ def release_session_inflight_media(adapter: Any, session_key: str) -> None:
     gens = _reset_generations(adapter)
     gens.pop(session_key, None)  # move to newest reset-order position
     gens[session_key] = next(_RESET_GEN_COUNTER)
-    adapter.__dict__["_pairing_reset_barrier"] = int(adapter.__dict__.get("_pairing_reset_barrier", 0)) + 1
+    barriers = adapter.__dict__.get("_pairing_dm_barriers")
+    if barriers:
+        for root in list(barriers):
+            if session_key == root or session_key.startswith(f"{root}:"):
+                barriers.pop(root, None)
     flights = adapter.__dict__.get("_pairing_inflight_media")
     if flights:
         for msg_id, (orig_ev, media_ev, done) in list(flights.items()):
@@ -368,9 +403,19 @@ def claim_pending_text(adapter: Any, msg: Any, event: MessageEvent) -> None:
         setattr(event, _MEDIA_RANK_ATTR, getattr(event, _ARRIVAL_ATTR, 0))
     admitted_epoch = next(_RESET_GEN_COUNTER)
     setattr(event, _RESET_GEN_ATTR, admitted_epoch)
-    setattr(event, _RESET_BARRIER_ATTR, int(adapter.__dict__.get("_pairing_reset_barrier", 0)))
     routed = copy.copy(event)
     resolve_routing(adapter, routed)
+    if getattr(routed, "_routing_unbound", False):
+        root = _dm_lobby_root_key(adapter, routed)
+        barriers = _dm_barriers(adapter)
+        token = barriers.get(root)
+        if token is None:
+            token = _DMBarrier(next(_RESET_GEN_COUNTER))
+            barriers[root] = token
+        setattr(event, _RESET_BARRIER_TOKEN_ATTR, token)
+        setattr(event, _RESET_BARRIER_ATTR, token.epoch)
+        setattr(routed, _RESET_BARRIER_TOKEN_ATTR, token)
+        setattr(routed, _RESET_BARRIER_ATTR, token.epoch)
     _inflight_media(adapter)[id(msg)] = (event, routed, asyncio.Event())
     key = adapter._text_batch_key(copy.copy(event))  # topic recovery rewrites in place
     pending = adapter._pending_text_batches.get(key)
@@ -405,7 +450,7 @@ def absorb_claimed_text(adapter: Any, msg: Any, event: MessageEvent) -> None:
     routed = copy.copy(event)
     if adapter._pending_text_batches.get(key) is not pending or adapter._text_batch_key(routed) != key:
         return  # flushed already (claim wait expired), or another lane
-    adopt_routing(event, routed)
+    adopt_routing(event, routed, adapter=adapter)
     adapter._pending_text_batches.pop(key, None)
     task = adapter._pending_text_batch_tasks.pop(key, None)
     if task is not None and not task.done():
@@ -454,7 +499,7 @@ def absorb_trailing_text_before_dispatch(adapter: Any, msg: Any, event: MessageE
             prev_min = getattr(text_ev, _MIN_MEDIA_RANK_ATTR, 0)
             setattr(text_ev, _MIN_MEDIA_RANK_ATTR, max(prev_min, my_rank + 1))
             continue
-        adopt_routing(event, routed)
+        adopt_routing(event, routed, adapter=adapter)
         _merge_text_into_media(adapter, event, text_ev)
         pending_texts.pop(text_key, None)
         task = (getattr(adapter, "_pending_text_batch_tasks", None) or {}).pop(text_key, None)

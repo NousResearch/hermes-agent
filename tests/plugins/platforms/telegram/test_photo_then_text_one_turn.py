@@ -1323,3 +1323,205 @@ async def test_sandwich_text_then_photo_then_followup_text_is_one_turn():
     assert len(events) == 1
     assert events[0].media_urls == ["/tmp/post.jpg"]
     assert events[0].text == "Intro question\n\nAlso check bottom right"
+
+
+# --- Cross-session reset isolation regression tests ---
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("album", [False, True], ids=["burst", "album"])
+async def test_reset_in_other_bound_topic_does_not_split_photo_burst_or_album(tmp_path, album):
+    """Topic-mode repro: topics 10 and 20 bound; photo A in topic 20 -> reset topic 10 -> photo B in topic 20
+    must stay one turn with both images (never split by topic 10's reset)."""
+    from gateway.session import SessionSource, build_session_key
+
+    adapter, db, bind, routed = _topic_mode_rig(tmp_path)
+    adapter._media_batch_delay_seconds = 0.35
+    adapter.config.extra["media_group_wait_seconds"] = 0.35
+    try:
+        bind("10")
+        bind("20")
+        topic10_key = build_session_key(
+            SessionSource(platform=Platform.TELEGRAM, chat_id="100", user_id="1", chat_type="dm", thread_id="10")
+        )
+        mgid = "alb-topic20" if album else None
+        with patch(
+            "plugins.platforms.telegram.adapter.cache_image_from_bytes_async",
+            new=AsyncMock(side_effect=lambda data, **_kw: f"/tmp/{data.decode()}.jpg"),
+        ):
+            await adapter._handle_media_message(
+                _update(_photo_msg("a", thread_id=20, media_group_id=mgid, message_id=10)), MagicMock()
+            )
+            adapter._discard_text_debounce(topic10_key)
+            await adapter._handle_media_message(
+                _update(_photo_msg("b", thread_id=20, media_group_id=mgid, message_id=11)), MagicMock()
+            )
+            await async_wait_until(lambda: len(routed) >= 1, timeout=5)
+            await _wait_buffers_empty(adapter)
+    finally:
+        db.close()
+    assert routed == [("", "20", ["/tmp/a.jpg", "/tmp/b.jpg"])]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("album", [False, True], ids=["burst", "album"])
+async def test_bare_adapter_unrelated_session_reset_does_not_split_photo_burst_or_album(album):
+    """Bare-adapter repro (no topic recovery hook): resetting an unrelated session must not split an active burst/album."""
+    adapter = _adapter(burst_delay=0.35, album_delay=0.35)
+    mgid = "alb-bare" if album else None
+    with patch(
+        "plugins.platforms.telegram.adapter.cache_image_from_bytes_async",
+        new=AsyncMock(side_effect=lambda data, **_kw: f"/tmp/{data.decode()}.jpg"),
+    ):
+        await adapter._handle_media_message(
+            _update(_photo_msg("a", media_group_id=mgid, message_id=10)), MagicMock()
+        )
+        adapter._discard_text_debounce("agent:main:telegram:dm:999")
+        await adapter._handle_media_message(
+            _update(_photo_msg("b", media_group_id=mgid, message_id=11)), MagicMock()
+        )
+        await async_wait_until(lambda: adapter.handle_message.await_count >= 1, timeout=5)
+        await _wait_buffers_empty(adapter)
+    events = [c.args[0] for c in adapter.handle_message.await_args_list]
+    assert len(events) == 1
+    assert events[0].media_urls == ["/tmp/a.jpg", "/tmp/b.jpg"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("album", [False, True], ids=["burst", "album"])
+async def test_non_topic_dm_with_recovery_hook_not_split_by_other_dm_or_group_reset(tmp_path, album):
+    """In production, `_topic_recovery_fn` is always installed on TelegramAdapter. A non-topic DM (chat 200)
+    must NOT have its photo burst/album split when another DM (chat 100) or a group resets."""
+    from gateway.session import SessionSource, build_session_key
+
+    adapter, db, bind, routed = _topic_mode_rig(tmp_path)
+    adapter._media_batch_delay_seconds = 0.35
+    adapter.config.extra["media_group_wait_seconds"] = 0.35
+    try:
+        bind("10")
+        other_dm_key = build_session_key(
+            SessionSource(platform=Platform.TELEGRAM, chat_id="100", user_id="1", chat_type="dm", thread_id="10")
+        )
+        group_key = build_session_key(
+            SessionSource(platform=Platform.TELEGRAM, chat_id="-500", user_id="1", chat_type="group")
+        )
+        mgid = "alb-dm200" if album else None
+        with patch(
+            "plugins.platforms.telegram.adapter.cache_image_from_bytes_async",
+            new=AsyncMock(side_effect=lambda data, **_kw: f"/tmp/{data.decode()}.jpg"),
+        ):
+            await adapter._handle_media_message(
+                _update(_photo_msg("a", chat_id=200, user_id=2, media_group_id=mgid, message_id=10)), MagicMock()
+            )
+            adapter._discard_text_debounce(other_dm_key)
+            adapter._discard_text_debounce(group_key)
+            await adapter._handle_media_message(
+                _update(_photo_msg("b", chat_id=200, user_id=2, media_group_id=mgid, message_id=11)), MagicMock()
+            )
+            await async_wait_until(lambda: len(routed) >= 1, timeout=5)
+            await _wait_buffers_empty(adapter)
+    finally:
+        db.close()
+    assert routed == [("", None, ["/tmp/a.jpg", "/tmp/b.jpg"])]
+
+
+@pytest.mark.asyncio
+async def test_group_chat_burst_not_split_by_unrelated_reset(tmp_path):
+    """Group messages with topic recovery installed are never unbound lobby items and stay one burst across resets."""
+    from gateway.session import SessionSource, build_session_key
+
+    adapter, db, _bind, routed = _topic_mode_rig(tmp_path)
+    adapter._media_batch_delay_seconds = 0.35
+    try:
+        other_key = build_session_key(
+            SessionSource(platform=Platform.TELEGRAM, chat_id="100", user_id="1", chat_type="dm", thread_id="10")
+        )
+        msg_a = _photo_msg("a", chat_id=-500, user_id=1, message_id=10)
+        msg_a.chat.type = "supergroup"
+        msg_b = _photo_msg("b", chat_id=-500, user_id=1, message_id=11)
+        msg_b.chat.type = "supergroup"
+        with patch(
+            "plugins.platforms.telegram.adapter.cache_image_from_bytes_async",
+            new=AsyncMock(side_effect=lambda data, **_kw: f"/tmp/{data.decode()}.jpg"),
+        ):
+            await adapter._handle_media_message(_update(msg_a), MagicMock())
+            adapter._discard_text_debounce(other_key)
+            await adapter._handle_media_message(_update(msg_b), MagicMock())
+            await async_wait_until(lambda: len(routed) >= 1, timeout=5)
+            await _wait_buffers_empty(adapter)
+    finally:
+        db.close()
+    assert routed == [("", None, ["/tmp/a.jpg", "/tmp/b.jpg"])]
+
+
+@pytest.mark.asyncio
+async def test_unbound_general_topic_1_photos_straddling_reset_never_merge_before_delayed_binding(tmp_path):
+    """General-topic (thread_id=1) lobby photos straddling a same-DM topic reset stay segregated before bind('10')."""
+    from gateway.session import SessionSource, build_session_key
+    from plugins.platforms.telegram import telegram_text_photo_pairing as pairing
+
+    adapter, db, bind, routed = _topic_mode_rig(tmp_path)
+    adapter._media_batch_delay_seconds = 0.45
+    release_old = asyncio.Event()
+    old_photo = _slow_photo(release_old, user_id=1)
+    old_photo.message_id = 10
+    old_photo.message_thread_id = 1
+    old_photo.quote = None
+    try:
+        topic10_key = build_session_key(
+            SessionSource(platform=Platform.TELEGRAM, chat_id="100", user_id="1", chat_type="dm", thread_id="10")
+        )
+        with patch(
+            "plugins.platforms.telegram.adapter.cache_image_from_bytes_async",
+            new=AsyncMock(side_effect=lambda data, **_kw: f"/tmp/{data.decode()}.jpg"),
+        ):
+            old_task = asyncio.create_task(adapter._handle_media_message(_update(old_photo), MagicMock()))
+            await asyncio.sleep(0.02)  # health: allow HX013 -- let pre-reset General lobby photo register
+            pairing.release_session_inflight_media(adapter, topic10_key)
+            release_old.set()
+            await old_task
+            await adapter._handle_media_message(
+                _update(_photo_msg("fresh", thread_id=1, message_id=20)), MagicMock()
+            )
+            bind("10")
+            await adapter._handle_text_message(
+                _update(_text_msg("Fresh General", thread_id=1, message_id=21)), MagicMock()
+            )
+            await async_wait_until(lambda: len(routed) >= 2, timeout=5)
+            await _wait_buffers_empty(adapter)
+    finally:
+        db.close()
+    assert sorted(routed) == [("", "10", ["/tmp/post.jpg"]), ("Fresh General", "10", ["/tmp/fresh.jpg"])]
+
+
+@pytest.mark.asyncio
+async def test_dm_barrier_weakref_reclaimed_and_monotone_after_gc(tmp_path):
+    """WeakValueDictionary DM lobby barriers reclaim when events finish and recreate with a strictly higher epoch."""
+    import gc
+    from plugins.platforms.telegram import telegram_text_photo_pairing as pairing
+
+    adapter, db, _bind, routed = _topic_mode_rig(tmp_path)
+    adapter._media_batch_delay_seconds = 0.05
+    try:
+        with patch(
+            "plugins.platforms.telegram.adapter.cache_image_from_bytes_async",
+            new=AsyncMock(side_effect=lambda data, **_kw: f"/tmp/{data.decode()}.jpg"),
+        ):
+            await adapter._handle_media_message(_update(_photo_msg("first", message_id=10)), MagicMock())
+            barriers = pairing._dm_barriers(adapter)
+            assert len(barriers) == 1
+            first_epoch = next(iter(barriers.values())).epoch
+            await async_wait_until(lambda: len(routed) >= 1, timeout=5)
+            await _wait_buffers_empty(adapter)
+            routed.clear()
+            gc.collect()
+            assert len(barriers) == 0
+
+            await adapter._handle_media_message(_update(_photo_msg("second", message_id=11)), MagicMock())
+            assert len(barriers) == 1
+            second_epoch = next(iter(barriers.values())).epoch
+            assert second_epoch > first_epoch
+            await async_wait_until(lambda: len(routed) >= 1, timeout=5)
+            await _wait_buffers_empty(adapter)
+    finally:
+        db.close()

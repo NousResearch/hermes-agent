@@ -118,6 +118,29 @@ def test_bare_json_is_a_fallback_only_when_no_block_matched():
     assert len(calls) == 1
 
 
+def test_closing_tag_inside_a_json_string_does_not_end_the_block():
+    content = 'schema = {"properties": {}}</tool_call> tail'
+    block = json.dumps({
+        "id": "c1", "type": "function",
+        "function": {"name": "write_file", "arguments": json.dumps({"content": content})},
+    })
+    calls, cleaned = extract_tool_calls_from_text(f"Writing.\n<tool_call>{block}</tool_call>\nDone.")
+    assert [c.id for c in calls] == ["c1"]
+    assert json.loads(calls[0].function.arguments) == {"content": content}
+    assert cleaned == "Writing.\nDone."
+
+
+def test_block_after_one_that_quotes_the_closing_tag_is_still_parsed():
+    quoting = json.dumps({
+        "id": "c1", "type": "function",
+        "function": {"name": "write_file", "arguments": json.dumps({"content": "{}</tool_call>"})},
+    })
+    plain = '{"id": "c2", "type": "function", "function": {"name": "todo", "arguments": "{}"}}'
+    calls, cleaned = extract_tool_calls_from_text(f"<tool_call>{quoting}</tool_call>\n<tool_call>{plain}</tool_call>")
+    assert [c.id for c in calls] == ["c1", "c2"]
+    assert cleaned == ""
+
+
 def test_malformed_and_empty_input_never_raises():
     assert extract_tool_calls_from_text("") == ([], "")
     assert extract_tool_calls_from_text(None) == ([], "")

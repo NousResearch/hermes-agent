@@ -13,7 +13,7 @@ from __future__ import annotations
 import json
 import re
 from types import SimpleNamespace
-from typing import Any, Iterable
+from typing import Any, Iterable, Iterator
 
 from openai.types.chat.chat_completion_message_tool_call import ChatCompletionMessageToolCall, Function
 
@@ -21,6 +21,9 @@ TOOL_CALL_BLOCK_RE = re.compile(r"<tool_call>\s*(\{.*?\})\s*</tool_call>", re.DO
 TOOL_CALL_JSON_RE = re.compile(
     r"\{\s*\"id\"\s*:\s*\"[^\"]+\"\s*,\s*\"type\"\s*:\s*\"function\"\s*,\s*\"function\"\s*:\s*\{.*?\}\s*\}", re.DOTALL
 )
+
+_TOOL_CALL_CLOSE_RE = re.compile(r"\s*</tool_call>")
+_JSON_DECODER = json.JSONDecoder()
 
 TOOL_CALL_CONTRACT = (
     "Available tools (OpenAI function schema). "
@@ -139,6 +142,21 @@ def _parse_tool_call(raw_json: str, ordinal: int) -> ChatCompletionMessageToolCa
     return build_openai_tool_call(call_id=call_id, name=fn_name, arguments=fn_args)
 
 
+def _tool_call_blocks(text: str) -> Iterator[tuple[int, int, str]]:
+    cursor = 0
+    while match := TOOL_CALL_BLOCK_RE.search(text, cursor):
+        start, end, body = match.start(), match.end(), match.group(1)
+        try:
+            _, json_end = _JSON_DECODER.raw_decode(text, match.start(1))
+        except (ValueError, RecursionError):
+            json_end = None
+        close = _TOOL_CALL_CLOSE_RE.match(text, json_end) if json_end is not None else None
+        if close:
+            end, body = close.end(), text[match.start(1):json_end]
+        yield start, end, body
+        cursor = end
+
+
 def extract_tool_calls_from_text(text: str) -> tuple[list[ChatCompletionMessageToolCall], str]:
     """Pull ``<tool_call>`` blocks out of an ACP response → ``(tool_calls, cleaned_text)`` with the consumed blocks
     removed so the assistant message doesn't show raw JSON. Bare-JSON fallback runs only when no XML block parsed."""
@@ -146,12 +164,13 @@ def extract_tool_calls_from_text(text: str) -> tuple[list[ChatCompletionMessageT
         return [], ""
     extracted: list[ChatCompletionMessageToolCall] = []
     consumed_spans: list[tuple[int, int]] = []
-    for pattern, group in ((TOOL_CALL_BLOCK_RE, 1), (TOOL_CALL_JSON_RE, 0)):
-        for m in pattern.finditer(text):
-            call = _parse_tool_call(m.group(group), len(extracted) + 1)
+    bare_json = ((m.start(), m.end(), m.group(0)) for m in TOOL_CALL_JSON_RE.finditer(text))
+    for blocks in (_tool_call_blocks(text), bare_json):
+        for start, end, body in blocks:
+            call = _parse_tool_call(body, len(extracted) + 1)
             if call is not None:
                 extracted.append(call)
-            consumed_spans.append((m.start(), m.end()))
+            consumed_spans.append((start, end))
         if extracted:
             break
     if not consumed_spans:

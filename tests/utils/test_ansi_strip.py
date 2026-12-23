@@ -49,6 +49,16 @@ def test_sos_consumes_embedded_command_introducers(clean, start):
     assert clean(f"before{start}data\x1bPmore data\x9cafter") == "beforeafter"
 
 
+@pytest.mark.parametrize("introducer", ["\x1b]", "\x9d"])
+def test_unterminated_osc_keeps_the_lines_after_it(introducer):
+    # `printf '\\033]0;build'` with no BEL: the next hyperlink's terminator must not close it.
+    raw = f"{introducer}0;build\nerror: keep me\nand me\n\x1b]8;;http://u\x1b\\docs\x1b]8;;\x1b\\"
+    assert strip_ansi(raw).splitlines()[1:] == ["error: keep me", "and me", "docs"]
+    # Clipboard and inline-image payloads span lines (wrapped base64, a truncation notice): still hidden.
+    assert strip_ansi(f"a{introducer}52;c;QUJD\nREVG\n\x07b") == "ab"
+    assert strip_ansi(f"a{introducer}1337;File=inline=1:QUJD\n\n... [OUTPUT TRUNCATED] ...\n\nREVG\x07b") == "ab"
+
+
 class TestStripAnsiBasicSGR:
     """Select Graphic Rendition — the most common ANSI sequences."""
 

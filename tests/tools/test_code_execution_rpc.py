@@ -296,3 +296,38 @@ class TestSandboxRpcAuthorization(unittest.TestCase):
         self.assertIn("mock output for: echo allowed", responses[0].get("output", ""))
         self.assertIn("Available: terminal", responses[1].get("error", ""))
         self.assertEqual([name for name, _ in dispatched], ["terminal"])
+
+
+class TestRpcToolCallLogRedaction(unittest.TestCase):
+    """Regression for #168092: execute_code RPC tool_call_log must never record raw secrets."""
+
+    def test_handle_rpc_request_redacts_args_preview_and_error_even_when_redaction_disabled(self):
+        from tools.code_execution_rpc import _handle_rpc_request
+
+        token = "github_pat_11ABCDEFG0123456789_secretValueForTest"
+        tool_call_log = []
+        counter = [0]
+
+        with patch("agent.redact._REDACT_ENABLED", False):
+            _handle_rpc_request(
+                {
+                    "tool": "terminal",
+                    "args": {
+                        "command": f'curl -H "Authorization: Bearer {token}" https://api.github.com/user',
+                    },
+                },
+                allowed_tools=frozenset({"terminal"}),
+                tool_call_counter=counter,
+                max_tool_calls=5,
+                dispatch=lambda _name, _args: json.dumps({"error": f"HTTP 401: Bearer {token}"}),
+                tool_call_log=tool_call_log,
+                call_start=0.0,
+                where="test",
+            )
+
+        self.assertEqual(len(tool_call_log), 1)
+        entry = tool_call_log[0]
+        self.assertNotIn("11ABCDEFG0123456789", entry["args_preview"])
+        self.assertNotIn("secretValueForTest", entry["args_preview"])
+        self.assertNotIn("11ABCDEFG0123456789", entry.get("error", ""))
+        self.assertNotIn("secretValueForTest", entry.get("error", ""))

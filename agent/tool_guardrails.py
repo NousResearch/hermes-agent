@@ -22,6 +22,7 @@ from utils import safe_json_loads
 from tools.results import (
     GUARDRAIL_REFUSAL_KEY, shape_failure_error, file_mutation_result_landed, has_failure_marker, is_guardrail_refusal, is_rate_limited,
     tool_may_have_side_effect)
+from agent.redact import redact_sensitive_text
 from agent.tool_dispatch_helpers import _append_subdir_hint_to_multimodal
 from session_rules.turns import _is_multimodal_tool_result
 
@@ -632,7 +633,7 @@ class ToolCallGuardrailController:
 
     def _build_result_reference_stub(self, tool_name: str, args: Mapping[str, Any] | None) -> str:
         """Reference stub for a byte-identical duplicate result (tool + args preview)."""
-        args_preview = canonical_tool_args(_coerce_args(args))
+        args_preview = redact_sensitive_text(canonical_tool_args(_coerce_args(args)), force=True)
         if len(args_preview) > _RESULT_STUB_ARGS_PREVIEW_CHARS:
             args_preview = args_preview[:_RESULT_STUB_ARGS_PREVIEW_CHARS] + "…"
         first_id = self._identical_streak_first_call_id

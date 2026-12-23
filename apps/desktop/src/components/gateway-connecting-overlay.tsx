@@ -178,6 +178,7 @@ function ConnectingOverlayView({ headline, onExit, onWingReady, phase, subtitle,
   const settings = useMemo(() => ({ ...WING_SETTINGS, ink }), [ink])
   return (
     <div
+      aria-hidden={leaving || undefined}
       className={cn(
         'fixed inset-0 z-(--z-connecting) grid place-items-center bg-(--ui-chat-surface-background) transition-opacity duration-[240ms] ease-out',
         leaving ? 'pointer-events-none opacity-0' : 'opacity-100'
@@ -186,6 +187,7 @@ function ConnectingOverlayView({ headline, onExit, onWingReady, phase, subtitle,
       // glass or the shell shows through. Contract: `[data-glass-opaque]`
       // in styles.css.
       data-glass-opaque=""
+      inert={leaving || undefined}
     >
       {onExit ? (
         <SlowSetupStart onExit={onExit} />

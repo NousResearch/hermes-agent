@@ -222,7 +222,7 @@ def _cover_unseen_rows(agent: Any, lease: Any, messages: list, in_place: bool) -
         logger.warning("compression skipped: rows of session=%s could not be read (%s)", lease.sid, exc)
         return in_place, _put_compaction_off(agent)
     ids = {rid: m for m in rows if isinstance(rid := m.get("_row_id"), int)}
-    if saved_row not in ids:
+    if not isinstance(saved_row, int) or saved_row not in ids:
         return in_place, True  # an earlier in-place pass replaced it, and that commit already kept such rows
     known = {row_id: m for row_id, m in ids.items() if row_id <= saved_row}
     held, certain = _name_held_rows(messages, known, saved_row)

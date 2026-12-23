@@ -105,6 +105,8 @@ def test_approval_after_main_pool_refresh_sends_the_new_token(agent, pool, monke
         with (
             patch.object(AIAgent, "_build_direct_anthropic_client", return_value=MagicMock()),
             patch.object(pool, "try_refresh_matching", return_value=refreshed),
+            # Recovery asks the admission-aware variant first; this refresh is admitted.
+            patch.object(pool, "try_refresh_matching_with_admission_status", return_value=(refreshed, None)),
         ):
             recovered, _ = recover_auth_failure(
                 agent, pool, status_code=401, has_retried_429=False, error_context={},

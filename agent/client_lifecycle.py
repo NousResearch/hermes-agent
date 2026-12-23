@@ -679,6 +679,25 @@ class ClientLifecycleMixin:
                 return id_new is not None and id_new == id_cur
             return provider_name == "xai-oauth" and _same_jwt_subject(new_tok, cur_tok)
 
+        def _usage_excluded(new_tok: str) -> bool:
+            """Whether the Codex usage ceiling bars installing ``new_tok`` (adopted or refreshed)."""
+            if provider_name != "openai-codex":
+                return False
+            try:
+                from agent.usage_admission.policy import usage_admission_credential_denied
+
+                denied = usage_admission_credential_denied("openai-codex", new_tok)
+            except Exception:
+                # Usage admission is intentionally fail-open when telemetry or
+                # policy resolution is unavailable.
+                logger.debug("OpenAI Codex singleton refresh admission check failed", exc_info=True)
+                return False
+            if denied:
+                logger.info(
+                    "OpenAI Codex singleton refresh produced a policy-excluded credential; refusing to install it"
+                )
+            return denied
+
         try:
             from hermes_cli import auth as _auth
             resolve = (
@@ -694,6 +713,8 @@ class ClientLifecycleMixin:
         if singleton_key and old_key and singleton_key != old_key:
             if _same_principal(singleton_key, old_key):
                 if not _jwt_expired(singleton_key):
+                    if _usage_excluded(singleton_key):
+                        return False
                     return self._adopt_openai_credentials(
                         singleton_key, str(singleton_now.get("base_url") or self.base_url or ""),
                         reason=f"{provider_name}_same_account_adoption",
@@ -735,6 +756,8 @@ class ClientLifecycleMixin:
             if not opaque_xai_force:
                 logger.debug("%s refreshed token belongs to a different principal; keeping current credential", provider_name)
                 return False
+        if _usage_excluded(new_key):
+            return False
         return self._adopt_openai_credentials(new_key, str(base_url), reason=f"{provider_name}_credential_refresh")
 
     @_credential_locked

@@ -125,8 +125,12 @@ def test_a_managed_chat_keeps_its_miss_ledger_across_workers_and_another_chat_ne
 
     async def scenario():
         return [await turn(sid) for sid in ('s', 's-c1', 't')]
+    from gateway.session_usage import held_cache_miss
     with db, authority.persistence:
         (first, _), (second, captured), (other, _) = asyncio.run(scenario())
+        # A viewer reading the chat with no live agent (session.info / resume snapshot) gets the held ledger too:
+        # the one of the transcript the chat's context lives in, read while the owner's store is open.
+        viewed = [held_cache_miss(authority, SessionRef('owned', sid)) for sid in ('s', 's-c1', 't')]
 
     carried = [json.loads(line) for line in probe_log.read_text().splitlines()]
     assert [c['session'] for c in carried] == ['s', 's-c1', 't']
@@ -146,10 +150,7 @@ def test_a_managed_chat_keeps_its_miss_ledger_across_workers_and_another_chat_ne
     assert miss.CARRY_FIELD not in captured['result'] and 'SECRET' not in json.dumps(captured)
     assert 'SECRET' not in probe_log.read_text()
     assert len(stored) == 3 and not any(miss.CARRY_FIELD in row or 'digests' in row for row in stored), stored
-    # A viewer reading the chat with no live agent (session.info / resume snapshot) gets the held ledger too.
-    from gateway.session_usage import held_cache_miss
-    assert held_cache_miss(authority, SessionRef('owned', 's-c1'))['requests'] == 2
-    assert held_cache_miss(authority, SessionRef('owned', 't'))['requests'] == 1
+    assert [v['requests'] for v in viewed] == [2, 2, 1], viewed
 
 
 def test_after_new_a_managed_chat_shows_no_ledger_of_the_ended_conversation(monkeypatch):

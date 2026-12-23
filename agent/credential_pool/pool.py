@@ -977,7 +977,9 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
             if entry.source == "claude_code":
                 ac._write_claude_code_credentials(*args, spent_refresh_token=entry.refresh_token or "", **ac.granted_scopes_kwargs(refreshed))
             else:
-                ac._write_hermes_oauth_credentials(*args, target=_singleton_target_for_entry(self, entry))
+                ac._write_hermes_oauth_credentials(
+                    *args, target=_singleton_target_for_entry(self, entry),
+                    login_obtained_at=entry.login_obtained_at)
         except Exception as wexc:
             # Authoritative commit failed: do not mark, persist or return the rotation as successful, and bypass the
             # re-POST recovery path — there is nothing left to retry with.

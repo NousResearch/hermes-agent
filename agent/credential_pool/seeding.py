@@ -69,6 +69,13 @@ def _is_source_suppressed_fn() -> Callable[[str, str], bool]:
 # --- Seeding --------------------------------------------------------------
 
 
+def _skip_seed_field(entry: PooledCredential, key: str, value: Any) -> bool:
+    # A replacement sign-in file without a timestamp must clear its predecessor's age.
+    if key == "login_obtained_at" and entry.source == "hermes_pkce":
+        return False
+    return key in {"id", "priority"} or value is None or (key == "label" and bool(entry.label))
+
+
 def _upsert_entry(entries: list[PooledCredential], provider: str, source: str, payload: dict[str, Any]) -> bool:
     matching_indices = [idx for idx, entry in enumerate(entries) if entry.source == source]
     existing_idx = matching_indices[0] if matching_indices else None
@@ -99,7 +106,7 @@ def _upsert_entry(entries: list[PooledCredential], provider: str, source: str, p
         if isinstance(known_fingerprint, str) and known_fingerprint:
             token_changed = fingerprint_secret_value(incoming_token) != known_fingerprint
     for key, value in payload.items():
-        if key in {"id", "priority"} or value is None or (key == "label" and existing.label):
+        if _skip_seed_field(existing, key, value):
             continue
         if key in _field_names:
             if getattr(existing, key) != value:
@@ -187,6 +194,12 @@ class _Seeder:
         return self.changed, self.active_sources
 
 
+def anthropic_api_key_only() -> bool:
+    """An explicit API key without an OAuth override disables singleton discovery."""
+    oauth = get_env_prefer_dotenv("ANTHROPIC_TOKEN") or get_env_prefer_dotenv("CLAUDE_CODE_OAUTH_TOKEN")
+    return bool(get_env_prefer_dotenv("ANTHROPIC_API_KEY")) and not oauth
+
+
 def _seed_anthropic_singletons(seed: _Seeder) -> None:
     # Only auto-discover external credentials (Claude Code, Hermes PKCE) when
     # the user explicitly configured anthropic; otherwise auxiliary fallback
@@ -205,8 +218,7 @@ def _seed_anthropic_singletons(seed: _Seeder) -> None:
     # forces the Claude Code identity injection, `mcp_` tool-name rewrite and
     # claude-cli User-Agent the user explicitly opted out of. Prefer
     # ~/.hermes/.env over os.environ, as `_seed_from_env` does.
-    anthropic_oauth_env = get_env_prefer_dotenv("ANTHROPIC_TOKEN") or get_env_prefer_dotenv("CLAUDE_CODE_OAUTH_TOKEN")
-    if get_env_prefer_dotenv("ANTHROPIC_API_KEY") and not anthropic_oauth_env:
+    if anthropic_api_key_only():
         # Prune stale autodiscovered OAuth entries from a previous OAuth
         # session so a transient 401 cannot revive them.
         seed.changed |= _retain_sources_not_in(seed.entries, {"hermes_pkce", "claude_code"})
@@ -231,6 +243,7 @@ def _seed_anthropic_singletons(seed: _Seeder) -> None:
                 "access_token": creds.get("accessToken", ""),
                 "refresh_token": creds.get("refreshToken"),
                 "expires_at_ms": creds.get("expiresAt"),
+                "login_obtained_at": creds.get("loginObtainedAt") if source_name == "hermes_pkce" else None,
                 "label": label_from_token(creds.get("accessToken", ""), source_name),
             })
 

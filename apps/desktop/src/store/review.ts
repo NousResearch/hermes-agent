@@ -3,7 +3,7 @@ import { atom, computed } from 'nanostores'
 import { $apiRequestScope } from '@/api/client'
 import { togglePaneReveal } from '@/components/pane-shell'
 import { isNarrowViewport, isPaneVisible, revealTreePane } from '@/components/pane-shell/tree/store'
-import type { HermesReviewFile, HermesReviewScope, HermesReviewShipInfo } from '@/global'
+import type { HermesReviewFile, HermesReviewList, HermesReviewScope, HermesReviewShipInfo } from '@/global'
 import { desktopFsCacheKey, type DesktopFsSessionScope, desktopGitRoot } from '@/lib/desktop-fs'
 import { desktopGit, desktopGitFor, type GitOwnerRoute } from '@/lib/desktop-git'
 import { hostHas } from '@/lib/host-capabilities'
@@ -164,6 +164,9 @@ function recordTurnBase(cwd: string, sha: string): void {
 }
 
 export const $reviewFiles = atom<HermesReviewFile[]>([])
+// Every change behind the list, including rows past the backend's cap: what Stage all, Revert all
+// and Commit act on. Read it only next to a non-empty $reviewFiles.
+export const $reviewTotal = atom(0)
 export const $reviewLoading = atom(false)
 // False when the targeted cwd isn't a git repo (detached/fresh chat, non-repo
 // home dir, remote non-repo). Lets the pane hide empty git tabs unless showing
@@ -506,14 +509,21 @@ function handleMissingReviewCtx(): void {
 
 // ── Reads ────────────────────────────────────────────────────────────────────
 
+// The list and its count always come from the same read, whichever path opened the pane.
+function setListedChanges(result: HermesReviewList): void {
+  $reviewTotal.set(result.total ?? result.files.length)
+  $reviewFiles.set(result.files)
+}
+
 // A focus refresh must not evict the selected capture just because an unrelated
 // file changed. Switch back to Git when it can supply this file again.
 function applyRefreshedFiles(
   cwd: string,
   scope: HermesReviewScope,
-  files: HermesReviewFile[],
+  result: HermesReviewList,
   selectionSeq: number
 ): void {
+  const { files } = result
   const selected = $reviewSelectedPath.get()
 
   if ($reviewFallbackMode.get() && selected && !files.some(file => file.path === selected)) {
@@ -531,7 +541,7 @@ function applyRefreshedFiles(
   // replaced by the live diff, not left as "No diff".
   const dropped = leaveFallbackMode()
 
-  $reviewFiles.set(files)
+  setListedChanges(result)
   reconcileSelection(files, ownsSelection || dropped ? reviewSelectionSeq : selectionSeq)
 }
 
@@ -604,7 +614,7 @@ export async function refreshReview(): Promise<boolean> {
     // Every change git reports, with no name filter: Revert all, Stage all and
     // Commit act on the whole tree, so a change left out here is lost or
     // committed without the user ever seeing it.
-    applyRefreshedFiles(cwd, scope, result.files, selectionSeq)
+    applyRefreshedFiles(cwd, scope, result, selectionSeq)
 
     return true
   } catch {
@@ -971,18 +981,16 @@ function findMatchedFile(
   return files[0]
 }
 
-// One scope's changed files, or null when the read failed: a failed read moves
+// One scope's changes, or null when the read failed: a failed read moves
 // on to the next scope and then to the captured turn diff instead of ending
 // the open on an empty list.
 async function listScopeFiles(
   review: ReviewBridge,
   cwd: string,
   candidate: ScopeCandidate
-): Promise<HermesReviewFile[] | null> {
+): Promise<HermesReviewList | null> {
   try {
-    const result = await review.list(cwd, candidate.scope, candidate.baseRef)
-
-    return result.files
+    return await review.list(cwd, candidate.scope, candidate.baseRef)
   } catch {
     return null
   }
@@ -1015,34 +1023,34 @@ async function resolveAndOpenRepoScope(params: {
   leaveFallbackMode()
   $reviewLoading.set(true)
 
-  let uncommittedFiles: HermesReviewFile[] = []
+  let uncommitted: HermesReviewList = { base: null, files: [] }
 
   for (const candidate of buildScopeCandidates(cwd)) {
-    const files = await listScopeFiles(ctx.review, cwd, candidate)
+    const listed = await listScopeFiles(ctx.review, cwd, candidate)
 
     if (!ownsList()) {
       return false
     }
 
-    if (!files) {
+    if (!listed) {
       continue
     }
 
     if (candidate.scope === 'uncommitted') {
-      uncommittedFiles = files
+      uncommitted = listed
     }
 
-    const matched = findMatchedFile(files, selectPath, targetPaths, cwd)
+    const matched = findMatchedFile(listed.files, selectPath, targetPaths, cwd)
 
     if (matched) {
       setAutoScope(candidate.scope)
-      $reviewFiles.set(files)
+      setListedChanges(listed)
       $reviewLoading.set(false)
 
       if (selectPath) {
         await selectReviewFile(matched)
       } else {
-        reconcileSelection(files, reviewSelectionSeq)
+        reconcileSelection(listed.files, reviewSelectionSeq)
       }
 
       return true
@@ -1063,7 +1071,7 @@ async function resolveAndOpenRepoScope(params: {
   }
 
   setAutoScope('uncommitted')
-  $reviewFiles.set(uncommittedFiles)
+  setListedChanges(uncommitted)
   $reviewLoading.set(false)
 
   return true

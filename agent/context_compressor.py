@@ -374,7 +374,7 @@ def _archive_watermark_for(session_db: Any, session_id: str, held: list[dict[str
             return None
         if start_watermark is None:
             start_watermark = watermark_of(session_id)
-    from agent.conversation_compression import held_archive_watermark
+    from agent.conversation_compression_watermark import held_archive_watermark
     return held_archive_watermark(session_db, session_id, start_watermark, held, stale_raises=True,
                                   persistence=persistence)
 

@@ -200,7 +200,11 @@ target release, which passes exist and which slots each has.
   release would (also where it replaces only some images) and reports the store; a later
   migration of the chain is a later sweep.
   THE UPDATER'S PRE-UPDATE SNAPSHOTS are neither created nor pruned by the tool.
-  A NOTICE may substitute a stored INTEGER (a version stamp, a count), never a string.
+  A NOTICE may substitute a stored INTEGER (a version stamp, a count), never a string. ONE EXCEPTION
+  (coordinator, 2026-12-22): `gateway-lane-title` names its conversation. The API takes no string for
+  it, only a `SessionId` (`passes/api.py`), rendered by `lib/rowid.py`, and refuses any other notice ID
+  that asks for one. A report that names row IDs renders and orders them through `lib/rowid.py`: never
+  compare or format raw SQLite values, a column holds any storage class.
   WHAT THE RELEASE ITSELF LOSES IS LOST: where the tagged conversion folds or drops stored data
   (two sign-ins of one account at 0.21.1), the pass does the same and reports the affected object
   by name.

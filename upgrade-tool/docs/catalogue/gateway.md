@@ -594,7 +594,7 @@ Residual (G09): Use target builtin vocabulary where conclusive, even if later re
 
 Residual (G09): Use target builtin vocabulary where conclusive, even if later removed. For unresolved registrations retain receipt, title, source and tip as one set. No fallback displacement or adoption. See `gateway-lane-identity` in PASSES.md §4.
 
-Left for Hermes (G10): Keep exact canonical title, root and tip when routing is unproved. Boot can displace an eligible messaging root only for a different current root.
+Left for Hermes (G10): Keep exact canonical title, root and tip when routing is unproved. The routing index is the serving process's: a served secondary is checked in its own store against the launch home's `gateway_routing` and mirror (`v1.0.2:gateway/run_runtime.py:203–212`, `gateway/session.py:945–953`, `gateway/session_authority.py:1885–1890`). A title left on a label that then needs a registration (yuanbao at 0.23.1, six lanes at 0.23.6) is not retried: `gateway-lane-title`, only where the launch scope's rows, or the mirror for a key they lack or whose row the release rejects, name another live conversation (`v0.23.5:gateway/session_persistence.py:367–379,419–438,458–468,482–485,531–563`; retirement `v0.23.5:persistence/sqlite/gateway/_routes.py:62–101`). Boot can displace an eligible messaging root only for a different current root.
 
 - Datum / scope: `state.db` / each-home plus read-only scoped routing; trigger: start of gateway and actual route transition. Introduced 0.22.6; last carried 1.0.2. Needed: literal title `Bot Chat`, legacy-local creation source, now on recognized messaging lane, and tip's route has a current entry whose compression root differs from this root. Not the ordinary creation of another Bot Chat. Marker/completion: exact holder no longer has the canonical title; no release-level marker.
 
@@ -643,6 +643,21 @@ Left for Hermes (G18): Keep policy and blank-scope route at the same tip and rev
 
 - Absorbs: `0.22.5__0.22.6.stores.md:L58`.
 
+### gateway-forget-finished-closes
+
+**Inputs.** Installation data: stored viewer closes, local receipts, target sessions, admissions and worker executions of one `state.db`. Release constants: key prefixes, pending statuses. Unavailable: none. Machine facts: none.
+
+|First|Last|Behaviour|First source|
+|---|---|---|---|
+|0.23.6|1.0.2|Delete every stored close with nothing left to finish, in one owner write. The statement and its caller are the same text at all four targets.|`v0.23.6:gateway/session_local_startup.py:127–133`; `v0.23.6:persistence/sqlite/authority/_runtime_ends.py:102–126`|
+
+- Datum / scope: `state.db` `state_meta` / each-home. Trigger: every start of the owning gateway (class (a)), inside the receipt preparation, after `adopt_local_compressions` and before any receipt is read (`v1.0.2:gateway/session_local_startup.py:125–131`). Introduced 0.23.6; last carried 1.0.2. `git grep forget_finished_closes v0.23.5` finds nothing: through 0.23.5 a start restores the session and settles its close itself. Coordinator ruling OB-C1 (2026-12-22): migrate as if each version ran.
+- Needed: a key `gateway.viewer_close.v1:<sid>` whose receipt `gateway.local_policy.v1:<sid>` is valid JSON and whose `entry.session_id` names a stored session with `ended_at` set and `end_reason` other than `compression` (NULL counts as other); no `session_admissions` row of `<sid>` in queued, started, unknown; no `worker_executions` row of `<sid>` or of the target in registered, running, unknown. Marker: the key is gone.
+
+1. Run the exact statement `v1.0.2:persistence/sqlite/authority/_runtime_ends.py:102–126` (LIKE prefix, SQL joins, one transaction). Do not end a session, complete a close, or touch the receipt. A missing or undecodable receipt, an open, compression-ended or absent target, or pending work keeps the close for the start's own recovery (`v1.0.2:gateway/session_viewer_close.py:135–151`).
+2. Stopped-means-stale: strip the epoch check only; stored admissions and workers count as pending as stored. Non-determinism: none.
+3. Fixture: receipt O→T, T ended `agent_close`, close O → key deleted, receipt and session unchanged. T open, ended by compression, or with a queued admission of O or a running worker of O or T → byte-identical. 0.23.5 with the same data → unchanged.
+
 ### gateway-create-directory
 
 - Datum / scope: `channel_directory.json` / each-home. Trigger: Gateway discovery reaches publication with resolved adapter lists, sessions and labels.
@@ -665,7 +680,7 @@ One topological order (independent surfaces need not run synchronously):
 
 1. Update summary: multiplex-consume-notice.
 2. Writable conversation open: state-declared-schema (base), routing-heal-primary-key, usage PK and reset-marker repairs, then deferred portion of state-declared-schema. Coordinate with state-schema/FTS/row backfills; never run two competing canonical DDL passes.
-3. Surface start: gateway-seed-container-intent, gateway-persist-run-intent, multiplex-persist-default. SessionStore: routing-import-mirror, routing-normalize-entry (when publishing that snapshot), routing-restore-origin, routing-strip-retired-mirror, routing-restore-captured-owner, routing-heal-ended-peer; then routing-adopt-slack-peer on proven access. On authority boot after owner and compression provenance: gateway-release-handed-off-receipts → gateway-displace-superseded-bot-title → local-adopt-untracked-compression on eligible restore (`v1.0.2:gateway/session_authority.py:1885–1892`). Gateway startup retains the early retired-mirror save even when the public first-touch alternative changes at 1.0.1 (`1.0.0__1.0.1.stores.md:L56`).
+3. Surface start: gateway-seed-container-intent, gateway-persist-run-intent, multiplex-persist-default. SessionStore: routing-import-mirror, routing-normalize-entry (when publishing that snapshot), routing-restore-origin, routing-strip-retired-mirror, routing-restore-captured-owner, routing-heal-ended-peer; then routing-adopt-slack-peer on proven access. On authority boot after owner and compression provenance: gateway-release-handed-off-receipts → gateway-displace-superseded-bot-title → local-adopt-untracked-compression on eligible restore (`v1.0.2:gateway/session_authority.py:1885–1892`) → from 0.23.6 gateway-forget-finished-closes (`v1.0.2:gateway/session_local_startup.py:125–131`). Gateway startup retains the early retired-mirror save even when the public first-touch alternative changes at 1.0.1 (`1.0.0__1.0.1.stores.md:L56`).
 4. Feature opens: telegram-topics-v3 (through 0.21.0 telegram-topics-v2 instead); delivery-create-base then delivery-add-adapter-profile when carried. Rooms: rooms-reconcile-authority, rooms-import-pre-isolation, rooms-handoff-standalone (ensure base on destination too), rooms-driver-schema, rooms-replica-schema, rooms-policy-schema, rooms-policy-replay, rooms-attachment-schema, rooms-work-source-schema, rooms-work-authority-v3. Through 1.0.0 rooms-work-pending-schema instead of v3 on work initializer. Do not interpret that sequence as authorizing first-use writes. Repeat handoff after ready. After route resolution run gateway-create-directory on actual discovery.
 5. Conditional matching requests: rooms-adopt-legacy-authority, local-adopt-legacy-session. No manufactured request to force settlement.
 
@@ -717,6 +732,7 @@ Cross-area prerequisites (base = target state declarations before their deferred
 |local-adopt-legacy-session|||||||||||||||||0.22.1|0.22.3|0.22.3|0.22.3|0.22.6|0.22.6|0.22.6|0.23.1|0.23.2|0.23.2|0.23.2|0.23.2|0.23.2|1.0.0|1.0.1|1.0.1|
 |local-adopt-untracked-compression||||||||||||||||||0.22.3|0.22.3|0.22.3|0.22.6|0.22.6|0.22.6|0.23.1|0.23.1|0.23.3|0.23.3|0.23.3|0.23.6|0.23.6|0.23.6|0.23.6|
 |gateway-release-handed-off-receipts|||||||||||||||||||||0.22.6|0.22.6|0.22.6|0.23.1|0.23.1|0.23.3|0.23.3|0.23.3|0.23.6|0.23.6|0.23.6|0.23.6|
+|gateway-forget-finished-closes|||||||||||||||||||||||||||||0.23.6|0.23.6|0.23.6|0.23.6|
 |gateway-displace-superseded-bot-title|||||||||||||||||||||0.22.6|0.22.6|0.22.6|0.23.1|0.23.1|0.23.1|0.23.1|0.23.1|0.23.6|0.23.6|0.23.6|0.23.6|
 |gateway-create-directory|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|
 |delivery-create-base|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.6|0.20.6|0.20.6|0.20.6|0.20.6|0.20.6|0.20.6|0.20.6|0.20.6|0.20.6|0.20.6|0.20.6|0.20.6|0.20.6|0.20.6|0.20.6|0.20.6|0.20.6|0.20.6|0.20.6|0.20.6|0.20.6|0.20.6|0.20.6|0.20.6|0.20.6|0.20.6|
@@ -741,7 +757,7 @@ Cross-area prerequisites (base = target state declarations before their deferred
 |platform routing preferences|Preserve alias map, voice modes and remembered thread IDs. Named-profile voice rekey is an explicit repair, not evidence that every unscoped key belongs to a particular profile. No state.db routing import requires rewriting the preferences. `v1.0.2:gateway/channel_directory.py:45`; `v1.0.2:hermes_cli/sessions_repair_profiles.py:14,40`; `v1.0.2:gateway/platforms/helpers.py:418–438`.|leave|
 |recovery / delivery|Dead-target map is written on mark/clear; pending flush contains actual interrupted delivery; boot and notice histories measure live restarts. Accept persisted files through the respective readers; old queued messages may await real delivery. Do not send, discard, fabricate a boot, or clear a negative delivery record offline. `v1.0.2:gateway/dead_targets.py:51–94`; `v1.0.2:gateway/shutdown_flush.py:415,533`; `v1.0.2:gateway/restart_loop_guard.py:50–61,129–145`; `v1.0.2:gateway/lifecycle_ledger.py:42`.|leave|
 
-The only user-facing notices for this area are `gateway-routing-scope`, `gateway-lane-identity`, `gateway-ledger-multiplex-pending` (PASSES.md §4). Apply the listed predicates, not mere file presence.
+The only user-facing notices for this area are `gateway-routing-scope`, `gateway-lane-identity`, `gateway-lane-title`, `gateway-ledger-multiplex-pending` (PASSES.md §4). Apply the listed predicates, not mere file presence.
 
 ## 7. Capabilities and engine gaps
 

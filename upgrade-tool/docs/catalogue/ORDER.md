@@ -197,6 +197,7 @@ projected violations after documented exceptions: 0
 | [sessions-compression-source](state-backfills.md#sessions-compression-source) | 1.0.2 | `v1.0.2:gateway/session_authority.py:1886`; `v1.0.2:persistence/sqlite/conversation/_store/compression.py:104–158,209–222` |
 | [sessions-compression-receipt](state-backfills.md#sessions-compression-receipt) | 1.0.2 | `v1.0.2:gateway/session_local_adoption.py:55–76`; `v1.0.2:persistence/sqlite/conversation/_store/local_lineage.py:16–53` |
 | [local-adopt-untracked-compression](gateway.md#local-adopt-untracked-compression) | 1.0.2 | `v1.0.2:gateway/session_local_adoption.py:55–76`; `v1.0.2:persistence/sqlite/authority/_local.py:304-352` |
+| [gateway-forget-finished-closes](gateway.md#gateway-forget-finished-closes) | 1.0.2 | `v1.0.2:gateway/session_local_startup.py:125–131`; `v1.0.2:persistence/sqlite/authority/_runtime_ends.py:102–126` |
 | [routing-restore-origin](gateway.md#routing-restore-origin) | 1.0.2 | `v1.0.2:gateway/session_persistence.py:438,796–801`; `v0.22.6:gateway/session_route_recovery.py:32-68` |
 | [sessions-reset-child-marker](state-backfills.md#sessions-reset-child-marker) | 1.0.2 | `v1.0.2:persistence/sqlite/conversation/_store/sessions.py:506–526` |
 | [routing-restore-captured-owner](gateway.md#routing-restore-captured-owner) | 1.0.2 | `v1.0.2:gateway/session_persistence.py:452,887–893,931ff`; `v0.23.6:gateway/session.py:1012-1039,1082-1100,1142-1160` |
@@ -539,6 +540,7 @@ Edges are between **logical slots**, with the release/branch qualifications in �
 | kanban-worker-source-retag | sessions-kanban-worker-source | same-datum | kanban.md and state-backfills.md §3: same historical state.db retag, no second write |
 | sessions-owner-profile | sessions-compression-source | data-dependency | v1.0.2:gateway/session_authority.py:1885–1892; gateway/session_local_adoption.py:73–80 |
 | sessions-compression-source | local-adopt-untracked-compression | data-dependency | v1.0.2:gateway/session_authority.py:1885–1892; gateway/session_local_adoption.py:73–80 |
+| local-adopt-untracked-compression | gateway-forget-finished-closes | data-dependency | v1.0.2:gateway/session_local_startup.py:125–131 |
 | local-adopt-untracked-compression | routing-restore-captured-owner | data-dependency | gateway.md §4: restore binding against the settled tip; v1.0.2:gateway/session_local_adoption.py:73–80 |
 | config-rung-52 | plugins-record-settled-defaults | data-dependency | [home-layout §3](home-layout.md#plugins-record-settled-defaults); [config §3](config.md#config-rung-52) |
 | dotenv-normalize-lines | relay-convert-exporters | data-dependency | [home-layout §3](home-layout.md#relay-convert-exporters); [credentials §3](credentials.md#dotenv-normalize-lines) |
@@ -694,6 +696,7 @@ sessions-owner-profile
 sessions-compression-source
 sessions-compression-receipt
 local-adopt-untracked-compression
+gateway-forget-finished-closes
 routing-restore-origin
 sessions-reset-child-marker
 routing-restore-captured-owner

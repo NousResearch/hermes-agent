@@ -609,6 +609,11 @@ NOTICES = {
         'A messaging handoff was preserved. Check the original platform plugin before using that '
         'conversation.',
     ),
+    'gateway-lane-title': (
+        'G09', 'owner-boot', '0.23.1', '1.0.2', '(b)',
+        'The title of conversation {session_id} was left as it is because this release no longer renames '
+        'it for that route.',
+    ),
     'kanban-external-board': (
         'K10', 'board-open', '0.20.1', '1.0.2', '(b)',
         'A configured Kanban board was left untouched because it is outside this installation. Back it up'
@@ -3569,6 +3574,7 @@ _OWNER_BOOT_0_23_6 = (
     Slot('gateway-release-handed-off-receipts', None, '0.23.6'),
     Slot('gateway-displace-superseded-bot-title', None, '0.23.6'),
     Slot('local-adopt-untracked-compression', None, '0.23.6'),
+    Slot('gateway-forget-finished-closes', None, '0.23.6'),
 )
 
 _ROUTE_LOAD_0_23_6 = (

@@ -1,7 +1,7 @@
 """One Step per pass. The binding owns I/O and transactions; routines own transformations."""
 
-from collections.abc import Callable, Iterable, Iterator, Mapping
-from contextlib import AbstractContextManager, contextmanager, nullcontext
+from collections.abc import Callable, Hashable, Iterable, Iterator, Mapping
+from contextlib import AbstractContextManager, contextmanager, nullcontext, suppress
 from dataclasses import dataclass, field
 from sqlite3 import Connection
 from types import MappingProxyType
@@ -10,6 +10,7 @@ from typing import Literal, Never
 from hermes_upgrade.engine.api import Hold, HomeView, Notice, Scope, Step, StepContext, UpgradeError
 from hermes_upgrade.engine.versions import index_of
 from hermes_upgrade.lib import sqlitex
+from hermes_upgrade.lib.rowid import RowId
 from hermes_upgrade.passes.machine import Machine
 
 
@@ -495,26 +496,56 @@ class Binding[W, E]:
 type NoticeRow = tuple[str, str, str, str, str, str]  # audit, pass, first, last, kind, text
 
 
+class SessionId(RowId):
+    """A stored ``sessions.id``: the only string a notice may show, and only in ``RowId``'s rendering."""
+
+    __slots__ = ()
+
+
+# The one notice that shows a stored string (coordinator ruling of 2026-12-22, PASS-BRIEF.md "A NOTICE").
+SESSION_ID_NOTICE = "gateway-lane-title"
+_SESSION_ID = "{session_id}"
+
+
+# Original: a name that cannot be rendered costs neither the notice nor the pair that carries it.
+def _shown(key: object) -> str:
+    with suppress(Exception):
+        if isinstance(key, SessionId):
+            return str(key)
+    return "(its ID could not be shown)"
+
+
 @dataclass(frozen=True, slots=True)
 class NoticePredicate:
-    """Select a home or enumerate canonical member keys; the catalogue owns the wording."""
+    """Select a home or enumerate canonical member keys; the catalogue owns the wording.
+
+    With ``names_session`` each entry is a ``SessionId``, shown at the text's one ``{session_id}``. Only
+    ``SESSION_ID_NOTICE`` can be bound that way, and an entry of any other type is never shown.
+    """
 
     applies: Callable[[HomeView], bool] | None = None
-    entries: Callable[[StepContext], Iterable[str]] | None = None
+    entries: Callable[[StepContext], Iterable[Hashable]] | None = None
+    names_session: bool = False
 
     def __post_init__(self) -> None:
         callbacks = tuple(cb for cb in (self.applies, self.entries) if cb is not None)
         if len(callbacks) != 1 or not callable(callbacks[0]):
             raise ValueError("notice requires exactly one callable: applies or entries")
+        if self.names_session and self.entries is None:
+            raise ValueError("notice names entries only")
 
     def bind(self, id: str, scope: Scope, kind: str, text: str) -> Notice:
+        if self.names_session and id != SESSION_ID_NOTICE:
+            raise ValueError(f"notice {id}: only {SESSION_ID_NOTICE} names a session")
+        if text.count(_SESSION_ID) != self.names_session:
+            raise ValueError(f"notice {id}: {_SESSION_ID} belongs once in a text that names a session")
         select = self.entries
         if select is None:
             return Notice(id, scope, kind, text, applies=self.applies)
 
         def entries(ctx: StepContext) -> Iterator[tuple[str, str]]:
-            for _ in dict.fromkeys(select(ctx)):
-                yield kind, text
+            for key in dict.fromkeys(select(ctx)):
+                yield kind, text.replace(_SESSION_ID, _shown(key)) if self.names_session else text
 
         return Notice(id, scope, kind, text, entries=entries)
 

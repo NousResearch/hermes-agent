@@ -226,10 +226,7 @@ describe('ReasoningPill', () => {
     const pill = (visible: boolean) => (
       <PaneVisibleContext.Provider value={visible}>
         <SessionViewProvider value={tileView('high', 'high')}>
-          <ReasoningPill
-            disabled={false}
-            model={modelState({ reasoningMenuContent: <div>Effort choices</div> })}
-          />
+          <ReasoningPill disabled={false} model={modelState({ reasoningMenuContent: <div>Effort choices</div> })} />
         </SessionViewProvider>
       </PaneVisibleContext.Provider>
     )

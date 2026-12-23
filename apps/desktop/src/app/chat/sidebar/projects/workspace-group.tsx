@@ -254,7 +254,9 @@ export function SidebarWorkspaceGroup({
       )}
       {open && (
         <>
-          {visibleSessions.length === 0 ? laneEmptyPlaceholder(group.sessionCount, s.noSessions) : renderRows(visibleSessions)}
+          {visibleSessions.length === 0
+            ? laneEmptyPlaceholder(group.sessionCount, s.noSessions)
+            : renderRows(visibleSessions)}
           {nextCount > 0 && (
             <WorkspaceShowMoreRow label={s.showMoreIn(nextCount, group.label)} onClick={lane.showMore} />
           )}

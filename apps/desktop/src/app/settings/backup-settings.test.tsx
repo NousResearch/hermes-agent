@@ -139,7 +139,9 @@ describe('Transfer to Hermes Cloud', () => {
 
     const boxes = screen.getAllByRole('checkbox')
     expect(boxes).toHaveLength(3)
-    expect(boxes.every(box => box.getAttribute('aria-checked') === 'true' || (box as HTMLInputElement).checked)).toBe(true)
+    expect(boxes.every(box => box.getAttribute('aria-checked') === 'true' || (box as HTMLInputElement).checked)).toBe(
+      true
+    )
     expect((screen.getByLabelText('New name for Work Laptop') as HTMLInputElement).value).toBe('work-laptop')
     expect((screen.getByLabelText('New name for alpha') as HTMLInputElement).value).toBe('alpha-mybox')
     expect(screen.queryByLabelText('New name for beta')).toBeNull()
@@ -204,24 +206,39 @@ describe('Transfer to Hermes Cloud', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Undo' }))
 
     await waitFor(() => expect(mocks.undoAgentsTransfer).toHaveBeenCalledTimes(1))
-    expect(mocks.undoAgentsTransfer.mock.calls[0].slice(1)).toEqual([{ connectionId: 'cloud-conn', profile: 'default' }, 'run-1'])
+    expect(mocks.undoAgentsTransfer.mock.calls[0].slice(1)).toEqual([
+      { connectionId: 'cloud-conn', profile: 'default' },
+      'run-1'
+    ])
     expect(await screen.findByText(/The agents this transfer added to Agent One are removed/)).toBeTruthy()
   })
 
-  it('uses this Hermes\'s own Nous login: no sign-in card, its machines listed straight away', async () => {
+  it("uses this Hermes's own Nous login: no sign-in card, its machines listed straight away", async () => {
     mocks.signedIn = false // the desktop's own portal session is absent: it must not be asked for
     const account = { id: 'acct', label: 'me@example.com' }
     mocks.machines = {
       snapshot: async () => ({
-        accounts: [{
-          account,
-          error: null,
-          errorCode: null,
-          listedAt: 1,
-          machines: [{ ...AGENT, accountId: 'acct', connectionId: 'cloud-conn', disconnected: false, health: 'HEALTHY',
-                       isSleeping: false, missing: false, self: false }],
-          state: 'ready'
-        }],
+        accounts: [
+          {
+            account,
+            error: null,
+            errorCode: null,
+            listedAt: 1,
+            machines: [
+              {
+                ...AGENT,
+                accountId: 'acct',
+                connectionId: 'cloud-conn',
+                disconnected: false,
+                health: 'HEALTHY',
+                isSleeping: false,
+                missing: false,
+                self: false
+              }
+            ],
+            state: 'ready'
+          }
+        ],
         portalBaseUrl: '',
         self: { machineId: null }
       })
@@ -236,8 +253,16 @@ describe('Transfer to Hermes Cloud', () => {
   it('asks a login without the Hermes Cloud scope for that access, not for a sign-in', async () => {
     mocks.machines = {
       snapshot: async () => ({
-        accounts: [{ account: { id: 'acct' }, error: 'scope', errorCode: 'cloud_scope_required', listedAt: null,
-                     machines: [], state: 'error' }],
+        accounts: [
+          {
+            account: { id: 'acct' },
+            error: 'scope',
+            errorCode: 'cloud_scope_required',
+            listedAt: null,
+            machines: [],
+            state: 'error'
+          }
+        ],
         portalBaseUrl: '',
         self: { machineId: null }
       })
@@ -258,8 +283,16 @@ describe('Transfer to Hermes Cloud', () => {
 
   it('shows a failed machine listing as an error with Retry, never as an account with no machines', async () => {
     const failed = {
-      accounts: [{ account: { id: 'acct' }, error: 'Nous Portal is unreachable', errorCode: 'portal_unreachable',
-                   listedAt: null, machines: [], state: 'error' }],
+      accounts: [
+        {
+          account: { id: 'acct' },
+          error: 'Nous Portal is unreachable',
+          errorCode: 'portal_unreachable',
+          listedAt: null,
+          machines: [],
+          state: 'error'
+        }
+      ],
       portalBaseUrl: '',
       self: { machineId: null }
     }
@@ -273,16 +306,42 @@ describe('Transfer to Hermes Cloud', () => {
 
   it('leaves the error behind once Retry lists the machines', async () => {
     const failed = {
-      accounts: [{ account: { id: 'acct' }, error: 'Nous Portal is unreachable', errorCode: 'portal_unreachable',
-                   listedAt: null, machines: [], state: 'error' }],
+      accounts: [
+        {
+          account: { id: 'acct' },
+          error: 'Nous Portal is unreachable',
+          errorCode: 'portal_unreachable',
+          listedAt: null,
+          machines: [],
+          state: 'error'
+        }
+      ],
       portalBaseUrl: '',
       self: { machineId: null }
     }
     const listed = {
       ...failed,
-      accounts: [{ ...failed.accounts[0], error: null, errorCode: null, listedAt: 1, state: 'ready',
-                   machines: [{ ...AGENT, accountId: 'acct', connectionId: 'cloud-conn', disconnected: false,
-                                health: 'HEALTHY', isSleeping: false, missing: false, self: false }] }]
+      accounts: [
+        {
+          ...failed.accounts[0],
+          error: null,
+          errorCode: null,
+          listedAt: 1,
+          state: 'ready',
+          machines: [
+            {
+              ...AGENT,
+              accountId: 'acct',
+              connectionId: 'cloud-conn',
+              disconnected: false,
+              health: 'HEALTHY',
+              isSleeping: false,
+              missing: false,
+              self: false
+            }
+          ]
+        }
+      ]
     }
     let current: unknown = failed
     mocks.machines = { refresh: async () => current, snapshot: async () => current }
@@ -295,7 +354,7 @@ describe('Transfer to Hermes Cloud', () => {
     expect(screen.queryByText('Nous Portal is unreachable')).toBeNull()
   })
 
-  it('opens the one agent a copy added, not the machine\'s own default', async () => {
+  it("opens the one agent a copy added, not the machine's own default", async () => {
     mocks.transferAgents.mockImplementationOnce(async () => ({ ...RESULT, created: ['beta'] }))
     renderPage()
     await openPick()
@@ -309,7 +368,9 @@ describe('Transfer to Hermes Cloud', () => {
 
   it('stays on the done screen with the reason and a Retry when the agent cannot be activated', async () => {
     mocks.transferAgents.mockImplementationOnce(async () => ({ ...RESULT, created: ['beta'] }))
-    mocks.ensureGatewayAgent.mockRejectedValueOnce(new Error('Could not activate profile "beta" on connection "cloud-conn"'))
+    mocks.ensureGatewayAgent.mockRejectedValueOnce(
+      new Error('Could not activate profile "beta" on connection "cloud-conn"')
+    )
     renderPage()
     await openPick()
     fireEvent.click(copyButton())
@@ -403,7 +464,9 @@ describe('Portal shell layout & functionality', () => {
 
     renderPage('/settings?tab=backup&section=transfer')
 
-    await waitFor(() => expect((window.document.activeElement as HTMLElement | null)?.id).toBe('backup-transfer-to-cloud'))
+    await waitFor(() =>
+      expect((window.document.activeElement as HTMLElement | null)?.id).toBe('backup-transfer-to-cloud')
+    )
     const section = window.document.activeElement as HTMLElement
     expect(within(section).getByText('Transfer to Hermes Cloud')).toBeTruthy()
     expect(within(section).getByText('Choose the cloud machine')).toBeTruthy()

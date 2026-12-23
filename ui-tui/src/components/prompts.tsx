@@ -106,7 +106,10 @@ type ApprovalKey = {
 }
 
 type ApprovalAction =
-  { kind: 'choose'; choice: ApprovalChoice } | { kind: 'move'; delta: -1 | 1 } | { kind: 'noop' } | { kind: 'page' }
+  | { kind: 'choose'; choice: ApprovalChoice }
+  | { kind: 'move'; delta: -1 | 1 }
+  | { kind: 'noop' }
+  | { kind: 'page' }
 
 /**
  * Pure key-dispatch for the approval prompt — exported so the regression
@@ -226,7 +229,13 @@ export function batchApprovalLayout(rows: number, jobCount: number, optCount: nu
 }
 
 /** A batched card's job rows: the window `fit` keeps on screen, its "more" markers and the count line. */
-function BatchJobRows({ fit, jobs, kept, sel, t }: {
+function BatchJobRows({
+  fit,
+  jobs,
+  kept,
+  sel,
+  t
+}: {
   fit: ReturnType<typeof batchApprovalLayout>
   jobs: NonNullable<ApprovalReq['jobs']>
   kept: ReadonlySet<number>
@@ -237,7 +246,9 @@ function BatchJobRows({ fit, jobs, kept, sel, t }: {
 
   return (
     <Box flexDirection="column" marginTop={1}>
-      {fit.jobStart > 0 ? <Text color={t.color.muted}>{T.prompt.approval.schedule.jobsAbove(fit.jobStart)}</Text> : null}
+      {fit.jobStart > 0 ? (
+        <Text color={t.color.muted}>{T.prompt.approval.schedule.jobsAbove(fit.jobStart)}</Text>
+      ) : null}
       {jobs.slice(fit.jobStart, fit.jobEnd).map((job, offset) => {
         const i = fit.jobStart + offset
 
@@ -254,7 +265,9 @@ function BatchJobRows({ fit, jobs, kept, sel, t }: {
         <Text color={t.color.muted}>{T.prompt.approval.schedule.jobsBelow(jobs.length - fit.jobEnd)}</Text>
       ) : null}
       <Text color={kept.size ? t.color.muted : t.color.warn}>
-        {kept.size ? T.prompt.approval.schedule.batchCount(kept.size, jobs.length) : T.prompt.approval.schedule.batchNone}
+        {kept.size
+          ? T.prompt.approval.schedule.batchCount(kept.size, jobs.length)
+          : T.prompt.approval.schedule.batchNone}
       </Text>
     </Box>
   )

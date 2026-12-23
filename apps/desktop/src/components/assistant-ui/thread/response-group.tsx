@@ -50,7 +50,10 @@ export function responseMessageRole(message: GroupMessage): string {
  * re-run: a resend is stored as the user's own message (`planReload` plans nothing), so its re-run
  * controls are not offered. A legacy notice stored as a user row is still resent.
  */
-export function answersDeliveredResult(messages: readonly (GroupMessage & { id: string })[], messageId: string): boolean {
+export function answersDeliveredResult(
+  messages: readonly (GroupMessage & { id: string })[],
+  messageId: string
+): boolean {
   for (let index = threadMessageIndex(messages, messageId) - 1; index >= 0; index -= 1) {
     const message = messages[index]!
 
@@ -428,7 +431,13 @@ const BoundTurnWorkSummary = memo(function BoundTurnWorkSummary({
 function useOpenDisclosures(ids: readonly string[]): string {
   const key = ids.join('\n')
   const $open = useMemo(
-    () => computed($toolDisclosureStates, states => key.split('\n').map(id => (states[id] ? '1' : '0')).join('')),
+    () =>
+      computed($toolDisclosureStates, states =>
+        key
+          .split('\n')
+          .map(id => (states[id] ? '1' : '0'))
+          .join('')
+      ),
     [key]
   )
 

@@ -67,7 +67,12 @@ export const REALTIME_SOCKET_VENDORS: Readonly<Record<RealtimeSocketEngine, Real
     protocols: token => [`xai-client-secret.${token}`],
     sayEvents: text => [
       {
-        item: { content: [{ text, type: 'output_text' }], interruptible: true, role: 'assistant', type: 'force_message' },
+        item: {
+          content: [{ text, type: 'output_text' }],
+          interruptible: true,
+          role: 'assistant',
+          type: 'force_message'
+        },
         type: 'conversation.item.create'
       }
     ],

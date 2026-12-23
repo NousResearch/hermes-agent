@@ -14,8 +14,11 @@ import {
   watchTurnStarts
 } from './live-voice-admissions'
 
-const state = (turnAnchorAdmissionId: null | string, turnAnchorId: null | string, turnAdmissionId = turnAnchorAdmissionId) =>
-  ({ messages: [], turnAdmissionId, turnAnchorAdmissionId, turnAnchorId }) as unknown as ClientSessionState
+const state = (
+  turnAnchorAdmissionId: null | string,
+  turnAnchorId: null | string,
+  turnAdmissionId = turnAnchorAdmissionId
+) => ({ messages: [], turnAdmissionId, turnAnchorAdmissionId, turnAnchorId }) as unknown as ClientSessionState
 
 // `message.start` sets `turnAnchorId` and the admission stamped on it in one update
 // (use-message-stream/gateway-event/message-stream.ts). Another stamped frame of the next admission
@@ -102,7 +105,11 @@ describe('voiceReplyReaders', () => {
       row('a-1', 'assistant', 'The build passed.'),
       row('u-b', 'user', 'And also run the linter')
     ]
-    const { pendingLiveAnswer } = voiceReplyReaders(() => messages, null, () => true)
+    const { pendingLiveAnswer } = voiceReplyReaders(
+      () => messages,
+      null,
+      () => true
+    )
 
     expect(pendingLiveAnswer({ after: { id: 'u-a' }, through: { id: 'u-b' } })?.text).toBe('The build passed.')
   })

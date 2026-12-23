@@ -65,7 +65,9 @@ const { refreshProjectTree, refreshProjects } = await import('@/store/projects')
 
 const ACTIVE_RUNTIME_ID = 'runtime-active'
 const ACTIVE_STORED_ID = 'stored-active'
-const TAIL_CAPTURE_OPT = expect.objectContaining({ tailCapture: expect.objectContaining({ capture: expect.any(Function) }) })
+const TAIL_CAPTURE_OPT = expect.objectContaining({
+  tailCapture: expect.objectContaining({ capture: expect.any(Function) })
+})
 const PASSIVE_TAIL_CAPTURE_OPT = expect.objectContaining({
   passive: true,
   tailCapture: expect.objectContaining({ capture: expect.any(Function) })
@@ -729,7 +731,10 @@ describe('active transcript refresh', () => {
     $changeEventsAvailable.set(false)
     const refreshCronJobs = vi.fn(async () => undefined)
 
-    renderSync(vi.fn(async () => undefined), { refreshCronJobs })
+    renderSync(
+      vi.fn(async () => undefined),
+      { refreshCronJobs }
+    )
     refreshCronJobs.mockClear()
 
     // One app switch fires both legs; five of them must not mean ten passes.
@@ -958,7 +963,11 @@ describe('reconcileActiveTranscript', () => {
 
     await fixture.refresh()
 
-    expect(getLatestSessionMessages).toHaveBeenCalledWith(S, expect.objectContaining({ profile: 'omar' }), TAIL_CAPTURE_OPT)
+    expect(getLatestSessionMessages).toHaveBeenCalledWith(
+      S,
+      expect.objectContaining({ profile: 'omar' }),
+      TAIL_CAPTURE_OPT
+    )
     expect(getLatestSessionMessages).not.toHaveBeenCalledWith(S, 'default', expect.anything())
     expect(getLatestSessionMessages).not.toHaveBeenCalledWith(
       S,
@@ -1147,8 +1156,18 @@ describe('rehydrateLiveSessionStatuses', () => {
   // The snapshot still owns transitions for rows this window already holds state for.
   it.each([
     ['a busy row that went idle stops working', { busy: true }, 'stored-held', { busy: false, needsInput: false }],
-    ['a waiting row that went idle clears attention', { busy: true, needsInput: true }, 'stored-held', { busy: false, needsInput: false }],
-    ['a just-submitted turn stays busy before its first token', { awaitingResponse: true, busy: true }, 'stored-held', { busy: true }],
+    [
+      'a waiting row that went idle clears attention',
+      { busy: true, needsInput: true },
+      'stored-held',
+      { busy: false, needsInput: false }
+    ],
+    [
+      'a just-submitted turn stays busy before its first token',
+      { awaitingResponse: true, busy: true },
+      'stored-held',
+      { busy: true }
+    ],
     ['a moved row publishes its new stored id', {}, 'stored-moved', { storedSessionId: 'stored-moved' }]
   ])('%s', (_name, held, storedSessionId, expected) => {
     publishSessionState('runtime-held', { ...createClientSessionState('stored-held'), ...held })

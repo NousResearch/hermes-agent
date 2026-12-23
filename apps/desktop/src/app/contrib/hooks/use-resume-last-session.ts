@@ -4,16 +4,12 @@ import { useEffect } from 'react'
 
 import { useHermesConfigRecord } from '@/app/hooks/use-config-record'
 import { peekConfigReadOrigin } from '@/hermes'
-import { type ConnectionScopeDescriptor, connectionScopeSuffix } from '@/lib/connection-scoped'
-import { readKey, writeKey } from '@/lib/storage'
+import type { ConnectionScopeDescriptor } from '@/lib/connection-scoped'
 import { normalizeProfileKey } from '@/store/profile'
+import { savedResumeLastSession, writeResumeLastSession } from '@/store/resume-last-session'
 import { $connection } from '@/store/session'
 
-const KEY_PREFIX = 'hermes-desktop-resume-last-session-v1:'
-
-function storageKey(profile: string, connection?: ConnectionScopeDescriptor | null): string {
-  return `${KEY_PREFIX}${normalizeProfileKey(profile)}${connectionScopeSuffix(connection, false)}`
-}
+export { savedResumeLastSession }
 
 function originMatchesConnection(
   originConnectionId: string | undefined,
@@ -26,16 +22,6 @@ function originMatchesConnection(
   }
 
   return actual === '' || actual === LOCAL_CONNECTION_ID
-}
-
-/** What this agent's record last said, for a launch that has yet to reach it; `undefined` when it never has. */
-export function savedResumeLastSession(
-  profile: string,
-  connection?: ConnectionScopeDescriptor | null
-): boolean | undefined {
-  const saved = readKey(storageKey(profile, connection))
-
-  return saved === null ? undefined : saved === '1'
 }
 
 /**
@@ -53,16 +39,16 @@ export function useResumeLastSession(profile: string): boolean | undefined {
   const origin = dataUpdatedAt >= 0 || !isFetching ? peekConfigReadOrigin(data) : undefined
   const matchesTarget = Boolean(
     data &&
-      connection &&
-      origin?.profile &&
-      normalizeProfileKey(origin.profile) === targetProfile &&
-      originMatchesConnection(origin.connectionId, connection)
+    connection &&
+    origin?.profile &&
+    normalizeProfileKey(origin.profile) === targetProfile &&
+    originMatchesConnection(origin.connectionId, connection)
   )
   const resume = (data?.display as { resume_last_session?: unknown } | undefined)?.resume_last_session !== false
 
   useEffect(() => {
     if (matchesTarget && connection) {
-      writeKey(storageKey(targetProfile, connection), resume ? '1' : '0')
+      writeResumeLastSession(targetProfile, resume, connection)
     }
   }, [connection, matchesTarget, resume, targetProfile])
 

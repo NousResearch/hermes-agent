@@ -27,7 +27,8 @@ _COMMITTED = f"echo child > a.txt && {_GIT} commit -qam child"
 
 
 def _out(*args, cwd):
-    return subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True).stdout
+    return subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True,
+                          text=True, encoding="utf-8").stdout
 
 
 def _model(*commands):
@@ -76,7 +77,7 @@ def test_a_finished_child_continues_in_its_own_worktree_with_its_work_unchanged(
         seen[0], _own_tree(repo, sid), f"hermes-subagent/subagent-{sid}"), seen
     assert os.path.realpath(seen[2].rsplit("\n", 1)[1]) == _own_tree(repo, sid)
     assert ("second" in seen[2]) == (_DIRTY in work), seen
-    assert _out("rev-parse", "main", cwd=repo) == main and (repo / "a.txt").read_text() == "a"
+    assert _out("rev-parse", "main", cwd=repo) == main and (repo / "a.txt").read_text(encoding="utf-8-sig") == "a"
 
 
 @pytest.mark.parametrize("switch", ["switch -q main", "switch -q --detach main"])

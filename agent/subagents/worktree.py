@@ -148,7 +148,7 @@ def reattach_subagent_worktree(recorded: dict[str, Any]) -> dict[str, str]:
     def given_back() -> bool:
         """This run's tree was made again for a continue that was then refused before it started."""
         try:
-            return (marker := _restored_marker(path)) is not None and marker.read_text(encoding="utf-8") == last_run
+            return (marker := _restored_marker(path)) is not None and marker.read_text(encoding="utf-8-sig") == last_run
         except OSError:
             return False
 

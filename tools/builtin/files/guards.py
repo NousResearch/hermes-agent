@@ -603,7 +603,7 @@ def _stale_overwrite_blocker(
     task_id: str,
     *,
     current_version: file_state.Version | None | object = _UNSET,
-) -> str | None:
+) -> tuple[file_state.Refusal, str] | None:
     """Reason write_file must NOT replace the existing file, else ``None``.
 
     Callers pass *current_version* minted by the target backend (``UNKNOWN`` for
@@ -621,8 +621,7 @@ def _stale_overwrite_blocker(
     else:
         assert isinstance(current_version, str)
         resolved_version = file_state.Version(current_version)
-    verdict = file_state.get_ledger().decide(task_id, resolved, resolved_version, whole_file=True)
-    return verdict[1] if verdict is not None else None
+    return file_state.get_ledger().decide(task_id, resolved, resolved_version, whole_file=True)
 
 
 def _stale_write_refusal(filepath: str, reason: str, resolved: str | None = None) -> dict:

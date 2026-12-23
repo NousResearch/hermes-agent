@@ -320,14 +320,14 @@ def _file_version(resolved: str) -> tuple | None:
 
 def _note_read_coverage(
     task_data: dict,
-    resolved: str,
+    resolved: tuple[str, file_state.DraftOwner],
     version: tuple,
     start: int,
     end: int,
     total_lines,
     redacted: bool,
 ) -> tuple[bool, bool]:
-    """Merge page ``start..end`` into this task's coverage of *resolved* at *version*.
+    """Merge page ``start..end`` into this reader's coverage of the path at *version*.
 
     Returns ``(complete, redacted_any)``. Lock must be held.
     """

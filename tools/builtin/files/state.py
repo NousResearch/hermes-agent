@@ -11,10 +11,11 @@ the boundary while keeping recording semantics clean.
 
 from collections import defaultdict
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import Enum
 import hashlib
 import os
+import secrets
 import stat
 import threading
 import time
@@ -29,6 +30,19 @@ UNKNOWN = Version("")
 # Bounded so long sessions cannot accumulate unbounded state.
 _MAX_PATHS_PER_AGENT = 4096
 _MAX_GLOBAL_WRITERS = 4096
+_MAX_DRAFTS = 16
+_MAX_DRAFT_CHARS = 256_000
+
+
+DraftOwner = tuple[Path, str | None]
+
+
+@dataclass(slots=True)
+class _WriteDraft:
+    draft_id: str
+    version: Version
+    content: str = field(repr=False)
+    reviewed: bool = False
 
 
 class Refusal(Enum):
@@ -132,6 +146,7 @@ class FileLedger:
 
     def __init__(self) -> None:
         self._views: dict[tuple[str, str], dict[str, View]] = defaultdict(dict)
+        self._drafts: dict[tuple[str, str, str, DraftOwner], _WriteDraft] = {}
         self._writers: dict[tuple[str, str], tuple[str, int, float]] = {}
         self._seq = 0
         self._path_locks: dict[tuple[str, str], threading.Lock] = {}
@@ -180,6 +195,7 @@ class FileLedger:
         *,
         complete: bool,
         scope: str | None = None,
+        reader: DraftOwner | None = None,
     ) -> None:
         """Record that *task_id* read *path* at *version*.
 
@@ -188,6 +204,12 @@ class FileLedger:
         s = self._scope(scope)
         now = time.time()
         with self._state_lock:
+            # Only pages actually served to the draft owner count. Another session
+            # can share the task's view, but cannot review a draft on its behalf.
+            if complete and reader is not None:
+                draft = self._drafts.get((s, task_id, path, reader))
+                if draft is not None and draft.version == version:
+                    draft.reviewed = True
             existing = self._views.get((s, task_id), {}).get(path)
             kept_complete = bool(complete) or (
                 existing is not None
@@ -262,6 +284,36 @@ class FileLedger:
             return False
         view = self.view_of(task_id, path, scope=scope)
         return view is not None and view.complete and view.version == current_version
+
+    def retain_draft(self, task_id: str, path: str, owner: DraftOwner,
+                     version: Version, content: str) -> str | None:
+        """Keep at most one refused replacement per owner and path, bounded across the process."""
+        key = (self._scope(None), task_id, path, owner)
+        with self._state_lock:
+            self._drafts.pop(key, None)
+            if not version or len(content) > _MAX_DRAFT_CHARS:
+                return None
+            draft = _WriteDraft(secrets.token_hex(12), version, content)
+            self._drafts[key] = draft
+            _evict_oldest(self._drafts, _MAX_DRAFTS)
+            return draft.draft_id
+
+    def take_draft(self, task_id: str, path: str, owner: DraftOwner,
+                   version: Version | None, draft_id: str) -> str | None:
+        """Consume under the caller's path lock, only after a full read of the original version."""
+        scope = self._scope(None)
+        key = (scope, task_id, path, owner)
+        with self._state_lock:
+            draft = self._drafts.get(key)
+            if draft is None or draft.draft_id != draft_id:
+                return None
+            if draft.version != version:
+                del self._drafts[key]
+                return None
+            view = self._views.get((scope, task_id), {}).get(path)
+            if not draft.reviewed or view is None or not view.complete or view.version != version:
+                return None
+            return self._drafts.pop(key).content
 
     def known_sha256(
         self,
@@ -427,6 +479,9 @@ class FileLedger:
         """
         bound = _current_scope_key() if scope is None else scope
         with self._state_lock:
+            for key in list(self._drafts):
+                if key[1] == task_id and ((scope is None and not bound) or key[0] == bound):
+                    del self._drafts[key]
             if scope is not None or bound:
                 self._views.pop((bound, task_id), None)
                 for key in [k for k, (wt, _s, _t) in self._writers.items() if k[0] == bound and wt == task_id]:
@@ -441,6 +496,7 @@ class FileLedger:
         """Reset all state. Intended for tests only."""
         with self._state_lock:
             self._views.clear()
+            self._drafts.clear()
             self._writers.clear()
             self._seq = 0
         with self._meta_lock:

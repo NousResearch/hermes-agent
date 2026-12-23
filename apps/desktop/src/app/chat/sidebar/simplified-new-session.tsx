@@ -68,7 +68,7 @@ interface ChatDestination {
   hint?: string
 }
 
-function useChatDestinations(ranked: SimplifiedAgent[], owner: string | null, open: boolean) {
+export function useChatDestinations(ranked: SimplifiedAgent[], owner: string | null, open: boolean) {
   const { t } = useI18n()
   const roster = useStoreSelector($fleetRoster, value => (open ? value : null))
   const gateway = useStoreSelector($gatewayState, value => (open ? value : undefined))

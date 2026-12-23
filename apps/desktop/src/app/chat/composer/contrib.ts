@@ -9,6 +9,8 @@
  *                                                  whole composer (no chrome)
  *                             composer.leading   — inline after the "+" menu
  *                             composer.actions   — the tool lane, beside Send
+ *                             composer.newChat   — after `leading`, only while the chat is unsent
+ *                                                  (`data.render`, ComposerNewChatContribution)
  *
  * A control in `leading` or `actions` still takes the card's two-row layout while it is registered:
  * the field keeps a row of its own and `+`/the tool lane take the next one, so a plugin's icons
@@ -38,6 +40,7 @@ import type { ComposerAction } from '@/store/composer-actions'
 export const COMPOSER_AREAS = {
   top: 'composer.top',
   followUp: 'composer.followUp',
+  newChat: 'composer.newChat',
   bottom: 'composer.bottom',
   underside: 'composer.underside',
   leading: 'composer.leading',
@@ -102,6 +105,34 @@ export interface ComposerFollowUpProps {
 export interface ComposerFollowUpContribution {
   render: (props: ComposerFollowUpProps) => ReactNode
   safeQueue?: boolean
+}
+
+export interface ComposerNewChatAgent {
+  id: string
+  connectionId: null | string
+  profile: string
+  label: string
+  /** The name of the machine serving this agent. */
+  gateway: string
+  available: boolean
+  projects: readonly { id: string; name: string; color?: null | string; icon?: null | string }[]
+}
+
+/** Mounted only while its composer holds a chat with no messages. */
+export interface ComposerNewChatProps {
+  agents: readonly ComposerNewChatAgent[]
+  /** Where Send goes now; null while the roster does not list that agent. */
+  agentId: null | string
+  projectId: null | string
+  /** A tab is being recreated on another agent or project; `move` waits for it. */
+  pending: boolean
+  /** Re-home the unsent chat, draft and attachments included. No project files it under none. */
+  move: (agentId: string, projectId?: null | string) => void
+}
+
+/** `composer.newChat` data. */
+export interface ComposerNewChatContribution {
+  render: (props: ComposerNewChatProps) => ReactNode
 }
 
 export function safeQueueEnabled(): boolean {

@@ -3,6 +3,7 @@ import { type RefObject, useEffect, useRef, useState } from 'react'
 import { useContributions } from '@/contrib/react/use-contributions'
 
 import { COMPOSER_AREAS } from '../contrib'
+import { useNewChatControls } from '../new-chat-slot'
 import { composerPlainText } from '../rich-editor'
 
 /** A grown row only collapses when the text is comfortably narrower than the 1-row track: without
@@ -279,7 +280,8 @@ export function usePortalComposerExpanded(
 ): boolean {
   const leading = useContributions(COMPOSER_AREAS.leading)
   const contributed = useContributions(COMPOSER_AREAS.actions)
-  const hasPluginControl = leading.some(c => c.render != null) || contributed.some(c => c.render != null)
+  const newChat = useNewChatControls()
+  const hasPluginControl = [...leading, ...contributed].some(c => c.render != null) || newChat.length > 0
   const grown = usePortalComposerGrown(editorRef, attachmentCount, hasPluginControl)
 
   return hasPluginControl || grown

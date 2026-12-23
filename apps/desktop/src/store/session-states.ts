@@ -1309,34 +1309,22 @@ function persistTiles() {
 
 export function saveTiles(tiles: SessionTile[]) {
   const stored = tiles.map(toStoredTile)
-  const sessionTiles = stored.filter(tile => tile.workspaceMode !== 'bots')
-  const botTiles = stored.filter(tile => tile.workspaceMode === 'bots')
-
-  if (sessionTiles.length > 0) {
-    tilesByProfile[visibleTileScope] = sessionTiles
-  } else {
-    delete tilesByProfile[visibleTileScope]
-  }
-
-  if (botTiles.length > 0) {
-    tilesByProfile[BOTS_TILE_BUCKET] = botTiles
-  } else {
-    delete tilesByProfile[BOTS_TILE_BUCKET]
-  }
-
+  setTileBucket(visibleTileScope, stored.filter(tile => tile.workspaceMode !== 'bots'))
+  setTileBucket(BOTS_TILE_BUCKET, stored.filter(tile => tile.workspaceMode === 'bots'))
   persistTiles()
   $sessionTiles.set(tiles)
 }
 
-function saveTileBucket(bucket: string, tiles: SessionTile[]) {
-  const stored = tiles.map(toStoredTile)
-
+function setTileBucket(bucket: string, stored: StoredTile[]) {
   if (stored.length > 0) {
     tilesByProfile[bucket] = stored
   } else {
     delete tilesByProfile[bucket]
   }
+}
 
+function saveTileBucket(bucket: string, tiles: SessionTile[]) {
+  setTileBucket(bucket, tiles.map(toStoredTile))
   persistTiles()
 }
 
@@ -2480,6 +2468,16 @@ export function discardSessionTile(storedSessionId: string) {
   }
 
   saveTiles($sessionTiles.get().filter(t => t.storedSessionId !== storedSessionId))
+}
+
+/** `discardSessionTile` for the tab list on screen now, even after an agent switch swaps that list out. */
+export function captureTileDiscard(storedSessionId: string): () => void {
+  const scope = visibleTileScope
+
+  return () =>
+    scope === visibleTileScope
+      ? discardSessionTile(storedSessionId)
+      : saveTileBucket(scope, (tilesByProfile[scope] ?? []).filter(t => t.storedSessionId !== storedSessionId))
 }
 
 /**

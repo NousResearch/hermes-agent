@@ -9,6 +9,12 @@ export const STATUSBAR_AREAS = { left: 'statusBar.left', right: 'statusBar.right
  *  runs once per registration, not once per route. Page-owned controls that
  *  should exist only while a page is up go to `WORKSPACE_PAGE_HEADER_AREA`. */
 export const TITLEBAR_AREAS = { center: 'titleBar.center', left: 'titleBar.left', right: 'titleBar.right' } as const
+/** The `composer.newChat` contract: an unsent chat's agent and project, and the way to change them. */
+export type {
+  ComposerNewChatAgent,
+  ComposerNewChatContribution,
+  ComposerNewChatProps
+} from '@/app/chat/composer/contrib'
 /** Which session a composer belongs to, read from inside a `composer.top` contribution: the
  *  main composer and every tile's answer for their own session, so a banner can tell whose
  *  chat it sits above. */

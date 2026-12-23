@@ -47,7 +47,6 @@ import {
   $gatewaySwapTarget,
   $newChatProfile,
   $profiles,
-  type AgentProfileRoute,
   ensureGatewayAgent,
   ensureGatewayProfile,
   invalidateNewChatIntent,
@@ -113,7 +112,6 @@ import {
   patchSessionTile,
   publishSessionState,
   releaseSessionOwnerHold,
-  type SessionTileWorkspaceScope,
   type TileDock
 } from '@/store/session-states'
 import { broadcastSessionsChanged } from '@/store/session-sync'
@@ -140,7 +138,7 @@ import { markSessionCreatedThisRun, sessionCreatedThisRun } from './created-this
 import { clearNotificationsForDeletion, sessionDeletionPolicy } from './deletion-owner'
 import { captureDisplayHydration } from './display-hydration'
 import { paintFallbackRecovery, recoverFallbackInFlightTurn, shouldPaintSnapshot } from './fallback-journal-recovery'
-import { type FreshSessionDraftOptions, revealWorkspaceOnFreshDraft } from './fresh-draft-options'
+import { type FreshSessionDraftOptions, type NewSessionTileOptions, revealWorkspaceOnFreshDraft } from './fresh-draft-options'
 import { applyFreshDraftWorkspace } from './fresh-draft-workspace'
 import { applyNewSessionTitle } from './new-session-title'
 import type { BranchLoadedSessionOptions, BranchTarget, SessionActionsOptions } from './options'
@@ -839,17 +837,7 @@ export function useSessionActions({
   const openNewSessionTile = useCallback(
     async (
       dir: TileDock = 'right',
-      options?: {
-        anchor?: string
-        before?: null | string
-        cwd?: null | string
-        /** Bind the create to the armed project New chat (`$pendingPortalProjectForNewChat`). */
-        claimPendingProject?: boolean
-        listed?: boolean
-        profile?: string
-        route?: AgentProfileRoute | null
-        workspaceScope?: SessionTileWorkspaceScope
-      }
+      options?: NewSessionTileOptions
     ) => {
       const listed = options?.listed ?? true
 
@@ -1016,6 +1004,7 @@ export function useSessionActions({
         }
 
         settlePendingProjectAfterCreate(pendingProject, stored)
+        options?.onCreated?.(stored)
 
         // A tile lives in its OWN worktree, so it must not run the full
         // foreground composer publish. A CENTER tile is the focused surface,

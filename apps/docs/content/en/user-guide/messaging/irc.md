@@ -12,6 +12,7 @@ IRC is plain text: there is no voice, image, file, thread, reaction, typing, or 
 - A channel to join (e.g. `#hermes`) — comma-separate to join several
 - A nickname for the bot (default: `hermes-bot`)
 - Optional: a registered nick + NickServ password if your network requires identification
+- Optional: an account for SASL PLAIN login, which networks that require SASL need before registration
 
 ## Configure Hermes
 
@@ -32,6 +33,8 @@ gateway:
         use_tls: true
         server_password: ""       # optional server password
         nickserv_password: ""     # optional NickServ identification
+        sasl_username: ""         # optional SASL account, defaults to the nickname
+        sasl_password: ""         # optional SASL PLAIN login before registration
         allowed_users: []         # empty = allow all, or list of nicks
         max_message_length: 450   # IRC line limit (safe default)
 ```
@@ -47,6 +50,8 @@ gateway:
 | `IRC_USE_TLS` | — | Use TLS (`true`/`false`; default `true` on port 6697) |
 | `IRC_SERVER_PASSWORD` | — | Server password for the `PASS` command |
 | `IRC_NICKSERV_PASSWORD` | — | NickServ password for automatic IDENTIFY on connect |
+| `IRC_SASL_USERNAME` | — | Account for SASL PLAIN login (default: the nickname) |
+| `IRC_SASL_PASSWORD` | — | Password for SASL PLAIN login on connect |
 | `IRC_ALLOWED_USERS` | — | Comma-separated nicks allowed to talk to the bot |
 | `IRC_ALLOW_ALL_USERS` | — | Allow anyone in the channel to talk to the bot (dev only) |
 | `IRC_HOME_CHANNEL` | — | Channel for cron / notification delivery (defaults to `IRC_CHANNEL`) |
@@ -56,6 +61,8 @@ gateway:
 By default, only nicks listed in `allowed_users` (or `IRC_ALLOWED_USERS`) may talk to the bot. Leave the list empty **and** set `IRC_ALLOW_ALL_USERS=true` to let anyone in the channel chat with Hermes — useful for testing, but not recommended on public networks since IRC nicks are not authenticated unless the network enforces NickServ.
 
 If your network registers nicks, set `IRC_NICKSERV_PASSWORD` (or `nickserv_password`) so the bot identifies to NickServ on connect and keeps its registered nick.
+
+If your network requires SASL, as Libera.Chat does for some address ranges and ergo does with `require-sasl`, set `IRC_SASL_PASSWORD` (or `sasl_password`) instead. The bot then logs in before registration completes, which NickServ IDENTIFY cannot do. `IRC_SASL_USERNAME` defaults to the nickname, and the `-cron` connection used for out-of-process delivery logs in to the same account.
 
 ## Channels vs. DMs
 

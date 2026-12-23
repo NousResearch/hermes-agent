@@ -1,6 +1,7 @@
 """Tests for the IRC platform adapter plugin."""
 
 import asyncio
+import base64
 import pytest
 from unittest.mock import AsyncMock
 
@@ -13,6 +14,7 @@ _irc_mod = load_plugin_adapter("irc")
 
 _parse_irc_message = _irc_mod._parse_irc_message
 _extract_nick = _irc_mod._extract_nick
+_sasl_step = _irc_mod._sasl_step
 IRCAdapter = _irc_mod.IRCAdapter
 check_requirements = _irc_mod.check_requirements
 validate_config = _irc_mod.validate_config
@@ -380,6 +382,100 @@ class TestIRCStandaloneSend:
 
         assert "error" in result
         assert "registration" in result["error"].lower() or "timeout" in result["error"].lower()
+
+
+    @pytest.mark.asyncio
+    async def test_standalone_send_logs_in_with_sasl_before_registration(self, monkeypatch):
+        from gateway.config import PlatformConfig
+
+        monkeypatch.setenv("IRC_SERVER", "irc.test.net")
+        monkeypatch.setenv("IRC_CHANNEL", "#cron")
+        monkeypatch.setenv("IRC_NICKNAME", "hermesbot")
+        monkeypatch.setenv("IRC_USE_TLS", "false")
+        monkeypatch.delenv("IRC_SASL_USERNAME", raising=False)
+        monkeypatch.setenv("IRC_SASL_PASSWORD", "sekrit")
+        conn = _FakeIRCConnection([
+            b":server CAP * ACK :sasl",
+            b"AUTHENTICATE +",
+            b":server 903 * :SASL authentication successful",
+            b":server 001 hermesbot-cron :Welcome",
+        ])
+
+        async def _fake_open(host, port, **kwargs):
+            return conn, conn
+
+        monkeypatch.setattr(_irc_mod.asyncio, "open_connection", _fake_open)
+        result = await _standalone_send(PlatformConfig(enabled=True, extra={}), "#cron", "hi")
+
+        assert result["success"] is True
+        sent = b"".join(conn.writes).decode("utf-8").splitlines()
+        # the account defaults to the configured nickname, not the -cron nick
+        token = base64.b64encode(b"hermesbot\0hermesbot\0sekrit").decode()
+        assert sent.index("CAP REQ :sasl") < sent.index("NICK hermesbot-cron")
+        assert sent.index("AUTHENTICATE PLAIN") < sent.index(f"AUTHENTICATE {token}") < sent.index("CAP END")
+        assert "PRIVMSG #cron :hi" in sent
+
+
+    @pytest.mark.asyncio
+    async def test_standalone_send_returns_error_on_sasl_failure(self, monkeypatch):
+        from gateway.config import PlatformConfig
+
+        monkeypatch.setenv("IRC_SERVER", "irc.test.net")
+        monkeypatch.setenv("IRC_CHANNEL", "#cron")
+        monkeypatch.setenv("IRC_NICKNAME", "hermesbot")
+        monkeypatch.setenv("IRC_USE_TLS", "false")
+        monkeypatch.setenv("IRC_SASL_PASSWORD", "wrong")
+        conn = _FakeIRCConnection([
+            b":server CAP * ACK :sasl",
+            b"AUTHENTICATE +",
+            b":server 904 * :SASL authentication failed",
+        ])
+
+        async def _fake_open(host, port, **kwargs):
+            return conn, conn
+
+        monkeypatch.setattr(_irc_mod.asyncio, "open_connection", _fake_open)
+        result = await _standalone_send(PlatformConfig(enabled=True, extra={}), "#cron", "hi")
+
+        assert "SASL" in result["error"] and "904" in result["error"]
+        assert not any(w.startswith(b"PRIVMSG") for w in conn.writes)
+
+
+class TestIRCSasl:
+
+    def test_sasl_step_plain_exchange(self):
+        assert _sasl_step("CAP", ["*", "ACK", "sasl"], "bot", "pw") == ["AUTHENTICATE PLAIN"]
+        assert _sasl_step("CAP", ["*", "NAK", "sasl"], "bot", "pw") == ["CAP END"]
+        assert _sasl_step("AUTHENTICATE", ["+"], "bot", "pw") == [
+            "AUTHENTICATE " + base64.b64encode(b"bot\0bot\0pw").decode()]
+        assert _sasl_step("903", ["*", "ok"], "bot", "pw") == ["CAP END"]
+        assert _sasl_step("904", ["*", "failed"], "bot", "pw") == ["CAP END"]
+        assert _sasl_step("PRIVMSG", ["#x", "hi"], "bot", "pw") is None
+
+    def test_sasl_step_splits_long_token(self):
+        lines = _sasl_step("AUTHENTICATE", ["+"], "bot", "p" * 400)
+        assert all(len(line) <= len("AUTHENTICATE ") + 400 for line in lines)
+        assert "".join(line.split(" ", 1)[1] for line in lines if line != "AUTHENTICATE +") == \
+            base64.b64encode(b"bot\0bot\0" + b"p" * 400).decode()
+
+    @pytest.mark.asyncio
+    async def test_adapter_answers_sasl_exchange(self, monkeypatch):
+        from gateway.config import PlatformConfig
+
+        for key in ("IRC_SERVER", "IRC_NICKNAME", "IRC_CHANNEL", "IRC_SASL_USERNAME", "IRC_SASL_PASSWORD"):
+            monkeypatch.delenv(key, raising=False)
+        adapter = IRCAdapter(PlatformConfig(enabled=True, extra={
+            "server": "irc.example", "nickname": "hermes", "channel": "#x",
+            "sasl_username": "acct", "sasl_password": "pw"}))
+        conn = _FakeIRCConnection([])
+        adapter._writer = conn
+        for line in (":server CAP * ACK :sasl", "AUTHENTICATE +",
+                     ":server 903 hermes :SASL authentication successful"):
+            await adapter._handle_line(line)
+
+        token = base64.b64encode(b"acct\0acct\0pw").decode()
+        assert b"".join(conn.writes).decode().splitlines() == [
+            "AUTHENTICATE PLAIN", f"AUTHENTICATE {token}", "CAP END"]
 
 
 # ---------------------------------------------------------------------------

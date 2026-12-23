@@ -245,3 +245,58 @@ async def test_close_pending_across_a_restart_still_decides(tmp_path, monkeypatc
         assert session_row(restarted.persistence, target)['end_reason'] == reason, 'the close settled after it'
     finally:
         close_stores_under(restarted.persistence.scope.profile_dir)
+
+
+@pytest.mark.asyncio
+async def test_one_locked_write_does_not_lose_a_finished_card(tmp_path, monkeypatch):
+    """The wake reopens the exited chat under the claim's storage retry: a transient lock delays its one turn."""
+    import sqlite3
+    from gateway import session_local_recovery
+    from gateway.session_viewer_close import close_viewer_session
+    runner, authority, ref, _actor = await _local(tmp_path, monkeypatch)
+    try:
+        live, target = authority.sessions[ref.session_id], _target(runner, authority, ref)
+        await close_viewer_session(authority, ref.session_id, 'cli_close')
+        reopen, calls = session_local_recovery.reopen_local_session, []
+
+        def locked_once(*args):
+            calls.append(args)
+            if len(calls) == 1:
+                raise sqlite3.OperationalError('database is locked')
+            return reopen(*args)
+        monkeypatch.setattr(session_local_recovery, 'reopen_local_session', locked_once)
+        seen = _turns(runner, authority, target, 'locked')
+        await _wake(runner, ref, live, target, 'kanban', 'locked')
+        await authority._drain(ref)
+        assert len(seen) == 1 and len(calls) == 2
+        assert [r['outcome'] for r in _admissions(authority, ref)] == ['completed']
+        assert session_row(authority.persistence, target)['ended_at'] is None
+    finally:
+        close_stores_under(authority.persistence.scope.profile_dir)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('viewed', [False, True])
+async def test_card_for_a_finished_cron_run_leaves_it_finished(tmp_path, monkeypatch, viewed):
+    """A scheduled job's session refuses the wake as read-only. Reopening the row first made the finished
+    run look like it was still running, and its Inbox item no longer continuable."""
+    import json
+    from dataclasses import replace
+    from gateway.session_local import create_local_session
+    runner, authority, ref, actor = await _local(tmp_path, monkeypatch)
+    try:
+        fire = {'cron_job': {'id': 'job-1'}, 'extra_prompt': None, 'request_id': 'cron:job-1:fire-1'}
+        chat = runner._adapter_for_source(authority.sessions[ref.session_id].source).policies[ref.session_id]
+        ref = create_local_session(authority, actor, dict(request_id=fire['request_id'], source='cli', toolsets=[]),
+                                   trusted_policy=replace(chat, source='cron', platform='cron', request_json=json.dumps(fire)))
+        live, target = authority.sessions[ref.session_id], _target(runner, authority, ref)
+        authority.persistence.sessions.end(target, 'cron_complete')
+        if viewed:
+            live.subscribers['watching'] = actor
+        await _wake(runner, ref, live, target, 'kanban', 'cron_card')
+        await authority._drain(ref)
+        row = session_row(authority.persistence, target)
+        assert (bool(row['ended_at']), row['end_reason']) == (True, 'cron_complete')
+        assert [r['outcome'] for r in _admissions(authority, ref)] == ['failed'], 'still refused as read-only'
+    finally:
+        close_stores_under(authority.persistence.scope.profile_dir)

@@ -59,10 +59,18 @@ def _noted_descriptor(row):
     return native if native is not None and _producer(native['identity']) in _NATIVE_NOTED else None
 
 
-def noted_completion(row):
-    """*row* is a local completion admission (or a plugin card): a note when it runs with no viewer
-    attached (unless it wakes its parent, which ``note_if_unviewed`` decides when it runs)."""
-    return _noted_descriptor(row) is not None
+def reopens_at_claim(authority, ref, row):
+    """Whether *row*'s claim reopens the finalized conversation it lands in, under the claim's storage retry.
+    A note leaves it closed, and most completions decide note or turn only when they run
+    (``note_if_unviewed``). A Kanban wake is a turn unless the user archived the chat, so it reopens here:
+    after the claim, one locked write would end the card's only wake as failed."""
+    descriptor = _noted_descriptor(row)
+    if descriptor is None:
+        return True
+    if _producer(descriptor['identity']) not in _RESUMING_PRODUCERS:
+        return False
+    live = authority.sessions.get(ref.session_id)
+    return bool(live is not None and live.subscribers) or not _archived_by_user(_session_row(authority, ref.session_id))
 
 
 def _closed_by_user(authority, session_id):
@@ -142,8 +150,13 @@ async def note_if_unviewed(authority, ref, row):
     from gateway.session_runtime_workers import tracked_write
     if (live is None or (live.subscribers and _producer(descriptor['identity']) not in _ALWAYS_NOTED)
             or _wakes_unviewed_parent(authority, ref.session_id, live, descriptor)):
-        # The claim left a closed row closed for a note; the turn reopens it as any first turn does.
-        await reopen_for_turn(authority, ref)
+        # The claim left a closed row closed for a note; the turn reopens it as any first turn does, except
+        # a Kanban wake's row its claim already reopened, and a finished cron run about to refuse this input.
+        from gateway.session_cron import refuses_input
+        kanban = _producer(descriptor['identity']) in _RESUMING_PRODUCERS
+        stored = _session_row(authority, ref.session_id) if kanban else None
+        if (stored is None or stored.end_reason is not None) and not refuses_input(authority, ref, row):
+            await reopen_for_turn(authority, ref)
         return None
     from gateway.session_persistence import authority_persistence
     from gateway.session_viewer_close import _physical_target

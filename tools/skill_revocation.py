@@ -215,10 +215,10 @@ def refresh_in_background(home: Optional[Path] = None, skill_md: Optional[Path] 
 def _url_repos(url: str) -> set[str]:
     try:
         parts = urlsplit(url)
-        host = (parts.hostname or "").rstrip(".").removeprefix("www.")
+        host = (parts.hostname or "").lower().rstrip(".").removeprefix("www.")
     except ValueError:
         return set()
-    path = [part for part in posixpath.normpath(unquote(parts.path)).split("/") if part]
+    path = [part for part in posixpath.normpath(unquote(parts.path).lower()).split("/") if part]
     if host.endswith(".github.io"):  # a project site, or the account's own <owner>.github.io repository
         return {f"{host.removesuffix('.github.io')}/{name}" for name in (host, *path[:1])}
     if host not in _REPO_HOSTS:

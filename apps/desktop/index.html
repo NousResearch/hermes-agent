@@ -68,8 +68,25 @@
       // first render replaces them. The main window only: it alone opens without parameters.
       try {
         const saved = JSON.parse(localStorage.getItem('hermes-boot-frame'))
-        const scheme = document.documentElement.style.colorScheme || localStorage.getItem('hermes-boot-color-scheme') || ''
-        if (saved && !location.search && saved.width === innerWidth && saved.height === innerHeight && (!saved.scheme || saved.scheme === scheme)) {
+        const active = localStorage.getItem('hermes-desktop-active-profile-v1') || 'default'
+        let mode = null
+        try {
+          mode = JSON.parse(localStorage.getItem('hermes-desktop-profile-modes-v1') || '{}')[active]
+        } catch {}
+        mode = mode || localStorage.getItem('hermes-desktop-mode-v1')
+        const system = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'
+        const scheme =
+          mode === 'light' || mode === 'dark'
+            ? document.documentElement.style.colorScheme || localStorage.getItem('hermes-boot-color-scheme') || mode
+            : system
+        if (
+          saved &&
+          !location.search &&
+          saved.width === innerWidth &&
+          saved.height === innerHeight &&
+          (saved.scheme === 'dark' || saved.scheme === 'light') &&
+          saved.scheme === scheme
+        ) {
           const frame = document.createElement('div')
           frame.id = 'boot-frame'
           for (const pane of saved.panes) {

@@ -24,7 +24,10 @@ function paneStyles(pane: HTMLElement): string[] {
 /** Keep the window's panes for the next launch. */
 export function saveBootFrame(): void {
   const panes = [...document.querySelectorAll<HTMLElement>(PANES)].filter(pane => pane.offsetWidth && pane.offsetHeight)
-  const scheme = document.documentElement.style.colorScheme || readKey('hermes-boot-color-scheme') || ''
+  const scheme =
+    document.documentElement.style.colorScheme ||
+    readKey('hermes-boot-color-scheme') ||
+    (window.matchMedia?.('(prefers-color-scheme: dark)').matches ? 'dark' : 'light')
 
   writeKey(
     BOOT_FRAME_KEY,

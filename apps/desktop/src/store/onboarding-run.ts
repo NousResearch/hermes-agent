@@ -146,7 +146,7 @@ export async function startOnboarding(
   if ($setupGuideOnboarding.get()) {
     return false
   }
-  rememberOnboardingDue(true)
+  rememberOnboardingDue(true, activeGatewayConnectionId())
   // A rerun withdraws the old run's card; its skipped_all must not match this window's session.
   $onboardingSession.set(null)
   $onboardingPhase.set('shown')
@@ -304,7 +304,7 @@ async function readAndStart(
     }
 
     const state = await request<OnboardingRunStateResult>('onboarding.state', params, NO_DEADLINE)
-    rememberOnboardingDue(state.run)
+    rememberOnboardingDue(state.run, activeGatewayConnectionId())
     disarm()
 
     if (!released && currentMode === modeGeneration && !$setupGuideOnboarding.get() && state.run && state.eligible) {

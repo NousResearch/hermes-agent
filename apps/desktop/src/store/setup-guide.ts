@@ -56,7 +56,7 @@ computed(
 ).subscribe(active => setOnboardingSurfaceActive('setup-guide', active))
 
 function show(state: OnboardingRunStateResult, request: OnboardingRequest, scope: OnboardingScope): void {
-  rememberOnboardingDue(true)
+  rememberOnboardingDue(true, scope.connectionId)
   $guideRecovery.set(null)
   $guideOfferDismissed.set(false)
   const previousScope = $guideScope.get()
@@ -315,7 +315,7 @@ async function readAndStart(request: OnboardingRequest, scope = captureOnboardin
       0
     )
 
-    rememberOnboardingDue(state.run)
+    rememberOnboardingDue(state.run, scope.connectionId)
 
     if (released || current !== generation || !$setupGuideOnboarding.get()) {
       return

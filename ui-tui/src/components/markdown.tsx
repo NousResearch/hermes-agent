@@ -238,7 +238,8 @@ type CellLine = { text: string; urls: (string | undefined)[] }
 const tableCell = (raw: string): CellLine[] => {
   const targets: string[] = []
 
-  // `ESC label ESC` marks a link while the rest of the markup is stripped; no ESC can come from the reply.
+  // `ESC <index>;label ESC` marks a link while the rest of the markup is stripped; no ESC can come from the reply.
+  // The index travels along because stripping may drop a whole marked link.
   const marked = raw
     .replaceAll('\x1b', '')
     .replace(CODE_OR_BREAK_RE, (span, ticks?: string) => (ticks ? span : CELL_BREAK))
@@ -249,7 +250,7 @@ const tableCell = (raw: string): CellLine[] => {
 
       targets.push(sanitizeTerminalText(normalizeExternalUrl(href ?? auto ?? bare)))
 
-      return `\x1b${authoredLabel(label) ?? urlAsText(targets.at(-1)!)}\x1b`
+      return `\x1b${targets.length - 1};${authoredLabel(label) ?? urlAsText(targets.at(-1)!)}\x1b`
     })
 
   const lines: CellLine[] = [{ text: '', urls: [] }]
@@ -257,9 +258,10 @@ const tableCell = (raw: string): CellLine[] => {
   stripInlineMarkup(marked)
     .split('\x1b')
     .forEach((part, i) => {
-      const url = i % 2 ? targets[(i - 1) / 2] : undefined
+      const [, index, label] = (i % 2 && /^(\d+);([^]*)$/.exec(part)) || []
+      const url = index ? targets[Number(index)] : undefined
 
-      part.split(CELL_BREAK).forEach((text, li) => {
+      ;(label ?? part).split(CELL_BREAK).forEach((text, li) => {
         if (li) {
           lines.push({ text: '', urls: [] })
         }

@@ -18,7 +18,12 @@ import { composerFocusBlockedBySurface } from '@/lib/keybinds/composer-focus-key
 
 import { clipboardFileDrops } from '../hooks/use-composer-actions'
 
-import { requestComposerAttachImages, requestComposerFilePaste, requestComposerFocus, requestComposerInsert } from './focus'
+import {
+  requestComposerAttachImages,
+  requestComposerFilePaste,
+  requestComposerFocus,
+  requestComposerInsert
+} from './focus'
 import { pathifyRefs } from './path-refs'
 import { extractClipboardImageBlobs } from './text-utils'
 import { linkifyUrls } from './url-refs'

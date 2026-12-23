@@ -5,9 +5,11 @@ subdir: integrations/hermes
 version: "0.9.1"
 description: >-
   Local Markdown memory provider with multilingual lexical recall and profile-local
-  durable notes. Writes are limited to primary agent contexts: create-only notes plus
-  preview-by-default archive and restore, which never delete files. Uses
-  published birkin-mnemosyne 0.9.1 with compatible updates below 1.0;
+  durable notes. Writes are limited to primary agent contexts: create by default, append
+  and version-checked replace on request, plus preview-by-default archive and restore,
+  which never delete files. A replace does not notice an edit made by hand
+  (birkin-mnemosyne issue #117). One tool adds routes to the memory INDEX and switches
+  it on. Pins the published birkin-mnemosyne 0.9.1;
   no API key, network service or telemetry.
   Session handoff capture is opt-in. Native Hermes memory files remain separate.
 maintainer: ashmoonori-afk

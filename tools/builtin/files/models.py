@@ -565,6 +565,60 @@ def directory_listing(path: str, *, structured: bool, max_chars: int | None = No
     return result
 
 
+def skip_dense_prefix(chunk: bytes, remaining: int) -> int:
+    """Return the line count only when this entire chunk precedes the requested page."""
+    if remaining <= 0 or chunk.count(b"\n", 0, 4096) < 8:
+        return 0
+    count = chunk.count(b"\n")
+    return count if count < remaining else 0
+
+
+def page_chunks(fh, size: int, tail: int | None, sample: bytes):
+    """Yield (prefix, bytes); never cross the tail start or read past the captured tail size."""
+    if tail is not None and len(sample) < min(size, 1000):
+        raise EOFError("size changed during sampling")
+    prefix = tail_start_byte(fh, size, tail) if tail is not None else 0
+    fh.seek(0)
+    while tail is None or size > 0:
+        want = 1 << 20 if tail is None else min(1 << 20, prefix or size)
+        chunk = fh.read(want)
+        if not chunk:
+            if tail is not None:
+                raise EOFError("file truncated during tail read")
+            break
+        if tail is not None and sample:
+            if not chunk.startswith(sample[:len(chunk)]):
+                raise EOFError("file prefix replaced during tail read")
+            sample = sample[len(chunk):]
+        yield bool(prefix), chunk
+        size -= len(chunk)
+        if prefix:
+            prefix -= len(chunk)
+            if not prefix and not chunk.endswith(b"\n"):
+                raise EOFError("tail boundary moved during read")
+
+
+def tail_start_byte(fh, size: int, lines: int) -> int:
+    """Byte where the last ``lines`` lines of the first ``size`` bytes of ``fh`` begin, scanning backwards."""
+    pos, left = size, lines
+    while pos:
+        step = min(1 << 20, pos)
+        pos -= step
+        fh.seek(pos)
+        block = fh.read(step)
+        end = len(block)
+        if pos + step == size and block.endswith(b"\n"):
+            end -= 1  # terminates the last line, does not precede it
+        found = block.count(b"\n", 0, end)
+        if found < left:
+            left -= found
+            continue
+        for _ in range(left):
+            end = block.rfind(b"\n", 0, end)
+        return pos + end + 1
+    return 0
+
+
 def tail_offset(file_ops, path: str, lines: int | None, offset: int) -> int:
     """Start line for a read: ``offset``, or for a tail read the first of the file's last ``lines``
     (one count probe; a failed probe gives line 1 and the read reports the failure as usual)."""

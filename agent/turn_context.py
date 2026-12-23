@@ -859,6 +859,7 @@ def _stage_turn_user_message(
     persist_user_timestamp: Optional[float], persist_user_platform_id: Optional[str],
     persist_user_display_kind: Optional[str],
     persist_user_display_metadata: Optional[dict[str, Any]],
+    persist_user_message_uid: Optional[str] = None,
 ) -> tuple[dict[str, Any], Any]:
     """Build this turn's user dict, reusing CLI-staged input only when its clean text
     matches this turn (a stale handoff must not replace later input; voice turns
@@ -881,6 +882,11 @@ def _stage_turn_user_message(
             agent._pending_cli_user_message = None
     # pre_llm_call and turn-start compress() see this dict before the first flush writes its row; the
     # flush writes the dict's uid, so mint it now (a staged dict keeps the uid it already carries).
+    # A background notice turn names its wire turn id instead: the persisted row and the
+    # ``message.start`` Desktop replays share one identity, so a hydrate-then-replay paints one card.
+    if (isinstance(persist_user_message_uid, str) and persist_user_message_uid
+            and message_uid_or_none(user_msg) is None):
+        user_msg["message_uid"] = persist_user_message_uid
     agent._issued_turn_user_uid = (
         (agent.session_id, stamp_message_uid(user_msg)) if message_uid_or_none(user_msg) is None else None)
     # This turn's identity: every current-turn lookup (re-anchor, export, persist override) selects by it.
@@ -1509,7 +1515,8 @@ def build_turn_context(
     conversation_history: Optional[list[dict[str, Any]]], task_id: Optional[str], stream_callback,
     persist_user_message: Optional[Any], persist_user_timestamp: Optional[float]=None,
     persist_user_platform_id: Optional[str]=None, *, persist_user_display_kind: Optional[str]=None,
-    persist_user_display_metadata: Optional[dict[str, Any]]=None, turn_author: Optional[dict[str, Any]]=None,
+    persist_user_display_metadata: Optional[dict[str, Any]]=None,
+    persist_user_message_uid: Optional[str]=None, turn_author: Optional[dict[str, Any]]=None,
     restore_or_build_system_prompt,
     install_safe_stdio, sanitize_surrogates, summarize_user_message_for_log, set_session_context,
     set_current_write_origin, ra,
@@ -1605,6 +1612,7 @@ def build_turn_context(
     user_msg, pending_cli_message = _stage_turn_user_message(
         agent, user_message, persist_user_message, persist_user_timestamp,
         persist_user_platform_id, persist_user_display_kind, persist_user_display_metadata,
+        persist_user_message_uid,
     )
     _hydrate_from_history(agent, conversation_history)
     # Every estimator this turn prices images at the cost learned from this model's real usage.

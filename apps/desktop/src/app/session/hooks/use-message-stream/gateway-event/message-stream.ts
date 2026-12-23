@@ -168,11 +168,17 @@ function startMessages(messages: ChatMessage[], { payload, occurredAt }: Gateway
     const card = notice[0]
 
     // A card's id is its turn's identity (`history-synthetic-system-uid-<turn_id>`),
-    // so a replayed message.start for the same turn must not append a second card
-    // — even when a streaming reply now follows the card. Matching on content
-    // instead would also drop a different turn's card when two delegations share
-    // a goal and summary, hiding its completion.
-    if (card && messages.some(message => message.id === card.id)) {
+    // so a replay of the same turn must not append a second card. A card hydrated
+    // from stored history carries `row-<id>` as its renderer id instead, so match
+    // the durable `message_uid` (`turn_id`) too. Matching on words would also drop
+    // a different turn's card when two delegations share a goal and summary,
+    // hiding its content.
+    if (
+      card &&
+      messages.some(
+        message => message.id === card.id || (Boolean(card.messageUid) && message.messageUid === card.messageUid)
+      )
+    ) {
       return messages
     }
 

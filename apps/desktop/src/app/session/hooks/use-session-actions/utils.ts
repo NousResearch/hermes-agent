@@ -98,7 +98,7 @@ import {
   receiptRetiresReply,
   transcriptRowIds
 } from './pending-turn-identity'
-import { isRepresentedByStoredBackgroundCard, withoutStoredPluginCards } from './plugin-card-overlay'
+import { claimedRowIds, isRepresentedByStoredBackgroundCard, withoutStoredPluginCards } from './plugin-card-overlay'
 import { reconcileOwnerApprovalMode } from './runtime-owner'
 import { publishSessionUsage } from './session-usage'
 export {
@@ -1403,7 +1403,7 @@ export function overlayConcurrentMessageChanges(
   }
 
   const committedNewRow = (message: ChatMessage) => !baselineById.has(message.id) && !isLiveTailRow(message)
-  const claimedBackgroundCards = new Set<string>()
+  const claimedBackgroundRows = claimedRowIds(currentMessages)
 
   const representedOnPage = (current: ChatMessage): boolean =>
     // The page can still carry the row's older streaming copy by id when it
@@ -1416,7 +1416,7 @@ export function overlayConcurrentMessageChanges(
     // The receipt bound a prompt or background card while REST was in flight,
     // or REST committed the stored background card before message.complete bound rowId.
     (isTurnPrompt(current) && representedByStoredRow(current)) ||
-    isRepresentedByStoredBackgroundCard(overlaid, committedNewRow, current, claimedBackgroundCards)
+    isRepresentedByStoredBackgroundCard(overlaid, committedNewRow, current, claimedBackgroundRows)
   for (const current of withoutStoredPluginCards(nextMessages, currentMessages)) {
     const baseline = baselineById.get(current.id)
     const changedSinceBaseline = !baseline || !chatMessagesEquivalent(baseline, current)

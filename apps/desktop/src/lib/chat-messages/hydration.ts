@@ -499,6 +499,16 @@ function voiceAsideField(message: SessionMessage): Pick<ChatMessage, 'voiceAside
     : {}
 }
 
+function messageUidField(message: SessionMessage): Pick<ChatMessage, 'messageUid'> {
+  const uid = message.message_uid
+
+  if (typeof uid === 'string' && uid) {
+    return { messageUid: uid }
+  }
+
+  return {}
+}
+
 function messageInterrupted(metadata: SessionMessage['display_metadata']): boolean {
   return parseDisplayMetadata(metadata)?.interrupted === true
 }
@@ -1013,6 +1023,7 @@ export function toChatMessages(messages: SessionMessage[]): ChatMessage[] {
       ...pluginCardField(message),
       timestamp: earliestTimestamp(message.timestamp, ...parts.map(part => part.timestamp)),
       ...(rowId !== undefined ? { rowId } : {}),
+      ...messageUidField(message),
       ...promptSubmission(message),
       ...replyToField(message),
       ...voiceAsideField(message),

@@ -241,6 +241,64 @@ it('renders a card for each distinct delegation that shares a goal and summary',
   expect(cards().map(message => message.rowId)).toEqual([1, undefined])
 })
 
+it('keeps one card when a hydrating refresh and a replayed message.start share a turn identity', async () => {
+  const h = renderMessageStream(SID)
+  const storedRows: SessionMessage[] = [
+    { id: 40, role: 'user', content: 'Start build', timestamp: 40 },
+    { id: 41, role: 'assistant', content: 'Running.', timestamp: 41 },
+    {
+      id: 42,
+      role: 'user',
+      content: '[IMPORTANT: checks finished]',
+      display_kind: 'process_complete',
+      display_metadata: { display_text: 'Checks finished' },
+      message_uid: 'wake-mid',
+      timestamp: 42
+    }
+  ]
+
+  // REST hydration gives the stored card `row-42`; the live stream is reset.
+  h.states.set(SID, { ...h.state(), messages: toChatMessages(storedRows), streamTurnId: null })
+  expect(h.state().messages.filter(message => message.role === 'system')).toHaveLength(1)
+
+  await act(() =>
+    h.handleEvent({
+      type: 'message.start',
+      payload: {
+        turn_id: 'wake-mid',
+        display_kind: 'process_complete',
+        display_text: 'Checks finished',
+        text: '[IMPORTANT: checks finished]'
+      },
+      replayed: true,
+      session_id: SID
+    })
+  )
+
+  const cards = h.state().messages.filter(message => message.role === 'system')
+  expect(cards).toHaveLength(1)
+  expect(cards[0]).toMatchObject({ messageUid: 'wake-mid', rowId: 42 })
+})
+
+it('keeps an identical unbound completion when the stored row already belongs to the first turn', () => {
+  const row = {
+    role: 'user' as const,
+    content: '[IMPORTANT: checks finished]',
+    display_kind: 'process_complete' as const,
+    display_metadata: { display_text: 'Checks finished' }
+  }
+  const storedPage = toChatMessages([{ ...row, id: 1, timestamp: 1 }])
+  const boundFirst = toChatMessages([{ ...row, id: 1, message_uid: 'turn-1', timestamp: 1 }])[0]
+  const liveSecond = toChatMessages([{ ...row, message_uid: 'turn-2', timestamp: 2 }])[0]
+  expect(boundFirst.rowId).toBe(1)
+  expect(liveSecond.rowId).toBeUndefined()
+
+  // Turn 1 is bound to row 1; the identical turn 2 is still unbound.
+  const merged = overlayConcurrentMessageChanges(storedPage, [], [boundFirst, liveSecond])
+
+  expect(merged.filter(message => message.role === 'system').map(message => message.rowId)).toEqual([1, undefined])
+})
+
 it('keeps a second unbound live card when a stored row already represents the first', () => {
   const baseline = toChatMessages([
     { id: 10, role: 'user', content: 'Start build', timestamp: 10 },

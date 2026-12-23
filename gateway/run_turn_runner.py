@@ -16,7 +16,7 @@ import queue
 import re
 import threading
 import time
-from contextlib import suppress
+from contextlib import nullcontext, suppress
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
@@ -1272,6 +1272,36 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
                                        agent_history)
         return prelude
 
+    def _notice_wire_turn_id(self) -> Optional[str]:
+        """The wire ``turn_id`` of this turn's ``message.start``, for a producer-notice turn.
+
+        The claim mints it (``TurnSegments``) before the runner executes, so a background
+        completion's persisted user row can carry it as ``message_uid``: a client that
+        hydrates the row and replays the start then sees one identity, not two cards.
+        """
+        ctx = self._ctx
+        if ctx.persist_user_display_kind not in PRODUCER_NOTICE_DISPLAY_KINDS:
+            return None
+        if self._approval_owner is None:
+            return None
+        authority, session_id, generation = self._approval_owner
+        sessions = getattr(authority, "sessions", None)
+        if not isinstance(sessions, dict):
+            return None
+        live = sessions.get(session_id)
+        # A compression-rotated route can be keyed under the current tip; the generation
+        # still proves which live entry owns this execution.
+        for candidate in (live,) if live is not None else tuple(sessions.values()):
+            stream = getattr(candidate, "event_stream", None)
+            if stream is None:
+                continue
+            lock = getattr(stream, "lock", None)
+            with lock if lock is not None else nullcontext():
+                segments = getattr(stream, "turn_segments", None)
+                if segments is not None and segments[0] == generation:
+                    return segments[1].turn_id
+        return None
+
     def _run_conversation_with_approval(self, agent, agent_history, observed_group_context,
                                         persist_user_message_override, persist_user_timestamp_override):
         """Run the turn with the per-session gateway approval callback registered: dangerous-command
@@ -1280,6 +1310,8 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         from approval import clarify_gateway, gate
         from approval.context import reset_current_session_key, set_current_session_key
         ctx = self._ctx
+        if ctx.wire_turn_id is None:
+            ctx.wire_turn_id = self._notice_wire_turn_id()
         session_key = ctx.session_key or ""
         from gateway.run_turn_runner_approval_transport import approval_transport
         notify = approval_transport(self)
@@ -1323,6 +1355,10 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
                 kwargs["persist_user_display_kind"] = ctx.persist_user_display_kind
             if ctx.persist_user_display_metadata:
                 kwargs["persist_user_display_metadata"] = ctx.persist_user_display_metadata
+            if ctx.wire_turn_id and _accepts_keyword(agent.run_conversation, "persist_user_message_uid"):
+                # The stored notice row and the replayed ``message.start`` share one identity, so
+                # Desktop matches them by ``message_uid`` instead of painting the completion twice.
+                kwargs["persist_user_message_uid"] = ctx.wire_turn_id
             prelude = self._opening_prelude(agent, agent_history)
             if prelude is not None and _accepts_keyword(agent.run_conversation, "prelude"):
                 kwargs["prelude"] = prelude

@@ -129,6 +129,10 @@ export type ChatMessage = {
   attachmentRefs?: string[]
   /** Durable backend `messages.id`. Absent until the row is persisted. */
   rowId?: number
+  /** Durable backend `messages.message_uid`: the turn identity a live `message.start`
+   *  carries as `turn_id`. A stored card and its replayed start share it even when the
+   *  row id keeps the renderer signature different. */
+  messageUid?: string
   /** The send a stored prompt row holds (`display_metadata.submission_id`); its live copy's id is `user-<it>`. */
   submissionId?: string
   /** Every send a batched prompt row holds (`display_metadata.submission_ids`, `submissionId` among

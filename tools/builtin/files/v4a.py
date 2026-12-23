@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING, Any, Callable, Dict, List, Mapping, NamedTuple
 if TYPE_CHECKING:  # annotations only; the real import is per-call in apply_v4a_operations
     from tools.builtin.files.models import PatchResult
 
-from tools.builtin.files.models import PatchResult, _ending_of_line_at
+from tools.builtin.files.models import IMAGE_EXTENSIONS, PatchResult, _ending_of_line_at
 
 
 class PatchShape(Enum):
@@ -104,7 +104,6 @@ def _text_read_error(r: Any) -> Optional[str]:
 
 
 def _has_image_name(path: str) -> bool:
-    from tools.builtin.files.operations import IMAGE_EXTENSIONS
     return os.path.splitext(path)[1].lower() in IMAGE_EXTENSIONS
 
 

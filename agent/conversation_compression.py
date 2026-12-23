@@ -59,7 +59,7 @@ from process_identity import holder_namespace_token
 from session_rules.session_ids import new_session_id as mint_session_id
 from agent.conversation_compression_watermark import held_archive_watermark, held_history_predates_commit
 from agent.conversation_compression_store import (
-    _active_watermark, _capture_authoritative_cooldown_under_lease, _held_rows, _parent_deliberately_ended,
+    _active_watermark, _capture_authoritative_cooldown_under_lease, _cover_unseen_rows, _held_rows, _parent_deliberately_ended,
     _read_conversation, _reopen_orphaned_parent, _rollback_durable_cooldown, _session_was_rotated_by_compression,
     _adopted_head, RetainedTail,
 )
@@ -2398,6 +2398,7 @@ class _CompressionLease:
         self._lifecycle = lifecycle
         self.holder: Optional[str] = None
         self.watermark: Optional[int] = None
+        self.covered_ids: Optional[list[int]] = None  # exact rows to archive (``_cover_unseen_rows``)
         self.attest_bound: Optional[compression_lock_attestation.LeaseBound] = None
         self._refresher: Optional[_CompressionLockLeaseRefresher] = None
         self._released = False
@@ -3505,10 +3506,8 @@ def _commit_compaction(
                     persisted = rejoin_compressed_head_and_tail(compressed, verbatim_tail)
                     tail_count += len(verbatim_tail)
                 from agent.conversation_compression_archive import commit_compaction, coverage_for_commit
-                covered_ids, unresolved_held = coverage_for_commit(
-                    agent._session_db, agent.session_id,
-                    original_messages,
-                    verbatim_tail, persistence=store)
+                covered_ids, unresolved_held = (lease.covered_ids, []) if lease.covered_ids else coverage_for_commit(
+                    agent._session_db, agent.session_id, original_messages, verbatim_tail, persistence=store)
                 commit_compaction(
                     agent._session_db, store,
                     agent.session_id, persisted, model_config_patch=dict(PROACTIVE_PRUNE_MODEL_CONFIG_CLEAR),
@@ -3933,7 +3932,8 @@ def compress_context(
     )
     if lease is None:
         return messages, _abort_prompt if _abort_prompt is not None else system_message
-    if in_place:  # this attempt's mode, fixed above; the commit below takes the same flag
+    in_place, _rows_known = _cover_unseen_rows(agent, lease, messages, in_place)
+    if in_place:  # this attempt's mode, fixed here; the commit below takes the same flag
         lease.attest_in_place_fenced()
 
     # Publish the holder-qualified release hook before a timeout can win the
@@ -3948,7 +3948,7 @@ def compress_context(
     _adopted = current and _adopt_if_parent_rotated(agent, lease, messages, system_message, attempt=attempt, approx_tokens=approx_tokens)
     if _adopted:
         return _adopted
-    if not current or (in_place and held_history_predates_commit(
+    if not (current and _rows_known) or (in_place and held_history_predates_commit(
             lease.sid, messages, verbatim_tail, persistence=lease.store)):
         _emit_aborted_attempt_telemetry(agent, attempt.started_at, "snapshot_stale", attempt.seed)
         lease.release()

@@ -116,6 +116,7 @@ LEDGER_WRITES: dict[str, Callable[[Any], Any]] = {
     "mark_obligation_attempting": lambda c: c.mark_obligation_attempting(obligation_id="a"),
     "mark_obligation_delivered": lambda c: c.mark_obligation_delivered(obligation_id="a"),
     "mark_obligation_failed": lambda c: c.mark_obligation_failed(obligation_id="a", error="x"),
+    "mark_obligation_abandoned": lambda c: c.mark_obligation_abandoned(obligation_id="a", error="unknown"),
     "release_runtime_obligation_claim": lambda c: c.release_runtime_obligation_claim(obligation_id="a", owner=LIVE),
     "sweep_recoverable_obligations": lambda c: c.sweep_recoverable_obligations(owner=LIVE, dead_owners=frozenset()),
     "sweep_failed_obligations_for_runtime": lambda c: c.sweep_failed_obligations_for_runtime("telegram", owner=LIVE, due=[]),

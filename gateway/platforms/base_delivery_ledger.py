@@ -34,15 +34,29 @@ async def ledger_bracket(adapter: Any, event: Any, session_key: str, text_conten
 
 async def send_ledgered_final(adapter: Any, event: Any, session_key: str, text_content: str,
                               metadata: dict[str, Any], *, reply_to: Optional[str],
-                              is_ephemeral_response: bool) -> "tuple[Any, Any]":
+                              is_ephemeral_response: bool, attachments: Any = None) -> "tuple[Any, Any]":
     async def _send(delivery_adapter: Any, obligation_id: Optional[str],
                     send_metadata: dict[str, Any]) -> Any:
         logger.info("[%s] Sending response (%d chars) to %s", delivery_adapter.name,
                     len(text_content), event.source.chat_id)
         if obligation_id is not None:
             await adapter._release_turn_marker(event)  # the ledger now owns the crash recovery
-        result = await delivery_adapter._send_with_retry(
-            chat_id=event.source.chat_id, content=text_content, reply_to=reply_to, metadata=send_metadata)
+        # None declines the combined send. Otherwise the transport owns both
+        # obligations, including when a lost acknowledgement makes replay unsafe.
+        result = None
+        combine = getattr(type(delivery_adapter), "send_final_with_files", None)
+        if (combine and attachments and not is_ephemeral_response and not attachments.images
+                and not reply_is_private(delivery_adapter, event)):
+            paths = [p for p, _ in attachments.media_files] + attachments.local_files
+            if paths:
+                result = await combine(delivery_adapter, event.source.chat_id, text_content,
+                                       paths, reply_to, send_metadata)
+                if result is not None:
+                    attachments.media_files.clear()
+                    attachments.local_files.clear()
+        if result is None:
+            result = await delivery_adapter._send_with_retry(
+                chat_id=event.source.chat_id, content=text_content, reply_to=reply_to, metadata=send_metadata)
         stop_reply_clock(delivery_adapter, event.source.chat_id, result)
         return result
 
@@ -125,18 +139,22 @@ async def record_final_obligation(adapter: Any, event: Any, session_key: str, te
 
 async def finalize_final_obligation(adapter: Any, obligation_id: str, result: Any, event: Any,
                               delivery_adapter: Any) -> None:
-    """Mark the ledger row delivered/failed (best-effort). On ``send_path_degraded`` with a
+    """Finalize the ledger row (best-effort). Abandon explicitly non-replayable failures.
+    On ``send_path_degraded`` with a
     replacement adapter live, trigger another redelivery sweep (the watcher's may have run
     before this failure landed; atomic claiming keeps it idempotent). On any other rejection arm
     the runner's timed redelivery, so the reply goes out once the flood penalty or the retry
     backoff has passed instead of waiting for the next restart (#91653)."""
     try:
         from gateway.dead_targets import classify_dead_error
-        from gateway.delivery_ledger import is_reconnect_only, mark_delivered, mark_failed
+        from gateway.delivery_ledger import is_reconnect_only, mark_abandoned, mark_delivered, mark_failed
         if getattr(result, "success", False):
             await asyncio.to_thread(mark_delivered, obligation_id)
             return
         error = str(getattr(result, "error", "") or "")
+        if getattr(result, "suppress_redelivery", False) is True:
+            await asyncio.to_thread(mark_abandoned, obligation_id, error)
+            return
         await asyncio.to_thread(mark_failed, obligation_id, error)
         if is_reconnect_only(error):
             redeliver = getattr(

@@ -270,6 +270,12 @@ def mark_failed(obligation_id: str, error: str = "") -> None:
         store.coordination.mark_obligation_failed(obligation_id=obligation_id, error=error)
 
 
+def mark_abandoned(obligation_id: str, error: str) -> None:
+    """Keep the diagnostic without putting a non-replayable send back on the queue."""
+    with _DB_LOCK, _store() as store:
+        store.coordination.mark_obligation_abandoned(obligation_id=obligation_id, error=error)
+
+
 def release_runtime_claim(obligation_id: str, error: str = "") -> bool:
     """Return an unsent runtime claim to ``failed`` without spending an attempt.
 

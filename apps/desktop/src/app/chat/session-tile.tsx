@@ -634,6 +634,7 @@ export function SessionTilePane({ storedSessionId }: { storedSessionId: string }
   const handledRetryRef = useRef(retryRequest)
   // Each resume attempt's identity: only the newest may bind or report.
   const resumeGenerationRef = useRef(0)
+  const [resumeAttempt, setResumeAttempt] = useState(0)
   // The last runtime this pane painted. `resetTileRuntimeBindings` clears the
   // tile's binding on a reconnect and the resume effect re-binds a fresh id;
   // until that lands the pane keeps reading the old runtime's slice so the
@@ -790,6 +791,15 @@ export function SessionTilePane({ storedSessionId }: { storedSessionId: string }
     const generation = ++resumeGenerationRef.current
     const isCurrentAttempt = () => generation === resumeGenerationRef.current
 
+    let reopened = false
+    let retryAfterReconnect = false
+
+    const stopWatchingGateway = $gatewayState.listen(state => {
+      if (state === 'open') {
+        reopened = true
+      }
+    })
+
     // A reload after eviction must merge the full history over whatever later events rebuilt.
     const releasedRuntimeId = transcriptReleased ? runtimeId : null
 
@@ -816,6 +826,14 @@ export function SessionTilePane({ storedSessionId }: { storedSessionId: string }
       })
       .catch(async (err: unknown) => {
         if (!isCurrentAttempt()) {
+          return
+        }
+
+        // The normal open effect could not start over while this attempt held
+        // resumingRef. Resume on the new socket once the old attempt releases it.
+        if (reopened) {
+          retryAfterReconnect = true
+
           return
         }
 
@@ -848,8 +866,13 @@ export function SessionTilePane({ storedSessionId }: { storedSessionId: string }
         }
       })
       .finally(() => {
+        stopWatchingGateway()
         if (isCurrentAttempt()) {
           resumingRef.current = false
+
+          if (retryAfterReconnect) {
+            setResumeAttempt(attempt => attempt + 1)
+          }
         }
       })
   }, [
@@ -857,6 +880,7 @@ export function SessionTilePane({ storedSessionId }: { storedSessionId: string }
     delegateRevision,
     hasMessages,
     ownerRoute,
+    resumeAttempt,
     retryRequest,
     runtimeId,
     storedSessionId,

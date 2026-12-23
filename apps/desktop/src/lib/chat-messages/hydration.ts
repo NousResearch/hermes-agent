@@ -294,6 +294,16 @@ function parseDisplayMetadata(metadata: SessionMessage['display_metadata']): nul
   return parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : null
 }
 
+function isCronReport(message: SessionMessage): boolean {
+  if (message.role !== 'user' || message.display_kind !== 'internal_notification') {
+    return false
+  }
+
+  const id = parseDisplayMetadata(message.display_metadata)?.cron_report
+
+  return typeof id === 'string' && /^[a-f0-9]{32}$/.test(id)
+}
+
 // A micro-compaction merge (`display_metadata.model_only`) is the model's copy of prompts whose originals
 // the history shows: the owner's resume snapshot keeps it as an undo target, and it is never painted.
 function isPainted(message: SessionMessage): boolean {
@@ -827,6 +837,7 @@ export function toChatMessages(messages: SessionMessage[]): ChatMessage[] {
     )
 
     const displayRole = isMachineNotice(message.display_kind) ? 'system' : message.role
+    const cronReport = isCronReport(message)
 
     // Persisted user turns carry `@image:<path>` directive lines inline in
     // the text (see tui_gateway/server.py's persist-time rewrite). The
@@ -837,7 +848,7 @@ export function toChatMessages(messages: SessionMessage[]): ChatMessage[] {
     // attachments row below the bubble instead. The leading `@file:` block
     // (attached files, large pastes) moves there too, for the same parity.
     const userRefs =
-      displayRole === 'user' && rawDisplayContent
+      displayRole === 'user' && !cronReport && rawDisplayContent
         ? userTurnAttachmentRefs(rawDisplayContent, {
             keepMediaLines: Boolean(legacyCronReport(rawDisplayContent, true))
           })
@@ -991,6 +1002,7 @@ export function toChatMessages(messages: SessionMessage[]): ChatMessage[] {
       ...(message.role === 'assistant' && messageInterrupted(message.display_metadata) ? { interrupted: true } : {}),
       ...(extractedAttachmentRefs ? { attachmentRefs: extractedAttachmentRefs } : {}),
       ...failedTurnRetryField(message, reply, result, messages, index),
+      ...(cronReport ? { cronReport: true as const } : {}),
       ...contentRefused
     })
 

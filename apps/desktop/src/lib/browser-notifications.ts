@@ -92,7 +92,9 @@ export function browserNotificationPermission(): BrowserNotificationPermission {
     return 'insecure'
   }
 
-  return 'Notification' in window ? Notification.permission : 'unsupported'
+  return typeof Notification !== 'undefined' && typeof Notification.permission === 'string'
+    ? Notification.permission
+    : 'unsupported'
 }
 
 /** The live permission check `showBrowserNotification` applies, readable before anything is shown. */
@@ -260,14 +262,23 @@ function notificationWorker(): Promise<null | ServiceWorkerRegistration> {
     return Promise.resolve(null)
   }
 
-  workerRegistration ??= navigator.serviceWorker
-    .register(`${basePath}/${WORKER_SCRIPT}`, { scope: `${basePath}/` })
-    .then(whenActive)
-    .catch(() => {
+  if (!workerRegistration) {
+    try {
+      workerRegistration = Promise.resolve(
+        navigator.serviceWorker.register(`${basePath}/${WORKER_SCRIPT}`, { scope: `${basePath}/` })
+      )
+        .then(registration => (registration ? whenActive(registration) : null))
+        .catch(() => {
+          workerRegistration = null
+
+          return null
+        })
+    } catch {
       workerRegistration = null
 
-      return null
-    })
+      return Promise.resolve(null)
+    }
+  }
 
   return workerRegistration
 }
@@ -334,7 +345,11 @@ export function installBrowserNotifications(base: string, profile: () => null | 
   basePath = base
   currentProfile = profile
 
-  if ('serviceWorker' in navigator && messageListenerTarget !== navigator.serviceWorker) {
+  if (
+    'serviceWorker' in navigator &&
+    typeof navigator.serviceWorker?.addEventListener === 'function' &&
+    messageListenerTarget !== navigator.serviceWorker
+  ) {
     messageListenerTarget?.removeEventListener('message', handleServiceWorkerMessage)
     messageListenerTarget?.removeEventListener('controllerchange', handleServiceWorkerControllerChange)
     navigator.serviceWorker.addEventListener('message', handleServiceWorkerMessage)
@@ -357,8 +372,82 @@ export interface BrowserNotifyPayload {
   kind?: string
   profile?: null | string
   sessionId?: string
+  silent?: boolean
   tag?: string
   title?: string
+}
+
+const PUSH_WORKER_FILE = 'hermes-notifications-sw.js'
+const PUSH_WORKER_TIMEOUT_MS = 5000
+
+async function activePushWorker(registration: ServiceWorkerRegistration, updating = false): Promise<ServiceWorker> {
+  const worker = updating
+    ? registration.installing ?? registration.waiting ?? registration.active
+    : registration.active ?? registration.installing ?? registration.waiting
+
+  if (!worker || worker.state === 'redundant') {
+    throw new Error('Notification service worker is unavailable')
+  }
+
+  if (worker.state === 'activated') {
+    return worker
+  }
+
+  return new Promise((resolve, reject) => {
+    const finish = (error?: Error) => {
+      clearTimeout(timer)
+      worker.removeEventListener('statechange', onStateChange)
+
+      if (error) {
+        reject(error)
+      } else {
+        resolve(worker)
+      }
+    }
+
+    const onStateChange = () => {
+      if (worker.state === 'activated') {
+        finish()
+      } else if (worker.state === 'redundant') {
+        finish(new Error('Notification service worker failed to activate'))
+      }
+    }
+
+    const timer = setTimeout(
+      () => finish(new Error('Notification service worker activation timed out')),
+      PUSH_WORKER_TIMEOUT_MS
+    )
+
+    worker.addEventListener('statechange', onStateChange)
+    onStateChange()
+  })
+}
+
+export async function notificationRegistration(serviceWorker: ServiceWorkerContainer, basePath: string) {
+  const root = new URL(`${basePath}/`, window.location.origin)
+  const script = new URL(PUSH_WORKER_FILE, root).href
+
+  // Dedicated Web Push sub-scope leaves app navigation and notification-worker.js untouched.
+  return serviceWorker.register(script, { scope: new URL('hermes-notifications/', root).href })
+}
+
+export async function pushNotificationRegistration(basePath: string) {
+  const registration = await notificationRegistration(navigator.serviceWorker, basePath)
+  await registration.update()
+  await activePushWorker(registration, true)
+
+  return registration
+}
+
+export async function updateExistingNotificationWorker(registration: ServiceWorkerRegistration, basePath: string) {
+  const script = new URL(PUSH_WORKER_FILE, new URL(`${basePath}/`, window.location.origin)).href
+
+  if (registration.active?.scriptURL !== script) {
+    return
+  }
+
+  await registration.update()
+  await activePushWorker(registration, true)
 }
 
 /** For a browser that runs no worker: its own notification, whose click this tab handles. */
@@ -429,11 +518,15 @@ function buildNotificationOptions(
       ...(openProfile ? { profile: openProfile } : {}),
       tab: thisTab()
     },
-    // One OS entry per (connectionId, profile, sessionId)+kind: a replayed event
-    // replaces, never stacks, while local and relayed sessions never collide. A
-    // coalesced emitter (a full disk behind N sessions) names its own key, so every
-    // repeat lands on that one entry.
-    tag: payload.coalesceKey ? `hermes:${payload.coalesceKey}` : `hermes:${payload.kind ?? ''}:${scopeTag}`
+    ...(payload.silent !== undefined ? { silent: payload.silent } : {}),
+    // A coalesced emitter (a full disk behind N sessions) names its own key so repeats
+    // land on one entry; explicit turn tags stay distinct per submitted turn; other
+    // notifications keep one OS entry per (connectionId, profile, sessionId)+kind.
+    tag: payload.coalesceKey
+      ? `hermes:${payload.coalesceKey}`
+      : payload.kind === 'turnDone' && payload.tag
+        ? `hermes:turnDone:turn:${payload.tag}`
+        : `hermes:${payload.kind ?? ''}:${scopeTag}`
   }
 
   return { focusOwner, options }

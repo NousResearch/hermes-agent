@@ -13,6 +13,7 @@ import { batch } from 'nanostores'
 
 import { canonicalOwnerProfile } from '@/api/canonical-protocol'
 import { type GatewayDialTarget, setConnectionAnswering } from '@/api/client'
+import { isCronReportFrame } from '@/api/session-attachment'
 import type { HermesConnection } from '@/global'
 import { HermesGateway } from '@/hermes'
 import { translateNow } from '@/i18n'
@@ -585,7 +586,7 @@ async function openSecondary(entry: Secondary, wake = false): Promise<void> {
 
     try {
       entry.unansweredRequest = false
-      await entry.gateway.connect(wsUrl)
+      await entry.gateway.connect(wsUrl, entry.connectionId ?? conn.connectionId)
     } catch (error) {
       // Log the dial target for support, but RETHROW THE ORIGINAL ERROR —
       // reconnectSecondary classifies failures by message ("No connection
@@ -832,9 +833,18 @@ function createSecondary(profile: string, connectionId: null | string = null): S
     if (event.type === 'gateway.ready') {
       recordSecondaryWire(connectionId, entry.connection, gateway.sessionWire)
     }
+
+    const canonicalProfile = canonicalOwnerProfile(event)
+
+    if (isCronReportFrame(event) && (!canonicalProfile || !gateway.sourceConnectionId)) {
+      return
+    }
+
+    const sourceConnectionId = gateway.sourceConnectionId ?? connectionId
+
     const scopedEvent = stampSecondaryProfileOwner(
-      { ...event, ...(connectionId ? { connectionId } : {}) },
-      canonicalOwnerProfile(event) ?? profile
+      { ...event, ...(sourceConnectionId ? { connectionId: sourceConnectionId } : {}) },
+      canonicalProfile ?? profile
     )
 
     g.config?.onEvent(scopedEvent)

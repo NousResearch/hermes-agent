@@ -42,6 +42,7 @@ import {
   stopPin,
   USER_STOP
 } from './pending-stops'
+import { isCronReportFrame, recordSessionAttachment } from './session-attachment'
 
 // Desktop startup fires a burst of read-only data calls (config, profiles,
 // model info/options, cron) the moment the backend passes readiness. On a
@@ -174,6 +175,9 @@ export class HermesGateway extends JsonRpcGatewayClient {
   private readonly closeLogTarget: () => GatewayDialTarget | null
   // What this socket was dialed for, kept so a later re-target (a dev hot-reload adoption) cannot rename it.
   private dialedLogTarget: GatewayDialTarget | null = null
+  private socketConnectionId: string | undefined
+
+  get sourceConnectionId(): string | undefined { return this.socketConnectionId }
   private nativeDial = false
   private readonly readiness = new DialReadiness(() => super.connectionState === 'open')
   private readonly protocol = new CanonicalDesktopProtocol()
@@ -492,6 +496,10 @@ export class HermesGateway extends JsonRpcGatewayClient {
     const owner = event.replay_epoch ? this.replayProfiles.get(event.replay_epoch) : undefined
     const profiles = this.frameProfiles(event.session_id)
 
+    if (isCronReportFrame(event) && owner?.sessionId !== event.session_id) {
+      return false
+    }
+
     let profile =
       owner?.sessionId === event.session_id
         ? owner.profile
@@ -615,13 +623,14 @@ export class HermesGateway extends JsonRpcGatewayClient {
     }
   }
 
-  override async connect(wsUrl: string): Promise<void> {
+  override async connect(wsUrl: string, connectionId?: string | null): Promise<void> {
     if (this.connectionState === 'open' || this.connectionState === 'connecting') {
       return this.readiness.promise
     }
 
     const generation = ++this.connectionGeneration
     this.dialedLogTarget = this.closeLogTarget()
+    this.socketConnectionId = connectionId?.trim() || undefined
     const params = new URL(wsUrl).searchParams
     this.loginId = params.get('desktop_login') ?? ''
     if (this.loginId) {
@@ -954,6 +963,20 @@ export class HermesGateway extends JsonRpcGatewayClient {
           settled as { session_id?: string; prompts?: Array<Record<string, unknown>> },
           prepared.profile
         )
+      }
+
+      if (['session.resume', 'session.create', 'session.activate', 'session.branch',
+        'session.branch_stored', 'session.branch_whole'].includes(method) && this.socketConnectionId) {
+        const runtimeId = (settled as { session_id?: unknown })?.session_id
+
+        if (typeof runtimeId === 'string' && runtimeId) {
+          recordSessionAttachment(settled as object, {
+            connectionId: this.socketConnectionId,
+            profile: canonicalProfile(prepared.profile),
+            runtimeId,
+            isCurrent: () => generation === this.connectionGeneration && this.connectionState === 'open'
+          })
+        }
       }
 
       return settled

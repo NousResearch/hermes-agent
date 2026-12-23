@@ -208,6 +208,73 @@ whenever an agent has it turned on.
 If that build fails, the gateway reports the Webapp unavailable, and the page says so, until
 `hermes webapp` rebuilds it.
 
+### Response-ready alerts when the Webapp is closed
+
+On a signed-in HTTPS Webapp, **Settings → Notifications → Response ready when Hermes is closed**
+can enroll the current profile on this Chrome installation. This uses the same browser permission as
+local alerts. Setup requires an explicit action. **Send test notification** queues a real Web Push
+to the same installation when enrolled. Only successful responses for prompts sent from that
+installation use this path. Desktop, approval, input, error, credit and plugin notifications
+keep their existing behavior. Saved remote gateways continue using their existing browser behavior.
+
+If the sender's browser receives a successful completion while its conversation is focused, it can
+acknowledge it during a short grace period to avoid an OS alert. Locking or closing the app around
+completion may race this check. Chrome displays each received Push using the device's sound settings.
+The alert opens the conversation after sign-in if necessary. By default it shows a generic message
+and leaves out the conversation title. **Show message previews** opts this Chrome installation and
+profile into showing a short title and part of the final reply on the lock screen. Visible file paths
+and filenames in that text may appear in the preview. The choice belongs to the current enrollment
+and starts off again if it needs to be replaced. Turning previews off also
+applies to queued deliveries and retries. The gateway waits briefly for a reserved preview attempt
+before confirming the change. A timeout leaves that attempt uncertain, and an alert already dispatched
+may still show a preview. The preview strips hidden blocks, technical media directives and link
+destinations. Ambiguous hidden markup, unresolved image markup and overlong reply text can produce
+a generic alert.
+
+**Settings → Notifications → Response ready default (profile name)** applies to conversations set
+to **Inherit** in that profile. The default starts **Off** and is shared across devices. Each
+conversation can choose **Inherit**, **On** or **Off** in its chat header. Explicit choices survive
+profile default changes. Device enrollment, **Enable notifications** and preview consent are managed
+separately. On upgrade, existing conversation choices and enrollments are retained. Older device-local
+Response ready choices do not seed the shared default.
+
+An effective **On** sends only to the eligible installation that originally submitted the turn.
+A change before settlement can apply to a current turn if it already has an eligible target.
+Changing the profile default to **Off** cancels queued alerts and retries for inheriting conversations.
+Changing a conversation to effective **Off** cancels its queued alerts and retries. Turning either
+setting back on leaves those entries cancelled. An attempt already in progress may still produce an
+alert. The assistant's `response_ready_here` action reads the effective policy and can set the
+current conversation's override in an authorized in-process local turn. Editor MCP turns, delegated
+agents and managed workers omit this action.
+
+Delivery is best effort and an alert already
+accepted by the push provider may still appear after disabling. Turning off **Enable notifications** revokes this installation across the
+serving gateway, including profiles that are temporarily unavailable, and unsubscribes in the browser.
+If a send is already underway, the gateway waits briefly before confirming. A timeout leaves that
+send uncertain even though future deliveries were revoked. A repair action is available when the browser
+registration or application key changes.
+
+To enable the backend, install the locked extra with `hermes pm install --extra web-push`, or
+build the Hermes image with `--build-arg HERMES_WEB_PUSH=1`. Use this backend together with its
+matching Webapp build. In the serving gateway's profile config set `webapp.web_push: true`.
+Keep a private file `webapp/web-push.json` under the **serving gateway's Hermes home**, owned by the
+gateway account with mode `0600`. Its fields are `vapid_private_key` (P-256 PEM private key),
+`storage_key` (32 random bytes encoded as unpadded base64url), and `contact` (a reachable
+`mailto:` contact for VAPID). Generate these once on the server and keep the file out of source
+control and ordinary logs. The gateway shares its VAPID key across profiles served on the same
+origin. Subscription data and pending delivery state are isolated in each profile's SQLite store.
+The backend sends outgoing TLS to Chrome's FCM Web Push endpoint. No Firebase project is required.
+
+Deploy with the same origin and keep VAPID and storage keys stable across restarts. Key rotation,
+origin changes, browser storage reset and global `hermes webapp --sign-out` require re-enrollment.
+An ordinary cookie expiry leaves enrollment in place so an alert can reopen through sign-in.
+Signing out explicitly in the Webapp revokes that browser installation and allows the next user
+to enroll. Sign-out cancels queued deliveries and retries for the revoked enrollment and completes
+without waiting for a send attempt already in progress. That attempt can still produce an alert.
+Rotating the storage key also requires re-enrollment. The new tables are additive.
+For rollback, turn off `webapp.web_push` and deploy the prior backend and matching Webapp.
+Disable browser enrollments before rolling forward again if old subscriptions should be discarded.
+
 ### Reach your other machines from one Webapp [#reach-your-other-gateways-from-one-webapp]
 
 The Webapp's **Settings → Machines** has the same **Saved connections** list as the native app,

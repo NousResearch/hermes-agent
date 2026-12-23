@@ -5306,6 +5306,14 @@ export interface SessionMutateResult {
   session_id: string
   operation: string
   revision?: number | null
+  response_ready_policy?: ResponseReadyPolicy | null
+  [key: string]: unknown
+}
+export interface ResponseReadyPolicy {
+  mode: 'inherit' | 'on' | 'off'
+  default?: 'on' | 'off' | null
+  effective: 'on' | 'off'
+  revision?: number | null
   [key: string]: unknown
 }
 /** Exactly one of ``filters`` (``older_than_days``, ``source`` and ``PruneCriteria`` fields, as ``hermes sessions prune`` builds them), ``never_active_days`` (``--never-active``), ``ids`` (the dashboard's bulk delete: hand-picked rows, compression chains whole) or ``empty`` (the dashboard's delete-empty sweep). */
@@ -5369,6 +5377,7 @@ export interface CanonicalSessionInfo {
   lazy: boolean
   profile_id: string
   desktop_protocol: string
+  response_ready_policy?: ResponseReadyPolicy | null
   profile_name: string
   cwd?: string | null
   edit_approval_policy?: 'ask' | 'workspace_session' | 'session' | null
@@ -6727,6 +6736,8 @@ export interface MessageCompletePayload {
   persisted_turn?: PersistedTurn | null
   paused?: boolean | null
   unsaved?: string | null
+  web_push?: boolean | null
+  response_ready_managed?: boolean | null
 }
 /** ``prompt_turn._result_status``. */
 export type TurnStatus = 'complete' | 'error' | 'interrupted'
@@ -8020,7 +8031,7 @@ export interface CanonicalRpcMethods {
   'session.info': { params: CanonicalSessionInfoParams; result: CanonicalSessionInfo }
   'session.interrupt': { params: CanonicalInterruptParams; result: CanonicalInterruptResult }
   'session.list': { params: CanonicalListParams; result: CanonicalListResult }
-  /** Revision-fenced, retry-idempotent session edit (rename, archive, sidebar, branch, delete, rewind, reset, model, reasoning, workspace, edit_policy, compress, import). */
+  /** Revision-fenced, retry-idempotent session edit (rename, archive, sidebar, branch, delete, rewind, reset, model, reasoning, workspace, edit_policy, response_ready, compress, import). */
   'session.mutate': { params: SessionMutateParams; result: SessionMutateResult }
   /** Local operator only: the owner deletes the ended sessions `hermes sessions prune` selected, skipping busy sessions and retained reset owners; or the dashboard's bulk delete of named sessions, or its sweep of empty ones. */
   'session.prune': { params: SessionPruneParams; result: SessionPruneResult }

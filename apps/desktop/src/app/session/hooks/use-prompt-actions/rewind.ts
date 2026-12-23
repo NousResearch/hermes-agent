@@ -12,10 +12,12 @@
 import type { AppendMessage, ThreadMessage } from '@assistant-ui/react'
 import { JsonRpcGatewayError, randomUuid } from '@hermes/shared'
 
+import type { SessionAttachment } from '@/api/session-attachment'
 import { agentOnlyNoteFor } from '@/app/chat/composer/contrib'
 import type { ClientSessionState, ImageAttachResponse } from '@/app/types'
 import { unquoteReferenceValue } from '@/components/assistant-ui/reference-kinds'
 import { PROMPT_SUBMIT_REQUEST_TIMEOUT_MS } from '@/hermes'
+import { bindBrowserNotificationAdmission, trackBrowserNotificationTurn } from '@/lib/browser-notification-turns'
 import {
   branchGroupForUser,
   type ChatMessage,
@@ -26,6 +28,7 @@ import {
   textPart
 } from '@/lib/chat-messages'
 import { readDesktopFileDataUrl, readDesktopFileDataUrlLocalFirst } from '@/lib/desktop-fs'
+import { hostHas } from '@/lib/host-capabilities'
 import type { ComposerAttachment } from '@/store/composer'
 import { serverOwnsComposerQueue } from '@/store/composer-queue'
 import type { ConfirmRequest } from '@/store/confirm'
@@ -62,7 +65,9 @@ type RequestGateway = <T = unknown>(method: string, params?: Record<string, unkn
 export type SurvivorUserRowIds = readonly (null | number)[] | Map<number, null | number>
 
 interface PromptSubmitResult {
+  admission_id?: string
   status?: string
+  submission_id?: string
   survivor_user_row_ids?: unknown
   survivor_row_id_map?: unknown
 }
@@ -436,7 +441,11 @@ export async function runRewindSubmit(
   truncateOrdinal: number | undefined,
   truncateMessageId: string | undefined,
   interruptFirst: boolean,
-  recovery?: { storedSessionId?: null | string; onSessionRecovered?: (sessionId: string) => void },
+  recovery?: {
+    driftReason?: () => null | string
+    storedSessionId?: null | string
+    onSessionRecovered?: (sessionId: string, attachment?: SessionAttachment) => void
+  },
   truncateRowId?: number,
   sourceText?: string,
   rebindRowIds?: readonly number[],
@@ -553,6 +562,7 @@ export async function runRewindSubmit(
   // A legacy peer refuses `submission_id` at contract admission (4000, handler
   // never ran). The retry drops it — and the canonical image fields with it.
   let submissionIdUnsupported = false
+  const effectiveSubmissionId = submissionId ?? (hostHas('browserNotifications') ? randomUuid() : undefined)
 
   // The resent text is what the chat shows; agent-only context (Bot Mode's @-mention note) is
   // resolved again, as the composer did on the first send.
@@ -567,7 +577,7 @@ export async function runRewindSubmit(
       const textRefs = legacyWire ? allRefs : fileRefs
       const params = {
         session_id: targetId,
-        ...(submissionId && !submissionIdUnsupported ? { submission_id: submissionId } : {}),
+        ...(effectiveSubmissionId && !submissionIdUnsupported ? { submission_id: effectiveSubmissionId } : {}),
         text: retryWireText(text, textRefs, hasImages),
         ...agentOnlyTextParam(retryWireText(text, textRefs, hasImages), { agentNote }),
         ...(imageAttachments.length && !legacyWire ? { attachments: imageAttachments } : {}),
@@ -590,9 +600,24 @@ export async function runRewindSubmit(
       }
 
       try {
-        return await submitWithAgentNoteFallback(params, sent =>
+        if (effectiveSubmissionId && !submissionIdUnsupported && hostHas('browserNotifications')) {
+          trackBrowserNotificationTurn(effectiveSubmissionId)
+        }
+
+        const receipt = await submitWithAgentNoteFallback(params, sent =>
           requestGateway<PromptSubmitResult>('prompt.submit', sent, PROMPT_SUBMIT_REQUEST_TIMEOUT_MS)
         )
+
+        if (
+          effectiveSubmissionId &&
+          !submissionIdUnsupported &&
+          receipt?.submission_id === effectiveSubmissionId &&
+          receipt.admission_id
+        ) {
+          bindBrowserNotificationAdmission(effectiveSubmissionId, receipt.admission_id)
+        }
+
+        return receipt
       } catch (error) {
         // Desktop and backend can update independently. A 4000 naming one of
         // these fields is contract admission (the handler never ran), so the
@@ -627,9 +652,15 @@ export async function runRewindSubmit(
       submitTo,
       {
         requestGateway,
-        onRecovered: recoveredId => {
+        driftReason: recovery?.driftReason,
+        onRecovered: (recoveredId, attachment) => {
           liveSessionId = recoveredId
-          recovery?.onSessionRecovered?.(recoveredId)
+
+          if (attachment) {
+            recovery?.onSessionRecovered?.(recoveredId, attachment)
+          } else {
+            recovery?.onSessionRecovered?.(recoveredId)
+          }
         }
       }
     )

@@ -1,12 +1,15 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { $activeGatewayProfile } from '@/store/profile'
 import { $connection } from '@/store/session'
+import { $pushThreadArrival, requestPushThreadEnd } from '@/store/session-open-intent'
 import { clearWebappSession, seedWebappSession } from '@/test/webapp-session'
 import { browserOpensWebappWindows, stubBroadcastChannels } from '@/test/webapp-windows'
 
 import { disposeActiveBrowserClientLogs } from './browser-client-logs'
 import { installBrowserDesktopBridge } from './browser-desktop-bridge'
+import { refreshExistingBrowserPushWorker } from './browser-web-push'
 import { desktopGit } from './desktop-git'
 import { openLink } from './external-link'
 import { resolveDesktopGatewayWsUrl } from './gateway-ws-url'
@@ -16,28 +19,191 @@ type MutableWindow = Window & {
   __HERMES_AUTH_REQUIRED__?: boolean
   __HERMES_BASE_PATH__?: string
   __HERMES_DASHBOARD_PROFILE__?: string
+  __HERMES_UI_SURFACE__?: string
   hermesDesktop?: Window['hermesDesktop']
 }
 
 const mutableWindow = () => window as unknown as MutableWindow
 
+let clearWorkerListeners = () => {}
+
 afterEach(() => {
+  clearWorkerListeners()
+
+  clearWorkerListeners = () => {}
   const win = mutableWindow()
   disposeActiveBrowserClientLogs()
   delete win.__HERMES_AUTH_REQUIRED__
   delete win.__HERMES_BASE_PATH__
   delete win.__HERMES_DASHBOARD_PROFILE__
+  delete win.__HERMES_UI_SURFACE__
   clearWebappSession()
   Reflect.deleteProperty(win, 'hermesDesktop')
   document.documentElement.removeAttribute('data-hermes-desktop-host')
   Reflect.deleteProperty(navigator, 'clipboard')
   window.history.replaceState(null, '', '/#/')
+  $pushThreadArrival.set(null)
+  $activeGatewayProfile.set('default')
   $connection.set(null)
   vi.unstubAllGlobals()
   vi.restoreAllMocks()
 })
 
+function existingPushWorker() {
+  const win = mutableWindow()
+  win.__HERMES_AUTH_REQUIRED__ = true
+  win.__HERMES_UI_SURFACE__ = 'webapp'
+  win.__HERMES_BASE_PATH__ = '/hermes'
+  vi.stubGlobal('isSecureContext', true)
+  vi.stubGlobal('Notification', { permission: 'granted' })
+
+  let visibility: DocumentVisibilityState = 'visible'
+  vi.spyOn(document, 'visibilityState', 'get').mockImplementation(() => visibility)
+
+  const registration = {
+    active: { scriptURL: new URL('/hermes/hermes-notifications-sw.js', window.location.origin).href, state: 'activated' },
+    pushManager: { getSubscription: vi.fn().mockResolvedValue({}) },
+    scope: new URL('/hermes/hermes-notifications/', window.location.origin).href,
+    update: vi.fn().mockResolvedValue(undefined)
+  }
+
+  const serviceWorker = { getRegistration: vi.fn().mockResolvedValue(registration), register: vi.fn() }
+  vi.stubGlobal('navigator', { serviceWorker })
+
+  const windowEvents = vi.spyOn(window, 'addEventListener')
+  const documentEvents = vi.spyOn(document, 'addEventListener')
+  const onlineListeners = () => windowEvents.mock.calls.filter(([type]) => type === 'online')
+
+  clearWorkerListeners = () => {
+    for (const [type, listener] of onlineListeners()) { window.removeEventListener(type, listener) }
+
+    for (const [type, listener] of documentEvents.mock.calls) {
+      if (type === 'visibilitychange') { document.removeEventListener(type, listener) }
+    }
+  }
+
+  return { onlineListeners, registration, serviceWorker, setVisibility: (state: DocumentVisibilityState) => {
+    visibility = state
+  } }
+}
+
 describe('browser-hosted Desktop bridge', () => {
+  it('expires an unconsumed push arrival when the gateway profile or connection changes', () => {
+    existingPushWorker()
+    window.history.replaceState(null, '', '/?profile=default&pushSession=alpha')
+    expect(installBrowserDesktopBridge()).toBe(true)
+    expect($pushThreadArrival.get()?.sessionKey).toBe('alpha')
+
+    $activeGatewayProfile.set('other')
+    $activeGatewayProfile.set('default')
+    expect($pushThreadArrival.get()).toBeNull()
+
+    requestPushThreadEnd('alpha', 'default')
+    $connection.set({ connectionId: 'local', mode: 'remote' } as never)
+    expect($pushThreadArrival.get()?.sessionKey).toBe('alpha')
+    $connection.set({ connectionId: 'relay', mode: 'remote' } as never)
+    $connection.set(null)
+    expect($pushThreadArrival.get()).toBeNull()
+  })
+
+  it('refreshes the enrolled worker on Webapp boot and only when returning to a visible page', async () => {
+    const { registration, serviceWorker, setVisibility } = existingPushWorker()
+
+    expect(installBrowserDesktopBridge()).toBe(true)
+    await vi.waitFor(() => expect(registration.update).toHaveBeenCalledOnce())
+    setVisibility('hidden')
+    document.dispatchEvent(new Event('visibilitychange'))
+    expect(serviceWorker.getRegistration).toHaveBeenCalledOnce()
+
+    setVisibility('visible')
+    document.dispatchEvent(new Event('visibilitychange'))
+    await vi.waitFor(() => expect(registration.update).toHaveBeenCalledTimes(2))
+    expect(serviceWorker.register).not.toHaveBeenCalled()
+  })
+
+  it.each(['after failure', 'while pending', 'just rejected'])('retries a visible update when online arrives %s', async timing => {
+    const { onlineListeners, registration, serviceWorker } = existingPushWorker()
+    let fail!: (error: Error) => void
+    let finish!: () => void
+    registration.update.mockReturnValueOnce(new Promise((_, reject) => { fail = reject }))
+      .mockReturnValueOnce(new Promise<void>(resolve => { finish = resolve }))
+    const reconnect = () => window.dispatchEvent(new Event('online'))
+
+    expect(installBrowserDesktopBridge()).toBe(true)
+    expect(installBrowserDesktopBridge()).toBe(false)
+    await vi.waitFor(() => expect(registration.update).toHaveBeenCalledOnce())
+
+    if (timing === 'after failure') {
+      fail(new Error('503'))
+      await refreshExistingBrowserPushWorker()
+    } else if (timing === 'just rejected') {
+      fail(new Error('503'))
+    }
+
+    reconnect()
+    reconnect()
+
+    if (timing === 'while pending') {
+      expect(registration.update).toHaveBeenCalledOnce()
+      fail(new Error('503'))
+    }
+
+    await vi.waitFor(() => expect(registration.update).toHaveBeenCalledTimes(2), { timeout: 600 })
+    reconnect()
+    reconnect()
+    finish()
+    await refreshExistingBrowserPushWorker()
+
+    expect(registration.update).toHaveBeenCalledTimes(2)
+    expect(onlineListeners()).toHaveLength(1)
+    expect(serviceWorker.register).not.toHaveBeenCalled()
+  })
+
+  it('ignores online when hidden, including a deferred retry after the page becomes hidden', async () => {
+    const { registration, serviceWorker, setVisibility } = existingPushWorker()
+    let fail!: (error: Error) => void
+    registration.update.mockReturnValueOnce(new Promise((_, reject) => { fail = reject }))
+    expect(installBrowserDesktopBridge()).toBe(true)
+    await vi.waitFor(() => expect(registration.update).toHaveBeenCalledOnce())
+
+    window.dispatchEvent(new Event('online'))
+    setVisibility('hidden')
+    fail(new Error('503'))
+    await refreshExistingBrowserPushWorker()
+    window.dispatchEvent(new Event('online'))
+    expect(serviceWorker.getRegistration).toHaveBeenCalledOnce()
+
+    setVisibility('visible')
+    document.dispatchEvent(new Event('visibilitychange'))
+    await vi.waitFor(() => expect(registration.update).toHaveBeenCalledTimes(2))
+  })
+
+  it.each(['native', 'dashboard', 'missing registration'])('does not update the worker on online with %s', async mode => {
+    const { onlineListeners, registration, serviceWorker } = existingPushWorker()
+    const win = mutableWindow()
+
+    if (mode === 'native') { win.hermesDesktop = {} as Window['hermesDesktop'] }
+
+    if (mode === 'dashboard') { win.__HERMES_UI_SURFACE__ = 'dashboard' }
+
+    if (mode === 'missing registration') { serviceWorker.getRegistration.mockResolvedValue(undefined) }
+
+    expect(installBrowserDesktopBridge()).toBe(mode !== 'native')
+
+    if (mode === 'missing registration') { await refreshExistingBrowserPushWorker() }
+    window.dispatchEvent(new Event('online'))
+
+    if (mode === 'missing registration') {
+      await vi.waitFor(() => expect(serviceWorker.getRegistration).toHaveBeenCalledTimes(2), { timeout: 600 })
+    } else {
+      expect(serviceWorker.getRegistration).not.toHaveBeenCalled()
+    }
+
+    expect(registration.update).not.toHaveBeenCalled()
+    expect(serviceWorker.register).not.toHaveBeenCalled()
+    expect(onlineListeners()).toHaveLength(mode === 'missing registration' ? 1 : 0)
+  })
+
   it('does not make network requests to resolve link titles', async () => {
     seedWebappSession('served-token')
     const fetchMock = vi.fn().mockResolvedValue(new Response('<title>Untrusted title</title>'))

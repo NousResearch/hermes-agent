@@ -217,6 +217,7 @@ def session_record(row: Mapping[str, Any]) -> SessionRecord:
         tool_pin=_tool_pin(row.get("tool_names")),
         transcript_revision=int(row.get("transcript_revision") or 0),
         runtime_revision=int(row.get("runtime_revision") or 0),
+        response_ready=row.get("response_ready", "inherit"),
         runtime_generation=int(row.get("runtime_generation") or 0),
         lineage_origin_id=origin_id,
         model_config_corrupt=is_corrupt_model_config(row.get("model_config")),

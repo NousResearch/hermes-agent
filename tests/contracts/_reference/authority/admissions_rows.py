@@ -103,17 +103,19 @@ def unknown(entity: str, entity_id: Any) -> UnknownExecution:
     return UnknownExecution(entity, str(entity_id))
 
 
-def record(row: Mapping[str, Any]) -> AdmissionRecord:
+def record(row: Mapping[str, Any], *, web_push: bool = False) -> AdmissionRecord:
     """The row without its digest and lineage, the payload a detached copy."""
     return AdmissionRecord(
         seq=row["seq"], admission_id=row["admission_id"], request_id=row["request_id"], principal_id=row["principal_id"],
         target_session_id=row["target_session_id"], payload=copy.deepcopy(row["payload"]), intent=row["intent"],
         status=row["status"], outcome=row.get("outcome"), owner_epoch=row.get("owner_epoch"), generation=row.get("generation"),
+        response_ready_control=bool(row.get("response_ready_control")), web_push=web_push,
     )
 
 
-def claimed(row: Mapping[str, Any], mark: int, queued_owner_epoch: Any, batch: tuple[ClaimedAdmission, ...] = ()) -> ClaimedAdmission:
-    base = record(row)
+def claimed(row: Mapping[str, Any], mark: int, queued_owner_epoch: Any,
+            batch: tuple[ClaimedAdmission, ...] = (), *, web_push: bool = False) -> ClaimedAdmission:
+    base = record(row, web_push=web_push)
     return ClaimedAdmission(**{f.name: getattr(base, f.name) for f in fields(AdmissionRecord)}, transcript_mark=mark, queued_owner_epoch=queued_owner_epoch,
                             batch=batch)
 

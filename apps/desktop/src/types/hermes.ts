@@ -803,6 +803,7 @@ export type TimelineDisplayMetadata =
   // The prompt this user turn replies to (HADESK-838); optional, older
   // backends/clients simply carry no quote.
   | { reply_to: { author: 'assistant' | 'user'; excerpt: string; message_id?: string; row_id?: number } }
+  | { cron_report: string; completion_admission?: string }
   | { reactions: MessageReaction[] }
   | { tool_result_metadata: ToolResultMetadata }
   | { error?: string; error_surface?: unknown }

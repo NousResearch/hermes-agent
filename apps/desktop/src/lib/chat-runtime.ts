@@ -536,7 +536,8 @@ function userRuntimeMessage(
         ...reactionMeta,
         ...timelineMeta,
         ...submissionMeta(message),
-        ...(message.replyTo ? { replyTo: message.replyTo } : {})
+        ...(message.replyTo ? { replyTo: message.replyTo } : {}),
+        ...(message.cronReport ? { cronReport: true } : {})
       }
     }
   } as ThreadMessage

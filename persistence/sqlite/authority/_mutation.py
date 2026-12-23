@@ -117,6 +117,10 @@ def mutate_runtime_session(holder, *, epoch: int, principal_id: str, session_id:
 
 def apply_action(holder, conn, session_id, operation, payload, *, prepared=None, media_root=None, owner=None,
                  memberships=None):
+    if operation == 'response_ready':
+        from ..gateway._web_push_policy import change_policy
+        owner_id, policy = change_policy(conn, session_id, payload['mode'])
+        return {owner_id}, {'response_ready_policy': policy}
     if operation == 'compress':
         from ._mutation_publish import compress_in_transaction
         return compress_in_transaction(holder, conn, session_id, payload, prepared)

@@ -28,10 +28,13 @@ from persistence.authority.admissions import (
     UnheldMedia,
 )
 from persistence.authority.admissions import AdmissionWait
+from persistence.authority.cron_reports import CronReportTarget
 from persistence.core.errors import PermanentStoreError
+from persistence.gateway.web_push import PushAdmissionTarget
 
 from .._backend import SQLiteStore, register_repository
 from . import _admission_media as media
+from . import _cron_reports as reports
 from . import _admission_owner as owner
 from . import _admission_store as store
 from ._runtime import refused, retry_terminal_admission
@@ -41,7 +44,7 @@ if TYPE_CHECKING:
 
 __all__ = ["SQLiteAdmissionRepository"]
 
-_RECORD_FIELDS = tuple(f.name for f in fields(AdmissionRecord))
+_RECORD_FIELDS = tuple(f.name for f in fields(AdmissionRecord) if not f.kw_only)
 
 
 @overload
@@ -59,12 +62,16 @@ def _record(row: Mapping[str, Any] | None) -> AdmissionRecord | None: ...
 def _record(row: Mapping[str, Any] | None) -> AdmissionRecord | None:
     if row is None:
         return None
-    return AdmissionRecord(**{name: row[name] for name in _RECORD_FIELDS})
+    return AdmissionRecord(**{name: row[name] for name in _RECORD_FIELDS},
+                           response_ready_control=bool(row.get("response_ready_control")),
+                           web_push=bool(row.get("web_push")))
 
 
 def _claimed(row: Mapping[str, Any]) -> ClaimedAdmission:
     return ClaimedAdmission(**{name: row[name] for name in _RECORD_FIELDS}, transcript_mark=row["transcript_mark"],
                             queued_owner_epoch=row["queued_owner_epoch"],
+                            response_ready_control=bool(row.get("response_ready_control")),
+                            web_push=bool(row.get("web_push")),
                             batch=tuple(_claimed(sibling) for sibling in row.get("batch", ())))
 
 
@@ -82,14 +89,30 @@ class SQLiteAdmissionRepository:
               api_target: ApiTargetClaim | None = None, rewrite: TranscriptRewrite | None = None,
               hosted: HostedMemberGuard | None = None, fold: QueuedFold | None = None,
               resumes_hold: bool = False, inherits_hold_from: str | None = None,
-              hold_result: AdmissionHold | None = None) -> tuple[AdmissionRecord, bool]:
+              hold_result: AdmissionHold | None = None, response_ready_control: bool = False,
+              push_target: PushAdmissionTarget | None = None,
+              cron_report_target: CronReportTarget | None = None) -> tuple[AdmissionRecord, bool]:
         with refused():
             row, created = store.admit_session_input(
                 self._store.holder(), epoch=epoch, principal_id=principal_id, session_id=session_id,
                 request_id=request_id, payload=payload, intent=intent, gate=gate, replaces=replaces,
                 supersedes=supersedes, api_target=api_target, rewrite=rewrite, hosted=hosted, fold=fold,
-                resumes_hold=resumes_hold, inherits_hold_from=inherits_hold_from, hold_result=hold_result)
+                resumes_hold=resumes_hold, inherits_hold_from=inherits_hold_from, hold_result=hold_result,
+                response_ready_control=response_ready_control, push_target=push_target,
+                cron_report_target=cron_report_target)
         return _record(row), created
+
+    def validate_cron_report(self, root, target):
+        with refused(), self._store.holder()._read_ctx() as conn:
+            return reports.checked_target(conn, root, target)
+
+    def materialize_cron_report(self, *, epoch, session_id, head, gate, target, candidates):
+        with refused():
+            result = store.claim_session_input(self._store.holder(), epoch=epoch, session_id=session_id,
+                                               gate=gate, head=head, cron_report=(target, candidates))
+        if result is None or result is False:
+            return result
+        return _record(result), result["cron_report"]
 
     def claim(self, *, epoch: int, session_id: str, gate: AdmissionGate = None,
               head: str | None | AnyHead = ANY_HEAD, batch: tuple[str, ...] = ()) -> ClaimedAdmission | Literal[False] | None:

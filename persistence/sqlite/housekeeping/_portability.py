@@ -17,6 +17,7 @@ from typing import Any, Mapping, Optional, Sequence
 
 from hermes_cli.projects_db import is_active_project_id
 from persistence import Conflict, SessionId
+from persistence.gateway.web_push import MODES
 from persistence.housekeeping.maintenance import (
     IMPORT_MAX_MESSAGES_PER_SESSION, IMPORT_MAX_SESSION_BYTES, IMPORT_MAX_SESSIONS, IMPORT_MAX_TOTAL_BYTES,
     IMPORT_MAX_TOTAL_MESSAGES, ForeignImportResult, ForeignOrigin, ForeignTurn, ImportResult, SessionExport,
@@ -60,7 +61,7 @@ _IMPORT_SESSION_INSERT_SQL = """INSERT INTO sessions (
                            billing_provider, billing_base_url, billing_mode,
                            estimated_cost_usd, actual_cost_usd, cost_status, cost_source,
                            pricing_version, title, api_call_count, archived, auto_archived, pinned, hidden,
-                           project_id
+                           project_id, response_ready
                        )
                        VALUES (
                            :id, :source, :user_id, :model, :model_config,
@@ -72,7 +73,7 @@ _IMPORT_SESSION_INSERT_SQL = """INSERT INTO sessions (
                            :estimated_cost_usd, :actual_cost_usd, :cost_status,
                            :cost_source, :pricing_version, :title,
                            :api_call_count, :archived, :auto_archived, :pinned, :hidden,
-                           :project_id
+                           :project_id, :response_ready
                        )"""
 # Columns copied verbatim from the payload; typed columns are converted below.
 _IMPORT_PASSTHROUGH_COLS = (
@@ -375,6 +376,8 @@ def _import_session_row(holder, conn, raw: dict[str, Any], messages: list[dict[s
         **{col: _import_float_or_finite(raw.get(col), col) for col in _IMPORT_FLOAT_COLS},
         **{col: _import_int_or_bounded(raw.get(col), col, 0) for col in _IMPORT_INT_COLS},
     }
+    mode = raw.get("response_ready")
+    params["response_ready"] = mode if isinstance(mode, str) and mode in MODES else "inherit"
     params["auto_archived"] = int(bool(params["auto_archived"]) and bool(params["archived"]))  # only the sweep sets it, and only on rows it archives
     conn.execute(_IMPORT_SESSION_INSERT_SQL, params)
     def _json_value(value: Any) -> Any:

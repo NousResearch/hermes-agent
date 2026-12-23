@@ -172,6 +172,25 @@ it('re-derives nothing (handoffs, round) when a poll brings the same room back',
   expect(outcomeRuns.count - outcomes).toBe(0)
 })
 
+it('does not re-render CanonicalGroupHistory on status-only driver updates during a round', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] })
+  vi.setSystemTime(new Date(1_700_000_000_000))
+  let tool = 'read_file'
+  request.mockImplementation(async (_route, method) => method === 'groups.state'
+    ? { room: { name: 'Room', members, latest_seq: 1 },
+        driver_status: { working: true, member_activity: [{ member_id: 'ops', status: 'running', started_at: 1_700_000_000, tool }] } }
+    : method === 'groups.log'
+      ? { events: [{ seq: 1, event_id: 'u1', kind: 'message.user', actor: { kind: 'user', id: 'u' }, payload: { text: 'go', thread_id: 't' } }] }
+      : {})
+  render(<CanonicalGroupWorkspace binding={binding} />)
+  await vi.waitFor(() => expect(screen.getAllByText(/read_file/).length).toBeGreaterThan(0))
+  const before = historyRenders.count
+  tool = 'terminal'
+  await act(async () => { await vi.advanceTimersByTimeAsync(2100) })
+  await vi.waitFor(() => expect(screen.getAllByText(/terminal/).length).toBeGreaterThan(0))
+  expect(historyRenders.count - before).toBe(0)
+})
+
 it('ticks every busy part of one member on one clock: the chip and its details row agree each second', async () => {
   const { MemberStatusChip } = await import('./group-room-ui')
   const { CANONICAL_GROUP_LOCALES } = await import('./canonical-group-locales')

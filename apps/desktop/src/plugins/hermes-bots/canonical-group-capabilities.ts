@@ -63,34 +63,96 @@ export const offersGroupSafetyMethod = (methods: GroupMethods, method: string) =
 // another connection. A host double without socket state reads as one socket that stays open.
 const onForeground = (connectionId: string) => (host.state?.connectionId?.get() ?? connectionId) === connectionId
 
-/** The group methods `route`'s gateway lists, read once per opening of the gateway socket: an
- *  update restarts the gateway, so a reopened socket may be a gateway with other methods. Until a
- *  read for the current opening succeeds it lists none, so a failed read never offers a control the
- *  gateway did not confirm, and a reply from before the socket changed never publishes. While the
- *  room is visible and the socket open, a failed read is tried again every two seconds. */
+interface SharedMethodsEntry {
+  holders: number
+  answered: boolean
+  methods: GroupMethods
+  inFlight: Promise<ReadonlySet<string> | null> | null
+  listeners: Set<(methods: GroupMethods) => void>
+}
+
+const sharedMethodsByRoute = new Map<string, SharedMethodsEntry>()
+
+/** The group methods `route`'s gateway lists, read once per opening of the gateway socket (shared across
+ *  simultaneous views of the same route): an update restarts the gateway, so a reopened socket may be a
+ *  gateway with other methods. Until a read for the current opening succeeds it lists none, so a failed
+ *  read never offers a control the gateway did not confirm, and a reply from before the socket changed
+ *  never publishes. While visible and the socket open, a failed read is tried again every two seconds. */
 export function useGroupMethods(route: { connectionId: string; profile: string }, visible = true): GroupMethods {
   const [opening, setOpening] = useState(0)
-  const [answer, setAnswer] = useState<{ opening: number; methods: ReadonlySet<string> | null } | null>(null)
+  const [methods, setMethods] = useState<GroupMethods>(undefined)
   const [attempt, setAttempt] = useState(0)
-  const answered = answer?.opening === opening
+  const { connectionId, profile } = route
+  const key = JSON.stringify([connectionId, profile])
 
-  const { connectionId } = route
-
-  useEffect(() => host.state?.gateway?.listen(() => { if (onForeground(connectionId)) {setOpening(value => value + 1)} }), [connectionId])
+  useEffect(() => host.state?.gateway?.listen(() => {
+    if (onForeground(connectionId)) {
+      sharedMethodsByRoute.delete(key)
+      setOpening(value => value + 1)
+    }
+  }), [connectionId, key])
 
   useEffect(() => {
-    if (answered || !visible || (onForeground(connectionId) && (host.state?.gateway?.get() ?? 'open') !== 'open')) {return}
+    let entry = sharedMethodsByRoute.get(key)
+
+    if (!entry) {
+      entry = { holders: 0, answered: false, methods: undefined, inFlight: null, listeners: new Set() }
+      sharedMethodsByRoute.set(key, entry)
+    }
+
+    entry.holders++
+    const current = entry
+    const listener = (next: GroupMethods) => setMethods(next)
+    current.listeners.add(listener)
+    setMethods(current.answered ? current.methods : undefined)
+
+    return () => {
+      current.listeners.delete(listener)
+      current.holders--
+
+      if (current.holders <= 0 && sharedMethodsByRoute.get(key) === current) {
+        sharedMethodsByRoute.delete(key)
+      }
+    }
+  }, [key, opening])
+
+  useEffect(() => {
+    const entry = sharedMethodsByRoute.get(key)
+
+    if (!entry || entry.answered || !visible || (onForeground(connectionId) && (host.state?.gateway?.get() ?? 'open') !== 'open')) {return}
     let cancelled = false
     let timer: ReturnType<typeof setTimeout> | undefined
-    void canonicalGroupRequest<unknown>(route, 'groups.capabilities').then(
-      value => { if (!cancelled) {setAnswer({ opening, methods: groupAdvertisedMethods(value) })} },
-      () => { if (!cancelled) {timer = setTimeout(() => setAttempt(value => value + 1), 2000)} }
+
+    if (!entry.inFlight) {
+      entry.inFlight = canonicalGroupRequest<unknown>(route, 'groups.capabilities').then(
+        value => {
+          const parsed = groupAdvertisedMethods(value)
+          entry.inFlight = null
+
+          if (sharedMethodsByRoute.get(key) === entry) {
+            entry.answered = true
+            entry.methods = parsed
+            entry.listeners.forEach(notify => notify(parsed))
+          }
+
+          return parsed
+        },
+        error => {
+          entry.inFlight = null
+          throw error
+        }
+      )
+    }
+
+    void entry.inFlight.then(
+      () => undefined,
+      () => { if (!cancelled && !entry.answered) {timer = setTimeout(() => setAttempt(value => value + 1), 2000)} }
     )
 
     return () => { cancelled = true; clearTimeout(timer) }
-  }, [route, connectionId, visible, answered, attempt, opening])
+  }, [route, connectionId, key, visible, attempt, opening])
 
-  return answered ? answer.methods : undefined
+  return methods
 }
 
 /** The profiles `groups.create` will seat for THIS caller, as `groups.capabilities`

@@ -243,6 +243,27 @@ def test_edit_existing(workbook, tmp_path):
     assert wb["Backup"]["A1"].value == "Zürich"
 
 
+CODES = ["02134", "007", "4111111111111111", "12345678901234567890"]
+NUMBERS = {"0": 0, "0.5": 0.5, "-3": -3, "123456789012345": 123456789012345}
+
+
+def test_csv_keeps_codes_as_text(tmp_path):
+    src = tmp_path / "codes.csv"
+    src.write_text("\n".join(["Code", *CODES, *NUMBERS]) + "\n", encoding="utf-8")
+    xlsx = tmp_path / "codes.xlsx"
+    run("csv_to_xlsx.py", src, xlsx)
+    values = [row[0] for row in load_workbook(xlsx).active.values]
+    assert values == ["Code", *CODES, *NUMBERS.values()]
+
+
+def test_edit_set_keeps_codes_as_text(workbook):
+    cells = {f"H{row}": text for row, text in enumerate([*CODES, *NUMBERS], start=1)}
+    run("xlsx_edit.py", workbook, "--sheet", "Notes",
+        *[arg for cell, text in cells.items() for arg in ("--set", f"{cell}={text}")])
+    ws = load_workbook(workbook)["Notes"]
+    assert [ws[cell].value for cell in cells] == [*CODES, *NUMBERS.values()]
+
+
 def test_missing_file_reports_json_error():
     bad = run("xlsx_read.py", "/nonexistent.xlsx", "--sheets",
               expect_ok=False)

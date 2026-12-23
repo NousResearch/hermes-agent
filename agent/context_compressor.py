@@ -815,12 +815,12 @@ def _typed_user_text(content: str) -> str:
 
 
 def _build_verbatim_user_section(turns: list[dict[str, Any]]) -> str:
-    """Compacted region's REAL user messages verbatim, newest-first under a char budget (straddler truncated); "" if none."""
+    """Compacted region's REAL user messages, newest-first under a char budget, each redacted before the cut and the "> " break up a key; "" if none."""
     collected, quoted, used = [], set(), 0
     for msg in reversed(turns):
         if msg.get("role") != "user" or is_compression_continuation_marker(msg):
             continue
-        content = _typed_user_text(_content_text_for_contains(msg.get("content")))
+        content = _redact_compaction_text(_typed_user_text(_content_text_for_contains(msg.get("content"))))
         if _synthetic_user_row(content):
             continue
         remaining = _LEAN_USER_MESSAGES_BUDGET_CHARS - used

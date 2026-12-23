@@ -497,6 +497,8 @@ ModelProvider(
     usage_cost: Callable[[str, CallUsage], UsageCost | None] | None = None,
     account_usage: Callable[[ClientOptions], AccountUsage | None] | None = None,
     request_options: Callable[[RequestContext], Mapping[str, object]] | None = None,
+    request_timeout_seconds: float | None = None,
+    stale_timeout_seconds: float | None = None,
 )
 ```
 

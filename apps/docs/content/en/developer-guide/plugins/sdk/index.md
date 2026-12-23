@@ -83,14 +83,21 @@ Public imports from `hermes_sdk` and its submodules.
 [`ModelRoute`](./models.md#model-route), [`OAuthLoginCancelled`](./models.md#oauth-login-cancelled),
 [`OAuthPKCEConfig`](./models.md#oauth-pkceconfig), [`ProcessClient`](./models.md#process-client),
 [`ProviderRow`](./models.md#provider-row), [`ReasoningEffort`](./models.md#reasoning-effort),
-[`RequestContext`](./models.md#request-context), [`UsageCost`](./models.md#usage-cost),
+[`RequestContext`](./models.md#request-context),
+[`UnscopedSecretError`](./models.md#unscoped-secret-error), [`UsageCost`](./models.md#usage-cost),
 [`UsageWindow`](./models.md#usage-window), [`clamp_effort`](./models.md#clamp_effort),
-[`default_httpx_verify`](./models.md#default_httpx_verify), [`login`](./models.md#login),
+[`default_httpx_verify`](./models.md#default_httpx_verify),
+[`format_cost_label`](./models.md#format_cost_label),
+[`is_sibling_cache_scope`](./models.md#is_sibling_cache_scope), [`login`](./models.md#login),
 [`make_user_dir`](./models.md#make_user_dir),
+[`normalize_type_array`](./models.md#normalize_type_array),
+[`parse_exact_service_tier`](./models.md#parse_exact_service_tier),
+[`parse_reasoning_effort`](./models.md#parse_reasoning_effort),
 [`parse_retry_after_seconds`](./models.md#parse_retry_after_seconds),
 [`provider_http_client`](./models.md#provider_http_client),
 [`read_streaming_error_body`](./models.md#read_streaming_error_body),
-[`start_pkce_session`](./models.md#start_pkce_session)
+[`start_pkce_session`](./models.md#start_pkce_session),
+[`strip_nullable_unions`](./models.md#strip_nullable_unions)
 
 ## [Gemini helpers](./gemini.md)
 

@@ -14,7 +14,7 @@ import pytest
 from persistence.conversation.messages import TranscriptView
 from persistence.sqlite._holder import StoreHolder
 from persistence.sqlite.conversation._store.compression import publish_compression_child
-from persistence.sqlite.conversation._store import transcript_paging
+from persistence.sqlite.conversation._store import lineage_window, transcript_paging
 from persistence.sqlite.conversation._store.messages import append_messages_batch, deactivate_message
 from persistence.sqlite.conversation._store.sessions import create_session
 from persistence.sqlite.conversation._store.transcript_paging import get_messages_page
@@ -116,6 +116,53 @@ def test_a_page_costs_the_same_however_long_the_segments_are(tmp_path):
 
     for name, short, long in zip(("latest", "cursor", "oldest"), costs("short.db", 150), costs("long.db", 900)):
         assert long < 1.2 * short, (name, short, long)
+
+
+def test_a_large_rewind_does_not_widen_the_latest_page_to_the_segment(tmp_path):
+    """The rows a rewind removed show nothing, which must not read as "this chat is sparse"."""
+    db = StoreHolder(tmp_path / "rewound.db")
+    try:
+        tip = _seed(db, 40, tip_rows=1500)
+        plain = _vm_steps(db, lambda: _page(db, tip))
+        db._execute_write(lambda conn: conn.execute(
+            "UPDATE messages SET active = 0 WHERE id IN (SELECT id FROM messages WHERE session_id = ? "
+            "ORDER BY id DESC LIMIT 120)", (tip,)))
+        assert len(_page(db, tip)[0]) == PAGE
+        assert _vm_steps(db, lambda: _page(db, tip)) < 8 * plain
+    finally:
+        db.close()
+
+
+def _without_uids(conn) -> None:
+    conn.execute("UPDATE messages SET message_uid = NULL")
+
+
+def _every_uid_on_two_rows(conn) -> None:
+    """What in-place compaction leaves when it carries every row: the archived row and its live copy."""
+    conn.execute("INSERT INTO messages (session_id, role, content, timestamp, message_uid) "
+                 "SELECT session_id, role, content, timestamp, message_uid FROM messages ORDER BY id")
+    conn.execute("UPDATE messages SET active = 0, compacted = 1 WHERE id <= (SELECT MAX(id) / 2 FROM messages)")
+
+
+@pytest.mark.parametrize("shape", [_without_uids, _every_uid_on_two_rows])
+def test_a_page_the_window_cannot_answer_pays_little_for_asking(tmp_path, monkeypatch, shape):
+    """The proof that lets the window answer stops early when it cannot succeed; the wider read then runs as before."""
+    monkeypatch.setattr(lineage_window, "_PROOF_ROWS", 40, raising=False)
+
+    def cost_of_asking(rows: int) -> int:
+        db = StoreHolder(tmp_path / f"{rows}.db")
+        try:
+            tip = _seed(db, rows, tip_rows=rows)
+            db._execute_write(shape)
+            asked = _vm_steps(db, lambda: _page(db, tip))
+            with monkeypatch.context() as patch:
+                patch.setattr(transcript_paging, "read_lineage_window_page", lambda *_args, **_kwargs: None)
+                return asked - _vm_steps(db, lambda: _page(db, tip))
+        finally:
+            db.close()
+
+    short, long = cost_of_asking(150), cost_of_asking(900)
+    assert long < 1.2 * short, (short, long)
 
 
 def test_cursor_walk_from_the_tip_is_the_whole_lineage_display(lineage):

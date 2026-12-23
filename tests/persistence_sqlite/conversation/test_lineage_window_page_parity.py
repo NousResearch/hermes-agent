@@ -25,6 +25,8 @@ from session_rules.turns import (
 )
 
 START = 1_780_000_000.0
+# 165 and 198: a row that absorbed a prompt is reached only past rows other chats wrote in between.
+SEEDS = (*range(10), 165, 198)
 
 
 class _History:
@@ -35,11 +37,15 @@ class _History:
         self.clock, self.minted = START, 0
         self.sid, self.live = "seg-0", []  # live: the active messages, each with its row id
         create_session(db, self.sid, source="desktop")
+        create_session(db, "other", source="desktop")
 
     def _sql(self, sql: str, *params) -> None:
         self.db._execute_write(lambda conn: conn.execute(sql, params))
 
     def _insert(self, msg: dict) -> dict:
+        for _ in range(self.rng.choice((0, 0, 2, 3))):  # another chat writes to the same store in between
+            append_messages_batch(self.db, "other", [{"role": "user", "content": "elsewhere", "timestamp": self.clock}])
+            self.seen["interleaved write"] += 1
         row = {k: v for k, v in msg.items() if k != "id"}
         append_messages_batch(self.db, self.sid, [row])
         return {**msg, "id": row["_row_id"], "message_uid": row["message_uid"]}
@@ -126,9 +132,12 @@ class _History:
         self.live[at:at + 2] = [self._insert({**merged, "content": f"{first['content']}\n\n{second['content']}"})]
         self.seen["absorbed uid"] += 1
 
+    def lineage_ids(self) -> list[int]:
+        return [row[0] for row in self.db._read_all("SELECT id FROM messages WHERE session_id != 'other' ORDER BY id", ())]
+
     def scar(self) -> None:
         """Legacy rows: no uid, no display index, a forward link of a verified copy."""
-        ids = [row[0] for row in self.db._read_all("SELECT id FROM messages ORDER BY id", ())]
+        ids = self.lineage_ids()
         for row_id in self.rng.sample(ids, len(ids) // 12):
             self._sql("UPDATE messages SET message_uid = NULL WHERE id = ?", row_id)
             self.seen["no uid"] += 1
@@ -149,11 +158,11 @@ def _grow(db: StoreHolder, seed: int, steps: int, segments: int) -> _History:
         if step and step % (steps // segments) == 0:
             history.compact(rotate=True)
         draw = history.rng.random()
-        if draw < 0.80:
+        if draw < 0.74:
             history.append()
-        elif draw < 0.88:
+        elif draw < 0.81:
             history.compact(rotate=False)
-        elif draw < 0.94:
+        elif draw < 0.90:
             history.fold()
         else:
             history.rewind()
@@ -201,13 +210,13 @@ def test_every_page_is_the_whole_lineage_reads_page(tmp_path, monkeypatch):
         return found
 
     monkeypatch.setattr(transcript_paging, "read_lineage_window_page", counted)
-    for seed in range(12):
+    for seed in SEEDS:
         db = StoreHolder(tmp_path / f"{seed}.db")
         db._conn.execute("PRAGMA synchronous = OFF")  # hundreds of one-row writes
         try:
-            history = _grow(db, seed, steps=70, segments=1 + seed % 4)
+            history = _grow(db, seed, steps=110, segments=1 + seed % 4)
             seen += history.seen
-            ids = [row[0] for row in db._read_all("SELECT id FROM messages", ())]
+            ids = history.lineage_ids()
             cursors = [TranscriptCursor.for_lineage(position=history.rng.choice(ids), durable_id=MessageId(row_id),
                                                     view=TranscriptView.DISPLAY, lineage_root="seg-0")
                        for row_id in history.rng.sample(ids, 25)]
@@ -223,5 +232,5 @@ def test_every_page_is_the_whole_lineage_reads_page(tmp_path, monkeypatch):
             db.close()
     assert answered["window"] > 20 * answered["fallback"], answered
     missing = {"model-only", "restamped copy", "carrier", "restated", "rotation", "in-place compaction", "rewind",
-               "absorbed uid", "no uid", "no display index", "forward link"} - set(seen)
+               "absorbed uid", "no uid", "no display index", "forward link", "interleaved write"} - set(seen)
     assert not missing, missing

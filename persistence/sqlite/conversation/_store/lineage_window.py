@@ -17,11 +17,12 @@ read. A message's position is the id of one of its rows (or of a linked row) and
 rows, so the messages positioned inside the range are exactly the ones the whole read places there, in the same
 order. The page is cut from those, and the range grows until it holds the page and one more message, or reaches the
 end of the lineage. The one lineage-wide fact the dedupe uses, whether several segments hold uid occurrences, is
-proved with one probe per segment.
+proved with one bounded probe per segment.
 
 ``absorbed_message_uids`` has no index, so a row that absorbed a message is found from the message only through the
 fold's own uid or timestamp. A fold keeps those of the message next to the absorbed one
-(``record_absorbed_message``), which is why ``_MARGIN`` rows on both sides of the range are loaded as well.
+(``record_absorbed_message``), which is why ``_MARGIN`` rows on both sides of the range are loaded as well. Not
+covered: a summary with its own uid and timestamp that absorbed a request further away than that.
 
 Cost: rows around the page and their copies, and index probes per segment; never the size of a segment. The callers
 fall back to the wider reads when this returns None: no uid index yet, a legacy timestamp, or no proof. An offset page
@@ -41,6 +42,7 @@ from persistence.sqlite.conversation._store.sql_common import _id_chunks, _in_on
 from persistence.sqlite.conversation._store.uid_projection import UID_INDEX, _occurrence_sql, has_uid_index
 
 _MARGIN = 16  # rows loaded past each end of the range (module docstring)
+_PROOF_ROWS = 512  # rows of one segment the lineage proof inspects (the latest hit on real chats was row 181)
 _MAX_ID = 2**63 - 1
 
 
@@ -91,8 +93,12 @@ class _Window:
         ids = set(ids)
         if not self._follow(ids):
             return False
-        beside = {row_id + step for row_id in self.rows.keys() - ids for step in (-2, -1, 1, 2)}
-        return self._follow(self._matching("idx_messages_session_id", "id", beside - self.asked))
+        beside: set[int] = set()
+        for row_id in self.rows.keys() - ids:  # in its own segment's order: other chats write ids in between
+            segment = [self.rows[row_id]["session_id"]]
+            beside.update(self.edge_ids(2, newest=True, bound=row_id - 1, segments=segment))
+            beside.update(self.edge_ids(2, newest=False, bound=row_id, segments=segment))
+        return self._follow(beside)
 
     def _follow(self, ids: Iterable[int]) -> bool:
         """Load *ids* and every row linked to a loaded one. False: a timestamp is not a number (a legacy row),
@@ -114,11 +120,12 @@ class _Window:
             fresh = self._load(linked)
         return True
 
-    def edge_ids(self, count: int, *, newest: bool, bound: int) -> list[int]:
-        """The *count* newest lineage row ids at or below *bound*, or the oldest above it, nearest first."""
+    def edge_ids(self, count: int, *, newest: bool, bound: int, segments: Optional[list[str]] = None) -> list[int]:
+        """The *count* newest row ids of the lineage (or of *segments*) at or below *bound*, or the oldest above it,
+        nearest first."""
         test, order = ("<=", "DESC") if newest else (">", "ASC")
         found: list[int] = []
-        for sid in self.session_ids:
+        for sid in segments or self.session_ids:
             found += (row[0] for row in self.conn.execute(
                 f"SELECT id FROM messages INDEXED BY idx_messages_session_id WHERE session_id = ? AND id {test} ? "
                 f"ORDER BY id {order} LIMIT ?", (sid, bound, count)))
@@ -135,13 +142,18 @@ class _Window:
 
 def _several_segments_hold_occurrences(conn, session_ids: list[str]) -> bool:
     """Proof of ``UidGroups.lineage`` for the whole lineage: two segments with an occurrence whose uid no other row
-    has (so no later-copy rule can skip it)."""
+    has (so no later-copy rule can skip it). Bounded per segment: one without uids costs one lookup, and only its
+    oldest ``_PROOF_ROWS`` rows are inspected. False is "not proved", and the caller reads wider."""
     marks = _placeholders(session_ids)
-    sql = (f"SELECT 1 FROM messages AS f INDEXED BY idx_messages_session_id WHERE f.session_id = ? AND {_occurrence_sql('f')} "
+    has_uids = f"SELECT 1 FROM messages INDEXED BY {UID_INDEX} WHERE session_id = ? AND message_uid IS NOT NULL LIMIT 1"
+    sql = ("SELECT 1 FROM (SELECT id FROM messages INDEXED BY idx_messages_session_id WHERE session_id = ? "
+           f"ORDER BY id LIMIT {_PROOF_ROWS}) AS k CROSS JOIN messages AS f ON f.id = k.id WHERE {_occurrence_sql('f')} "
            f"AND NOT EXISTS (SELECT 1 FROM messages AS o INDEXED BY {UID_INDEX} WHERE o.session_id IN ({marks}) "
            "AND o.message_uid IS NOT NULL AND o.message_uid = f.message_uid AND o.id != f.id) LIMIT 1")
     held = 0
     for sid in reversed(session_ids):
+        if conn.execute(has_uids, (sid,)).fetchone() is None:
+            continue
         held += conn.execute(sql, (sid, *session_ids)).fetchone() is not None
         if held > 1:
             return True
@@ -200,6 +212,8 @@ def read_lineage_window_page(
             if has_more or whole:
                 return LineagePage(selected, has_more, first_ids, positions)
             # Hidden rows and older copies take no slot: ask for what this range's density says, and an eighth more.
-            count = count * max(need, len(page_rows)) // max(1, len(page_rows)) + count // 8 + _MARGIN
+            # At most double: a rewound tail shows nothing, which says nothing about the rows before it.
+            estimate = count * max(need, len(page_rows)) // max(1, len(page_rows)) + count // 8 + _MARGIN
+            count = min(2 * count, estimate)
 
     return _in_one_read(holder, read)

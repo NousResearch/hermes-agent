@@ -26,7 +26,7 @@ from agent.stream_diag import api_timing_owned_start
 from agent.stream_max_lifetime import StreamLifetime, StreamLifetimeExceeded, resolve_stream_max_lifetime
 from agent.usage_pricing import has_chat_usage_counts
 from hermes_constants import PARTIAL_STREAM_STUB_ID
-from hermes_cli.timeouts import get_provider_stale_timeout
+from hermes_cli.timeouts import get_provider_default_stale_timeout, get_provider_stale_timeout
 from utils import env_float
 logger = logging.getLogger(__name__)
 
@@ -44,16 +44,16 @@ class ProbeReceiptKey:
 ReceiptKey = int | ProbeReceiptKey
 
 
-def _stream_env_stale_base() -> tuple[float, bool]:
-    """(HERMES_STREAM_STALE_TIMEOUT or the implicit 180s, explicit) — like
-    ``AIAgent._resolved_api_call_stale_timeout_base``; an explicit env value is the
-    operator's stale threshold before the run budget cap."""
-    return env_float("HERMES_STREAM_STALE_TIMEOUT", 180.0), "HERMES_STREAM_STALE_TIMEOUT" in os.environ
+def _stream_env_stale_base(provider: str) -> float:
+    """The stream stale threshold before the run budget cap."""
+    default = get_provider_default_stale_timeout(provider) or 180.0
+    return env_float("HERMES_STREAM_STALE_TIMEOUT", default)
 
 
 def _stream_stale_timeout_is_explicit(agent) -> bool:
     """A per-provider ``stale_timeout_seconds`` or HERMES_STREAM_STALE_TIMEOUT is set, whatever its value."""
-    return get_provider_stale_timeout(agent.provider, agent.model) is not None or _stream_env_stale_base()[1]
+    return (get_provider_stale_timeout(agent.provider, agent.model) is not None
+            or "HERMES_STREAM_STALE_TIMEOUT" in os.environ)
 
 
 def _local_stream_stale_timeout_default() -> float:
@@ -577,9 +577,11 @@ class StreamingWaitMonitor:
         crashed endpoint forever. Cloud values scale with context size and are
         floored for known reasoning models (else BrokenPipeError from the gateway)."""
         # Presence, not value: an explicit 180 is the operator's deadline, not the unset default.
+        # A default the provider's profile declares replaces the local ceiling, which the user can still set.
         helpers = _cch()
         if (not _stream_stale_timeout_is_explicit(self.agent)
-                and helpers.waits_like_local(self.agent.base_url, self.agent.provider)):
+                and helpers.waits_like_local(self.agent.base_url, self.agent.provider)
+                and get_provider_default_stale_timeout(self.agent.provider, local=True) is None):
             self._stream_stale_timeout = run_budget.cap_to_run_budget(
                 self.agent, _local_stream_stale_timeout_default())
             logger.debug("Local provider detected (%s) — stale stream timeout set to %.0fs",

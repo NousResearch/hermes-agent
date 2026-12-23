@@ -304,6 +304,40 @@ describe('the Routines page', () => {
     expect(heading().textContent).toContain(en.cron.title)
   })
 
+  it.each([true, false])('only suggests a stopped local ticker for local overdue jobs (external: %s)', external => {
+    setCronJobs([{ ...brief, external_scheduler: external, next_run_at: '2020-01-01T07:00:00Z' }])
+    renderPage()
+    fireEvent.click(screen.getByRole('button', { name: /Daily brief/ }))
+    expect(screen.queryAllByText(copy.banner.overdueHint)).toHaveLength(external ? 0 : 1)
+    expect(screen.queryAllByText(copy.externalSchedulerHint)).toHaveLength(external ? 1 : 0)
+  })
+
+  it('groups a routine configured for an external scheduler apart, with no warning, and explains it in detail', () => {
+    setCronJobs([review, { ...brief, external_scheduler: true }])
+    renderPage()
+
+    const section = screen.getByRole('heading', { level: 2, name: copy.groups.external }).closest('section')
+    expect(section?.textContent).toContain('Daily brief')
+    expect(section?.textContent).not.toContain('Weekly review')
+    expect(screen.queryByRole('heading', { level: 2, name: copy.groups.attention })).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: /Daily brief/ }))
+    expect(screen.getByText(copy.externalSchedulerHint)).toBeTruthy()
+    expect(screen.queryByRole('status')).toBeNull()
+  })
+
+  it.each([
+    ['keeps the external scheduler line on a failed routine with a next run', failing.next_run_at, 1],
+    ['drops it when a failed routine has no next run', null, 0]
+  ])('%s', (_name, next_run_at, lines) => {
+    setCronJobs([{ ...failing, external_scheduler: true, next_run_at }])
+    renderPage()
+    fireEvent.click(screen.getByRole('button', { name: /Flight price monitor/ }))
+
+    expect(screen.queryAllByText(copy.externalSchedulerHint)).toHaveLength(lines)
+    expect(screen.queryByText(/will try again/i)).toBeNull()
+  })
+
   it('opens the routine a link picked, and lands on the list when Routines is visited again later', async () => {
     // A link selects its routine before navigating; React's development remount check keeps it.
     selectRoutine({ id: brief.id, profile: 'default' })

@@ -717,9 +717,6 @@ def finalize_turn(
         _pending_verification_response_previewed=_pending_verification_response_previewed,
         logger=logger,
     )
-    if _turn_exit_reason == "run_budget_exhausted":
-        failed = True
-
     _restore_unsubmitted_corrections(agent, messages, interrupted)
 
     # A non-interrupted turn that fell out of the loop after a tool result, with no
@@ -847,6 +844,8 @@ def finalize_turn(
     # Skill trigger: decided ONCE, from the tool iterations THIS turn used, before post_llm_call so
     # the hook's review_signals and the review spawn below agree.
     _should_review_skills = skill_review_due(agent)
+    if _should_review_memory and not interrupted:  # an interrupted turn keeps its review due
+        agent._turns_since_memory = 0
     _platform = getattr(agent, "platform", None) or ""
     _response_transformed = False
     _pre_transform_response = None
@@ -960,7 +959,7 @@ def finalize_turn(
     from agent.voice_turn_route import end_voice_turn_route
     end_voice_turn_route(agent)
 
-    if _should_review_skills:
+    if _should_review_skills and not interrupted:
         agent._iters_since_skill = 0
 
     _mirror_turn_to_memory(

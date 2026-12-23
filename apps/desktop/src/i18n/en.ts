@@ -544,6 +544,10 @@ export const en: Translations = {
       accessReadWriteBody: folder => `Read and write: ${folder}`,
       networkTitle: 'Website access needed',
       networkTitleNamed: session => `Website access needed — ${session}`,
+      scheduleTitle: 'Hermes wants to schedule a job',
+      scheduleTitleNamed: session => `Hermes wants to schedule a job — ${session}`,
+      scheduleEditTitle: 'Hermes wants to change a job',
+      scheduleEditTitleNamed: session => `Hermes wants to change a job — ${session}`,
       allowAction: 'Allow',
       denyAction: 'Deny',
       inputTitle: 'Input needed',
@@ -3774,6 +3778,8 @@ export const en: Translations = {
     attach: 'Attach',
     queued: count => `${count} Queued`,
     queuedPaused: count => `${count} Queued — paused`,
+    queuedAutomatic: count => `${count} automatic`,
+    queueAutomaticNote: 'Automatic, not from you',
     attachmentOnly: 'Attachment-only turn',
     emptyTurn: 'Empty turn',
     hiddenQueued: 'Setup note',
@@ -4258,6 +4264,11 @@ export const en: Translations = {
     viewDocs: 'View install docs',
     installTo: 'Will install to',
     retryAfterRun: 'I’ve run it -- retry',
+    chooseCloudAgents: 'Select one or more agents. The first one you select opens now.',
+    runLocally: 'Run Hermes on this computer',
+    fullDesktopDownload: 'Download the full desktop app.',
+    remoteAccessOff: 'Remote agents start with access to this computer turned off.',
+    changeCloudAccount: 'Use another account or team',
     setupChoiceTitle: 'Set up Hermes Desktop',
     setupChoiceDesc:
       'Connect this app to a Hermes gateway you already run, or install Hermes locally on this computer.',
@@ -5153,6 +5164,28 @@ export const en: Translations = {
         prefixedDone: (prefix, action) => `${prefix} ${action}`,
         runningPrefixedTool: (prefix, action) => `Running ${prefix.toLowerCase()} ${action.toLowerCase()}`,
         runningTool: action => `Running ${action.toLowerCase()}`
+      },
+      cronRow: {
+        savedNotScheduled: 'Saved but not scheduled',
+        running: 'Scheduling a job',
+        leftOut: name => `Left out "${name}"`,
+        leftOutUnnamed: 'Left out a job',
+        proposed: name => `Proposed "${name}"`,
+        proposedUnnamed: 'Proposed a job',
+        done: {
+          create: name => `Scheduled "${name}"`,
+          update: name => `Updated "${name}"`,
+          remove: name => `Removed "${name}"`,
+          pause: name => `Paused "${name}"`,
+          resume: name => `Resumed "${name}"`
+        },
+        unnamed: {
+          create: 'Scheduled a job',
+          update: 'Updated a job',
+          remove: 'Removed a job',
+          pause: 'Paused a job',
+          resume: 'Resumed a job'
+        }
       },
       titles: {
         browser_click: { done: 'Clicked page element', pending: 'Clicking page element', pendingAction: 'Clicking' },

@@ -13,7 +13,7 @@ list, the platform's composite, plugin toolsets, MCP servers, ``agent.disabled_t
 from contextvars import ContextVar
 import logging
 import os
-from typing import Dict, List, Any, Set, Optional, Tuple
+from typing import Dict, Iterable, List, Any, Set, Optional, Tuple
 
 from hermes_cli.config import get_env_value
 from hermes_cli.platforms import PLATFORMS as _PLATFORMS_REGISTRY
@@ -1086,6 +1086,13 @@ def _get_platform_tools(config: dict, platform: str, *, include_default_mcp_serv
     if explicitly_configured and toolset_names:
         _warn_all_invalid_platform_toolsets(platform, toolset_names, config)
     return enabled_toolsets
+
+
+def toolsets_within_platform(names: Iterable[str], config: dict, platform: str) -> list[str]:
+    """The *names* whose every tool the platform's own selection already gives, in order. Compared by tool, so a
+    bundle or custom toolset that carries ``web`` counts; a name with no tools (``no_mcp``) is left out."""
+    allowed = {tool for name in _get_platform_tools(config, platform) for tool in resolve_toolset(name)}
+    return [name for name in names if (tools := set(resolve_toolset(name))) and tools <= allowed]
 
 
 def _prune_toolsets_stripped_by_disabled(enabled_toolsets: set[str], disabled_names: list[str]) -> set[str]:

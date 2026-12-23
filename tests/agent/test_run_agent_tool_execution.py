@@ -1458,3 +1458,42 @@ class TestHandleMaxIterations:
         # and both tool results survive — this is what prevents the 400.
         tool_ids = [m.get("tool_call_id") for m in sanitized if m.get("role") == "tool"]
         assert tool_ids == ["call_good", "call_bad"]
+
+
+def test_four_parallel_bridged_creates_share_one_card_and_an_unticked_job_never_returns(agent, tmp_path, monkeypatch):
+    """Live repro (1 of 4 runs): four parallel ``tool_call`` creates in one message listed one job twice
+    on a five-row card, then each job left unticked got a card of its own. The turn's one end card lists
+    each carrying call once, and only the kept jobs are saved."""
+    from cron import jobs
+    from tools import terminal_tool
+    from tests.tools.test_cronjob_create_approval import _Kept
+    for name in ("HERMES_GATEWAY_SESSION", "HERMES_EXEC_ASK", "HERMES_CRON_SESSION", "HERMES_SESSION_PLATFORM",
+                 "HERMES_SINGLE_QUERY_SESSION", "HERMES_YOLO_MODE"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("HERMES_INTERACTIVE", "1")
+    names = ["Check-in", "Leave for airport", "Tax return", "Pack"]
+    cards = []
+
+    def callback(command, description, *, kind="command", jobs=None, **_):
+        cards.append([job["name"] for job in jobs or []] or [description])
+        return _Kept("once", [1, 3])
+    terminal_tool.set_approval_callback(callback)
+
+    def bridged(call_id, name):
+        create = {"action": "create", "name": name, "schedule": "in 3h", "repeat": "1",  # a string the schema coerces
+                  "prompt": f"Remind the user: {name}."}
+        return _mock_tool_call(name="tool_call", call_id=call_id, arguments=json.dumps(
+            {"calls": [{"name": "cronjob_manage", "arguments": json.dumps(create)}]}))
+    agent.valid_tool_names = set(agent.valid_tool_names) | {"tool_call"}
+    msg = _mock_assistant_msg(content="", tool_calls=[bridged(f"c{i}", n) for i, n in enumerate(names)])
+    try:
+        from tools.cronjob_turn_proposals import turn_job_proposals
+        with jobs.use_cron_store(tmp_path):
+            with turn_job_proposals(agent) as turn:
+                agent._execute_tool_calls(msg, [], "task-1")
+                turn.result = {"completed": True}
+            saved = sorted(job["name"] for job in jobs.load_jobs())
+    finally:
+        terminal_tool.set_approval_callback(None)
+    assert len(cards) == 1 and sorted(cards[0]) == sorted(names) and len(cards[0]) == 4, cards
+    assert saved == sorted([cards[0][0], cards[0][2]]), saved

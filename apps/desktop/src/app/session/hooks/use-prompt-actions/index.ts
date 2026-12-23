@@ -60,6 +60,7 @@ import type {
   SessionRedirectResponse
 } from '../../../types'
 import type { CreateBackendSessionForSend } from '../use-session-actions/create-overrides'
+import { bindAcceptedCorrection } from '../use-session-actions/optimistic-user-dedup'
 import type { BranchTarget } from '../use-session-actions/options'
 
 import { uploadComposerMedia } from './attach-media'
@@ -1037,6 +1038,10 @@ export function usePromptActions({
             discardOptimisticMessage()
 
             return true
+          }
+
+          if (result?.status === 'redirected' || result?.status === 'queued') {
+            updateSessionState(id, state => bindAcceptedCorrection(state, messageId, result.submission_id))
           }
 
           if (result?.status === 'redirected') {

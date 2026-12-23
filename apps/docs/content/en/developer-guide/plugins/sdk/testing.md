@@ -429,10 +429,10 @@ A local conversation with a transcript of posts, edits and injected turns.
 `from hermes_sdk.testing import FakeSession`
 
 ```python
-FakeSession(session_id: str = '', *, cwd: str | Path = '', surface: str = 'test', key: str = '', origin: SessionOrigin | None = None)
+FakeSession(session_id: str = '', *, cwd: str | Path = '', surface: str = 'test', key: str = '', origin: SessionOrigin | None = None, source: str = '', platform: str = '', fork_origin: str = '', turn_origin: str | None = None, turn_client: ClientInfo | None = None, viewers: Sequence[ClientPresence] = (), webhook_delivery_platforms: Sequence[str] | None = None, delegated_child: bool = False, kanban_task_id: str | None = None)
 ```
 
-See [`SessionOrigin`](./services.md#session-origin).
+See [`SessionOrigin`](./services.md#session-origin), [`ClientInfo`](./services.md#client-info), [`ClientPresence`](./services.md#client-presence).
 
 ### FakeSession.posts [#fake-session-posts]
 
@@ -467,8 +467,20 @@ In-memory `SettingsService` supporting dotted keys and provider settings.
 `from hermes_sdk.testing import FakeSettings`
 
 ```python
-FakeSettings(initial: Mapping[str, object] | None = None, *, provider_settings: Mapping[tuple[str, str, str], object] | None = None)
+FakeSettings(initial: Mapping[str, object] | None = None, *, provider_settings: Mapping[tuple[str, str, str], object] | None = None, platforms: Mapping[str, PlatformSettings] | None = None)
 ```
+
+See [`PlatformSettings`](./platform.md#platform-settings).
+
+### FakeSettings.platform [#fake-settings-platform]
+
+Return the settings you supplied. Raises `ValueError` for a platform you did not supply.
+
+```python
+FakeSettings.platform(name: str) -> PlatformSettings
+```
+
+See [`PlatformSettings`](./platform.md#platform-settings).
 
 ### FakeSettings.get [#fake-settings-get]
 

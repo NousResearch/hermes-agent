@@ -456,7 +456,7 @@ All four skills appear in your skill index. If you create a new skill called `my
 Every tool that reads a shared folder gets the version Hermes last wrote. By default Hermes can change a skill there in two ways:
 
 - **During a turn**, the agent can edit, add files to or delete the skill with `skill_manage`, or change its files with `write_file`, `patch`, `terminal` or `execute_code`.
-- **After a turn**, the [background review](./memory.md#controlling-memory-writes-write_approval) can edit the skill or add files to it through `skill_manage`. It cannot delete a skill in an external folder.
+- **After a turn**, the [background review](./memory.md#controlling-memory-writes-write_approval) can edit the skill, add files to it or remove files from it, `SKILL.md` included, through `skill_manage`. Only the `delete` action, which removes the whole skill, is refused in an external folder.
 
 The [curator](./curator.md) never archives skills in external folders. New skills go to `~/.hermes/skills/` (or `skills.create_dir`), not to the shared folder.
 
@@ -467,7 +467,7 @@ The [curator](./curator.md) never archives skills in external folders. New skill
 | `skills.write_approval: true` | Waits for your approval | Waits for your approval | **Not stopped** | **Not stopped** |
 | `auxiliary.background_review.enabled: false` | **Not stopped** | Stopped | **Not stopped** | **Not stopped** |
 
-- **Read-only folders** are the only hard limit. Remove write permission from the folders, not only from `SKILL.md`: Hermes replaces the file, so a read-only file in a writable folder still changes. On Linux and macOS, `chmod -R a-w ~/.agents/skills` does both. If Hermes runs as the folder's owner, a command it runs could restore the permission, so have another user own the folder when that matters.
+- **Read-only folders** are the only hard limit. Remove write permission from the folders, not only from `SKILL.md`: Hermes replaces the file, so a read-only file in a writable folder still changes. On Linux and macOS, `chmod -R a-w ~/.agents/skills` does both for ordinary folders. It does not follow symlinks inside that folder: if a skill's folder is a symlink, run the command on the folder it points to as well. If Hermes runs as the folder's owner, a command it runs could restore the permission, so have another user own the folder when that matters.
 - **A [lock](./curator.md#locking-a-skill)** covers one skill and one agent. The `terminal` check reads the command, so a script that writes to the skill through its own code is not caught. If the skill's folder is a symlink, only `skill_manage` refuses; `write_file`, `patch` and `terminal` can still change it.
 - **[Write approval](#gating-agent-skill-writes-skillswrite_approval)** covers every skill, not only shared ones. Review waiting edits with `/skills pending`.
 - **Turning the background review off** also stops its automatic memory updates. `/refine` still runs a review when you ask for one.

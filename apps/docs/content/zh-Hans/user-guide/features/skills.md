@@ -271,7 +271,7 @@ skills:
 读取共享文件夹的每个工具都会得到 Hermes 最后写入的版本。默认情况下，Hermes 可以通过两种途径修改其中的 skill：
 
 - **轮次进行中**，agent 可以用 `skill_manage` 编辑 skill、添加文件或删除 skill，也可以用 `write_file`、`patch`、`terminal` 或 `execute_code` 修改其文件。
-- **轮次结束后**，后台审查可以通过 `skill_manage` 编辑 skill 或添加文件，但不能删除外部文件夹中的 skill。
+- **轮次结束后**，后台审查可以通过 `skill_manage` 编辑 skill、添加文件或移除文件（包括 `SKILL.md`）。对于外部文件夹中的 skill，只有移除整个 skill 的 `delete` 操作会被拒绝。
 
 [Curator](./curator.md) 从不归档外部文件夹中的 skill。新 skill 会写入 `~/.hermes/skills/`（或 `skills.create_dir`），而不是共享文件夹。
 
@@ -282,7 +282,7 @@ skills:
 | `skills.write_approval: true` | 等待你批准 | 等待你批准 | **不阻止** | **不阻止** |
 | `auxiliary.background_review.enabled: false` | **不阻止** | 阻止 | **不阻止** | **不阻止** |
 
-- **只读文件夹**是唯一的硬性限制。请移除文件夹的写权限，而不只是 `SKILL.md` 的：Hermes 会替换整个文件，因此可写文件夹中的只读文件仍会被修改。在 Linux 和 macOS 上，`chmod -R a-w ~/.agents/skills` 会同时处理两者。如果 Hermes 以文件夹所有者的身份运行，它执行的命令可以恢复写权限；如果这一点很重要，请让另一个用户拥有该文件夹。
+- **只读文件夹**是唯一的硬性限制。请移除文件夹的写权限，而不只是 `SKILL.md` 的：Hermes 会替换整个文件，因此可写文件夹中的只读文件仍会被修改。在 Linux 和 macOS 上，对于普通文件夹，`chmod -R a-w ~/.agents/skills` 会同时处理两者。它不会跟随该文件夹内的符号链接：如果某个 skill 的文件夹是符号链接，请对它指向的文件夹也运行该命令。如果 Hermes 以文件夹所有者的身份运行，它执行的命令可以恢复写权限；如果这一点很重要，请让另一个用户拥有该文件夹。
 - **锁定**只针对一个 skill 和一个智能体。`terminal` 检查读取的是命令本身，因此通过自身代码写入 skill 的脚本不会被发现。如果 skill 的文件夹是符号链接，则只有 `skill_manage` 会拒绝，`write_file`、`patch` 和 `terminal` 仍可修改它。
 - **写入审批**适用于所有 skill，而不只是共享的 skill。用 `/skills pending` 查看等待批准的修改。
 - **关闭后台审查**也会停止它自动更新记忆。你主动运行 `/refine` 时仍会进行审查。

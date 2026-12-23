@@ -190,25 +190,28 @@ Use the **Move up** and **Move down** arrows beside a room to choose its positio
 
 ### Storage limits for gateway-owned group chats
 
-Gateway-owned group chats share an event-log budget on their host. The shared
-budget can fill from a single long-running room before that room reaches its
-own limits.
+Gateway-owned group chats share an event-log budget with the other group chats
+owned by the same agent profile. The shared budget can fill from a single
+long-running room before that room reaches its own limits. Each profile on a
+host has its own budget.
 
 | Scope | Limit for ordinary events |
 |---|---|
 | One room | 50,000 events |
 | One room | 256 MiB of event-log content |
-| All rooms on the host | 16 MiB of event-log content in total |
+| All rooms owned by one profile | 16 MiB of event-log content in total |
 
 At the shared limit, new posts are refused with **Group Chat storage is full on
-this host. Delete an old Group Chat and try again.** Starting another room on
-the same host does not reset the shared budget. Some gateway control events
+this host. Delete an old Group Chat and try again.** Despite that wording,
+the budget is the profile's. Starting another room in the same profile does not
+reset it. Some gateway control events
 have extra reserved capacity beyond these limits.
 
 There is no warning before the limit and no setting that raises it. Active rooms
-are never trimmed. To make space, disband a room you no longer need: when the
-gateway next needs the space, it permanently removes the history of disbanded
-rooms, oldest first. Copy anything you want to keep before you disband a room.
+are never trimmed. To make space, disband a room you no longer need in the
+same profile: when the gateway next needs the space, it permanently removes the
+history of that profile's disbanded rooms, oldest first. Disbanding a room owned
+by another profile frees nothing here. Copy anything you want to keep before you disband a room.
 
 ## Agent-to-agent messaging [#bot-to-bot-messaging]
 

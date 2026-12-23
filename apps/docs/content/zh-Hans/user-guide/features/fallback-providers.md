@@ -61,7 +61,7 @@ fallback_model:
 | GMI Cloud | `gmi` | `GMI_API_KEY`（可选：`GMI_BASE_URL`） |
 | StepFun | `stepfun` | `STEPFUN_API_KEY`（可选：`STEPFUN_BASE_URL`） |
 | Ollama Cloud | `ollama-cloud` | `OLLAMA_API_KEY` |
-| Google AI Studio | `gemini` | `GOOGLE_API_KEY`（别名：`GEMINI_API_KEY`） |
+| Google AI Studio（官方 `google` 插件） | `gemini` | `GOOGLE_API_KEY`（别名：`GEMINI_API_KEY`） |
 | xAI（Grok） | `xai`（别名 `grok`） | `XAI_API_KEY`（可选：`XAI_BASE_URL`） |
 | xAI Grok OAuth（SuperGrok） | `xai-oauth`（别名 `grok-oauth`） | `hermes model` → xAI Grok OAuth（浏览器登录；需 SuperGrok 订阅） |
 | AWS Bedrock | `bedrock` | 标准 boto3 认证（`AWS_REGION` + `AWS_PROFILE` 或 `AWS_ACCESS_KEY_ID`） |
@@ -136,11 +136,11 @@ fallback_model:
 ```yaml
 model:
   provider: openrouter
-  default: anthropic/claude-opus-4
+  default: anthropic/claude-opus-5.5
 
 fallback_model:
   provider: nous
-  model: nous-hermes-3
+  model: anthropic/claude-sonnet-5.5
 ```
 
 **以本地模型作为云端的备用：**
@@ -306,14 +306,14 @@ auxiliary:
     model: glm-4v-flash
     fallback_chain:
       - provider: openrouter
-        model: google/gemini-3-flash-preview
+        model: google/gemini-3.8-flash
       - provider: nous
-        model: anthropic/claude-sonnet-4
+        model: anthropic/claude-sonnet-5.5
 
   compression:
     provider: openrouter
     fallback_chain:
-      - provider: openai
+      - provider: openai-api
         model: gpt-4o-mini
 ```
 

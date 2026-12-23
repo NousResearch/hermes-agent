@@ -113,8 +113,9 @@ async def test_input_and_reports_move_only_the_sessions_they_name(tmp_path, monk
             (5.0, 'system', False)]
         clock[0] += 30
         await _type(client, second)
+        # Fresh owner-seen input supersedes the stale can_alert=False report received earlier.
         assert [(v['idle_seconds'], v['basis'], v['can_alert']) for v in _viewers(conn, second)] == [
-            (0.0, 'input', False)]
+            (0.0, 'input', None)]
     finally:
         await client.connection.close()
         await conn.connection.close()
@@ -122,8 +123,7 @@ async def test_input_and_reports_move_only_the_sessions_they_name(tmp_path, monk
 
 @pytest.mark.asyncio
 async def test_a_report_is_the_connection_s_whole_statement(tmp_path, monkeypatch, clock):
-    """Each report replaces the last: a session it does not list has no evidence any more, even input
-    the owner saw itself; ``sessions: []`` withdraws everything. Input after a report counts again."""
+    """Each report replaces previously reported sessions without erasing owner-seen input."""
     conn = await _connect(tmp_path, monkeypatch)
     client = _Client(conn)
     try:
@@ -137,10 +137,10 @@ async def test_a_report_is_the_connection_s_whole_statement(tmp_path, monkeypatc
         await _type(client, first)
         assert [v['basis'] for v in _viewers(conn, first)] == ['input']
         await _report(client, [second], 4)
-        assert [(v['idle_seconds'], v['basis']) for v in _viewers(conn, first)] == [(None, None)]
+        assert [(v['idle_seconds'], v['basis']) for v in _viewers(conn, first)] == [(0.0, 'input')]
         await _type(client, first)
         assert (await _report(client, [], 0))['result'] == {}
-        assert [v['basis'] for sid in (first, second) for v in _viewers(conn, sid)] == [None, None]
+        assert [v['basis'] for sid in (first, second) for v in _viewers(conn, sid)] == ['input', None]
         clock[0] += 2
         await _type(client, second)
         assert [(v['idle_seconds'], v['basis']) for v in _viewers(conn, second)] == [(0.0, 'input')]
@@ -160,7 +160,7 @@ async def test_an_older_report_does_not_undo_newer_input_and_away_clears(tmp_pat
         clock[0] += 3
         await client.call('client.activity', sessions=[sid], idle_seconds=50, basis='page', can_alert=False)
         assert _viewers(conn, sid) == [{'name': None, 'kind': None, 'idle_seconds': 3.0, 'basis': 'input',
-                                        'can_alert': False}]
+                                        'can_alert': False, 'connection_id': client.transport.client_presence.connection_id}]
         assert (await client.call('client.activity', sessions=[], idle_seconds=0, basis='system',
                                   away=True))['result'] == {}
         assert [(v['idle_seconds'], v['basis'], v['can_alert']) for v in _viewers(conn, sid)] == [(None, None, None)]
@@ -182,8 +182,10 @@ async def test_viewers_are_the_attached_connections_with_their_hello(tmp_path, m
         await _report(desktop, [sid], 7)
         seen = sorted(_viewers(conn, sid), key=lambda v: v['name'] or '')
         assert seen == [
-            {'name': None, 'kind': None, 'idle_seconds': None, 'basis': None, 'can_alert': None},
-            {'name': 'hermes-desktop', 'kind': 'desktop', 'idle_seconds': 7.0, 'basis': 'system', 'can_alert': True},
+            {'name': None, 'kind': None, 'idle_seconds': None, 'basis': None, 'can_alert': None,
+             'connection_id': other.transport.client_presence.connection_id},
+            {'name': 'hermes-desktop', 'kind': 'desktop', 'idle_seconds': 7.0, 'basis': 'system', 'can_alert': True,
+             'connection_id': desktop.transport.client_presence.connection_id},
         ]
         await _report(other, [sid], 1)
         await other.call('session.detach', session_id=sid, subscription_id=subscription)
@@ -298,11 +300,12 @@ def test_a_full_report_and_input_on_its_sessions_do_not_push_each_other_out(cloc
     for name in names[:16]:
         clock[0] += 1
         touch(connection, 'prompt.submit', {'session_id': name})
-    assert [read(name) for name in names[:16]] == [('input', False)] * 16
+    # Fresh owner-seen input supersedes the stale can_alert=False, while the reports stay retained.
+    assert [read(name) for name in names[:16]] == [('input', None)] * 16
     clock[0] += 1
     touch(connection, 'prompt.submit', {'session_id': names[16]})
     # s0's input was the oldest: its report (older evidence, same can_alert) is what is left.
-    assert [read(name) for name in names] == [('system', False), *[('input', False)] * 15, ('input', None)]
+    assert [read(name) for name in names] == [('system', False), *[('input', None)] * 15, ('input', None)]
 
 
 async def _profiles(tmp_path, monkeypatch):
@@ -560,10 +563,10 @@ def test_client_presence_tracks_connection_level_activity_across_reports_input_a
     presence.seen('home', 's2', 80.0)
     assert presence.read_client(100.0) == (10.0, 'input', None)
 
-    # Non-empty report sets _client_report; read_client picks newer of seen/report and keeps report.can_alert.
-    presence.reported(['s1'], 85.0, 'system', False)
+    # Non-empty report received after input keeps report.can_alert while read_client picks newer input.
+    presence.reported(['s1'], 85.0, 'system', False, reported_at=95.0)
     assert presence.read_client(100.0) == (10.0, 'input', False)
-    presence.reported(['s1'], 95.0, 'system', True)
+    presence.reported(['s1'], 95.0, 'system', True, reported_at=96.0)
     assert presence.read_client(100.0) == (5.0, 'system', True)
 
     # Detach drops only per-session report; connection-level report remains intact.
@@ -571,19 +574,20 @@ def test_client_presence_tracks_connection_level_activity_across_reports_input_a
     assert presence.read('home', 's1', 100.0) == (10.0, 'input', None)
     assert presence.read_client(100.0) == (5.0, 'system', True)
 
-    # Empty report with connection_active=True drops per-session records while keeping connection active.
-    presence.reported([], 98.0, 'page', True, connection_active=True)
-    assert presence.read('home', 's1', 100.0) is None
+    # Empty report with connection_active=True preserves owner-seen records while keeping connection active.
+    presence.reported([], 98.0, 'page', True, connection_active=True, reported_at=99.0)
+    assert presence.read('home', 's1', 100.0) == (10.0, 'input', None)
     assert presence.read_client(100.0) == (2.0, 'page', True)
 
-    # Empty report without connection_active=True (legacy withdraw or can_alert=False) clears both.
+    # Legacy empty report omitting can_alert (connection_active=None) clears _client_report and _client_seen.
     presence.seen('home', 's1', 99.0)
-    presence.reported([], 100.0, 'system', True)
+    presence.reported([], 100.0, 'system', True, reported_at=100.0)
     assert presence.read_client(100.0) is None
 
+    # Explicit can_alert=False with empty sessions records a negative report and preserves _client_seen.
     presence.seen('home', 's1', 99.0)
-    presence.reported([], 100.0, 'system', False, connection_active=False)
-    assert presence.read_client(100.0) is None
+    presence.reported([], 100.0, 'system', False, connection_active=False, reported_at=100.0)
+    assert presence.read_client(100.0) == (0.0, 'system', False)
 
     # clear() (away=True) clears per-session and connection-level state.
     presence.seen('home', 's1', 99.0)
@@ -609,6 +613,7 @@ async def test_active_clients_tracks_non_chat_views_withdraw_detach_away_and_clo
         assert [v['name'] for v in _viewers(conn, sid) if v['name'] == 'hermes-desktop'] == []
         assert desktop_entry() == {
             'name': 'hermes-desktop', 'kind': 'desktop', 'idle_seconds': 4.0, 'basis': 'system', 'can_alert': True,
+            'connection_id': desktop.transport.client_presence.connection_id,
         }
 
         # Attaching and then detaching drops per-session report but keeps connection-level report.
@@ -628,20 +633,23 @@ async def test_active_clients_tracks_non_chat_views_withdraw_detach_away_and_clo
             None, None, None)
         assert desktop_entry() == {
             'name': 'hermes-desktop', 'kind': 'desktop', 'idle_seconds': 1.0, 'basis': 'system', 'can_alert': True,
+            'connection_id': desktop.transport.client_presence.connection_id,
         }
 
-        # Legacy withdraw (sessions=[] omitting can_alert) clears both per-session and connection-level presence.
+        # Legacy withdraw (sessions=[] omitting can_alert) clears connection-level presence when not stale.
         await _type(desktop, sid)
         assert desktop_entry()['basis'] == 'input'
         assert (await _report(desktop, [], 0))['result'] == {}
         assert desktop_entry() == {
             'name': 'hermes-desktop', 'kind': 'desktop', 'idle_seconds': None, 'basis': None, 'can_alert': None,
+            'connection_id': desktop.transport.client_presence.connection_id,
         }
 
-        # Explicit can_alert=False with sessions=[] also clears connection-level presence (including seen input).
+        # Explicit can_alert=False with sessions=[] records can_alert=False without erasing _client_seen.
         await _type(desktop, sid)
-        assert (await _report(desktop, [], 0, can_alert=False))['result'] == {}
-        assert desktop_entry()['idle_seconds'] is None and desktop_entry()['can_alert'] is None
+        assert (await _report(desktop, [], 5, can_alert=False))['result'] == {}
+        assert desktop_entry()['idle_seconds'] == 0.0 and desktop_entry()['basis'] == 'input'
+        assert desktop_entry()['can_alert'] is False
 
         # away=True clears everything.
         assert (await _report(desktop, [sid], 1, can_alert=True))['result'] == {}
@@ -680,8 +688,10 @@ async def test_active_clients_enumerates_and_dedupes_across_multiplexed_profiles
             'result'] == {}
 
         expected = [
-            {'name': 'hermes-desktop', 'kind': 'desktop', 'idle_seconds': 3.0, 'basis': 'system', 'can_alert': True},
-            {'name': 'hermes-webapp', 'kind': 'webapp', 'idle_seconds': 5.0, 'basis': 'page', 'can_alert': True},
+            {'name': 'hermes-desktop', 'kind': 'desktop', 'idle_seconds': 3.0, 'basis': 'system', 'can_alert': True,
+             'connection_id': shared.transport.client_presence.connection_id},
+            {'name': 'hermes-webapp', 'kind': 'webapp', 'idle_seconds': 5.0, 'basis': 'page', 'can_alert': True,
+             'connection_id': beta_only.transport.client_presence.connection_id},
         ]
         for authority in (launch, beta):
             got = sorted(_active_clients(authority), key=lambda c: c['name'] or '')

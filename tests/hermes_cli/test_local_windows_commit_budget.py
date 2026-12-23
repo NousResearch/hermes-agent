@@ -35,6 +35,7 @@ def spark(monkeypatch):
     monkeypatch.setattr(hw, "_unified_pool_bytes", lambda smi_total, ram_total: int(50.6 * G))
     monkeypatch.setattr(hw, "_nvidia_vram", lambda: (32 * G, 31 * G, "NVIDIA RTX Spark N1X", None))
     monkeypatch.setattr(hw, "_ram_bytes", lambda: (int(30.2 * G), int(15 * G)))
+    monkeypatch.setattr(hw, "_model_engine_backend", lambda: "cuda")
     return state
 
 

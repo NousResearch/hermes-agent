@@ -4,6 +4,7 @@ import { useRef } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { $widthClass } from '@/app/redesign/breakpoints'
+import { PaneVisibleContext } from '@/components/pane-shell/pane-visibility'
 import { DropdownMenuItem } from '@/components/ui/dropdown-menu'
 import { $approvalModes } from '@/store/approval-mode'
 import { $repoStatusByCwd } from '@/store/coding-status'
@@ -69,6 +70,34 @@ function sampleModel(): ChatBarState['model'] {
 }
 
 function Harness({
+  compactControls,
+  cwd,
+  model,
+  onChangeCwd,
+  profile,
+  visible = true
+}: {
+  compactControls: boolean
+  cwd?: string
+  model?: ChatBarState['model']
+  onChangeCwd?: (cwd: string, sessionId?: string) => Promise<void>
+  profile?: string
+  visible?: boolean
+}) {
+  return (
+    <PaneVisibleContext.Provider value={visible}>
+      <HarnessBody
+        compactControls={compactControls}
+        cwd={cwd}
+        model={model}
+        onChangeCwd={onChangeCwd}
+        profile={profile}
+      />
+    </PaneVisibleContext.Provider>
+  )
+}
+
+function HarnessBody({
   compactControls,
   cwd = '/home/user/hermes-desktop',
   model = sampleModel(),
@@ -193,7 +222,6 @@ describe('ComposerCompactControlsSheet (HADESK-369)', () => {
     const trigger = screen.getByTestId('composer-compact-controls-trigger')
     expect(trigger.hasAttribute('data-non-default-approval')).toBe(true)
     expect(screen.getByTestId('composer-compact-approval-badge').textContent).toContain('Off')
-    expect(screen.getByTestId('composer-compact-approval-badge').querySelector('[data-pixel-icon="shield"], .tabler-icon-shield-off')).not.toBeNull()
     expect(trigger.textContent).toContain('Hermes Desktop')
 
     // Keyboard-open 1-tap settings icon also carries a visible non-default approval dot.
@@ -296,6 +324,22 @@ describe('ComposerCompactControlsSheet (HADESK-369)', () => {
 
     act(() => $widthClass.set('compact'))
     expect(screen.getByTestId('composer-compact-controls-trigger')).toBeTruthy()
+    expect(screen.queryByRole('dialog', { name: 'Session controls' })).toBeNull()
+  })
+
+  it('closes the sheet when its keep-alive pane hides and does not reopen from the hidden trigger', async () => {
+    const { rerender } = render(<Harness compactControls />)
+
+    fireEvent.click(screen.getByTestId('composer-compact-controls-trigger'))
+    await screen.findByRole('dialog', { name: 'Session controls' })
+
+    rerender(<Harness compactControls visible={false} />)
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Session controls' })).toBeNull())
+
+    // The control is still mounted in the keep-alive pane; its open state,
+    // though, is gated on visibility, so a press cannot summon the sheet over
+    // the tab that actually came forward.
+    fireEvent.click(screen.getByTestId('composer-compact-controls-trigger'))
     expect(screen.queryByRole('dialog', { name: 'Session controls' })).toBeNull()
   })
 

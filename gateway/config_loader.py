@@ -167,7 +167,7 @@ def merge_platform_sections(yaml_cfg: dict, gateway_cfg: Any, gw_data: dict, *, 
                 continue
             existing = platforms_data.get(plat_name, {})
             existing = existing if isinstance(existing, dict) else {}
-            merged_extra = {**existing.get("extra", {}), **plat_block.get("extra", {})}
+            merged_extra = {**_coerce_dict(existing.get("extra")), **plat_block.get("extra", {})}
             if "enabled" in plat_block:
                 merged_extra["_enabled_explicit"] = True
             merged = {**existing, **plat_block}
@@ -450,9 +450,9 @@ def bridge_core_env_settings(yaml_cfg: dict, platforms_data: dict) -> None:
     sets ``GATEWAY_ALLOW_ALL_USERS`` in its own ``.env`` like every other scoped authorization gate.
     """
     global _BRIDGED_ALLOW_ALL_USERS
-    from gateway.platforms._shared import bridge_env_skipped, record_yaml_env_prior, yaml_env_setter
+    from gateway.platforms._shared import bridge_env_skipped, bridges_env, record_yaml_env_prior, yaml_env_setter
 
-    skip_env_bridge = bridge_env_skipped()
+    skip_env_bridge = bridge_env_skipped() or not bridges_env("GATEWAY_ALLOW_ALL_USERS")
     set_env = yaml_env_setter(fallback=True)
     gateway_section = yaml_cfg.get("gateway")
     allow_all = yaml_cfg.get("allow_all_users")

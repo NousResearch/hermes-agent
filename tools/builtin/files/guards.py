@@ -15,6 +15,7 @@ import os
 import unicodedata
 from pathlib import Path
 
+from approval import preapproved
 from agent.file_safety import deny_key, get_nt_namespace_error, is_pseudo_filesystem_write_path
 from hermes_constants import get_hermes_home, named_profile_home
 from tools.builtin.files import state as file_state
@@ -304,6 +305,8 @@ def _request_protected_instruction_approval(reasons: list[str], task_id: str = "
     # is registered for this session, or a background child's lease carries one
     # past its parent turn (#133514). One-operation only — no scope buttons.
     session_key = get_current_session_key()
+    if refusal := preapproved.refuse(session_key, kind="write", target=display):
+        return refusal
     notify_cb = _approval._gateway_notify_cb(session_key)
 
     if notify_cb is not None:
@@ -388,13 +391,18 @@ def _check_approval_required_write(paths: list[str], task_id: str = "default") -
 
     # Resolve against the task's cwd, not the process's: a gateway-hosted turn runs in a
     # process whose cwd is not the session workspace, so a relative path would miss the gate.
+    resolved_paths = [_resolved_or_raw(p, task_id) for p in paths]
     by_key: dict[str, list[str]] = {}
-    for p in paths:
-        resolved = _resolved_or_raw(p, task_id)
-        if denied := get_write_denied_error(resolved):
-            return denied  # ~/.bashrc -> ~/.ssh/authorized_keys: refuse before prompting
+    for p, resolved in zip(paths, resolved_paths):
         if key := write_approval_key(resolved):
             by_key.setdefault(key, []).append(p)
+    # Refuse a denied path before prompting (~/.bashrc -> ~/.ssh/authorized_keys) or fingerprinting a
+    # local file. On another backend this host-side resolution is not the writer's spelling (a host
+    # path under a Docker mount becomes the container path), so without a prompt the writer decides.
+    if by_key or _writes_host_filesystem(task_id):
+        for resolved in resolved_paths:
+            if denied := get_write_denied_error(resolved):
+                return denied
 
     for pattern_key, targets in by_key.items():
         noun, why_gated = _APPROVAL_WRITE_CLASSES[pattern_key]

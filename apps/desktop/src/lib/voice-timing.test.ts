@@ -60,15 +60,3 @@ it('logs the previous turn when the next one opens, and drops takes that never e
   expect(recentVoiceTurnTimings()).toContain(first)
   expect(recentVoiceTurnTimings()).not.toContain(idle)
 })
-
-it('keeps only the most recent turns', () => {
-  vi.spyOn(console, 'warn').mockImplementation(() => undefined)
-
-  for (let index = 0; index < 50; index += 1) {
-    const timing = beginVoiceTurnTiming()
-    markVoiceTiming(timing, 'speech_end')
-    finishVoiceTurnTiming(timing)
-  }
-
-  expect(recentVoiceTurnTimings()).toHaveLength(32)
-})

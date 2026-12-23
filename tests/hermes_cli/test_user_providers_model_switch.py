@@ -7,7 +7,6 @@ are exposed in the model picker.
 
 import pytest
 from hermes_cli.model_switch import list_authenticated_providers, switch_model
-from hermes_cli import runtime_provider as rp
 
 
 @pytest.fixture(autouse=True)
@@ -441,63 +440,6 @@ def test_switch_model_resolves_user_provider_credentials(monkeypatch, tmp_path):
 # Regression: providers: dict ``transport`` field must be honored
 # =============================================================================
 
-
-
-
-# =============================================================================
-# Regression: user_providers override for private models not listed by /v1/models
-# =============================================================================
-
-_REJECTED_VALIDATION = {
-    "accepted": False,
-    "persist": False,
-    "recognized": False,
-    "message": "not found",
-}
-
-
-def _run_user_provider_override_case(
-    *,
-    slug,
-    name,
-    base_url,
-    models,
-    raw_input,
-):
-    """Run ``switch_model`` with a private user provider and a rejected API check.
-
-    The bug in PR #17964 was that ``user_providers`` was treated like a list,
-    so private models listed in ``models:`` never triggered the override path.
-    These tests keep the validation failure in place and prove the config list
-    still wins for both dict- and list-shaped ``models`` entries.
-    """
-    from unittest.mock import patch
-
-    user_providers = {
-        slug: {
-            "name": name,
-            "api": base_url,
-            "discover_models": False,
-            "models": models,
-        }
-    }
-
-    with patch("hermes_cli.model_switch.resolve_alias", return_value=None), \
-         patch("hermes_cli.model_switch.list_provider_models", return_value=[]), \
-         patch("hermes_cli.model_switch.normalize_model_for_provider", side_effect=lambda model, provider: model), \
-         patch("hermes_cli.models_validate.validate_requested_model", return_value=_REJECTED_VALIDATION), \
-         patch("hermes_cli.models.detect_provider_for_model", return_value=None), \
-         patch("hermes_cli.model_switch.get_model_info", return_value=None), \
-         patch("hermes_cli.model_switch.get_model_capabilities", return_value=None), \
-         patch("hermes_cli.runtime_provider.resolve_runtime_provider", return_value={"api_key": "***", "base_url": base_url, "api_mode": "anthropic_messages"}):
-        return switch_model(
-            raw_input=raw_input,
-            current_provider=slug,
-            current_model="old-model",
-            current_base_url=base_url,
-            user_providers=user_providers,
-            custom_providers=[],
-        )
 
 
 

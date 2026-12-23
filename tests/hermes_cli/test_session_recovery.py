@@ -23,6 +23,7 @@ from persistence_assembly import close_stores_under, open_persistence, profile_s
 from tests.fixtures.storage_holder import raw_holder
 from tests.fixtures.storage_read import conversation
 from tests.fixtures.storage_seed import seed_messages, seed_session
+from tests.gateway.fixtures.storage_handles import storage_handle
 
 
 def _sha256(path: Path) -> str:
@@ -1000,3 +1001,17 @@ def test_recover_carries_message_identity_columns(tmp_path):
         assert [m["message_uid"] for m in restored] == [r["message_uid"] for r in expected]
         assert restored[0]["_absorbed_message_uids"] == ["b" * 32]
         assert restored[2]["_tool_call_uid"] == restored[1]["_tool_call_uids"]["call_1"]
+
+
+def test_recovery_orphan_cleanup_clears_a_dangling_parent(tmp_path):
+    """The salvage cleanup relinks a session whose parent was not salvaged, so recovered lineage never dangles."""
+    store = storage_handle(tmp_path)
+    seed_session(store, "child", "cli")
+    conn = sqlite3.connect(str(tmp_path / "state.db"), isolation_level=None)
+    conn.row_factory = sqlite3.Row
+    try:
+        conn.execute("UPDATE sessions SET parent_session_id = 'gone' WHERE id = 'child'")
+        assert _recovery._cleanup_partial_orphans(conn)["sessions_parent_cleared"] == 1
+        assert conn.execute("SELECT parent_session_id FROM sessions WHERE id = 'child'").fetchone()[0] is None
+    finally:
+        conn.close()

@@ -54,6 +54,9 @@ export interface IndexedChat {
   lastRowId?: number
   /** Consecutive incremental tail reads since the last full offset-0 reconciliation. */
   incrementalReads?: number
+  /** A cursor-clearing invalidation landed mid-read, so the next refresh owes a full offset-0
+   *  read even when the marker matches. Cleared only by a clean full read. */
+  needsFullRead?: boolean
   /** When this entry last changed (ms): the newer copy wins when two windows merge. */
   updatedAt: number
   items: ArtifactRecord[]
@@ -88,6 +91,7 @@ interface StoredItem {
 interface StoredChat {
   a: number
   c: string
+  fr?: number
   i: StoredItem[]
   ir?: number
   m: null | string
@@ -164,6 +168,7 @@ function decodeChat(raw: unknown): IndexedChat | null {
     ...(isNumber(chat.n) && chat.n >= 0 ? { indexedCount: chat.n } : {}),
     ...(isNumber(chat.r) ? { lastRowId: chat.r } : {}),
     ...(isNumber(chat.ir) && chat.ir > 0 ? { incrementalReads: chat.ir } : {}),
+    ...(chat.fr ? { needsFullRead: true } : {}),
     updatedAt: chat.u,
     items: chat.i.map(item => decodeItem(item, base)).filter((item): item is ArtifactRecord => item !== null)
   }
@@ -217,6 +222,7 @@ function encodeChat(chat: IndexedChat): StoredChat {
   return {
     a: chat.lastActive,
     c: chat.connectionId,
+    ...(lossless && chat.needsFullRead ? { fr: 1 } : {}),
     i: items.map(item => ({ h: item.href, k: item.kind, l: item.label, t: item.timestamp, v: item.value })),
     ...(lossless && chat.incrementalReads ? { ir: chat.incrementalReads } : {}),
     // A chat that lost records on the way to storage must be read again after a restart.

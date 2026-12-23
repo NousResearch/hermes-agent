@@ -619,6 +619,71 @@ describe('item index', () => {
     await refreshItemIndex()
     expect(getSessionMessages).not.toHaveBeenCalled()
   })
+
+  it('reconciles a chat from row 0 on Library refresh when live items clear the cursor of an in-flight tail read (#174721)', async () => {
+    const transcript = Array.from({ length: 120 }, (_, idx) => ({
+      id: idx + 1,
+      role: 'assistant',
+      timestamp: 100 + idx,
+      content: idx === 0 ? 'MEDIA:/work/history.md' : `msg-${idx}`
+    }))
+    const invalidateDuringRead = { current: false }
+
+    getSessionMessages.mockImplementation(
+      async (id: string, _scope: unknown, opts?: { limit?: number; offset?: number }) => {
+        const offset = opts?.offset ?? 0
+        const limit = opts?.limit ?? 100
+        const slice = transcript.slice(offset, offset + limit)
+
+        if (invalidateDuringRead.current) {
+          invalidateDuringRead.current = false
+          // A streamed turn lands while the tail read is in flight: its provisional item is not in
+          // the pages that read returns, and the entry loses the row position it read from.
+          recordChatMessages(
+            { connectionId: 'local', profile: 'default', sessionId: 'live-during-read' },
+            [{ content: 'MEDIA:/work/provisional.md', role: 'assistant', timestamp: 900 }]
+          )
+        }
+
+        return {
+          messages: slice,
+          pagination: { total: transcript.length, limit, offset, has_more: offset + slice.length < transcript.length },
+          session_id: id
+        }
+      }
+    )
+
+    listAllProfileSessions.mockResolvedValue({
+      sessions: [row('live-during-read', 100, { message_count: 120 })],
+      limit: 30,
+      offset: 0,
+      total: 1
+    })
+    await refreshItemIndex()
+    expect(values()).toEqual(['/work/history.md'])
+
+    // Append one row and record live items during the tail read that lands the new marker.
+    transcript.push({ id: 121, role: 'assistant', timestamp: 200, content: 'MEDIA:/work/appended.md' })
+    const appended = row('live-during-read', 200, { message_count: 121 })
+    invalidateDuringRead.current = true
+    getSessionMessages.mockClear()
+    await ensureChatIndexed(appended, 'local')
+    expect(getSessionMessages.mock.calls.map(call => call[2]?.offset)).toEqual([119])
+    expect(values()).toContain('/work/provisional.md')
+
+    // The marker now matches the row, yet the cursor that read used is gone: the next refresh still
+    // owes a full read, which drops the provisional item the transcript never had.
+    listAllProfileSessions.mockResolvedValue({ sessions: [appended], limit: 30, offset: 0, total: 1 })
+    getSessionMessages.mockClear()
+    await refreshItemIndex()
+    expect(getSessionMessages.mock.calls.map(call => call[2]?.offset)).toEqual([0, 100])
+    expect(values()).toEqual(['/work/appended.md', '/work/history.md'])
+
+    // That clean full read clears the debt: a repeated refresh with the same marker reads nothing.
+    getSessionMessages.mockClear()
+    await refreshItemIndex()
+    expect(getSessionMessages).not.toHaveBeenCalled()
+  })
 })
 
 describe('item index writes while a chat streams', () => {

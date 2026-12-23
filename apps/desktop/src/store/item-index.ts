@@ -29,7 +29,7 @@ import {
   type ArtifactRecord,
   artifactSessionTitle,
   collectArtifactsForSession,
-  readSessionArtifactsIncremental
+  readSessionArtifacts
 } from '@/app/artifacts/artifact-utils'
 import {
   capChatItems,
@@ -343,10 +343,10 @@ async function readChat(row: SessionInfo, previous?: Pick<IndexedChat, 'indexedC
   const profile = row.profile || 'default'
   const scope = row.connection_id ? { connectionId: row.connection_id, profile } : profile
 
-  return readSessionArtifactsIncremental(
+  return readSessionArtifacts(
     row,
     (session, page) => getSessionMessages(session.id, scope, { ...page, includeCompacted: true, order: 'oldest' }),
-    previous
+    { cursor: previous }
   )
 }
 
@@ -357,7 +357,7 @@ function indexedFromRow(
   row: SessionInfo,
   items: ArtifactRecord[],
   marker: null | string,
-  cursor?: { incrementalReads?: number; indexedCount?: number; lastRowId?: number }
+  cursor?: { incrementalReads?: number; indexedCount?: number; lastRowId?: number; needsFullRead?: boolean }
 ): IndexedChat {
   return {
     ...chatFromRow(owner, row),
@@ -368,6 +368,7 @@ function indexedFromRow(
     ...(cursor?.indexedCount !== undefined ? { indexedCount: cursor.indexedCount } : {}),
     ...(cursor?.lastRowId !== undefined ? { lastRowId: cursor.lastRowId } : {}),
     ...(cursor?.incrementalReads ? { incrementalReads: cursor.incrementalReads } : {}),
+    ...(cursor?.needsFullRead ? { needsFullRead: true } : {}),
     updatedAt: Date.now(),
     items: capChatItems(items)
   }
@@ -420,7 +421,9 @@ async function indexChatSingleFlight(
     return { failures: [], status: 'discarded' }
   }
 
-  if (!reconcileFull && ownerIndex(owner).snapshot.chats[key]?.marker === marker) {
+  const heldBeforeRead = ownerIndex(owner).snapshot.chats[key]
+
+  if (!reconcileFull && heldBeforeRead?.marker === marker && !heldBeforeRead.needsFullRead) {
     return { failures: [], status: 'written' }
   }
 
@@ -440,7 +443,7 @@ async function indexChatSingleFlight(
         return indexChatSingleFlight(owner, row)
       }
 
-      if (reconcileFull && (settled?.incrementalReads ?? 0) > 0) {
+      if (reconcileFull && ((settled?.incrementalReads ?? 0) > 0 || settled?.needsFullRead)) {
         return indexChatSingleFlight(owner, row, { reconcileFull: true })
       }
     }
@@ -488,6 +491,7 @@ function incrementalCursorFor(
     heldBefore.indexedCount === undefined ||
     heldBefore.lastRowId === undefined ||
     (heldBefore.incrementalReads ?? 0) >= MAX_CONSECUTIVE_INCREMENTAL_READS ||
+    heldBefore.needsFullRead ||
     heldBefore.items.length >= MAX_ITEMS_PER_CHAT
   ) {
     return undefined
@@ -546,8 +550,9 @@ function commitSingleFlightResult(args: {
           : held.items
         : null
     const items = baseItems ? mergeChatItems(baseItems, result.artifacts) : result.artifacts
-    // If provisional live items invalidated the base cursor mid-flight, keep the cursor cleared
-    // so the next refresh performs a full offset-0 reconciliation.
+    // If provisional live items invalidated the base cursor mid-flight, record that a full read is
+    // still owed: the marker now matches the row, so only `needsFullRead` makes the next refresh
+    // reconcile from offset 0 instead of trusting an append-only tail read.
     const baseCursorInvalidated =
       result.incremental && held && (held.indexedCount === undefined || held.lastRowId === undefined)
     const chat = indexedFromRow(
@@ -556,7 +561,7 @@ function commitSingleFlightResult(args: {
       items,
       marker,
       baseCursorInvalidated
-        ? undefined
+        ? { needsFullRead: true }
         : {
             incrementalReads: result.incremental && held ? (held.incrementalReads ?? 0) + 1 : 0,
             indexedCount: result.indexedCount,
@@ -626,7 +631,9 @@ async function runRefresh(owner: string): Promise<void> {
     const stale = rows.filter(row => {
       const held = ownerIndex(owner).snapshot.chats[chatFromRow(owner, row).key]
 
-      return held?.marker !== sessionMarker(row) || (held?.incrementalReads ?? 0) > 0
+      return (
+        held?.marker !== sessionMarker(row) || (held?.incrementalReads ?? 0) > 0 || held?.needsFullRead === true
+      )
     })
 
     const failures: ArtifactLoadFailure[] = []
@@ -638,7 +645,8 @@ async function runRefresh(owner: string): Promise<void> {
       }
 
       const held = ownerIndex(owner).snapshot.chats[chatFromRow(owner, row).key]
-      const reconcileFull = held?.marker === sessionMarker(row) && (held.incrementalReads ?? 0) > 0
+      const reconcileFull =
+        held?.marker === sessionMarker(row) && ((held.incrementalReads ?? 0) > 0 || held.needsFullRead === true)
       const outcome = await indexChatSingleFlight(owner, row, { reconcileFull })
 
       failures.push(...outcome.failures)
@@ -719,14 +727,16 @@ export function recordChatMessages(chat: LiveChatRef, messages: SessionMessage[]
   setSnapshot(owner, current => {
     const key = liveKey
     const base = current.chats[key]
-    // Invalidate any saved incremental cursor right on the persisted snapshot so even a cold
-    // reopen before the next append reconciles provisional live items from offset 0.
+    // Invalidate any cached row position so the transcript stays the authority: a streamed item that
+    // the transcript never confirms must not survive the next append-only tail read, and the entry
+    // keeps the row's marker, so `needsFullRead` alone forces that next read from offset 0.
     const next: IndexedChat = base
       ? {
           ...base,
           incrementalReads: undefined,
           indexedCount: undefined,
           lastRowId: undefined,
+          needsFullRead: true,
           items: mergeChatItems(base.items, items),
           lastActive: Date.now(),
           updatedAt: Date.now()

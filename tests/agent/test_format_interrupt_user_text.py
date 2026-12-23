@@ -116,6 +116,24 @@ def test_system_attribution_replaces_stale_site_synthetic_copy():
     assert text == "Operation interrupted: system stop (gateway shutdown)."
 
 
+def test_system_reasoned_line_with_matching_issuer_is_kept():
+    line = "Operation interrupted: system stop (gateway shutdown)."
+    text = format_interrupt_user_text(
+        final_response=line,
+        turn_exit_reason="interrupted_by_system(gateway_shutdown)",
+    )
+    assert text == line
+
+
+def test_system_reasoned_line_with_mismatched_issuer_is_rebuilt():
+    stale = "Operation interrupted: system stop (gateway shutdown)."
+    text = format_interrupt_user_text(
+        final_response=stale,
+        turn_exit_reason="client_gone",
+    )
+    assert text == "Operation interrupted: client disconnected."
+
+
 def test_system_stop_with_partial_prose_surfaces_system_cause():
     text = interrupted_result_text(
         "Here is the partial answer before the stop.",

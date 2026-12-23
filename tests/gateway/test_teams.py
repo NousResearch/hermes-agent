@@ -1636,3 +1636,26 @@ async def test_shortened_card_preview_says_where_the_full_command_is():
         await adapter.send_exec_approval(chat_id="c1", command="echo " + "C" * 5000, session_key="s1")
     card_text = " ".join(texts)
     assert "Preview shortened" in card_text and "5005" in card_text
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("url, channel, configured, sent", [
+    ("https://contoso.sharepoint.com/download/x", "msteams", True, True),
+    ("https://contoso.sharepoint.com/download/x", "msteams", False, False),
+    ("https://contoso.sharepoint.com/download/x", "webchat", True, False),
+    ("https://contoso.sharepoint.com.evil.example/x", "msteams", True, False)])
+async def test_file_download_sends_the_sharepoint_token_only_where_it_belongs(url, channel, configured, sent):
+    """From 2027-03-01 a file URL answers 401 without an app-only token for its host, in the file's tenant."""
+    extra = {"client_certificate_path": "/certs/bot.pem"} if configured else {}
+    adapter = TeamsAdapter(_make_config(client_id="bot-id", client_secret="secret", tenant_id="tenant", **extra))
+    get_token = AsyncMock(return_value="sp-token")
+    adapter._app = SimpleNamespace(_token_manager=SimpleNamespace(get_sharepoint_token=get_token))
+    adapter._fetch_attachment_bytes = AsyncMock(return_value=b"%PDF-1.4 fake")
+    attachment = SimpleNamespace(
+        content_type="application/vnd.microsoft.teams.file.download.info", content_url=None, name="report.pdf",
+        content={"downloadUrl": url, "tenantId": "file-tenant", "fileType": "pdf"})
+    activity = SimpleNamespace(channel_id=channel, conversation=SimpleNamespace(tenant_id="chat-tenant"))
+    assert await adapter._cache_attachment(attachment, activity)
+    assert adapter._fetch_attachment_bytes.await_args.kwargs["bearer"] == ("sp-token" if sent else None)
+    if sent:
+        get_token.assert_awaited_once_with("https://contoso.sharepoint.com/.default", "file-tenant")

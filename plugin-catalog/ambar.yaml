@@ -1,0 +1,18 @@
+name: ambar
+title: Ambar Mesh
+repo: https://github.com/maplore/ambar-mcp
+sha: a82cce8d91a098875ac64243e475a6e9047396c2
+version: "0.1.0"
+description: "Live global 10–35 km upper-air observatory through Ambar Mesh's official keyless MCP server (Streamable HTTP at https://ambarmesh.com/mcp, 7 read-only tools + 5 onboarding prompts): active solar pico balloons (WSPR Live and SondeHub Amateur), 24-hour operational weather radiosondes (Vaisala RS41, Meteomodem M20, iMet-4, Meisei, Changwang), ~1,900 volunteer wideband HF SDR listeners, bilinear 250 hPa ECMWF IFS jet-stream interpolation, and embedded SQLite ECMWF IFS vs. NOAA GFS wind verification history across 12 corridors. Agent Plugins v1 package (plugin.json + mcp.json + skills/), configuration only with zero local executable code. Disclosure: hosted-only read-only connector; tool calls go to ambarmesh.com/mcp, which logs only timestamp, tool name, latency, success/error status, and client user-agent without storing IP addresses, prompts, or arguments. All tools are read-only; the package marks the server untrusted. The tool set is served by the remote server at runtime and is not covered by the pinned sha."
+maintainer: Maplore
+tier: community
+category: tools
+docs_url: https://ambarmesh.com/mcp/
+requires_hermes: ">=0.21.6"
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

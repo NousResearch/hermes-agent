@@ -1034,6 +1034,9 @@ def _build_persisted_message(preview: str, has_more: bool, original_size: int,
         + f"\n{PERSISTED_OUTPUT_CLOSING_TAG}")
 
 
+# The opening of that block; the tag alone can be any text quoting it. The gap is the line break, which JSON may have
+# escaped (even repeatedly) or a tool turned into CRLF.
+_PERSISTED_HEADER_RE = re.compile(re.escape(PERSISTED_OUTPUT_TAG) + r".{0,80}?This tool result was too large \(", re.DOTALL)
 _PERSISTED_PATH_RE = re.compile(r"^Full output saved to: (.+)$", re.MULTILINE)
 
 
@@ -1136,15 +1139,20 @@ def _content_text_size(content) -> int:
     return len(content or "")
 
 
-def _spill_largest_text_part(parts: list, tool_use_id: str, env, config: BudgetConfig) -> tuple[list, int]:
+def _budget_result_id() -> str:
+    """A fresh file name for each budget save: a call id can repeat, and may already name another result's file."""
+    return f"budget-{uuid4().hex}"
+
+
+def _spill_largest_text_part(parts: list, env, config: BudgetConfig) -> tuple[list, int]:
     """Persist the largest non-persisted text part of a multimodal list; ``(new parts, chars saved)``."""
     texts = [(i, p["text"]) for i, p in enumerate(parts) if isinstance(p, dict) and p.get("type") == "text"
-             and isinstance(p.get("text"), str) and PERSISTED_OUTPUT_TAG not in p["text"]]
+             and isinstance(p.get("text"), str) and not _PERSISTED_HEADER_RE.search(p["text"])]
     if not texts:
         return parts, 0
     idx, text = max(texts, key=lambda t: len(t[1]))
     replacement = maybe_persist_tool_result(content=text, tool_name=_BUDGET_TOOL_NAME,
-                                            tool_use_id=f"{tool_use_id}_part{idx}", env=env, config=config, threshold=0)
+                                            tool_use_id=_budget_result_id(), env=env, config=config, threshold=0)
     if replacement == text:
         return parts, 0
     return [*parts[:idx], {**parts[idx], "text": replacement}, *parts[idx + 1:]], len(text) - len(replacement)
@@ -1160,26 +1168,26 @@ def enforce_turn_budget(tool_messages: list[dict], env=None,
     sizes = [0 if msg.get("name") == "skill_view" else _content_text_size(msg.get("content", ""))
              for msg in tool_messages]
     total_size = sum(sizes)
-    candidates = [(i, size) for i, size in enumerate(sizes)
-                  if tool_messages[i].get("name") != "skill_view"
-                  and (isinstance(tool_messages[i].get("content"), list)
-                       or PERSISTED_OUTPUT_TAG not in tool_messages[i].get("content", ""))]
     if total_size <= config.turn_budget:
         return tool_messages
+    candidates = [(i, sizes[i]) for i, msg in enumerate(tool_messages)
+                  if msg.get("name") != "skill_view"
+                  and (isinstance(content := msg.get("content"), list)
+                       or (isinstance(content, str) and not _PERSISTED_HEADER_RE.search(content)))]
     for idx, size in sorted(candidates, key=lambda x: x[1], reverse=True):
         if total_size <= config.turn_budget:
             break
         content = tool_messages[idx]["content"]
-        tool_use_id = tool_messages[idx].get("tool_call_id", f"budget_{idx}")
+        tool_use_id = tool_messages[idx].get("tool_call_id", "")
         if isinstance(content, list):
-            parts, saved = _spill_largest_text_part(content, tool_use_id, env, config)
+            parts, saved = _spill_largest_text_part(content, env, config)
             if saved:
                 total_size -= saved
                 tool_messages[idx]["content"] = parts
                 logger.info("Budget enforcement: persisted a text part of tool result %s (%d chars)", tool_use_id, saved)
             continue
         replacement = maybe_persist_tool_result(
-            content=content, tool_name=_BUDGET_TOOL_NAME, tool_use_id=tool_use_id,
+            content=content, tool_name=_BUDGET_TOOL_NAME, tool_use_id=_budget_result_id(),
             env=env, config=config, threshold=0)
         if replacement != content:
             total_size += len(replacement) - size

@@ -1450,6 +1450,8 @@ class GatewayInboundMixin(
         self._persist_active_agents()
         _run_generation = self._begin_session_run_generation(_quick_key)
         stop_epoch = self._route_stop_epoch(_quick_key)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+        from agent.compression_lock_attestation import deferred_session
+        deferred_token = deferred_session.set(None)
         try:
             from gateway.session_moa_turn import arm_admitted_moa
             arm_admitted_moa(self, _quick_key, event)  # restored by the finally below
@@ -1477,6 +1479,7 @@ class GatewayInboundMixin(
                 logger.debug("post-turn hook failed: %s", _goal_exc)
             return _agent_result
         finally:
+            deferred_session.reset(deferred_token)
             # One-shot restore (/moa, /model --once) must run on EVERY exit path (success,
             # exception, interrupt); the generation guard makes a displaced turn's finalizer a no-op.
             self._restore_pending_one_turn_model_override(_quick_key, _run_generation)

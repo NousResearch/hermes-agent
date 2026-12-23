@@ -33,9 +33,10 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+from dataclasses import dataclass
 from typing import Any, NamedTuple
 
-from agent.compression_lock_attestation import is_in_place_fenced
+from agent.compression_lock_attestation import DeferredSession, is_in_place_fenced
 from gateway.platforms.helpers import bounded_put, hash_for_log
 from gateway.turn_setup_io import DECISION_PROBE, read_hold_budget
 
@@ -57,6 +58,44 @@ class CompressionLockRead(NamedTuple):
 
     active: bool
     holder: str | None = None
+
+
+@dataclass(frozen=True)
+class DetachedHygiene:
+    """One detached in-place hygiene attempt a later turn may run beside.
+
+    ``marker`` is shared by every turn admitted on this attempt and is live only while its own
+    worker future runs, its fence stands and its holder stays attested. ``route`` and ``reserve``
+    are the route and output reservation the admission fit was computed for: a later turn on any
+    other route has no known reservation and takes the normal hold."""
+
+    marker: DeferredSession
+    route: tuple[str | None, str | None, str | None]
+    reserve: int
+
+
+def detached_marker(session_id: str, holder: str, future: Any, fence: Any) -> DeferredSession:
+    """A marker tied to this exact worker, fence and holder attestation."""
+    def active() -> bool:
+        return not future.done() and not fence.is_cancelled and is_in_place_fenced(holder)
+    return DeferredSession(session_id, holder, active)
+
+
+def register_detached_hygiene(runner: Any, session_key: str, job: DetachedHygiene, future: Any) -> None:
+    """Publish ``job`` for this session until its own worker ends (a newer job is never removed)."""
+    jobs = vars(runner).setdefault("_detached_hygiene", {})
+    jobs[session_key] = job
+
+    def forget(_future: Any) -> None:
+        if jobs.get(session_key) is job:
+            jobs.pop(session_key, None)
+
+    future.add_done_callback(forget)
+
+
+def detached_hygiene(runner: Any, session_key: str) -> DetachedHygiene | None:
+    job = vars(runner).get("_detached_hygiene", {}).get(session_key)
+    return job if isinstance(job, DetachedHygiene) else None
 
 
 class _Observed(NamedTuple):
@@ -167,6 +206,24 @@ async def _probe_lock(runner: Any, session_key: str) -> CompressionLockRead:
     if read is None:
         return CompressionLockRead(bool(await runner._session_has_compression_in_flight(session_key)))
     return await read(session_key)
+
+
+async def read_lock_bounded(runner: Any, key: str, remaining: float) -> CompressionLockRead | None:
+    """One lock read within ``remaining`` (at most the decision timeout); None when unanswered."""
+    if remaining <= 0:
+        return None
+    try:
+        async with asyncio.timeout(min(remaining, _DECISION_TIMEOUT_SECONDS)):
+            return await _probe_lock(runner, key)
+    except TimeoutError:
+        return None
+
+
+async def confirmed_holder(runner: Any, key: str, holder: str, remaining: float) -> bool:
+    if not is_in_place_fenced(holder):
+        return False
+    read = await read_lock_bounded(runner, key, remaining)
+    return read is not None and read.active and read.holder == holder and is_in_place_fenced(holder)
 
 
 async def compression_active_for_decision(runner: Any, session_key: str) -> bool | None:

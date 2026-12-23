@@ -537,7 +537,10 @@ def compression_made_progress(
 
 
 class PreflightCompressionTimedOut(RuntimeError):
-    """Raised when an oversized turn cannot safely finish preflight."""
+    """Raised when an oversized turn cannot safely finish preflight. ``unsent_row_id`` names the refused
+    input's row when this process cannot take it back (a managed worker): the owner drops it."""
+
+    unsent_row_id: Optional[int] = None
 
 
 def timed_out_request_fits_window(agent, request_tokens: int) -> bool:
@@ -753,6 +756,8 @@ def _bind_turn_identity(
     agent._stream_callback = stream_callback  # picked up by _interruptible_api_call
     agent._persist_user_message_idx = agent._current_turn_message_uid = agent._current_turn_staged = None
     agent._current_turn_uids = set()  # every message_uid issued this turn (staged row, flushed output rows)
+    agent._input_saved_for_compaction = None  # (session_id, row_id) while turn-start compaction runs
+    agent._compaction_put_off = False  # set when a pass met rows this turn may not have read
     agent._request_context_row = None  # the wire-only context row of a turn no row proves (build_api_messages)
     begin_turn_token(agent)  # rows this turn appends carry it; only those count as its output
     agent._persist_user_message_override = persist_user_message
@@ -1405,6 +1410,79 @@ def _append_multimodal_context(
             logger.warning("multimodal context backfill failed for session=%s", agent.session_id or "none", exc_info=True)
 
 
+def save_input_before_compaction(
+    agent: Any, messages: list[Any], conversation_history: Optional[list[Any]],
+) -> bool:
+    """Write this turn's input before turn-start compaction asks for a summary: a process that dies during
+    that call must not take the only copy with it. Later writers address the row by ``_row_id``, so it is
+    written once and ``api_content`` still reaches it. No tip adoption or session-row heal here:
+    compaction's own rotation check and the turn-start persist decide those with the full transcript.
+
+    False when the input is not known to be saved: the caller skips this compaction. A write that raised is
+    first looked up (``_settle_unacknowledged_input``) and repeated once only if the store has no such row."""
+    from agent.agent_init_session import agent_interface
+    from agent.context_compressor import _DB_PERSISTED_MARKER
+    from agent.session_persistence import SessionPersistenceMixin, _persist_lock
+
+    if not isinstance(agent, SessionPersistenceMixin):
+        return True  # no transcript of its own to write
+    staged = agent._current_turn_staged
+    if staged is None or staged.get(_DB_PERSISTED_MARKER) or not any(m is staged for m in messages):
+        return True  # already durable, or an earlier pass replaced the rows and saved them itself
+    with _persist_lock(agent):
+        for last_try in (False, True):
+            saved = agent._flush_messages_to_session_db_unlocked(messages, conversation_history, _adoption_budget=0)
+            if saved is not False:
+                break
+            cause = getattr(agent, "_last_persistence_error_cause", None)
+            if cause == "compression_closed":
+                return True  # refused, not lost: compaction adopts the live continuation without a summary
+            if agent_interface(agent) is not None:
+                agent._unsettled_input = (agent.session_id, staged)
+            # A worker's store replays its own journal; a lock wait already ran its full patience.
+            if last_try or agent._unsettled_input is None or cause == "locked":
+                logger.warning("compaction skipped: this turn's input is not saved yet (session=%s)", agent.session_id)
+                return False
+        if saved is not True:
+            return True  # this agent does not persist
+        agent._input_saved_for_compaction = (agent.session_id, staged.get("_row_id"))
+        if agent._pending_cli_user_message is staged:
+            agent._pending_cli_user_message = None
+    return True
+
+
+def _withdraw_refused_input(agent: Any, exc: PreflightCompressionTimedOut, pending_cli_message: Any) -> None:
+    """A turn refused before any request leaves no input row (#7100), else each retry of an over-window chat
+    adds another copy. Only the row ``save_input_before_compaction`` wrote: a pass that committed already
+    replaced or handed off that row, so its transcript is left alone."""
+    from agent.agent_init_session import agent_interface
+    from agent.context_compressor import _DB_PERSISTED_MARKER
+    from agent.message_metadata import DB_ROW_SNAPSHOT
+    from agent.session_persistence import _db_flush_uid_sets, _persist_lock
+
+    session_id, row_id = agent._input_saved_for_compaction or (None, None)
+    if session_id != agent.session_id or not isinstance(row_id, int):
+        return
+    store, staged = agent_interface(agent), agent._current_turn_staged
+    if store is None:
+        exc.unsent_row_id = row_id
+        return
+    with _persist_lock(agent):
+        try:
+            if store.messages.resolve_active_row_id(session_id, row_id) != row_id:
+                return  # an in-place pass already replaced it: the input is saved in the compacted chat
+            store.messages.deactivate_message(session_id, row_id)
+        except Exception:
+            logger.warning("refused input could not be withdrawn for session=%s", session_id, exc_info=True)
+            return
+        for key in (_DB_PERSISTED_MARKER, "_row_id", DB_ROW_SNAPSHOT):
+            staged.pop(key, None)
+        _db_flush_uid_sets(agent)[0].discard(agent._current_turn_message_uid)
+        agent._db_flush_scan_prefix = None
+        if pending_cli_message is staged:
+            agent._pending_cli_user_message = staged
+
+
 def _persist_turn_start(
     agent: Any, messages: list[Any], conversation_history: Optional[list[Any]],
     pending_cli_message: Any,
@@ -1596,15 +1674,21 @@ def build_turn_context(
     )
     plugin_block_message = _blocks[0] if _blocks else ""  # first veto wins
     turn_start_session_id = _str_attr(agent, "session_id")  # compaction may rotate it
-    compaction = CompactionOutcome(
-        messages=messages, active_system_prompt=active_system_prompt,
-        conversation_history=conversation_history, current_turn_user_idx=current_turn_user_idx,
-    ) if plugin_block_message else run_turn_start_compaction(
-        agent, messages=messages, system_message=system_message,
-        active_system_prompt=active_system_prompt, conversation_history=conversation_history,
-        current_turn_user_idx=current_turn_user_idx, user_message=user_message,
-        effective_task_id=effective_task_id,
-    )
+    try:
+        compaction = CompactionOutcome(
+            messages=messages, active_system_prompt=active_system_prompt,
+            conversation_history=conversation_history, current_turn_user_idx=current_turn_user_idx,
+        ) if plugin_block_message else run_turn_start_compaction(
+            agent, messages=messages, system_message=system_message,
+            active_system_prompt=active_system_prompt, conversation_history=conversation_history,
+            current_turn_user_idx=current_turn_user_idx, user_message=user_message,
+            effective_task_id=effective_task_id,
+        )
+    except PreflightCompressionTimedOut as exc:
+        _withdraw_refused_input(agent, exc, pending_cli_message)
+        raise
+    finally:
+        agent._input_saved_for_compaction = None
     messages = compaction.messages
     active_system_prompt = compaction.active_system_prompt
     conversation_history = compaction.conversation_history

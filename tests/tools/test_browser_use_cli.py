@@ -1328,7 +1328,7 @@ class TestBrowserExecApprovalGate:
 
 
 class TestHelpersDigest:
-      """#145386: the digest is the only place the model learns the tab helpers;
+    """#145386: the digest is the only place the model learns the tab helpers;
     it must not send the model to new_tab() for the first navigation and must
     name close_tab(), or every persisted session leaks tabs."""
 

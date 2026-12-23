@@ -3,10 +3,8 @@
 from __future__ import annotations
 
 import asyncio
-import logging
 import sys
 import threading
-import time
 from collections.abc import Callable, Iterable
 from contextlib import contextmanager, nullcontext
 from contextvars import Context, copy_context
@@ -38,11 +36,10 @@ class _BootDiscovery:
 
     run: Callable[[], None]
     context: Context = field(default_factory=copy_context)
-    deadline: Optional[float] = None  # when agent builds stop waiting; set by the first one that waits
 
 
 _boot_discoveries: dict[str, _BootDiscovery] = {}
-logger = logging.getLogger(__name__)
+_WAIT_NOTICE_AFTER_S = 2.0
 
 
 def set_mcp_server_filter(toolsets: object) -> Optional[list[str]]:
@@ -349,7 +346,7 @@ def queue_boot_mcp_discovery(runs: dict[str, Callable[[], None]]) -> None:
 
 
 def drop_boot_mcp_discovery(home_keys: Iterable[str]) -> None:
-    """Forget the discoveries that have not started, and stop agent builds waiting for the rest."""
+    """Forget the discoveries that have not started. Agent builds stop looking for the rest."""
     with _mcp_discovery_lock:
         for key in home_keys:
             _boot_discoveries.pop(key, None)
@@ -377,29 +374,37 @@ def stop_boot_mcp_discovery(home_key: str, timeout: float = 5.0) -> None:
     set_interrupt(False, thread.ident)
 
 
-def wait_for_boot_mcp_discovery() -> None:
-    """Before an agent fixes its tool list: wait for this profile's own first discovery, ahead of any
-    profile queued before it. No-op once that is done, and outside a gateway.
+def interrupt_boot_mcp_discovery() -> None:
+    """Shutdown's interrupt for turns still in the wait below: they have no agent to interrupt yet."""
+    from tools.context import set_interrupt
+    with _mcp_discovery_lock:
+        running = [_mcp_discovery_thread.get(key) for key in _boot_discoveries]
+        _boot_discoveries.clear()
+    for thread in running:
+        if thread is not None:
+            set_interrupt(True, thread.ident)
 
-    The limit is ``mcp_single_query_discovery_timeout``, once per profile: a server that never answers
-    delays one round of first turns, not every new session until it gives up. Never blocks an event loop.
+
+def wait_for_boot_mcp_discovery(on_status: Callable[[str], None]) -> None:
+    """Before an agent fixes its tool list: wait until this profile's own first discovery has finished,
+    ahead of any profile queued before it. No-op once that is done, and outside a gateway.
+
+    No limit of its own: the pass ends by the connect limits that held up a whole start when the gateway
+    connected first, so a server that connects within them is in the first tool list. A wait someone would
+    notice names the servers through *on_status*. Never blocks an event loop.
     """
     home_key = hermes_home_key()
     if home_key not in _boot_discoveries or asyncio._get_running_loop() is not None:
         return
     thread = start_boot_mcp_discovery(home_key)
-    limit = _resolve_discovery_timeout(None, single_query=True)
-    with _mcp_discovery_lock:
-        boot = _boot_discoveries.get(home_key)
-        if thread is None or boot is None:
-            return
-        if boot.deadline is None:
-            boot.deadline = time.monotonic() + limit
-        deadline = boot.deadline
-    thread.join(max(0.0, deadline - time.monotonic()))
+    if thread is None:
+        return
+    thread.join(_WAIT_NOTICE_AFTER_S)
     if thread.is_alive():
-        drop_boot_mcp_discovery([home_key])
-        logger.warning("MCP servers still connecting after %.0fs; starting without the missing ones' tools", limit)
+        from tools.mcp.manager import get_mcp_status
+        names = ", ".join(row["name"] for row in get_mcp_status() if row["status"] == "connecting")
+        on_status(f"Waiting for MCP servers to connect{': ' + names if names else ''}")
+        thread.join()
 
 
 def ensure_mcp_discovery_before_agent_build(

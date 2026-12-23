@@ -35,7 +35,7 @@ _PINNED_SNAPSHOTS: "OrderedDict[tuple, tuple]" = OrderedDict()
 _PINNED_SNAPSHOTS_MAX = 4096
 
 
-def settle_tool_sources() -> None:
+def settle_tool_sources(agent) -> None:
     """Before an agent fixes its tools[]: everything that registers tools for this profile has run."""
     # A feature that left core (Home Assistant) is installed once per process before discovery, so its tools
     # are in this snapshot; outcomes wait for a turn someone sees (deliver_kept_startup_notices), maybe not ours.
@@ -47,7 +47,7 @@ def settle_tool_sources() -> None:
     except Exception:
         logger.warning("Plugin discovery failed during agent setup", exc_info=True)
     # A gateway serves before its MCP servers have connected.
-    mcp_startup.wait_for_boot_mcp_discovery()
+    mcp_startup.wait_for_boot_mcp_discovery(lambda text: agent._emit_status(text))
 
 
 def _def_name(tool_def: dict) -> str:

@@ -38,26 +38,34 @@ def profile_homes(tmp_path):
 
 @pytest.mark.asyncio
 async def test_start_and_a_queued_profiles_agent_do_not_wait_for_other_profiles(profile_homes, monkeypatch):
-    """Every profile but the last has a server that never answers, and they hold every slot."""
-    release, found = threading.Event(), []
+    """Every profile but the last has a server that never answers, and they hold every slot. The last
+    one's outlives every configured wait, and is still waited for, by name."""
+    release, noticed, found, statuses = threading.Event(), threading.Event(), [], []
     wanted_name, wanted_home = profile_homes[-1]
+    (wanted_home / "config.yaml").write_text("mcp_single_query_discovery_timeout: 0.05\n")
 
     def discover():
         home = get_hermes_home()
-        if home != wanted_home:
-            release.wait(30)
+        (noticed if home == wanted_home else release).wait(30)
         found.append(home.name)
+
+    def on_status(text):
+        statuses.append(text)
+        noticed.set()
 
     def build_agent():
         with gateway_run._profile_runtime_scope(wanted_home):
-            _load_tools(SimpleNamespace(quiet_mode=True), ["todo"], None)
+            _load_tools(SimpleNamespace(quiet_mode=True, _emit_status=on_status), ["todo"], None)
         return list(found)
 
     monkeypatch.setattr("tools.mcp.manager.discover_mcp_tools", discover)
+    monkeypatch.setattr("tools.mcp.manager.get_mcp_status", lambda: [
+        {"name": "ready", "status": "connected"}, {"name": "cold", "status": "connecting"}])
     runner = _Runner(profile_homes)
     try:
         assert await asyncio.wait_for(_start_gateway_run_runner(runner, [False]), timeout=10) is None
         assert await asyncio.wait_for(asyncio.to_thread(build_agent), timeout=10) == [wanted_name]
+        assert statuses == ["Waiting for MCP servers to connect: cold"]
     finally:
         release.set()
         await asyncio.gather(*getattr(runner, "_background_tasks", ()))

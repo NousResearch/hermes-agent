@@ -967,7 +967,7 @@ def _client_kwargs_from_routed(client, timeout) -> dict[str, Any]:
 
 def _load_tools(agent, enabled_toolsets, disabled_toolsets):
     from agent.tool_snapshot import settle_tool_sources
-    settle_tool_sources()
+    settle_tool_sources(agent)
 
     # Capture the registry generation FIRST so a concurrent refresh can detect staleness, and the delegation
     # backend this delegate_task is built from: the session routes on it (agent/delegation_backends.py).

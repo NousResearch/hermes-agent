@@ -395,6 +395,27 @@ the operating system account home. This setting only controls the environment
 passed to subprocesses that Hermes launches through tools such as `terminal`,
 background terminal processes, `execute_code`, and ACP helper processes.
 
+#### Agent commands yield the CPU to Hermes
+
+On Linux and macOS, commands the agent runs on this machine (`terminal`, background
+commands, `execute_code`, file search, and cron scripts) start with `nice -n 10`. When
+builds or tests keep every core busy, the gateway that answers your chats is scheduled
+first. This is a lower share, not a limit: a command still uses every idle core.
+
+- Other programs you run at normal priority also go ahead of agent commands while the
+  machine is saturated.
+- A command cannot raise its own priority again. A `terminal` command that runs a Hermes
+  server itself (`hermes gateway`, `update`, `serve`, `dashboard`, `proxy`, a profile alias
+  such as `worker dashboard`, or `python -m gateway.run`) therefore starts at normal
+  priority.
+- A gateway installed as a systemd or launchd service is started by the service manager, not
+  by the command, so it does not inherit the lower priority.
+- Without a service, a gateway started or restarted from inside a cron script, an
+  `execute_code` cell or a shell script (`bash start.sh`) keeps the lower priority until it is
+  next started another way. Install the service (`hermes gateway install`), or restart the
+  gateway from your own shell.
+- Containers and remote backends are not affected, and neither is Windows.
+
 #### Foreground command isolation (systemd gateways)
 
 On Linux, when the gateway runs as a systemd service and the gateway user has a
@@ -428,6 +449,24 @@ scopes and stops each one whose PID is no longer alive, so a live gateway's comm
 never matched and no PID file has to survive the crash. Treat it as a best-effort backstop
 rather than a guarantee: an unreachable systemd manager or an unnameable unit means no stop
 at all, and the reaper enqueues the stop instead of waiting for it.
+
+#### Memory limits for commands and workers
+
+Background commands, cron workers and kanban workers may each use the machine's RAM minus a
+reserve of 2 GiB or 10%, whichever is larger; on hosts with less than 4 GiB the limit is half
+of RAM. That is about 6 GiB on an 8 GiB host, 14 GiB on 16 GiB and 115 GiB on 128 GiB. If the
+gateway itself, or a slice or container around it, has a lower cgroup v2 `MemoryMax`, that
+lower limit applies. Foreground commands have no limit of their own.
+
+The limit is per worker, so several at once can still fill the machine. For that case every
+command and worker started in its own scope is marked as the first thing the kernel should
+kill (`oom_score_adj` 1000, set with `choom` from util-linux), so the gateway keeps running.
+If `choom` is missing or refused, commands run normally and the gateway logs one warning.
+Programs a command leaves running, such as `tmux`, a dev server or a browser, keep that mark. To
+clear it for one of them, run `choom -n 200 -p <pid>`.
+
+To give background workers less, set `TERMINAL_LOCAL_MEMORY_MAX_MB` (a whole number of MiB, at
+least 64) in the `.env` file. It can only lower the limit, never raise it.
 
 #### `terminal.home_mode`
 
@@ -1227,7 +1266,9 @@ The same limit is also a **fail-closed bound on what the model is sent** wheneve
 
 `hygiene_total_ceiling_seconds` (default `600`) bounds the total wait even while tokens are still moving, so a degenerate trickle stream can't hold a turn hostage indefinitely. It is clamped to at least `hygiene_timeout_seconds`. Time a llama.cpp server spends reading the prompt does not count toward it (see `context_total_ceiling_seconds`).
 
-`hygiene_max_turn_hold_seconds` (default `10`) is the gateway's **turn-hold budget** — the maximum wall-clock the incoming message is held waiting on hygiene compression before the gateway stops waiting and proceeds on the uncompressed transcript. It exists because `hygiene_total_ceiling_seconds` alone can leave the wire silent for far longer than a chat transport's idle-timeout: a summary model that keeps streaming tokens keeps resetting the inactivity slice, so without a turn-hold budget the wait can stretch toward the ceiling while zero bytes reach the user — Telegram (and similar transports) then drop the connection and the turn appears frozen. Capping the turn's wait at this budget (well under the typical ~30s transport idle-timeout) guarantees the message is answered promptly. **The compression is not lost when the budget expires**: the worker keeps running detached and — when its commit is watermark-fenced (the normal case with a session DB) — it keeps its commit admission, so the finished summary is adopted at the next safe boundary and turns appended after the wait was abandoned survive verbatim as concurrent tail. This matters especially for **thinking/reasoning summary models** (DeepSeek, QwQ, etc.) whose reasoning phase alone can exceed the budget: their summaries land one turn late instead of never. If the commit cannot be safely fenced, the late result is discarded (`CompressionCommitFence`) and it cannot overwrite newer turns. Raise the budget if you'd rather have compression apply within the same turn and your transport tolerates the wait; lower it for snappier recovery on very slow backends. The same budget bounds how long a new message waits when it arrives while an earlier compression of that session is still running: a compression that finishes inside the budget is the history the new turn starts from, instead of the transcript it is about to replace.
+If you leave `hygiene_max_turn_hold_seconds` unset, a text turn can proceed while the gateway finishes a local in-place compression in the background. The gateway must confirm the same fenced worker still owns the session and estimate that the complete history and response fit. Queued messages go through admission again after the previous turn is saved. While that worker is active, each model request is checked again after tools and request overrides. If the history grows too large, the gateway waits within the remaining budget and may ask you to retry instead of sending a clipped history. Once the worker finishes, normal context management resumes. Setting an explicit budget, including `10`, keeps the bounded wait. Unknown output reservations and rotating sessions also retain the bounded wait.
+
+`hygiene_max_turn_hold_seconds` (default `10`) is the gateway's **turn-hold budget** — the maximum wall-clock the incoming message is held waiting on hygiene compression before the gateway stops waiting and proceeds on the uncompressed transcript. It exists because `hygiene_total_ceiling_seconds` alone can leave the wire silent for far longer than a chat transport's idle-timeout: a summary model that keeps streaming tokens keeps resetting the inactivity slice, so without a turn-hold budget the wait can stretch toward the ceiling while zero bytes reach the user — Telegram (and similar transports) then drop the connection and the turn appears frozen. Capping the turn's wait at this budget (well under the typical ~30s transport idle-timeout) guarantees the message is answered promptly. **The compression is not lost when the budget expires**: the worker keeps running detached and — when its commit is watermark-fenced (the normal case with a session DB) — it keeps its commit admission, so the finished summary is adopted at the next safe boundary and turns appended after the wait was abandoned survive verbatim as concurrent tail. This matters especially for **thinking/reasoning summary models** (DeepSeek, QwQ, etc.) whose reasoning phase alone can exceed the budget: their summaries land one turn late instead of never. If the commit cannot be safely fenced, the late result is discarded (`CompressionCommitFence`) and it cannot overwrite newer turns. Raise the budget if you'd rather have compression apply within the same turn and your transport tolerates the wait; lower it for snappier recovery on very slow backends. For messages that need to wait for an earlier compression, the same budget applies. If compression commits during the wait, the new turn loads the updated history.
 
 `hygiene_failure_cooldown_seconds` controls that per-session cooldown after a hygiene compression timeout or abort. During the cooldown, the gateway skips repeated hygiene attempts for the same oversized session so every incoming message does not block on the same broken auxiliary backend. `/compress`, `/reset`, or a healthy later turn can still recover the session.
 
@@ -2514,6 +2555,10 @@ agent:
 
 Legitimately slow work is not penalized: streaming responses, tool heartbeats (every 30s while a tool runs), and approval waits all keep touching the clock, so only a turn making *zero* progress for the full bound fires the watchdog. Invalid values (a typo, `NaN`, `Inf`, non-positive `poll_s`) log a warning and fall back to the defaults — they never crash startup or silently disable the watchdog. A fired abort reports the stall as it begins recovery, and publishes the definitive aborted/lease-stopped outcome only once the interrupt has actually committed.
 
+If you steered a queued message into the turn before it stalled, the abort notice reports each one by its queue ID instead of a blanket "retry your message": **read by the model** (a model response came back after it was sent; do not resend), **sent but unanswered** (no response came back, but the correction may already be in the chat history; do not resend it. Check what changed before continuing), **could not be confirmed** (no delivery evidence; check before resending), or **not yet read** (it goes back to its place in the queue and runs once on its own). "Read" only means a response came back, not that the model acted on it. A delivered correction never re-runs, and a resend is offered only when the turn held no correction; if the check itself fails, the notice says so and offers no resend.
+
+A client that lost the acknowledgement for a steered queued message can reconcile it after reconnecting: `prompt.receipt` for that admission answers `outcome: "interrupted"` with an optional `steer_evidence` of `consumed`, `needs_confirmation` or `unknown`, kept durably by admission ID. Retrying `prompt.steer_queued` for it is still refused with `admission_started`, now with `field: "admission_id"` and a `detail` naming the same evidence (`steer_evidence=<state>: ...`), so it never runs twice.
+
 ## TTS Configuration
 
 ```yaml
@@ -2602,7 +2647,6 @@ display:
     fields: ["model", "context_pct", "cwd"]
   status_bar:             # CLI/TUI: choose which status-bar fields are visible
     fields: []            # empty = show the default set; see below
-  file_mutation_verifier: true    # Append an advisory footer when write_file/patch calls failed this turn
   credits_notices: true   # Nous credits status-bar notices (usage bands, grant-spent, depleted). false = silence them; /usage still works
   cli_rebuild_scrollback_on_redraw: false  # Classic CLI: also wipe terminal scrollback (CSI 3J) on /redraw / Ctrl+L / width-change resize recovery. Enable when a terminal/tmux stack stamps stale prompt chrome into scrollback on maximize/restore.
   language: en            # UI language for static messages (approval prompts, some gateway replies). en | zh | zh-hant | ja | de | es | fr | tr | uk | af | ko | it | ga | pt | ru | hu
@@ -2621,7 +2665,7 @@ The tally is observed from the tool-progress feed the CLI already receives, so i
 - Wall time is the turn's real duration (`2m05s` past the one-minute mark).
 - Tool calls are grouped by verb (`edited`, `read`, `ran`, `searched`, …) with correct pluralisation; plugin/MCP tools without a curated verb collapse into `called N tools`.
 - `+X -Y` line deltas appear only when the tool result already reports a diff (currently `patch`). Hermes never shells out to git to compute them, so a `write_file` edit is counted without a delta.
-- **Failed tool calls are not counted** — a denied write never renders as a successful edit (see the [file-mutation verifier](#file-mutation-verifier) for the complementary warning).
+- **Failed tool calls are not counted** — a denied write never renders as a successful edit.
 - Long turns cap at four verb segments plus a `+N more` tail so the line never wraps.
 - A fast turn with no tool calls prints nothing at all.
 
@@ -2634,37 +2678,6 @@ The tally is observed from the tool-progress feed the CLI already receives, so i
 The count is per-turn (session totals are baselined at turn start) and updates as each API call in the turn reports usage. Nothing renders before the first usage report lands, so you never see a misleading `↓ 0 tok`.
 
 Both keys are display-only and CLI-only: they are suppressed in quiet mode, when `display.tool_progress` is `off`, in single-query/`-Q` batch runs, and in gateway/messaging surfaces (those use `display.runtime_footer` instead). Set either key to `false` to turn it off.
-
-### File-mutation verifier
-
-When `display.file_mutation_verifier` is `true` (default), Hermes appends a one-line advisory to the assistant's final response whenever a `write_file` or `patch` call failed during the turn and the target file was neither written successfully afterwards (under any spelling of its path) nor otherwise changed on disk before the turn ended. This catches the "batch of parallel patches, half silently fail, model summarises success" class of over-claim without requiring you to manually run `git status` after every edit.
-
-Example footer:
-
-```
-⚠️ File-mutation verifier: 3 file edit(s) FAILED this turn despite any wording above that may suggest otherwise. Run `git status` or `read_file` to confirm what actually landed.
-  • concepts/automatic-organization.md — [patch] Could not find match for old_string
-  • concepts/lora.md — [patch] Could not find match for old_string
-  • concepts/rag-pipeline.md — [patch] Could not find match for old_string
-```
-
-Set `file_mutation_verifier: false` (or `HERMES_FILE_MUTATION_VERIFIER=0`) to suppress the footer. The verifier only fires when real failures are outstanding at turn end — a model that retries a failed patch and succeeds within the same turn will not trigger it for that file.
-
-**Trust the verifier over the model's summary.** The footer means the listed edit calls **failed** and Hermes saw no later change to those files, even if the assistant's closing message says the task is done. It only tracks `write_file`/`patch` receipts plus a modification-time check at turn end, so run `git status` or `read_file` to confirm what actually landed. Common causes:
-
-- **Write denied** — path is on the credential denylist or outside `HERMES_WRITE_SAFE_ROOT` (see [File write safety](./security.md#file-write-safety))
-- **Patch mismatch** — `old_string` did not match the file on disk
-- **Syntax gate** — candidate content failed JSON/YAML/TOML validation before write
-
-Example footer when writes are blocked:
-
-```
-⚠️ File-mutation verifier: 2 file edit(s) FAILED this turn despite any wording above that may suggest otherwise. Run `git status` or `read_file` to confirm what actually landed.
-  • ~/.hermes/cron/jobs.json — [patch] Write denied: '…' is outside HERMES_WRITE_SAFE_ROOT (/path/to/project)
-  • ~/.hermes/scripts/monitor.py — [write_file] Write denied: '…' is outside HERMES_WRITE_SAFE_ROOT (/path/to/project)
-```
-
-If writes to Hermes state (cron jobs, skills, scripts under `~/.hermes/`) are failing, check whether `HERMES_WRITE_SAFE_ROOT` is set in your environment. For cron changes, use the `cronjob_manage` tool or `hermes cron edit` instead of patching `jobs.json` directly.
 
 ### UI language for static messages
 
@@ -2792,7 +2805,10 @@ Signal is listed as a valid platform key because the setting can be saved per pl
 ```yaml
 privacy:
   redact_pii: false  # Strip PII from LLM context (gateway only)
+  private_account_usage: false  # /usage and /billing account detail only in the owner's private chat (gateway only)
 ```
+
+When `private_account_usage` is `true`, the gateway's `/usage` shows account detail (provider plan and limits, Nous credits and plan, reset times) only in a one-to-one chat with the bot's owner. The owner is any allowed user, or an admin when [slash-command access](./messaging/index.md) is restricted. In a group, channel, thread or broadcast chat, or a DM from a non-admin, `/usage` still shows this session's token stats but fetches no account data and invites the user to send `/usage` in a direct message; `/usage reset` is refused there. `/billing` (bare, `topup`, `upgrade`) and `/topup` follow the same rule: outside the owner's private chat they fetch no balance or plan and point to a direct message instead. In the owner's private chat, a provider that reports no account data is shown as `unknown` rather than left out. The default (`false`) keeps the previous behaviour: account detail in every chat. The CLI and TUI `/usage` are unaffected, and Desktop chats count as private.
 
 When `redact_pii` is `true`, the gateway redacts personally identifiable information from the system prompt before sending it to the LLM on supported platforms:
 
@@ -3466,7 +3482,7 @@ delegation:
   #       sort: throughput
   max_iterations: null                      # Tool-calling turns per child; null = unlimited (default), same values as agent.max_turns, a positive int caps.
   max_concurrent_children: 10               # Parallel children per batch and concurrent background units (floor 1, no ceiling).
-  prefix_stagger_seconds: 0                 # Prompt-cache warm-up for batches: siblings start when the first child's response starts streaming; N (max 60) only caps that wait, it is not a fixed stagger. 0 = off.
+  prefix_stagger_seconds: 0                 # Prompt-cache warm-up for batches: siblings start when their cache group's first child's response starts streaming; N (max 60) only caps that wait, it is not a fixed stagger. 0 = off.
   worktree_isolation: false                 # Give each child its own git worktree branched from HEAD (local backend + git repos only; inspired by Muse Code). See Subagent Delegation → Worktree Isolation.
   max_spawn_depth: 1                        # Delegation tree depth cap (floor 1, no ceiling). 1 = flat (default): parent spawns leaves that cannot delegate. 2 = orchestrator children can spawn leaf grandchildren. 3 = three levels.
   orchestrator_enabled: true                # Global kill switch. When false, every child is a leaf regardless of max_spawn_depth.
@@ -3504,13 +3520,13 @@ The delegation provider uses the same credential resolution as CLI/gateway start
 
 **Precedence:** `delegation.base_url` in config → `delegation.provider` in config → parent provider (inherited). `delegation.model` in config → parent model (inherited). Setting just `model` without `provider` changes only the model name while keeping the parent's credentials (useful for switching models within the same provider like OpenRouter).
 
-**One-shot runs:** a finite `hermes chat -q` / `--oneshot` session has no later turn to consume delegated results and no later session to learn for, so it runs a smaller footprint: the skills prompt asks for domain skills only rather than process skills (`skill_manage` stays available, so the run can still author skills), and `oneshot_max_children` caps the total subagents the run may spawn (default `2`, `0` = unlimited). Past the cap `delegate_task` returns a tool error telling the agent to finish inline. Nobody can answer or steer a one-shot either, so it also runs without the `clarify` tool, without the system prompt's mid-turn steering note, and with a `delegate_task` schema that omits the live-control parameters (`action` list/steer/stop, `subagent_id`, `message`): its children are joined inside the call, so there is never a running child to control.
+**One-shot runs:** a finite `hermes chat -q` / `--oneshot` session has no later turn to consume delegated results and no later session to learn for, so it runs a smaller footprint: the skills prompt asks for domain skills only rather than process skills (`skill_manage` stays available, so the run can still author skills), and `oneshot_max_children` caps the total subagents the run may spawn (default `2`, `0` = unlimited). If a batch exceeds the remaining allowance, no children in that batch start. The error reports how many slots are left so the agent can request a smaller batch. Once no slots remain, the agent finishes inline. Nobody can answer or steer a one-shot either, so it also runs without the `clarify` tool, without the system prompt's mid-turn steering note, and with a `delegate_task` schema that omits the live-control parameters (`action` list/steer/stop, `subagent_id`, `message`): its children are joined inside the call, so there is never a running child to control.
 
 **Width and depth:** `max_concurrent_children` caps how many subagents run in parallel per batch (default `10`, floor of 1, no ceiling). When the model submits a `tasks` array longer than the cap, `delegate_task` returns a tool error explaining the limit rather than silently truncating. `max_spawn_depth` controls the delegation tree depth (floor of 1, no ceiling). At the default `1`, delegation is flat: children cannot spawn grandchildren. Raise to `2` so children can spawn leaf grandchildren; `3` for three-level trees. The runtime decides from depth which children may delegate (`delegate_task` has no `role` parameter); `orchestrator_enabled: false` makes every child a leaf regardless. Cost scales multiplicatively — at `max_spawn_depth: 3` with `max_concurrent_children: 3`, the tree can reach 3×3×3 = 27 concurrent leaf agents. See [Subagent Delegation → Depth Limit and Nested Orchestration](features/delegation.md#depth-limit-and-nested-orchestration) for usage patterns.
 
 **Child process notifications:** background processes started by subagents route their completion/watch notifications to the parent conversation, but those are **suppressed** there by default — the child's consolidated result is the deliverable. Set `delegation.surface_child_process_notifications: true` to deliver them (with subagent attribution). Delegation results themselves are never suppressed. See [Subagent Delegation → Child background-process notifications](features/delegation.md#child-background-process-notifications).
 
-**Prompt-cache warm-up for batches:** siblings in one `tasks` batch send the same tools and system-prompt scaffold; only the first user message differs (it carries each task's `context` and goal). Started together, each child's first request misses the provider's prompt cache and pays the full prefix. With `prefix_stagger_seconds: N` the first child starts at once and the siblings on its provider/model wait until its first response starts streaming (by then its request has written the cache), until it finishes, or N seconds, whichever comes first. N is a cap on that one wait, not a spacing between children: siblings normally start about one time-to-first-token after the leader, whatever N is. The cost is roughly one time-to-first-token added to the batch; routes Hermes does not prompt-cache (most non-Anthropic models) and siblings routed to a different model start without waiting. The leader is always the batch's first task: when task 0 is on an uncached or different route, the batch is not gated even if later tasks share a cached route, and a one-task unit (e.g. under `independent_completions`) never waits. Off (`0`) by default.
+**Prompt-cache warm-up for batches:** siblings in one `tasks` batch send the same tools and system-prompt scaffold; only the first user message differs (it carries each task's `context` and goal). Started together, each child's first request misses the provider's prompt cache and pays the full prefix. With `prefix_stagger_seconds: N` the batch is split into cache-sharing groups: children with the same provider, endpoint, model, API mode, profile, credential, system prompt and tool names (a scheduling heuristic, not a guarantee that two requests hit one cache entry). A token-provider credential (`key_cmd`, MiniMax OAuth) is compared by its stable identity (the command, or the profile's MiniMax login), never by minting a token; any other callable credential groups only children that hold the same one. A child whose credential pool has more than one entry joins no group, because which key it uses is decided only when it starts. The first child of each group starts at once, and the rest of that group wait until its first response starts streaming (by then its request has written the cache), until it finishes, or N seconds, whichever comes first. Each group waits only on its own first child, so two groups on different models start together, an uncached first task no longer switches gating off for the others, and a child on another profile never waits on this one. N is a cap on that one wait, not a spacing between children: followers normally start about one time-to-first-token after their group's first child, whatever N is. Routes Hermes does not prompt-cache (most non-Anthropic models) and groups of one start without waiting; a one-task unit (e.g. under `independent_completions`) never waits. Requests are unchanged; only their start time moves. Off (`0`) by default.
 
 ## Clarify
 
@@ -3599,12 +3615,15 @@ The gateway can serve the [Desktop workspace in a browser](./desktop.md#use-the-
 ```yaml
 webapp:
   enabled: false     # true: the gateway serves the Webapp (set automatically by `hermes webapp`)
+  isolate_listener: false  # Linux, fixed 127.0.0.1 port only
   host: 127.0.0.1    # 127.0.0.1, ::1, localhost, 0.0.0.0, ::, or one IP of this machine (remote binds require sign-in)
   port: 9120         # fixed port so browser URLs stay stable across gateway restarts
   public_url: ""     # external https:// URL served by a reverse proxy or tunnel (always requires sign-in)
 ```
 
 - `enabled` — turns the Webapp listener on or off. `hermes webapp` sets this to `true` automatically; manual edits take effect after `hermes gateway restart`.
+- `isolate_listener` — on Linux with `host: 127.0.0.1` and a fixed port, let a separate process accept new connections. Enable it and restart the gateway once when idle. After that, `hermes gateway restart --listener-only` replaces just that process. Open connections, turns and jobs stay with the same gateway. Only the live listener holds the listening socket; if it dies, new connections are refused until the gateway starts a replacement and rebinds the port. This does not reload the gateway code or protect against losing the gateway itself.
+  - A normal source update waits for a detected isolated gateway to finish its work. If the pause is not confirmed or the wait expires, the update stops before moving the checkout. Retry when idle. `--force` can interrupt work and `--no-gateway-restart` bypasses the pause.
 - `host` — controls which network interface the gateway binds:
   - **Loopback (`127.0.0.1`, `::1`, or `localhost`):** reachable only from this machine. No sign-in provider is needed unless `public_url` is set.
   - **All interfaces (`0.0.0.0` or `::`):** reachable from other machines and requires a [Webapp sign-in provider](./features/webapp-auth.md) (`hermes webapp register` or `hermes webapp password`). Without one, the gateway stays up for native clients only and `hermes webapp --status` explains why. Always use `0.0.0.0` inside Docker containers ([Docker → Running the Webapp](./docker.md#running-the-webapp)).

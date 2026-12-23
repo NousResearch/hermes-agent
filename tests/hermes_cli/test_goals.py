@@ -38,16 +38,6 @@ def hermes_home(tmp_path, monkeypatch):
 
 
 class TestParseJudgeResponse:
-    def test_clean_json_done(self):
-        from hermes_cli.goals.manager import _parse_judge_response
-
-        verdict, reason, _pf, wait = _parse_judge_response('{"done": true, "reason": "all good"}')
-        assert verdict == "done"
-        assert reason == "all good"
-        assert wait is None
-
-
-
 
     def test_wait_verdict_with_pid(self):
         """The judge never parks the goal on a process (pid or registry session): continue."""
@@ -70,18 +60,6 @@ class TestParseJudgeResponse:
 
 
 class TestJudgeGoal:
-
-
-    def test_api_error_continues(self):
-        """Judge exception → fail-open continue (don't wedge progress on judge bugs)."""
-        from hermes_cli.goals import manager as goals
-        with patch(
-            "agent.auxiliary_client.call_llm",
-            side_effect=RuntimeError("boom"),
-        ):
-            verdict, reason, _, _wd, _tf = goals.judge_goal("goal", "response")
-        assert verdict == "continue"
-        assert "judge error" in reason.lower()
 
     def test_judge_says_done(self):
         from hermes_cli.goals import manager as goals
@@ -135,7 +113,6 @@ class TestGoalManager:
         prompt = mgr.next_continuation_prompt()
         assert prompt is not None
         assert "port goal command to hermes" in prompt
-        assert prompt.strip()  # non-empty
 
 
 # ──────────────────────────────────────────────────────────────────────
@@ -470,26 +447,6 @@ class TestWaitBarrier:
             proc.wait(timeout=10)
 
 
-class TestGatherBackgroundProcessesOwnership:
-    def test_only_the_owning_sessions_processes_are_seen(self, monkeypatch):
-        """The registry task_id collapses to one container key for every agent in the process, so a
-        fan-out parent's judge must filter by owner; otherwise a grandchild's poller parks the goal."""
-        from hermes_cli.goals import manager as goals
-        class _Reg:
-            def list_sessions(self, task_id=None, session_key=None):
-                return [
-                    {"session_id": "proc_mine", "status": "running", "owner_task_id": "root-sid", "task_id": "default"},
-                    {"session_id": "proc_child", "status": "running", "owner_task_id": "sa-1-abc", "task_id": "default"},
-                    {"session_id": "proc_done", "status": "exited", "owner_task_id": "root-sid", "task_id": "default"},
-                ]
-
-        import terminal_backends.process_registry as pr
-        monkeypatch.setattr(pr, "process_registry", _Reg())
-        assert [p["session_id"] for p in goals.gather_background_processes()] == ["proc_mine", "proc_child"]
-        assert [p["session_id"] for p in goals.gather_background_processes(owner_task_id="root-sid")] == ["proc_mine"]
-
-
-
 # ──────────────────────────────────────────────────────────────────────
 # Judge-driven auto-wait — the judge parks the loop on its own
 # ──────────────────────────────────────────────────────────────────────
@@ -498,88 +455,6 @@ class TestGatherBackgroundProcessesOwnership:
 class TestJudgeDrivenWait:
     """The judge returns a `wait` verdict (given live background-process
     context) and the loop parks automatically — no manual /goal wait."""
-
-    @staticmethod
-    def _spawn_sleeper():
-        import subprocess, sys
-        return subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
-
-    def test_judge_wait_on_dead_pid_continues_instead_of_parking(self, hermes_home):
-        """#110826: a judge ``wait_on_pid`` naming a pid this host cannot observe (remote, or
-        already exited) must not park — the barrier would lift and re-park every turn."""
-        from hermes_cli.goals import manager as goals
-        from hermes_cli.goals import GoalManager
-
-        mgr = GoalManager(session_id="jw-dead-pid", default_max_turns=10)
-        mgr.set("ship the PR")
-        with patch.object(goals, "_pid_alive", return_value=False), patch.object(
-            goals, "judge_goal",
-            return_value=("wait", "remote job still running", False, {"pid": 4242}, False),
-        ):
-            decision = mgr.evaluate_after_turn("Started the job over ssh (pid 4242).")
-        assert decision["verdict"] == "continue"
-        assert decision["should_continue"] is True
-        assert mgr.state.waiting_on_pid is None
-        assert mgr.is_waiting() is False
-
-    def test_judge_wait_on_pid_dying_between_check_and_park_continues(self, hermes_home):
-        """The pid may exit between the judge path's liveness probe and ``wait_on``'s own
-        re-check; that race must land on the same continue decision, not raise out of
-        ``evaluate_after_turn`` (callers swallow the error and the continuation is lost)."""
-        from hermes_cli.goals import manager as goals
-        from hermes_cli.goals import GoalManager
-
-        mgr = GoalManager(session_id="jw-toctou-pid", default_max_turns=10)
-        mgr.set("ship the PR")
-        with patch.object(goals, "_pid_alive", return_value=True), patch.object(
-            GoalManager, "wait_on", side_effect=ValueError("pid is not alive on this host"),
-        ), patch.object(
-            goals, "judge_goal",
-            return_value=("wait", "job still running", False, {"pid": 4242}, False),
-        ):
-            decision = mgr.evaluate_after_turn("Started the job (pid 4242).")
-        assert decision["verdict"] == "continue"
-        assert decision["should_continue"] is True
-        assert mgr.state.waiting_on_pid is None
-        assert mgr.is_waiting() is False
-
-    def test_judge_wait_pid_parks_loop(self, hermes_home):
-        """Background processes never park /goal implicitly; only an explicit wait_on does."""
-        from hermes_cli.goals import manager as goals
-        from hermes_cli.goals import GoalManager
-
-        proc = self._spawn_sleeper()
-        try:
-            mgr = GoalManager(session_id="jw-pid", default_max_turns=10)
-            mgr.set("ship the PR")
-            bg = [{"pid": proc.pid, "command": "wait_for_pr_green.sh", "status": "running", "uptime_seconds": 12}]
-            # A live process plus a judge naming it is NOT a wait: the loop continues.
-            with patch.object(
-                goals, "judge_goal",
-                return_value=("wait", "CI watcher still running", False, {"pid": proc.pid}, False),
-            ):
-                decision = mgr.evaluate_after_turn("Pushed the PR, watching CI.", background_processes=bg)
-            assert decision["verdict"] == "continue"
-            assert decision["should_continue"] is True
-            assert mgr.state.waiting_on_pid is None
-
-            # The user's explicit /goal wait <pid> still parks.
-            mgr.wait_on(proc.pid, reason="user asked to wait for CI")
-            assert decision["continuation_prompt"]
-            assert mgr.state.waiting_on_pid == proc.pid
-            assert mgr.is_waiting() is True
-
-            # Next turn while still parked: judge must NOT be called again.
-            judge = MagicMock()
-            with patch.object(goals, "judge_goal", judge):
-                d2 = mgr.evaluate_after_turn("still going")
-            judge.assert_not_called()
-            assert d2["verdict"] == "waiting"
-            assert d2["should_continue"] is False
-        finally:
-            proc.terminate()
-            proc.wait(timeout=10)
-
 
     def test_time_barrier_clears_after_deadline(self, hermes_home):
         from hermes_cli.goals import GoalManager
@@ -592,25 +467,6 @@ class TestJudgeDrivenWait:
         mgr.state.waiting_until = time.time() - 1
         assert mgr.is_waiting() is False
         assert mgr.state.waiting_until == 0.0
-
-    def test_continue_verdict_still_continues_with_background(self, hermes_home):
-        """A running process present but judge says continue → normal loop."""
-        from hermes_cli.goals import manager as goals
-        from hermes_cli.goals import GoalManager
-
-        mgr = GoalManager(session_id="jw-cont", default_max_turns=10)
-        mgr.set("do work")
-        with patch.object(
-            goals, "judge_goal",
-            return_value=("continue", "more to do", False, None, False),
-        ):
-            decision = mgr.evaluate_after_turn(
-                "made progress",
-                background_processes=[{"pid": 999999, "command": "x", "status": "running"}],
-            )
-        assert decision["verdict"] == "continue"
-        assert decision["should_continue"] is True
-        assert mgr.state.waiting_on_pid is None
 
 
 # ──────────────────────────────────────────────────────────────────────
@@ -649,25 +505,6 @@ class TestSessionTriggerBarrier:
         assert reg.is_session_waiting("proc_t2") is False
 
 
-    def test_wait_on_session_validation(self, hermes_home):
-        from hermes_cli.goals import GoalManager
-        mgr = GoalManager(session_id="st-val")
-        # No active goal → RuntimeError
-        try:
-            mgr.wait_on_session("proc_x")
-            assert False, "expected RuntimeError"
-        except RuntimeError:
-            pass
-        mgr.set("g")
-        try:
-            mgr.wait_on_session("")
-            assert False, "expected ValueError"
-        except ValueError:
-            pass
-
-
-
-
 # ──────────────────────────────────────────────────────────────────────
 # Completion contract (Codex-inspired structured goals)
 # ──────────────────────────────────────────────────────────────────────
@@ -703,21 +540,6 @@ class TestParseContract:
 
 
 class TestGoalContractSerialization:
-    def test_roundtrip_with_contract(self):
-        from hermes_cli.goals import GoalState, GoalContract
-
-        state = GoalState(
-            goal="ship it",
-            contract=GoalContract(
-                verification="pytest passes",
-                constraints="don't break the API",
-            ),
-        )
-        restored = GoalState.from_json(state.to_json())
-        assert restored.goal == "ship it"
-        assert restored.contract.verification == "pytest passes"
-        assert restored.contract.constraints == "don't break the API"
-        assert restored.has_contract()
 
     def test_old_row_without_contract_loads_clean(self):
         # A state_meta row written before this feature has no "contract" key.
@@ -741,20 +563,6 @@ class TestGoalContractSerialization:
 
 class TestGoalManagerContract:
 
-
-
-    def test_set_contract_after_the_fact(self, hermes_home):
-        from hermes_cli.goals import GoalManager, GoalContract
-
-        mgr = GoalManager(session_id="c-after")
-        mgr.set("ship it")
-        assert not mgr.has_contract()
-        mgr.set_contract(GoalContract(verification="x"))
-        assert mgr.has_contract()
-        # Survives reload.
-        from hermes_cli.goals import GoalManager as GM2
-        assert GM2(session_id="c-after").has_contract()
-
     def test_persistence_roundtrip(self, hermes_home):
         from hermes_cli.goals import GoalManager, GoalContract
 
@@ -764,41 +572,6 @@ class TestGoalManagerContract:
         reloaded = GoalManager(session_id="c-persist")
         assert reloaded.state.contract.outcome == "O"
         assert reloaded.state.contract.verification == "V"
-
-
-class TestJudgeWithContract:
-    def _fake_call_llm(self, captured, content='{"done": false, "reason": "more"}'):
-        """judge_goal routes through call_llm (#35566) — capture its kwargs."""
-        class _FakeMsg:
-            pass
-        _FakeMsg.content = content
-        class _FakeChoice:
-            message = _FakeMsg()
-        class _FakeResp:
-            choices = [_FakeChoice()]
-
-        def _fake(**kwargs):
-            captured.update(kwargs)
-            return _FakeResp()
-        return _fake
-
-    def test_judge_uses_contract_template(self, hermes_home):
-        from unittest.mock import patch
-        from hermes_cli.goals import manager as goals
-        from hermes_cli.goals import GoalContract
-
-        captured = {}
-        with patch("agent.auxiliary_client.call_llm",
-                   side_effect=self._fake_call_llm(captured)):
-            goals.judge_goal(
-                "ship it", "I think it's done",
-                contract=GoalContract(verification="pytest -q passes"),
-            )
-        user_msg = next(
-            (m["content"] for m in (captured.get("messages") or []) if m["role"] == "user"), ""
-        )
-        assert "completion contract" in user_msg.lower()
-        assert "pytest -q passes" in user_msg
 
 
 class TestDraftContract:

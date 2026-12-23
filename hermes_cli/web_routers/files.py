@@ -621,6 +621,8 @@ _MEDIA_PROXY_REDIRECT_CODES = frozenset({301, 302, 303, 307, 308})
 
 def _media_proxy_host_allowed(host: str) -> bool:
     host = host.lower().rstrip(".")
+    if "%" in host:  # an IPv6 zone ID ("::1%.fal.media") is free text, not a domain suffix
+        return False
     return any(
         host == allowed.lstrip("*.") or (allowed.startswith("*.") and host.endswith(allowed[1:]))
         for allowed in _MEDIA_PROXY_ALLOWED_HOSTS

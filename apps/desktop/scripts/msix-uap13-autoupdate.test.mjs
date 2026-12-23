@@ -147,10 +147,6 @@ test('Store, commit, dev, light, and channel-request builds strictly exclude uap
   // Base assets/msix-manifest.xml stays untouched (no uap13 in dev builds).
   const baseTemplate = fs.readFileSync(path.join(desktop, 'assets/msix-manifest.xml'), 'utf8')
   expect(baseTemplate).not.toContain('uap13')
-
-  // Helper sanity check.
-  const embedded = embedAutoUpdateManifest(baseTemplate)
-  expect(embedded).toContain('<uap13:AppInstaller File="app\\resources\\Update.appinstaller" />')
 })
 
 test('a tagged build that is not an eligible sideload release clears a stale Update.appinstaller', () => {

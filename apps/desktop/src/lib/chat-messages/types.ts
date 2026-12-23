@@ -6,6 +6,8 @@ import type { ToolResultMetadata } from '@/lib/tool-result-metadata'
 import type { ReplyTarget } from '@/store/reply-target'
 import type { MessageReaction, SessionMessage, UsageStats } from '@/types/hermes'
 
+import type { ScheduledReportContent } from './scheduled-report'
+
 export interface TimelinePartMetadata {
   toolResultMetadata?: ToolResultMetadata
   /** Unix seconds when this visible activity segment began. Fractional values
@@ -74,9 +76,14 @@ export type ChatMessage = {
   id: string
   role: SessionMessage['role']
   parts: ChatMessagePart[]
+  /** Display-only report projection; never replaces stored/model-facing content. */
+  scheduledReport?: ScheduledReportContent
   /** Result body only; the system text remains the compact completion label. */
   asyncResult?: string
-  asyncResultKind?: 'process'
+  /** How the result renders: verbatim, as a process (`process`, with the terminal glyph) or not (`log`). */
+  asyncResultKind?: 'log' | 'process'
+  /** A process notice stored as a plain user row before producers declared presentation. */
+  legacyProcessNotice?: true
   /** A plugin's card (`ctx.post_card`): the directive its Desktop half renders. */
   pluginCard?: PluginCard
   timestamp?: number

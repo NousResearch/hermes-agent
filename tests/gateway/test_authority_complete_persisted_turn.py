@@ -89,6 +89,22 @@ def test_steered_turn_receipt_names_every_user_row_in_order(tmp_path):
     assert 'user_row_ids' not in _persisted_turn(agent, [], {'final_response': 'steered reply', 'messages': messages}, 0)
 
 
+def test_receipt_names_the_reply_when_compaction_summarized_the_opening_row(tmp_path):
+    """A long turn a background completion woke loses its opening row to the summary (anchor -1). The
+    receipt still names the rows the turn produced, never the kept history or the summary."""
+    from gateway.run_turn_runner import _persisted_turn
+    db = storage_handle(tmp_path)
+    seed_session(db, 's', 'test')
+    agent, history, messages, row_ids = _tool_turn(db, 's')
+    agent._persist_user_message_idx = -1
+    agent._current_turn_uids = {m['message_uid'] for m in messages[-3:]}
+    compacted = [{'role': 'user', 'content': 'summary of earlier work'}, *messages[1:2], *messages[-3:]]
+    result = {'final_response': 'finished while away', 'messages': compacted}
+
+    assert _persisted_turn(agent, history, result, 1) == {
+        'row_ids': row_ids[-3:], 'complete': False, 'final_assistant_row_id': row_ids[-1]}
+
+
 @pytest.mark.asyncio
 async def test_authority_completion_publishes_the_turn_receipt(tmp_path, monkeypatch):
     from gateway import session_finite

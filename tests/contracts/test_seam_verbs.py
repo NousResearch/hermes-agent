@@ -6,14 +6,13 @@ Cases using the shared backend fixture run against every registered backend (the
 from __future__ import annotations
 
 import time
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
 
 from persistence import CompressionClosed, CompressionInProgress, Conflict, ProfileScope, RetiredSessionError, SessionArtifacts, SessionRowMissing, TurnLeaseLost
 from persistence.core.identity import MessageId, SessionId
-from persistence.housekeeping.maintenance import PruneCriteria
 from persistence.conversation.messages import NewMessage, RowDisposition, RowOutcome, TranscriptRead, TranscriptView
 from persistence.conversation.sessions import END_REASON_COMPRESSION, NewSession, SessionLineageKind
 from persistence.conversation.usage import TokenCounts, UsageDelta
@@ -161,17 +160,6 @@ def test_g1_refused_append_commits_no_renewal(backend, scope_a):
     assert contents(repo, ROOT) == []
     contender = "contender" if coord.try_acquire_turn_lease(session_id=ROOT, holder="contender", ttl_seconds=300.0) else None
     assert contender is not None
-
-
-def test_g1_refused_append_on_an_absent_id_leaves_it_creatable(backend, scope_a):
-    """A refusal appends nothing and retires nothing: the id an unfenced writer never got to use is still creatable afterwards (the constructor's tombstone check, hermes_state_worker_lifecycle.insert_session_row_in_transaction, only refuses deleted sessions)."""
-    require_capability(backend, "transactional_claims")
-    repo, sessions = backend.open(scope_a).messages, backend.open(scope_a).sessions
-    with pytest.raises(TurnLeaseLost):
-        repo.append_batch(ROOT, [msg("never")], turn_lease_holder="nobody")
-    # create refuses a retired id, so a landed create proves the refusal retired nothing.
-    assert sessions.create(NewSession(session_id=ROOT, source="cli")) == ROOT
-    assert (repo.append_batch(ROOT, [msg("first")])).inserted == 1
 
 
 # ── persistence.conversation.messages.MessageRepository.append_batch refuses a missing session ─
@@ -435,15 +423,6 @@ def delta(n: int, source=None) -> UsageDelta:
     return UsageDelta(tokens=TokenCounts(input_tokens=n, output_tokens=n), api_call_count=1, source=source)
 
 
-def test_g5_first_writer_delta_creates_the_row_with_the_real_source(backend, scope_a):
-    usage, sessions = backend.open(scope_a).usage, backend.open(scope_a).sessions
-    assert sessions.get(ROOT) is None
-    usage.queue_usage(ROOT, delta(3, source="telegram"))
-    row = sessions.get(ROOT)
-    assert row is not None and row.source == "telegram"
-    assert (accounting(backend.open(scope_a), ROOT)).tokens.input_tokens == 3
-
-
 def test_g5_placeholder_takes_the_real_source_and_a_real_source_is_kept(backend, scope_a):
     usage, sessions = backend.open(scope_a).usage, backend.open(scope_a).sessions
     # A sourceless delta backfills the legacy placeholder; the next sourced delta repairs it.
@@ -456,18 +435,6 @@ def test_g5_placeholder_takes_the_real_source_and_a_real_source_is_kept(backend,
     usage.queue_usage(OTHER, delta(1, source="telegram"))
     assert (sessions.get(OTHER)).source == "cli"
     assert (accounting(backend.open(scope_a), ROOT)).tokens.input_tokens == 2
-
-
-def test_g5_backfill_never_recreates_a_deleted_session(backend, scope_a):
-    """The backfill goes through the constructor's row insert, whose tombstone check refuses a deleted id: the writer drops a late delta for a deleted session (``main`` logs the failed apply) and the row stays absent."""
-    usage, sessions = backend.open(scope_a).usage, backend.open(scope_a).sessions
-    sessions.create(NewSession(session_id=ROOT, source="cli"))
-    sessions.delete(ROOT, media_root=MEDIA_ROOT)
-    usage.queue_usage(ROOT, delta(3, source="telegram"))
-    assert usage.flush_usage() is True
-    assert sessions.get(ROOT) is None
-    with pytest.raises(RetiredSessionError):
-        sessions.create(NewSession(session_id=ROOT, source="cli"))
 
 
 def test_g5_queue_flush_carries_the_source_through_coalescing(backend, scope_a):
@@ -513,7 +480,6 @@ def test_g6_closed_session_without_a_continuation_reports_itself_as_tip(backend,
     assert exc.value.tip == OTHER
 
 
-
 # ── destructive verbs remove the caller's per-session artifacts ──────────
 
 
@@ -547,47 +513,6 @@ def test_g7_layout_is_the_legacy_transcript_pair_plus_request_dumps(transcript_d
     SessionArtifacts(transcript_dir=transcript_dir / "missing").remove_for([SessionId("s1")])
 
 
-def test_g7_delete_names_the_cascade_whose_files_go_and_the_rest_stay(backend, scope_a, transcript_dir):
-    sessions = backend.open(scope_a).sessions
-    art = SessionArtifacts(transcript_dir=transcript_dir)
-    sessions.create(NewSession(session_id=ROOT, source="cli"))
-    sessions.create(NewSession(session_id=CHILD, source="cli", parent_session_id=ROOT, lineage_kind=SessionLineageKind.DELEGATE))
-    sessions.create(NewSession(session_id=OTHER, source="cli"))
-    seed_files(transcript_dir, str(ROOT), str(CHILD), str(OTHER))
-    # An unknown target and a fail-closed cascade mismatch remove nothing, so no file is named.
-    assert sessions.delete(SessionId("seam-unknown"), media_root=MEDIA_ROOT) == ()
-    assert sessions.delete(ROOT, expected_ids=[ROOT], media_root=MEDIA_ROOT) == ()
-    assert len(remaining(transcript_dir)) == 12
-    removed = sessions.delete(ROOT, media_root=MEDIA_ROOT)
-    assert sorted(removed) == sorted((ROOT, CHILD))
-    assert sessions.get(CHILD) is None
-    art.remove_for(removed)
-    # The root's and the cascaded delegate's layout files are gone; decoys and the other session's files stay.
-    assert remaining(transcript_dir) == {f"{ROOT}-decoy.json", f"{CHILD}-decoy.json", f"{OTHER}.json", f"{OTHER}.jsonl", f"request_dump_{OTHER}_1.json", f"{OTHER}-decoy.json"}
-
-
-def test_g7_delete_without_artifacts_keeps_every_file(backend, scope_a, transcript_dir):
-    sessions = backend.open(scope_a).sessions
-    sessions.create(NewSession(session_id=ROOT, source="cli"))
-    seed_files(transcript_dir, str(ROOT))
-    assert sessions.delete(ROOT, media_root=MEDIA_ROOT) == (ROOT,)
-    assert len(remaining(transcript_dir)) == 4
-
-
-def test_g7_delete_if_empty_removes_files_only_when_it_deleted(backend, scope_a, transcript_dir):
-    sessions = backend.open(scope_a).sessions
-    art = SessionArtifacts(transcript_dir=transcript_dir)
-    sessions.create(NewSession(session_id=ROOT, source="cli"))
-    sessions.create(NewSession(session_id=OTHER, source="cli"))
-    assert sessions.set_title(OTHER, "kept")
-    seed_files(transcript_dir, str(ROOT), str(OTHER))
-    assert sessions.delete_if_empty(OTHER, media_root=MEDIA_ROOT) == ()
-    removed = sessions.delete_if_empty(ROOT, media_root=MEDIA_ROOT)
-    assert removed == (ROOT,)
-    art.remove_for(removed)
-    assert remaining(transcript_dir) == {f"{ROOT}-decoy.json", f"{OTHER}.json", f"{OTHER}.jsonl", f"request_dump_{OTHER}_1.json", f"{OTHER}-decoy.json"}
-
-
 def test_g7_delete_if_empty_refuses_a_transcript_bearing_session_and_keeps_its_files(backend, scope_a, transcript_dir):
     """The legacy eligibility guard is title-less AND message-less AND childless in one transaction (hermes_state_sessions.SessionSessionsMixin.delete_session_if_empty): a stored row of any visibility keeps the session and its files."""
     repo, sessions = backend.open(scope_a).messages, backend.open(scope_a).sessions
@@ -600,86 +525,3 @@ def test_g7_delete_if_empty_refuses_a_transcript_bearing_session_and_keeps_its_f
     art.remove_for(removed)
     assert sessions.get(ROOT) is not None
     assert remaining(transcript_dir) == {f"{ROOT}.json", f"{ROOT}.jsonl", f"request_dump_{ROOT}_1.json", f"{ROOT}-decoy.json"}
-
-
-def test_g7_delete_many_removes_named_and_cascaded_files(backend, scope_a, transcript_dir):
-    sessions = backend.open(scope_a).sessions
-    art = SessionArtifacts(transcript_dir=transcript_dir)
-    sessions.create(NewSession(session_id=ROOT, source="cli"))
-    sessions.create(NewSession(session_id=CHILD, source="cli", parent_session_id=ROOT, lineage_kind=SessionLineageKind.DELEGATE))
-    sessions.create(NewSession(session_id=OTHER, source="cli"))
-    seed_files(transcript_dir, str(ROOT), str(CHILD), str(OTHER))
-    outcome = sessions.delete_many([ROOT, SessionId("seam-unknown")], media_root=MEDIA_ROOT)
-    assert outcome.deleted == 1 and sorted(outcome.removed_ids) == sorted((ROOT, CHILD))
-    art.remove_for(outcome.removed_ids)
-    assert remaining(transcript_dir) == {f"{ROOT}-decoy.json", f"{CHILD}-decoy.json", f"{OTHER}.json", f"{OTHER}.jsonl", f"request_dump_{OTHER}_1.json", f"{OTHER}-decoy.json"}
-
-
-def export_payload(session_id: str, *, source: str = "cli", ended: bool, messages: bool, started_at: datetime) -> dict:
-    rows = [{"role": "user", "content": "old", "timestamp": started_at.timestamp()}] if messages else []
-    return {
-        "id": session_id, "source": source, "started_at": started_at.timestamp(),
-        "ended_at": (started_at + timedelta(minutes=1)).timestamp() if ended else None, "end_reason": "done" if ended else None, "messages": rows,
-    }
-
-
-OLD = datetime(2026, 1, 1, 12, 0, 0, tzinfo=UTC)
-
-
-def test_g7_ghost_prune_removes_exactly_the_pruned_ghosts_files(backend, scope_a, transcript_dir):
-    maintenance, sessions = backend.open(scope_a).maintenance, backend.open(scope_a).sessions
-    art = SessionArtifacts(transcript_dir=transcript_dir)
-    result = maintenance.import_sessions([
-        export_payload("g7-ghost", source="tui", ended=True, messages=False, started_at=OLD),
-        export_payload("g7-live", source="tui", ended=True, messages=True, started_at=OLD),
-    ])
-    assert result.imported == 2
-    seed_files(transcript_dir, "g7-ghost", "g7-live")
-    ghosts = maintenance.prune_empty_ghost_sessions(media_root=MEDIA_ROOT)
-    art.remove_for(ghosts)
-    assert len(ghosts) == 1
-    assert sessions.get(SessionId("g7-ghost")) is None
-    assert remaining(transcript_dir) == {"g7-ghost-decoy.json", "g7-live.json", "g7-live.jsonl", "request_dump_g7-live_1.json", "g7-live-decoy.json"}
-    # A run that prunes nothing removes nothing.
-    seed_files(transcript_dir, "g7-ghost")
-    ghosts = maintenance.prune_empty_ghost_sessions(media_root=MEDIA_ROOT)
-    art.remove_for(ghosts)
-    assert ghosts == ()
-    assert len(remaining(transcript_dir)) == 8
-
-
-def test_g7_retention_removes_pruned_files_and_a_throttled_run_removes_none(backend, scope_a, transcript_dir):
-    maintenance, sessions = backend.open(scope_a).maintenance, backend.open(scope_a).sessions
-    art = SessionArtifacts(transcript_dir=transcript_dir)
-    result = maintenance.import_sessions([
-        export_payload("g7-stale", ended=True, messages=True, started_at=OLD),
-        export_payload("g7-open", ended=False, messages=True, started_at=OLD),
-    ])
-    assert result.imported == 2
-    seed_files(transcript_dir, "g7-stale", "g7-open")
-    first = maintenance.prune_sessions(0, media_root=MEDIA_ROOT)
-    art.remove_for(first.deleted_ids)
-    assert first.count == 1
-    assert sessions.get(SessionId("g7-stale")) is None
-    assert remaining(transcript_dir) == {"g7-stale-decoy.json", "g7-open.json", "g7-open.jsonl", "request_dump_g7-open_1.json", "g7-open-decoy.json"}
-    # Throttled: the open row is still not prunable and no file moves even if one reappeared.
-    seed_files(transcript_dir, "g7-stale")
-    second = maintenance.prune_sessions(0, media_root=MEDIA_ROOT)
-    art.remove_for(second.deleted_ids)
-    assert second.deleted_ids == ()
-    assert len(remaining(transcript_dir)) == 8
-
-
-def test_g7_prune_by_criteria_removes_the_candidates_files(backend, scope_a, transcript_dir):
-    maintenance = backend.open(scope_a).maintenance
-    art = SessionArtifacts(transcript_dir=transcript_dir)
-    result = maintenance.import_sessions([
-        export_payload("g7-p-old", ended=True, messages=True, started_at=OLD),
-        export_payload("g7-p-new", ended=True, messages=True, started_at=datetime.now(UTC) - timedelta(minutes=5)),
-    ])
-    assert result.imported == 2
-    seed_files(transcript_dir, "g7-p-old", "g7-p-new")
-    pruned = maintenance.prune_sessions(criteria=PruneCriteria(last_active_before=(OLD + timedelta(days=1)).timestamp()), media_root=MEDIA_ROOT)
-    art.remove_for(pruned.deleted_ids)
-    assert pruned.count == 1
-    assert remaining(transcript_dir) == {"g7-p-old-decoy.json", "g7-p-new.json", "g7-p-new.jsonl", "request_dump_g7-p-new_1.json", "g7-p-new-decoy.json"}

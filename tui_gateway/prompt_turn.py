@@ -836,9 +836,13 @@ def _prepare_turn_input(sid: str, session: dict, st: _TurnRun, text: Any, images
     # auxiliary.voice_chat route + the spoken-reply note (agent/voice_turn_route.py); a live-voice
     # delegation takes only the voice reasoning (it keeps the session's model and its own note)
     agent._voice_turn_pending = agent._spoken_reply_pending = bool(session.pop("voice_turn", False))
-    agent._voice_reasoning_only_pending = session.get("client_surface") == "voice-live"
+    # A live-voice delegation is a fact of THIS turn's envelope (methods_prompt binds it); an internal turn has none.
+    from session_rules.voice_transcripts import VOICE_TRANSCRIPT_METADATA_KEY
+    spoken = (display_metadata or {}).get(VOICE_TRANSCRIPT_METADATA_KEY)
+    agent._voice_reasoning_only_pending = isinstance(spoken, str)
+    agent._voice_live_transcript = spoken if isinstance(spoken, str) else ""
     agent._voice_aside_pending = session.pop("voice_aside", None)
-    hud_note = _hud_surface_note(session)
+    hud_note = _hud_surface_note(session, spoken)
     return (prompt, _prepend_note(run_message, hud_note), _prepend_note(persist_run_message, hud_note),  # ty: ignore[unresolved-reference]
             cols, streamer)
 
@@ -1075,7 +1079,8 @@ def _persisted_turn_receipt(st: _TurnRun, raw: Any, status: str) -> dict | None:
         compression_unchanged=type(st.compression_count) is int and st.compression_count == getattr(
             getattr(st.agent, "context_compressor", None), "compression_count", None),
         prefix_row_matches=lambda before, after: (
-            committed_row_id(before) is not None and committed_row_id(before) == committed_row_id(after)))
+            committed_row_id(before) is not None and committed_row_id(before) == committed_row_id(after)),
+        turn_uids=getattr(st.agent, "_current_turn_uids", ()))
 
 
 def _retain_refused_turn(agent, result: dict) -> None:
@@ -1181,6 +1186,8 @@ def _complete_turn_payload(session: dict, st: _TurnRun, status_note: str | None,
             payload["partial"] = True
         if _error_surface:
             payload["error_surface"] = _error_surface
+            from hermes_cli.provider_auth_monitor import notify_auth_surface_failure
+            notify_auth_surface_failure(_error_surface)
     if st.terminal_callback is not None:
         st.receipt_attempted = True
         st.terminal_callback({

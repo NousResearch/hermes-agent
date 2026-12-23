@@ -127,7 +127,31 @@ export const zhHantOverrides = {
     snapshotHint: '內容來自 Hermes 目錄。瀏覽時不會連線至來源程式碼儲存庫。',
     installHint: '安裝前請檢查原始碼。變更將於新的工作階段生效。',
     results: (count: number) => `${count.toLocaleString('zh-Hant')} 個結果`,
-    back: '返回結果'
+    back: '返回結果',
+    provider: {
+      review: (action: string) => `審查${action}`,
+      confirm: (action: string) => `確認${action}`,
+      actions: { install: '安裝', update: '更新', uninstall: '解除安裝' },
+      managed: '從此來源安裝。更新和移除會先經過審查；如何處理本機變更由來源決定。',
+      loading: '正在載入來源…',
+      empty: '此來源沒有符合的技能。',
+      signIn: '請透過提供此來源的外掛程式登入後再瀏覽。',
+      unavailable: '此來源無法使用。您的本機技能未受影響。',
+      incomplete: '審查不完整，或提供者原則不允許確認。',
+      changed: '此審查已過期。請關閉並重新要求審查。',
+      unknown: '結果尚未知曉。請先復原原始確認，再開始其他操作。',
+      recover: '復原原始操作',
+      setup: '僅為設定指引。確認不會執行這些說明。',
+      more: (source: string) => `載入更多${source}`,
+      scanVerdict: '掃描結論',
+      verdicts: { safe: '安全', caution: '注意', dangerous: '危險', unknown: '未知' },
+      preview: '技能預覽',
+      status: {
+        not_installed: '未安裝', installed: '已安裝', removed: '已在此來源之外移除',
+        unmanaged_local: '未受管理的本機副本', pending: '操作待處理', unavailable: '來源無法使用',
+        unknown: '結果未知', completed: '已完成', failed: '操作遭拒'
+      }
+    }
   },
   connectors: {
     directory: {
@@ -165,7 +189,7 @@ export const zhHantOverrides = {
     whatIsCollected: '統計哪些內容',
     collectedActivity: '工作階段：長度、結果、錯誤類型、每日活躍時間',
     collectedModels: '使用的模型、token 總量、Welcome 或 Portal 路由、重試與備援切換，以及安裝觸發來源、中斷的任務和指標傳送狀態',
-    collectedNames: '功能：使用的內建工具、指令、應用程式區域，以及變更或關閉的設定',
+    collectedNames: '功能：使用的內建工具、指令、應用程式區域，以及變更或關閉的設定。每日版面配置：經典或新版介面、已儲存的側邊欄樣式、介面密度與工作階段清單密度（含預設值）',
     collectedMilestones: '設定：完成了哪些步驟、提供方連線、技能、外掛和排程工作的數量',
     collectedReliability: '應用程式健康狀態：當機、啟動與回覆速度、更新、訊息平台連線、各類型連線的閘道數量、它們的登入與啟動方式以及連線是否成功',
     collectedUsage: '代理品質：未成功的編輯、損壞的工具呼叫、卡住的迴圈、每個任務的成本',
@@ -236,6 +260,16 @@ export const zhHantOverrides = {
     workerReadFailed: '無法讀取已儲存的進度。',
     restoreImageDraft: '還原圖片草稿',
     queueCancelFailed: '無法移除排隊的回合',
+    steerAnsweredTitle: '更正已送達代理',
+    steerAnsweredBody: '連線中斷了，但 Hermes 顯示代理已收到你的更正，並在本輪結束前於其後作出回覆。未重新傳送——請查看回覆確認是否生效。',
+    steerUnansweredTitle: '更正已傳送，但未獲回覆',
+    steerUnansweredBody: '你的更正已傳送，但本輪在代理回覆前結束。未重新傳送——重複之前請先確認是否生效。',
+    steerUnknownTitle: '無法確認更正',
+    steerUnknownBody: 'Hermes 確認你的更正之前連線已中斷，無法核實是否送達。未重新傳送——重複之前請先查看對話。',
+    steerRanSeparatelyTitle: '已作為單獨訊息傳送',
+    steerRanSeparatelyBody: 'Hermes 將你的更正引導進目前輪次之前連線已中斷，因此佇列改為將它作為單獨的一輪執行。它已送達，不會再次傳送——回覆在對話中。',
+    steerRanSeparatelyFailedTitle: '已作為單獨訊息傳送，但執行失敗',
+    steerRanSeparatelyFailedBody: 'Hermes 將你的更正引導進目前輪次之前連線已中斷，因此佇列改為將它作為單獨的一輪執行，而該輪以錯誤結束。它已送達，不會再次傳送——請在對話中查看錯誤。',
     queueLostDiscard: '捨棄',
     queueLostDiscardTip: '閘道在該回合進行中重新啟動，無法完成。捨棄後其後的排隊回合將繼續執行。'
   },

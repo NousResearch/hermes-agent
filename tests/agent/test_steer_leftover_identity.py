@@ -7,7 +7,7 @@ seam; it is not a port of that PR or a gateway end-to-end reproduction.
 
 import threading
 
-from agent.interrupt_control import InterruptControlMixin
+from agent.interrupt_control import InterruptControlMixin, SteerPart, hand_back_unapplied_redirect, name_leftover_row
 from run_agent import AIAgent
 from tests.fakes.fake_llm_provider import FakeLLMServer, Text, write_hermes_home
 
@@ -43,6 +43,23 @@ def test_leftover_handback_does_not_resurrect_consumed_same_text_ticket():
     assert control.withdraw_steer("consumed") is False
     assert control.withdraw_steer("unread") is True
     assert control._drain_pending_steer() is None
+
+
+def test_corrections_the_restart_cap_left_unapplied_keep_their_submission_ids():
+    """Interrupts in quick succession: the ones past the cap run as the next turn, each under its own id."""
+    control = _Control()
+    control._pending_redirect_lock = threading.Lock()
+    control._pending_redirect_parts = [
+        SteerPart(None, "first", submission="send-1"), SteerPart("transfer", "queued"),
+        SteerPart(None, "second", submission="send-2")]
+    control._pending_redirect = "first, queued, second"
+
+    hand_back_unapplied_redirect(control)
+    row = {"role": "user", "content": control._drain_leftover_steer()}
+    name_leftover_row(control, row["content"], row)
+
+    assert row["content"] == "first\nsecond"
+    assert row["display_metadata"] == {"submission_id": "send-1", "submission_ids": ["send-1", "send-2"]}
 
 
 def test_the_turn_a_leftover_steer_becomes_carries_its_submission_id(tmp_path, monkeypatch):

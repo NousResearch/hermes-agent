@@ -280,6 +280,16 @@ def reconcile_steer_tickets(agent) -> dict:
     return states
 
 
+def hand_back_unapplied_redirect(agent) -> None:
+    """The restart cap ended the turn with corrections it never took: buffer each as a steer again, with its
+    own voice and submission id, so they become the next user turn (``_drain_leftover_steer``)."""
+    text = agent._drain_pending_redirect(unapplied=True)
+    parts = vars(agent).pop("_redirect_unapplied_parts", None) or ([SteerPart(None, text)] if text else [])
+    for part in parts:
+        agent.steer(part.text, **({"voice": part.voice} if part.voice else {}),
+                    **({"submission": part.submission} if part.submission else {}))
+
+
 def _submission_metadata(parts: list[SteerPart]) -> dict:
     """The row metadata naming every acknowledged send in *parts*, ``{}`` without one."""
     ids = [part.submission for part in parts if part.submission]
@@ -764,7 +774,7 @@ class InterruptControlMixin:
             self._pending_redirect = None
             parts = vars(self).pop("_pending_redirect_parts", []) if text else []
             if unapplied and parts:
-                parts = [part for part in parts if part.ticket is None]
+                self._redirect_unapplied_parts = parts = [part for part in parts if part.ticket is None]
                 text = _redirect_text(parts)
             elif parts:
                 with _ic_lock(self, "_pending_steer_lock"):

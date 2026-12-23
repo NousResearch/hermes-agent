@@ -2,6 +2,7 @@ import { atom, computed } from 'nanostores'
 
 import { readKey, writeKey } from '@/lib/storage'
 import { setModeContext } from '@/store/interface-mode'
+import { launchesOnThisMachine } from '@/store/windows'
 
 type OnboardingSurface = 'intro' | 'onboarding' | 'setup-guide'
 
@@ -35,11 +36,12 @@ export function rememberOnboardingDue(due: boolean): void {
 }
 
 /**
- * The last answer this client got was that onboarding is not due, so a launch opens the app without
- * waiting for the next one. The check still runs, and opens onboarding if the answer has changed.
+ * The last answer this client got on this machine was that onboarding is not due, so a local launch
+ * opens the app without waiting for the next one. The check still runs, and opens onboarding if the
+ * answer has changed. Remote and auxiliary windows never inherit the local machine's answer.
  */
 export function onboardingWasNotDue(): boolean {
-  return readKey(NOT_DUE_KEY) === '1' && !window.hermesDesktop?.assumeFreshInstall
+  return launchesOnThisMachine() && readKey(NOT_DUE_KEY) === '1' && !window.hermesDesktop?.assumeFreshInstall
 }
 
 export function setOnboardingSurfaceActive(surface: OnboardingSurface, active: boolean): void {

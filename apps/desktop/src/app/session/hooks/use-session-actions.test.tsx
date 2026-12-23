@@ -3117,46 +3117,38 @@ describe('resumeSession warm switch away from a streaming session (#89696)', () 
 
   it('paints a proven warm target at entry, never the outgoing live turn', async () => {
     const { harness } = await mountWithStreamingForegroundAndWarmTarget()
-
+    const transcriptProvenance = createPersistedDisplayTranscriptProvenance({ lineageRootId: null, scope: 'default', storedSessionId: 'stored-B' })
     act(() => {
-      harness.cache.updateSessionState(
-        'rt-B',
-        state => ({
-          ...state,
-          transcriptProvenance: createPersistedDisplayTranscriptProvenance({
-            lineageRootId: null,
-            scope: 'default',
-            storedSessionId: 'stored-B'
-          })
-        }),
-        'stored-B'
-      )
+      harness.cache.updateSessionState('rt-B', state => ({ ...state, transcriptProvenance }), 'stored-B')
     })
 
     const gatewayReady = deferred<void>()
     vi.mocked(ensureGatewayProfile).mockReturnValueOnce(gatewayReady.promise)
+    const lengths: number[] = []
+    const unlisten = $messages.listen(msgs => lengths.push(msgs.length))
 
     const pending = harness.resume('stored-B', true)
-
-    // Display-only: B's persisted-display transcript is on screen before the
-    // gateway swap resolves, with A's runtime already off the foreground.
     expect(textOf(PRIMARY_SESSION_VIEW.$messages.get())).toContain('B history answer')
     expect(textOf(PRIMARY_SESSION_VIEW.$messages.get())).not.toContain('A history answer')
     expect($activeSessionId.get()).toBeNull()
 
     streamIntoA(harness)
-
     expect(textOf(PRIMARY_SESSION_VIEW.$messages.get())).toContain('B history answer')
     expect(textOf(PRIMARY_SESSION_VIEW.$messages.get())).not.toContain('A streaming reply')
 
-    await act(async () => {
-      gatewayReady.resolve()
-      await pending
-    })
-
+    await act(async () => { gatewayReady.resolve(); await pending })
+    unlisten()
     expect($activeSessionId.get()).toBe('rt-B')
     expect(textOf(PRIMARY_SESSION_VIEW.$messages.get())).toContain('B history answer')
     expect(textOf(PRIMARY_SESSION_VIEW.$messages.get())).not.toContain('A ')
+    expect(lengths).not.toContain(0)
+
+    // Re-resuming the already-hydrated proven warm target skips rewriting localStorage.
+    act(() => { setSelectedStoredSessionId('stored-A'); setActiveSessionId('rt-A') })
+    const setItemSpy = vi.spyOn(window.localStorage, 'setItem')
+    await act(async () => { await harness.resume('stored-B', true) })
+    expect(setItemSpy.mock.calls.filter(([k]) => String(k).includes('stored-B'))).toHaveLength(0)
+    setItemSpy.mockRestore()
   })
 })
 

@@ -178,24 +178,24 @@ def refresh(home: Optional[Path] = None, *, max_age: float = INSTALL_REFRESH_SEC
 def _download(httpx: Any) -> bytes:
     """The published list, or ``TimeoutError`` after ``_DOWNLOAD_SECONDS``: httpx limits each connect and
     read on its own, and name resolution not at all, so the wait is bounded here."""
-    done: list[tuple[Optional[bytes], Optional[Exception]]] = []
+    done: list[bytes | Exception] = []
 
     def run() -> None:
         try:
-            done.append((plugin_catalog.download_published_json(
-                httpx, LIVE_URLS, _check_payload, _DOWNLOAD_SECONDS), None))
+            done.append(plugin_catalog.download_published_json(
+                httpx, LIVE_URLS, _check_payload, _DOWNLOAD_SECONDS))
         except Exception as exc:  # health: allow BLE001 -- the waiting caller re-raises it
-            done.append((None, exc))
+            done.append(exc)
 
     worker = spawn_context_thread(run, name="revoked-skills-download")
     worker.start()
     worker.join(_DOWNLOAD_SECONDS)
     if not done:
         raise TimeoutError(f"revoked skills list download exceeded {_DOWNLOAD_SECONDS:g}s")
-    body, failure = done[0]
-    if failure is not None:
-        raise failure
-    return body
+    outcome = done[0]
+    if isinstance(outcome, Exception):
+        raise outcome
+    return outcome
 
 
 def refresh_in_background(home: Optional[Path] = None, skill_md: Optional[Path] = None) -> None:

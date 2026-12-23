@@ -270,7 +270,7 @@ def test_swarm_verifier_and_synthesis_are_dependency_gated(tmp_path):
 def test_create_swarm_uses_default_verifier_body_when_unset(tmp_path):
     """Backward compat: with no overrides, the verifier body matches the
     historical code-review default."""
-    conn = kb.connect(tmp_path / "kanban.db")
+    conn = kbc.connect(tmp_path / "kanban.db")
     try:
         created = create_swarm(
             conn,
@@ -289,7 +289,7 @@ def test_create_swarm_uses_default_verifier_body_when_unset(tmp_path):
 
 def test_create_swarm_accepts_custom_verifier_body(tmp_path):
     """#34273: custom verifier body still gets the swarm context suffix."""
-    conn = kb.connect(tmp_path / "kanban.db")
+    conn = kbc.connect(tmp_path / "kanban.db")
     try:
         custom = "Run merge_scraped.py to combine outputs. Validate. Gate pass/block."
         created = create_swarm(
@@ -311,7 +311,7 @@ def test_create_swarm_accepts_custom_verifier_body(tmp_path):
 
 def test_create_swarm_accepts_custom_verifier_skills(tmp_path):
     """#34273: caller can override verifier skills."""
-    conn = kb.connect(tmp_path / "kanban.db")
+    conn = kbc.connect(tmp_path / "kanban.db")
     try:
         created = create_swarm(
             conn,
@@ -333,7 +333,7 @@ def test_create_swarm_accepts_custom_verifier_skills(tmp_path):
 
 def test_create_swarm_accepts_custom_synthesizer_body(tmp_path):
     """#34273: caller can supply a custom synthesizer body."""
-    conn = kb.connect(tmp_path / "kanban.db")
+    conn = kbc.connect(tmp_path / "kanban.db")
     try:
         custom = "Run process_reviews.py, then generate_report.py, then push."
         created = create_swarm(
@@ -354,7 +354,7 @@ def test_create_swarm_accepts_custom_synthesizer_body(tmp_path):
 
 def test_create_swarm_accepts_custom_synthesizer_skills(tmp_path):
     """#34273: caller can override synthesizer skills."""
-    conn = kb.connect(tmp_path / "kanban.db")
+    conn = kbc.connect(tmp_path / "kanban.db")
     try:
         created = create_swarm(
             conn,
@@ -375,7 +375,7 @@ def test_create_swarm_accepts_custom_synthesizer_skills(tmp_path):
 
 def test_create_swarm_independent_verifier_and_synthesizer_overrides(tmp_path):
     """#34273: overriding only the verifier leaves the synthesizer default."""
-    conn = kb.connect(tmp_path / "kanban.db")
+    conn = kbc.connect(tmp_path / "kanban.db")
     try:
         created = create_swarm(
             conn,

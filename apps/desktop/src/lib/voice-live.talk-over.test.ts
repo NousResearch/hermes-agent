@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { $bargeInEnabled } from '@/store/voice-prefs'
+
 import { type VoiceLiveHandlers, VoiceLiveSession } from './voice-live'
 
 // GPT-Live's reply plays from a WebRTC track: the vendor's VAD stops it ~0.8 s into a barge-in.
@@ -141,6 +143,7 @@ async function playingCall(echo: number) {
 }
 
 afterEach(() => {
+  $bargeInEnabled.set(true)
   vi.useRealTimers()
   vi.unstubAllGlobals()
   vi.restoreAllMocks()
@@ -149,6 +152,23 @@ afterEach(() => {
 })
 
 describe('GPT-Live talk-over', () => {
+  it('ignores local talk-over while barge-in is disabled and starts counting fresh when re-enabled', async () => {
+    const { session, step } = await playingCall(0)
+
+    // A quiet start qualified the twin. Now only the uncancelled mic hears loud playback.
+    $bargeInEnabled.set(false)
+    step(0, 0.2)
+    step(0, 0.2)
+    expect(session.audio.muted).toBe(false)
+
+    $bargeInEnabled.set(true)
+    step(0, 0.2)
+    expect(session.audio.muted).toBe(false)
+    step(0, 0.2)
+    expect(session.audio.muted).toBe(true)
+    session.close()
+  })
+
   it('over headphones the reply is muted ~200 ms into talk-over and heard again after a cough', async () => {
     const { session, step } = await playingCall(0)
 

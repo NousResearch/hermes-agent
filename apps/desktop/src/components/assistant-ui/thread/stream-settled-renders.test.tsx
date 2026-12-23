@@ -94,7 +94,10 @@ function Harness({ messages, busy }: { busy: boolean; messages: ChatMessage[] })
 it('keeps the same reply mounted across a REST page prepend and a gateway resume', async () => {
   const prompt = { role: 'user', content: 'question', timestamp: 10 } as const
   const reply = { role: 'assistant', content: 'first paragraph', timestamp: 10.25 } as const
-  const tail = toChatMessages([{ ...prompt, id: 3 }, { ...reply, id: 4 }])
+  const tail = toChatMessages([
+    { ...prompt, id: 3 },
+    { ...reply, id: 4 }
+  ])
   const { container, rerender } = render(<Harness busy={false} messages={tail} />)
   const original = container.querySelector('[data-role="assistant"]')
   expect(original?.textContent).toContain('first paragraph')

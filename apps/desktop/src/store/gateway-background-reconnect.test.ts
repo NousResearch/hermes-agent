@@ -186,7 +186,9 @@ describe('background remote turn reconnect', () => {
     const getGatewayWsUrlFor = vi.fn(async () => `${remoteUrl}&desktop_login=secondary`)
     Object.assign(window.hermesDesktop, {
       getGatewayWsUrlFor,
-      onRemoteLogout: (callback: typeof end) => { end = callback }
+      onRemoteLogout: (callback: typeof end) => {
+        end = callback
+      }
     })
     const opened = openGatewayForAgent(owner.connectionId, owner.profile)
     await vi.advanceTimersByTimeAsync(10)
@@ -197,7 +199,9 @@ describe('background remote turn reconnect', () => {
     await vi.advanceTimersByTimeAsync(5000)
     expect(sockets.map(socket => socket.readyState)).toEqual([NetworkSocket.OPEN, NetworkSocket.CLOSED])
     expect(getGatewayWsUrlFor).toHaveBeenCalledOnce()
-    await expect(openGatewayForAgent(owner.connectionId, owner.profile, { spawnPriority: 'foreground' })).rejects.toMatchObject({ needsOauthLogin: true })
+    await expect(
+      openGatewayForAgent(owner.connectionId, owner.profile, { spawnPriority: 'foreground' })
+    ).rejects.toMatchObject({ needsOauthLogin: true })
     getGatewayWsUrlFor.mockResolvedValue(`${remoteUrl}&desktop_login=fresh`)
     const fresh = openGatewayForAgent(owner.connectionId, owner.profile, { spawnPriority: 'foreground' })
     await vi.advanceTimersByTimeAsync(10)

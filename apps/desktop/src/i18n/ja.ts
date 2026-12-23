@@ -3325,6 +3325,11 @@ export const jaOverrides = {
     viewDocs: 'インストールドキュメントを見る',
     installTo: 'インストール先',
     retryAfterRun: '実行しました — 再試行',
+    chooseCloudAgents: '接続するエージェントを選んでください。最初に選んだエージェントが開きます。',
+    runLocally: 'Hermes をローカルで実行',
+    fullDesktopDownload: 'デスクトップアプリの完全版のダウンロードページを開きます。',
+    remoteAccessOff: 'リモートエージェントからこのコンピューターへのアクセスは初期設定ではオフです。',
+    changeCloudAccount: '別のアカウントまたはチームを使う',
     setupChoiceTitle: 'Hermes Desktop をセットアップ',
     setupChoiceDesc:
       'すでに実行している Hermes ゲートウェイに接続するか、このコンピューターに Hermes をローカルインストールします。',

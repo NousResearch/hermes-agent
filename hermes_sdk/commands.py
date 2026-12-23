@@ -1,5 +1,6 @@
 """Session commands, local CLI actions and packaged skills."""
 
+import re
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -49,6 +50,10 @@ class AuxiliaryTask:
     inherit_from: str | None
 
 
+_SHORT_OPTION = re.compile(r"-[A-Za-z]")
+# argparse owns -h; the top-level parser takes -p and joins the words after -c and -r before a subcommand sees them.
+_HOST_SHORT_OPTIONS = frozenset({"-h", "-p", "-c", "-r"})
+
 CliScalar = str | int | float | bool
 CliValue = CliScalar | tuple[CliScalar, ...] | None
 """A parsed CLI value: a scalar, a tuple for a repeated option, or `None` when omitted."""
@@ -56,9 +61,10 @@ CliValue = CliScalar | tuple[CliScalar, ...] | None
 
 @dataclass(frozen=True, slots=True)
 class CliArgument:
-    """One declared positional or long option.
+    """One declared positional, long option or one-letter option.
 
-    A flag is `False` unless supplied. A `negatable` flag also accepts
+    `--long-name` and `-y` are options; any other name is a positional. The handler reads the
+    value under the name without its dashes. Hermes reads `-h`, `-p`, `-c` and `-r` itself. A flag is `False` unless supplied. A `negatable` flag also accepts
     `--no-<name>` and is `None` unless supplied. `kind` converts each value.
     `choices` and `default` use converted values. `optional` applies only to a
     positional. `repeat` collects every option occurrence into a tuple.
@@ -77,17 +83,21 @@ class CliArgument:
     negatable: bool = False
 
     def __post_init__(self) -> None:
-        key = self.name.removeprefix("--").replace("-", "_")
+        key = self.dest
         if (
             not key.isidentifier()
             or key.startswith("_")
             or key in {"func", "command", "help"}
         ):
             raise ValueError(f"Invalid CLI argument: {self.name}")
-        if self.flag and not self.name.startswith("--"):
-            raise ValueError("Boolean flags must start with --")
+        if self.name in _HOST_SHORT_OPTIONS:
+            raise ValueError(f"Hermes reads {self.name} itself; choose another letter")
+        if self.flag and not self.is_option:
+            raise ValueError("Boolean flags must start with - or --")
         if self.negatable and not self.flag:
             raise ValueError("Only a flag can be negatable")
+        if self.negatable and not self.name.startswith("--"):
+            raise ValueError("A negatable flag needs a long name")
         if self.kind not in (str, int, float):
             raise TypeError("CLI kind must be str, int or float")
         if self.flag and (
@@ -96,11 +106,22 @@ class CliArgument:
             raise ValueError("Flags cannot declare values")
         if self.flag and self.repeat:
             raise ValueError("Flags cannot be repeated")
-        if self.optional and self.name.startswith("--"):
+        if self.optional and self.is_option:
             raise ValueError("Use optional only on a positional")
-        if self.repeat and not self.name.startswith("--"):
+        if self.repeat and not self.is_option:
             raise ValueError("Repeat an option, not a positional")
         self._validate_values()
+
+    @property
+    def is_option(self) -> bool:
+        """Whether the name declares an option rather than a positional."""
+        return self.name.startswith("--") or _SHORT_OPTION.fullmatch(self.name) is not None
+
+    @property
+    def dest(self) -> str:
+        """The key the handler reads this value under."""
+        name = self.name[1:] if _SHORT_OPTION.fullmatch(self.name) else self.name.removeprefix("--")
+        return name.replace("-", "_")
 
     def _validate_values(self) -> None:
         if isinstance(self.default, tuple) and not self.repeat:
@@ -150,22 +171,29 @@ def _never_interrupted(seconds: float | None) -> bool:
 class CliUI:
     """Terminal pickers bound to the command. A cancelled picker returns None."""
 
-    _choose: Callable[[str, list[str], int], int | None]
+    _choose: Callable[..., int | None]
     _checklist: Callable[[str, list[str], list[int]], Sequence[int] | None]
     _ask: Callable[[str, str, bool], str | None]
     _confirm: Callable[[str, bool], bool]
-    _model: Callable[[list[str], str, str], str | None]
+    _model: Callable[..., str | None]
 
     @staticmethod
     def _labels(choices: Sequence[Choice]) -> list[str]:
         return [f"{c.label}  {c.description}" if c.description else c.label for c in choices]
 
-    def choose(self, title: str, choices: Sequence[Choice], *, selected: str = "") -> str | None:
-        """Pick one choice and return its value. `None` when canceled or when there are no choices."""
+    def choose(
+        self, title: str, choices: Sequence[Choice], *, selected: str = "", description: str = "",
+        searchable: bool = False,
+    ) -> str | None:
+        """Pick one choice and return its value. `None` when canceled or when there are no choices.
+
+        `description` stays on screen above the list. `searchable` lets `/` filter it.
+        """
         if not choices:
             return None
         index = next((i for i, c in enumerate(choices) if c.value == selected), 0)
-        answer = self._choose(title, self._labels(choices), index)
+        extras = (description, searchable) if description or searchable else ()
+        answer = self._choose(title, self._labels(choices), index, *extras)
         return None if answer is None else choices[answer].value
 
     def checklist(self, title: str, choices: Sequence[Choice], *, selected: Sequence[str] = ()) -> tuple[str, ...] | None:
@@ -184,9 +212,17 @@ class CliUI:
         """Ask a yes or no question."""
         return self._confirm(prompt, default)
 
-    def prompt_model(self, models: Sequence[str], *, current: str = "", title: str = "Select model:") -> str | None:
-        """Pick one model from the supplied identifiers."""
-        return self._model(list(models), current, title)
+    def prompt_model(
+        self, models: Sequence[str], *, current: str = "", title: str = "Select model:",
+        provider: str | None = None,
+    ) -> str | None:
+        """Pick one model from the supplied identifiers.
+
+        With `provider`, the provider ID that serves them, the list shows Hermes' prices and an
+        expensive choice asks for confirmation.
+        """
+        extras = (provider,) if provider else ()
+        return self._model(list(models), current, title, *extras)
 
 
 @dataclass(frozen=True, slots=True)

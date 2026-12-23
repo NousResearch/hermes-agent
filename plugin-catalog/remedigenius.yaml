@@ -1,8 +1,8 @@
 name: remedigenius
 repo: https://github.com/RajaRenga/RemediGenius-CE
 subdir: profiles/remedigenius/plugins/rg-triage
-sha: 5b73aeb047baa62d66f9f333b906205b454c2d35
-version: "0.9.3"
+sha: 145e2dc0e246562784c960c1c40f46f394a6f020
+version: "0.9.4"
 title: "RemediGenius: AWS Security Triage on Hermes"
 description: >-
   Turns the AWS security findings you already have into a ranked, verified fix list. RemediGenius
@@ -17,13 +17,13 @@ description: >-
 maintainer: RajaRenga
 tier: community
 category: tools
-docs_url: https://github.com/RajaRenga/RemediGenius-CE/tree/5b73aeb047baa62d66f9f333b906205b454c2d35/profiles/remedigenius/plugins/rg-triage#readme
-image: https://raw.githubusercontent.com/RajaRenga/RemediGenius-CE/5b73aeb047baa62d66f9f333b906205b454c2d35/docs/media/marketplace-banner.png
+docs_url: https://github.com/RajaRenga/RemediGenius-CE/tree/145e2dc0e246562784c960c1c40f46f394a6f020/profiles/remedigenius/plugins/rg-triage#readme
+image: https://raw.githubusercontent.com/RajaRenga/RemediGenius-CE/145e2dc0e246562784c960c1c40f46f394a6f020/docs/media/marketplace-banner.png
 screenshots:
-  - https://raw.githubusercontent.com/RajaRenga/RemediGenius-CE/5b73aeb047baa62d66f9f333b906205b454c2d35/docs/media/puzzle-board.png
-  - https://raw.githubusercontent.com/RajaRenga/RemediGenius-CE/5b73aeb047baa62d66f9f333b906205b454c2d35/docs/media/spot-v091/board-overview.png
-  - https://raw.githubusercontent.com/RajaRenga/RemediGenius-CE/5b73aeb047baa62d66f9f333b906205b454c2d35/docs/media/spot-v091/knowledge.png
-  - https://raw.githubusercontent.com/RajaRenga/RemediGenius-CE/5b73aeb047baa62d66f9f333b906205b454c2d35/docs/media/hermes-triage/coverage-response.png
+  - https://raw.githubusercontent.com/RajaRenga/RemediGenius-CE/145e2dc0e246562784c960c1c40f46f394a6f020/docs/media/puzzle-board.png
+  - https://raw.githubusercontent.com/RajaRenga/RemediGenius-CE/145e2dc0e246562784c960c1c40f46f394a6f020/docs/media/spot-v091/board-overview.png
+  - https://raw.githubusercontent.com/RajaRenga/RemediGenius-CE/145e2dc0e246562784c960c1c40f46f394a6f020/docs/media/spot-v091/knowledge.png
+  - https://raw.githubusercontent.com/RajaRenga/RemediGenius-CE/145e2dc0e246562784c960c1c40f46f394a6f020/docs/media/hermes-triage/coverage-response.png
 requires_hermes: ">=0.23.1"
 platforms: [windows, macos, linux]
 capabilities:

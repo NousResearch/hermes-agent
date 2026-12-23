@@ -1,5 +1,5 @@
 import { SLASH_COMMAND_RE } from '@hermes/shared'
-import { type RefObject, useLayoutEffect, useRef } from 'react'
+import { type RefObject, useEffect, useLayoutEffect, useRef } from 'react'
 
 import { usePaneVisible } from '@/components/pane-shell/pane-visibility'
 import { translateNow, useI18n } from '@/i18n'
@@ -35,7 +35,7 @@ import { clearReplyTarget, replyTargetFor, setReplyTarget } from '@/store/reply-
 import { $setupGuideOnboarding } from '@/store/shell-policy'
 
 import { interruptAttachment } from '../busy-submit-state'
-import { cloneAttachments, type QueueEditState } from '../composer-utils'
+import { cloneAttachments, liveComposerDraft, type QueueEditState } from '../composer-utils'
 import { onComposerSubmitRequest } from '../focus'
 import { pathifyRefs } from '../path-refs'
 import { queueableReplyPause } from '../paused-reply'
@@ -115,9 +115,21 @@ interface UseComposerSubmitArgs {
   takeDraftRetry?: (text: string, attachments: ComposerAttachment[]) => ComposerDraftRetry | undefined
 }
 
-/** A typed prompt leaving the composer (not a queued entry's edit being saved back). */
-function notePromptSent(text: string, queueEdit: QueueEditState | null, onPromptSent?: (text: string) => void) {
-  if (!queueEdit && text.trim()) {
+/** Enter pressed on a running turn before its busy policy was read: that chat and those exact words. */
+interface HeldEnter {
+  scope: string
+  text: string
+}
+
+/** A typed prompt leaving the composer (not a queued entry's edit being saved back). A held Enter noted
+ *  its words when it was pressed. */
+function notePromptSent(
+  text: string,
+  queueEdit: QueueEditState | null,
+  onPromptSent?: (text: string) => void,
+  held?: HeldEnter | null
+) {
+  if (!queueEdit && text.trim() && held?.text !== text) {
     onPromptSent?.(text)
   }
 }
@@ -174,6 +186,8 @@ export function useComposerSubmit({
   const { t } = useI18n()
   const replyPaused = queueableReplyPause(useReplyPaused(activeQueueSessionKey, sessionId), connectionUnusable, backendTransition)
 
+  const heldEnterRef = useRef<HeldEnter | null>(null)
+
   // Shared send primitive: fire onSubmit, and if the gateway rejects (accepted
   // === false) or throws, re-stash the draft so the words survive. Repaint it
   // only while the same session still owns the visible composer; a late reject
@@ -203,6 +217,10 @@ export function useComposerSubmit({
       submittedScope === null
         ? {
             onComposerScopeAssigned: (scope: string) => {
+              if (heldEnterRef.current?.scope === restoreScope) {
+                heldEnterRef.current.scope = scope
+              }
+
               restoreScope = scope
               outgoing?.move(scope)
               onSessionCreated?.(scope)
@@ -557,6 +575,8 @@ export function useComposerSubmit({
         queueCurrentDraft()
       } else if (busyInputMode !== null) {
         steerDraft(busyInputMode)
+      } else {
+        heldEnterRef.current = { scope: draftKey(draftScopeRef.current), text }
       }
     } else if (interruptAttachment(busyInputMode, attachments.length, blockingPrompt, compacting)) {
       if (serverOwnsComposerQueue(sessionId ?? activeQueueSessionKey) && !backendTransition) {
@@ -728,7 +748,7 @@ export function useComposerSubmit({
       return
     }
 
-    notePromptSent(text, queueEdit, onPromptSent)
+    notePromptSent(text, queueEdit, onPromptSent, heldEnterRef.current)
 
     // A card parked on the session still takes typed text as its answer.
     const parked = answerParkedCardWithDraft(text, payloadPresent)
@@ -770,6 +790,33 @@ export function useComposerSubmit({
 
     refocusAfterSend(editorHadFocus)
   }
+
+  // The held Enter runs the normal submit once the policy is read, or once the turn has ended. Another
+  // chat, other words or a lost connection drop it; the draft itself stays. No deps: the draft lives in
+  // refs, and every render without a held Enter returns at once.
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- legitimate non-atom ref write (see eslint rule comment)
+  useEffect(() => {
+    const held = heldEnterRef.current
+
+    if (!held) {
+      return
+    }
+
+    const sameDraft =
+      held.scope === draftKey(draftScopeRef.current) &&
+      held.text === pathifyRefs(liveComposerDraft(editorRef.current, draftRef.current)) &&
+      !attachments.length
+
+    if (sameDraft && !disabled && (sessionLoading || (busy && busyInputMode === null))) {
+      return
+    }
+
+    if (sameDraft && !disabled) {
+      submitDraft()
+    }
+
+    heldEnterRef.current = null
+  })
 
   const sendDraftNow = (text: string, interruptTurn = false) => {
     const submittedAttachments = cloneAttachments(attachments)

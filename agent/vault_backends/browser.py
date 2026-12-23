@@ -47,20 +47,19 @@ class BrowserProfileLoginBackend(LoginBackend):
     # ── detection / snapshot location ─────────────────────────────────────────────────────────────
 
     def _browser_name(self) -> Optional[str]:
-        from hermes_cli.browser_connect import detect_default_chromium
-        return detect_default_chromium()
+        from hermes_cli.browser_connect import resolve_real_profile_browser
+        return resolve_real_profile_browser()[0]
 
     def _browser_label(self) -> str:
-        key = self._browser_name() or "Chromium"
-        return {"chrome": "Chrome", "chromium": "Chromium", "brave": "Brave",
-                "brave-origin": "Brave Origin", "microsoft-edge": "Edge"}.get(key, key.title())
+        from hermes_cli.browser_connect import browser_label
+        return browser_label(self._browser_name() or "Chromium")
 
     def _copy_dir(self) -> Optional[str]:
         browser = self._browser_name()
         if not browser:
             return None
-        from hermes_cli.browser_connect import real_profile_copy_dir
-        return real_profile_copy_dir(browser)
+        from hermes_cli.browser_connect import real_profile_choice, real_profile_copy_dir
+        return real_profile_copy_dir(browser, real_profile_choice()[1])
 
     def _ensure_snapshot(self) -> Optional[str]:
         """The snapshot copy dir with a populated ``Login Data`` for the CURRENTLY-selected source

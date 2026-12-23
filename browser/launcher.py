@@ -433,6 +433,20 @@ def _browser_running_on(user_data_dir: str) -> bool:
     return _pid_naming_dir(user_data_dir) is not None
 
 
+def remove_unused_profile(user_data_dir: str) -> bool:
+    """Delete shared profile ``user_data_dir`` unless a Chromium runs on it (here or in another environment);
+    True when deleted. Under the profile's lock: no launch or attach can start on it meanwhile."""
+    from browser import launcher_holders as holders
+    state = _shared_state_dir(user_data_dir)
+    if state is None:
+        return False
+    with holders.records_lock(state, blocking=False) as locked:
+        if not locked or _foreign_holder(user_data_dir) is not None or _browser_running_on(user_data_dir):
+            return False
+        shutil.rmtree(user_data_dir, ignore_errors=True)
+    return not os.path.lexists(user_data_dir)
+
+
 def _devtools_endpoint_live(port: int, path: str) -> bool:
     """The port answers ``/json/version`` with the browser id the DevToolsActivePort file names (the file
     outlives a crashed Chromium and its port can be recycled by another CDP server)."""

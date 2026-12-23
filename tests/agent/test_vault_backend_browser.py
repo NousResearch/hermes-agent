@@ -71,7 +71,7 @@ def test_source_present_and_routes_only_with_consent(real_profile):
         names = [b.name for b in enabled_backends()]
         assert "browser" in names
         b = next(b for b in enabled_backends() if b.name == "browser")
-        assert b.display_name == "Browser profile — Chrome"
+        assert b.display_name == "Browser profile — Google Chrome"
         handle = b.list_items()[0].id
         assert handle.startswith("browser:")
         assert backend_for_handle(handle) is not None
@@ -609,7 +609,7 @@ def test_list_refreshes_when_pin_changed_and_browser_is_running(tmp_path, monkey
     def fake_stop_browser(key):
         state["running"] = False  # terminate_real_profile_browser's effect
 
-    def fake_launch(browser_name):
+    def fake_launch(browser_name, pin=None):
         # A real relaunch re-snapshots from the now-pinned 'Profile 2' (bob) and re-stamps the marker.
         import shutil
         shutil.rmtree(copy_dir, ignore_errors=True)

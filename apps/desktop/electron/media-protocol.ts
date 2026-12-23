@@ -1,6 +1,8 @@
-import { fileUrlToNativePath } from '../../shared/src/file-url'
+import { fileUrlToNativePath, isRootedPosixPath } from '../../shared/src/file-url'
 
 import { httpStatusError, readStatusCode } from './api-transport'
+import { LOCAL_CONNECTION_ID } from './connection-registry'
+import { isMissingFileError } from './hardening'
 import { type GatewayEndpoint, nativeGatewayHttpHeaders } from './local-gateway'
 import { requestWithOauthFallback } from './oauth-rest-request'
 
@@ -19,6 +21,9 @@ const STREAMABLE_MEDIA_EXTENSIONS = [
 ] as const
 
 const FORWARDED_MEDIA_REQUEST_HEADERS = ['accept', 'if-modified-since', 'if-none-match', 'if-range', 'range'] as const
+
+// A scheme or drive, a root, or a home prefix: resolvable without a session.
+const ABSOLUTE_PATH_RE = /^(?:[a-z][a-z\d+.-]*:|[\\/~])/i
 
 export const MEDIA_PROTOCOL = 'hermes-media'
 
@@ -203,7 +208,10 @@ export function createMediaProtocolHandler(dependencies: MediaProtocolDependenci
     // A local owner's clip may still be a `file:` URL; the WSL bridge and disk read native paths.
     const nativePath = /^file:/i.test(target.filePath) ? mediaFileUrlPath(target.filePath) : target.filePath
 
-    const streamLocal = async (): Promise<Response> => {
+    // Null when only the local gateway can have the clip: a Docker agent's container path
+    // (`/workspace/…`) is not on this disk, and the gateway maps it to the chat's sandbox (#174094).
+    // Disk first, so a real host file still wins; a refused read or a network share stays a 404.
+    const streamLocal = async (): Promise<null | Response> => {
       try {
         const resolvedPath = await dependencies.resolveLocalFile(nativePath ?? '')
 
@@ -212,19 +220,18 @@ export function createMediaProtocolHandler(dependencies: MediaProtocolDependenci
         }
 
         return await dependencies.fetchLocal(resolvedPath, headers, method)
-      } catch {
+      } catch (error) {
+        if (target.sessionId && nativePath && isRootedPosixPath(nativePath) && isMissingFileError(error)) {
+          return null
+        }
+
         return new Response('Media not found', { status: 404 })
       }
     }
 
-    // A Docker agent's container path (`/workspace/…`) is not on this disk, but the local gateway
-    // serves it from the chat's sandbox (#174094). Disk first, so a real host file still wins.
-    const settles = (local: Response): boolean =>
-      local.status !== 404 || !target.sessionId || !nativePath?.startsWith('/') || nativePath.startsWith('//')
-
     const local = target.mode === 'stream' ? await streamLocal() : null
 
-    if (local && settles(local)) {
+    if (local) {
       return local
     }
 
@@ -236,20 +243,27 @@ export function createMediaProtocolHandler(dependencies: MediaProtocolDependenci
 
       // A `local` owner can still resolve to an SSH/URL profile override; only a backend that
       // resolves to this machine reads the clip from local disk.
-      if (connection.mode !== 'remote') {
-        const response = local ?? (await streamLocal())
+      if (connection.mode !== 'remote' && target.mode !== 'stream') {
+        const response = await streamLocal()
 
-        if (settles(response)) {
+        if (response) {
           return response
         }
       }
+
+      // A `local` owner names its session for its own gateway. An override may not know that session
+      // and would refuse the clip, so there only a session-relative path still names it.
+      const namesSession =
+        connection.mode !== 'remote' ||
+        target.connectionId !== LOCAL_CONNECTION_ID ||
+        !ABSOLUTE_PATH_RE.test(target.filePath)
 
       // Shared backends serve every profile, so the clip names its owner's profile per request.
       const endpoint = remoteMediaEndpoint(
         connection.baseUrl,
         target.filePath,
         connection.mode !== 'remote' || connection.sharedRemote || connection.sharedPrimary ? target.profile : undefined,
-        target.sessionId
+        namesSession ? target.sessionId : undefined
       )
 
       // The gateway's configured extra headers (access-proxy gates) travel on

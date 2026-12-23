@@ -41,6 +41,7 @@ describe('resolveAgentHostPath', () => {
 
   it('never asks in remote mode or for non-POSIX paths', async () => {
     await expect(resolveAgentHostPath('C:\\report.md')).resolves.toBeNull()
+    await expect(resolveAgentHostPath('/\\nas\\share\\report.md')).resolves.toBeNull()
     $connection.set({ mode: 'remote' } as never)
     await expect(resolveAgentHostPath('/workspace/report.md')).resolves.toBeNull()
     expect(api).not.toHaveBeenCalled()

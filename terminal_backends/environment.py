@@ -21,7 +21,7 @@ import uuid
 from abc import ABC, abstractmethod
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Callable, Iterable
+from typing import Any, Callable, Iterable
 
 from agent.terminal_env_provider import ShellPolicy
 from hermes_constants import get_hermes_home
@@ -827,6 +827,7 @@ class BaseEnvironment(LongLivedProcessMixin, ABC):
             _on_timeout()
             raise
 
+        result: dict[str, Any]
         if bounded.timed_out:
             suffix = f"\n[Command timed out after {effective_timeout}s]"
             if output_holder:

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -240,6 +241,36 @@ def _strip_unmanaged_plugin_tables(toml_text: str) -> str:
         if not in_plugin_table:  # swallow keys/comments/blanks until the next table header
             out.append(line)
     return "".join(out)
+
+
+_INLINE_MCP_SERVERS_RE = re.compile(r"""\s*(?:mcp_servers|"mcp_servers"|'mcp_servers')\s*=\s*\{""")
+
+
+def _expand_inline_mcp_servers(toml_text: str) -> str:
+    """Rewrite the user's root ``mcp_servers = { ... }`` as ``[mcp_servers.<name>]`` tables.
+
+    An inline table is closed: TOML allows no ``[mcp_servers.<name>]`` beside it, so Hermes could
+    add none of its servers. Returned unchanged unless the rewrite parses to the same config."""
+    lines = toml_text.splitlines(keepends=True)
+    start = next((i for i, line in enumerate(lines) if _INLINE_MCP_SERVERS_RE.match(line)), None)
+    if start is None:
+        return toml_text
+    for end in range(start + 1, len(lines) + 1):
+        try:
+            servers = tomllib.loads("".join(lines[start:end]))["mcp_servers"]
+        except tomllib.TOMLDecodeError:
+            continue  # the value goes on over the next line
+        try:
+            tables = "".join(
+                f"\n[mcp_servers.{_quote_key(name)}]\n"
+                + "".join(f"{_quote_key(k)} = {_format_toml_value(v)}\n" for k, v in server.items())
+                for name, server in servers.items())
+            expanded = "".join(lines[:start] + lines[end:]).rstrip("\n") + "\n" + tables
+            same = {"mcp_servers": {}, **tomllib.loads(expanded)} == tomllib.loads(toml_text)
+        except (AttributeError, ValueError):  # not a table of tables, a date, or unparsable around it
+            same = False
+        return expanded if same else toml_text
+    return toml_text
 
 
 def _unmanaged_mcp_server_names(toml_text: str) -> set[str]:
@@ -495,6 +526,7 @@ def migrate(
         without_managed = _strip_existing_managed_block(existing)
         if plugin_query_succeeded:
             without_managed = _strip_unmanaged_plugin_tables(without_managed)
+        without_managed = _expand_inline_mcp_servers(without_managed)
         try:
             user_config = tomllib.loads(without_managed)
         except tomllib.TOMLDecodeError:

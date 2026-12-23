@@ -458,6 +458,28 @@ class TestSameNameUserMcpTable:
         assert parsed["mcp_servers"]["other"]["command"] == "o"
 
 
+    @pytest.mark.parametrize("user_text", [
+        'mcp_servers = { gbrain = { command = "mine", env = { K = "a#b" } } }  # mine\nmodel = "m"\n[features]\nx = true\n',
+        'model = "m"\nmcp_servers = { gbrain = { command = "mine", args = [\n  "}", # why\n  "2"] } }\n',
+        "mcp_servers = {}\n",
+    ])
+    def test_root_inline_mcp_servers_table_accepts_hermes_servers(self, tmp_path, user_text):
+        """A root inline table is closed to `[mcp_servers.x]` headers, so the migration refused to
+        write and Codex ran without any Hermes server. The user's own settings keep their values."""
+        target = tmp_path / "config.toml"
+        target.write_text(user_text, encoding="utf-8")
+        for _ in range(2):
+            report = migrate(
+                {"mcp_servers": {"gbrain": {"command": "projected"}, "other": {"command": "o"}}},
+                codex_home=tmp_path, discover_plugins=False, expose_hermes_tools=False,
+                default_permission_profile=None)
+            assert report.written and report.errors == []
+        parsed, before = (tomllib.loads(t) for t in (target.read_text(encoding="utf-8"), user_text))
+        servers = parsed.pop("mcp_servers")
+        assert servers.pop("other")["command"] == "o"
+        mine = before.pop("mcp_servers") or {"gbrain": servers["gbrain"]}
+        assert (parsed, servers) == (before, mine)
+
     def test_cli_migrate_dry_run_json_reports_without_writing(self, tmp_path, monkeypatch, capsys):
         """`hermes codex-runtime migrate --dry-run --json` is the supported automation seam:
         drive it through the real ``hermes`` argparse tree so the subcommand registration in

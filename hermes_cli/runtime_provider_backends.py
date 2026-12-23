@@ -124,13 +124,16 @@ def _openrouter_endpoint(
     requested_alias = requested_alias or requested_norm
     env_openrouter_base_url = get_secret_str("OPENROUTER_BASE_URL", "").strip()
     env_custom_base_url = get_secret_str("CUSTOM_BASE_URL", "").strip()
-    use_config_base_url = bool(cfg_base_url.strip()) and not explicit_base_url and (
+    config_base_url_trusted = bool(cfg_base_url.strip()) and not explicit_base_url and (
         (requested_norm == "auto" and cfg_provider in ("", "auto"))
-        or (requested_norm == "custom"
-            and rp._custom_alias_owns_saved_base_url(requested_alias, cfg_provider)
-            and rp._config_base_url_trustworthy_for_bare_custom(cfg_base_url, cfg_provider))
+        or (requested_norm == "custom" and rp._config_base_url_trustworthy_for_bare_custom(cfg_base_url, cfg_provider))
         # provider: openrouter + base_url in config.yaml is a deliberate mirror/proxy (#10622).
         or (requested_norm == "openrouter" and cfg_provider == "openrouter")
+    )
+    # Alias ownership controls the saved URL as a fallback. CUSTOM_BASE_URL can
+    # select that URL independently and keep its endpoint-bound credentials.
+    use_config_base_url = config_base_url_trusted and (
+        requested_norm != "custom" or rp._custom_alias_owns_saved_base_url(requested_alias, cfg_provider)
     )
     base_url = ((explicit_base_url or "").strip() or env_custom_base_url or (cfg_base_url.strip() if use_config_base_url else "")
                 or env_openrouter_base_url or OPENROUTER_BASE_URL).rstrip("/")
@@ -149,7 +152,7 @@ def _openrouter_endpoint(
                 and base_url == (env_openrouter_base_url or "").rstrip("/"))
         )
     )
-    return base_url, use_config_base_url, is_openrouter_url, is_openrouter_context
+    return base_url, config_base_url_trusted, is_openrouter_url, is_openrouter_context
 
 
 def _openrouter_env_binding(base_url: str) -> tuple[str, str]:
@@ -248,9 +251,10 @@ def _resolve_openrouter_runtime(
     # Aliases resolving to "custom" (ollama, vllm, …) follow bare-custom trust + routing rules.
     if requested_norm and requested_norm != "custom" and rp._resolves_to_custom(requested_norm):
         requested_norm = "custom"
-    base_url, use_config_base_url, is_openrouter_url, is_openrouter_context = _openrouter_endpoint(
+    base_url, config_base_url_trusted, is_openrouter_url, is_openrouter_context = _openrouter_endpoint(
         requested_norm, model_cfg, explicit_base_url, requested_alias=requested_alias,
     )
+    config_key_matches = config_base_url_trusted and base_url == cfg_base_url.strip().rstrip("/")
     # A ``providers:`` entry that owns the resolved URL and declares a credential supplies it: on a bare
     # ``custom`` route, and on an OpenRouter mirror off openrouter.ai (the built-in key is another account's).
     from hermes_cli.runtime_provider_custom import (_model_cfg_key_env_for, _owning_entry_credential,
@@ -261,8 +265,8 @@ def _resolve_openrouter_runtime(
         # A bare ``custom`` block on a trusted openrouter.ai ``model.base_url`` whose same-URL entries are
         # other accounts gets no pool from them: it sends the key declared beside it (an unexpanded
         # ``${VAR}`` is none). Otherwise the env keys keep their documented precedence.
-        own_block = requested_norm == "custom" and use_config_base_url and base_url == cfg_base_url.strip().rstrip("/") \
-            and bare_custom_withheld(base_url, rp._FROZEN_RUNTIME_CONFIG.get())
+        own_block = (requested_norm == "custom" and config_key_matches
+                     and bare_custom_withheld(base_url, rp._FROZEN_RUNTIME_CONFIG.get()))
         candidates = [explicit_api_key, *((cfg_api_key if "${" not in cfg_api_key else "",
                                           _model_cfg_key_env_for(model_cfg, base_url)) if own_block else ())]
         if not declared:  # an owning entry's declared credential replaces the implicit env keys
@@ -272,16 +276,15 @@ def _resolve_openrouter_runtime(
         # rung is what a bare ``provider: custom`` block relies on (#67453). CUSTOM_BASE_URL
         # outranks that URL in ``base_url``, so the inline key also checks the URL it is sent to,
         # as _model_cfg_key_env_for does (#154435).
-        cfg_key_url = cfg_base_url.strip().rstrip("/")
-        candidates = [explicit_api_key, (cfg_api_key if use_config_base_url and base_url == cfg_key_url else ""),
-                      (_model_cfg_key_env_for(model_cfg, base_url) if use_config_base_url else ""),
+        candidates = [explicit_api_key, (cfg_api_key if config_key_matches else ""),
+                      (_model_cfg_key_env_for(model_cfg, base_url) if config_key_matches else ""),
                       *([] if declared else rp._host_gated_env_key_candidates(base_url, ollama=True))]
     api_key = next((str(c or "").strip() for c in candidates if rp.has_usable_secret(c)), "") or entry_key
     source = "explicit" if (explicit_api_key or explicit_base_url) else "env/config"
     cfg_api_mode = rp._parse_api_mode(model_cfg.get("api_mode"))
     # Explicit "custom" stays "custom" rather than relabeling to "openrouter".
     if requested_norm != "custom":
-        _warn_model_key_withheld(model_cfg, base_url, api_key, use_config_base_url, is_openrouter_context)
+        _warn_model_key_withheld(model_cfg, base_url, api_key, config_base_url_trusted, is_openrouter_context)
         return rp._runtime("openrouter", cfg_api_mode or rp._detect_api_mode_for_url(base_url) or "chat_completions", base_url,
                            api_key, source=source)
     # An explicit launch key is the operator's credential for this route and wins over the pool (R2-M1).
@@ -289,7 +292,7 @@ def _resolve_openrouter_runtime(
         pool_result = rp._try_resolve_from_custom_pool(base_url, "custom", cfg_api_mode, provider_name=None)
         if pool_result:
             return pool_result
-    _warn_model_key_withheld(model_cfg, base_url, api_key, use_config_base_url, is_openrouter_context)
+    _warn_model_key_withheld(model_cfg, base_url, api_key, config_base_url_trusted, is_openrouter_context)
     # Local no-auth servers get a placeholder key — the OpenAI SDK requires a non-empty string.
     if not api_key and not is_openrouter_url:
         api_key = "no-key-required"

@@ -416,17 +416,10 @@ def pool_row_route_override(provider: str, row_url: Any) -> str:
 
 
 def _custom_alias_owns_saved_base_url(requested_provider: str, saved_provider: str) -> bool:
-    """Only a local alias that owns model.base_url may adopt it.
-
-    An explicit provider override for ollama must not inherit a llamacpp
-    URL merely because both providers normalize to generic custom. Without
-    an endpoint belonging to the requested alias, fail closed rather than
-    routing the local model to another provider's endpoint. Bare custom
-    retains its existing intentionally generic endpoint semantics.
-    """
+    """Server-specific aliases require ownership. Generic selectors use any trusted saved URL."""
     requested = (requested_provider or "").strip().lower()
     saved = (saved_provider or "").strip().lower()
-    return requested in {"", "auto", "custom"} or not _resolves_to_custom(requested) or requested == saved
+    return requested in {"", "auto", "custom", "local"} or not _resolves_to_custom(requested) or requested == saved
 
 
 def is_foreign_provider_endpoint(provider: Optional[str], base_url: Optional[str]) -> bool:

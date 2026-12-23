@@ -1,0 +1,18 @@
+name: opennisar
+title: OpenNISAR
+repo: https://github.com/maplore/opennisar-mcp
+sha: 49a9c163cebbc13ae56d182b340ddc8ee7ec311a
+version: "0.1.0"
+description: "Live NASA-ISRO NISAR dual-band L+S radar observatory and Himalayan Watch index through OpenNISAR's official keyless MCP server (Streamable HTTP at https://api.opennisar.org/mcp, 6 strictly read-only tools): 50 Himalayan Watch active corridors, 51 global and India archive AOIs, zonal L-band backscatter and ground-shift statistics, NASA ASF granule provenance, rapid disaster radar alerts, and citation-ready STAC 1.0.0 evidence cards. Agent Plugins v1 package (plugin.json + mcp.json + skills/), configuration only with zero local executable code. Disclosure: hosted-only read-only connector; tool calls go to api.opennisar.org/mcp, which requires no authentication and stores zero personal data. All tools are read-only; the package marks the server untrusted. The tool set is served by the remote server at runtime and is not covered by the pinned sha."
+maintainer: Maplore
+tier: community
+category: tools
+docs_url: https://opennisar.org/mcp/
+requires_hermes: ">=0.21.6"
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

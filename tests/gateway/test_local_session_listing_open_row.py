@@ -3,6 +3,7 @@
 After the viewer is gone a background result runs as the chat's turn, which reopens the row, and the chat
 idles out of memory with no new ``ended_at``: neither the live nor the stored scope offered it.
 """
+import asyncio
 from types import SimpleNamespace
 
 import pytest
@@ -13,6 +14,7 @@ from tests.fixtures.storage_read import session_row
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("authority_cwd_in_tmp")
 async def test_a_chat_retired_with_its_row_open_is_listed_once_and_resumes(tmp_path, monkeypatch):
+    from gateway import session_local_recovery
     from gateway.config import GatewayConfig
     from gateway.run import GatewayRunner
     from gateway.session_authority import initialize_session_authority
@@ -51,7 +53,19 @@ async def test_a_chat_retired_with_its_row_open_is_listed_once_and_resumes(tmp_p
         assert session_row(db, lost)["ended_at"] is None
 
         assert await listed() == [[], [lost]]
-        await call("session.resume", session_id=lost)
+
+        # Resumed while the stored list is being read: the live reply came before it, so the stored one keeps it.
+        loop, read_receipt = asyncio.get_running_loop(), session_local_recovery.restorable_receipt
+
+        def resumed_meanwhile(owning, sid):
+            receipt = read_receipt(owning, sid)
+            if sid == lost:
+                asyncio.run_coroutine_threadsafe(call("session.resume", session_id=lost), loop).result(30)
+            return receipt
+
+        with monkeypatch.context() as patched:
+            patched.setattr(session_local_recovery, "restorable_receipt", resumed_meanwhile)
+            assert await listed() == [[], [lost]]
         assert await listed() == [[lost], []]
     finally:
         await client.close()

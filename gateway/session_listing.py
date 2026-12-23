@@ -212,11 +212,13 @@ def _stored_closed(authority, actor, owner):
     if actor.profile_id != authority.profile_id or 'session:read' not in actor.capabilities:
         return False
     store = authority_persistence(authority)
+    # Before the reads: a resume on the loop meanwhile drops it, and the live reply may predate that resume.
+    retired_here = owner in authority.retired_local
     try:
         receipt, entry = restorable_receipt(authority, owner)
         row = store.sessions.get(entry.session_id)
     except (KeyError, TypeError, ValueError, AttributeError):
         return False
     return ((same_owner(receipt['principal_id'], actor.subject) or 'session:operator' in actor.capabilities)
-            and row is not None and (row.ended_at is not None or owner in authority.retired_local)
+            and row is not None and (row.ended_at is not None or retired_here)
             and not store.admissions.list(session_id=owner))

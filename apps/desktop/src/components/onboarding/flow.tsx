@@ -447,7 +447,7 @@ function ConfirmingModelPanel({
               </Badge>
             )}
             {freeTier === false && (
-              <Badge size="xs" variant="secondary">
+              <Badge size="xs" variant="default">
                 {t.onboarding.pro}
               </Badge>
             )}

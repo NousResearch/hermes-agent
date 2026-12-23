@@ -111,9 +111,15 @@ def _idle(runner) -> bool:
     return runner._awaitable_work_count() <= 0 and not background_units(runner)
 
 
-def _restart_ingress_adapters(runner) -> list:
+def _restart_adapters(runner):
     groups = [(None, getattr(runner, "adapters", {})), *getattr(runner, "_profile_adapters", {}).items()]
-    return [(profile, adapter) for profile, group in groups for adapter in group.values()
+    for profile, group in groups:
+        for adapter in group.values():
+            yield profile, adapter
+
+
+def _restart_ingress_adapters(runner) -> list:
+    return [(profile, adapter) for profile, adapter in _restart_adapters(runner)
             if getattr(type(adapter), "settle_inbound_for_restart", None) is not None]
 
 
@@ -145,6 +151,17 @@ def _admitted_turn_keys(runner) -> set:
     keys = set(getattr(runner, "_running_agents", None) or ())
     keys.update(live.route for authority in all_authorities(runner) for _, live, _ in executing_sessions(authority))
     return keys
+
+
+def pending_message_count(runner) -> int:
+    """Count live adapter owners outside admitted turns during bounded shutdown.
+
+    The runner releases its slot before the adapter sends the reply and settles
+    the delivery ledger. A completed task retained for guard repair is already idle.
+    """
+    owners = {key for _, adapter in _restart_adapters(runner)
+              for key, task in getattr(adapter, "_session_tasks", {}).items() if not task.done()}
+    return len(owners - _admitted_turn_keys(runner))
 
 
 def _adapter_dispatch_busy(adapters, admitted: set) -> bool:

@@ -187,6 +187,50 @@ async def test_request_restart_defers_stop_until_active_turn_finishes():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("secondary", [False, True], ids=["primary", "secondary"])
+async def test_shutdown_drains_final_delivery_after_agent_finishes(secondary):
+    """The adapter still owns the final send after the handler releases its slot (#168110)."""
+    runner, adapter = make_restart_runner()
+    if secondary:
+        runner._profile_adapters = {"beta": runner.adapters}
+        runner.adapters = {}
+    event = MessageEvent(text="hello", source=make_restart_source())
+    key = build_session_key(event.source)
+    sending, ack = asyncio.Event(), asyncio.Event()
+    send = adapter.send
+
+    async def handler(event):
+        runner._running_agents.pop(key)
+        return "reply"
+
+    async def wait_for_ack(*args, **kwargs):
+        sending.set()
+        await ack.wait()
+        return await send(*args, **kwargs)
+
+    adapter.set_message_handler(handler)
+    adapter.send = wait_for_ack
+    runner._running_agents[key] = MagicMock()
+    assert adapter._start_session_processing(event, key)
+    task = adapter._session_tasks[key]
+    try:
+        assert runner._drain_work_counts()[0] == 1
+        await asyncio.wait_for(sending.wait(), 5)
+        assert not runner._running_agents
+        _, timed_out = await runner._drain_active_agents(0)
+        assert timed_out  # An immediate stop still reports the live send.
+        # The transport will acknowledge on the next loop turn. A premature
+        # drain would let teardown cancel the send before the ledger settles.
+        asyncio.get_running_loop().call_soon(ack.set)
+        _, timed_out = await runner._drain_active_agents(5)
+        assert not timed_out
+        assert adapter.sent == ["reply"]
+    finally:
+        ack.set()
+        await task
+
+
+@pytest.mark.asyncio
 async def test_request_restart_waits_for_async_delegation(monkeypatch):
     runner, _adapter = make_restart_runner()
     runner.stop = AsyncMock()

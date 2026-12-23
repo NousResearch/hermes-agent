@@ -135,9 +135,13 @@ _PER_TURN_WINDOW_FRACTION: float = 0.30
 # Floors so a tiny model still gets a usable result, never a 0-char budget.
 _MIN_RESULT_SIZE_CHARS: int = 8_000
 _MIN_TURN_BUDGET_CHARS: int = 16_000
+# Tool output may fill the window up to this share; the rest is for the reply and estimation error.
+_FILL_WINDOW_FRACTION: float = 0.85
+# Code, JSON and non-English text run denser than _CHARS_PER_TOKEN, so new output is priced higher.
+_NEW_OUTPUT_TOKEN_MARGIN: float = 1.5
 
 
-def budget_for_context_window(context_length: int | None) -> BudgetConfig:
+def budget_for_context_window(context_length: int | None, used_tokens: int = 0) -> BudgetConfig:
     """Return a BudgetConfig scaled to the model's context window: the fixed
     defaults suit 200K+ models but on 65K one result/turn can fill the window.
     The proportional value is clamped to the defaults as a CAP (large models
@@ -147,6 +151,9 @@ def budget_for_context_window(context_length: int | None) -> BudgetConfig:
     to small ones: on a 65K-token model a single tool result persisted at the 100K-char threshold, or a
     200K-char turn budget (~50K tokens), can by itself approach or exceed the whole window and force an
     oversized request (#23767).
+
+    ``used_tokens`` is what the conversation already occupies. Both caps also shrink to the room left, so a
+    full round of results cannot push a nearly full chat over the window. 0 or less means unknown: no change.
     """
     mcp_result_size = _configured_mcp_result_size()
     if not context_length or context_length <= 0:
@@ -154,9 +161,14 @@ def budget_for_context_window(context_length: int | None) -> BudgetConfig:
             return DEFAULT_BUDGET
         return BudgetConfig(mcp_result_size=mcp_result_size)
     window_chars = context_length * _CHARS_PER_TOKEN
+    result_size = min(int(window_chars * _PER_RESULT_WINDOW_FRACTION), DEFAULT_RESULT_SIZE_CHARS)
+    turn_budget = min(int(window_chars * _PER_TURN_WINDOW_FRACTION), DEFAULT_TURN_BUDGET_CHARS)
+    if used_tokens > 0:
+        room = int((context_length * _FILL_WINDOW_FRACTION - used_tokens) * _CHARS_PER_TOKEN / _NEW_OUTPUT_TOKEN_MARGIN)
+        result_size, turn_budget = min(result_size, room), min(turn_budget, room)
     return BudgetConfig(
-        default_result_size=max(_MIN_RESULT_SIZE_CHARS, min(int(window_chars * _PER_RESULT_WINDOW_FRACTION), DEFAULT_RESULT_SIZE_CHARS)),
-        turn_budget=max(_MIN_TURN_BUDGET_CHARS, min(int(window_chars * _PER_TURN_WINDOW_FRACTION), DEFAULT_TURN_BUDGET_CHARS)),
+        default_result_size=max(_MIN_RESULT_SIZE_CHARS, result_size),
+        turn_budget=max(_MIN_TURN_BUDGET_CHARS, turn_budget),
         preview_size=DEFAULT_PREVIEW_SIZE_CHARS,
         mcp_result_size=mcp_result_size,
     )

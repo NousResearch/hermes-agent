@@ -306,24 +306,12 @@ describe('active running indicators (HADESK-284)', () => {
     ['the backend marked unread', true],
     ['this app just saw finish', false]
   ])('shows a reply %s on a chat whose script is still running', (_source, saved) => {
-    const chat: SessionInfo = {
-      ...makeCwdSession('/www/app', {
-        connection_id: 'local',
-        id: 'bg-unread',
-        profile: 'default',
-        title: 'Watched chat'
-      }),
-      unread: saved
-    }
+    const owner = { connection_id: 'local', profile: 'default' }
+    const chat = { ...makeCwdSession('/www/app', { ...owner, id: 'bg-unread', title: 'Watched chat' }), unread: saved }
+    const sessions = { 'bg-unread': { background: 1, subagents: 0 } }
 
     $sessions.set([chat])
-    $liveWorkRoster.set({
-      local: {
-        at: Date.now(),
-        covers: new Set(['bg-unread']),
-        sessions: { 'bg-unread': { background: 1, subagents: 0 } }
-      }
-    })
+    $liveWorkRoster.set({ local: { at: Date.now(), covers: new Set(['bg-unread']), sessions } })
 
     const { container } = mount([chat])
     const row = container.querySelector<HTMLElement>('.portal-session-row')!
@@ -336,9 +324,7 @@ describe('active running indicators (HADESK-284)', () => {
 
     expect(unreadDot()).not.toBeNull()
     expect(row.querySelector('[data-slot="session-meta"]')?.textContent).toBe('Script running')
-    expect(
-      within(row).getByRole('button', { name: 'Watched chat, Script running, Finished — unread' })
-    ).toBeTruthy()
+    expect(within(row).getByRole('button', { name: 'Watched chat, Script running, Finished — unread' })).toBeTruthy()
 
     if (!saved) {
       act(() => markSessionRead('bg-unread'))

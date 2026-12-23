@@ -84,7 +84,7 @@ test('resolvePreviewTargetPath passes file: URLs through the bridge without expa
   assert.equal(bridge.mock.calls[0][0], 'file:///home/alex/report.html')
 })
 
-test('readBridged counts a WSL share refusal as a missing file, and nothing else (#174094)', async () => {
+test('readBridged counts a refused WSL share or /root read as a missing file, and nothing else (#174094)', async () => {
   const codeOf = async (path: string, code: string) => {
     const refuse = async () => {
       throw Object.assign(new Error(code), { code })
@@ -98,7 +98,9 @@ test('readBridged counts a WSL share refusal as a missing file, and nothing else
   assert.equal(await readBridged(wslRoot, async path => path), wslRoot)
   assert.equal(await codeOf(wslRoot, 'EPERM'), 'ENOENT')
   assert.equal(await codeOf('\\\\wsl$\\Gone\\workspace\\clip.mp4', 'UNKNOWN'), 'ENOENT')
+  assert.equal(await codeOf('/root/clip.mp4', 'EACCES'), 'ENOENT')
   assert.equal(await codeOf(wslRoot, 'sensitive-file'), 'sensitive-file')
+  assert.equal(await codeOf('/srv/clip.mp4', 'EACCES'), 'EACCES')
   assert.equal(await codeOf('C:\\clips\\clip.mp4', 'EPERM'), 'EPERM')
   assert.equal(await codeOf('\\\\nas\\share\\clip.mp4', 'EACCES'), 'EACCES')
 })

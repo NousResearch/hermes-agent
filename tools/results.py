@@ -642,14 +642,20 @@ def write_pruned_original(content: str, session_id: str, tool_name: str, tool_ca
 # back. A result whose write fails keeps its full body; the files share the spillover sweeper above.
 
 ARCHIVE_POINTER_SEP = " — full result: "
-_ARCHIVE_POINTER_RE = re.compile(r" — full result: \S*cache/pruned/[A-Za-z0-9_.-]+")
+# A displayed home may contain spaces. The writer appends the pointer at the end of the stub,
+# before any safety suffix. A read_file result can itself quote a stub, so don't search a whole envelope.
+_ARCHIVE_POINTER_RE = re.compile(
+    r' — full result: (?:\S*|(?:~/|/|[A-Za-z]:/)[^\r\n"]*/)cache/pruned/[A-Za-z0-9_.-]+\Z')
 _ARCHIVE_NAME_RE = re.compile(r"[A-Za-z0-9_.-]+")  # the names the writer makes and the sweeper finds
 
 
 def has_archive_pointer(content: str) -> bool:
     """True for a prune stub that names its archived original: already shortened, never re-summarized
     (the pointer is the only way back to the body)."""
-    return len(content) < 2_000 and ARCHIVE_POINTER_SEP in content and _ARCHIVE_POINTER_RE.search(content) is not None
+    if len(content) >= 2_000 or ARCHIVE_POINTER_SEP not in content:
+        return False
+    from agent.context_compressor_tail import without_skill_safety_rule  # health: allow PLC0415 -- tail imports results
+    return _ARCHIVE_POINTER_RE.search(without_skill_safety_rule(content)) is not None
 
 
 def _with_pointer(content: Any, display_path: str) -> Any:

@@ -51,7 +51,10 @@ _CREATE_SQL = (
 
 
 def create_rare_rows(conn) -> None:
-    """The table, its triggers and the walk's starting point (0, nothing to walk, on an empty store)."""
+    """The table, its triggers and the walk's starting point (0, nothing to walk, on an empty store). Reads only
+    when they exist: an open must not wait on another process's write lock."""
+    if covered_from(conn) != _MAX_ID:
+        return
     for sql in _CREATE_SQL:
         conn.execute(sql)
 

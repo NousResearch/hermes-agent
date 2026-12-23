@@ -1451,8 +1451,12 @@ def _element_to_dict(e: UIElement) -> dict[str, Any]:
             "bounds": None if _bounds_unknown(e.bounds) else list(e.bounds), "app": e.app,
             **({"label_truncated": True} if len(e.label) > _MAX_ELEMENT_LABEL_CHARS else {})}
 
-def _format_elements(elements: list[UIElement], max_lines: int = 40) -> list[str]:
-    out = [f"  #{e.index} {e.role} {'(disabled) ' if _disabled_field(e) else ''}{e.label.replace(chr(10), ' ')[:60]!r} "
+# The screenshot route lists controls as text only, with tighter limits than the `elements` array.
+_PREVIEW_LABEL_CHARS, _PREVIEW_MAX_ROWS = 60, 40
+
+def _format_elements(elements: list[UIElement], max_lines: int = _PREVIEW_MAX_ROWS) -> list[str]:
+    out = [f"  #{e.index} {e.role} {'(disabled) ' if _disabled_field(e) else ''}{e.label.replace(chr(10), ' ')[:_PREVIEW_LABEL_CHARS]!r} "
+           + ("[label cut] " if len(e.label) > _PREVIEW_LABEL_CHARS else "")
            + ("@ bounds-unknown (click by element index)" if _bounds_unknown(e.bounds) else f"@ {e.bounds}")
            + (f" [{e.app}]" if e.app else "") for e in elements[:max_lines]]
     return out + ([f"  ... +{len(elements) - max_lines} more (call capture with app= to narrow)"] if len(elements) > max_lines else [])
@@ -1491,6 +1495,8 @@ def _capture_view(cap: CaptureResult, max_elements: int) -> SimpleNamespace:
     lost_detail = len(cap.elements) > len(visible) or any(len(e.label) > _MAX_ELEMENT_LABEL_CHARS for e in visible)
     too_small = bool(dims) and min(dims) < _MIN_PROVIDER_IMAGE_DIMENSION
     has_image = bool(cap.png_b64) and cap.mode != "ax" and not too_small
+    lost_detail = lost_detail or (has_image and (len(visible) > _PREVIEW_MAX_ROWS or any(
+        len(e.label) > _PREVIEW_LABEL_CHARS for e in visible)))
     # The driver's own AX walk may have stopped at the ``max_elements`` the backend sent: then the spill file is
     # NOT the full tree, and the hint must not promise one.
     ax_capped = len(cap.elements) >= cap.ax_max_elements > 0

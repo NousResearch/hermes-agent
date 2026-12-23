@@ -13,7 +13,8 @@ import {
   type ThreadMessage,
   useRuntimeAdapters
 } from '@assistant-ui/react'
-import { useEffect, useMemo, useState } from 'react'
+import { flushTapSync } from '@assistant-ui/tap'
+import { useEffect, useLayoutEffect, useMemo, useState } from 'react'
 
 const EMPTY_ARRAY = Object.freeze([])
 
@@ -266,8 +267,10 @@ export function useIncrementalExternalStoreRuntime<T extends ThreadMessage>(
   // on EVERY render of the chat surface. `__internal_setAdapter` early-exits
   // when the store is unchanged, so gating on [runtime, store] is behavior-
   // preserving while skipping the per-render call entirely.
-  useEffect(() => {
-    runtime.setAdapter(store as ExternalStoreAdapter)
+  // assistant-ui publishes from a later task, so a chat switch could paint the new view around the previous
+  // chat's rows. Publish before this commit paints.
+  useLayoutEffect(() => {
+    flushTapSync(() => runtime.setAdapter(store as ExternalStoreAdapter))
   }, [runtime, store])
 
   const { modelContext } = useRuntimeAdapters() ?? {}

@@ -38,7 +38,7 @@ from tools.skills_hub_sources import BrowseShSource, LobeHubSource, WellKnownSki
 
 OUTPUT_PATH = os.path.join(REPO_ROOT, "apps", "docs", "public", "api", "skills-index.json")
 INDEX_VERSION = 1
-POLICY = json.loads((Path(__file__).parent / "ci/skills-index-policy.json").read_text(encoding="utf-8"))
+POLICY = json.loads((Path(__file__).parent / "ci/skills-index-policy.json").read_text(encoding="utf-8-sig"))
 
 
 def _meta_to_dict(meta: SkillMeta) -> dict:

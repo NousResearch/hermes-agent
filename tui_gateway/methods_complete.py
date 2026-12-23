@@ -438,6 +438,8 @@ def _(rid, params: dict) -> dict:
     cleared_auth = clear_provider_auth(slug)  # full disconnect: OAuth grants go too
     if not cleared_env and not cleared_auth:
         return _err(rid, 4005, f"no credentials found for {slug}")
+    from hermes_cli.inventory import invalidate_model_options_cache
+    invalidate_model_options_cache()
     return _ok(rid, {"slug": slug, "name": pconfig.name if pconfig else slug, "disconnected": True})
 
 

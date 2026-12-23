@@ -294,11 +294,11 @@ def build_model_options_payload(
 # model_options_cache_and_cap: on a ~100-profile fleet, concurrent model.options
 # calls thrash CPython's GIL via sync_plugin_provider_registry + deepcopy, pushing
 # every profile's model.options to 18-30s+ and starving session.list/display.status.
-# Serialize uncached builds (Semaphore(1)) and cache JSON snapshots for 15s keyed
+# Serialize uncached builds (Semaphore(1)) and cache JSON snapshots for 60s keyed
 # by profile, session, flags, active model/provider, file stamps, and builder id.
 _MODEL_OPTIONS_BUILD_SEM = Semaphore(1)
 _MODEL_OPTIONS_CACHE_LOCK = Lock()
-_MODEL_OPTIONS_TTL_S = 15.0
+_MODEL_OPTIONS_TTL_S = 60.0
 _MODEL_OPTIONS_GEN = 0
 _MODEL_OPTIONS_CACHE: dict[tuple[Any, ...], tuple[float, str]] = {}
 
@@ -334,6 +334,46 @@ def _model_options_stamp(profile_home: Path) -> tuple[Any, ...] | None:
     return tuple(parts)
 
 
+def _model_options_cache_key(
+    ctx: ConfigContext, *, profile_home: Path, session_id: str,
+    explicit_only: bool, include_unconfigured: bool, refresh: bool, fn,
+) -> tuple[bool, tuple[Any, ...] | None]:
+    if refresh:
+        return False, None
+    stamp = _model_options_stamp(Path(profile_home))
+    if stamp is None:
+        return False, None
+    cache_key = (
+        str(profile_home), session_id or "", bool(explicit_only), bool(include_unconfigured),
+        getattr(ctx, "current_provider", ""), getattr(ctx, "current_model", ""), getattr(ctx, "current_base_url", ""),
+        stamp, id(fn),
+    )
+    return True, cache_key
+
+
+def peek_cached_model_options(
+    ctx: ConfigContext, *, profile_home: Path, session_id: str = "",
+    explicit_only: bool = False, include_unconfigured: bool = False,
+    refresh: bool = False, picker_usage: bool = False, builder=None,
+) -> dict | None:
+    """Return a cached ``model.options`` snapshot without blocking on the build semaphore."""
+    if refresh or picker_usage:
+        return None
+    fn = builder or build_model_options_payload
+    use_cache, cache_key = _model_options_cache_key(
+        ctx, profile_home=profile_home, session_id=session_id,
+        explicit_only=bool(explicit_only), include_unconfigured=bool(include_unconfigured),
+        refresh=False, fn=fn,
+    )
+    if not use_cache or cache_key is None:
+        return None
+    with _MODEL_OPTIONS_CACHE_LOCK:
+        cached = _MODEL_OPTIONS_CACHE.get(cache_key)
+        if cached is not None and (time.monotonic() - cached[0]) < _MODEL_OPTIONS_TTL_S:
+            return json.loads(cached[1])
+    return None
+
+
 def cached_build_model_options(
     ctx: ConfigContext, *, profile_home: Path, session_id: str = "",
     explicit_only: bool = False, include_unconfigured: bool = False,
@@ -346,20 +386,18 @@ def cached_build_model_options(
     if picker_usage:
         return fn(ctx, explicit_only=bool(explicit_only), include_unconfigured=bool(include_unconfigured),
                   refresh=refresh, picker_usage=True)
-    stamp = None if refresh else _model_options_stamp(Path(profile_home))
-    cache_key = (
-        str(profile_home), session_id or "", bool(explicit_only), bool(include_unconfigured),
-        getattr(ctx, "current_provider", ""), getattr(ctx, "current_model", ""), getattr(ctx, "current_base_url", ""),
-        stamp, id(fn),
+    use_cache, cache_key = _model_options_cache_key(
+        ctx, profile_home=profile_home, session_id=session_id,
+        explicit_only=bool(explicit_only), include_unconfigured=bool(include_unconfigured),
+        refresh=refresh, fn=fn,
     )
-    use_cache = not refresh and stamp is not None
-    if use_cache:
+    if use_cache and cache_key is not None:
         with _MODEL_OPTIONS_CACHE_LOCK:
             cached = _MODEL_OPTIONS_CACHE.get(cache_key)
             if cached is not None and (time.monotonic() - cached[0]) < _MODEL_OPTIONS_TTL_S:
                 return json.loads(cached[1])
     with _MODEL_OPTIONS_BUILD_SEM:
-        if use_cache:
+        if use_cache and cache_key is not None:
             with _MODEL_OPTIONS_CACHE_LOCK:
                 cached = _MODEL_OPTIONS_CACHE.get(cache_key)
                 if cached is not None and (time.monotonic() - cached[0]) < _MODEL_OPTIONS_TTL_S:
@@ -368,7 +406,7 @@ def cached_build_model_options(
             gen = _MODEL_OPTIONS_GEN
         payload = fn(ctx, explicit_only=bool(explicit_only), include_unconfigured=bool(include_unconfigured),
                      refresh=refresh, picker_usage=False)
-        if use_cache:
+        if use_cache and cache_key is not None:
             try:
                 encoded = json.dumps(payload)
             except TypeError:

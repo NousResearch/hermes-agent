@@ -4,8 +4,20 @@ from functools import partial
 import hashlib
 import json
 from pathlib import Path
+import weakref
 
 from persistence.core.errors import AuthorityRefusal
+
+_MODEL_OPTIONS_LOOP_SEMS: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Semaphore] = weakref.WeakKeyDictionary()
+
+
+def _model_options_async_sem() -> asyncio.Semaphore:
+    loop = asyncio.get_running_loop()
+    sem = _MODEL_OPTIONS_LOOP_SEMS.get(loop)
+    if sem is None:
+        sem = asyncio.Semaphore(1)
+        _MODEL_OPTIONS_LOOP_SEMS[loop] = sem
+    return sem
 
 
 def handlers(connection):
@@ -228,15 +240,40 @@ async def model_options(connection, ref, params):
         raise AuthorityRefusal('invalid_params')
     policy = _authorize(connection, ref, params)
     agent = connection.authority.agent(ref) if ref.session_id else None
+    home = Path(connection.authority.profile_id)
+    session_id = ref.session_id or ''
+    flag_kwargs = {k: params[k] for k in flags & params.keys()}
 
-    def discover():
+    if params.get('picker_usage'):
+        def usage():
+            from gateway.run import _profile_runtime_scope
+            from hermes_cli.inventory import build_model_options_payload, session_picker_context
+            with _profile_runtime_scope(home):
+                ctx = session_picker_context(agent, policy=policy, session_requested=bool(ref.session_id))
+                return build_model_options_payload(ctx, **flag_kwargs)
+        return await asyncio.to_thread(usage)
+
+    def _peek():
         from gateway.run import _profile_runtime_scope
-        from hermes_cli.inventory import build_model_options_payload, cached_build_model_options, session_picker_context
-        home = Path(connection.authority.profile_id)
+        from hermes_cli.inventory import build_model_options_payload, peek_cached_model_options, session_picker_context
         with _profile_runtime_scope(home):
             ctx = session_picker_context(agent, policy=policy, session_requested=bool(ref.session_id))
+            cached = peek_cached_model_options(
+                ctx, profile_home=home, session_id=session_id,
+                builder=build_model_options_payload, **flag_kwargs)
+            return ctx, cached
+
+    ctx, cached = await asyncio.to_thread(_peek)
+    if cached is not None:
+        return cached
+
+    def _build():
+        from gateway.run import _profile_runtime_scope
+        from hermes_cli.inventory import build_model_options_payload, cached_build_model_options
+        with _profile_runtime_scope(home):
             return cached_build_model_options(
-                ctx, profile_home=home, session_id=ref.session_id or '',
-                builder=build_model_options_payload,
-                **{k: params[k] for k in flags & params.keys()})
-    return await asyncio.to_thread(discover)
+                ctx, profile_home=home, session_id=session_id,
+                builder=build_model_options_payload, **flag_kwargs)
+
+    async with _model_options_async_sem():
+        return await asyncio.to_thread(_build)

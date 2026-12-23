@@ -665,7 +665,11 @@ def _delete_skill(name: str, absorbed_into: Optional[str] = None) -> dict[str, A
     try:
         with skill_file_lock(provenance.lock_path()):
             provenance.refuse(skill_dir)
-            shutil.rmtree(skill_dir)
+            try:
+                shutil.rmtree(skill_dir)
+            except OSError as exc:
+                return _err(f"Delete of '{name}' did not finish ({exc}). Some of its files may already be "
+                            f"gone; inspect {skill_dir} before retrying.")
             _rmdir_if_empty(skill_dir.parent, skills_root)  # empty category dir, never the root
     except provenance.CatalogError as exc:
         return _err(str(exc))
@@ -673,8 +677,9 @@ def _delete_skill(name: str, absorbed_into: Optional[str] = None) -> dict[str, A
 
 
 def _rmdir_if_empty(parent: Path, stop: Path) -> None:
-    if parent != stop and parent.exists() and not any(parent.iterdir()):
-        parent.rmdir()
+    with suppress(OSError):  # tidy-up after a removal that already happened: never report it as failed
+        if parent != stop and parent.exists() and not any(parent.iterdir()):
+            parent.rmdir()
 
 
 def _write_file(name: str, file_path: str, file_content: str) -> dict[str, Any]:
@@ -761,8 +766,7 @@ def _apply_skill_write_gate(action, name, **payload_kwargs):
     def _staging(wa):
         payload = {"action": action, "name": name,
                    **{k: v for k, v in payload_kwargs.items() if v is not None}}
-        gist_kw = {k: payload_kwargs.get(k) or ""
-                   for k in ("content", "file_path", "old_string", "new_string")}
+        gist_kw = {k: payload[k] for k in ("content", "file_path", "old_string", "new_string") if k in payload}
         return payload, wa.skill_gist(action, name, **gist_kw)
     return _run_write_gate(_staging)
 

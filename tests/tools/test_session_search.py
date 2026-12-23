@@ -416,6 +416,29 @@ class TestCompactionRecoveryPointersRecover:
             assert self._recovered(result, sid, marker), (marker, result)
             assert {r["session_id"] for r in result["results"]} == {sid}
 
+    def test_the_summary_footer_promises_reasoning_only_if_its_call_returns_it(self, db, persistence):
+        """Stored reasoning is not part of search results, so the footer must not send the model looking for it."""
+        from agent.context_compressor import _build_recovery_footer
+
+        sid = "s_thinking"
+        seed_session(db, sid, "cli")
+        seed_messages(db, sid, {"role": "user", "content": "USERMARK_11 fix the copy"},
+                      {"role": "assistant", "content": "PROSEMARK_22 checking the widget",
+                       "reasoning": "REASONMARK_33 wrap it", "reasoning_content": "REASONMARK_33 wrap it"},
+                      {"role": "tool", "content": "TOOLMARK_44 exit 1", "tool_name": "terminal"})
+        _compact(db, sid)
+        footer = _build_recovery_footer(sid, region_len=3)
+
+        def recovered(query, marker):
+            kwargs = _emitted_session_search_kwargs(footer, query)
+            return self._recovered(json.loads(session_search(
+                **kwargs, persistence=persistence, current_session_id=sid)), sid, marker)
+
+        for marker in ("USERMARK_11", "PROSEMARK_22", "TOOLMARK_44"):
+            assert recovered(marker, marker), marker
+        reasoning_returned = recovered("REASONMARK_33", "REASONMARK_33") or recovered("PROSEMARK_22", "REASONMARK_33")
+        assert ("reasoning" in footer.lower()) == reasoning_returned, footer
+
     def test_the_demoted_tool_stub_call_recovers_the_tool_output(self, db, persistence):
         """Lean demotion stubs a CARRIED-TAIL tool result: the live copy is the stub (same message_uid) and the
         only full text is the superseded original (active=0, compacted=0), not a compacted=1 row."""

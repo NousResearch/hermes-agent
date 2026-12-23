@@ -18,9 +18,10 @@ const delegation = (id: string) => ({
 })
 
 const processNotice = (id: string) => ({
-  content: [said('[IMPORTANT: Background process proc_1 finished with exit code 0]')],
+  content: [said('Background process proc_1 finished with exit code 0')],
   id,
-  role: 'user'
+  metadata: { custom: { asyncResultKind: 'process' } },
+  role: 'system'
 })
 
 function stretches(messages: { id: string; role: string; content: unknown }[]): StretchWorkFold[] {

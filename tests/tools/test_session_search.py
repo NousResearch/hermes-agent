@@ -44,6 +44,25 @@ def persistence(tmp_path):
         yield handle
 
 
+@pytest.mark.parametrize("query", ["When is the freezer audit or inspection?", "When did Dr. Okafor inspect the freezer?"])
+def test_natural_question_retries_a_miss_without_relaxing_explicit_syntax(db, persistence, query):
+    seed_session(db, "archive", "cli")
+    seed_messages(db, "archive", {"role": "user", "content": "Dr. Okafor moved the freezer audit to Tuesday."})
+    result = json.loads(session_search(query=query, persistence=persistence))
+    assert [r["session_id"] for r in result["results"]] == ["archive"]
+    assert result["relaxed_from"] == query
+    for exact in ('"freezer inspection"?', 'freezer NOT audit?', 'missing OR absent?', 'freezer or inspection'):
+        assert not json.loads(session_search(query=exact, persistence=persistence))["results"]
+
+
+@pytest.mark.parametrize("roles", ["tool", "user,tool"])
+def test_natural_question_keeps_tool_exclusions(db, persistence, roles):
+    seed_session(db, "failedonly", "cli")
+    seed_messages(db, "failedonly", {"role": "tool", "content": "failed"})
+    result = json.loads(session_search(query="deployed not failed?", role_filter=roles, persistence=persistence))
+    assert result["success"] and not result["results"]
+
+
 def _seed_modpack_sessions(db):
     """Create three sessions about a modpack so FTS5 has hits to dedupe."""
     now = int(time.time())

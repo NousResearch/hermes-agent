@@ -658,13 +658,20 @@ def _search_rows(persistence, query: str, role_filter: Optional[list[str]], scan
     return list(islice(merged, scan_limit))
 
 
+def _question_retry(query: str, roles: Optional[list[str]]) -> str | None:
+    # Tool rows use substring search where even lowercase "not" is an exclusion.
+    if "tool" in (roles or ()) or not query.rstrip().endswith("?") or re.search(r'[*"`]|\b(?:AND|OR|NOT)\b|(?:^|\s)-', query):
+        return None
+    cleaned = re.sub(r'(?<=\w)\.(?=\s|\?)|\b(?:or|not)\b', ' ', query)
+    return cleaned if cleaned != query else None
+
+
 def _discover(persistence, query: str, role_filter: Optional[list[str]], limit: int, sort: Optional[str],
               detail: str, current_session_id: str | None = None, link_profile: str | None = None,
               after_ts: Optional[int] = None, before_ts: Optional[int] = None,
               exclude_session_ids: Optional[list[str]] = None, relaxed_from: Optional[str] = None,
               scope: Optional[SenderScope] = None) -> str:
-    """Discovery shape: FTS5 plus adaptive or full result hydration. ``relaxed_from`` is set on the
-    one any-term retry and names the query that matched only rows already in context."""
+    """Discover sessions, retaining the original query on a single any-term retry."""
     current_lineage_root = _resolve_lineage(persistence, current_session_id) if current_session_id else None
     excluded_roots = _excluded_lineage_roots(persistence, exclude_session_ids or [])
     title_result = _title_match_result(persistence, query, current_lineage_root, scope, excluded_roots, after_ts, before_ts)
@@ -677,13 +684,6 @@ def _discover(persistence, query: str, role_filter: Optional[list[str]], limit: 
     # can't starve the user's own sessions out of the top `limit`; stable sort keeps BM25
     # order within each class.
     raw_results = sorted(raw_results, key=lambda r: (r.source or "") in _DEMOTED_SESSION_SOURCES)
-    # See #19434.
-    if not raw_results and not title_result:
-        return _discover_payload(persistence, query, detail, [], message=(
-            "No matching sessions found. FTS5 ANDs all terms by default — "
-            "broaden with OR (`alpha OR beta`), exact-match with quoted "
-            "phrases, exclude with NOT, or prefix-match with `deploy*`."),
-            **({"relaxed_from": relaxed_from} if relaxed_from is not None else {}))
     seen_sessions: dict[str, Optional[SearchHit]] = {}
     results = [title_result] if title_result else []
     if title_result and (title_lineage := title_result.pop("_lineage_root", None)):
@@ -694,9 +694,6 @@ def _discover(persistence, query: str, role_filter: Optional[list[str]], limit: 
     hidden_rows, hidden_sessions = 0, {}
     # Dedupe by lineage (lineage_root -> first surviving FTS row) up to `limit`. The raw
     # owning session_id stays on the row — only it pairs validly with the FTS match id.
-    # Current-lineage hits are skipped UNLESS the transcript left live context
-    # (compression-ended, /new-reset predecessor, or an in-place compacted row on the
-    # SAME session); a live delegation child (end_reason=None) stays excluded.
     for r in raw_results:
         if len(seen_sessions) >= limit:
             break
@@ -738,16 +735,19 @@ def _discover(persistence, query: str, role_filter: Optional[list[str]], limit: 
         if resolved_sid not in seen_sessions and _is_search_echo(persistence, r):
             continue
         seen_sessions.setdefault(resolved_sid, r)
-    # The asking session's own rows (its prompt, the query it just wrote) and earlier recall
-    # calls often hold the only all-terms match. They are skipped above, but their presence kept
-    # the store's any-term fallback (which runs only on zero rows) from firing, so a fresh
-    # question found nothing. Retry once with an explicit OR query: the retry's query contains
-    # OR, so the store's any_term_query returns None for it and it cannot recurse again. A hidden-lineage
-    # disclosure is kept as the answer instead: those rows ARE the match.
-    if not seen_sessions and not title_result and not hidden_rows and relaxed_from is None and (
-            any_term := _quiet(lambda: persistence.search.any_term_query(query), None, "any-term rewrite failed")):
-        return _discover(persistence, any_term, role_filter, limit, sort, detail, current_session_id,
-                         link_profile, after_ts, before_ts, exclude_session_ids, relaxed_from=query, scope=scope)
+    # Retry a hit hidden by the asking session, or a plain question that failed before
+    # any-term fallback. Never retry a hidden-lineage disclosure or an explicit operator.
+    if not seen_sessions and not hidden_rows and relaxed_from is None and not title_result:
+        retry = query if raw_results else _question_retry(query, role_filter)
+        if retry and (any_term := _quiet(lambda: persistence.search.any_term_query(retry), None, "any-term rewrite failed")):
+            return _discover(persistence, any_term, role_filter, limit, sort, detail, current_session_id,
+                             link_profile, after_ts, before_ts, exclude_session_ids, relaxed_from=query, scope=scope)
+    if not raw_results and not title_result:  # See #19434.
+        return _discover_payload(persistence, query, detail, [], message=(
+            "No matching sessions found. FTS5 ANDs all terms by default — "
+            "broaden with OR (`alpha OR beta`), exact-match with quoted "
+            "phrases, exclude with NOT, or prefix-match with `deploy*`."),
+            **({"relaxed_from": relaxed_from} if relaxed_from is not None else {}))
     for lineage_root, hit in seen_sessions.items():
         if hit is None:
             continue

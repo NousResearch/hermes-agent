@@ -1128,6 +1128,169 @@ describe('manual onboarding (Settings / Add provider on an already-configured in
     })
   })
 
+  it('preserves target profile default on manual connect even when window configured flag is false or null', async () => {
+    for (const configured of [false, null] as const) {
+      const calls: { path: string }[] = []
+
+      installApiMock(async ({ path }: { path: string }) => {
+        calls.push({ path })
+
+        if (path === '/api/providers/oauth/openai-codex/submit') {
+          return { ok: true, status: 'approved' }
+        }
+
+        if (path.startsWith('/api/model/options')) {
+          return {
+            model: 'claude-opus-5-6',
+            provider: 'anthropic',
+            providers: [
+              { authenticated: true, is_current: true, models: ['claude-opus-5-6'], name: 'Anthropic', slug: 'anthropic' },
+              { authenticated: true, models: ['gpt-6.3-astra'], name: 'ChatGPT or Codex Subscription', slug: 'openai-codex' }
+            ]
+          }
+        }
+
+        throw new Error(`unexpected api path: ${path}`)
+      })
+
+      const requestGateway: OnboardingContext['requestGateway'] = async method =>
+        (method === 'setup.status' ? { provider_configured: true } : { ok: true }) as never
+
+      $desktopOnboarding.set(
+        baseState({
+          configured,
+          manual: true,
+          targetScope: { connectionId: null, profile: 'work' },
+          flow: {
+            status: 'awaiting_user',
+            provider: makeOAuthProvider('openai-codex', 'ChatGPT or Codex Subscription'),
+            start: { auth_url: 'https://auth.openai.com/oauth', expires_in: 600, flow: 'pkce', session_id: 's' },
+            code: 'code'
+          },
+          requested: true
+        })
+      )
+
+      await submitOnboardingCode(onboardingContext(requestGateway))
+      expect($desktopOnboarding.get().flow).toMatchObject({
+        status: 'confirming_model',
+        providerSlug: 'anthropic',
+        currentModel: 'claude-opus-5-6',
+        keepExistingDefault: true
+      })
+      await confirmOnboardingModel({ requestGateway })
+      expect(calls.some(c => c.path === '/api/model/set')).toBe(false)
+    }
+  })
+
+  it('falls back to recommended free-tier model when re-logging into a free-tier Nous account over a paid default', async () => {
+    installApiMock(async ({ path }: { path: string }) => {
+      if (path === '/api/providers/oauth/nous/submit') {
+        return { ok: true, status: 'approved' }
+      }
+
+      if (path.startsWith('/api/model/options')) {
+        return {
+          model: 'anthropic/claude-opus-4-6',
+          provider: 'nous',
+          providers: [
+            {
+              authenticated: true,
+              free_tier: true,
+              is_current: true,
+              models: ['nous-free-model', 'anthropic/claude-opus-4-6'],
+              name: 'Nous Portal',
+              slug: 'nous',
+              unavailable_models: ['anthropic/claude-opus-4-6']
+            }
+          ]
+        }
+      }
+
+      if (path.startsWith('/api/model/recommended-default?')) {
+        return { free_tier: true, model: 'nous-free-model', provider: 'nous' }
+      }
+
+      if (path === '/api/model/set') {
+        return { gateway_tools: [], model: 'nous-free-model', ok: true, provider: 'nous' }
+      }
+
+      throw new Error(`unexpected api path: ${path}`)
+    })
+
+    const requestGateway: OnboardingContext['requestGateway'] = async method =>
+      (method === 'setup.status' ? { provider_configured: true } : { ok: true }) as never
+
+    $desktopOnboarding.set(
+      baseState({
+        configured: false,
+        manual: false,
+        flow: {
+          status: 'awaiting_user',
+          provider: makeOAuthProvider('nous', 'Nous Portal'),
+          start: { auth_url: 'https://portal.example/auth', expires_in: 600, flow: 'pkce', session_id: 's' },
+          code: 'code'
+        },
+        requested: true
+      })
+    )
+
+    await submitOnboardingCode(onboardingContext(requestGateway))
+    expect($desktopOnboarding.get().flow).toMatchObject({
+      status: 'confirming_model',
+      providerSlug: 'nous',
+      currentModel: 'nous-free-model',
+      keepExistingDefault: false
+    })
+  })
+
+  it('guards confirmOnboardingModel against double clicks and stale completions after close/reopen', async () => {
+    let releaseSave!: () => void
+    let setCalls = 0
+    const { closeManualOnboarding, startManualOnboarding } = await import('./onboarding')
+
+    installApiMock(async ({ path }: { path: string }) => {
+      if (path === '/api/model/set') {
+        setCalls += 1
+        await new Promise<void>(resolve => {
+          releaseSave = resolve
+        })
+        return { gateway_tools: [], model: 'nous/hermes-5', ok: true, provider: 'nous' }
+      }
+      return { ok: true }
+    })
+
+    $desktopOnboarding.set(
+      baseState({
+        manual: true,
+        configured: false,
+        flow: {
+          status: 'confirming_model',
+          providerSlug: 'nous',
+          currentModel: 'nous/hermes-5',
+          label: 'Nous Portal',
+          saving: false
+        }
+      })
+    )
+
+    const onCompleted = vi.fn()
+    const first = confirmOnboardingModel({ requestGateway: vi.fn(), onCompleted })
+    const second = confirmOnboardingModel({ requestGateway: vi.fn(), onCompleted })
+
+    expect(setCalls).toBe(1)
+    expect($desktopOnboarding.get().flow).toMatchObject({ status: 'confirming_model', saving: true })
+
+    // Close mid-save and open a fresh provider flow: stale completion must not reset the new flow.
+    closeManualOnboarding()
+    startManualOnboarding(null)
+    releaseSave()
+    await Promise.all([first, second])
+
+    expect(setCalls).toBe(1)
+    expect(onCompleted).not.toHaveBeenCalled()
+    expect($desktopOnboarding.get().manual).toBe(true)
+  })
   it('Begin on a saved_model card writes nothing: `hermes model` already saved the pair (#161244)', async () => {
     const { recheckExternalSignin } = await import('./onboarding')
     const assigned: unknown[] = []

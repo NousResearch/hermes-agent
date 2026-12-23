@@ -468,17 +468,32 @@ async function fetchSavedModel(profile?: ProfileScope): Promise<ModelDefaults | 
 // opportunistic polish, not a hard requirement for onboarding.
 function preservedDefaultFromOptions(
   options: Awaited<ReturnType<typeof getGlobalModelOptions>>,
-  matchedSlug: string,
+  matched: ModelOptionProvider,
   preserveExistingDefault: boolean
 ): ModelDefaults | null {
   const existingProvider = String(options?.provider ?? '').trim()
   const existingModel = String(options?.model ?? '').trim()
+  const matchedSlug = String(matched.slug)
 
   if (!existingModel) {
     return null
   }
 
   if (existingProvider && existingProvider.toLowerCase() === matchedSlug.toLowerCase()) {
+    // A settled tier restriction marks paid models in `unavailable_models` (leaving at least one
+    // available model) or restricts a free-tier account to its free catalog. While entitlement or
+    // pricing is still pending, inventory marks EVERY model unavailable — ignore that unsettled state.
+    const catalogModels = (matched.models ?? []).map(String)
+    const unavailable = new Set((matched.unavailable_models ?? []).map(String))
+    const settledRestrictions = catalogModels.some(m => !unavailable.has(m))
+
+    if (
+      settledRestrictions &&
+      (unavailable.has(existingModel) || (matched.free_tier === true && !catalogModels.includes(existingModel)))
+    ) {
+      return null
+    }
+
     return { providerSlug: existingProvider, defaultModel: existingModel, keepExistingDefault: true }
   }
 
@@ -541,7 +556,7 @@ async function fetchProviderDefaultModel(
   // untouched instead of swapping in the newly connected provider's recommended default.
   const preserved = preservedDefaultFromOptions(
     options,
-    String(matched.slug),
+    matched,
     Boolean(optionsConfig.preserveExistingDefault)
   )
 
@@ -609,15 +624,14 @@ async function completeWithModelConfirm(
   }
 
   const preferredSlugs = defaultsFrom === SAVED_MODEL ? [] : defaultsFrom
-  const { configured, manual } = $desktopOnboarding.get()
+  const { manual } = $desktopOnboarding.get()
 
   const defaults =
     defaultsFrom === SAVED_MODEL
       ? await fetchSavedModel(ctx.scope)
       : await fetchProviderDefaultModel(preferredSlugs, ctx.scope, {
-          preserveExistingDefault: manual && configured === true
+          preserveExistingDefault: manual
         })
-
   if (generation !== flowGeneration) {
     return
   }
@@ -1933,16 +1947,18 @@ export async function setOnboardingModel(model: string, providerSlug: string, la
 export async function confirmOnboardingModel(ctx: OnboardingContext) {
   const { flow, manual } = $desktopOnboarding.get()
 
-  if (flow.status !== 'confirming_model') {
+  if (flow.status !== 'confirming_model' || flow.saving) {
     return
   }
 
+  const generation = flowGeneration
+
   // A saved model, preserved existing default, or explicit Change pick is already settled on disk.
   if (manual && !flow.savedModel && !flow.keepExistingDefault) {
-    // choreography in the caller isn't gated on this), so a failure here is
-    // reported and swallowed rather than left blocking — same as the rest of
-    // this file's non-blocking gateway calls. The alternative (silently
-    // keeping the previous default) is still safer than the bug this fixes.
+    setFlow({ ...flow, saving: true })
+
+    // Best-effort: report and swallow a write failure rather than leaving the dialog
+    // stuck open; if the user cancels/reopens mid-save, the generation guard stands down.
     try {
       const res = await setMainModelAssignment(
         { provider: flow.providerSlug, model: flow.currentModel },
@@ -1951,10 +1967,22 @@ export async function confirmOnboardingModel(ctx: OnboardingContext) {
         { skipConfirmPrompt: true }
       )
 
+      if (generation !== flowGeneration) {
+        return
+      }
+
       notifyGatewayTools(res.gateway_tools)
     } catch (error) {
+      if (generation !== flowGeneration) {
+        return
+      }
+
       notifyError(error, 'Could not save the selected model.')
     }
+  }
+
+  if (generation !== flowGeneration) {
+    return
   }
 
   // No success toast here: the confirm-model screen already showed "<provider>

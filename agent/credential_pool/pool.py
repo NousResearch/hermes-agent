@@ -374,7 +374,7 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
         like every other caller or a probe can race a concurrent rotation.
         """
         with self._lock:
-            available, _pending = self._available_entries(model=model)
+            available, _pending = self._available_entries(model=model, new_selection=True)
             return bool(available)
 
     def lift_reopened_cooldowns(self, *, model: Optional[str] = None, endpoint_url: Optional[str] = None) -> bool:
@@ -399,7 +399,7 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
         """
         with self._lock:
             endpoint_url = _endpoint_scope(self._entries, endpoint_url)
-            available, _pending = self._available_entries(model=model)
+            available, _pending = self._available_entries(model=model, new_selection=True)
             if _serving(available, endpoint_url):
                 return None
             # Mirror _available_entries: a sole credential's transient throttle cools down in seconds, and the fallback
@@ -571,16 +571,28 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
 
     def _adopt_claude_login(self, entry: PooledCredential, creds: dict[str, Any]) -> Optional[PooledCredential]:
         """Take a complete login, never a mixture of the new bearer and the dead grant."""
-        from agent.anthropic_credentials import usable_claude_code_login
+        from agent.anthropic_credentials import claude_owner_fingerprint, usable_claude_code_login
+        changed_owner = entry.claude_owner != creds.get("_owner")
         if (not creds.get("_owner") or creds.get("accessToken") == entry.access_token
-                or auth_mod.is_source_suppressed("anthropic", "claude_code") or not usable_claude_code_login(creds)):
+                or auth_mod.is_source_suppressed("anthropic", "claude_code")
+                or not usable_claude_code_login(creds, allow_expired_with_refresh=changed_owner)):
             return None
         # On an owner change the caller retires the old id and persists both changes
         # together. Requests for the old id must never follow the new account.
-        changed_owner = entry.claude_owner != creds["_owner"]
+        fp = claude_owner_fingerprint(creds["_owner"])
+        extra = {**entry.extra, "claude_owner_fp": fp} if fp else dict(entry.extra)
+        new_id = entry.id
+        if changed_owner:
+            peer_id = next(
+                (r.get("id") for r in auth_mod.read_credential_pool(self.provider)
+                 if r.get("source") == "claude_code" and r.get("id") and r.get("id") != entry.id
+                 and fp and r.get("claude_owner_fp") == fp),
+                None,
+            )
+            new_id = str(peer_id) if peer_id else uuid.uuid4().hex[:6]
         return self._adopt(
-            entry, persist=not changed_owner, id=uuid.uuid4().hex[:6] if changed_owner else entry.id,
-            claude_owner=creds["_owner"],
+            entry, persist=not changed_owner, id=new_id,
+            claude_owner=creds["_owner"], extra=extra,
             access_token=creds["accessToken"], refresh_token=creds.get("refreshToken") or None,
             expires_at_ms=creds["expiresAt"], model_cooldowns=None, model_cooldown_kinds=None, **_CLEAR_STATUS,
         )
@@ -592,12 +604,16 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
         if self.provider != "anthropic" or entry.source != "claude_code":
             return entry
         try:
-            from agent.anthropic_credentials import read_claude_code_credentials
+            from agent.anthropic_credentials import claude_code_owner_matches, read_claude_code_credentials
             creds = read_claude_code_credentials() if creds is None else creds
             if not creds:
                 return entry
-            if entry.claude_owner != creds.get("_owner"):
+            if not claude_code_owner_matches(
+                entry.claude_owner, entry.access_token or "", entry.refresh_token or "", creds
+            ):
                 return self._adopt_claude_login(entry, creds) if new_selection else None
+            if entry.claude_owner is None and creds.get("_owner") is not None:
+                entry = self._adopt(entry, persist=False, claude_owner=creds["_owner"])
             file_refresh = creds.get("refreshToken", "")
             if entry.last_status == STATUS_DEAD and not file_refresh:
                 return self._adopt_claude_login(entry, creds)
@@ -1038,7 +1054,9 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
             refreshed = refresh_anthropic_oauth_pure(refresh_token, use_json=entry.source.endswith("hermes_pkce"))
         except ClaudeCodeKeychainTooLarge as blocked:
             # No POST took place. Never retry a fresh grant or bench a local size refusal.
+            from agent.anthropic_credentials import record_claude_code_refusal
             if entry.source != "claude_code" or blocked.owner != entry.claude_owner:
+                record_claude_code_refusal()
                 raise _RefreshDone(None) from None
             if renewed := renewed_claude_code_login(blocked, failed_key or entry.access_token):
                 # The owner already committed the renewal. Never pair a bearer-only
@@ -1047,6 +1065,7 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
                                      refresh_token=renewed["refreshToken"] or None,
                                      expires_at_ms=renewed["expiresAt"], **_CLEAR_STATUS)
                 raise _RefreshDone(synced) from None
+            record_claude_code_refusal()
             raise _RefreshDone(None) from None
         updated = replace(
             entry,
@@ -1370,6 +1389,8 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
         same way (#89415): the in-memory cooldown would otherwise outlive it.
         """
         if entry.last_status not in {STATUS_EXHAUSTED, STATUS_DEAD}:
+            if new_selection and self.provider == "anthropic" and entry.source == "claude_code":
+                return self._sync_anthropic_entry_from_credentials_file(entry, new_selection=True) or entry
             return entry
         reset = self._reset_cleared_after(entry)
         if reset is not None:
@@ -1381,6 +1402,13 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
         if self.provider == "nous":
             return self._sync_nous_entry_from_auth_store(entry)
         return self._sync_entry_from_auth_store(entry)
+
+    def _maybe_hydrate_claude_code_row(self, new_selection: bool) -> None:
+        if new_selection and self.provider == "anthropic" and self._store_seen is not None and not any(
+            e.source == "claude_code" for e in self._entries
+        ):
+            disk_rows = auth_mod._entry_ids(auth_mod.read_credential_pool("anthropic"))
+            self._hydrate_replacement_claude_code_row(disk_rows, self._entries)
 
     def _available_entries(
         self, *, clear_expired: bool = False, refresh: bool = False, model: Optional[str] = None,
@@ -1401,6 +1429,7 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
         available: list[PooledCredential] = []
         pending_refresh: list[PooledCredential] = []
         sole_credential = self._is_sole_credential()
+        self._maybe_hydrate_claude_code_row(new_selection)
         for entry in self._entries:
             # Borrowed credentials persist as metadata-only references and are
             # hydrated from their live source on load; never lease an
@@ -1621,7 +1650,7 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
                 self._current_id = credential_id
                 return credential_id, []
 
-            available, pending_refresh = self._available_entries(clear_expired=True, refresh=True)
+            available, pending_refresh = self._available_entries(clear_expired=True, refresh=True, new_selection=True)
             if not available:
                 return None, pending_refresh
 

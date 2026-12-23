@@ -452,7 +452,7 @@ def test_only_new_selection_can_replace_a_dead_claude_login(monkeypatch, claude_
     new.update({"organization": {"accountUuid": "acct-A", "organizationUuid": "team-B"},
                 "expired": {"expiresAt": 1}, "unknown": {"accountUuid": None},
                 "same_bearer": {"accessToken": "A0"}}.get(login, {}))
-    if login == "bearer_only":
+    if login in ("bearer_only", "expired"):
         del new["refreshToken"]
     if login == "spent":
         monkeypatch.setattr(ac, "is_rotation_consumed_uncommitted", lambda token, **kw: token == "R1")

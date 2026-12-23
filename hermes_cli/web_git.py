@@ -114,8 +114,9 @@ def _is_dir(cwd: str) -> bool:
 
 
 def _status_z(cwd: str, *extra: str, run: _GitRunner = _git) -> tuple[int, str]:
-    """(returncode, raw) of ``git status --porcelain=v2 -z``."""
-    code, raw, _ = run(cwd, ["status", "--porcelain=v2", *extra, "-z"])
+    """(returncode, raw) of ``git status --porcelain=v2 -z``. Untracked mode is explicit: a repo's
+    ``status.showUntrackedFiles=no`` would hide new files that Revert all deletes and Commit takes."""
+    code, raw, _ = run(cwd, ["status", "--porcelain=v2", "--untracked-files=normal", *extra, "-z"])
     return code, raw
 
 

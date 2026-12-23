@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 
-import { type BootReport, whileBootAdvances } from './desktop-chat-smoke.ts'
+import { type BootReport, SplashVerdictError, whileBootAdvances } from './desktop-chat-smoke.ts'
 
 const BUDGET = { stallMs: 120_000, maxMs: 300_000 }
 
@@ -55,4 +55,18 @@ test('a boot that stops advancing fails one stall budget later, and no boot outl
 
   const creeping = await launch(Array.from({ length: 90 }, (_, i): [number, string, number] => [i * 10, 'backend.starting', i]), Infinity)
   expect(creeping.seconds).toBeCloseTo(299.1)
+
+  // A forbidden splash found just before the deadline is final, even while the boot advances.
+  let attempts = 0
+  let progress = 0
+
+  const forbidden = whileBootAdvances((timeoutMs): Promise<string> => new Promise((_, reject): void => {
+    attempts += 1
+    setTimeout((): void => { reject(new Error('not interactable', { cause: new SplashVerdictError('splash') })) }, timeoutMs - 900)
+  }), async (): Promise<BootReport> => ({ phase: 'backend.starting', progress: progress++, error: null }), BUDGET)
+    .catch((error: Error): string => error.message)
+
+  await vi.advanceTimersByTimeAsync(400_000)
+  expect(await forbidden).toContain('not interactable')
+  expect(attempts).toBe(1)
 })

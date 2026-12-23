@@ -61,6 +61,7 @@ export function applyHyperlinkHoverHighlight(
  */
 export class LinkHover {
   url: string | undefined = undefined
+  private painted: string | undefined = undefined
   private pointer: { col: number; row: number } | null = null
   private readonly listeners = new Set<() => void>()
 
@@ -71,14 +72,27 @@ export class LinkHover {
     return this.refresh(screen)
   }
 
+  /**
+   * Highlight the hovered link on a finished frame. Returns true when the frame needs full damage:
+   * the highlight moved, so the previous frame's inverted cells must be re-emitted.
+   */
+  paint(screen: Screen, stylePool: StylePool): boolean {
+    this.refresh(screen)
+    const moved = this.url !== this.painted
+    this.painted = this.url
+
+    return applyHyperlinkHoverHighlight(screen, this.url, stylePool) && moved
+  }
+
   /** Re-read the cell under a still pointer: scrolling or streaming may have replaced it. */
-  refresh(screen: Screen): boolean {
+  private refresh(screen: Screen): boolean {
     return this.set(this.pointer ? linkAt(screen, this.pointer.col, this.pointer.row) : undefined)
   }
 
   /** The pointer is no longer ours to track (window blurred, alt screen left). */
   clear(): boolean {
     this.pointer = null
+    this.painted = undefined
 
     return this.set(undefined)
   }

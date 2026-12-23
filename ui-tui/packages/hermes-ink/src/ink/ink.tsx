@@ -25,7 +25,7 @@ import { KeyboardEvent } from './events/keyboard-event.js'
 import { FocusManager } from './focus.js'
 import { emptyFrame, type Frame, type FrameEvent } from './frame.js'
 import { dispatchClick, dispatchHover, dispatchMouse } from './hit-test.js'
-import { applyHyperlinkHoverHighlight, LinkHover } from './hyperlinkHover.js'
+import { LinkHover } from './hyperlinkHover.js'
 import instances from './instances.js'
 import { LogUpdate } from './log-update.js'
 import { nodeCache } from './node-cache.js'
@@ -260,10 +260,6 @@ export default class Ink {
 
   readonly linkHover = new LinkHover()
 
-  // Last value of linkHover.url that we actually painted. Compared in
-  // onRender so we can scope full-screen damage to enter/leave/change
-  // transitions, not every steady-state hover frame.
-  private lastRenderedHoveredHyperlink: string | undefined = undefined
   // Set by <AlternateScreen> via setAltScreenActive(). Controls the
   // renderer's cursor.y clamping (keeps cursor in-viewport to avoid
   // LF-induced scroll when screen.height === terminalRows) and gates
@@ -945,12 +941,7 @@ export default class Ink {
       // ordinary per-cell diff handles the no-op. Folding the steady-state
       // case into hlActive would burn full-screen diffs every frame while
       // the pointer just sits on the link.
-      this.linkHover.refresh(frame.screen)
-      const hoverApplied = applyHyperlinkHoverHighlight(frame.screen, this.linkHover.url, this.stylePool)
-      const hoverTransition = this.linkHover.url !== this.lastRenderedHoveredHyperlink
-      this.lastRenderedHoveredHyperlink = this.linkHover.url
-
-      if (hoverApplied && hoverTransition) {
+      if (this.linkHover.paint(frame.screen, this.stylePool)) {
         hlActive = true
       }
 
@@ -1404,7 +1395,6 @@ export default class Ink {
     // and the last-rendered tracker so the next onRender sees no transition
     // and no overlay.
     this.linkHover.clear()
-    this.lastRenderedHoveredHyperlink = undefined
 
     if (active) {
       this.resetFramesForAltScreen()

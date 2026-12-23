@@ -780,6 +780,24 @@ def pruned_archive_refs(rows: Any) -> set[str]:
     return {ref for ref in archive_refs_in_text(*map(_row_text, rows)) if ref.startswith(PRUNED_SUBDIR + "/")}
 
 
+def _sandbox_archive_paths(home: Any, refs: list[str]) -> list[str]:
+    """Where the sandbox reads each archive. One folder holds them all, so the first translation (backend, container
+    mounts) answers for every plain name; a name that can lead out of the folder is translated on its own."""
+    paths, folder, known = [], None, False
+    for ref in refs:
+        host_path, name = str(home / ref), ref[len(PRUNED_SUBDIR) + 1:]
+        plain = name not in (".", "..") and not os.path.islink(host_path)
+        if plain and known:
+            path = folder and folder + name
+        else:
+            path = _archive_stub_path(host_path)
+            if plain and (path is None or path.endswith("/" + name)):
+                folder, known = path and path[:-len(name)], True
+        if path:
+            paths.append(path)
+    return paths
+
+
 def archive_list_for_summary(named: set[str], kept: list[dict[str, Any]]) -> str:
     """The *named* archives no row of *kept* (the committed transcript, summary included) points at, as a
     deterministic list to append to the committed summary; ``""`` when none. The generated summary may drop
@@ -794,7 +812,7 @@ def archive_list_for_summary(named: set[str], kept: list[dict[str, Any]]) -> str
         prefix = PurePath(hermes_constants.display_hermes_home(home)).as_posix()
         paths = [f"{prefix}/{PurePath(ref).as_posix()}" for ref in sorted(missing)]
     else:
-        paths = [path for ref in sorted(missing) if (path := _archive_stub_path(str(home / ref)))]
+        paths = _sandbox_archive_paths(home, sorted(missing))
     return "\n\n" + ARCHIVE_LIST_HEADING + "".join(f"\n- {path}" for path in paths) if paths else ""
 
 

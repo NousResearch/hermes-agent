@@ -16,6 +16,12 @@ from hermes_constants import (
     get_skills_dir,
     get_subprocess_home,
 )
+# Stale-module bridge: a pre-handoff updater re-imports this file with the old root ``utils``
+# still cached, and ``utils.files`` cannot load from it. See hermes_cli.stale_modules.
+from hermes_cli.stale_modules import drop_stale_root_modules
+
+drop_stale_root_modules()
+
 from utils.files import content_digest
 
 logger = logging.getLogger(__name__)

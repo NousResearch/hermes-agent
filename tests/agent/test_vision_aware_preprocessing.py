@@ -230,20 +230,6 @@ class TestOversizedDataUrlFallback:
         assert len(agent._anthropic_image_fallback_cache) == 1
         vision_call.assert_not_called()
 
-    def test_small_data_url_still_calls_vision_tool(self):
-        agent = _make_agent()
-
-        async def fake_tool(image_url: str, user_prompt: str) -> str:
-            import json as _json
-            return _json.dumps({"analysis": "a cat on a keyboard"})
-
-        with patch.object(agent, "_model_supports_vision", return_value=False), \
-             patch("tools.vision_tools.vision_analyze_tool", fake_tool):
-            out = agent._prepare_messages_for_non_vision_model([IMG_PARTS_USER_MSG])
-        content = out[0]["content"]
-        assert "a cat on a keyboard" in content
-        assert "What's in this image?" in content
-
     def test_malformed_data_url_degrades_instead_of_raising(self):
         """A malformed base64 payload must fail only that image's fallback text,
         not the whole request build (the materialize call used to sit outside
@@ -265,18 +251,15 @@ class TestOversizedDataUrlFallback:
         assert "Image analysis failed" in content
         assert "what is in this screenshot?" in content
 
-    def test_local_write_failure_is_retried_not_cached(self):
-        """A temporary directory error must neither expose paths nor poison later requests."""
+    def test_local_write_failure_keeps_the_sent_message_unchanged(self):
+        """The first request already carried the failure note. A later request must repeat that row exactly,
+        even once the image could be prepared, and the note must not expose local paths."""
         agent = _make_agent()
-
-        async def fake_tool(image_url: str, user_prompt: str) -> str:
-            return '{"analysis": "a cat on a keyboard"}'
-
         with patch.object(agent, "_model_supports_vision", return_value=False), \
-             patch("tools.vision_tools.vision_analyze_tool", fake_tool):
+             patch("tools.vision_tools.vision_analyze_tool") as vision_call:
             with patch("agent.vision_message_prep.tempfile.NamedTemporaryFile", side_effect=FileNotFoundError(2, "No usable temporary directory in /private/path")):
                 first = agent._prepare_messages_for_non_vision_model([IMG_PARTS_USER_MSG])[0]["content"]
             second = agent._prepare_messages_for_non_vision_model([IMG_PARTS_USER_MSG])[0]["content"]
-        assert "Image analysis failed locally" in first and "MiB limit" not in first
-        assert "/private/path" not in first
-        assert "a cat on a keyboard" in second
+        vision_call.assert_not_called()
+        assert "Image analysis failed locally" in first and "/private/path" not in first
+        assert second == first

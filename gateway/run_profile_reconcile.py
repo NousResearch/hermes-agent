@@ -502,9 +502,13 @@ class GatewayProfileReconcileMixin(GatewayPlatformReconcileMixin):
             return f"home owned by another gateway: {exc}"
         if getattr(self, "session_authorities", None) is None:
             return None
+        from gateway.run_mcp_startup import queue_mcp_discovery
+        from hermes_cli.mcp_startup import drop_boot_mcp_discovery
+        queued = queue_mcp_discovery([(name, home)])
         try:
             await serve_profile_runtime(self, name, home)
         except (Exception, ConfigBackendUnavailable) as exc:  # unservable now: parked, retried by rescan
+            drop_boot_mcp_discovery(queued)
             if self.session_authorities.for_home(home) is not None:
                 # Retirement of the failed attempt missed its deadline: its writer may still use
                 # this home, so the reservation and authority stay; the profile is parked (no

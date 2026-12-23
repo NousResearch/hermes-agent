@@ -10,12 +10,13 @@ from agent.agent_init import _load_tools
 from agent.secret_scope import is_multiplex_active, set_multiplex_active
 from gateway import run as gateway_run
 from gateway.run_bootstrap import _start_gateway_run_runner
-from hermes_constants import get_hermes_home
+from gateway.session_execution import wait_for_mcp_servers
+from hermes_cli import mcp_startup
+from hermes_constants import get_hermes_home, hermes_home_key
 
 
 class _Runner:
     should_exit_cleanly, _running = False, True
-    _retain_background_task = gateway_run.GatewayRunner._retain_background_task
 
     def __init__(self, homes):
         self.config = SimpleNamespace(multiplex_profiles=True, _runtime_profile_homes=homes)
@@ -95,3 +96,49 @@ async def test_profiles_discover_side_by_side_in_their_own_scope(profile_homes, 
     await gateway_run._discover_gateway_mcp_tools(_Runner(profile_homes).config)
     assert peak == 4
     assert sorted(seen) == [home for _name, home in profile_homes]
+
+
+@pytest.mark.asyncio
+async def test_a_stop_ends_the_wait_of_that_turn_alone(profile_homes, monkeypatch):
+    """No agent exists to interrupt yet; the profile's discovery goes on for its other turns."""
+    release, waiting = threading.Event(), threading.Event()
+    monkeypatch.setattr("tools.mcp.manager.discover_mcp_tools", lambda: release.wait(30))
+    monkeypatch.setattr("tools.mcp.manager.get_mcp_status", list)
+    authority = SimpleNamespace(pending_stops={})
+    context = SimpleNamespace(_run_still_current=lambda: True, _status_callback_sync=lambda *_: waiting.set())
+    turn = SimpleNamespace(_ctx=context, _approval_owner=(authority, "s1", 7))
+
+    def wait():
+        with gateway_run._profile_runtime_scope(profile_homes[0][1]):
+            return wait_for_mcp_servers(turn)
+
+    discovery = asyncio.create_task(gateway_run._discover_gateway_mcp_tools(_Runner(profile_homes[:1]).config))
+    try:
+        waiter = asyncio.create_task(asyncio.to_thread(wait))
+        assert await asyncio.to_thread(waiting.wait, 10)
+        authority.pending_stops["s1"] = 7
+        assert await asyncio.wait_for(waiter, timeout=10) is False
+        assert not discovery.done()
+    finally:
+        release.set()
+        await discovery
+
+
+@pytest.mark.asyncio
+async def test_a_hot_added_profile_owes_its_discovery_before_it_can_run_a_turn(profile_homes, monkeypatch):
+    name, home = profile_homes[0]
+    owed = []
+
+    async def reserve(*_args):
+        return None
+
+    async def serve(*_args):
+        owed.append(hermes_home_key(home) in mcp_startup._boot_discoveries)
+        raise OSError("the store cannot be opened")
+
+    monkeypatch.setattr("gateway.run_runtime.reserve_profile_home_in_worker", reserve)
+    monkeypatch.setattr("gateway.run_runtime.serve_profile_runtime", serve)
+    monkeypatch.setattr("gateway.run_runtime.release_profile_home", lambda *_: None)
+    runner = SimpleNamespace(session_authorities=SimpleNamespace(for_home=lambda _home: None))
+    assert "store" in await gateway_run.GatewayRunner._serve_profile_runtime(runner, name, home)
+    assert owed == [True] and hermes_home_key(home) not in mcp_startup._boot_discoveries

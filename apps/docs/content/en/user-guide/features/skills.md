@@ -930,6 +930,44 @@ Important behavior:
 - `--force` does **not** override a `dangerous` scan verdict.
 - Official optional skills (`official/...`) are treated as built-in trust and do not show the third-party warning panel.
 
+### Revoked skills
+
+Hermes keeps a reviewed list of skills it refuses to install, update or load, for example after a
+malware campaign. An entry matches the GitHub repository a skill came from, whichever registry led to it,
+or the exact content of the skill. It never matches on the name alone, so an unrelated skill with the same
+name still works.
+
+- **Installing or updating** a listed skill fails with the reason. `--force` and `--yes` do not override it.
+- **A listed skill you already have** is disabled, not deleted. The agent cannot load it, even if you edited
+  its files. New sessions show a notice with the reason and what to do, and so do `hermes skills list`, `check`,
+  `update` and `audit` and the Skills page.
+- **An open conversation** keeps its prompt. Loading the skill is refused from then on.
+
+Remove a revoked skill with:
+
+```bash
+hermes skills uninstall <name>
+```
+
+The list ships with Hermes and is also published online, so a new entry reaches you without an update.
+Installs and update checks fetch it first. Once you have used `hermes skills`, new sessions and skill loads also
+refresh it in the background when the saved copy is over an hour old; they never wait for it. Offline, the shipped list
+and the last saved copy (`~/.hermes/cache/revoked-skills.json`) both apply. After a failed fetch Hermes waits a minute
+before it tries again, and an install in that minute uses the saved list.
+
+Skills you wrote and skills bundled with Hermes have no recorded source, so a repository entry never matches
+them. A skill you copied in by hand is refused only when its files are identical to a listed hash. It stays
+in the skill listing until you delete it.
+A ClawHub skill has no GitHub repository on record, so only its content hash can match.
+
+:::warning[A revoked skill may already have run]
+The notice warns you; it does not clean anything up, and removing the skill does not undo what it did. If a revoked
+skill ever ran, treat the computer as compromised: from a clean device, change your passwords and replace your API keys.
+
+Seeing no notice does not prove a computer is clean. Malware that already ran could have deleted Hermes's install
+records, which the notice depends on.
+:::
+
 ### Trust levels
 
 | Level | Source | Policy |

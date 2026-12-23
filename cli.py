@@ -268,42 +268,39 @@ def format_duration_compact(*args, **kwargs):
     return f"{days:.1f}d"
 
 
-# model id -> shortest configured alias (process-lifetime cache; config is read once).
-_REVERSE_ALIAS_CACHE: dict[str, str] | None = None
+# Model ID -> provider -> shortest configured alias. An empty provider is unscoped.
+_REVERSE_ALIAS_CACHE: dict[str, dict[str, str]] | None = None
 
 
-def _reverse_alias_for_display(model_name: str) -> str:
-    """Shortest alias for ``model_name`` from ``model_aliases:`` or ``model.aliases:``, else ``model_name``."""
+def _alias_provider(provider: str | None) -> str:
+    from hermes_cli.models import normalize_provider
+
+    name = str(provider or "").strip().lower()
+    return "" if name in ("", "auto") else normalize_provider(name).removeprefix("custom:")
+
+
+def _reverse_alias_for_display(model_name: str, provider: str | None = None) -> str:
+    """Prefer an alias on the active route, falling back to model alone before routing."""
     global _REVERSE_ALIAS_CACHE
-    if not model_name:
-        return model_name
     if _REVERSE_ALIAS_CACHE is None:
-        rmap: dict[str, str] = {}
+        from hermes_cli.model_switch import _load_direct_aliases
 
-        def _put(m: str, alias: str) -> None:
-            if m and (m not in rmap or len(alias) < len(rmap[m])):
-                rmap[m] = alias
+        # Let /model resolve both config forms, including provider defaults and shadowed names.
+        by_model: dict[str, dict[str, str]] = {}
+        for alias, route in _load_direct_aliases(preserve_case=True).items():
+            names = by_model.setdefault(str(route.model).strip(), {})
+            key = _alias_provider(route.provider)
+            if key not in names or len(alias) < len(names[key]):
+                names[key] = alias
+        _REVERSE_ALIAS_CACHE = by_model
 
-        try:
-            from hermes_cli.config import load_config
-            cfg = load_config() or {}
-            ma = cfg.get("model_aliases")
-            if isinstance(ma, dict):
-                for alias, entry in ma.items():
-                    if isinstance(entry, dict):
-                        _put(str(entry.get("model", "") or "").strip(), alias)
-            mdl = cfg.get("model", {}) or {}
-            if isinstance(mdl, dict):
-                simple = mdl.get("aliases")
-                if isinstance(simple, dict):
-                    for alias, val in simple.items():
-                        if isinstance(val, str) and val.strip():
-                            v = val.strip()
-                            _put(v.split("/", 1)[1] if "/" in v else v, alias)
-        except Exception:
-            pass
-        _REVERSE_ALIAS_CACHE = rmap
-    return _REVERSE_ALIAS_CACHE.get(model_name, model_name)
+    names = _REVERSE_ALIAS_CACHE.get(model_name)
+    if not names:
+        return model_name
+    key = _alias_provider(provider)
+    if not key:
+        return min(names.values(), key=len)
+    return names.get(key, names.get("", model_name))
 
 
 def format_token_count_compact(*args, **kwargs):

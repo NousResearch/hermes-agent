@@ -1,6 +1,7 @@
-"""Payloads for Slack replies that outgrow an editable text field."""
+"""Payloads for Slack replies that outgrow one top-level text field."""
 from __future__ import annotations
 
+import logging
 import re
 from typing import Any
 
@@ -9,11 +10,14 @@ try:
 except ImportError:  # Flat plugin-directory import
     from block_kit import MAX_BLOCKS, MAX_SECTION_TEXT
 
-# chat.update limits the top-level text field even when blocks accompany it.
+logger = logging.getLogger(__name__)
+
+# Long top-level text can be rejected on edit or split into multiple posts on send.
 # chat.*Stream applies its separate limit to the entire stream, including stopStream.
-EDIT_TEXT_LIMIT = 4000
+TEXT_LIMIT = 4000
 STREAM_MARKDOWN_LIMIT = 12000
-LAYOUT_ERRORS = frozenset({"invalid_blocks", "msg_too_long", "msg_blocks_too_long", "too_many_blocks"})
+LAYOUT_ERRORS = frozenset({
+    "invalid_blocks", "invalid_blocks_format", "msg_too_long", "msg_blocks_too_long", "too_many_blocks"})
 
 # Keep Slack links, mentions, HTML escapes and inline code intact across section boundaries.
 _ATOM = re.compile(
@@ -87,10 +91,17 @@ async def post_chunks(adapter, chat_id, team_id, content, formatted, thread_ts, 
     """Post through the usual chunker. Collect receipts as each part lands, before cleanup."""
     chunks = adapter.truncate_message(formatted, adapter.MAX_MESSAGE_LENGTH)
     broadcast = adapter.config.extra.get("reply_broadcast", False)
-    blocks = adapter._maybe_blocks(content) if len(chunks) == 1 else None
+    rich = adapter._maybe_blocks(content) if len(chunks) == 1 else None
     last_result = None
     for i, chunk in enumerate(chunks):
-        kwargs = {"channel": chat_id, "text": chunk, "mrkdwn": True, **unfurls}
+        # Slack can split even a sub-40k post into ~4k messages based on
+        # top-level text. Pack each already formatted part into one block
+        # payload and keep the original string off the wire unless needed.
+        long_part = len(chunk) > TEXT_LIMIT
+        blocks = rich or (mrkdwn_sections(chunk) if long_part else None)
+        kwargs = {"channel": chat_id, "mrkdwn": True, **unfurls}
+        if not long_part or not blocks:
+            kwargs["text"] = chunk
         if blocks:
             kwargs["blocks"] = blocks
         if thread_ts:
@@ -98,6 +109,11 @@ async def post_chunks(adapter, chat_id, team_id, content, formatted, thread_ts, 
             if broadcast and i == 0:
                 kwargs["reply_broadcast"] = True
         last_result = await adapter._call_with_block_fallback(
-            lambda: adapter._get_client(chat_id, team_id=team_id), "chat_postMessage", kwargs, "send")
-        sent_ids.extend(confirmed_ids(last_result))
+            lambda: adapter._get_client(chat_id, team_id=team_id), "chat_postMessage", kwargs, "send",
+            fallback_text=chunk)
+        ids = confirmed_ids(last_result)
+        sent_ids.extend(ids)
+        if len(ids) > 1:
+            logger.info("[Slack] Server split part %d/%d (%d characters) into %d messages",
+                        i + 1, len(chunks), len(chunk), len(ids))
     return last_result

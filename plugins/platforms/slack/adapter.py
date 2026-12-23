@@ -2177,23 +2177,39 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
         return None
 
     async def _call_with_block_fallback(
-        self, client_fn: Callable[[], Any], method: str, kwargs: dict[str, Any], verb: str) -> Any:
-        """``client_fn().<method>(**kwargs)``; on a Block Kit rejection retry once without
-        ``blocks`` (an edit sends ``blocks=[]`` so the message drops its stale layout). The client
-        is re-resolved for the retry."""
-        try:
+        self, client_fn: Callable[[], Any], method: str, kwargs: dict[str, Any], verb: str,
+        *, fallback_text: Optional[str] = None) -> Any:
+        """Retry a rejected layout once with the complete text, re-resolving the client.
+
+        Long posts keep the fallback text out of the first request to avoid a
+        server-side split. Long edits leave replacement to the stream consumer.
+        """
+        text = fallback_text or kwargs.get("text")
+        if not (kwargs.get("blocks") and text):
             return await getattr(client_fn(), method)(**kwargs)
+        rejections = slack_streaming.LAYOUT_ERRORS
+        if "text" not in kwargs:
+            rejections = rejections | {"no_text"}
+        try:
+            result = await getattr(client_fn(), method)(**kwargs)
         except Exception as e:
-            if kwargs.get("blocks") and kwargs.get("text") and self._is_block_payload_rejection(e):
-                retry_kwargs = dict(kwargs)
-                if verb == "edit":
-                    retry_kwargs["blocks"] = []
-                else:
-                    retry_kwargs.pop("blocks", None)
-                logger.info(
-                    "[Slack] Block Kit payload rejected; retrying %s without blocks: %s", verb, e)
-                return await getattr(client_fn(), method)(**retry_kwargs)
-            raise
+            # A post may have landed. Never infer rejection from an exception's prose.
+            if verb == "send":
+                if not any(_slack_error_is(e, code) for code in rejections):
+                    raise
+            elif not self._is_block_payload_rejection(e):
+                raise
+        else:
+            payload = _slack_response_payload(result)
+            if payload.get("ok") is not False or payload.get("error") not in rejections:
+                return result
+        retry_kwargs = {**kwargs, "text": text}
+        if verb == "edit":
+            retry_kwargs["blocks"] = []  # clear the old layout
+        else:
+            retry_kwargs.pop("blocks")
+        logger.info("[Slack] Block Kit payload rejected, retrying %s without blocks", verb)
+        return await getattr(client_fn(), method)(**retry_kwargs)
 
     async def send(
         self, chat_id: str, content: str, reply_to: Optional[str] = None,
@@ -2221,9 +2237,9 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
             thread_ts = self._resolve_thread_ts(reply_to, metadata)
             # A large first frame is still a preview. Avoid opening multiple editable
             # messages even when the very first batch already exceeds the post limit.
-            preview = bool((metadata or {}).get("expect_edits")) and len(formatted) > slack_streaming.EDIT_TEXT_LIMIT
+            preview = bool((metadata or {}).get("expect_edits")) and len(formatted) > slack_streaming.TEXT_LIMIT
             if preview:
-                formatted = formatted[:slack_streaming.EDIT_TEXT_LIMIT]
+                formatted = formatted[:slack_streaming.TEXT_LIMIT]
                 content = ""
             last_result = await slack_streaming.post_chunks(
                 self, chat_id, team_id, content, formatted, thread_ts,
@@ -2251,7 +2267,7 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
         if stream_result and stream_result.message_id and stream_result.message_id not in sent_ids:
             await self.delete_message(chat_id, stream_result.message_id, metadata=metadata)
         return SendResult(success=True, message_id=sent_ids[-1],
-                          continuation_message_ids=tuple(sent_ids[1:]),
+                          continuation_message_ids=tuple(sent_ids[:-1]),
                           raw_response=slack_streaming.receipt(last_result, sent_ids, preview))
 
     @staticmethod
@@ -2368,7 +2384,7 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
             formatted = self.format_message(content)
             blocks = self._maybe_blocks(content) if finalize else None
             update_kwargs: dict[str, Any] = {"channel": chat_id, "ts": message_id}
-            if len(formatted) <= slack_streaming.EDIT_TEXT_LIMIT:
+            if len(formatted) <= slack_streaming.TEXT_LIMIT:
                 update_kwargs["text"] = formatted
             else:
                 # Omit top-level text entirely: a long fallback is itself rejected,
@@ -3086,8 +3102,8 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
 
     def _maybe_blocks(self, content: str) -> Optional[list]:
         """Block Kit for ``content``: ``markdown_blocks`` (native block, "platform AI" apps only,
-        12k cap) over ``rich_blocks`` (local renderer). ``None`` when disabled or declined — a
-        ``text`` fallback always accompanies blocks, so ``None`` is safe at any point.
+        12k cap) over ``rich_blocks`` (local renderer). When both decline, the caller
+        chooses between short text and sections of the already formatted reply.
 
         1. ``markdown_blocks`` — Slack's native ``markdown`` block renders the *raw* standard markdown
         (tables, headers, code fences with syntax highlighting) with Slack doing the translation (#8552). 2.

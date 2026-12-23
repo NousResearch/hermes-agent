@@ -255,6 +255,35 @@ describe('MarkdownTextContent streaming render path', () => {
     expect(blockParses.count).toBe(0)
   })
 
+  it('binds tuple plugins without JSON-serializing the sanitize schema on subsequent stream flushes', async () => {
+    const base =
+      'Intro\n\n<script>alert(1)</script>\n\n[bad](javascript:alert(1))\n\n$x^2$\n\n| A | B |\n|---|---|\n| 1 | 2 |\n\n'
+    const { container, rerender } = render(<MarkdownTextContent isRunning text={`${base}token0`} />)
+    await settled(container, 'token0')
+    await pause()
+
+    expect(container.querySelector('script')).toBeNull()
+    expect(container.querySelector('a')?.getAttribute('href') ?? '').not.toContain('javascript:')
+    expect(container.querySelector('table')).not.toBeNull()
+    expect(container.querySelector('.katex')).not.toBeNull()
+
+    const stringifySpy = vi.spyOn(JSON, 'stringify')
+    try {
+      for (let i = 1; i <= 5; i += 1) {
+        rerender(<MarkdownTextContent isRunning text={`${base}token0${' word'.repeat(i)}`} />)
+        await pause(10)
+      }
+      await settled(container, 'word')
+
+      const schemaCalls = stringifySpy.mock.calls.filter(
+        ([value]) => value !== null && typeof value === 'object' && 'tagNames' in (value as Record<string, unknown>)
+      )
+      expect(schemaCalls).toHaveLength(0)
+    } finally {
+      stringifySpy.mockRestore()
+    }
+  })
+
   it('ends a stream without re-parsing settled blocks, and highlights the code that streamed plain', async () => {
     // The reply ends inside its last block — a code fence — so the tail is the
     // block that streamed as plain code and must highlight at stream end.

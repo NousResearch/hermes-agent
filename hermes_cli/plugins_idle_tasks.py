@@ -244,7 +244,14 @@ def _execute(spec: IdleTaskSpec, run: IdleTaskRun, path: Path, lock: Path, now: 
     try:
         result = spec.fn(run)
         if isinstance(result, str) and result.strip():
-            summary = result.strip()[:_SUMMARY_MAX_CHARS]
+            from utils.spill_envelope import spill_and_preview
+
+            summary = spill_and_preview(
+                result.strip(),
+                label=f"idle-task-{spec.plugin_id}-{spec.name}",
+                max_chars=_SUMMARY_MAX_CHARS,
+                spill_dir=path.parent / "spillover",
+            ).text
     except Exception as exc:
         # Boundary: a plugin's job never breaks the host.
         status, error = "error", f"{type(exc).__name__}: {exc}"[:500]

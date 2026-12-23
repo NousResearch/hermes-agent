@@ -634,25 +634,60 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
 
     @classmethod
     def _mcp_envelope(cls, raw: Any) -> dict[str, Any]:
-        """Normalize an MCP handler result string into a stable envelope."""
+        """Normalize an MCP handler result string into a stable envelope.
+
+        Parses the complete JSON before bounding so oversized JSON payloads keep their
+        ``ok``/``error``/``result``/``structuredContent`` shape instead of corrupting into an
+        unparseable prefix, and spills the full payload to disk with a recovery path.
+        """
         if not isinstance(raw, str):
             raw = "" if raw is None else str(raw)
-        truncated = len(raw) > cls._MCP_RESULT_CHAR_CAP
-        if truncated:
-            raw = raw[: cls._MCP_RESULT_CHAR_CAP] + "… [truncated]"
         try:
             parsed: Any = _facade().json.loads(raw)
         except (ValueError, TypeError):
             parsed = None
+
+        truncated = len(raw) > cls._MCP_RESULT_CHAR_CAP
+        spill_path: Optional[str] = None
+        if truncated:
+            from hermes_constants import get_hermes_home
+            from utils.spill_envelope import spill_and_preview
+
+            outcome = spill_and_preview(
+                raw,
+                label="plugin-mcp",
+                max_chars=cls._MCP_RESULT_CHAR_CAP,
+                spill_dir=get_hermes_home() / "cache" / "spillover",
+                ext=".json" if parsed is not None else ".txt",
+            )
+            spill_path = outcome.spill_path
+            bounded_raw = outcome.text
+        else:
+            bounded_raw = raw
+
         if isinstance(parsed, dict) and "error" in parsed:
-            envelope: dict[str, Any] = {"ok": False, "error": parsed["error"]}
+            err_val = parsed["error"]
+            if truncated:
+                err_size = len(err_val) if isinstance(err_val, str) else len(_facade().json.dumps(err_val))
+                if err_size > cls._MCP_RESULT_CHAR_CAP:
+                    err_val = bounded_raw
+            envelope: dict[str, Any] = {"ok": False, "error": err_val}
         elif isinstance(parsed, dict) and "result" in parsed:
-            envelope = {"ok": True, "result": parsed["result"]}
-            if "structuredContent" in parsed:
+            res_val = parsed["result"]
+            if truncated:
+                res_val = bounded_raw
+            envelope = {"ok": True, "result": res_val}
+            if "structuredContent" in parsed and not truncated:
                 envelope["structuredContent"] = parsed["structuredContent"]
         else:
-            envelope = {"ok": True, "result": parsed if parsed is not None else raw}
-        return {**envelope, "truncated": True} if truncated else envelope
+            envelope = {"ok": True, "result": bounded_raw if truncated else (parsed if parsed is not None else raw)}
+
+        if truncated:
+            envelope["truncated"] = True
+            envelope["original_chars"] = len(raw)
+            if spill_path:
+                envelope["spill_path"] = spill_path
+        return envelope
 
     @staticmethod
     def _mcp_allowlist(plugin_id: str) -> list[str]:

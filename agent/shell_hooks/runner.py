@@ -82,7 +82,19 @@ def _evaluate_result(
         parsed = _parse_response(spec.event, r["stdout"])
         if isinstance(parsed, dict) and parsed.get("action") == "block":
             return parsed
-        message = stderr[:_STDERR_MESSAGE_LIMIT] or _DEFAULT_BLOCK_MESSAGE
+        if stderr and len(stderr) > _STDERR_MESSAGE_LIMIT:
+            from hermes_constants import get_hermes_home
+            from utils.spill_envelope import spill_and_preview
+
+            message = spill_and_preview(
+                stderr,
+                label="hook-block-stderr",
+                max_chars=_STDERR_MESSAGE_LIMIT,
+                spill_dir=get_hermes_home() / "cache" / "spillover",
+                head_ratio=0.70,
+            ).text
+        else:
+            message = stderr or _DEFAULT_BLOCK_MESSAGE
         logger.info("shell hook exited %d — blocking (event=%s command=%s): %s", BLOCK_EXIT_CODE, spec.event, spec.command, message)
         return {"action": "block", "message": message}
     # Other non-zero exits: still parse stdout so exit-code failures can carry a block directive.

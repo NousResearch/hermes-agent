@@ -26,6 +26,9 @@ from datetime import datetime, timezone, UTC
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+from hermes_constants import get_hermes_home
+from utils.spill_envelope import spill_and_preview
+
 # _resolve_request_profile result for a /p/<profile>/ prefix this gateway does not serve (-> 404);
 # distinct from None (no prefix / multiplexing off -> default profile).
 _PROFILE_REJECTED = object()
@@ -351,7 +354,9 @@ def _auto_truncate_response_history(
 
 
 def _cap_text(text: str) -> str:
-    return text[:MAX_NORMALIZED_TEXT_LENGTH] if len(text) > MAX_NORMALIZED_TEXT_LENGTH else text
+    if len(text) <= MAX_NORMALIZED_TEXT_LENGTH:
+        return text
+    return spill_and_preview(text, label="api-input", max_chars=MAX_NORMALIZED_TEXT_LENGTH, spill_dir=get_hermes_home() / "cache" / "spillover").text
 
 
 def _cap_list(items: list) -> list:
@@ -1643,7 +1648,6 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
     def _current_response_store(self) -> ResponseStore:
         """Responses state of the routed profile's home. Conversation names are client-chosen, so one
         shared store let any profile's key read, chain onto and overwrite another's (#84253)."""
-        from hermes_constants import get_hermes_home
         home = get_hermes_home()
         if str(home) == self._response_store_home:
             return self._response_store
@@ -1685,13 +1689,11 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
         reserving authority's storage interface handle under a runtime, else the explicit override or the cached handle.
         Sync, for ``_create_agent``; handlers use ``_ensure_store_async``."""
         if self.gateway_runner is not None:
-            from hermes_constants import get_hermes_home
             from gateway.platforms.api_server_store import selected_session_db
             return selected_session_db(self, get_hermes_home())
         if self._session_db is not None:
             return self._session_db
         try:
-            from hermes_constants import get_hermes_home
             return self._open_and_cache_session_db(get_hermes_home())
         except Exception as e:
             logger.debug("Session store unavailable for API server: %s", e, exc_info=True)
@@ -1701,13 +1703,11 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
         """Async variant: the profile home is captured on the loop thread (its scope is invisible
         inside ``to_thread``), only the blocking open runs in the worker, single-flight locked."""
         if self.gateway_runner is not None:
-            from hermes_constants import get_hermes_home
             from gateway.platforms.api_server_store import selected_session_db
             return selected_session_db(self, get_hermes_home())
         if self._session_db is not None:
             return self._session_db
         try:
-            from hermes_constants import get_hermes_home
             home = get_hermes_home()
             key = str(home)
             with self._session_db_cache_lock:

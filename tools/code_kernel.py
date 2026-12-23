@@ -39,9 +39,11 @@ from typing import Any, Callable, Dict, List, Optional, Tuple, TypedDict
 
 from agent import deadline as agent_deadline
 from agent.delegation_context import current_delegation_id, is_delegated_child_context
+from hermes_constants import get_hermes_home
 from tools.code_execution_rpc import RpcLog, dispatch_sandbox_call
 from tools.context import prompt_callback_accessors
 from tools.terminal_tool_result import _cwd_fallback_note
+from utils.spill_envelope import spill_and_preview
 
 logger = logging.getLogger(__name__)
 
@@ -406,22 +408,34 @@ class CellAuthority:
                     pass
 
 
+_STDERR_SPILL_CAPTURE_BYTES = 5 * 1024 * 1024
+
+
 class _BoundedBuffer:
     """Byte chunks capped at a total size; ``drain`` returns text and resets."""
 
     def __init__(self):
         self.chunks: list[bytes] = []
         self.total = 0
+        self.dropped = 0
 
     def append(self, data: bytes, cap: int) -> None:
-        keep = data[: max(0, cap - self.total)]
+        allow = max(0, cap - self.total)
+        keep = data[:allow]
         if keep:
             self.chunks.append(keep)
             self.total += len(keep)
+        if len(data) > allow:
+            self.dropped += len(data) - allow
+
+    def drain_with_dropped(self) -> tuple[str, int]:
+        chunks, dropped = self.chunks, self.dropped
+        self.chunks, self.total, self.dropped = [], 0, 0
+        return b"".join(chunks).decode("utf-8", errors="replace"), dropped
 
     def drain(self) -> str:
-        chunks, self.chunks, self.total = self.chunks, [], 0
-        return b"".join(chunks).decode("utf-8", errors="replace")
+        text, _ = self.drain_with_dropped()
+        return text
 
 
 def _kill_process_group(proc) -> None:
@@ -757,11 +771,10 @@ def _stdout_reader(kernel: SessionKernel) -> None:
 
 
 def _stderr_reader(kernel: SessionKernel) -> None:
-    from tools.code_execution_tool import MAX_STDERR_BYTES
     assert kernel.proc is not None and kernel.proc.stderr is not None
     read1 = getattr(kernel.proc.stderr, "read1", kernel.proc.stderr.read)
     while chunk := read1(4096):
-        kernel.stderr.append(chunk, MAX_STDERR_BYTES)
+        kernel.stderr.append(chunk, _STDERR_SPILL_CAPTURE_BYTES)
 
 
 def _bind_rpc_socket(kernel: SessionKernel) -> str:
@@ -1069,7 +1082,7 @@ def _cell_result(kernel: SessionKernel, key: tuple, status: str, payload: dict[s
                  state_reset: bool, exec_start: float, lost_why: str = "") -> dict[str, Any]:
     """Assemble the tool result for one settled cell (disposing the kernel where the contract says so)."""
     from tools.code_execution_tool import (
-        _sandbox_failure_hint, _sanitize_output_text, _truncate_stdout_text,
+        MAX_STDERR_BYTES, _sandbox_failure_hint, _sanitize_output_text, _truncate_stdout_text,
     )
     def clean(text: str) -> str:
         return _sanitize_output_text(text)
@@ -1078,9 +1091,22 @@ def _cell_result(kernel: SessionKernel, key: tuple, status: str, payload: dict[s
         _REGISTRY.discard(key, kernel)
     duration = round(time.monotonic() - exec_start, 2)
     kernel.execution_count = int(payload.get("execution_count", kernel.execution_count + 1))
-    stderr_raw = kernel.stderr.drain()
+    stderr_raw, stderr_dropped = kernel.stderr.drain_with_dropped()
     stdout_text, stdout_metadata = _truncate_stdout_text(clean(str(payload.get("stdout", "")) + kernel.raw.drain()))
     cell_stderr = clean(str(payload.get("stderr", "")) + stderr_raw)
+    stderr_spill_path: Optional[str] = None
+    if len(cell_stderr) > MAX_STDERR_BYTES:
+        stderr_outcome = spill_and_preview(
+            cell_stderr,
+            label="execute-code-stderr",
+            max_chars=MAX_STDERR_BYTES,
+            spill_dir=get_hermes_home() / "cache" / "spillover",
+            head_ratio=0.35,
+        )
+        cell_stderr = stderr_outcome.text
+        stderr_spill_path = stderr_outcome.spill_path
+    if stderr_dropped:
+        cell_stderr += f"\n[stderr capture cap reached: {stderr_dropped:,} additional bytes dropped beyond 5 MiB]"
     cell_status = payload.get("status", "")
     result: dict[str, Any] = {
         "status": status, "output": stdout_text, "exit_code": 0,
@@ -1088,6 +1114,8 @@ def _cell_result(kernel: SessionKernel, key: tuple, status: str, payload: dict[s
         "kernel": {"mode": "session", "reused": reused,
                    "execution_count": kernel.execution_count, "state_reset": state_reset},
     }
+    if stderr_spill_path:
+        result["stderr_spill_path"] = stderr_spill_path
     if lost_why:
         result["kernel"].update(state_lost=True, note=lost_state_note(lost_why))
     result.update(stdout_metadata)

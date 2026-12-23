@@ -296,9 +296,20 @@ def _log_quiet_end(spec: Any, result: dict[str, Any]) -> None:
 
 
 def wake_output(result: dict[str, Any]) -> str:
-    """What the woken session reads: stderr, else stdout, capped to its newest characters."""
+    """What the woken session reads: stderr, else stdout, bounded with spill & continuation notice."""
     text = (result.get("stderr") or "").strip() or (result.get("stdout") or "").strip()
-    return text[-WAKE_OUTPUT_LIMIT:]
+    if len(text) <= WAKE_OUTPUT_LIMIT:
+        return text
+    from hermes_constants import get_hermes_home
+    from utils.spill_envelope import spill_and_preview
+
+    return spill_and_preview(
+        text,
+        label="hook-rewake",
+        max_chars=WAKE_OUTPUT_LIMIT,
+        spill_dir=get_hermes_home() / "cache" / "spillover",
+        head_ratio=0.35,
+    ).text
 
 
 def _attach(run: _Run, proc: subprocess.Popen) -> None:

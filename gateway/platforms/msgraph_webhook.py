@@ -81,8 +81,9 @@ def _prefix_match(resource: str, prefix: str) -> bool:
     return resource == prefix or resource.startswith(f"{prefix}/")
 
 
-def _render_template(template: str, payload: dict[str, Any]) -> str:
+def _render_template(template: str, payload: dict[str, Any], *, spill_dir: Optional[Path] = None) -> str:
     """Substitute ``{dotted.key}`` placeholders from *payload*; unknown keys stay literal."""
+    from utils.spill_envelope import spill_json_value
 
     def _resolve(match: re.Match[str]) -> str:
         key = match.group(1)
@@ -92,7 +93,14 @@ def _render_template(template: str, payload: dict[str, Any]) -> str:
                 return f"{{{key}}}"
             value = value.get(part, f"{{{key}}}")
         if isinstance(value, (dict, list)):
-            return json.dumps(value, sort_keys=True)[:2000]
+            return spill_json_value(
+                value,
+                label=f"msgraph-{key}",
+                max_chars=2000,
+                spill_dir=spill_dir,
+                indent=None,
+                sort_keys=True,
+            ).text
         return str(value)
 
     return _TEMPLATE_KEY_RE.sub(_resolve, template)
@@ -307,14 +315,26 @@ class MSGraphWebhookAdapter(BasePlatformAdapter):
             raw_message=notification, message_id=message_id, internal=True)
 
     def _render_prompt(self, notification: dict[str, Any]) -> str:
+        from hermes_constants import get_hermes_home
+        from utils.spill_envelope import spill_json_value
+
+        spill_dir = (self._profile_home or get_hermes_home()) / "cache" / "spillover"
         template = self.config.extra.get("prompt", "")
         if template:
             return _render_template(template, {
                 "notification": notification, "resource": notification.get("resource", ""),
                 "change_type": notification.get("changeType", ""),
-                "subscription_id": notification.get("subscriptionId", "")})
-        rendered = json.dumps(notification, indent=2, sort_keys=True)[:4000]
-        return f"Microsoft Graph change notification:\n\n```json\n{rendered}\n```"
+                "subscription_id": notification.get("subscriptionId", "")},
+                spill_dir=spill_dir)
+        outcome = spill_json_value(
+            notification,
+            label="msgraph-notification",
+            max_chars=4000,
+            spill_dir=spill_dir,
+            indent=2,
+            sort_keys=True,
+        )
+        return f"Microsoft Graph change notification:\n\n```json\n{outcome.text}\n```"
 
     async def _schedule_notification(self, notification: dict[str, Any], event: MessageEvent) -> None:
         scheduler = self._notification_scheduler

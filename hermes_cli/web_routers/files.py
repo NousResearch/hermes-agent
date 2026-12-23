@@ -374,14 +374,7 @@ def _fs_read_bytes(target: Path, limit: Optional[int] = None) -> bytes:
 
 
 def _fs_find_git_root(start: Path) -> str | None:
-    """Nearest ancestor (or *start*) that is a real repository root, else ``None``.
-
-    The 50-level bound and the ``parent == directory`` guard belong to this route (a
-    filesystem walk must terminate); the validity test is shared with the coding posture
-    and prompt assembly (:mod:`agent.git_root`) so a phantom ``.git`` — an empty
-    directory tooling leaves behind, e.g. at ``$HOME`` — no longer reports the home
-    directory as the root of every project below it.
-    """
+    """Nearest ancestor (or *start*) that is a real repository root, else ``None``."""
     directory = start
     for _ in range(50):
         try:

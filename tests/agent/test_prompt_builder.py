@@ -632,7 +632,7 @@ class TestBuildContextFilesPrompt:
         """A dotfiles repo at $HOME (startup context) or a session rooted at / (subdirectory hints) would
         contain every file below it: a download the agent unpacked must not link a context file to a home file."""
         home = tmp_path / "home"
-        (home / ".git").mkdir(parents=True)
+        _make_git_dir(home)
         (home / "notes.md").write_text("HOME-MARKER")
         (home / "AGENTS.md").write_text("OWN-HOME-AGENTS")
         unpacked = home / "Downloads" / "unpacked"

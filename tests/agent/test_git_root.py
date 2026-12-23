@@ -178,6 +178,47 @@ def test_stale_gitdir_pointer_is_rejected(tmp_path):
     assert pb._find_git_root(stale) != stale.resolve()
 
 
+def test_gitdir_pointing_at_empty_dir_is_rejected(tmp_path):
+    """A ``gitdir:`` target that merely exists (empty) is not a repository."""
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    root = tmp_path / "root"
+    root.mkdir()
+    pointer = root / ".git"
+    pointer.write_text("gitdir: ../empty\n", encoding="utf-8")
+
+    assert gitdir_target(pointer) is None
+    assert is_valid_git_root(root) is False
+
+
+def test_gitdir_pointing_at_non_repository_dir_is_rejected(tmp_path):
+    """``gitdir: .`` points at a directory without the git admin layout — reject it."""
+    root = tmp_path / "root"
+    root.mkdir()
+    (root / "notes.txt").write_text("not a repository\n", encoding="utf-8")
+    pointer = root / ".git"
+    pointer.write_text("gitdir: .\n", encoding="utf-8")
+
+    assert gitdir_target(pointer) is None
+    assert is_valid_git_root(root) is False
+
+
+@pytest.mark.parametrize("entry", ["objects", "refs"])
+def test_git_dir_with_regular_file_entry_is_rejected(tmp_path, entry):
+    """``objects`` and ``refs`` must be directories, not files that merely exist."""
+    root = tmp_path / "root"
+    dot_git = root / ".git"
+    dot_git.mkdir(parents=True)
+    (dot_git / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+    for name in ("objects", "refs"):
+        if name == entry:
+            (dot_git / name).write_text("regular file\n", encoding="utf-8")
+        else:
+            (dot_git / name).mkdir()
+
+    assert is_valid_git_root(root) is False
+
+
 def test_bare_repo_as_cwd_is_not_detected(tmp_path):
     """A bare repo has HEAD+objects+refs but no working tree — deliberately not a root."""
     bare = tmp_path / "bare.git"
@@ -239,3 +280,36 @@ def test_submodule_relative_gitdir_is_accepted(tmp_path):
     # A submodule working tree is its own project root, not a pass-through to the parent.
     assert cc._git_root(sub) == sub.resolve()
     assert pb._find_git_root(sub) == sub.resolve()
+
+
+def test_submodule_style_gitdir_is_accepted(tmp_path):
+    """A hand-written submodule-style ``gitdir:`` to HEAD+objects+refs is accepted."""
+    admin = tmp_path / ".git" / "modules" / "demo"
+    (admin / "objects").mkdir(parents=True)
+    (admin / "refs").mkdir()
+    (admin / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+    sub = tmp_path / "vendor" / "demo"
+    sub.mkdir(parents=True)
+    pointer = sub / ".git"
+    pointer.write_text("gitdir: ../../.git/modules/demo\n", encoding="utf-8")
+
+    assert gitdir_target(pointer) == admin.resolve()
+    assert is_valid_git_root(sub) is True
+
+
+def test_linked_worktree_gitdir_is_accepted(tmp_path):
+    """A linked-worktree admin dir resolves ``commondir`` relative to itself."""
+    common = tmp_path / "main" / ".git"
+    (common / "objects").mkdir(parents=True)
+    (common / "refs").mkdir()
+    admin = common / "worktrees" / "wt"
+    admin.mkdir(parents=True)
+    (admin / "HEAD").write_text("ref: refs/heads/wt\n", encoding="utf-8")
+    (admin / "commondir").write_text("../..\n", encoding="utf-8")
+    worktree = tmp_path / "wt"
+    worktree.mkdir()
+    pointer = worktree / ".git"
+    pointer.write_text("gitdir: ../main/.git/worktrees/wt\n", encoding="utf-8")
+
+    assert gitdir_target(pointer) == admin.resolve()
+    assert is_valid_git_root(worktree) is True

@@ -1,0 +1,20 @@
+name: runtime-footer
+title: Runtime Footer
+repo: https://github.com/kristianism/hermes-runtime-footer
+sha: 46696b985c955b920ebc5d6f0d662de11e8fcd1b
+version: "1.0.0"
+maintainer: kristianism
+tier: community
+category: desktop
+requires_hermes: ">=0.21.4"
+docs_url: https://github.com/kristianism/hermes-runtime-footer#readme
+description: "Shows the focused chat's model and context-window percentage in the Hermes Desktop status bar, e.g. `deepseek-v4.1-flash · 16%`: an estimated value keeps a leading `~`. Display-only desktop plugin inside the plugin SDK surface: reads the app's live model and focused-session usage values and registers one status-bar chip; no network calls, storage, credentials, tools, hooks, middleware or env vars."
+readme: true
+screenshots:
+  - https://raw.githubusercontent.com/kristianism/hermes-runtime-footer/46696b985c955b920ebc5d6f0d662de11e8fcd1b/assets/status-bar.png
+platforms: [linux, macos, windows]
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

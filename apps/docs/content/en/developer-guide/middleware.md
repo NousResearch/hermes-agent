@@ -277,7 +277,9 @@ and system configuration, or through an explicit `plugins.toml` selected with
   with the plugin name and exception type, logs the original exception, and
   the tool or provider does not run. Upstream middleware cannot replace that
   error with a successful result. An `llm_execution` fail-closed error is not
-  retried as an unknown API failure. Request kinds ignore `fail_closed`.
+  retried as an unknown API failure. Request kinds ignore `fail_closed`. Typed
+  refusals (`RequestBlocked`, `SdkMiddlewareError`) always propagate unchanged,
+  with or without `fail_closed`.
 - If execution middleware calls `next_call(...)` successfully and then raises
   during post-processing, Hermes preserves the downstream result and does not
   run the provider or tool a second time.

@@ -15,6 +15,7 @@ from collections import Counter
 from typing import Any, Callable, Dict, Optional
 
 from gateway.run_auto_resume import GatewayAutoResumeMixin
+from gateway.run_common import interruptible_sleep as _interruptible_sleep
 from gateway.run_watchers_idle import (
     IDLE_ACTION, forget_stretches, has_buffered_input, idle_admitted, idle_due, idle_policy_seconds,
 )
@@ -32,14 +33,6 @@ _SESSION_STORE_PRUNE_INTERVAL = 3600.0  # once per hour
 # Summaries running at once: each is a full-context LLM call, so a burst of due chats must not fan
 # out unbounded, but one slow summary must not hold every other chat past its window either.
 _CACHE_EXPIRY_CONCURRENCY = 3
-
-
-async def _interruptible_sleep(runner, seconds: int) -> None:
-    """Sleep in 1s increments so the watcher stops quickly when ``runner._running`` flips."""
-    for _ in range(seconds):
-        if not runner._running:
-            break
-        await asyncio.sleep(1)
 
 
 def drain_pending_cache_releases(runner) -> None:

@@ -147,11 +147,16 @@ _WIRE_TAGS = frozenset({"__record__", "__bytes__", "__opaque__", "__callable__",
                         _PLAIN_DICT})
 
 
+# A value that contains itself stops here. An SDK event may nest 64 levels in one field
+# (``hermes_sdk.projection.MAX_DEPTH``), and the argument list, record and field map around it add a few more.
+_MAX_DEPTH = 80
+
+
 def encode(value: Any, refs: Optional[Callable[[Any], Optional[dict]]] = None, _depth: int = 0) -> Any:
     """JSON-safe form of ``value``; ``refs`` may turn callables/objects into reference dicts."""
     if value is None or isinstance(value, (bool, int, float, str)):
         return value
-    if _depth > 64:
+    if _depth > _MAX_DEPTH:
         return {"__opaque__": type(value).__name__, "repr": "<too deep>"}
     if isinstance(value, enum.Enum):
         return encode(value.value, refs, _depth + 1)
@@ -425,6 +430,10 @@ class Channel:
                 self._pending.pop(request_id, None)
             self._contexts.pop(request_id, None)
             self._threads.pop(request_id, None)
+
+    def notify(self, method: str) -> None:
+        """Tell the peer something about the request being served here. No reply is sent."""
+        self._send({"method": method, "params": {}, "origin": _SERVING.get()})
 
     def _send(self, message: dict[str, Any]) -> None:
         data = (json.dumps(message, separators=(",", ":"), allow_nan=True) + "\n").encode("utf-8")

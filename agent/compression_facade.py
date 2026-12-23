@@ -154,9 +154,9 @@ def _run_under_progress_timeout(
         if result_msgs is not snapshot:
             return result_msgs, result_prompt
         # Rows are written only inside an admitted commit, which the host waits for: a rotation that aborted
-        # after flushing the parent leaves its stamps on the snapshot, and the live list must not write them again.
-        from agent.transcript_repair import carry_flushed_markers
-        carry_flushed_markers(messages, snapshot)
+        # after flushing the parent leaves their identity on the snapshot, and the live list must not write them again.
+        from agent.transcript_repair import carry_flushed_identity
+        carry_flushed_identity(messages, snapshot)
         return messages, result_prompt
 
     # The stall-fallback retry is the same recovery attempt as the stalled primary, but the cancelled primary

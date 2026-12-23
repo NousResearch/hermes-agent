@@ -65,7 +65,7 @@
   border-radius: inherit;
   content: '';
   inset: 0;
-  mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  mask: linear-gradient(var(--color-black) 0 0) content-box, linear-gradient(var(--color-black) 0 0);
   mask-composite: exclude;
   opacity: 1;
   padding: 1.5px;

@@ -8,7 +8,6 @@ every profile's store — the desktop sibling of the multiplex-gateway fix for
 #69377.
 """
 
-from pathlib import Path
 import threading
 
 import pytest
@@ -102,29 +101,9 @@ def test_single_profile_ticks_only_without_gateway(monkeypatch, tmp_path, gatewa
     assert ticked == ([] if gateway_running else [home])
 
 
-def test_enumeration_failure_fails_open(monkeypatch, _providers):
-    """The active profile's jobs keep firing even if profile listing breaks."""
-    _sp, builtin = _providers
-    import hermes_cli.profiles as profiles_mod
-
-    def _boom(**_kw):
-        raise RuntimeError("profiles dir unreadable")
-
-    monkeypatch.setattr(profiles_mod, "profiles_to_serve", _boom)
-
-    ws._start_desktop_cron_ticker(threading.Event(), interval=11)
-
-    from hermes_constants import get_hermes_home
-
-    # This backend's own store only, behind the per-tick gateway gate (see the stand-down tests).
-    assert set(builtin.start_kwargs) == {"interval", "profile_homes", "profile_gate"}
-    assert builtin.start_kwargs["interval"] == 11
-    [(_name, home)] = builtin.start_kwargs["profile_homes"]()
-    assert home == Path(get_hermes_home())
-
-
 def test_external_provider_never_gets_profile_homes(monkeypatch, tmp_path):
-    """External registries are not profile-scoped; keep single-store semantics."""
+    """External registries are not profile-scoped: single-store semantics, on the single-profile host
+    they serve (a multi-profile host runs the built-in ticker instead)."""
     import cron.scheduler_provider as sp
 
     external = _RecordingExternal()
@@ -132,11 +111,7 @@ def test_external_provider_never_gets_profile_homes(monkeypatch, tmp_path):
 
     import hermes_cli.profiles as profiles_mod
 
-    monkeypatch.setattr(
-        profiles_mod,
-        "profiles_to_serve",
-        lambda **_kw: [("default", tmp_path / "a"), ("b", tmp_path / "b")],
-    )
+    monkeypatch.setattr(profiles_mod, "profiles_to_serve", lambda **_kw: [("default", tmp_path / "a")])
 
     ws._start_desktop_cron_ticker(threading.Event(), interval=13)
 

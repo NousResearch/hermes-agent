@@ -162,7 +162,7 @@ def _read_background_work_count() -> int:
     ``terminal(background=true)`` processes, kanban workers.  TASK-granular: a fan-out batch of N
     contributes N (real concurrent load), unlike the pool's one-slot-per-batch accounting."""
     return _count("background-work async-delegation count failed", "agent.subagents.background", lambda m: m.active_task_count()) + _count(
-        "background-work process-registry count failed", "tools.process_registry", lambda m: m.process_registry.count_running()
+        "background-work process-registry count failed", "terminal_backends.process_registry", lambda m: m.process_registry.count_running()
     )
 
 

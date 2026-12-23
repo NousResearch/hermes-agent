@@ -67,7 +67,7 @@ def _effective_temperature_for_model(model: str, requested_temperature: Optional
     fixed_temperature = _fixed_temperature_for_model(model, base_url)
     if fixed_temperature is OMIT_TEMPERATURE:
         return None  # caller must omit temperature
-    return requested_temperature if fixed_temperature is None else fixed_temperature
+    return float(fixed_temperature) if isinstance(fixed_temperature, (int, float)) else requested_temperature
 
 
 def _load_jsonl(path: Path, on_error: Optional[Callable[[int, json.JSONDecodeError], None]] = None, start: int = 0) -> list[tuple[int, Any]]:

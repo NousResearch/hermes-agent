@@ -12,8 +12,8 @@ async def exercise_control_boundaries(tmp_path, monkeypatch):
     from gateway.session_authority import LiveSession, SessionAuthority, admission_row
     from gateway.session_contract import SessionActor, SessionRef
     from persistence.core.errors import AuthorityRefusal
-    from tools.approval import list_gateway_approvals, resolve_gateway_approval
-    from tools.approval_gateway_wait import _await_gateway_decision
+    from approval.gate import list_gateway_approvals, resolve_gateway_approval
+    from approval.gateway_wait import _await_gateway_decision
     from tests.fixtures.storage_seed import seed_session
     from tests.gateway.fixtures.storage_handles import storage_handle
 
@@ -109,7 +109,7 @@ async def exercise_control_boundaries(tmp_path, monkeypatch):
         assert live.event_stream.watermark() == before
         assert not list_gateway_approvals(live.route)
         adapter.mode = 'sent'
-        from tools import approval_context
+        from approval import context as approval_context
         with monkeypatch.context() as scoped:
             scoped.setattr(approval_context, '_get_approval_timeout', lambda: 0)
             timed_out = await asyncio.to_thread(_await_gateway_decision, live.route, turn._approval_notify_sync,
@@ -134,7 +134,7 @@ async def exercise_control_boundaries(tmp_path, monkeypatch):
         # after a new generation has claimed the session.
         store.admissions.admit(epoch=epoch, principal_id='owner', session_id='s', request_id='next', payload={'text': 'next'})
         newer = admission_row(store.admissions.claim(epoch=epoch, session_id='s'))
-        from tools import approval_context
+        from approval import context as approval_context
         monkeypatch.setattr(approval_context, "_get_approval_timeout", lambda: 0)
         before = live.event_stream.watermark()
         stale = await asyncio.to_thread(_await_gateway_decision, live.route, turn._approval_notify_sync,

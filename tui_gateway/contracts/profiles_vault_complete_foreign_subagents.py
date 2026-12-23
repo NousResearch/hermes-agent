@@ -160,6 +160,7 @@ class ProfileRow(Result):
     provider: str | None = None
     description: str = ""
     display_name: str = ""
+    display_name_from_machine: bool = False
     skill_count: int = 0
     previous_names: list[str] = Field(default_factory=list)
     last_session: ProfileSessionPreview | None = None
@@ -367,11 +368,12 @@ method("profiles.get_asset", params=ProfilesGetAssetParams, result=ProfilesGetAs
 # ── onboarding (methods_onboarding) ───────────────────────────────────────────────────────────
 
 
-class OnboardingStateParams(Params):
+class OnboardingStateParams(ProfileParams):
     """``assume_fresh``: the unpackaged desktop's ``--fresh-install`` launch; the backend treats this
     machine as one that never used Hermes. Packaged builds never send it."""
 
     assume_fresh: bool = False
+    sessionless: bool = False
 
 
 class OnboardingRunStateResult(Result):
@@ -385,18 +387,23 @@ class OnboardingRunStateResult(Result):
     eligible: bool
     session_id: str | None = None
     run_id: str | None = None
+    step: Literal["preferences", "model"] = "preferences"
+    started: bool = False
 
 
 method("onboarding.state", params=OnboardingStateParams, result=OnboardingRunStateResult,
        doc="Whether desktop first-run onboarding is due, and the chat in progress; reads the root profile's config.")
 
 
-class OnboardingSetRunParams(Params):
+class OnboardingSetRunParams(ProfileParams):
     """``mark_profile_offered`` also latches ``onboarding.seen.profile_build_offered`` in the root config,
     so the first chat after onboarding gets the plain intro instead of the profile offer."""
 
     run: bool
     mark_profile_offered: bool = False
+    sessionless: bool = False
+    step: Literal["preferences", "model"] | None = None
+    restart: bool = False
 
 
 method("onboarding.set_run", params=OnboardingSetRunParams, result=OnboardingRunStateResult,
@@ -473,6 +480,7 @@ class VaultItem(Result):
     identifier_type: str | None = None
     has_otp: bool | None = None
     allowed_origins: list[str] | None = None
+    revision: int | None = None
     backend: str
 
 
@@ -579,6 +587,28 @@ class VaultAddResult(Result):
 
 method("vault.add", params=VaultAddParams, result=VaultAddResult,
        doc="Add a login / payment / address item to the local vault.")
+
+
+class VaultUpdateParams(ProfileParams):
+    """A field left out keeps its stored value; ``secret`` is partial: omit ``password`` to keep the
+    saved one (an empty ``password`` is rejected, a login needs one), and an empty optional field
+    (``otp_secret``, ``address_line2``, ...) removes it. ``kind`` is fixed at creation. The result
+    carries only the id. Pass ``revision`` from ``vault.list`` as ``expected_revision`` to
+    reject outdated edits (5195)."""
+
+    id: str | None = None
+    expected_revision: int | None = None
+    label: str | None = None
+    origin: str | None = None
+    secret: dict[str, JsonValue] | None = None
+
+
+class VaultUpdateResult(Result):
+    id: str
+
+
+method("vault.update", params=VaultUpdateParams, result=VaultUpdateResult,
+       doc="Edit a local vault item in place (fields left out keep their stored values).")
 
 
 class VaultRemoveParams(ProfileParams):
@@ -710,10 +740,20 @@ method("subagent.list", params=SessionParams, result=SubagentListResult,
        doc="Live children owned by this session (other sessions' children never leak).")
 
 
+class SubagentRosterTask(Result):
+    """One live top-level child on ``subagent.roster`` (sidebar hover/focus popover)."""
+
+    subagent_id: str
+    goal: str
+    status: SubagentStatus
+    started_at: float
+
+
 class SubagentRosterEntry(Result):
     session_id: str
     subagents: int = 0
     background: int = 0
+    tasks: list[SubagentRosterTask] = Field(default_factory=list)
 
 
 class SubagentRosterResult(Result):

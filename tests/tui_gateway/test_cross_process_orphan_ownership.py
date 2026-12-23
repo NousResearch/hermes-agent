@@ -645,7 +645,7 @@ def test_taken_over_runtime_finalize_spares_the_new_owners_row(monkeypatch: pyte
     monkeypatch.setattr(server, "_notify_session_boundary", lambda *a, **k: None)
     monkeypatch.setattr("agent.subagents.background.interrupt_for_session",
                         lambda *a, **k: key_interrupts.append(k.get("session_key")))
-    monkeypatch.setattr("tools.approval.unregister_gateway_notify", lambda k: unregistered.append(k))
+    monkeypatch.setattr("approval.gate.unregister_gateway_notify", lambda k: unregistered.append(k))
     try:
         server._teardown_session(old, end_reason="ws_orphan_reap")
         assert ended == [] and key_interrupts == [""] and unregistered == []

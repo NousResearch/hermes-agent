@@ -67,7 +67,7 @@ def show_reasoning(turn) -> bool:
     owner = getattr(turn, "_approval_owner", None)
     live = owner[0].sessions.get(owner[1]) if owner is not None else None
     flag = getattr(live, "show_reasoning", None)
-    if flag is not None or live is None:
+    if flag is not None or live is None or owner is None:
         return flag is True
     from gateway.session_policy import active_policy
     return launch_shows_reasoning(active_policy(), owner[0])
@@ -255,9 +255,9 @@ def prompt_timeout_s(turn, kind) -> int | None:
         return None
     # Both readers fall back to their defaults themselves; they never raise.
     if kind == "approval":
-        from tools.approval_context import _get_approval_timeout
+        from approval.context import _get_approval_timeout
         seconds = int(_get_approval_timeout())
     else:
-        from tools.clarify_gateway import get_clarify_timeout
+        from approval.clarify_gateway import get_clarify_timeout
         seconds = int(get_clarify_timeout())
     return seconds if seconds > 0 else None

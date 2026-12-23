@@ -141,7 +141,7 @@ def run_cli(repo, mode):
         if mode == "persistence":
             # Inject a filesystem write error after real registration/metadata writes.
             argv = [sys.executable, "-c", '''
-from tools.mcp import oauth as mcp_oauth
+from tools.mcp.auth import storage as mcp_oauth
 write = mcp_oauth._write_json
 def fail_token(path, data):
     if path.name == "fixture.json":

@@ -8,7 +8,9 @@ def worker_store(holder, scope, outbox):
     from agent.runtime_session_store import RuntimeSessionStore
     from persistence.sqlite.workers._receipt import mutate_worker_execution
 
-    return RuntimeSessionStore(lambda method, **p: mutate_worker_execution(holder, **p), scope, outbox)
+    # What the current owner's ``worker.adopt`` answer advertises about these receipts.
+    return RuntimeSessionStore(lambda method, **p: mutate_worker_execution(holder, **p), scope, outbox,
+                               {'compaction_prompt': True})
 
 
 def setup_store(persistence, tmp_path):

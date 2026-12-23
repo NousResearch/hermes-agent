@@ -25,7 +25,7 @@ from gateway.run_turn_runner import TurnRunner
 from gateway.session import SessionSource
 from gateway.turn_context import TurnContext
 from agent.subagents import background as ad
-from tools import approval
+from approval import gate as approval
 
 SESSION = "agent:main:telegram:dm:111"
 
@@ -168,7 +168,7 @@ def test_child_approval_after_the_parent_turn_reaches_the_chat_and_resolves(gate
 def test_child_protected_file_write_after_the_parent_turn_is_asked_not_refused(gate):
     """The AGENTS.md/SOUL.md write gate asks through the same lease as the command gates: a child
     writing one after the parent replied gets a card, and the tap decides the write."""
-    from tools.file_tools_write_guards import _request_protected_instruction_approval
+    from tools.builtin.files.guards import _request_protected_instruction_approval
 
     loop, thread = _loop_thread()
     adapter = _Adapter("live")

@@ -19,8 +19,9 @@ from typing import cast
 import pytest
 
 from gateway import systemd_scope
-from tools import process_registry
-from tools.environments import local as local_env
+from hermes_cli._subprocess_compat import agent_job_prefix
+from terminal_backends import process_registry
+from terminal_backends import local as local_env
 
 # systemd transient scopes only exist on Linux (the code is gated on that host fact).
 pytestmark = pytest.mark.platforms("linux")
@@ -73,7 +74,7 @@ def test_gateway_command_is_wrapped_recorded_and_given_the_bus_env(monkeypatch, 
         None if case == "no_wrapper" else "/usr/bin/systemd-run") if name == "systemd-run" else real_which(name, *a, **k))
     monkeypatch.setattr(local_env, "_foreground_degraded_warned", False)
     # "private_bus" = this profile's Bot Desktop published its own Xfce session bus (#125830).
-    from tools.bot_desktop import runtime as bot_desktop_runtime
+    from bots.desktop import runtime as bot_desktop_runtime
     published = {"DBUS_SESSION_BUS_ADDRESS": "unix:path=/tmp/xfce-bus"} if case == "private_bus" else {}
     monkeypatch.setattr(bot_desktop_runtime, "published_env", lambda: published)
     # No real snapshot bootstrap (it would wait out its timeouts against the fake Popen) and
@@ -88,7 +89,7 @@ def test_gateway_command_is_wrapped_recorded_and_given_the_bus_env(monkeypatch, 
 
     argv, kwargs = seen["argv"], seen["kwargs"]
     if case not in ("scoped", "private_bus"):
-        assert argv == ["/bin/bash", "-c", "true"]
+        assert argv == [*agent_job_prefix(), "/bin/bash", "-c", "true"]
         assert getattr(proc, "_hermes_scope_unit", None) is None
         assert kwargs["env"] == local_env._make_run_env(env.env)
         assert local_env._foreground_scope_issued is False  # nothing for the host-exit sweep
@@ -101,7 +102,7 @@ def test_gateway_command_is_wrapped_recorded_and_given_the_bus_env(monkeypatch, 
     assert argv[0].endswith("systemd-run")
     # systemd-run reaches the user manager, but the command keeps the bus it was given.
     own_bus = ["env", "DBUS_SESSION_BUS_ADDRESS=unix:path=/tmp/xfce-bus"] if case == "private_bus" else []
-    assert argv[argv.index("--") + 1:] == [*own_bus, "/bin/bash", "-c", "true"]
+    assert argv[argv.index("--") + 1:] == [*own_bus, *agent_job_prefix(), "/bin/bash", "-c", "true"]
     properties = [argv[i + 1] for i, token in enumerate(argv) if token == "--property"]
     assert "MemoryAccounting=yes" in properties
     # Own cgroup, but no background-worker cap: a big foreground build must not be OOM-killed.
@@ -158,7 +159,7 @@ def test_scope_is_stopped_even_when_the_group_kill_raises_and_survives_adoption(
 
     # A command that exited normally can leave a daemonized descendant holding its scope,
     # outside the gateway cgroup: the host-exit funnel must stop this process's scopes.
-    from tools import terminal_tool_lifecycle
+    from terminal_backends import lifecycle as terminal_tool_lifecycle
     monkeypatch.setattr(local_env, "_foreground_scope_issued", True)
     exit_stops: list = []
     monkeypatch.setattr(systemd_scope, "_stop_systemd_unit",

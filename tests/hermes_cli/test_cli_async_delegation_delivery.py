@@ -27,7 +27,7 @@ def test_cli_completion_drain_uses_visible_session_identity(monkeypatch):
     completed = []
 
     monkeypatch.setattr(
-        "tools.process_registry.process_registry",
+        "terminal_backends.process_registry.process_registry",
         FakeRegistry(),
     )
     monkeypatch.setattr(

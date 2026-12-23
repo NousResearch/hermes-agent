@@ -230,7 +230,8 @@ def parse_org_fields(payload: dict[str, Any]) -> tuple[dict[str, Any], Optional[
 def billing_state_from_payload(payload: dict[str, Any], *, portal_url: Optional[str] = None) -> BillingState:
     """Map a raw ``/api/billing/state`` JSON dict into :class:`BillingState`."""
     org, can_change_plan_raw = parse_org_fields(payload)
-    bounds: dict[str, Any] = payload.get("bounds") if isinstance(payload.get("bounds"), dict) else {}
+    raw_bounds = payload.get("bounds")
+    bounds: dict[str, Any] = raw_bounds if isinstance(raw_bounds, dict) else {}
     presets = [p for p in map(parse_money, payload.get("chargePresets") or ()) if p is not None]
     return BillingState(
         logged_in=True,

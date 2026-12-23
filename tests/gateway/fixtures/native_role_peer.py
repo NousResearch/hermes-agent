@@ -14,6 +14,41 @@ from tests.waiting import async_wait_until
 from tests.fixtures.storage_holder import raw_holder
 
 
+def _watch_loop_scope_reads(home):
+    """Profile files a scope bind (``gateway.run._profile_runtime_scope``) opens on the event-loop
+    thread inside native admission and its route preflight (``prepare_native``,
+    ``check_native_route``): validation prepares those homes off the loop first (#153063)."""
+    import contextvars
+    import gateway.session_envelope as envelope
+    files = {str(home / '.env'), str(home / 'config.yaml')}
+    loop_thread, inside, reads = threading.get_ident(), contextvars.ContextVar('native_check', default=None), []
+
+    def under_scope_bind():
+        frame = sys._getframe(2)
+        while frame is not None:
+            if frame.f_code.co_name == '_profile_runtime_scope' and frame.f_globals.get('__name__') == 'gateway.run':
+                return True
+            frame = frame.f_back
+        return False
+
+    def audit(name, args):
+        if (name == 'open' and inside.get() and threading.get_ident() == loop_thread and args
+                and not isinstance(args[0], int) and str(args[0]) in files and under_scope_bind()):
+            reads.append([inside.get(), os.path.basename(str(args[0]))])
+    sys.addaudithook(audit)
+
+    def watched(check):
+        async def call(*args, **kwargs):
+            token = inside.set(check.__name__)
+            try:
+                return await check(*args, **kwargs)
+            finally:
+                inside.reset(token)
+        return call
+    envelope.prepare_native = watched(envelope.prepare_native)
+    envelope.check_native_route = watched(envelope.check_native_route)
+    return reads
+
 async def probe(peer):
     from gateway.config import Platform, PlatformConfig
     from gateway.platforms.base import SendResult
@@ -91,6 +126,7 @@ async def probe(peer):
         runner.adapters.clear()
         runner._profile_adapters = {'transport': {Platform.DISCORD: adapter}}
         runner._configure_profile_adapter(adapter, 'transport', Platform.DISCORD)
+        loop_reads = _watch_loop_scope_reads(transport)
 
     if sys.argv[1] not in {'positive', 'multiplex'}:
         from native_role_fences import fences
@@ -126,6 +162,7 @@ async def probe(peer):
             else:
                 raise AssertionError('revoked transport role policy was durably accepted')
         assert len(peer.requests) == 1
+        assert not loop_reads, f'native validation built a profile scope from disk on the event loop: {loop_reads}'
     if sys.argv[1] == 'positive':
         # Independent user/pairing grants survive membership revocation.
         calls = guild.calls

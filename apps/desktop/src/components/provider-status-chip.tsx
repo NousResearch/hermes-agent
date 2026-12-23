@@ -1,17 +1,23 @@
 import type { ModelOptionProvider } from '@hermes/shared'
 import type { ReactElement, ReactNode } from 'react'
 
-import { useI18n } from '@/i18n'
+import { useWakingClock } from '@/hooks/use-waking-clock'
+import { type Translations, useI18n } from '@/i18n'
 import type { ModelMenuTranslations } from '@/i18n/types_model_menu'
 import {
   accountResetMs,
   formatReset,
+  lastKnownChangeMs,
+  lastKnownUsage,
+  type LastKnownUsageView,
   type PoolAccountView,
   poolUsage,
   USAGE_NOTICE_PERCENT,
   USAGE_WARN_PERCENT,
   usageWindows
 } from '@/lib/provider-limit'
+import { STALE_NOTE_TICK_MS, staleAllowanceNote } from '@/lib/route-allowance'
+import { relativeTime } from '@/lib/time'
 import { cn } from '@/lib/utils'
 
 import { Badge } from './ui/badge'
@@ -108,8 +114,59 @@ function PoolUsageTip({ accounts, copy }: { accounts: PoolAccountView[]; copy: M
   )
 }
 
+/** The last reading after a refresh failed: said with its age and the next try, muted, never
+ *  as a live gauge and never as an exhausted plan. */
+function lastKnownChipState(
+  last: LastKnownUsageView | null,
+  provider: ModelOptionProvider,
+  copy: ModelMenuTranslations,
+  allowanceCopy: Translations['shell']['statusbar']['contextUsagePanel']['allowance'],
+  reset: (ms: null | number) => null | string,
+  locale: string,
+  now: number
+): ChipState | null {
+  const tightest = last?.windows[0]
+
+  if (!last || !tightest) {
+    return null
+  }
+
+  const ago = relativeTime(last.asOfMs, now, locale)
+
+  const lines = [
+    ...(tightest.remaining <= USAGE_NOTICE_PERCENT ? [copy.usageTip(provider.name)] : []),
+    ...last.windows.map(w => copy.usageWindow(w.label, w.remaining, reset(w.resetMs))),
+    staleAllowanceNote(allowanceCopy, last, now, locale)
+  ]
+
+  return {
+    label: copy.usageLastKnown(tightest.remaining, ago),
+    remaining: tightest.remaining,
+    tip: <span className="whitespace-pre-line">{lines.join('\n')}</span>,
+    warn: false
+  }
+}
+
+/** Re-evaluate live windows at each reset. A dated reading also wakes for expiry and relative time. */
+function useChipUsage(provider: ModelOptionProvider): { last: LastKnownUsageView | null; now: number } {
+  const now = useWakingClock(nowMs => {
+    const live = usageWindows(provider, nowMs)
+    const resets = live?.flatMap(window => (window.resetMs === null ? [] : [window.resetMs])) ?? []
+    const change = lastKnownChangeMs(lastKnownUsage(provider, nowMs))
+
+    if (change !== null) {
+      resets.push(change, nowMs + STALE_NOTE_TICK_MS)
+    }
+
+    return resets.length ? Math.min(...resets) : null
+  }, provider.usage)
+
+  return { last: lastKnownUsage(provider, now), now }
+}
+
 function useChipState(provider: ModelOptionProvider): ChipState | null {
-  const { t } = useI18n()
+  const { locale, t } = useI18n()
+  const { last, now } = useChipUsage(provider)
   const copy = t.shell.modelMenu
   const pool = poolChipState(provider, copy)
 
@@ -130,22 +187,27 @@ function useChipState(provider: ModelOptionProvider): ChipState | null {
     }
   }
 
-  const windows = usageWindows(provider)
+  const windows = usageWindows(provider, now)
   const tightest = windows?.[0]
+  const reset = (ms: null | number) => (ms === null ? null : formatReset(ms))
 
-  if (!windows || !tightest || tightest.remaining > USAGE_NOTICE_PERCENT) {
+  if (!windows) {
+    return lastKnownChipState(last, provider, copy, t.shell.statusbar.contextUsagePanel.allowance, reset, locale, now)
+  }
+
+  if (!tightest) {
     return null
   }
 
-  const reset = (ms: null | number) => (ms === null ? null : formatReset(ms))
+  const low = tightest.remaining <= USAGE_NOTICE_PERCENT
 
   const lines = [
-    copy.usageTip(provider.name),
+    ...(low ? [copy.usageTip(provider.name)] : []),
     ...windows.map(w => copy.usageWindow(w.label, w.remaining, reset(w.resetMs)))
   ]
 
   return {
-    label: copy.usageLeft(tightest.remaining, reset(tightest.resetMs)),
+    label: copy.usageLeft(tightest.remaining, low ? reset(tightest.resetMs) : null),
     remaining: tightest.remaining,
     tip: <span className="whitespace-pre-line">{lines.join('\n')}</span>,
     warn: tightest.remaining <= USAGE_WARN_PERCENT

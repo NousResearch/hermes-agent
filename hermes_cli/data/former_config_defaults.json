@@ -1,0 +1,145 @@
+{
+ "agent.clarify_timeout": [
+  600
+ ],
+ "agent.gateway_notify_interval": [
+  600
+ ],
+ "agent.max_turns": [
+  500,
+  60,
+  90
+ ],
+ "agent.restart_drain_timeout": [
+  180,
+  60
+ ],
+ "approvals.mode": [
+  "manual"
+ ],
+ "approvals.timeout": [
+  60
+ ],
+ "auxiliary.moa_aggregator.timeout": [
+  600
+ ],
+ "auxiliary.moa_reference.timeout": [
+  600
+ ],
+ "auxiliary.vision.timeout": [
+  30
+ ],
+ "checkpoints.auto_prune": [
+  false
+ ],
+ "checkpoints.enabled": [
+  true
+ ],
+ "checkpoints.max_snapshots": [
+  50
+ ],
+ "compression.hygiene_hard_message_limit": [
+  400
+ ],
+ "compression.threshold": [
+  0.85
+ ],
+ "curator.archive_after_days": [
+  90
+ ],
+ "curator.backup.keep": [
+  5
+ ],
+ "curator.prune_builtins": [
+  true
+ ],
+ "curator.stale_after_days": [
+  30
+ ],
+ "delegation.child_timeout_seconds": [
+  600
+ ],
+ "delegation.max_concurrent_children": [
+  3
+ ],
+ "delegation.max_iterations": [
+  50
+ ],
+ "display.background_process_notifications": [
+  "all"
+ ],
+ "display.personality": [
+  "kawaii"
+ ],
+ "display.show_reasoning": [
+  false
+ ],
+ "display.streaming": [
+  true
+ ],
+ "gateway.scale_to_zero.idle_timeout_minutes": [
+  5
+ ],
+ "moa.presets.default.reference_models": [
+  [
+   {
+    "model": "gpt-5.5",
+    "provider": "openai-codex"
+   },
+   {
+    "model": "deepseek/deepseek-v4-pro",
+    "provider": "openrouter"
+   }
+  ]
+ ],
+ "model": [
+  "anthropic/claude-opus-4.6",
+  {
+   "base_url": "https://openrouter.ai/api/v1",
+   "default": "anthropic/claude-opus-4.6",
+   "provider": "auto"
+  }
+ ],
+ "prompt_caching.cache_ttl": [
+  "5m"
+ ],
+ "security.redact_secrets": [
+  false
+ ],
+ "streaming.fresh_final_after_seconds": [
+  60.0
+ ],
+ "telegram.extra.rich_messages": [
+  true
+ ],
+ "terminal.daytona_image": [
+  "nikolaik/python-nodejs:python3.11-nodejs20"
+ ],
+ "terminal.docker_image": [
+  "nikolaik/python-nodejs:python3.11-nodejs20"
+ ],
+ "terminal.modal_image": [
+  "nikolaik/python-nodejs:python3.11-nodejs20"
+ ],
+ "terminal.vercel_runtime": [
+  "node24"
+ ],
+ "tools.tool_search.max_search_limit": [
+  20
+ ],
+ "tools.tool_search.threshold_pct": [
+  10
+ ],
+ "toolsets": [
+  [
+   "all"
+  ]
+ ],
+ "updates.pre_update_backup": [
+  false,
+  true
+ ],
+ "x_search.model": [
+  "grok-4.20-reasoning"
+ ]
+}

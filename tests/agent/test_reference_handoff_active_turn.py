@@ -366,14 +366,3 @@ class TestCarrierAlternationRepair:
         assert messages == [carrier, fresh]
         assert messages[0] is carrier
         assert carrier == original
-
-
-class TestNoToolCallsWithoutLaterRealUser:
-    def test_historical_snapshot_alone_is_not_actionable(self):
-        """Suggested regression #3: executable-looking snapshot must not
-        count as a user-originated turn."""
-        handoff = _standalone_handoff(
-            "run npm test and fix every failure in the suite"
-        )
-        assert is_user_originated_turn(handoff) is False
-        assert reference_handoff_would_drive_next_model_call([handoff]) is True

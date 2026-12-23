@@ -1,6 +1,6 @@
 import { useStore } from '@nanostores/react'
 import type * as React from 'react'
-import { useRef, useState } from 'react'
+import { useMemo, useRef, useState } from 'react'
 
 import { type NewSessionSplitHandler, startNewSessionDrag } from '@/app/chat/new-session-drag'
 import { Codicon } from '@/components/ui/codicon'
@@ -33,6 +33,7 @@ import {
 import { shellOwnsPress } from '../reorderable-list'
 
 import { ownedNewSessionHandlers } from './gateway-project-rows'
+import { ProjectLiveRollup } from './live-rollup'
 import {
   expandedProjectSessions,
   latestProjectSessions,
@@ -300,6 +301,44 @@ export function ProjectOverviewRow({
     </SidebarRowLink>
   )
 
+  // A collapsed project row mounts no session rows, so the only place a live
+  // turn can surface is the header itself. The id set comes from the backend
+  // tree's `sessionIds` (every session the project owns, not just the 3-row
+  // preview), with preview/shelf rows folded in for older backends; ids the
+  // view hides (pinned, filtered, just-deleted) drop out so the count never
+  // promises a row the project list will not show.
+  const rollupIds = useMemo(() => {
+    const ids = new Set<string>(project.sessionIds ?? [])
+
+    for (const session of [...(project.previewSessions ?? []), ...(project.shelfSessions ?? [])]) {
+      ids.add(session.id)
+    }
+
+    for (const session of previewSessions ?? []) {
+      ids.add(session.id)
+    }
+
+    if (!isSessionHidden) {
+      return [...ids]
+    }
+
+    const rows = new Map<string, SessionInfo>()
+
+    for (const session of [
+      ...(project.previewSessions ?? []),
+      ...(project.shelfSessions ?? []),
+      ...(previewSessions ?? [])
+    ]) {
+      rows.set(session.id, session)
+    }
+
+    return [...ids].filter(id => {
+      const row = rows.get(id)
+
+      return !row || !isSessionHidden(row)
+    })
+  }, [project.sessionIds, project.previewSessions, project.shelfSessions, previewSessions, isSessionHidden])
+
   const shell = (
     <SidebarGroupRow
       actions={
@@ -342,6 +381,7 @@ export function ProjectOverviewRow({
       data-glass-opaque={dragging ? '' : undefined}
       label={project.isAuto ? <Tip label={s.projects.autoDiscovered}>{labelLink}</Tip> : labelLink}
       lead={lead}
+      live={<ProjectLiveRollup ids={rollupIds} open={open} />}
       // The label is grab surface too, not just the lead's grabber — the
       // pointer activator only (the full handle stays on the grabber, see
       // useSortableBindings), minus the controls that keep their own gestures.

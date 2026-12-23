@@ -214,13 +214,13 @@ def defer_for_running_prepared(
         return False
     compressor = getattr(agent, "context_compressor", None)
     prepared = getattr(compressor, "_prepared", None)
-    if prepared is None or not hasattr(prepared, "matching_running_pass"):
+    if not isinstance(prepared, PreparedCompaction):
         return False
     session_id = getattr(compressor, "_session_id", None) or getattr(agent, "session_id", None)
-    if not session_id:
+    if not isinstance(session_id, str) or not session_id:
         return False
-    pending = prepared.matching_running_pass(messages, str(session_id))
-    if pending is None:
+    pending = prepared.matching_running_pass(messages, session_id)
+    if not isinstance(pending, _PendingPass):
         return False
     from agent.conversation_compression_deadline import request_exceeds_model_window
 
@@ -251,9 +251,10 @@ def is_deferred_prepared_active(agent: Any) -> bool:
     compressor = getattr(agent, "context_compressor", None)
     prepared = getattr(compressor, "_prepared", None)
     if (
-        sid == getattr(agent, "session_id", None)
-        and prepared is not None
-        and hasattr(prepared, "is_pass_running")
+        isinstance(sid, str)
+        and sid == getattr(agent, "session_id", None)
+        and isinstance(prepared, PreparedCompaction)
+        and isinstance(pending, _PendingPass)
         and prepared.is_pass_running(pending)
     ):
         return True

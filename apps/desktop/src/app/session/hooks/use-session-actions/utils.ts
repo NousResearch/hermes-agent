@@ -94,6 +94,7 @@ import {
   acknowledgedTranscriptBoundary,
   conflictingTranscriptIdentity,
   placePreservedTurnRows,
+  receiptRetiresReply,
   transcriptRowIds
 } from './pending-turn-identity'
 import { withoutStoredPluginCards } from './plugin-card-overlay'
@@ -736,22 +737,7 @@ export function preserveLocalPendingTurnMessages(
       continue
     }
 
-    // The page holds the final row this settled reply's receipt names: it owns the reply.
-    if (message.pending !== true && storedRowIds.has(message.persistedTurn?.final_assistant_row_id ?? -1)) {
-      continue
-    }
-
-    // A turn that compressed mid-flight earns only a partial receipt, which
-    // cannot vouch for the whole bubble. Once the store has moved past every
-    // row it names and holds none of them, a later compaction rewrote the turn.
-    const receiptRowIds = message.persistedTurn?.row_ids ?? []
-
-    if (
-      isPendingAssistant &&
-      message.pending !== true &&
-      receiptRowIds.length > 0 &&
-      receiptRowIds.every(rowId => rowId <= lastStoredRowId && !storedRowIds.has(rowId))
-    ) {
+    if (receiptRetiresReply(message, storedRowIds, lastStoredRowId)) {
       continue
     }
 

@@ -77,6 +77,30 @@ export function acknowledgedTranscriptBoundary(next: ChatMessage[], previous: Ch
   return { localIndex: -1, storedIndex: -1 }
 }
 
+/** A settled live reply whose receipt shows that the store owns it, or has rewritten it. */
+export function receiptRetiresReply(message: ChatMessage, storedRowIds: Set<number>, lastStoredRowId: number): boolean {
+  const receipt = message.persistedTurn
+
+  if (message.pending === true || !receipt) {
+    return false
+  }
+
+  // The page holds the final row the receipt names: it owns the reply.
+  if (storedRowIds.has(receipt.final_assistant_row_id ?? -1)) {
+    return true
+  }
+
+  // A turn that compressed mid-flight earns only a partial receipt, which
+  // cannot vouch for the whole bubble. Once the store has moved past every
+  // row it names and holds none of them, a later compaction rewrote the turn.
+  return (
+    message.role === 'assistant' &&
+    message.id.startsWith('assistant-stream-') &&
+    receipt.row_ids.length > 0 &&
+    receipt.row_ids.every(rowId => rowId <= lastStoredRowId && !storedRowIds.has(rowId))
+  )
+}
+
 /** The page can fold a final answer into a bubble addressed by its first tool row. */
 function repliesByTextRow(page: ChatMessage[]) {
   const replies = new Map<number, ChatMessage>()

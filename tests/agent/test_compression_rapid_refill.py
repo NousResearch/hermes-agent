@@ -178,3 +178,60 @@ def test_prepared_compaction_blocked_while_rapid_refill_tripped():
     cc._refill_watch.note_cleared(4_000, THRESHOLD)
     assert cc._refill_watch.tripped is False
     assert prep._blocked(agent, cc, "cli") is False
+
+
+def _override_compressor(cls):
+    cc = cls(
+        model="test-model", threshold_percent=0.75, protect_first_n=5, protect_last_n=20,
+        quiet_mode=True, config_context_length=40960, provider="test",
+    )
+    cc.threshold_tokens = THRESHOLD
+    return cc
+
+
+class _LegacyInfoOverride(ContextCompressor):
+    """A context-engine plugin built before ``ignore_cooldown`` existed."""
+
+    def should_compress_info(self, prompt_tokens=None):
+        return True, None
+
+
+class _CurrentInfoOverride(ContextCompressor):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.seen = []
+
+    def should_compress_info(self, prompt_tokens=None, *, ignore_cooldown=False):
+        self.seen.append(ignore_cooldown)
+        return True, None
+
+
+def test_should_compress_does_not_pass_ignore_cooldown_to_a_legacy_override():
+    cc = _override_compressor(_LegacyInfoOverride)
+    # The public wrapper accepts ignore_cooldown, so the forced-overflow preflight calls it
+    # with the keyword; a legacy override must get the plain call, not a TypeError.
+    assert cc.should_compress(999_999, ignore_cooldown=True) is True
+    assert cc.should_compress(999_999) is True
+
+
+def test_should_compress_forwards_ignore_cooldown_to_an_override_that_accepts_it():
+    cc = _override_compressor(_CurrentInfoOverride)
+    assert cc.should_compress(999_999, ignore_cooldown=True) is True
+    assert cc.should_compress(999_999) is True
+    assert cc.seen == [True, False]
+
+
+class _KwargsInfoOverride(ContextCompressor):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.seen = {}
+
+    def should_compress_info(self, prompt_tokens=None, **kwargs):
+        self.seen.update(kwargs)
+        return True, None
+
+
+def test_should_compress_passes_ignore_cooldown_to_an_override_with_kwargs():
+    cc = _override_compressor(_KwargsInfoOverride)
+    assert cc.should_compress(999_999, ignore_cooldown=True) is True
+    assert cc.seen == {"ignore_cooldown": True}

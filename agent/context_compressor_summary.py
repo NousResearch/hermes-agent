@@ -35,6 +35,21 @@ def accepts_keyword_argument(callable_obj: Any, name: str, *, explicit: bool = F
     )
 
 
+def should_compress_info_compat(
+    should_compress_info: Callable[..., tuple[bool, Optional[str]]],
+    prompt_tokens: Optional[int],
+    ignore_cooldown: bool,
+) -> tuple[bool, Optional[str]]:
+    """Call an engine's ``should_compress_info`` with ``ignore_cooldown`` only when it accepts the keyword.
+
+    Context engines built before the keyword existed override the one-argument signature; they keep
+    their own gate instead of raising ``TypeError`` from a keyword they never declared.
+    """
+    if accepts_keyword_argument(should_compress_info, "ignore_cooldown"):
+        return should_compress_info(prompt_tokens, ignore_cooldown=ignore_cooldown)
+    return should_compress_info(prompt_tokens)
+
+
 class SummaryDispatchMixin:
     def adopt_main_credential(self, agent: Any) -> None:
         """Point the compressor's main-route key at the key ``agent`` sends right now (#138469).

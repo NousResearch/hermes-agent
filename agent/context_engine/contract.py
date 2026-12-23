@@ -217,7 +217,12 @@ class ContextEngine(ABC):
 
     @abstractmethod
     def should_compress(self, prompt_tokens: int | None = None) -> bool:
-        """Return True if compaction should fire this turn."""
+        """Return True if compaction should fire this turn.
+
+        ``ignore_cooldown`` is an optional keyword callers pass only when an implementation
+        accepts it (``accepts_keyword_argument``); an engine that keeps the one-argument
+        signature still works.
+        """
 
     def should_compress_info(self, prompt_tokens: int | None = None) -> tuple[bool, str | None]:
         """Return ``(should_compress, reason)``.
@@ -225,6 +230,9 @@ class ContextEngine(ABC):
         Engines with block reasons (summary-LLM cooldown, anti-thrashing guard) override
         this so callers can warn instead of silently skipping; the default keeps plugin
         engines from raising AttributeError.
+
+        ``ignore_cooldown`` is an optional keyword callers pass only when an override accepts
+        it; an override that keeps the older one-argument signature stays valid.
         """
         return self.should_compress(prompt_tokens), None
 

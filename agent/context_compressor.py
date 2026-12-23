@@ -39,7 +39,7 @@ from agent.context_compressor_prune import (
     ProactivePruneMixin, delegate_stub, fallback_tool_action, search_stub, stub_arguments, terminal_stub, tool_output_text,
 )
 from agent.context_compressor_summary import (
-    SummaryDispatchMixin, format_tool_result_for_summary, render_tool_call_for_summary, render_tool_calls_for_summary,
+    SummaryDispatchMixin, format_tool_result_for_summary, render_tool_call_for_summary, render_tool_calls_for_summary, should_compress_info_compat,
 )
 from agent.context_compressor_sampling import SummaryInputSamplingMixin
 from agent.context_compressor_prompt_rules import EPISTEMIC_STANCE_RULE, UNVERIFIED_HYPOTHESES_SECTION, _today_for_prompt
@@ -2749,7 +2749,7 @@ class ContextCompressor(
 
     def should_compress(self, prompt_tokens: int | None = None, *, ignore_cooldown: bool = False) -> bool:
         """True when compression should run now (anti-thrash included; see :meth:`should_compress_info` for the reason)."""
-        return self.should_compress_info(prompt_tokens, ignore_cooldown=ignore_cooldown)[0]
+        return should_compress_info_compat(self.should_compress_info, prompt_tokens, ignore_cooldown)[0]
 
     def should_compress_info(self, prompt_tokens: int | None = None, *, ignore_cooldown: bool = False) -> tuple[bool, str | None]:
         """Return ``(should_compress, reason)``.

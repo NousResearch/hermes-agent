@@ -15,6 +15,7 @@ function extract(input, dir) {
     copyFileSync(join(input, file), join(dir, file));
   }
   copyFileSync(join(api, 'model-catalog.json'), join(dir, 'model-catalog.json'));
+  copyFileSync(join(docs, '../../hermes_cli/data/revoked-skills.json'), join(dir, 'revoked-skills.json'));
   for (const script of ['extract-skills.py', 'extract-plugins.py', 'extract-automation-blueprints.py']) {
     execFileSync('python3', [join(import.meta.dirname, script), '--output-dir', dir], { stdio: 'inherit' });
   }

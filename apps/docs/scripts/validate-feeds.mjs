@@ -29,6 +29,14 @@ const feeds = {
     version: z.literal(1),
     providers: z.record(text, z.object({ models: z.array(z.object({ id: z.string().trim().min(1) })).min(1) })),
   }),
+  // Clients refuse to load what this lists, so an entry they would skip must not publish.
+  'revoked-skills.json': z.object({
+    revoked: z.array(z.strictObject({
+      repo: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9-]*\/[A-Za-z0-9._-]+$/).optional(),
+      hash: z.string().regex(/^sha256:[0-9a-f]{16}$/).optional(),
+      reason: text, action: text.optional(), date: z.iso.date(),
+    }).refine(entry => entry.repo || entry.hash, 'needs a repo or a hash')).min(1),
+  }),
 };
 export const feedFiles = Object.keys(feeds);
 
@@ -112,6 +120,7 @@ export function validateFeeds(dir) {
   checkSkills(dir);
   checkPlugins(dir);
   readFeed(dir, 'automation-blueprints-index.json');
+  readFeed(dir, 'revoked-skills.json');
   const catalog = readFeed(dir, 'model-catalog.json');
   if (!Object.keys(catalog.providers).length) throw new Error('api/model-catalog.json has no providers');
 }

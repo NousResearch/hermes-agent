@@ -142,12 +142,14 @@ def _query_osc11_background() -> str | None:
     Fenced with a DA1 sentinel (``ESC[c``): terminals answer in order and virtually all
     answer DA1, so its reply proves our OSC 11 was processed — otherwise a late reply
     leaks into prompt_toolkit's stdin as typed text. Skipped over SSH (round-trip too
-    slow; a late BEL reads as Ctrl+G). A 50 ms drain after TCSAFLUSH catches stragglers.
+    slow; a late BEL reads as Ctrl+G). A 50 ms drain before the restore catches stragglers, a race
+    observed on VPS and container terminals under load (#40250).
 
-    After the main read + TCSAFLUSH, a short drain window (50 ms) catches late-arriving bytes that slipped
-    past the flush — a race observed on VPS and container terminals under load (#40250).
+    Never flushes the tty (``TCSAFLUSH``): what the user typed since launch is in the same queue, so
+    everything read here goes to ``end_probe``, and only the terminal's replies are dropped later.
     """
     from cli import _DA1_REPLY_RE
+    from hermes_cli.cli_typeahead import end_probe
     if not sys.stdin.isatty() or not sys.stdout.isatty():
         return None
     if any(os.environ.get(v) for v in ("SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY")):
@@ -160,9 +162,10 @@ def _query_osc11_background() -> str | None:
         old = termios.tcgetattr(fd)
     except Exception:
         return None
+    buf = b""
     try:
         try:
-            tty.setcbreak(fd)
+            tty.setcbreak(fd, termios.TCSANOW)
         except Exception:
             return None
         try:
@@ -173,7 +176,6 @@ def _query_osc11_background() -> str | None:
             return None
         # Read until the DA1 fence closes; the 1s deadline only covers terminals ignoring DA1.
         deadline = time.monotonic() + 1.0
-        buf = b""
         while time.monotonic() < deadline:
             r, _, _ = select.select([fd], [], [], deadline - time.monotonic())
             if not r:
@@ -199,17 +201,17 @@ def _query_osc11_background() -> str | None:
         r, g, b = norm(m.group(1)), norm(m.group(2)), norm(m.group(3))
         return f"#{r:02X}{g:02X}{b:02X}"
     finally:
-        # TCSAFLUSH discards unread input, scrubbing a partial reply before prompt_toolkit reads it.
-        with suppress(Exception):
-            termios.tcsetattr(fd, termios.TCSAFLUSH, old)
+        # Still in cbreak: in line mode a reply without a newline is invisible to select().
         try:
             drain_deadline = time.monotonic() + 0.05
-            while time.monotonic() < drain_deadline:
-                r, _, _ = select.select([fd], [], [], drain_deadline - time.monotonic())
-                if not r or not os.read(fd, 64):
+            while (left := drain_deadline - time.monotonic()) > 0 and select.select([fd], [], [], left)[0]:
+                if not (chunk := os.read(fd, 64)):
                     break
+                buf += chunk
         except Exception:
             pass
+        finally:  # also on Ctrl-C in the drain, or the shell is left without echo and line editing
+            end_probe(fd, old, buf)
 
 
 def _heal_cooked_mode_drift(fd: int) -> bool:

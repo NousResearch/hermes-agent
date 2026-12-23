@@ -619,10 +619,12 @@ export function ActionsCollection({ owner }: { owner: AgentRouteOwner }) {
         {copy.contextEngineLink}
         <Codicon aria-hidden name="chevron-right" />
       </button>
-      <SettingsDisclosure description={layout.summaries.tools} title={t.settings.sections.advanced}>
+      <div className="agent-collection agent-collection-config">
         <AgentToolKeys owner={owner} />
-        <ConfigSettings activeSectionId="advanced" importInputRef={importInputRef} subpage="tools" />
-      </SettingsDisclosure>
+        <SettingsDisclosure description={layout.summaries.tools} title={t.settings.sections.advanced}>
+          <ConfigSettings activeSectionId="advanced" importInputRef={importInputRef} subpage="tools" />
+        </SettingsDisclosure>
+      </div>
       {setup && (
         <Sheet onOpenChange={open => !open && setSetup(null)} open>
           <SheetContent className="agent-sheet" data-page-surface="" showCloseButton={false}>

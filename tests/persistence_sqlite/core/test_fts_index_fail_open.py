@@ -110,10 +110,6 @@ def test_turn_flush_survives_fts_only_corruption(tmp_path):
         assert agent._last_persistence_error_cause is None
         assert _contents(db_path)[-1] == "lands after stomp"
         assert db._db_corrupt is False
-        # Builds whose sync trigger walks the stomped structure record detach the derived
-        # indexes; builds that defer the read pass the insert through untouched. Either way
-        # the canonical write landed, which is the contract.
-        assert db._fts_stale in (True, False)
         assert get_session(db, "s1") is not None
     finally:
         handle.close()

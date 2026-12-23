@@ -3,6 +3,8 @@ import type { ConnectionRequestPayload, FreeTierChallengePayload, FreeTierNotice
 import type { ToolResultMetadata } from '@/lib/tool-result-metadata'
 import type { ApprovalKindFields } from '@/types/hermes-approval'
 
+import type { CatalogManagedInstallation, CatalogProvider } from './skill-catalog'
+
 export type StoredToolCallLabels = Record<string, ToolLabel[]>
 
 export interface ConfigFieldSchema {
@@ -798,6 +800,9 @@ export type TimelineDisplayMetadata =
       display_text?: string
     }
   | { display_text: string }
+  // Who the row's producer says it is from (session_rules/display_kinds.py::PRESENTATION_KEY): a delivered
+  // result (`notice`) or a person's words (`user`). Rows stored before the declaration existed carry none.
+  | { presentation: 'notice' | 'user'; display_text?: string }
   // The prompt this user turn replies to (HADESK-838); optional, older
   // backends/clients simply carry no quote.
   | { reply_to: { author: 'assistant' | 'user'; excerpt: string; message_id?: string; row_id?: number } }
@@ -856,6 +861,7 @@ export interface SessionMessage {
     | 'model_switch'
     | 'personality_switch'
     | 'process_complete'
+    | 'internal_notification'
     | 'steer'
     | string
   /**
@@ -961,6 +967,7 @@ export interface SessionResumeResult {
     description?: string
     request_id?: string
     smart_denied?: boolean
+    why?: string
   }
   // Server→client requests still unanswered for this session (clarify, sudo,
   // vault prompts, …). The shared channel re-delivers them to the request
@@ -1287,7 +1294,8 @@ export interface ProfilesResponse {
   unfinished_deletes?: UnfinishedProfileDelete[]
 }
 
-export interface SkillInfo {
+export interface SkillInfo extends Partial<CatalogManagedInstallation> {
+  provider?: CatalogProvider
   category: string
   description: string
   enabled: boolean
@@ -1296,7 +1304,7 @@ export interface SkillInfo {
   usage?: number
   /** 'agent' = learned/local (editable), 'bundled' = ships with Hermes, 'hub' = installed,
    * 'external' = mounted from skills.external_dirs (externally authored, still editable). */
-  provenance?: 'agent' | 'bundled' | 'external' | 'hub'
+  provenance?: 'agent' | 'bundled' | 'external' | 'hub' | 'provider'
   /** User lock: the AGENT may not change this skill (the user still can). Absent on older backends. */
   locked?: boolean
 }

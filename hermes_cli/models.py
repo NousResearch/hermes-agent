@@ -29,6 +29,7 @@ if TYPE_CHECKING:
 
 from agent.proxy_bypass import is_loopback_host
 from agent.bedrock_service_tiers import BEDROCK_ULTRAFAST_ROUTES, bedrock_fast_mode_overrides
+from hermes_cli.models_process_fingerprint import drop_outdated_catalog_memo, plugin_settings_identity, process_catalog_identity
 from hermes_cli.route_identity import normalize_route_base_url
 from hermes_cli.urllib_security import open_credentialed_url
 from hermes_cli.version_info import hermes_user_agent
@@ -1240,9 +1241,8 @@ def _fast_mode_route_supported(
     elif is_grok_46_family(str(model_id or "")):
         allowed = {"xai": "api.x.ai"}
     else:
-        from hermes_cli.models_fast_regions import openai_fast_region_allows
-        if openai_fast_region_allows(base_url, model_id, tier):
-            base_url = "https://api.openai.com"  # Eligibility only; the runtime URL stays regional.
+        from hermes_cli.models_fast_regions import openai_tier_route
+        provider, base_url = openai_tier_route(model_id, provider, base_url, tier)
         allowed = {"openai": "api.openai.com", "openai-api": "api.openai.com", "openai-codex": "chatgpt.com"}
     if provider and normalize_provider(provider) not in allowed:
         return False
@@ -1801,9 +1801,10 @@ def _spawn_swr_refresh(cache_key: str, refresh_fn=None) -> None:
         _swr_refresh_inflight.add(inflight_key)
 
     def _default_refresh():
+        fp = _credential_fingerprint(cache_key)  # before the fetch: a change during it must refetch
+        drop_outdated_catalog_memo(cache_key, _load_provider_models_cache().get(cache_key), fp)
         live = provider_model_ids(cache_key, force_refresh=True)
         if live or (cache_key == "ollama" and _ollama_native_probe_reachable()):
-            fp = _credential_fingerprint(cache_key)
             return _live_result_entry(fp, live or [], _load_provider_models_cache().get(cache_key))
         return None
 
@@ -1831,7 +1832,7 @@ def _provider_models_cache_path() -> Path:
 
 
 def _credential_fingerprint(provider: str) -> str:
-    """Short hash of the credentials ``provider_model_ids(provider)`` would see right now.
+    """Short hash of the credentials and plugin settings ``provider_model_ids(provider)`` would see right now.
 
     API-key providers include their configured values and credential-file mtimes. Codex uses the
     stable principal selected by its read-only resolver: routine token and pool-state writes must
@@ -1852,9 +1853,8 @@ def _credential_fingerprint(provider: str) -> str:
     except Exception:
         pass
 
-    from hermes_cli.models_process_fingerprint import process_catalog_identity
     process_profile, process_parts = process_catalog_identity(provider)
-    parts += process_parts
+    parts += process_parts + plugin_settings_identity(provider)
 
     # config.yaml's model.base_url changes the endpoint discovery probes (data-residency hosts)
     # without touching any env var, so it must change the fingerprint too.
@@ -1979,8 +1979,8 @@ def cached_provider_model_ids(
     """Disk-cached :func:`provider_model_ids`: fresh cache hit, else live fetch persisting a non-empty
     result. Always returns a list.
 
-    ``non_blocking`` never waits for a provider probe (#114215). Only fresh verified rows can
-    advertise account-gated models; stale rows may be served while a daemon refreshes them."""
+    ``non_blocking`` never waits for a provider probe (#114215). A non-fallback row keeps
+    advertising account-discovered models while stale: the SWR refresh revalidates it."""
     normalized = _normalized_cache_slug(provider)
     if not normalized:
         return []
@@ -1996,7 +1996,7 @@ def cached_provider_model_ids(
         if tier is not None and entry is not None:
             if tier == "stale":
                 _spawn_swr_refresh(normalized)
-            verified = tier == "fresh" and not entry.get("fallback")
+            verified = not entry.get("fallback")  # same-fp real catalog: verified, SWR revalidates it
             return _chat_catalog_rows([m for m in entry["models"] if verified or not _model_requires_account_discovery(normalized, m)])
 
     if non_blocking and not force_refresh:
@@ -2008,6 +2008,7 @@ def cached_provider_model_ids(
                 if not _model_requires_account_discovery(normalized, model)])
         return []
 
+    drop_outdated_catalog_memo(normalized, entry, fp)
     live = provider_model_ids(normalized, force_refresh=force_refresh)
     if live:
         fresh = _live_result_entry(fp, live, entry, now)
@@ -2022,15 +2023,13 @@ def cached_provider_model_ids(
             # A reachable empty native catalog is authoritative; do not resurrect a stale disk catalog.
             _store_cache_entry(normalized, _cache_entry(fp, [], now))
             return []
-        # A failed/non-native probe is not authoritative: keep a stale catalog rather than blanking
-        # the picker during a transient outage.
+        # A failed/non-native probe is not authoritative: a transient outage must not blank the picker.
         same_creds = isinstance(entry, dict) and entry.get("fp") == fp
         if same_creds and isinstance(entry.get("models"), list) and entry["models"]:
             return _chat_catalog_rows(list(entry["models"]))
         return []
     # Live returned nothing: a stale same-fingerprint entry beats an empty result — minus account-gated
-    # models, which only a successful discovery may advertise (the entry itself is untouched, so the
-    # next successful fetch restores them).
+    # models, which only a successful discovery may advertise (the entry on disk keeps them).
     if _cache_entry_valid(entry, fp):
         return _chat_catalog_rows([model for model in entry["models"] if not _model_requires_account_discovery(normalized, model)])
     return []

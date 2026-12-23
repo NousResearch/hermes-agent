@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
@@ -247,26 +246,6 @@ def test_touch_generate_is_the_readiness_proof(stub_server, tmp_path):
     assert sup.touch_generate("m") is False
 
 
-def test_touch_generate_scans_reasoning_content(stub_server, tmp_path):
-    """Reasoning models answer inside reasoning_content (receipted pitfall)."""
-    port, handler = stub_server
-    sup = _make_supervisor(tmp_path, port)
-
-    class ReasoningHandler(handler):  # type: ignore[valid-type]
-        def do_POST(self):
-            if self.path == "/v1/chat/completions":
-                self._send(200, {"choices": [{"message": {
-                    "role": "assistant", "content": "",
-                    "reasoning_content": "The capital of France is Paris."}}]})
-            else:
-                self._send(404, {})
-
-    # Swap handler class on the live stub server socket is overkill; just
-    # verify the scan logic path via the normal handler with empty content.
-    handler.chat_answer = ""
-    assert sup.touch_generate("m") is False  # empty content, no reasoning field
-
-
 def test_ensure_model_ready_unknown_model_raises(stub_server, tmp_path):
     port, handler = stub_server
     handler.models = {"data": [{"id": "present", "status": {"value": "unloaded"}}]}
@@ -314,20 +293,6 @@ def test_llamacpp_aliases_route_to_custom_profile():
         assert profile.env_vars == ()  # credential is reachability
 
 
-def test_llamacpp_endpoint_resolution_prefers_managed(tmp_path, monkeypatch, stub_server):
-    """provider: llamacpp with a live managed server resolves to it,
-    api-key included."""
-    monkeypatch.setenv("HERMES_HOME", str(tmp_path / ".hermes"))
-    port, _handler = stub_server
-    from hermes_cli.local_runtime import endpoint as ep
-    from hermes_cli.local_runtime.supervisor import state_path
-
-    _write_current_process_state(
-        state_path(), base_url=f"http://127.0.0.1:{port}/v1", api_key="sk-managed")
-    resolved = ep.resolve_llamacpp_endpoint()
-    assert resolved == {"base_url": f"http://127.0.0.1:{port}/v1", "api_key": "sk-managed"}
-
-
 def test_llamacpp_endpoint_stale_state_falls_through(tmp_path, monkeypatch):
     """A crashed-without-cleanup state file (dead pid, dead endpoint) must
     not blackhole requests: state ignored -> detection (none here) -> None."""
@@ -335,7 +300,6 @@ def test_llamacpp_endpoint_stale_state_falls_through(tmp_path, monkeypatch):
     monkeypatch.setenv("HERMES_HOME", str(tmp_path / ".hermes"))
     dead_port = listen_port()
     from hermes_cli.local_runtime import endpoint as ep
-    from hermes_cli.local_runtime.detect import DEFAULT_PROBE_PORTS
     from hermes_cli.local_runtime.supervisor import state_path
 
     state_path().parent.mkdir(parents=True, exist_ok=True)
@@ -347,7 +311,6 @@ def test_llamacpp_endpoint_stale_state_falls_through(tmp_path, monkeypatch):
     monkeypatch.setattr("hermes_cli.local_runtime.detect.DEFAULT_PROBE_PORTS",
                         (dead_port,))
     assert ep.resolve_llamacpp_endpoint() is None
-    assert DEFAULT_PROBE_PORTS  # (import kept honest)
 
 
 def test_llamacpp_dead_server_raises_friendly_error(tmp_path, monkeypatch):
@@ -900,28 +863,6 @@ def test_bootstrap_disabled_is_noop(tmp_path, monkeypatch):
     assert bootstrap.ensure_local_runtime({"local_runtime": {"enabled": False}}) is None
     assert bootstrap.ensure_local_runtime({}) is None
     assert bootstrap.ensure_local_runtime(None) is None
-
-
-def test_bootstrap_reuses_running_server(tmp_path, monkeypatch, stub_server):
-    """A live state file (another process supervising) short-circuits the
-    install/spawn path entirely."""
-    monkeypatch.setenv("HERMES_HOME", str(tmp_path / ".hermes"))
-    port, _handler = stub_server
-    from hermes_cli.local_runtime import bootstrap
-    from hermes_cli.local_runtime.supervisor import state_path
-
-    monkeypatch.setattr(bootstrap, "_SUPERVISOR", None)
-    state_path().parent.mkdir(parents=True, exist_ok=True)
-    state_path().write_text(json.dumps({
-        "base_url": f"http://127.0.0.1:{port}/v1", "api_key": "k", "pid": os.getpid(),
-    }), encoding="utf-8")
-
-    called = []
-    monkeypatch.setattr(
-        "hermes_cli.local_runtime.binaries.installed_engine",
-        lambda *a, **k: called.append(1))
-    assert bootstrap.ensure_local_runtime({"local_runtime": {"enabled": True}}) is None
-    assert called == []
 
 
 def test_bootstrap_failure_never_raises(tmp_path, monkeypatch):

@@ -404,17 +404,31 @@ def is_connectors_only(token: Any) -> bool:
     return bool(scopes) and NOUS_INFERENCE_INVOKE_SCOPE not in scopes
 
 
-def held_connectors_token(state: Any, *, skew_seconds: Optional[int] = None) -> Optional[str]:
+def held_connectors_token(
+        state: Any, *, skew_seconds: Optional[int] = None, dead: Callable[[str], bool] = lambda _token: False,
+) -> Optional[str]:
     """The bearer a connectors / managed-tools call sends: the profile's token (for a guest the
     inference one, a superset), else a guest's connectors-only token, preferring one that outlives
-    *skew_seconds*. ``None`` also accepts an expiring token (availability probes)."""
+    *skew_seconds* and that *dead* does not refuse. ``None`` also accepts an expiring token
+    (availability probes)."""
     from hermes_cli.auth import _is_expiring
+    from hermes_cli.auth_constants import _decode_jwt_claims, jwt_expiring
     if not isinstance(state, dict):
         return None
     slots = (state, state.get("connectors_token") if is_guest_state(state) else None)
     held = [(s["access_token"], s.get("expires_at")) for s in slots
             if isinstance(s, dict) and isinstance(s.get("access_token"), str) and s["access_token"]]
-    live = next((token for token, exp in held if not _is_expiring(exp, skew_seconds or 0)), None)
+    skew = skew_seconds or 0
+
+    def _slot_live(token: str, exp: Any) -> bool:
+        if dead(token) or jwt_expiring(token, skew):
+            return False
+        if exp is None:
+            jwt_exp = _decode_jwt_claims(token).get("exp")
+            return isinstance(jwt_exp, (int, float)) and not isinstance(jwt_exp, bool)
+        return not _is_expiring(exp, skew)
+
+    live = next((token for token, exp in held if _slot_live(token, exp)), None)
     return live or (held[0][0] if held and skew_seconds is None else None)
 
 

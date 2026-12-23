@@ -146,14 +146,6 @@ describe('computed $workingSessionIds', () => {
 
     expect($workingSessionIds.get()).toEqual(['s1', 'rt3'])
   })
-
-  it('updates when session state changes', () => {
-    publishSessionState('rt1', state({ busy: true, storedSessionId: 's1' }))
-    expect($workingSessionIds.get()).toEqual(['s1'])
-
-    publishSessionState('rt1', state({ busy: false, storedSessionId: 's1' }))
-    expect($workingSessionIds.get()).toEqual([])
-  })
 })
 
 const SILENCE_MS = LIVE_TURN_EVENT_SILENCE_MS

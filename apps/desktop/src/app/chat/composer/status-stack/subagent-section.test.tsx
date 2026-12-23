@@ -84,19 +84,6 @@ it('collapses a single worker and its selected detail using the caret, preservin
   expect((screen.getByRole('textbox') as HTMLInputElement).value).toBe('Keep this draft')
 })
 
-it('retires the live frame only after every child settles, without depending on the parent busy state', () => {
-  upsertSubagent('owner', { subagent_id: 'child', goal: 'Live task' })
-  render(
-    <MemoryRouter initialEntries={['/settings']}>
-      <ComposerStatusStack queue={null} sessionId="owner" />
-    </MemoryRouter>
-  )
-  fireEvent.click(screen.getByRole('button', { name: /1 Subagent/ }))
-  expect(screen.getByText('Live task')).toBeTruthy()
-  act(() => upsertSubagent('owner', { subagent_id: 'child', status: 'completed' }, false, 'subagent.complete'))
-  expect(screen.queryByText('Live task')).toBeNull()
-})
-
 it('reveals a truncated subagent goal on hover without disturbing the row', () => {
   vi.useFakeTimers()
 

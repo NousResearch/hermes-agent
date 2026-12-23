@@ -16,6 +16,7 @@ from gateway.session_api import bind_api_steps, restore_api_session, run_steps, 
 from gateway.session_authority import admission_row
 from gateway.session_persistence import authority_persistence
 from gateway.session_results import admission_result
+from persistence.authority.vocabulary import STEERING
 from persistence.core.canonical import canonical_json
 from persistence.core.errors import AuthorityRefusal
 
@@ -135,7 +136,9 @@ async def admit_api_turn_async(adapter, steps=None, **kwargs):
     """``admit_api_turn`` (or *steps*, a generator ending in ``admit_api_steps``) with every SQLite
     write off the owner loop, in admission order."""
     from gateway.session_authorities import require_active_authority
+    from gateway.session_runtime_workers import cancel_turn_warmup
     authority = require_active_authority(adapter.gateway_runner)
+    cancel_turn_warmup(adapter.gateway_runner)
     return await run_steps_off_loop(authority, steps or admit_api_steps(adapter, **kwargs), orphaned=schedule_orphan)
 
 
@@ -411,7 +414,8 @@ async def observe_api_turn(admitted, **kwargs):
     status = row['status'] if current is None else current.status
     if status == 'unknown':
         raise AuthorityRefusal('unknown_execution')
-    if status == 'terminal':
+    # A row handed to the running claim (``transfer_to_running``) settles with that claim: wait for it.
+    if status == 'terminal' and (current is None or current.outcome != STEERING):
         result, usage = _settled_api_result(authority, row['admission_id'])
         callback = kwargs.get('stream_delta_callback')
         if callback:
@@ -453,8 +457,12 @@ def _settled_api_result(authority, admission_id):
     saved = admission_result(store, admission_id)
     if saved is None:
         current = store.admissions.get(admission_id=admission_id)
-        if current.outcome == 'cancelled':
+        if current.outcome in ('cancelled', 'interrupted'):
+            # ``interrupted``: its text was steered into a turn that then did not complete.
             return {'final_response': '', 'interrupted': True, 'completed': False}, {}
+        if current.outcome == 'steered':
+            # Delivered into the running turn (``if_busy: steer``): that turn's run carries the answer.
+            return {'final_response': '', 'completed': True, 'steered': True}, {}
         raise AuthorityRefusal('unknown_execution')
     return saved['result'], saved['usage']
 

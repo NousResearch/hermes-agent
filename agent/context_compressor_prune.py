@@ -20,6 +20,7 @@ from agent.context_compressor_lazysweep import (
     LazySweepState,
     PROACTIVE_PRUNE_POLICY_FIXED,
     PROACTIVE_PRUNE_POLICY_LAZYSWEEP,
+    cost_model_for_route,
     extract_prunable_segments,
 )
 from agent.message_metadata import is_unread_excerpt, mark_unread_excerpt
@@ -269,7 +270,12 @@ class ProactivePruneMixin:
     def _lazysweep(self) -> LazySweepState:
         state = getattr(self, "_lazysweep_state", None)
         if state is None:
-            state = LazySweepState()
+            cost_model = cost_model_for_route(
+                model=getattr(self, "model", "") or "",
+                provider=getattr(self, "provider", None),
+                base_url=getattr(self, "base_url", None),
+            )
+            state = LazySweepState(cost_model=cost_model)
             self._lazysweep_state = state
         return state
 
@@ -277,6 +283,11 @@ class ProactivePruneMixin:
         state = getattr(self, "_lazysweep_state", None)
         if state is not None:
             state.reset()
+            state.cost_model = cost_model_for_route(
+                model=getattr(self, "model", "") or "",
+                provider=getattr(self, "provider", None),
+                base_url=getattr(self, "base_url", None),
+            )
 
     def _is_lazysweep_policy(self) -> bool:
         return getattr(self, "proactive_prune_policy", PROACTIVE_PRUNE_POLICY_FIXED) == PROACTIVE_PRUNE_POLICY_LAZYSWEEP
@@ -330,12 +341,15 @@ class ProactivePruneMixin:
         pruned_msgs: list[dict[str, Any]],
         decision: LazySweepDecision | None,
     ) -> None:
-        """Advance ``LazySweep_q`` rent/watermark state after a committed warm or cold prune."""
+        """Update ``LazySweep_q`` rent and post-sweep cache expectations after a committed warm or cold prune."""
         if decision is not None and decision.cut_index is not None:
+            unswept_tokens = sum(reclaimable for _, reclaimable in decision.unswept_segments)
             self._lazysweep().record_sweep(
                 decision.cut_index,
                 decision.swept_keys,
-                expected_cached_prefix_tokens=decision.prefix_before_cut,
+                expected_cached_prefix_tokens=decision.prefix_before_cut + unswept_tokens,
+                unswept_segments=decision.unswept_segments,
+                rent_rate=decision.rent_rate,
             )
             return
         state = getattr(self, "_lazysweep_state", None)
@@ -360,8 +374,10 @@ class ProactivePruneMixin:
         self, messages: list[dict[str, Any]], current_tokens: int | None = None, *, cold_cache: bool = False,
         turn_start: int | None = None,
     ) -> tuple[list[dict[str, Any]], int]:
-        """Deterministic, no-LLM tool-result prune: on an already-expired provider cache (``cold_cache``,
-        on by default), else gated on ``proactive_prune_tokens`` (off by default).
+        """Deterministic, no-LLM tool-result prune: runs on an already-expired provider cache
+        (``cold_cache``, on by default), or on a warm cache under ``proactive_prune_policy`` — either
+        ``fixed`` (default, gated on ``proactive_prune_tokens > 0``) or opt-in ``lazysweep``
+        (``LazySweep_q``, where ``proactive_prune_tokens`` acts as an optional minimum context floor).
 
         ``turn_start`` indexes the user row of the turn in progress: nothing from it on is shortened, and an
         index that names no user row skips the round. The protected tail never starts inside one assistant
@@ -370,10 +386,12 @@ class ProactivePruneMixin:
         result whose write fails is left whole, so no committed prune loses an original (unflushed rows
         included: the store never needs to have seen the body).
 
-        Protects the tail by message COUNT only. A warm commit breaks the prompt cache, so it requires
-        ``proactive_prune_min_reclaim_tokens`` (less what cold prunes freed since the last warm one) and a
-        full regrowth runway; otherwise returns the INPUT object as ``(messages, 0)``. ``cold_cache`` (the
-        provider cache has already expired) has nothing to break: no token trigger, the gate is
+        Protects the tail by message COUNT only. A warm commit breaks the prompt cache: under ``fixed`` it
+        requires ``proactive_prune_min_reclaim_tokens`` (less what cold prunes freed since the last warm
+        one) and a full regrowth runway; under ``lazysweep`` it defers until accumulated dead-token rent
+        covers the deepest-suffix Corollary-1 eviction-adjusted buy cost without mutating the fixed runway.
+        Otherwise returns the INPUT object as ``(messages, 0)``. ``cold_cache`` (the provider cache has
+        already expired) has nothing to break: no token trigger, the gate is
         ``_COLD_CACHE_MIN_RECLAIM_TOKENS`` (lower only when the warm prune is on with a lower gate) and the
         runway is neither checked nor moved. The rearm gate is
         measured on message bodies only, so it is bypassed (never the reclaim gate) when a provider-billed ``current_tokens`` reading already

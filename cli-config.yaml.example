@@ -862,9 +862,10 @@ compression:
   # Proactive prune scheduling policy: "fixed" (default) uses the static
   # proactive_prune_tokens / proactive_prune_min_reclaim_tokens hysteresis gate.
   # "lazysweep" enables opt-in LazySweep_q eviction-aware rent-or-buy pruning
-  # (arXiv:2612.28038): stale tool results accrue attention rent per turn and
-  # trigger a deepest-suffix cut only when cumulative rent covers the
-  # eviction-adjusted re-prefill cost (using live cached_tokens telemetry).
+  # (arXiv:2612.28038): stale tool results accrue rent per turn and trigger a
+  # deepest-suffix cut only when cumulative rent covers the eviction-adjusted
+  # buy cost (using Lemma-2 latency coefficients on local/LAN engines and
+  # Lemma-1 prefix-cache pricing kappa on cloud APIs, plus live cached_tokens).
   proactive_prune_policy: fixed
 
   # To pin a specific model/provider for compression summaries, use the

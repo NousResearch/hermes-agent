@@ -48,8 +48,11 @@ def parse_proactive_prune_policy(
 class LazySweepCostModel:
     """Lemma-2 local engine latency model (Eq. 4) with optional linear price-ratio mode.
 
-    Default coefficients reflect a fast local GPU serving profile (ms/tok and ms/tok^2); setting
-    ``linear_kappa`` switches to the Lemma-1 linear prefix-cache pricing model ``kappa = w / r``.
+    Default coefficients model local GPU prefix-cached serving latency in milliseconds per token
+    (``lam_ms = 0.45e-3`` ms/tok cached-token overhead, ``alpha_ms = 0.10`` ms/tok uncached
+    prefill, ``alpha2_ms = 4.0e-6`` ms/tok^2 quadratic prefill attention, ``gamma_ms = 45.0e-6``
+    ms/tok^2 decode KV-attention read). Setting ``linear_kappa`` switches to the Lemma-1 linear
+    prefix-cache pricing model ``kappa = w / r`` for billed cloud APIs.
     """
 
     lam_ms: float = 0.45e-3
@@ -65,7 +68,7 @@ class LazySweepCostModel:
         eviction_q: float = 0.0,
         ctx_tokens: int = 0,
     ) -> float:
-        """Per-dead-token rent rate at one call (Lemma 2 + Corollary 1 eviction share ``q``)."""
+        """Per-dead-token rent rate at one call (exact Eq. 4 derivative + Corollary 1 ``q``)."""
         q = min(1.0, max(0.0, float(eviction_q)))
         if self.linear_kappa is not None:
             w = max(1.0 + 1e-6, float(self.linear_kappa))
@@ -73,12 +76,12 @@ class LazySweepCostModel:
         u = max(0, int(uncached_tokens))
         ctx = max(0, int(ctx_tokens))
         out = max(0.0, float(output_tokens))
-        eff_u = u + q * ctx
-        base_r = self.lam_ms + self.alpha2_ms * eff_u + self.gamma_ms * out
-        if q <= 0.0:
-            return base_r
-        reload_extra = max(0.0, self.alpha_ms - self.lam_ms) + self.alpha2_ms * ctx
-        return base_r + q * reload_extra
+        return (
+            self.lam_ms * (1.0 - q)
+            + self.alpha_ms * q
+            + self.alpha2_ms * (u + q * (2.0 - q) * ctx)
+            + self.gamma_ms * out
+        )
 
     def sweep_price(
         self, retained_after_cut: int, prefix_before_cut: int, eviction_q: float = 0.0,
@@ -97,6 +100,88 @@ class LazySweepCostModel:
             + self.alpha2_ms * retained * (prefix + 0.5 * retained)
         )
         return raw * (1.0 - q)
+
+
+DEFAULT_CLOUD_LINEAR_KAPPA = 5.0
+_LOCAL_PROVIDERS = frozenset({
+    "local", "ollama", "vllm", "llama", "llamacpp", "llama.cpp", "llama-cpp", "llama-server",
+    "flare", "sglang", "lmstudio", "lm-studio", "mlx", "mlx_lm", "mlx-lm", "kobold", "tabby",
+    "tabbyapi",
+})
+_LOCAL_PROVIDER_MARKERS = ("ollama", "vllm", "llama", "flare", "sglang", "lmstudio", "lm-studio")
+_GOOGLE_PROVIDERS = frozenset({
+    "google", "gemini", "vertex", "google-gemini", "google-ai-studio", "google-vertex", "vertex-ai",
+})
+_OPENAI_PROVIDERS = frozenset({"openai", "openai-api", "openai-codex"})
+
+
+def is_local_serving_route(
+    provider: str | None = None,
+    base_url: str | None = None,
+) -> bool:
+    """Return True when *provider* or *base_url* targets a local/LAN inference engine."""
+    provider_lower = (provider or "").strip().lower()
+    if provider_lower in _LOCAL_PROVIDERS or any(m in provider_lower for m in _LOCAL_PROVIDER_MARKERS):
+        return True
+    if base_url:
+        from agent.model_metadata import is_local_endpoint
+
+        return bool(is_local_endpoint(str(base_url)))
+    return False
+
+
+def _lookup_pricing_kappa(
+    model: str,
+    provider: str | None = None,
+    base_url: str | None = None,
+) -> float | None:
+    """Compute exact ``kappa = input_rate / cache_read_rate`` from in-memory official pricing."""
+    if not model:
+        return None
+    from agent.usage_pricing import _lookup_official_docs_pricing, resolve_billing_route
+
+    route = resolve_billing_route(model, provider=provider, base_url=base_url)
+    entry = _lookup_official_docs_pricing(route)
+    if entry is None and "/" in model:
+        vendor, bare = model.strip().split("/", 1)
+        entry = _lookup_official_docs_pricing(resolve_billing_route(bare, provider=vendor))
+    if entry is None:
+        return None
+    inp = entry.input_cost_per_million
+    cache_read = entry.cache_read_cost_per_million
+    if inp is None or cache_read is None or cache_read <= 0 or inp <= cache_read:
+        return None
+    return float(inp / cache_read)
+
+
+def _fallback_cloud_kappa(model: str, provider: str | None = None) -> float:
+    """Safe provider/model-family ``linear_kappa`` fallback when no exact snapshot row matches."""
+    provider_lower = (provider or "").strip().lower()
+    model_lower = (model or "").strip().lower()
+    if provider_lower in {"anthropic", "bedrock"} or model_lower.startswith(("claude", "anthropic/")):
+        return 10.0
+    if provider_lower in _GOOGLE_PROVIDERS or model_lower.startswith(("gemini", "google/")):
+        return 10.0
+    if provider_lower == "deepseek" or model_lower.startswith(("deepseek", "deepseek/")):
+        return 10.0
+    if provider_lower in _OPENAI_PROVIDERS or model_lower.startswith(("gpt-", "o1", "o3", "o4", "openai/")):
+        return 4.0
+    return DEFAULT_CLOUD_LINEAR_KAPPA
+
+
+def cost_model_for_route(
+    model: str = "",
+    *,
+    provider: str | None = None,
+    base_url: str | None = None,
+) -> LazySweepCostModel:
+    """Select Lemma-2 latency coefficients for local engines or Lemma-1 ``linear_kappa`` for cloud APIs."""
+    if is_local_serving_route(provider=provider, base_url=base_url):
+        return LazySweepCostModel()
+    kappa = _lookup_pricing_kappa(model, provider=provider, base_url=base_url)
+    if kappa is None:
+        kappa = _fallback_cloud_kappa(model, provider)
+    return LazySweepCostModel(linear_kappa=kappa)
 
 
 @dataclass(slots=True)
@@ -128,6 +213,7 @@ class LazySweepDecision:
     rent_rate: float
     eviction_q: float
     swept_keys: tuple[str, ...] = ()
+    unswept_segments: tuple[tuple[str, int], ...] = ()
 
 
 @dataclass
@@ -142,13 +228,12 @@ class LazySweepState:
     mean_output_tokens: float = 256.0
     output_observations: int = 0
     last_prompt_tokens: int = 0
-    watermark_index: int = 0
     sweep_count: int = 0
     _rent_by_key: dict[str, float] = field(default_factory=dict)
     _expected_cached_after_sweep: int | None = None
 
     def reset(self) -> None:
-        """Clear per-session rent, watermark, and prefix-cache telemetry."""
+        """Clear per-session rent and prefix-cache telemetry."""
         self._rent_by_key.clear()
         self._expected_cached_after_sweep = None
         self.eviction_q = 0.0
@@ -156,7 +241,6 @@ class LazySweepState:
         self.mean_output_tokens = self.initial_output_tokens
         self.output_observations = 0
         self.last_prompt_tokens = 0
-        self.watermark_index = 0
         self.sweep_count = 0
 
     def rent_for(self, key: str) -> float:
@@ -266,6 +350,7 @@ class LazySweepState:
                 first_buy, first_retained, first_prefix = buy_cost, retained, prefix
             if suffix_rent[j] >= buy_cost:
                 swept_keys = tuple(s.key for s in eligible[j:])
+                unswept_segments = tuple((s.key, s.reclaimable_tokens) for s in eligible[:j])
                 return LazySweepDecision(
                     should_sweep=True,
                     cut_index=cut,
@@ -276,6 +361,7 @@ class LazySweepState:
                     rent_rate=r_hat,
                     eviction_q=q,
                     swept_keys=swept_keys,
+                    unswept_segments=unswept_segments,
                 )
 
         return LazySweepDecision(
@@ -331,14 +417,39 @@ class LazySweepState:
         swept_keys: Iterable[str],
         *,
         expected_cached_prefix_tokens: int | None = None,
+        unswept_segments: Iterable[tuple[str, int] | PrunableSegment] = (),
+        rent_rate: float = 0.0,
     ) -> None:
-        """Clear rent for swept segments and advance the sweep watermark."""
-        for key in swept_keys:
+        """Clear rent for swept segments and accrue Algorithm-1 step-5 rent for unswept segments before ``cut_index``."""
+        swept_set = set(swept_keys)
+        for key in swept_set:
             self._rent_by_key.pop(key, None)
-        self.watermark_index = max(self.watermark_index, int(cut_index))
+        rate = max(0.0, float(rent_rate))
+        if rate > 0.0:
+            for item in unswept_segments:
+                self._accrue_unswept_before_cut(item, cut_index, swept_set, rate)
         self.sweep_count += 1
         if expected_cached_prefix_tokens is not None:
             self._expected_cached_after_sweep = max(0, int(expected_cached_prefix_tokens))
+
+    def _accrue_unswept_before_cut(
+        self,
+        item: tuple[str, int] | PrunableSegment,
+        cut_index: int,
+        swept_set: set[str],
+        rate: float,
+    ) -> None:
+        if isinstance(item, PrunableSegment):
+            if not item.dead or item.index >= cut_index or item.key in swept_set or item.reclaimable_tokens <= 0:
+                return
+            updated = self._rent_by_key.get(item.key, item.rent) + rate * item.reclaimable_tokens
+            self._rent_by_key[item.key] = updated
+            item.rent = updated
+            return
+        key, reclaimable = item
+        if key in swept_set or reclaimable <= 0:
+            return
+        self._rent_by_key[key] = self._rent_by_key.get(key, 0.0) + rate * reclaimable
 
 
 def _segment_key(index: int, msg: dict[str, Any]) -> str:

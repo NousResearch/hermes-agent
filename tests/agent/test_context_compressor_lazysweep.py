@@ -26,11 +26,14 @@ from hypothesis import strategies as st
 
 from agent.context_compressor import ContextCompressor, _DB_PERSISTED_MARKER
 from agent.context_compressor_lazysweep import (
+    DEFAULT_CLOUD_LINEAR_KAPPA,
     LazySweepCostModel,
     LazySweepState,
     PROACTIVE_PRUNE_POLICY_FIXED,
     PROACTIVE_PRUNE_POLICY_LAZYSWEEP,
     PrunableSegment,
+    cost_model_for_route,
+    is_local_serving_route,
     parse_proactive_prune_policy,
 )
 from agent.turn_usage import record_response_usage
@@ -81,10 +84,15 @@ def _make_compressor(
     proactive_prune_min_reclaim_tokens: int = 4_096,
     protect_first_n: int = 2,
     protect_last_n: int = 4,
+    model: str = "test-model",
+    provider: str | None = None,
+    base_url: str | None = None,
 ) -> ContextCompressor:
     with patch("agent.context_compressor.get_model_context_length", return_value=1_000_000):
         c = ContextCompressor(
-            model="test-model",
+            model=model,
+            provider=provider,
+            base_url=base_url,
             quiet_mode=True,
             protect_first_n=protect_first_n,
             protect_last_n=protect_last_n,
@@ -123,7 +131,7 @@ class TestLazySweepUnit:
 
         state.record_sweep(decision.cut_index, decision.swept_keys, expected_cached_prefix_tokens=decision.prefix_before_cut)
         assert state.rent_for("tc:1") == 0.0
-        assert state.watermark_index == 1
+        assert not hasattr(state, "watermark_index")
         assert state.sweep_count == 1
 
     def test_deepest_suffix_cut_selects_later_cut_when_only_tail_breaks_even(self):
@@ -142,6 +150,126 @@ class TestLazySweepUnit:
         assert decision.prefix_before_cut == 10_550
         assert decision.retained_after_cut == 150
         assert decision.swept_keys == ("tc:late",)
+        assert decision.unswept_segments == (("tc:early", 200),)
+
+        # Algorithm 1 step 5: unswept dead segments strictly before cut_index must accrue
+        # current-call rent while swept segments at/after cut_index are cleared.
+        state.record_sweep(
+            decision.cut_index,
+            decision.swept_keys,
+            expected_cached_prefix_tokens=decision.prefix_before_cut,
+            unswept_segments=decision.unswept_segments,
+            rent_rate=decision.rent_rate,
+        )
+        assert state.rent_for("tc:early") == pytest.approx(200.0)
+        assert state.rent_for("tc:late") == 0.0
+
+    def test_compressor_partial_sweep_accrues_rent_for_unswept_dead_prefix(self):
+        # Reviewer reproduction through _apply_lazysweep_gate + _finalize_lazysweep_commit:
+        # linear_kappa=5, early dead g=200 at index 1, late dead g=1000 at index 3 -> sweep cut 3.
+        compressor = _make_compressor(policy=PROACTIVE_PRUNE_POLICY_LAZYSWEEP)
+        compressor._lazysweep().cost_model = LazySweepCostModel(linear_kappa=5.0)
+        messages = [
+            {"role": "system", "content": "sys"},
+            {"role": "tool", "tool_call_id": "early", "content": "E" * 1000},
+            {"role": "assistant", "content": "M" * 40_000},
+            {"role": "tool", "tool_call_id": "late", "content": "L" * 4200},
+            {"role": "user", "content": "tail"},
+        ]
+        pruned_msgs = [
+            messages[0],
+            {"role": "tool", "tool_call_id": "early", "content": "stub_e"},
+            messages[2],
+            {"role": "tool", "tool_call_id": "late", "content": "stub_l"},
+            messages[4],
+        ]
+        token_map = {
+            "sys": 500,
+            "E" * 1000: 250,
+            "stub_e": 50,
+            "M" * 40_000: 10_000,
+            "L" * 4200: 1050,
+            "stub_l": 50,
+            "tail": 100,
+        }
+        with patch("agent.context_compressor._estimate_msg_budget_tokens", side_effect=lambda m: token_map[m["content"]]):
+            sliced, changed, decision = compressor._apply_lazysweep_gate(
+                messages, pruned_msgs, before=11_900, current_tokens=11_900,
+            )
+            assert decision is not None and decision.should_sweep
+            assert decision.cut_index == 3
+            assert changed == 1
+            assert sliced[1] is messages[1]
+            assert sliced[3] is pruned_msgs[3]
+
+            compressor._finalize_lazysweep_commit(messages, sliced, decision)
+        assert compressor._lazysweep().rent_for("tc:early") == pytest.approx(200.0)
+        assert compressor._lazysweep().rent_for("tc:late") == 0.0
+
+    def test_rent_rate_exact_eq4_derivative_at_q_0_half_and_1(self):
+        model = LazySweepCostModel()
+        u, out, ctx = 512, 256.0, 70_000
+
+        # Exact Eq. 4 derivative: lam*(1-q) + alpha*q + alpha2*(u + q*(2-q)*ctx) + gamma*out
+        for q in (0.0, 0.5, 1.0):
+            expected = (
+                model.lam_ms * (1.0 - q)
+                + model.alpha_ms * q
+                + model.alpha2_ms * (u + q * (2.0 - q) * ctx)
+                + model.gamma_ms * out
+            )
+            assert model.rent_rate(u, out, eviction_q=q, ctx_tokens=ctx) == pytest.approx(expected, rel=1e-12, abs=1e-15)
+
+        # Boundary identities: q=0 -> lam + alpha2*u + gamma*out; q=1 -> alpha + alpha2*(u + ctx) + gamma*out.
+        assert model.rent_rate(u, out, eviction_q=0.0, ctx_tokens=ctx) == pytest.approx(
+            model.lam_ms + model.alpha2_ms * u + model.gamma_ms * out, rel=1e-12, abs=1e-15,
+        )
+        assert model.rent_rate(u, out, eviction_q=1.0, ctx_tokens=ctx) == pytest.approx(
+            model.alpha_ms + model.alpha2_ms * (u + ctx) + model.gamma_ms * out, rel=1e-12, abs=1e-15,
+        )
+
+    def test_cost_model_auto_selection_for_local_vs_cloud_routes(self):
+        # Local/LAN serving routes select Lemma-2 latency coefficients (linear_kappa=None).
+        for provider, base_url in (
+            ("custom", "http://localhost:8080/v1"),
+            ("custom", "http://127.0.0.1:8000/v1"),
+            ("custom", "http://[::1]:11434/v1"),
+            ("custom", "http://192.168.1.42:8080/v1"),
+            ("custom", "http://10.0.0.5:8000/v1"),
+            ("ollama", None),
+            ("vllm", None),
+            ("llama", None),
+            ("flare", None),
+            ("sglang", None),
+            ("lmstudio", None),
+        ):
+            assert is_local_serving_route(provider=provider, base_url=base_url)
+            cm = cost_model_for_route("qwen3-32b", provider=provider, base_url=base_url)
+            assert cm.linear_kappa is None
+
+        # Cloud/billed API routes derive exact kappa = input_rate / cache_read_rate from usage_pricing.
+        assert cost_model_for_route("claude-sonnet-4-6", provider="anthropic").linear_kappa == pytest.approx(10.0)
+        assert cost_model_for_route("claude-opus-5-6", provider="anthropic").linear_kappa == pytest.approx(20.0)
+        assert cost_model_for_route("gpt-4.1", provider="openai").linear_kappa == pytest.approx(4.0)
+        assert cost_model_for_route("gpt-4o", provider="openai").linear_kappa == pytest.approx(2.0)
+        assert cost_model_for_route("anthropic/claude-sonnet-4-6", provider="openrouter").linear_kappa == pytest.approx(10.0)
+        assert cost_model_for_route("openai/gpt-4.1", provider="openrouter").linear_kappa == pytest.approx(4.0)
+        assert cost_model_for_route("gemini-3-pro-preview", provider="google").linear_kappa == pytest.approx(10.0)
+        assert cost_model_for_route("deepseek-v4-flash", provider="deepseek").linear_kappa == pytest.approx(50.0)
+
+        # Unknown cloud models fall back cleanly by provider / general cloud default.
+        assert cost_model_for_route("claude-future-x", provider="anthropic").linear_kappa == pytest.approx(10.0)
+        assert cost_model_for_route("gpt-future-x", provider="openai").linear_kappa == pytest.approx(4.0)
+        assert cost_model_for_route("unknown-vendor/model-x", provider="openrouter").linear_kappa == pytest.approx(
+            DEFAULT_CLOUD_LINEAR_KAPPA
+        )
+
+        # ContextCompressor auto-wires cost_model from its route and refreshes it on state reset.
+        local_cc = _make_compressor(model="qwen3", provider="custom", base_url="http://127.0.0.1:8080/v1")
+        assert local_cc._lazysweep().cost_model.linear_kappa is None
+        local_cc.provider, local_cc.base_url, local_cc.model = "anthropic", "https://api.anthropic.com", "claude-sonnet-4-6"
+        local_cc._reset_lazysweep_state()
+        assert local_cc._lazysweep().cost_model.linear_kappa == pytest.approx(10.0)
 
     @pytest.mark.parametrize("q", [0.0, 0.25, 0.5, 0.85, 1.0])
     def test_corollary_1_eviction_factor_scales_buy_cost_and_rent_rate(self, q: float):

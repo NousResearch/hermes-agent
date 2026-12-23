@@ -412,8 +412,11 @@ def _proactive_tool_result_prune(
     effective_task_id: Any = None,
 ) -> list:
     """Proactive tool-result prune (deterministic, no LLM, keeps tail): the pruned list when one
-    committed, else the same ``messages`` object. No-op unless proactive_prune_tokens is exceeded;
-    commits only past proactive_prune_min_reclaim_tokens so cache breaks stay episodic.
+    committed, else the same ``messages`` object. Under the default ``fixed`` policy, no-op unless
+    ``proactive_prune_tokens`` is exceeded (or the cache is cold) and commits only past
+    ``proactive_prune_min_reclaim_tokens``; under ``lazysweep``, ``LazySweep_q`` defers commits
+    until accumulated dead-token rent covers the eviction-adjusted re-prefill cost so cache breaks
+    stay episodic.
 
     Withheld while compression.checkpoint_required is armed: the prune rewrites the durable
     transcript between compactions, so no checkpoint precedes it. Gating here, not in the

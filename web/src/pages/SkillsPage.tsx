@@ -37,7 +37,6 @@ import type {
   SkillHubResult,
   SkillHubSource,
   SkillHubInstalledEntry,
-  SkillHubPreview,
   SkillHubScan,
 } from "@/lib/api";
 import { useProfileScope } from "@/contexts/useProfileScope";
@@ -66,6 +65,7 @@ import { en } from "@/i18n/en";
 import { usePageHeader } from "@/contexts/usePageHeader";
 import { PluginSlot } from "@/plugins";
 import { errorMessage } from "@/lib/api-error";
+import type { SkillHubPreview } from "@/lib/api-skills-hub";
 import { installedHubEntry } from "@/lib/skill-hub-installed";
 
 /* ------------------------------------------------------------------ */
@@ -1000,9 +1000,9 @@ function HubBrowser({
   }, [action, profile]);
 
   const install = useCallback(
-    async (identifier: string) => {
+    async (identifier: string, expectedHash?: string) => {
       try {
-        const res = await api.installSkillFromHub(identifier, profile);
+        const res = await api.installSkillFromHub(identifier, profile, expectedHash);
         showToast(`Installing ${identifier}…`, "success");
         setActionLog([]);
         setActionRunning(true);
@@ -1184,10 +1184,12 @@ function HubBrowser({
       {/* ── Detail dialog: preview + scan ── */}
       {detail && (
         <SkillDetailDialog
+          key={`${profile ?? ""}:${detail.identifier}`}
           result={detail}
+          profile={profile}
           installed={isInstalled(detail)}
           onClose={() => setDetail(null)}
-          onInstall={() => void install(detail.identifier)}
+          onInstall={(contentHash) => void install(detail.identifier, contentHash)}
           showToast={showToast}
         />
       )}
@@ -1372,15 +1374,17 @@ function HubResultCard({
 /* ---- Detail dialog: SKILL.md preview + on-demand security scan ---- */
 function SkillDetailDialog({
   result,
+  profile,
   installed,
   onClose,
   onInstall,
   showToast,
 }: {
   result: SkillHubResult;
+  profile?: string;
   installed: boolean;
   onClose: () => void;
-  onInstall: () => void;
+  onInstall: (contentHash: string) => void;
   showToast: (msg: string, kind: "success" | "error") => void;
 }) {
   const [tab, setTab] = useState<"readme" | "scan">("readme");
@@ -1388,13 +1392,15 @@ function SkillDetailDialog({
   const [previewLoading, setPreviewLoading] = useState(true);
   const [scan, setScan] = useState<SkillHubScan | null>(null);
   const [scanning, setScanning] = useState(false);
+  // Scan and Install act on exactly the files previewed here, never on a newer version.
+  const contentHash = preview?.content_hash;
   const trust = trustVisual(result.trust_level);
 
   useEffect(() => {
     let cancelled = false;
     setPreviewLoading(true);
     api
-      .previewSkillFromHub(result.identifier)
+      .previewSkillFromHub(result.identifier, profile)
       .then((p) => !cancelled && setPreview(p))
       .catch((e) => {
         if (!cancelled) showToast(`Preview failed: ${errorMessage(e)}`, "error");
@@ -1403,20 +1409,21 @@ function SkillDetailDialog({
     return () => {
       cancelled = true;
     };
-  }, [result.identifier, showToast]);
+  }, [result.identifier, profile, showToast]);
 
   const runScan = useCallback(async () => {
+    if (!contentHash) return;
     setScanning(true);
     setTab("scan");
     try {
-      const s = await api.scanSkillFromHub(result.identifier);
+      const s = await api.scanSkillFromHub(result.identifier, contentHash, profile);
       setScan(s);
     } catch (e) {
       showToast(`Scan failed: ${errorMessage(e)}`, "error");
     } finally {
       setScanning(false);
     }
-  }, [result.identifier, showToast]);
+  }, [result.identifier, contentHash, profile, showToast]);
 
   return (
     <Dialog open onOpenChange={(o: boolean) => !o && onClose()}>
@@ -1464,7 +1471,7 @@ function SkillDetailDialog({
             size="sm"
             outlined={tab !== "scan"}
             onClick={() => void runScan()}
-            disabled={scanning}
+            disabled={scanning || !contentHash}
             prefix={
               scanning ? (
                 <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -1494,7 +1501,8 @@ function SkillDetailDialog({
             ) : (
               <Button
                 size="sm"
-                onClick={onInstall}
+                onClick={() => contentHash && onInstall(contentHash)}
+                disabled={!contentHash}
                 prefix={<Download className="h-3.5 w-3.5" />}
               >
                 Install

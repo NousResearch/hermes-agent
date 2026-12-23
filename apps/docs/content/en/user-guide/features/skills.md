@@ -729,7 +729,8 @@ hermes skills search kubernetes                   # Search all sources
 hermes skills search react --source skills-sh     # Search the skills.sh directory
 hermes skills search https://mintlify.com/docs --source well-known
 hermes skills inspect openai/skills/k8s           # Preview before installing
-hermes skills install openai/skills/k8s           # Install with security scan
+hermes skills install openai/skills/k8s           # Install the latest version, with security scan
+hermes skills install openai/skills/k8s --expect-hash sha256:...   # Install only the version you inspected
 hermes skills install official/security/1password
 hermes skills install skills-sh/vercel-labs/json-render/json-render-react --force
 hermes skills install well-known:https://mintlify.com/docs/.well-known/skills/mintlify
@@ -748,6 +749,22 @@ hermes skills publish skills/my-skill --to github --repo owner/repo
 hermes skills snapshot export setup.json          # Export skill config
 hermes skills tap add myorg/skills-repo           # Add a custom GitHub source
 ```
+
+### Installing exactly what you reviewed
+
+Preview and install each download the skill, so its author can change it in between. To install only the version you looked at, use the command `hermes skills inspect` prints at the end:
+
+```bash
+hermes skills inspect openai/skills/k8s
+# Install exactly this version:
+# hermes skills install openai/skills/k8s --expect-hash sha256:<hash>
+```
+
+The hash covers the skill's source, identifier, name and every file. If any of them changed, the install is refused before anything is written; inspect the skill again to review the new version. `inspect` shows the start of `SKILL.md` and only the names of the other files, but a change in any file is refused.
+
+- An install without `--expect-hash` still installs the latest version, even right after `inspect`.
+- In the dashboard, **Security scan** and **Install** in a skill's **Details** dialog use the previewed version automatically. **Install** on a result card installs the latest version.
+- Built-in skills are restored from the copy that ships with Hermes, not downloaded, so an install with `--expect-hash` does not restore a missing one. Run the plain install command for that.
 
 ### Supported hub sources
 

@@ -415,6 +415,13 @@ def pool_row_route_override(provider: str, row_url: Any) -> str:
     return cfg_url if base_url_host_matches(cfg_url, "openrouter.ai") and cfg_url.lower().startswith("https://") else ""
 
 
+def _custom_alias_owns_saved_base_url(requested_provider: str, saved_provider: str) -> bool:
+    """Server-specific aliases require ownership. Generic selectors use any trusted saved URL."""
+    requested = (requested_provider or "").strip().lower()
+    saved = (saved_provider or "").strip().lower()
+    return requested in {"", "auto", "custom", "local"} or not _resolves_to_custom(requested) or requested == saved
+
+
 def is_foreign_provider_endpoint(provider: Optional[str], base_url: Optional[str]) -> bool:
     """True when ``base_url`` is another built-in provider's canonical endpoint, not ``provider``'s.
 
@@ -1274,14 +1281,16 @@ def _raise_if_local_alias_missing_endpoint(requested_provider: str, explicit_bas
     if str(explicit_base_url or "").strip() or get_secret_str("CUSTOM_BASE_URL", "").strip():
         return
     model_cfg = _get_model_config()
-    if _config_base_url_trustworthy_for_bare_custom(str(model_cfg.get("base_url") or ""), _cfg_provider(model_cfg)):
+    if (_custom_alias_owns_saved_base_url(requested_provider, _cfg_provider(model_cfg))
+            and _config_base_url_trustworthy_for_bare_custom(
+                str(model_cfg.get("base_url") or ""), _cfg_provider(model_cfg))):
         return
     if str((_get_named_custom_provider(requested_provider) or {}).get("base_url") or "").strip():
         return
     raise AuthError(
         f"provider '{requested_provider}' has no endpoint configured, so the request is not sent anywhere "
-        f"(it would otherwise fall back to OpenRouter). Set providers.{requested_norm}.base_url or "
-        "model.base_url in config.yaml.",
+        f"(it would otherwise fall back to OpenRouter). Set providers.{requested_norm}.base_url, or "
+        f"set model.provider to '{requested_provider}' and model.base_url in config.yaml.",
         provider=requested_provider,
         code="missing_base_url",
     )

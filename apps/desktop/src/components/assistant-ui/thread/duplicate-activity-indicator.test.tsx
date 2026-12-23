@@ -127,7 +127,47 @@ describe('TurnActivityIndicator tail gating (#68634)', () => {
     $activeSessionId.set(null)
     $turnStartedAt.set(null)
     __resetElapsedTimerRegistryForTests()
+    vi.restoreAllMocks()
     vi.useRealTimers()
+  })
+
+  const summaryTime = () =>
+    screen.getByRole('status', { name: 'Summarizing thread' }).querySelector('[data-slot="activity-timer"]')
+      ?.textContent
+
+  it('times just the summary on a running tail, even across repeated starts and remounts', () => {
+    $busy.set(true)
+    $turnStartedAt.set(Date.now() - 15 * 60_000)
+    const messages = [runningAssistantMessage('assistant-1', 'Working on it')]
+    const { unmount } = render(<Harness messages={messages} />)
+
+    expect(summaryTime()).toBe('0s')
+    unmount()
+    vi.advanceTimersByTime(9_000)
+    setSessionCompacting(sessionId, true)
+    render(<Harness messages={messages} />)
+    expect(summaryTime()).toBe('9s')
+
+    act(() => setSessionCompacting(sessionId, false))
+    act(() => setSessionCompacting(sessionId, true))
+    expect(summaryTime()).toBe('0s')
+  })
+
+  it('switches the loading row to the summary clock and back to the original turn clock', () => {
+    vi.spyOn(globalThis.document, 'hasFocus').mockReturnValue(true)
+    setSessionCompacting(sessionId, false)
+    $turnStartedAt.set(Date.now() - 15 * 60_000)
+    const { container } = render(<Harness isRunning messages={[userMessage('user-1', 'hello')]} />)
+    const timer = () => container.querySelector('[data-slot="aui_response-loading"] [data-slot="activity-timer"]')
+
+    expect(timer()?.textContent).toBe('15:00')
+    act(() => setSessionCompacting(sessionId, true))
+    act(() => {
+      vi.advanceTimersByTime(9_000)
+    })
+    expect(summaryTime()).toBe('9s')
+    act(() => setSessionCompacting(sessionId, false))
+    expect(timer()?.textContent).toBe('15:09')
   })
 
   it('waits for the session to finish before offering Review on a settled tail', () => {

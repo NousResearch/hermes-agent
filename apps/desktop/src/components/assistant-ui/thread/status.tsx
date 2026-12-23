@@ -24,7 +24,7 @@ import { useI18n } from '@/i18n'
 import { displayModelName } from '@/lib/model-status-label'
 import { cn } from '@/lib/utils'
 import { sessionBackgroundResume } from '@/store/background-delegation'
-import { sessionCompacting } from '@/store/compaction'
+import { sessionCompaction } from '@/store/compaction'
 import { $localModelsEnabled } from '@/store/local-models-flag'
 import { sessionAwaitingInput } from '@/store/prompts'
 import { parseModelLoadWait, sessionProviderWait } from '@/store/provider-wait'
@@ -198,7 +198,7 @@ function useThreadSessionStatus() {
   // while the app still said it was working.
   const busy = useStore(view.$busy)
   const turnStartedAt = useStore(view.$turnStartedAt)
-  const compacting = useStore(useMemo(() => sessionCompacting(sessionId), [sessionId]))
+  const compaction = useStore(useMemo(() => sessionCompaction(sessionId), [sessionId]))
   const drafting = useStore(useMemo(() => sessionDraftingTool(sessionId), [sessionId]))
   const providerWait = useStore(useMemo(() => sessionProviderWait(sessionId), [sessionId]))
   // A pending clarify / approval / sudo / secret means the turn is paused on the
@@ -209,7 +209,8 @@ function useThreadSessionStatus() {
   return {
     awaitingInput,
     busy,
-    compacting,
+    compacting: Boolean(compaction),
+    compactionSince: compaction?.since,
     drafting,
     providerWait,
     // Epoch ms this surface's turn began, or undefined between turns. The
@@ -301,8 +302,8 @@ export const ResponseLoadingIndicator: FC<{ thinking?: boolean }> = ({ thinking 
   const { t } = useI18n()
   const portal = usePortalShell()
   const modelName = useSessionModelName()
-  const { compacting, drafting, providerWait, turnStartedAt } = useThreadSessionStatus()
-  const elapsed = useElapsedSeconds(true, undefined, turnStartedAt)
+  const { compacting, compactionSince, drafting, providerWait, turnStartedAt } = useThreadSessionStatus()
+  const elapsed = useElapsedSeconds(true, undefined, compactionSince ?? turnStartedAt)
   // Track when hidden reasoning started separately from turnStartedAt so a long
   // pre-first-token wait does not immediately label fresh reasoning "Still thinking".
   const [thinkingState, setThinkingState] = useState<{ active: boolean; since: number | undefined }>(() => ({
@@ -470,7 +471,8 @@ export const TurnActivityIndicator: FC<{ thinking?: boolean }> = ({ thinking = f
   // timer read "quiet for 12s" rather than the age of this component, which is
   // the whole turn so far.
   const [quietSince, setQuietSince] = useState<number | undefined>(undefined)
-  const { awaitingInput, busy, compacting, drafting, providerWait, turnStartedAt } = useThreadSessionStatus()
+  const { awaitingInput, busy, compacting, compactionSince, drafting, providerWait, turnStartedAt } =
+    useThreadSessionStatus()
   const hint = useStatusHint(compacting, drafting, providerWait)
 
   // A tool run at the tail already narrates the wait — its summary counts the
@@ -514,13 +516,11 @@ export const TurnActivityIndicator: FC<{ thinking?: boolean }> = ({ thinking = f
   const active =
     working && !awaitingInput && !toolNarrating && (Boolean(hint) || localLoad !== null || quietSince !== undefined)
 
-  // Compaction owns the whole turn, so it keeps counting from the turn's start;
-  // anything else counts from the moment the turn last produced something — the
-  // gap's own mark, or the draft's, whichever named the wait first.
+  // While the summary owns the label, time that phase rather than the preceding gap or turn.
   const elapsed = useElapsedSeconds(
     active,
     undefined,
-    compacting ? turnStartedAt : (quietSince ?? drafting?.since ?? turnStartedAt)
+    compactionSince ?? quietSince ?? drafting?.since ?? turnStartedAt
   )
 
   // Once the row has been shown, keep its live region mounted across

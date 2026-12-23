@@ -16,9 +16,6 @@ from typing import Any, Optional
 from uuid import uuid4
 
 from persistence.conversation.messages import CONTENT_JSON_PREFIX, CONTENT_REFUSED_DISPLAY_KIND
-from session_rules.display_kinds import (
-    MACHINERY_DISPLAY_KINDS, NOTICE_PRESENTATION, PRESENTATION_KEY, USER_PRESENTATION,
-)
 from session_rules.recovery import (
     PROVISIONAL_FINISH_REASONS, is_projected_orphan, project_partial_batches, project_store_read_batches,
 )
@@ -29,7 +26,7 @@ from session_rules.timestamps import strip_leading_timestamp_prefixes
 from session_rules.tool_result_order import (
     drop_stray_tool_results, order_tool_results_by_call, prune_unanswered_tool_calls,
 )
-from session_rules.user_provenance import EXTRA_RUNTIME_USER_PREFIXES, project_human_user_text
+from session_rules.user_provenance import EXTRA_RUNTIME_USER_PREFIXES, MERGED_TURN_PREFIX, MERGED_TURN_PROVENANCE, MERGED_TURN_SPANS, UserRowProvenance, classify_user_row_provenance, record_merged_provenance
 
 logger = logging.getLogger(__name__)
 
@@ -599,22 +596,23 @@ def is_runtime_user_text(content: Any) -> bool:
 
 def extract_human_user_text(message: Mapping[str, Any]) -> str:
     """Read-only projection of genuine human text from a user row, dropping merged runtime notices."""
-    return project_human_user_text(message, content_to_text=_content_text_for_contains, is_runtime_text=is_runtime_user_text)
+    return user_row_provenance(message).human_text
 
 
-def _is_synthetic_compression_user_turn(message: Any) -> bool:
-    """Recognize internal user-role rows by producer provenance or runtime content marker."""
-    if not isinstance(message, dict) or message.get("role") != "user":
-        return False
-    if _is_context_summary_message(message):
-        return True
-    meta = message.get("display_metadata")
-    presentation = meta.get(PRESENTATION_KEY) if isinstance(meta, dict) else None
-    if presentation == NOTICE_PRESENTATION:
-        return True
-    if message.get("display_kind") in MACHINERY_DISPLAY_KINDS and presentation != USER_PRESENTATION:
-        return True
-    return bool(_content_text_for_contains(message.get("content")).strip()) and not extract_human_user_text(message).strip()
+def user_row_provenance(message: Any) -> UserRowProvenance:
+    """Single authoritative provenance owner for user-role rows across compaction and scaffolding."""
+    return classify_user_row_provenance(
+        message, is_context_summary=_is_context_summary_message,
+        content_to_text=_content_text_for_contains, is_runtime_text=is_runtime_user_text,
+    )
+
+
+def is_synthetic_compression_user_turn(message: Any) -> bool:
+    """Recognize internal user-role rows by authoritative producer provenance or runtime content marker."""
+    return user_row_provenance(message).is_synthetic
+
+
+_is_synthetic_compression_user_turn = is_synthetic_compression_user_turn
 
 
 def _is_context_summary_message(message: Any) -> bool:
@@ -1040,7 +1038,6 @@ def project_compaction_message_for_display(message: dict[str, Any]) -> Optional[
 # Unanswered text a merged user row held before the current turn was absorbed
 # (_merge_consecutive_users below); the persist override keeps it.
 # It repeats the row's own content, so pricing it would double the estimate.
-MERGED_TURN_PREFIX = "_merged_turn_prefix"
 # The durable per-message id (``messages.message_uid``): minted once at the row's first insert and kept by
 # every host copy of that logical message (in-place compaction generation, rotation child, concurrent-tail
 # clone, replace re-issue, rewrite in place). Unlike ``_row_id`` (a physical id re-issued per copy, opt-in on
@@ -1138,7 +1135,6 @@ def submission_fields(*messages: Mapping[str, Any]) -> dict[str, Any]:
 # A consecutive-user merge survivor's constituents in text order, ``[[message_uid or None, length], ...]``
 # joined by ``"\n\n"``: which text is whose, so the current turn's own text is found by identity. In memory
 # only (persistence-only, never stored or sent on a wire); absent or not tiling the content = unknown.
-MERGED_TURN_SPANS = "_merged_turn_spans"
 TURN_TOKEN = "_turn_token"  # in-memory attribution only, never persisted or sent to the model
 
 
@@ -1658,9 +1654,10 @@ def _merge_consecutive_users(messages: list[dict]) -> tuple[list[dict], int]:
         if (
             prev is not None and prev.get("role") == "user"
             and isinstance(msg, dict) and msg.get("role") == "user"
-            # A summary carrier followed by a new user row is a deliberate durable shape after
-            # retry/rewind; never mutate the persisted carrier (sanitizers merge copies later).
+            # A summary carrier adjacent to another user row is a deliberate durable shape after
+            # retry/rewind; never mutate or weld a carrier (sanitizers merge copies later).
             and split_user_originated_turn(prev)[0] is None
+            and split_user_originated_turn(msg)[0] is None
             # A /steer row that ended the previous run is already persisted; merging the next
             # prompt into it would rewrite it in place and re-break replay parity.
             and prev.get("display_kind") != STEER_DISPLAY_KIND
@@ -1673,10 +1670,11 @@ def _merge_consecutive_users(messages: list[dict]) -> tuple[list[dict], int]:
             merged_content = (
                 (prev_content + "\n\n" + new_content) if prev_content and new_content else (prev_content or new_content)
             )
-            # Which constituent text is whose, by uid (read before the merge rewrites either dict).
+            # Which constituent text is whose, by uid and producer provenance (read before merge rewrites either dict).
             from session_rules.turn_spans import constituents
             layout = (constituents(prev, prev_content) if prev_content else []) + (
                 constituents(msg, new_content) if new_content else [])
+            record_merged_provenance(prev, prev_content, msg, new_content)
             if any(u for u, _ in layout):
                 prev[MERGED_TURN_SPANS] = layout
             else:
@@ -1778,6 +1776,7 @@ def repair_message_sequence(agent, messages: list[dict], *, store_read: bool = F
         for msg in messages if agent is None else ():  # a store read or replay: the layout is live-turn only
             if isinstance(msg, dict):
                 msg.pop(MERGED_TURN_SPANS, None)
+                msg.pop(MERGED_TURN_PROVENANCE, None)
     return repairs
 
 

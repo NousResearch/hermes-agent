@@ -8,7 +8,7 @@ from __future__ import annotations
 from typing import Any
 
 from session_rules.turns import (
-    ABSORBED_MESSAGE_UIDS, MERGED_TURN_SPANS, STEER_DISPLAY_KIND, TURN_TOKEN,
+    ABSORBED_MESSAGE_UIDS, MERGED_TURN_PROVENANCE, MERGED_TURN_SPANS, STEER_DISPLAY_KIND, TURN_TOKEN,
     message_uid_or_none, turn_row_index, uid_list, user_originated_turn_view,
 )
 
@@ -82,7 +82,7 @@ def result_turn_start(value: dict, user_message: Any) -> tuple[int, int | None]:
     return anchor + 1, anchor if anchor >= 0 else None
 
 
-LIVE_TURN_KEYS = frozenset({MERGED_TURN_SPANS, TURN_TOKEN})  # in-memory turn bookkeeping, never stored
+LIVE_TURN_KEYS = frozenset({MERGED_TURN_PROVENANCE, MERGED_TURN_SPANS, TURN_TOKEN})  # in-memory turn bookkeeping, never stored
 
 
 def without_live_turn_keys(messages: list) -> list:

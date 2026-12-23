@@ -15,7 +15,7 @@ from typing import Any
 from agent.message_metadata import MERGED_TURN_PREFIX
 from gateway.message_timestamps import strip_leading_message_timestamps
 from session_rules.timestamps import strip_leading_timestamp_prefixes
-from session_rules.turns import HOOK_WAKE_PREFIX, MERGED_TURN_SPANS, extract_human_user_text, is_runtime_user_text
+from session_rules.turns import HOOK_WAKE_PREFIX, user_row_provenance
 from tools.todo_tool import TODO_INJECTION_FOOTER, TODO_INJECTION_HEADER
 
 _SYNTHETIC_USER_PREFIXES = (
@@ -49,15 +49,15 @@ def has_scaffolding_flag(message: dict) -> bool:
 
 
 def is_user_role_scaffolding(message: dict) -> bool:
-    """A runtime row in the user role, by flag or opening text (nudges, task-list snapshots, single background-process completion and watch-match notices)."""
-    if (MERGED_TURN_SPANS in message or MERGED_TURN_PREFIX in message) and extract_human_user_text(message).strip():
+    """A runtime row in the user role, delegating provenance and constituent projection to session_rules.turns."""
+    verdict = user_row_provenance(message)
+    if verdict.is_synthetic:
+        return True
+    if verdict.has_merged_human or verdict.explicit_user:
         return False
     if has_scaffolding_flag(message):
         return True
-    raw_text = _message_text(message)
-    if is_runtime_user_text(raw_text):
-        return True
-    text = strip_leading_timestamp_prefixes(raw_text.lstrip()).strip()
+    text = strip_leading_timestamp_prefixes(verdict.human_text.lstrip()).strip()
     return text.startswith(_SYNTHETIC_USER_PREFIXES) or _TODO_HEADER_LINE.match(text) is not None
 
 

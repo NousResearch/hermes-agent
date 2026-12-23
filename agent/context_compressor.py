@@ -824,10 +824,13 @@ def _build_verbatim_user_section(turns: list[dict[str, Any]]) -> str:
         if msg.get("role") != "user":
             continue
         row = _turns._strip_context_summary_handoff_message(msg) if _turns._is_context_summary_message(msg) else msg
-        if row is None or _turns._is_synthetic_compression_user_turn(row):
+        if row is None:
             continue
-        content = _typed_user_text(_turns.extract_human_user_text(row))
-        if _synthetic_user_row(content):
+        verdict = _turns.user_row_provenance(row)
+        if verdict.is_synthetic:
+            continue
+        content = _typed_user_text(verdict.human_text)
+        if not verdict.explicit_user and _synthetic_user_row(content):
             continue
         remaining = _LEAN_USER_MESSAGES_BUDGET_CHARS - used
         if remaining <= 0:
@@ -3756,8 +3759,8 @@ Write only the summary body. Do not include any preamble or prefix."""
 
     @classmethod
     def _is_synthetic_compression_user_turn(cls, message: Any) -> bool:
-        """Recognize internal user-role rows via the canonical session_rules owner."""
-        return _turns._is_synthetic_compression_user_turn(message)
+        """Recognize internal user-role rows via the single authoritative session_rules.turns owner."""
+        return _turns.is_synthetic_compression_user_turn(message)
 
     @staticmethod
     def _validate_summary_user_provenance(summary: str, has_user_turn: bool) -> None:

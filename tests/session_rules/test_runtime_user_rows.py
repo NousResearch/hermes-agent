@@ -13,6 +13,7 @@ from __future__ import annotations
 import pytest
 from hypothesis import given, strategies as st
 
+from agent.completion_notices.rendering import HEARTBEAT_DISPLAY_KIND, format_process_notification
 from agent.context_compressor import (
     ContextCompressor,
     MAX_ITERATIONS_SUMMARY_REQUEST,
@@ -27,6 +28,8 @@ from session_rules.display_kinds import (
     NOTICE_PRESENTATION,
     PRESENTATION_KEY,
     USER_PRESENTATION,
+    declare_user_presentation,
+    notice_presentation,
 )
 from session_rules.turns import (
     LEGACY_SUMMARY_PREFIX,
@@ -304,3 +307,151 @@ def test_property_timestamped_plain_user_text_stays_real(ts, body):
     row = {"role": "user", "content": text}
     assert _is_synthetic_compression_user_turn(row) is False
     assert _synthetic_user_row(text) is False
+
+
+@given(
+    notice_kind=st.sampled_from([INTERNAL_NOTIFICATION_DISPLAY_KIND, "hidden"]),
+    order=st.sampled_from(["notice_then_human", "human_then_notice", "notice_then_notice"]),
+    tz=st.sampled_from(["", _HUMAN_TS, _WIN_SPACED_TS, _WIN_DOTTED_TS]),
+    followup=st.text(
+        alphabet=st.characters(whitelist_categories=("Ll", "Lu", "Nd"), whitelist_characters=" ._-"),
+        min_size=6,
+        max_size=50,
+    ).filter(lambda s: s.strip() != ""),
+)
+def test_property_merged_notice_presentation_and_followup_contract(notice_kind, order, tz, followup):
+    """Generated schedule over real _merge_consecutive_users with producer notice_presentation() metadata."""
+    clean_followup = f"please ship {followup.strip()}"
+    notice_a = {
+        "role": "user",
+        "content": f"{tz}[IMPORTANT: Background process proc_a exited with code 0]",
+        "message_uid": "u-na",
+        "display_kind": notice_kind,
+        "display_metadata": notice_presentation(),
+    }
+    notice_b = {
+        "role": "user",
+        "content": f"{tz}[IMPORTANT: Background process proc_b exited with code 0]",
+        "message_uid": "u-nb",
+        "display_kind": notice_kind,
+        "display_metadata": notice_presentation(),
+    }
+    human = {"role": "user", "content": clean_followup, "message_uid": "u-human"}
+    pair = (
+        [notice_a, human] if order == "notice_then_human"
+        else [human, notice_a] if order == "human_then_notice"
+        else [notice_a, notice_b]
+    )
+    merged, count = _merge_consecutive_users(pair)
+    assert count == 1 and len(merged) == 1
+    row = merged[0]
+    expect_human = order != "notice_then_notice"
+    # Authoritative owners always agree.
+    assert _is_synthetic_compression_user_turn(row) is (not expect_human)
+    assert is_user_role_scaffolding(row) is (not expect_human)
+    assert _is_real_user_message(row) is expect_human
+    section = _build_verbatim_user_section([row])
+    snapshot = ContextCompressor._latest_user_task_snapshot([row]) or ""
+    anchors = ContextCompressor(model="m")._fallback_anchors([row])["user_asks"]
+    if expect_human:
+        assert clean_followup in section
+        assert clean_followup in snapshot
+        assert any(clean_followup in a for a in anchors)
+    else:
+        assert section == ""
+        assert snapshot == ""
+        assert anchors == []
+    assert "Background process proc_" not in section
+    assert "Background process proc_" not in snapshot
+    assert all("Background process proc_" not in a for a in anchors)
+
+
+def test_malformed_merge_markers_cannot_bypass_notice_or_scaffolding_flags():
+    """Malformed _merged_turn_spans or _merged_turn_prefix must never override notice provenance or runtime flags."""
+    bad_spans_notice = {
+        "role": "user",
+        "content": "notice body",
+        "display_kind": INTERNAL_NOTIFICATION_DISPLAY_KIND,
+        "display_metadata": notice_presentation(),
+        MERGED_TURN_SPANS: [["u1", 999]],
+    }
+    bad_prefix_flagged = {
+        "role": "user",
+        "content": "custom runtime stop nudge",
+        "_verification_stop_synthetic": True,
+        MERGED_TURN_PREFIX: "nonexistent prefix",
+    }
+    assert _is_synthetic_compression_user_turn(bad_spans_notice) is True
+    assert is_user_role_scaffolding(bad_spans_notice) is True
+    assert is_user_role_scaffolding(bad_prefix_flagged) is True
+
+
+def test_valid_merged_followup_survives_scaffolding_flag_and_carrier_is_never_welded():
+    """Valid merged human text survives a scaffolding flag; a legacy carrier is never welded onto an adjacent notice."""
+    notice_txt = "[IMPORTANT: Background process proc_7 exited with code 0]"
+    followup_txt = "Run the migration verification"
+    flagged_merged = {
+        "role": "user",
+        "content": f"{notice_txt}\n\n{followup_txt}",
+        "_todo_snapshot_synthetic": True,
+        MERGED_TURN_SPANS: [["u-n", len(notice_txt)], ["u-u", len(followup_txt)]],
+    }
+    assert _is_synthetic_compression_user_turn(flagged_merged) is False
+    assert is_user_role_scaffolding(flagged_merged) is False
+    assert followup_txt in _build_verbatim_user_section([flagged_merged])
+
+    carrier = {
+        "role": "user",
+        "display_kind": "hidden",
+        "content": (
+            f"{_MERGED_PRIOR_CONTEXT_HEADER}\nFix the billing webhook retry bug\n\n"
+            f"{_MERGED_SUMMARY_DELIMITER}\n\n{LEGACY_SUMMARY_PREFIX}\nOlder summary body"
+        ),
+    }
+    notice = {"role": "user", "content": notice_txt, "display_metadata": notice_presentation()}
+    repaired, count = _merge_consecutive_users([notice, carrier])
+    assert count == 0 and len(repaired) == 2
+    assert "Fix the billing webhook retry bug" in _build_verbatim_user_section(repaired)
+
+
+def test_merged_formatted_heartbeat_origin_never_leaks_in_either_order():
+    """Case merged-heartbeat-origin: formatted production heartbeat merged before or after human text never leaks."""
+    hb_text = format_process_notification(
+        {"type": "heartbeat", "session_id": "process1", "command": "job_marker", "seq": 2, "interval": 60, "elapsed": 10, "output": "status"}
+    )
+    hb = {"role": "user", "content": hb_text, "display_kind": HEARTBEAT_DISPLAY_KIND, "display_metadata": notice_presentation()}
+    human = {"role": "user", "content": "human_followup"}
+    for pair in ([hb, human], [human, hb]):
+        rows, merged_count = _merge_consecutive_users([r.copy() for r in pair])
+        assert merged_count == 1 and len(rows) == 1
+        row = rows[0]
+        assert _is_synthetic_compression_user_turn(row) is False
+        assert is_user_role_scaffolding(row) is False
+        quotes = _build_verbatim_user_section(rows)
+        snapshot = ContextCompressor._latest_user_task_snapshot(rows) or ""
+        anchors = ContextCompressor(model="m")._fallback_anchors(rows)["user_asks"]
+        assert "human_followup" in quotes and "job_marker" not in quotes
+        assert "human_followup" in snapshot and "job_marker" not in snapshot
+        assert any("human_followup" in a for a in anchors) and all("job_marker" not in a for a in anchors)
+    # Two heartbeats merged together remain synthetic with empty quotes.
+    hb_only, hb_count = _merge_consecutive_users([hb.copy(), hb.copy()])
+    assert hb_count == 1 and _is_synthetic_compression_user_turn(hb_only[0]) is True
+    assert _build_verbatim_user_section(hb_only) == ""
+
+
+def test_declared_user_presentation_preserves_runtime_lookalike_text():
+    """Case declared-user-runtime-lookalike: explicit declare_user_presentation(None, None) wins over runtime prefix."""
+    literal = {
+        "role": "user",
+        "content": "Cronjob Response: this is a literal example",
+        "display_metadata": declare_user_presentation(None, None),
+    }
+    unlabelled = {"role": "user", "content": "Cronjob Response: this is a literal example"}
+    assert _is_synthetic_compression_user_turn(literal) is False
+    assert is_user_role_scaffolding(literal) is False
+    assert _is_real_user_message(literal) is True
+    assert "literal example" in _build_verbatim_user_section([literal])
+    assert "literal example" in (ContextCompressor._latest_user_task_snapshot([literal]) or "")
+    # Ambiguous unlabelled legacy row still falls back to runtime classification.
+    assert _is_synthetic_compression_user_turn(unlabelled) is True
+    assert _build_verbatim_user_section([unlabelled]) == ""

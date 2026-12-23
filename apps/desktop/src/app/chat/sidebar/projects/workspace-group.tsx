@@ -62,6 +62,14 @@ async function switchMainLaneToLabel(group: SidebarSessionGroup, owner?: AgentPr
   }
 }
 
+function laneEmptyPlaceholder(totalCount: number | undefined, label: string) {
+  if (totalCount && totalCount > 0) {
+    return null
+  }
+
+  return <div className="min-h-7 pl-2 text-[0.75rem] leading-7 text-(--ui-text-quaternary)">{label}</div>
+}
+
 export function SidebarWorkspaceGroup({
   group,
   renderRows,
@@ -246,11 +254,7 @@ export function SidebarWorkspaceGroup({
       )}
       {open && (
         <>
-          {visibleSessions.length === 0 ? (
-            <div className="min-h-7 pl-2 text-[0.75rem] leading-7 text-(--ui-text-quaternary)">{s.noSessions}</div>
-          ) : (
-            renderRows(visibleSessions)
-          )}
+          {visibleSessions.length === 0 ? laneEmptyPlaceholder(group.sessionCount, s.noSessions) : renderRows(visibleSessions)}
           {nextCount > 0 && (
             <WorkspaceShowMoreRow label={s.showMoreIn(nextCount, group.label)} onClick={lane.showMore} />
           )}

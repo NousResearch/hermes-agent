@@ -1,3 +1,4 @@
+import type { ComposerAttachment } from '@/store/composer'
 import { enqueueQueuedPrompt, serverOwnsComposerQueue } from '@/store/composer-queue'
 import { isReplyPaused } from '@/store/paused-replies'
 import { $sessions, resolveComposerSessionKey } from '@/store/session'
@@ -16,6 +17,9 @@ export interface QueueIfBusyInput {
   foregroundBusy?: boolean
   text: string
   displayText?: string
+  goalResume?: string
+  /** The slash invocation's attachments: they ride the parked entry and send on its drain. */
+  attachments?: readonly ComposerAttachment[]
 }
 
 /**
@@ -33,8 +37,10 @@ export interface QueueIfBusyInput {
  * the continuation. It waits in the chat's local queue, which the pause holds.
  */
 export function queueKickoffIfSessionBusy({
+  attachments = [],
   displayText,
   foregroundBusy = false,
+  goalResume,
   id,
   sessionId,
   storedSessionId,
@@ -51,5 +57,7 @@ export function queueKickoffIfSessionBusy({
     return 'idle'
   }
 
-  return enqueueQueuedPrompt(queueKey, { attachments: [], displayText, id, text }) ? 'queued' : 'busy'
+  const entry = enqueueQueuedPrompt(queueKey, { attachments: [...attachments], displayText, goalResume, id, text })
+
+  return entry ? 'queued' : 'busy'
 }

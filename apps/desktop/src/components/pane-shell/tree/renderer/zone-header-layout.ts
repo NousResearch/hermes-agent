@@ -1,7 +1,10 @@
-import { TITLEBAR_HEIGHT, TOUCH_TITLEBAR_HEIGHT } from '@/app/shell/titlebar'
-import { useTouchTitlebar } from '@/app/shell/use-touch-titlebar'
+import { TOUCH_TITLEBAR_HEIGHT } from '@/app/shell/titlebar'
+import { useTitlebarHeight } from '@/app/shell/use-touch-titlebar'
+import { usePortalShell } from '@/store/shell-variant'
 
 import { isSessionStripPane } from '../store'
+
+import { useCompactChatTabs } from './compact-chat-tabs'
 
 /** The desktop tab strip's row (`h-7`). */
 const TAB_STRIP_HEIGHT = 28
@@ -37,11 +40,17 @@ export function useZoneHeaderLayout({
   sidebarGroup,
   topEdge
 }: ZoneHeaderLayoutInput): ZoneHeaderLayout {
-  const touchTitlebar = useTouchTitlebar()
-  const compactTabs = touchTitlebar && narrow && shown.some(isSessionStripPane)
+  const compactChat = useCompactChatTabs()
+  const titlebarHeight = useTitlebarHeight()
+  const compactTabs = compactChat && narrow && shown.some(isSessionStripPane)
   // The compact picker needs a full touch row: the titlebar's fit threshold
   // also has to accommodate the drag handle and the separate new-tab target.
-  const tabsBelowControls = topEdge && (compactTabs || sidebarGroup || measuredBelowControls)
+  // Classic's 34px band belongs to the side columns' own chrome, so their tabs drop under it. The
+  // redesign has no titlebar band to share: every top zone's tabs sit in its own bar at the top of
+  // the column (the chat bar in Engineer mode, the side panel's tab row), so they never drop below a
+  // row of window controls that does not exist.
+  const portal = usePortalShell()
+  const tabsBelowControls = topEdge && !portal && (compactTabs || sidebarGroup || measuredBelowControls)
 
   return {
     compactTabs,
@@ -49,6 +58,6 @@ export function useZoneHeaderLayout({
     tabStripHeight: compactTabs ? TOUCH_TITLEBAR_HEIGHT : TAB_STRIP_HEIGHT,
     tabsBelowControls,
     tabsInTitlebar: topEdge && !tabsBelowControls,
-    titlebarHeight: touchTitlebar ? TOUCH_TITLEBAR_HEIGHT : TITLEBAR_HEIGHT
+    titlebarHeight
   }
 }

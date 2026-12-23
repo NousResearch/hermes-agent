@@ -1,0 +1,41 @@
+{
+  "schema": 1,
+  "proofs": [
+    {
+      "channel": "canary",
+      "version": "26.1130.23.2922",
+      "digests": {
+        "x64": "644d6ebe869413580b0a9647068a2b29f4d0691dd967431d36ed2ffc9b1cf374",
+        "arm64": "6898d0cfe854ec5920d5b12473c619309e4a02a27492c3765e16217d304fa180"
+      },
+      "verifiedOn": [
+        "win11-26300-x64",
+        "win11-26300-arm64",
+        "win11-22631-x64"
+      ],
+      "verifiedUtc": "2026-12-01T06:52:00Z",
+      "upgradeTo": "26.1201.2.4413",
+      "channelSwitch": [
+        "StableThenCanary-x64",
+        "CanaryThenStable-arm64"
+      ],
+      "note": "Canary N (run 46537067093): direct single-arch .msixbundle install, zero-click OS OnLaunch upgrade to 26.1201.2.4413 (+13h VM clock advance), and bidirectional Stable/Canary channel survival verified on Win11 26H2 x64, 26H2 ARM64, and 23H2 22631 x64."
+    },
+    {
+      "channel": "canary",
+      "version": "26.1201.2.4413",
+      "digests": {
+        "x64": "f7016a471c81d57a45656914457b85b2dcd61ce32955ba274176671712a081f9",
+        "arm64": "d691f2f214f104754d74d4ac09ec61fcd00ca04b817a183296afffc0ce158939"
+      },
+      "verifiedOn": [
+        "win11-26300-x64",
+        "win11-26300-arm64",
+        "win11-22631-x64"
+      ],
+      "verifiedUtc": "2026-12-01T06:52:00Z",
+      "upgradedFrom": "26.1130.23.2922",
+      "note": "Canary N+1 (run 46563331983): zero-click OS OnLaunch upgrade target verified on Win11 26H2 x64, 26H2 ARM64, and 23H2 22631 x64."
+    }
+  ]
+}

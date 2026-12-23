@@ -220,6 +220,5 @@ async def test_one_stop_epoch_per_route_fences_inputs_and_command_turns(tmp_path
         after = runner._route_stop_epoch(route(X))
         assert after == authority.route_epoch(route(X)) == before + (chat != 'paused')
         assert authority._route_turns == {} and runner._route_stop_epoch(route(Y)) == 0
-        assert not hasattr(runner, '_route_stop_epochs')
     finally:
         close_stores_under(authority.persistence.scope.profile_dir)

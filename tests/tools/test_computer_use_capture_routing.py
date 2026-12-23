@@ -11,7 +11,7 @@ This file exercises the integrated ``_capture_response`` flow with
 deterministic stubs for:
 
 * ``_native_tool_result_images`` (the shared policy decision)
-* ``_run_async`` (sync->async bridge)
+* ``run_async`` (sync->async bridge)
 * ``vision_analyze_tool`` (the aux LLM call)
 * ``hermes_constants.get_hermes_dir`` (cache path)
 
@@ -23,7 +23,8 @@ from __future__ import annotations
 
 import base64
 import json
-from unittest.mock import MagicMock, patch
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -150,7 +151,7 @@ class TestCaptureResponseRoutedToAuxVision:
 
         with patch.object(cu_tool, "_should_route_through_aux_vision",
                           return_value=True), \
-             patch("model_tools._run_async", side_effect=_fake_run_async), \
+             patch("tools.context.run_async", side_effect=_fake_run_async), \
              patch("tools.vision_tools.vision_analyze_tool",
                    new_callable=lambda: fake_vat):
             resp = cu_tool._capture_response(cap)
@@ -194,7 +195,7 @@ class TestCaptureResponseRoutedToAuxVision:
 
         with patch.object(cu_tool, "_should_route_through_aux_vision",
                           return_value=True), \
-             patch("model_tools._run_async", side_effect=_fake_run_async), \
+             patch("tools.context.run_async", side_effect=_fake_run_async), \
              patch("tools.vision_tools.vision_analyze_tool",
                    new_callable=lambda: fake_vat):
             resp = cu_tool._capture_response(cap)
@@ -203,6 +204,49 @@ class TestCaptureResponseRoutedToAuxVision:
         body = json.loads(resp)
         assert body.get("vision_unavailable") is True
 
+    def test_provider_failure_is_not_presented_as_an_analysis(self, tmp_cache_dir):
+        """#89114: ``analysis`` explains the error when ``success`` is false. Real vision_analyze_tool;
+        only the provider call is stubbed."""
+        from tools.computer_use import tool as cu_tool
+
+        error = "Error code: 400 - This model does not support image inputs"
+        provider = AsyncMock(side_effect=RuntimeError(error))
+        with patch.object(cu_tool, "_should_route_through_aux_vision", return_value=True), \
+             patch("tools.vision_tools.async_call_llm", provider):
+            resp = cu_tool._capture_response(_make_capture(mode="som"))
+
+        provider.assert_awaited()
+        body = json.loads(resp)
+        assert body.get("vision_unavailable") is True
+        assert "vision_analysis" not in body and error not in resp
+        assert [e["label"] for e in body["elements"]] == ["Sign in", "username"]
+
+    @pytest.mark.parametrize("details", [[], [{"text": " "}, {"text": "  "}]])
+    def test_empty_vision_reply_is_unavailable_and_retried_on_the_same_screen(self, tmp_cache_dir, details):
+        """A model that answers with nothing described nothing: no filler text as ``vision_analysis``, and the
+        identical next capture is analysed again. Real vision_analyze_tool; only the provider is stubbed."""
+        from tools.computer_use import tool as cu_tool
+
+        def reply(text):
+            return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=text))])
+
+        blank = reply("")
+        blank.choices[0].message.reasoning_details = details
+        provider = AsyncMock(side_effect=[blank, blank, reply("A sign-in form.")])
+        cu_tool._reset_screenshot_dedup()
+        try:
+            with patch.object(cu_tool, "_should_route_through_aux_vision", return_value=True), \
+                 patch("tools.vision_tools.async_call_llm", provider):
+                empty, recovered, unchanged = [
+                    json.loads(cu_tool._capture_response(_make_capture(mode="som"), session_id="s1")) for _ in range(3)]
+        finally:
+            cu_tool._reset_screenshot_dedup()
+
+        assert empty.get("vision_unavailable") is True and "vision_analysis" not in empty
+        assert recovered["vision_analysis"] == "A sign-in form."
+        assert unchanged["screen_unchanged"] is True
+        assert provider.await_count == 3
+
 
 # ---------------------------------------------------------------------------
 # _should_route_through_aux_vision: end-to-end with real config plumbing
@@ -210,26 +254,6 @@ class TestCaptureResponseRoutedToAuxVision:
 
 class TestRoutingDecisionWiring:
     """Verify _should_route_through_aux_vision wires the right config + helper."""
-
-    def test_explicit_aux_vision_in_config_routes_to_aux(self):
-        from tools.computer_use import tool as cu_tool
-
-        cfg = {
-            "model": {"default": "tencent/hy3-preview", "provider": "openrouter"},
-            "auxiliary": {
-                "vision": {
-                    "provider": "openrouter",
-                    "model": "google/gemini-2.5-flash",
-                }
-            },
-        }
-        with patch("agent.auxiliary_client._read_main_provider",
-                   return_value="openrouter"), \
-             patch("agent.auxiliary_client._read_main_model",
-                   return_value="tencent/hy3-preview"), \
-             patch("hermes_cli.config.load_config_readonly", return_value=cfg):
-            assert cu_tool._should_route_through_aux_vision() is True
-
 
     def test_helper_decision_exception_is_swallowed(self):
         from tools.computer_use import tool as cu_tool

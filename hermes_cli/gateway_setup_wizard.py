@@ -10,6 +10,8 @@ import shutil
 import subprocess
 import sys
 
+from hermes_cli.gateway_service_owner import separate_service_operations
+
 
 def _gw():
     from hermes_cli import gateway  # late: the facade imports this module
@@ -112,7 +114,12 @@ def _platform_status(platform: dict) -> str:
         try:
             if entry.is_connected is not None:
                 from gateway.config import PlatformConfig
-                configured = bool(entry.is_connected(PlatformConfig(enabled=True)))
+                view = PlatformConfig(enabled=True)
+                if entry.is_connected_reads_config:
+                    from gateway.config_env import saved_platform_config, seeded_platform_config
+                    from hermes_constants import get_hermes_home
+                    view = seeded_platform_config(entry, saved_platform_config(get_hermes_home(), entry.name))
+                configured = bool(entry.is_connected(view))
             else:
                 configured = bool(entry.check_fn())
         except Exception:
@@ -584,6 +591,9 @@ def _wizard_post_setup() -> None:
         _gw()._print_info_lines(*(line.format(home=home) for line in _WIZARD_NO_SERVICE_LINES[reason]))
 
 
+# A system unit's start/install adopts its HERMES_HOME; the platform loop and post-setup checks after
+# it must run for this home, so each service call restores it on return, not at the dispatcher's end.
+@separate_service_operations()
 def gateway_setup():
     """Interactive setup for messaging platforms + gateway service."""
     if _gw().is_managed():

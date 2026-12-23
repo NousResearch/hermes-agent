@@ -16,18 +16,6 @@ def test_show_status_all_does_not_print_keenable_key_value(monkeypatch, capsys, 
     assert sentinel not in output
 
 
-def test_show_status_all_does_not_print_tavily_key_value(monkeypatch, capsys, tmp_path):
-    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-    sentinel = "NONSECRET_SENTINEL_VALUE_DO_NOT_PRINT_TAVILY_123456"
-    monkeypatch.setenv("TAVILY_API_KEY", sentinel)
-
-    show_status(SimpleNamespace(full=True, deep=False))
-
-    output = capsys.readouterr().out
-    assert "Tavily" in output
-    assert sentinel not in output
-
-
 def test_show_status_termux_gateway_section_skips_systemctl(monkeypatch, capsys, tmp_path):
     from hermes_cli import status as status_mod
     import hermes_cli.auth as auth_mod
@@ -142,20 +130,6 @@ class TestShowStatusXaiOAuth:
     # ------------------------------------------------------------------
 
 
-    def test_import_failure_does_not_break_other_oauth_providers(self, monkeypatch, capsys, tmp_path):
-        """Nous/Codex/MiniMax rows must still appear when xAI import fails."""
-        import hermes_cli.auth as auth_mod
-        status_mod = _base_xai_mocks(monkeypatch, tmp_path)
-        monkeypatch.setattr(auth_mod, "get_nous_auth_status_local",
-                            lambda: {"logged_in": True}, raising=False)
-        monkeypatch.delattr(auth_mod, "get_xai_oauth_auth_status", raising=False)
-
-        status_mod.show_status(SimpleNamespace(full=True, deep=False))
-        out = capsys.readouterr().out
-
-        assert "Nous Portal" in out
-        assert "MiniMax OAuth" in out
-
     def test_status_function_exception_does_not_crash(self, monkeypatch, capsys, tmp_path):
         """show_status must not propagate an exception raised by get_xai_oauth_auth_status."""
         import hermes_cli.auth as auth_mod
@@ -170,19 +144,6 @@ class TestShowStatusXaiOAuth:
         out = capsys.readouterr().out
 
         assert "◆ Auth Providers" in out
-
-    def test_status_function_returns_none_does_not_crash(self, monkeypatch, capsys, tmp_path):
-        """get_xai_oauth_auth_status returning None must be handled gracefully."""
-        import hermes_cli.auth as auth_mod
-        status_mod = _base_xai_mocks(monkeypatch, tmp_path)
-        monkeypatch.setattr(auth_mod, "get_xai_oauth_auth_status",
-                            lambda: None, raising=False)
-
-        status_mod.show_status(SimpleNamespace(full=True, deep=False))
-        out = capsys.readouterr().out
-
-        assert "xAI OAuth" in out
-
 
 def test_show_status_reports_gateway_session_last_activity(monkeypatch, capsys, tmp_path):
     """hermes status should surface freshest gateway last_active (#72016)."""

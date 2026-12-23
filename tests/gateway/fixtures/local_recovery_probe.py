@@ -56,6 +56,8 @@ def child_env():
     return hermes_child_env(CHILD_ENV_KEYS)
 
 
+
+
 async def rpc(ws, method, **params):
     await ws.send(json.dumps({'jsonrpc': '2.0', 'id': method, 'method': method, 'params': params}))
     async with asyncio.timeout(20):
@@ -67,6 +69,10 @@ async def rpc(ws, method, **params):
 
 def websocket(home, desc, **kw):
     grant = control(home, 'session-ticket', {'profile_id': str(home), 'instance_id': desc['instance_id'], 'purpose': 'interactive'})
+    # Callers read only their RPC replies while the session streams events to the same socket.
+    # Past websockets' default max_queue (16 frames) the client stops reading, never sees the
+    # server's close frame, and close() sits out its 10 s close_timeout.
+    kw.setdefault('max_queue', None)
     return connect(desc['api_origin'].replace('http:', 'ws:') + '/api/ws',
                    subprotocols=['hermes-gateway-v1', 'hermes-gateway-ticket.' + grant['ticket']], **kw)
 
@@ -123,7 +129,7 @@ def probe(tmp_path):
     url = f'http://127.0.0.1:{peer.server_port}/v1'
     cfg = {'gateway': {'multiplex_profiles': False}, 'model': {'provider': 'custom', 'default': 'old-default', 'base_url': url},
            'auxiliary': {'title_generation': {'enabled': False}}, 'platform_toolsets': {'cli': []}}
-    (home / 'config.yaml').write_text(json.dumps(cfg))
+    (home / 'config.yaml').write_text(json.dumps(cfg), encoding='utf-8')
     env = child_env()
     env.update(HOME=str(user), USERPROFILE=str(user), HERMES_HOME=str(home), PYTHONPATH=str(root),
                OPENAI_API_KEY='loopback-only', OPENAI_BASE_URL=url, PYTHONUNBUFFERED='1')
@@ -187,7 +193,7 @@ def probe(tmp_path):
             db.execute('UPDATE state_meta SET value=? WHERE key=?', ('{}', prefix + sessions['corrupt']))
         cfg['model']['default'] = 'changed-default'
         cfg['platform_toolsets']['cli'] = ['terminal']
-        (home / 'config.yaml').write_text(json.dumps(cfg))
+        (home / 'config.yaml').write_text(json.dumps(cfg), encoding='utf-8')
         with daemon(root, home, env, barrier=False) as (proc, desc):
             pids.append(proc.pid); epochs.append(desc['authority_epoch'])
             asyncio.run(second(desc))

@@ -1,6 +1,6 @@
 """Integration tests for the docker orphan-reaper wiring in terminal_tool.
 
-The reaper itself is unit-tested in tests/tools/test_docker_environment.py
+The reaper itself is unit-tested in tests/terminal_backends/test_docker_environment.py
 under the "Orphan reaper" section. These tests cover the terminal_tool-side
 gates: once-per-process behavior, the disable flag, and the
 ``lifetime_seconds`` doubling that determines the reaper's age threshold.
@@ -33,7 +33,7 @@ def test_maybe_reap_runs_once_per_process(monkeypatch):
         call_count["reap"] += 1
         return 0
 
-    with patch("tools.environments.docker.reap_orphan_containers", _fake_reap):
+    with patch("terminal_backends.docker.reap_orphan_containers", _fake_reap):
         config = {"docker_orphan_reaper": True}
         terminal_tool._maybe_reap_docker_orphans(config)
         terminal_tool._maybe_reap_docker_orphans(config)
@@ -55,8 +55,8 @@ def test_maybe_reap_passes_current_profile_as_filter(monkeypatch):
         captured_args.update(kwargs)
         return 0
 
-    with patch("tools.environments.docker.reap_orphan_containers", _fake_reap), \
-         patch("tools.environments.docker._get_active_profile_name", return_value="research-bot"):
+    with patch("terminal_backends.docker.reap_orphan_containers", _fake_reap), \
+         patch("terminal_backends.docker._get_active_profile_name", return_value="research-bot"):
         terminal_tool._maybe_reap_docker_orphans({"docker_orphan_reaper": True})
 
     assert captured_args.get("profile_filter") == "research-bot", (
@@ -73,6 +73,6 @@ def test_maybe_reap_swallows_exceptions(monkeypatch):
     def _exploding_reap(**kwargs):
         raise RuntimeError("docker daemon ate the cat")
 
-    with patch("tools.environments.docker.reap_orphan_containers", _exploding_reap):
+    with patch("terminal_backends.docker.reap_orphan_containers", _exploding_reap):
         # Must not raise
         terminal_tool._maybe_reap_docker_orphans({"docker_orphan_reaper": True})

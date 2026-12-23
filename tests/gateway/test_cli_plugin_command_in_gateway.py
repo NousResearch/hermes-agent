@@ -50,7 +50,7 @@ def register(ctx):
 
     def sid(arg):  # the session a background job started from the handler records as its parent
         from gateway.session_context import get_session_env
-        from tools.process_registry import process_registry
+        from terminal_backends.process_registry import process_registry
         started = json.loads(ctx.dispatch_tool("terminal", {"command": "true", "background": True}))
         job = process_registry.get(started.get("session_id") or "")
         return "SID=" + json.dumps({"id": get_session_env("HERMES_SESSION_ID"),

@@ -1,0 +1,19 @@
+name: initial-d-fan-club
+title: Initial D Fan Club
+repo: https://github.com/pswong661-eng/initialdfanclub
+subdir: initial-d-fan-club
+sha: "d4b681dd5daa878b231a8e10b5fdca37c9a37009"
+version: "1.0.0"
+description: "Unofficial Initial D fan tribute: seven selectable touge themes for Hermes Desktop (Akina AE86, Akagi FC3S, Akina GC8, Myogi R32, Usui Sileighty, Project D FD3S, Irohazaka Evo III), each with its own palette and dark and light backdrop, plus an animated car lane along the composer. The car reacts to typing in that chat (the host reports a keystroke, never the text) and to the pointer moving near it, and uses the chat busy state for its lap timer. No network calls, telemetry, credentials, tools, app DOM reads or window and document input listeners; backdrops are embedded WebP. Pick a look in Settings, the command palette, or /skin."
+maintainer: pswong661-eng
+tier: community
+category: desktop
+requires_hermes: ">=1.0.4"
+docs_url: https://github.com/pswong661-eng/initialdfanclub/blob/d4b681dd5daa878b231a8e10b5fdca37c9a37009/initial-d-fan-club/README.md
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

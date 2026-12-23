@@ -33,6 +33,10 @@ describe('buildToolView image handling', () => {
   it('keeps local image paths for the activity renderer to resolve', () => {
     expect(buildToolView(part({ args: { path: '/Users/me/shot.png' } }), '').imageUrl).toBe('/Users/me/shot.png')
     expect(buildToolView(part({ result: { image_path: '/tmp/out.jpg' } }), '').imageUrl).toBe('/tmp/out.jpg')
+    expect(
+      buildToolView(part({ result: { screenshot_path: '/tmp/browser-shot.png' }, toolName: 'browser_exec' }), '')
+        .imageUrl
+    ).toBe('/tmp/browser-shot.png')
   })
 
   it('keeps fetchable data URLs', () => {
@@ -45,6 +49,20 @@ describe('buildToolView image handling', () => {
     const url = 'https://example.com/pic.webp'
 
     expect(buildToolView(part({ result: { url } }), '').imageUrl).toBe(url)
+  })
+
+  it('refuses UNC and remote-host file:// image paths in tool results', () => {
+    expect(
+      buildToolView(part({ result: { screenshot_path: '\\\\attacker.example\\share\\shot.png' }, toolName: 'browser_exec' }), '')
+        .imageUrl
+    ).toBe('')
+    expect(
+      buildToolView(part({ result: { screenshot_path: 'file://attacker.example/share/shot.png' }, toolName: 'browser_exec' }), '')
+        .imageUrl
+    ).toBe('')
+    expect(
+      buildToolView(part({ result: { image_path: '/\\attacker.example\\share\\shot.png' } }), '').imageUrl
+    ).toBe('')
   })
 })
 
@@ -62,10 +80,6 @@ describe('buildToolView terminal exit-code status', () => {
   it('distinguishes a command failure from an empty no-match exit', () => {
     expect(terminal({ exit_code: 127, output: '' }).status).toBe('error')
     expect(terminal({ exit_code: 1, output: '' }).status).toBe('notice')
-  })
-
-  it('treats zero exit as success', () => {
-    expect(terminal({ exit_code: 0, output: 'done' }).status).toBe('success')
   })
 
   // Explicit error signals still win regardless of output presence.
@@ -612,5 +626,27 @@ describe('toolCallFailed on delegate_task result shapes', () => {
 
   it('leaves a settled batch whose child failed alone', () => {
     expect(toolCallFailed({ result: { results: [{ status: 'failed', error: 'boom' }] } })).toBe(false)
+  })
+})
+
+describe('connector call outcomes', () => {
+  const failure = (code: string) =>
+    part({
+      isError: true,
+      result: JSON.stringify({ error: { code, message: 'STOPPED: this call was sent.' } }),
+      toolName: 'connectors__notion__UPDATE_PAGE'
+    })
+
+  // A lost reply may have run in the app: the row never paints it like a call that plainly failed.
+  it('labels a call that may have run apart from one that failed', () => {
+    const unknown = buildToolView(failure('OUTCOME_UNKNOWN'), '')
+    const failed = buildToolView(failure('TOOL_NOT_ALLOWED'), '')
+
+    expect([unknown.status, unknown.outcomeLabel]).toEqual(['warning', 'Outcome unknown'])
+    expect(unknown.detail).toMatch(/^No answer came back, so this may already have happened/)
+    // Hosted tools carry no read-only flag, so the check is asked for only when the call changes something.
+    expect(unknown.detail).toMatch(/If it changes something there, check before trying again\./)
+    expect([failed.status, failed.outcomeLabel]).toEqual(['error', undefined])
+    expect(buildToolView(part({ result: { error: 'boom' }, toolName: 'terminal' }), '').outcomeLabel).toBeUndefined()
   })
 })

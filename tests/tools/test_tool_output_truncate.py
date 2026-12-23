@@ -2,10 +2,12 @@
 head/tail algorithm — 40% head / 60% tail, exactly one notice, kept text equal to the budget.
 """
 
+import json
 import re
 
 import pytest
 
+from tools.calls import handle_function_call
 from tools.results import HEAD_RATIO, truncate_head_tail
 
 _NOTICE = re.compile(r"\n\n\.\.\. \[(?P<label>[A-Z ]+) TRUNCATED - (?P<omitted>[\d,]+) (?P<unit>chars|bytes) "
@@ -66,3 +68,15 @@ def test_bounded_output_collector_truncation():
 @pytest.mark.parametrize("size", [0, 999, 1000])
 def test_text_within_budget_passes_through_untouched(size):
     assert truncate_head_tail(TEXT[:size], 1000) == TEXT[:size]
+
+
+@pytest.mark.platforms("posix")
+def test_a_cell_gets_terminal_output_whole_and_a_direct_call_does_not():
+    """A cut inside a script lands mid-value and breaks its parser; the cell's stdout cap bounds the context."""
+    from tools.code_execution_rpc import dispatch_sandbox_call
+    command = "printf '[\"'; head -c 150000 /dev/zero | tr '\\0' a; printf '\"]'"
+    in_cell = json.loads(dispatch_sandbox_call("terminal", {"command": command}, "cell-output"))
+    assert json.loads(in_cell["output"]) == ["a" * 150_000]
+    assert "full_output_path" not in in_cell
+    direct = json.loads(handle_function_call("terminal", {"command": command}, task_id="cell-output"))
+    assert _NOTICE.search(direct["output"]) and len(direct["output"]) <= 50_000

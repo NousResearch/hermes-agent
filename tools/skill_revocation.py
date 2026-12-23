@@ -157,13 +157,20 @@ def refresh(home: Optional[Path] = None, *, max_age: float = INSTALL_REFRESH_SEC
     saved copy and is remembered for a minute."""
     global _fetch_failed_until
     saved = _saved_path(_home(home))
-    with _refresh_lock:
+    budget = _DOWNLOAD_SECONDS
+    deadline = time.monotonic() + budget
+    if not _refresh_lock.acquire(timeout=max(0.0, budget)):
+        return
+    try:
         if _is_fresh(saved, max_age) or time.monotonic() < _fetch_failed_until:
+            return
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
             return
         try:
             import httpx  # health: allow PLC0415 -- skill listing imports this module and never fetches
 
-            rows = _rows(json.loads(_download(httpx)))
+            rows = _rows(json.loads(_download(httpx, remaining)))
             entries = [entry for entry in map(_parse_row, rows) if entry]
             if not all(map(_is_intact, rows)):  # a damaged row may be one we already know: keep what we have
                 entries = list(dict.fromkeys(entries + _read(saved)))
@@ -173,25 +180,27 @@ def refresh(home: Optional[Path] = None, *, max_age: float = INSTALL_REFRESH_SEC
         except Exception:
             logger.debug("Revoked skills list: fetch failed, using the saved copy", exc_info=True)
             _fetch_failed_until = time.monotonic() + _FAILURE_SECONDS
+    finally:
+        _refresh_lock.release()
 
 
-def _download(httpx: Any) -> bytes:
-    """The published list, or ``TimeoutError`` after ``_DOWNLOAD_SECONDS``: httpx limits each connect and
+def _download(httpx: Any, timeout: float = _DOWNLOAD_SECONDS) -> bytes:
+    """The published list, or ``TimeoutError`` after *timeout* seconds: httpx limits each connect and
     read on its own, and name resolution not at all, so the wait is bounded here."""
     done: list[bytes | Exception] = []
 
     def run() -> None:
         try:
             done.append(plugin_catalog.download_published_json(
-                httpx, LIVE_URLS, _check_payload, _DOWNLOAD_SECONDS))
+                httpx, LIVE_URLS, _check_payload, timeout))
         except Exception as exc:  # health: allow BLE001 -- the waiting caller re-raises it
             done.append(exc)
 
     worker = spawn_context_thread(run, name="revoked-skills-download")
     worker.start()
-    worker.join(_DOWNLOAD_SECONDS)
+    worker.join(timeout)
     if not done:
-        raise TimeoutError(f"revoked skills list download exceeded {_DOWNLOAD_SECONDS:g}s")
+        raise TimeoutError(f"revoked skills list download exceeded {timeout:g}s")
     outcome = done[0]
     if isinstance(outcome, Exception):
         raise outcome

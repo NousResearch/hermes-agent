@@ -23,6 +23,7 @@ from hermes_constants import get_hermes_home
 from tools.mcp import elicitation as _sampling
 from tools.mcp import errors as _errors
 from tools.mcp import events as _events
+from tools.mcp import extensions as _extensions
 from tools.mcp import handlers as _registration
 from tools.mcp import models as _models
 from tools.mcp import runtime as _lifecycle
@@ -1034,6 +1035,7 @@ class MCPServerTask:
         for handler in (self._sampling, self._elicitation):
             if handler:
                 kwargs.update(handler.session_kwargs())
+        kwargs.update(_extensions.session_kwargs(self._config))
         return kwargs
 
     async def _negotiate_session(self, session, connect_timeout: float):

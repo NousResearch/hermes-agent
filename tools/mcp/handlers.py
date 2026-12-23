@@ -14,6 +14,7 @@ if TYPE_CHECKING:
     from tools.mcp.connection import MCPServerTask
 from tools.mcp import events as _events
 from tools.mcp import schema as _schema
+from tools.mcp import tasks
 from tools.mcp import transport as _transport
 from tools.mcp.schema import _UTILITY_CAPABILITY_ATTRS, _build_utility_schemas, _normalize_name_filter, matches_name_filter
 from tools.mcp.models import _key_name, _key_scope, _parse_boolish, _resolve_tool_timeout, mcp_server_enabled
@@ -542,13 +543,21 @@ async def _call_tool_answering_input(session, server_name: str, tool_name: str, 
     uses), so the user gets the same form, and ``elicitation.enabled: false`` and unattended declines hold.
     The call is re-sent with identical arguments plus the answers and the server's opaque ``request_state``,
     echoed unchanged and never kept past this call: a reconnect replays the call from scratch. Answers go
-    only to the server, never to the log or the model."""
+    only to the server, never to the log or the model. A server that answers with an MCP task handle
+    instead is followed to its result (``tools.mcp.tasks``)."""
     responses, state, rounds = None, None, 0
     request = _REQUEST_OUT.get() or {}
+    if (follows_tasks := tasks.session_declares_tasks(session)):
+        extra = {**extra, "allow_claimed": True}
     while True:
         request["sent"] = True
         result = await session.call_tool(tool_name, arguments=args, input_responses=responses,
                                          request_state=state, allow_input_required=True, **extra)
+        if follows_tasks and isinstance(result, tasks.handle_model()):
+            logger.info("MCP tool %s/%s started task %s", server_name, tool_name, result.task_id)
+            return await tasks.poll(
+                session, result, lambda requests: _answer_input_requests(session, server_name, tool_name, requests, 1),
+                extra.get("progress_callback"))
         if getattr(result, "result_type", None) != "input_required":
             return result
         if rounds == _MAX_INPUT_REQUIRED_ROUNDS:

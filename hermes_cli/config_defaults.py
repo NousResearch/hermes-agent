@@ -857,10 +857,6 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "persist_prompts": True,  # one-line scrollback summary of resolved approval/clarify prompts
         "inline_diffs": True,     # inline diff previews for write_file/patch/skill_manage
         "inline_images": "auto",  # CLI/TUI transcript images (attachments, tool results): auto|kitty|iterm|unicode|off
-        # Append a one-line advisory to the final response when a write_file/patch failed this turn
-        # and was never superseded by a successful write to the same path (catches "half the
-        # parallel patches failed, model claims success").
-        "file_mutation_verifier": True,
         # Nous credits status-bar notices (usage bands, grant-spent, depleted/restored). False mutes
         # them; balance data and /usage keep working.
         "credits_notices": True,
@@ -1313,7 +1309,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "reasoning_effort": "",
         # Max parallel children per batch AND concurrent background units (async beyond it runs sync). Floor 1.
         "max_concurrent_children": 10,
-        "prefix_stagger_seconds": 0,  # max s siblings wait for the 1st child's 1st chunk (not a stagger); 0 = off
+        "prefix_stagger_seconds": 0,  # max s a cache group waits for its 1st child's 1st chunk; 0 = off
         # Background fan-outs return as ONE message when the whole call finishes. true = each task
         # (or `group`) returns on its own as it finishes — more new turns for the orchestrator.
         "independent_completions": False,
@@ -2651,7 +2647,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # Extra ports detection probes for an external llama-server (besides 8080).
         "detect_ports": [],
     },
-    "_config_version": 60,  # Config schema version - bump this when adding new required fields
+    "_config_version": 61,  # Config schema version - bump this when adding new required fields
 }
 
 

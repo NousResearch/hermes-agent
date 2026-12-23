@@ -3193,6 +3193,42 @@
       }
     },
     {
+      "name": "provider.auth.refresh",
+      "summary": "Re-read, verify, and hot-swap OAuth credentials for a provider, broadcasting the updated health.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/ProviderAuthRefreshParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/ProviderAuthRefreshResult"
+        }
+      }
+    },
+    {
+      "name": "provider.auth.status",
+      "summary": "Current OAuth auth-health snapshots for watched providers in the active profile.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/ProviderAuthStatusParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/ProviderAuthStatusResult"
+        }
+      }
+    },
+    {
       "name": "reload.env",
       "summary": "Re-read ~/.hermes/.env (CLI /reload parity); built agents keep their pool until /new.",
       "params": [
@@ -5012,6 +5048,36 @@
             ],
             "title": "Execution Generation"
           },
+          "cancelled_input_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Cancelled Input Ids"
+          },
+          "terminal_input_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Terminal Input Ids"
+          },
           "session_id": {
             "title": "Session Id",
             "type": "string"
@@ -5247,6 +5313,36 @@
               }
             ],
             "title": "Execution Generation"
+          },
+          "cancelled_input_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Cancelled Input Ids"
+          },
+          "terminal_input_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Terminal Input Ids"
           }
         },
         "required": [
@@ -10483,6 +10579,36 @@
               }
             ],
             "title": "Execution Generation"
+          },
+          "cancelled_input_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Cancelled Input Ids"
+          },
+          "terminal_input_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Terminal Input Ids"
           },
           "detached_hold": {
             "anyOf": [
@@ -28173,7 +28299,7 @@
       },
       "ModelOptionProvider": {
         "additionalProperties": true,
-        "description": "One ``hermes_cli/inventory.py::build_models_payload`` provider row (the union of every field\nthe builder sets; ``pricing_pending`` / ``free_tier_pending`` mark the cached-only path).",
+        "description": "One ``hermes_cli/inventory.py::build_models_payload`` provider row (the union of every field\nthe builder sets; ``pricing_pending`` / ``free_tier_pending`` mark the cached-only path,\n``usage_pending`` a single login whose usage is still being read in the background).",
         "properties": {
           "slug": {
             "title": "Slug",
@@ -28369,6 +28495,18 @@
             ],
             "default": null,
             "title": "Pricing Pending"
+          },
+          "usage_pending": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Usage Pending"
           },
           "free_tier": {
             "anyOf": [
@@ -32551,7 +32689,7 @@
       },
       "PluginsManageParams": {
         "additionalProperties": false,
-        "description": "``toggle``: ``key``/``name`` + ``enable``; ``install``: ``identifier``/``repo`` or ``catalog_name``\n(+ ``force``, ``enable``, ``ref``, ``inspected_sha`` = the commit ``inspect`` read: a custom source with no\n``ref`` whose branch moved since is refused); ``inspect``: ``identifier``/``repo`` or ``catalog_name``;\n``install_desktop``: ``identifier``/``repo`` (any source ``install`` takes) or ``catalog_name``, always\nwith ``ref`` (the commit ``inspect`` read and the dialog showed; another commit is refused) (+ ``force``) \u2014 the desktop half onto\nthe host that serves this client; ``remove_desktop``: ``name``\n(+ ``force`` for a package's own half); ``update``: ``name`` (+ ``accept_capabilities`` to apply a re-pin\nthat widened the plugin after the user confirmed the ``delta``, + ``force`` to apply an update whose\nsecurity scan returned caution after the user saw the findings); ``remove``: ``name`` (user installs only);\n``settings``: ``key`` + ``values`` (``{setting_key: value}``, non-secret schema keys only);\n``presence``: ``names`` (catalog names, answered in that order); ``update_all``: no fields;\n``auto_update``: ``enable`` to set ``plugins.auto_apply`` (omit to read it); ``check``: no fields.",
+        "description": "``toggle``: ``key``/``name`` + ``enable`` (+ ``force`` to disable a plugin that runs a profile\nelsewhere); ``install``: ``identifier``/``repo`` or ``catalog_name``\n(+ ``force``, ``enable``, ``ref``, ``inspected_sha`` = the commit ``inspect`` read: a custom source with no\n``ref`` whose branch moved since is refused); ``inspect``: ``identifier``/``repo`` or ``catalog_name``;\n``install_desktop``: ``identifier``/``repo`` (any source ``install`` takes) or ``catalog_name``, always\nwith ``ref`` (the commit ``inspect`` read and the dialog showed; another commit is refused) (+ ``force``) \u2014 the desktop half onto\nthe host that serves this client; ``remove_desktop``: ``name``\n(+ ``force`` for a package's own half); ``update``: ``name`` (+ ``accept_capabilities`` to apply a re-pin\nthat widened the plugin after the user confirmed the ``delta``, + ``force`` to apply an update whose\nsecurity scan returned caution after the user saw the findings); ``remove``: ``name`` (user installs only)\n(+ ``force`` to remove a plugin that runs a profile elsewhere);\n``settings``: ``key`` + ``values`` (``{setting_key: value}``, non-secret schema keys only);\n``presence``: ``names`` (catalog names, answered in that order); ``update_all``: no fields;\n``auto_update``: ``enable`` to set ``plugins.auto_apply`` (omit to read it); ``check``: no fields.",
         "properties": {
           "profile": {
             "anyOf": [
@@ -37551,13 +37689,62 @@
             "type": "string"
           },
           "admission_id": {
-            "title": "Admission Id",
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Admission Id"
+          },
+          "input_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Input Id"
+          },
+          "admission_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Admission Ids"
+          },
+          "input_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Input Ids"
           }
         },
         "required": [
-          "session_id",
-          "admission_id"
+          "session_id"
         ],
         "title": "PromptCancelParams",
         "type": "object"
@@ -37658,7 +37845,7 @@
       },
       "PromptReceiptResult": {
         "additionalProperties": false,
-        "description": "``result`` / ``usage``: the structured turn result committed at settlement, only with\n``include_result`` on a terminal admission that saved one.",
+        "description": "``result`` / ``usage``: the structured turn result committed at settlement, only with\n``include_result`` on a terminal admission that saved one. ``steer_evidence``: on an\n``interrupted`` queued correction steered into a turn that then ended, what its delivery reached\n(``consumed``: a model response came back after it was sent; ``needs_confirmation``: sent, none\ncame back; ``unknown``: no evidence). It never re-runs; absent on every other admission.",
         "properties": {
           "admission_id": {
             "title": "Admission Id",
@@ -37707,6 +37894,36 @@
             ],
             "title": "Execution Generation"
           },
+          "cancelled_input_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Cancelled Input Ids"
+          },
+          "terminal_input_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Terminal Input Ids"
+          },
           "result": {
             "anyOf": [
               {},
@@ -37729,6 +37946,23 @@
             ],
             "default": null,
             "title": "Usage"
+          },
+          "steer_evidence": {
+            "anyOf": [
+              {
+                "enum": [
+                  "consumed",
+                  "needs_confirmation",
+                  "unknown"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Steer Evidence"
           }
         },
         "required": [
@@ -38199,6 +38433,157 @@
           "turn_id"
         ],
         "title": "PromptSuggestionPayload",
+        "type": "object"
+      },
+      "ProviderAuthChangedPayload": {
+        "additionalProperties": false,
+        "description": "``tui_gateway/methods_provider_auth.py``: live OAuth provider auth-health snapshot/transition.",
+        "properties": {
+          "provider": {
+            "title": "Provider",
+            "type": "string"
+          },
+          "provider_label": {
+            "title": "Provider Label",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "healthy",
+              "stale",
+              "absent"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "cli_command": {
+            "title": "Cli Command",
+            "type": "string"
+          },
+          "checked_at": {
+            "title": "Checked At",
+            "type": "number"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Reason"
+          },
+          "detail": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Detail"
+          },
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          }
+        },
+        "required": [
+          "provider",
+          "provider_label",
+          "status",
+          "cli_command",
+          "checked_at"
+        ],
+        "title": "ProviderAuthChangedPayload",
+        "type": "object"
+      },
+      "ProviderAuthRefreshParams": {
+        "additionalProperties": false,
+        "properties": {
+          "provider": {
+            "title": "Provider",
+            "type": "string"
+          },
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          }
+        },
+        "required": [
+          "provider"
+        ],
+        "title": "ProviderAuthRefreshParams",
+        "type": "object"
+      },
+      "ProviderAuthRefreshResult": {
+        "additionalProperties": false,
+        "properties": {
+          "health": {
+            "$ref": "#/components/schemas/ProviderAuthChangedPayload"
+          }
+        },
+        "required": [
+          "health"
+        ],
+        "title": "ProviderAuthRefreshResult",
+        "type": "object"
+      },
+      "ProviderAuthStatusParams": {
+        "additionalProperties": false,
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          }
+        },
+        "title": "ProviderAuthStatusParams",
+        "type": "object"
+      },
+      "ProviderAuthStatusResult": {
+        "additionalProperties": false,
+        "properties": {
+          "providers": {
+            "items": {
+              "$ref": "#/components/schemas/ProviderAuthChangedPayload"
+            },
+            "title": "Providers",
+            "type": "array"
+          }
+        },
+        "required": [
+          "providers"
+        ],
+        "title": "ProviderAuthStatusResult",
         "type": "object"
       },
       "ProviderLimit": {
@@ -42279,7 +42664,7 @@
       },
       "SessionControlArgs": {
         "additionalProperties": false,
-        "description": "Goal edits compare the original title before applying text; subgoal indices are 1-based.",
+        "description": "Goal edits compare the original title before applying text; subgoal indices are 1-based.\n``expected_created_at`` names the goal round (a goal set again with the same text is another).",
         "properties": {
           "expected_title": {
             "anyOf": [
@@ -42292,6 +42677,18 @@
             ],
             "default": null,
             "title": "Expected Title"
+          },
+          "expected_created_at": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Expected Created At"
           },
           "text": {
             "anyOf": [
@@ -56605,7 +57002,7 @@
     },
     {
       "name": "prompt.steer_queued",
-      "summary": "Hand a still-queued admission's text to the running turn's agent as a steer. The admission reads 'started' with that turn (pending snapshots mark it 'steering') and never runs on its own; it settles terminal 'steered' when the turn completes with its text, else 'interrupted' (its completion frame says 'cancelled', as an interrupted turn's does); a text the turn never consumed goes back to its queue place. Refusals: admission_started, session_idle, steer_unavailable (no agent to take it: the admission stays queued), unsupported_control, not_found.",
+      "summary": "Hand a still-queued admission's text to the running turn's agent as a steer. The admission reads 'started' with that turn (pending snapshots mark it 'steering') and never runs on its own; it settles terminal 'steered' when the turn completes with its text, else 'interrupted' (its completion frame says 'cancelled', as an interrupted turn's does); a text the turn never consumed goes back to its queue place. Refusals: admission_started (after a delivered transfer ended 'interrupted': field admission_id, detail 'steer_evidence=<state>: ...', as prompt.receipt answers it), session_idle, steer_unavailable (no agent to take it: the admission stays queued), unsupported_control, not_found.",
       "params": [
         {
           "name": "params",
@@ -58003,6 +58400,18 @@
           "name": "payload",
           "schema": {
             "$ref": "#/components/schemas/PromptSuggestionPayload"
+          }
+        }
+      ]
+    },
+    {
+      "name": "provider.auth.changed",
+      "summary": "An OAuth provider's auth health changed (stale, refreshing, or restored to healthy).",
+      "params": [
+        {
+          "name": "payload",
+          "schema": {
+            "$ref": "#/components/schemas/ProviderAuthChangedPayload"
           }
         }
       ]

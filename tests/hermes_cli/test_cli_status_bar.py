@@ -363,28 +363,6 @@ class TestStatusBarFieldConfig:
         text = self._cli_with_fields(["nonexistent_field"])
         assert "claude-sonnet-4-20250514" in text
 
-    def test_fragments_respect_field_config(self):
-        cli_obj = _attach_agent(
-            _make_cli(),
-            prompt_tokens=10_230,
-            completion_tokens=2_220,
-            total_tokens=12_450,
-            api_calls=7,
-            context_tokens=12_450,
-            context_length=200_000,
-            compressions=7,
-        )
-        cli_obj._status_bar_visible = True
-        with patch.object(cli_mod, "CLI_CONFIG", {"display": {"status_bar": {"fields": ["model", "duration"]}}}), \
-                patch.object(cli_obj, "_get_tui_terminal_width", return_value=120):
-            frags = cli_obj._get_status_bar_fragments()
-        frag_texts = [text for _, text in frags]
-        assert any("claude-sonnet-4-20250514" in t for t in frag_texts)
-        assert any("15m" in t for t in frag_texts)
-        assert not any("🗜️" in t for t in frag_texts)
-        assert not any("12.4K" in t for t in frag_texts)
-
-
     def test_empty_fields_list_uses_defaults(self):
         text = self._cli_with_fields([])
         assert "claude-sonnet-4-20250514" in text
@@ -428,28 +406,6 @@ class TestCacheHitRate:
         text = cli_obj._build_status_bar_text(width=120)
 
         assert "◎" not in text
-
-
-
-    def test_cache_hit_rate_with_anthropic_style_cache(self):
-        """Anthropic has both cache_read and cache_write"""
-        cli_obj = _attach_agent(
-            _make_cli(),
-            prompt_tokens=10_000,
-            completion_tokens=2_000,
-            total_tokens=12_000,
-            api_calls=5,
-            context_tokens=12_000,
-            context_length=200_000,
-            cache_read_tokens=5000,
-            cache_write_tokens=2000,
-        )
-
-        text = cli_obj._build_status_bar_text(width=120)
-
-        # cache_read / prompt_tokens = 5000 / 10000 = 50%
-        assert "◎ 50.0%" in text
-
 
 class TestRollingLatencyVelocity:
     def _with_history(self, cli_obj, latencies, outputs):

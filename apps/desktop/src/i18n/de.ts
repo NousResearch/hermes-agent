@@ -3,6 +3,7 @@ import { defineFieldCopy } from '@/app/settings/field-copy'
 
 import { deApproval } from './de_approval'
 import { deBoot } from './de_boot'
+import { deCatalog } from './de_catalog'
 import { deClarify } from './de_clarify'
 import { deCloudSignIn } from './de_cloud_sign_in'
 import { deConnectorAccounts } from './de_connector_accounts'
@@ -39,6 +40,7 @@ import { simplifiedAgentsCopy } from './simplified-agents'
 
 export const deOverrides = {
   catalog: {
+    ...deCatalog,
     searchCategories: 'Kategorien suchen',
     noCategoryMatches: (query: string) => `Keine Kategorien entsprechen „${query}“.`,
     clearSearch: 'Suche löschen',
@@ -492,6 +494,7 @@ export const deOverrides = {
       methodNotAllowed:
         'Das Desktop-Backend hat diese Anfrage abgelehnt (405 Method Not Allowed). Starten Sie Hermes Desktop neu.',
       microphonePermission: 'Die Mikrofonberechtigung wurde verweigert.',
+      tooLarge: 'Die Fehlermeldung war zu groß, um sie anzuzeigen.',
       errorPage: (status: null | number) =>
         status === null
           ? 'Der Server hat einen Fehler zurückgegeben. Versuchen Sie es erneut.'
@@ -1345,6 +1348,7 @@ export const deOverrides = {
         autoTts: 'Antworten vorlesen',
         voiceChatMode: 'Anrufart',
         gptLive: {
+          model: 'GPT-Live-Modell',
           voice: 'GPT-Live-Stimme',
           instructions: 'GPT-Live-Persona'
         },
@@ -1547,8 +1551,10 @@ export const deOverrides = {
         conciseResponses: 'Bittet um wenige kurze, sprechbare Sätze (keine Tabellen oder Codeblöcke), wenn die Antwort vorgelesen wird. Ausschalten, um Diktat wie getippte Eingabe zu behandeln.',
         autoTts: 'Assistentenantworten automatisch vorlesen.',
         voiceChatMode:
-          'chained: Sprache zu Text → Hermes → Text zu Sprache mit den Anbietern unten. gpt-live: Ein Vollduplex-Sprachmodell von OpenAI (gpt-live-1.1) hört zu und spricht und übergibt jede echte Anfrage an Hermes – das von Ihnen gewählte Modell antwortet mit allen Tools. Läuft über deine ChatGPT-Anmeldung oder einen OpenAI-API-Schlüssel (die Sprachschicht kostet dann 0,05 $ pro Minute); die Konten unten legen fest, was genutzt wird. Unter Auto läuft gpt-live zuerst über die Anmeldung, dann über den Schlüssel und zuletzt über dein Nous-Guthaben (Nous-Konto mit bezahltem Zugang, sekundengenau abgerechnet), auch wenn die anderen den Anruf nicht übernehmen können.',
+          'chained: Sprache zu Text → Hermes → Text zu Sprache mit den Anbietern unten. gpt-live: Ein Vollduplex-Sprachmodell von OpenAI hört zu und spricht und übergibt jede echte Anfrage an Hermes – das von Ihnen gewählte Modell antwortet mit allen Tools. Läuft über deine ChatGPT-Anmeldung oder einen OpenAI-API-Schlüssel (die Sprachschicht kostet dann 0,05 $ pro Minute); die Konten unten legen fest, was genutzt wird. Unter Auto läuft gpt-live zuerst über die Anmeldung, dann über den Schlüssel und zuletzt über dein Nous-Guthaben (Nous-Konto mit bezahltem Zugang, sekundengenau abgerechnet), auch wenn die anderen den Anruf nicht übernehmen können.',
         gptLive: {
+          model:
+            'OpenAI-Live-Sprachmodell. Leer lassen, um mit Nous-Guthaben gpt-live-1.2 und mit einem OpenAI-API-Schlüssel gpt-live-1.1 zu nutzen; eine ChatGPT-Anmeldung nutzt immer ihr eigenes Modell. gpt-live-1 ist veraltet.',
           voice: 'Stimme für den GPT-Live-Modus. Eigene Stimm-IDs werden akzeptiert.',
           instructions:
             'Zusätzliche Sätze für die Live-Sprachpersona (Ton, Tempo, Sprache). Hermes behält seinen eigenen System-Prompt.'
@@ -1997,6 +2003,7 @@ export const deOverrides = {
       connectedTo: (baseUrl, version) => `Verbunden mit ${baseUrl}${version ? ` · Hermes ${version}` : ''}`,
       reachableTitle: 'Remote-Gateway erreichbar',
       signedOutTitle: 'Abgemeldet',
+      signOutUnconfirmed: 'Lokal abgemeldet. Die Abmeldung auf dem entfernten Rechner wurde nicht bestätigt.',
       signedOutMessage: 'Die Remote-Gateway-Session wurde geleert.',
       failedLoad: 'Gateway-Einstellungen konnten nicht geladen werden',
       signInFailed: 'Anmeldung fehlgeschlagen',
@@ -4065,8 +4072,6 @@ export const deOverrides = {
       statusNeedsInput: 'Eingabe nötig',
       statusDelegatingSimple: count => `${count} aktiv`,
       statusDelegatingAdvanced: count => `${count} ${count === 1 ? 'Subagent' : 'Subagenten'}`,
-      statusBackgroundSimple: 'Läuft',
-      statusBackgroundAdvanced: 'Hintergrundjob',
       popoverWorkingSimple: count => `Antwort wird geschrieben · ${count} ${count === 1 ? 'Aufgabe' : 'Aufgaben'} aktiv`,
       popoverWorkingAdvanced: count => `Antwort wird geschrieben · ${count} ${count === 1 ? 'Subagent' : 'Subagenten'} aktiv`,
       popoverDelegatingSimple: count => `Wird abgeschlossen · noch ${count} ${count === 1 ? 'Aufgabe' : 'Aufgaben'}`,
@@ -4339,6 +4344,16 @@ export const deOverrides = {
     workerReadFailed: 'Gespeicherter Fortschritt konnte nicht geladen werden.',
     restoreImageDraft: 'Bildentwurf wiederherstellen',
     queueCancelFailed: 'Der wartende Zug konnte nicht entfernt werden',
+    steerAnsweredTitle: 'Korrektur hat den Agenten erreicht',
+    steerAnsweredBody: 'Die Verbindung brach ab, aber laut Hermes hat der Agent deine Korrektur erhalten und danach geantwortet, bevor der Zug endete. Sie wurde nicht erneut gesendet – prüfe in der Antwort, ob sie gewirkt hat.',
+    steerUnansweredTitle: 'Korrektur gesendet, keine Antwort',
+    steerUnansweredBody: 'Deine Korrektur wurde gesendet, aber der Zug endete, bevor der Agent darauf antwortete. Sie wurde nicht erneut gesendet – prüfe, ob sie gewirkt hat, bevor du sie wiederholst.',
+    steerUnknownTitle: 'Korrektur nicht bestätigt',
+    steerUnknownBody: 'Die Verbindung brach ab, bevor Hermes deine Korrektur bestätigte; die Zustellung lässt sich nicht prüfen. Sie wurde nicht erneut gesendet – sieh im Chat nach, bevor du sie wiederholst.',
+    steerRanSeparatelyTitle: 'Als eigene Nachricht gesendet',
+    steerRanSeparatelyBody: 'Die Verbindung brach ab, bevor Hermes deine Korrektur in den laufenden Zug lenken konnte, daher hat die Warteschlange sie als eigenen Zug ausgeführt. Sie wurde zugestellt und wird nicht erneut gesendet – die Antwort steht im Chat.',
+    steerRanSeparatelyFailedTitle: 'Als eigene Nachricht gesendet, fehlgeschlagen',
+    steerRanSeparatelyFailedBody: 'Die Verbindung brach ab, bevor Hermes deine Korrektur in den laufenden Zug lenken konnte, daher hat die Warteschlange sie als eigenen Zug ausgeführt, und dieser Zug endete mit einem Fehler. Sie wurde zugestellt und wird nicht erneut gesendet – sieh dir den Fehler im Chat an.',
     queueLostDiscard: 'Verwerfen',
     queueLostDiscardTip:
       'Das Gateway wurde mitten im Turn neu gestartet und kann ihn nicht abschließen. Verwirf ihn, damit die eingereihten Turns dahinter laufen.',
@@ -4443,6 +4458,7 @@ export const deOverrides = {
       noCriteria: 'Keine Kriterien',
       goalDetailsTitle: 'Ziel-Details',
       objectiveLabel: 'Zielvorgabe',
+      goalChangedReopen: 'Dieses Ziel hat sich geändert, seit du das geöffnet hast. Brich ab und öffne es erneut, um das aktuelle Ziel zu bearbeiten.',
       contractOutcome: 'Ergebnis',
       contractVerification: 'Verifikation',
       contractConstraints: 'Einschränkungen',
@@ -5768,6 +5784,10 @@ export const deOverrides = {
       statusDone: 'Fertig',
       resultUnavailable: 'Ergebnis nicht verfügbar',
       resultInterrupted: 'Unterbrochen',
+      connectorOutcome: {
+        unknown: 'Ergebnis unbekannt',
+        unknownDetail: 'Es kam keine Antwort, daher ist dies in der App möglicherweise schon passiert. Falls es dort etwas ändert, prüfe es, bevor du es erneut versuchst.'
+      },
       memoryWriteNoted: 'Speicher-Schreiben notiert',
       previewSummary: size => `Vorschau (${size} gesamt)`,
       previewSummaryUnknown: 'Vorschau wird angezeigt',
@@ -6007,6 +6027,7 @@ export const deOverrides = {
       'Dieser Chat ist als schreibgeschütztes Transkript geöffnet — Senden ist deaktiviert.',
     machineUnreachable: machine => (machine ? `${machine} ist nicht erreichbar` : 'Rechner nicht erreichbar'),
     chatUpdatesPaused: 'Aktualisierungen und Versand pausiert',
+    chatReconnecting: 'Chat wird neu verbunden…',
     sessionReconnectFailed: 'Diese Session konnte nicht neu verbunden werden',
     resumeStrandedTitle: 'Diese Session konnte nicht geladen werden',
     resumeStrandedBody:

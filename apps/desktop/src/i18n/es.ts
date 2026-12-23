@@ -4,6 +4,7 @@ import { defineFieldCopy } from '@/app/settings/field-copy'
 import { defineLocale, type TranslationOverrides } from './define-locale'
 import { esApproval } from './es_approval'
 import { esBoot } from './es_boot'
+import { esCatalog } from './es_catalog'
 import { esClarify } from './es_clarify'
 import { esCloudSignIn } from './es_cloud_sign_in'
 import { esConnectorAccounts } from './es_connector_accounts'
@@ -39,6 +40,7 @@ import { simplifiedAgentsCopy } from './simplified-agents'
 
 export const esOverrides = {
   catalog: {
+    ...esCatalog,
     searchCategories: 'Buscar categorías',
     noCategoryMatches: (query: string) => `Ninguna categoría coincide con «${query}».`,
     clearSearch: 'Borrar búsqueda',
@@ -495,6 +497,7 @@ export const esOverrides = {
       methodNotAllowed:
         'El servicio en segundo plano de Hermes no está sincronizado con la app, probablemente tras una actualización. Reinícialo para solucionarlo.',
       microphonePermission: 'Se denegó el permiso del micrófono.',
+      tooLarge: 'El mensaje de error era demasiado grande para mostrarlo.',
       errorPage: (status: null | number) =>
         status === null
           ? 'El servidor devolvió un error. Inténtalo de nuevo.'
@@ -1347,6 +1350,7 @@ export const esOverrides = {
         autoTts: 'Leer respuestas en voz alta',
         voiceChatMode: 'Tipo de llamada',
         gptLive: {
+          model: 'Modelo de GPT-Live',
           voice: 'Voz de GPT-Live',
           instructions: 'Personalidad de GPT-Live'
         },
@@ -1551,8 +1555,10 @@ export const esOverrides = {
         conciseResponses: 'Pide unas pocas frases breves y fáciles de decir (sin tablas ni bloques de código) cuando la respuesta se va a leer en voz alta. Desactívalo para tratar el dictado como texto escrito.',
         autoTts: 'Lee automáticamente en voz alta las respuestas del asistente.',
         voiceChatMode:
-          'chained: voz a texto → Hermes → texto a voz con los proveedores de abajo. gpt-live: un modelo de voz full-duplex de OpenAI (gpt-live-1.1) escucha y habla, y pasa cada solicitud real a Hermes; el modelo que hayas seleccionado responde con todas las herramientas. Usa tu sesión de ChatGPT o una clave API de OpenAI (con la clave, la capa de voz cuesta 0,05 US$ por minuto); las cuentas de abajo eligen cuál. En Auto, gpt-live usa primero la sesión, luego la clave y por último tus créditos de Nous (cuenta de Nous con acceso de pago, se cobra por segundo), también cuando las otras no pueden atender la llamada.',
+          'chained: voz a texto → Hermes → texto a voz con los proveedores de abajo. gpt-live: un modelo de voz full-duplex de OpenAI escucha y habla, y pasa cada solicitud real a Hermes; el modelo que hayas seleccionado responde con todas las herramientas. Usa tu sesión de ChatGPT o una clave API de OpenAI (con la clave, la capa de voz cuesta 0,05 US$ por minuto); las cuentas de abajo eligen cuál. En Auto, gpt-live usa primero la sesión, luego la clave y por último tus créditos de Nous (cuenta de Nous con acceso de pago, se cobra por segundo), también cuando las otras no pueden atender la llamada.',
         gptLive: {
+          model:
+            'Modelo de voz en vivo de OpenAI. Déjalo vacío para usar gpt-live-1.2 con créditos de Nous y gpt-live-1.1 con una clave de API de OpenAI; un inicio de sesión de ChatGPT siempre usa su propio modelo. gpt-live-1 está obsoleto.',
           voice: 'Voz del modo GPT-Live. Se aceptan ID de voz personalizados.',
           instructions:
             'Frases adicionales para la personalidad de voz en vivo (tono, ritmo, idioma). Hermes mantiene su propio prompt de sistema.'
@@ -1992,6 +1998,7 @@ export const esOverrides = {
       connectedTo: (baseUrl, version) => `Conectado a ${baseUrl}${version ? ` · Hermes ${version}` : ''}`,
       reachableTitle: 'Gateway remoto accesible',
       signedOutTitle: 'Sesión cerrada',
+      signOutUnconfirmed: 'Se cerró la sesión local. No se confirmó el cierre de la sesión remota.',
       signedOutMessage: 'Se borró la sesión del gateway remoto.',
       failedLoad: 'No se pudieron cargar los ajustes del gateway',
       signInFailed: 'No se pudo iniciar sesión',
@@ -4056,8 +4063,6 @@ export const esOverrides = {
       statusNeedsInput: 'Necesita entrada',
       statusDelegatingSimple: count => `${count} en curso`,
       statusDelegatingAdvanced: count => `${count} ${count === 1 ? 'subagente' : 'subagentes'}`,
-      statusBackgroundSimple: 'En curso',
-      statusBackgroundAdvanced: 'Tarea en segundo plano',
       popoverWorkingSimple: count => `Escribiendo respuesta · ${count} ${count === 1 ? 'tarea' : 'tareas'} en curso`,
       popoverWorkingAdvanced: count => `Escribiendo respuesta · ${count} ${count === 1 ? 'subagente' : 'subagentes'} en curso`,
       popoverDelegatingSimple: count => `Terminando · quedan ${count} ${count === 1 ? 'tarea' : 'tareas'}`,
@@ -4331,6 +4336,16 @@ export const esOverrides = {
     workerReadFailed: 'No se pudo leer el progreso guardado.',
     restoreImageDraft: 'Restaurar borrador con imagen',
     queueCancelFailed: 'No se pudo quitar el turno en cola',
+    steerAnsweredTitle: 'La corrección llegó al agente',
+    steerAnsweredBody: 'Se cortó la conexión, pero Hermes indica que el agente recibió tu corrección y respondió después, antes de que terminara el turno. No se volvió a enviar: revisa la respuesta para ver si tuvo efecto.',
+    steerUnansweredTitle: 'Corrección enviada, sin respuesta',
+    steerUnansweredBody: 'Tu corrección se envió, pero el turno terminó antes de que el agente respondiera. No se volvió a enviar: comprueba si tuvo efecto antes de repetirla.',
+    steerUnknownTitle: 'No se pudo confirmar la corrección',
+    steerUnknownBody: 'Se cortó la conexión antes de que Hermes confirmara tu corrección y no se puede verificar su entrega. No se volvió a enviar: revisa el chat antes de repetirla.',
+    steerRanSeparatelyTitle: 'Enviado como mensaje propio',
+    steerRanSeparatelyBody: 'Se cortó la conexión antes de que Hermes dirigiera tu corrección al turno en curso, así que la cola la ejecutó como un turno propio. Se entregó y no se vuelve a enviar: su respuesta está en el chat.',
+    steerRanSeparatelyFailedTitle: 'Enviado como mensaje propio, con error',
+    steerRanSeparatelyFailedBody: 'Se cortó la conexión antes de que Hermes dirigiera tu corrección al turno en curso, así que la cola la ejecutó como un turno propio, y ese turno terminó con un error. Se entregó y no se vuelve a enviar: revisa el error en el chat.',
     queueLostDiscard: 'Descartar',
     queueLostDiscardTip:
       'El gateway se reinició a mitad del turno y no puede terminarlo. Descártalo para que se ejecuten los turnos en cola que esperan detrás.',
@@ -4434,6 +4449,7 @@ export const esOverrides = {
       noCriteria: 'Sin criterios',
       goalDetailsTitle: 'Detalles del objetivo',
       objectiveLabel: 'Objetivo',
+      goalChangedReopen: 'Este objetivo cambió desde que abriste esto. Cancela y vuelve a abrirlo para editar el objetivo actual.',
       contractOutcome: 'Resultado',
       contractVerification: 'Verificación',
       contractConstraints: 'Restricciones',
@@ -5751,6 +5767,10 @@ export const esOverrides = {
       statusDone: 'Listo',
       resultUnavailable: 'Resultado no disponible',
       resultInterrupted: 'Interrumpido',
+      connectorOutcome: {
+        unknown: 'Resultado desconocido',
+        unknownDetail: 'No llegó ninguna respuesta, así que puede que esto ya haya ocurrido en la app. Si cambia algo allí, compruébalo antes de volver a intentarlo.'
+      },
       memoryWriteNoted: 'Escritura de memoria anotada',
       previewSummary: size => `Mostrando vista previa (${size} en total)`,
       previewSummaryUnknown: 'Mostrando vista previa',
@@ -5989,6 +6009,7 @@ export const esOverrides = {
     machineUnreachable: machine =>
       machine ? `No se puede conectar con ${machine}` : 'No se puede conectar con la máquina',
     chatUpdatesPaused: 'Actualizaciones y envío en pausa',
+    chatReconnecting: 'Reconectando este chat…',
     sessionReconnectFailed: 'No se pudo reconectar esta sesión',
     resumeStrandedTitle: 'No se pudo cargar esta sesión',
     resumeStrandedBody:

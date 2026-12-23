@@ -2504,6 +2504,7 @@ cli:
     failed: "Steer fehlgeschlagen: {error}"
     queued: "⏩ Steer eingereiht — kommt nach dem nächsten Tool-Aufruf an: {preview}"
     rejected_empty: "Steer abgelehnt (leere Nutzlast)."
+    unconfirmed: "Die Zustellung der Korrektur konnte nicht bestätigt werden; zur Vermeidung von Duplikaten nicht erneut gesendet. Drücke Pfeil nach oben, um deinen Text bei Bedarf abzurufen."
     no_agent_queued: "Kein Agent läuft; als nächster Zug eingereiht: {preview}"
   title:
     session_id: "Sitzungs-ID: {session_id}"
@@ -3615,10 +3616,6 @@ explainer:
     fts_index: "der Zug wurde beendet, weil der Sitzungs-Suchindex (FTS5) beschädigt ist und nicht abgetrennt werden konnte, daher wurde diese Nachricht nicht gespeichert. Der Nachrichtenspeicher selbst ist nicht beschädigt: Führen Sie keine Wiederherstellungstools aus und stellen Sie kein Backup wieder her. Führen Sie `hermes {profile_arg}doctor --fix` aus (oder starten Sie Hermes neu, was den Index beim Öffnen repariert), und senden Sie Ihre Nachricht dann erneut."
     disk: "Hermes konnte diese Konversation nicht auf die Festplatte speichern und hat daher angehalten, statt Ihre Nachrichten zu verlieren. Die Festplatte ist wahrscheinlich voll: Geben Sie Speicherplatz frei (oder korrigieren Sie die Berechtigungen von {home}/state.db) und senden Sie Ihre Nachricht dann erneut."
     default: "Hermes konnte diese Konversation nicht speichern und hat daher angehalten, statt Ihre Nachrichten zu verlieren. Mögliche Ursachen: Das Laufwerk ist voll oder ein anderer Hermes-Prozess hält die Datenbank. Schließen Sie andere Hermes-Fenster, führen Sie `hermes {profile_arg}doctor` aus, um den Speicher zu prüfen, und senden Sie Ihre Nachricht dann erneut."
-  file_mutation:
-    header: "⚠️ Dateiänderungs-Prüfer: {count} Dateiänderung(en) sind in diesem Zug FEHLGESCHLAGEN, auch wenn die Formulierungen oben etwas anderes nahelegen. Führen Sie `git status` oder `read_file` aus, um zu prüfen, was tatsächlich angekommen ist."
-    entry: "  • `{path}` — [{tool}] {preview}"
-    failed: "fehlgeschlagen"
   shared:
     and_more: "  • … und {count} weitere"
     the_model: "Das Modell"

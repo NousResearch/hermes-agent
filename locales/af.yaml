@@ -2504,6 +2504,7 @@ cli:
     failed: "Stuur het misluk: {error}"
     queued: "⏩ Stuur in tou geplaas — kom na die volgende gereedskapsoproep aan: {preview}"
     rejected_empty: "Stuur verwerp (leë inhoud)."
+    unconfirmed: "Aflewering van die regstelling kon nie bevestig word nie; nie weer gestuur om duplikate te vermy nie. Druk Op om jou teks terug te roep indien nodig."
     no_agent_queued: "Geen agent loop nie; as volgende beurt in tou geplaas: {preview}"
   title:
     session_id: "Sessie-ID: {session_id}"
@@ -3615,10 +3616,6 @@ explainer:
     fts_index: "die beurt is gestop omdat die sessie-soekindeks (FTS5) korrup is en nie losgemaak kon word nie, so hierdie boodskap is nie gestoor nie. Die boodskapberging self is nie beskadig nie: voer geen herstelgereedskap uit en herstel geen rugsteun nie. Voer `hermes {profile_arg}doctor --fix` uit (of herbegin Hermes, wat die indeks by opening herstel), en stuur dan jou boodskap weer."
     disk: "Hermes kon hierdie gesprek nie na skyf stoor nie, so dit het eerder gestop as om jou boodskappe te verloor. Die skyf is waarskynlik vol: maak spasie vry (of herstel die toestemmings op {home}/state.db), en stuur dan jou boodskap weer."
     default: "Hermes kon hierdie gesprek nie stoor nie, so dit het eerder gestop as om jou boodskappe te verloor. Moontlike oorsake: die skyf is vol, of 'n ander Hermes-proses hou die databasis vas. Sluit ander Hermes-vensters, voer `hermes {profile_arg}doctor` uit om die berging na te gaan, en stuur dan jou boodskap weer."
-  file_mutation:
-    header: "⚠️ Lêerwysiging-verifieerder: {count} lêerwysiging(s) het in hierdie beurt MISLUK, ongeag enige bewoording hierbo wat anders mag suggereer. Voer `git status` of `read_file` uit om te bevestig wat werklik geland het."
-    entry: "  • `{path}` — [{tool}] {preview}"
-    failed: "misluk"
   shared:
     and_more: "  • … en nog {count}"
     the_model: "Die model"

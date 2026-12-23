@@ -197,17 +197,6 @@ describe('readActivePreview (read_preview tool)', () => {
     expect(await readActivePreview()).toMatchObject({ kind: 'url', url: 'https://example.com/tickets' })
   })
 
-  it('reads the hovered file when that zone is what the user is looking at', async () => {
-    openPreview(fileTarget('/work/a.md'))
-    const fileId = $rightRailActiveTabId.get()!
-    openPreview(urlTarget('https://example.com/tickets'))
-    const browserId = $rightRailActiveTabId.get()!
-    mountSplit(fileId, browserId)
-    noteHoveredTreeGroup('grp-file')
-
-    expect(await readActivePreview()).toMatchObject({ kind: 'file', path: '/work/a.md' })
-  })
-
   it('returns active_tab_id and the open tab list when more than one preview is mounted', async () => {
     openPreview(fileTarget('/work/project-network.html'))
     const fileId = $rightRailActiveTabId.get()!

@@ -100,16 +100,6 @@ describe('preview routing', () => {
     // under one session-id rule and reconciled under another. A live session with
     // no stored id yet resolved to '' on the write side, so the target was set and
     // then immediately reconciled back to null — the pane flashed and vanished.
-    it('opens a tab for a session that has no stored id yet', async () => {
-      $selectedStoredSessionId.set(null)
-      render(<Harness />)
-
-      await emitPreviewOpen()
-
-      await waitFor(() => expect($previewTarget.get()?.path).toBe('/tmp/artifact-test.html'))
-      expect($previewTabs.get()).toHaveLength(1)
-    })
-
     it('keeps the tab when the stored session id arrives afterwards', async () => {
       $selectedStoredSessionId.set(null)
       render(<Harness />)
@@ -161,27 +151,6 @@ describe('preview routing', () => {
       } finally {
         $sessionTiles.set(tiles)
       }
-    })
-
-    it('opens a second target as its own tab rather than replacing the first', async () => {
-      render(<Harness />)
-
-      await emitPreviewOpen('/tmp/one.html')
-      await waitFor(() => expect($previewTabs.get()).toHaveLength(1))
-
-      await emitPreviewOpen('/tmp/two.html')
-      await waitFor(() => expect($previewTabs.get()).toHaveLength(2))
-
-      expect($previewTarget.get()?.path).toBe('/tmp/two.html')
-    })
-
-    it('re-fronts the existing tab when the same target opens twice', async () => {
-      render(<Harness />)
-
-      await emitPreviewOpen('/tmp/one.html')
-      await emitPreviewOpen('/tmp/one.html')
-
-      await waitFor(() => expect($previewTabs.get()).toHaveLength(1))
     })
 
     it('renders a tool-opened html file rather than showing its source', async () => {

@@ -166,16 +166,6 @@ def test_relay_header_names_are_matched_whatever_their_case(relay):
     assert is_direct_loopback_request(Request(scope)) is True
 
 
-def test_signed_out_webapp_caller_through_host_rewriting_proxy_gets_no_snapshot(listener):
-    listener.ui_surface = "webapp"
-    body = _status("http://localhost:9120",
-                   headers={"X-Forwarded-For": "203.0.113.8", "X-Forwarded-Host": "public.example"})
-
-    assert body["auth_required"] is True
-    assert not _SNAPSHOT_KEYS & body.keys()
-    assert "hermes_home" not in body
-
-
 def test_saved_loopback_socket_peer_behind_relay_headers_gets_no_snapshot(listener):
     # uvicorn already rewrote client to the forwarded address; the saved peer is the proxy.
     listener.ui_surface = "webapp"

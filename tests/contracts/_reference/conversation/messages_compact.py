@@ -63,12 +63,13 @@ def _carried_ids(active: Sequence[_StoredRow], carried: Sequence[HeldMessage]) -
     return list(dict.fromkeys(resolved))
 
 
-def _matching_active_ids(active: Sequence[_StoredRow], held: HeldMessage) -> list[int]:
-    """Active rows whose stored role and content equal the held text (``SessionCoverageMixin._matching_active_ids``); a non-text held message matches nothing."""
+def _matching_active_ids(active: Sequence[_StoredRow], held: HeldMessage, floor: Optional[int] = None) -> list[int]:
+    """Active rows whose stored role and content equal the held text (``SessionCoverageMixin._matching_active_ids``), only at or below ``floor`` when one is given; a non-text held message matches nothing."""
     if not isinstance(held.content, str):
         return []
     stored = policy.loaded_view(held.role, held.content)
-    return [row.id for row in active if row.message.role == held.role and row.message.content == stored]
+    return [row.id for row in active if row.message.role == held.role and row.message.content == stored
+            and (floor is None or row.id <= floor)]
 
 
 def _retired_matches(active: Sequence[_StoredRow], retired: HeldMessage, floor: Optional[int]) -> list[int]:
@@ -140,7 +141,7 @@ def _proved_ids(active: Sequence[_StoredRow], coverage: Optional[HeldCoverage], 
         run = _merged_run(active, held, floor)
         if held.merged_durable_rows and not run:
             return None
-        matches = [] if run else _matching_active_ids(active, held)
+        matches = [] if run else _matching_active_ids(active, held, floor)
         if len(matches) > 1 or (held.persisted and len(matches) != 1 and not run):
             return None
         proved.extend(matches or run or ())

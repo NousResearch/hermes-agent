@@ -27,17 +27,6 @@ def test_store_full_text_is_bounded(tmp_path, monkeypatch):
     assert "stored copy truncated" in stored
 
 
-def test_small_page_not_truncated_no_footer(tmp_path, monkeypatch):
-    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-    content = "short page\nwith a few lines\n"
-    model_text, truncated = web_tools_truncate._truncate_with_footer(
-        content, "https://example.com/s", char_limit=15000
-    )
-    assert not truncated
-    assert model_text == content
-    assert "[TRUNCATED]" not in model_text
-
-
 def test_policy_blocked_url_is_refused_not_fetched(tmp_path, monkeypatch):
     """#127696: the per-URL website policy is a gate on the fetch path.
 

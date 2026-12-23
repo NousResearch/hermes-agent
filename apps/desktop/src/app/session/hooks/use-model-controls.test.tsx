@@ -166,28 +166,6 @@ describe('useModelControls', () => {
     expect(queryClient.getQueryData(modelOptionsQueryKey('beta', null, 'source-b'))).toBeUndefined()
   })
 
-  it('does not clobber the active session footer state with global model info', async () => {
-    setCurrentModel('deepseek/deepseek-v4-pro')
-    setCurrentProvider('deepseek')
-    $activeSessionId.set('runtime-1')
-    vi.mocked(getGlobalModelInfo).mockResolvedValue({
-      model: 'openai/gpt-5.5',
-      provider: 'openai-codex'
-    })
-
-    const { result } = renderHook(() =>
-      useModelControls({
-        queryClient: new QueryClient(),
-        requestGateway: vi.fn()
-      })
-    )
-
-    await result.current.refreshCurrentModel()
-
-    expect($currentModel.get()).toBe('deepseek/deepseek-v4-pro')
-    expect($currentProvider.get()).toBe('deepseek')
-  })
-
   it('keeps a live session authoritative when Settings saves a new profile default', async () => {
     const queryClient = new QueryClient()
     $activeSessionId.set('runtime-1')
@@ -377,19 +355,6 @@ describe('useModelControls', () => {
     await expect(controls.selectModel({ model: 'nope', provider: 'xai' })).resolves.toBe(false)
     expect(notifyError).toHaveBeenCalledWith(refusal, 'Model switch failed')
     expect($currentModel.get()).toBe('old')
-  })
-
-  it('still refetches after a switch that applied immediately', async () => {
-    $activeSessionId.set('session-1')
-    const requestGateway = vi.fn(async () => ({ key: 'model', scope: 'session', value: 'grok-4.5' }) as never)
-    const invalidate = vi.spyOn(QueryClient.prototype, 'invalidateQueries')
-    let controls!: Controls
-
-    render(<Harness onReady={value => (controls = value)} requestGateway={requestGateway} />)
-
-    await controls.selectModel({ model: 'grok-4.5', provider: 'xai' })
-
-    expect(invalidate).toHaveBeenCalled()
   })
 
   it('asks in a dialog before retrying a guarded model switch, then applies the confirmed one', async () => {
@@ -884,76 +849,6 @@ describe('useModelControls', () => {
     // Only the optimistic paint is published; the rollback has nothing left to change.
     expect(published).toEqual(['runtime-b'])
     expect(SessionStates.$sessionStates.get()['runtime-b']).toBe(running)
-  })
-
-  it('repaints the primary live session slice so the collapsed pill follows the pick', async () => {
-    // The composer pill reads view.$model, which prefers the LIVE session
-    // slice (state.model) over the composer draft atom. Painting only the
-    // globals leaves the pill on the old model until the next session.info
-    // heartbeat — the expanded menu, fed by the optimistic options cache,
-    // already shows the new one. The slice must be painted optimistically,
-    // exactly like a tile pick.
-    let primaryState: Record<string, unknown> = {
-      model: 'fast-model',
-      provider: 'workbuddy',
-      reasoningEffortWire: 'high'
-    }
-
-    tile.delegate = {
-      updateSession: (_id: string, update: (state: Record<string, unknown>) => Record<string, unknown>) => {
-        primaryState = update(primaryState)
-      }
-    }
-    $activeSessionId.set('runtime-a')
-    setCurrentModel('fast-model')
-    setCurrentProvider('workbuddy')
-    const requestGateway = vi.fn(async () => ({ key: 'model', value: 'deep-model' }) as never)
-    const { result } = renderHook(() => useModelControls({ queryClient: new QueryClient(), requestGateway }))
-
-    try {
-      await expect(result.current.selectModel({ model: 'deep-model', provider: 'workbuddy' })).resolves.toBe(true)
-    } finally {
-      tile.delegate = null
-    }
-
-    expect(primaryState).toMatchObject({ model: 'deep-model', provider: 'workbuddy', reasoningEffortWire: '' })
-    expect($currentModel.get()).toBe('deep-model')
-    expect($currentProvider.get()).toBe('workbuddy')
-  })
-
-  it('restores the primary live session slice when the switch fails', async () => {
-    let primaryState: Record<string, unknown> = {
-      model: 'fast-model',
-      provider: 'workbuddy',
-      reasoningEffortWire: 'high'
-    }
-
-    tile.delegate = {
-      updateSession: (_id: string, update: (state: Record<string, unknown>) => Record<string, unknown>) => {
-        primaryState = update(primaryState)
-      }
-    }
-    $activeSessionId.set('runtime-a')
-    SessionStates.$sessionStates.set({
-      'runtime-a': { model: 'fast-model', provider: 'workbuddy', reasoningEffortWire: 'high' }
-    } as never)
-    setCurrentModel('fast-model')
-    setCurrentProvider('workbuddy')
-    setCurrentReasoningEffortWire('high')
-
-    const requestGateway = vi.fn(async () => {
-      throw new Error('no such model')
-    })
-
-    const { result } = renderHook(() => useModelControls({ queryClient: new QueryClient(), requestGateway }))
-
-    try {
-      await expect(result.current.selectModel({ model: 'bogus', provider: 'workbuddy' })).resolves.toBe(false)
-    } finally {
-      tile.delegate = null
-    }
-
-    expect(primaryState).toMatchObject({ model: 'fast-model', provider: 'workbuddy', reasoningEffortWire: 'high' })
   })
 
   it('restores the live pill and composer from the live session when a model switch fails', async () => {

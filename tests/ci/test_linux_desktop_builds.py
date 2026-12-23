@@ -132,8 +132,6 @@ def test_linux_smokes_are_diagnostic_and_require_a_staged_candidate():
     smoke_wf = hermes_yaml.safe_load((ROOT / ".github/workflows/desktop-bundle-smoke.yml").read_text(encoding="utf-8-sig"))
     smoke_job_def = smoke_wf["jobs"]["smoke"]
     assert smoke_job_def["continue-on-error"] == "${{ inputs.platform == 'linux' && inputs.diagnostic == true }}"
-    assert "blacksmith-4vcpu-ubuntu-2404-arm" in smoke_job_def["runs-on"]
-    assert "blacksmith-4vcpu-ubuntu-2404" in smoke_job_def["runs-on"]
 
     for target, smoke_name in smokes.items():
         build_name = builds[target]

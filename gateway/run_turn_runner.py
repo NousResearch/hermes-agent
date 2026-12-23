@@ -29,9 +29,10 @@ from gateway.media_repair import repair_explicit_computer_use_media_paths
 from gateway.platforms.base import _AUDIO_EXTS, BasePlatformAdapter
 from gateway.platforms.base_exec_approval import card_reason_with_why, ea_default_reason_text
 from gateway.run_resume_evidence import ResumeEvidence, resume_evidence_history
-from gateway.turn_context import TurnContext
+from gateway.turn_context import TurnAbandoned, TurnContext, turn_abandoned
 from hermes_cli.config import cfg_get
 from hermes_cli.plugins_dispatch import stream_held
+from session_rules.recovery import trailing_tool_run_has_receipt
 from terminal_backends.terminal_scope import bind_terminal_task
 from utils import is_truthy_value
 
@@ -102,7 +103,7 @@ _LEDGER_PASSTHROUGH_KEYS = (
 # ``usage_window_message`` also marks a window-plan refusal for the chat rewording.
 _FAILURE_DESCRIPTOR_KEYS = (
     "auth_kind", "free_tier", "free_plan_limit", "failure_retryable", "failure_resets_at",
-    "usage_window_message", "primary_auth_failure")
+    "usage_window_message", "primary_auth_failure", "tools_may_have_run")
 
 
 def _finite_viewer_turn() -> bool:
@@ -822,7 +823,7 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         Returns ``(response, answered)``; the caller decides what "no answer" means."""
         from gateway.run_turn_runner_clarify_delivery import (
             UNDELIVERED_NO_SURFACE, _clarify_send_then_wait, deliver_clarify, text_fallback_coro)
-        from approval import clarify_gateway as clarify_mod
+        from approval import clarify_gateway as clarify_mod, gate
         import uuid
         ctx = self._ctx
         if not ctx._status_adapter:
@@ -846,10 +847,14 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
             if sent is None:
                 coro.close()  # the scheduler closed only the wrapper
             return sent
-        entry = clarify_mod.register(
-            clarify_id=clarify_id, session_key=session_key, question=question, choices=choices,
-            multi_select=bool(multi_select),
-        )
+        # Serialize with abandonment withdrawal: either it clears this question or we never ask.
+        with gate._lock:
+            if turn_abandoned(ctx):
+                return clarify_mod.CANCELLED, False
+            entry = clarify_mod.register(
+                clarify_id=clarify_id, session_key=session_key, question=question, choices=choices,
+                multi_select=bool(multi_select),
+            )
         # Unlike approval, clarify passes reopen=True so the continuation re-opens a native stream
         # below the question; if the re-seed fails the consumer degrades to send() automatically.
         self._close_native_stream_boundary("Clarify", t("gateway.clarify.native_stream_placeholder"), reopen=True)
@@ -1060,13 +1065,9 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         self._live_resume_history = None
         if api is not None and api['history'] is not None:
             history = api['history']
-            tail = history[-1] if history else None
-            if api.get('resume_unanswered') and isinstance(tail, dict) and tail.get('role') == 'user':
-                # The door's re-run continues the row its failed attempt persisted (#115325). Only a
-                # bare user tail: a tool suffix is completed work the re-run must still see.
-                from agent.session_persistence import adopt_unanswered_turn
-                history = list(history)
-                adopt_unanswered_turn(history, api['content'], agent)
+            if api.get('resume_unanswered'):
+                from agent.session_persistence import resume_unanswered_history
+                history = resume_unanswered_history(list(history), api['content'], agent)
             self._live_resume_history = history
             return history, None, _collect_history_media_paths(history)
         # Transcript rows ({role, content, timestamp}) lose timestamps; interrupt-path agent messages
@@ -1179,7 +1180,7 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
             )
             # Real text keeps the inbound durable form (e.g. image refs, not the vision note).
             persist_override = persist_override if had_text and persist_override is not None else resumed_persist
-        elif agent_history and agent_history[-1].get("role") == "tool" and interruption_is_fresh:
+        elif trailing_tool_run_has_receipt(agent_history) and interruption_is_fresh:
             persist_override = persist_override if persist_override is not None else ctx.message
             ctx.message = (
                 "[System note: A new message has arrived. The conversation "
@@ -1243,13 +1244,17 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         """Run the turn with the per-session gateway approval callback registered: dangerous-command
         approval blocks the agent thread (mirrors CLI input()); the callback bridges sync→async."""
         from gateway.run import _wrap_current_message_with_observed_context
-        from approval.gate import register_gateway_notify, unregister_gateway_notify
+        from approval import clarify_gateway, gate
         from approval.context import reset_current_session_key, set_current_session_key
         ctx = self._ctx
         session_key = ctx.session_key or ""
-        token = set_current_session_key(session_key)
         from gateway.run_turn_runner_approval_transport import approval_transport
-        register_gateway_notify(session_key, approval_transport(self))
+        notify = approval_transport(self)
+        with gate._lock:
+            if turn_abandoned(ctx):  # an older worker must not overwrite its successor
+                raise TurnAbandoned(session_key)
+            gate.register_gateway_notify(session_key, notify)
+        token = set_current_session_key(session_key)
         try:
             run_message = self._native_image_run_message()
             if (isinstance(run_message, str) and isinstance(persist_user_message_override, str)
@@ -1309,6 +1314,8 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
                         and ctx.source.platform == Platform.LOCAL and _accepts_keyword(agent.run_conversation, "hold_silence_reply")):
                     kwargs["hold_silence_reply"] = True
                 try:
+                    if turn_abandoned(ctx):  # history and attachment preparation can outlive the turn
+                        raise TurnAbandoned(ctx.session_key)
                     result = agent.run_conversation(api_message, **kwargs)
                 finally:
                     agent._silence_marker_needs_reply = False
@@ -1320,13 +1327,16 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
                 _settle_api_runtime_lock(agent, result, captured)
             return result
         finally:
-            unregister_gateway_notify(session_key)
-            # Cancel pending clarify entries so blocked agent threads don't hang past the end of the
-            # run (interrupt, completion, gateway shutdown). Idempotent.
-            with suppress(Exception):
-                from approval.clarify_gateway import clear_session
-                clear_session(session_key)
-            reset_current_session_key(token)
+            try:
+                # A replacement turn can start before this worker exits. Its callback and waits
+                # belong together: do not let registration interleave with either removal.
+                with gate._lock:
+                    if gate._gateway_notify_cbs.get(session_key) is notify:
+                        gate.unregister_gateway_notify(session_key)
+                        with suppress(Exception):
+                            clarify_gateway.clear_session(session_key)
+            finally:
+                reset_current_session_key(token)
 
     def _finish_stream_consumer(self, result, agent_history, stream_consumer):
         ctx = self._ctx
@@ -1674,6 +1684,8 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         from agent.primary_auth_fallback import attach_primary_auth_failure
         attach_primary_auth_failure(agent, pending_primary_auth)
         self._wire_turn_agent_callbacks(agent, turn_route, reasoning_config, stream_delta_cb, interim_cb, want_interim)
+        if turn_abandoned(ctx):  # agent_holder[0] is published: a later close interrupts it instead
+            raise TurnAbandoned(ctx.session_key)
         from gateway.run_turn_progress import local_viewer_turn
         local_sinks = None
         if local_viewer_turn(self) and not ctx.mute_notification_reply:

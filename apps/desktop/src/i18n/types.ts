@@ -491,6 +491,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       gatewayAuthFailed: string
       methodNotAllowed: string
       microphonePermission: string
+      tooLarge: string
       errorPage: (status: null | number) => string
       openaiRejectedApiKey: string
       openaiTtsNeedsKey: string
@@ -1342,6 +1343,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       connectedTo: (baseUrl: string, version?: string) => string
       reachableTitle: string
       signedOutTitle: string
+      signOutUnconfirmed: string
       signedOutMessage: string
       failedLoad: string
       signInFailed: string
@@ -3115,8 +3117,6 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       statusNeedsInput: string
       statusDelegatingSimple: (count: number) => string
       statusDelegatingAdvanced: (count: number) => string
-      statusBackgroundSimple: string
-      statusBackgroundAdvanced: string
       popoverWorkingSimple: (count: number) => string
       popoverWorkingAdvanced: (count: number) => string
       popoverDelegatingSimple: (count: number) => string
@@ -3304,6 +3304,16 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     workerReadFailed: string
     restoreImageDraft: string
     queueCancelFailed: string
+    steerAnsweredTitle: string
+    steerAnsweredBody: string
+    steerUnansweredTitle: string
+    steerUnansweredBody: string
+    steerUnknownTitle: string
+    steerUnknownBody: string
+    steerRanSeparatelyTitle: string
+    steerRanSeparatelyBody: string
+    steerRanSeparatelyFailedTitle: string
+    steerRanSeparatelyFailedBody: string
     queueLostDiscard: string
     queueLostDiscardTip: string
     queueResume: string
@@ -3397,6 +3407,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       noCriteria: string
       goalDetailsTitle: string
       objectiveLabel: string
+      goalChangedReopen: string
       contractOutcome: string
       contractVerification: string
       contractConstraints: string
@@ -4358,6 +4369,26 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       thoughtFor: (duration: string) => string
       worked: string
       workedFor: (duration: string) => string
+      work: {
+        authorized: (name: string) => string
+        checkedConnections: string
+        checking: string
+        complete: string
+        connected: (name: string) => string
+        couldNotConnect: (name: string) => string
+        disabled: (name: string) => string
+        dispatched: string
+        enabled: (name: string) => string
+        failed: string
+        installed: (name: string) => string
+        openTask: (goal: string) => string
+        reconnected: (name: string) => string
+        removed: (name: string) => string
+        renamed: (name: string) => string
+        skipped: (name: string) => string
+        tasksComplete: (count: number) => string
+        tasksFinished: (done: number, total: number) => string
+      }
       turnDuration: (duration: string) => string
       reviewGroup: (count: number) => string
       today: (time: string) => string
@@ -4585,6 +4616,12 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       /** Over-budget / rejected memory write title — not "Saved to memory". */
       resultUnavailable: string
       resultInterrupted: string
+      /** A failed app (connector) call that was sent with no answer showing how it ended (`OUTCOME_UNKNOWN`). */
+      connectorOutcome: {
+        unknown: string
+        /** One sentence in the expanded row: what the outcome means for the app. */
+        unknownDetail: string
+      }
       memoryWriteNoted: string
       previewSummary: (size: string) => string
       previewSummaryUnknown: string
@@ -4698,6 +4735,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     readOnlyTranscriptSendBlocked: string
     machineUnreachable: (machine: string) => string
     chatUpdatesPaused: string
+    chatReconnecting: string
     sessionReconnectFailed: string
     resumeStrandedTitle: string
     resumeStrandedBody: string

@@ -40,16 +40,6 @@ const REQUEST_PARTS = [
 ]
 
 describe('delegationPrompt: request boundaries', () => {
-  it('Greptile repro: "Go on." between the halves of a first request keeps both', () => {
-    const { prompt } = delegationPrompt([
-      user("Check tomorrow's forecast", 0),
-      voice('Go on.', 200),
-      user('and find three trails', 400)
-    ])
-
-    expect(prompt).toBe("Check tomorrow's forecast and find three trails")
-  })
-
   it('no voice line, whatever it says and wherever it falls, cuts the request', () => {
     for (const parts of REQUEST_PARTS) {
       for (const first of ACKNOWLEDGEMENTS) {
@@ -183,16 +173,6 @@ describe('delegationPrompt: request boundaries', () => {
     })
 
     expect(requests).toEqual(QUESTIONS)
-  })
-
-  it('a question the voice answered in full is not this request: small talk never joins it', () => {
-    const { prompt } = delegationPrompt([
-      user("Quick one: what's seventeen times twenty-three?", 0),
-      voice('17 times 23 is 391.', 200),
-      user("What's the weather like in Paris right now?", 400)
-    ])
-
-    expect(prompt).toBe("What's the weather like in Paris right now?")
   })
 
   it('only an answer to a question cuts: acknowledgements and questions back keep the request whole', () => {

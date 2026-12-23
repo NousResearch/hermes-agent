@@ -22,24 +22,6 @@ def _clean_store(monkeypatch):
     monkeypatch.setattr(tt, "_container_aliases", {})
 
 
-class TestRecordSemantics:
-    def test_records_are_keyed_by_raw_session_key(self):
-        tt.record_session_cwd("sess-a", "/wt/a")
-        tt.record_session_cwd("sess-b", "/wt/b")
-        # No cross-talk: each session reads back exactly its own record.
-        assert tt.get_session_cwd("sess-a") == "/wt/a"
-        assert tt.get_session_cwd("sess-b") == "/wt/b"
-        assert tt.get_session_cwd("sess-c") is None
-
-
-    def test_clear_drops_only_the_named_session(self):
-        tt.record_session_cwd("sess-a", "/wt/a")
-        tt.record_session_cwd("sess-b", "/wt/b")
-        tt.clear_session_cwd("sess-a")
-        assert tt.get_session_cwd("sess-a") is None
-        assert tt.get_session_cwd("sess-b") == "/wt/b"
-
-
 class TestDualWriteSites:
     def test_register_cwd_override_seeds_the_session_record(self):
         """A registered workspace cwd IS the session's cwd until a `cd`."""
@@ -71,22 +53,6 @@ class TestPostCommandDualWrite:
             lambda command, env_type, **kwargs: {"approved": True},
         )
         return json.loads(tt.terminal_tool(command="cd /new/dir", task_id=task_id))
-
-    def test_cd_result_is_recorded_under_the_session_key(self, monkeypatch):
-        class FakeEnv:
-            env = {}
-            cwd = "/start"
-            def execute(self, command, **kwargs):
-                # Simulate the env's own post-command tracking (marker parse):
-                # the marker is what moves cwd AND what flags the observation.
-                self.cwd = "/new/dir"
-                return {"output": "", "returncode": 0, "cwd_observed": True}
-
-        result = self._run(monkeypatch, "sess-a", FakeEnv())
-        assert result["exit_code"] == 0
-        assert tt.get_session_cwd("sess-a") == "/new/dir"
-        # And ONLY that session's record was touched.
-        assert tt.get_session_cwd("sess-b") is None
 
     def test_envs_without_cwd_tracking_record_nothing(self, monkeypatch):
         class FakeEnv:

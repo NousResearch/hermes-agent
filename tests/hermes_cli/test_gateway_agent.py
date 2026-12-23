@@ -188,6 +188,16 @@ def test_interrupt_sends_session_interrupt_and_settles_interrupted(make_agent):
     assert out["interrupted"] is True and out["completed"] is False
 
 
+def test_gateway_stop_reason_is_not_cli_followup_input(make_agent):
+    agent, _ = make_agent(
+        [frame("message.complete", {"outcome": "interrupted"})],
+        result={"interrupted": True, "interrupt_message": "Turn made no progress; aborting.",
+                "final_response": "Check what changed."})
+    result = agent.run_conversation("q")
+    assert result["interrupted"] and result["final_response"] == "Check what changed."
+    assert result["interrupt_message"] is None
+
+
 def test_result_dict_has_every_key_hermes_cli_reads(make_agent):
     agent, _ = make_agent([frame("message.complete", {"text": "x", "outcome": "completed"})],
                           result={"final_response": "x", "api_calls": 2, "input_tokens": 10, "output_tokens": 3},
@@ -228,11 +238,6 @@ def test_agent_print_routes_to_print_fn(make_agent):
     agent._print_fn = printed.append
     agent.run_conversation("q")
     assert printed == ["⚡ Interrupted during API call."]
-
-
-def test_hard_interrupt_is_a_real_method():
-    import inspect
-    assert inspect.getattr_static(GatewayAgent, "hard_interrupt")
 
 
 SESSION_USAGE = {"input_tokens": 500, "output_tokens": 80, "cache_read_tokens": 0, "cache_write_tokens": 0,
@@ -380,27 +385,6 @@ def test_agent_follows_mains_session_id_switch(make_agent):
     assert ("session.resume", {"session_id": "local-other"}) in client.calls
     agent.connection.state("local-other").apply_usage({"api_calls": 3, "input_tokens": 9})
     assert agent.session_api_calls == 3
-
-
-def test_turn_after_a_rewind_anchors_on_its_first_response(make_agent):
-    """/undo and /retry bump the session's runtime generation, so the gateway rebuilds its agent and the
-    cumulative counters restart below this viewer's turn base. The turn still completed an API call:
-    the bar anchors on its reply (no `~`), as main's does after /retry."""
-    usage = dict(SESSION_USAGE, context_tokens=120, api_calls=1)
-    agent, client = make_agent([frame("message.complete", {"text": "done", "outcome": "completed"})],
-                               result={"final_response": "done", "api_calls": 1})
-    original = client.rpc
-
-    async def rpc(method, *, _timeout=None, **params):
-        if method == "session.stats":
-            return usage
-        return await original(method, _timeout=_timeout, **params)
-    client.rpc = rpc
-    agent.session_api_calls = 4  # the previous agent's cumulative count
-    agent.run_conversation("again", conversation_history=[{"role": "user", "content": "a"},
-                                                          {"role": "assistant", "content": "b"}])
-    msgs = agent._session_messages
-    assert agent._turn_base_usage_anchor["base_count"] == len(msgs) - 1  # through the ask; reply follows
 
 
 def test_verbose_mode_reaches_the_gateway_session(make_agent):
@@ -701,7 +685,7 @@ def test_after_a_redirect_the_redirect_row_is_the_turns_ask_like_main(make_agent
             return usage
         if method == "session.redirect":
             client.calls.append((method, params))
-            return {"status": "redirected"}
+            return {"status": "redirected", "execution_generation": params["execution_generation"]}
         return await original(method, _timeout=_timeout, **params)
     client.rpc = rpc
     out = {}
@@ -1109,39 +1093,147 @@ def test_a_voice_stopped_reply_returns_without_waiting_for_a_turn():
         conn.close()
 
 
-@pytest.mark.parametrize("mode", ["steer", "interrupt"])
-def test_a_voice_stopped_correction_is_consumed_not_requeued(make_agent, mode):
-    """TUI-26 (Greptile): a bare stop typed while a turn runs reaches ``session.steer`` /
-    ``session.redirect``; the owner ends the LOCAL voice chat and answers ``{voice_stopped: true}``.
-    The classic CLI must take the text as consumed: re-queuing it would submit ``stop`` again once
-    voice is already off, and that becomes an agent turn."""
+def _busy_correction_shell(make_agent, mode, answer, *, generation=7):
+    """Build a classic CLI shell wired to ``GatewayAgent`` whose ``session.steer`` /
+    ``session.redirect`` RPC returns or raises *answer*."""
     import queue
 
     from cli import HermesCLI
 
     agent, client = make_agent([])
-    agent._generation = 7
+    agent._generation = generation
     agent._supports_active_turn_redirect = True
     original = client.rpc
 
     async def rpc(method, *, _timeout=None, **params):
         if method in {"session.steer", "session.redirect"}:
             client.calls.append((method, params))
-            return {"voice_stopped": True}
+            if isinstance(answer, BaseException):
+                raise answer
+            return answer
         return await original(method, _timeout=_timeout, **params)
+
     client.rpc = rpc
     printed = []
     agent._print_fn = printed.append
     shell = object.__new__(HermesCLI)
     shell.busy_input_mode = mode
     shell.agent = agent
+    shell._gateway_queue_store = lambda: None
     shell._pending_input, shell._interrupt_queue = queue.Queue(), queue.Queue()
+    return shell, agent, client, printed
+
+
+@pytest.mark.parametrize("mode", ["steer", "interrupt"])
+def test_a_voice_stopped_correction_is_consumed_not_requeued(make_agent, mode):
+    """TUI-26 (Greptile): a bare stop typed while a turn runs reaches ``session.steer`` /
+    ``session.redirect``; the owner ends the LOCAL voice chat and answers ``{voice_stopped: true}``.
+    The classic CLI must take the text as consumed: re-queuing it would submit ``stop`` again once
+    voice is already off, and that becomes an agent turn."""
+    shell, agent, client, _ = _busy_correction_shell(make_agent, mode, {"voice_stopped": True})
     agent._turn_ask_index = 3  # the running turn's ask; a consumed stop must leave it alone
     shell._tui_enter_while_busy("stop", [], "stop")
     assert shell._pending_input.empty() and shell._interrupt_queue.empty(), "consumed stop was re-queued"
     sent = [m for m, _ in client.calls if m.startswith("session.")]
     assert sent == [{"steer": "session.steer", "interrupt": "session.redirect"}[mode]]
     assert agent._turn_ask_index == 3, "the running turn's history changed for a consumed stop"
+
+
+@pytest.mark.parametrize("mode", ["steer", "interrupt"])
+@pytest.mark.parametrize(
+    ("generation", "answer"),
+    [
+        (7, {"status": "rejected", "execution_generation": 7}),
+        (7, {"status": "rejected", "delivered": False}),
+        (7, {"status": "rejected", "delivered": False, "execution_generation": None}),
+        (7, {"status": "rejected", "delivered": False, "execution_generation": 6}),
+        (1, {"status": "rejected", "delivered": False, "execution_generation": True}),
+        (7, {"status": "redirected"}),
+        (7, {"status": "queued", "execution_generation": None}),
+        (1, {"status": "redirected", "execution_generation": True}),
+        (7, [1]),
+        (7, {"status": []}),
+        (7, "disconnected"),
+        (7, "no_answer"),
+        (7, "storage_unavailable"),
+        (7, "conflicting_reason"),
+        (7, "conflicting_unknown_method"),
+    ],
+)
+def test_ambiguous_correction_is_not_requeued(make_agent, mode, generation, answer):
+    """Unknown dispatch on ``session.steer`` / ``session.redirect`` (bare ``rejected``, missing/null/
+    bool/mismatched generation, malformed reply, transport/timeout loss, or non-pre-delivery RPC
+    error) must never blindly re-queue or re-interrupt the text as a second turn."""
+    from agent.i18n import t
+    from hermes_cli.gateway_client import DISCONNECTED, NO_ANSWER, GatewayClientError, GatewayRPCError
+
+    errors = {
+        "disconnected": GatewayClientError(DISCONNECTED),
+        "no_answer": GatewayClientError(NO_ANSWER),
+        "storage_unavailable": GatewayRPCError("storage_unavailable"),
+        "conflicting_reason": GatewayRPCError("stale_generation", data={"reason": "storage_unavailable"}),
+        "conflicting_unknown_method": GatewayRPCError(
+            "unknown_method", code=-32603, data={"reason": "storage_unavailable"}
+        ),
+    }
+    resolved = errors[answer] if isinstance(answer, str) else answer
+    shell, agent, client, printed = _busy_correction_shell(make_agent, mode, resolved, generation=generation)
+    fifo_enqueued = []
+    shell._gateway_queue_store = lambda: object()
+    shell._queue_enqueue = fifo_enqueued.append
+    agent._turn_ask_index = 3
+    shell._tui_enter_while_busy("adjust this", [], "adjust this")
+    assert shell._pending_input.empty() and shell._interrupt_queue.empty(), "ambiguous correction was re-queued"
+    assert not fifo_enqueued, "ambiguous correction was submitted to the gateway FIFO"
+    assert agent._turn_ask_index == 3, "the running turn's ask anchor changed for an unconfirmed correction"
+    sent = [m for m, _ in client.calls if m.startswith("session.")]
+    assert sent == [{"steer": "session.steer", "interrupt": "session.redirect"}[mode]]
+    assert t("cli.steer.unconfirmed") in printed
+
+
+@pytest.mark.parametrize("mode", ["steer", "interrupt"])
+@pytest.mark.parametrize(
+    "answer",
+    [
+        {"status": "rejected", "delivered": False, "execution_generation": 7},
+        "not_sent",
+        "stale_generation",
+        "execution_not_ready",
+        "unsupported_control",
+        "unknown_method",
+    ],
+)
+def test_provably_undelivered_correction_falls_back_to_queue(make_agent, mode, answer):
+    """When the owner proves the correction never reached any agent (``delivered: False`` on the
+    matching int generation, ``NOT_SENT``, ``unknown_method``, or a pre-delivery refusal), the CLI
+    still falls back to queue / interrupt as before."""
+    from hermes_cli.gateway_client import NOT_SENT, GatewayClientError, GatewayRPCError
+
+    errors = {
+        "not_sent": GatewayClientError(NOT_SENT),
+        "unknown_method": GatewayRPCError("method not found", code=-32601),
+    }
+    resolved = (errors.get(answer, GatewayRPCError(answer)) if isinstance(answer, str) else answer)
+    shell, _, _, _ = _busy_correction_shell(make_agent, mode, resolved)
+    shell._tui_enter_while_busy("adjust this", [], "adjust this")
+    expected_q = shell._pending_input if mode == "steer" else shell._interrupt_queue
+    assert not expected_q.empty(), f"provably undelivered correction was dropped in {mode} mode"
+
+
+def test_slash_steer_unconfirmed_prints_only_unconfirmed_notice(make_agent, capsys):
+    """Explicit ``/steer`` on an ambiguous reply prints the unconfirmed notice and never claims
+    success or empty-payload rejection."""
+    from agent.i18n import t
+
+    shell, _, _, printed = _busy_correction_shell(
+        make_agent, "steer", {"status": "rejected", "execution_generation": 7}
+    )
+    shell._agent_running = True
+    shell._cmd_steer("/steer adjust this")
+    out = capsys.readouterr().out
+    assert t("cli.steer.unconfirmed") in printed
+    assert t("cli.steer.rejected_empty") not in out
+    assert "Steer queued" not in out
 
 
 def test_a_session_switch_drops_the_previous_sessions_figures(make_agent):

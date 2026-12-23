@@ -276,6 +276,44 @@ def test_installed_models_missing_their_draft_get_it_from_the_engine_update(monk
     assert lm._missing_drafts("b11671") == []
 
 
+@pytest.mark.parametrize("owner", ["this process", "another process", None])
+def test_reinstall_only_fetches_the_engine_and_leaves_live_servers_alone(client, monkeypatch, owner):
+    lm = _staged(monkeypatch, ENTRY)
+    engine = SimpleNamespace(tag="b11671", backend="cpu")
+    installed, fetched = [], []
+    monkeypatch.setattr(lm, "_runtime_target", lambda backend: (engine.tag, engine.backend))
+    monkeypatch.setattr(lm.binaries, "installed_engine", lambda backend: engine if installed else None)
+    monkeypatch.setattr(lm, "_install_engine_job", lambda job, backend: installed.append(backend) or engine)
+    monkeypatch.setattr(lm, "_download_job", lambda job, plan: fetched.extend(plan))
+    monkeypatch.setattr(lm.bootstrap, "staged_models", lambda: [BUILD.files[0].local_name])
+    actions = []
+    monkeypatch.setattr(lm.bootstrap, "get_supervisor", lambda: object() if owner == "this process" else None)
+    monkeypatch.setattr(lm.bootstrap, "ensure_local_runtime", lambda config: actions.append("start"))
+    monkeypatch.setattr(lm.bootstrap, "refresh_local_runtime", lambda: actions.append("restart"))
+    monkeypatch.setattr(lm, "_state_endpoint", lambda: {} if owner == "another process" else None)
+    lm._set_runtime_enabled(True)
+
+    job_id = client.post("/api/local-models/runtime/install", json={}).json()["job_id"]
+    result = poll(client, job_id)
+    assert installed == ["cpu"] and not fetched
+    if owner:
+        assert result["status"] == "done" and not actions
+    else:
+        assert actions == ["start"]
+        assert result["status"] == "error" and "Turn on" in result["error"]
+
+
+def test_auto_update_switches_from_an_installed_fallback_to_the_preferred_build(client, monkeypatch):
+    lm, events = _update_job(monkeypatch, serving="b11370")
+    old = SimpleNamespace(tag="b11370", backend="vulkan")
+    monkeypatch.setattr(lm, "_runtime_section", lambda: {"backend": "auto"})
+    monkeypatch.setattr(lm.binaries, "installed_engine", lambda backend, *, allow_outdated=True: old if backend == "auto" else None)
+    monkeypatch.setattr(lm.bootstrap, "serving_engine", lambda: old)
+    job_id = client.post("/api/local-models/runtime/install", json={}).json()["job_id"]
+    assert poll(client, job_id)["status"] == "done"
+    assert events == ["restart"]
+
+
 def test_the_update_job_downloads_missing_drafts_then_restarts_the_server(client, monkeypatch):
     lm = _staged(monkeypatch, ENTRY)
     engine = SimpleNamespace(tag="b11671", backend="cpu")

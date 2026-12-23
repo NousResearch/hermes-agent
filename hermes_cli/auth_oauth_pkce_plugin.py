@@ -83,6 +83,9 @@ class OAuthPKCEConfig:
     allow_manual_callback_paste: bool = True
     # Pool-row ``extra`` keys holding the account subject that ``logout --sub`` matches (besides id/label).
     subject_extra_keys: tuple[str, ...] = ("sub",)
+    # Serve the callback over https with a certificate made for this login, for an IdP app that
+    # registers an https loopback URI.
+    redirect_tls: bool = False
 
 
 def _err(provider: str, message: str, code: str) -> AuthError:
@@ -482,6 +485,7 @@ class PKCELoopbackSession:
             _pkce_code_challenge,
             _pkce_code_verifier,
         )
+        from hermes_cli.auth_loopback_tls import serve_loopback_tls
 
         validate_config(provider, cfg)
         path = cfg.redirect_path if cfg.redirect_path.startswith("/") else f"/{cfg.redirect_path}"
@@ -489,7 +493,14 @@ class PKCELoopbackSession:
         server = _bind_loopback_callback_server(
             "127.0.0.1", int(cfg.redirect_port), handler_cls,
             err=lambda message, code: _err(provider, message, code), bind_failed_code="oauth_callback_bind_failed")
-        redirect_uri = f"http://{cfg.redirect_host}:{server.server_address[1]}{path}"
+        if cfg.redirect_tls:
+            try:
+                serve_loopback_tls(server)
+            except Exception:
+                server.server_close()
+                raise
+        scheme = "https" if cfg.redirect_tls else "http"
+        redirect_uri = f"{scheme}://{cfg.redirect_host}:{server.server_address[1]}{path}"
         verifier = _pkce_code_verifier()
         state = secrets.token_urlsafe(32)
         auth_url, nonce = _authorize_url(

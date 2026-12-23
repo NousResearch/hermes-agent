@@ -186,6 +186,7 @@ export const ruOverrides = {
       methodNotAllowed:
         'Бэкенд приложения отклонил запрос (405 Method Not Allowed). Попробуйте перезапустить Hermes Desktop.',
       microphonePermission: 'Доступ к микрофону запрещён.',
+      tooLarge: 'Сообщение об ошибке слишком большое, чтобы его показать.',
       errorPage: (status: null | number) =>
         status === null
           ? 'Сервер вернул ошибку. Попробуйте ещё раз.'
@@ -266,6 +267,10 @@ export const ruOverrides = {
       accessReadWriteBody: folder => `Чтение и запись: ${folder}`,
       networkTitle: 'Нужен доступ к сайту',
       networkTitleNamed: session => `Нужен доступ к сайту — ${session}`,
+      scheduleTitle: 'Hermes хочет запланировать задание',
+      scheduleTitleNamed: session => `Hermes хочет запланировать задание — ${session}`,
+      scheduleEditTitle: 'Hermes хочет изменить запланированное задание',
+      scheduleEditTitleNamed: session => `Hermes хочет изменить запланированное задание — ${session}`,
       allowAction: 'Разрешить',
       denyAction: 'Запретить',
       inputTitle: 'Требуется ввод',
@@ -4286,6 +4291,28 @@ export const ruOverrides = {
         prefixedDone: (prefix, action) => `${prefix} ${action}`,
         runningPrefixedTool: (prefix, action) => `Выполняется: ${prefix.toLowerCase()} ${action.toLowerCase()}`,
         runningTool: action => `Выполняется: ${action.toLowerCase()}`
+      },
+      cronRow: {
+        savedNotScheduled: 'Сохранено, но не запланировано',
+        running: 'Планирую задачу',
+        leftOut: name => `Не выбрано: «${name}»`,
+        leftOutUnnamed: 'Задача не выбрана',
+        proposed: name => `Предложено: «${name}»`,
+        proposedUnnamed: 'Задача предложена',
+        done: {
+          create: name => `Запланировано: «${name}»`,
+          update: name => `Обновлено: «${name}»`,
+          remove: name => `Удалено: «${name}»`,
+          pause: name => `Приостановлено: «${name}»`,
+          resume: name => `Возобновлено: «${name}»`
+        },
+        unnamed: {
+          create: 'Задача запланирована',
+          update: 'Задача обновлена',
+          remove: 'Задача удалена',
+          pause: 'Задача приостановлена',
+          resume: 'Задача возобновлена'
+        }
       },
       titles: {
         browser_click: {

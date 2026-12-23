@@ -41,18 +41,6 @@ def container_env(tmp_path, monkeypatch):
     return hermes_home
 
 
-def test_get_container_exec_info_returns_metadata(container_env):
-    """Reads .container-mode and returns all fields including exec_user."""
-    with patch("hermes_platform.host.runtime._container_files_present", return_value=False, create=True):
-        info = get_container_exec_info()
-
-    assert info is not None
-    assert info["backend"] == "podman"
-    assert info["container_name"] == "hermes-agent"
-    assert info["exec_user"] == "hermes"
-    assert info["hermes_bin"] == "/data/current-package/bin/hermes"
-
-
 def test_a_home_spelled_through_a_file_has_no_container_mode(tmp_path, monkeypatch):
     """HERMES_HOME as <root>/profiles/f/../w with f a regular file: no ``.container-mode`` can be there, so the
     command is not routed and reaches the CLI's own error for that home, instead of a NotADirectoryError

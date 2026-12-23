@@ -495,6 +495,7 @@ export const frOverrides = {
       methodNotAllowed:
         'Le backend du desktop a rejeté cette requête (405 Method Not Allowed). Essayez de redémarrer Hermes Desktop.',
       microphonePermission: "L'autorisation du microphone a été refusée.",
+      tooLarge: "Le message d'erreur était trop volumineux pour être affiché.",
       errorPage: (status: null | number) =>
         status === null
           ? 'Le serveur a renvoyé une erreur. Réessayez.'
@@ -586,6 +587,10 @@ export const frOverrides = {
       accessReadWriteBody: folder => `Lecture et écriture : ${folder}`,
       networkTitle: 'Accès au site requis',
       networkTitleNamed: session => `Accès au site requis — ${session}`,
+      scheduleTitle: 'Hermes veut planifier une tâche',
+      scheduleTitleNamed: session => `Hermes veut planifier une tâche — ${session}`,
+      scheduleEditTitle: 'Hermes veut modifier une tâche planifiée',
+      scheduleEditTitleNamed: session => `Hermes veut modifier une tâche planifiée — ${session}`,
       allowAction: 'Autoriser',
       denyAction: 'Refuser',
       inputTitle: 'Saisie requise',
@@ -5825,6 +5830,28 @@ export const frOverrides = {
         prefixedDone: (prefix, action) => `${prefix} ${action}`,
         runningPrefixedTool: (prefix, action) => `${prefix.toLowerCase()} ${action.toLowerCase()} en cours`,
         runningTool: action => `${action.toLowerCase()} en cours`
+      },
+      cronRow: {
+        savedNotScheduled: 'Enregistrement effectué, mais planification impossible',
+        running: 'Planification d’une tâche',
+        leftOut: name => `« ${name} » écartée`,
+        leftOutUnnamed: 'Tâche écartée',
+        proposed: name => `« ${name} » proposée`,
+        proposedUnnamed: 'Tâche proposée',
+        done: {
+          create: name => `« ${name} » planifiée`,
+          update: name => `« ${name} » modifiée`,
+          remove: name => `« ${name} » supprimée`,
+          pause: name => `« ${name} » en pause`,
+          resume: name => `« ${name} » reprise`
+        },
+        unnamed: {
+          create: 'Tâche planifiée',
+          update: 'Tâche modifiée',
+          remove: 'Tâche supprimée',
+          pause: 'Tâche mise en pause',
+          resume: 'Tâche reprise'
+        }
       },
       titles: {
         browser_click: {

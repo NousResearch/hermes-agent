@@ -275,8 +275,9 @@ class LocalSessionPolicy:
     def follows_profile(self):
         # Read ~8-10 times a turn on the event loop, and a frozen policy's config is a whole profile:
         # parse once per (immutable) policy; ``replace()`` builds a fresh instance with its own cache.
-        return (json.loads(self.request_json).get('follow_profile_config') is True
-                or json.loads(self.config_json).get(FOLLOW_ADOPTED) is True)
+        # Explicit config bypass wins even for a restored RPC request that also asked to follow.
+        return not self.ignore_user_config and (json.loads(self.request_json).get('follow_profile_config') is True
+                                                or json.loads(self.config_json).get(FOLLOW_ADOPTED) is True)
 
     @cached_property
     def follows_mcp(self):

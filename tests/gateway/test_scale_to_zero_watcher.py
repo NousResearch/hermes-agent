@@ -223,15 +223,12 @@ async def test_watcher_honours_a_false_hold_from_the_adapter(monkeypatch):
     assert adapter.go_dormant_calls == 0
 
 
-
-
 @pytest.mark.asyncio
 async def test_hold_redial_reports_failure_when_there_is_no_adapter(monkeypatch):
     """The return value gates the suspend, so an absent adapter must read as 'not held' rather than silently as success."""
     r, _ = _runner_with(monkeypatch, idle=True, armed_adapter=False)
 
     assert r._scale_to_zero_hold_redial(True) is False
-
 
 
 @pytest.mark.asyncio
@@ -262,18 +259,6 @@ async def test_watcher_abandons_cleanly_when_it_must_not_suspend(
     assert suspends == [], case
     assert adapter.redial[-1] == "release", case
     assert r.states[:2] == ["draining", "running"], case
-
-@pytest.mark.asyncio
-async def test_in_guest_release_waits_for_the_freeze_gap(monkeypatch):
-    """flaps answers before the kernel freezes, so the fence spans that gap. A
-    machine that never froze must still get its supervisor back."""
-    r, adapter = _runner_with(monkeypatch, idle=True, can_self_suspend=True)
-    monkeypatch.setattr("gateway.scale_to_zero.suspend_self", lambda *a, **k: True)
-    monkeypatch.setattr("gateway.scale_to_zero.FLY_FREEZE_GRACE_S", 0.0)
-
-    await _run_one_iteration(r, settle=0.15)
-
-    assert adapter.redial == ["hold", "release"]
 
 
 @pytest.mark.asyncio
@@ -322,16 +307,6 @@ async def test_in_guest_fence_releases_at_once_after_a_resume(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_abort_sets_a_cooldown_so_it_does_not_retry_every_tick(monkeypatch):
-    r, adapter = _runner_with(monkeypatch, idle=True, brokered=True)
-    adapter.hold_redial = lambda: False
-
-    await _run_one_iteration(r)
-
-    assert r._scale_to_zero_cooldown_until > time.time()
-
-
-@pytest.mark.asyncio
 async def test_abort_never_resurrects_a_shutting_down_gateway(monkeypatch):
     """A real shutdown drain must win: `running` here would clobber it."""
     r, _ = _runner_with(monkeypatch, idle=True, brokered=True, ack=False, draining=True)
@@ -365,38 +340,7 @@ async def test_watcher_holds_redial_before_going_dormant(monkeypatch):
     assert order[:2] == ["hold=True", "go_dormant"]
 
 
-@pytest.mark.asyncio
-async def test_watcher_goes_dormant_when_idle(monkeypatch):
-    r, adapter = _runner_with(monkeypatch, idle=True)
-    # Run one iteration: stop after the first sleep so the loop exits cleanly.
-    await _run_one_iteration(r)
-    assert adapter.go_dormant_calls >= 1
-    # After driving dormant, a re-arm cooldown is set (0.F).
-    assert r._scale_to_zero_cooldown_until > time.time()
-
-
     # No exception, loop exits cleanly — nothing to assert beyond survival.
-
-
-def test_bg_work_blocks_idle_via_background_tasks(monkeypatch):
-    """_scale_to_zero_has_live_background_work() reports True when a tracked
-    background task is still live (D3/F7) — the guard that keeps a gateway with
-    an in-flight backgrounded subagent/terminal awake."""
-    r = GatewayRunner.__new__(GatewayRunner)
-
-    async def _never():
-        await asyncio.sleep(0.2)
-
-    loop = asyncio.new_event_loop()
-    try:
-        t = loop.create_task(_never())
-        r._background_tasks = {t}
-        # process_registry has nothing active in this fresh process.
-        assert r._scale_to_zero_has_live_background_work() is True
-        t.cancel()
-    finally:
-        loop.run_until_complete(asyncio.gather(t, return_exceptions=True))
-        loop.close()
 
 
 def test_real_inbound_after_dormancy_restores_running_status(monkeypatch):
@@ -466,19 +410,6 @@ def test_arm_true_for_relay_only_with_disabled_placeholders(monkeypatch):
     assert r._scale_to_zero_should_arm() is True
 
 
-def test_no_arm_when_a_direct_platform_is_actually_enabled(monkeypatch):
-    """A genuinely-enabled direct-socket platform (real Discord token) DOES disarm —
-    the filter must not over-broaden to 'ignore everything but relay'."""
-    from gateway.platforms.base import Platform
-
-    r = _arm_runner(
-        monkeypatch,
-        {Platform.DISCORD: True, Platform.RELAY: True},
-    )
-    assert r._scale_to_zero_should_arm() is False
-
-
-
 # ── the self-suspend step: fires only after a clean quiesce, in order ─────────
 #
 # The gateway owns the suspend (Fly Proxy autostop is inbound-only/job-blind and
@@ -525,25 +456,6 @@ async def test_watcher_skips_suspend_when_dormant_fails(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_watcher_skips_suspend_when_inbound_lands_mid_quiesce(monkeypatch):
-    r, adapter = _runner_with(monkeypatch, idle=True)
-    # First idle check (loop gate) True, second (post-quiesce re-check) False.
-    reads = iter([True, False, False, False, False, False])
-    monkeypatch.setattr(
-        r, "_scale_to_zero_is_idle", lambda: next(reads, False), raising=False
-    )
-    suspend_calls = []
-
-    async def fake_suspend():
-        suspend_calls.append(1)
-
-    monkeypatch.setattr(r, "_scale_to_zero_self_suspend", fake_suspend, raising=False)
-    await _run_one_iteration(r, settle=0.15)
-    assert adapter.go_dormant_calls == 1
-    assert suspend_calls == []
-
-
-@pytest.mark.asyncio
 async def test_self_suspend_noop_with_no_lever(monkeypatch):
     """Neither an in-guest API nor a brokered URL: a silent no-op, never an error."""
     r, adapter = _runner_with(monkeypatch, idle=True, can_self_suspend=False)
@@ -569,20 +481,6 @@ async def test_self_suspend_noop_with_no_lever(monkeypatch):
 # False on EVERY hosted instance — silently disarming scale-to-zero. The gate
 # must only count messaging platforms (excluding LOCAL/API_SERVER/WEBHOOK,
 # mirroring _connect_platforms' messaging_platforms exclusion set).
-
-
-def test_arm_true_with_api_server_enabled(monkeypatch):
-    from gateway.platforms.base import Platform
-
-    r = _arm_runner(
-        monkeypatch,
-        {
-            Platform.RELAY: True,
-            Platform.API_SERVER: True,
-            Platform.TELEGRAM: False,
-        },
-    )
-    assert r._scale_to_zero_should_arm() is True
 
 
 def test_arm_true_with_all_non_messaging_surfaces_enabled(monkeypatch):

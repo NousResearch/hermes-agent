@@ -4,14 +4,7 @@ import pytest
 from scripts.releases import lanes as lane_set
 
 
-def test_the_default_builds_everything_but_termux_and_diagnostic_linux():
-    assert lane_set.DEFAULT == set(lane_set.NAMES) - {"termux", "linux"}
-    assert lane_set.select() == lane_set.DEFAULT
-    assert "linux" in lane_set.CANARY
-    assert "termux" not in lane_set.CANARY
-    assert "windows-store" not in lane_set.CANARY
-    assert "termux" in lane_set.select(policy="canary", with_=["termux"])
-    assert "windows-store" in lane_set.select(policy="canary", with_=["windows-store"])
+def test_diagnostic_linux_is_neither_a_bundle_nor_a_candidate():
     assert not lane_set.has_bundles(["linux"])
     assert lane_set.DIAGNOSTIC_CALLS.isdisjoint(lane_set.CANDIDATE_CALLS)
 

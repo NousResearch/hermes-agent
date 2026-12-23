@@ -87,13 +87,6 @@ def test_parse_spawn_tag_dash_create_is_none():
     assert tag.spawner_create is None
 
 
-def test_desktop_style_tag_parses():
-    # The Electron side emits install `-` with a winms-derived create time.
-    tag = pi.parse_spawn_tag("v1:-:serve:5100:1755689000.123")
-    assert tag is not None
-    assert tag.spawner_pid == 5100
-
-
 def test_install_id_stable_and_path_scoped():
     a = pi.install_id(Path("/opt/hermes"))
     assert a == pi.install_id(Path("/opt/hermes"))

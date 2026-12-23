@@ -180,10 +180,12 @@ def _occurrence_sql(alias: str) -> str:
 UID_INDEX_SQL = f"CREATE INDEX IF NOT EXISTS {UID_INDEX} ON messages(session_id, message_uid) WHERE message_uid IS NOT NULL"
 
 
-def create_uid_index_if_empty(cursor) -> None:
-    """A fresh schema needs no backfill. Never index existing history during launch."""
-    if cursor.execute("SELECT 1 FROM messages LIMIT 1").fetchone() is None:
-        cursor.execute(UID_INDEX_SQL)
+def create_uid_index_if_empty(cursor) -> bool:
+    """A fresh schema needs no backfill. Never index existing history during launch. True on a fresh schema."""
+    if cursor.execute("SELECT 1 FROM messages LIMIT 1").fetchone() is not None:
+        return False
+    cursor.execute(UID_INDEX_SQL)
+    return True
 
 
 def ensure_uid_index(holder: Any) -> bool:

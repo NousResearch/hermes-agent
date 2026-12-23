@@ -68,7 +68,7 @@ class StreamFallbackMixin:
         return str(result.message_id)
 
     def _adopt_partial_head(self, result: Any, text: str) -> bool:
-        """A head send whose first parts landed (``partial_overflow`` naming a ``delivered_prefix``
+        """A send whose first parts landed (``partial_overflow`` naming a ``delivered_prefix``
         of *text*): keep them as the shown prefix and enter fallback mode, so got_done sends only the
         unseen tail. Without an exact prefix the caller resends it all (a repeated head beats a lost tail)."""
         raw = getattr(result, "raw_response", None)
@@ -468,12 +468,13 @@ class StreamFallbackMixin:
     @staticmethod
     def _send_failure_may_have_delivered(result_or_exc: Any) -> bool:
         """Return True for timeout failures where retrying may duplicate, or a result the adapter
-        marked ``raw_response["delivery_uncertain"]`` (e.g. a connection reset after the write)."""
+        marked ``raw_response["delivery_uncertain"]`` (e.g. a connection reset after the write);
+        ``False`` there says the adapter knows exactly what landed."""
         if getattr(result_or_exc, "retryable", None) is True:
             return False
         raw = getattr(result_or_exc, "raw_response", None)
-        if isinstance(raw, dict) and raw.get("delivery_uncertain"):
-            return True
+        if isinstance(raw, dict) and "delivery_uncertain" in raw:
+            return bool(raw["delivery_uncertain"])  # the adapter's own verdict beats its error text
         error = str(getattr(result_or_exc, "error", None) or result_or_exc).lower()
         name = result_or_exc.__class__.__name__.lower()
         return "timeout" in error or "timed out" in error or "timeout" in name

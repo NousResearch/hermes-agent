@@ -441,7 +441,7 @@ def test_a_split_that_fails_after_rewriting_history_is_still_a_compaction(publis
         agent.compression_in_place = True
         agent.context_compressor.tail_token_budget = 10
         with patch.object(agent.context_compressor, "_generate_summary", return_value="SANITIZED SUMMARY"), \
-                patch.object(type(db.sessions), "update_system_prompt", side_effect=OSError("disk full")):
+                patch("agent.context_compressor.stamp_db_persisted_markers", side_effect=OSError("disk full")):
             compressed, _ = agent._compress_context(_messages(), "sys", approx_tokens=80_000, trigger="pre_api")
         agent.close()
 
@@ -478,7 +478,7 @@ def test_an_in_place_engine_whose_split_fails_after_the_archive_is_still_a_compa
         agent.compression_in_place = True
         messages = _messages()
         with patch.object(type(agent.context_compressor), "compress", side_effect=_in_place), \
-                patch.object(type(db.sessions), "update_system_prompt", side_effect=OSError("disk full")):
+                patch("agent.context_compressor.stamp_db_persisted_markers", side_effect=OSError("disk full")):
             # A caller-owned fence takes the direct path, where the engine mutates the caller's list itself.
             compressed, _ = agent._compress_context(
                 messages, "sys", approx_tokens=80_000, trigger="pre_api", commit_fence=CompressionCommitFence(),

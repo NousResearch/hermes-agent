@@ -8,7 +8,9 @@ compressor actually held, the commit archives those and clones the rest.
 
 from __future__ import annotations
 
+import contextlib
 import json
+import logging
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from persistence.conversation.messages import HeldCoverage, HeldMessage, NewMessage, Watermark, stamp_live
@@ -39,7 +41,7 @@ def held_message(message: dict[str, Any]) -> HeldMessage:
     if isinstance(tool_calls, str):
         try:
             tool_calls = json.loads(tool_calls)
-        except ValueError:
+        except (ValueError, RecursionError):
             tool_calls = []
     timestamp, row_id = message.get("timestamp"), _positive_id(message.get("_row_id"))
     snapshot, uid = message.get("_db_row_snapshot"), message.get("message_uid")
@@ -66,6 +68,16 @@ def held_message(message: dict[str, Any]) -> HeldMessage:
         own_row=bool(message.get(OWN_ROW)), retired_row=bool(message.get(RETIRED_ROW)))
 
 
+@contextlib.contextmanager
+def post_commit_annotations():
+    """Only guard live row annotations, never the write. The transcript is already durable:
+    let the caller mark it persisted for the next flush and adopt the child on rotation."""
+    try:
+        yield
+    except Exception:
+        logging.getLogger(__name__).warning("Compaction committed but row annotation failed", exc_info=True)
+
+
 def commit_compaction(
     session_db: Any, persistence: Any, session_id: str, compacted_messages: list[dict[str, Any]], **kwargs: Any,
 ) -> None:
@@ -86,8 +98,11 @@ def commit_compaction(
     for key in ("held_for_cas", "carried_messages"):
         if kwargs.get(key):
             kwargs[key] = [m for m in kwargs[key] if not projected(m)]
+    # Transcript-only writes must still bind to adapters predating the prompt keyword.
+    system_prompt = kwargs.pop("system_prompt", None)
+    prompt = {} if system_prompt is None else {"system_prompt": system_prompt}
     if persistence is None:
-        session_db.archive_and_compact(session_id, compacted_messages, **kwargs)
+        session_db.archive_and_compact(session_id, compacted_messages, **kwargs, **prompt)
         return
 
     def held(key: str) -> Optional[tuple[HeldMessage, ...]]:
@@ -102,8 +117,9 @@ def commit_compaction(
         model_config_patch=kwargs.get("model_config_patch"), carried=held("carried_messages") or (),
         coverage=None if covered_ids is None else HeldCoverage(
             covered_ids=tuple(MessageId(int(i)) for i in covered_ids), unresolved=held("unresolved_held") or ()),
-        held_for_cas=held("held_for_cas"))
-    stamp_live(compacted_messages, result)
+        held_for_cas=held("held_for_cas"), **prompt)
+    with post_commit_annotations():
+        stamp_live(compacted_messages, result)
 
 
 def held_archive_coverage(
@@ -201,3 +217,61 @@ def coverage_for_commit(
     if not covered and not marked:
         return None, None
     return covered, unresolved
+
+
+def supports_rotation_exclusions(session_db: Any) -> bool:
+    """True when *session_db* accepts ``excluded_tail_ids`` / ``excluded_tail_uids`` on rotation publish."""
+    from agent.runtime_session_store import RuntimeSessionStore
+    return not isinstance(session_db, RuntimeSessionStore) or session_db.publish_excluded_tail_ids
+
+
+def stamp_unflushed_uids(messages: Sequence[Any]) -> tuple[str, ...]:
+    """Stamp a durable ``message_uid`` onto every unflushed dict in *messages* before the pre-publish
+    flush runs, returning their sorted UIDs for ``excluded_tail_uids``."""
+    from session_rules.turns import stamp_message_uid
+
+    uids: list[str] = []
+    for msg in messages or ():
+        if isinstance(msg, dict) and not msg.get("_projected_orphan") and msg.get("_row_id") is None:
+            uids.append(stamp_message_uid(msg))
+    return tuple(sorted(set(uids)))
+
+
+def prepare_rotation_tail(messages: Sequence[Any], active_watermark_fn: Any, session_db: Any) -> tuple[bool, tuple[str, ...], Optional[int]]:
+    """Pre-flush setup: stamp unflushed UIDs on new owners, or read legacy ceiling on older owners."""
+    import contextlib
+
+    supports = supports_rotation_exclusions(session_db)
+    if supports:
+        return True, stamp_unflushed_uids(messages), None
+    ceiling = None
+    with contextlib.suppress(Exception):
+        ceiling = active_watermark_fn()
+    return False, (), ceiling
+
+
+def rotation_tail_terms(
+    messages: Sequence[Any], compressed: Sequence[Any], *, watermark: Optional[int],
+    pre_flush_ceiling: Optional[int], excluded_tail_uids: Sequence[str] = (),
+    supports_exclusions: Optional[bool] = None, session_db: Any = None,
+) -> dict[str, Any]:
+    """Tail-cloning kwargs for ``publish_compression_child``: unbounded concurrent-tail cloning with
+    exact own-row ``excluded_tail_ids`` and pre-minted ``excluded_tail_uids`` whenever the owner
+    supports exclusions (so unacknowledged flushes — including persist-override and summarized rows —
+    are never duplicated without stranding competing appends), else the legacy pre-flush ceiling."""
+    if supports_exclusions is None:
+        supports_exclusions = supports_rotation_exclusions(session_db)
+    if supports_exclusions:
+        covered, _ = held_archive_coverage(messages, compressed)
+        own = () if watermark is None else tuple(sorted(i for i in covered if i > watermark))
+        uids = tuple(sorted({str(u) for u in excluded_tail_uids if u}))
+        return {
+            "watermark": watermark,
+            "watermark_ceiling": None,
+            "excluded_tail_ids": own,
+            **({"excluded_tail_uids": uids} if uids else {}),
+        }
+    return {
+        "watermark": watermark if pre_flush_ceiling is not None else None,
+        "watermark_ceiling": pre_flush_ceiling,
+    }

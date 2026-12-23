@@ -6,7 +6,7 @@ Extracted from ``run_agent.py``; every method resolves through ``AIAgent``'s MRO
 import contextlib
 import logging
 import threading
-from typing import Any, NamedTuple, Optional
+from typing import Any, Literal, NamedTuple, Optional
 
 from agent.interrupt_compat import request_hard_interrupt
 from tools.context import request_yield as _request_yield
@@ -187,6 +187,16 @@ def last_drained_steer_parts(agent, steer_text: str) -> list:
     return [(part.text, part.voice) for part in parts]
 
 
+def begin_turn_steering(agent) -> None:
+    """Turn start: reset both marks. ``_turn_user_intervened``: a steer, redirect or any interrupt landed
+    mid-turn (the result reports whether the turn ran untouched). ``_turn_user_steered``: the user's own
+    words joined this turn (a steer or redirect only); one buffered before the loop began (the gateway's
+    latched steers) joins it too, so it already counts."""
+    agent._turn_user_intervened = False
+    with _ic_lock(agent, "_pending_steer_lock"):
+        agent._turn_user_steered = bool(getattr(agent, "_pending_steer", None))
+
+
 def _redirect_text(parts: list[SteerPart]) -> Optional[str]:
     return "\n\n[Additional user correction]\n".join(part.text for part in parts) or None
 
@@ -364,6 +374,22 @@ def take_back_undispatched_steers(agent, messages: list) -> int:
         if restored:  # drained first, so they go back ahead of anything steered since
             _set_steer_parts(agent, restored + _steer_parts(agent))
     return taken
+
+
+def notify_steer_drained(agent: Any, steer_text: str, stage: Literal["before_request", "after_tools"]) -> None:
+    """Tell ``on_steer_drained`` observers which steer text the turn just appended as a user row.
+    Observers only: the row is already in place and a failing plugin never affects it."""
+    try:
+        from hermes_cli import lifecycle
+        if not lifecycle.has_hook("on_steer_drained"):
+            return
+        lifecycle.invoke_hook(
+            "on_steer_drained", session_id=agent.session_id or "",
+            turn_id=agent._current_turn_id or "", platform=agent.platform or "",
+            text=steer_text, stage=stage,
+        )
+    except Exception:
+        logger.debug("on_steer_drained dispatch failed", exc_info=True)
 
 
 def requeue_drained_steer(agent, steer_text: str) -> None:
@@ -611,6 +637,7 @@ class InterruptControlMixin:
         cleaned = text.strip()
         with _ic_lock(self, "_pending_steer_lock"):
             _set_steer_parts(self, _steer_parts(self) + [SteerPart(ticket, cleaned, voice)])
+            self._turn_user_steered = True
         # The turn no longer ran on its own (first-task-done detection reads this off the result).
         self._turn_user_intervened = True
         return True
@@ -635,7 +662,7 @@ class InterruptControlMixin:
             try:
                 accepted = bool(_native_steer(cleaned))
                 if accepted:
-                    self._turn_user_intervened = True
+                    self._turn_user_intervened = self._turn_user_steered = True
                     return True
             except Exception as exc:
                 from agent.transports.codex_app_server import CodexAppServerTransportError
@@ -645,7 +672,7 @@ class InterruptControlMixin:
                     # Request was dispatched to Codex and its acknowledgement timed out or the
                     # transport closed after write: delivery is ambiguous, so keep conservative
                     # evidence and never fall back to replay.
-                    self._turn_user_intervened = True
+                    self._turn_user_intervened = self._turn_user_steered = True
                     logger.debug("Codex app-server turn/steer outcome ambiguous; keeping ticket unconfirmed", exc_info=True)
                     return True
                 logger.debug("Codex app-server turn/steer failed", exc_info=True)
@@ -687,7 +714,7 @@ class InterruptControlMixin:
                     _steer_fates(self)[ticket] = False
             self._interrupt_requested = True
             self._interrupt_message = None
-            self._turn_user_intervened = True
+            self._turn_user_intervened = self._turn_user_steered = True
 
         # Interrupt only the model request — no fan-out to tool workers / child agents as interrupt() does.
         _execution_thread_id = getattr(self, "_execution_thread_id", None)

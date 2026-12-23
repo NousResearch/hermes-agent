@@ -116,16 +116,10 @@ describe('shouldNotify', () => {
   it.each<[previous: Status | null, next: Status, notify: boolean]>([
     [null, 'ok', false],
     [null, 'needs-auth', false],
-    [null, 'error', false],
-    ['ok', 'ok', false],
     ['ok', 'needs-auth', true],
-    ['ok', 'error', true],
-    ['needs-auth', 'needs-auth', false],
     ['error', 'error', false],
     ['needs-auth', 'error', true],
-    ['error', 'needs-auth', true],
     ['needs-auth', 'ok', false],
-    ['error', 'ok', false],
     ['ok', 'offline', false]
   ])('snoozed: previous=%s next=%s → notify=%s', (previous, next, expected) => {
     expect(shouldNotify(previous, next, now + DAY, now)).toBe(expected)

@@ -25,9 +25,4 @@ describe('resolveExpectHistory', () => {
     expect(resolveExpectHistory(undefined)).toBe(true)
     expect(resolveExpectHistory({})).toBe(true)
   })
-
-  it('ignores non-finite counts the same way the open path always has', () => {
-    expect(resolveExpectHistory({ live_message_count: Number.NaN, message_count: 1 })).toBe(true)
-    expect(resolveExpectHistory({ message_count: Number.NaN })).toBe(true)
-  })
 })

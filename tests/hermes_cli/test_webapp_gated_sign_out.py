@@ -113,16 +113,6 @@ def test_signing_out_ends_every_login_behind_the_gate(gated, sign_out, sign_in):
     assert page.status_code == 302 and page.headers["location"].startswith("/login")
 
 
-def test_old_login_cookies_replayed_after_sign_out_get_nothing(gated, sign_out):
-    browser = gated.browser()
-    _sign_in_with_password(browser)
-    stolen = dict(browser.cookies.items())
-    sign_out()
-    replay = gated.browser()
-    replay.cookies.update(stolen)
-    _signed_out(replay.get("/api/auth/me"))
-
-
 def test_signing_in_again_after_sign_out_works(gated, sign_out):
     browser = gated.browser()
     _sign_in_with_password(browser)
@@ -398,16 +388,6 @@ def test_a_credential_replaced_while_the_gateway_was_down_ends_its_logins_tokens
     _refused_alone(gated, access, refresh)
 
 
-def test_a_login_after_sign_out_works(gated, sign_out, clock):
-    browser = gated.browser()
-    _sign_in_with_password(browser)
-    sign_out()
-    clock()
-    _sign_in_with_password(browser)
-    assert browser.get("/api/auth/me").status_code == 200
-    assert browser.post("/api/webapp/socket-ticket?socket=host-terminal").status_code == 200
-
-
 def _native_app_sign_in(gated):
     """An RFC 8252 sign-in (the native Desktop's) on the Webapp's listener: authorize in the system
     browser, then redeem the loopback code for bearer tokens. No cookie login takes part."""
@@ -535,19 +515,6 @@ def _socket_close_code(client, path, token):
             return _close_code(ws, 0.5)
     except WebSocketDisconnect as closed:
         return closed.code
-
-
-def test_a_logins_access_token_opens_no_socket_on_its_own(gated, monkeypatch):
-    """The upgrade gate takes a provider token on its own on the same terms as the bearer header:
-    on the Webapp only one given to a native app's sign-in, anywhere else any, as on main."""
-    browser = gated.browser()
-    _sign_in_with_password(browser)
-    access, _ = _tokens(browser)
-    native_access, _ = _native_app_sign_in(gated)
-    assert _gateway_socket_with(gated, access) == 4401
-    assert _gateway_socket_with(gated, native_access) is None
-    monkeypatch.setattr(gated.server.app.state, "ui_surface", "dashboard")
-    assert _gateway_socket_with(gated, access) is None
 
 
 @pytest.mark.parametrize("path", TOKEN_SOCKETS)

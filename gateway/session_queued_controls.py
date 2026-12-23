@@ -15,6 +15,7 @@ import time
 from dataclasses import asdict
 from functools import partial
 
+from gateway.session_contract import SessionRef
 from gateway.session_persistence import authority_persistence
 from persistence.authority.admissions import QueuedReplacement, steer_replayed, SteerTransfers
 from persistence.authority.vocabulary import STEERING
@@ -165,10 +166,15 @@ def _unregister(authority, session_id, generation, admission_id):
 
 
 def _receiving_agent(authority, session_id, generation):
-    """The agent the running claim adopted, while that claim still executes. None before adoption (a
-    latched text would be dropped if construction then failed) and for a turn with no steer seam."""
+    """The agent the running claim adopted, while that claim still executes and has not returned
+    (``_execution_returned``: its finished agent would carry the text into the next turn). None
+    before adoption (a latched text would be dropped if construction then failed), once the claim
+    failed or was cancelled (``executing`` cleared, no result: its settlement may already have read
+    the transfers, stranding the row at ``steering``), and for a turn with no steer seam."""
     adopted_generation, agent = authority.adopted.get(session_id, (None, None))
-    if (adopted_generation != generation or authority.executing.get(session_id) != generation
+    if (adopted_generation != generation
+            or authority.executing.get(session_id) != generation
+            or authority._execution_returned(SessionRef(authority.profile_id, session_id), generation)
             or not callable(getattr(agent, 'steer', None))):
         return None
     return agent
@@ -257,10 +263,24 @@ async def steer_queued(connection, ref, params):
         raise await _started_refusal(authority, receipt)
     if 'steer' not in queued_controls(authority, row):
         raise AuthorityRefusal('unsupported_control')
+    committed = await transfer_to_running(authority, ref, admission_id, row['payload']['text'], connection=connection,
+                                          yield_goal=yield_goal, interrupted_at=interrupted_at)
+    from gateway.session_authority import admission_row
+    return asdict(authority._receipt(admission_row(committed)))
+
+
+async def transfer_to_running(authority, ref, admission_id, text, *, generation=None, connection=None,
+                              yield_goal=False, interrupted_at=None):
+    """Hand the queued admission *admission_id* (its *text*) to the session's running claim (only
+    claim *generation* when given) -> the committed row. Refused (``session_idle``,
+    ``steer_unavailable``, ``admission_started``) with the row left in its queue place; the caller
+    decided the row may be steered at all."""
+    from gateway.session_control_actions import pause_interrupted_goal
+    interrupted_at = time.time() if interrupted_at is None else interrupted_at
     handle = authority._handle(ref)
-    if handle.execution_state != 'running':
+    if handle.execution_state != 'running' or generation not in (None, handle.execution_generation):
         raise AuthorityRefusal('session_idle')
-    generation, text, live = handle.execution_generation, row['payload']['text'], authority.sessions[ref.session_id]
+    generation, live = handle.execution_generation, authority.sessions[ref.session_id]
     session_id = ref.session_id
     with live.event_stream.lock:
         agent = _receiving_agent(authority, session_id, generation)
@@ -269,7 +289,6 @@ async def steer_queued(connection, ref, params):
             raise AuthorityRefusal('steer_unavailable', field='admission_id',
                                    detail='the running turn has no agent to take a steer yet')
         _register(authority, session_id, generation, admission_id)
-    from gateway.session_authority import admission_row
     from gateway.session_runtime_workers import tracked_write
     admissions = authority_persistence(authority).admissions
     try:
@@ -299,7 +318,7 @@ async def steer_queued(connection, ref, params):
         authority._publish_pending(ref)  # the card leaves the queue: its text is in the running turn
         if fresh:
             await pause_interrupted_goal(authority, ref, interrupted_at)
-    return asdict(authority._receipt(admission_row(committed)))
+    return committed
 
 
 def publish_transfers(authority, ref, generation):

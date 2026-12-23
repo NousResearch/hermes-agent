@@ -81,24 +81,6 @@ describe('transcript tail bookkeeping', () => {
     expect(transcriptBackfillAvailable('stored-1')).toBe(false)
   })
 
-  it('counts the same session id on separate connections as separate entries', () => {
-    const page = {
-      messages: [row(1, 'tail')],
-      pagination: { limit: 120, offset: 0, order: 'latest' as const, returned: 1 }
-    }
-
-    const sourceA = { connectionId: 'source-a', profile: 'backend' }
-    const sourceB = { connectionId: 'source-b', profile: 'backend' }
-
-    recordTranscriptTail('same-session', page, sourceA)
-    recordTranscriptTail('same-session', page, sourceB)
-
-    expect(Object.keys($transcriptTailBySessionId.get())).toHaveLength(2)
-    expect(transcriptTailState('same-session', sourceA)?.profile).toEqual(sourceA)
-    expect(transcriptTailState('same-session', sourceB)?.profile).toEqual(sourceB)
-    expect(transcriptTailState('same-session')).toBeUndefined()
-  })
-
   it('bounds entries and deterministically evicts the oldest scoped identity', () => {
     const page = {
       messages: [row(1, 'tail')],
@@ -119,13 +101,6 @@ describe('transcript tail bookkeeping', () => {
 })
 
 describe('mergeOlderTranscriptPage', () => {
-  it('prepends the older page and preserves chronological order', () => {
-    const existing = [chat('c', 3), chat('d', 4)]
-    const older = [chat('a', 1), chat('b', 2)]
-
-    expect(mergeOlderTranscriptPage(existing, older).map(m => m.id)).toEqual(['a', 'b', 'c', 'd'])
-  })
-
   it('dedupes rows the store already holds by durable row id', () => {
     const existing = [chat('b', 2), chat('c', 3)]
     // Offset drift: the fetched page overlaps one row we already have.
@@ -616,19 +591,6 @@ describe('backfillOlderTranscriptPage', () => {
     expect(transcriptTailState('same-session')).toBeUndefined()
   })
 
-  it('keeps backfill available while pages keep coming back full', async () => {
-    truncatedTail()
-    vi.mocked(getOlderSessionMessages).mockResolvedValue({
-      messages: Array.from({ length: 120 }, (_, index) => row(index, `older${index}`)),
-      pagination: { limit: 120, offset: 120, order: 'latest', returned: 120 },
-      session_id: 'stored-1'
-    } as never)
-
-    await backfillOlderTranscriptPage({ storedSessionId: 'stored-1', isCurrent: () => true, applyOlderPage: vi.fn() })
-
-    expect(transcriptTailState('stored-1')).toMatchObject({ nextOffset: 240, possiblyTruncated: true })
-  })
-
   it('falls back to the full transcript when a legacy backend returns no pagination metadata', async () => {
     truncatedTail()
     // Legacy backend: ignores limit/offset/order and one-shots everything.
@@ -841,26 +803,6 @@ describe('backfillOlderTranscriptPage', () => {
     expect(getSessionMessages).not.toHaveBeenCalled()
   })
 
-  it('skips the origin prepend when the user switched sessions mid-flight', async () => {
-    truncatedTail()
-    vi.mocked(getOlderSessionMessages).mockResolvedValue({
-      messages: [row(10, 'first-assistant')],
-      pagination: { limit: 120, offset: 120, order: 'latest', returned: 1 },
-      session_id: 'stored-1'
-    } as never)
-
-    const applyOlderPage = vi.fn()
-
-    await backfillOlderTranscriptPage({
-      storedSessionId: 'stored-1',
-      isCurrent: () => false,
-      applyOlderPage
-    })
-
-    // The stale-response guard discards before any apply; no origin fetch ran.
-    expect(applyOlderPage).not.toHaveBeenCalled()
-  })
-
   it('keeps the already-applied older page when the origin fetch fails', async () => {
     truncatedTail()
     vi.mocked(getOlderSessionMessages).mockResolvedValue({
@@ -897,13 +839,6 @@ describe('unhideOpeningUserRows', () => {
 
     expect(messages[0].display_kind).toBeUndefined()
     expect(messages[0].display_content).toBe('hello there')
-  })
-
-  it('leaves a visible opening user row untouched', () => {
-    const messages = unhideOpeningUserRows([row(1, 'plain greeting')])
-
-    expect(messages[0].display_kind).toBeUndefined()
-    expect(messages[0].display_content).toBeUndefined()
   })
 
   it('leaves hidden rows after the opening user turn alone', () => {

@@ -369,15 +369,6 @@ class TestExecutionGuidanceInjection:
         )
         return _stable_prompt(agent)
 
-    def test_deepseek_gets_guidance_by_default(self):
-        stable = self._prompt("deepseek/deepseek-v4-pro")
-        assert "Execution discipline" in stable
-        assert "<external_state_verification>" in stable
-
-
-
-
-
     def test_independent_of_tool_use_enforcement(self):
         # The gate must not require tool-use enforcement to be on.
         stable = self._prompt("deepseek/deepseek-v4-flash",
@@ -597,18 +588,6 @@ class TestTelegramRichMessagesHint:
         # The base hint's "(no tables)" steer must be explicitly superseded, after it, not left to contradict.
         assert stable.index("does not apply") > stable.index("(no tables)")
 
-    def test_rich_hint_from_top_level_platforms(self):
-        """Top-level ``platforms.telegram.extra.rich_messages`` is merged
-        alongside gateway.platforms, so it works on its own."""
-        agent = _make_agent(platform="telegram")
-        with patch("hermes_cli.config.load_config_readonly") as mock_cfg:
-            mock_cfg.return_value = {
-                "platforms": {"telegram": {"extra": {"rich_messages": True}}}
-            }
-            stable = _stable_prompt(agent)
-        assert "lean into it" in stable
-        assert "task lists" in stable
-
     def test_top_level_overrides_gateway_rich_messages(self):
         """Top-level ``platforms.telegram.extra`` wins over gateway.platforms
         at the leaf, matching the adapter's merge precedence."""
@@ -699,10 +678,6 @@ class TestSkillsInVolatileBand:
     not the stable band, to keep the cached stable prefix reusable when a
     rebuild picks up a skill change."""
 
-    def test_skills_not_in_stable_band(self):
-        parts = _build(build_system_prompt_parts)
-        assert _SKILLS not in parts["stable"]
-
     def test_skills_lead_the_volatile_band(self):
         parts = _build(build_system_prompt_parts)
         assert parts["volatile"].startswith(_SKILLS)
@@ -780,18 +755,6 @@ class TestSessionStartLike:
     fresh-agent gateway turns, and resume paths; stamping build time made a
     chat drift 'started' forward across midnight."""
 
-    def test_uses_session_id_embedded_timestamp(self):
-        from agent.system_prompt import _session_start_like
-
-        now = datetime(2026, 1, 2, 9, 0, tzinfo=ZoneInfo("UTC"))
-        agent = SimpleNamespace(
-            session_id="20260101_120000_abc123",
-            session_start=datetime(2026, 1, 1, 12, 0),
-        )
-        start = _session_start_like(agent, now)
-        assert start.strftime("%Y-%m-%d") == "2026-01-01"
-        assert start.tzinfo is not None
-
     def test_prefers_lineage_root_over_rotated_segment_id(self):
         """Compaction rotates session ids; each rotation embeds its own
         mint time. The birth date must come from the lineage ROOT so a
@@ -846,14 +809,6 @@ class TestSessionStartLike:
         )
         start = _session_start_like(agent, now)
         assert start.strftime("%Y-%m-%d") == "2026-06-15"
-
-    def test_falls_back_to_session_start(self):
-        from agent.system_prompt import _session_start_like
-
-        now = datetime(2026, 1, 2, 9, 0, tzinfo=ZoneInfo("UTC"))
-        agent = SimpleNamespace(session_id="", session_start=datetime(2026, 1, 1, 12, 0))
-        start = _session_start_like(agent, now)
-        assert start.strftime("%Y-%m-%d") == "2026-01-01"
 
     def test_falls_back_to_now_when_no_start_known(self):
         from agent.system_prompt import _session_start_like

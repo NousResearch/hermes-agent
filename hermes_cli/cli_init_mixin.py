@@ -313,8 +313,14 @@ class CLIInitMixin:
         # Key matches the resolved base_url; re-resolved by _ensure_runtime_credentials().
         # This seed can reach /model before the first turn, so openrouter.ai never gets a real OpenAI key here.
         _keys = [os.getenv("OPENROUTER_API_KEY"), os.getenv("OPENAI_API_KEY")]
-        if not (self.base_url and base_url_host_matches(self.base_url, "openrouter.ai")):
+        if not self.base_url:
             _keys = _keys[::-1]
+        elif not base_url_host_matches(self.base_url, "openrouter.ai"):
+            # Any other endpoint gets OPENAI_API_KEY only where the runtime resolver sends it, and
+            # never OPENROUTER_API_KEY: a custom host must not receive another vendor's key.
+            from hermes_cli.runtime_provider import openai_env_key_authoritative_for
+            _openai_ok = openai_env_key_authoritative_for(self.base_url, os.getenv("OPENAI_BASE_URL", ""))
+            _keys = [_keys[1] if _openai_ok else None, None]
         else:
             from hermes_cli.auth import looks_like_openrouter_key
             _keys[1] = _keys[1] if looks_like_openrouter_key(_keys[1]) else None
@@ -537,6 +543,7 @@ class CLIInitMixin:
         """Per-run mutable UI state; must exist before any chat() call since -q never goes through run()."""
         from cli import CLI_CONFIG, _status_bar_visible_from_display_config
         self._pending_input = queue.Queue()
+        # The agent thread's end-of-turn wake puts a None here: consumers must skip falsy items.
         self._interrupt_queue = queue.Queue()
         self._agent_running = self._should_exit = False
         self._detach_on_exit = False  # Ctrl+D mid-turn: leave the gateway turn running (LC-6b)
@@ -569,7 +576,7 @@ class CLIInitMixin:
         self._pending_agent_seed = None  # one-shot seed from a slash handler
         self._secret_deadline = 0
         self._tool_start_time: float = 0.0
-        self._pending_tool_info: dict = {}  # function_name -> [(preview, args)] for stacked scrollback
+        self._pending_tool_info: dict = {}  # function_name -> [(tool_call_id, args)] for stacked scrollback
         self._spinner_text = self._command_status = ""
         self._last_scrollback_tool: str = ""  # "new" mode dedup
         self._command_running = self._command_blocks_input = False
@@ -615,6 +622,7 @@ class CLIInitMixin:
         self._voice_barge_capture = threading.Event()  # barge monitor is capturing the interruption
         self._voice_last_tts_text = ""  # echo guard
         self._voice_barge_phase = None  # "generation" | "playback"
+        self._init_voice_realtime_state()  # ty: ignore[missing-attribute]
 
         self._status_bar_visible = _status_bar_visible_from_display_config(CLI_CONFIG.get("display"))
         self._battery_visible = bool(CLI_CONFIG["display"].get("battery", False))

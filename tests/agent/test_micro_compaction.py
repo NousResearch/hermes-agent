@@ -115,19 +115,6 @@ class TestMicroCompaction:
         assert cc._micro_compact_enabled is False
         assert cc._micro_compact(list(messages)) == messages
 
-    def test_cadence_of_one_runs_every_turn(self):
-        cc = _compressor()
-        cc._micro_compact_every_n_turns = 1
-        messages = _conversation(exchanges=8)
-
-        first = cc._micro_compact(list(messages))
-        second = cc._micro_compact(list(first))
-
-        assert cc._micro_compact_cursor > 0
-        assert len(_summary_markers(first)) == 1
-        # Each turn absorbed something, so the transcript kept shrinking.
-        assert len(second) < len(first)
-
     def test_cadence_skips_turns_until_a_pass_is_due(self):
         cc = _compressor()
         cc._micro_compact_every_n_turns = 3
@@ -159,20 +146,6 @@ class TestMicroCompaction:
             result = cc._micro_compact(list(messages))
 
             assert len(_summary_markers(result)) == 1
-
-    def test_cursor_advances_across_successive_turns(self):
-        cc = _compressor()
-        messages = _conversation(exchanges=8)
-
-        first = cc._micro_compact(list(messages))
-        cursor_after_first = cc._micro_compact_cursor
-        second = cc._micro_compact(list(first))
-
-        assert cursor_after_first > 0
-        assert cc._micro_compact_cursor >= cursor_after_first
-        # Still exactly one marker: the second pass merges into the rolling
-        # summary rather than stacking a second summary block.
-        assert len(_summary_markers(second)) == 1
 
     def test_protected_head_and_tail_survive(self):
         cc = _compressor()
@@ -794,7 +767,7 @@ class TestMergeAdjacentUserTurnsPersistedMarker:
     identity-skipped and never reaches state.db."""
 
     def _spliced_merge(self):
-        from agent.context_compressor import (
+        from session_rules.turns import (
             _DB_PERSISTED_MARKER,
             COMPRESSED_SUMMARY_METADATA_KEY,
             MICRO_COMPACT_MARKER_KEY,

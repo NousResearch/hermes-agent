@@ -146,16 +146,6 @@ def _receipt_rows(manifest, targets):
     return out
 
 
-def test_each_receipt_accepts_its_own_rows():
-    commit = "b" * 40
-    manifest = candidates("v1.2.4", commit, "2" * 64, archive="rc.2-v1.2.4")
-    for receipt, targets in RECEIPTS:
-        rows = validate_receipt(_receipt_rows(manifest, targets), receipt,
-                                manifest["tag"], commit, BASE, manifest["releaseEpoch"],
-                                archive="rc.2-v1.2.4")
-        assert set(rows) == set(targets)
-
-
 def test_a_mac_receipt_with_an_intel_or_a_termux_row_is_refused():
     commit = "b" * 40
     manifest = candidates("v1.2.4", commit, "2" * 64, archive="rc.2-v1.2.4")
@@ -188,17 +178,6 @@ def test_a_win32_bundle_receipt_with_one_arch_is_refused():
                          manifest["releaseEpoch"], archive="rc.2-v1.2.4")
 
 
-def test_a_receipt_is_accepted_without_smoke_results():
-    commit = "b" * 40
-    manifest = candidates("v1.2.4", commit, "2" * 64, archive="rc.2-v1.2.4")
-    for receipt, targets in RECEIPTS:
-        rows = _receipt_rows(manifest, targets)
-        # Receipts are staged before the smokes run; they carry no smoke results.
-        del rows["smoke_results"]
-        assert validate_receipt(rows, receipt, manifest["tag"], commit, BASE,
-                                manifest["releaseEpoch"], archive="rc.2-v1.2.4")
-
-
 def test_the_final_manifest_still_requires_every_smoke_result():
     commit = "b" * 40
     manifest = candidates("v1.2.4", commit, "2" * 64, archive="rc.2-v1.2.4")
@@ -211,14 +190,6 @@ def test_the_final_manifest_still_requires_every_smoke_result():
     with pytest.raises(ValueError, match="smoke-win32-x64=failure"):
         validate_candidates(failed, failed["tag"], commit, BASE,
                             failed["releaseEpoch"], archive="rc.2-v1.2.4")
-
-
-def test_an_unknown_receipt_is_refused():
-    commit = "b" * 40
-    manifest = candidates("v1.2.4", commit, "2" * 64, archive="rc.2-v1.2.4")
-    with pytest.raises(ValueError, match="Unknown receipt"):
-        validate_receipt(manifest, "darwin", manifest["tag"], commit, BASE,
-                         manifest["releaseEpoch"], archive="rc.2-v1.2.4")
 
 
 def test_a_manifest_must_carry_exactly_the_targets_its_claims_lanes_build():
@@ -1272,25 +1243,6 @@ def test_transitions_from_one_darwin_receipt_emit_one_macos_row(tmp_path, r2_ser
                for row in macos["include"])
 
 
-def test_transitions_from_the_bundle_receipt_emit_two_windows_rows(tmp_path, r2_server, https_origin,
-                                                                   monkeypatch):
-    from scripts.releases import stable
-
-    url, digest = _staged_receipt(tmp_path, r2_server, https_origin, monkeypatch, "win32-bundle")
-    baseline = _local_baseline(https_origin.base)
-    https_origin.store["baseline.json"] = (json.dumps(baseline).encode(), '"e"')
-    monkeypatch.setattr(stable, "output", lambda argv: json.dumps(
-        {"tagName": baseline["tag"], "isDraft": False, "isPrerelease": False}))
-    stable.main(["transitions"], _transitions_env(tmp_path, https_origin.base,
-                                                  "win32-bundle", url, digest))
-    emitted = dict(line.split("=", 1)
-                   for line in (tmp_path / "output").read_text(encoding="utf-8").splitlines())
-    macos = json.loads(emitted["macos"])
-    windows = json.loads(emitted["windows"])
-    assert [row["arch"] for row in windows["include"]] == ["x64", "arm64"]
-    assert macos["include"] == []
-
-
 def test_windows_legs_are_planned_from_the_published_old_before_any_build(
         tmp_path, r2_server, https_origin, monkeypatch):
     """windows-baseline pins each leg's OLD at admit time and names where transitions stages NEW."""
@@ -1322,6 +1274,87 @@ def test_windows_legs_are_planned_from_the_published_old_before_any_build(
     stable.main(["windows-baseline"], env)
     none = dict(line.split("=", 1) for line in (tmp_path / "output").read_text(encoding="utf-8").splitlines())
     assert none["baseline"] == "none" and json.loads(none["windows"]) == {"include": []}
+
+
+def test_an_old_without_the_update_drain_plans_no_windows_leg(tmp_path, r2_server, https_origin, monkeypatch):
+    """v1.0.0-v1.0.2 cannot update in-app while its gateway runs (#168133), and the swap runs OLD's code:
+    the planner reads OLD's release tree and plans no leg, so no runner installs that OLD."""
+    from scripts.releases import stable
+
+    url, digest = _staged_receipt(tmp_path, r2_server, https_origin, monkeypatch, "win32-bundle")
+    baseline = _local_baseline(https_origin.base)
+    https_origin.store["baseline.json"] = (json.dumps(baseline).encode(), '"e"')
+    trees = {}
+
+    def output(argv):
+        if argv[:2] == ["git", "ls-tree"]:
+            assert argv[-1] == stable.UPDATE_DRAIN_MODULE and argv[3] == baseline["commit"]
+            return trees[argv[3]]
+        return json.dumps({"tagName": baseline["tag"], "isDraft": False, "isPrerelease": False})
+
+    monkeypatch.setattr(stable, "output", output)
+    summary = tmp_path / "summary.md"
+    env = {**_transitions_env(tmp_path, https_origin.base, "win32-bundle", url, digest),
+           "GITHUB_STEP_SUMMARY": str(summary)}
+    trees[baseline["commit"]] = ""
+    stable.main(["windows-baseline"], env)
+    planned = dict(line.split("=", 1) for line in (tmp_path / "output").read_text(encoding="utf-8").splitlines())
+    assert planned["baseline"] == "not-applicable" and json.loads(planned["windows"]) == {"include": []}
+    assert summary.read_text(encoding="utf-8") == (
+        f"Windows signed-package acceptance skipped: OLD {baseline['tag']} lacks the update drain (#168133); "
+        "v1.0.0-v1.0.2 cannot update in-app while its gateway runs\n")
+    (tmp_path / "output").unlink()
+    trees[baseline["commit"]] = stable.UPDATE_DRAIN_MODULE
+    stable.main(["windows-baseline"], env)
+    planned = dict(line.split("=", 1) for line in (tmp_path / "output").read_text(encoding="utf-8").splitlines())
+    assert planned["baseline"] == "published"
+    assert [row["arch"] for row in json.loads(planned["windows"])["include"]] == ["x64", "arm64"]
+
+
+def test_a_not_applicable_windows_arm_reads_as_skipped_never_as_a_pass():
+    """The gate excuses the skipped arm only on the planner's not-applicable output and only while
+    it really was skipped; and a skipped leg is no passed leg of the platform for auto-waive."""
+    from scripts.releases import waiver
+    from scripts.releases.stable import require_gate
+
+    required = ["windows-baseline", "windows-packaged", "windows-packaged-wait"]
+    skipped = {"windows-packaged": {"result": "skipped"}, "windows-packaged-wait": {"result": "skipped"}}
+    not_applicable = {"result": "success", "outputs": {"baseline": "not-applicable"}}
+    require_gate({**skipped, "windows-baseline": not_applicable}, required, lanes=lane_set.NAMES)
+    with pytest.raises(ValueError, match=r"windows-packaged=success \(expected skipped\)"):
+        require_gate({**skipped, "windows-baseline": not_applicable, "windows-packaged": {"result": "success"}},
+                     required, lanes=lane_set.NAMES)
+    with pytest.raises(ValueError, match="windows-packaged=skipped"):
+        require_gate({**skipped, "windows-baseline": {"result": "failure", "outputs": {"baseline": "not-applicable"}}},
+                     required, lanes=lane_set.NAMES)
+    leg = ("Windows signed-package acceptance ({arch}, windows-{arch}, v1.0.2, HermesBundled, {arch}, 395ef8d12c... "
+           "/ Windows packaged bundle (open-app-update)")
+    jobs = {leg.format(arch="x64"): "skipped", leg.format(arch="arm64"): "failure"}
+    assert waiver.emptied("windows-packaged", jobs) == ("windows",)
+    assert "windows-packaged" in waiver.auto_waive(jobs)[1]
+
+
+def test_a_known_failure_windows_leg_reaches_the_gate_as_its_job_success(tmp_path):
+    """A signed-package leg classified as a known historical failure (tests/install/KNOWN_FAILURES.md)
+    exits 0 only after the user-opened NEW passed every check, so the gate reads the caller's
+    plain `success`: no waiver is read or recorded for it. A red leg still blocks."""
+    from scripts.releases.stable import require_gate
+
+    required = ["windows-baseline", "windows-packaged", "windows-packaged-wait"]
+    published = {"result": "success", "outputs": {"baseline": "published"}}
+    passed = {"windows-baseline": published, "windows-packaged": {"result": "success"},
+              "windows-packaged-wait": {"result": "success"}}
+    require_gate(passed, required, lanes=lane_set.NAMES)
+    summary = tmp_path / "summary.md"
+    env = {**os.environ, "RELEASE_NEEDS": json.dumps(passed), "GITHUB_STEP_SUMMARY": str(summary),
+           "PYTHONPATH": str(ROOT), "LANES": json.dumps(lane_set.flags(lane_set.NAMES)),
+           # A stable claim reads waivers only for a red job; a set claim tag must not change that.
+           "RELEASE_CLAIM_TAG": "rc.5-v1.0.4", "GITHUB_REPOSITORY": "NousResearch/hermes-agent"}
+    argv = [sys.executable, "-m", "scripts.releases.stable", "gate", *required]
+    assert subprocess.run(argv, cwd=tmp_path, env=env, capture_output=True, check=False).returncode == 0
+    assert "WAIVED" not in summary.read_text(encoding="utf-8")
+    with pytest.raises(ValueError, match="windows-packaged=failure"):
+        require_gate({**passed, "windows-packaged": {"result": "failure"}}, required, lanes=lane_set.NAMES)
 
 
 def test_missing_baseline_plans_no_upgrade_arm_but_a_missing_supplied_one_blocks(

@@ -219,6 +219,13 @@ Reconcile arms missing/changed-time jobs and cancels orphans. A missed
 provision (transient NAS error) self-heals on the next reconcile. There is **no
 periodic wake** of a sleeping agent — that would negate scale-to-zero.
 
+The agent keeps no record of what NAS holds. It asks for the full armed list only
+from a cold provider, before that reconcile arms anything, and the provider's own
+map is per process. `GET /api/cron/jobs` therefore only marks jobs configured to use
+an external scheduler (`external_scheduler: true`), and only on a single-profile host
+where the built-in ticker has not run lately. It loads no provider and makes no NAS
+call.
+
 ## Config (agent side)
 
 All non-secret (`cron.chronos.*` in `config.yaml`); the agent holds no scheduler
@@ -263,8 +270,12 @@ degrade; the next reconcile retries them.
 **More than one profile.** The NAS registry is keyed by instance, not by
 profile, so Chronos serves single-profile hosts only. Elsewhere the gateway runs
 the built-in ticker, and every arming path asks the same
-`effective_cron_scheduler()`, so nothing is armed in NAS. A gateway that fell
-back cancels the one-shots armed for each profile's jobs at start (best-effort).
+`effective_cron_scheduler()`, so nothing is armed in NAS. Every installed profile
+counts, standalone and parked ones included, so each process on the host gets the
+same answer. A gateway that fell back cancels the one-shots armed for each
+profile's jobs at start (best-effort). A gateway that booted on Chronos switches
+to the built-in ticker at the first profile rescan that sees a second profile,
+multiplexing or not, cancels them then, and stays on it until restart.
 
 ## Escape hatch (not default)
 

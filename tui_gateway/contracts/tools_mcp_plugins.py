@@ -114,17 +114,21 @@ method("reload.env", params=ReloadEnvParams, result=ReloadEnvResult,
 
 
 class ReloadMcpParams(Params):
-    """Without ``confirm`` the handler may answer ``confirm_required`` (per ``approvals.mcp_reload_confirm``);
-    ``always`` persists the opt-out; ``rev`` is the config revision the caller wants loaded (coalescing)."""
+    """Without consent the handler may answer ``confirm_required`` (per ``approvals.mcp_reload_confirm``);
+    a typed cancel answers ``cancelled``. Consent is ``confirm``, ``always`` (also persists the opt-out) or ``answer``, the word a user typed after
+    ``/reload mcp`` (``now``, ``always``, ...), which the gateway parses (``approval.slash_confirm``) so no
+    client keeps its own word list. ``rev`` is the config revision the caller wants loaded (coalescing)."""
 
     session_id: str | None = None
     confirm: bool = False
     always: bool = False
+    answer: str | None = None
     rev: str | None = None
 
 
 class ReloadMcpStatus(WireEnum):
     confirm_required = "confirm_required"
+    cancelled = "cancelled"  # the typed answer was a cancel: nothing reloaded
     reloaded = "reloaded"
 
 
@@ -137,10 +141,14 @@ class ReloadMcpSession(WireEnum):
 class ReloadMcpResult(Result):
     """``session``: what the calling local session's MCP servers did (a new policy generation, nothing to
     change, or deferred while a turn runs or waits); ``unavailable``: configured servers that did not connect
-    beside what did apply; ``session_servers``: the MCP servers that session's committed policy runs."""
+    beside what did apply; ``session_servers``: the MCP servers that session's committed policy runs;
+    ``opted_out``: an ``always`` consent persisted ``approvals.mcp_reload_confirm: false``; ``loaded_rev``:
+    the config revision the servers now hold, ``""`` when the config changed during every pass so none is
+    known loaded (absent: the revision asked for)."""
 
     status: ReloadMcpStatus
     message: str | None = None
+    opted_out: bool | None = None
     loaded_rev: str | None = None
     coalesced: bool | None = None
     turn_isolation: bool | None = None
@@ -659,7 +667,8 @@ class PluginCapabilityDisclosure(Result):
 
 
 class PluginsManageParams(ProfileParams):
-    """``toggle``: ``key``/``name`` + ``enable``; ``install``: ``identifier``/``repo`` or ``catalog_name``
+    """``toggle``: ``key``/``name`` + ``enable`` (+ ``force`` to disable a plugin that runs a profile
+    elsewhere); ``install``: ``identifier``/``repo`` or ``catalog_name``
     (+ ``force``, ``enable``, ``ref``, ``inspected_sha`` = the commit ``inspect`` read: a custom source with no
     ``ref`` whose branch moved since is refused); ``inspect``: ``identifier``/``repo`` or ``catalog_name``;
     ``install_desktop``: ``identifier``/``repo`` (any source ``install`` takes) or ``catalog_name``, always
@@ -667,7 +676,8 @@ class PluginsManageParams(ProfileParams):
     the host that serves this client; ``remove_desktop``: ``name``
     (+ ``force`` for a package's own half); ``update``: ``name`` (+ ``accept_capabilities`` to apply a re-pin
     that widened the plugin after the user confirmed the ``delta``, + ``force`` to apply an update whose
-    security scan returned caution after the user saw the findings); ``remove``: ``name`` (user installs only);
+    security scan returned caution after the user saw the findings); ``remove``: ``name`` (user installs only)
+    (+ ``force`` to remove a plugin that runs a profile elsewhere);
     ``settings``: ``key`` + ``values`` (``{setting_key: value}``, non-secret schema keys only);
     ``presence``: ``names`` (catalog names, answered in that order); ``update_all``: no fields;
     ``auto_update``: ``enable`` to set ``plugins.auto_apply`` (omit to read it); ``check``: no fields."""
@@ -747,6 +757,7 @@ class AgentPluginRow(Result):
     servers: list[PluginServerRow]
     catalog_name: str | None = None
     catalog_tier: str | None = None
+    catalog_default: bool | None = None
     installed_sha: str | None = None
     catalog_sha: str | None = None
     catalog_version: str | None = None

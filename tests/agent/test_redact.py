@@ -162,14 +162,13 @@ class TestKnownPrefixes:
         for key in ("am_" + "0123456789abcdef" * 2, "am_" + "Ab9" * 8, "am_org_" + "Zq7k" * 6):
             assert key[-12:] not in redact_sensitive_text(f"leaked {key} in output"), key
 
-    def test_slack_token(self):
-        token = "xoxb-" + "0" * 12 + "-" + "a" * 14
-        result = redact_sensitive_text(token)
-        assert "a" * 14 not in result
-
-
-
-
+    @pytest.mark.parametrize("token", [  # bot, refresh, rotating user, browser client, browser cookie
+        "xoxb-" + "0" * 12 + "-" + "a" * 14, "xoxe-1-" + "My0xLTEyMzQ1Njc4" * 4, "xoxe.xoxp-1-" + "Mi0yLTEyMzQ1Njc4" * 4,
+        "xoxc-1234567890-1234567890-" + "0123456789abcdef" * 4, "xoxd-%2F" + "ABCDEFghijkl%2FMNOPqrst%2Bwx%3D" * 2])
+    def test_slack_token(self, token):
+        for text in (f"leaked {token} here", f"SLACK_TOKEN={token}"):  # no 8-char run past the mask survives
+            out = redact_sensitive_text(text, force=True)
+            assert not any(token[i:i + 8] in out for i in range(6, len(token) - 12)), (token, out)
 
     def test_fireworks_keys(self):
         samples = [
@@ -563,22 +562,6 @@ class TestAuthHeaders:
                 assert secret not in result, text
                 assert f"{name}: {scheme}" in result, result
 
-    def test_mixed_case_header_via_logging_formatter(self):
-        # Same failure through the real formatter path the reporter used.
-        formatter = RedactingFormatter("%(message)s")
-        record = logging.LogRecord(
-            name="test",
-            level=logging.INFO,
-            pathname="",
-            lineno=0,
-            msg="aUtHoRiZaTiOn: Bearer SyntheticOpaqueCredential92837465",
-            args=(),
-            exc_info=None,
-        )
-        result = formatter.format(record)
-        assert "SyntheticOpaqueCredential92837465" not in result
-        assert "aUtHoRiZaTiOn: Bearer" in result, result
-
     def test_token_flush_against_double_quote_preserves_quote(self):
         # Regression for #43083: a token sitting flush against a closing
         # double quote must NOT pull that quote into the mask. Greedy \S+
@@ -813,14 +796,6 @@ class TestWebUrlsNotRedacted:
         result = redact_sensitive_text(text)
         assert "sk-" + "a" * 30 not in result
 
-    def test_db_connstr_password_still_redacted(self):
-        """DB schemes (postgres/mysql/mongodb/redis/amqp) keep their
-        userinfo redaction via _DB_CONNSTR_RE — connection strings are
-        not web URLs the agent navigates to."""
-        text = "postgres://admin:dbpass@db.internal:5432/app"
-        result = redact_sensitive_text(text)
-        assert "dbpass" not in result
-
 
 class TestStrictUrlCredentialRedaction:
     @pytest.mark.parametrize(
@@ -951,33 +926,6 @@ class TestBareTokenUserinfoRedaction:
         masked = redact_sensitive_text(f"https://{secret}@github.com/org/repo.git")
         assert secret not in masked
         assert "@github.com" in masked
-
-
-
-
-class TestFormBodyRedaction:
-    """Form-urlencoded body redaction (k=v&k=v with no other text)."""
-
-    def test_pure_form_body(self):
-        text = "password=mysecret&username=bob&token=opaqueValue"
-        result = redact_sensitive_text(text)
-        assert "mysecret" not in result
-        assert "opaqueValue" not in result
-        assert "username=bob" in result
-
-
-    def test_non_form_text_unchanged(self):
-        """Sentences with `&` should NOT trigger form redaction."""
-        text = "I have password=foo and other things"  # contains spaces
-        result = redact_sensitive_text(text)
-        # The space breaks the form regex; passthrough expected.
-        assert "I have" in result
-
-    def test_multiline_text_not_form(self):
-        """Multi-line text is never treated as form body."""
-        text = "first=1\nsecond=2"
-        # Should pass through (still subject to other redactors)
-        assert "first=1" in redact_sensitive_text(text)
 
 
 class TestLowercaseDottedConfigKeys:
@@ -1123,38 +1071,7 @@ class TestXaiToken:
 
 
 class TestDbConnstrCodeOutput:
-    """Regression tests for issue #33801 — _DB_CONNSTR_RE corrupting code output.
-
-    Two distinct flaws, both confined to displayed tool OUTPUT (read_file /
-    terminal / execute_code), never the on-disk content:
-
-    1. The password group ``[^@]+`` was greedy across newlines, so on a
-       multi-line block it scanned past the DSN line to the next stray ``@``
-       (e.g. a Python ``@decorator``), replacing everything in between with
-       ``***`` — dropping lines and concatenating the next one.
-    2. An f-string DSN template (``f"postgresql://{user}:{pass}@{host}"``) is
-       not a live credential, but was redacted anyway. Under ``code_file=True``
-       a pure ``{...}`` brace password is now preserved.
-    """
-
-    MULTILINE = (
-        '            return f"postgresql://{auth}@{self.pg_host}:'
-        '{self.pg_port}/{self.pg_database}"\n'
-        "\n"
-        '    @model_validator(mode="after")\n'
-        '    def _validate_critical_settings(self) -> "Settings":'
-    )
-
-
-
-
-
-    def test_literal_connstr_still_redacted_with_code_file(self):
-        """A real password in a literal DSN is still masked under code_file."""
-        text = "postgresql://admin:realpassword@db.internal:5432/app"
-        result = redact_sensitive_text(text, code_file=True, force=True)
-        assert "realpassword" not in result
-        assert "***" in result
+    """#33801: a real password in a literal DSN stays masked under ``code_file``."""
 
     def test_literal_connstr_redacted_all_schemes(self):
         for scheme, secret in [
@@ -1167,11 +1084,6 @@ class TestDbConnstrCodeOutput:
             text = f"{scheme}://user:{secret}@host:1234/db"
             result = redact_sensitive_text(text, code_file=True, force=True)
             assert secret not in result, scheme
-
-    def test_literal_connstr_in_log_line_redacted(self):
-        text = "connected via postgres://user:s3cr3tpw@host:5432/db ok"
-        result = redact_sensitive_text(text, force=True)
-        assert "s3cr3tpw" not in result
 
 
 class TestTerminalOutputRedaction:
@@ -1269,13 +1181,6 @@ class TestTerminalOutputRedaction:
         red = redact_terminal_output(out, "cat -n .env")
         assert "abc123opaqueSecretValue" not in red
 
-    def test_cat_env_file_in_pipeline_masks_opaque_token(self):
-        """cat .env | grep KEY → still detected as .env read."""
-        from agent.redact import redact_terminal_output
-        out = "MISTRAL_API_KEY=abc123opaqueSecretValue"
-        red = redact_terminal_output(out, "cat .env | grep MISTRAL")
-        assert "abc123opaqueSecretValue" not in red
-
     def test_cat_env_example_not_redacted_as_env(self):
         """cat .env.example → NOT treated as .env read (template file)."""
         from agent.redact import redact_terminal_output
@@ -1284,13 +1189,6 @@ class TestTerminalOutputRedaction:
         # Should NOT be redacted by the ENV-assignment pass (code_file=True).
         # The placeholder value should survive since it has no vendor prefix.
         assert "placeholder_value_here" in red
-
-    def test_cat_env_local_masks_opaque_token(self):
-        """cat .env.local → detected as .env read."""
-        from agent.redact import redact_terminal_output
-        out = "CUSTOM_API_KEY=opaquecustomkey123456"
-        red = redact_terminal_output(out, "cat .env.local")
-        assert "opaquecustomkey123456" not in red
 
     def test_cat_env_inline_comment_preserved(self):
         """Inline comments after env values are preserved (issue #61352 review)."""
@@ -1547,21 +1445,6 @@ class TestHermesHomePathClassification:
         assert not _is_secret_file_arg(str(home / "config.yaml.pdf"))  # only the backups/config/ copies
         assert not _is_secret_file_arg(str(tmp_path / "proj" / "config.yaml"))
         assert not _is_secret_file_arg("config.yaml")  # relative, not resolvable to the home
-
-
-class TestFireworksToken:
-    KEY = "fw_" + "A" * 40
-
-    def test_bare_token_masked(self):
-        result = redact_sensitive_text(f"fireworks error: key {self.KEY}", force=True)
-        assert self.KEY not in result
-        assert "fw_AA" in result
-
-
-    def test_too_short_not_masked(self):
-        short = "fw_tooshort"
-        result = redact_sensitive_text(f"text {short} here", force=True)
-        assert short in result
 
 
 

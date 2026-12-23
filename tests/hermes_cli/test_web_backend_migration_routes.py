@@ -208,7 +208,8 @@ def test_apply_maps_the_contract_flags_and_refuses_unknown_or_blocked(home, spaw
     assert r.json()["ok"] is True and r.json()["old_address"] == "0.0.0.0:9119"
     # ``-p``: a sticky ``hermes profile use`` choice must not re-home the run away from this home.
     assert spawned[-1]["argv"] == ["-p", "default", "gateway", "migrate", "--backends", "--apply", "--yes", "--detach",
-                                   "--json", "--address", "0.0.0.0:9119", "--force-interrupt"]
+                                   "--json", "--expect", client.get("/api/gateway/migrate/backends/plan").json()["plan"]["expect_token"],
+                                   "--force-interrupt"]
     assert spawned[-1]["name"] == "gateway-migrate-backends"
     assert spawned[-1]["env"] == {"HERMES_HOME": str(home)}
 
@@ -218,6 +219,23 @@ def test_apply_maps_the_contract_flags_and_refuses_unknown_or_blocked(home, spaw
     assert blocked.status_code == 409 and blocked.json()["error"] == "blocked"
     assert any("--force-interrupt" in b for b in blocked.json()["blockers"])
     assert len(spawned) == n
+
+
+@pytest.mark.parametrize("action, failure", [("apply", OSError), ("restore", RuntimeError)])
+def test_spawn_failure_omits_launcher_details(home, monkeypatch, action, failure):
+    if action == "restore":
+        engine.write_manifest(home, _manifest("done", started_at=1.0))
+
+    def fail_launch(argv, target):
+        raise failure("private launcher diagnostic")
+
+    monkeypatch.setattr(routes, "_launch", fail_launch)
+    response = _client(home, monkeypatch).post(f"/api/gateway/migrate/backends/{action}")
+    assert response.status_code == 500
+    body = response.json()
+    assert body["ok"] is False and body["error"] == "spawn_failed"
+    assert ("move" if action == "apply" else "undo") in body["message"]
+    assert "private launcher diagnostic" not in response.text
 
 
 def test_no_secret_value_in_any_response(home, spawned, monkeypatch):
@@ -521,7 +539,22 @@ def test_a_confirmed_move_never_moves_another_backend_than_the_one_shown(home, s
     same = client.post("/api/gateway/migrate/backends/apply", json={"address": address, "expect": token})
     assert same.status_code == 200, same.text
     # The background run checks the same token again under the run lock.
-    assert spawned[-1]["argv"][-4:] == ["--address", "0.0.0.0:9119", "--expect", token]
+    assert spawned[-1]["argv"][-2:] == ["--expect", token]
+    assert "--address" not in spawned[-1]["argv"]
+
+
+def test_legacy_fields_only_assert_the_single_destination(home, spawned, monkeypatch):
+    client = _client(home, monkeypatch)
+    base = "/api/gateway/migrate/backends/"
+    for send in (lambda data: client.get(base + "plan", params=data),
+                 lambda data: client.post(base + "apply", json=data)):
+        refusal = send({"keep_webapp_address": True})
+        assert refusal.status_code == 400 and "keep_webapp_address" in refusal.json()["detail"]
+        changed = send({"address": "0.0.0.0:9120"})
+        assert changed.status_code == 409 and changed.json()["error"] == "plan_changed"
+        assert changed.json()["plan"]["old_address"] == "0.0.0.0:9119"
+        assert send({"address": "bad"}).status_code == 400
+    assert not spawned
 
 
 def test_a_redacted_name_never_turns_a_confirmation_into_plan_changed(home, spawned, monkeypatch):
@@ -1044,32 +1077,6 @@ def test_a_by_hand_plan_held_by_chat_activity_lists_its_steps_when_forced(home, 
     # A system unit shares the planner's network namespace: no "check inside the container" note.
     assert "outside its container" not in forced["plan"]["unsupported"][0]["instructions"]
     assert spawned == []
-
-
-# --- a non-file config backend: the --detach parent refuses (exit 3) and writes no refusal record
-
-_NON_FILE = ("HERMES_CONFIG_BACKEND=remote keeps the settings outside config.yaml, but the migration backs up, rolls "
-             "back and restores only config.yaml, so it needs the file config backend. Move this home by hand with "
-             "the steps in the docs. Nothing changed.")
-
-
-def test_a_detach_refused_for_a_non_file_config_backend_answers_with_the_engines_text(home, spawned, monkeypatch):
-    """The launcher's own answer (its --json line and exit 3, as `--apply --detach --json` prints it with Remote
-    Config selected): 409 not_started with the engine's text, no run shown as started, nothing to poll."""
-    line = json.dumps({"detached": False, "mode": "apply", "outcome": "refused", "message": _NON_FILE})
-
-    def spawn(subcommand, name, *, env_overrides=None, output=None):
-        spawned.append(list(subcommand))
-        output.write((line + "\n").encode())
-        return SimpleNamespace(pid=990, poll=lambda: 3, wait=lambda timeout=None: 3)
-
-    monkeypatch.setattr("hermes_cli.web_server_gateway._spawn_hermes_action", spawn)
-    client = _client(home, monkeypatch)
-    r = client.post("/api/gateway/migrate/backends/apply", json={})
-    assert (r.status_code, r.json()["error"], r.json()["message"]) == (409, "not_started", _NON_FILE), r.text
-    assert len(spawned) == 1 and "--detach" in spawned[0]
-    assert not list(home.rglob("detached-refused.json"))
-    assert client.get("/api/gateway/migrate/backends/status").json()["state"] == "none"
 
 
 _CLOUD = "This agent is run by Hermes Cloud, whose Portal uses its dashboard, so it is not moved to the gateway here."

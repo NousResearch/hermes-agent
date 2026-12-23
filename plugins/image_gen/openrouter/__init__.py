@@ -74,6 +74,8 @@ _GEMINI_RATIOS = (
 _MAI_RATIOS = ("1:1", "4:3", "3:4", "16:9", "9:16", "3:2", "2:3", "auto")
 _KREA_RATIOS = ("1:1", "4:3", "3:2", "16:9", "4:5", "2:3", "9:16")
 _OPENAI_QUALITY = ("auto", "low", "medium", "high")
+# OpenRouter retired GPT Image 1 Mini. Flare retains transparent backgrounds.
+_RETIRED_IMAGE_API_MODELS = {"openai/gpt-image-1-mini": "openai/gpt-image-2.5-flare"}
 _NO_KNOBS = {"quality": (), "background": (), "output_format": (), "compression": False, "seed": False}
 
 
@@ -100,12 +102,12 @@ _IMAGE_API_MODELS: dict[str, dict[str, Any]] = {
         aspect_ratios=("1:1", "3:2", "2:3", "4:3", "3:4", "16:9", "9:16", "21:9", "auto"),
         quality=_OPENAI_QUALITY, background=("auto", "opaque"), compression=True, max_n=10, max_refs=16,
     ),
-    "openai/gpt-image-1-mini": _image_api_model(
-        "OpenAI GPT Image 1 Mini",
-        "The only model here with background=transparent (cut-out PNG)",
-        aspect_ratios=("1:1", "3:2", "2:3", "auto"),
-        quality=_OPENAI_QUALITY, background=("auto", "transparent", "opaque"), compression=True,
-        max_n=10, max_refs=16),
+    "openai/gpt-image-2.5-flare": _image_api_model(
+        "OpenAI GPT Image 2.5 Flare",
+        "The only model here with background=transparent (cut-out PNG); fast everyday tier",
+        aspect_ratios=("1:1", "3:2", "2:3", "4:3", "3:4", "16:9", "9:16", "21:9", "auto"),
+        quality=(*_OPENAI_QUALITY, "xhigh", "max"), background=("auto", "transparent", "opaque"),
+        compression=True, max_n=10, max_refs=16),
     "microsoft/mai-image-2.5": _image_api_model(
         "Microsoft MAI-Image-2.5", "Standard ratios; a good second opinion next to Gemini",
         aspect_ratios=_MAI_RATIOS, max_n=1, max_refs=1),
@@ -270,6 +272,12 @@ def _fetch_catalog(
             "input_modalities": arch.get("input_modalities") or [],
         })
     return out
+
+
+def _image_api_picker_row(model_id: str) -> dict[str, Any]:
+    """Picker metadata from the curated Image API snapshot."""
+    meta = _IMAGE_API_MODELS[model_id]
+    return {"id": model_id, "display": meta["display"], "strengths": f"{meta['strengths']} (Image API)"}
 
 
 def _fetch_image_api_catalog(base_url: str, api_key: str) -> frozenset:
@@ -553,18 +561,28 @@ class OpenRouterCompatImageProvider(ImageGenProvider):
     def list_models(self) -> list[dict[str, Any]]:
         """Live catalog: OpenRouter = ``GET /images/models`` ∪ chat-completions image models (new
         releases selectable); Nous Portal = chat-completions only. Offline: default chain + snapshot."""
-        merged: dict[str, dict[str, Any]] = {}
-        if self._supports_image_api:
-            merged = {entry["id"]: entry for entry in self._image_api_live_models()}
+        image_rows = self._image_api_live_models() if self._supports_image_api else []
+        merged = {entry["id"]: entry for entry in image_rows}
         for entry in self._live_models():
             merged.setdefault(entry["id"], entry)
-        if merged:
-            return sorted(merged.values(), key=lambda m: (_MODEL_PRIORITY.get(m["id"], 2), m["id"]))
-        models = [{"id": model_id, **meta} for model_id, meta in _KNOWN_MODEL_META.items()]
         if self._supports_image_api:
-            models.extend(
-                {"id": model_id, "display": meta["display"], "strengths": f"{meta['strengths']} (Image API)"}
-                for model_id, meta in _IMAGE_API_MODELS.items())
+            for retired in _RETIRED_IMAGE_API_MODELS:
+                merged.pop(retired, None)
+            if merged and not image_rows:
+                # A live chat catalog skips the offline snapshot. Keep saved replacements
+                # selectable when /images/models is down, without overriding live rows.
+                for successor in _RETIRED_IMAGE_API_MODELS.values():
+                    merged.setdefault(successor, _image_api_picker_row(successor))
+        if merged:
+            models = sorted(merged.values(), key=lambda m: (_MODEL_PRIORITY.get(m["id"], 2), m["id"]))
+        else:
+            models = [{"id": model_id, **meta} for model_id, meta in _KNOWN_MODEL_META.items()]
+            if self._supports_image_api:
+                models.extend(_image_api_picker_row(model_id) for model_id in _IMAGE_API_MODELS)
+        if self._supports_image_api:
+            # Keep picker metadata local to this provider; never mutate cached rows.
+            replaced = {new: old for old, new in _RETIRED_IMAGE_API_MODELS.items()}
+            return [{**row, "replaces": replaced[row["id"]]} if row["id"] in replaced else row for row in models]
         return models
 
     def _cached_catalog(self, attr: str, label: str, **fetch: Any) -> list[dict[str, Any]]:
@@ -606,14 +624,20 @@ class OpenRouterCompatImageProvider(ImageGenProvider):
     def _resolve_model_chain(self, explicit: Optional[str] = None) -> list[str]:
         """``model`` kwarg → ``*_IMAGE_MODEL`` env → ``image_gen.<provider>.model`` →
         ``image_gen.model`` → default chain. Only the bare default chain carries a fallback."""
-        for candidate in (explicit, os.environ.get(self._model_env_var)):
-            if isinstance(candidate, str) and candidate.strip():
-                return [candidate.strip()]
-        cfg = _load_image_gen_config()
-        for candidate in (_dict_at(cfg, self._config_key).get("model"), cfg.get("model")):
-            if isinstance(candidate, str) and candidate.strip():
-                return [candidate.strip()]
-        return list(_DEFAULT_MODEL_CHAIN)
+        def _pick(*candidates: Any) -> Optional[list[str]]:
+            for candidate in candidates:
+                if isinstance(candidate, str) and candidate.strip():
+                    model = candidate.strip()
+                    if self._name == "openrouter":
+                        model = _RETIRED_IMAGE_API_MODELS.get(model, model)
+                    return [model]
+            return None
+
+        picked = _pick(explicit, os.environ.get(self._model_env_var))
+        if picked is None:
+            cfg = _load_image_gen_config()
+            picked = _pick(_dict_at(cfg, self._config_key).get("model"), cfg.get("model"))
+        return picked or list(_DEFAULT_MODEL_CHAIN)
 
     def _generate_via_image_api(
         self, *, model_id: str, prompt: str, semantic_aspect: str, references: list[str],

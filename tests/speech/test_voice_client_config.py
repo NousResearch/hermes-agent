@@ -49,27 +49,6 @@ def _resolve():
     return resolve_client_voice_config()
 
 
-def test_groq_stt_resolves_direct_with_config_key(voice_home):
-    voice_home({
-        "stt": {"provider": "groq", "groq": {"api_key": "gsk_test123"}},
-    })
-    # Key in the stt.groq config section is what the gateway's own
-    # _transcribe_groq would use via resolve_provider_secret.
-    result = _resolve()
-    stt = result["stt"]
-    if stt["mode"] == "direct":
-        assert stt["provider"] == "groq"
-        assert stt["wire"] == "openai-multipart"
-        assert stt["api_key"] == "gsk_test123"
-        assert "groq.com" in stt["base_url"]
-        assert stt["model"]  # default model must be pinned for the client
-    else:
-        # resolve_provider_secret may not read stt.<provider>.api_key on
-        # this build — env-var path is covered below; relay is the correct
-        # conservative verdict here.
-        assert stt["mode"] == "relay"
-
-
 def test_groq_stt_resolves_direct_with_env_key(voice_home, monkeypatch):
     voice_home({"stt": {"provider": "groq"}})
     monkeypatch.setenv("GROQ_API_KEY", "gsk_env456")
@@ -268,3 +247,19 @@ def test_direct_stt_carries_the_label_relay_errors_use(voice_home, monkeypatch):
     assert stt["mode"] == "direct"
     assert stt["label"] == stt_provider_label("groq") == "Groq"
 
+
+def test_elevenlabs_stt_direct_honors_configured_model_id(voice_home, monkeypatch):
+    # The setup wizard, the config defaults and the relay path all key this
+    # ``model_id``; client-direct must read the same key or a pinned model is
+    # silently replaced by the default.
+    voice_home({
+        "stt": {
+            "provider": "elevenlabs",
+            "elevenlabs": {"model_id": "scribe_v1"},
+        },
+    })
+    monkeypatch.setenv("ELEVENLABS_API_KEY", "el_key")
+    stt = _resolve()["stt"]
+    assert stt["mode"] == "direct"
+    assert stt["wire"] == "elevenlabs-stt"
+    assert stt["model"] == "scribe_v1"

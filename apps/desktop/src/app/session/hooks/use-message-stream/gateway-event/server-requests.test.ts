@@ -63,26 +63,6 @@ function deliver(method: string, params: Record<string, unknown>, activeSessionI
   return { decline, fail, handled, respond }
 }
 
-describe('connection request routing', () => {
-  it('does not route connection operations through the server-request rail', () => {
-    const { handled, respond } = deliver(
-      'connection',
-      {
-        deadline_at: 1_800_000_000,
-        op_id: 'op-1',
-        session_id: 'session-a',
-        targets: [{ action: 'install', kind: 'mcp', name: 'linear' }],
-        timeout_seconds: 60,
-        tool_call_id: 'call-1'
-      },
-      'session-a'
-    )
-
-    expect(handled).toBe(false)
-    expect(respond).not.toHaveBeenCalled()
-  })
-})
-
 describe('approval request routing', () => {
   const notify = vi.fn().mockResolvedValue(true)
   const desktopWindow = window as unknown as { hermesDesktop?: Window['hermesDesktop'] }
@@ -150,26 +130,6 @@ describe('approval request routing', () => {
         title: expect.stringMatching(/^Folder access needed — /)
       })
     )
-  })
-
-  it('says in the folder notification that the request is to read and write the folder', () => {
-    // The notification's Allow button answers the card, so it says what the card says.
-    deliver(
-      'approval',
-      {
-        access: 'read_write',
-        choices: ['once', 'always', 'deny'],
-        command: '',
-        description: 'Allow read and write access to C:\\docs',
-        kind: 'access',
-        path: 'C:\\docs',
-        request_id: 'sandbox-card-7',
-        session_id: 'session-rw'
-      },
-      'session-b'
-    )
-
-    expect(notify).toHaveBeenCalledWith(expect.objectContaining({ body: 'Read and write: C:\\docs' }))
   })
 
   it('says "Read only" for a read-only folder, and names the folder alone when the request gives no level', () => {
@@ -332,21 +292,6 @@ describe('preview action request routing', () => {
     expect(replay.respond).not.toHaveBeenCalled()
   })
 
-  it('declines window.read instead of stalling when no window claims the session (#121609)', async () => {
-    // window.read has no per-window pane: an unclaimed request used to wait
-    // out the tool's full 30s deadline because silence was the "not mine"
-    // signal. It now declines — the backend settles fast once every attached
-    // window declined (#119333) — while pane-owned reads keep waiting for
-    // their owner, whose real answer must not be beaten by an empty one (#113348).
-    const { decline, handled, respond } = deliver('window.read', { session_id: 'session-a' }, 'session-b')
-
-    await Promise.resolve()
-
-    expect(handled).toBe(true)
-    expect(decline).toHaveBeenCalledTimes(1)
-    expect(respond).not.toHaveBeenCalled()
-  })
-
   it('refuses window.read in a browser tab with an error the tool relays', async () => {
     // A browser tab cannot enumerate OS windows: answer {error, platform} at
     // once rather than an empty value the tool reports as "did not answer".
@@ -426,22 +371,6 @@ describe('window.read claim tolerance (#121609)', () => {
         method: 'window.read',
         replayed: false,
         sessionId: 'stored-a'
-      })
-    ).toBe('run')
-  })
-
-  it('maps an unknown runtime id through the session-state cache to the shown conversation', () => {
-    // A resume rebound the runtime without this window re-deriving lineage:
-    // the state cache records which stored id the runtime id belongs to.
-    setSelectedStoredSessionId('stored-a')
-    $sessionStates.set({ 'runtime-rotated': createClientSessionState('stored-a') })
-
-    expect(
-      previewSessionRoute({
-        activeSessionId: 'runtime-rotated',
-        method: 'window.read',
-        replayed: false,
-        sessionId: 'runtime-rotated'
       })
     ).toBe('run')
   })

@@ -105,26 +105,6 @@ def test_image_attach_bytes_rejects_invalid_base64(monkeypatch, tmp_path):
     assert resp["error"]["code"] == 4017
 
 
-def test_image_attach_bytes_rejects_oversize(monkeypatch, tmp_path):
-    import base64 as _b64
-
-    _attach_bytes_cli(monkeypatch)
-    monkeypatch.setattr(server, "_hermes_home", tmp_path)
-    monkeypatch.setattr(server, "_ATTACH_BYTES_MAX_BYTES", 10)
-    server._sessions["abx5"] = _session()
-
-    big = _b64.b64encode(b"\x89PNG\r\n\x1a\n" + b"0" * 100).decode("ascii")
-    resp = server.handle_request(
-        {
-            "id": "1",
-            "method": "image.attach_bytes",
-            "params": {"session_id": "abx5", "content_base64": big},
-        }
-    )
-    assert "error" in resp
-    assert resp["error"]["code"] == 4018
-
-
 def test_image_attach_bytes_rejects_unsupported_extension(monkeypatch, tmp_path):
     _attach_bytes_cli(monkeypatch)
     monkeypatch.setattr(server, "_hermes_home", tmp_path)

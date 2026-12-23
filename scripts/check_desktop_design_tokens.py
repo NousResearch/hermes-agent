@@ -38,6 +38,14 @@ to refresh the baseline (``--write-baseline``). Four findings always fail, basel
                    edge (the routine detail's breadcrumb did this)
   stale-docs       the generated token tables in ``apps/desktop/DESIGN.md`` differ from tokens/
 
+Three performance rules judge every desktop stylesheet, portal-gated or not, and always fail:
+``shell-ancestor-has`` (a descendant ``:has()`` on a root/shell/thread container),
+``editor-ancestor-has`` (a ``:has()`` relation anchored on an ancestor of the composer editor, or a
+Tailwind ``group-has-*``/``peer-has-*`` utility, which restyles the thread per keystroke) and
+``universal-transition`` (a non-zero transition duration on ``*``: ``transition-property`` defaults to
+``all``, so every element transitions every property on every style change, which made each chat
+switch under reduced motion ~5x slower).
+
 Tokens defined in tokens/ that nothing reads are listed as an advisory.
 
 Opt out of one declaration with ``/* token-exempt: <why> */`` directly before it or after it on
@@ -879,6 +887,222 @@ def shell_ancestor_has_findings(src: Path) -> list[Finding]:
     return sorted(found, key=lambda f: (f.file, f.line))
 
 
+# ── Composer-editor ancestor :has() relation guard ───────────────────────────────────────────
+# `A:has(B) C` anchored on an element that contains the composer's editor makes Blink re-check A on
+# every DOM mutation below it as you type, then restyle A's subtree. The chat surface is the
+# chat-stage size container, so that restyle runs as a whole-document container-query layout: on a
+# 350-message thread it measured 31-36 ms of style + layout per keystroke against 1.3 ms with every
+# `:has()` disabled; `[data-chat-landing]:where(:not(:has([data-chat-empty-host]:not(:empty))))` was
+# +20 ms per key on its own. Tailwind's `group-has-*` / `peer-has-*` compile to the same shape with
+# a universal descendant (#154748). Cheap, and allowed: a `:has()` that is the selector's subject
+# (only A restyles), a flat argument (`> X`, `+ X`, `~ X`: one compound, no subtree walk), and an
+# argument whose subject waits on a pointer/focus state (`:hover`, `:focus-within`), which typing
+# never flips (each measured within 0.5 ms per key).
+_EDITOR_ANCESTOR_ATTRS = frozenset({
+    "data-chat-surface", "data-chat-landing", "data-redesigned-composer", "data-portal-composer",
+    "data-pane-shell", "data-tree-group",
+})
+_EDITOR_ANCESTOR_SLOTS = frozenset({"thread", "composer-dock", "composer-root", "composer-surface"})
+_INTERACTION_STATE_RX = re.compile(r":(?:hover|active|focus|focus-within|focus-visible)(?![\w-])", re.IGNORECASE)
+_TAILWIND_HAS_VARIANT_RX = re.compile(r"(?<![\w-])(?:group|peer)-has-[^\s'\"`]+")
+EDITOR_HAS_FIX = (
+    "anchor the relation on a small element that is not an ancestor of the composer editor (a sibling, "
+    "a row, a toggle), or mirror the state onto a data-* attribute from the component that knows it"
+)
+
+
+def _attr_targets_editor_ancestor(body: str) -> bool:
+    match = _ATTR_SELECTOR_RX.match(body)
+    if not match:
+        return False
+    name = match.group(1).lower()
+    if name in _EDITOR_ANCESTOR_ATTRS:
+        return True
+    value = next((v for v in match.group(2, 3, 4) if v is not None), "")
+    return name == "data-slot" and value.lower() in _EDITOR_ANCESTOR_SLOTS
+
+
+def _compound_targets_editor_ancestor(compound: str) -> bool:
+    """True when the compound's own positive subject is an element that contains the editor."""
+    i, n = 0, len(compound)
+    while i < n:
+        ch = compound[i]
+        if ch == "[":
+            body, i = _read_balanced(compound, i + 1, "[", "]")
+            if _attr_targets_editor_ancestor(body):
+                return True
+        elif ch == ":":
+            match = re.match(r"::?([\w-]+)", compound[i:])
+            i += match.end() if match else 1
+            if i < n and compound[i] == "(":
+                body, i = _read_balanced(compound, i + 1, "(", ")")
+                if match and match.group(1).lower() in ("is", "where") and any(
+                    (parts := _split_compounds(branch)) and _compound_targets_editor_ancestor(parts[-1])
+                    for branch in _split_top_level(body, ",")
+                ):
+                    return True
+        else:
+            i += 1
+    return False
+
+
+def _has_arg_flips_while_typing(arg: str) -> bool:
+    for relative in _split_top_level(arg, ","):
+        compounds = _split_compounds(relative)
+        if not compounds:
+            continue
+        flat = relative[0] in "+~>" and len(compounds) == 1
+        if not flat and not _INTERACTION_STATE_RX.search(compounds[-1]):
+            return True
+    return False
+
+
+def editor_has_findings(rel: str, text: str) -> list[Finding]:
+    """`:has()` relations anchored on an ancestor of the composer editor, in one stylesheet."""
+    if ":has(" not in text.lower():
+        return []
+    found: list[Finding] = []
+    for block in parse_css(text).walk():
+        if not block.is_rule or ":has(" not in block.prelude.lower():
+            continue
+        for selector in _effective_selectors(block):
+            compounds = _split_compounds(selector)
+            if any(
+                ":has(" in compound.lower()
+                and _compound_targets_editor_ancestor(compound)
+                and any(_has_arg_flips_while_typing(arg) for arg in _iter_has_args(compound))
+                for compound in compounds[:-1]
+            ):
+                found.append(Finding(rel, block.line, "editor-ancestor-has", " ".join(selector.split())[:160]))
+                break
+    return found
+
+
+def tailwind_has_variant_findings(rel: str, text: str) -> list[Finding]:
+    """`group-has-*` / `peer-has-*` utilities in one script file (comments ignored)."""
+    if "-has-" not in text:
+        return []
+    code = strip_comments(text, script=True)
+    return [
+        Finding(rel, code.count("\n", 0, m.start()) + 1, "editor-ancestor-has", f"Tailwind {m.group(0)}")
+        for m in _TAILWIND_HAS_VARIANT_RX.finditer(code)
+    ]
+
+
+def _targets_every_element(selector: str) -> bool:
+    """The selector's subject is the bare universal selector (``*``, ``*::before``, ``:root *``)."""
+    compounds = _split_compounds(selector)
+    return bool(compounds) and re.sub(r"::?(?:before|after)$", "", compounds[-1].strip()) == "*"
+
+
+_TRANSITION_TIMING_KEYWORDS = frozenset({
+    "ease", "ease-in", "ease-out", "ease-in-out", "linear", "step-start", "step-end",
+    "normal", "allow-discrete",
+})
+_IMPORTANT_RX = re.compile(r"!\s*important\b", re.IGNORECASE)
+_DYNAMIC_DURATION_RX = re.compile(r"\b(?:var|calc)\s*\(", re.IGNORECASE)
+_SHORTHAND_TOKEN_RX = re.compile(r"[a-zA-Z_-][\w-]*\([^)]*\)|[a-zA-Z0-9._%-]+")
+
+
+def _clean_transition_value(value: str) -> tuple[str, bool]:
+    is_imp = bool(_IMPORTANT_RX.search(value))
+    return _IMPORTANT_RX.sub("", _bare(value)).strip(), is_imp
+
+
+def _has_nonzero_or_dynamic_time(text: str) -> bool:
+    low = text.lower()
+    if any(float(num) != 0 for num, _ in _TIME.findall(low)):
+        return True
+    return bool(_DYNAMIC_DURATION_RX.search(low))
+
+
+def _parse_transition_shorthand_item(item: str) -> tuple[str, str]:
+    """Return ``(property_name, duration_token)`` for one comma-separated ``transition`` shorthand item."""
+    prop = "all"
+    duration = ""
+    for tok in _SHORTHAND_TOKEN_RX.findall(item):
+        low = tok.lower()
+        if _TIME.fullmatch(low):
+            if not duration:
+                duration = low
+            continue
+        if _DYNAMIC_DURATION_RX.match(low):
+            if not duration:
+                duration = low
+            continue
+        if low[:1].isdigit() or low[:1] == ".":
+            continue
+        if low in _TRANSITION_TIMING_KEYWORDS or low.startswith(("cubic-bezier(", "steps(", "linear(")):
+            continue
+        prop = low
+    return prop, duration or "0s"
+
+
+def _effective_block_transitions(block: Block) -> tuple[list[tuple[str, str]], Decl | None]:
+    """Resolve effective ``(property, duration)`` pairs in ``block``, honoring declaration order and ``!important``."""
+    prop_items, prop_imp = ["all"], False
+    dur_items, dur_imp = ["0s"], False
+    last_trigger: Decl | None = None
+    for decl in block.decls:
+        prop = decl.prop.lower()
+        if prop not in ("transition", "transition-property", "transition-duration"):
+            continue
+        cleaned, is_imp = _clean_transition_value(decl.value)
+        parts = [p.strip() for p in _split_top_level(cleaned, ",") if p.strip()]
+        if prop == "transition":
+            parsed = [_parse_transition_shorthand_item(p) for p in parts] or [("all", "0s")]
+            if is_imp or not prop_imp:
+                prop_items, prop_imp = [p for p, _ in parsed], is_imp
+            if is_imp or not dur_imp:
+                dur_items, dur_imp = [d for _, d in parsed], is_imp
+            last_trigger = decl
+        elif prop == "transition-property":
+            if is_imp or not prop_imp:
+                prop_items, prop_imp = [p.lower() for p in parts] or ["all"], is_imp
+        elif prop == "transition-duration":
+            if is_imp or not dur_imp:
+                dur_items, dur_imp = parts or ["0s"], is_imp
+            last_trigger = decl
+    if last_trigger is None:
+        return [], None
+    return [(p, dur_items[i % len(dur_items)]) for i, p in enumerate(prop_items)], last_trigger
+
+
+def universal_transition_findings(rel: str, text: str) -> list[Finding]:
+    """A non-zero or token-driven ``transition``/``transition-duration`` targeting ``all`` on ``*``."""
+    if "*" not in text or "transition" not in text.lower():
+        return []
+    found: list[Finding] = []
+    for block in parse_css(text).walk():
+        if not block.is_rule or not any(_targets_every_element(sel) for sel in _effective_selectors(block)):
+            continue
+        pairs, trigger = _effective_block_transitions(block)
+        if trigger is not None and any(
+            (p == "all" or _DYNAMIC_DURATION_RX.search(p)) and _has_nonzero_or_dynamic_time(d)
+            for p, d in pairs
+        ):
+            found.append(Finding(rel, trigger.line, "universal-transition", f"{block.prelude[:80]} {{ {trigger.prop}: {trigger.value} }}"))
+    return found
+
+
+def universal_transition_all_findings(src: Path) -> list[Finding]:
+    found: list[Finding] = []
+    for path in css_files(src):
+        found += universal_transition_findings(path.relative_to(src).as_posix(), path.read_text(encoding="utf-8-sig", errors="replace"))
+    return sorted(found, key=lambda f: (f.file, f.line))
+
+
+def editor_ancestor_has_findings(src: Path) -> list[Finding]:
+    found: list[Finding] = []
+    for path in css_files(src):
+        found += editor_has_findings(path.relative_to(src).as_posix(), path.read_text(encoding="utf-8-sig", errors="replace"))
+    for path in _script_files(src):
+        if not path.name.endswith((".test.ts", ".test.tsx")):
+            rel = path.relative_to(src).as_posix()
+            found += tailwind_has_variant_findings(rel, path.read_text(encoding="utf-8-sig", errors="replace"))
+    return sorted(found, key=lambda f: (f.file, f.line))
+
+
 # ── Definitions and references (undefined / unused tokens) ───────────────────────────────────
 
 _CSS_DEF = re.compile(r"(?<![\w-])(--portal-[\w-]+)\s*:")
@@ -1134,12 +1358,16 @@ def _collect_check_output(
     unused: list[str],
     composition: list[Finding],
     shell_has: list[Finding] | None = None,
+    editor_has: list[Finding] | None = None,
+    universal_transition: list[Finding] | None = None,
     *,
     list_all: bool,
     write_baseline: bool,
 ) -> tuple[int, list[str]]:
     over, under = ratchet(counts, baseline)
     shell_has = shell_has or []
+    editor_has = editor_has or []
+    universal_transition = universal_transition or []
     own_column = page_column_findings(refs)
     own_settings_column = settings_column_findings(refs)
     pulled = [f for f in found if f.kind == "page-top"]
@@ -1172,6 +1400,16 @@ def _collect_check_output(
         "descendant :has() on a root/shell/thread ancestor forces Blink to invalidate style across "
         "the full subtree on every chat DOM mutation; stamp a static data-* attribute on the ancestor instead",
     ))
+    lines.extend(_format_rule_findings(
+        editor_has,
+        "a :has() relation on an ancestor of the composer editor restyles the thread on every keystroke; "
+        + EDITOR_HAS_FIX,
+    ))
+    lines.extend(_format_rule_findings(
+        universal_transition,
+        "transition-property defaults to `all`, so a non-zero duration on `*` transitions every property of every "
+        "element on each style change; use 0s on `*` and keep a duration only on elements that declare a transition",
+    ))
     if stale:
         lines.append("apps/desktop/DESIGN.md token tables are stale: run python scripts/check_desktop_design_tokens.py --write-docs")
     if under and not write_baseline:
@@ -1185,6 +1423,7 @@ def _collect_check_output(
     )
     failed = bool(
         over or undefined or stale or own_column or own_settings_column or pulled or hand_rolled_col or composition or shell_has
+        or editor_has or universal_transition
     )
     return (1 if failed else 0), lines
 
@@ -1223,7 +1462,7 @@ def run_check(*, list_all: bool = False, write_baseline: bool = False, write_doc
     stale = docs_block(markdown) != docs
     rc, lines = _collect_check_output(
         found, counts, baseline, refs, undefined, stale, unused, card_composition_findings(SRC),
-        shell_ancestor_has_findings(SRC),
+        shell_ancestor_has_findings(SRC), editor_ancestor_has_findings(SRC), universal_transition_all_findings(SRC),
         list_all=list_all, write_baseline=write_baseline,
     )
     return rc, "\n".join([*prefix, *lines])

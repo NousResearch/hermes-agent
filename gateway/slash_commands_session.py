@@ -13,9 +13,11 @@ import json
 import logging
 import os
 import shlex
-from typing import Literal, Optional, Union
+from typing import Any, Literal, Optional, Union
 
 from agent.i18n import t
+from approval import preapproved
+from agent.prepared_compaction import hand_over
 from agent.session_activity import compaction_persists_session_activity
 from agent.turn_context import extract_api_content_sidecar
 from gateway.config import Platform
@@ -133,7 +135,7 @@ def _branch_message(msg: dict):
     """/branch child row; keeps the api_content sidecar so the branch's first turn replays the
     parent's exact wire bytes (warm provider prompt cache) instead of a cold prefill."""
     from persistence.conversation.messages import NewMessage
-    row = {k: msg.get(k) for k in _BRANCH_COPIED_FIELDS}
+    row: dict[str, Any] = {k: msg.get(k) for k in _BRANCH_COPIED_FIELDS}
     row["tool_calls"] = tuple(row["tool_calls"] or ())
     row["data_use"] = tuple(row["data_use"] or ())
     return NewMessage(role=msg.get("role", "user"), tool_name=msg.get("tool_name") or msg.get("name"),
@@ -313,7 +315,7 @@ class GatewaySessionCommandsMixin:
     async def _handle_discard_command(self, event: MessageEvent) -> str:
         """``/discard``: drop this chat's turn lost in a gateway restart so its queue runs again."""
         from gateway.session_authorities import active_authority
-        if not self._is_user_authorized_for_source(event.source):
+        if not await self._authorize_source_prepared(event.source):  # ty: ignore[missing-attribute]  # GatewayRunner mixin
             return t("gateway.discard.nothing")
         authority = active_authority(self)
         session_key = self._session_key_for_source(event.source)
@@ -332,7 +334,7 @@ class GatewaySessionCommandsMixin:
         event.accept_interrupt()  # past admission and slash access: the adapter may cancel the turn
         source = event.source
         session_key = self._session_key_for_source(source)
-        await self._hm_stop_owner_turn(session_key)  # idle and confirmed resets too (N53)
+        await self._hm_stop_owner_turn(session_key, arrival=getattr(event, '_relay_arrival', None))
         self._invalidate_session_run_generation(session_key, reason="session_reset")
         # Evict the running-agent slot now that the generation is bumped: the in-flight run's own
         # guarded release (old generation) returns False and would leave a zombie slot that silently
@@ -344,6 +346,14 @@ class GatewaySessionCommandsMixin:
         # keeps the slot from becoming a zombie that silently drops all later messages (#28686). Idempotent,
         # so the run's finally calling it again is harmless.
         old_entry = self.session_store._entries.get(session_key)
+        # The user ended this chat: its prepared summary must not be saved for it as the agent closes.
+        from agent.prepared_compaction import forget_for_agent, forget_saved
+        from gateway.run import _cached_agent_for_hygiene
+        forget_for_agent(_cached_agent_for_hygiene(self, session_key))
+        stores = getattr(self, "session_store", None)
+        if old_entry is not None and stores is not None:  # an idle eviction may already have saved it: delete it
+            _sid = old_entry.session_id                    # in the owning profile's store
+            await asyncio.to_thread(lambda: forget_saved(stores._persistence_for_session_id(_sid), _sid))
         await self._cleanup_old_agent_for_reset(session_key)
         self._evict_cached_agent(session_key)
         # Conversation boundary: ALL conversation-scoped per-session state + security state in one
@@ -719,7 +729,10 @@ class GatewaySessionCommandsMixin:
             planned = CarrierRewind(session_id, plan.target_row_id, tuple(plan.expected_active_ids),
                                     plan.expected_target_content)
         else:
-            planned = ActiveReplace(session_id, tuple(dict(m) for m in truncated), tuple(pinned))
+            from session_rules.recovery import without_projected_orphans
+            planned = ActiveReplace(
+                session_id, tuple(dict(m) for m in without_projected_orphans(truncated)), tuple(pinned),
+            )
 
         def committed():
             self.session_store._clear_dirty_transcript(session_id)
@@ -913,6 +926,11 @@ class GatewaySessionCommandsMixin:
 
         tmp_agent = await self._build_manual_compression_agent(session_entry.session_id, model, runtime_kwargs)
         started_id, tell_viewers = session_entry.session_id, None
+        # The live agent is evicted below: this compaction splices (or waits for) what it prepared ahead, as
+        # hygiene does, instead of paying for a second summary. Another session's agent keeps its own.
+        live = self._cached_agent_for(session_key, lockless_fallback=True)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+        if getattr(live, "session_id", None) == started_id:
+            hand_over(live, tmp_agent)
         try:
             # Not a bare run_in_executor: the profile secret scope is a contextvar the default
             # executor hop would drop, failing aux-client credential resolution closed.
@@ -1051,7 +1069,7 @@ class GatewaySessionCommandsMixin:
 
         # Defense in depth: /topic mutates SQLite side tables, so re-check the allowlist here.
         try:
-            if not self._is_user_authorized_for_source(source):
+            if not await self._authorize_source_prepared(source):  # ty: ignore[missing-attribute]  # GatewayRunner mixin
                 return t("gateway.topic.unauthorized")
         except Exception:
             logger.debug("Topic auth check failed", exc_info=True)
@@ -1352,6 +1370,9 @@ class GatewaySessionCommandsMixin:
         # #10702, one-turn restores, model notes, last-resolved cache #58403, /queue overflow) + security
         # state in one funnel call. See _CONVERSATION_SCOPED_STATE in gateway/run.py.
         self._clear_conversation_scope(session_key, reason="resume")
+        from agent.shell_hooks import cancel_session
+        # Its async_rewake hooks stop waiting, as on the CLI (off-loop: signalling walks the process tree).
+        await asyncio.to_thread(cancel_session, (current_entry.session_id,))
         # switch_session keeps the route's persisted /model pin (a re-pin is not a boundary,
         # #119864); /resume IS one, and the funnel above clears only in-memory state — without this
         # the next turn's _rehydrate_session_model_override resurrects the pin it just cleared.
@@ -1474,8 +1495,9 @@ class GatewaySessionCommandsMixin:
             # Copy conversation history to the new session in bounded-chunk transactions (see #23254): one
             # txn per row was the removed write-amplification pattern, and a history can be hundreds of
             # rows.
+            from session_rules.recovery import without_projected_orphans
             await store.aio.messages.append_batch(
-                new_session_id, [_branch_message(msg) for msg in history], chunk_rows=500)
+                new_session_id, [_branch_message(msg) for msg in without_projected_orphans(history)], chunk_rows=500)
         with contextlib.suppress(Exception):
             await store.aio.sessions.set_title(new_session_id, branch_title)
         if not in_place:
@@ -1492,9 +1514,15 @@ class GatewaySessionCommandsMixin:
                 return str(refused)
         if not new_entry:
             return t("gateway.branch.switch_failed")
+        # A branch continues this conversation, so a preapproved-only chat stays one (in place or in the
+        # new thread); the boundary clear below would otherwise drop it with the rest of the session state.
+        carried = preapproved.held(session_key)
         self._clear_session_boundary_security_state(dest_key)
+        preapproved.resume(dest_key, carried)
         self._evict_cached_agent(dest_key)
         if in_place:
+            from agent.shell_hooks import cancel_session
+            await asyncio.to_thread(cancel_session, (parent_session_id,))  # this chat left it: its hooks stop
             await self._rename_telegram_topic_after_switch(dest_source, new_entry, branch_title)
         msg_count = len([m for m in history if m.get("role") == "user"])
         if in_place:

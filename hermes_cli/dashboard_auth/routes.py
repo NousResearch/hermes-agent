@@ -23,7 +23,7 @@ import logging
 import threading
 import time
 from collections import OrderedDict, deque
-from typing import Any, Deque, Dict
+from typing import Any, Deque, Dict, Optional
 from urllib.parse import quote, unquote, urlencode, urlparse, urlsplit, urlunparse
 
 from fastapi import APIRouter, HTTPException, Request
@@ -33,8 +33,7 @@ from starlette.concurrency import run_in_threadpool
 
 from hermes_cli import webapp_sign_in
 from hermes_cli.dashboard_auth import (
-    completed_callbacks, get_provider, list_interactive_providers, list_providers,
-    list_session_providers, native_flow)
+    completed_callbacks, get_provider, list_session_providers, native_flow)
 from hermes_cli.dashboard_auth import prefix as _prefix_mod
 from hermes_cli.dashboard_auth.audit import AuditEvent, audit_log
 from hermes_cli.dashboard_auth.base import (
@@ -47,8 +46,9 @@ from hermes_cli.dashboard_auth.login_page import (
     render_login_html, render_native_provider_choice_html, render_native_sign_in_done_html,
     render_private_launch_html)
 from hermes_cli.dashboard_auth.refresh_singleflight import forget as forget_refresh, refresh_session_coalesced
+from hermes_cli.dashboard_auth.registry import ProviderEntry, list_interactive_entries, list_provider_entries
 from hermes_cli.dashboard_auth.request_utils import (
-    access_token_max_age, client_ip as _client_ip, is_safe_next_path, is_same_origin_path)
+    access_token_max_age, client_ip as _client_ip, is_safe_next_path, is_same_origin_path, keyed_identity)
 from hermes_cli.web_server_surface import private_launch, surface
 
 _log = logging.getLogger(__name__)
@@ -184,9 +184,10 @@ def _set_session(resp, request: Request, session: Session) -> None:
     webapp_sign_in.bind(resp, request)
 
 
-def _bearer_payload(session: Session) -> dict[str, Any]:
+def _native_tokens(session: Session, login: str | None) -> dict[str, Any]:
     """JSON body for the native token/refresh endpoints (tokens in body, no cookie)."""
     return {
+        **({"login_id": login} if login else {}),
         "access_token": session.access_token, "refresh_token": session.refresh_token,
         "token_type": "Bearer", "expires_at": session.expires_at,
         "provider": session.provider, "user_id": session.user_id}
@@ -250,19 +251,27 @@ def _complete_login(request: Request, provider: str, session: Session, *, broker
     return _externalize_post_login_target(landing, _prefix(request)), False
 
 
-def _start_upstream_login(request: Request, p, *, audit_failure: bool, extra_pkce: dict[str, str]):
+# PKCE cookie fields Hermes owns: the callback dispatches on ``provider`` and trusts ``next`` and
+# ``broker``. A provider's own segments never supply them, so a provider serialising its own name
+# (which may differ from its registry key) cannot redirect the callback to another registration.
+_HERMES_PKCE_FIELDS = frozenset({"provider", "next", "broker"})
+
+
+def _start_upstream_login(request: Request, name: str, p, *, audit_failure: bool, extra_pkce: dict[str, str]):
     """Run ``start_login`` and 302 to the IDP with the PKCE cookie set. That cookie is the only
     server-controlled channel surviving the round trip (IDPs echo back only code+state), so it
-    carries the provider name plus ``extra_pkce``."""
+    carries the provider's registry key *name* plus ``extra_pkce``, over whatever the provider's
+    own payload says for those fields."""
     try:
         ls = p.start_login(redirect_uri=_redirect_uri(request))
     except ProviderError as e:
         if audit_failure:
-            _login_failure(request, p.name, "provider_unreachable")
+            _login_failure(request, name, "provider_unreachable")
         raise _http(503, f"Provider unreachable: {e}")
     resp = RedirectResponse(url=ls.redirect_url, status_code=302)
-    pkce = _provider_pkce_segments(ls.cookie_payload)
-    pkce.setdefault("provider", p.name)
+    pkce = {key: value for key, value in _provider_pkce_segments(ls.cookie_payload).items()
+            if key not in _HERMES_PKCE_FIELDS}
+    pkce["provider"] = name
     pkce.update(extra_pkce)
     _set_pkce(resp, request, pkce)
     return resp
@@ -291,10 +300,11 @@ async def api_auth_providers(request: Request = None) -> Any:  # type: ignore[as
         return {"providers": []}
     if not list_session_providers():
         return JSONResponse({"detail": "no auth providers registered"}, status_code=503)
+    # Named by registry key: a provider's ``name`` read now may differ from the one it registered under.
     return {"providers": [
-        {"name": p.name, "display_name": p.display_name,
+        {"name": name, "display_name": p.display_name,
          "supports_password": bool(getattr(p, "supports_password", False))}
-        for p in list_interactive_providers()]}
+        for name, p in list_interactive_entries()]}
 
 
 # --- Public: OAuth round trip ----------------------------------------------
@@ -320,7 +330,7 @@ async def auth_login(request: Request, provider: str, next: str = ""):
             login_url = f"{login_url}?next={quote(safe_next, safe='')}"
         return RedirectResponse(url=login_url, status_code=302)
     resp = _start_upstream_login(
-        request, p, audit_failure=True, extra_pkce={"next": safe_next} if safe_next else {})
+        request, provider, p, audit_failure=True, extra_pkce={"next": safe_next} if safe_next else {})
     _audit(request, AuditEvent.LOGIN_START, provider=provider)
     return resp
 
@@ -368,13 +378,14 @@ def _validate_loopback_redirect_uri(raw: str) -> str:
     return urlunparse(parsed._replace(path=parsed.path or "/"))
 
 
-def _select_native_provider(provider: str):
+def _select_native_provider(provider: str) -> Optional[ProviderEntry]:
     """Resolve the provider for a native authorize request. An empty ``provider`` auto-selects
     the ONLY interactive session provider (password providers included — native sign-in brokers
     them via ``/login``); with several the caller renders a chooser instead of guessing."""
     if provider:
-        return get_provider(provider)
-    candidates = list_interactive_providers()
+        found = get_provider(provider)
+        return ProviderEntry(provider, found) if found is not None else None
+    candidates = list_interactive_entries()
     return candidates[0] if len(candidates) == 1 else None
 
 
@@ -393,9 +404,9 @@ async def auth_native_authorize(
     if not code_challenge:
         raise _http(400, "code_challenge required")
     redirect_uri = _validate_loopback_redirect_uri(redirect_uri)
-    p = _select_native_provider(provider)
-    if p is None and not provider:
-        candidates = list_interactive_providers()
+    selected = _select_native_provider(provider)
+    if selected is None and not provider:
+        candidates = list_interactive_entries()
         if len(candidates) > 1:
             # Render the chooser BEFORE allocating broker state or setting a cookie: every link
             # re-enters this same validated route with an explicit provider.
@@ -408,12 +419,13 @@ async def auth_native_authorize(
                     redirect_uri=redirect_uri, state=state,
                     prefix=_prefix(request)),
                 headers=_NO_STORE)
-    if p is None:
+    if selected is None:
         raise _http(404, f"Unknown provider: {provider!r}")
+    name, p = selected
     if not getattr(p, "supports_session", True) or not getattr(p, "interactive_login", True):
         # Checked BEFORE register_pending: a provisioned-credential provider (session-token)
         # has only a start_login stub, so it must never reach the upstream round trip.
-        raise _http(400, f"Provider does not support native login: {p.name!r}")
+        raise _http(400, f"Provider does not support native login: {name!r}")
     try:
         broker_state = native_flow.register_pending(
             code_challenge=code_challenge, redirect_uri=redirect_uri, client_state=state,
@@ -421,13 +433,13 @@ async def auth_native_authorize(
     except native_flow.NativeFlowError as e:
         raise _http(503, str(e))
     if getattr(p, "supports_password", False):
-        _audit(request, AuditEvent.NATIVE_AUTHORIZE_START, provider=p.name)
+        _audit(request, AuditEvent.NATIVE_AUTHORIZE_START, provider=name)
         resp = RedirectResponse(url=f"{_prefix(request)}/login", status_code=302)
-        _set_pkce(resp, request, {"provider": p.name, "broker": broker_state})
+        _set_pkce(resp, request, {"provider": name, "broker": broker_state})
         return resp
     resp = _start_upstream_login(
-        request, p, audit_failure=False, extra_pkce={"broker": broker_state})
-    _audit(request, AuditEvent.NATIVE_AUTHORIZE_START, provider=p.name)
+        request, name, p, audit_failure=False, extra_pkce={"broker": broker_state})
+    _audit(request, AuditEvent.NATIVE_AUTHORIZE_START, provider=name)
     return resp
 
 
@@ -478,9 +490,9 @@ async def auth_callback(
         _login_failure(request, provider_name, "state_mismatch")
         raise _http(400, "OAuth state mismatch (CSRF check failed)")
     try:
-        session = p.complete_login(
+        session = keyed_identity(p.complete_login(
             code=code, state=state, code_verifier=parts.get("verifier", ""),
-            redirect_uri=_redirect_uri(request))
+            redirect_uri=_redirect_uri(request)), provider_name)
     except InvalidCodeError as e:
         _login_failure(request, provider_name, "invalid_code")
         raise _http(400, f"Invalid code: {e}")
@@ -595,7 +607,8 @@ async def auth_password_login(request: Request, body: _PasswordLoginBody):
         raise _http(400, "This native sign-in was started for a different provider; "
                          "use that provider's form or restart sign-in.")
     try:
-        session = p.complete_password_login(username=body.username, password=body.password)
+        session = keyed_identity(
+            p.complete_password_login(username=body.username, password=body.password), body.provider)
     except InvalidCredentialsError:
         _login_failure(request, body.provider, "invalid_credentials")
         raise _http(401, "Invalid credentials")
@@ -620,14 +633,14 @@ async def auth_logout(request: Request):
     at, rt = read_session_cookies(request, webapp_sign_in.cookie_gateway(request))
     # Best-effort revoke on every provider; failures logged, never raised. The access token too:
     # a long-TTL one outlives the refresh token and its cookie.
-    for provider in list_providers() if at or rt else ():
+    for name, provider in list_provider_entries() if at or rt else ():
         try:
             if rt:
                 provider.revoke_session(refresh_token=rt)
             if at:
                 provider.revoke_access_session(access_token=at)
         except Exception as e:
-            _log.warning("dashboard-auth: revoke on %r failed: %s", provider.name, e)
+            _log.warning("dashboard-auth: revoke on %r failed: %s", name, e)
     if rt:
         # After the revoke: a refresh that starts later is refused by the provider, an earlier one
         # in flight is barred from caching, and a cached rotation of this login is dropped.
@@ -715,10 +728,29 @@ async def auth_native_token(request: Request, body: _NativeTokenBody):
     except native_flow.CodeInvalid:
         _audit(request, AuditEvent.NATIVE_TOKEN_FAILURE, reason="invalid_code_or_pkce")
         raise _http(400, "Invalid or expired authorization code.")
-    webapp_sign_in.gave_native_app(request, session)
+    login = webapp_sign_in.gave_native_app(request, session)
     _audit(request, AuditEvent.NATIVE_TOKEN_SUCCESS, provider=session.provider,
            user_id=session.user_id)
-    return _bearer_payload(session)
+    return _native_tokens(session, login)
+
+
+class _NativeLogoutBody(BaseModel):
+    login_id: str = ""
+    token: str
+    access_token: str = ""
+
+
+@router.post("/auth/native/logout", name="auth_native_logout")
+async def auth_native_logout(request: Request, body: _NativeLogoutBody):
+    from hermes_cli import web_session_sockets as sockets
+
+    # A running pre-update listener cannot account for its open native sockets.
+    if not webapp_sign_in.applies(request) or not hasattr(sockets, "_admission_current"):
+        return {"revoked": False}
+    login, saved = webapp_sign_in.revoke_native(request, body.login_id, body.token, body.access_token)
+    if login:
+        sockets.close_all(login)
+    return {"revoked": saved}
 
 
 class _NativeRefreshBody(BaseModel):
@@ -740,11 +772,10 @@ async def auth_native_refresh(request: Request, body: _NativeRefreshBody):
             {"error": "session_expired",
              "detail": "Refresh token expired or invalid; start a new sign-in."}, status_code=401)
 
-    def _audit_unreachable(provider) -> None:
+    def _audit_unreachable(name: str) -> None:
         # Same audit record the cookie gate writes (``middleware._attempt_refresh``): without it
         # an IdP outage on this route reached only agent.log and the audit trail showed nothing.
-        _audit(request, AuditEvent.REFRESH_FAILURE, provider=provider.name,
-               reason="provider_unreachable")
+        _audit(request, AuditEvent.REFRESH_FAILURE, provider=name, reason="provider_unreachable")
 
     try:
         # Off the event loop: the provider call is synchronous network I/O and a slow IdP
@@ -756,10 +787,10 @@ async def auth_native_refresh(request: Request, body: _NativeRefreshBody):
         raise _http(503, f"Auth provider {str(e)!r} unreachable")
     if refreshed is not None:
         session = refreshed[0]
-        webapp_sign_in.gave_native_app(request, session)
+        login = webapp_sign_in.gave_native_app(request, session, renewal=body.refresh_token)
         _audit(request, AuditEvent.REFRESH_SUCCESS, provider=session.provider,
                user_id=session.user_id)
-        return _bearer_payload(session)
+        return _native_tokens(session, login)
     _audit(request, AuditEvent.REFRESH_FAILURE, reason="all_providers_rejected_rt")
     return JSONResponse(
         {"error": "session_expired",

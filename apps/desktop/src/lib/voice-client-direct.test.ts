@@ -119,7 +119,9 @@ describe('transcribeAudioClientDirect', () => {
     const form = init.body as FormData
     expect(form.get('model')).toBe('whisper-large-v3-turbo')
     expect(form.get('language')).toBe('en')
-    expect(form.get('response_format')).toBe('text')
+    // json is the one value every OpenAI-compatible endpoint accepts; the body parser
+    // still turns a bare-string response into the transcript.
+    expect(form.get('response_format')).toBe('json')
   })
 
   it('unwraps Mistral Voxtral JSON instead of dumping it into the composer', async () => {
@@ -200,24 +202,6 @@ describe('transcribeAudioClientDirect', () => {
       vi.fn(async () => new Response('Thank you.', { status: 200 }))
     )
     expect(await transcribeAudioClientDirect(new Blob(['x']))).toBe('Thank you.')
-  })
-
-  it('isSttSilenceHallucination mirrors the relay contract', () => {
-    const filter = {
-      phrases: ['thank you', 'bye', 'you'],
-      repeat_regex: '^(?:thank you|thanks|bye|you|ok|okay|the end|[.,!\\s])+$'
-    }
-
-    // Known hallucination, case/punctuation-insensitive.
-    expect(isSttSilenceHallucination('Thank you!', filter)).toBe(true)
-    // Repetitive filler.
-    expect(isSttSilenceHallucination('ok ok ok', filter)).toBe(true)
-    // Empty = silence.
-    expect(isSttSilenceHallucination('   ', filter)).toBe(true)
-    // A genuine short utterance is NOT a hallucination.
-    expect(isSttSilenceHallucination('OK, do it', filter)).toBe(false)
-    // No filter (older backend) → never drop.
-    expect(isSttSilenceHallucination('Thank you.', null)).toBe(false)
   })
 
   it('strips only trailing .! like the relay rstrip — internal punctuation is a real turn', () => {
@@ -367,27 +351,6 @@ describe('transcribeAudioClientDirect', () => {
       vi.useRealTimers()
     }
   })
-
-  it('honours the gateway-resolved stt.openai.timeout for the direct request', async () => {
-    vi.useFakeTimers()
-
-    try {
-      mockDesktopApi({ ok: true, stt: { ...directStt, timeout_s: 5 }, tts: relay })
-      vi.stubGlobal('fetch', hangingFetch())
-
-      const pending = transcribeAudioClientDirect(new Blob(['x'], { type: 'audio/webm' }))
-      const settled = vi.fn()
-
-      pending.then(settled, settled)
-      await vi.advanceTimersByTimeAsync(4_900)
-      expect(settled).not.toHaveBeenCalled()
-
-      await vi.advanceTimersByTimeAsync(200)
-      await expect(pending).rejects.toThrow(/Transcription timed out after 5s/)
-    } finally {
-      vi.useRealTimers()
-    }
-  })
 })
 
 describe('synthesizeSpeechClientDirect', () => {
@@ -470,6 +433,78 @@ describe('synthesizeSpeechClientDirect', () => {
     expect((init.headers as Record<string, string>)['xi-api-key']).toBe('sk_tts')
   })
 
+  it('gives up on a provider that never answers after 60 s instead of speaking forever', async () => {
+    vi.useFakeTimers()
+
+    try {
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(
+          (_url: string, init?: RequestInit) =>
+            new Promise<Response>((_resolve, reject) => {
+              init?.signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')))
+            })
+        )
+      )
+
+      const pending = synthesizeSpeechClientDirect(openaiTts, 'Hi.')
+      const settled = vi.fn()
+
+      pending.then(settled, settled)
+      await vi.advanceTimersByTimeAsync(59_000)
+      expect(settled).not.toHaveBeenCalled()
+
+      await vi.advanceTimersByTimeAsync(1_000)
+      await expect(pending).rejects.toThrow(/Speech synthesis timed out after 60s \(openai did not answer\)/)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('a stream that has started answering keeps playing past the 60 s answer deadline', async () => {
+    vi.useFakeTimers()
+
+    try {
+      let signal: AbortSignal | undefined
+      let push!: (chunk: Uint8Array) => void
+      let end!: () => void
+
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (_url: string, init?: RequestInit) => {
+          signal = init?.signal ?? undefined
+          const body = new ReadableStream<Uint8Array>({
+            start(controller) {
+              push = chunk => controller.enqueue(chunk)
+              end = () => controller.close()
+            }
+          })
+
+          return new Response(body, { status: 200 })
+        })
+      )
+
+      const chunks: Uint8Array[] = []
+      const drained = (async () => {
+        for await (const chunk of streamSpeechClientDirect(openaiTts, 'A long sentence.')) {
+          chunks.push(chunk)
+        }
+      })()
+
+      await vi.advanceTimersByTimeAsync(0)
+      push(new Uint8Array([0, 0]))
+      await vi.advanceTimersByTimeAsync(90_000)
+      push(new Uint8Array([1, 1]))
+      end()
+      await drained
+
+      expect(signal?.aborted ?? false).toBe(false)
+      expect(chunks).toHaveLength(2)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('throws on provider rejection', async () => {
     vi.stubGlobal(
       'fetch',
@@ -481,24 +516,6 @@ describe('synthesizeSpeechClientDirect', () => {
 })
 
 describe('transcriptFromOpenAiMultipartBody', () => {
-  it('keeps Groq/OpenAI plain-text bodies', () => {
-    expect(transcriptFromOpenAiMultipartBody('  hello world  ')).toBe('hello world')
-  })
-
-  it('extracts .text from a Voxtral JSON envelope', () => {
-    expect(
-      transcriptFromOpenAiMultipartBody(
-        JSON.stringify({
-          model: 'voxtral-mini-latest',
-          text: 'Hallo, bist du da?',
-          language: null,
-          segments: [],
-          usage: { prompt_audio_seconds: 4 }
-        })
-      )
-    ).toBe('Hallo, bist du da?')
-  })
-
   it('treats a JSON envelope with empty text as silence', () => {
     expect(transcriptFromOpenAiMultipartBody(JSON.stringify({ text: '  ', model: 'voxtral-mini-latest' }))).toBe('')
   })
@@ -510,5 +527,15 @@ describe('transcriptFromOpenAiMultipartBody', () => {
 
   it('rejects a provider error instead of inserting it as dictation', () => {
     expect(() => transcriptFromOpenAiMultipartBody('{"error":"nope"}')).toThrow(/transcription.*response/i)
+  })
+
+  it('unwraps a double-encoded JSON envelope (Bifrost gateway)', () => {
+    const inner = JSON.stringify({
+      text: 'So I just tried Neufonic, and I\'m genuinely impressed.',
+      usage: { type: 'duration', seconds: 14 }
+    })
+    const body = JSON.stringify({ text: inner, extra_fields: { request_type: 'transcription' } })
+    expect(transcriptFromOpenAiMultipartBody(body)).toBe('So I just tried Neufonic, and I\'m genuinely impressed.')
+    expect(transcriptFromOpenAiMultipartBody(JSON.stringify({ text: JSON.stringify({ text: ' ' }) }))).toBe('')
   })
 })

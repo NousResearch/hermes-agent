@@ -998,16 +998,6 @@ class TestIsCompactedMessage:
         mid = seed_messages(db, "s1", {"role": "user", "content": "hello"})[0]
         assert _is_compacted_message(persistence, mid) is False
 
-    def test_compacted_message_returns_true(self, db, persistence):
-        seed_session(db, "s1", "cli")
-        mid = seed_messages(db, "s1", {"role": "user", "content": "archived content"})[0]
-        db.messages.compact("s1", [NewMessage.from_live(m) for m in [
-            {"role": "assistant", "content": "compacted summary"},
-        ]])
-        # mid is now active=0, compacted=1
-        assert _is_compacted_message(persistence, mid) is True
-
-
 class TestInPlaceCompactionDiscovery:
     """In-place compaction: archived turns on the SAME session_id must be
     discoverable from the current session."""

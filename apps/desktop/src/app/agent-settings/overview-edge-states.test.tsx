@@ -10,6 +10,7 @@ import type * as FleetRoster from '@/store/fleet-roster'
 import { reconnectSecondaryGateways } from '@/store/gateway'
 import type * as Gateway from '@/store/gateway'
 import { registerGatewayReconnect } from '@/store/gateway-reconnect'
+import { previewInterfaceMode } from '@/store/interface-mode'
 import { $gatewayState } from '@/store/session'
 import type { SkillInfo, ToolsetInfo } from '@/types/hermes'
 
@@ -424,6 +425,45 @@ describe('agent Overview · Actions count', () => {
     mount()
 
     expect(rowOf('Actions').querySelector('.agent-overview-row-value')?.textContent).toBe('2 of 5 on')
+  })
+})
+
+describe('agent Overview · Advanced Workspace row', () => {
+  afterEach(() => previewInterfaceMode(null))
+
+  const mountWithCwd = (terminal: Record<string, unknown>) => {
+    previewInterfaceMode('advanced')
+    state.config = {
+      data: { model: 'gpt-x', terminal },
+      isError: false,
+      refetch: vi.fn(async () => undefined)
+    }
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <MemoryRouter>
+          <AgentOverview
+            onClose={vi.fn()}
+            onOpenChat={vi.fn()}
+            owner={owner}
+            profile={{ name: 'research', path: '/home/u/.hermes/profiles/research' } as never}
+          />
+        </MemoryRouter>
+      </QueryClientProvider>
+    )
+
+    return rowOf('Workspace').querySelector('.agent-overview-row-value')?.textContent
+  }
+
+  // The row opens the Workspace page, whose Working directory field edits terminal.cwd: the row
+  // shows that folder, never the profile's own home (which the user cannot change there).
+  it('shows the configured working directory, not the profile home', () => {
+    expect(mountWithCwd({ cwd: '/work/research-repo' })).toBe('/work/research-repo')
+  })
+
+  // The config read includes defaults: an agent that never chose a folder reads terminal.cwd "."
+  // (or nothing), and the row says so the way the Working directory field does.
+  it.each([['.'], ['']])('reads "Not set" for an agent that never set a working directory (cwd %j)', cwd => {
+    expect(mountWithCwd({ cwd })).toBe('Not set')
   })
 })
 

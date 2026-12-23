@@ -223,6 +223,20 @@ def test_cross_file_teardown_forgets_a_previous_files_failed_catalog_fetch(monke
     assert not plugin_catalog.live_fetch_recently_failed()
 
 
+def test_cross_file_teardown_forgets_the_inherited_path(monkeypatch):
+    """The next file's doctor PATH check reads its own PATH, not the previous file's."""
+    from pm import environments
+
+    monkeypatch.setenv("PATH", "/previous-file")
+    monkeypatch.setattr(environments, "_inherited_path", None)
+    environments.remember_inherited_path()
+
+    reset_test_state_after_teardown(types.SimpleNamespace(path=Path("tests/hermes_cli/test_a.py")),
+                                    types.SimpleNamespace(path=Path("tests/hermes_cli/test_b.py")))
+    monkeypatch.setenv("PATH", "/next-file")
+    assert environments.inherited_path() == "/next-file"
+
+
 def test_cross_file_teardown_forgets_a_failed_endpoint_probe(monkeypatch):
     from agent import model_metadata
 
@@ -273,3 +287,49 @@ def test_cross_file_teardown_repoints_a_reexport_bound_to_a_test_double(monkeypa
         assert setup.get_env_value is real and gateway.get_env_value is real
     finally:
         setup.get_env_value = gateway.get_env_value = real
+
+
+def test_cross_file_teardown_forgets_a_previous_files_process_sessions():
+    """A previous file's killed or hand-injected sessions must not reach the next file's dock."""
+    import time
+
+    from hermes_cli.cli_process_dock import process_rows
+    from terminal_backends.process_registry import ProcessSession, process_registry
+
+    now = time.time()
+    done = ProcessSession(id="proc_prev_done", command="sleep 30", task_id="t", session_key="",
+                          cwd="/tmp", started_at=now, exited=True, exited_at=now)
+    alive = ProcessSession(id="proc_prev_fake", command="watcher.sh", task_id="t", session_key="",
+                           cwd="/tmp", started_at=now)
+    process_registry._finished[done.id] = done
+    process_registry._running[alive.id] = alive
+    assert {r["id"] for r in process_rows(now)} >= {done.id, alive.id}
+
+    reset_test_state_after_teardown(types.SimpleNamespace(path=Path("tests/hermes_cli/test_a.py")),
+                                    types.SimpleNamespace(path=Path("tests/hermes_cli/test_b.py")))
+    assert process_rows(now) == []
+
+
+def test_cross_file_teardown_outlasts_a_killed_process_reader_still_draining():
+    """``kill_process`` returns before its reader thread's own ``_move_to_finished``; a reader that
+    lands after the reset would put the session back into the next file's dock."""
+    import threading
+    import time
+
+    from hermes_cli.cli_process_dock import process_rows
+    from terminal_backends.process_registry import ProcessSession, process_registry
+
+    now = time.time()
+    killed = ProcessSession(id="proc_prev_killed", command="sleep 30", task_id="t", session_key="",
+                            cwd="/tmp", started_at=now, exited=True, exited_at=now)
+    drained = threading.Event()
+    killed._reader_thread = threading.Thread(
+        target=lambda: drained.wait(5) and process_registry._move_to_finished(killed), daemon=True)
+    killed._reader_thread.start()
+    process_registry._finished[killed.id] = killed
+    threading.Timer(0.2, drained.set).start()
+
+    reset_test_state_after_teardown(types.SimpleNamespace(path=Path("tests/hermes_cli/test_a.py")),
+                                    types.SimpleNamespace(path=Path("tests/hermes_cli/test_b.py")))
+    killed._reader_thread.join(5)
+    assert process_rows(now) == []

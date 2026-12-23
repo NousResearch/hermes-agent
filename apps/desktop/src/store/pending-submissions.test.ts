@@ -6,10 +6,16 @@ import { handleSessionInfoEvent } from '@/app/session/hooks/use-message-stream/g
 import type { GatewayEventContext } from '@/app/session/hooks/use-message-stream/gateway-event/types'
 import { applyRuntimeInfo } from '@/app/session/hooks/use-session-actions/utils'
 import { isSteerableEntry } from '@/store/composer-queue'
+import { pageStorage } from '@/test/page-storage'
 import type { SessionInfo } from '@/types/hermes'
 
 import { $queuedPromptsBySession, enqueueQueuedPrompt, getQueuedPrompts, migrateQueuedPrompts } from './composer-queue'
-import { readPendingSubmissions, reconcilePendingSubmissions, trackPendingSubmission } from './pending-submissions'
+import {
+  dropPendingSubmissions,
+  readPendingSubmissions,
+  reconcilePendingSubmissions,
+  trackPendingSubmission
+} from './pending-submissions'
 import { $sessions } from './session'
 
 beforeEach(() => {
@@ -32,6 +38,27 @@ it('projects resumed runtime pending receipts under durable identity without mak
     .toEqual(info.pending_submissions.map(({ admission_id, user, status }) => ({ id: admission_id, text: user, serverStatus: status })))
   expect(getQueuedPrompts('durable').every(entry => !isSteerableEntry(entry))).toBe(true)
   expect(getQueuedPrompts('runtime')).toEqual([])
+})
+
+it('only a current snapshot can lift an unverified hold, including a return to started', () => {
+  const lost = { admission_id: 'turn', user: 'draft', status: 'unknown' }
+  const held = { ...lost, detached_hold: { first_detected_at: 100, check_deadline_at: 130, remaining_s: 0 } }
+  const fence = (sequence: number) => ({ epoch: 'owner', sequence })
+  const started = { ...lost, status: 'started' }
+
+  reconcilePendingSubmissions('chat', [held], fence(3))
+  reconcilePendingSubmissions('chat', [lost], fence(2))
+  reconcilePendingSubmissions('chat', [started], fence(1))
+  expect(getQueuedPrompts('chat')[0].detachedHold).toBeTruthy()
+  reconcilePendingSubmissions('chat', [started], fence(4))
+  reconcilePendingSubmissions('chat', [held], fence(3))
+  expect(getQueuedPrompts('chat')).toEqual([])
+  expect(readPendingSubmissions('chat').turn.status).toBe('started')
+
+  reconcilePendingSubmissions('other', [held], fence(1))
+  reconcilePendingSubmissions('other', [lost], fence(2))
+  expect(getQueuedPrompts('other')[0].serverStatus).toBe('unknown')
+  expect(getQueuedPrompts('other')[0].detachedHold).toBeUndefined()
 })
 
 it('carries the queued-row controls the owner lists onto the card, and none when it lists none (RT-35)', () => {
@@ -295,4 +322,98 @@ it('tracking a submission reads its own record without enumerating other session
     old: { text: 'legacy', displayText: '/old', status: 'unknown' }
   })
   expect(readPendingSubmissions('late-root').next).toMatchObject({ status: 'queued' })
+})
+
+it('projects the owner queue even when its receipt cannot be persisted', () => {
+  const write = vi.spyOn(pageStorage(), 'setItem').mockImplementation(() => {
+    throw new DOMException('Storage full', 'QuotaExceededError')
+  })
+
+  const listed = [{ admission_id: 'served', status: 'queued', user: 'hello' }]
+  const snapshot = (sequence: number) => ({ epoch: 'quota', sequence })
+
+  try {
+    trackPendingSubmission('quota-tip', { id: 'served', text: 'hello', displayText: '/cmd' })
+    reconcilePendingSubmissions('quota-tip', listed, snapshot(10))
+    $sessions.set([{ id: 'quota-tip', _lineage_root_id: 'quota-chat' } as SessionInfo])
+    migrateQueuedPrompts('quota-tip', 'quota-chat')
+    reconcilePendingSubmissions('quota-tip', [], snapshot(9))
+    expect(getQueuedPrompts('quota-chat')).toMatchObject([{ id: 'served', displayText: '/cmd', serverStatus: 'queued' }])
+
+    reconcilePendingSubmissions('quota-chat', [], snapshot(11))
+    reconcilePendingSubmissions('quota-chat', listed, snapshot(10))
+    expect(getQueuedPrompts('quota-chat')).toEqual([])
+
+    write.mockRestore()
+    reconcilePendingSubmissions('quota-tip', listed, snapshot(10))
+  } finally {
+    write.mockRestore()
+    $sessions.set([])
+  }
+
+  const key = 'hermes.desktop.pendingSubmissions.v2:' + JSON.stringify(['quota-chat', 'served'])
+  expect(JSON.parse(window.localStorage.getItem(key) ?? '{}').status).toBe('retired')
+})
+
+// Every finished send used to leave a record behind in every chat for good (5,900 on one install),
+// and each status update parsed all of them.
+it('finished sends expire after a day in every chat, while a send the owner still holds never does', () => {
+  const PREFIX = 'hermes.desktop.pendingSubmissions.v2:'
+  const HOUR = 60 * 60 * 1000
+  const put = (chat: string, entry: { id: string }) =>
+    window.localStorage.setItem(PREFIX + JSON.stringify([chat, entry.id]), JSON.stringify(entry))
+  const left = (chat: string) => Object.keys(readPendingSubmissions(chat)).sort()
+
+  vi.useFakeTimers({ now: Date.now() + 1000 * HOUR, toFake: ['Date'] })
+
+  try {
+    // Records an older build wrote carry no time.
+    put('quiet', { id: 'stub', text: '', status: 'retired' } as never)
+    put('quiet', { id: 'unlisted', text: 'secret' } as never)
+    put('quiet', { id: 'waiting', text: 'later', status: 'queued' } as never)
+    put('answered', { id: 'dedup', text: 'ran already', status: 'terminal' } as never)
+    const stub = window.localStorage.getItem(PREFIX + JSON.stringify(['quiet', 'stub']))
+    reconcilePendingSubmissions('busy', [{ admission_id: 'done', status: 'started', user: 'hi' }])
+    reconcilePendingSubmissions('busy', [])
+
+    // Their day starts now, and the sweep never rewrites a record another window may be updating.
+    expect([left('answered'), left('quiet')]).toEqual([['dedup'], ['stub', 'unlisted', 'waiting']])
+    expect(window.localStorage.getItem(PREFIX + JSON.stringify(['quiet', 'stub']))).toBe(stub)
+
+    vi.setSystemTime(Date.now() + 23 * HOUR)
+    reconcilePendingSubmissions('other', [])
+    // Inside the day a late snapshot still cannot bring a finished send's card back.
+    reconcilePendingSubmissions('busy', [{ admission_id: 'done', status: 'queued', user: 'hi' }])
+    reconcilePendingSubmissions('quiet', [{ admission_id: 'stub', status: 'queued', user: 'old' }])
+    expect([getQueuedPrompts('busy'), getQueuedPrompts('quiet')]).toEqual([[], []])
+
+    vi.setSystemTime(Date.now() + 2 * HOUR)
+    reconcilePendingSubmissions('other', [])
+    expect([left('busy'), left('quiet'), left('answered')]).toEqual([[], ['waiting'], []])
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it("a status update reads only its own chat's records, and deleting a chat drops them", () => {
+  reconcilePendingSubmissions('warm-up', [])
+
+  for (const chat of ['mine', 'mine-too', 'elsewhere']) {
+    trackPendingSubmission(chat, { id: `send-${chat}`, text: `text of ${chat}`, status: 'queued' })
+  }
+
+  const read = vi.spyOn(pageStorage(), 'getItem')
+
+  try {
+    reconcilePendingSubmissions('mine', [])
+    const touched = read.mock.calls.map(([key]) => String(key)).filter(key => key.includes('pendingSubmissions.v2:'))
+    expect(new Set(touched)).toEqual(new Set(['hermes.desktop.pendingSubmissions.v2:["mine","send-mine"]']))
+  } finally {
+    read.mockRestore()
+  }
+
+  dropPendingSubmissions(['elsewhere', null, undefined])
+  expect(readPendingSubmissions('elsewhere')).toEqual({})
+  expect(readPendingSubmissions('mine-too')['send-mine-too']).toMatchObject({ status: 'queued' })
+  expect(JSON.stringify({ ...window.localStorage })).not.toContain('text of elsewhere')
 })

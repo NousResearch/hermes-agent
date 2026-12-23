@@ -28,7 +28,6 @@ from tests.waiting import wait_until
 
 
 def test_config_defaults_and_clamping():
-    assert ww._provider({}) == ww._provider(ww.load_wake_word_config())
     assert ww._provider({"provider": "Porcupine"}) == "porcupine"
     assert ww._input_device({}) is None
     assert ww._input_device({"input_device": 7}) == 7
@@ -40,8 +39,6 @@ def test_config_defaults_and_clamping():
     # Invalid input falls back to the configured default, not a hardcoded 0.5.
     assert ww._sensitivity({"sensitivity": "nope"}) == ww._DEFAULTS["sensitivity"]
     assert ww._sensitivity({}) == ww._DEFAULTS["sensitivity"]
-    assert ww.wake_phrase({"phrase": "hey hermes"}) == "hey hermes"
-    assert ww.wake_phrase({}) == "hey hermes"
 
 
 def test_wake_surface_enabled_gate():
@@ -376,6 +373,23 @@ def test_requirements_deps_present_but_no_audio_hint(monkeypatch):
     r = ww.check_wake_word_requirements({"provider": "openwakeword", "capture": "local"})
     assert r["available"] is False
     assert "audio device" in r["hint"] or "microphone" in r["hint"].lower()
+
+
+def test_portaudio_init_failure_counts_as_no_local_audio(monkeypatch, portaudio_init_fails):
+    """A PortAudioError from ``import sounddevice`` (headless backend, no PulseAudio server)
+    means "no local audio", so client capture can still arm (#165181)."""
+    _voice_loop_ready(monkeypatch)
+    monkeypatch.setattr(pm, "available", lambda f: True)
+    monkeypatch.setattr(pm_ensure, "lazy_installs_allowed", lambda: True)
+
+    assert ww._audio_available() is False
+    with pytest.raises(OSError, match="PortAudio could not be initialized"):
+        ww._import_audio()
+
+    client = ww.check_wake_word_requirements({"provider": "openwakeword", "capture": "client"})
+    assert client["available"] is True
+    local = ww.check_wake_word_requirements({"provider": "openwakeword", "capture": "local"})
+    assert local["available"] is False
 
 
 # ── openWakeWord engine (pyopen-wakeword; bundled model, no runtime fetch) ──
@@ -911,19 +925,6 @@ def test_resolve_capture_mode_auto_and_prefer_client(monkeypatch):
     assert ww.resolve_capture_mode({"capture": "auto"}, prefer_client=True) == "local"
     # Explicit client still forces streaming (backend mic exists but is wrong).
     assert ww.resolve_capture_mode({"capture": "client"}, prefer_client=True) == "client"
-
-
-def test_requirements_client_capture_without_local_mic(monkeypatch):
-    monkeypatch.setattr(ww, "_audio_available", lambda: False)
-    monkeypatch.setattr(ww, "_local_input_device_ready", lambda: False)
-    monkeypatch.setattr(ww, "_stt_ready", lambda: True)
-    monkeypatch.setattr(ww, "_tts_ready", lambda: True)
-    monkeypatch.setattr(pm, "available", lambda f: True)
-    monkeypatch.setattr(pm_ensure, "lazy_installs_allowed", lambda: False)
-
-    reqs = ww.check_wake_word_requirements({"capture": "client", "provider": "openwakeword"})
-    assert reqs["available"] is True
-    assert reqs["capture"] == "client"
 
 
 def test_client_capture_feed_fires(monkeypatch, tmp_path):

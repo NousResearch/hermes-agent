@@ -182,6 +182,9 @@ def require_success(needs: dict, required: list[str]) -> None:
 PACKAGED_BY = {"macos-packaged-arm64": "transitions-darwin-arm64",
                "windows-packaged": "windows-baseline",
                "windows-packaged-wait": "windows-baseline"}
+# A planner's `baseline` output that skips its upgrade arm: no published OLD (`none`), or an
+# OLD whose in-app update cannot work in the acceptance (`not-applicable`, windows_baseline).
+NO_UPGRADE_ARM = frozenset({"none", "not-applicable"})
 
 
 def gate_expectations(required: list[str], lanes: Iterable[str], policy: str = "stable") -> dict:
@@ -197,11 +200,13 @@ def require_gate(needs: dict, required: list[str], *, lanes: Iterable[str], poli
         raise ValueError("Invalid required-job list")
     expected = gate_expectations(required, lanes, policy)
     for packaged, planner in PACKAGED_BY.items():
-        # Without a published baseline there is no OLD package, so the planner
-        # skips the upgrade arm. Only that planner's own successful output can excuse it.
+        # Without a published baseline there is no OLD package, and an OLD that cannot update
+        # in-app is not applicable (windows_baseline), so the planner skips the upgrade arm.
+        # Only that planner's own successful output can excuse it, and then the arm must really
+        # have been skipped: a run arm is not read as a pass for an arm that did not apply.
         planned = needs.get(planner, {})
         if (expected.get(packaged) == "success" and planned.get("result") == "success"
-                and (planned.get("outputs") or {}).get("baseline") == "none"):
+                and (planned.get("outputs") or {}).get("baseline") in NO_UPGRADE_ARM):
             expected[packaged] = "skipped"
     failures = [f"{name}={needs.get(name, {}).get('result', 'missing')} (expected {want})"
                 for name, want in expected.items() if needs.get(name, {}).get("result") != want]
@@ -1084,7 +1089,8 @@ def windows_baseline(env: dict) -> None:
     OLD is an already-published release, so each leg can install it and seed its state while the
     builds run; only NEW waits for transitions-win32, which stages each leg's manifest at the URL
     emitted here. The same baseline rule as `transitions` decides whether there is an OLD at all,
-    and the leg refuses a staged manifest whose OLD differs from the row pinned here.
+    and the leg refuses a staged manifest whose OLD differs from the row pinned here. An OLD
+    without the package-update drain plans no legs (`not-applicable`, old_has_update_drain).
     """
     _tag, _commit, claim = stable_context(env)
     base = env["CLOUDFLARE_R2_PUBLIC_URL"].rstrip("/")
@@ -1095,10 +1101,40 @@ def windows_baseline(env: dict) -> None:
         return
     old = validate_candidates(previous, previous["tag"], previous["commit"], base,
                               archive=previous["archive"])
+    if not old_has_update_drain(previous["commit"]):
+        _skip_not_applicable(env, f"skipped: OLD {previous['tag']} lacks the update drain (#168133); "
+                                  "v1.0.0-v1.0.2 cannot update in-app while its gateway runs")
+        return
     rows = [{"arch": old[target]["arch"], "id": target.replace("/", "-"), "old": old[target]["tag"],
              "old_row": old[target], "manifest": transition_manifest_url(base, archive, target)}
             for target in RECEIPT_TARGETS["win32-bundle"]]
     emit({"windows": {"include": rows}, "baseline": "published"}, env)
+
+
+# Before #168133 a packaged Windows app quits for an in-app update while the gateway `gateway
+# ensure` started keeps running from inside the package, so Windows refuses the swap (0x80073D02).
+# The swap runs OLD's code, so no NEW can fix it, and stopping that gateway by hand is user
+# advice, not a test of the update path. An OLD without the drain is therefore not an upgrade
+# arm to run: decided from OLD's own release tree, before any runner installs it.
+UPDATE_DRAIN_MODULE = "hermes_cli/windows_package_update_gateways.py"
+
+
+def old_has_update_drain(commit: str) -> bool:
+    """Whether the release commit's tree ships the package-update gateway drain.
+
+    The planner's checkout has the full history (fetch-depth 0), so a published release commit
+    is present; one that is not fails the planner, which blocks rather than skipping unread.
+    """
+    return bool(output(["git", "ls-tree", "--name-only", commit, "--", UPDATE_DRAIN_MODULE]))
+
+
+def _skip_not_applicable(env: dict, reason: str) -> None:
+    print(f"::notice title=Windows signed-package acceptance not applicable::{reason}")
+    summary = env.get("GITHUB_STEP_SUMMARY")
+    if summary:
+        with open(summary, "a", encoding="utf-8") as handle:
+            handle.write(f"Windows signed-package acceptance {reason}\n")
+    emit({"windows": {"include": []}, "baseline": "not-applicable"}, env)
 
 
 # The candidate manifest is written after the smokes (decision 23): each native

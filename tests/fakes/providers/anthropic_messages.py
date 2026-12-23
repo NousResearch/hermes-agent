@@ -16,13 +16,6 @@ Scripted responses (``Reply`` of ``Thinking``/``Text``/``ToolUse`` blocks,
 ``tools``); tool-less requests (title generation, compression summaries) are
 auxiliary and answered by ``aux`` so they never eat a scripted turn.
 
-Record mode (documented, never run in CI or against a paid key by this suite):
-``AnthropicMessagesServer(record_upstream="https://api.anthropic.com",
-cassette="<name>")`` proxies each POST to the upstream base URL and appends a
-sanitised exchange (no auth headers, no API keys) to
-``tests/fakes/providers/cassettes/anthropic/<name>.jsonl`` (``cassette_dir``
-overrides the directory).
-
 A ``Responder`` runs on the request's handler thread, so it may block (hold a
 reply until an event fires) and decide at send time; each request record
 carries ``bearer`` / ``x_api_key`` so a responder can branch on the credential.
@@ -34,12 +27,9 @@ import json
 import threading
 import time
 import typing
-import urllib.error
-import urllib.request
 import uuid
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from pathlib import Path
 from typing import Any, Callable, Union
 
 import anthropic.types as at
@@ -51,10 +41,8 @@ from anthropic.types.raw_message_delta_event import Delta as MessageDelta
 from pydantic import TypeAdapter, ValidationError
 
 MODEL_ID = "claude-sonnet-4-5-e2e"
-CASSETTE_DIR = Path(__file__).with_name("cassettes") / "anthropic"
 _GA_ADAPTER = TypeAdapter(ga_params.MessageCreateParams)
 _BETA_ADAPTER = TypeAdapter(beta_params.MessageCreateParams)
-_SANITISED_HEADERS = frozenset({"authorization", "x-api-key", "cookie", "set-cookie"})
 
 
 # Scripted responses ---------------------------------------------------------
@@ -296,16 +284,12 @@ class AnthropicMessagesServer:
     native ``anthropic`` provider accepts it as an Anthropic-protocol override."""
 
     def __init__(self, script: list[Response] | Responder | None = None, *, default_text: str = "ok",
-                 aux: Responder | None = None, models: list[str] | None = None,
-                 record_upstream: str | None = None, cassette: str = "session",
-                 cassette_dir: Path = CASSETTE_DIR) -> None:
+                 aux: Responder | None = None, models: list[str] | None = None) -> None:
         self._script: list[Response] = list(script) if isinstance(script, list) else []
         self._responder: Responder | None = script if callable(script) else None
         self.default_text = default_text
         self._aux = aux or (lambda _r: Reply([Text("Fake summary of the earlier conversation.")]))
         self.models = models or [MODEL_ID]
-        self.record_upstream = record_upstream
-        self.cassette = Path(cassette_dir) / f"{cassette}.jsonl"
         self.requests: list[dict[str, Any]] = []
         self.gets: list[dict[str, Any]] = []
         self._lock = threading.Lock()
@@ -372,13 +356,6 @@ class AnthropicMessagesServer:
                 ids.append(f"toolu_e2e_{self._tool_seq:04d}")
             return ids
 
-    def _record_exchange(self, record: dict[str, Any], status: int, body: bytes) -> None:
-        self.cassette.parent.mkdir(parents=True, exist_ok=True)
-        headers = {k: v for k, v in record["headers"].items() if k not in _SANITISED_HEADERS}
-        with self.cassette.open("a", encoding="utf-8") as fh:
-            fh.write(json.dumps({"request": {"path": record["path"], "headers": headers, "body": record["body"]},
-                                 "response": {"status": status, "body": body.decode("utf-8", "replace")}}) + "\n")
-
 
 def _handler_for(server: AnthropicMessagesServer) -> type[BaseHTTPRequestHandler]:
     class Handler(BaseHTTPRequestHandler):
@@ -426,28 +403,9 @@ def _handler_for(server: AnthropicMessagesServer) -> type[BaseHTTPRequestHandler
             }
             with server._lock:
                 server.requests.append(record)
-            if server.record_upstream:
-                self._proxy(record, raw)
-                return
             resp = server._next(record)
             record["response"] = type(resp).__name__
             self._respond(resp, bool(body.get("stream")))
-
-        def _proxy(self, record: dict[str, Any], raw: bytes) -> None:
-            fwd = {k: v for k, v in self.headers.items() if k.lower() not in ("host", "content-length")}
-            req = urllib.request.Request(str(server.record_upstream).rstrip("/") + "/v1/messages", data=raw,
-                                         headers=fwd, method="POST")
-            try:
-                with urllib.request.urlopen(req, timeout=300) as up:
-                    status, data, ctype = up.status, up.read(), up.headers.get("Content-Type", "")
-            except urllib.error.HTTPError as exc:
-                status, data, ctype = exc.code, exc.read(), exc.headers.get("Content-Type", "")
-            server._record_exchange(record, status, data)
-            self.send_response(status)
-            self.send_header("Content-Type", ctype or "application/json")
-            self.send_header("Content-Length", str(len(data)))
-            self.end_headers()
-            self.wfile.write(data)
 
         def _respond(self, resp: Response, stream: bool) -> None:
             if isinstance(resp, ApiError):

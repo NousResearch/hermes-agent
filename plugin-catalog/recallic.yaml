@@ -1,9 +1,9 @@
 name: recallic
 repo: https://github.com/Recallic/Recallic
-sha: 9e9f6c3bbbcab8e76b7e4078094190bf8ee075fc
+sha: a307c6cd9be57498c4d019efa595011c46d67b82
 subdir: integrations/hermes
-version: "0.1.1"
-description: Recallic memory provider — self-hosted long-term memory that stores and recalls with local models (no LLM calls for memory). Each memory is dated, and when Recallic is not sure its memories answer the message, the model gets them with a note to say it has no record if none does; when none comes back, it is told there is no record. Same shape as the mem0 provider, so switching is `memory.provider` set to `recallic` plus two env vars. Disclosure — the user's messages and recall queries go to the Recallic server at RECALLIC_URL (self-hosted; default http://localhost:8000); no telemetry; two in-process threads (one recalls at the start of each turn, one stores queued messages off the reply path and is flushed on shutdown).
+version: "0.2.0"
+description: Recallic memory provider — long-term memory that runs inside Hermes by default (no server, no API key), or on a self-hosted Recallic server. It stores and recalls with local models (no LLM calls for memory). Each memory is dated, and when Recallic is not sure its memories answer the message, the model gets them with a note to say it has no record if none does; when none comes back, it is told there is no record. Same shape as the mem0 provider. Disclosure — local mode (default), on first use it downloads two models (about 630 MB) from huggingface.co, after that memory makes no network calls; memories are in recallic-data under the profile's home. Server mode — the user's messages and recall queries go to RECALLIC_URL only. No telemetry; in-process threads (one loads the engine, one recalls at the start of each turn, one stores queued messages and is flushed on shutdown).
 maintainer: Recallic
 tier: community
 category: memory
@@ -13,4 +13,4 @@ capabilities:
   provides_tools: []
   provides_hooks: []
   provides_middleware: []
-  requires_env: [RECALLIC_API_KEY]
+  requires_env: []

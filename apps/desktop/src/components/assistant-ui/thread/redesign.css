@@ -351,7 +351,15 @@
 }
 
 :root[data-shell='portal'] [data-portal-group-header] .portal-group-header-stop {
+  width: auto;
+  gap: 0.25rem;
+  padding: 0 0.5rem;
   color: var(--portal-text-brand);
+  font-family: var(--portal-font-body);
+  font-size: var(--portal-type-meta-size);
+  font-weight: var(--portal-weight-medium);
+  line-height: 1;
+  white-space: nowrap;
 }
 
 :root[data-shell='portal'] [data-portal-group-header] .portal-group-header-stop > svg {
@@ -648,6 +656,22 @@
   width: fit-content;
   max-width: min(100%, max(23.75rem, 60%));
   align-self: flex-end;
+}
+
+/* Sent attachments (pasted images, media, mixed file+image rows) align to the same far edge as
+   the user's bubble above them, including wrapped rows of multiple thumbnails (HADESK-842). */
+:root[data-shell='portal'] [data-slot='aui_user-message-attachments'] {
+  width: fit-content;
+  max-width: min(100%, max(23.75rem, 60%));
+  align-self: flex-end;
+  justify-content: flex-end;
+  text-align: end;
+}
+
+:root[data-shell='portal']
+  :is([data-slot='aui_user-message-attachments'], [data-slot='aui_user-bubble-actions'], [data-room-message='user'])
+  [data-slot='aui_embedded-images'] {
+  justify-content: flex-end;
 }
 
 :root[data-shell='portal'] [data-slot='aui_edit-composer-root'] .composer-human-message-container {
@@ -1696,4 +1720,70 @@
     background: var(--portal-surface-chrome-pressed);
     color: var(--ui-text-primary);
   }
+}
+
+/* Reply "jump to original" pulse (HADESK-838): a transparent wash over the whole
+   message root, gone in under two seconds, so the eye finds the quoted turn
+   without changing the transcript's resting surface. */
+@keyframes reply-target-pulse {
+  0%,
+  100% {
+    background-color: transparent;
+  }
+  18%,
+  58% {
+    background-color: color-mix(in srgb, var(--ui-accent) 12%, transparent);
+  }
+}
+
+/* token-exempt: the Classic shell never loads the portal token sheet, so these literal fallbacks keep the jump pulse visible there. */
+[data-reply-highlight] {
+  border-radius: var(--portal-radius-control, 6px);
+  animation: reply-target-pulse var(--portal-motion-spin, 1.2s) ease-out;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-reply-highlight] {
+    animation: none;
+    background-color: color-mix(in srgb, var(--ui-accent) 12%, transparent);
+  }
+}
+
+/* ── Work summary task list (HADESK-1189) ─────────────────────────────────
+   A running or settled delegation is a list of the goals the user gave. Each
+   row's status is words first (`Checking`, `Complete`, `Failed`); colour only
+   reinforces it. Activity belongs to its task alone: 8px in from the task
+   label, with no second vertical rail — the row already names its owner. */
+
+:root[data-shell='portal'] [data-slot='aui_work-task-list'] {
+  display: grid;
+  gap: 0.5rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+:root[data-shell='portal'] [data-slot='aui_work-task'] {
+  min-width: 0;
+}
+
+:root[data-shell='portal'] [data-slot='aui_work-task-status'] {
+  color: var(--portal-text-tertiary);
+}
+
+:root[data-shell='portal'] [data-slot='aui_work-task-status'][data-status='complete'] {
+  color: var(--portal-status-online);
+}
+
+:root[data-shell='portal'] [data-slot='aui_work-task-status'][data-status='failed'] {
+  color: var(--portal-text-danger);
+}
+
+:root[data-shell='portal'] [data-slot='aui_work-task-activity'] {
+  display: grid;
+  gap: 0.25rem;
+  margin: 0;
+  padding-block: 0;
+  padding-inline: 0.5rem 0;
+  border-inline-start: 0;
 }

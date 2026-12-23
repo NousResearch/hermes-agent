@@ -301,22 +301,25 @@ describe('the open destination folds its own panel (Figma 1054:20985 / 1054:2166
     )
   }
 
-  it.each([en.simplifiedAgents.library, en.profiles.title])('keeps a hidden chat list hidden after a trip to %s and back', label => {
-    $widthClass.set('wide')
-    mountRouted('/')
-    const chats = screen.getByRole('button', { name: 'Chats' })
+  it.each([en.simplifiedAgents.library, en.profiles.title])(
+    'keeps a hidden chat list hidden after a trip to %s and back',
+    label => {
+      $widthClass.set('wide')
+      mountRouted('/')
+      const chats = screen.getByRole('button', { name: 'Chats' })
 
-    fireEvent.click(chats)
-    expect($sidebarOpen.get()).toBe(false)
+      fireEvent.click(chats)
+      expect($sidebarOpen.get()).toBe(false)
 
-    fireEvent.click(screen.getByRole('button', { name: label }))
-    expect(screen.getByRole('button', { name: label }).getAttribute('aria-current')).toBe('page')
-    fireEvent.click(chats)
+      fireEvent.click(screen.getByRole('button', { name: label }))
+      expect(screen.getByRole('button', { name: label }).getAttribute('aria-current')).toBe('page')
+      fireEvent.click(chats)
 
-    expect(chats.getAttribute('aria-current')).toBe('page')
-    expect($sidebarOpen.get()).toBe(false)
-    expect(chats.getAttribute('aria-expanded')).toBe('false')
-  })
+      expect(chats.getAttribute('aria-current')).toBe('page')
+      expect($sidebarOpen.get()).toBe(false)
+      expect(chats.getAttribute('aria-expanded')).toBe('false')
+    }
+  )
 
   it.each([
     ['hidden', false],

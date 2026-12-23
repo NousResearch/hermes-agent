@@ -24,6 +24,7 @@ from agent.file_safety import get_nt_namespace_error, get_read_block_error, is_b
 from tools.results import GUARDRAIL_REFUSAL_KEY
 from tools.user_device.routes import current_machine_shell
 from tools.builtin.files.v4a import PATCH_SHAPE_ERROR, PatchShape, patch_shape
+from tools.builtin.files.batch import validate_batch
 from tools.builtin.files.binary import has_binary_extension, is_sqlite_database
 from tools.skill_provenance import is_background_review
 from tools.builtin.files.operations import ShellFileOperations
@@ -1117,7 +1118,7 @@ def _collect_v4a_header_paths(patch: str) -> tuple[list[str], list[str], list[st
 def patch_tool(mode: str | None = None, path: str | None = None, old_string: str | None = None,
                new_string: str | None = None, replace_all: bool = False, patch: str | None = None,
                task_id: str = "default", cross_profile: bool = False,
-               session_id: str | None = None) -> str:
+               session_id: str | None = None, *, edits: list[dict[str, str]] | None = None) -> str:
     """Patch files with a find-and-replace or a V4A patch, told apart by the arguments
     (``patch_shape``).
 
@@ -1128,6 +1129,12 @@ def patch_tool(mode: str | None = None, path: str | None = None, old_string: str
     shape = patch_shape({"mode": mode, "path": path, "old_string": old_string, "patch": patch})
     if shape is None:
         return tool_error(PATCH_SHAPE_ERROR)
+    if edits is not None:
+        try:
+            validate_batch(edits, mode=mode, old_string=old_string, new_string=new_string,
+                           replace_all=replace_all, patch=patch)
+        except ValueError as exc:
+            return tool_error(str(exc))
     _paths_to_check = [path] if path else []
     _content_write_paths = list(_paths_to_check)
     _entry_paths: list[str] = []
@@ -1165,10 +1172,13 @@ def patch_tool(mode: str | None = None, path: str | None = None, old_string: str
             if shape is PatchShape.REPLACE:
                 if not path:
                     return tool_error("path required")
-                if old_string is None or new_string is None:
-                    return tool_error("old_string and new_string required")
                 _replace_target = _path_to_resolved.get(path) or path
-                result = file_ops.patch_replace(_replace_target, old_string, new_string, replace_all)
+                if edits is not None:
+                    result = file_ops.patch_replace_batch(_replace_target, edits)
+                elif old_string is None or new_string is None:
+                    return tool_error("Send old_string and new_string, or send edits.")
+                else:
+                    result = file_ops.patch_replace(_replace_target, old_string, new_string, replace_all)
             else:
                 if patch is None:
                     return tool_error(PATCH_SHAPE_ERROR)
@@ -1426,7 +1436,7 @@ PATCH_SCHEMA: dict[str, Any] = {
         "Targeted find-and-replace edits in files. Use this instead of sed/awk in terminal. "
         "Uses fuzzy matching (9 strategies) so minor whitespace/indentation differences won't break it. "
         "Returns a unified diff. Auto-runs syntax checks after editing. "
-        "Finds a unique string and replaces it."
+        "Send old_string and new_string for one replacement, or edits for an exact atomic batch in one file."
     ),
     "parameters": {
         "type": "object",
@@ -1448,13 +1458,24 @@ PATCH_SCHEMA: dict[str, Any] = {
                 "description": "Replace all occurrences instead of requiring a unique match",
                 "default": False,
             },
+            "edits": {
+                "type": "array",
+                "description": "Atomic same-file replacements. Each old_string must match once in the original file. Omit the single-edit fields.",
+                "minItems": 1,
+                "maxItems": 32,
+                "items": {
+                    "type": "object",
+                    "properties": {"old_string": {"type": "string"}, "new_string": {"type": "string"}},
+                    "required": ["old_string", "new_string"],
+                },
+            },
             # NOTE: handler still accepts `cross_profile` — see write_file's
             # NOTE (mirror-guard bypass only; unadvertised by design).
             # NOTE: handler still accepts `patch` (V4A) from ANY model — the
             # schema just doesn't advertise it off-family. A legacy `mode`
             # is accepted and only breaks a tie (patch_parser.patch_shape).
         },
-        "required": ["path", "old_string", "new_string"],
+        "required": ["path"],
     },
 }
 
@@ -1574,6 +1595,7 @@ def _handle_patch(args, **kw):
         mode=args.get("mode"), path=args.get("path"),
         old_string=args.get("old_string"), new_string=args.get("new_string"),
         replace_all=args.get("replace_all", False), patch=args.get("patch"), task_id=tid,
+        edits=args.get("edits"),
         cross_profile=bool(args.get("cross_profile", False)),
         session_id=kw.get("session_id"),
     ))

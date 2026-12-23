@@ -855,7 +855,7 @@ class HostedRoomDriverRepository(Protocol):
         ...
 
     def get_task(self, identity: HostedTaskIdentity, *, placement: HostedPlacement) -> Mapping[str, JsonValue]:
-        """One task view; ``TaskConflictError`` for a missing task, another turn or a stored payload that fails its check."""
+        """One task view; ``TaskConflictError`` for a missing task, another turn, a stored payload that fails its check or a stored result that is not valid JSON."""
         ...
 
     def list_tasks(self, *, placement: HostedPlacement, room_id: str, status: TaskStatus | None = None) -> tuple[Mapping[str, JsonValue], ...]:

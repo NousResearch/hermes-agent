@@ -245,11 +245,20 @@ def _optional(cast: Callable[[Any], Any]) -> Callable[[Any], Any]:
     return lambda value: cast(value) if value is not None else None
 
 
+def _stored_result(value: Any) -> Any:
+    """The decoded stored task result; a value that is not JSON text (a non-text value, invalid UTF-8 or invalid
+    JSON) refuses ``TaskConflictError``."""
+    try:
+        return json.loads(value)
+    except (TypeError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise TaskConflictError("stored task result is invalid") from exc
+
+
 # Task-view casts per row column (columns after payload_digest in _TASK_COLUMN_ORDER, same key order;
 # result_json is exposed as "result"). Columns not listed are passed through untouched.
 _TASK_VIEW_CASTS: dict[str, Callable[[Any], Any]] = {
     "execution_generation": int, "cancel_generation": int, "run_lease_generation": _optional(int),
-    "result_json": _optional(json.loads), "created_at": float, "updated_at": float, "started_at": _optional(float),
+    "result_json": _optional(_stored_result), "created_at": float, "updated_at": float, "started_at": _optional(float),
     "terminal_at": _optional(float), "indeterminate_at": _optional(float)}
 
 
@@ -265,10 +274,7 @@ def _task_from_row(row: Row, *, idempotent: bool = False) -> dict[str, Any]:
         raise TaskConflictError("stored task payload failed its integrity check")
     task: dict[str, Any] = {"identity": _task_identity_from_row(row), "payload": payload}
     for column in _TASK_COLUMN_ORDER[_TASK_COLUMN_ORDER.index("payload_digest"):]:
-        try:
-            task["result" if column == "result_json" else column] = _TASK_VIEW_CASTS.get(column, lambda v: v)(row[column])
-        except json.JSONDecodeError as exc:
-            raise TaskConflictError("stored task result is invalid") from exc
+        task["result" if column == "result_json" else column] = _TASK_VIEW_CASTS.get(column, lambda v: v)(row[column])
     task["idempotent"] = idempotent
     return task
 

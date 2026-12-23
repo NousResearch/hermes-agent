@@ -277,6 +277,14 @@ def _optional(cast: Any) -> Any:
     return lambda value: cast(value) if value is not None else None
 
 
+def _stored_result(value: Any) -> Any:
+    """The decoded stored task result; a value that is not JSON text refuses ``TaskConflictError``."""
+    try:
+        return json.loads(value)
+    except (TypeError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise TaskConflictError("stored task result is invalid") from exc
+
+
 # The view casts of the columns after ``payload_digest``; ``result_json`` is exposed as ``result``.
 _TASK_VIEW_COLUMNS = (
     "payload_digest", "status", "execution_generation", "cancel_generation", "run_gateway_id", "run_process_generation",
@@ -284,12 +292,12 @@ _TASK_VIEW_COLUMNS = (
     "started_at", "terminal_at", "indeterminate_at")
 _TASK_VIEW_CASTS: dict[str, Any] = {
     "execution_generation": int, "cancel_generation": int, "run_lease_generation": _optional(int),
-    "result_json": _optional(json.loads), "created_at": float, "updated_at": float, "started_at": _optional(float),
+    "result_json": _optional(_stored_result), "created_at": float, "updated_at": float, "started_at": _optional(float),
     "terminal_at": _optional(float), "indeterminate_at": _optional(float)}
 
 
 def task_view(row: Mapping[str, Any], *, idempotent: bool = False) -> dict[str, Any]:
-    """The stored payload re-normalized and checked against its stored JSON, digest and ``source_event_seq`` (``TaskConflictError`` otherwise), then the task view the driver verbs return and the member check reads."""
+    """The stored payload re-normalized and checked against its stored JSON, digest and ``source_event_seq`` (``TaskConflictError`` otherwise), then the task view the driver verbs return and the member check reads; a stored result that is not JSON text is ``TaskConflictError`` too."""
     try:
         payload, encoded, digest = normalize_task_payload(json.loads(row["payload_json"]))
     except (TypeError, json.JSONDecodeError, DriverValidationError) as exc:

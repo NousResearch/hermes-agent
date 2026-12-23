@@ -1265,7 +1265,7 @@ def test_payload_digest_is_verified_on_read(db):
         driver.get_task(db, identity, placement="profile")
 
 
-@pytest.mark.parametrize("result_json", ["{bad", "[1,"])
+@pytest.mark.parametrize("result_json", ["{bad", "[1,", b"\xff"])
 def test_corrupt_stored_result_is_refused_on_every_read(db, result_json):
     identity = _identity()
     _admit(db, identity, FakeClock())

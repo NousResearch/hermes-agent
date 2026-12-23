@@ -878,7 +878,8 @@ describe('backfillOlderTranscriptPage', () => {
       includeCompacted: true,
       limit: 20,
       offset: 0,
-      order: 'oldest'
+      order: 'oldest',
+      toolPreviewChars: 2048
     })
     // First call: the regular older page. Second call: the origin page.
     expect(applyOlderPage).toHaveBeenCalledTimes(2)

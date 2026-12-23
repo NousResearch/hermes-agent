@@ -15,6 +15,7 @@
  * drift on the next page.
  */
 
+import { TOOL_OUTPUT_PREVIEW_CHARS } from '@/api/sessions'
 import { isLiveStreamBubble, pageHoldsLiveRow } from '@/app/chat/transcript-live-copy'
 import {
   dropPageFoldsCutByTheBoundary,
@@ -838,7 +839,8 @@ export function backfillOlderTranscriptPage(request: BackfillRequest): Promise<b
           includeCompacted: true,
           limit: 20,
           offset: 0,
-          order: 'oldest'
+          order: 'oldest',
+          toolPreviewChars: TOOL_OUTPUT_PREVIEW_CHARS
         })
 
         if (request.isCurrent()) {

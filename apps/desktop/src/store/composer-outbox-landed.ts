@@ -43,7 +43,14 @@ export async function sendLanded(scope: string, submissionId: string, sentAt?: n
       const { messages, pagination } = await getSessionMessages(
         scope,
         undefined,
-        { includeCompacted: true, limit: PAGE, offset: page * PAGE, order: 'latest' },
+        {
+          includeCompacted: true,
+          inlineImages: false,
+          limit: PAGE,
+          offset: page * PAGE,
+          order: 'latest',
+          toolPreviewChars: 1
+        },
         { passive: true }
       )
 

@@ -507,7 +507,7 @@ async function latestReplyId({ connectionId, id, profile }: BotChatTip) {
   const page = await getSessionMessages(
     id,
     { connectionId, profile },
-    { limit: 1, order: 'latest', includeCompacted: true },
+    { includeCompacted: true, inlineImages: false, limit: 1, order: 'latest', toolPreviewChars: 1 },
     { passive: true }
   ).catch(() => null)
   if (!page || page.session_id !== id || (page.profile && page.profile !== profile) || !pageHonorsLatestOrder(page)) {

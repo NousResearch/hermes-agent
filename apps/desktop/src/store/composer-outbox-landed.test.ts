@@ -26,6 +26,12 @@ describe('batched prompt rows answer for every send they hold', () => {
 
   it('reports a lost-ack send landed when the stored row lists it as a batch member', async () => {
     await expect(sendLanded('stored-chat', 'send-1')).resolves.toBe(true)
+    expect(getSessionMessages).toHaveBeenCalledWith(
+      'stored-chat',
+      undefined,
+      expect.objectContaining({ inlineImages: false, toolPreviewChars: 1 }),
+      { passive: true }
+    )
     await expect(sendLanded('stored-chat', 'send-3')).resolves.toBe(true)
     await expect(sendLanded('stored-chat', 'send-9')).resolves.toBe(false)
   })

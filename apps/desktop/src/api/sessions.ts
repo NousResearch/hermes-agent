@@ -698,6 +698,7 @@ export function getSessionMessages(
     offset?: number
     order?: 'latest' | 'oldest'
     includeCompacted?: boolean
+    inlineImages?: boolean
     toolPreviewChars?: number
   } = {},
   options: { passive?: boolean } = {}
@@ -725,6 +726,10 @@ export function getSessionMessages(
 
   if (page.includeCompacted !== undefined) {
     query.set('include_compacted', String(page.includeCompacted))
+  }
+
+  if (page.inlineImages === false) {
+    query.set('inline_images', 'false')
   }
 
   if (page.toolPreviewChars !== undefined && page.toolPreviewChars > 0) {

@@ -27,6 +27,7 @@ const {
   clearLatestSessionMessagesPrefetch,
   deleteSession,
   getSession,
+  getSessionMessages,
   getLatestSessionMessages,
   renameSession,
   searchSessions,
@@ -512,5 +513,29 @@ describe('listAllProfileSessions multi-connection windowing', () => {
     expect(sidebar.cron.errors).toEqual([
       { connection_id: 'local', error: 'primary locked', profile: 'default' }
     ])
+  })
+
+  it('forwards inline_images=false and tool_preview_chars when requested', async () => {
+    vi.mocked(client.hermesApi).mockResolvedValueOnce({ messages: [], session_id: 's1' } as never)
+    await getSessionMessages('s1', undefined, {
+      includeCompacted: true,
+      inlineImages: false,
+      limit: 1,
+      order: 'latest',
+      toolPreviewChars: 1
+    })
+    expect(client.hermesApi).toHaveBeenCalledWith(
+      expect.objectContaining({
+        path: '/api/sessions/s1/messages?limit=1&order=latest&include_compacted=true&inline_images=false&tool_preview_chars=1'
+      })
+    )
+
+    vi.mocked(client.hermesApi).mockResolvedValueOnce({ messages: [], session_id: 's1' } as never)
+    await getSessionMessages('s1', undefined, { limit: 1 })
+    expect(client.hermesApi).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        path: '/api/sessions/s1/messages?limit=1'
+      })
+    )
   })
 })

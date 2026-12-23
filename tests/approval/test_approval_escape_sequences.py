@@ -11,6 +11,8 @@ from approval.gate import detect_dangerous_command, detect_hardline_command
     "echo \x1b]; rm -rf / #\x07",
     "echo \x1bP; nice reboot #\x1b\\",
     "echo \x9d; rm -rf / #\x9c",
+    "echo \x1b]; echo \\\x1b\nreboot #\x07",  # the escaped byte is no line continuation
+    "echo \x1b]; echo a \x1b# b; reboot #\x07",  # nor does the `#` after it start a comment
 ])
 def test_command_between_escape_introducer_and_terminator_is_scanned(command):
     assert detect_hardline_command(command)[0] is True

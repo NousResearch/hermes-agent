@@ -159,15 +159,17 @@ class PluginHost:
         context = contextvars.Context()
 
         def bind() -> None:
-            from hermes_cli.plugin_sdk.backends import no_caller
+            from hermes_cli.plugin_sdk.backends import host_start_secrets, no_caller
             from hermes_constants import set_hermes_home_override
             no_caller.set(True)
             set_hermes_home_override(self._home)
             from agent.secret_scope import is_multiplex_active, set_secret_scope
             from tui_gateway.launch_profile_policy import owner_secret_scope
             if is_multiplex_active():  # the launch profile keeps its env-only keys; any other has its files only
+                secrets = owner_secret_scope(self._home)
                 # health: allow HX016 -- a bound Scope would keep this name after a linked profile is renamed
-                set_secret_scope(owner_secret_scope(self._home), profile_home=str(self._home))
+                set_secret_scope(secrets, profile_home=str(self._home))
+                host_start_secrets.set(secrets)
 
         context.run(bind)
         return context

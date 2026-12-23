@@ -1,6 +1,7 @@
 """A plugin's secrets, media, language and platform settings come from the profile that owns the plugin, whichever
 thread or turn asks."""
 
+import asyncio
 import json
 import os
 import threading
@@ -9,14 +10,23 @@ from pathlib import Path
 import pytest
 
 import hermes_yaml as yaml
+from agent.secret_sources import registry as secret_sources
+from agent.secret_sources.base import FetchResult, SecretSource
+from agent.subagents.routes import delegated_profile_scope
 from agent.runtime_scope import bind_state, scope_for_profile
-from agent.secret_scope import current_secret_scope, reset_secret_scope, set_multiplex_active, set_secret_scope
-from hermes_cli import plugins
+from agent.secret_scope import (
+    current_secret_scope, get_secret, reset_secret_scope, set_multiplex_active, set_secret_scope)
+from gateway.config_env import saved_platform_config, saved_platform_settings
+from gateway.platform_adapter import platform_settings
+from hermes_cli import env_loader, plugins
 from hermes_cli.config import reload_env
+from hermes_cli.plugin_media import PluginMedia
 from hermes_cli.plugins_manifest import PluginManifest
 from tests.hermes_cli.plugin_host_support import _home_with_plugins
 from tests.tools.test_vision_native_fast_path import _TINY_PNG
+from terminal_backends.terminal_scope import terminal_env
 from tools.registry import registry
+from tui_gateway import launch_profile_policy
 
 KEY = "KIT_KEY"
 
@@ -139,6 +149,112 @@ def test_media_runs_as_the_owning_profile_on_a_plugins_own_thread(homes, multipl
             media.max_inbound_bytes()
 
 
+def _exported(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Values only the launch profile has: they are in the process environment and in no file."""
+    monkeypatch.setenv(KEY, "launch-only")
+    monkeypatch.setenv("HERMES_LANGUAGE", "tr")
+
+
+@pytest.mark.parametrize("own_key", ["second-key", None])
+def test_another_profiles_thread_reads_its_own_values_when_the_process_does_not_multiplex(
+        homes, monkeypatch, own_key) -> None:
+    launch, second = homes
+    _exported(monkeypatch)
+    (launch / ".env").write_text("")
+    (second / ".env").write_text(f"{KEY}={own_key}\n" if own_key else "")
+    monkeypatch.setattr("gateway.platforms.base.get_inbound_media_max_bytes",
+                        lambda: 1 if get_secret(KEY) == own_key else 0)
+    theirs, own = _context(second), _context(launch)
+    assert _on_a_thread(lambda: theirs.policy.declared_secret(KEY)) == own_key
+    assert _on_a_thread(lambda: theirs.policy.host_setting("display.language")) == "second-config"
+    assert _on_a_thread(theirs.media.max_inbound_bytes) == 1
+    assert _on_a_thread(lambda: own.policy.declared_secret(KEY)) == "launch-only"
+    assert _on_a_thread(lambda: own.policy.host_setting("display.language")) == "tr"
+    _on_a_thread(lambda: theirs.policy.set_declared_secret(KEY, "new"))
+    assert _on_a_thread(lambda: theirs.policy.declared_secret(KEY)) == "new"
+    _on_a_thread(lambda: theirs.policy.delete_declared_secret(KEY))
+    assert _on_a_thread(lambda: theirs.policy.declared_secret(KEY)) is None
+    assert os.environ[KEY] == "launch-only" and (launch / ".env").read_text() == ""
+
+
+def test_a_thread_started_in_a_delegated_profiles_turn_reads_that_profile(homes, monkeypatch) -> None:
+    """Only the delegated turn is multiplexed, and a plain thread does not inherit that."""
+    _, second = homes
+    _exported(monkeypatch)
+    policy = _context(second).policy
+    with delegated_profile_scope(second):
+        assert _on_a_thread(lambda: policy.declared_secret(KEY)) == "second-key"
+        assert _on_a_thread(lambda: policy.host_setting("display.language")) == "second-env"
+
+
+@pytest.mark.parametrize("multiplexed", [False, True])
+def test_media_on_a_plugins_own_thread_keeps_to_the_owners_sandbox(homes, monkeypatch, tmp_path, multiplexed) -> None:
+    launch, second = homes
+    monkeypatch.setattr(PluginMedia, "accepts_images", lambda self: True)
+    outside = tmp_path / "outside.png"
+    outside.write_bytes(_TINY_PNG)
+
+    def read(home: Path) -> str:
+        media = _context(home).media
+        return _on_a_thread(lambda: asyncio.run(media.native_image(str(outside), "What is it?"))).data_url
+
+    set_multiplex_active(multiplexed)
+    try:
+        monkeypatch.setenv("TERMINAL_ENV", "local")
+        (second / "config.yaml").write_text(yaml.safe_dump({"terminal": {"backend": "docker"}}))
+        assert read(launch).startswith("data:image/png")
+        with pytest.raises(ValueError):
+            read(second)
+    finally:
+        set_multiplex_active(False)
+
+
+@pytest.mark.parametrize("multiplexed", [False, True])
+def test_the_launch_profiles_thread_keeps_a_sandbox_set_only_in_the_environment(
+        homes, monkeypatch, tmp_path, multiplexed) -> None:
+    launch, second = homes
+    monkeypatch.setattr(launch_profile_policy, "_snapshot", None)  # the launch environment, frozen on first use
+    monkeypatch.setenv("TERMINAL_ENV", "docker")
+    seen = []
+    monkeypatch.setattr("gateway.platforms.base.get_inbound_media_max_bytes",
+                        lambda: seen.append(terminal_env("TERMINAL_ENV", "local")) or 0)
+    set_multiplex_active(multiplexed)
+    try:
+        for home in (launch, second):
+            _on_a_thread(_context(home).media.max_inbound_bytes)
+    finally:
+        set_multiplex_active(False)
+    assert seen == ["docker", "local"]
+
+
+class _Vault(SecretSource):
+    """A secret source whose plugin asks for its own token while Hermes waits for the fetch."""
+
+    name = "kitvault"
+    label = "Kit Vault"
+
+    def __init__(self, policy) -> None:
+        self.policy, self.token = policy, None
+
+    def fetch(self, cfg: dict, home_path: Path) -> FetchResult:
+        self.token = self.policy.declared_secret(KEY)
+        return FetchResult(secrets={"FROM_VAULT": "v"})
+
+
+def test_a_secret_source_can_read_its_token_during_the_fetch(homes, multiplex) -> None:
+    _, second = homes
+    (second / "config.yaml").write_text(yaml.safe_dump(
+        {"secrets": {"kitvault": {"enabled": True, "timeout_seconds": 5, "env": {"FROM_VAULT": "ref"}}}}))
+    vault = _Vault(_context(second).policy)
+    secret_sources.register_source(vault)
+    try:
+        assert env_loader.hydrate_profile_secret_sources(second) == {"FROM_VAULT": "v"}
+        assert vault.token == "second-key"
+    finally:
+        env_loader.reset_secret_source_cache(second)
+        secret_sources._reset_registry_for_tests()
+
+
 _THREADED = """
 import json, os, threading
 
@@ -163,19 +279,32 @@ def register(ctx):
 @pytest.mark.platforms("posix")  # the host is a real child process
 @pytest.mark.parametrize("mode", ["in_process", "host"])
 def test_a_loaded_plugins_thread_reads_its_own_profile_in_both_loaders(tmp_path, monkeypatch, multiplex, mode) -> None:
+    """As it is now: a key or language changed or removed while the plugin runs reaches its threads too."""
     home = _home_with_plugins(tmp_path, monkeypatch, {"kit": _THREADED}, isolation=mode)
     (home / "plugins/kit/plugin.yaml").write_text(f"name: kit\nversion: '1.0'\noptional_env: [{KEY}]\n")
     (home / ".env").write_text(f"{KEY}=own\nHERMES_LANGUAGE=tr\n")
     with (home / "config.yaml").open("a") as file:
-        file.write("gateway: {max_inbound_media_bytes: 77}\ndisplay: {language: pl}\n")
+        file.write("terminal: {backend: docker}\ndisplay: {language: pl}\n")
+    monkeypatch.setenv("TERMINAL_ENV", "local")
+    monkeypatch.setattr("gateway.platforms.base.get_inbound_media_max_bytes",
+                        lambda: 77 if terminal_env("TERMINAL_ENV") == "docker" else 1)
     manager = plugins.get_plugin_manager()
-    try:
-        manager.discover_and_load(force=True)
-        assert not manager.failed_loads()
+
+    def ask() -> list:
         with bind_state(scope_for_profile(home), terminal=False):
             pid, found = json.loads(registry.dispatch("kit_ask", {}, scope=manager.scope_key))
         assert (pid != os.getpid()) == (mode == "host")
-        assert found == ["own", 77, "tr"]
+        return found
+
+    try:
+        manager.discover_and_load(force=True)
+        assert not manager.failed_loads()
+        answers = [ask()]
+        for env in (f"{KEY}=rotated\nHERMES_LANGUAGE=fr\n", ""):
+            (home / ".env").write_text(env)
+            answers.append(ask())
+        assert [(key, language) for key, _, language in answers] == [("own", "tr"), ("rotated", "fr"), (None, "pl")]
+        assert [sandboxed for _, sandboxed, _ in answers] == [77] * 3
     finally:
         manager.unload()
         if mode == "host":
@@ -308,6 +437,15 @@ def test_an_unloaded_plugin_reads_only_the_platform_its_manifest_names(homes) ->
     for manifest, name in refused:
         with pytest.raises(ValueError, match="has not registered"):
             _settings(launch, manifest, name)
+
+
+def test_saved_settings_match_the_gateways_reading_of_the_same_block(homes) -> None:
+    launch, _ = homes
+    chat = {"chat_id": 5, "thread_id": 7, "name": "Lobby"}
+    for home_channel in (chat, {"chat_id": 5}, {"chat_id": ""}, "lobby", None):
+        (launch / "config.yaml").write_text(yaml.safe_dump({"platforms": {
+            "telegram": {"enabled": True, "token": "t", "room": "r", "home_channel": home_channel}}}))
+        assert saved_platform_settings(launch, "telegram") == platform_settings(saved_platform_config(launch, "telegram"))
 
 
 def test_a_loaded_plugin_that_registered_no_platform_still_has_none(tmp_path, monkeypatch) -> None:

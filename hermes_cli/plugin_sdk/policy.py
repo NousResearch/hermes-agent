@@ -3,13 +3,12 @@
 import os
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager
-from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, TypeVar, get_args
 from urllib.parse import unquote, urlsplit
 
 from .adapters import _public_url, _rebuilt
-from .backends import reserved_names
+from .backends import host_start_secrets, reserved_names
 
 if TYPE_CHECKING:
     from gateway.platform_adapter import PlatformSettings
@@ -52,23 +51,28 @@ def _terminal_prefix(plugin_id: str) -> str:
 
 @contextmanager
 def owner_profile_scope(home: Path) -> Iterator[None]:
-    """Bind the profile at *home*, with its own secrets wherever another profile's, or none, would answer:
-    another profile's turn is running, or a multiplexed gateway called from a thread that carries no turn."""
-    from agent.runtime_scope import bind_state, scope_for_profile
+    """Bind the profile at *home*, whichever thread or turn calls. The profile's own turn keeps the secrets and
+    terminal policy it runs under, and the launch profile of a process that serves one profile keeps the process
+    environment. Everyone else gets the owner's as they are now: another profile's turn, a thread that carries
+    no turn, and a hosted plugin's own thread, whose context has only the secrets its host started with."""
+    from agent.runtime_scope import bind_profile_scope
     from agent.secret_scope import current_secret_scope, current_secret_scope_home, is_multiplex_active
     from hermes_cli.plugins_loader import _plugin_home_scope
+    from hermes_cli.profile_env import is_process_home
     from hermes_constants import get_routing_process_hermes_home, hermes_home_key
 
-    if current_secret_scope() is None:
-        own = not is_multiplex_active()
+    secrets = current_secret_scope()
+    if secrets is None:
+        own = not is_multiplex_active() and is_process_home(home)
     else:  # a scope without a home is the process's own profile's
         bound = current_secret_scope_home() or get_routing_process_hermes_home()
-        own = hermes_home_key(bound) == hermes_home_key(home)
+        own = secrets is not host_start_secrets.get() and hermes_home_key(bound) == hermes_home_key(home)
     if own:
         with _plugin_home_scope(home):
             yield
     else:
-        with bind_state(scope_for_profile(home), hydrate_secrets=False, terminal=False):
+        # No vault fetch: a secret source's plugin can ask for its token while the fetch waits for it.
+        with bind_profile_scope(home, hydrate_secrets=False, defer_terminal=True):
             yield
 
 
@@ -86,22 +90,6 @@ def _named_platforms(manifest: "PluginManifest") -> set[str]:
     except ValueError:  # unreadable, so it names nothing more
         listed = None
     return names.union(name for name in listed if isinstance(name, str)) if isinstance(listed, list) else names
-
-
-def _saved_platform_settings(home: Path, name: str) -> "PlatformSettings":
-    """`platforms.<name>` as saved. The home chat is read apart: `Platform` refuses a name nothing registered."""
-    from gateway.config import PlatformConfig
-    from gateway.config_loader import platform_blocks
-    from gateway.platform_adapter import HomeChat, platform_settings
-
-    block = dict(platform_blocks(home, also=frozenset({name})).get(name) or {})
-    chat = block.pop("home_channel", None)
-    settings = platform_settings(PlatformConfig.from_dict(block))
-    if not isinstance(chat, dict) or not chat.get("chat_id"):
-        return settings
-    thread = chat.get("thread_id")
-    return replace(settings, home_channel=HomeChat(
-        str(chat["chat_id"]), chat.get("name", "Home"), str(thread) if thread else None))
 
 
 def _may_hold_proxy_login(url: str) -> bool:
@@ -458,11 +446,11 @@ class HostPolicy:
         """The settings of platform *name*, only for the plugin whose registration of it is current, or for its
         dashboard route while the plugin is not loaded here. Then they are the saved ones: the plugin's code is
         what reads its environment values."""
-        from gateway.config_env import own_platform_config
+        from gateway.config_env import own_platform_config, saved_platform_settings
         from gateway.platform_adapter import platform_settings
 
         entry, home = self._own_platform(name), self._home()
-        return self._in_owner_profile(lambda: _saved_platform_settings(home, name) if entry is None
+        return self._in_owner_profile(lambda: saved_platform_settings(home, name) if entry is None
                                       else platform_settings(own_platform_config(home, entry)))
 
     def skills(self) -> list[dict[str, object]]:

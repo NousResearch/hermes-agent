@@ -1,5 +1,7 @@
 """The conversation store's delete functions on a backend store's StoreHolder: single and bulk delete orphan children instead of cascading, the empty-session sweep touches only ended, non-archived empty rows, and the removed ids' transcript files go with them through ``session_retention.after_sessions_removed``."""
 
+import json
+
 import pytest
 
 from persistence.sqlite.conversation._store.messages import append_message
@@ -182,8 +184,49 @@ class TestDeleteEmptySessions:
         assert not transcript.exists()
 
 
-@pytest.mark.parametrize("payload_json", ["{}", "{bad"])
-def test_delete_with_terminal_admission(db, media_root, payload_json):
+@pytest.mark.parametrize(
+    "payload_json, expected_paths",
+    [
+        ("{}", []),
+        ("{bad", []),
+        ("null", []),
+        ("[]", []),
+        ('"str"', []),
+        ("123", []),
+        ('{"attachments_v1": null}', []),
+        ('{"native_text_v1": null}', []),
+        ('{"api_turn_v1": null}', []),
+        ('{"api_turn_v1": {"media": null}}', []),
+        ('{"attachments_v1": {"media": [null]}}', []),
+        ('{"attachments_v1": {"media": [{}]}}', []),
+        ('{"native_text_v1": {"media": [{"path": null}]}}', []),
+        ('{"api_turn_v1": {"media": [{"path": 3}]}}', []),
+        ('{"attachments_v1": {"media": [{"path": "/media/no-digest.png"}]}}', []),
+        ('{"attachments_v1": {"media": [{"path": "/media/bad-digest.png", "sha256": null}]}}', []),
+        (
+            json.dumps({"api_turn_v1": {"media": [
+                {"path": "/media/api.png", "sha256": "b" * 64},
+            ]}}),
+            ["/media/api.png"],
+        ),
+        (
+            json.dumps({"api_turn_v1": {"media": [
+                None,
+                {"path": "/media/api.png", "sha256": "b" * 64},
+                {"path": "/media/no-digest.png"},
+            ]}}),
+            ["/media/api.png"],
+        ),
+        (
+            json.dumps({
+                "attachments_v1": None,
+                "native_text_v1": {"media": [{"path": "/media/one.png", "sha256": "a" * 64}]},
+            }),
+            ["/media/one.png"],
+        ),
+    ],
+)
+def test_delete_with_terminal_admission(db, store, media_root, payload_json, expected_paths):
     create_session(db, session_id="s1", source="cli")
 
     db._execute_write(lambda conn: conn.execute(
@@ -201,3 +244,4 @@ def test_delete_with_terminal_admission(db, media_root, payload_json):
         "SELECT COUNT(*) FROM session_admissions WHERE target_session_id=?",
         ("s1",),
     )[0] == 0
+    assert [value["path"] for _, value in store.admissions.retired_candidates("media")] == expected_paths

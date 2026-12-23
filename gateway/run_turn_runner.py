@@ -33,6 +33,7 @@ from gateway.run_resume_evidence import ResumeEvidence, resume_evidence_history
 from gateway.turn_context import TurnAbandoned, TurnContext, turn_abandoned
 from hermes_cli.config import cfg_get
 from hermes_cli.plugins_dispatch import stream_held
+from session_rules.display_kinds import PRODUCER_NOTICE_DISPLAY_KINDS
 from session_rules.recovery import trailing_tool_run_has_receipt
 from terminal_backends.terminal_scope import bind_terminal_task
 from utils import is_truthy_value
@@ -1166,6 +1167,16 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
             clean_text = persist_override if persist_override is not None else ctx.message
             persist_override = clean_text
             ctx.message = api_text
+        # A mixed batch or delegation may have been covered via other tools. Only the
+        # model can tell; an empty machinery reply takes the quiet exit without retries.
+        if (ctx.persist_user_display_kind in PRODUCER_NOTICE_DISPLAY_KINDS and ctx.source.platform == Platform.LOCAL
+                and ctx.message and agent_history and agent_history[-1].get('role') == 'assistant'):
+            persist_override = persist_override if persist_override is not None else ctx.message
+            ctx.message += (
+                "\n\n[Check these results against your last answer. Continue any outstanding work and report "
+                "new findings, failures or corrections. If you already verified and reported every result "
+                "and nothing needs action, return an empty response without tools or a recap.]"
+            )
         self._prepend_pending_note("_pending_model_notes")
         # Auto-continue: history ending with a tool result means the previous turn was cut off
         # (restart, crash, SIGTERM). Session-level resume_pending (drain-timeout shutdown) uses

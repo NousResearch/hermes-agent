@@ -31,6 +31,17 @@ def _make_runner(ctx):
 
 class TestTurnRunner:
 
+    def test_only_completion_turns_get_api_only_dedup_guidance(self):
+        source = SessionSource(platform=Platform.LOCAL, chat_id='desk')
+        for kind in ('process_complete', 'async_delegation_complete', None):
+            ctx = TurnContext(source=source, history=[], message='checks passed', persist_user_display_kind=kind)
+            stored, _ = _make_runner(ctx)._prepare_turn_message([{'role': 'assistant', 'content': 'Already verified.'}])
+            if kind:
+                assert stored == 'checks passed'
+                assert ctx.message and ctx.message.startswith(stored) and 'empty response' in ctx.message
+            else:
+                assert ctx.message == 'checks passed'
+
     def test_send_progress_messages_no_adapter_returns(self):
         ctx = TurnContext(progress_queue=queue_mod.Queue())
         runner = _make_runner(ctx)  # stub adapter resolver returns None

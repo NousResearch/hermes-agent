@@ -808,6 +808,8 @@ export async function extendRefreshPageToOverlap(
   let shared = sharesPrevious(refreshedTail)
   // The shortest read that overlaps the window; kept when no older page holds the send either.
   let overlap = shared && !cutsReplyItReplaces(refreshedTail, previous) ? refreshedTail : undefined
+  // The shortest read that holds the send, for a window no page overlaps (a new segment renumbers every row).
+  let sendOnly: ChatMessage[] | undefined
 
   if (overlap && holdsSend(refreshedTail)) {
     return overlap
@@ -831,7 +833,11 @@ export async function extendRefreshPageToOverlap(
     }
 
     extended = [...older, ...extended]
-    shared ||= sharesPrevious(older) || (send !== undefined && holdsSend(older))
+    shared ||= sharesPrevious(older)
+
+    if (send !== undefined && holdsSend(older)) {
+      sendOnly ??= extended
+    }
 
     if (shared && !cutsReplyItReplaces(extended, previous)) {
       overlap ??= extended
@@ -846,7 +852,7 @@ export async function extendRefreshPageToOverlap(
     }
   }
 
-  return overlap ?? (shared ? extended : refreshedTail)
+  return overlap ?? (shared ? extended : (sendOnly ?? refreshedTail))
 }
 
 export interface BackfillRequest {

@@ -468,6 +468,15 @@ def _recover_format_errors(
     ):
         return True
 
+    # An endpoint or account without the progress-updates beta: ask for the reasoning summary, as before.
+    if agent.api_mode == "anthropic_messages":
+        from agent.anthropic_adapter import rejects_progress_updates
+        if rejects_progress_updates(api_error) and agent._wants_progress_updates():
+            agent._progress_updates_rejected = True
+            logger.warning("%sClaude progress updates were refused; asking for the reasoning summary on this route.",
+                           agent.log_prefix)
+            return True
+
     # A live config reload must not erase a rejection or turn it into a profile opt-out.
     if (
         agent.api_mode == "codex_responses"

@@ -605,6 +605,7 @@ def wire_api_observers(agent, owner, want_interim):
         if progress is not None:
             return progress(event_type, *args, **kwargs)
     agent.reasoning_callback = lambda text: publish('reasoning_callback', text)
+    agent.reasoning_shown = None  # this request's reader takes the deltas, whatever the source's display says
     agent.status_callback = status_callback
     agent.tool_progress_callback = tool_progress_callback
     if want_interim:

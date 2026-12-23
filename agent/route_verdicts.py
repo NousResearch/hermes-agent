@@ -19,7 +19,7 @@ from agent.turn_retry_state import RouteAttemptTally
 
 ROUTE_REJECTION_FIELDS = (
     "_reasoning_disable_rejected", "_reasoning_floor_required", "_reasoning_effort_rejected",
-    "_stream_options_unsupported", "_native_compaction_rejected",
+    "_stream_options_unsupported", "_native_compaction_rejected", "_progress_updates_rejected",
 )
 # Level tuples a route's rejection listed as accepted (#164122); reset to ``()``, not ``False``.
 ROUTE_LEARNED_LEVEL_FIELDS = ("_reasoning_effort_levels",)

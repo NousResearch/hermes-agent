@@ -21,6 +21,7 @@ logger = logging.getLogger(__name__)
 
 # Attributes ``wire`` may overwrite on the cached agent for one local-viewer turn.
 _TURN_ATTRS = ("tool_gen_callback", "_print_fn", "thinking_callback", "reaction_callback", "reasoning_callback",
+               "reasoning_shown",
                *local_desktop_ui.CALLBACK_ATTRS)
 # Private key in ``wire``'s return value: the desktop window bridge registration ``restore`` releases.
 _DESKTOP_UI_TOKEN = "__desktop_ui_token__"
@@ -47,6 +48,7 @@ def wire(turn, agent) -> dict:
     if owner is not None:
         from gateway.session_usage import seed_compression_count
         seed_compression_count(owner[0].sessions.get(owner[1]), agent)
+    agent.reasoning_shown = lambda: show_reasoning(turn)
     if show_reasoning(turn) or _config_default_launch():
         # A reasoning sink makes the agent ask the provider for reasoning; each delta re-checks the
         # session's display so /reasoning show|hide applies mid-turn.

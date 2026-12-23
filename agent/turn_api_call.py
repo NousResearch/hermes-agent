@@ -97,6 +97,8 @@ def perform_api_call(
     _use_streaming = _should_stream(agent)
 
     def _perform_api_call(next_api_kwargs):
+        from agent.stream_delivery import thinking_is_progress
+        agent._thinking_is_progress = thinking_is_progress(agent, next_api_kwargs)
         if agent.api_mode == "codex_responses":
             from agent.codex_responses_adapter import drops_replay_item_ids
 
@@ -146,6 +148,8 @@ def perform_api_call(
             provider=agent.provider, base_url=agent.base_url, api_mode=agent.api_mode,
             api_call_count=api_call_count, middleware_trace=list(_llm_middleware_trace),
         )
+        if agent._thinking_is_progress and response is not None:
+            response._thinking_is_progress = True  # ``normalize_response`` sees only the reply
     finally:
         with _bracket:
             if _model_request_active is not None:

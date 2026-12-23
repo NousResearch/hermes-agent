@@ -174,6 +174,11 @@ def _mode_config_option(session: dict[str, Any]) -> dict[str, Any] | None:
                  and "mode" in (option.get("category"), option.get("id"))), None)
 
 
+def _thought_level_config_option(session: dict[str, Any]) -> dict[str, Any] | None:
+    return next((option for option in (session.get("configOptions") or []) if isinstance(option, dict)
+                 and "thought_level" in (str(option.get("id") or ""), str(option.get("category") or ""))), None)
+
+
 def _session_model_ids(session: dict[str, Any], disabled: Callable[[dict[str, Any]], bool] = _never_disabled) -> list[str]:
     """Account-authorized model ids advertised by ``session/new`` in ACP v1 or its legacy extension."""
     if option := _model_config_option(session):
@@ -240,6 +245,23 @@ def _session_mode_request(session: dict[str, Any], requested_mode: str) -> tuple
         return "session/set_config_option", {
             "sessionId": session_id, "configId": str(option.get("id") or "mode"), "value": requested_mode}
     return "session/set_mode", {"sessionId": session_id, "modeId": requested_mode}
+
+
+def _session_thought_level_request(session: dict[str, Any], requested_level: str) -> tuple[str, dict[str, str]] | None:
+    """ACP request selecting ``requested_level`` through the advertised ``thought_level`` config option.
+
+    An unadvertised level, an absent option, or the current level returns None instead of being sent."""
+    session_id = str(session.get("sessionId") or "").strip()
+    requested_level = str(requested_level or "").strip()
+    option = _thought_level_config_option(session)
+    if not session_id or not requested_level or option is None:
+        return None
+    if requested_level not in _enabled_id_list(option.get("options"), "value"):
+        return None
+    if requested_level == str(option.get("currentValue") or "").strip():
+        return None
+    return "session/set_config_option", {
+        "sessionId": session_id, "configId": str(option.get("id") or "thought_level"), "value": requested_level}
 
 
 _INTERNAL_NOTICE_PREFIXES = (
@@ -651,6 +673,8 @@ class ACPClient:
     args_env_var: str = ""
     #: Env var naming the ACP session mode id to select (empty = keep the agent default).
     mode_env_var: str = ""
+    #: Env var naming the ACP ``thought_level`` config value to select (empty = keep the agent default).
+    thought_level_env_var: str = ""
     #: Env var opting into answering native permission requests: only ``allow-once`` selects the
     #: request's offered ``allow_once`` option; anything else (including unset) cancels.
     permission_env_var: str = ""
@@ -686,6 +710,15 @@ class ACPClient:
         ``mode_env_var`` when that class attribute is set.
         """
         return os.getenv(self.mode_env_var, "").strip() if self.mode_env_var else None
+
+    def thought_level(self) -> str | None:
+        """ACP ``thought_level`` value to select after ``session/new``, or None to keep the default.
+
+        The value must be one the session advertises in its ``thought_level`` config option; an
+        unavailable level is logged and ignored. Applied after model and mode selection.
+        Defaults to the value of ``thought_level_env_var`` when that class attribute is set.
+        """
+        return os.getenv(self.thought_level_env_var, "").strip() if self.thought_level_env_var else None
 
     def permission_response(self, params: dict[str, Any]) -> dict[str, Any] | None:
         """ACP permission outcome for an agent's ``session/request_permission``, or None to cancel.
@@ -930,6 +963,7 @@ class ACPClient:
             session_id = str(session.get("sessionId") or "").strip()
             self._apply_model_selection(session, request, model)
             self._apply_session_mode(session, request)
+            self._apply_thought_level(session, request)
             text_parts = _StreamingSink(events, "text")
             reasoning_parts = _StreamingSink(events, "reasoning")
             prompt = {"sessionId": session_id, "prompt": [{"type": "text", "text": prompt_text}]}
@@ -1000,6 +1034,7 @@ class ACPClient:
             session_id = str(session.get("sessionId") or "").strip()
             self._apply_model_selection(session, request, model)
             self._apply_session_mode(session, request)
+            self._apply_thought_level(session, request)
             text_parts: list[str] = []
             reasoning_parts: list[str] = []
             prompt = {"sessionId": session_id, "prompt": [{"type": "text", "text": prompt_text}]}
@@ -1024,6 +1059,25 @@ class ACPClient:
             request(*selection)
         except (RuntimeError, TimeoutError, OSError, TypeError, AttributeError) as exc:
             logger.warning("%s session mode selection failed; keeping the session default: %s", self.label, exc)
+
+    def _apply_thought_level(self, session: dict[str, Any], request: Callable[..., Any]) -> None:
+        """Select :meth:`thought_level` through the advertised ``thought_level`` option; failures keep the default."""
+        try:
+            requested = str(self.thought_level() or "").strip()
+            if not requested:
+                return
+            option = _thought_level_config_option(session)
+            if option is None:
+                logger.warning("%s offers no thought_level option; level %r is not applied.", self.label, requested)
+                return
+            selection = _session_thought_level_request(session, requested)
+            if selection is None:
+                if requested != str(option.get("currentValue") or "").strip():
+                    logger.warning("%s does not offer thought level %r; keeping the session default.", self.label, requested)
+                return
+            request(*selection)
+        except (RuntimeError, TimeoutError, OSError, TypeError, AttributeError) as exc:
+            logger.warning("%s thought level selection failed; keeping the session default: %s", self.label, exc)
 
     def _handle_server_message(
         self, msg: dict[str, Any], *, process: subprocess.Popen[str], cwd: str, text_parts: list[str] | None, reasoning_parts: list[str] | None,

@@ -195,12 +195,15 @@ import sys
 
 log_path, kind = sys.argv[1], sys.argv[2]
 modes = ["default", "accept-edits", "auto", "plan"]
-state = {"mode": "default", "model": "model-a"}
+state = {"mode": "default", "model": "model-a", "thought": "high"}
 
 
 def options():
     advertised = [{"id": "model", "category": "model", "type": "select", "currentValue": state["model"],
                    "options": [{"value": "model-a"}, {"value": "model-b"}]}]
+    if kind != "no-thought":
+        advertised.append({"id": "thought_level", "category": "thought_level", "type": "select",
+                           "currentValue": state["thought"], "options": [{"value": v} for v in ("low", "medium", "high", "xhigh")]})
     if kind != "legacy":
         advertised.append({"id": "mode", "category": "mode", "type": "select",
                            "currentValue": state["mode"], "options": [{"value": v} for v in modes]})
@@ -226,6 +229,9 @@ for line in sys.stdin:
         reply["result"] = {"configOptions": options()}
     elif method == "session/set_config_option" and kind != "reject-mode" and params.get("configId") == "mode" and params.get("value") in modes:
         state["mode"] = params["value"]
+        reply["result"] = {"configOptions": options()}
+    elif method == "session/set_config_option" and params.get("configId") == "thought_level" and params.get("value") in ("low", "medium", "high", "xhigh"):
+        state["thought"] = params["value"]
         reply["result"] = {"configOptions": options()}
     elif method == "session/set_config_option":
         reply["error"] = {"code": -32602, "message": "invalid value"}
@@ -298,4 +304,51 @@ def test_rejected_session_mode_keeps_default_and_turn_runs(tmp_path):
     reply, calls = _mode_turn(tmp_path, "reject-mode", selected_mode="plan")
     assert ("mode", "plan") in [(params["configId"], params["value"]) for method, params in calls
                                if method == "session/set_config_option"]
+    assert reply == "mode default"
+
+
+# ── thought_level through the advertised config option ───────────────────────────────────
+
+
+class _ThoughtLevelClient(ACPClient):
+    thought_level_env_var = "HERMES_TEST_THOUGHT_LEVEL"
+
+
+def _config_calls(calls):
+    return [(params["configId"], params["value"]) for method, params in calls
+            if method == "session/set_config_option"]
+
+
+def test_thought_level_is_applied_via_config_option_after_model_selection(tmp_path, monkeypatch):
+    monkeypatch.setenv("HERMES_TEST_THOUGHT_LEVEL", "xhigh")
+    reply, calls = _mode_turn(tmp_path, "config", client_cls=_ThoughtLevelClient, model="model-b")
+    assert _config_calls(calls) == [("model", "model-b"), ("thought_level", "xhigh")]
+    assert reply == "mode default"
+
+
+def test_current_thought_level_is_not_resent(tmp_path, monkeypatch):
+    monkeypatch.setenv("HERMES_TEST_THOUGHT_LEVEL", "high")
+    reply, calls = _mode_turn(tmp_path, "config", client_cls=_ThoughtLevelClient)
+    assert _config_calls(calls) == []
+    assert reply == "mode default"
+
+
+def test_unavailable_thought_level_is_ignored_and_turn_runs(tmp_path, monkeypatch):
+    monkeypatch.setenv("HERMES_TEST_THOUGHT_LEVEL", "ultra")
+    reply, calls = _mode_turn(tmp_path, "config", client_cls=_ThoughtLevelClient)
+    assert _config_calls(calls) == []
+    assert reply == "mode default"
+
+
+def test_thought_level_not_advertised_is_not_sent(tmp_path, monkeypatch):
+    monkeypatch.setenv("HERMES_TEST_THOUGHT_LEVEL", "low")
+    reply, calls = _mode_turn(tmp_path, "no-thought", client_cls=_ThoughtLevelClient)
+    assert _config_calls(calls) == []
+    assert reply == "mode default"
+
+
+def test_default_thought_level_hook_keeps_default(tmp_path, monkeypatch):
+    monkeypatch.setenv("HERMES_TEST_THOUGHT_LEVEL", "xhigh")
+    reply, calls = _mode_turn(tmp_path, "config", client_cls=ACPClient)
+    assert _config_calls(calls) == []
     assert reply == "mode default"

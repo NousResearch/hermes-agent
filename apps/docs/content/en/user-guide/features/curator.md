@@ -191,7 +191,7 @@ skills:
 
 ## Archive TTL purge
 
-Archived skills are kept forever by default. If you want `~/.hermes/skills/.archive/` bounded, set a TTL and purge explicitly — purging never runs automatically, and every purged skill is captured into the ledger (with blobs) first, so even a purge leaves an auditable, recoverable trail:
+Archived skills are kept forever by default. If you want `~/.hermes/skills/.archive/` bounded, set a TTL and purge explicitly — purging never runs automatically, and every purged skill is captured into the ledger (with blobs) first. If that undo entry cannot be saved or kept, the archive stays in place and the command exits nonzero. `hermes curator rollback <entry-id>` puts back the files the archive held. With `skills.ledger: false`, purge deletes without undo:
 
 ```yaml
 curator:

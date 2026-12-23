@@ -807,7 +807,8 @@ export interface ReloadPlan {
 }
 
 // A turn a delivered result started (a system notice carrying `asyncResult`) has no prompt
-// of the user's to resend: the human prompt before it belongs to an earlier turn.
+// of the user's to resend: the human prompt before it belongs to an earlier turn, and a resend of
+// the result itself would be stored as the user's message. The controls are off (`answersDeliveredResult`).
 function startsTurn(m: ChatMessage): boolean {
   return m.role === 'user' || (m.role === 'system' && m.asyncResult !== undefined)
 }

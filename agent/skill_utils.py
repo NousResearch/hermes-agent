@@ -16,6 +16,7 @@ from hermes_constants import (
     get_skills_dir,
     get_subprocess_home,
 )
+from utils.files import content_digest
 
 logger = logging.getLogger(__name__)
 
@@ -76,12 +77,29 @@ def yaml_load(content: str):
     return _yaml_load_fn(content)
 
 
+def _frontmatter_end(content: str) -> Optional[re.Match]:
+    """Closing fence of BOM-free *content* (offsets relative to ``content[3:]``), or None."""
+    return re.search(r"\n---\s*\n", content[3:]) if content.startswith("---") else None
+
+
+def may_declare_name(content: str, name: str) -> bool:
+    """False only when the frontmatter provably cannot parse to ``name: <name>``, so a lookup over a
+    whole library parses YAML for plausible matches alone. A string scalar holds its value verbatim
+    unless it uses escapes (``\\``, ``''``) or folds lines, which needs whitespace in the value."""
+    content = content.removeprefix("\ufeff")
+    end_match = _frontmatter_end(content)
+    if not end_match:
+        return False
+    header = content[3 : end_match.start() + 3]
+    return name in header or "\\" in header or "''" in header or not name or any(c.isspace() for c in name)
+
+
 def parse_frontmatter(content: str) -> tuple[dict[str, Any], str]:
     """Parse YAML frontmatter from markdown; returns (frontmatter_dict, body).
     Malformed YAML falls back to key:value line splitting. A leading UTF-8 BOM
     (Windows editors) is stripped first or it would defeat the ``---`` fence check."""
     content = content.removeprefix("\ufeff")
-    end_match = re.search(r"\n---\s*\n", content[3:]) if content.startswith("---") else None
+    end_match = _frontmatter_end(content)
     if not end_match:
         return {}, content
     yaml_content = content[3 : end_match.start() + 3]
@@ -613,15 +631,59 @@ _PROJECT_SCAN_SOURCE = "project-local"
 _PROJECT_QUARANTINE_CACHE: dict[str, bool] = {}  # skill_dir -> quarantined
 
 
+def frontmatter_list(frontmatter: dict, key: str) -> list:
+    raw = frontmatter.get(key)
+    return raw if isinstance(raw, list) else [raw] if raw else []
+
+
+def frontmatter_str_list(frontmatter: dict, key: str) -> list[str]:
+    return [str(a).strip() for a in frontmatter_list(frontmatter, key) if str(a).strip()]
+
+
+def read_skill_text(skill_file: Path, read: Optional[dict]) -> str:
+    """``read_text(encoding="utf-8-sig")``, recording the manifest digest of the bytes read in *read*."""
+    try:
+        data = skill_file.read_bytes()
+    except OSError as e:
+        if read is not None:
+            read[str(skill_file)] = f"<{type(e).__name__}>"  # what _file_digest records for the same failure
+        raise
+    if read is not None:
+        read[str(skill_file)] = content_digest(data)
+    return data.decode("utf-8-sig").replace("\r\n", "\n").replace("\r", "\n")
+
+
+def _project_quarantine_key(skill_dir: Path) -> str:
+    try:
+        return str(skill_dir.resolve())
+    except OSError:
+        return str(skill_dir)
+
+
+def scan_matches_manifest(root: Path, manifest: dict, read: dict, tier: Optional[int] = None) -> bool:
+    """True when the scan read exactly the SKILL.md bytes *manifest* lists for *root*. Rows cached under a
+    manifest must come from those bytes: a directory moved out (or in) after the manifest and restored
+    after the scan leaves the same manifest over rows that do not match it. Paths compare as listed, not
+    resolved: each link to a skill is its own index row."""
+    want = {str(root / rel): version[-1] for rel, version in manifest.items() if os.path.basename(rel) == "SKILL.md"}
+    unread = want.keys() - read.keys()
+    if tier == TIER_PROJECT:  # quarantined project skills are listed but deliberately never read
+        unread = {p for p in unread if not known_project_skill_quarantine(p)}
+    return not unread and all(want.get(p) == d for p, d in read.items())
+
+
+def known_project_skill_quarantine(skill_md) -> Optional[bool]:
+    """The verdict :func:`is_quarantined_project_skill` already reached for *skill_md*, or ``None``.
+    Never scans: a caller checking what an earlier walk skipped must not quarantine a missing dir."""
+    return _PROJECT_QUARANTINE_CACHE.get(_project_quarantine_key(Path(skill_md).parent))
+
+
 def is_quarantined_project_skill(skill_md) -> bool:
     """True when a project skill's scan verdict is ``dangerous``. Fail-closed: a
     scanner crash or missing scanner quarantines the skill. Scans
     unconditionally — non-project callers should not call this."""
     skill_dir = Path(skill_md).parent
-    try:
-        key = str(skill_dir.resolve())
-    except OSError:
-        key = str(skill_dir)
+    key = _project_quarantine_key(skill_dir)
     if key in _PROJECT_QUARANTINE_CACHE:
         return _PROJECT_QUARANTINE_CACHE[key]
     try:
@@ -911,9 +973,9 @@ def _bounded_skill_walk(root: str, budget: int, stopping):
         pending.extend(os.path.join(current, name) for name in reversed(dirs))
 
 
-def iter_skill_index_files(skills_dir: Path, filename: str, *, limit: int | None = None,
+def iter_skill_index_files(skills_dir: Path, *filenames: str, limit: int | None = None,
                            stopping: Callable[[], bool] | None = None):
-    """Walk skills_dir yielding sorted paths matching *filename*; prunes
+    """Walk skills_dir yielding sorted paths matching any of *filenames*; prunes
     EXCLUDED_SKILL_DIRS, support dirs of skill roots, and symlink/junction loops."""
     # Budget child directories too: a sparse tree may never hit the file limit.
     remaining = None if limit is None else 4 * limit
@@ -952,10 +1014,9 @@ def iter_skill_index_files(skills_dir: Path, filename: str, *, limit: int | None
                 ancestors[child] = chain
             kept.append(d)
         dirs[:] = kept
-        if filename in files:
-            matches.append(os.path.join(root, filename))
-            if limit is not None and len(matches) >= limit:
-                break  # Only speculative callers may accept a partial index.
+        matches += [os.path.join(root, name) for name in filenames if name in files]
+        if limit is not None and len(matches) >= limit:
+            break  # Only speculative callers may accept a partial index.
     yield from map(Path, sorted(matches))
 
 

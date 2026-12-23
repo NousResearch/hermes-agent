@@ -48,6 +48,8 @@ import {
   sessionTileOwnerRoute,
   setSessionTileDelegate
 } from '@/store/session-states'
+import { showProvisionalTileMessages } from '@/store/tile-provisional-transcript'
+import { loadTranscriptTail, saveTranscriptTail } from '@/store/transcript-tail-cache'
 import type { SessionMessagesResponse, SessionResumeResult, SessionRuntimeInfo } from '@/types/hermes'
 
 import { refreshCronRunWriteGate } from '../../cron/open-cron-run'
@@ -684,6 +686,15 @@ export function useSessionTileDelegate({
             updateSessionState
           })
         }
+
+        // The pane shows this chat while `session.resume` is still out: its cached tail now, the page when read.
+        showProvisionalTileMessages(storedSessionId, loadTranscriptTail(storedSessionId, restScope))
+        void prefetchPromise.then(page => {
+          const messages = toChatMessages(page?.messages ?? [])
+
+          showProvisionalTileMessages(storedSessionId, messages)
+          saveTranscriptTail(storedSessionId, messages, restScope)
+        })
 
         const statesAtResumeStart = new Map(sessionStateByRuntimeIdRef.current)
 

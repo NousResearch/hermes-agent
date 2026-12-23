@@ -559,7 +559,14 @@ class _CuaDriverSession:
                 return self._call_tool_via_cli(name, args, timeout)
             if not self._is_closed_session_error(e):
                 raise
-            self._recreate_session(name, timeout, "cua-driver MCP session closed during %s; reconnecting once")
+            try:
+                self._recreate_session(name, timeout, "cua-driver MCP session closed during %s; reconnecting once")
+            except Exception:
+                if name in self._TRANSPORT_REPLAY_SAFE_TOOLS:
+                    raise
+                # A failed reconnect says nothing about the input already sent.
+                logger.warning("cua-driver reconnect failed after lost %s reply", name, exc_info=True)
+                return _outcome_unknown(name, e, "transport_outcome_unknown")
             if name not in self._TRANSPORT_REPLAY_SAFE_TOOLS:
                 return _outcome_unknown(name, e, "transport_outcome_unknown")
             result = self._bridge.run(self._call_tool_async(name, args), timeout=timeout)

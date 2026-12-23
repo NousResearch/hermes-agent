@@ -1,11 +1,13 @@
 // @vitest-environment jsdom
 import { renderHook } from '@testing-library/react'
+import { atom } from 'nanostores'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { buildTileView } from '@/app/chat/session-tile'
 import { reasoningEffortPending } from '@/app/chat/session-view'
 import type { ClientSessionState } from '@/app/types'
 import type * as HermesModule from '@/hermes'
-import { textPart, toChatMessages } from '@/lib/chat-messages'
+import { chatMessageText, textPart, toChatMessages } from '@/lib/chat-messages'
 import { createClientSessionState } from '@/lib/chat-runtime'
 import { clearSessionDraft, stashSessionDraft, takeSessionDraft } from '@/store/composer'
 import {
@@ -20,6 +22,7 @@ import { $cronRunReadOnlyVerdicts, recordCronRunVerdict } from '@/store/read-onl
 import { $releasedTranscripts, clearTranscriptReleased, markTranscriptReleased } from '@/store/released-transcripts'
 import { $activeSessionId, setSessionOwnerHint, setSessions } from '@/store/session'
 import { $sessionTiles, sessionTileDelegate } from '@/store/session-states'
+import { clearProvisionalTileMessages } from '@/store/tile-provisional-transcript'
 import type { SessionInfo } from '@/types/hermes'
 
 import { beginModelPick, modelPickKey, settleModelPick } from '../../session/hooks/model-pick-ledger'
@@ -103,6 +106,33 @@ describe('useSessionTileDelegate resumeTile', () => {
   afterEach(() => {
     clearSingleFlightSessionResumeState()
     setSessions([])
+  })
+
+  it('shows a tab its page while the resume is still out, and its cached tail at once on the next open', async () => {
+    const stored = 'slow-resume'
+    setSessions([row({ id: stored, profile: 'default' })])
+    $sessionTiles.set([{ dir: 'center', storedSessionId: stored }] as never)
+    const view = buildTileView(stored, atom<null | string>(null))
+    const shown = () => view.$messages.get().map(message => chatMessageText(message))
+    vi.mocked(requestGatewayForProfile).mockReturnValue(new Promise(() => undefined))
+    renderTile(vi.fn())
+
+    try {
+      vi.mocked(getLatestSessionMessages).mockResolvedValueOnce({
+        session_id: stored, messages: [{ id: 1, role: 'user', content: 'Newest', timestamp: 1 }]
+      })
+      void sessionTileDelegate()!.resumeTile(stored)
+      await vi.waitFor(() => expect(shown()).toEqual(['Newest']))
+
+      clearProvisionalTileMessages(stored)
+      vi.mocked(getLatestSessionMessages).mockReturnValueOnce(new Promise(() => undefined))
+      void sessionTileDelegate()!.resumeTile(stored)
+      await vi.waitFor(() => expect(shown()).toEqual(['Newest']))
+    } finally {
+      clearProvisionalTileMessages(stored)
+      $sessionTiles.set([])
+      vi.mocked(requestGatewayForProfile).mockReset()
+    }
   })
 
   it('keeps a shared runtime another resume already populated when the pane read times out', async () => {

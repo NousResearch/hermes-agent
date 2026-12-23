@@ -573,6 +573,13 @@ function handleVoiceTranscript(
   })
 }
 
+// What the ended turn's job card saved, one transcript line each, below the reply.
+function writeHeldOutcomes(sys: (text: string) => void) {
+  for (const line of turnController.takeHeldOutcomes()) {
+    sys(line)
+  }
+}
+
 interface ErrorEventSinks {
   panel: GatewayEventHandlerContext['transcript']['panel']
   setStatus: (status: string) => void
@@ -594,6 +601,7 @@ function handleErrorEvent(
   const message = String(payload?.message || t('gatewayMsg.error.unknown'))
 
   turnController.recordError(message)
+  writeHeldOutcomes(sys)
   flashPet('failed')
 
   turnController.pushActivity(message, 'error')
@@ -1369,6 +1377,7 @@ export function createGatewayEventHandler(ctx: GatewayEventHandlerContext): (ev:
 
       case 'message.start':
         resetAgentsNudgeTurnState()
+        writeHeldOutcomes(sys) // the last turn ended without its message.complete
         turnController.startMessage()
 
         return
@@ -1376,6 +1385,15 @@ export function createGatewayEventHandler(ctx: GatewayEventHandlerContext): (ev:
         const p = ev.payload
 
         if (!p?.text) {
+          return
+        }
+
+        // The transcript keeps what a job card saved; the status bar and activity list would repeat it.
+        if (p.kind === 'schedule_outcome') {
+          if (!turnController.holdOutcome(p.text)) {
+            sys(p.text)
+          }
+
           return
         }
 
@@ -1949,6 +1967,7 @@ export function createGatewayEventHandler(ctx: GatewayEventHandlerContext): (ev:
           ringCompleteBell()
         }
 
+        writeHeldOutcomes(sys)
         setStatus('ready')
 
         noteCompletionWarning(ev.payload)

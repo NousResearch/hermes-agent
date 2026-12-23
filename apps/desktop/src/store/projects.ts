@@ -763,9 +763,8 @@ export function applyRenamedSessionTitle(sessionId: string, title: string | null
 
   if (changed) {
     $projectTree.set(renamedTree)
+    void refreshProjectTree()
   }
-
-  void refreshProjectTree()
 }
 
 /** Patch every cached copy of the renamed conversation inside one project

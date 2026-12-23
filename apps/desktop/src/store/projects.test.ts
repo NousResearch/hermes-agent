@@ -1544,6 +1544,7 @@ describe('project tree profile isolation', () => {
     applyRenamedSessionTitle('absent-row', 'Whatever')
 
     expect($projectTree.get()).toBe(before)
+    expect(request).not.toHaveBeenCalled()
   })
 
   it('retries a dropped projects.tree request once on the active gateway', async () => {

@@ -10,8 +10,10 @@ connection does for a ``?profile=`` route (apps/desktop/electron/local-gateway.t
 ``routedGatewayEndpoint``): the ticket is asked of the same control socket for that profile's home,
 and the gateway refuses a home it does not serve.
 """
+from concurrent.futures import ThreadPoolExecutor
 import json
 import sys
+import threading
 from contextlib import redirect_stdout
 from dataclasses import replace
 from pathlib import Path
@@ -201,8 +203,35 @@ def cmd_gateway_tickets(args) -> None:
             if served_names := _served_profile_names(endpoint):
                 hello["served_profiles"] = served_names
             _write(out, hello)
-            for line in _request_lines(sys.stdin.buffer):
-                _write(out, _reply(line, mint))
+            write_lock = threading.Lock()
+            broken = threading.Event()
+
+            def _safe_write(payload) -> None:
+                if broken.is_set():
+                    return
+                with write_lock:
+                    if broken.is_set():
+                        return
+                    try:
+                        _write(out, payload)
+                    except BrokenPipeError:
+                        broken.set()
+
+            def _handle_line(line: bytes | None) -> None:
+                if broken.is_set():
+                    return
+                _safe_write(_reply(line, mint))
+
+            pool = ThreadPoolExecutor(max_workers=8)
+            try:
+                for line in _request_lines(sys.stdin.buffer):
+                    if broken.is_set():
+                        break
+                    pool.submit(_handle_line, line)
+            finally:
+                pool.shutdown(wait=not broken.is_set(), cancel_futures=broken.is_set())
+            if broken.is_set():
+                raise SystemExit(0) from None
         except BrokenPipeError:
             # The client closed the channel; nothing is left to answer.
             raise SystemExit(0) from None

@@ -61,7 +61,7 @@ class WorkerArchiveResult:
 
 @dataclass(frozen=True, slots=True)
 class WorkerCompressionPublication:
-    """A ``compression.publish`` payload: the fourteen required keys of ``publish_compression_child`` (without the parent, which is the worker's session) plus optional ``excluded_tail_ids``."""
+    """A ``compression.publish`` payload: the fourteen required keys of ``publish_compression_child`` (without the parent, which is the worker's session) plus optional ``excluded_tail_ids`` and ``excluded_tail_uids``."""
 
     child_session_id: SessionId
     source: str
@@ -78,6 +78,7 @@ class WorkerCompressionPublication:
     watermark: int | None = None
     watermark_ceiling: int | None = None
     excluded_tail_ids: tuple[int, ...] | None = None
+    excluded_tail_uids: tuple[str, ...] | None = None
 
     def payload(self) -> dict[str, Any]:
         body: dict[str, Any] = {
@@ -90,6 +91,8 @@ class WorkerCompressionPublication:
         }
         if self.excluded_tail_ids is not None:
             body["excluded_tail_ids"] = list(self.excluded_tail_ids)
+        if self.excluded_tail_uids is not None:
+            body["excluded_tail_uids"] = list(self.excluded_tail_uids)
         return body
 
 

@@ -323,7 +323,8 @@ class InMemoryLineageRepository:
                                   compression_lock_holder: Optional[str] = None, require_compression_lease: bool = True, require_lease_refresh: bool = False,
                                   lease_ttl_seconds: float = 300.0, watermark: Optional[MessageId] = None,
                                   watermark_ceiling: Optional[MessageId] = None,
-                                  excluded_tail_ids: Optional[Sequence[MessageId]] = None) -> tuple[RowStamp, ...]:
+                                  excluded_tail_ids: Optional[Sequence[MessageId]] = None,
+                                  excluded_tail_uids: Optional[Sequence[str]] = None) -> tuple[RowStamp, ...]:
         scope = self._backend.scope
         parent_id = str(parent_session_id)
         leases = self._leases(scope)
@@ -352,17 +353,12 @@ class InMemoryLineageRepository:
         if watermark is not None and parent_rows is not None:
             # The parent's concurrent tail is cloned after the handoff; the originals stay in the closed parent.
             excluded = frozenset(int(i) for i in excluded_tail_ids) if excluded_tail_ids else frozenset()
-            active_parent = parent_rows.active()
-            tail_rows = [row for row in active_parent
-                         if row.id > int(watermark)
-                         and (watermark_ceiling is None or row.id <= int(watermark_ceiling))
-                         and row.id not in excluded]
-            if tail_rows and watermark_ceiling is None:
-                from tests.contracts._reference.conversation.messages_compact import _carried_tail
-                carried, _ = _carried_tail(active_parent, tail_rows, handoff)
-                if carried:
-                    tail_rows = [row for row in tail_rows if row.id not in carried]
-            clone_rows(namespace, staged, tail_rows)
+            excl_uids = frozenset(str(u) for u in excluded_tail_uids if u) if excluded_tail_uids else frozenset()
+            clone_rows(namespace, staged, [row for row in parent_rows.active()
+                                           if row.id > int(watermark)
+                                           and (watermark_ceiling is None or row.id <= int(watermark_ceiling))
+                                           and row.id not in excluded
+                                           and (not row.message.message_uid or row.message.message_uid not in excl_uids)])
         stamps = tuple(row_stamp(row) for row in published)
         if refresh and compression_lock_holder:
             leases[parent_id] = (compression_lock_holder, expires)

@@ -308,6 +308,12 @@ def test_publication_excluded_tail_ids_round_trip_and_validation(backend, scope_
                 **ident(epoch, sequence=1), operation="compression.publish",
                 payload={**_publication(watermark=wm).payload(), "excluded_tail_ids": bad},
             )
+    for bad_uid in ([""], [123], "not-a-list"):
+        with refused("invalid_params"):
+            store.worker_executions.persist_operation(
+                **ident(epoch, sequence=1), operation="compression.publish",
+                payload={**_publication(watermark=wm).payload(), "excluded_tail_uids": bad_uid},
+            )
     pub = _publication(
         messages=(_row("summary"), _row("own-flushed")),
         watermark=wm, excluded_tail_ids=(own_row,),

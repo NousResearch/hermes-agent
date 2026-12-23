@@ -179,9 +179,9 @@ def test_post_admission_handoff_to_rotating_publish_preserves_all_foreign_append
 
 
 def test_unacknowledged_committed_flush_preserves_competing_appends_without_duplicating_own_row(tmp_path):
-    """If the pre-publish flush commits to parent then raises (or returns False) before stamping _row_id,
-    competing foreign user+assistant appends after the pre-flush ceiling still reach the child and own row
-    is not duplicated."""
+    """If the pre-publish flush commits own rows (verbatim, persist-override clean!=enriched, and
+    summarized-away) then raises before stamping _row_id, competing foreign user+assistant appends
+    still reach the child and no own row is duplicated or resurrected."""
     store = open_persistence(profile_scope(home=tmp_path / "hh"))
     writer = open_persistence(profile_scope(home=tmp_path / "hh"))
     try:
@@ -191,7 +191,8 @@ def test_unacknowledged_committed_flush_preserves_competing_appends_without_dupl
         comp = MagicMock()
         comp.compress.side_effect = lambda msgs, **_kw: [
             {"role": "user", "content": "[CONTEXT COMPACTION] SUMMARY"},
-            *[{k: v for k, v in copy.deepcopy(m).items() if k not in {_DB_PERSISTED_MARKER, "_row_id"}} for m in msgs[-2:]],
+            # Carry only the last message (own-override-enriched); own-summarized-unflushed is summarized away.
+            *[{k: v for k, v in copy.deepcopy(m).items() if k not in {_DB_PERSISTED_MARKER, "_row_id"}} for m in msgs[-1:]],
         ]
         for name, value in dict(compression_count=1, last_prompt_tokens=0, last_completion_tokens=0,
                                 _last_summary_error=None, _last_compress_aborted=False,
@@ -200,12 +201,19 @@ def test_unacknowledged_committed_flush_preserves_competing_appends_without_dupl
         agent.context_compressor = comp
         agent._compression_feasibility_checked = True
         agent.compression_in_place = False
-        loaded = [*conversation(store, SID), {"role": "user", "content": "own-unacked-turn"}]
-        agent._persist_user_message_idx = len(loaded) - 1
+        loaded = [
+            *conversation(store, SID),
+            {"role": "user", "content": "own-summarized-unflushed"},
+            {"role": "user", "content": "own-override-enriched"},
+        ]
+        agent._persist_user_message_idx = len(loaded) - 2
 
         def commit_then_raise(messages, conversation_history=None):
-            # Commit own row (carrying its reserved message_uid) without stamping _row_id, then competing user+assistant land.
-            store.messages.append(SID, NewMessage.from_live(messages[-1]))
+            # Commit summarized row verbatim + override row with clean DB content (different from enriched handoff),
+            # carrying the pre-minted message_uids, without stamping _row_id; then competing user+assistant land.
+            store.messages.append(SID, NewMessage.from_live(messages[-2]))
+            clean_override = dict(messages[-1], content="own-override-clean")
+            store.messages.append(SID, NewMessage.from_live(clean_override))
             writer.messages.append(SID, NewMessage.from_live({"role": "user", "content": "competing-new-user"}))
             writer.messages.append(SID, NewMessage.from_live({"role": "assistant", "content": "competing-new-answer"}))
             raise RuntimeError("lost acknowledgement after commit")
@@ -216,7 +224,9 @@ def test_unacknowledged_committed_flush_preserves_competing_appends_without_dupl
         child = store.lineage.tip(SID)
         assert child != SID
         live = [m.get("content") for m in conversation(store, child)]
-        assert live.count("own-unacked-turn") == 1, f"unacknowledged own flush duplicated; live={live}"
+        assert live.count("own-override-enriched") == 1, f"handoff missing; live={live}"
+        assert "own-override-clean" not in live, f"persist-override own row duplicated; live={live}"
+        assert "own-summarized-unflushed" not in live, f"summarized own row resurrected; live={live}"
         assert live.count("competing-new-user") == 1, f"competing user stranded; live={live}"
         assert live.count("competing-new-answer") == 1, f"competing assistant stranded; live={live}"
     finally:
@@ -225,20 +235,21 @@ def test_unacknowledged_committed_flush_preserves_competing_appends_without_dupl
 
 
 def test_old_owner_without_capability_uses_legacy_ceiling_payload_and_refuses_downgraded_replay(tmp_path):
-    """Mixed-version skew: a worker on an older owner omits excluded_tail_ids and refuses replaying a
-    journaled excluded_tail_ids publication after downgrade to an older owner."""
+    """Mixed-version skew: a worker on an older owner omits excluded_tail_ids/uids and refuses replaying a
+    journaled publication with exclusions after downgrade to an older owner."""
     import json
+    import pytest
     from agent.conversation_compression_archive import rotation_tail_terms
     from agent.runtime_session_store import RuntimeSessionStore, WorkerPersistenceError
 
     terms = rotation_tail_terms(
         [{"role": "user", "_row_id": 12}], [],
-        watermark=10, pre_flush_ceiling=11, flushed=True, supports_exclusions=False,
+        watermark=10, pre_flush_ceiling=11, supports_exclusions=False,
     )
     assert terms == {"watermark": 10, "watermark_ceiling": 11}
-    assert "excluded_tail_ids" not in terms
+    assert "excluded_tail_ids" not in terms and "excluded_tail_uids" not in terms
 
-    # Journal a pending compression.publish with excluded_tail_ids, then reopen under an older owner.
+    # Journal a pending compression.publish with excluded_tail_ids/uids, then reopen under an older owner.
     scope = {"epoch": 1, "execution_id": "exec-1", "generation": 1, "session_id": "s-1"}
     outbox_dir = tmp_path / "outbox"
     outbox_dir.mkdir()
@@ -248,7 +259,7 @@ def test_old_owner_without_capability_uses_legacy_ceiling_payload_and_refuses_do
         "pending": [{
             "sequence": 1,
             "operation": "compression.publish",
-            "payload": {"child_session_id": "s-2", "excluded_tail_ids": [12]},
+            "payload": {"child_session_id": "s-2", "excluded_tail_ids": [], "excluded_tail_uids": ["u-1"]},
         }],
     }))
     rpc_calls = []
@@ -257,9 +268,67 @@ def test_old_owner_without_capability_uses_legacy_ceiling_payload_and_refuses_do
         rpc_calls.append((method, params))
         return {}
 
-    try:
+    with pytest.raises(WorkerPersistenceError, match="unsupported_producer"):
         RuntimeSessionStore(fake_rpc, scope, outbox_dir, adopted={"dispatch_receipts": True})
-        raise AssertionError("expected unsupported_producer refusal on downgraded replay")
-    except WorkerPersistenceError as exc:
-        assert str(exc) == "unsupported_producer"
-        assert rpc_calls == [], f"must not send unsupported payload to old owner: {rpc_calls}"
+    assert rpc_calls == [], f"must not send unsupported payload to old owner: {rpc_calls}"
+
+
+def test_rotation_tail_exclusions_parity_property():
+    """Adversarial Hypothesis oracle: random interleavings of own carried/override/summarized rows
+    (acknowledged, lost-ACK, or rolled back) and competing foreign rows produce identical child
+    transcripts on SQLite and in-memory reference, preserving every foreign row with zero duplicates."""
+    from hypothesis import given, settings, strategies as st
+    from persistence.conversation.lineage import CompressionChild
+    from persistence.conversation.sessions import NewSession
+    from tests.contracts.conftest import _BACKEND_FACTORIES as BACKEND_FACTORIES, _SCOPES as SCOPES
+
+    event_st = st.sampled_from(["own_carried", "own_override", "own_summarized", "foreign_u", "foreign_a"])
+
+    @settings(max_examples=30, deadline=None)
+    @given(
+        events=st.lists(event_st, min_size=1, max_size=7, unique=True),
+        flush_mode=st.sampled_from(["acked", "lost_ack", "rollback"]),
+    )
+    def _check(events, flush_mode):
+        outcomes = {}
+        for name in sorted(BACKEND_FACTORIES):
+            with BACKEND_FACTORIES[name]() as backend:
+                store = backend.open(SCOPES[0])
+                store.sessions.create(NewSession(session_id="p", source="cli"))
+                store.messages.append("p", NewMessage(role="user", content="base"))
+                wm = store.messages.active_watermark("p").last_active
+                own_ids, own_uids, foreign_expected = [], [], []
+                for idx, ev in enumerate(events):
+                    uid = f"uid-{ev}-{idx}"
+                    if ev.startswith("own_"):
+                        own_uids.append(uid)
+                        if flush_mode != "rollback":
+                            stored_text = "clean-override" if ev == "own_override" else ev
+                            rid = store.messages.append("p", NewMessage(role="user", content=stored_text, message_uid=uid))
+                            if flush_mode == "acked":
+                                own_ids.append(rid)
+                    else:
+                        role = "user" if ev == "foreign_u" else "assistant"
+                        store.messages.append("p", NewMessage(role=role, content=ev, message_uid=uid))
+                        foreign_expected.append(ev)
+                handoff = [NewMessage(role="user", content="SUMMARY")]
+                if "own_carried" in events:
+                    handoff.append(NewMessage(role="user", content="own_carried"))
+                if "own_override" in events:
+                    handoff.append(NewMessage(role="user", content="enriched-override"))
+                store.lineage.publish_compression_child(
+                    "p", CompressionChild(session_id="c", source="cli"), handoff,
+                    require_compression_lease=False, watermark=wm, watermark_ceiling=None,
+                    excluded_tail_ids=tuple(own_ids), excluded_tail_uids=tuple(own_uids),
+                )
+                live = [m.content for m in store.messages.read_conversation("c")]
+                outcomes[name] = live
+                for f in foreign_expected:
+                    assert live.count(f) == 1
+                assert "clean-override" not in live
+                assert "own_summarized" not in live
+                if "own_carried" in events:
+                    assert live.count("own_carried") == 1
+        assert outcomes["sqlite"] == outcomes["in_memory"]
+
+    _check()

@@ -488,7 +488,7 @@ class CLIStreamMixin:
 
     def _math_row(self, row: str) -> str:
         """A completed source row with its LaTeX macros as symbols (``raw`` prints the row as sent)."""
-        if self.final_response_markdown == "raw":
+        if self.final_response_markdown == "raw":  # ty: ignore[missing-attribute]
             return row
         from hermes_cli.cli_render import math_as_unicode
         row, self._math_fence = math_as_unicode(row, getattr(self, "_math_fence", None))
@@ -630,7 +630,8 @@ class CLIStreamMixin:
             self._stream_prefilt = ""
         self._close_reasoning_box()  # in case no content tokens arrived
         self._drop_stream_preview()  # before the rest prints (that repaint clears it)
-        self._stream_buf = self._math_row(self._stream_buf)
+        if self._stream_buf:
+            self._stream_buf = self._math_row(self._stream_buf)
         # A trailing partial table row joins the table buffer so the whole block is re-aligned
         # together (else the final row prints under-padded).
         if (

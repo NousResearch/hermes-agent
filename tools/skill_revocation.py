@@ -159,7 +159,8 @@ def refresh(home: Optional[Path] = None, *, max_age: float = INSTALL_REFRESH_SEC
     saved = _saved_path(_home(home))
     budget = _DOWNLOAD_SECONDS
     deadline = time.monotonic() + budget
-    if not _refresh_lock.acquire(timeout=max(0.0, budget)):
+    waited = not _refresh_lock.acquire(blocking=False)
+    if waited and not _refresh_lock.acquire(timeout=max(0.0, deadline - time.monotonic())):
         return
     try:
         if _is_fresh(saved, max_age) or time.monotonic() < _fetch_failed_until:
@@ -167,9 +168,11 @@ def refresh(home: Optional[Path] = None, *, max_age: float = INSTALL_REFRESH_SEC
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             return
+        timed_out: tuple[type[BaseException], ...] = (TimeoutError,)
         try:
             import httpx  # health: allow PLC0415 -- skill listing imports this module and never fetches
 
+            timed_out = (TimeoutError, httpx.TimeoutException)
             rows = _rows(json.loads(_download(httpx, remaining)))
             entries = [entry for entry in map(_parse_row, rows) if entry]
             if not all(map(_is_intact, rows)):  # a damaged row may be one we already know: keep what we have
@@ -177,9 +180,10 @@ def refresh(home: Optional[Path] = None, *, max_age: float = INSTALL_REFRESH_SEC
             mkdir_under_hermes_home(saved.parent)
             atomic_write_text(saved, json.dumps({"revoked": [vars(entry) for entry in entries]}))
             _fetch_failed_until = 0.0
-        except Exception:
+        except Exception as exc:
             logger.debug("Revoked skills list: fetch failed, using the saved copy", exc_info=True)
-            _fetch_failed_until = time.monotonic() + _FAILURE_SECONDS
+            if not (waited and isinstance(exc, timed_out)):
+                _fetch_failed_until = time.monotonic() + _FAILURE_SECONDS
     finally:
         _refresh_lock.release()
 

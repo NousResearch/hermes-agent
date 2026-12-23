@@ -11,7 +11,7 @@ from persistence.sqlite.conversation._store.compression import publish_compressi
 from persistence.sqlite.conversation._store.messages import (
     _display_rows_from_conn, append_message, append_messages_batch, archive_and_compact, get_active_message_ids,
     get_messages,
-    get_messages_as_conversation,
+    get_messages_as_conversation, replace_messages,
 )
 from persistence.sqlite.conversation._store.sessions import create_session
 from persistence.sqlite.conversation._store.transcript_paging import get_messages_page
@@ -122,3 +122,34 @@ def test_a_page_after_a_bulk_undo_does_not_rescan_the_session_per_hidden_row(tmp
                     conn.set_progress_handler(None, 0)
             return count[0]
     assert steps(400) < 8 * steps(100)
+
+
+@pytest.mark.parametrize('path', ['admission', 'rewrite'])
+@pytest.mark.parametrize('copied', [False, True])
+def test_retry_keeps_an_equal_question_asked_in_the_same_second(tmp_path, copied, path):
+    """Two equal questions of one segment on one clock tick (coarse imported history) are two messages: taking the
+    second back keeps the first. *copied*: the child holds the parent's rows under new uids, as rotations stored
+    them before the uid was carried; the parent's copy of only the replaced exchange goes too."""
+    with StoreHolder(tmp_path / 'state.db') as db:
+        turns = [{'role': role, 'content': content, 'timestamp': 1780000000}
+                 for role, content in [*OLD[:2], ('user', 'middle'), ('assistant', 'second'), *LAST]]
+        before = [{'role': 'user', 'content': 'origin', 'timestamp': 1779999990}]
+        create_session(db, 'parent', source='test')
+        append_messages_batch(db, 'parent', [dict(row) for row in (before + turns if copied else before)])
+        publish_compression_child(db, parent_session_id='parent', child_session_id='child', source='test',
+                                  messages=[{'role': 'user', 'content': '[CONTEXT SUMMARY] earlier work'},
+                                            {'role': 'assistant', 'content': '[CONTEXT SUMMARY] noted'}],
+                                  require_compression_lease=False)
+        append_messages_batch(db, 'child', [dict(row) for row in turns])
+        kept = _shown(before + turns[:-2])
+        assert _pages(db, 'child') == kept + LAST
+
+        live, ids = get_messages_as_conversation(db, 'child', include_row_ids=True), get_active_message_ids(db, 'child')
+        if path == 'admission':
+            rewrite = ActiveReplace('child', tuple(live[:-2]), tuple(ids))
+            db._execute_write(lambda conn: _retry_rewrite(db, conn, rewrite))
+        else:
+            replace_messages(db, 'child', live[:-2], archive_dropped=True)
+        assert _full(db, 'child') == _pages(db, 'child') == kept
+        append_messages_batch(db, 'child', [_message('user', 'continue'), _message('assistant', 'new answer')])
+        assert _full(db, 'child') == _pages(db, 'child') == [*kept, ('user', 'continue'), ('assistant', 'new answer')]

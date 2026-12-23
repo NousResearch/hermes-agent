@@ -180,3 +180,10 @@ class TestSkillViewDedupRaces:
 
         again = _view("demo-dedup-skill")
         assert again.get("dedup") is True
+        assert again.get("blocked") is False
+
+        third = _view("demo-dedup-skill")
+        assert third.get("dedup") is True
+        assert third.get("blocked") is True
+        assert "BLOCKED:" in third.get("message", "")
+        assert "STOP calling skill_view" in third.get("message", "")

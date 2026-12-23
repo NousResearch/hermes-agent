@@ -15,6 +15,7 @@ import json
 import threading
 
 _skill_view_tracker: dict[str, dict[tuple, tuple[str, str, int]]] = {}
+_skill_view_hits: dict[str, dict[tuple, int]] = {}
 _skill_view_tracker_lock = threading.Lock()
 _SKILL_VIEW_DEDUP_CAP = 200
 
@@ -23,6 +24,16 @@ _SKILL_VIEW_DEDUP_MESSAGE = (
     "conversation — refer to the earlier skill_view result; it is still "
     "current and complete. (Re-issued after context compression, this "
     "returns the full content again.)")
+
+
+def _blocked_dedup_message(resolved: str, file_label: str, total_reads: int) -> str:
+    return (
+        f"BLOCKED: You have called skill_view on '{resolved}' ({file_label}) "
+        f"{total_reads} times in this conversation and the skill has NOT changed. "
+        f"STOP calling skill_view for '{resolved}' — the instructions from your "
+        "earlier skill_view result in this conversation are already loaded and "
+        "complete. Proceed immediately with your next task action."
+    )
 
 
 def _digest(text: str) -> str:
@@ -40,19 +51,31 @@ def dedup_skill_view(task_id, name, file_path, payload: dict, result: str) -> st
     from approval.context import _approval_tool_call_id
 
     resolved = str(payload.get("name") or name)
+    file_label = file_path or "SKILL.md"
     key = (resolved, file_path or "")
     digest = _digest(result)
     with _skill_view_tracker_lock:
         cache = _skill_view_tracker.setdefault(str(task_id), {})
+        hits_map = _skill_view_hits.setdefault(str(task_id), {})
         if (entry := cache.get(key)) and entry[0] == digest:
+            hits = hits_map.get(key, 0) + 1
+            hits_map[key] = hits
+            msg = (
+                _blocked_dedup_message(resolved, file_label, hits + 1)
+                if hits >= 2 else _SKILL_VIEW_DEDUP_MESSAGE
+            )
             return json.dumps({
                 "success": True, "status": "unchanged", "name": resolved,
-                "file": file_path or "SKILL.md", "dedup": True, "content_returned": False,
-                "message": _SKILL_VIEW_DEDUP_MESSAGE}, ensure_ascii=False)
+                "file": file_label, "dedup": True, "content_returned": False,
+                "already_read": hits + 1, "blocked": hits >= 2,
+                "message": msg}, ensure_ascii=False)
         cache.pop(key, None)  # re-insert at the end: FIFO eviction keeps the recently served
         cache[key] = (digest, _approval_tool_call_id.get(), len(result))
+        hits_map.pop(key, None)
         while len(cache) > _SKILL_VIEW_DEDUP_CAP:  # FIFO eviction
-            del cache[next(iter(cache))]
+            oldest = next(iter(cache))
+            del cache[oldest]
+            hits_map.pop(oldest, None)
     return None
 
 
@@ -84,5 +107,7 @@ def reset_skill_view_dedup(task_id: str | None = None) -> None:
     with _skill_view_tracker_lock:
         if task_id is None:
             _skill_view_tracker.clear()
+            _skill_view_hits.clear()
         else:
             _skill_view_tracker.pop(str(task_id), None)
+            _skill_view_hits.pop(str(task_id), None)

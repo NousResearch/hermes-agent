@@ -60,6 +60,13 @@ class TestVerifierFooterStrip:
 
 
 class TestEmojiStrip:
+    def test_joined_emoji_leave_no_speech_payload(self):
+        assert prepare_spoken_text("👨‍👩‍👧‍👦") == ""
+        assert prepare_spoken_text("안녕 👩🏽‍💻 여러분") == "안녕 여러분"
+
+    def test_preserves_joiners_in_words(self):
+        assert prepare_spoken_text("क्‍ष") == "क्‍ष"
+
     def test_emoji_removed(self):
         spoken = prepare_spoken_text("Done! 🎉🚀 All tests pass ✅")
         assert "🎉" not in spoken

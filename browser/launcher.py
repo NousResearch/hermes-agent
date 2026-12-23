@@ -1084,8 +1084,11 @@ def _outlived_signals(record: dict) -> bool:
 
 
 def _identity_unreadable(record: dict) -> bool:
-    """The recorded pid is alive but its start time or argv cannot be read: it may still be the browser. Another
-    start time, or an argv that names something else, is a proof and does not count."""
+    """Return whether a live Chromium PID's recorded identity could not be checked.
+
+    Lightpanda keeps its existing behavior: a failed identity probe does not
+    retain the server record.
+    """
     pid, expected = record.get("pid"), record.get("start_time")
     if not isinstance(pid, int) or expected is None or not _pid_alive(pid):
         return False
@@ -1224,12 +1227,10 @@ def _reclaim_throwaway_dirs(home: str) -> None:
         return
     from browser.launcher_holders import ns_tag, process_alive
     records = _records_dir(home)
-    if os.path.lexists(records) and not _is_private_dir(records):
-        return
     kept = set()
     try:
         for path in records.iterdir() if records.exists() else ():
-            if path.suffix != ".json" or path.name.startswith("holder-"):
+            if path.suffix != ".json":
                 continue
             try:
                 record = json.loads(path.read_text(encoding="utf-8-sig"))

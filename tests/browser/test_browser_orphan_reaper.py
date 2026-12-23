@@ -385,11 +385,13 @@ class TestRecordOutlivesAnUnprovenBrowser:
         monkeypatch.setattr(launcher, "_pid_alive", _alive(4242))
         monkeypatch.setattr(launcher, "_start_time", lambda pid: None if unreadable == "start_time" else 777)
         monkeypatch.setattr(psutil, "Process", lambda pid: (_ for _ in ()).throw(psutil.AccessDenied(pid)))
+        monkeypatch.setattr(launcher, "_browser_running_on", lambda *_: False)
 
         assert launcher.reap_orphaned_browsers() == 0
 
         assert records.terminated == []
-        assert rec.exists() and (udd / "Default").is_dir()
+        assert (udd / "Default").is_dir(), "live browser's profile was deleted"
+        assert rec.exists()
 
     def test_start_time_lost_after_signal_keeps_record_and_profile(self, records, monkeypatch):
         udd = Path(records.ephemeral("lost-start"))

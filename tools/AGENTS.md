@@ -96,8 +96,8 @@ browser per cache key (`--remote-debugging-port=0` + `DevToolsActivePort`). Stat
 parent-first and recorded in a private 0700 dir (a throwaway profile's in
 `<HERMES_HOME>/cache/browser/chromium-records`; a persistent profile's per OS user under the host lock dir,
 one for every home pinning it) so a later process reaps a crashed owner's browser after checking pid + start
-time + its `--user-data-dir` argv token. Keep the record and profile if Chromium survives signalling or
-is alive with unreadable identity. The reaper walks every served home and shared profile.
+time + its `--user-data-dir` argv token. Keep Chromium's record and profile if it survives signals or
+its live identity is unreadable. Lightpanda drops records on probe errors. Reap all served homes and profiles.
 `browser_tool.py` and `browser_tool_install.py` are frozen old-updater stubs only (see their
 docstrings); never grow them.
 

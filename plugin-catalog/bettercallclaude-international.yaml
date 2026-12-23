@@ -1,13 +1,13 @@
 name: bettercallclaude-international
 repo: https://github.com/fedec65/bettercallclaude_hermes
-sha: 46c48c905209d3133344bf6af18b69e4d48aa0ba
+sha: 918273b2331386277dfb996c77d93566ae71f1fd
 subdir: dist/hermes-native
 title: "BetterCallClaude International"
 description: International legal research agent team — jurisdiction routing, privacy-guarded live retrieval from primary legal sources, citation verification and gated drafting across 15 country packs.
 maintainer: fedec65
 tier: community
 category: tools
-version: "0.1.11"
+version: "0.1.12"
 requires_hermes: ">=0.21.6"
 docs_url: "https://github.com/fedec65/bettercallclaude_hermes#readme"
 readme: true

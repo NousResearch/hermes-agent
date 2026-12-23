@@ -364,6 +364,8 @@ export const zhHantBoot = {
     reopenVerification: '重新開啟驗證頁面',
     copy: '複製',
     defaultModel: '預設模型',
+    defaultReadyDesc: '你現在可以變更預設模型，也可以隨時從輸入列修改。',
+    defaultUnchangedDesc: '你的預設模型未被變更。新模型已在模型選擇器中就緒。',
     freeTier: '免費層',
     pro: 'Pro',
     free: '免費',

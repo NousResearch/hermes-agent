@@ -826,13 +826,13 @@ def test_update_install_fetches_the_lock_identifier_without_a_hub_search(monkeyp
     import tools.skills_hub as hub
     import tools.skills_hub_search as search
 
-    class ClawHubSource:
+    class LobeHubSource:
         def source_id(self):
-            return "clawhub"
+            return "lobehub"
 
     fetched = []
     monkeypatch.setattr(hub, "ensure_hub_dirs", lambda: None)
-    monkeypatch.setattr(cli_hub, "_sources", lambda: [ClawHubSource()])
+    monkeypatch.setattr(cli_hub, "_sources", lambda: [LobeHubSource()])
     monkeypatch.setattr(search, "unified_search", lambda *_a, **_k: pytest.fail("update searched the hub"))
     monkeypatch.setattr(
         cli_hub, "_resolve_source_meta_and_bundle",
@@ -840,7 +840,7 @@ def test_update_install_fetches_the_lock_identifier_without_a_hub_search(monkeyp
     console, sink = _sink_console()
 
     do_install("skillopt", console=console, skip_confirm=True, reinstall_existing=True,
-               name_override="skillopt", source_id="clawhub")
+               name_override="skillopt", source_id="lobehub")
 
     assert fetched == ["skillopt"]
     assert "No skill named" not in sink.getvalue()

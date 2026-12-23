@@ -50,16 +50,16 @@ def test_kill_all_release_sweep_skips_persisted_sessions(registry):
     assert persisted.exited is False
 
 
-def test_gateway_turn_timeout_reap_skips_persisted_sessions(registry):
-    """A timed-out turn's kill_started_since (source=gateway_turn_timeout) is a
-    lifecycle sweep: a persisted job started mid-turn must survive it (#41225)."""
+@pytest.mark.parametrize("source", ["gateway_turn_timeout", "gateway_turn_reset", "api_server_sse_disconnect"])
+def test_abandoned_turn_reap_skips_persisted_sessions(registry, source):
+    """A persisted job started mid-turn survives lifecycle cleanup (#41225)."""
     persisted = _make_session(sid="proc_persisted", task_id="session-a", persist=True)
     volatile = _make_session(sid="proc_new", task_id="session-a")
     registry._running[persisted.id] = persisted
     registry._running[volatile.id] = volatile
     calls = _fake_kill_collector(registry)
 
-    assert registry.kill_started_since("session-a", frozenset(), source="gateway_turn_timeout") == 1
+    assert registry.kill_started_since("session-a", frozenset(), source=source) == 1
     assert [c[0] for c in calls] == ["proc_new"]
     assert persisted.exited is False
 
@@ -96,14 +96,15 @@ def test_agent_close_owned_loop_skips_persisted_sessions(registry, monkeypatch):
     assert persisted.exited is False
 
 
-def test_explicit_operator_stop_still_reaches_persisted_sessions(registry):
+@pytest.mark.parametrize("source", ["process.kill", "gateway_turn_interrupt"])
+def test_explicit_operator_stop_still_reaches_persisted_sessions(registry, source):
     """persist_on_release is an agent-lifecycle opt-out, never a protection
     against being stopped on purpose: a caller-driven source still kills."""
     persisted = _make_session(sid="proc_persisted", task_id="session-a", persist=True)
     registry._running[persisted.id] = persisted
     calls = _fake_kill_collector(registry)
 
-    assert registry.kill_all("session-a", source="process.kill") == 1
+    assert registry.kill_all("session-a", source=source) == 1
     assert [c[0] for c in calls] == ["proc_persisted"]
 
 

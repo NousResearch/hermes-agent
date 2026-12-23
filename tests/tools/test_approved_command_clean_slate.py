@@ -10,7 +10,7 @@ returned exit 130 + "[Command interrupted]" while still carrying the
 "...approved by the user." note (the 3-part signature).
 
 Fix: clear the current thread's interrupt bit once before the approved command
-spawns its child (terminal foreground; execute_code local + remote), and enrich
+spawns its child (terminal foreground and background; execute_code local + remote), and enrich
 the note on a genuine post-start interrupt instead of implying success.
 
 Invariant preserved: a genuine interrupt arriving AFTER execution starts (or
@@ -71,6 +71,31 @@ def test_approved_command_clears_stale_interrupt_bit():
     assert result["exit_code"] == 0, result
     assert "DONE" in result["output"]
     assert "[Command interrupted]" not in result["output"]
+
+
+@pytest.mark.platforms("posix")
+def test_background_interrupt_during_spawn_reaps_the_new_process(monkeypatch):
+    """A /stop or /new can take its process snapshot before the spawn registers."""
+    from terminal_backends.process_registry import process_registry
+
+    spawn = process_registry.spawn_local
+    jobs = []
+
+    def interrupted_spawn(*args, **kwargs):
+        assert not is_interrupted()  # approval-wait interrupt was cleared
+        set_interrupt(True)
+        jobs.append(spawn(*args, **kwargs))
+        return jobs[-1]
+
+    monkeypatch.setattr(process_registry, "spawn_local", interrupted_spawn)
+    set_interrupt(True)
+    try:
+        result = json.loads(tt.terminal_tool(command="sleep 300", background=True, force=True))
+        assert result["exit_code"] == 130, result
+        assert jobs[0].exited
+    finally:
+        for job in jobs:
+            process_registry.kill_process(job.id)
 
 
 def test_non_approved_command_still_interrupts_on_stale_bit(monkeypatch):

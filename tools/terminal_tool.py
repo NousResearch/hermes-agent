@@ -41,7 +41,7 @@ def _redact_terminal_error_text(value: Any) -> str:
 
 from agent.deadline import run_bounded_sync
 from agent.delegation_context import is_delegated_child_context
-from tools.context import acting_for_tid
+from tools.context import acting_for_tid, clear_current_thread_interrupt
 from tools.registry import tool_error
 from tools.user_device.routes import machine_shell_chain
 from terminal_backends.lifecycle import (
@@ -1563,7 +1563,7 @@ def _yield_kwargs(command: str, **ctx) -> dict:
 def _run_foreground(
     command: str, env: Any, plan: _ExecPlan, *,
     task_id: Optional[str], session_id: Optional[str], session_key: str, cwd_key: str,
-    workdir: Optional[str], approval_note: Optional[str], clear_interrupt: bool,
+    workdir: Optional[str], approval_note: Optional[str],
     metered: bool = True,
 ) -> str:
     """Execute in the foreground with retry on transient errors, then finalize. ``metered``
@@ -1571,15 +1571,6 @@ def _run_foreground(
     from hermes_cli.observability.shared_metrics_harness import record_terminal_outcome
     max_retries = 3
     env_type, eff, effective_timeout = plan.env_type, plan.effective_task_id, plan.effective_timeout
-
-    # Clean interrupt slate for an approved command, ONCE before the retry
-    # loop: drop a stale bit that landed during the approval-wait so it
-    # can't SIGINT the just-approved run. Do NOT re-clear inside the loop —
-    # a genuine interrupt during the backoff sleep must survive and abort
-    # the next attempt (rc 130).
-    if clear_interrupt:
-        from tools.context import clear_current_thread_interrupt
-        clear_current_thread_interrupt()
 
     for retry_count in range(max_retries + 1):
         try:
@@ -1785,6 +1776,10 @@ def terminal_tool(
                 # Promotion implies notify_on_complete; watch_patterns is a background-only flag the
                 # caller could not have meant for a foreground call, and the two are exclusive anyway.
                 background, notify_on_complete, watch_patterns = True, True, None
+            # Drop an interrupt left over from the approval wait once, before either
+            # launch path. A real interrupt during spawn or retry backoff must stick.
+            if verdict.approved_run:
+                clear_current_thread_interrupt()
             if background:
                 result = spawn_background_process(
                     command=command, env=env, env_type=env_type, effective_task_id=effective_task_id,
@@ -1804,7 +1799,7 @@ def terminal_tool(
             return _metered(None if _host_local else plan, _run_foreground(
                 command, env, plan,
                 task_id=task_id, session_id=session_id, session_key=session_key, cwd_key=cwd_key,
-                workdir=workdir, approval_note=verdict.note, clear_interrupt=verdict.approved_run,
+                workdir=workdir, approval_note=verdict.note,
                 metered=not _host_local,
             ))
     except _Rejected as r:

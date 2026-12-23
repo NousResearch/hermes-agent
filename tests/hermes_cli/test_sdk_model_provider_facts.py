@@ -146,6 +146,61 @@ def test_a_login_with_its_own_endpoint_leaves_the_route_unnamed(home) -> None:
     assert _route(home, _main("nvidia")).base_url == ""
 
 
+_CFG, _POOL, _OTHER = "https://cfg.example/v1", "https://pool.example/v1", "https://pool-2.example/v1"
+
+
+@pytest.mark.parametrize(("config", "env", "rows", "expected"), [
+    (_main("custom", _CFG), {}, [_POOL], ""),
+    (_main("custom", _CFG), {}, [_CFG, _POOL], ""),
+    (_main("custom", _POOL), {}, [_POOL, _OTHER], ""),
+    (_main("ollama", _CFG), {}, [_POOL], ""),
+    (_main("custom"), {"CUSTOM_BASE_URL": _CFG}, [_POOL], ""),
+    (_main("custom"), {}, [_POOL], ""),
+    (_main("custom", _CFG), {}, [_CFG], _CFG),
+    (_main("custom", _CFG), {}, [_CFG + "/"], _CFG),
+    (_main("custom", _CFG), {}, [], _CFG),
+])
+def test_a_login_stored_for_the_custom_route_can_move_it(home, monkeypatch, config, env, rows, expected) -> None:
+    from hermes_cli.runtime_provider import resolve_runtime_provider
+
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    pool = [{"id": f"a{n}", "label": f"own-{n}", "auth_type": "api_key", "source": "manual", "priority": n,
+             "access_token": "sk-pool-0000", "base_url": url} for n, url in enumerate(rows)]
+    (home / "auth.json").write_text(json.dumps({"version": 1, "credential_pool": {"custom": pool}}))
+    route = _route(home, config)
+    assert route.base_url == expected
+    called = resolve_runtime_provider(requested=route.provider)["base_url"]
+    assert called.rstrip("/") == (rows[0].rstrip("/") if rows else _CFG)
+
+
+def test_a_variable_does_not_settle_the_endpoint_of_a_provider_that_seeds_its_logins(home, monkeypatch) -> None:
+    from hermes_cli.runtime_provider import resolve_runtime_provider
+
+    seeded = []
+
+    class Exchange(ProviderProfile):
+        def seed_pool_credentials(self, *, suppressed_sources, explicitly_configured):
+            seeded.append(self.name)
+            return [{"source": "env:EXCHANGE_API_KEY", "access_token": "sk-minted-0000", "base_url": _POOL, "label": "own"}]
+
+    monkeypatch.setenv("EXCHANGE_API_KEY", "sk-raw-0000")
+    monkeypatch.setenv("EXCHANGE_BASE_URL", _PROXY)
+    with isolated_provider_registry():
+        for kind, expected in ((ProviderProfile, _PROXY), (Exchange, "")):
+            providers.register_provider(kind(name="exchange", base_url=_CFG, env_vars=("EXCHANGE_API_KEY", "EXCHANGE_BASE_URL")))
+            assert _route(home, _main("exchange")).base_url == expected
+        assert seeded == [] and not (home / "auth.json").exists()  # reading the route mints no login
+        assert resolve_runtime_provider(requested="exchange")["base_url"] == _POOL
+
+
+@pytest.mark.parametrize(("provider", "variable"), [
+    ("kimi-coding", "KIMI_BASE_URL"), ("zai", "GLM_BASE_URL"), ("actual", "ACTUAL_BASE_URL")])
+def test_a_variable_settles_an_endpoint_the_key_would_pick(home, monkeypatch, provider, variable) -> None:
+    monkeypatch.setenv(variable, _PROXY)
+    assert _route(home, _main(provider)).base_url == _PROXY
+
+
 def _named(name: str, url: str, **entry: Any) -> dict[str, Any]:
     return {"providers": {name: {"base_url": url, **entry}}}
 

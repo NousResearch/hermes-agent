@@ -50,11 +50,13 @@ def _declared_timeout(provider_id: str, field: str) -> float | None:
     return timeout if timeout is not None and math.isfinite(timeout) else None
 
 
-def get_provider_request_timeout(provider_id: str, model: str | None = None) -> float | None:
+def get_provider_request_timeout(provider_id: str, model: str | None = None, *, streaming: bool = False) -> float | None:
     """The provider request timeout in seconds, if any: the configured one, else the provider profile's default.
-    A timeout the user set by environment variable outranks that default, so the caller gets None and reads it."""
+    A timeout the user set by environment variable outranks that default, so the caller gets None and reads it.
+    Pass *streaming* only when the caller reads HERMES_STREAM_READ_TIMEOUT; for any other it changes nothing."""
     configured = _configured_timeout(provider_id, model, "timeout_seconds", "request_timeout_seconds")
-    if configured is not None or "HERMES_API_TIMEOUT" in os.environ or "HERMES_STREAM_READ_TIMEOUT" in os.environ:
+    if (configured is not None or "HERMES_API_TIMEOUT" in os.environ
+            or (streaming and "HERMES_STREAM_READ_TIMEOUT" in os.environ)):
         return configured
     return _declared_timeout(provider_id, "request_timeout_seconds")
 

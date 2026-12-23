@@ -421,7 +421,10 @@ def _preview_candidates(rp, requested: str, model: str) -> set[str]:
     if route == "custom":
         url, configured, *_ = _openrouter_endpoint(route, model_cfg, None)
         known = configured or get_secret_str("CUSTOM_BASE_URL", "").strip()
-        return {rp._runtime(route, "", url, "")["base_url"]} if known else {""}
+        # A login stored for the bare `custom` route answers before the endpoint above, at its own URL.
+        rows = [row for row in rp.auth_mod.read_credential_pool(route) if isinstance(row, dict)]
+        return {rp._runtime(route, "", url, "")["base_url"] if known else "",
+                *(_preview_login(rp, route, model, model_cfg, row) for row in rows)}
     if route == "openrouter":
         fallback = _openrouter_endpoint(requested, model_cfg, None)[0]
         pooled = rp._openrouter_should_use_pool(requested, model_cfg, None, None)
@@ -434,7 +437,7 @@ def _preview_candidates(rp, requested: str, model: str) -> set[str]:
     env_url = (rp._qwen_base_url() if route == "qwen-oauth" else rp.provider_env_base_url(registered)).rstrip("/")
     default = (registered.inference_base_url or "").rstrip("/")
     saved = rp._config_base_url_for_provider(model_cfg, route)
-    if not env_url and _derives_endpoint(route, bool(saved)):
+    if _derives_endpoint(route, bool(saved), bool(env_url)):
         return {""}
     if requested == "azure-foundry":  # its rung reads no login
         return {_preview_login(rp, route, model, model_cfg, {"base_url": env_url})}
@@ -467,16 +470,20 @@ def _preview_bedrock(rp, model: str) -> set[str]:
     return {bedrock_openai_base_url(resolve_bedrock_runtime_region())}
 
 
-def _derives_endpoint(route: str, saved: bool) -> bool:
+def _derives_endpoint(route: str, saved: bool, from_env: bool) -> bool:
     """Whether *route*'s profile picks its endpoint from the key. A *saved* URL replaces only the registry default,
-    so it does not settle the endpoint of a provider whose pool rows are seeded with the one their key gives."""
+    so it does not settle the endpoint of a provider whose pool rows are seeded with the one their key gives. A URL
+    *from_env* does, unless the profile seeds its own rows: it may give each one an endpoint of its account."""
     from agent.credential_pool.seeding import _ENV_SEED_PROFILE_BASE_URL
     from providers import get_provider_profile
     from providers.base import ProviderProfile
 
     kind = type(get_provider_profile(route) or ProviderProfile(route))
-    from_key = route in _ENV_SEED_PROFILE_BASE_URL if saved else kind.runtime_base_url is not ProviderProfile.runtime_base_url
-    return from_key or kind.seed_pool_credentials is not ProviderProfile.seed_pool_credentials
+    if kind.seed_pool_credentials is not ProviderProfile.seed_pool_credentials:
+        return True
+    if from_env:
+        return False
+    return route in _ENV_SEED_PROFILE_BASE_URL if saved else kind.runtime_base_url is not ProviderProfile.runtime_base_url
 
 
 def _preview_logins(rp, route: str, model: str, model_cfg: dict[str, Any], env_url: str) -> set[str]:

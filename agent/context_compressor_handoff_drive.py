@@ -12,8 +12,13 @@ def _handoff_carries_live_user_content(message: Any) -> bool:
     return isinstance(message, dict) and ContextCompressor._strip_context_summary_handoff_message(message) is not None
 
 
-def reference_handoff_would_drive_next_model_call(messages: Optional[list[dict[str, Any]]]) -> bool:
-    """True when the next model call would be driven only by a handoff; trailing tool rows mean an in-flight exchange."""
+def reference_handoff_would_drive_next_model_call(
+    messages: Optional[list[dict[str, Any]]], turn_platform_id: Optional[str] = None
+) -> bool:
+    """True when the next model call would be driven only by a handoff; trailing tool rows mean an in-flight exchange.
+
+    ``turn_platform_id`` is the platform id of the message that started this turn, when it has one.
+    """
     if not messages:
         return False
 
@@ -42,5 +47,10 @@ def reference_handoff_would_drive_next_model_call(messages: Optional[list[dict[s
             or (is_compaction_summary_message(message) and _handoff_carries_live_user_content(message))
         ):
             return False
-    # A machinery wake still owed its reply drives the call; an answered one leaves only the handoff.
-    return ContextCompressor._find_inflight_user_task(following) is None
+    # A machinery wake still owed its reply drives the call; an answered one leaves only the handoff, and so
+    # does an older event: its words can be the same as this turn's, its platform id cannot.
+    wake = ContextCompressor._find_inflight_user_task(following)
+    if wake is None:
+        return True
+    wake_id = wake.get("platform_message_id") or wake.get("message_id")
+    return bool(wake_id and turn_platform_id) and wake_id != turn_platform_id

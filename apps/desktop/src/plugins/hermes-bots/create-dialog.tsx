@@ -1657,6 +1657,8 @@ export function CreateGroupChatDialog({ open, roster, onClose, onCreated, seed }
   const portal = !useValue($botsPaneHosted)
 
   const intent = useRef<GroupCreationIntent>({})
+  const search = useRef<HTMLInputElement>(null)
+  const [machine, setMachine] = useState('all')
   const [query, setQuery] = useState('')
   const [checked, setChecked] = useState<Record<string, boolean>>({})
   const [name, setName] = useState('')
@@ -1676,6 +1678,7 @@ export function CreateGroupChatDialog({ open, roster, onClose, onCreated, seed }
       intent.current = {}
       newDraft()
       setQuery('')
+      setMachine('all')
       setChecked(Object.fromEntries((seed?.bots ?? []).map(bot => [botRosterKey(bot), true])))
       setName(seed?.name ?? '')
     }
@@ -1694,9 +1697,18 @@ export function CreateGroupChatDialog({ open, roster, onClose, onCreated, seed }
   const owner = selectableRoster.find(bot => botOnConnection(bot, connectionId))?.connectionLabel ||
     (connectionId === 'local' ? b.bot.thisDevice : connectionId || b.bot.thisDevice)
 
-  const spansConnections = selectableRoster.some(bot => !botOnConnection(bot, connectionId))
-  const visible: RosterRow[] = filterBots(selectableRoster, allMeta, query)
-  const unseated = unseatedGroupBots(roster, selectableRoster, allMeta, query)
+  const machineId = (bot: RosterRow) => `machine:${bot.connectionId || bot.route?.connectionId || connectionId || ''}`
+  const machineName = (bot: RosterRow) => bot.connectionLabel || (botOnConnection(bot, connectionId) ? b.bot.thisDevice : bot.connectionId || bot.route?.connectionId || b.bot.thisDevice)
+  const machines = new Map<string, { label: string; count: number }>()
+  for (const bot of selectableRoster) {
+    const id = machineId(bot)
+    machines.set(id, { label: machineName(bot), count: (machines.get(id)?.count ?? 0) + 1 })
+  }
+  const scope = machines.size > 1 && machines.has(machine) ? machine : 'all'
+  const inScope = (bot: RosterRow) => scope === 'all' || machineId(bot) === scope
+  const candidates = selectableRoster.filter(inScope)
+  const visible = filterBots(candidates, allMeta, query)
+  const unseated = unseatedGroupBots(roster, selectableRoster, allMeta, query).filter(inScope)
   const atCap = selected.length >= GROUP_CHAT_MAX_MEMBERS
 
   const placeholder = selected.length
@@ -1785,7 +1797,12 @@ export function CreateGroupChatDialog({ open, roster, onClose, onCreated, seed }
       }}
       open={open}
     >
-      <DialogContent className="max-w-md">
+      <DialogContent className="max-w-md" onOpenAutoFocus={event => {
+        if (search.current) {
+          event.preventDefault()
+          search.current.focus()
+        }
+      }}>
         <DialogHeader>
           <DialogTitle>{b.group.newTitle}</DialogTitle>
           <DialogDescription>{b.crossGateway.pickBots(GROUP_CHAT_MAX_MEMBERS)} {b.crossGateway.gatewayMembership}</DialogDescription>
@@ -1794,17 +1811,31 @@ export function CreateGroupChatDialog({ open, roster, onClose, onCreated, seed }
         <GroupPlanNote connectionId={connectionId} owner={owner} plan={plan} selected={selected} />
         {engine === 'unavailable' &&
           <Button onClick={() => setPeerCheck(value => value + 1)} size="sm" variant="ghost">{t.common.retry}</Button>}
-        {/* TODO(bot-mode-types): this search box never takes focus when the dialog
-            opens — SearchField accepts no `autoFocus` prop and forwards no extra
-            props, so the `autoFocus` that used to sit here was inert. */}
-        <SearchField
-          aria-label={b.group.searchToAdd}
-          containerClassName="w-full"
-          inputClassName="w-full"
-          onChange={setQuery}
-          placeholder={b.group.searchToAddPlaceholder}
-          value={query}
-        />
+        <div className="flex items-center gap-2">
+          <SearchField
+            aria-label={b.group.searchToAdd}
+            containerClassName="min-w-0 flex-1"
+            inputClassName="w-full"
+            inputRef={search}
+            onChange={setQuery}
+            placeholder={b.group.searchToAddPlaceholder}
+            value={query}
+          />
+          {machines.size > 1 && (
+            <Select onValueChange={setMachine} value={scope}>
+              <SelectTrigger aria-label={b.roster.allGateways} className="h-8 max-w-[45%] rounded-md">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">{b.roster.allGateways}</SelectItem>
+                {Array.from(machines, ([id, { label, count }]) => (
+                  <SelectItem key={id} value={id}>{label} ({count})</SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          )}
+          <span aria-live="polite" className="shrink-0 text-xs text-(--ui-text-secondary) tabular-nums">{selected.length} / {GROUP_CHAT_MAX_MEMBERS}</span>
+        </div>
         <GroupPickedRow allMeta={allMeta} onRemove={bot => select(bot, false)} portal={portal} selected={selected} />
         <div className="max-h-64 min-h-0 overflow-y-auto overscroll-contain">
           <div className="grid gap-0.5 pr-2">
@@ -1839,9 +1870,9 @@ export function CreateGroupChatDialog({ open, roster, onClose, onCreated, seed }
                           : `@${botHandle(bot.name, bot)}`}
                       </div>
                     </div>
-                    {spansConnections && (
+                    {(machines.size > 1 || !botOnConnection(bot, connectionId)) && (
                       <Badge className="shrink-0 rounded-full px-1.5 text-[0.625rem]" data-device-badge variant="muted">
-                        {bot.connectionLabel || (botOnConnection(bot, connectionId) ? b.bot.thisDevice : bot.connectionId)}
+                        {machineName(bot)}
                       </Badge>
                     )}
                     <Checkbox
@@ -1858,8 +1889,8 @@ export function CreateGroupChatDialog({ open, roster, onClose, onCreated, seed }
                 connectionId={connectionId}
                 portal={portal}
                 query={query.trim()}
-                roster={roster}
-                selectable={selectableRoster}
+                roster={roster.filter(inScope)}
+                selectable={candidates}
               />
             )}
             {/* The redesign names the agents it leaves out, so "Pick 2" never hides why only one is offered. */}

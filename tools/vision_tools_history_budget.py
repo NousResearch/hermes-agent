@@ -17,6 +17,7 @@ from contextvars import ContextVar
 from pathlib import Path
 from typing import Any, Generator, Optional
 
+from agent.context_compressor import _image_payload
 from agent.image_replay import native_image_handles, shorten_attachment_notes
 from tools.registry import tool_error
 
@@ -153,7 +154,6 @@ def _native_turn_pixels(user_message: Any) -> dict[str, frozenset[str]]:
         isinstance(p, dict) and p.get("type") == "image_url" for p in user_message
     ):
         return {}
-    from agent.context_compressor import _image_payload
 
     row = {"role": "user", "content": user_message}
     urls = _image_payload(row)
@@ -195,7 +195,6 @@ def forget_compacted_attachments(messages: list) -> None:
     attached = _native_turn_images.get()
     if not attached:
         return
-    from agent.context_compressor import _image_payload
 
     # Tool copies can still be evicted from the outbound request. Only retained user
     # attachments justify telling the model that an image is already attached.

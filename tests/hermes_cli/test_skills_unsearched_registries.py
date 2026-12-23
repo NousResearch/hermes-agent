@@ -22,6 +22,10 @@ GITHUB_REPOS = ("acme/skills", "github/acme-kit", "lobehub/acme-kit")
 SKILLS_SH_ID, CLAWHUB_ID = "skills-sh/acme/skills/acme-notes", "clawhub/acme-notes"
 CLAWHUB_ROW = {"name": "Acme Notes", "description": "Take notes.", "source": "clawhub",
                "identifier": "acme-notes", "trust_level": "community", "tags": []}
+SKILLS_SH_ROW = {**CLAWHUB_ROW, "name": "acme-notes", "source": "skills.sh", "identifier": SKILLS_SH_ID,
+                 "repo": "acme/skills", "path": "acme-notes", "resolved_github_id": "acme/skills/skills/acme-notes"}
+GITHUB_ROW = {**SKILLS_SH_ROW, "source": "github", "identifier": "acme/skills/skills/acme-notes",
+              "path": "skills/acme-notes"}
 
 
 class Web:
@@ -145,6 +149,29 @@ def _connector_meta(identifier: str):
     from tools.connectors.catalog import HostInstaller
 
     return HostInstaller().skill_meta(identifier)
+
+
+def _connector_install(identifier: str) -> dict:
+    """The settled row of ``manage_catalog`` install, on a card where the user approves whatever it offers."""
+    import threading
+
+    from tools.connectors import live
+    from tools.connectors.catalog import apply_answer
+    from tools.connectors.catalog_tool import manage_catalog
+
+    def card(payload):
+        offered = [{"name": t["name"], "status": "approved"} for t in payload["targets"] if t["state"] == "pending"]
+        answer = {"targets": offered} if offered else {"settled_by": "continue"}
+
+        def respond():
+            if (operation := live.get("s1", payload["op_id"], profile_home=None)) is not None:
+                apply_answer(operation, json.dumps(answer))
+
+        threading.Timer(0.01, respond).start()
+
+    reply = json.loads(manage_catalog({"action": "install", "items": [{"kind": "skill", "id": identifier}]},
+                                      session_id="s1", connection_callback=card, card_surface=True))
+    return reply["targets"][0]
 
 
 def _slash(command: str) -> str:
@@ -310,11 +337,65 @@ def test_a_clawhub_row_of_the_index_installs_by_the_identifier_it_shows(web, das
     rows = dashboard.get("/api/skills/hub/search", params={"q": "acme"}).json()["results"]
     assert [row["identifier"] for row in rows] == [CLAWHUB_ID]
     assert _hermes(monkeypatch, "skills", "install", "acme-notes", "--yes") == 1
-    assert f"hermes skills install {CLAWHUB_ID}" in capsys.readouterr().out
+    assert CLAWHUB_ID in capsys.readouterr().out
     assert web.registry_hosts == []
 
     assert _hermes(monkeypatch, "skills", "install", rows[0]["identifier"], "--yes") == 0
     assert _installed()["acme-notes"]["source"] == "clawhub"
+
+
+def _ask_by_short_name(surface, monkeypatch, capsys) -> str:
+    """What ``surface`` tells the user who gives it ``acme-notes``; asserts that it did not go through."""
+    if surface == "tui":
+        reply = _rpc("install", "acme-notes")
+        assert "error" in reply, reply
+        return reply["error"]["message"]
+    if surface == "connectors":
+        row = _connector_install("acme-notes")
+        assert row["state"] == "failed", row
+        return row["detail"]
+    assert _hermes(monkeypatch, "skills", surface, "acme-notes", *(["--yes"] if surface == "install" else [])) == (
+        1 if surface == "install" else 0)
+    return capsys.readouterr().out
+
+
+@pytest.mark.parametrize("row, identifier, source", [
+    (SKILLS_SH_ROW, SKILLS_SH_ID, "skills.sh"), (CLAWHUB_ROW, CLAWHUB_ID, "clawhub")], ids=["skills.sh", "clawhub"])
+@pytest.mark.parametrize("surface", ["install", "inspect", "tui", "connectors"])
+def test_a_short_name_only_a_registry_row_has_is_refused_with_its_identifier(
+        web, monkeypatch, capsys, surface, row, identifier, source):
+    web.index = [row]
+    told = _ask_by_short_name(surface, monkeypatch, capsys)
+    assert f"Use its full identifier instead: {identifier}" in told
+    assert _installed() == {} and web.registry_hosts == []
+
+    shown = told.rsplit("instead: ", 1)[1].split()[0]
+    if surface == "connectors":
+        assert _connector_install(shown)["state"] == "connected"
+    else:
+        assert _hermes(monkeypatch, "skills", "install", shown, "--yes") == 0
+    assert _installed()["acme-notes"]["source"] == source
+
+
+@pytest.mark.parametrize("registry_first", [True, False])
+@pytest.mark.parametrize("row", [SKILLS_SH_ROW, {**CLAWHUB_ROW, "name": "acme-notes"}], ids=["skills.sh", "clawhub"])
+@pytest.mark.parametrize("surface", ["install", "tui", "connectors"])
+def test_a_short_name_github_has_too_is_not_installed_from_the_registry(
+        web, monkeypatch, capsys, surface, row, registry_first):
+    web.index = [row, GITHUB_ROW] if registry_first else [GITHUB_ROW, row]
+    told = _ask_by_short_name(surface, monkeypatch, capsys)
+    if surface == "install":  # the user chooses; neither one is picked for them
+        assert "Multiple skills named" in told and GITHUB_ROW["identifier"] in told
+    assert _installed() == {} and web.registry_hosts == []
+
+
+@pytest.mark.parametrize("row, source", [
+    (SKILLS_SH_ROW, "skills.sh"), (CLAWHUB_ROW, "clawhub"), (GITHUB_ROW, "github")], ids=["skills.sh", "clawhub", "github"])
+def test_the_connectors_tool_installs_the_ids_its_search_returns(web, row, source):
+    web.index = [row]
+    [found] = _connector_rows("acme")
+    assert _connector_install(found["id"])["state"] == "connected"
+    assert _installed()["acme-notes"]["source"] == source
 
 
 # --- identifiers that name their source ---
@@ -372,7 +453,7 @@ def test_an_identifier_without_a_source_prefix_still_installs(web, monkeypatch, 
 def test_an_identifier_of_another_source_is_not_called_a_short_name(web, monkeypatch, capsys):
     web.index = [CLAWHUB_ROW]  # the index matches rows with the source prefix ignored
     assert _hermes(monkeypatch, "skills", "install", "official/acme-notes", "--yes") == 1
-    assert "by short name" not in capsys.readouterr().out
+    assert "short name" not in capsys.readouterr().out
     assert web.registry_hosts == []
 
 

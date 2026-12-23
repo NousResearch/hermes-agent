@@ -250,18 +250,23 @@ def _exact_name_hits(results, name: str):
 
 def _resolve_short_name(name: str, sources, console: Console, attempt: Optional[dict] = None) -> str:
     """Short name -> full identifier via search; "" when ambiguous/missing (one exact match wins,
-    several -> the single official one, else they are listed). ``attempt`` (an install's metric
+    several -> the single official one, else they are listed). A match only an unsearched registry has
+    is refused, with its full identifier. ``attempt`` (an install's metric
     record) gets ``failure_class`` ``ambiguous`` / ``not_found`` when it returns ""."""
     attempt = attempt if attempt is not None else {}
-    from tools.skills_hub_search import unified_search
+    from tools.skills_hub_search import short_name_refusal, unified_search
     c = console or _console
     c.print(f"[dim]Resolving '{name}'...[/]")
     results = unified_search(name, sources, source_filter="all", limit=20)
     exact = _exact_name_hits(results, name)
 
     if len(exact) == 1:
-        c.print(f"[dim]Resolved to: {_display_value(exact[0].identifier, before_tag=True)}[/]", emoji=False)
         attempt["registry"] = exact[0].source  # the adapter that served it overrides this
+        if refusal := short_name_refusal(exact[0]):
+            _print_error(c, _display_value(refusal))
+            attempt["failure_class"] = "not_found"
+            return ""
+        c.print(f"[dim]Resolved to: {_display_value(exact[0].identifier, before_tag=True)}[/]", emoji=False)
         return exact[0].identifier
     if len(exact) > 1:
         official = [r for r in exact if r.source == "official"]  # outranks community mirrors
@@ -726,7 +731,6 @@ def _hub_rejected_credentials(sources) -> list:
 
 def _print_fetch_failure(c: Console, sources, identifier: str, meta=None, source=None) -> str:
     """Explain a resolved identifier no adapter served; returns the extension-install failure class."""
-    from tools.skills_hub_search import registry_from_identifier, searched_sources, unsearched_registry
     rate_limited = _hub_rate_limited(sources)
     rejected = _hub_rejected_credentials(sources)
     # Index hit but files gone: a stale index entry, not a user typo — name it so users stop
@@ -734,14 +738,6 @@ def _print_fetch_failure(c: Console, sources, identifier: str, meta=None, source
     # those fetches also yield meta-without-bundle, and calling that "stale" would send users away
     # from a skill that exists.
     if meta is not None and not rate_limited and not rejected:
-        # A row can name a skill only its own registry serves, which a short name never asks. An identifier
-        # that names another source can match such a row too, but it was no short name.
-        registry, named = unsearched_registry(getattr(meta, "source", None) or ""), registry_from_identifier(identifier)
-        if registry and sources == searched_sources(sources) and (
-                named == "unresolved" or unsearched_registry(named) == registry):
-            _print_error(c, f"Hermes does not install from {registry} by short name. Use the full identifier: "
-                            f"hermes skills install {_display_value(identifier)}")
-            return "not_found"
         src_id = getattr(source, "source_id", lambda: "the registry")()
         c.print(f"[bold red]Error:[/] '{_display_value(identifier)}' is listed in the {src_id} index, "
                 "but its files no longer exist upstream.", emoji=False)

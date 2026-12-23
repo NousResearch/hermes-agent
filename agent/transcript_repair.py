@@ -67,3 +67,16 @@ def sync_flushed_message_markers(batch_msgs: list[dict[str, Any]], batch_rows: l
                     written[key] = canonical[key]
                 elif key not in ("role", "content"):
                     written.pop(key, None)
+
+
+def carry_flushed_markers(restored: list[dict[str, Any]], flushed: list[dict[str, Any]]) -> None:
+    """Mark the rows of a rolled-back transcript that *flushed*, the same list, already wrote.
+
+    A rotation flushes the parent after its rollback snapshot was taken, and that flush outlives the aborted
+    publication: restored unmarked, those rows would be written a second time. Lists that no longer line up are
+    left alone, as is any row the flush did not write.
+    """
+    if len(restored) != len(flushed) or any(a.get("role") != b.get("role") for a, b in zip(restored, flushed)):
+        return
+    fresh = [(a, b) for a, b in zip(restored, flushed) if b.get(_DB_PERSISTED_MARKER) and not a.get(_DB_PERSISTED_MARKER)]
+    sync_flushed_message_markers([a for a, _ in fresh], [b for _, b in fresh])

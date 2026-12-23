@@ -3591,7 +3591,11 @@ def _commit_compaction(
                 # transcript is correctly skipped by the flush, and replacing every dict breaks
                 # _db_flush_scan_prefix identity (same reasoning as the rotation branch — no explicit clear
                 # needed).
+                flushed = messages[:]
                 messages[:] = copy.deepcopy(messages_before_compression) if messages_before_compression is not None else messages
+                if rotation_rollback:  # the rotation's own flush of the parent landed and stays
+                    from agent.transcript_repair import carry_flushed_markers
+                    carry_flushed_markers(messages, flushed)
                 compressed = messages
                 made_progress = False
                 _restore_prune_rearm_tokens(agent.context_compressor, attempt.snapshot)

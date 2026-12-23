@@ -1644,12 +1644,14 @@ function GroupPickedRow({
 
 function groupMachineFilter(selectableRoster: readonly RosterRow[], connectionId: string | null, machine: string, thisDevice: string) {
   const machineId = (bot: RosterRow) => `machine:${bot.connectionId || bot.route?.connectionId || connectionId || ''}`
-  const machineName = (bot: RosterRow) => bot.connectionLabel || (botOnConnection(bot, connectionId) ? thisDevice : bot.connectionId || bot.route?.connectionId || thisDevice)
+  const fallback = (bot: RosterRow) => botOnConnection(bot, connectionId) ? thisDevice : bot.connectionId || bot.route?.connectionId || thisDevice
   const machines = new Map<string, { label: string; count: number }>()
   for (const bot of selectableRoster) {
     const id = machineId(bot)
-    machines.set(id, { label: machineName(bot), count: (machines.get(id)?.count ?? 0) + 1 })
+    const existing = machines.get(id)
+    machines.set(id, { label: bot.connectionLabel || existing?.label || fallback(bot), count: (existing?.count ?? 0) + 1 })
   }
+  const machineName = (bot: RosterRow) => machines.get(machineId(bot))?.label ?? fallback(bot)
   const scope = machines.size > 1 && machines.has(machine) ? machine : 'all'
   const inScope = (bot: RosterRow) => scope === 'all' || machineId(bot) === scope
 

@@ -20,7 +20,8 @@ from typing import Any, Mapping
 
 from utils import safe_json_loads
 from tools.results import (
-    GUARDRAIL_REFUSAL_KEY, shape_failure_error, file_mutation_result_landed, has_failure_marker, is_guardrail_refusal, is_rate_limited,
+    GUARDRAIL_REFUSAL_KEY, shape_failure_error, file_mutation_result_landed, has_failure_marker, is_guardrail_refusal,
+    is_permanent_backend_failure, is_rate_limited,
     tool_may_have_side_effect)
 from agent.tool_dispatch_helpers import _append_subdir_hint_to_multimodal
 from session_rules.turns import _is_multimodal_tool_result
@@ -306,6 +307,12 @@ _DECISION_MESSAGES: dict[str, str] = {
         "Blocked delegate_task: this turn has already spawned {count} subagents (limit {cap}). "
         "This looks like a runaway delegation loop. Finish the work with the results you have and answer the user."
     ),
+    "permanent_backend_failure_steer": (
+        "Not run again: {tool_name}'s backend died at startup with a fatal signal and cannot run "
+        "in this environment, so no retry of it can succeed ({count} failed attempt(s) so far). "
+        "Use a different backend or approach, or finish without it, and tell the user what is "
+        "blocking you."
+    ),
 }
 
 _IDENTICAL_CALL_NOTICE = (
@@ -347,6 +354,12 @@ class ToolCallGuardrailController:
         # tool -> DISTINCT failing signatures this turn. An identical repeat is the exact-failure
         # steer's job, never this halt's, so repeats add nothing here (#96247).
         self._same_tool_failure_sigs: dict[str, set[ToolCallSignature]] = {}
+        # Signatures whose last failure was PERMANENT: a backend that died with a fatal signal at
+        # startup (typed ``backend_startup_crash`` marker or startup-crash error text, see
+        # tools.results.is_permanent_backend_failure) cannot come back within this turn, so
+        # before_call refuses repeats of these instead of paying for another run that cannot
+        # succeed. A later success for the same signature discards it (the backend recovered).
+        self._permanent_failure_sigs: set[ToolCallSignature] = set()
         # signature -> a mutating call succeeded since its last failure
         self._progress_since_failure: dict[ToolCallSignature, bool] = {}
         self._no_progress: dict[ToolCallSignature, tuple[str, int]] = {}
@@ -396,6 +409,14 @@ class ToolCallGuardrailController:
         args = _coerce_args(args)
         signature = ToolCallSignature.from_call(tool_name, args)
         allow = ToolGuardrailDecision(tool_name=tool_name, signature=signature)
+
+        # Sticky refusal: this exact call already failed with a PERMANENT backend failure (a
+        # startup-crash backend cannot recover within the turn), so refuse the repeat without
+        # running it. Checked first: the dedicated message is more actionable than the generic
+        # exact-failure steer, and the run it would save can only fail the same way.
+        if signature in self._permanent_failure_sigs:
+            return self._steer("permanent_backend_failure_steer", tool_name,
+                               self._exact_failure_counts.get(signature, 0) + 1, signature)
 
         if signature != self._successful_streak_sig:
             self._successful_streak_sig = None
@@ -452,6 +473,12 @@ class ToolCallGuardrailController:
             failing_sigs.add(signature)
             same_count = len(failing_sigs)
             self._no_progress.pop(signature, None)
+            # A PERMANENT failure (backend died with a fatal signal at startup; typed marker or
+            # error text, see tools.results.is_permanent_backend_failure) is remembered so
+            # before_call refuses repeats of this exact call for the rest of the turn — the
+            # generic warn/halt escalation below still applies to everything else.
+            if is_permanent_backend_failure(result):
+                self._permanent_failure_sigs.add(signature)
             # same_tool_failure counts DISTINCT args on one tool, so identical repeats (and a model
             # following the steer's "different arguments" advice) never end the turn; for
             # failure-tolerant tools a run of distinct red commands is diagnosis — warn, never halt.
@@ -478,6 +505,8 @@ class ToolCallGuardrailController:
 
         self._exact_failure_counts.pop(signature, None)
         self._same_tool_failure_sigs.pop(tool_name, None)
+        # The backend produced a result: any permanent-failure record for this signature is stale.
+        self._permanent_failure_sigs.discard(signature)
         # A successful mutation is progress for every failing signature still counted
         # this turn. Pure loops never mutate between attempts, so the replay detector keeps its teeth.
         if tool_name in PROGRESS_RESET_TOOL_NAMES or file_mutation_result_landed(tool_name, result):

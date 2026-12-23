@@ -215,6 +215,10 @@ export interface ClientSessionState {
   /** Newest row on screen when that message.start arrived: rows above it are
    *  earlier turns, even when an interim seal left them marked `interim`. */
   turnAnchorId?: null | string
+  /** The owner admission stamped on that message.start (null: unstamped): with `turnAnchorId`, where
+   *  each admission's turn begins in `messages` (a live voice request's reply window). */
+  turnAnchorAdmissionId?: null | string
+  failedTurnMessageId?: null | string
   /** A blocking clarify prompt is waiting on the user for this session. Drives
    *  the sidebar "needs input" indicator; cleared when the turn resumes/ends. */
   needsInput: boolean

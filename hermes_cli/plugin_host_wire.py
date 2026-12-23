@@ -33,7 +33,7 @@ import typing
 from collections import abc
 from concurrent.futures import Future
 from pathlib import PurePath
-from typing import Any, BinaryIO, Callable, Dict, Optional
+from typing import IO, Any, Callable, Dict, Optional
 
 logger = logging.getLogger("hermes_cli.plugins")
 
@@ -75,8 +75,10 @@ _REMOTE_EXCEPTIONS["HostCallableReleased"] = HostCallableReleased
 
 # Hermes exceptions a plugin catches by class across the host boundary, carrying their ``reason``:
 # imported when one arrives (this module imports nothing from hermes_cli). Each takes
-# ``(message, reason=...)``.
-_REASONED_EXCEPTIONS = {"PluginClientRequestError": ("hermes_cli.plugin_rpc", "PluginClientRequestError")}
+# ``(message, reason=...)``. A plugin's own class of the same name is not one of these.
+_REASONED_EXCEPTIONS = {"PluginClientRequestError": ("hermes_cli.plugin_rpc", "PluginClientRequestError"),
+                        "OAuthError": ("hermes_sdk.services", "OAuthError"),
+                        "HttpError": ("hermes_sdk.services", "HttpError")}
 
 
 def error_payload(exc: BaseException) -> dict[str, Any]:
@@ -84,7 +86,9 @@ def error_payload(exc: BaseException) -> dict[str, Any]:
     (so a ``json.JSONDecodeError`` is still caught by ``except ValueError`` on the other side).
     ``RuntimeError`` is never a base: ``PluginHostError`` already is one and keeps the class name."""
     payload: dict[str, Any] = {"type": type(exc).__name__, "message": str(exc)}
-    if payload["type"] in _REASONED_EXCEPTIONS:
+    reasoned = _REASONED_EXCEPTIONS.get(payload["type"])
+    if reasoned in {(c.__module__, c.__name__) for c in type(exc).__mro__}:
+        payload["module"] = reasoned[0]
         payload["reason"] = str(getattr(exc, "reason", "") or "")
     base = next((c.__name__ for c in type(exc).__mro__
                  if c.__name__ in _REMOTE_EXCEPTIONS and c is not RuntimeError), None)
@@ -98,8 +102,8 @@ def raise_remote(error: dict[str, Any]) -> None:
     back as that base, its own class name kept in the message."""
     type_name = str(error.get("type") or "")
     message = str(error.get("message") or "")
-    if type_name in _REASONED_EXCEPTIONS:
-        module, attr = _REASONED_EXCEPTIONS[type_name]
+    module, attr = _REASONED_EXCEPTIONS.get(type_name, ("", ""))
+    if module and error.get("module") == module:
         raise getattr(importlib.import_module(module), attr)(message, reason=str(error.get("reason") or "failed"))
     cls = _REMOTE_EXCEPTIONS.get(type_name)
     if cls is not None:
@@ -143,11 +147,16 @@ _WIRE_TAGS = frozenset({"__record__", "__bytes__", "__opaque__", "__callable__",
                         _PLAIN_DICT})
 
 
+# A value that contains itself stops here. An SDK event may nest 64 levels in one field
+# (``hermes_sdk.projection.MAX_DEPTH``), and the argument list, record and field map around it add a few more.
+_MAX_DEPTH = 80
+
+
 def encode(value: Any, refs: Optional[Callable[[Any], Optional[dict]]] = None, _depth: int = 0) -> Any:
     """JSON-safe form of ``value``; ``refs`` may turn callables/objects into reference dicts."""
     if value is None or isinstance(value, (bool, int, float, str)):
         return value
-    if _depth > 64:
+    if _depth > _MAX_DEPTH:
         return {"__opaque__": type(value).__name__, "repr": "<too deep>"}
     if isinstance(value, enum.Enum):
         return encode(value.value, refs, _depth + 1)
@@ -174,7 +183,11 @@ def encode(value: Any, refs: Optional[Callable[[Any], Optional[dict]]] = None, _
     dump = getattr(value, "model_dump", None)  # pydantic models
     if callable(dump) and not isinstance(value, type):
         try:
-            return {"__record__": type(value).__name__, "fields": encode(dump(), refs, _depth + 1)}
+            data = dump()
+            if isinstance(data, (dict, types.MappingProxyType)):
+                return {"__record__": type(value).__name__, "fields": encode(data, refs, _depth + 1)}
+            if data is None or isinstance(data, (list, tuple, str, int, float, bool)):
+                return encode(data, refs, _depth + 1)
         except Exception:
             pass
     try:
@@ -193,7 +206,8 @@ def decode(value: Any, resolve: Optional[Callable[[dict], Any]] = None) -> Any:
     if set(value) == {_PLAIN_DICT} and isinstance(value[_PLAIN_DICT], dict):
         return {k: decode(v, resolve) for k, v in value[_PLAIN_DICT].items()}
     if "__record__" in value:
-        return Record(decode(value.get("fields") or {}, resolve))
+        fields = decode(value.get("fields"), resolve)
+        return Record(fields) if isinstance(fields, dict) else fields
     if "__bytes__" in value:
         return base64.b64decode(value["__bytes__"])
     if "__opaque__" in value:
@@ -213,12 +227,23 @@ def restore(value: Any, hint: Any) -> Any:
     origin = typing.get_origin(hint)
     if origin in (typing.Union, types.UnionType):
         arms = [arm for arm in typing.get_args(hint) if arm is not type(None)]
+        if len(arms) > 1 and isinstance(value, Record):
+            # The record lost its class name on the wire; its field names pick the one matching arm.
+            arms = [arm for arm in arms if isinstance(arm, type) and dataclasses.is_dataclass(arm)
+                    and {f.name for f in dataclasses.fields(arm)} == set(value)]
         return restore(value, arms[0]) if len(arms) == 1 else value
     if origin is not None:
         return _restore_container(value, origin, typing.get_args(hint))
-    if not isinstance(hint, type) or isinstance(value, hint):
+    if isinstance(value, Record):
+        from agent.memory_provider import MemoryStore, SessionMemory
+
+        if hint is MemoryStore:
+            hint = SessionMemory
+    if not isinstance(hint, type):
         return value
     try:
+        if isinstance(value, hint):
+            return value
         if dataclasses.is_dataclass(hint) and isinstance(value, Record):
             hints = typing.get_type_hints(hint)
             return hint(**{f.name: restore(value[f.name], hints.get(f.name))
@@ -264,10 +289,12 @@ def declared_return(cls: type, name: str) -> Any:
         return None
 
 
-def restore_arguments(fn: Optional[Callable[..., Any]], args: list, kwargs: dict) -> tuple[list, dict]:
+def restore_arguments(fn: Optional[Callable[..., Any]], args: list, kwargs: dict,
+                      override: Optional[Callable[..., Any]] = None) -> tuple[list, dict]:
     """``args``/``kwargs`` for a call to the unbound method ``fn``, each rebuilt as its declared
     parameter type. Positional stays positional and keyword stays keyword: the plugin's override may
-    take ``**kwargs`` where the ABC names the parameter."""
+    take ``**kwargs`` where the ABC names the parameter. A keyword the ABC does not name (an optional
+    parameter the override adds) is rebuilt as the ``override``'s annotation declares."""
     if fn is None:
         return args, kwargs
     try:
@@ -281,7 +308,13 @@ def restore_arguments(fn: Optional[Callable[..., Any]], args: list, kwargs: dict
     restored += list(args[len(restored):])
     by_name = {p.name for p in params
                if p.kind in (inspect.Parameter.POSITIONAL_OR_KEYWORD, inspect.Parameter.KEYWORD_ONLY)}
-    return restored, {k: restore(v, hints.get(k)) if k in by_name else v for k, v in kwargs.items()}
+    extra: dict[str, Any] = {}
+    if override is not None and set(kwargs) - by_name:
+        try:
+            extra = typing.get_type_hints(override)
+        except (NameError, TypeError, AttributeError):
+            pass
+    return restored, {k: restore(v, hints.get(k) if k in by_name else extra.get(k)) for k, v in kwargs.items()}
 
 
 def restore_callback_arguments(fn: Callable[..., Any], args: list, kwargs: dict) -> tuple[list, dict]:
@@ -346,7 +379,7 @@ def bind_serving_request(request_id: Optional[int]) -> None:
 class Channel:
     """Bidirectional request/response over a pair of byte streams (one JSON document per line)."""
 
-    def __init__(self, reader: BinaryIO, writer: BinaryIO,
+    def __init__(self, reader: IO[bytes], writer: IO[bytes],
                  handler: Callable[[str, dict[str, Any], Optional[int]], Any], *, name: str,
                  on_close: Optional[Callable[[str], None]] = None,
                  context_for_origin: Optional[Callable[[Optional[int]], contextvars.Context]] = None):
@@ -397,6 +430,10 @@ class Channel:
                 self._pending.pop(request_id, None)
             self._contexts.pop(request_id, None)
             self._threads.pop(request_id, None)
+
+    def notify(self, method: str) -> None:
+        """Tell the peer something about the request being served here. No reply is sent."""
+        self._send({"method": method, "params": {}, "origin": _SERVING.get()})
 
     def _send(self, message: dict[str, Any]) -> None:
         data = (json.dumps(message, separators=(",", ":"), allow_nan=True) + "\n").encode("utf-8")

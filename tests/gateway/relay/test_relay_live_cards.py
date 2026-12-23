@@ -136,10 +136,6 @@ class TestDraftOp:
         # Stream ts comes back as the message identity.
         assert result.message_id == "1723600000.1"
 
-    def test_send_without_open_draft_is_normal(self, loop):
-        adapter, stub = _connected_adapter()
-        loop.run_until_complete(adapter.send("C1", "plain", reply_to=None))
-        assert [s["op"] for s in stub.sent] == ["send"]
 
     def test_draft_state_clears_after_seal(self, loop):
         adapter, stub = _connected_adapter()

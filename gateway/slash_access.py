@@ -15,7 +15,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Callable, FrozenSet, Iterable, Optional
 
-from gateway.session_identity import receiving_bridge_home
+from gateway.session_identity import BROADCAST_DM_PLATFORMS, receiving_bridge_home
 from gateway.whatsapp_identity import whatsapp_principals
 
 # Read-only floor every allowed user keeps under gating, so a non-admin can still discover what
@@ -226,8 +226,16 @@ def policy_for_chat_type(extra: Any, chat_type: Any) -> SlashAccessPolicy:
     return dm_policy if dm_policy.enabled else group_policy
 
 
-__all__ = ["SlashAccessPolicy", "policy_for_chat_type", "policy_for_source", "policy_from_extra"]
+__all__ = ["SlashAccessPolicy", "is_private_chat", "policy_for_chat_type", "policy_for_source", "policy_from_extra"]
 
+
+def is_private_chat(source: Any) -> bool:
+    """True when a reply to ``source`` reaches one person only: a direct chat with a chat id on a
+    platform whose "dm" really is one-to-one. A Slack group DM keys "dm" but is ``shared_session``."""
+    platform = str(getattr(getattr(source, "platform", None), "value", getattr(source, "platform", None))).lower()
+    return (getattr(source, "chat_type", None) in {"dm", "private"} and bool(getattr(source, "chat_id", None))
+            and getattr(source, "shared_session", False) is not True
+            and platform not in BROADCAST_DM_PLATFORMS)
 
 
 def policy_for_runner_source(runner: Any, source: Any) -> SlashAccessPolicy:

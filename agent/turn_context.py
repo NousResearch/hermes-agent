@@ -26,6 +26,7 @@ from session_rules.turns import (
     PRE_LLM_BLOCK_WITHHELD_PROMPT, VOICE_ASIDE_DISPLAY_METADATA_KEY, flatten_message_text, message_uid_or_none,
     stamp_message_uid,
 )
+from session_rules.voice_transcripts import VOICE_TRANSCRIPT_METADATA_KEY
 from agent.lsp.deferred import forward_to_agent as forward_lsp_verdicts
 from agent.plugin_live_notes import pop_plugin_notices
 from agent.skills_index_delta import stage_skills_index_note
@@ -182,6 +183,54 @@ def consume_gateway_turn_context_notes(agent: Any) -> str:
     return _pop_turn_note(agent, "_gateway_turn_context_notes")
 
 
+def _turn_session_db(agent: Any) -> Any:
+    """The optional session store shared by turn preparation, notes and persistence."""
+    return getattr(agent, "_session_db", None)
+
+
+def _compressed_session_ids(agent: Any) -> list[str]:
+    """The ids this conversation had before compression rotated it to the current one, oldest first."""
+    session_id = _str_attr(agent, "session_id")
+    memo = getattr(agent, "_compressed_ids_memo", None)
+    if isinstance(memo, tuple) and memo[0] == session_id:
+        return memo[1]
+    from agent.agent_init_session import agent_interface
+    from agent.prompt_cache_scope import compression_lineage
+    from agent.runtime_session_store import call_off_event_loop
+    lineage = call_off_event_loop(compression_lineage, session_id, _turn_session_db(agent),
+                                  persistence=agent_interface(agent))
+    if not lineage or session_id not in lineage:
+        return []  # no store, or the walk failed: not memoized, so a later turn asks again
+    earlier = lineage[:lineage.index(session_id)]
+    agent._compressed_ids_memo = (session_id, earlier)
+    return earlier
+
+
+def consume_cron_session_notes(agent: Any, *earlier_ids: str) -> str:
+    """Pop what happened to this chat's jobs since its last turn: the turn-end card's answer, a job
+    removed with Undo (``cron/session_notes.py``). They are queued under the id the chat had when the card
+    was proposed or the job saved, so every id compression has since rotated away is read too, beside the
+    id at turn start. The lineage is looked up only while another session's note is waiting."""
+    from cron.session_notes import pop_session_notes, sessions_with_notes
+    ids = dict.fromkeys(i for i in (*earlier_ids, _str_attr(agent, "session_id")) if i)
+    queued = sessions_with_notes()
+    if ids and queued.difference(ids):
+        ids = dict.fromkeys((*_compressed_session_ids(agent), *ids))
+    notes = []
+    for session_id in ids:
+        if session_id not in queued:
+            continue  # Don't take the jobs lock for every past segment of a long chat.
+        try:
+            note = pop_session_notes(session_id)
+        except OSError as exc:
+            # Report only notes we could consume. A failed rewrite leaves them queued.
+            logger.warning("Cannot consume cron session notes; continuing chat (%s)", type(exc).__name__)
+            continue
+        if note:
+            notes.append(note)
+    return "\n".join(notes)
+
+
 def consume_surface_switch_note(agent: Any) -> str:
     """Pop the surface-switch note staged by the system-prompt restore (#104414); rides the same
     user-message channel as the gateway notes, behind the cached prefix."""
@@ -230,7 +279,7 @@ def _maybe_title_session_at_turn_start(
     agent: Any, messages: list[Any], title_user_message: Optional[str] = None,
 ) -> None:
     """Kick off auto-titling for the session's first user message; never fatal."""
-    session_db = getattr(agent, "_session_db", None)
+    session_db = _turn_session_db(agent)
     session_id = getattr(agent, "session_id", None)
     if not session_db or not session_id:
         return
@@ -728,13 +777,15 @@ def _bind_turn_identity(
 # Per-turn agent state reset at turn start (retry counters, guardrail halt, file-mutation
 # verifier). ``_turns_since_memory`` / ``_iters_since_skill`` are deliberately NOT reset.
 _PER_TURN_RESET_STATE: tuple[tuple[str, Any], ...] = (
-    ("_invalid_tool_retries", 0), ("_invalid_json_retries", 0), ("_empty_content_retries", 0),
+    ("_invalid_tool_retries", 0), ("_invalid_json_retries", 0), ("_malformed_args_recoveries", 0),
+    ("_empty_content_retries", 0),
     ("_incomplete_scratchpad_retries", 0), ("_codex_incomplete_retries", 0),
     # Consecutive Codex reasoning-only (no answer, no tool call) responses, kept apart from
     # the aggregate incomplete count so a visible partial resets it (#67321).
     ("_codex_reasoning_only_streak", 0),
     ("_thinking_prefill_retries", 0), ("_post_tool_empty_retried", False), ("_handoff_echo_retried", False),
     ("_empty_response_retry_hint", None),
+    ("_edge_page_fast_retry_used", False),
     ("_last_content_with_tools", None), ("_last_content_tools_all_housekeeping", False),
     ("_reused_response_text", None),
     ("_mute_post_response", False), ("_unicode_sanitization_passes", 0),
@@ -751,7 +802,6 @@ def _reset_per_turn_agent_state(agent: Any) -> None:
     """Reset retry counters, guardrails, iteration and run budgets at turn start."""
     for name, value in _PER_TURN_RESET_STATE:
         setattr(agent, name, value)
-    agent._turn_failed_file_mutations = {}
     agent._turn_file_mutation_paths = set()
     agent._tool_guardrails.reset_for_turn()
     _reset_consol = getattr(agent._memory_store, "reset_consolidation_failures", None)
@@ -863,7 +913,7 @@ def _mark_spoken_aside_turn(agent: Any, user_msg: dict[str, Any], durable_conten
     user_msg["display_metadata"] = {
         **(metadata if isinstance(metadata, dict) else {}), VOICE_ASIDE_DISPLAY_METADATA_KEY: True}
     row_id = user_msg.get("_row_id")
-    if getattr(agent, "_session_db", None) is None or not isinstance(row_id, int):
+    if _turn_session_db(agent) is None or not isinstance(row_id, int):
         return
     from agent.agent_init_session import agent_interface
     store = agent_interface(agent)
@@ -1007,7 +1057,7 @@ def _withhold_blocked_prompt(agent: Any, turn_user_msg: dict[str, Any], typed: A
         else:
             turn_user_msg[MERGED_TURN_SPANS] = spans
         turn_user_msg["display_metadata"] = metadata
-        _db = getattr(agent, "_session_db", None)
+        _db = _turn_session_db(agent)
         _row_id = turn_user_msg.get("_row_id")
         if _db is None or not isinstance(_row_id, int):
             return
@@ -1096,7 +1146,8 @@ def _collect_pre_llm_call_context(
 
 
 def _merge_gateway_notes(
-    agent: Any, messages: list[Any], current_turn_user_idx: int, plugin_user_context: str, spoken_note: str
+    agent: Any, messages: list[Any], current_turn_user_idx: int, plugin_user_context: str, spoken_note: str,
+    turn_start_session_id: str = ""
 ) -> str:
     """Must-deliver per-turn notes ride the user-message injection channel (one-shot) so the
     ephemeral system prompt stays byte-stable: the spoken-turn note, the gateway's staged notes, plugin go-live notices no
@@ -1105,8 +1156,8 @@ def _merge_gateway_notes(
     forward_lsp_verdicts(agent)  # late LSP verdicts on last turn's edits ride the plugin-notice queue
     _turn_notes = "\n\n".join(
         part for part in (spoken_note, consume_gateway_turn_context_notes(agent), pop_plugin_notices(agent),
-                          consume_surface_switch_note(agent),
-                          consume_skills_index_note(agent)) if part
+                          consume_surface_switch_note(agent), consume_skills_index_note(agent),
+                          consume_cron_session_notes(agent, turn_start_session_id)) if part
     )
     if not _turn_notes:
         return plugin_user_context
@@ -1219,6 +1270,50 @@ def _memory_turn_start_and_prefetch(
     return ext_prefetch_cache
 
 
+def _record_voice_transcript(agent: Any, msg: dict[str, Any]) -> None:
+    """Record the spoken exchange this turn's voice note carries (set with the note by
+    gateway/session_surface.py or tui_gateway/prompt_turn.py) on the user row, as structured data
+    compaction reads instead of parsing ``api_content`` (#160155). One-shot, in every API mode: the
+    flush writes it on a fresh row, and a row another writer materialized first is merged by id."""
+    spoken = (getattr(agent, "_voice_live_transcript", "") or "").strip()
+    agent._voice_live_transcript = ""
+    if not spoken:
+        return
+    msg["display_metadata"] = {**(msg.get("display_metadata") or {}), VOICE_TRANSCRIPT_METADATA_KEY: spoken}
+    from agent.agent_init_session import agent_interface
+    from agent.session_persistence import _persist_lock
+    with _persist_lock(agent):  # ``_row_id`` is written back under this lock (see _stamp_api_content_sidecar)
+        row_id, store = msg.get("_row_id"), agent_interface(agent)
+        if not isinstance(row_id, int) or store is None:
+            return
+        try:
+            store.messages.merge_message_display_metadata(
+                agent.session_id, row_id, display_kind=None, display_metadata={VOICE_TRANSCRIPT_METADATA_KEY: spoken})
+        except Exception:
+            logger.warning("voice transcript backfill failed for session=%s", agent.session_id or "none", exc_info=True)
+
+
+def _stamp_turn_user_row(
+    agent: Any, messages: list[Any], idx: int, ext_prefetch_cache: str, plugin_user_context: str,
+    plugin_block_message: Any, original_user_message: Any, *, preflight_compressed: bool,
+) -> None:
+    """What the turn's user row records beside its content: the withheld prompt, the injected context
+    (sidecar skipped for codex_app_server; list content carries it as a part in every mode) and, in
+    every mode, the spoken transcript of a live-voice delegation."""
+    if not (0 <= idx < len(messages) and messages[idx].get("role") == "user"):
+        return
+    if plugin_block_message:
+        _withhold_blocked_prompt(agent, messages[idx], original_user_message)
+        return
+    if isinstance(messages[idx].get("content"), list):
+        _append_multimodal_context(agent, messages[idx], ext_prefetch_cache, plugin_user_context,
+                                   preflight_compressed=preflight_compressed)
+    elif getattr(agent, "api_mode", None) != "codex_app_server":
+        _stamp_api_content_sidecar(agent, messages, idx, ext_prefetch_cache, plugin_user_context,
+                                   preflight_compressed=preflight_compressed)
+    _record_voice_transcript(agent, messages[idx])
+
+
 def _stamp_api_content_sidecar(
     agent: Any, messages: list[Any], current_turn_user_idx: int, ext_prefetch_cache: str,
     plugin_user_context: str, *, preflight_compressed: bool,
@@ -1252,7 +1347,7 @@ def _stamp_api_content_sidecar(
     with _persist_lock(agent):
         _row_id = _turn_user_msg.get("_row_id")
         _in_place_compacted = preflight_compressed and bool(getattr(agent, "_last_compaction_in_place", False))
-        _db = getattr(agent, "_session_db", None)
+        _db = _turn_session_db(agent)
         if _db is None or not (isinstance(_row_id, int) or _in_place_compacted):
             return
         from agent.agent_init_session import agent_interface
@@ -1295,7 +1390,7 @@ def _append_multimodal_context(
 
     with _persist_lock(agent):
         _row_id = turn_user_msg.get("_row_id")
-        _db = getattr(agent, "_session_db", None)
+        _db = _turn_session_db(agent)
         if _db is None or not isinstance(_row_id, int):
             return
         from agent.agent_init_session import agent_interface
@@ -1445,6 +1540,10 @@ def build_turn_context(
 
     # Preserve the original user message (no nudge injection).
     original_user_message = persist_user_message if persist_user_message is not None else user_message
+    # What the person typed, for the job tool's "you asked for this" tier (tools/cronjob_consent.py);
+    # None on a synthesized turn (background result, relayed or bot-authored message).
+    agent._turn_user_request = (
+        None if persist_user_display_kind or (turn_author or {}).get("is_bot") else original_user_message)
     should_review_memory = _tick_memory_nudge(agent)
     _emit_reaction(agent, original_user_message, persist_user_display_kind)
 
@@ -1454,12 +1553,6 @@ def build_turn_context(
             f"{'...' if len(_preview_text) > 60 else ''}'"
         )
 
-    # Before the prompt is built or restored: a first turn lists the gateway's current guides, and a
-    # continuing turn's skills delta (below) announces a guide granted or revoked since the prompt was built.
-    from agent.system_prompt import gateway_guides_in_reach
-    from tools.gateway_skills import refresh_gateway_skills_for_turn
-    if gateway_guides_in_reach(agent):
-        refresh_gateway_skills_for_turn()
     # System prompt is cached per session for prefix caching. A warm agent (kept across turns)
     # first adopts any `hermes sessions refresh-prompts` request recorded since it set its prompt.
     refresh_warm_prompt(agent, system_message, conversation_history)
@@ -1501,6 +1594,7 @@ def build_turn_context(
         conversation_history=conversation_history, blocks=_blocks,
     )
     plugin_block_message = _blocks[0] if _blocks else ""  # first veto wins
+    turn_start_session_id = _str_attr(agent, "session_id")  # compaction may rotate it
     compaction = CompactionOutcome(
         messages=messages, active_system_prompt=active_system_prompt,
         conversation_history=conversation_history, current_turn_user_idx=current_turn_user_idx,
@@ -1521,7 +1615,7 @@ def build_turn_context(
     from agent.voice_turn_route import voice_turn_note
     spoken_reply_note = voice_turn_note(agent)
     plugin_user_context = _merge_gateway_notes(
-        agent, messages, current_turn_user_idx, plugin_user_context, spoken_reply_note
+        agent, messages, current_turn_user_idx, plugin_user_context, spoken_reply_note, turn_start_session_id
     )
 
     _bind_interrupt_scope(agent, ra)
@@ -1535,20 +1629,8 @@ def build_turn_context(
     if not plugin_block_message:
         _maybe_title_session_at_turn_start(agent, messages, title_user_message)
 
-    # Sidecar skipped for codex_app_server; list content carries its context as a part in every mode.
-    if 0 <= current_turn_user_idx < len(messages) and messages[current_turn_user_idx].get("role") == "user":
-        if plugin_block_message:
-            _withhold_blocked_prompt(agent, messages[current_turn_user_idx], original_user_message)
-        elif isinstance(messages[current_turn_user_idx].get("content"), list):
-            _append_multimodal_context(
-                agent, messages[current_turn_user_idx], ext_prefetch_cache, plugin_user_context,
-                preflight_compressed=compaction.compressed,
-            )
-        elif getattr(agent, "api_mode", None) != "codex_app_server":
-            _stamp_api_content_sidecar(
-                agent, messages, current_turn_user_idx, ext_prefetch_cache,
-                plugin_user_context, preflight_compressed=compaction.compressed,
-            )
+    _stamp_turn_user_row(agent, messages, current_turn_user_idx, ext_prefetch_cache, plugin_user_context,
+                         plugin_block_message, original_user_message, preflight_compressed=compaction.compressed)
 
     _persist_turn_start(agent, messages, conversation_history, pending_cli_message)
 
@@ -1580,7 +1662,7 @@ def _backfill_committed_api_content(agent: Any, msg: dict[str, Any], composed: s
     from agent.session_persistence import _persist_lock
 
     with _persist_lock(agent):
-        _db = getattr(agent, "_session_db", None)
+        _db = _turn_session_db(agent)
         if _db is None:
             msg["api_content"] = composed
             return True
@@ -1657,6 +1739,10 @@ def build_api_messages(
     turn_now = agent._current_turn_timestamp
     split = current_turn_user_idx if has_current else 0
     canonical_messages = canonicalize_replay_history(messages[:split], now=turn_now) + messages[split:]
+    # Disambiguate folded calls sharing a provider ID via distinct durable occurrence UIDs
+    # BEFORE PERSISTENCE_ONLY_MESSAGE_FIELDS strips TOOL_CALL_UIDS / TOOL_CALL_UID below.
+    from session_rules.recovery import alias_duplicate_occurrence_wire_ids
+    canonical_messages = alias_duplicate_occurrence_wire_ids(canonical_messages)
 
     api_messages = []
     # Only the Responses converter needs the root boundary. Mark its wire copy, not durable

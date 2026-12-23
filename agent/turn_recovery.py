@@ -1130,6 +1130,8 @@ def nonretryable_client_error_result(
             "        for localhost, or add the server's cert to your trust store.",
         )
     logger.error("%sNon-retryable client error: %s", agent.log_prefix, api_error)
+    from agent.turn_usage import flush_pending_moa_usage
+    flush_pending_moa_usage(agent)
     if classified.reason == FailoverReason.content_policy_blocked:
         # Safety refusal that arrived as an exception (400 / APIError) rather than an HTTP-200
         # finish_reason. Treat it exactly like the HTTP-200 refusal handler: do NOT persist the
@@ -1280,6 +1282,8 @@ def max_retries_exhausted_result(
     )
     if api_kwargs is not None:
         agent._dump_api_request_debug(api_kwargs, reason="max_retries_exhausted", error=api_error)
+    from agent.turn_usage import flush_pending_moa_usage
+    flush_pending_moa_usage(agent)
     agent._persist_session(messages, conversation_history)
     _billing_block = None
     _billing_unverified = False
@@ -1436,7 +1440,9 @@ def compute_error_backoff(
     is_zai_coding_overload: bool, base_url: Any, model: Any,
 ) -> float:
     """Pick the wait before the next API retry and announce it. Retry-After wins for
-    rate limits and any other retryable error (capped at ``RETRY_AFTER_CAP_S``); otherwise
+    rate limits and any other retryable error (capped at ``RETRY_AFTER_CAP_S``), except a
+    CDN-generated error page met by an attended turn: its first one per turn retries in under a
+    second; otherwise
     jittered backoff, replaced by the adaptive policy for 429s / Z.AI overloads. Retries are
     buffered (replayed only if every retry fails); a long Z.AI Coding wait or a non-rate-limit
     ``Retry-After`` over ``LIVE_RETRY_WAIT_CAP_S`` is announced when it starts."""
@@ -1444,8 +1450,9 @@ def compute_error_backoff(
     # ``adaptive_rate_limit_backoff`` (incl. the run_agent conftest fast-backoff fixture) intercept.
     from agent.retry_utils import (
         LIVE_RETRY_WAIT_CAP_S, RETRY_AFTER_CAP_S, adaptive_rate_limit_backoff, jittered_backoff,
-        provider_retry_after_seconds,
+        edge_error_page, provider_retry_after_seconds,
     )
+    from agent.session_source import is_attended
     from hermes_cli.anon_auth import on_free_model
 
     # Respect Retry-After on every retryable provider error, not just 429s. Retryable
@@ -1458,6 +1465,12 @@ def compute_error_backoff(
     wait_time = _retry_after if _retry_after is not None else jittered_backoff(retry_count, base_delay=2.0, max_delay=60.0)
     _backoff_policy = None
     _adaptive = is_rate_limited or is_zai_coding_overload
+    if (not _adaptive and agent._edge_page_fast_retry_used is not True
+            and is_attended(agent) and edge_error_page(api_error)):
+        # Cloudflare's 5xx page always says ``retry_after: 60``; a person watching the turn gets one
+        # quick retry per turn, and any later failure waits out the cooldown as before.
+        agent._edge_page_fast_retry_used = True
+        _retry_after, wait_time = None, jittered_backoff(1, base_delay=0.5, max_delay=0.5)
     if _adaptive and _retry_after is None:
         wait_time, _backoff_policy = adaptive_rate_limit_backoff(
             retry_count, base_url=str(base_url), model=model, error=api_error, default_wait=wait_time,
@@ -1824,6 +1837,8 @@ def route_classified_error(
             f"{agent.log_prefix}Context overflow ({classified.reason.value}) with "
             f"auto-compaction disabled — not compressing."
         )
+        from agent.turn_usage import flush_pending_moa_usage
+        flush_pending_moa_usage(agent)
         agent._persist_session(messages, conversation_history)
         _final_response = site_copy("compression_disabled", model=agent.model)
         return _verdict("return", stamp_failure({

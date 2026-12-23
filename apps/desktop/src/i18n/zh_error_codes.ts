@@ -105,7 +105,7 @@ export const zhErrorCodes: Partial<ThreadCopy['errorCodes']> = {
     title: '无法连接本地模型服务器',
     body: '本地模型服务器尚未运行：它可能仍在启动。请稍后重试，或切换到其他模型。',
     bodyNoRetry:
-      '本地模型服务器已关闭。请在 Hermes 桌面应用或终端中的 `hermes model` 启动它，或切换到其他模型。'
+      '在 Hermes 桌面应用中选择“安装运行时”，如果已安装，请选择“开启”。也可以在终端中运行 `hermes model` 或切换模型。'
   },
   data_policy_denied: {
     title: '此聊天需要不使用你的数据训练的模型',

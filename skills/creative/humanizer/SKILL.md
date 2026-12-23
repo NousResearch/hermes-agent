@@ -1,6 +1,6 @@
 ---
 name: humanizer
-description: "Rewrite AI-sounding prose in the writer's own voice."
+description: "Humanize text: strip AI-isms and add real voice."
 version: 5.0.2
 author: Siqi Chen (@blader, https://github.com/blader/humanizer), ported by Hermes Agent
 license: MIT
@@ -419,4 +419,3 @@ The patterns draw on Wikipedia's [Signs of AI writing](https://en.wikipedia.org/
 Synced from [blader/humanizer](https://github.com/blader/humanizer) v5.0.2 (MIT). The original license is preserved in the `LICENSE` file next to this `SKILL.md`. The upstream pattern list, examples, and guidance are kept as published. Hermes changes are the frontmatter, the `Using this skill in Hermes` section, and `read_file`/`patch`/`write_file` in the file instructions.
 
 Version 2.5.1 of this port had added patterns 30-34 and a marketing vocabulary list; upstream 3.0 and later rewrote and consolidated the list, and this sync replaces those local additions.
-

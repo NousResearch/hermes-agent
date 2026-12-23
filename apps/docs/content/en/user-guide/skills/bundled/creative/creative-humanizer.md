@@ -1,14 +1,14 @@
 ---
-title: "Humanizer — Rewrite AI-sounding prose in the writer's own voice"
+title: "Humanizer — Humanize text: strip AI-isms and add real voice"
 sidebar_label: "Humanizer"
-description: "Rewrite AI-sounding prose in the writer's own voice"
+description: "Humanize text: strip AI-isms and add real voice"
 ---
 
 <!-- This page is auto-generated from the skill's SKILL.md by apps/docs/scripts/generate-skill-docs.py. Edit the source SKILL.md, not this page. -->
 
 # Humanizer
 
-Rewrite AI-sounding prose in the writer's own voice.
+Humanize text: strip AI-isms and add real voice.
 
 ## Skill metadata
 

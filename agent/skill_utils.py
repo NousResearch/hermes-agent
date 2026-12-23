@@ -76,12 +76,29 @@ def yaml_load(content: str):
     return _yaml_load_fn(content)
 
 
+def _frontmatter_end(content: str) -> Optional[re.Match]:
+    """Closing fence of BOM-free *content* (offsets relative to ``content[3:]``), or None."""
+    return re.search(r"\n---\s*\n", content[3:]) if content.startswith("---") else None
+
+
+def may_declare_name(content: str, name: str) -> bool:
+    """False only when the frontmatter provably cannot parse to ``name: <name>``, so a lookup over a
+    whole library parses YAML for plausible matches alone. A string scalar holds its value verbatim
+    unless it uses escapes (``\\``, ``''``) or folds lines, which needs whitespace in the value."""
+    content = content.removeprefix("\ufeff")
+    end_match = _frontmatter_end(content)
+    if not end_match:
+        return False
+    header = content[3 : end_match.start() + 3]
+    return name in header or "\\" in header or "''" in header or not name or any(c.isspace() for c in name)
+
+
 def parse_frontmatter(content: str) -> tuple[dict[str, Any], str]:
     """Parse YAML frontmatter from markdown; returns (frontmatter_dict, body).
     Malformed YAML falls back to key:value line splitting. A leading UTF-8 BOM
     (Windows editors) is stripped first or it would defeat the ``---`` fence check."""
     content = content.removeprefix("\ufeff")
-    end_match = re.search(r"\n---\s*\n", content[3:]) if content.startswith("---") else None
+    end_match = _frontmatter_end(content)
     if not end_match:
         return {}, content
     yaml_content = content[3 : end_match.start() + 3]

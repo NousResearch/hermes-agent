@@ -22,6 +22,7 @@ from pathlib import Path
 
 from terminal_backends.environment import BaseEnvironment, FileFetchError
 from terminal_backends.environment_output import _ThreadedProcessHandle
+from tools.user_device.paths import device_home
 from tools.user_device.routes import may_ask_user
 from tools.user_device.routes import (
     NOT_RUN_PREFIX, UNANSWERED_PREFIX, DeviceRequestError, DeviceRoute, current_call, renew_standing_grant, route_for_env_key)
@@ -43,6 +44,7 @@ class DeviceEnvironment(BaseEnvironment):
 
     def __init__(self, route: DeviceRoute, cwd: str, timeout: int):
         self._route = route
+        self.device_home = device_home(route.descriptor)
         self._temp_dir = str(route.descriptor.get("temp_dir") or "/tmp")  # no-tmp: ok — the user's device's temp dir
         super().__init__(cwd=cwd or str(route.descriptor.get("cwd") or "~"), timeout=timeout)
         self.init_session()

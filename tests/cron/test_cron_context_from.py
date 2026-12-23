@@ -186,6 +186,9 @@ class TestBuildJobPromptContextFrom:
         assert "Process" in prompt and len(prompt) < 100_000
         assert (get_spillover_dir() / name).read_text(encoding="utf-8").strip() == output
 
+        job["enabled_toolsets"] = []  # a job that could not open the file keeps the text
+        assert output in _build_job_prompt(job, prerun_script=(True, output))
+
     def test_invalid_job_id_skipped(self, cron_env):
         """context_from with path traversal job_id should be skipped."""
         from cron.jobs import create_job

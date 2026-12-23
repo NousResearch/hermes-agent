@@ -27,7 +27,7 @@ def _mcp_event(route_config: dict) -> Optional[dict]:
 
 
 def render_mcp_event_prompt(adapter, route_config: dict, payload: Any, event_type: str,
-                            route_name: str, reader: str) -> Optional[str]:
+                            route_name: str, reader: str, limit: Optional[int] = None) -> Optional[str]:
     """The prompt for an occurrence on an MCP event route whose template uses ``{data}``; None otherwise.
     ``{data}`` is the event's whole ``data`` (non-ASCII text kept readable). An agent (*reader*) gets it by
     the prompt's own size rule; a chat gets up to ``_MAX_EVENT_DATA_CHARS``, with a note when cut."""
@@ -40,7 +40,8 @@ def render_mcp_event_prompt(adapter, route_config: dict, payload: Any, event_typ
     if reader != "agent" and len(data) > _MAX_EVENT_DATA_CHARS:
         data = (f"{data[:_MAX_EVENT_DATA_CHARS]}\n[truncated: the first {_MAX_EVENT_DATA_CHARS:,} of "
                 f"{len(data):,} characters]")
-    return adapter._render_prompt(template, payload, event_type, route_name, reader=reader, values={"data": data})
+    return adapter._render_prompt(template, payload, event_type, route_name, reader=reader, values={"data": data},
+                                  limit=limit)
 
 
 def mcp_event_delivery_id(route_config: dict, payload: Any) -> Optional[str]:

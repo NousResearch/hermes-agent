@@ -147,6 +147,18 @@ def _clip_to_context_budget(text: str, output_file: Path, limit: int) -> str:
             f"read_file) ...]\n\n{text[-keep:]}")
 
 
+def _bound_script_output(job: dict, output: str) -> str:
+    """Script output by the tool-result limit; whole for a job that could not open the saved file."""
+    from hermes_cli.config import load_config_readonly
+    from tools.toolsets import _select_tool_names
+    if len(output) <= DEFAULT_RESULT_SIZE_CHARS:
+        return output
+    cfg = load_config_readonly()
+    names = _select_tool_names(_sched._resolve_cron_enabled_toolsets(job, cfg),
+                               _sched._resolve_cron_disabled_toolsets(cfg), quiet_mode=True)
+    return spill_injected(output, source="script output") if names & {"read_file", "terminal"} else output
+
+
 def _inject_context_from(job: dict, prompt: str) -> tuple[str, bool]:
     """Prepend the latest output of each ``context_from`` job; returns ``(prompt, injected)``."""
     context_from = job.get("context_from")
@@ -360,7 +372,7 @@ def _build_job_prompt(
             heading, intro, body = (
                 "Script Output", "The following data was collected by a pre-run script. "
                                  "Use it as context for your analysis.",
-                spill_injected(script_output, source="script output"))
+                _bound_script_output(job, script_output))
         else:
             # The model is told to report this and its reply is delivered to chat, so the captured
             # stderr (a traceback carrying the script's own command line, credentials included)

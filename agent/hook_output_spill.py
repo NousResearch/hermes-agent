@@ -32,8 +32,7 @@ DEFAULT_MAX_CHARS = DEFAULT_RESULT_SIZE_CHARS
 DEFAULT_PREVIEW_HEAD = 500
 DEFAULT_PREVIEW_TAIL = 500
 DEFAULT_ENABLED = True
-# Each end of ``spill_injected``'s preview. Wider than a hook's: the reader may be a session without
-# file tools (the default webhook toolset has none), for which the preview is all there is.
+# Each end of ``spill_injected``'s preview unless the caller asks for a wider one.
 INJECTED_PREVIEW_CHARS = 4_000
 
 
@@ -126,11 +125,12 @@ def spill_if_oversized(
     return "\n".join(parts)
 
 
-def spill_injected(text: str, *, source: str, limit: int = DEFAULT_MAX_CHARS) -> str:
+def spill_injected(text: str, *, source: str, limit: int = DEFAULT_MAX_CHARS, head: int = INJECTED_PREVIEW_CHARS,
+                   tail: int = INJECTED_PREVIEW_CHARS) -> str:
     """*text* whole up to *limit* characters, else its preview plus the saved file. Not configurable:
     ``hooks.output_spill`` is about hooks."""
     return spill_if_oversized(text, source=source, config={
-        "max_chars": limit, "preview_head": INJECTED_PREVIEW_CHARS, "preview_tail": INJECTED_PREVIEW_CHARS})
+        "max_chars": limit, "preview_head": head, "preview_tail": tail})
 
 
 __all__ = [

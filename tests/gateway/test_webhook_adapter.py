@@ -1249,8 +1249,24 @@ class TestLargePayload:
         payload = {"issue": {"body": "x" * 150_000, "last": "END"}, "title": "T"}
         prompt = _make_adapter()._render_prompt("{title}: {issue}\nKeep these instructions.", payload, "push", "r",
                                                 reader="agent")
-        assert len(prompt) < 20_000 and prompt.startswith("T: ") and prompt.endswith("\nKeep these instructions.")
+        assert len(prompt) < 50_000 and prompt.startswith("T: ") and prompt.endswith("\nKeep these instructions.")
         assert json.loads(self._saved(prompt)) == payload["issue"]
+
+    def test_a_text_field_stays_whole_for_a_route_that_cannot_open_files(self):
+        report = "a" * 80_000 + "MIDDLE" + "b" * 80_000
+        prompt = _make_adapter()._render_prompt("{report}", {"report": report}, "push", "r", reader="agent")
+        assert prompt == report
+
+    def test_batched_events_share_one_limit(self):
+        from gateway.platforms.webhook_batch import QueuedEvent, batch_context
+        adapter = _make_adapter()
+        def event(i, body):
+            def render(limit=None):
+                return adapter._render_prompt("", {"n": f"event-{i}", "body": body}, "t", "r", reader="agent", limit=limit)
+            return QueuedEvent(str(i), "r", "t", render(), render)
+        context = batch_context([event(i, "x" * 60_000) for i in range(10)] + [event(10, "small")])
+        assert len(context) < 120_000
+        assert all(f'"event-{i}"' in context for i in range(11))
 
     @pytest.mark.asyncio
     async def test_a_chat_post_is_cut_visibly_and_names_no_file(self):

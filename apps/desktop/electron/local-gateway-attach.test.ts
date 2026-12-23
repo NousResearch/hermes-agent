@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process'
+import crypto from 'node:crypto'
 import fs from 'node:fs/promises'
 import net from 'node:net'
 import path from 'node:path'
@@ -153,6 +154,92 @@ describe.skipIf(process.platform === 'win32')('attachRunningLocalGateway', () =>
       }
     } finally {
       await fs.rm(foreign, { recursive: true, force: true })
+    }
+  })
+
+  it('refuses a 0775 fallback through a symlinked profile dir inside the same root', async () => {
+    const profiles = path.join(home, 'profiles')
+    const other = path.join(profiles, 'other')
+    await fs.mkdir(other, { recursive: true })
+    await fs.chmod(profiles, 0o775)
+    await fs.chmod(other, 0o775)
+    await fs.symlink(other, path.join(profiles, 'work'))
+    await serveVerdict(readyVerdict(other))
+
+    expect(await attach({ profile: 'work' })).toBeNull()
+    expect(asked).toEqual([])
+  })
+
+  it('refuses a 0775 fallback under a non-sticky group/world-writable ancestor but allows sticky /tmp', async () => {
+    // no-tmp: ok — needs a real sticky 1777 directory with no enclosing 0700 home ancestor.
+    const tmp = await fs.realpath('/tmp')
+    const stickyRoot = await fs.mkdtemp(path.join(tmp, 'gw-st-'))
+    const openParent = await fs.mkdtemp(path.join(tmp, 'gw-op-'))
+    try {
+      const setup = async (rootDir: string) => {
+        const work = path.join(rootDir, 'profiles', 'work')
+        await fs.mkdir(work, { recursive: true })
+        await fs.chmod(path.dirname(work), 0o775)
+        await fs.chmod(work, 0o775)
+        const srv = net.createServer(socket => {
+          socket.once('data', data => {
+            const req = JSON.parse(data.toString())
+            asked.push(req)
+            socket.end(`${JSON.stringify({ ok: true, protocol: 1, id: req.id, result: { ...readyVerdict(work), endpoint: { ...readyVerdict(work).endpoint, control_home: rootDir } } })}\n`)
+          })
+        })
+        await new Promise<void>(resolve => srv.listen(path.join(rootDir, 'gateway.sock'), resolve))
+        await fs.chmod(path.join(rootDir, 'gateway.sock'), 0o600)
+        await fs.chmod(rootDir, 0o700)
+
+        return () => new Promise(resolve => srv.close(resolve))
+      }
+
+      const closeSticky = await setup(stickyRoot)
+      try {
+        expect((await attach({ hermesHome: stickyRoot, profile: 'work' }))?.gatewayEndpoint.control_home).toBe(stickyRoot)
+      } finally {
+        await closeSticky()
+      }
+
+      for (const mode of [0o777, 0o775]) {
+        const nested = path.join(openParent, `m${mode.toString(8)}`)
+        await fs.mkdir(nested)
+        const closeNested = await setup(nested)
+        await fs.chmod(openParent, mode)
+        asked = []
+        try {
+          expect(await attach({ hermesHome: nested, profile: 'work' })).toBeNull()
+          expect(asked).toEqual([])
+        } finally {
+          await closeNested()
+          await fs.chmod(openParent, 0o700)
+        }
+      }
+
+      // Pointer target inside a non-sticky 0777 parent is also refused on the 0775 fallback.
+      const work = path.join(stickyRoot, 'profiles', 'work')
+      await fs.rm(path.join(stickyRoot, 'gateway.sock'), { force: true })
+      const hash = crypto.createHash('sha256').update(stickyRoot).digest('hex').slice(0, 16)
+      const ptrDir = path.join(openParent, `hermes-gw-${hash}`)
+      await fs.mkdir(ptrDir, { mode: 0o700 })
+      await fs.chmod(ptrDir, 0o700)
+      const ptrSock = path.join(ptrDir, 'control.sock')
+      const ptrSrv = net.createServer()
+      await new Promise<void>(resolve => ptrSrv.listen(ptrSock, resolve))
+      await fs.chmod(ptrSock, 0o600)
+      await fs.writeFile(path.join(stickyRoot, 'gateway.sock.path'), ptrSock)
+      await fs.chmod(path.join(stickyRoot, 'gateway.sock.path'), 0o600)
+      await fs.chmod(openParent, 0o777)
+      try {
+        expect(await attach({ hermesHome: stickyRoot, profile: path.basename(work) })).toBeNull()
+      } finally {
+        await new Promise(resolve => ptrSrv.close(resolve))
+        await fs.chmod(openParent, 0o700)
+      }
+    } finally {
+      await fs.rm(stickyRoot, { recursive: true, force: true })
+      await fs.rm(openParent, { recursive: true, force: true })
     }
   })
 

@@ -1536,6 +1536,7 @@ export function openPreview(
 
     if (!$visiblePreviewTabs.get().some(item => item.id === id)) {
       rememberActiveTab(owner, id)
+      $offscreenPreviewOpen.set({ id })
 
       return
     }
@@ -1545,6 +1546,11 @@ export function openPreview(
     $previewReveal.set({ id, seq: ($previewReveal.get()?.seq ?? 0) + 1 })
   }, () => $layoutTree.get())
 }
+
+/** Signaled by an `openPreview` for a chat that is not on screen, so
+ *  `preview-tile.tsx` can start the page without showing it: the agent's next
+ *  call acts on a live page, not on one waiting for the user to come back. */
+export const $offscreenPreviewOpen = atom<null | { id: string }>(null)
 
 /** Signaled by every explicit `openPreview` so `preview-tile.tsx` can surface
  *  a narrow overlay sheet even when the tab was already selected. */

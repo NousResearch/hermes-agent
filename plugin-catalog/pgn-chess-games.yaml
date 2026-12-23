@@ -1,0 +1,22 @@
+name: pgn-chess-games
+title: PGN Chess Games
+repo: https://github.com/nftpoetrist/hermes-pgn-chess-games
+sha: f5d8bd5a0c7a90bec2b98b361a841b4e7111cdf7
+description: "Lets the agent read the user's chess game collections in PGN (the files ChessBase, SCID, Lichess, Chess.com, tournament bulletins and engines export), offline and read-only. pgn_search finds games by player, White, Black, event, site, opening or ECO code and range, result, years and first moves, newest first, with each player's wins, draws and losses with White and with Black and the most played openings. pgn_game shows one game with its tags, moves, comments, NAGs and variations, and the position after any move and at the end as FEN and as a text board, with check, checkmate and stalemate. Plays the moves through by the rules of chess (castling rights, en passant, promotion, FEN starting positions; an illegal move is reported); agrees with the chess package (python-chess) on the tags, moves and variations of 2,241 games and on all 472,149 positions of the 2,224 standard ones. Standard library only. Not affiliated with any chess program or site. Disclosure — game text is returned to the model; reads only the .pgn files in plugins.entries.pgn-chess-games.settings.paths (folders are listed to find .pgn files; hidden folders and symbolic links are skipped); writes nothing, keeps nothing between calls, makes no network calls, needs no credentials and runs no commands (no chess engine)."
+maintainer: nftpoetrist
+tier: community
+category: tools
+requires_hermes: ">=0.23.4"
+version: "0.1.0"
+docs_url: https://github.com/nftpoetrist/hermes-pgn-chess-games#readme
+readme: true
+known_issues:
+  - "Read-only: it does not analyse positions with an engine or edit games."
+  - "Positions are worked out for standard chess only; Chess960 and other variants are listed and shown without them."
+capabilities:
+  provides_tools:
+    - pgn_search
+    - pgn_game
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

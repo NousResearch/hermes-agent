@@ -101,10 +101,9 @@ class HostInstaller:
     def skill_meta(self, identifier: str) -> Optional[dict[str, Any]]:
         """The first hub source that may look up and knows the identifier; metadata only, no bundle download.
         Raises with the full identifier when a short name only names a skill of an unsearched registry."""
-        from hermes_cli.skills_hub import _exact_name_hits, _sources
+        from hermes_cli.skills_hub import _exact_name_hits, _sources  # health: allow PLC0415 -- the skills hub (~100 ms) loads for skill rows only
         from tools.skills_hub import skills_hub_http_session
-        from tools.skills_hub_official import HermesIndexSource
-        from tools.skills_hub_search import is_short_name, short_name_refusal
+        from tools.skills_hub_search import is_short_name, short_name_refusal  # health: allow PLC0415 -- same
 
         by_name = is_short_name(identifier)
         with skills_hub_http_session():
@@ -121,7 +120,7 @@ class HostInstaller:
                             "identifier": meta.identifier or identifier}
             if by_name:
                 # The index looks rows up by identifier; one that only shares the name is worth pointing to.
-                rows = [row for source in sources if isinstance(source, HermesIndexSource)
+                rows = [row for source in sources if source.source_id() == "hermes-index"
                         for row in source.search(identifier, limit=20)]
                 hits = _exact_name_hits(rows, identifier)
                 if len(hits) == 1 and (refusal := short_name_refusal(hits[0])):

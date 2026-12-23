@@ -49,6 +49,7 @@ import {
   setWorkspaceCwdOwner,
   setYoloActive
 } from '@/store/session'
+import { resetComposerPreviewSettingsTransient } from '@/store/session-preview-runtime'
 import {
   $removedSessionIds,
   captureSessionTombstoneGenerations,
@@ -2209,9 +2210,7 @@ export function applyStoredSessionPreviewRuntimeInfo(
   // the coherence gate (#125336).
   setCurrentModelTransient(stored?.model || '')
   setCurrentProviderTransient('')
-  setCurrentReasoningEffort('')
-  setCurrentServiceTier('')
-  setCurrentFastMode(false)
+  resetComposerPreviewSettingsTransient()
   setYoloActive(false)
   setCurrentPersonality('')
 

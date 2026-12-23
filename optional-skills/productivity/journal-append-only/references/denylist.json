@@ -1,0 +1,29 @@
+{
+  "schema_version": "1",
+  "comment": "Never-open denylist of secret and credential file patterns. Files matching these patterns are refused before they are opened.",
+  "patterns": [
+    "*.env",
+    "harness.env",
+    "rclone.conf",
+    "*.ovpn",
+    "*wireguard*",
+    "*nordvpn*",
+    "/etc/nut/*",
+    "upsd.users",
+    "upsd.conf",
+    "upsmon.conf",
+    "nut.conf",
+    "*apcupsd*",
+    "*.pem",
+    "*.key",
+    "id_rsa*",
+    "id_ed25519*",
+    "**/session.json",
+    "**/twin_model_presigned_url.txt",
+    "**/NAME_CANDIDATES.md",
+    "box-secrets.json",
+    "**/state.db*",
+    "**/auth.json",
+    "**/fireworks.env"
+  ]
+}

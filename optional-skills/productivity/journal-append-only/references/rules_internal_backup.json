@@ -1,0 +1,44 @@
+{
+  "schema_version": "1",
+  "profile": "internal-backup",
+  "rules": [
+    {
+      "id": "SEC_PROVIDER_PREFIX",
+      "class": "secret",
+      "type": "regex",
+      "pattern": "\\b(?:hf_[A-Za-z0-9]{16,}|sk-[A-Za-z0-9_-]{16,}|ghp_[A-Za-z0-9]{16,}|gho_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{16,}|xoxb-[A-Za-z0-9-]{10,}|xoxp-[A-Za-z0-9-]{10,}|AIza[0-9A-Za-z_-]{16,}|AKIA[0-9A-Z]{16,})"
+    },
+    {
+      "id": "SEC_PRIVATE_KEY_BLOCK",
+      "class": "secret",
+      "type": "regex",
+      "pattern": "-----BEGIN(?: [A-Z0-9 ]*)? PRIVATE KEY-----"
+    },
+    {
+      "id": "SEC_BEARER_HEADER",
+      "class": "secret",
+      "type": "regex",
+      "pattern": "(?i)Authorization:\\s*Bearer\\s+[A-Za-z0-9._~+/=-]{8,}"
+    },
+    {
+      "id": "SEC_KV_ASSIGNMENT",
+      "class": "secret",
+      "type": "regex",
+      "pattern": "(?i)\\b(?:TOKEN|API_KEY|PASSWORD|SECRET)=[^\\s\"'&,;<>${}]{4,}"
+    },
+    {
+      "id": "SEC_PRESIGNED_URL",
+      "class": "secret",
+      "type": "regex",
+      "pattern": "\\b(?:X-Amz-Signature|sig)=[0-9a-fA-F]{16,}\\b"
+    },
+    {
+      "id": "SEC_HIGH_ENTROPY",
+      "class": "secret",
+      "type": "entropy",
+      "min_len": 32,
+      "min_entropy": 4.0,
+      "token_chars": "A-Za-z0-9+/"
+    }
+  ]
+}

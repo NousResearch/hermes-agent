@@ -1,0 +1,99 @@
+{
+  "schema_version": "1",
+  "profile": "public-publish",
+  "rules": [
+    {
+      "id": "SEC_PROVIDER_PREFIX",
+      "class": "secret",
+      "type": "regex",
+      "pattern": "\\b(?:hf_[A-Za-z0-9]{16,}|sk-[A-Za-z0-9_-]{16,}|ghp_[A-Za-z0-9]{16,}|gho_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{16,}|xoxb-[A-Za-z0-9-]{10,}|xoxp-[A-Za-z0-9-]{10,}|AIza[0-9A-Za-z_-]{16,}|AKIA[0-9A-Z]{16,})"
+    },
+    {
+      "id": "SEC_PRIVATE_KEY_BLOCK",
+      "class": "secret",
+      "type": "regex",
+      "pattern": "-----BEGIN(?: [A-Z0-9 ]*)? PRIVATE KEY-----"
+    },
+    {
+      "id": "SEC_BEARER_HEADER",
+      "class": "secret",
+      "type": "regex",
+      "pattern": "(?i)Authorization:\\s*Bearer\\s+[A-Za-z0-9._~+/=-]{8,}"
+    },
+    {
+      "id": "SEC_KV_ASSIGNMENT",
+      "class": "secret",
+      "type": "regex",
+      "pattern": "(?i)\\b(?:TOKEN|API_KEY|PASSWORD|SECRET)=[^\\s\"'&,;<>${}]{4,}"
+    },
+    {
+      "id": "SEC_PRESIGNED_URL",
+      "class": "secret",
+      "type": "regex",
+      "pattern": "\\b(?:X-Amz-Signature|sig)=[0-9a-fA-F]{16,}\\b"
+    },
+    {
+      "id": "SEC_HIGH_ENTROPY",
+      "class": "secret",
+      "type": "entropy",
+      "min_len": 32,
+      "min_entropy": 4.0,
+      "token_chars": "A-Za-z0-9+/"
+    },
+    {
+      "id": "PUB_INTERNAL_HOST",
+      "class": "public",
+      "type": "regex",
+      "pattern": "\\b[A-Za-z0-9-]+\\.ts\\.net\\b"
+    },
+    {
+      "id": "PUB_PRIVATE_IP",
+      "class": "public",
+      "type": "regex",
+      "pattern": "\\b100\\.(?:6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\\.[0-9]{1,3}\\.[0-9]{1,3}\\b|\\b192\\.168\\.[0-9]{1,3}\\.[0-9]{1,3}\\b|\\b10\\.[0-9]{1,3}\\.[0-9]{1,3}\\.[0-9]{1,3}\\b"
+    },
+    {
+      "id": "PUB_CONTACT",
+      "class": "public",
+      "type": "regex",
+      "pattern": "\\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}\\b|\\b(?:\\+?1[-. ])?\\(?[0-9]{3}\\)?[-. ][0-9]{3}[-. ][0-9]{4}\\b|\\b[0-9]{1,5}\\s+[A-Z][A-Za-z]+\\s+(?:St|Street|Ave|Avenue|Rd|Road|Blvd|Lane|Dr|Way)\\b"
+    },
+    {
+      "id": "PUB_PERSONAL",
+      "class": "public",
+      "type": "terms",
+      "terms_key": "personal"
+    },
+    {
+      "id": "PUB_AGENT_NAME",
+      "class": "public",
+      "type": "terms",
+      "terms_key": "agent_names"
+    },
+    {
+      "id": "PUB_INTERNAL_ID",
+      "class": "public",
+      "type": "regex",
+      "pattern": "\\b(?:call|session|chat|msg)_[A-Za-z0-9]{6,}\\b"
+    },
+    {
+      "id": "PUB_BENCHMARK",
+      "class": "public",
+      "type": "terms",
+      "terms_key": "benchmarks"
+    },
+    {
+      "id": "PUB_PHASE_NAME",
+      "class": "public",
+      "type": "terms",
+      "terms_key": "phase_names"
+    },
+    {
+      "id": "PUB_MINOR_OR_SENSITIVE",
+      "class": "public",
+      "type": "terms",
+      "terms_key": "minor_or_sensitive"
+    }
+  ],
+  "terms_file": "terms_public.json"
+}

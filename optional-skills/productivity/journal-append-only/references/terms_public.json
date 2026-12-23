@@ -1,0 +1,9 @@
+{
+  "schema_version": "1",
+  "comment": "Term lists for the public-publish profile. Referenced by path and SHA-256 in receipts and never printed. Empty lists mean no term-based hits under this build.",
+  "personal": [],
+  "agent_names": [],
+  "benchmarks": [],
+  "phase_names": [],
+  "minor_or_sensitive": []
+}

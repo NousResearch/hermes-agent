@@ -7,7 +7,6 @@ import json
 import os
 import sys
 import threading
-import time
 import webbrowser
 
 import pytest
@@ -18,6 +17,7 @@ from hermes_cli.plugin_sdk import cli
 from hermes_cli.plugin_sdk.cli_input import open_browser
 from hermes_sdk import CliArgument, CliUI, Plugin
 from hermes_sdk.testing import TestHost
+from tests.waiting import wait_until
 from tools.registry import registry
 
 _HEADER = """
@@ -75,7 +75,8 @@ class _Tty(io.StringIO):
 @pytest.fixture
 def terminal(monkeypatch):
     """The two ends of a real terminal, with this process on the inner one."""
-    pty = pytest.importorskip("pty")
+    import pty
+
     outer, inner = pty.openpty()
     with open(inner, encoding="utf-8", closefd=False) as stdin:
         monkeypatch.setattr(sys, "stdin", stdin)
@@ -90,13 +91,6 @@ def _line_mode(fd: int) -> bool:
     import termios
 
     return bool(termios.tcgetattr(fd)[3] & termios.ICANON)
-
-
-def _wait_until(ready) -> None:
-    deadline = time.monotonic() + 30
-    while not ready():
-        assert time.monotonic() < deadline
-        time.sleep(0.01)
 
 
 def test_styled_lines_use_hermes_own_printing(package, monkeypatch, capsys):
@@ -170,6 +164,7 @@ def test_piped_input_is_read_to_its_end_within_the_limit(package, monkeypatch):
     assert pipe(b"x", "--max", "0") == [None, ["max_bytes must be a positive integer"]]
 
 
+@pytest.mark.platforms("posix")
 def test_a_long_paste_arrives_whole_and_an_oversized_one_never_leaks(package, terminal):
     activate, result = package
     activate(_READ)
@@ -177,7 +172,7 @@ def test_a_long_paste_arrives_whole_and_an_oversized_one_never_leaks(package, te
 
     def paste(data: bytes, *argv: str):
         def feed() -> None:
-            _wait_until(lambda: not _line_mode(inner))
+            wait_until(lambda: not _line_mode(inner), timeout=30)
             for start in range(0, len(data), 512):
                 os.write(outer, data[start:start + 512])
 
@@ -195,6 +190,7 @@ def test_a_long_paste_arrives_whole_and_an_oversized_one_never_leaks(package, te
     assert not select.select([inner], [], [], 0)[0]
 
 
+@pytest.mark.platforms("posix")
 def test_typed_input_ends_at_ctrl_d_without_raw(package, terminal):
     activate, result = package
     activate(_READ)
@@ -203,19 +199,52 @@ def test_typed_input_ends_at_ctrl_d_without_raw(package, terminal):
     assert result() == [None, "one\ntwo\n"]
 
 
+@pytest.mark.platforms("posix")
 def test_ctrl_c_ends_a_raw_read_and_restores_the_terminal(package, terminal):
     activate, result = package
     activate(_READ)
     outer, inner = terminal
 
     def press() -> None:
-        _wait_until(lambda: not _line_mode(inner))
+        wait_until(lambda: not _line_mode(inner), timeout=30)
         os.write(outer, b"half")
         _thread.interrupt_main()
 
     threading.Thread(target=press, daemon=True).start()
     assert _run("load", "--raw") == 0
     assert result() == [None, ""] and _line_mode(inner)
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("ending", ["second Ctrl-C", "failure"])
+def test_the_terminal_is_restored_when_the_command_ends_before_its_raw_read(monkeypatch, terminal, ending):
+    """The reading thread sleeps through the end of the command, as when a second Ctrl-C comes at once."""
+    import termios
+
+    outer, inner = terminal
+    before = termios.tcgetattr(inner)
+    monkeypatch.setattr("hermes_cli.plugin_sdk.cli_input._POLL_SECS", 30)
+    readers: list[threading.Thread] = []
+
+    def handler(values, *, cli_read_input, cli_wait, **others):
+        reader = threading.Thread(target=cli_read_input, args=(True, 100), daemon=True)
+        readers.append(reader)
+        reader.start()
+        wait_until(lambda: not _line_mode(inner), timeout=30)
+        if ending == "failure":
+            raise RuntimeError("the plugin process died")
+        _thread.interrupt_main()
+        assert cli_wait(30)
+        _thread.interrupt_main()
+        reader.join()
+
+    with pytest.raises((SystemExit, RuntimeError)) as ended:
+        cli.run_action(argparse.Namespace(_plugin_arguments=(), _plugin_action=handler))
+    assert readers[0].is_alive() and termios.tcgetattr(inner) == before
+    assert ending == "failure" or getattr(ended.value, "code", None) == 130
+    os.write(outer, b"late\n")  # wakes the reader, which must leave the terminal as it is
+    readers[0].join(timeout=30)
+    assert not readers[0].is_alive() and termios.tcgetattr(inner) == before
 
 
 @pytest.fixture

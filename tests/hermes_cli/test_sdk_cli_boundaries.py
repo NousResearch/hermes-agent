@@ -3,9 +3,12 @@
 import io
 import os
 import signal
+import socket
+import struct
 import subprocess
 import sys
 import threading
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
@@ -81,6 +84,47 @@ def test_the_first_of_two_equal_aliases_stays(activate, monkeypatch, capsys, cap
     assert _run(capsys, monkeypatch, "d") == "aa desk"
     assert _run(capsys, monkeypatch, "door") == "zz door"
     assert "Plugin zz: skipped alias d of hermes door; the name belongs to plugin aa" in caplog.text
+
+
+# ``made`` keeps the handles the test disposes, in the order the commands register.
+_DIRECT = """
+made = []
+def register(ctx):
+    def add(name, *aliases):
+        def run(values, **others): return 'action ' + name, 0
+        made.append(ctx.register_cli_action(name, [{'description': name, 'fields': [], 'path': (), 'handler': run,
+                                                    'aliases': aliases}]))
+    add('desk', 'd')
+    add('taken')
+    add('desk', 'taken', 'd')
+    add('door', 'd')
+    ctx.register_command('drop', lambda args: made[int(args)].dispose())
+"""
+
+
+def test_an_alias_never_takes_its_own_plugins_command(activate, monkeypatch, capsys, caplog):
+    manager = activate(desk=_DIRECT)
+    assert _run(capsys, monkeypatch, "taken") == "action taken"
+    assert _run(capsys, monkeypatch, "d") == _run(capsys, monkeypatch, "desk") == "action desk"
+    assert "skipped alias taken of hermes desk; the name belongs to this plugin's command taken" in caplog.text
+    assert "skipped alias d of hermes door; the name belongs to this plugin's command desk" in caplog.text
+    # Registering ``desk`` again replaced its alias, so that is no conflict.
+    assert "skipped alias d of hermes desk" not in caplog.text
+    manager.unload("desk")
+    assert not manager._cli_commands
+
+
+def test_disposing_a_command_releases_its_aliases(activate, monkeypatch, capsys):
+    manager = activate(desk=_DIRECT)
+    drop = manager._plugin_commands["drop"]["handler"]
+    drop("2")  # back to the first registration of ``desk``
+    assert _run(capsys, monkeypatch, "d") == _run(capsys, monkeypatch, "desk") == "action desk"
+    drop("0")
+    drop("0")
+    assert set(manager._cli_commands) == {"taken", "door"}
+    assert not [r for r in manager._ownership_ledger["desk"] if r.kind == "cli_command" and r.key in {"desk", "d"}]
+    manager.unload("desk")
+    assert not manager._cli_commands
 
 
 @pytest.mark.parametrize("alias", ["-h", "-p", "-c", "-r", "--help", "--profile", "--continue", "--resume"])
@@ -181,14 +225,77 @@ def test_a_pipe_is_read_whole_and_left_in_place(monkeypatch):
 
 
 @pytest.mark.platforms("posix")
-def test_too_much_input_is_refused_while_the_writer_waits(monkeypatch):
+@pytest.mark.parametrize("sent", ["x" * 11, "é" * 6, "x" * 9 + "é", "😀" * 3])
+def test_too_much_input_is_refused_while_the_writer_waits(monkeypatch, sent):
     read_end, write_end = os.pipe()
-    os.write(write_end, b"x" * 10_000)
+    os.write(write_end, sent.encode())
+    with open(read_end, encoding="utf-8") as stdin, ThreadPoolExecutor(1) as pool:
+        monkeypatch.setattr(sys, "stdin", stdin)
+        reading = pool.submit(read_input, False, 10, threading.Event())
+        try:
+            with pytest.raises(ValueError, match="longer than 10 bytes"):
+                reading.result(timeout=10)
+        finally:
+            os.close(write_end)  # ends a read that is still waiting
+
+
+@pytest.mark.parametrize("text", ["x" * 10, "é" * 5, "😀😀é", "a\n" * 5])
+def test_input_of_exactly_the_limit_is_read_whole(monkeypatch, text):
+    limit = len(text.encode())
+    monkeypatch.setattr(sys, "stdin", io.StringIO(text))
+    assert read_input(False, limit, threading.Event()) == text
+    monkeypatch.setattr(sys, "stdin", io.StringIO(text))
+    with pytest.raises(ValueError, match=f"longer than {limit - 1} bytes"):
+        read_input(False, limit - 1, threading.Event())
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("sent", [b"partial", b"partial \xc3"])
+def test_input_cut_short_by_an_error_is_not_returned(monkeypatch, sent):
+    listener = socket.create_server(("127.0.0.1", 0))
+    with listener, socket.create_connection(listener.getsockname()) as reader:
+        writer, _ = listener.accept()
+        with open(reader.fileno(), encoding="utf-8", closefd=False) as stdin, ThreadPoolExecutor(1) as pool:
+            read = stdin.read
+            started = threading.Event()
+
+            def announced(size: int) -> str:
+                started.set()
+                return read(size)
+
+            monkeypatch.setattr(stdin, "read", announced)
+            monkeypatch.setattr(sys, "stdin", stdin)
+            before = os.fstat(reader.fileno())
+            reading = pool.submit(read_input, False, 100, threading.Event())
+            assert started.wait(30)
+            writer.sendall(sent)
+            # Closing with no linger resets the connection.
+            writer.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+            writer.close()
+            with pytest.raises(ConnectionResetError):
+                reading.result(timeout=30)
+            after = os.fstat(reader.fileno())
+            assert (before.st_dev, before.st_ino) == (after.st_dev, after.st_ino)
+
+
+@pytest.mark.platforms("posix")
+def test_a_read_that_finds_nothing_yet_is_tried_again(monkeypatch):
+    """Another process sharing a non-blocking pipe can take the bytes ``select`` announced."""
+    read_end, write_end = os.pipe()
+    read, refused = os.read, []
+
+    def first_refused(fd: int, size: int) -> bytes:
+        if not refused:
+            refused.append(fd)
+            raise BlockingIOError
+        return read(fd, size)
+
+    monkeypatch.setattr(os, "read", first_refused)
+    os.write(write_end, b"whole")
+    os.close(write_end)
     with open(read_end, encoding="utf-8") as stdin:
         monkeypatch.setattr(sys, "stdin", stdin)
-        with pytest.raises(ValueError, match="longer than 10 bytes"):
-            read_input(False, 10, threading.Event())
-    os.close(write_end)
+        assert read_input(False, 100, threading.Event()) == "whole" and refused
 
 
 @pytest.mark.parametrize("limit", [0, -1, MAX_READ_BYTES + 1, True, 1.5])

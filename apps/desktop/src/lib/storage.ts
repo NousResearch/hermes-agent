@@ -142,7 +142,7 @@ export function writeKey(
     provisional = value !== null && (isDefault || !shared || previous === null || provisionalPreferenceKeys().has(key))
   }
 
-  const written = rawWrite(key, value)
+  const written = previous === value ? true : rawWrite(key, value)
 
   if (shared) {
     markProvisionalPreference(key, provisional)

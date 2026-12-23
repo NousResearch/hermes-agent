@@ -11,6 +11,7 @@ import threading
 import time
 from contextlib import nullcontext, suppress
 from datetime import datetime
+from functools import partial
 from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
 from ruamel.yaml.error import YAMLError
@@ -21,12 +22,13 @@ from agent.replay_cleanup import strip_stale_dangerous_confirmations
 from gateway.config import Platform
 from gateway.media_repair import repair_explicit_computer_use_media_paths
 from gateway.platforms.base import BasePlatformAdapter
-from gateway.session_api_turn import api_runtime_locked
+from gateway.session_api_turn import api_execution, api_runtime_locked, observed_status_callback
 from gateway.session_policy import active_policy
 from gateway.turn_context import TurnAbandoned, TurnContext, turn_abandoned
 from gateway.user_device_bridge import turn_device
 from hermes_cli.config import cfg_get
 from hermes_cli.config_effective import load_user_config_effective
+from hermes_cli.mcp_startup import wait_for_boot_mcp_discovery
 from tools.user_device.descriptor import device_fingerprint, user_device_build_scope
 from utils import is_truthy_value
 
@@ -35,6 +37,15 @@ if TYPE_CHECKING:  # string annotations only; never imported at runtime (cycle)
 
 # Log-record parity with the origin module.
 logger = logging.getLogger("gateway.run")
+
+
+def _show_build_status(turn: Any, text: str) -> None:
+    """A lifecycle status from before the turn's agent exists, where the agent's own would be shown."""
+    status = turn._ctx._status_callback_sync
+    if turn._approval_owner is not None and api_execution.get() is not None:
+        status = observed_status_callback(turn._approval_owner, status)
+    if status is not None:
+        status("lifecycle", text)
 
 
 def _refresh_local_compaction(agent: Any) -> None:
@@ -273,6 +284,7 @@ class GatewaySessionAgentMixin:
         if found.evicted is not None:
             self._release_evicted_agent(found.evicted)
         if agent is None:
+            wait_for_boot_mcp_discovery(partial(_show_build_status, self))
             from agent.subagents.config import gateway_delegation_inline, gateway_delegation_inline_scope
             # delegation.gateway_mode from this turn's own (profile-scoped) config and the chat's resolved interim
             # setting (never muted for a heartbeat turn, which shares the user's session and its cached agent);

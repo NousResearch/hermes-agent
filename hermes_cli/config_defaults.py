@@ -515,7 +515,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     # Same bound for single-query mode (``hermes -q/-z``). With only ONE turn there is no
     # between-turns refresh, so a server that misses the window is invisible for the whole session;
     # the larger bound lets slow cold-start servers (npx, uvx, remote HTTP) land. Reachable servers
-    # still only wait their real handshake time. Also bounds a gateway profile's first turns after a start.
+    # still only wait their real handshake time.
     "mcp_single_query_discovery_timeout": 15.0,
     "mcp": {  # MCP runtime behavior (distinct from mcp_servers: definitions and auxiliary.mcp).
         # Auto-reload MCP connections when config.yaml's mcp_servers changes (CLI watcher). Every

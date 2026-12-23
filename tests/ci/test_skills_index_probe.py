@@ -55,6 +55,16 @@ def test_watchdog_reports_a_retired_registry_even_if_totals_are_healthy():
         assert "retired" in out["detail"]
 
 
+def test_watchdog_reports_a_retired_identifier_prefix_even_with_supported_source():
+    for identifier in ("clawhub/example", "skills-sh/owner/repo/skill", "Skills.SH/owner/repo/skill"):
+        data = _index(HEALTHY_COUNTS)
+        data["skills"].append({"name": "spoof", "source": "github", "identifier": identifier})
+        data["skill_count"] = len(data["skills"])
+        out = _fields(probe.evaluate(data, NOW))
+        assert out["status"] == "degraded"
+        assert "retired" in out["detail"]
+
+
 def test_unreadable_timestamp_skips_the_age_check_only():
     data = {**_index(HEALTHY_COUNTS), "generated_at": "yesterday"}
     assert _fields(probe.evaluate(data, NOW))["status"] == "ok"

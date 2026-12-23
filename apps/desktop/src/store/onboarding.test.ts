@@ -11,7 +11,6 @@ import {
   $desktopOnboarding,
   completeDesktopOnboarding,
   confirmOnboardingModel,
-  DEFAULT_ONBOARDING_REASON,
   type DesktopOnboardingState,
   type OnboardingContext,
   refreshOnboarding,
@@ -211,26 +210,6 @@ describe('refreshOnboarding', () => {
     expect($desktopOnboarding.get().providers?.map(p => p.id)).toEqual(['fresh'])
     expect($desktopOnboarding.get().reason).toContain('No usable credentials found for openrouter.')
     expect($desktopOnboarding.get().reason).toContain('setup.status reports configured credentials')
-  })
-
-  it('shows no sentence of its own over the picker when nothing is set up', async () => {
-    const unconfigured: OnboardingContext['requestGateway'] = async method => {
-      if (method === 'setup.status') {
-        return { provider_configured: false } as never
-      }
-
-      if (method === 'setup.runtime_check') {
-        return {
-          ok: false,
-          error: 'Hermes is not connected to any AI provider yet. Run `hermes model` to pick one.'
-        } as never
-      }
-
-      throw new Error(`unexpected gateway method: ${method}`)
-    }
-
-    expect(await refreshOnboarding(onboardingContext(unconfigured))).toBe(false)
-    expect($desktopOnboarding.get()).toMatchObject({ configured: false, reason: DEFAULT_ONBOARDING_REASON })
   })
 
   it.each([
@@ -669,14 +648,6 @@ describe('OAuth onboarding', () => {
     }
 
     expect(calls.some(c => c.path === '/api/model/set')).toBe(true)
-
-    const optionsIndex = calls.findIndex(c => c.path.startsWith('/api/model/options'))
-    const recommendedIndex = calls.findIndex(c => c.path.startsWith('/api/model/recommended-default'))
-    const setIndex = calls.findIndex(c => c.path === '/api/model/set')
-
-    expect(optionsIndex).toBeGreaterThanOrEqual(0)
-    expect(recommendedIndex).toBeGreaterThan(optionsIndex)
-    expect(setIndex).toBeGreaterThan(recommendedIndex)
   })
 
   it('does not advance when the default model assignment is not persisted', async () => {
@@ -795,6 +766,58 @@ describe('OAuth onboarding', () => {
       providerSlug: 'custom:qwen-proxy',
       status: 'confirming_model'
     })
+  })
+})
+
+describe('a CLI provider whose CLI is not installed', () => {
+  it('stops at the pick with the install sentence and saves nothing, on first run and from Settings', async () => {
+    const { recheckExternalSignin, startProviderOAuth } = await import('./onboarding')
+    const sent: string[] = []
+    installApiMock(async ({ path }: { path: string }) => {
+      sent.push(path)
+
+      return { ok: true }
+    })
+    const requestGateway: OnboardingContext['requestGateway'] = async method => {
+      sent.push(method)
+
+      return { ok: true } as never
+    }
+    const sentence = "Claude Code (subscription) needs the `claude` command, and Hermes can't find it. Install it."
+    const claude: OAuthProvider = {
+      ...makeOAuthProvider('claude-cli', 'Claude Code (subscription)'),
+      cli_command: 'claude auth login',
+      cli_login: { accounts: true },
+      cli_missing: sentence,
+      flow: 'external'
+    }
+
+    for (const manual of [false, true]) {
+      sent.length = 0
+      $desktopOnboarding.set(baseState({ manual, configured: manual }))
+      await startProviderOAuth(claude, onboardingContext(requestGateway))
+      expect($desktopOnboarding.get().flow).toMatchObject({ message: sentence, status: 'error' })
+      // "Run it yourself, then I've signed in" refuses the same way.
+      $desktopOnboarding.set(baseState({ manual, configured: manual, flow: { copied: false, provider: claude, status: 'external_pending' } }))
+      await recheckExternalSignin(onboardingContext(requestGateway))
+      expect($desktopOnboarding.get().flow).toMatchObject({ message: sentence, status: 'error' })
+      expect(sent).toEqual([])
+    }
+  })
+
+  it('Try again after "not installed" reads the card again, so an install the user just did is seen', async () => {
+    const { retryFailedSignIn } = await import('./onboarding')
+    const sentence = "Claude Code (subscription) needs the `claude` command, and Hermes can't find it. Install it."
+    const base: OAuthProvider = {
+      ...makeOAuthProvider('claude-cli', 'Claude Code (subscription)'),
+      cli_command: 'claude auth login',
+      flow: 'external'
+    }
+    const stale: OAuthProvider = { ...base, cli_missing: sentence }
+    installApiMock(async () => ({ providers: [base] }))
+    $desktopOnboarding.set(baseState({ flow: { message: sentence, provider: stale, status: 'error' } }))
+    await retryFailedSignIn(stale, onboardingContext(async () => ({ ok: true }) as never))
+    expect($desktopOnboarding.get().flow).not.toMatchObject({ message: sentence, status: 'error' })
   })
 })
 

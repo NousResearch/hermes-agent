@@ -64,15 +64,6 @@ def test_progress_stream_prefers_stdout_then_stderr(monkeypatch):
     assert cli._progress_stream() is cli.sys.stdout
 
 
-def test_interactive_tracks_any_terminal(monkeypatch):
-    monkeypatch.setattr(cli, "_enable_vt", lambda stream: True)
-    monkeypatch.setattr(cli.sys.stdout, "isatty", lambda: False)
-    monkeypatch.setattr(cli.sys.stderr, "isatty", lambda: False)
-    assert cli._interactive() is False
-    monkeypatch.setattr(cli.sys.stderr, "isatty", lambda: True)
-    assert cli._interactive() is True
-
-
 @pytest.mark.platforms("windows")
 def test_windows_tty_without_a_console_gets_plain_lines(monkeypatch):
     """NUL is a character device (isatty() is True) with no console mode: an

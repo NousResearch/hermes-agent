@@ -1,0 +1,19 @@
+name: tapglass
+repo: https://github.com/Joncik91/hermes-tapglass
+sha: 2090ab8c47977b388c9239dd18acde71e92fb824
+title: Tapglass
+description: "Open inside Telegram a small HTML page your agent builds, or a web app you already share with Tailscale Serve. Disclosure — runs a page viewer inside the gateway on 127.0.0.1, reached only through your own Tailscale Serve address (Funnel addresses are refused), and stores the pages the agent makes under your Hermes home (at most 100, pruned after 30 days); runs 'tailscale status' and 'tailscale serve status', which inherit Hermes's environment; sends buttons through your Telegram bot to the one Telegram user you allow, in a private chat only; an app button stays in the chat, and the app it opens is not behind the Tapglass sign-in; the page on your phone loads Telegram's script from telegram.org; does not read the bot token; no telemetry, no self-update. Early release: tried live on Linux with an Android phone, not on iPhone, macOS or Windows."
+maintainer: Joncik91
+tier: community
+category: platform
+requires_hermes: ">=0.22.5"
+docs_url: https://github.com/Joncik91/hermes-tapglass#readme
+version: "0.3.0"
+platforms: [linux, macos, windows]
+screenshots:
+  - https://github.com/Joncik91/hermes-tapglass/releases/download/v0.2.0/screenshot.png
+capabilities:
+  provides_tools: [tapglass_page, tapglass_app]
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

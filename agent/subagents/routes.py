@@ -15,11 +15,12 @@ import logging
 import re
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Any, Iterator, Mapping, Optional
+from typing import Any, Callable, Iterator, Mapping, Optional, cast
 
 from agent.delegation_provider import (
-    RESERVED_TASK_PARAMETERS, ROUTE_KEYS, DelegationProvider, DelegationRouteError,
+    RESERVED_TASK_PARAMETERS, ROUTE_KEYS, DelegationProvider, DelegationRouteError, RouteContext,
 )
+from hermes_cli.fallback_config import get_fallback_chain
 from agent.subagents.config import _resolve_delegation_credentials
 
 logger = logging.getLogger("agent.subagents.spawn")  # log-record parity with the origin module
@@ -43,6 +44,10 @@ class TaskRoute:
     # The task's provider-declared parameters this route came from (no secrets): what a continue after a restart
     # re-routes with. None for an internal caller's explicit route (``route_for_config``), which cannot be rebuilt.
     request: Optional[dict[str, Any]] = None
+    # A route's standing instructions (appended to the child's system prompt) and its toolset cap (intersected
+    # with the parent's: narrowing only). Inspired by Muse Code's custom agent definitions (prompt + tools).
+    instructions: Optional[str] = None
+    toolsets: Optional[list[str]] = None
 
     def report(self) -> Optional[dict[str, Any]]:
         """The ``route`` a backend-routed task's result carries (None for the default backend's unlabelled route)."""
@@ -201,7 +206,7 @@ def _profile_route(home: Path) -> TaskRoute:
     """The profile's own primary route, resolved inside its scope (its config.yaml + secrets). The
     child never borrows the launching profile's key, pool, fallback chain or reasoning level."""
     from hermes_cli.config import load_config_readonly
-    from hermes_cli.runtime_provider import resolve_runtime_provider
+    from hermes_cli.runtime_provider import resolve_runtime_with_fallback
     from hermes_constants import resolve_reasoning_config
     from agent.subagents.config import ResolvedReasoning, _credential_bundle, _require_pinned_command
     _refuse_under_worker_snapshot(home)
@@ -209,11 +214,11 @@ def _profile_route(home: Path) -> TaskRoute:
         cfg = load_config_readonly() or {}
         request = _profile_model_request(cfg)
         try:
-            rt = resolve_runtime_provider(**request)
+            rt, backup = resolve_runtime_with_fallback(cfg, **request)
         except Exception as exc:
             raise DelegationRouteError(f"Profile at {home} has no usable model provider: {exc}") from exc
-        model = request["target_model"] or rt.get("model") or None
-        fallback = cfg.get("fallback_providers")
+        model = backup["model"] if backup else request["target_model"] or rt.get("model") or None
+        fallback = get_fallback_chain(cfg)
     # A named custom provider resolves to provider "custom": keep its name as the identity (as delegation.provider
     # does) so two named providers sharing one URL never lease each other's pool.
     requested = str(rt.get("requested_provider") or "").strip()
@@ -227,7 +232,7 @@ def _profile_route(home: Path) -> TaskRoute:
         rt.get("api_key") or "no-key-required", rt.get("api_mode"), dict(rt.get("request_overrides") or {}),
         command=rt.get("command"), args=list(rt.get("args") or []),
     )
-    return TaskRoute(creds, {"fallback_providers": fallback if isinstance(fallback, list) else []},
+    return TaskRoute(creds, {"fallback_providers": fallback},
                      ResolvedReasoning(resolve_reasoning_config(cfg, model or "")), home)
 
 
@@ -243,17 +248,34 @@ def _with_inherited_fallback(route: dict[str, Any], config: Mapping[str, Any]) -
 def _resolve_route(route: dict[str, Any], parent_agent: Any, backend: str) -> TaskRoute:
     if route.get("profile"):
         return replace(_profile_route(_profile_home(route["profile"])), backend=backend)
+    instructions, toolsets = _route_persona(route)
     creds = _resolve_delegation_credentials(route, parent_agent)
     if route.get("service_tier") not in (None, ""):
         from agent.subagents.tuning import task_service_tier
         creds = {**creds, **task_service_tier(str(route["service_tier"]), creds, parent_agent)}
-    return TaskRoute(creds, route, route.get("reasoning_effort"), None, None, backend)
+    return TaskRoute(creds, route, route.get("reasoning_effort"), None, None, backend,
+                     instructions=instructions, toolsets=toolsets)
+
+
+def _route_persona(route: Mapping[str, Any]) -> tuple[Optional[str], Optional[list[str]]]:
+    """A route's ``instructions`` and ``toolsets``, shape-checked. A malformed value refuses the task: silently
+    dropping a toolset cap would run the child with every parent tool."""
+    instructions, toolsets = route.get("instructions"), route.get("toolsets")
+    if instructions is not None and not isinstance(instructions, str):
+        raise DelegationRouteError("this route's 'instructions' must be a string.")
+    if toolsets is not None and (not isinstance(toolsets, list) or not toolsets
+                                 or not all(isinstance(t, str) and t.strip() for t in toolsets)):
+        raise DelegationRouteError("this route's 'toolsets' must be a non-empty list of toolset names.")
+    return (instructions.strip() or None) if instructions else None, \
+        ([t.strip() for t in toolsets] if toolsets else None)
 
 
 def _route_to_task_route(route: dict[str, Any], parent_agent: Any, cache: dict[str, TaskRoute],
                          config: Optional[Mapping[str, Any]] = None, backend: str = "default") -> TaskRoute:
     label = route.get("label") if isinstance(route.get("label"), str) else None
     route = _with_inherited_fallback(route, config or {})
+    if not route.get("profile"):
+        _route_persona(route)  # a malformed cap refuses its task before it can reach (or break) the cache key
     # The label is display-only: two labels on one route (or one profile) resolve once.
     key = json.dumps({k: v for k, v in route.items() if k != "label"}, sort_keys=True, default=str)
     if key not in cache:
@@ -294,8 +316,27 @@ def _undeclared_error(provider: DelegationProvider, index: int, names: list[str]
             f"{listed}; if this session's delegate_task tool offers {listed}, {fix}.")
 
 
+def route_context() -> RouteContext:
+    """The delegating turn's :class:`RouteContext`, read in the process running the turn."""
+    from agent.session_source import session_source_for, turn_daybreak_surface
+    from gateway.session_context import get_session_env
+    from utils import is_truthy_value
+    cron = is_truthy_value(get_session_env("HERMES_CRON_SESSION", ""))
+    source = "cron" if cron else session_source_for(get_session_env("HERMES_SESSION_PLATFORM", "") or None)
+    return RouteContext(source, turn_daybreak_surface(), cron)
+
+
+def _takes_context(provider: DelegationProvider) -> bool:
+    """Whether ``route_task`` declares ``context`` beside the task and the config: a backend that named its config
+    parameter ``context`` already gets the config there."""
+    from agent.context_compressor_summary import accepts_keyword_argument
+
+    return accepts_keyword_argument(provider.route_task, "context", explicit=True, positional=2)
+
+
 def _route_one(provider: DelegationProvider, declared: dict[str, dict[str, Any]], index: int,
-               task: Mapping[str, Any], config: Mapping[str, Any]) -> dict[str, Any]:
+               task: Mapping[str, Any], config: Mapping[str, Any],
+               context: Optional[RouteContext]) -> dict[str, Any]:
     undeclared = sorted(name for name, value in task.items()
                         if value is not None and name not in declared and name not in RESERVED_TASK_PARAMETERS)
     if undeclared:
@@ -307,7 +348,9 @@ def _route_one(provider: DelegationProvider, declared: dict[str, dict[str, Any]]
             raise DelegationRouteError(error)
     payload = {"goal": task.get("goal"), "context": task.get("context"), "index": index, **params}
     try:
-        return _clean_route(provider.name, provider.route_task(payload, config))
+        route_task = cast("Callable[..., dict[str, Any]]", provider.route_task)  # ``context`` only when declared
+        routed = route_task(payload, config) if context is None else route_task(payload, config, context=context)
+        return _clean_route(provider.name, routed)
     except DelegationRouteError as exc:
         raise DelegationRouteError(f"Task {index}: {exc}") from exc
     except Exception as exc:
@@ -329,15 +372,20 @@ def resolve_task_routes(task_list: list[dict[str, Any]], config: Mapping[str, An
     except DelegationRouteError as exc:
         return [], str(exc)
     declared = _declared_parameters(provider, config)
+    context = route_context() if _takes_context(provider) else None
     cache: dict[str, TaskRoute] = {}
     routes: list[TaskRoute] = []
     for i, task in enumerate(task_list):
         try:
-            route = _route_one(provider, declared, i, task, config)
+            route = _route_one(provider, declared, i, task, config, context)
             _check_backend_effort(i, route, config)
             request = {name: task[name] for name in declared if task.get(name) is not None}
-            routes.append(replace(_route_to_task_route(route, parent_agent, cache, config, provider.name),
-                                  request=request))
+            task_route = _route_to_task_route(route, parent_agent, cache, config, provider.name)
+            if task_route.toolsets:
+                from agent.subagents.toolsets import route_cap_error
+                if cap_error := route_cap_error(parent_agent, task_route.toolsets):
+                    raise DelegationRouteError(f"Task {i}: {cap_error}")
+            routes.append(replace(task_route, request=request))
         except ValueError as exc:  # DelegationRouteError, the credential resolver's and the tier check's refusals
             routes.append(TaskRoute({}, {}, backend=provider.name, error=str(exc)))
     return routes, None

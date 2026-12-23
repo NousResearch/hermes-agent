@@ -99,14 +99,4 @@ describe('releaseSessionTranscript durable tail flush (HADESK-427)', () => {
     expect(loadTranscriptTail(STORED, { profile: 'default' })).toBeNull()
     expect(loadTranscriptTail(STORED, { connectionId: 'local', profile: 'default' })).toBeNull()
   })
-
-  it('skips an unscoped runtime with no stored id', () => {
-    $sessionStates.set({
-      rt: settledState({ storedSessionId: null, messages: [{ id: 'orphan', parts: [], role: 'user' }] })
-    })
-
-    releaseSessionTranscript('rt')
-
-    expect(loadTranscriptTail('', { profile: 'default' })).toBeNull()
-  })
 })

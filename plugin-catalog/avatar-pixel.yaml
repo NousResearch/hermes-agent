@@ -1,0 +1,21 @@
+name: avatar-pixel
+repo: https://github.com/BrOrlandi/hermes-avatar-pixel-plugin
+sha: 3b07e9f71975f14d658ec7e0ea6004bebfb005ef
+description: "Pixel art avatars for your agents. Edit profile / New bot -> Generate returns a transparent pixel art sprite (icon or robot mode), and the agent_avatar tool lets an agent draw and apply a profile's avatar. Other image requests pass through to your image backend. Disclosure — avatar requests send the agent's name and description, three style images and any reference images from your avatar catalog to your configured image backend (OpenAI through your ChatGPT login by default) and use that account's image quota; other image requests pass through to the same backend. When the agent applies an avatar it replaces the picture and updates `profile.yaml` of the profile it names, which can be another profile, and keeps backups of both; Hermes shows no separate approval prompt for this. It reads no credentials itself. On a server that hosts several profiles, Desktop's Generate button may say \"No image model available\"."
+maintainer: BrOrlandi
+tier: community
+category: tools
+requires_hermes: ">=0.22.5"
+docs_url: https://github.com/BrOrlandi/hermes-avatar-pixel-plugin#readme
+version: "1.0.2"
+title: Avatar Pixel
+image: https://raw.githubusercontent.com/BrOrlandi/hermes-avatar-pixel-plugin/3b07e9f71975f14d658ec7e0ea6004bebfb005ef/docs/banner.png
+screenshots:
+- https://raw.githubusercontent.com/BrOrlandi/hermes-avatar-pixel-plugin/3b07e9f71975f14d658ec7e0ea6004bebfb005ef/docs/grid.png
+- https://raw.githubusercontent.com/BrOrlandi/hermes-avatar-pixel-plugin/3b07e9f71975f14d658ec7e0ea6004bebfb005ef/docs/new-bot-generate.png
+capabilities:
+  provides_tools:
+  - agent_avatar
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

@@ -7,6 +7,8 @@
   --portal-motion-tab: 150ms;
   --portal-motion-base: 180ms;
   --portal-motion-slow: 240ms;
+  /* The notifications tray's wing artwork fades in once, with the tray (HADESK-1076). */
+  --portal-motion-tray-wing: 600ms;
   --portal-motion-spin: 1.2s;
   --portal-motion-orbit: 2.2s;
   /* The live status glyph's turn advances 24 times a second (29 steps of the 1.2s spin, 53 of the

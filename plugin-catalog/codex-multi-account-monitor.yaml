@@ -1,0 +1,25 @@
+name: codex-multi-account-monitor
+title: Codex Multi-Account Monitor
+repo: https://github.com/sovergarden-dev/codex-multi-account
+subdir: market/codex-multi-account-monitor
+sha: "d1be10b92487108094c23f92f154e8985cca605c"
+version: "1.7.1"
+maintainer: sovergarden-dev
+tier: community
+category: desktop
+requires_hermes: ">=1.0.1"
+description: "Compare five-hour and weekly Codex balances for the focused profile in Hermes Desktop. Set separate low-quota alerts, see local reset times and open the account view from the status bar. Starts in English and supports nine languages. Reads Hermes model inventory and saves preferences locally. Hermes may refresh provider usage in the background. Disclosure — Reads account labels, usage and reset times from the focused profile. Hermes may contact configured providers during refresh. Language and thresholds are saved locally."
+docs_url: https://github.com/sovergarden-dev/codex-multi-account/blob/d1be10b92487108094c23f92f154e8985cca605c/market/codex-multi-account-monitor/README.md
+image: https://raw.githubusercontent.com/sovergarden-dev/codex-multi-account/d1be10b92487108094c23f92f154e8985cca605c/assets/banner.webp
+screenshots:
+  - https://raw.githubusercontent.com/sovergarden-dev/codex-multi-account/d1be10b92487108094c23f92f154e8985cca605c/market/codex-multi-account-monitor/assets/accounts.png
+  - https://raw.githubusercontent.com/sovergarden-dev/codex-multi-account/d1be10b92487108094c23f92f154e8985cca605c/market/codex-multi-account-monitor/assets/accounts-vi.png
+readme: true
+known_issues:
+  - "Desktop only. Alerts are visual. Hermes controls routing and quota enforcement."
+  - "The first reading may be incomplete while Hermes refreshes usage."
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

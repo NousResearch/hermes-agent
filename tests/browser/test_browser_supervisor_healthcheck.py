@@ -1,8 +1,8 @@
 """Unit tests for _SupervisorRegistry cache-hit healthcheck.
 
-Verifies that get_or_start() does NOT return a cached supervisor whose
-thread has exited or whose event loop has stopped. Avoids a real Chrome —
-the only thing under test is the registry's cache decision.
+Verifies that get_or_start() reuses a healthy cached supervisor and replaces
+one with no thread or loop. Avoids a real Chrome — the only thing under test
+is the registry's cache decision.
 """
 
 from __future__ import annotations
@@ -21,36 +21,6 @@ class _FakeLoop:
 
     def is_running(self) -> bool:
         return self._running
-
-
-def _make_fake_supervisor(cdp_url: str, *, thread_alive: bool, loop_running: bool):
-    """Build a minimal stand-in for a CDPSupervisor entry in the registry.
-
-    Only the attributes touched by the healthcheck (_thread, _loop, cdp_url)
-    and by the teardown path (stop()) need to exist.
-    """
-
-    if thread_alive:
-        # A thread that is actually running — parks on an Event we never set.
-        hold = threading.Event()
-        t = threading.Thread(target=hold.wait, daemon=True)
-        t.start()
-        # Attach the release hook so the test can let the thread exit.
-        t._release = hold.set
-    else:
-        # An un-started thread — is_alive() returns False.
-        t = threading.Thread(target=lambda: None)
-
-    stop_calls: list[bool] = []
-
-    fake = SimpleNamespace(
-        cdp_url=cdp_url,
-        _thread=t,
-        _loop=_FakeLoop(loop_running),
-        stop=lambda: stop_calls.append(True),
-    )
-    fake._stop_calls = stop_calls  # type: ignore[attr-defined]
-    return fake
 
 
 @pytest.fixture

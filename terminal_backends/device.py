@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import hashlib
 import shlex
 import threading
 from functools import partial
@@ -37,12 +38,17 @@ class DeviceEnvironment(BaseEnvironment):
     _stdin_mode = "payload"
     is_local = False
     uses_host_filesystem = False
+    exact_read_chunk_bytes = _FETCH_CHUNK_BYTES
 
     def __init__(self, route: DeviceRoute, cwd: str, timeout: int):
         self._route = route
         self._temp_dir = str(route.descriptor.get("temp_dir") or "/tmp")  # no-tmp: ok — the user's device's temp dir
         super().__init__(cwd=cwd or str(route.descriptor.get("cwd") or "~"), timeout=timeout)
         self.init_session()
+
+    @property
+    def uses_windows_native_paths(self) -> bool:
+        return self._route.descriptor.get("os") == "windows"
 
     def get_temp_dir(self) -> str:
         return self._temp_dir
@@ -110,22 +116,35 @@ class DeviceEnvironment(BaseEnvironment):
         size = int(tail[0].strip())
         if size > max_bytes:
             raise FileFetchError(f"{remote_path!r} exceeds the {max_bytes // (1024 * 1024)} MB delivery limit")
-        data = bytearray()
-        for offset in range(0, size, _FETCH_CHUNK_BYTES):
+        Path(local_dest).write_bytes(self.fetch_file_chunks(remote_path, size))
+
+    def fetch_file_chunks(self, remote_path: str, size: int, prefix: bytes = b"") -> bytes:
+        """Complete a size-checked transfer, optionally continuing a file tool's first read."""
+        quoted = shlex.quote(remote_path)
+        data = bytearray(prefix)
+        for offset in range(len(prefix), size, _FETCH_CHUNK_BYTES):
             marker = f"__HERMES_FETCH_{uuid.uuid4().hex[:12]}__"
             chunk = self.execute(f"echo {marker}; tail -c +{offset + 1} < {quoted} | head -c {_FETCH_CHUNK_BYTES} | base64; "
                                  f"echo {marker}", timeout=60, rewrite_compound_background=False)
             output = str(chunk.get("output") or "")
             first, last = output.find(marker), output.rfind(marker)
-            if first == -1 or last <= first:
+            if chunk.get("returncode") != 0 or first == -1 or last <= first:
                 raise FileFetchError(f"transfer of {remote_path!r} from the user's computer was cut off")
             try:
                 data += base64.b64decode("".join(output[first + len(marker):last].split()), validate=True)
             except (ValueError, binascii.Error) as exc:
                 raise FileFetchError(f"transfer of {remote_path!r} was corrupted in transit: {exc}") from exc
-        if len(data) != size:
-            raise FileFetchError(f"transfer of {remote_path!r} came back {len(data)} of {size} bytes")
-        Path(local_dest).write_bytes(bytes(data))
+            if len(data) != min(offset + _FETCH_CHUNK_BYTES, size):
+                raise FileFetchError(f"transfer of {remote_path!r} returned a wrong-sized chunk")
+        if prefix:
+            # An edit must not persist a splice of two same-sized versions across execs.
+            check = self.execute(
+                f"(if command -v sha256sum >/dev/null; then sha256sum; else shasum -a 256; fi) < {quoted}",
+                timeout=60, rewrite_compound_background=False)
+            digest = str(check.get("output") or "").split()[:1]
+            if check.get("returncode") != 0 or digest != [hashlib.sha256(data).hexdigest()]:
+                raise FileFetchError(f"could not verify the complete contents of {remote_path!r}")
+        return bytes(data)
 
     def _prepare_command(self, command: str) -> tuple[str, str | None]:
         """Sent as written: this host's SUDO_PASSWORD / sudo cache belong to this machine, never the user's

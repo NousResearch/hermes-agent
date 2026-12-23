@@ -1,13 +1,14 @@
 import * as fs from 'node:fs'
 import * as path from 'node:path'
 
-import { type Browser, chromium, expect, test } from '@playwright/test'
+import { type Browser, expect, test } from '@playwright/test'
 
 import {
   composer,
   createCoreSandbox,
   DESKTOP_ROOT,
   freePort,
+  launchCoreChromium,
   recordWebSockets,
   sandboxProcesses,
   webappLaunchLink,
@@ -30,7 +31,7 @@ test('Webapp startup skips onboarding.state, omits desktop_local, and clears the
 
   try {
     const link = webappLaunchLink(sandbox)
-    browser = await chromium.launch({ executablePath: process.env.HERMES_E2E_CHROMIUM || undefined })
+    browser = await launchCoreChromium()
 
     const context = await browser.newContext({
       reducedMotion: 'reduce',

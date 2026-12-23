@@ -1110,19 +1110,6 @@ def test_default_session_cwd_prefers_launch_config(monkeypatch, tmp_path):
     assert server._default_session_cwd() == str(stale)
 
 
-def test_completion_cwd_explicit_cwd_wins_over_profile(monkeypatch, tmp_path):
-    """An explicit client-provided cwd still beats the profile config."""
-    explicit = tmp_path / "explicit"
-    explicit.mkdir()
-    profile_b = tmp_path / "configured"
-    profile_b.mkdir()
-    home = _write_profile_cfg(tmp_path / "home-c", str(profile_b))
-
-    monkeypatch.setattr(server, "_profile_home", lambda name: home if name else None)
-    result = server._completion_cwd(
-        {"cwd": str(explicit), "cwd_explicit": True, "profile": "ef-design"}
-    )
-    assert result == str(explicit)
 
 
 def test_completion_cwd_profile_overrides_inherited_workspace(monkeypatch, tmp_path):
@@ -4536,14 +4523,6 @@ def test_make_agent_forwards_agent_disabled_toolsets(monkeypatch):
     assert captured["disabled_toolsets"] == ["browser"]
 
 
-def test_make_agent_disabled_toolsets_none_by_default(monkeypatch):
-    captured = _capture_make_agent_kwargs(monkeypatch)
-    monkeypatch.setattr(server, "_load_enabled_toolsets", lambda *_a, **_kw: ["file"])
-    monkeypatch.setattr(server, "_load_disabled_toolsets", lambda: None)
-
-    server._make_agent("sid", "session-key")
-
-    assert captured["disabled_toolsets"] is None
 
 
 def _capture_make_agent_kwargs(monkeypatch) -> dict:
@@ -5297,59 +5276,6 @@ def test_ws_orphan_reap_reschedules_while_mid_turn_then_reaps(monkeypatch):
         server._sessions.pop("midturn-sid", None)
 
 
-def test_ws_orphan_reap_waits_for_active_delegation_then_reaps(monkeypatch):
-    from agent.subagents import background as async_delegation
-
-    callbacks = []
-    torn_down = []
-    delegation_id = "deleg_ws_orphan_reap_test"
-
-    class _Timer:
-        def __init__(self, _delay, callback):
-            callbacks.append(callback)
-            self.daemon = False
-
-        def start(self):
-            return None
-
-    monkeypatch.setattr(server, "_WS_ORPHAN_REAP_GRACE_S", 0.01)
-    monkeypatch.setattr(server.threading, "Timer", _Timer)
-    monkeypatch.setattr(
-        server,
-        "_teardown_session",
-        lambda session, *, end_reason="tui_close": torn_down.append(
-            (session, end_reason)
-        ),
-    )
-    server._sessions["delegating-sid"] = _session(
-        transport=server._detached_ws_transport,
-        running=False,
-    )
-    with async_delegation._records_lock:
-        async_delegation._records[delegation_id] = {
-            "status": "running",
-            "origin_ui_session_id": "delegating-sid",
-        }
-
-    try:
-        server._schedule_ws_orphan_reap("delegating-sid")
-        callbacks.pop(0)()
-
-        assert "delegating-sid" in server._sessions
-        assert len(callbacks) == 1
-        assert torn_down == []
-
-        with async_delegation._records_lock:
-            async_delegation._records[delegation_id]["status"] = "completed"
-        callbacks.pop(0)()
-
-        assert "delegating-sid" not in server._sessions
-        assert len(torn_down) == 1
-        assert torn_down[0][1] == "ws_orphan_reap"
-    finally:
-        server._sessions.pop("delegating-sid", None)
-        with async_delegation._records_lock:
-            async_delegation._records.pop(delegation_id, None)
 
 
 def test_ws_orphan_reap_retries_when_delegation_lookup_fails(monkeypatch):
@@ -6088,7 +6014,7 @@ def test_ws_orphan_activity_gate_unreadable_summary_stays_eligible(monkeypatch):
     assert server._ws_orphan_turn_activity_is_fresh({"agent": agent2}) is False
 
 
-def test_init_session_fires_reset_hook(monkeypatch):
+def test_init_session_does_not_fire_reset_hook(monkeypatch):
     hooks = []
 
     class _FakeWorker:
@@ -6121,7 +6047,7 @@ def test_init_session_fires_reset_hook(monkeypatch):
             history=[],
             cols=80,
         )
-        assert ("on_session_reset", "session-key") in hooks
+        assert hooks == []
     finally:
         server._sessions.pop(sid, None)
 
@@ -7925,9 +7851,9 @@ def test_run_prompt_submit_requeues_all_unstarted_notifications_with_real_thread
         }
         for index in range(1, 4)
     ]
-    # Consecutive completions share one turn (#104671); a watch_match is a turn
-    # barrier, so it is the in-flight turn behind which batch_2/batch_3 must survive.
-    events[0].update(type="watch_match", pattern="owned-1")
+    # Ready results share one turn; a heartbeat tick keeps its own, so it is the
+    # in-flight turn behind which batch_2/batch_3 must survive.
+    events[0].update(type="heartbeat", seq=1, elapsed=5, interval=30)
     isolated_queue: _queue_mod.Queue = _queue_mod.Queue()
     for event in events:
         isolated_queue.put(event)

@@ -7,6 +7,7 @@ import { type GatewayEventPayload, markQueuedPromptStarted } from '@/lib/chat-me
 import { coerceGatewayText, coerceThinkingText } from '@/lib/chat-runtime'
 import { playCompletionSound } from '@/lib/completion-sound'
 import { parseErrorSurface } from '@/lib/error-surface'
+import { executionAdmission } from '@/lib/execution-authority'
 import { triggerHaptic } from '@/lib/haptics'
 import { billingCtaLabel, clearBillingBlock, runBillingRecovery, setBillingBlock } from '@/store/billing-block'
 import { clearSettledClarifyRequest } from '@/store/clarify'
@@ -218,6 +219,7 @@ function handleMessageStart(ctx: GatewayEventContext): boolean {
     // prompt from here on, even while its row is still on screen. A stopped
     // reply with nothing visible after it is the reply this turn goes on with.
     const messages = continueStoppedReply(markQueuedPromptStarted(state.messages), payload)
+    const admissionId = state.turnStartedAt === null && !ctx.event.replayed ? executionAdmission(ctx.event) : null
 
     return {
       ...state,
@@ -225,6 +227,8 @@ function handleMessageStart(ctx: GatewayEventContext): boolean {
       // Rows on screen now are earlier turns (or this turn's prompt): an
       // interim seal on one of them no longer means its call is running.
       turnAnchorId: messages.at(-1)?.id ?? null,
+      turnAnchorAdmissionId: executionAdmission(ctx.event),
+      failedTurnMessageId: null,
       busy: true,
       awaitingResponse: true,
       sawAssistantPayload: false,
@@ -237,6 +241,7 @@ function handleMessageStart(ctx: GatewayEventContext): boolean {
       // frame (#119569) can no longer claim its heartbeat-settled bubble.
       heartbeatSettledStreamId: null,
       streamTurnId: turnId || null,
+      serverTurnStart: admissionId ? { admissionId, at: ctx.occurredAt } : null,
       // Keep the submit-time seed (submit.ts seedOptimistic) — resetting
       // here would hide the submit→accept round trip from the timer.
       // Backend-originated turns (queue drain elsewhere, goal follow-up)

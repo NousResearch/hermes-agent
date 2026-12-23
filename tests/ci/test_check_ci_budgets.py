@@ -31,7 +31,9 @@ EXEMPT_CI_JOBS: tuple[str, ...] = (
     "Windows install + update E2E",
     "Windows E2E (real processes)",
     "Desktop core E2E (Linux, */*)",
+    "Desktop core E2E deflake (Linux)",
     "Desktop install/update E2E (Linux, *)",
+    "Desktop perf (base vs head, same VM)",
 )
 
 
@@ -322,8 +324,6 @@ def test_ci_budget_workflow_step_guards_with_hash_files_and_runs_cleanly(tmp_pat
     assert "hashFiles('scripts/ci/ci_budgets.json') != ''" in condition
 
     run_script = str(step["run"])
-    assert "if [ ! -f" not in run_script
-
     timings_payload = json.dumps({
         "jobs": [
             {

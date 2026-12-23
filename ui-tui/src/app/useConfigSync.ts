@@ -1,5 +1,6 @@
 import type { MouseTrackingMode } from '@hermes/ink'
-import type { ConfigFullResponse, ConfigMtimeResponse, ReloadMcpResponse } from '@hermes/shared/gateway-types'
+import type { ReloadMcpResult } from '@hermes/shared/gateway-events'
+import type { ConfigFullResponse, ConfigMtimeResponse } from '@hermes/shared/gateway-types'
 import { useEffect, useRef } from 'react'
 
 import { resolveDetailsMode, resolveSections } from '../domain/details.js'
@@ -203,14 +204,19 @@ export const syncMcpReload = async (
   state.inFlight = true
 
   try {
-    const r = await quietRpc<ReloadMcpResponse>(gw, 'reload.mcp', {
+    const r = await quietRpc<ReloadMcpResult>(gw, 'reload.mcp', {
       confirm: true,
       rev: nextMcpRev,
       session_id: sid
     })
 
     if (r?.status === 'reloaded') {
-      state.accepted = String(r.loaded_rev || nextMcpRev)
+      // An empty `loaded_rev` is the gateway saying the config moved on every pass, so no revision is
+      // known to be loaded: keep `accepted` and the next tick asks again. An absent one is the rev asked for.
+      if (r.loaded_rev !== '') {
+        state.accepted = String(r.loaded_rev ?? nextMcpRev)
+      }
+
       state.refused = undefined
       onReloaded?.()
     } else {
@@ -483,7 +489,7 @@ export function useConfigSync({
         // Older gateways don't send mcp_rev — fall back to
         // reload-on-any-change there (no ack tracking possible).
         if (!nextMcpRev) {
-          quietRpc<ReloadMcpResponse>(gw, 'reload.mcp', { session_id: sid, confirm: true }).then(
+          void quietRpc<ReloadMcpResult>(gw, 'reload.mcp', { session_id: sid, confirm: true }).then(
             r => r && turnController.pushActivity(t('status.mcpReloaded'))
           )
         }

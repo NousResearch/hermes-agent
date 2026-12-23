@@ -129,7 +129,7 @@ const echoCall = (n: number, sourceRowId?: number) => ({
  * prompt row 30, steer row 34). Stored: each answer is one message over its own
  * rows, under page-position ids.
  */
-function steeredTurn(phase: 'settled' | 'stored', suffix: string): ThreadMessage[] {
+function steeredTurn(phase: 'settled' | 'stored', suffix: string, answer = `Both echoes ran ${suffix}`): ThreadMessage[] {
   const complete = { type: 'complete' as const, reason: 'stop' as const }
   const stored = phase === 'stored'
 
@@ -171,7 +171,7 @@ function steeredTurn(phase: 'settled' | 'stored', suffix: string): ThreadMessage
         [
           { type: 'text', text: 'Second echo.', sourceRowId: 35 },
           echoCall(2, 35),
-          { type: 'text', text: `Both echoes ran ${suffix}`, sourceRowId: 37 }
+          { type: 'text', text: answer, sourceRowId: 37 }
         ],
         { rowId: 35 }
       )
@@ -184,7 +184,7 @@ function steeredTurn(phase: 'settled' | 'stored', suffix: string): ThreadMessage
     assistant(`assistant-stream-${suffix}-2`, [{ type: 'text', text: `Cut by the steer ${suffix}` }]),
     user(34, `change course ${suffix}`, `user-steer-${suffix}`),
     assistant(`assistant-stream-${suffix}-3`, [{ type: 'text', text: 'Second echo.' }, echoCall(2)]),
-    assistant(`assistant-stream-${suffix}-4`, [{ type: 'text', text: `Both echoes ran ${suffix}` }], {
+    assistant(`assistant-stream-${suffix}-4`, [{ type: 'text', text: answer }], {
       rowId: 37,
       turnRowIds: [30, 31, 32, 33, 34, 35, 36, 37],
       turnUserRowIds: [30, 34]
@@ -232,6 +232,109 @@ describe('transcript row identity', () => {
       'prompt 2',
       'prompt 3'
     ])
+  })
+
+  it('rebinds a standalone answer when a page starts after its prompt and the live id retires', async () => {
+    const answer = (id: string, text: string): ThreadMessage => ({
+      id,
+      role: 'assistant',
+      content: [{ type: 'text', text }],
+      status: { type: 'complete', reason: 'stop' },
+      createdAt,
+      metadata: assistantMeta({ rowId: 12 })
+    })
+    const { container, rerender } = render(<Harness messages={[answer('assistant-stream-s1', 'first paragraph')]} />)
+    await waitFor(() => expect(container.textContent).toContain('first paragraph'))
+    const [row] = turnRows(container)
+
+    rerender(<Harness messages={[answer('stored-answer', 'complete answer')]} />)
+    await waitFor(() => expect(container.textContent).toContain('complete answer'))
+    expect(turnRows(container)[0]).toBe(row)
+    expect(container.textContent).not.toContain('first paragraph')
+  })
+
+  it('keeps an inline image in place while rebinding the reply and its sibling to stored ids', async () => {
+    const messages = (phase: 'live' | 'bound' | 'stored') => {
+      const [prompt, answer] = settlingTurn(phase)
+      const stored = phase === 'stored'
+
+      return [
+        prompt!,
+        {
+          ...answer!,
+          content: [{ type: 'text', text: 'Above\n\n![chart](https://example.org/chart.png)\n\nBelow' }]
+        },
+        {
+          ...answer!,
+          id: stored ? 'stored-second' : 'live-second',
+          metadata: assistantMeta(phase === 'live' ? {} : { rowId: 15 }),
+          content: [{ type: 'text', text: stored ? 'Updated sibling' : 'Initial sibling' }]
+        }
+      ] as ThreadMessage[]
+    }
+    const { container, rerender } = render(<Harness isRunning messages={messages('live')} />)
+    const image = await within(container).findByAltText('chart')
+    const frame = image.closest<HTMLElement>('[data-slot="aui_markdown-image"]')!
+    const size = frame.style.cssText
+    Object.defineProperties(image, { naturalWidth: { value: 526 }, naturalHeight: { value: 292 } })
+    fireEvent.load(image)
+    rerender(<Harness messages={messages('bound')} />)
+    await waitFor(() => expect(image.closest('[data-reply-row-id]')?.getAttribute('data-reply-row-id')).toBe('14'))
+    rerender(<Harness messages={messages('stored')} />)
+    const sibling = await within(container).findByText('Updated sibling')
+    const chart = within(container).getByAltText('chart')
+    expect(chart.closest('[data-message-id]')?.getAttribute('data-message-id')).toBe('1796608030.58-1-assistant')
+    expect(sibling.closest('[data-message-id]')?.getAttribute('data-message-id')).toBe('stored-second')
+    expect(container.textContent).not.toContain('Initial sibling')
+    expect(chart.closest<HTMLElement>('[data-slot="aui_markdown-image"]')!.style.cssText).toBe(size)
+    // The runtime must rebind. A genuinely new row with the same source gets warm geometry.
+    const [prompt, answer] = messages('stored')
+    const next = { ...answer!, id: 'next-answer', metadata: assistantMeta({ rowId: 16 }) } as ThreadMessage
+    rerender(<Harness messages={[prompt!, next]} />)
+    await waitFor(() => expect(container.querySelector('[data-message-id="next-answer"]')).not.toBeNull())
+    expect(
+      within(container).getByAltText('chart').closest<HTMLElement>('[data-slot="aui_markdown-image"]')!.style.cssText
+    ).not.toBe(size)
+  })
+
+  it('keeps the frame until the last copy of an image leaves the bubble', async () => {
+    const messages = (phase: 'live' | 'bound' | 'stored', second = false) => {
+      const [prompt, answer] = settlingTurn(phase)
+      const url = 'https://example.org/repeated.png'
+      const text = `![first](${url})\n\nBelow${second ? `\n\n![second](${url})` : ''}`
+
+      return [prompt!, { ...answer!, content: [{ type: 'text', text }] }] as ThreadMessage[]
+    }
+    const { container, rerender } = render(<Harness isRunning messages={messages('live', true)} />)
+    const first = await within(container).findByAltText('first')
+    const second = await within(container).findByAltText('second')
+    const frame = (element: HTMLElement) => element.closest<HTMLElement>('[data-slot="aui_markdown-image"]')!
+    const size = frame(first).style.cssText
+    Object.defineProperties(first, { naturalWidth: { value: 526 }, naturalHeight: { value: 292 } })
+    fireEvent.load(first)
+    rerender(<Harness messages={messages('bound')} />)
+    await waitFor(() => expect(second.isConnected).toBe(false))
+    expect(first.isConnected).toBe(true)
+    rerender(<Harness messages={messages('stored')} />)
+    await waitFor(() => expect(first.isConnected).toBe(false))
+    expect(frame(await within(container).findByAltText('first')).style.cssText).toBe(size)
+  })
+
+  it('keeps the final image frame when stored history folds earlier narration into the tool reply', async () => {
+    const answer = 'Above\n\n![result](https://example.org/steered.png)\n\nBelow'
+    const messages = (phase: 'settled' | 'stored') => steeredTurn(phase, 'image', answer)
+    const { container, rerender } = render(<Harness messages={messages('settled')} />)
+    const image = await within(container).findByAltText('result')
+    const frame = (element: HTMLElement) => element.closest<HTMLElement>('[data-slot="aui_markdown-image"]')!
+    const size = frame(image).style.cssText
+    Object.defineProperties(image, { naturalWidth: { value: 526 }, naturalHeight: { value: 292 } })
+    fireEvent.load(image)
+
+    rerender(<Harness messages={messages('stored')} />)
+    await waitFor(() => expect(image.isConnected).toBe(false))
+    const stored = await within(container).findByAltText('result')
+    expect(stored.closest('[data-message-id]')?.getAttribute('data-message-id')).toBe('1796608100.35-assistant-image')
+    expect(frame(stored).style.cssText).toBe(size)
   })
 
   it('keeps a settling turn mounted and its live reasoning open while its ids change', async () => {
@@ -334,15 +437,17 @@ describe('transcript row identity', () => {
 
     expect(foldsOpen(container)).toEqual(['false', 'false'])
     fireEvent.click(workFoldToggle(container)!)
-    expect(container.textContent).toContain('First echo.')
+    expect(container.textContent).toContain('Ran echo 1')
 
     rerender(<Harness messages={steeredTurn('stored', 'reread')} />)
     await settle()
 
     // The answer the reader opened stays open; the steered answer stays as it was.
+    // Prose never folds, so the open/closed state shows in the step rows.
     expect(foldsOpen(container)).toEqual(['true', 'false'])
-    expect(container.textContent).toContain('First echo.')
-    expect(container.textContent).not.toContain('Second echo.')
+    expect(container.textContent).toContain('Ran echo 1')
+    expect(container.textContent).not.toContain('Ran echo 2')
+    expect(container.textContent).toContain('Second echo.')
     expect(container.textContent).toContain('Both echoes ran reread')
   })
 

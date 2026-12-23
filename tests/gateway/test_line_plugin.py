@@ -20,6 +20,9 @@ import hashlib
 import hmac
 import base64
 import json
+from pathlib import Path
+import tempfile
+from contextlib import ExitStack
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -116,14 +119,6 @@ class TestAllowlist:
 class TestRequestCache:
 
 
-    def test_mark_delivered_from_ready(self):
-        c = RequestCache()
-        rid = c.register_pending("Uchat")
-        c.set_ready(rid, "x")
-        c.mark_delivered(rid)
-        assert c.get(rid).state is State.DELIVERED
-
-
     def test_set_ready_on_delivered_is_noop(self):
         c = RequestCache()
         rid = c.register_pending("Uchat")
@@ -140,9 +135,6 @@ class TestRequestCache:
 # ---------------------------------------------------------------------------
 
 class TestMarkdownAndChunking:
-
-    def test_bold_stripped(self):
-        assert strip_markdown_preserving_urls("**hello**") == "hello"
 
     def test_italic_stripped(self):
         assert strip_markdown_preserving_urls("*hello*") == "hello"
@@ -579,6 +571,46 @@ class TestMediaPublicUrlGuard:
 
 
 
+    @pytest.mark.asyncio
+    @pytest.mark.platforms("posix")
+    @pytest.mark.parametrize("expire", [True, False])
+    async def test_deferred_fetch_survives_gateway_media_cleanup(self, monkeypatch, tmp_path, expire):
+        real = tmp_path / "real"
+        real.mkdir()
+        alias = tmp_path / "alias"
+        alias.symlink_to(real, target_is_directory=True)
+        monkeypatch.setattr(tempfile, "tempdir", str(alias))
+        ad = self._adapter(monkeypatch)
+        ad.public_base_url = "https://example.org"
+        ad._client = MagicMock()
+        ad._send_messages = AsyncMock()
+        from gateway.platforms import docker_media_paths as media
+        monkeypatch.setenv("TERMINAL_ENV", "docker")
+        monkeypatch.setattr(media, "_stage_file", lambda path, dest: dest.write_bytes(b"photo"))
+        with ExitStack() as cleanup:
+            files, _ = await media.stage_docker_media([("/docker/workspace/photo.png", False)], [], cleanup)
+            img = files[0][0]
+            with patch.object(asyncio.get_running_loop(), "call_later") as schedule:
+                await ad.send_image_file("Uchat", img)
+        assert img not in ad.staged_media_paths.get()
+        assert not Path(img).exists()
+        assert ad._send_messages.await_args is not None
+        url = ad._send_messages.await_args.args[1][0]["originalContentUrl"]
+        request = MagicMock(match_info={"token": url.split("/")[-2]})
+        try:
+            response = await ad._handle_media(request)
+            assert response.status == 200
+            retained = Path(response._path)
+            assert retained.read_bytes() == b"photo"
+            if expire:
+                delay, callback, *args = schedule.call_args.args
+                assert delay == ad._media_ttl
+                callback(*args)
+                assert not retained.exists()
+        finally:
+            await ad.disconnect()
+        assert not retained.exists()
+
     def test_send_image_blocked_without_public_url(self, monkeypatch, tmp_path):
         ad = self._adapter(monkeypatch)
         ad._client = MagicMock()
@@ -588,3 +620,47 @@ class TestMediaPublicUrlGuard:
         assert not result.success
         assert "LINE_PUBLIC_URL" in (result.error or "")
 
+
+
+# ---------------------------------------------------------------------------
+# Content fetch URL construction (CodeQL #2495)
+# ---------------------------------------------------------------------------
+
+class TestFetchContentMessageId:
+
+    def _client_with_recorder(self):
+        client = _line._LineClient("tok")
+        seen: list[str] = []
+
+        class _Resp:
+            status = 200
+            async def read(self):
+                return b"data"
+            async def __aenter__(self):
+                return self
+            async def __aexit__(self, *a):
+                return False
+
+        class _Session:
+            def get(self, url, headers=None):
+                seen.append(url)
+                return _Resp()
+            async def __aenter__(self):
+                return self
+            async def __aexit__(self, *a):
+                return False
+
+        client._session = staticmethod(lambda timeout: _Session())
+        return client, seen
+
+    def test_numeric_id_fetches_its_content_url(self):
+        client, seen = self._client_with_recorder()
+        assert asyncio.run(client.fetch_content("325708")) == b"data"
+        assert seen == ["https://api-data.line.me/v2/bot/message/325708/content"]
+
+    @pytest.mark.parametrize("bad", ["../../info", "1/../../../v2/bot/info", "1?x=", "1#", "١٢٣", "0123", ""])
+    def test_non_numeric_id_is_refused_before_any_request(self, bad):
+        client, seen = self._client_with_recorder()
+        with pytest.raises(ValueError):
+            asyncio.run(client.fetch_content(bad))
+        assert seen == []

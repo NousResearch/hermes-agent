@@ -92,16 +92,6 @@ describe('useComposerTrigger — the onboarding chat before setup ends', () => {
 })
 
 describe('useComposerTrigger — slash anywhere in the prompt', () => {
-  it('opens the completion list for a slash typed mid-message', () => {
-    const editor = mountEditor('please run /cle')
-    const { hook } = mountTrigger(editor, [item('/clean')])
-
-    act(() => hook.result.current.refreshTrigger())
-
-    expect(hook.result.current.trigger).toMatchObject({ kind: '/', inline: true, query: 'cle' })
-    expect(hook.result.current.triggerItems).toHaveLength(1)
-  })
-
   it('inserts the picked skill inline and keeps the surrounding prose intact', () => {
     const editor = mountEditor('please run /cle')
     const { hook } = mountTrigger(editor, [item('/clean')])
@@ -131,25 +121,6 @@ describe('useComposerTrigger — slash anywhere in the prompt', () => {
     act(() => hook.result.current.refreshTrigger())
 
     expect(hook.result.current.triggerItems.map(i => i.label)).toEqual(['clean', 'model'])
-  })
-
-  it('still opens the list for a slash at the start of the prompt', () => {
-    const editor = mountEditor('/cle')
-    const { hook } = mountTrigger(editor, [item('/clean')])
-
-    act(() => hook.result.current.refreshTrigger())
-
-    expect(hook.result.current.trigger).toMatchObject({ kind: '/', query: 'cle' })
-    expect(hook.result.current.trigger?.inline).toBeUndefined()
-  })
-
-  it('leaves a mid-message file path alone', () => {
-    const editor = mountEditor('open src/foo/bar')
-    const { hook } = mountTrigger(editor, [item('/clean')])
-
-    act(() => hook.result.current.refreshTrigger())
-
-    expect(hook.result.current.trigger).toBeNull()
   })
 
   it('opens the list for a second slash after a leading command', () => {

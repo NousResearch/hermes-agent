@@ -119,7 +119,6 @@ def test_publication_is_the_point_of_no_return(monkeypatch):
         if len(wait_calls) == 1:  # first submit's worker: hold it inside the agent-build wait
             wait_entered.set()
             assert wait_release.wait(10)
-        return None
 
     real_publish = server._publish_submit_worker
     phase = {"first": True}

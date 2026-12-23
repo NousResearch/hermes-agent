@@ -28,6 +28,8 @@ import {
   setRememberedSessionId,
   setSessionOwnerHint
 } from '@/store/session'
+import type { SessionOwnerRoute } from '@/store/session-request-router'
+import { focusOpenSession } from '@/store/session-states'
 import {
   isBrowserWindow,
   isHudWindow,
@@ -99,18 +101,44 @@ function repairOwnerHintsForRestore(sessions: readonly RememberedSession[], id: 
 }
 
 /**
+ * The owner to resume the remembered chat through. A listed row naming the exact
+ * owner wins (the click path's hygiene). When that owner has not listed at all
+ * yet — a slower remote gateway still dialing at cold start — trust the owner
+ * remembered at quit, so the workspace tab restores to its own agent instead of
+ * collapsing to the startup agent's chat. A listed owner that no longer names
+ * the row means the chat is gone: drop it rather than resurrect a deleted chat.
+ */
+export function focusedChatOwnerRoute(
+  sessions: readonly RememberedSession[],
+  chat: FocusedChat | null
+): SessionOwnerRoute | undefined {
+  if (!chat) {
+    return undefined
+  }
+
+  const row = focusedChatRow(sessions, chat)
+  const ownerRoute = row?.source === 'subagent' ? undefined : sessionOwnerRouteFromRow(row)
+
+  if (ownerRoute) {
+    return ownerRoute
+  }
+
+  return !ownerHasListed(sessions, chat) ? chat.owner : undefined
+}
+
+/**
  * Reopen the chat on screen at quit through the owner it was remembered with,
- * whichever agent that is. Only a listed row that still names that exact owner
- * qualifies; a deleted chat, or one whose agent is gone, drops the entry so the
- * startup agent's own remembered chat restores instead.
+ * whichever agent that is. A listed row that still names that exact owner
+ * qualifies; an owner that has not listed yet restores through the remembered
+ * owner (lazy resume). A deleted chat drops the entry so the startup agent's own
+ * remembered chat restores instead.
  */
 function tryRestoreFocusedChat({ navigate, sessions }: ColdStartRestoreContext, chat: FocusedChat | null): boolean {
   if (!chat) {
     return false
   }
 
-  const row = focusedChatRow(sessions, chat)
-  const ownerRoute = row?.source === 'subagent' ? undefined : sessionOwnerRouteFromRow(row)
+  const ownerRoute = focusedChatOwnerRoute(sessions, chat)
 
   if (!ownerRoute) {
     setLastFocusedChat(null, undefined)
@@ -124,6 +152,12 @@ function tryRestoreFocusedChat({ navigate, sessions }: ColdStartRestoreContext, 
   requestSessionResume(chat.id, ownerRoute)
   announceNewSessionDraftKey(resolveComposerSessionKey(chat.id, sessions))
   navigate(sessionRoute(chat.id), { replace: true })
+
+  // Front the restored chat's OWN tab so it wins over the strip's first-tile
+  // default while the layout hydrates: the window should reopen on the chat the
+  // user left, not the leftmost tab (which may belong to another agent). A no-op
+  // when the chat has no open tile (it restores into the main workspace instead).
+  focusOpenSession(chat.id)
 
   return true
 }

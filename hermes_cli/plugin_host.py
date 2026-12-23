@@ -691,6 +691,9 @@ class PluginHost:
             return self._serve_session_event(params)
         if method == "dashboard":
             return self._dashboards.handle(params)
+        if method == "interrupted":
+            from tools.context import is_interrupted
+            return is_interrupted()
         if method == "dispose":
             handle = self._handles.pop(int(params["handle"]), None)
             if handle is not None:

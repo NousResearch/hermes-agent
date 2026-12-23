@@ -454,6 +454,7 @@ OAuthPKCEConfig(
     oidc_nonce: bool = False,
     allow_manual_callback_paste: bool = True,
     subject_extra_keys: tuple[str, ...] = ('sub',),
+    redirect_tls: bool = False,
 )
 ```
 

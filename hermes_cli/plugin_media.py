@@ -172,6 +172,13 @@ class PluginMedia:
             raise ValueError("The image could not be read")
         return Attachment(cached.path, cached.media_type)
 
+    def max_inbound_bytes(self) -> int:
+        """``gateway.max_inbound_media_bytes``, 0 when the user turned the limit off."""
+        self._check()
+        from gateway.platforms.base import get_inbound_media_max_bytes
+
+        return max(0, get_inbound_media_max_bytes())
+
     def accepts_images(self) -> bool:
         """Whether the current model and routing policy allow inline tool-result images."""
         self._check()

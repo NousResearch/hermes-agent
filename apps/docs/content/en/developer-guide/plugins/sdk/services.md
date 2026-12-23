@@ -578,6 +578,16 @@ MediaService.save_inbound(data: bytes, *, filename: str = '', mime_type: str = '
 
 See [`Attachment`](./platform.md#attachment).
 
+### MediaService.max_inbound_bytes [#media-service-max-inbound-bytes]
+
+The largest received file the user lets Hermes hold in memory. `0` means no limit.
+
+Check a file's announced size before downloading it.
+
+```python
+MediaService.max_inbound_bytes() -> int
+```
+
 ### MediaService.accepts_images [#media-service-accepts-images]
 
 Whether the current model route accepts images inline in tool results.
@@ -745,8 +755,13 @@ See [`OAuthResponse`](./services.md#oauth-response).
 
 Run the browser sign-in in the user's terminal. Refused where nobody can answer it.
 
+`redirect_uri` replaces the declared one for this sign-in, for a user whose own OAuth app
+lists another. It must be `http` or `https` on `127.0.0.1` or `localhost` with a port; for
+`https` Hermes serves a temporary self-signed certificate that the browser warns about.
+`scopes` asks for fewer of the declared scopes, never for others.
+
 ```python
-OAuthService.sign_in(client: str, *, open_browser: bool = True, timeout: float | None = None) -> OAuthStatus
+OAuthService.sign_in(client: str, *, open_browser: bool = True, timeout: float | None = None, redirect_uri: str | None = None, scopes: Sequence[str] | None = None) -> OAuthStatus
 ```
 
 See [`OAuthStatus`](./services.md#oauth-status).
@@ -766,7 +781,14 @@ The stored sign-in for one declared client, without any token.
 `from hermes_sdk import OAuthStatus` or `from hermes_sdk.services import OAuthStatus`
 
 ```python
-OAuthStatus(client: str, state: OAuthState, expires_at: float | None = None)
+OAuthStatus(
+    client: str,
+    state: OAuthState,
+    expires_at: float | None = None,
+    scopes: tuple[str, ...] = (),
+    refreshable: bool = False,
+    revoked_reason: str | None = None,
+)
 ```
 
 See [`OAuthState`](./services.md#oauth-state).
@@ -852,6 +874,24 @@ Translate an existing host cache path for the active terminal backend.
 PolicyService.cache_path(path: str) -> str
 ```
 
+### PolicyService.protected_paths [#policy-service-protected-paths]
+
+Credential files and directories `check_write` refuses, sorted; a directory ends in a separator.
+
+`home` selects the user home to list. By default it covers each home Hermes guards.
+
+```python
+PolicyService.protected_paths(home: str | Path | None = None) -> tuple[str, ...]
+```
+
+### PolicyService.connected_platforms [#policy-service-connected-platforms]
+
+Messaging platforms this profile's running gateway reports connected, sorted. Empty when none runs.
+
+```python
+PolicyService.connected_platforms() -> tuple[str, ...]
+```
+
 ## PostedMessage [#posted-message]
 
 A message this plugin posted in the session's chat. A refused post has `ok` False and an `error` code.
@@ -878,12 +918,12 @@ PostedMessage.edit(text: str) -> PostedMessage
 
 ## ProcessRole [#process-role]
 
-What the Hermes parent process is running as.
+What the Hermes parent process is running as. `serve`: a `hermes serve` or `hermes dashboard` backend.
 
 `from hermes_sdk import ProcessRole` or `from hermes_sdk.services import ProcessRole`
 
 ```python
-ProcessRole = Literal['gateway', 'tui', 'cli', 'worker']
+ProcessRole = Literal['gateway', 'tui', 'cli', 'worker', 'serve']
 ```
 
 ## Profiles [#profiles]
@@ -920,6 +960,36 @@ Mask only exact values registered for redaction in this profile.
 
 ```python
 RedactionService.redact_registered(text: str) -> str
+```
+
+### RedactionService.redact_value [#redaction-service-redact-value]
+
+Copy a JSON value with secrets masked in its strings, keys and credential-named fields.
+
+Keys that become equal once masked are numbered, as in `*** (2)`, so no entry is lost.
+
+Tuples become lists. A structure Hermes cannot verify comes back as a placeholder. Raises
+`TypeError` or `ValueError` for a value that is not JSON or is too large.
+
+```python
+RedactionService.redact_value(value: object) -> Json
+```
+
+See [`Json`](./hook-types.md#json).
+
+### RedactionService.proxy_error [#redaction-service-proxy-error]
+
+Text for a failed request that repeats no proxy credential.
+
+Pass the request's target URLs, and name a proxy your plugin chose with `proxy`. If a proxy
+that could have carried the request holds credentials, a path or a query, the answer names
+only the error type and the proxy host. Otherwise it is the error text after `redact`.
+
+A proxy URL with a login is also recognized among `urls`, but one without an `@` is not. A
+target with both an explicit port and an `@` in its path may be taken for such a proxy.
+
+```python
+RedactionService.proxy_error(exc: BaseException | str, *urls: str, proxy: str | None = None) -> str
 ```
 
 ## SecretsReader [#secrets-reader]
@@ -1020,10 +1090,11 @@ class Services:
     cron: CronService
     mcp: McpService
     host_settings: HostSettings
+    events: EventService = field(default_factory=_unavailable_events)
     state: StateService = field(default_factory=_unavailable_state, kw_only=True)
 ```
 
-See [`SettingsService`](./services.md#settings-service), [`SecretsService`](./services.md#secrets-service), [`LlmService`](./services.md#llm-service), [`RedactionService`](./services.md#redaction-service), [`PolicyService`](./services.md#policy-service), [`OAuthService`](./services.md#oauth-service), [`SessionReader`](./services.md#session-reader), [`Backends`](./services.md#backends), [`HttpService`](./services.md#http-service), [`ModelFacts`](./models.md#model-facts), [`ToolsService`](./services.md#tools-service), [`CronService`](./services.md#cron-service), [`McpService`](./services.md#mcp-service), [`HostSettings`](./services.md#host-settings), [`StateService`](./services.md#state-service).
+See [`SettingsService`](./services.md#settings-service), [`SecretsService`](./services.md#secrets-service), [`LlmService`](./services.md#llm-service), [`RedactionService`](./services.md#redaction-service), [`PolicyService`](./services.md#policy-service), [`OAuthService`](./services.md#oauth-service), [`SessionReader`](./services.md#session-reader), [`Backends`](./services.md#backends), [`HttpService`](./services.md#http-service), [`ModelFacts`](./models.md#model-facts), [`ToolsService`](./services.md#tools-service), [`CronService`](./services.md#cron-service), [`McpService`](./services.md#mcp-service), [`HostSettings`](./services.md#host-settings), [`EventService`](./services.md#event-service), [`StateService`](./services.md#state-service).
 
 ### Services.media [#services-media]
 
@@ -1101,6 +1172,24 @@ The plugin's existing profile-local data path. Create it before writing.
 ```python
 Services.data_dir: Path
 ```
+
+### Services.legacy_data_dir [#services-legacy-data-dir]
+
+Where `ctx.state.data_dir` kept this plugin's files, for moving them to `data_dir`. Not created.
+
+```python
+Services.legacy_data_dir: Path
+```
+
+### Services.curated_memory [#services-curated-memory]
+
+Text of the serving profile's curated memory file, read-only. Empty when missing or unreadable.
+
+```python
+Services.curated_memory(target: CuratedMemory) -> str
+```
+
+See [`CuratedMemory`](./services.md#curated-memory).
 
 ### Services.profile_home [#services-profile-home]
 
@@ -1406,6 +1495,19 @@ Read one public setting of a media provider registered by this plugin.
 SettingsService.provider(family: str, name: str, key: str, default: object = None) -> object
 ```
 
+### SettingsService.platform [#settings-service-platform]
+
+The `platforms.<name>` settings of a platform this plugin declared, read fresh each time.
+
+Raises `ValueError` for any other platform, and in `@plugin.setup`, which runs before
+Hermes registers the platform.
+
+```python
+SettingsService.platform(name: str) -> PlatformSettings
+```
+
+See [`PlatformSettings`](./platform.md#platform-settings).
+
 ## SetupContext [#setup-context]
 
 Profile services available before this plugin receives calls.
@@ -1544,6 +1646,38 @@ CronExecution(
 )
 ```
 
+## CuratedMemory [#curated-memory]
+
+`user`: the profile's `USER.md`. `memory`: the agent's own notes in `MEMORY.md`.
+
+`from hermes_sdk.services import CuratedMemory`
+
+```python
+CuratedMemory = Literal['user', 'memory']
+```
+
+## EventService [#event-service]
+
+Send this plugin's own events to connected Hermes clients.
+
+`from hermes_sdk.services import EventService`
+
+```python
+class EventService(Protocol): ...
+```
+
+### EventService.emit [#event-service-emit]
+
+Broadcast `plugin.<plugin id>.<event>` with a JSON object to every connected client.
+
+`True` means Hermes accepted the event, not that a client was connected. Raises
+`ValueError` for an event name or plugin ID that cannot form one, and `TypeError` for a
+payload that is not JSON.
+
+```python
+EventService.emit(event: str, payload: Mapping[str, object] | None = None) -> bool
+```
+
 ## IdleTaskRun [#idle-task-run]
 
 What the task function receives: plain data, so it crosses the isolated plugin host too (the plugin reaches its own `ctx` through the closure that registered the task).
@@ -1675,4 +1809,14 @@ Transcribed text and the provider that produced it.
 
 ```python
 Transcript(text: str, provider: str)
+```
+
+## is_default_soul [#is_default_soul]
+
+Whether *text* is a `SOUL.md` Hermes wrote itself, current or older, that nobody edited.
+
+`from hermes_sdk.services import is_default_soul`
+
+```python
+is_default_soul(text: str) -> bool
 ```

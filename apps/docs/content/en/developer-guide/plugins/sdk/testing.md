@@ -11,6 +11,34 @@ No minimum Hermes Agent version has been announced.
 
 Part of the [Python plugin SDK reference](./index.md).
 
+## FakeEvents [#fake-events]
+
+In-memory `EventService` recording every broadcast.
+
+`from hermes_sdk.testing import FakeEvents`
+
+```python
+FakeEvents()
+```
+
+### FakeEvents.emitted [#fake-events-emitted]
+
+Event names, without the plugin prefix, and payloads, oldest first.
+
+```python
+FakeEvents.emitted: list[tuple[str, dict[str, Json]]] = []
+```
+
+See [`Json`](./hook-types.md#json).
+
+### FakeEvents.emit [#fake-events-emit]
+
+Record a copy of the event. Raises `ValueError` for an event name Hermes refuses.
+
+```python
+FakeEvents.emit(event: str, payload: Mapping[str, object] | None = None) -> bool
+```
+
 ## FakeLlm [#fake-llm]
 
 In-memory `LlmService` recording calls and returning stubbed replies.
@@ -113,10 +141,10 @@ See [`OAuthResponse`](./services.md#oauth-response).
 
 ### FakeOAuth.sign_in [#fake-oauth-sign-in]
 
-Mark the client signed in without opening a browser.
+Mark the client signed in, with any requested scopes, without opening a browser.
 
 ```python
-FakeOAuth.sign_in(client: str, *, open_browser: bool = True, timeout: float | None = None) -> OAuthStatus
+FakeOAuth.sign_in(client: str, *, open_browser: bool = True, timeout: float | None = None, redirect_uri: str | None = None, scopes: Sequence[str] | None = None) -> OAuthStatus
 ```
 
 See [`OAuthStatus`](./services.md#oauth-status).
@@ -136,7 +164,7 @@ In-memory `PolicyService` with configurable denials and blocked hosts.
 `from hermes_sdk.testing import FakePolicy`
 
 ```python
-FakePolicy(*, version: str = '0.0.0-test', managed: set[str] | frozenset[str] = frozenset(), denied_reads: set[str] | frozenset[str] = frozenset(), denied_writes: set[str] | frozenset[str] = frozenset(), blocked_hosts: set[str] | frozenset[str] = frozenset())
+FakePolicy(*, version: str = '0.0.0-test', managed: set[str] | frozenset[str] = frozenset(), denied_reads: set[str] | frozenset[str] = frozenset(), denied_writes: set[str] | frozenset[str] = frozenset(), blocked_hosts: set[str] | frozenset[str] = frozenset(), connected_platforms: Sequence[str] = ())
 ```
 
 ### FakePolicy.version [#fake-policy-version]
@@ -197,6 +225,22 @@ Return the path unchanged.
 FakePolicy.cache_path(path: str) -> str
 ```
 
+### FakePolicy.protected_paths [#fake-policy-protected-paths]
+
+The configured `denied_writes`, sorted, whatever the home.
+
+```python
+FakePolicy.protected_paths(home: str | Path | None = None) -> tuple[str, ...]
+```
+
+### FakePolicy.connected_platforms [#fake-policy-connected-platforms]
+
+The configured platforms, sorted.
+
+```python
+FakePolicy.connected_platforms() -> tuple[str, ...]
+```
+
 ## FakeRedaction [#fake-redaction]
 
 In-memory `RedactionService` masking configured literal values.
@@ -221,6 +265,26 @@ Replace only the `registered` values with `[REDACTED]`.
 
 ```python
 FakeRedaction.redact_registered(text: str) -> str
+```
+
+### FakeRedaction.redact_value [#fake-redaction-redact-value]
+
+`redact` applied to every string and key. Key names are not judged.
+
+```python
+FakeRedaction.redact_value(value: object) -> Json
+```
+
+See [`Json`](./hook-types.md#json).
+
+### FakeRedaction.proxy_error [#fake-redaction-proxy-error]
+
+`redact` applied to the error text, or the host's own answer for a `proxy` with a secret.
+
+No proxy environment is read and `urls` are not searched for a proxy.
+
+```python
+FakeRedaction.proxy_error(exc: BaseException | str, *urls: str, proxy: str | None = None) -> str
 ```
 
 ## FakeSecrets [#fake-secrets]
@@ -275,10 +339,18 @@ Test code can examine the recorded posts, injected turns and model calls after a
 `from hermes_sdk.testing import FakeServices`
 
 ```python
-FakeServices(*, settings: Mapping[str, object] | FakeSettings | None = None, secrets: Mapping[str, str] | FakeSecrets | None = None, state: Mapping[str, object] | FakeState | None = None, session_id: str = '', cwd: str | Path | None = None, surface: str = 'test', llm: FakeLlm | None = None, redaction: FakeRedaction | None = None, policy: FakePolicy | None = None, oauth: FakeOAuth | None = None, providers: set[tuple[str, str]] | frozenset[tuple[str, str]] = frozenset(), profile_home: str | Path | None = None, profile: str = 'default', process_role: ProcessRole = 'cli', session: FakeSession | None = None, http: HttpService | None = None, sessions: SessionReader | None = None, models: ModelFacts | None = None, backends: Backends | None = None, tools: ToolsService | None = None, cron: CronService | None = None, mcp: McpService | None = None, host_settings: HostSettings | None = None, media: MediaService | None = None, inventory: Callable[[], PluginInventory] = _offline, skills: tuple[SkillInfo, ...] = ())
+FakeServices(*, settings: Mapping[str, object] | FakeSettings | None = None, secrets: Mapping[str, str] | FakeSecrets | None = None, state: Mapping[str, object] | FakeState | None = None, session_id: str = '', cwd: str | Path | None = None, surface: str = 'test', llm: FakeLlm | None = None, redaction: FakeRedaction | None = None, policy: FakePolicy | None = None, oauth: FakeOAuth | None = None, providers: set[tuple[str, str]] | frozenset[tuple[str, str]] = frozenset(), profile_home: str | Path | None = None, profile: str = 'default', process_role: ProcessRole = 'cli', session: FakeSession | None = None, http: HttpService | None = None, sessions: SessionReader | None = None, models: ModelFacts | None = None, backends: Backends | None = None, tools: ToolsService | None = None, cron: CronService | None = None, mcp: McpService | None = None, host_settings: HostSettings | None = None, media: MediaService | None = None, inventory: Callable[[], PluginInventory] = _offline, skills: tuple[SkillInfo, ...] = (), curated_memory: Mapping[CuratedMemory, str] | None = None)
 ```
 
-See [`FakeSettings`](./testing.md#fake-settings), [`FakeSecrets`](./testing.md#fake-secrets), [`FakeState`](./testing.md#fake-state), [`FakeLlm`](./testing.md#fake-llm), [`FakeRedaction`](./testing.md#fake-redaction), [`FakePolicy`](./testing.md#fake-policy), [`FakeOAuth`](./testing.md#fake-oauth), [`ProcessRole`](./services.md#process-role), [`FakeSession`](./testing.md#fake-session), [`HttpService`](./services.md#http-service), [`SessionReader`](./services.md#session-reader), [`ModelFacts`](./models.md#model-facts), [`Backends`](./services.md#backends), [`ToolsService`](./services.md#tools-service), [`CronService`](./services.md#cron-service), [`McpService`](./services.md#mcp-service), [`HostSettings`](./services.md#host-settings), [`MediaService`](./services.md#media-service), [`PluginInventory`](./services.md#plugin-inventory), [`SkillInfo`](./services.md#skill-info).
+See [`FakeSettings`](./testing.md#fake-settings), [`FakeSecrets`](./testing.md#fake-secrets), [`FakeState`](./testing.md#fake-state), [`FakeLlm`](./testing.md#fake-llm), [`FakeRedaction`](./testing.md#fake-redaction), [`FakePolicy`](./testing.md#fake-policy), [`FakeOAuth`](./testing.md#fake-oauth), [`ProcessRole`](./services.md#process-role), [`FakeSession`](./testing.md#fake-session), [`HttpService`](./services.md#http-service), [`SessionReader`](./services.md#session-reader), [`ModelFacts`](./models.md#model-facts), [`Backends`](./services.md#backends), [`ToolsService`](./services.md#tools-service), [`CronService`](./services.md#cron-service), [`McpService`](./services.md#mcp-service), [`HostSettings`](./services.md#host-settings), [`MediaService`](./services.md#media-service), [`PluginInventory`](./services.md#plugin-inventory), [`SkillInfo`](./services.md#skill-info), [`CuratedMemory`](./services.md#curated-memory).
+
+### FakeServices.events [#fake-services-events]
+
+```python
+FakeServices.events = FakeEvents()
+```
+
+See [`FakeEvents`](./testing.md#fake-events).
 
 ### FakeServices.disposed [#fake-services-disposed]
 
@@ -296,6 +368,14 @@ Like Hermes, this does not create it: call `mkdir(parents=True, exist_ok=True)` 
 
 ```python
 FakeServices.data_dir: Path
+```
+
+### FakeServices.legacy_data_dir [#fake-services-legacy-data-dir]
+
+Temporary stand-in for the plugin's `ctx.state` directory, removed on `dispose()`. Not created.
+
+```python
+FakeServices.legacy_data_dir: Path
 ```
 
 ### FakeServices.profile_home [#fake-services-profile-home]
@@ -387,8 +467,20 @@ In-memory `SettingsService` supporting dotted keys and provider settings.
 `from hermes_sdk.testing import FakeSettings`
 
 ```python
-FakeSettings(initial: Mapping[str, object] | None = None, *, provider_settings: Mapping[tuple[str, str, str], object] | None = None)
+FakeSettings(initial: Mapping[str, object] | None = None, *, provider_settings: Mapping[tuple[str, str, str], object] | None = None, platforms: Mapping[str, PlatformSettings] | None = None)
 ```
+
+See [`PlatformSettings`](./platform.md#platform-settings).
+
+### FakeSettings.platform [#fake-settings-platform]
+
+Return the settings you supplied. Raises `ValueError` for a platform you did not supply.
+
+```python
+FakeSettings.platform(name: str) -> PlatformSettings
+```
+
+See [`PlatformSettings`](./platform.md#platform-settings).
 
 ### FakeSettings.get [#fake-settings-get]
 
@@ -505,7 +597,7 @@ Pass already decoded inputs to `Tool.parse` and return the handler's value.
 No model argument repair or middleware runs here. Invalid arguments raise `ArgumentError`.
 
 ```python
-TestHost.call_tool(name: str, arguments: Mapping[str, object] | None = None, *, task_id: str | None = None) -> object
+TestHost.call_tool(name: str, arguments: Mapping[str, object] | None = None, *, task_id: str | None = None, conversation_id: str | None = None, user_task: str | None = None) -> object
 ```
 
 ### TestHost.fire_hook [#test-host-fire-hook]

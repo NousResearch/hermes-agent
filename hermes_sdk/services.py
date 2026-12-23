@@ -8,12 +8,12 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Literal, Protocol, TypedDict, get_args
 
 from .models import ModelFacts, UsageCost
-from .projection import Json
+from .projection import Json, thaw
 
 if TYPE_CHECKING:
     from cron.blueprint_catalog import BlueprintSlot
     from cron.execution_identity import CronExecution
-    from gateway.platform_adapter import Attachment
+    from gateway.platform_adapter import Attachment, PlatformSettings
     from .invocation import CommandContext
     from hermes_cli.plugin_events import PluginInventory, RegisteredPlugin, RegisteredTool
     from hermes_cli.plugins_idle_tasks import IdleTaskRun
@@ -29,6 +29,8 @@ __all__ = [
     "CronExecution",
     "CronJob",
     "CronService",
+    "CuratedMemory",
+    "EventService",
     "HostSetting",
     "HostSettings",
     "HttpError",
@@ -77,6 +79,7 @@ __all__ = [
     "StateService",
     "ToolsService",
     "Transcript",
+    "is_default_soul",
 ]
 
 MediaKind = Literal["audio", "images", "videos"]
@@ -91,8 +94,18 @@ class Profiles:
     active: str
 
 
-ProcessRole = Literal["gateway", "tui", "cli", "worker"]
-"""What the Hermes parent process is running as."""
+ProcessRole = Literal["gateway", "tui", "cli", "worker", "serve"]
+"""What the Hermes parent process is running as. `serve`: a `hermes serve` or `hermes dashboard` backend."""
+
+CuratedMemory = Literal["user", "memory"]
+"""`user`: the profile's `USER.md`. `memory`: the agent's own notes in `MEMORY.md`."""
+
+
+def is_default_soul(text: str) -> bool:
+    """Whether *text* is a `SOUL.md` Hermes wrote itself, current or older, that nobody edited."""
+    from hermes_cli.default_soul import DEFAULT_SOUL_MD, _normalize_soul, is_legacy_template_soul
+
+    return _normalize_soul(text) == _normalize_soul(DEFAULT_SOUL_MD) or is_legacy_template_soul(text)
 
 
 class ToolsService(Protocol):
@@ -207,6 +220,44 @@ def _unavailable_state() -> StateService:
     return _UnavailableState()
 
 
+class EventService(Protocol):
+    """Send this plugin's own events to connected Hermes clients."""
+
+    def emit(self, event: str, payload: Mapping[str, object] | None = None) -> bool:
+        """Broadcast `plugin.<plugin id>.<event>` with a JSON object to every connected client.
+
+        `True` means Hermes accepted the event, not that a client was connected. Raises
+        `ValueError` for an event name or plugin ID that cannot form one, and `TypeError` for a
+        payload that is not JSON.
+        """
+        ...
+
+
+class _UnavailableEvents:
+    def emit(self, event: str, payload: Mapping[str, object] | None = None) -> bool:
+        raise RuntimeError("event service is unavailable")
+
+
+def _unavailable_events() -> EventService:
+    return _UnavailableEvents()
+
+
+def _unavailable_directory() -> Path:
+    raise RuntimeError("legacy data directory is unavailable")
+
+
+def _unavailable_memory(target: CuratedMemory) -> str:
+    raise RuntimeError("curated memory is unavailable")
+
+
+def _json_object(payload: Mapping[str, object] | None) -> dict[str, Json]:
+    """A detached JSON copy of an event payload."""
+    copied = thaw({} if payload is None else payload)
+    if not isinstance(copied, dict):
+        raise TypeError("An event payload must be a mapping")
+    return copied
+
+
 class SettingsService(Protocol):
     """Read and write keys relative to this plugin's settings."""
 
@@ -220,6 +271,14 @@ class SettingsService(Protocol):
 
     def provider(self, family: str, name: str, key: str, default: object = None) -> object:
         """Read one public setting of a media provider registered by this plugin."""
+        ...
+
+    def platform(self, name: str) -> "PlatformSettings":
+        """The `platforms.<name>` settings of a platform this plugin declared, read fresh each time.
+
+        Raises `ValueError` for any other platform, and in `@plugin.setup`, which runs before
+        Hermes registers the platform.
+        """
         ...
 
 
@@ -357,6 +416,28 @@ class RedactionService(Protocol):
         """Mask only exact values registered for redaction in this profile."""
         ...
 
+    def redact_value(self, value: object) -> Json:
+        """Copy a JSON value with secrets masked in its strings, keys and credential-named fields.
+
+        Keys that become equal once masked are numbered, as in `*** (2)`, so no entry is lost.
+
+        Tuples become lists. A structure Hermes cannot verify comes back as a placeholder. Raises
+        `TypeError` or `ValueError` for a value that is not JSON or is too large.
+        """
+        ...
+
+    def proxy_error(self, exc: BaseException | str, *urls: str, proxy: str | None = None) -> str:
+        """Text for a failed request that repeats no proxy credential.
+
+        Pass the request's target URLs, and name a proxy your plugin chose with `proxy`. If a proxy
+        that could have carried the request holds credentials, a path or a query, the answer names
+        only the error type and the proxy host. Otherwise it is the error text after `redact`.
+
+        A proxy URL with a login is also recognized among `urls`, but one without an `@` is not. A
+        target with both an explicit port and an `@` in its path may be taken for such a proxy.
+        """
+        ...
+
 
 class NavigationDecision(TypedDict):
     """A normalized navigation target or a refusal. Rule details accompany blocklist hits."""
@@ -406,6 +487,17 @@ class PolicyService(Protocol):
         """Translate an existing host cache path for the active terminal backend."""
         ...
 
+    def protected_paths(self, home: str | Path | None = None) -> tuple[str, ...]:
+        """Credential files and directories `check_write` refuses, sorted; a directory ends in a separator.
+
+        `home` selects the user home to list. By default it covers each home Hermes guards.
+        """
+        ...
+
+    def connected_platforms(self) -> tuple[str, ...]:
+        """Messaging platforms this profile's running gateway reports connected, sorted. Empty when none runs."""
+        ...
+
 
 class MediaService(Protocol):
     """Speech and generated media through the profile's selected routes and native policy."""
@@ -449,6 +541,13 @@ class MediaService(Protocol):
         """
         ...
 
+    def max_inbound_bytes(self) -> int:
+        """The largest received file the user lets Hermes hold in memory. `0` means no limit.
+
+        Check a file's announced size before downloading it.
+        """
+        ...
+
     def accepts_images(self) -> bool:
         """Whether the current model route accepts images inline in tool results."""
         ...
@@ -488,6 +587,12 @@ class OAuthStatus:
     state: OAuthState
     expires_at: float | None = None
     """When the current access token expires (epoch seconds). Hermes refreshes it before then."""
+    scopes: tuple[str, ...] = ()
+    """The scopes the user signed in for. Empty when signed out or not known."""
+    refreshable: bool = False
+    """Whether Hermes holds a refresh token, so the sign-in outlives `expires_at`."""
+    revoked_reason: str | None = None
+    """The OAuth error code that ended the sign-in, such as `invalid_grant`."""
 
     @property
     def signed_in(self) -> bool:
@@ -571,8 +676,17 @@ class OAuthService(Protocol):
         """
         ...
 
-    def sign_in(self, client: str, *, open_browser: bool = True, timeout: float | None = None) -> OAuthStatus:
-        """Run the browser sign-in in the user's terminal. Refused where nobody can answer it."""
+    def sign_in(
+        self, client: str, *, open_browser: bool = True, timeout: float | None = None,
+        redirect_uri: str | None = None, scopes: Sequence[str] | None = None,
+    ) -> OAuthStatus:
+        """Run the browser sign-in in the user's terminal. Refused where nobody can answer it.
+
+        `redirect_uri` replaces the declared one for this sign-in, for a user whose own OAuth app
+        lists another. It must be `http` or `https` on `127.0.0.1` or `localhost` with a port; for
+        `https` Hermes serves a temporary self-signed certificate that the browser warns about.
+        `scopes` asks for fewer of the declared scopes, never for others.
+        """
         ...
 
     def sign_out(self, client: str) -> bool:
@@ -1015,6 +1129,9 @@ class Services:
     mcp: McpService
     host_settings: HostSettings
     _skills: Callable[[], tuple[SkillInfo, ...]] = field(repr=False)
+    events: EventService = field(default_factory=_unavailable_events)
+    _legacy_directory: Callable[[], Path] = field(default=_unavailable_directory, repr=False)
+    _curated_memory: Callable[[CuratedMemory], str] = field(default=_unavailable_memory, repr=False)
     state: StateService = field(default_factory=_unavailable_state, kw_only=True)
 
     @property
@@ -1057,6 +1174,17 @@ class Services:
     def data_dir(self) -> Path:
         """The plugin's existing profile-local data path. Create it before writing."""
         return self._directory()
+
+    @property
+    def legacy_data_dir(self) -> Path:
+        """Where `ctx.state.data_dir` kept this plugin's files, for moving them to `data_dir`. Not created."""
+        return self._legacy_directory()
+
+    def curated_memory(self, target: CuratedMemory) -> str:
+        """Text of the serving profile's curated memory file, read-only. Empty when missing or unreadable."""
+        if target not in get_args(CuratedMemory):
+            raise ValueError(f"Unknown curated memory: {target}")
+        return self._curated_memory(target)
 
     @property
     def profile_home(self) -> Path:

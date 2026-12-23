@@ -104,13 +104,13 @@ def run_preflight_compression(
         and (not v._preflight_compression_blocked or provider_overflow_preflight)
         and (not defer_preflight(request_pressure_tokens) or provider_overflow_preflight)
         and not _compression_cooldown
-        and not defer_for_running_prepared(
-            agent, v.messages, request_pressure_tokens, provider_overflow=provider_overflow_preflight
-        )
         and (
             compressor.should_compress(request_pressure_tokens, ignore_cooldown=True)
             if provider_overflow_preflight and accepts_keyword_argument(compressor.should_compress, "ignore_cooldown")
             else compressor.should_compress(request_pressure_tokens)
+        )
+        and not defer_for_running_prepared(
+            agent, v.messages, request_pressure_tokens, provider_overflow=provider_overflow_preflight
         )
     ):
         # Managed local runtime: grow the context window before compressing (last

@@ -1486,13 +1486,13 @@ def _openrouter_auto_detected(scoped_key_env: Callable[[str], str]) -> bool:
     if has_usable_secret(legacy_key) and looks_like_openrouter_key(legacy_key):
         return True
     try:
-        # Auto-detect an OpenRouter credential added via `hermes auth add openrouter` (manual pool entry, no
-        # env var). Without this, a key that only lives in the credential pool is invisible to
-        # auto-detection — the user sees `hermes auth list` showing the credential while requests go out
-        # with no Authorization header ("HTTP 401: Missing Authentication header"). The env-var check above
-        # only covers OPENROUTER_API_KEY and an sk-or- key in OPENAI_API_KEY. See issue #42130.
+        # Auto-detect an OpenRouter credential in the pool (#42130); skip DEAD-only pools (#134398).
         from agent.credential_pool import STATUS_DEAD, load_pool as _load_pool
-        return any(getattr(e, "last_status", None) != STATUS_DEAD for e in (_load_pool("openrouter").entries() or ()))
+        pool = _load_pool("openrouter")
+        entries_fn = getattr(pool, "entries", None)
+        if callable(entries_fn):
+            return any(getattr(e, "last_status", None) != STATUS_DEAD for e in (entries_fn() or ()))
+        return bool(pool.has_credentials())
     except Exception as e:
         logger.debug("Could not check OpenRouter credential pool: %s", e)
         return False

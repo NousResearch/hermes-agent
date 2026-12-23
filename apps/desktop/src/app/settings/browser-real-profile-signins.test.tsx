@@ -13,6 +13,7 @@ const mocks = vi.hoisted(() => ({
 }))
 
 vi.mock('@/hermes', () => ({
+  getBrowserRealProfile: vi.fn(),
   saveHermesConfigRecord: async (config: Record<string, unknown>) => {
     mocks.order.push(`save:${JSON.stringify(config)}`)
 
@@ -21,6 +22,8 @@ vi.mock('@/hermes', () => ({
 }))
 
 vi.mock('../hooks/use-host-support', () => ({
+  // The browser list has its own tests; here it never answers, as on an older backend.
+  useHostScopedQuery: () => ({ data: undefined, error: null, refetch: vi.fn() }),
   useHostSupport: () => ({ configFile: true, realBrowserProfile: true })
 }))
 
@@ -41,7 +44,8 @@ vi.mock('@/i18n', () => ({
             signinsImportedTitle: 'In-app browser sign-ins',
             signinsImported: (count: number) => `imported ${count}`,
             signinsRemote: 'remote',
-            signinsFailed: 'sign-in import failed'
+            signinsFailed: 'sign-in import failed',
+            picker: {}
           }
         }
       }

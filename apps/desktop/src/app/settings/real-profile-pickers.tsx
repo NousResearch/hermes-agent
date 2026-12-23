@@ -136,7 +136,7 @@ export function RealProfilePickers({ candidates, config, disabled, enabled, onCh
       )}
 
       {candidates.error && (
-        <p className="flex items-start gap-1 px-1 pb-2 text-[0.68rem] text-amber-600 dark:text-amber-300">
+        <p className="flex items-start gap-1 px-1 pb-2 text-[0.68rem] text-ds-warning">
           <AlertTriangle className="mt-0.5 size-3 shrink-0" />
           {candidates.error}
         </p>

@@ -186,7 +186,7 @@ export function BrowserRealProfilePanel({ profile }: BrowserRealProfilePanelProp
       />
 
       {enabled && Boolean(candidatesError) && (
-        <p className="px-1 pb-2 text-[0.68rem] text-amber-600 dark:text-amber-300">{pickerCopy.failedLoad}</p>
+        <p className="px-1 pb-2 text-[0.68rem] text-ds-warning">{pickerCopy.failedLoad}</p>
       )}
 
       {candidates && pickable && (

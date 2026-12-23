@@ -425,8 +425,9 @@ def test_exact_redirect_and_comma_scopes_reach_the_idp_and_old_grants_keep_worki
                                    scopes=("s",), client_id_env="X_ID", hosts=("api.example.com",))
     comma_token = dataclasses.replace(old, scopes=("urn:example:read,write",))  # one RFC 6749 token, default dialect
     plugin_oauth._require_granted_scopes(comma_token, {"scope": "urn:example:read,write"}, "x")
-    legacy = {k: v for k, v in dataclasses.asdict(old).items()
-              if k not in ("scope_separator", "redirect_port", "redirect_path", "redirect_host")}
+    legacy = {"id": "x", "authorize_url": "https://a.example/auth", "token_url": "https://a.example/t",
+              "scopes": ["s"], "client_id_env": "X_ID", "hosts": ["api.example.com"],
+              "client_secret_env": "", "authorize_params": []}
     assert old.fingerprint == hashlib.sha256(
         json.dumps(legacy, sort_keys=True).encode("utf-8")).hexdigest()
 
@@ -569,7 +570,7 @@ def test_errors_raised_to_the_plugin_carry_no_token_refresh_token_or_secret(idp,
         httpx.post(f"http://127.0.0.1:{allowed.origin[2]}/token", data={"refresh_token": "rt-core-canary"}, timeout=2)
 
     _ppr_providers = dict(ppr._PROVIDERS)
-    ppr._PROVIDERS["core-x"] = (frozenset({allowed.origin}), resolver)
+    ppr._PROVIDERS["core-x"] = (lambda: frozenset({allowed.origin}), resolver)
     try:
         bare = _plugin("bare-core")
         (_home() / "plugins" / "bare-core" / "plugin.yaml").write_text(json.dumps(

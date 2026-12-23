@@ -16,6 +16,7 @@ from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Tuple
 
 from agent.error_classifier import FailoverReason
+from agent.interrupt_control import note_model_response
 from agent.message_metadata import append_message
 from agent.message_sanitization import close_interrupted_tool_sequence
 from agent.repetition_guard import is_repetition_dominated
@@ -40,8 +41,8 @@ _FIRST_TRUNCATED_FINAL = _TRUNCATED_FINAL
 # later request into the same overflow. End the turn via the recovery contract instead.
 _CONTEXT_OVERFLOW_PARTIAL_FINAL = (
     "The request no longer fits the model's context window, so the partial "
-    "response was not continued. Continue in a fresh session (/new; gateway "
-    "chats are reset automatically)."
+    "response was not continued. Run /compress to shrink this session, or "
+    "/new to continue in a fresh one."
 )
 
 def collapse_continuation_trail(
@@ -172,12 +173,11 @@ def normalize_response_for_agent(agent: Any, response: Any) -> Any:
 
 def partial_result(
     messages: list[dict[str, Any]], api_call_count: int, final_response: str,
-    error: Optional[str] = None, *, failed: bool = False, compression_exhausted: bool = False,
+    error: Optional[str] = None, *, failed: bool = False,
 ) -> dict[str, Any]:
     """Typed incomplete-turn result (``partial`` unless ``failed``); ``error`` defaults to
-    ``final_response``. ``compression_exhausted`` carries the #98722 typed bit the gateway
-    consumes to reset/move future input to a clean session (see run_turn.py)."""
-    result = {
+    ``final_response``."""
+    return {
         "final_response": final_response,
         "messages": messages,
         "api_calls": api_call_count,
@@ -185,9 +185,6 @@ def partial_result(
         ("failed" if failed else "partial"): True,
         "error": final_response if error is None else error,
     }
-    if compression_exhausted:
-        result["compression_exhausted"] = True
-    return result
 
 
 @dataclass
@@ -233,22 +230,17 @@ class _Trunc(TruncationVerdict):
     def end_turn(
         self, final_response: str, error: Optional[str] = None, *,
         result_messages: Optional[list[dict[str, Any]]] = None, cleanup: bool = True,
-        failed: bool = False, compression_exhausted: bool = False,
-        failure: tuple[str, bool] = ("truncated", True),
+        failed: bool = False, failure: tuple[str, bool] = ("truncated", True),
     ) -> TruncationVerdict:
-        """Persist and end the turn as partial (or ``failed``).
-
-        ``compression_exhausted`` forwards the #98722 typed bit so the gateway can
-        move future input off a bloated session (run_turn.py consumes it). ``failure`` is
-        the ``(failure_reason, retryable)`` verdict for the UI descriptor.
-        """
+        """Persist and end the turn as partial (or ``failed``). ``failure`` is the
+        ``(failure_reason, retryable)`` verdict for the UI descriptor."""
         agent = self.agent
         if cleanup:
             agent._cleanup_task_resources(self.effective_task_id)
         agent._persist_session(self.messages, self.conversation_history)
         return self.done("return", stamp_failure(partial_result(
             self.messages if result_messages is None else result_messages, self.api_call_count,
-            final_response, error, failed=failed, compression_exhausted=compression_exhausted,
+            final_response, error, failed=failed,
         ), *failure))
 
     @property
@@ -332,6 +324,10 @@ def _continue_text(st: _Trunc, _retry: TurnRetryState, assistant_message: Any) -
         interim_msg["_length_continuation_fragment"] = True  # ceiling exit drops these
         append_message(messages, interim_msg)
         st.truncated_response_parts.append((_interim_content, st.is_stub))
+        if not st.is_stub and str(agent._strip_think_blocks(_interim_content)).strip():
+            # This path skips the response intake: a real partial reply is the response boundary for
+            # every correction its request carried, even if the continuation then stalls (EDGE-031).
+            note_model_response(agent)
 
     filled = st.window_filled
     if n < 4 and filled is None:
@@ -523,14 +519,12 @@ def recover_from_truncation(
         # Prior tool batches can leave a tool-result tail; this path never reaches
         # finalize_turn (same as the truncated-tool-call terminal above).
         close_interrupted_tool_sequence(st.messages, _CONTEXT_OVERFLOW_PARTIAL_FINAL)
-        # Carry the #98722 typed exhaustion bit so the gateway resets/moves future
-        # input to a clean session instead of leaving this bloated one authoritative
-        # for the next turn.
+        # No compression ran, so nothing proves the session cannot shrink: keep it
+        # (no ``compression_exhausted``); the next turn's preflight compacts it.
         return st.end_turn(
             _CONTEXT_OVERFLOW_PARTIAL_FINAL,
             error=_CONTEXT_OVERFLOW_PARTIAL_FINAL,
             failed=True,
-            compression_exhausted=True,
             failure=("context_overflow", False),
         )
 
@@ -702,7 +696,8 @@ def continue_codex_incomplete(
                 # Alternation guard: the nudge may only follow an assistant row.
                 if not _already_nudged and _last_msg.get("role") == "assistant":
                     append_message(messages, {"role": "user", "content": _CODEX_INCOMPLETE_NUDGE})
-        if not interim_has_content and _codex_finish_reason(response) == "incomplete":
+        incomplete = _codex_finish_reason(response) == "incomplete"
+        if not interim_has_content and incomplete:
             agent._ephemeral_reasoning_off = True
             # No configured cap means the provider's own ceiling was hit: the observed
             # output_tokens IS that ceiling, so seed the escalation from it (else 4096).
@@ -711,6 +706,13 @@ def continue_codex_incomplete(
             agent._ephemeral_max_output_tokens = boosted_output_cap(
                 agent, None, n, base=agent.max_tokens or int(observed or 0) or 4096
             )
+        # The only durable record of this extra request: quiet surfaces (gateway, TUI) skip
+        # ``_vprint``, so without it a turn whose first calls returned no visible output shows
+        # an unexplained prompt_built -> http_send gap (the trace folds the later call's send).
+        logger.info(
+            "%sCodex response incomplete (reasoning_only=%s streak=%d incomplete_status=%s) — continuing turn (attempt %d)",
+            agent.log_prefix, reasoning_only, streak, incomplete, n,
+        )
         if not agent.quiet_mode:
             agent._vprint(f"{agent.log_prefix}↻ Codex response incomplete; continuing turn ({n}/3)", diagnostic=True)
         # Spinner/heartbeat notice: these retries can take minutes and otherwise look
@@ -839,8 +841,8 @@ def handle_content_policy_refusal(
     # even after the owner cleans the durable transcript (#149708 review). Build it from the real
     # turn boundary, and carry the refused run's durable boundary row so the owner drops the exact turn.
     from agent.turn_context import history_before_current_turn, refused_turn_boundary_row_id
-    clean_history = history_before_current_turn(messages, current_turn_user_idx, conversation_history)
-    _boundary_row_id = refused_turn_boundary_row_id(messages, current_turn_user_idx)
+    clean_history = history_before_current_turn(messages, current_turn_user_idx, conversation_history, agent=agent)
+    _boundary_row_id = refused_turn_boundary_row_id(messages, current_turn_user_idx, agent=agent)
     return RefusalVerdict("return", _content_policy_blocked_result(
         clean_history, api_call_count, final_response=_refusal_response,
         error_detail=_refusal_text or "model declined (content_filter)",

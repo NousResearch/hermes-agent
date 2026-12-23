@@ -439,6 +439,7 @@ interface ModelSettingsProps {
 }
 
 interface MainModelDefaultsProps {
+  agentLayout?: boolean
   config: HermesConfigRecord
   extraRows?: ReactNode
   mainModel: { model: string; provider: string }
@@ -455,7 +456,15 @@ function mainEffortSelection(raw: string, persistentOffered: boolean) {
   return raw === 'false' || raw === 'disabled' ? 'none' : raw || DEFAULT_REASONING_EFFORT
 }
 
-function MainModelDefaults({ config, extraRows, mainModel, onChange, providers, unifiedLayout }: MainModelDefaultsProps) {
+function MainModelDefaults({
+  agentLayout,
+  config,
+  extraRows,
+  mainModel,
+  onChange,
+  providers,
+  unifiedLayout
+}: MainModelDefaultsProps) {
   const { t } = useI18n()
   const m = t.settings.model
 
@@ -556,6 +565,15 @@ function MainModelDefaults({ config, extraRows, mainModel, onChange, providers, 
     return (
       <SettingsGroup title={m.defaultsLabel}>
         <SettingsCard data-slot="unified-model-defaults-card">{rows}</SettingsCard>
+      </SettingsGroup>
+    )
+  }
+
+  // The agent page keeps the everyday main-model tuning visible above Advanced.
+  if (agentLayout) {
+    return (
+      <SettingsGroup title={m.defaultsLabel}>
+        <SettingsCard>{rows}</SettingsCard>
       </SettingsGroup>
     )
   }
@@ -749,16 +767,16 @@ function AuxiliaryModelsSection({
                             </SelectContent>
                           </Select>
                         </div>
-                        <div className="flex flex-wrap items-center gap-2">
+                        <div className="flex flex-wrap items-center justify-end gap-2">
+                          <Button onClick={() => onSetEditing(null)} size="sm" variant="ghost">
+                            {t.common.cancel}
+                          </Button>
                           <Button
                             disabled={!auxDraft.provider || !auxDraft.model || applying}
                             onClick={() => onApplyDraft(meta.key)}
                             size="sm"
                           >
                             {applying ? m.applying : t.common.apply}
-                          </Button>
-                          <Button onClick={() => onSetEditing(null)} size="sm" variant="ghost">
-                            {t.common.cancel}
                           </Button>
                         </div>
                       </div>
@@ -1506,6 +1524,7 @@ export function ModelSettings({
   )
 
   const mainDefaults = renderMainModelDefaults({
+    agentLayout,
     config,
     defaultsExtra,
     defaultsLabel: m.defaultsLabel,
@@ -1548,10 +1567,9 @@ export function ModelSettings({
         />
       )}
       {mainFooter}
-      {unifiedLayout && mainDefaults}
+      {(unifiedLayout || agentLayout) && mainDefaults}
       {shouldShowMoreModelSettings(unifiedLayout, agentLayout, advancedOpen) && moreModelSettings}
       <ModelAdvanced enabled={agentLayout} open={advancedOpen} title={t.settings.sections.advanced}>
-        {agentLayout && mainDefaults}
         {advancedChildren}
 
         {showAuxiliary && (
@@ -1880,6 +1898,7 @@ function shouldShowMoreModelSettings(
 }
 
 function renderMainModelDefaults({
+  agentLayout,
   config,
   defaultsExtra,
   defaultsLabel,
@@ -1888,6 +1907,7 @@ function renderMainModelDefaults({
   providers,
   unifiedLayout
 }: {
+  agentLayout?: boolean
   config: HermesConfigRecord | undefined
   defaultsExtra: ReactNode
   defaultsLabel: string
@@ -1899,8 +1919,9 @@ function renderMainModelDefaults({
   if (config && mainModel) {
     return (
       <MainModelDefaults
+        agentLayout={agentLayout}
         config={config}
-        extraRows={unifiedLayout ? defaultsExtra : undefined}
+        extraRows={unifiedLayout || agentLayout ? defaultsExtra : undefined}
         mainModel={mainModel}
         onChange={onChange}
         providers={providers}
@@ -1909,10 +1930,12 @@ function renderMainModelDefaults({
     )
   }
 
-  if (unifiedLayout && defaultsExtra) {
+  if ((unifiedLayout || agentLayout) && defaultsExtra) {
     return (
       <SettingsGroup title={defaultsLabel}>
-        <SettingsCard data-slot="unified-model-defaults-card">{defaultsExtra}</SettingsCard>
+        <SettingsCard data-slot={unifiedLayout ? 'unified-model-defaults-card' : undefined}>
+          {defaultsExtra}
+        </SettingsCard>
       </SettingsGroup>
     )
   }

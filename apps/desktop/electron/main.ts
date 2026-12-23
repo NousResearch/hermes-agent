@@ -3,7 +3,7 @@ import { type ChildProcess, execFileSync, spawn } from 'node:child_process'
 import { createGlobalRemoteSessionRoute, probeRemoteAuthMode } from './global-remote-session-route'
 import { createHermesCloudRuntime, lateCloudTokenRoute, registerHermesCloudIpc } from './hermes-cloud-runtime'
 import type { GatewayEndpoint } from './local-gateway'
-import { configurePythonGatewayTicketClient, createLocalGatewayDials, createStaleGatewayRestarter, ensureLocalGateway, localGatewayDial, nativeGatewayHttpHeaders, registerRemoteGatewayTickets, restartLocalGatewayBehind, runGatewayEnsure, runGatewayOwnerRestart } from './local-gateway'
+import { configurePythonGatewayTicketClient, createLocalGatewayDials, createStaleGatewayRestarter, ensureLocalGateway, gatewayOwnerProfile, localGatewayDial, nativeGatewayHttpHeaders, primaryGatewayLaunch, registerRemoteGatewayTickets, restartLocalGatewayBehind, runGatewayEnsure, runGatewayOwnerRestart } from './local-gateway'
 import { closeGatewayTicketBridges, createGatewayTicketResolver } from './local-gateway-python'
 import { looksBinary } from './looks-binary'
 import { createPluginWsUrlHandler } from './plugin-ws-url'
@@ -49,9 +49,13 @@ import { type ActiveRuntimeState, classifyActiveRuntime } from './active-runtime
 import { ExpectedApiNotFound } from './api-expected-404'
 import {
   destroyKeepaliveAgents,
-  htmlResponseError,
-  httpStatusError,
   jsonAgentFor,
+  jsonConditionalCache,
+  prepareConditionalHeaders,
+  resolveNotModified,
+  wantsCompressedJson,
+  wireJsonHttpResponse,
+  withConditionalConflictRetry,
   withRequestDeadline,
   withRetry
 } from './api-transport'
@@ -186,10 +190,12 @@ import {
   resolveTestWsUrl,
   sanitizeRemoteHeaderValue,
   savedProfileSsh,
+  sshScopeKey,
   tokenPreview
 } from './connection-config'
 import { applyConnectionConfigAtomically } from './connection-config-apply'
-import { sanitizeConnectionProfiles } from './connection-profiles'
+import { readConnectionConfigFile, writeConnectionConfigFile } from './connection-config-file'
+import type { sanitizeConnectionProfiles } from './connection-profiles'
 import {
   adoptSshOwnerToken,
   backendScopeKey,
@@ -202,7 +208,6 @@ import {
   mergeConnectionInput,
   normalizeConnectionInput,
   parseBackendScopeKey,
-  profileMetadataFromApiProfiles,
   reconcileAppliedGlobalConnection,
   registryDialConnectionId,
   registrySourceOwnsPrimaryBackend,
@@ -224,7 +229,8 @@ import {
   upsertConnection
 } from './connection-registry'
 import type { RegistryConnection } from './connection-registry'
-import type { RosterProfileMetadata } from './connection-registry'
+import { profileMetadataFromApiProfiles } from './connection-registry-profile-metadata'
+import type { RosterProfileMetadata } from './connection-registry-profile-metadata'
 import { forgetRemovedGlobalRoute, registerGlobalRoute, removeSavedConnection } from './connection-registry-remove'
 import { buildRemoteBlock } from './connection-remote-block'
 import { liveWindowState, overlayWindowState } from './connection-window-state'
@@ -317,18 +323,19 @@ import {
   DEFAULT_FETCH_TIMEOUT_MS,
   enableBasicPasswordStoreEncryption,
   encryptDesktopSecret as encryptDesktopSecretStrict, errorCode, errorMessage,
-  homeRelativeAttachmentCandidates,
   isMissingFileError,
+  isNetworkShare,
   missingFileResult,
+  openTextPreviewForIpc,
   readFileDataUrlForIpc,
   resolvePersistedRemoteToken,
+  resolvePreviewFilePath,
   resolveReadableFileForIpc,
   resolveRemoteTokenPlainText,
   resolveRequestedPathForIpc,
   resolveTimeoutMs,
   SAFE_STORAGE_ENCODING,
   TEXT_PREVIEW_SOURCE_MAX_BYTES,
-  tightenSecretFileMode,
   writeSecretFileAtomic
 } from './hardening'
 import { isHermesProcess } from './hermes-process'
@@ -500,17 +507,17 @@ import { migrateActiveProfileIfMissing as migrateActiveProfileIfMissingPure } fr
 import { prepareProfileRenameLifecycle, profileRenameFromRequest } from './profile-rename-routing'
 import {
   applyRemoteProfileSessionOutcomes,
-  assembleSidebarSessionSlices,
   buildSidebarSessionSliceParams,
   composeUnifiedSessionResponse,
   fetchPrimaryProfileSessions,
-  fetchRemoteProfileSessions,
+  fetchProfileRemoteSessionList,
   findRemoteOwnerProfileForSession,
   hasPinnedRegistrySessionSource,
   isAllProfilesSessionListRequest,
   isNotFoundApiError,
   isRemoteSessionRequestPath,
   mergeRegistrySessionRows,
+  ownerSessionScope,
   type RegistrySessionSource,
   remoteOwnerRoutePath,
   remoteProfileQueryScope,
@@ -518,8 +525,8 @@ import {
   shouldIncludeLocalRegistrySessionSource,
   tagPrimaryAggregateRows,
   tagRegistrySessionResponse,
-  tagRemoteSessionRows,
-  uncoveredRegistryConnections, withUncoveredConnections
+  uncoveredRegistryConnections,
+  withUncoveredConnections
 } from './profile-session-routing'
 import {
   createQuickEntryShortcut,
@@ -567,6 +574,7 @@ import {
   revalidateRemoteConnection,
   revalidateSuspectPooledRemoteBackends
 } from './remote-liveness'
+import { type RemoteLogins, windowLogins } from './remote-logins'
 import {
   resolveRemoteOauthTicket,
   rosterSourceEnumerationTimeoutMs,
@@ -602,6 +610,7 @@ import {
 import { selectPathsDialogProperties } from './select-paths-dialog'
 import { selectRunnableBinary } from './select-runnable-binary'
 import { denyAllPermissions, installSessionPermissionPolicy } from './session-permission-policy'
+import { assembleSidebarSessionSlices, withProfileTruncatedFlag } from './session-slice-assembly'
 import {
   buildInstanceWindowUrl,
   buildSessionWindowUrl,
@@ -694,7 +703,7 @@ import type { ElectronUpdaterClientDeps } from './updater/electron-updater-clien
 import { ExternalStrategy } from './updater/external'
 import { readUpdatesFeedBaseFromConfig, resolveFeedBaseUrl } from './updater/feed-config'
 import { UpdateOperation } from './updater/operation'
-import { packageUpdateGateways, type PackageUpdateHandoff } from './updater/package-update-gateways'
+import { packageUpdateGateways, type PackageUpdateHandoff, STORE_GATEWAY_EXIT_WAIT_SECONDS, STORE_RELAUNCH_WAITER_SECONDS } from './updater/package-update-gateways'
 import { createDesktopPrestageController, registerPrestageIpc } from './updater/prestage-controller'
 import {
   type ConsumedRelaunch,
@@ -1721,7 +1730,7 @@ const PREVIEW_LANGUAGE_BY_EXT = {
   '.zsh': 'shell'
 }
 
-function previewFileMetadata(filePath, mimeType) {
+function previewFileMetadata(filePath, mimeType, metadataOnly: boolean) {
   let byteSize = 0
   let binary = false
 
@@ -1729,7 +1738,7 @@ function previewFileMetadata(filePath, mimeType) {
     const stat = fs.statSync(filePath)
     byteSize = stat.size
 
-    if (!mimeType.startsWith('image/')) {
+    if (!metadataOnly && !mimeType.startsWith('image/')) {
       const fd = fs.openSync(filePath, 'r')
 
       try {
@@ -1833,6 +1842,7 @@ function registerMediaProtocol(): void {
       // The protocol handler already percent-decoded the pathname, so this
       // boundary bridges only — re-decoding/stripping would corrupt the path.
       const { resolvedPath } = await resolveReadableFileForIpc(resolveMediaStreamFile(filePath), {
+        automatic: true,
         purpose: 'Media stream'
       })
 
@@ -3372,7 +3382,7 @@ async function createPackagedUpdateStrategy(): Promise<UpdaterStrategy | null> {
 
     if (storeMod) {
       const payload: PayloadInfo = requireBundledPayload(mechanism)
-      const handoff = packageUpdateHandoff(payload)
+      const handoff = packageUpdateHandoff(payload, STORE_GATEWAY_EXIT_WAIT_SECONDS)
 
       return storeMod.createStoreStrategy({
         python: payload.storePython, module: 'hermes_cli.windows_store_update',
@@ -3382,7 +3392,7 @@ async function createPackagedUpdateStrategy(): Promise<UpdaterStrategy | null> {
         emitProgress: emitUpdateProgress, quit: () => app.quit(),
         registerPendingRelaunch: (fromVersion: string): Promise<RelaunchRegistration> =>
           registerUpdateRelaunch(app, fromVersion, {
-            relaunch: () => startUpdateRelaunchWaiter(PRODUCT_IDENTITY.storeMsix!.identityName, process.resourcesPath, rememberLog, 1860)
+            relaunch: () => startUpdateRelaunchWaiter(PRODUCT_IDENTITY.storeMsix!.identityName, process.resourcesPath, rememberLog, STORE_RELAUNCH_WAITER_SECONDS)
           })
       })
     }
@@ -3530,14 +3540,14 @@ async function teardownBundledBackend(): Promise<void> {
   }
 }
 
-function packageUpdateHandoff(payload: PayloadInfo): PackageUpdateHandoff {
+function packageUpdateHandoff(payload: PayloadInfo, waitForExitSeconds?: number): PackageUpdateHandoff {
   return packageUpdateGateways({
     python: payload.storePython, pythonPath: payloadPythonPath(payload), env: process.env, hermesHome: HERMES_HOME,
-    ownerPid: process.pid, log: rememberLog, teardown: teardownBundledBackend, restore: restoreBundledBackend
+    ownerPid: process.pid, log: rememberLog, teardown: teardownBundledBackend, restore: restoreBundledBackend, waitForExitSeconds
   })
 }
 
-async function restoreBundledBackend(): Promise<void> {
+async function restoreBundledBackend(mode?: 'store-rollback'): Promise<void> {
   try {
     // A failed stop retains its process handle. Retry before enabling a new start.
     await teardownBundledBackend()
@@ -3547,7 +3557,7 @@ async function restoreBundledBackend(): Promise<void> {
   }
 
   backendStartFailure = null
-  await startHermes()
+  await startHermes(undefined, false, mode)
 }
 
 // Set to true when the desktop is about to quit so a detached swap/install/
@@ -4558,7 +4568,11 @@ function isPackagedInstallPath(dir) {
   })
 }
 
-function resolveHermesCwd() {
+function resolveHermesCwd(automatic = false) {
+  // Keep the configured base for resolution without probing a share or
+  // silently rebasing relative links onto a different local directory.
+  const usable = (dir: string) => (automatic && isNetworkShare(dir)) || directoryExists(dir)
+
   // In a packaged build, `process.cwd()` resolves to the install root (e.g.
   // `…/win-unpacked` on Windows or `/Applications/Hermes.app/Contents/...`
   // on macOS). Sessions spawned there leave files inside the app bundle
@@ -4567,7 +4581,7 @@ function resolveHermesCwd() {
   // followed by env hints (only honored when packaged if they point at a
   // real directory), then the home dir.
   const candidates = [
-    readDefaultProjectDir(),
+    readDefaultProjectDir(usable),
     process.env.HERMES_DESKTOP_CWD,
     IS_PACKAGED ? null : process.env.INIT_CWD,
     IS_PACKAGED ? null : process.cwd(),
@@ -4586,7 +4600,7 @@ function resolveHermesCwd() {
       continue
     }
 
-    if (directoryExists(resolved)) {
+    if (usable(resolved)) {
       return resolved
     }
   }
@@ -4624,7 +4638,7 @@ function defaultProjectDirConfigPath() {
   return path.join(app.getPath('userData'), DEFAULT_PROJECT_DIR_CONFIG_FILENAME)
 }
 
-function readDefaultProjectDir() {
+function readDefaultProjectDir(usable = directoryExists) {
   try {
     const raw = fs.readFileSync(defaultProjectDirConfigPath(), 'utf8')
     const parsed = JSON.parse(raw)
@@ -4632,7 +4646,7 @@ function readDefaultProjectDir() {
     if (parsed && typeof parsed.dir === 'string' && parsed.dir.trim()) {
       const resolved = path.resolve(parsed.dir)
 
-      if (directoryExists(resolved)) {
+      if (usable(resolved)) {
         return resolved
       }
     }
@@ -5019,12 +5033,9 @@ function multipartBody(upload) {
 }
 
 function fetchJson(url, token, options: any = {}) {
-  // Retry policy lives in api-transport.ts: idempotent verbs retry on any
-  // transient transport error; POST/PUT/DELETE only when the request provably
-  // never reached the server (see shouldRetryRequest) — never double-submit.
-  return withRetry(
-    async (requestState: any) => {
-      // Mint inside each retry: a grant authorizes exactly one HTTP request.
+  return withConditionalConflictRetry(bypassConditional =>
+    withRetry(
+      async (requestState: any) => {
       const nativeHeaders = options.gatewayDescriptor
         ? await nativeGatewayHttpHeaders(options.gatewayDescriptor, url, HERMES_HOME, options.method || 'GET', options.upload ? undefined : options.body)
         : null
@@ -5048,22 +5059,32 @@ function fetchJson(url, token, options: any = {}) {
           return
         }
 
+        const method = String(options.method || 'GET').toUpperCase()
+        const requestHeaders: Record<string, string> = {
+          ...headersForRemoteRequest(url),
+          ...(options.headers || {}),
+          'Content-Type': contentType,
+          ...(nativeHeaders || { 'X-Hermes-Session-Token': token }),
+          // RFC 8252 native flow authenticates the gated gateway with a bearer
+          // token instead of the loopback session-token header. When
+          // ``options.bearer`` is set we send Authorization: Bearer <token>;
+          // the gateway's OAuth gate verifies it via the provider stack with
+          // no cookie involved.
+          ...(options.bearer ? { Authorization: `Bearer ${options.bearer}` } : {}),
+          ...(body ? { 'Content-Length': String(body.length) } : {})
+        }
+
+        const conditional = prepareConditionalHeaders(
+          method,
+          url,
+          requestHeaders,
+          ['json', options.gatewayDescriptor?.baseUrl, options.gatewayDescriptor?.gatewayEndpoint?.profile_id],
+          { addAcceptEncoding: wantsCompressedJson(url, options.remoteBackend), bypass: bypassConditional }
+        )
         const req = client.request(parsed, {
           agent,
-          method: options.method || 'GET',
-          headers: {
-            ...headersForRemoteRequest(url),
-            ...(options.headers || {}),
-            'Content-Type': contentType,
-            ...(nativeHeaders || { 'X-Hermes-Session-Token': token }),
-            // RFC 8252 native flow authenticates the gated gateway with a bearer
-            // token instead of the loopback session-token header. When
-            // ``options.bearer`` is set we send Authorization: Bearer <token>;
-            // the gateway's OAuth gate verifies it via the provider stack with
-            // no cookie involved.
-            ...(options.bearer ? { Authorization: `Bearer ${options.bearer}` } : {}),
-            ...(body ? { 'Content-Length': String(body.length) } : {})
-          }
+          method,
+          headers: requestHeaders
         })
 
         // `req.setTimeout` below only starts once the agent assigns a socket, so
@@ -5073,59 +5094,7 @@ function fetchJson(url, token, options: any = {}) {
         const { reject: fail, resolve: settle } = withRequestDeadline<unknown>(req, timeoutMs, resolve, reject)
 
         req.on('response', res => {
-          const chunks: Buffer[] = []
-          res.on('error', fail)
-          res.on('data', chunk => chunks.push(chunk))
-          res.on('end', () => {
-            const text = Buffer.concat(chunks).toString('utf8')
-
-            if ((res.statusCode || 500) >= 400) {
-              const error = httpStatusError(res.statusCode, text, res.statusMessage)
-
-              // Rate-limit answers (portal §5 429) say when to come back.
-              if (res.headers['retry-after']) {
-                error.retryAfter = String(res.headers['retry-after'])
-              }
-
-              fail(error)
-
-              return
-            }
-
-            // http.request never follows redirects, so any 3xx -- with an HTML
-            // login page, an empty body, whatever -- is the request bouncing
-            // off a proxy or a scheme/slash mismatch, never JSON.
-            if ((res.statusCode ?? 0) >= 300) {
-              fail(htmlResponseError(url, res.statusCode ?? 0, res.headers.location))
-
-              return
-            }
-
-            if (!text) {
-              settle(null)
-
-              return
-            }
-
-            // A 2xx response whose body is HTML means the request fell through
-            // to the SPA index.html (e.g. an unregistered /api path). JSON.parse
-            // would throw an opaque `Unexpected token '<'` here, so surface a
-            // clear diagnostic with the offending URL instead.
-            const looksHtml = /^\s*<(?:!doctype|html)/i.test(text)
-            const contentType = String(res.headers['content-type'] || '')
-
-            if (looksHtml || contentType.includes('text/html')) {
-              fail(htmlResponseError(url, res.statusCode))
-
-              return
-            }
-
-            try {
-              settle(JSON.parse(text))
-            } catch {
-              fail(new Error(`Invalid JSON from ${url} (status ${res.statusCode}): ${text.slice(0, 200)}`))
-            }
-          })
+          wireJsonHttpResponse(res, { conditional, fail, settle, url })
         })
 
         req.on('error', fail)
@@ -5144,20 +5113,17 @@ function fetchJson(url, token, options: any = {}) {
 
         req.end()
       })
-    },
-    { method: options.method || 'GET' }
+      },
+      { method: options.method || 'GET' }
+    )
   )
 }
 
 function fetchPublicJson(url, options: any = {}) {
-  // Credential-free JSON GET/POST for public gateway endpoints
-  // (``/api/status``, ``/api/auth/providers``). Unlike ``fetchJson`` it sends
-  // NO ``X-Hermes-Session-Token`` header — used by the auth-mode probe before
-  // any credentials exist, and any time we must not leak a token to an
-  // endpoint that doesn't need one.
-  return withRetry(
-    (requestState: any) =>
-      new Promise((resolve, reject) => {
+  return withConditionalConflictRetry(bypassConditional =>
+    withRetry(
+      (requestState: any) =>
+        new Promise((resolve, reject) => {
         const body = options.body === undefined ? undefined : Buffer.from(JSON.stringify(options.body))
         let parsed
 
@@ -5179,15 +5145,22 @@ function fetchPublicJson(url, options: any = {}) {
           return
         }
 
+        const method = String(options.method || 'GET').toUpperCase()
+        const requestHeaders: Record<string, string> = {
+          ...headersForRemoteRequest(url),
+          ...(options.headers || {}),
+          'Content-Type': 'application/json',
+          ...(body ? { 'Content-Length': String(body.length) } : {})
+        }
+
+        const conditional = prepareConditionalHeaders(method, url, requestHeaders, ['public'], {
+          addAcceptEncoding: wantsCompressedJson(url),
+          bypass: bypassConditional
+        })
         const req = client.request(parsed, {
           agent,
-          method: options.method || 'GET',
-          headers: {
-            ...headersForRemoteRequest(url),
-            ...(options.headers || {}),
-            'Content-Type': 'application/json',
-            ...(body ? { 'Content-Length': String(body.length) } : {})
-          }
+          method,
+          headers: requestHeaders
         })
 
         // Wall-clock deadline, as in fetchJson: a request queued behind the
@@ -5195,45 +5168,7 @@ function fetchPublicJson(url, options: any = {}) {
         const { reject: fail, resolve: settle } = withRequestDeadline<unknown>(req, timeoutMs, resolve, reject)
 
         req.on('response', res => {
-          const chunks: Buffer[] = []
-          res.on('error', fail)
-          res.on('data', chunk => chunks.push(chunk))
-          res.on('end', () => {
-            const text = Buffer.concat(chunks).toString('utf8')
-
-            if ((res.statusCode || 500) >= 400) {
-              fail(httpStatusError(res.statusCode, text, res.statusMessage))
-
-              return
-            }
-
-            if ((res.statusCode ?? 0) >= 300) {
-              fail(htmlResponseError(url, res.statusCode ?? 0, res.headers.location))
-
-              return
-            }
-
-            if (!text) {
-              settle(null)
-
-              return
-            }
-
-            const looksHtml = /^\s*<(?:!doctype|html)/i.test(text)
-            const contentType = String(res.headers['content-type'] || '')
-
-            if (looksHtml || contentType.includes('text/html')) {
-              fail(htmlResponseError(url, res.statusCode))
-
-              return
-            }
-
-            try {
-              settle(JSON.parse(text))
-            } catch {
-              fail(new Error(`Invalid JSON from ${url} (status ${res.statusCode}): ${text.slice(0, 200)}`))
-            }
-          })
+          wireJsonHttpResponse(res, { conditional, fail, settle, url })
         })
 
         req.on('error', fail)
@@ -5250,7 +5185,8 @@ function fetchPublicJson(url, options: any = {}) {
 
         req.end()
       }),
-    { method: options.method || 'GET' }
+      { method: options.method || 'GET' }
+    )
   )
 }
 
@@ -5413,65 +5349,21 @@ function expandUserPath(filePath) {
   return value
 }
 
-/** Markdown hrefs must percent-encode spaces (`/my%20notes/x.md`), but the
- *  on-disk path is the decoded form. When the raw path misses, retry decoded
- *  so chat links to paths with spaces still open in the preview rail. */
-function decodedPathIfMissing(resolvedPath) {
-  if (!/%[0-9a-fA-F]{2}/.test(resolvedPath)) {
-    return null
-  }
-
-  let decoded
-
-  try {
-    decoded = decodeURIComponent(resolvedPath)
-  } catch {
-    return null
-  }
-
-  return decoded !== resolvedPath ? decoded : null
-}
-
-async function previewFileTarget(rawTarget, baseDir) {
+async function previewFileTarget(rawTarget: string, baseDir: string, automatic: boolean) {
   const raw = String(rawTarget || '').trim()
-  const base = baseDir ? path.resolve(expandUserPath(baseDir)) : resolveHermesCwd()
+  const base = baseDir ? path.resolve(expandUserPath(baseDir)) : resolveHermesCwd(automatic)
 
   // A plain backend target is a WSL/POSIX path; bridge it to a Windows-
   // accessible form before resolving so the existence checks below (and the
   // final read) hit the real file rather than a drive-relative C:\home\... miss.
-  let resolved = resolveRequestedPathForIpc(resolvePreviewTargetPath(raw, expandUserPath), {
-    baseDir: base,
-    purpose: 'Preview target'
-  })
-
-  // Attachment references stored in chat history are frequently HOME-relative
-  // (e.g. "AppData/Local/hermes/attachments/foo.xlsx" on Windows, or
-  // ".hermes/attachments/foo.xlsx" elsewhere) rather than relative to the
-  // agent's working directory. The primary resolution above only tries
-  // `base` (the working dir), so such a ref never exists there and the
-  // preview/download 404s even though the file is present on disk (#115609).
-  if (!fileExists(resolved) && !directoryExists(resolved)) {
-    for (const candidate of homeRelativeAttachmentCandidates(raw, app.getPath('home'), HERMES_HOME)) {
-      if (fileExists(candidate)) {
-        resolved = candidate
-
-        break
-      }
-    }
-  }
-
-  // Markdown hrefs must percent-encode spaces (`/my%20notes/x.md`), but the
-  // on-disk path is the decoded form. When the encoded path misses, retry the
-  // decoded form so chat links to paths with spaces still open in the preview
-  // rail (#102782) — before the directory/missing classification below, so a
-  // decoded target is typed by what it actually is.
-  if (!fileExists(resolved) && !directoryExists(resolved)) {
-    const decoded = decodedPathIfMissing(resolved)
-
-    if (decoded && (fileExists(decoded) || directoryExists(decoded))) {
-      resolved = decoded
-    }
-  }
+  let resolved = resolvePreviewFilePath(
+    raw,
+    resolvePreviewTargetPath(raw, expandUserPath),
+    base,
+    app.getPath('home'),
+    HERMES_HOME,
+    automatic
+  )
 
   // A directory is not a preview (#101683). Overloading it as
   // `<dir>/index.html` made a directory without one classify as missing, and
@@ -5506,7 +5398,7 @@ async function previewFileTarget(rawTarget, baseDir) {
   ;({ resolvedPath: resolved } = await resolveReadableFileForIpc(resolved, { purpose: 'Preview target' }))
 
   const mimeType = mimeTypeForPath(resolved)
-  const metadata = previewFileMetadata(resolved, mimeType)
+  const metadata = previewFileMetadata(resolved, mimeType, automatic)
   const isHtml = PREVIEW_HTML_EXTENSIONS.has(ext)
   const isImage = mimeType.startsWith('image/')
   const isPdf = PREVIEW_PDF_EXTENSIONS.has(ext) || mimeType === 'application/pdf'
@@ -5527,7 +5419,7 @@ async function previewFileTarget(rawTarget, baseDir) {
   }
 }
 
-async function normalizePreviewTarget(rawTarget, baseDir) {
+async function normalizePreviewTarget(rawTarget: string, baseDir: string, automatic: boolean) {
   const raw = String(rawTarget || '').trim()
 
   if (!raw) {
@@ -5539,7 +5431,7 @@ async function normalizePreviewTarget(rawTarget, baseDir) {
       return previewHttpUrlTarget(raw)
     }
 
-    return await previewFileTarget(raw, baseDir)
+    return await previewFileTarget(raw, baseDir, automatic)
   } catch {
     return null
   }
@@ -6892,7 +6784,10 @@ function fetchJsonViaOauthSession(url, options: any = {}) {
     return { jar: sess?.cookies, partition, sess }
   }
 
-  const attempt = (noteSent: (cookieHeader: string, owner: SessionCookieOwner) => void): Promise<unknown> =>
+  const attemptOnce = (
+    noteSent: (cookieHeader: string, owner: SessionCookieOwner) => void,
+    bypassConditional: boolean
+  ): Promise<unknown> =>
     new Promise((resolve, reject) => {
       const own = owner()
       const { partition, sess } = own
@@ -6922,8 +6817,9 @@ function fetchJsonViaOauthSession(url, options: any = {}) {
       const body = serializeJsonBody(options.body)
       const timeoutMs = resolveTimeoutMs(options.timeoutMs, DEFAULT_FETCH_TIMEOUT_MS)
 
+      const method = String(options.method || 'GET').toUpperCase()
       const request = electronNet.request({
-        method: options.method || 'GET',
+        method,
         url,
         session: sess,
         useSessionCookies: true,
@@ -6932,7 +6828,7 @@ function fetchJsonViaOauthSession(url, options: any = {}) {
 
       setJsonRequestHeaders(request)
 
-      const headerBag = { ...headersForRemoteRequest(url), ...(options.headers || {}) }
+      const headerBag: Record<string, string> = { ...headersForRemoteRequest(url), ...(options.headers || {}) }
 
       // Explicit mirror cookies ride last so an existing caller-supplied
       // Cookie header still wins, and the mirror never clobbers intent.
@@ -6944,6 +6840,10 @@ function fetchJsonViaOauthSession(url, options: any = {}) {
         headerBag.Cookie = explicit
       }
 
+      const conditional = prepareConditionalHeaders(method, url, headerBag, ['oauth', partition], {
+        addAcceptEncoding: false,
+        bypass: bypassConditional
+      })
       // The recovery deletes from the jar and the mirror this attempt used.
       noteSent(explicit, own)
 
@@ -6972,7 +6872,13 @@ function fetchJsonViaOauthSession(url, options: any = {}) {
           clearTimer: (): void => clearTimeout(timer),
           resolve,
           reject,
-          onSetCookies: setCookie => remoteSessionCookies.record(partition, url, setCookie)
+          onSetCookies: setCookie => remoteSessionCookies.record(partition, url, setCookie),
+          ...(conditional.enabled
+            ? {
+                onNotModified: etag => resolveNotModified(conditional, url, etag),
+                onEtag: (etag, rawJson) => jsonConditionalCache.set(conditional.scope, url, etag, rawJson)
+              }
+            : {})
         })
       })
       request.on('error', error => {
@@ -6990,6 +6896,9 @@ function fetchJsonViaOauthSession(url, options: any = {}) {
 
       request.end()
     })
+
+  const attempt = (noteSent: (cookieHeader: string, owner: SessionCookieOwner) => void): Promise<unknown> =>
+    withConditionalConflictRetry(bypassConditional => attemptOnce(noteSent, bypassConditional))
 
   return requestWithSessionCookieRecovery(url, options, {
     attempt,
@@ -7037,6 +6946,13 @@ function _nativeTokenStoreIo(): NativeTokenStoreIo {
 // Cache by normalized URL. A refresh checks the shared sign-in before
 // publishing a rotation, even when it can keep it only in memory.
 const _nativeTokenCache = createNativeTokenCache(_nativeTokenStoreIo(), normalizeRemoteBaseUrl)
+const isCloudLogin = (url: string) => isHermesCloudAgentRequestUrl(url) || hermesCloud.tokenRoute.isCloudAgentUrl(url)
+const loginsFor = windowLogins({ load: url => isCloudLogin(url) ? null : _nativeTokenCache.load(url) })
+
+async function windowOauthConnected(url: string, logins?: RemoteLogins) {
+  const cookies = await hasLiveOauthSession(url)
+  return logins && !isCloudLogin(url) ? logins.connected(url, cookies) : oauthSessionIsLive(hasNativeSession(url), cookies)
+}
 
 function _loadNativeTokens(baseUrl: string): NativeTokenSet | null {
   return _nativeTokenCache.load(baseUrl)
@@ -7289,8 +7205,8 @@ async function readGatewayFileDataUrl(connection: GatewayFileConnection, request
 // (oauth-rest-request.mintGatewayWsTicketWithRetries). Hermes Cloud agents
 // never take a cookie-session recovery: their only credential is the bearer
 // exchanged from the desktop's portal session.
-async function mintGatewayWsTicket(baseUrl: string, headers: Record<string, string> = {}, wake = false): Promise<string> {
-  return mintGatewayWsTicketWithRetries(baseUrl, { ensureNativeAccessToken, fetchJson, fetchJsonViaOauthSession, isCloudAgentUrl: url => isHermesCloudAgentRequestUrl(url) || hermesCloud.tokenRoute.isCloudAgentUrl(url) }, headers, {}, wake)
+async function mintGatewayWsTicket(baseUrl: string, headers: Record<string, string> = {}, wake = false, onCookieTicket?: () => void): Promise<string> {
+  return mintGatewayWsTicketWithRetries(baseUrl, { ensureNativeAccessToken, fetchJson, fetchJsonViaOauthSession, onCookieTicket, isCloudAgentUrl: url => isHermesCloudAgentRequestUrl(url) || hermesCloud.tokenRoute.isCloudAgentUrl(url) }, headers, {}, wake)
 }
 
 // Build a fresh WS URL for the *current* connection. Critical for reconnects:
@@ -7299,7 +7215,7 @@ async function mintGatewayWsTicket(baseUrl: string, headers: Record<string, stri
 // calls this immediately before every gateway.connect() so each WS upgrade
 // carries a freshly-minted ticket. For local/token connections this just
 // reuses the static token (no minting needed).
-async function freshGatewayWsUrl(profile, webContentsId) {
+async function freshGatewayWsUrl(profile: string, sender: Electron.WebContents) {
   // Mint for the requested profile's backend, NOT always the primary. The
   // renderer re-mints right before every gateway.connect(); when swapping to a
   // pooled profile we must return THAT backend's ws URL, otherwise the connect
@@ -7310,12 +7226,13 @@ async function freshGatewayWsUrl(profile, webContentsId) {
 
   if (connection.gatewayEndpoint) {
     return localGatewayDial({ ensure: () => ensureBackend(profile), forget: () => forgetLocalGatewayDescriptor(profile), launchHome: HERMES_HOME,
-      prepare: (baseUrl, ticket) => localGatewayDials.prepare(baseUrl, ticket, webContentsId), profile: String(profile ?? '') })
+      prepare: (baseUrl, ticket) => localGatewayDials.prepare(baseUrl, ticket, sender.id), profile: String(profile ?? '') })
   }
 
   if (connection.authMode === 'oauth') {
-    const ticket = await mintGatewayWsTicket(connection.baseUrl, connection.headers)
-    const wsUrl = buildGatewayWsUrlWithTicket(connection.baseUrl, ticket)
+    const logins = loginsFor(sender)
+    const ticket = await logins.mint(connection.baseUrl, onCookie => mintGatewayWsTicket(connection.baseUrl, connection.headers, false, onCookie))
+    const wsUrl = logins.dial(connection.baseUrl, ticket)
 
     rememberRemoteWsHeaders(wsUrl, connection.headers)
 
@@ -7364,6 +7281,9 @@ const hermesCloud = createHermesCloudRuntime({
     shouldDeferLocalEnumeration(localRouteForRoster(), backendPool.keys(), LOCAL_CONNECTION_ID) ? null : localGatewayCall,
   localGatewayDescriptor: () => localGatewayDescriptor(true).catch(() => null),
   startLocalGateway: () => localGatewayCall,
+  // A deferred roster row's listing confirmed its machine awake: its own channel, so no window
+  // tears down or re-dials a connection (see the roster listener in use-fleet-roster.ts).
+  onDeferredRosterReady: () => sendToEveryWindow(BrowserWindow.getAllWindows(), 'hermes:agents:roster-changed', null),
   readRegistry: readDesktopConnectionsRegistry,
   log: rememberLog
 })
@@ -7870,54 +7790,7 @@ function readDesktopConnectionConfig() {
     return connectionConfigCache
   }
 
-  let config = { mode: 'local', remote: {}, profiles: {} }
-
-  try {
-    const raw = fs.readFileSync(DESKTOP_CONNECTION_CONFIG_PATH, 'utf8')
-    // Tighten an install written before this file was owner-only. Every write
-    // now goes out at 0600, but a file already on disk keeps its old 0644 bits
-    // until something chmods it, and waiting for the user's next Settings save
-    // would leave it group/other-readable indefinitely. Runs on a cache miss
-    // only (once per launch, plus after an external edit); chmod moves ctime,
-    // not mtime, so it cannot invalidate the cache it sits inside.
-    //
-    // Deliberately BEFORE JSON.parse, not after: a truncated or hand-mangled
-    // connection.json still contains the token bytes, and parse throws into the
-    // catch below, which swallows the error and falls back to local mode. With
-    // the tighten after the parse, exactly the file that is both corrupt AND
-    // world-readable would be the one file never tightened — and nothing would
-    // ever retry it, because the fallback config is not written back. The chmod
-    // needs only the path, so it has no reason to wait for valid JSON.
-    tightenSecretFileMode(DESKTOP_CONNECTION_CONFIG_PATH)
-
-    const parsed = JSON.parse(raw)
-
-    // NOT done here: migrating a legacy non-safeStorage token payload to
-    // ciphertext at rest. Deferred deliberately — it has to honor the opt-in
-    // plaintext choice PR #62319 adds (re-encrypting it converts a portable
-    // credential into a keychain-bound one and can lose the token), write
-    // through sanitizeConnectionProfiles below rather than persisting raw
-    // `parsed`, and tell the user to ROTATE, since every existing backup copy
-    // still holds the old secret. Do not add it without those three.
-
-    if (parsed && typeof parsed === 'object') {
-      const remote = parsed.remote && typeof parsed.remote === 'object' ? parsed.remote : {}
-      // authMode lives on the remote sub-object: 'oauth' (cookie + ws-ticket)
-      // or 'token' (legacy static session token). Default to 'token' for
-      // backward compatibility with configs written before OAuth support.
-      remote.authMode = remote.authMode === 'oauth' ? 'oauth' : 'token'
-      config = {
-        mode: parsed.mode === 'ssh' ? 'ssh' : modeIsRemoteLike(parsed.mode) ? parsed.mode : 'local',
-        remote,
-        // Per-profile remote overrides: each profile may point at its own
-        // backend (local spawn or its own remote URL). Preserved verbatim so
-        // profileRemoteOverride() can resolve them; normalized lazily on save.
-        profiles: sanitizeConnectionProfiles(parsed.profiles)
-      }
-    }
-  } catch {
-    // Missing or malformed connection settings should fall back to local.
-  }
+  const config = readConnectionConfigFile(DESKTOP_CONNECTION_CONFIG_PATH)
 
   connectionConfigCache = config
   connectionConfigCacheMtime = mtime
@@ -7926,15 +7799,7 @@ function readDesktopConnectionConfig() {
 }
 
 function writeDesktopConnectionConfig(config) {
-  fs.mkdirSync(path.dirname(DESKTOP_CONNECTION_CONFIG_PATH), { recursive: true })
-  // Owner-only, not writeFileAtomic: this is the single choke point for every
-  // connection.json write (the IPC save/apply handlers and
-  // persistSshConnectionToken all land here), and the file carries the
-  // safeStorage-encrypted gateway token plus its URL and SSH host/user/keyPath.
-  // safeStorage keeps the token opaque; 0600 keeps the whole record — and the
-  // fields that are NOT encrypted — off other local accounts, matching
-  // native-oauth-tokens.json and desktop-installation.json.
-  writeSecretFileAtomic(DESKTOP_CONNECTION_CONFIG_PATH, JSON.stringify(config, null, 2))
+  writeConnectionConfigFile(DESKTOP_CONNECTION_CONFIG_PATH, config)
   connectionConfigCache = config
   connectionConfigCacheMtime = fs.statSync(DESKTOP_CONNECTION_CONFIG_PATH).mtimeMs
 }
@@ -8170,7 +8035,7 @@ function migrateActiveProfileIfMissing() {
 // `profile` this describes the global/default connection (the existing
 // behavior); with a `profile` it describes that profile's per-profile remote
 // override (or an empty "local/inherit" view when the profile has none).
-async function sanitizeDesktopConnectionConfig(config = readDesktopConnectionConfig(), profile = null) {
+async function sanitizeDesktopConnectionConfig(config = readDesktopConnectionConfig(), profile = null, logins?: RemoteLogins) {
   const key = connectionScopeKey(profile)
   const scoped = key ? config.profiles?.[key] || null : null
   const block = key ? scoped || {} : config.remote || {}
@@ -8211,7 +8076,7 @@ async function sanitizeDesktopConnectionConfig(config = readDesktopConnectionCon
       // RFC 8252 flow) counts as connected too — otherwise a completed native
       // sign-in shows "not connected" in Settings. The authoritative liveness
       // check is the ws-ticket mint in resolveRemoteBackend at actual connect time.
-      remoteOauthConnected = oauthSessionIsLive(hasNativeSession(remoteUrl), await hasLiveOauthSession(remoteUrl))
+      remoteOauthConnected = await windowOauthConnected(remoteUrl, logins)
     } catch {
       remoteOauthConnected = false
     }
@@ -8509,10 +8374,6 @@ function assertCanMutateManagedPrimaryRouting() {
 const sshBootstrapCoordinator = createBootstrapCoordinator()
 
 const sshTeardowns = createSshTeardownTracker()
-
-function sshScopeKey(profile) {
-  return connectionScopeKey(profile) || ''
-}
 
 function sshOwnershipKey(profile) {
   return sshOwnershipId(desktopInstallationId, sshScopeKey(profile))
@@ -9579,13 +9440,7 @@ function sendConnectionApplied() {
 // its renderer WebSocket open and streaming as a ghost, and an edited one
 // keeps talking to the OLD endpoint indefinitely.
 function broadcastConnectionsChanged(payload: { connectionId: string; reason: 'removed' | 'saved' | 'updated' }) {
-  for (const win of BrowserWindow.getAllWindows()) {
-    const { webContents } = win
-
-    if (webContents && !webContents.isDestroyed()) {
-      webContents.send('hermes:connections:changed', payload)
-    }
-  }
+  sendToEveryWindow(BrowserWindow.getAllWindows(), 'hermes:connections:changed', payload)
 }
 
 // The profile the primary (window) backend was actually LAUNCHED as. Pinned by
@@ -9626,6 +9481,7 @@ function profileRouteOptions(
     backendProfile: sshOverride?.remoteProfile || urlOverride?.remoteProfile,
     globalRemote: globalRemoteActive(),
     primaryProfile: primaryProfileKey(),
+    localPrimaryOwner: primaryProfilePin.localOwner,
     profileRemoteOverride: Boolean(urlOverride || sshOverride),
     // The primary profile's own backend resolves to a remote host (its
     // per-profile override, env, or global). Unknown sub-profiles on that
@@ -10915,7 +10771,7 @@ function latchedBootFailure(): Error | null {
   return bootstrapFailure ?? backendStartFailure ?? remoteReauthFailure ?? null
 }
 
-async function startHermes(requestedProfile?: string, inheritsPrimary = false) {
+async function startHermes(requestedProfile?: string, inheritsPrimary = false, mode?: 'store-rollback') {
   // Only the single-instance lock holder may reap/spawn/claim the desktop
   // backend. A lock-losing instance must stay inert even if some path reaches
   // here (e.g. the deferred-quit window before `ready`): its reapOrphans()
@@ -11040,7 +10896,7 @@ async function startHermes(requestedProfile?: string, inheritsPrimary = false) {
       rememberLog(`[env] login-shell PATH resolution unavailable (${loginShellPath.reason}); keeping inherited PATH`)
     }
 
-    const backendArgs = ['gateway', 'ensure', '--json']
+    const { args: backendArgs, restartStale } = primaryGatewayLaunch(restartStaleLocalGateway, mode)
 
     // Pin the desktop's chosen profile via the global --profile flag. This is
     // deterministic (it wins over the sticky ~/.hermes/active_profile file) and
@@ -11115,20 +10971,19 @@ async function startHermes(requestedProfile?: string, inheritsPrimary = false) {
         onAfter: async () => { localBackendLifecycle.assertCanStart(); backendConnectionState.assertCurrentAttempt(connectionAttempt); await advanceBootProgress('backend.starting', 'Starting Hermes gateway...', 55) }
       }),
       undefined,
-      restartStaleLocalGateway
+      restartStale
     )
 
     backendConnectionState.assertCurrentAttempt(connectionAttempt)
 
+    primaryProfilePin.pin(primaryProfile, gatewayOwnerProfile(connection.gatewayEndpoint))
     backendStartFailure = null
     getFirstRunSetupGate().markLocalGatewayReady()
     rememberLog('[backend] Hermes gateway is ready')
     updateBootProgress({ phase: 'backend.ready', message: 'Hermes gateway is ready', progress: 94, running: true, error: null })
     bootstrapRepairAttempt = 0
 
-    // The primary descriptor names its own profile: a profile-less descriptor
-    // reads as "default" downstream and breaks per-source profile memory when
-    // the primary actually booted as another profile (#825324fd).
+    // Keep the launch profile on the descriptor. Omitting it records "default" for this source (#825324fd).
     return { ...connection, profile: primaryProfile, logs: hermesLog.slice(-80), ...getWindowState() }
   })().catch(async error => {
     if (!backendConnectionState.clearPromiseForAttempt(connectionAttempt)) {
@@ -13331,7 +13186,7 @@ function revalidateSuspectPoolAfterResume() {
 }
 
 ipcMain.handle('hermes:gateway:ws-url', async (_event, profile, opts) => {
-  return asUserWake(opts?.wake === true, () => gatewayWsUrlIpcResult(() => freshGatewayWsUrl(profile, _event.sender.id)))
+  return asUserWake(opts?.wake === true, () => gatewayWsUrlIpcResult(() => freshGatewayWsUrl(profile, _event.sender)))
 })
 ipcMain.handle('hermes:window:openSession', async (_event, sessionId, opts) => {
   if (typeof sessionId !== 'string' || !sessionId.trim()) {
@@ -13615,8 +13470,10 @@ ipcMain.handle('hermes:local-backend:probe', async () => {
 })
 ipcMain.handle('hermes:transfer-source', async (_event, profile) => backupSource(profile, profileRouteOptions, remoteRouteFor))
 ipcMain.handle('hermes:connection-config:get', async (_event, profile) =>
-  sanitizeDesktopConnectionConfig(readDesktopConnectionConfig(), profile)
+  sanitizeDesktopConnectionConfig(readDesktopConnectionConfig(), profile, loginsFor(_event.sender))
 )
+// Bot-relay identity of THIS installation (scoped hash, never the raw id); see host.relayOwnerId.
+ipcMain.handle('hermes:relay-owner-id', () => sshOwnershipId(desktopInstallationId, '\0bot_relay'))
 ipcMain.handle('hermes:plugin-profile-routes', async (_event, rawProfileNames, connectionId) => {
   const fallbackProfileNames = Array.isArray(rawProfileNames)
     ? rawProfileNames
@@ -14142,13 +13999,6 @@ ipcMain.handle('hermes:agents:roster', async () => {
 })
 
 // Registry-scoped fresh WS URL: hermes:gateway:ws-url per (connectionId, profile); one-use OAuth tickets.
-const registryGatewayWsUrlHandler = createRegistryGatewayWsUrlHandler({
-  ensureBackend: ensureRegistryBackend,
-  mintTicket: mintGatewayWsTicket,
-  buildTicketUrl: buildGatewayWsUrlWithTicket,
-  rememberHeaders: rememberRemoteWsHeaders
-})
-
 ipcMain.handle('hermes:gateway:ws-url-for', async (_event, payload) => {
   return asUserWake(payload?.wake === true, () => gatewayWsUrlIpcResult(async () => {
     await refuseAutomaticDialWhileAsleep(payload, readDesktopConnectionsRegistry().connections, row => hermesCloud.machines.shouldDeferRoster(row))
@@ -14160,6 +14010,13 @@ ipcMain.handle('hermes:gateway:ws-url-for', async (_event, payload) => {
         prepare: (baseUrl, ticket) => localGatewayDials.prepare(baseUrl, ticket, _event.sender.id) })
     }
 
+    const logins = loginsFor(_event.sender)
+    const registryGatewayWsUrlHandler = createRegistryGatewayWsUrlHandler({
+      ensureBackend: ensureRegistryBackend,
+      mintTicket: (url, headers, wake) => logins.mint(url, onCookie => mintGatewayWsTicket(url, headers, wake, onCookie)),
+      buildTicketUrl: logins.dial,
+      rememberHeaders: rememberRemoteWsHeaders
+    })
     return registryGatewayWsUrlHandler(payload)
   }))
 })
@@ -14388,6 +14245,7 @@ ipcMain.handle('hermes:connection-config:oauth-login', async (_event, rawUrl, ra
       }
 
       nativeAccessTokenCoordinator.storeTokens(baseUrl, tokens)
+      loginsFor(_event.sender).signIn(baseUrl, tokens)
       // Confirmed sign-in — release the reauth latch so the next
       // startHermes() re-dials instead of replaying the stale rejection.
       remoteReauthFailure = null
@@ -14429,28 +14287,18 @@ ipcMain.handle('hermes:connection-config:oauth-login', async (_event, rawUrl, ra
   if (connected) {
     // A confirmed cookie login supersedes any older native identity.
     nativeAccessTokenCoordinator.clearTokens(baseUrl)
+    loginsFor(_event.sender).signIn(baseUrl, null)
     remoteReauthFailure = null
   }
 
   return { ok: true, baseUrl, connected, connectionId: loginConnectionId || undefined }
 })
-ipcMain.handle('hermes:connection-config:oauth-logout', async (_event, rawUrl) => {
-  const baseUrl = normalizeRemoteBaseUrl(rawUrl)
-
-  // Also drop any native (RFC 8252) bearer tokens for this gateway so a
-  // logout clears BOTH auth shapes.
-  // Clear before awaiting cookie I/O: a pending login/refresh cannot restore
-  // logout, and a later login must not be erased when cookie clearing settles.
-  nativeAccessTokenCoordinator.clearTokens(baseUrl)
-  await clearOauthSession(baseUrl)
-
-  // Report against the SAME liveness notion the Settings indicator uses
-  // (AT-or-RT cookie, or a native token) so a logout that left any session
-  // behind is reflected as still-connected rather than silently signed-out.
-  const connected = (await hasLiveOauthSession(baseUrl)) || hasNativeSession(baseUrl)
-
-  return { ok: true, connected }
-})
+ipcMain.handle('hermes:connection-config:oauth-logout', (_event, rawUrl) =>
+  loginsFor(_event.sender).logout(normalizeRemoteBaseUrl(rawUrl), {
+    cloud: isCloudLogin,
+    clear: nativeAccessTokenCoordinator.clearTokens, post: postJsonNoAuth,
+    clearCookies: clearOauthSession, liveCookies: hasLiveOauthSession
+  }))
 
 // --- Hermes Cloud ---
 // One system-browser sign-in (client `hermes-desktop`) powers discovery and the
@@ -14478,7 +14326,7 @@ ipcMain.handle('hermes:connection-config:save', async (_event, payload) => {
     apply: async () => undefined
   })
 
-  return sanitizeDesktopConnectionConfig(config, payload?.profile)
+  return sanitizeDesktopConnectionConfig(config, payload?.profile, loginsFor(_event.sender))
 })
 // Plugin SDK host.setProfileBackend / clearProfileBackend — see profile-backend-ipc.ts.
 registerProfileBackendIpc(ipcMain, {
@@ -14570,7 +14418,7 @@ ipcMain.handle('hermes:connection-config:apply', async (_event, payload) => {
       })
   })
 
-  return sanitizeDesktopConnectionConfig(config, payload?.profile)
+  return sanitizeDesktopConnectionConfig(config, payload?.profile, loginsFor(_event.sender))
 })
 
 registerDesktopProfilePreferenceIpc(ipcMain, desktopProfilePreferences, connectionId =>
@@ -14829,19 +14677,10 @@ const rowsOf = data => (Array.isArray(data?.sessions) ? data.sessions : [])
 // A remote profile's session list. The fetch itself is profile-scoped
 // (fetchRemoteProfileSessions, #64999); the remote's own stamps carry the
 // authoritative identity — never relabel rows with the Desktop scope name.
-async function remoteSessionList(profile, searchParams) {
-  const sshOverride = profileSshOverride(readDesktopConnectionConfig(), profile)
+function remoteSessionList(profile, searchParams) {
+  const remoteProfile = profileSshOverride(readDesktopConnectionConfig(), profile)?.remoteProfile
 
-  const data = await fetchRemoteProfileSessions(profile, searchParams, fetchJsonForProfile, {
-    remoteProfileAlias: sshOverride?.remoteProfile
-  })
-
-  const rows = tagRemoteSessionRows(
-    rowsOf(data),
-    remoteProfileQueryScope(profile, sshOverride?.remoteProfile) || profile
-  )
-
-  return { ...(data as any), sessions: rows }
+  return fetchProfileRemoteSessionList(profile, searchParams, fetchJsonForProfile, remoteProfile)
 }
 
 // #85834: find which remote profile owns a session id when the caller gave no
@@ -14886,13 +14725,15 @@ async function fetchProfilesSessionSlice(searchParams, remoteProfiles, registryS
   const requested = (searchParams.get('profile') || 'all').trim() || 'all'
 
   if (requested !== 'all') {
-    if (profileHasRemoteOverride(requested)) {
-      return remoteSessionList(requested, searchParams)
-    }
+    const data = profileHasRemoteOverride(requested)
+      ? await remoteSessionList(requested, searchParams)
+      : await fetchPrimaryProfileSessions(searchParams, fetchJsonForProfile, {
+          aggregate: globalRemoteSessions.fetchOptions()
+        })
 
-    return fetchPrimaryProfileSessions(searchParams, fetchJsonForProfile, {
-      aggregate: globalRemoteSessions.fetchOptions()
-    })
+    // The batched sidebar's Load more reads this profile's own flag; a slice read
+    // straight from /api/profiles/sessions carries only totals (HADESK-1174).
+    return withProfileTruncatedFlag(data, requested)
   }
 
   return mergeRemoteProfileSessions(searchParams, remoteProfiles, registrySources, pinnedConnectionId)
@@ -14950,6 +14791,11 @@ async function mergeRemoteProfileSessions(searchParams, remoteProfiles, registry
 
   total = remoteTotal
 
+  // The sidebar's Load more flags describe one owner scope (HADESK-1174): the
+  // primary/override totals, or the pinned gateway's own once its rows are read.
+  const primaryProfileTotals = { ...profileTotals }
+  const registryTotals = new Map<string, Record<string, number>>()
+
   // Registry gateways (v2 connections): splice every CONNECTED gateway's rows
   // into the unified list. Only already-pooled backends are read — a sidebar
   // refresh must never dial or spawn a backend (the Bot Mode roster-respawn
@@ -14961,14 +14807,15 @@ async function mergeRemoteProfileSessions(searchParams, remoteProfiles, registry
     const getRegistryJson = (descriptor, path) => fetchJsonForBackend(descriptor, path, { timeoutMs: 10_000 })
     // RT-42: count each backend (install_id) once; remote-override profiles are another backend.
     const identity = { primaryBackendId: await primaryBackendInstallId(), unknownPrimaryProfiles: remoteProfiles }
-    total += await mergeRegistrySessionRows(registrySources, remoteParams, getRegistryJson, merged, profileTotals, identity, answered)
+    total += await mergeRegistrySessionRows(registrySources, remoteParams, getRegistryJson, merged, profileTotals, identity, answered, registryTotals)
   }
 
   const recency = s => s?.[order] ?? s?.started_at ?? 0
   merged.sort((a, b) => recency(b) - recency(a))
   const archivedOnly = searchParams.get('archived') === 'only'
+  const ownerScope = ownerSessionScope(primaryProfileTotals, remoteOutcomes, pinned, primaryOwner, registryTotals)
 
-  return { ...composeUnifiedSessionResponse(base, merged, offset, limit, total, profileTotals, remoteErrors, { archivedOnly, perConnectionWindow: !archivedOnly && offset === 0 }), uncovered_connections: uncoveredRegistryConnections(readDesktopConnectionsRegistry().connections, answered) }
+  return { ...composeUnifiedSessionResponse(base, merged, offset, limit, total, profileTotals, remoteErrors, { archivedOnly, perConnectionWindow: !archivedOnly && offset === 0, ownerProfileTotals: ownerScope.profileTotals, ownerConnectionId: ownerScope.ownerConnectionId, requireOwnerTag: Boolean(pinned && pinned !== primaryOwner) }), uncovered_connections: uncoveredRegistryConnections(readDesktopConnectionsRegistry().connections, answered) }
 }
 
 // Every CONNECTED registry gateway as a session source (see the module); never dials.
@@ -15330,13 +15177,14 @@ ipcMain.handle('hermes:data-url-read-max:set', (_event, maxMb) => {
   }
 })
 
-ipcMain.handle('hermes:readFileDataUrl', async (_event, filePath) => {
+ipcMain.handle('hermes:readFileDataUrl', async (_event, filePath, mode) => {
   // Backend-reported paths are WSL/POSIX (`/home/...`, `/mnt/c/...`); on a
   // Windows host bridge them to a UNC/drive form, same as directory reads.
   const bridgedPath = resolveIpcFileReadPath(filePath)
 
   try {
     return await readFileDataUrlForIpc(bridgedPath, {
+      automatic: mode === 'automatic',
       maxBytes: dataUrlReadMaxBytesFromMb(dataUrlReadMaxMb),
       mimeType: mimeTypeForPath(resolveRequestedPathForIpc(bridgedPath, { purpose: 'File preview' })),
       purpose: 'File preview'
@@ -15374,16 +15222,15 @@ ipcMain.handle('hermes:readFileDataUrlForAttach', async (_event, filePath) => {
 
 ipcMain.handle('hermes:readFileText', async (_event, filePath, options) => {
   try {
-    const { resolvedPath, stat } = await resolveReadableFileForIpc(resolveIpcFileReadPath(filePath), {
-      maxBytes: TEXT_PREVIEW_SOURCE_MAX_BYTES,
-      purpose: 'Text preview'
-    })
-
-    const ext = path.extname(resolvedPath).toLowerCase()
-    const readLimit = options?.full === true ? TEXT_PREVIEW_SOURCE_MAX_BYTES : TEXT_PREVIEW_MAX_BYTES
-    const handle = await fs.promises.open(resolvedPath, 'r')
-    const bytesToRead = Math.min(stat.size, readLimit)
+    const { resolvedPath, stat, handle } = await openTextPreviewForIpc(
+      resolveIpcFileReadPath(filePath),
+      options?.workspaceRoot === undefined ? undefined : resolveIpcFileReadPath(options.workspaceRoot),
+      options?.automatic === true
+    )
     try {
+      const ext = path.extname(resolvedPath).toLowerCase()
+      const readLimit = options?.full === true ? TEXT_PREVIEW_SOURCE_MAX_BYTES : TEXT_PREVIEW_MAX_BYTES
+      const bytesToRead = Math.min(stat.size, readLimit)
       const buffer = Buffer.alloc(bytesToRead)
       const { bytesRead } = await handle.read(buffer, 0, bytesToRead, 0)
 
@@ -15548,8 +15395,8 @@ ipcMain.handle('hermes:saveClipboardImage', async () => {
   return ''
 })
 
-ipcMain.handle('hermes:normalizePreviewTarget', (_event, target, baseDir) =>
-  normalizePreviewTarget(String(target || ''), baseDir ? String(baseDir) : '')
+ipcMain.handle('hermes:normalizePreviewTarget', (_event, target, baseDir, mode) =>
+  normalizePreviewTarget(String(target || ''), baseDir ? String(baseDir) : '', mode === 'automatic')
 )
 
 ipcMain.handle('hermes:watchPreviewFile', (event, url) => watchPreviewFile(event.sender, String(url || '')))

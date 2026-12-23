@@ -37,6 +37,66 @@ def home(monkeypatch):
     return profile
 
 
+@pytest.mark.asyncio
+async def test_titled_lookup_repairs_a_missed_policy_publication(home, monkeypatch):
+    from dataclasses import replace
+    from gateway import session_local
+    from gateway.session_contract import SessionRef
+    from gateway.session_local_recovery import LocalPolicyPending, prepare_local_session, publish_local_session
+    from gateway.session_policy import policy_for_source
+    from gateway.session_policy_refresh import commit_refresh
+    from persistence.core.errors import AuthorityRefusal
+    from tests.gateway.test_session_resume_config_refresh import _connect, _Frames
+    from tests.waiting import async_wait_until
+
+    def fail_publication(*_):
+        raise RuntimeError('publication failed')
+
+    _profile(home, 'model', 1, 'key', agent={'max_turns': 30})
+    store, runner, authority, owner = _owner(home)
+    socket = _Frames()
+    viewer = _connect(authority, socket)
+    try:
+        live = await _create_bot_chat(viewer, authority, home, 'create', title='Bot Chat', hidden=True)
+        sid = live.source.chat_id
+        ref = SessionRef(authority.profile_id, sid)
+        _profile(home, 'model', 1, 'key', agent={'max_turns': 7})
+        with monkeypatch.context() as fault:
+            fault.setattr(session_local, 'publish_local_policy', fail_publication)
+            with pytest.raises(RuntimeError, match='publication failed'):
+                await commit_refresh(authority, ref)
+        receipt, source, route, entry, policy = prepare_local_session(authority, sid)
+        for other in (replace(source, profile='other'), replace(source, user_id='other')):
+            with pytest.raises(AuthorityRefusal, match='storage_unavailable'):
+                publish_local_session(authority, sid, (receipt, other, route, entry, policy))
+        # Even a missing route must not be republished ahead of a workspace move.
+        async with live.mutation_lock:
+            with monkeypatch.context() as missing:
+                missing.delitem(store._entries, route)
+                with pytest.raises(LocalPolicyPending):
+                    publish_local_session(authority, sid, (receipt, source, route, entry, policy))
+                assert route not in store._entries
+        assert policy_for_source(runner, live.source).max_turns == 30
+        evicted = []
+        runner._evict_cached_agent = evicted.append
+        for _ in range(2):
+            reply = await owner.dispatch({'id': 2, 'method': 'session.list', 'params': {
+                'title': 'Bot Chat', 'include_hidden': True}})
+            assert 'result' in reply, reply
+            assert [row['session_id'] for row in reply['result']['sessions']] == [sid]
+        assert policy_for_source(runner, live.source).max_turns == 7
+        assert evicted == [live.route]
+        generation = session_row(store.persistence, sid)['runtime_generation']
+        await async_wait_until(lambda: any(
+            frame['params']['type'] == 'session.info' and 'launch_request' in frame['params']['payload']
+            and frame['params']['payload'].get('execution_generation') == generation
+            for frame in socket.frames if frame.get('method') == 'event'), what='repaired policy on attached viewer')
+    finally:
+        await viewer.close()
+        await owner.close()
+        store.close_all_db_handles()
+
+
 def _follows(runner, live):
     from gateway.session_policy import policy_for_source
     return policy_for_source(runner, live.source).follows_profile

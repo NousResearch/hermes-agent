@@ -79,11 +79,19 @@ def _transcript_store(parent_agent: Any) -> Iterator[Any]:
         yield store
 
 
-def _conversation(store: Any, session_id: str) -> list[dict[str, Any]]:
+def _conversation(store: Any, session_id: str, *, repair: bool = True) -> list[dict[str, Any]]:
     """The child's saved transcript as the conversation its next turn replays (a user;user wedge healed)."""
     from persistence.conversation.messages import ConversationRequest
     return [m.as_openai_message() for m in store.messages.read_conversation(
-        session_id, ConversationRequest(repair_alternation=True))]
+        session_id, ConversationRequest(repair_alternation=repair))]
+
+
+def effect_fence_note(store: Any, sid: str, owner: str, session_id: str, *, home: Optional[Path] = None) -> str:
+    """Fence the child's calls that may already have run before ANY resume, automatic or a parent's own continue
+    (RUN-036). Read unrepaired: the replay repair drops an assistant turn whose calls never got a result, which is
+    exactly the crash-after-effect evidence."""
+    from agent.subagents.effect_fence import fence_note, reconcile
+    return fence_note(reconcile(sid, owner, session_id, _conversation(store, session_id, repair=False), home=home))
 
 
 def _refusal(parent_agent: Any) -> Optional[str]:
@@ -162,8 +170,10 @@ def _start(
     sid: str, message: str, spec: dict[str, Any], parent_agent: Any, background: bool,
     record: Optional[dict[str, Any]] = None, run_origin: str = "continue",
 ) -> tuple[Optional[str], Optional[str]]:
-    """Rebuild, hydrate and dispatch the continued child: ``(tool result JSON, None)`` or ``(None, error)`` when
-    it was refused before anything ran."""
+    """Rebuild, hydrate and dispatch the continued child: ``(tool result JSON, None)``, or ``(None, error)`` when
+    it was refused before the batch took it. A batch refused at admission already released the child. Its durable claim
+    is handed back for a manual continue (or queued for retry) and left for the scheduler to settle for an automatic
+    one unless a recorded stop ends it, so only the in-memory spec goes back here."""
     from agent.subagents.spawn import (
         _build_children, _oneshot_spawn_budget, _parent_live_home,
     )
@@ -184,6 +194,14 @@ def _start(
         err = _oneshot_spawn_budget(parent_agent, 1)
         if err:
             return None, err
+        # The fence's owner is the parent's conversation (its compression-chain root), not its current segment: a
+        # continue after the parent compacted, and the scheduler's stand-in on the dispatch-time segment, are one owner.
+        from agent.subagents.owner_identity import durable_owner_id, profile_home
+        try:
+            owner = durable_owner_id(getattr(parent_agent, "session_id", None), parent_agent, store=db, strict=True)
+        except Exception:  # health: allow BLE001 -- fail closed before persisting an unverified fence owner
+            return None, "Could not verify conversation lineage to reconcile subagent effects. Retry once storage is available."
+        message += effect_fence_note(db, sid, owner, session_id, home=profile_home(parent_agent, store=db))
         task_list = [{"goal": message}]  # the run's user turn; the system prompt is rebuilt from the original goal
         live_home = _parent_live_home(parent_agent)
         live_id, writers, paths = create_live_transcripts(
@@ -225,7 +243,11 @@ def _start(
         _get_max_concurrent_children(), live_id, writers, paths, *origin, time.monotonic(), live_home=live_home,
         detached_only=run_origin == "auto",
     )
-    return _run_batch(batch, background), None
+    result = _run_batch(batch, background)
+    from agent.subagents.background import ADMISSION_FAILED
+    if any(entry.get("reason") == ADMISSION_FAILED for entry in batch.refused):
+        _release_resume(sid, spec)
+    return result, None
 
 
 def continue_subagent(subagent_id: Optional[str], message: Optional[str], parent_agent: Any, *, background: bool,

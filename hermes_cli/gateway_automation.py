@@ -108,9 +108,11 @@ class GatewayGoalManager(_Remote):
     def pause(self, reason="user-paused"):
         return self._rpc("pause", reason=reason)
 
-    def resume(self, *, reset_budget=True, max_turns=None):
+    def resume(self, *, reset_budget=None, max_turns=None):
         kwargs = {"max_turns": max_turns} if max_turns is not None else {}
-        return self._rpc("resume", reset_budget=reset_budget, **kwargs)
+        if reset_budget is not None:
+            kwargs["reset_budget"] = reset_budget
+        return self._rpc("resume", **kwargs)
 
     def clear(self):
         self._rpc("clear")
@@ -154,14 +156,16 @@ class GatewayGoalManager(_Remote):
         decision = self._rpc("start_blocker_verify")
         return decision if isinstance(decision, dict) else {"should_continue": False, "message": ""}
 
-    def abandon_blocker_verify(self):
-        decision = self._rpc("abandon_blocker_verify")
+    def abandon_blocker_verify(self, *, verify_at):
+        decision = self._rpc("abandon_blocker_verify", verify_at=verify_at)
         return decision if isinstance(decision, dict) else {"should_continue": False, "message": ""}
 
-    def is_waiting(self):
+    def is_waiting(self, *, resuming=False):
         """Barrier check (and lazy clear) where the barrier lives: the pid / process session is the
         gateway's. A state with no barrier answers locally, so the idle poll costs no round trip."""
         s = self._state
+        if resuming:  # also refresh the mirrored round before a local queue entry runs
+            return self._rpc("is_waiting", resuming=True) is not False
         if s is None or (s.waiting_on_pid is None and s.waiting_on_session is None and not s.waiting_until):
             return False
         return bool(self._rpc("is_waiting"))
@@ -175,10 +179,11 @@ class GatewayGoalManager(_Remote):
         return GoalCommandResult(**{k: v for k, v in result.items() if k in GoalCommandResult.__dataclass_fields__})
 
     def evaluate_after_turn(self, last_response, *, user_initiated=True, background_processes=None,
-                            active_delegations=0, count_reply_misses=True):
-        """The judge runs in the gateway (``auxiliary.goal_judge``), with the gateway's background
-        processes and delegations; the decision dict is main's."""
-        decision = self._rpc("evaluate_after_turn", last_response or "", count_reply_misses=count_reply_misses)
+                            active_delegations=0, count_reply_misses=True, user_message="", verify_at=0.0):
+        """The gateway checks its own live delegations before asking the goal judge."""
+        decision = self._rpc("evaluate_after_turn", last_response or "", count_reply_misses=count_reply_misses,
+                             user_initiated=user_initiated, user_message=user_message, verify_at=verify_at,
+                             submitted_at=getattr(user_message, "submitted_at", None))
         if not isinstance(decision, dict):
             return {"status": None, "should_continue": False, "continuation_prompt": None,
                     "verdict": "inactive", "reason": "gateway unavailable", "message": ""}

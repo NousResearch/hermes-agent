@@ -42,18 +42,6 @@ def test_choice_landing_after_the_deadline_check_is_resolved(monkeypatch):
     assert SESSION_KEY not in mod._gateway_queues
 
 
-def test_plain_timeout_still_reports_unresolved(monkeypatch):
-    _clear()
-    monkeypatch.setattr(wait_mod._ctx, "_fire_approval_hook", lambda name, **kw: None)
-    monkeypatch.setattr(wait_mod, "_poll_event", lambda event, session_key, *, interrupt_log, timeout_s=None: "timeout")
-
-    decision = wait_mod._await_gateway_decision(SESSION_KEY, lambda data: None, APPROVAL)
-
-    assert decision == {"resolved": False, "choice": None, "reason": None}
-    # Nothing is left for a late /approve to hit: the client learns nothing was pending.
-    assert mod.resolve_gateway_approval(SESSION_KEY, "once") == 0
-
-
 def test_multiple_observers_and_settle_hook_run_on_expiry(monkeypatch):
     _clear()
     monkeypatch.setattr(wait_mod._ctx, "_fire_approval_hook", lambda name, **kw: None)

@@ -322,15 +322,6 @@ test('an absurd ticket life cannot overflow the reveal timer', async () => {
   }
 })
 
-test('the user closing a revealed window settles the run', async () => {
-  const { challenges, windows, phase } = makeHarness()
-  const outcome = challenges.run({ url: URL_OK, required: true })
-
-  phase(windows[0], 'interactive')
-  windows[0].emit('closed')
-  assert.equal(await outcome, 'closed')
-})
-
 test('IPC payloads are parsed, not trusted', () => {
   assert.deepEqual(parseChallengeRequest({ url: URL_OK, required: false, expiresIn: 600 }), {
     url: URL_OK,

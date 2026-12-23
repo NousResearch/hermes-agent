@@ -17,6 +17,7 @@ import queue
 import random
 import sqlite3
 import stat
+import struct
 import sys
 import threading
 import time
@@ -28,8 +29,11 @@ from pathlib import Path
 from typing import Any, Callable, Generator, Literal, Optional, Protocol, TypeVar, overload
 
 from hermes_constants import mkdir_under_hermes_home
+from persistence.core.answering import client_waiting
 from persistence.core.io_guard import check_storage_io
-from persistence.sqlite._state.common import escape_like as _escape_like, stat_db_file_identity as _stat_db_file_identity
+from persistence.sqlite._state.common import (
+    escape_like as _escape_like, key_prefix_ranges_casefold, stat_db_file_identity as _stat_db_file_identity,
+)
 from persistence.sqlite._state.holders import read_only_db_uri
 from persistence.sqlite._state.health import (
     STORAGE_CORRUPT, mark_storage_corrupt, note_storage_error, storage_corrupt_reason, storage_state,
@@ -68,8 +72,9 @@ from storage_user_copy import set_last_init_error
 
 from ._schema import (
     _enter_fts_fail_open, _fts_table_probe, _init_schema, _is_fts_write_corruption_error,
-    _try_incremental_merge_fts, declared_schema_drift,
+    _meta_row, _try_incremental_merge_fts, declared_schema_drift,
 )
+from ._schema_ddl import FTS_STALE_KEY
 
 # Pre-split logger identity so log filtering/capture is unchanged.
 logger = logging.getLogger("hermes_state")
@@ -214,6 +219,39 @@ def _close_time_checkpoint_configurable() -> bool:
             and hasattr(sqlite3.Connection, "setconfig"))
 
 
+def _wal_header_damage(db_path: Path) -> Optional[str]:
+    """Why the -wal header is not one SQLite wrote, or None (absent or empty WAL is fine).
+
+    A handle that never read the damage still trusts its -shm index, so a checkpoint copies whatever
+    now sits at those -wal offsets over the main file (#146297 scenario B). O(1): magic, version,
+    page size and header checksum. SQLite holds no POSIX locks on -wal (they live on the main file
+    and -shm), so this plain open/close cancels none of the process's locks."""
+    wal_path = os.fspath(db_path) + "-wal"
+    try:
+        with open(wal_path, "rb") as fh:
+            head = fh.read(32)
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        return f"an unreadable WAL header ({exc})"
+    if not head:
+        return None
+    if len(head) < 32:
+        return f"a truncated WAL header ({len(head)} bytes)"
+    magic, version, page_size = struct.unpack(">III", head[:12])
+    if (magic not in (0x377F0682, 0x377F0683) or version != 3007000
+            or page_size & (page_size - 1) or not 512 <= page_size <= 65536):
+        return "a WAL header SQLite did not write"
+    words = struct.unpack(("<", ">")[magic & 1] + "6I", head[:24])
+    s0 = s1 = 0
+    for i in range(0, 6, 2):
+        s0 = (s0 + words[i] + s1) & 0xFFFFFFFF
+        s1 = (s1 + words[i + 1] + s0) & 0xFFFFFFFF
+    if (s0, s1) != struct.unpack(">II", head[24:32]):
+        return "a WAL header with a bad checksum"
+    return None
+
+
 # Process-wide holder registry: long-lived in-process callers share ONE writer connection per resolved
 # path via persistence.sqlite._registry.acquire(); one-shots open a StoreHolder and close it.
 def _foreign_state_db_holders(db_path: Path) -> list[tuple[int, str]]:
@@ -317,7 +355,7 @@ class StoreHolder:
 
     def __init__(self, db_path: Path, read_only: bool = False, *, creation_site: Optional[str] = None,
                  read_patience_s: Optional[float] = None, check_drift: bool = False,
-                 record_init_error: bool = True):
+                 record_init_error: bool = True, fts_repair_identity: Optional[tuple[int, int]] = None):
         self.db_path = db_path
         _ensure_test_isolation(self.db_path)  # before any connection/pragma/mkdir
         self.read_only = read_only
@@ -407,7 +445,10 @@ class StoreHolder:
                 # late cleanup must not import ctypes or look up it in a cleared module dictionary.
                 if not _close_time_checkpoint_configurable():
                     self._retire_connection = _prepare_connection_retirement()
-                self._open_writer()
+                if fts_repair_identity is None:
+                    self._open_writer()
+                else:
+                    self._open_fts_repair_writer(fts_repair_identity)
             self._record_db_file_identity()
             initialization_complete = True
         except Exception as exc:
@@ -473,7 +514,30 @@ class StoreHolder:
             if not repair_state_db_schema(self.db_path).get("repaired"):
                 raise
             self._connect_and_init_with_lock_patience()
-        # FTS optimization is OPT-IN (`hermes db optimize`); no background worker races session lifecycle.
+        self._protect_writer()
+
+    def _open_fts_repair_writer(self, identity: tuple[int, int]) -> None:
+        """Admit the checked file on the same connection the registry will publish. A normal cold open
+        can create a missing store, quarantine a replacement or start a synchronous stale-index recovery."""
+        refuse_deleted_wal_generation(self.db_path)
+        self._conn = conn = _connect_tracked_db(
+            self.db_path.as_uri() + "?mode=rw", tracking_path=self.db_path, uri=True,
+            check_same_thread=False, timeout=1.0, isolation_level=None,
+        )
+        conn.row_factory = sqlite3.Row
+        if _stat_db_file_identity(self.db_path) != identity:
+            raise StateDbReplacedError(f"{self.db_path} is not the file that was checked")
+        if _meta_row(conn, FTS_STALE_KEY) is not None:
+            raise StoreContention("the store's own search index recovery is pending")
+        if not _fts_table_probe(self, conn.cursor(), "messages_fts"):
+            raise StoreContention("full-text search is off")
+        self._wal_active = _on_disk_journal_mode(conn) == "wal"
+        apply_database_pragmas(conn, db_label="state.db")
+        conn.execute("PRAGMA foreign_keys=ON")
+        _init_schema(self, for_fts_repair=True)
+        self._protect_writer()
+
+    def _protect_writer(self) -> None:
         self._ensure_db_file_generation()
         if self._wal_active:
             # OFD copies of the two POSIX locks that keep a sibling's close from unlinking this WAL
@@ -724,12 +788,15 @@ class StoreHolder:
         return None
 
     @overload
-    def _read_ctx(self, *, reopen: bool = True, pooled_only: Literal[False] = False) -> AbstractContextManager[sqlite3.Connection]: ...
+    def _read_ctx(self, *, reopen: bool = True, pooled_only: Literal[False] = False,
+                  pooled_wait: bool = False) -> AbstractContextManager[sqlite3.Connection]: ...
 
     @overload
-    def _read_ctx(self, *, reopen: bool = True, pooled_only: Literal[True]) -> AbstractContextManager[Optional[sqlite3.Connection]]: ...
+    def _read_ctx(self, *, reopen: bool = True, pooled_only: Literal[True],
+                  pooled_wait: bool = False) -> AbstractContextManager[Optional[sqlite3.Connection]]: ...
 
-    def _read_ctx(self, *, reopen: bool = True, pooled_only: bool = False) -> AbstractContextManager[Optional[sqlite3.Connection]]:
+    def _read_ctx(self, *, reopen: bool = True, pooled_only: bool = False,
+                  pooled_wait: bool = False) -> AbstractContextManager[Optional[sqlite3.Connection]]:
         """Yield a connection for read-only statements: a pooled read-only
         connection with NO lock under WAL; otherwise (non-WAL, open failure,
         ceiling reached) the writer connection under self._lock — deliberate
@@ -737,8 +804,9 @@ class StoreHolder:
         ``reopen=False``: a read after ``close()`` raises instead of reopening the
         writer (an optional reader must not hold a home that is being deleted). Inside this thread's
         ``transcript_read_snapshot``: its connection, so every read there sees one generation.
-        ``pooled_only``: None instead of the writer connection when no pooled reader is available."""
-        return self._read_ctx_gen(reopen=reopen, pooled_only=pooled_only)
+        ``pooled_only``: None instead of the writer connection when no pooled reader is available; with
+        ``pooled_wait`` it first waits for a returned slot like a plain read does."""
+        return self._read_ctx_gen(reopen=reopen, pooled_only=pooled_only, pooled_wait=pooled_wait)
 
     def _release_thread_read_conn(self) -> None:
         depth = getattr(self._thread_read_conn, "depth", 0) - 1
@@ -767,7 +835,8 @@ class StoreHolder:
             self._close_read_conn(conn)
 
     @contextmanager
-    def _read_ctx_gen(self, *, reopen: bool = True, pooled_only: bool = False) -> Generator[Optional[sqlite3.Connection], None, None]:
+    def _read_ctx_gen(self, *, reopen: bool = True, pooled_only: bool = False,
+                      pooled_wait: bool = False) -> Generator[Optional[sqlite3.Connection], None, None]:
         check_storage_io("read")
         pinned = self._pinned_read_conn()
         if pinned is not None:
@@ -784,7 +853,7 @@ class StoreHolder:
                 self._release_thread_read_conn()
             return
         self._log_reopen_notice("read")
-        if pooled_only:
+        if pooled_only and not pooled_wait:
             self._thread_read_conn.no_wait = True
             try:
                 conn = self._checkout_read_conn()
@@ -1451,6 +1520,10 @@ class StoreHolder:
                 return  # closed underneath the timer: nothing to checkpoint, nothing to re-guard
             if self._wal_lock_guard:
                 _lockguard.hold(self.db_path, self._wal_lock_guard)  # a -shm minted after open
+            damage = _wal_header_damage(self.db_path)
+            if damage is not None:
+                logger.warning("WAL checkpoint (PASSIVE) skipped for %s: %s", self.db_path, damage)
+                return
             result = self._conn.execute("PRAGMA wal_checkpoint(PASSIVE)").fetchone()
             if result and result[1] > 0:
                 logger.debug("WAL checkpoint: %d/%d pages checkpointed", result[2], result[1])
@@ -1513,6 +1586,22 @@ class StoreHolder:
                 # last descriptor (the capture raises and the handle stays open when it fails).
                 retire_without_close = generation_lost and self._settle_lost_generation_locked()
                 quarantine_reason = None if generation_lost else self._quarantine_reason()
+                if quarantine_reason is None and not generation_lost and not self.read_only:
+                    # A WAL damaged behind this handle's back: neither checkpoint may run (#146297 B).
+                    quarantine_reason = _wal_header_damage(self.db_path)
+                    if quarantine_reason is not None:
+                        self._disable_close_time_checkpoint()
+                # Same close-time-checkpoint hazard the lost-generation path retires for, same
+                # remedy: without setconfig (Python < 3.12) sqlite3's own last-connection checkpoint
+                # runs with no SQL of ours, writing the retained frames under the quarantine's stale
+                # page map. Skipping the explicit PRAGMA is not enough there -- retire unclosed
+                # instead (#146297).
+                if (
+                    quarantine_reason is not None
+                    and not _close_time_checkpoint_configurable()
+                    and self._retire_connection is not None
+                ):
+                    retire_without_close = True
                 if quarantine_reason is not None:
                     logger.warning(
                         "Skipping the close-time WAL checkpoint for %s: this "
@@ -1595,14 +1684,27 @@ class StoreHolder:
             "UPDATE state_meta SET value = ? WHERE key = ? AND value = ?", (value, key, expected)) == 1
 
     def list_meta_prefix(self, prefix: str) -> list[tuple[str, str]]:
-        """``[(key, value), ...]`` for state_meta keys starting with the literal
-        ``prefix`` (LIKE wildcards escaped) — e.g. ``loop:<session_id>`` rows."""
+        """Literal prefix matches, ASCII case folded, in stored (rowid) order.
+
+        Index-bounded leading variants narrow the read; escaped LIKE is the exact filter.
+        """
         if not prefix:
             return []
+        ranges = key_prefix_ranges_casefold(prefix)
+        params = (_escape_like(prefix) + "%",)
+        if not ranges:
+            rows = self._read_all(
+                "SELECT key, value FROM state_meta WHERE key LIKE ? ESCAPE '\\'", params,
+            )
+            return [(row[0], row[1]) for row in rows]
+        bounds = " OR ".join("(key >= ? AND key < ?)" for _ in ranges)
         rows = self._read_all(
-            "SELECT key, value FROM state_meta WHERE key LIKE ? ESCAPE '\\'", (_escape_like(prefix) + "%",),
+            "SELECT rowid, key, value FROM state_meta WHERE key LIKE ? ESCAPE '\\' AND (" + bounds + ")",
+            (*params, *(bound for pair in ranges for bound in pair)),
         )
-        return [(row[0], row[1]) for row in rows]
+        # SQL ORDER BY rowid makes SQLite abandon the key index for a table scan.
+        rows.sort(key=lambda row: row[0])
+        return [(row[1], row[2]) for row in rows]
 
     def queue_token_counts(self, session_id: str, **kwargs) -> None:
         """Enqueue a token/cost delta for the background writer (same kwargs as
@@ -1679,8 +1781,12 @@ class StoreHolder:
     def flush_for_read(self) -> bool:
         """Read-side token barrier. On a thread running an asyncio loop it never waits: the writer can sit
         behind another connection's write lock, and a gateway handler reading a session there would freeze
-        every socket for up to the 5 s flush budget. That read sees totals stale by the queued deltas,
-        which the next read picks up; write barriers keep calling ``flush_token_counts`` and still wait."""
+        every socket for up to the 5 s flush budget. Nor in a worker answering a waiting client
+        (``client_waiting``): a ``session.resume`` makes about ten such reads, one after another. That
+        read sees totals stale by the queued deltas, which the next read picks up; write barriers keep
+        calling ``flush_token_counts`` and still wait."""
+        if client_waiting():
+            return self.flush_token_counts(timeout=0.0)
         try:
             asyncio.get_running_loop()
         except RuntimeError:

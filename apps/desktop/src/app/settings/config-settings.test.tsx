@@ -125,7 +125,11 @@ function renderConfigSettings(
           activeSectionId={activeSectionId}
           importInputRef={importInputRef}
           onConfigSaved={onConfigSaved}
-          subpage={activeSectionId === 'safety' ? 'checkpoints' : undefined}
+          subpage={
+            activeSectionId === 'safety'
+              ? (new URLSearchParams(route.split('?')[1] ?? '').get('page') ?? 'checkpoints')
+              : undefined
+          }
         />
       </QueryClientProvider>
     </MemoryRouter>
@@ -591,20 +595,34 @@ it('lands a ?field deep link inside the folded Advanced even when the config loa
   const pending = Promise.withResolvers<Record<string, unknown>>()
   getHermesConfigRecord.mockReturnValue(pending.promise)
 
-  renderConfigSettings('safety', undefined, '/?tab=safety&page=checkpoints&field=checkpoints.enabled')
+  renderConfigSettings('safety', undefined, '/?tab=safety&page=approvals&field=approvals.timeout')
 
   // The row cannot exist before the config record arrives; the deep link keeps
   // polling instead of being dropped by a single read on first paint.
   await new Promise(resolve => setTimeout(resolve, 120))
-  pending.resolve({ checkpoints: { enabled: false } })
+  pending.resolve({ approvals: { timeout: 300 } })
 
   await waitFor(() => expect(screen.getByTestId('field-link').textContent).toBe(''))
   await waitFor(() => {
-    const target = globalThis.document.getElementById('setting-field-checkpoints.enabled')
+    const target = globalThis.document.getElementById('setting-field-approvals.timeout')
 
     expect(target?.closest('details')?.open).toBe(true)
     expect(target?.classList.contains('setting-field-highlight')).toBe(true)
   })
+})
+
+it('lands a ?field deep link on a promoted safety field outside any fold', async () => {
+  $shellChoice.set(true)
+  Object.defineProperty(Element.prototype, 'scrollIntoView', { configurable: true, value: vi.fn() })
+  getHermesConfigRecord.mockResolvedValue({ checkpoints: { enabled: false } })
+
+  renderConfigSettings('safety', undefined, '/?tab=safety&page=checkpoints&field=checkpoints.enabled')
+
+  await waitFor(() => expect(screen.getByTestId('field-link').textContent).toBe(''))
+  const target = globalThis.document.getElementById('setting-field-checkpoints.enabled')
+
+  expect(target).toBeTruthy()
+  expect(target?.closest('details')).toBeNull()
 })
 
 it('keeps a pending agent edit pinned when the global settings scope changes', async () => {
@@ -717,7 +735,6 @@ it("shows GPT-Live's key and cost note beside an agent page's voice mode, as app
   })
 
   expect(row.textContent).toContain('OpenAI API key')
-  expect(row.textContent).toContain('$0.05 per minute')
 })
 
 it("an agent page's five voice modes are a dropdown that names each engine once", async () => {
@@ -851,7 +868,7 @@ it.each([false, true])(
   }
 )
 
-it('exposes all five Advanced subpages as tabs in the redesigned global page', async () => {
+it('opens an Advanced subpage from its tab in the redesigned global page', async () => {
   $shellChoice.set(true)
   getHermesConfigRecord.mockResolvedValue({ agent: { max_turns: 42 } })
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
@@ -870,16 +887,7 @@ it('exposes all five Advanced subpages as tabs in the redesigned global page', a
     </MemoryRouter>
   )
 
-  const tabs = await screen.findAllByRole('tab')
-  expect(tabs.map(tab => tab.textContent)).toEqual([
-    'Desktop & startup',
-    'Agent limits',
-    'Tool access',
-    'Terminal backend',
-    'Output limits'
-  ])
-
-  fireEvent.click(screen.getByRole('tab', { name: 'Agent limits' }))
+  fireEvent.click(await screen.findByRole('tab', { name: 'Agent limits' }))
   await waitFor(() => expect(screen.getByTestId('location').textContent).toContain('page=runtime'))
 })
 

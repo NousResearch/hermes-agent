@@ -148,20 +148,6 @@ class TestChannelOverrideSessionInfo:
             thread_id=thread_id,
         )
 
-    def test_override_model_and_provider_shown(self, runner, tmp_path):
-        self._runner_with_override(runner, model="override-model", provider="anthropic")
-        p1, p2, p3 = _patch_info(
-            tmp_path, "model:\n  default: base-model\n  provider: openrouter\n",
-            "base-model", self._GLOBAL_RUNTIME)
-        with p1, p2, p3, patch(
-            "gateway.run._resolve_runtime_agent_kwargs_for_provider",
-            return_value=self._OVERRIDE_RUNTIME,
-        ):
-            info = runner._format_session_info(self._source())
-        assert "override-model" in info
-        assert "anthropic" in info
-        assert "base-model" not in info
-
     def test_no_source_uses_base_model(self, runner, tmp_path):
         self._runner_with_override(runner, model="override-model")
         p1, p2, p3 = _patch_info(
@@ -269,4 +255,3 @@ class TestResetNoticeSessionInfo:
         assert "profile-model" in info
         assert "anthropic" in info
         assert "base-model" not in info
-

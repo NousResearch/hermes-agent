@@ -1,0 +1,25 @@
+name: morpheus
+title: Morpheus
+repo: https://github.com/Rayhanson-Git/hermes-morpheus
+sha: 1cff21d8b67683ee27c2343f928d5d6819d1f5b0
+description: "Once a day, while Hermes is idle, Morpheus re-reads your recent conversations and proposes the few lasting facts, each with the sentence you wrote and its date. Nothing reaches memory until you press Save, and a save can be undone. Adds a Hermes Desktop page, the hermes morpheus command and /morpheus in chat. Disclosure — on by default: once a day, while Hermes is idle, it reads up to seven days of this profile's conversations, archived chats included, and its two built-in memory files. It sends the conversation text, passed through Hermes's secret scrubber, and your known facts to the model already configured in Hermes, in one or more calls that use your model quota. It changes memory only after you press Save or Undo, through a one-time scheduled Hermes turn limited to the memory tool. In shared chats, other people's messages can be read as yours, and /morpheus status shows quotes from your other conversations to everyone in the chat where it is run. Proposals and quotes are kept in the plugin's own data folder and stay there after removal. No other network calls, no shell commands, no stored credentials and no telemetry."
+maintainer: Rayhanson-Git
+tier: community
+category: "general"
+requires_hermes: ">=1.0.8"
+docs_url: https://github.com/Rayhanson-Git/hermes-morpheus/blob/1cff21d8b67683ee27c2343f928d5d6819d1f5b0/README.md
+version: "0.1.2"
+image: "https://raw.githubusercontent.com/Rayhanson-Git/hermes-morpheus/1cff21d8b67683ee27c2343f928d5d6819d1f5b0/assets/social-preview.png"
+screenshots:
+  - "https://raw.githubusercontent.com/Rayhanson-Git/hermes-morpheus/1cff21d8b67683ee27c2343f928d5d6819d1f5b0/assets/page.png"
+readme: true
+platforms: []
+known_issues:
+  - "Run end to end on macOS only; the unit tests also pass on Linux and Windows."
+  - "The model prompt is in English, and it has only been run on English conversations."
+  - "Each save or undo leaves a finished one-time job in hermes cron list."
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

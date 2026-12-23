@@ -152,7 +152,8 @@ _SCHEMA_OVERRIDES: dict[str, dict[str, Any]] = {
         *AUTH_MODES),
     "voice.gpt_live.model": {
         "type": "string",
-        "description": "OpenAI GPT-Live voice model",
+        "description": ("OpenAI GPT-Live voice model (unset: gpt-live-1.2 on Nous credits, gpt-live-1.1 on an "
+                        "OpenAI key; a ChatGPT sign-in always runs gpt-live-1.1-codex)"),
     },
     "voice.gpt_live.voice": {
         "type": "string",

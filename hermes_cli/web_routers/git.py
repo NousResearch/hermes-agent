@@ -8,7 +8,6 @@ wrappers (git/gh can block).
 
 import asyncio
 import os
-import shutil
 import time
 import weakref
 from functools import partial
@@ -19,7 +18,6 @@ from fastapi import APIRouter, HTTPException, Request
 
 from hermes_cli import github_pr_preview as _github_pr_preview
 from hermes_cli import web_git as _web_git
-from hermes_cli._subprocess_compat import bounded_probe_run
 from hermes_cli.config_backend import ConfigBackendUnavailable
 from hermes_cli.web_deps import late
 from hermes_cli.web_routers._common import config_scoped_to_thread
@@ -65,60 +63,6 @@ def _git_path(path: str) -> str:
 @router.get("/api/git/status")
 async def git_status_route(path: str):
     return await _git_op(_web_git.repo_status, _git_path(path))
-
-
-# Cached `gh auth status` for the desktop composer's GitHub suggestion pill. The gh-CLI
-# skills are the GitHub integration (a hosted MCP needs a per-host OAuth app), so the pill
-# offers `/github-auth`, only to users who aren't already authenticated.
-_GH_AUTH_TTL_S = 300.0
-_gh_auth_cache: Optional[tuple] = None  # (monotonic_ts, payload)
-_gh_auth_probe_task: Optional[asyncio.Task] = None
-_gh_auth_probe_started = 0.0  # monotonic start of _gh_auth_probe_task
-
-
-def _probe_gh_auth() -> dict:
-    gh = shutil.which("gh")
-    if not gh:
-        return {"available": False, "authenticated": False}
-    try:
-        # Exits 0 when at least one host is logged in; DEVNULL stdin guards against any prompt.
-        proc = bounded_probe_run([gh, "auth", "status"], timeout=10)
-        return {"available": True, "authenticated": bool(proc and proc.returncode == 0)}
-    except Exception:
-        return {"available": True, "authenticated": False}
-
-
-def _clear_gh_auth_probe_task(completed_task: asyncio.Task) -> None:
-    """Release a completed shared probe even if all requesters disconnected."""
-    global _gh_auth_probe_task
-    if _gh_auth_probe_task is completed_task:
-        _gh_auth_probe_task = None
-
-
-@router.get("/api/git/gh-auth")
-async def gh_auth_status_route(refresh: bool = False):
-    """``{"available", "authenticated"}`` for the `gh` CLI; cached 5 min
-    (``refresh=true`` bypasses so the pill withdraws right after a login)."""
-    global _gh_auth_cache, _gh_auth_probe_task, _gh_auth_probe_started
-    asked = time.monotonic()
-    if not refresh and _gh_auth_cache and asked - _gh_auth_cache[0] < _GH_AUTH_TTL_S:
-        return _gh_auth_cache[1]
-    while True:
-        if _gh_auth_probe_task is None or _gh_auth_probe_task.done():
-            _gh_auth_probe_task = asyncio.create_task(asyncio.to_thread(_probe_gh_auth))
-            _gh_auth_probe_started = time.monotonic()
-            _gh_auth_probe_task.add_done_callback(_clear_gh_auth_probe_task)
-        probe_task, started = _gh_auth_probe_task, _gh_auth_probe_started
-        # Shield the shared probe: disconnecting one requester must not cancel the
-        # probe that other refreshes/cache misses are awaiting.
-        payload = await asyncio.shield(probe_task)
-        # A refresh must not accept a probe that started before it was asked for (it may predate
-        # `gh auth login`, and its answer would then be cached for the full TTL): wait that one out,
-        # then start or join the next. Still only one `gh` runs at a time.
-        if not refresh or started >= asked:
-            break
-    _gh_auth_cache = (time.monotonic(), payload)
-    return payload
 
 
 # PR previews share the default executor with every other dashboard route, and a visible message

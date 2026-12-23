@@ -444,14 +444,19 @@ def _write_to_spillover(content: str, filename: str, subdir: str = SPILLOVER_SUB
                     os.utime(path, None)
                     _prune_spillover_once()
                     return str(path)
-                if path.name != filename:
-                    raise
-                path = path.with_name(f"{path.stem}_{hashlib.sha256(data).hexdigest()[:16]}{path.suffix}")
+                if path.name == filename:
+                    path = path.with_name(f"{path.stem}_{hashlib.sha256(data).hexdigest()[:16]}{path.suffix}")
+                else:
+                    # An identical retry may reach the fallback while it is still being
+                    # written. Save a separate copy rather than waiting or losing the link.
+                    path = path.with_name(f"{path.stem}_{uuid4().hex}{path.suffix}")
+                    stream = open(path, "xb")
+                    break
             else:
-                with stream as fh:
-                    created = True
-                    fh.write(data)
                 break
+        with stream as fh:
+            created = True
+            fh.write(data)
         persisted_size = os.stat(path).st_size
         # Size first (cheap), then the bytes: the content is already in memory.
         exact = persisted_size == len(data) and path.read_bytes() == data

@@ -69,10 +69,16 @@ import {
 import { terminalCompletionState } from './completion-terminal-state'
 import { useGatewayEventHandler } from './gateway-event'
 import { handleServerRequest as dispatchServerRequest } from './gateway-event/server-requests'
-import { bindReceiptUserRows } from './receipt-user-rows'
+import { bindReceiptUserRows, missingReceiptUserRowIds } from './receipt-user-rows'
 import { currentResponseParts, mergeCurrentResponseText } from './response-parts'
 import { admitSegmentDelta, admitSegmentSeal, type SegmentCursor, type SegmentStamp } from './segment-identity'
-import { completionErrorText, delegateTaskPayloads, isContentPolicyRefusal, streamFlushFloor } from './utils'
+import {
+  completionErrorText,
+  delegateTaskPayloads,
+  isContentPolicyRefusal,
+  shouldHydrateCompletedTurn,
+  streamFlushFloor
+} from './utils'
 
 interface MessageStreamOptions {
   activeGatewayProfile?: string
@@ -1268,28 +1274,21 @@ export function useMessageStream({
           : nextMessages.findLast((m, index) => index > lastUserIndex && m.role === 'assistant' && !m.hidden)
 
         const localVisibleText = sameTurnAssistant ? chatMessageText(sameTurnAssistant).trim() : ''
-        // Having streamed the reply normally means this window owns the whole
-        // turn and re-reading stored history would be wasted work. That only
-        // holds for a turn it STARTED: an adopted one (resumed onto a session
-        // already running elsewhere) arrives reply-first, with no prompt row,
-        // so it has to hydrate or the user's own message never shows up.
-        // Adopted turns still hydrate so a resume-onto-running session can
-        // pick up the user's prompt row — unless this window already has
-        // visible assistant text and the terminal frame is empty. In that
-        // case hydrate would replace the live bubble with a stored empty
-        // row (#95514; adoptedRunningTurn must not short-circuit).
-        shouldHydrate =
-          !completionError &&
-          !hasInlineError &&
-          // A visible user message with no reply after the terminal frame
-          // means this window never rendered the turn's output. When the
-          // frame also carries no text, the reply only exists in stored
-          // history — hydrate to catch up instead of leaving the transcript
-          // blank until restart (#88036). A non-empty frame still settles
-          // locally, so the user-tail guard keeps applying there.
-          (!unresolvedUserTail || !finalText) &&
-          !(localVisibleText && !finalText) &&
-          (state.adoptedRunningTurn || !state.sawAssistantPayload)
+        // A turn admitted by another surface (a local agent DM into the open canonical Bot Chat,
+        // a peer turn) streams into this window with no prompt bubble of its own; the completion
+        // receipt still names its rendered user row(s). Re-read history so the existing view
+        // settles with the same attributed exchanges a fresh tab loads from the transcript.
+        const missingReceiptUserRow = missingReceiptUserRowIds(nextMessages, persistedTurn).length > 0
+        shouldHydrate = shouldHydrateCompletedTurn({
+          adoptedRunningTurn: state.adoptedRunningTurn,
+          completionError,
+          finalText,
+          hasInlineError,
+          localVisibleText,
+          missingReceiptUserRow,
+          sawAssistantPayload: state.sawAssistantPayload,
+          unresolvedUserTail
+        })
 
         return {
           ...state,

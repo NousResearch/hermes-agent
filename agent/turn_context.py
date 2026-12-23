@@ -903,6 +903,8 @@ def _stage_turn_user_message(
     # recovery dedups via ``has_platform_message_id`` against this row.
     if persist_user_platform_id is not None:
         user_msg["platform_message_id"] = persist_user_platform_id
+    from agent.interrupt_control import name_leftover_row
+    name_leftover_row(agent, expected_persist_content, user_msg)
     from agent.voice_turn_route import take_voice_aside
     if mode := take_voice_aside(agent, expected_persist_content):
         _mark_spoken_aside_turn(agent, user_msg, expected_persist_content, mode)

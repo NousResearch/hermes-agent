@@ -6,7 +6,8 @@ import itertools
 import json
 import time
 from pathlib import Path
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -17,19 +18,23 @@ from agent.payload_digest import (
     DEFAULT_DIGEST_MAX_DEPTH,
     DEFAULT_DIGEST_MAX_TURNS,
     DEFAULT_DIGEST_THRESHOLD_CHARS,
+    MAX_READ_FILE_LINE_CHARS,
     DigestPolicy,
     PayloadClassification,
     build_digest_brief,
     classify_payload,
     effective_threshold_chars,
+    extract_agent_context_usage,
     extract_structure_outline,
     format_large_payload_guidance,
     load_digest_policy,
     plan_digest_chunks,
 )
 from tools.results import (
+    BudgetConfig,
     PERSISTED_OUTPUT_CLOSING_TAG,
     PERSISTED_OUTPUT_TAG,
+    enforce_turn_budget,
     extract_persisted_path,
     maybe_persist_tool_result,
 )
@@ -54,7 +59,7 @@ class TestDigestPolicy:
     def test_reads_custom_config(self):
         cfg = {
             "payload_digest": {
-                "mode": "auto",
+                "mode": "suggest",
                 "threshold_chars": 150_000,
                 "chunk_chars": 60_000,
                 "max_chunks": 8,
@@ -64,12 +69,20 @@ class TestDigestPolicy:
         }
         with patch("hermes_cli.config.load_config_readonly", return_value=cfg):
             pol = load_digest_policy()
-        assert pol.mode == "auto"
+        assert pol.mode == "suggest"
         assert pol.threshold_chars == 150_000
         assert pol.chunk_chars == 60_000
         assert pol.max_chunks == 8
         assert pol.max_turns == 4
         assert pol.max_depth == 1
+
+    def test_legacy_auto_mode_normalizes_to_suggest(self):
+        with patch(
+            "hermes_cli.config.load_config_readonly",
+            return_value={"payload_digest": {"mode": "auto"}},
+        ):
+            pol = load_digest_policy()
+        assert pol.mode == "suggest"
 
     def test_fail_open_on_invalid_or_raising_config(self):
         bad_cfg = {
@@ -163,7 +176,7 @@ class TestClassifyPayload:
         )
 
     def test_non_recursion_inside_delegated_child_context(self):
-        pol = DigestPolicy(mode="auto")
+        pol = DigestPolicy(mode="suggest")
         with delegated_child_context("child-sess-1"):
             assert (
                 classify_payload(500_000, context_length=200_000, policy=pol)
@@ -171,7 +184,7 @@ class TestClassifyPayload:
             )
 
     def test_non_recursion_inside_delegated_child_subprocess_env(self, monkeypatch):
-        pol = DigestPolicy(mode="auto")
+        pol = DigestPolicy(mode="suggest")
         monkeypatch.setenv(DELEGATED_CHILD_ENV_MARKER, "1")
         assert (
             classify_payload(500_000, context_length=200_000, policy=pol)
@@ -505,3 +518,126 @@ class TestResultsPersistenceIntegration:
 
         assert PERSISTED_OUTPUT_TAG in result
         assert "Large payload navigation" not in result
+
+    def test_minified_single_line_json_does_not_emit_fake_read_file_chunk(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+        # Build a ~224K minified single-line JSON payload.
+        minified = json.dumps(
+            {"status": "ok", "records": [{"id": i, "payload": "x" * 180} for i in range(1_100)]},
+            separators=(",", ":"),
+        )
+        assert "\n" not in minified
+        assert len(minified) > 220_000
+
+        with patch("hermes_cli.config.load_config_readonly", return_value={}):
+            result = maybe_persist_tool_result(minified, "web_extract", "tc_minified_json")
+
+        saved_path = extract_persisted_path(result)
+        assert saved_path is not None
+        assert "Outline (json object," in result
+        assert "Large payload navigation" in result
+        assert f"{MAX_READ_FILE_LINE_CHARS:,}-char line clamp" in result
+        assert "execute_code" in result
+        assert "json.load(open(" in result
+        assert "1/1 chunks" not in result
+        assert "1 chunk(s)" not in result
+        assert "offset=1, limit=1" not in result
+
+    def test_build_digest_brief_warns_on_long_lines(self, tmp_path):
+        spill = str(tmp_path / "minified.json")
+        minified = json.dumps({"items": ["a" * 5_000, "b" * 5_000]}, separators=(",", ":"))
+        chunks = plan_digest_chunks(minified, chunk_chars=80_000, max_chunks=12)
+        assert len(chunks) == 1
+        assert chunks[0].max_line_chars == len(minified) > MAX_READ_FILE_LINE_CHARS
+
+        brief = build_digest_brief(spill, goal="Summarize items", chunks=chunks)
+        assert brief["long_lines_detected"] is True
+        assert brief["max_line_chars"] == len(minified)
+        assert brief["coverage"]["mode"] == "char_slice"
+        ctx = brief["context"]
+        assert "Long-line warning" in ctx
+        assert "execute_code" in ctx
+        assert "1/1 chunks" not in ctx
+        assert "offset=1, limit=1" not in ctx
+
+    def test_context_length_wiring_scales_small_vs_large_window(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+        payload_120k = "# Report\n" + ("event detail line\n" * 6_700)
+        assert 115_000 < len(payload_120k) < 130_000
+
+        with patch("hermes_cli.config.load_config_readonly", return_value={}):
+            small_window = maybe_persist_tool_result(
+                payload_120k, "web_extract", "tc_small_32k", context_length=32_000,
+            )
+            large_window = maybe_persist_tool_result(
+                payload_120k, "web_extract", "tc_large_200k", context_length=200_000,
+            )
+
+        assert PERSISTED_OUTPUT_TAG in small_window
+        assert "Large payload navigation" in small_window
+        assert "Outline (markdown," in small_window
+
+        assert PERSISTED_OUTPUT_TAG in large_window
+        assert "Large payload navigation" not in large_window
+        assert "Outline (" not in large_window
+
+    def test_used_tokens_tight_headroom_wired_through_persistence(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+        payload_110k = "# Tight\n" + ("log line item\n" * 8_000)
+        assert 105_000 < len(payload_110k) < 120_000
+
+        with patch("hermes_cli.config.load_config_readonly", return_value={}):
+            tight = maybe_persist_tool_result(
+                payload_110k, "web_extract", "tc_tight_128k",
+                context_length=128_000, used_tokens=115_000,
+            )
+            plenty = maybe_persist_tool_result(
+                payload_110k, "web_extract", "tc_plenty_128k",
+                context_length=128_000, used_tokens=10_000,
+            )
+
+        assert "Large payload navigation" in tight
+        assert "Large payload navigation" not in plenty
+
+    def test_enforce_turn_budget_forwards_context_length(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+        payload_120k = "# Batch\n" + ("batch row text\n" * 8_000)
+        assert 115_000 < len(payload_120k) < 130_000
+
+        msgs = [{"role": "tool", "name": "web_extract", "tool_call_id": "tc_budget_32k", "content": payload_120k}]
+        with patch("hermes_cli.config.load_config_readonly", return_value={}):
+            enforce_turn_budget(msgs, config=BudgetConfig(turn_budget=50_000), context_length=32_000)
+
+        assert PERSISTED_OUTPUT_TAG in msgs[0]["content"]
+        assert "Large payload navigation" in msgs[0]["content"]
+
+    def test_tool_executor_spill_forwards_agent_context_window(self, tmp_path, monkeypatch):
+        from agent.tool_executor import _ToolCallRef, _spill_tool_result
+
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+        payload_120k = "# Exec\n" + ("executor output line\n" * 5_800)
+        assert 115_000 < len(payload_120k) < 130_000
+
+        ref = _ToolCallRef(name="web_extract", args={}, call_id="tc_exec_32k", task_id="task-1", trace=None)
+        agent_32k = SimpleNamespace(
+            context_compressor=SimpleNamespace(context_length=32_000, last_prompt_tokens=4_000),
+        )
+        agent_200k = SimpleNamespace(
+            context_compressor=SimpleNamespace(context_length=200_000, last_prompt_tokens=4_000),
+        )
+        with patch("hermes_cli.config.load_config_readonly", return_value={}):
+            res_32k = _spill_tool_result(ref, payload_120k, BudgetConfig(), agent_32k)
+            res_200k = _spill_tool_result(ref, payload_120k, BudgetConfig(), agent_200k)
+
+        assert "Large payload navigation" in res_32k
+        assert "Large payload navigation" not in res_200k
+
+    def test_extract_agent_context_usage_handles_sentinels_and_mocks(self):
+        assert extract_agent_context_usage(None) == (None, None)
+        assert extract_agent_context_usage(MagicMock()) == (None, None)
+        assert extract_agent_context_usage(
+            SimpleNamespace(context_compressor=SimpleNamespace(context_length=32_000, last_prompt_tokens=-1))
+        ) == (32_000, None)
+        assert extract_agent_context_usage(
+            SimpleNamespace(context_compressor=SimpleNamespace(context_length=128_000, last_prompt_tokens=50_000))
+        ) == (128_000, 50_000)

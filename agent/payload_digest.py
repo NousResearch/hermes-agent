@@ -25,13 +25,14 @@ except ImportError:
     from agent.delegation_context import is_delegated_child_context as _is_delegated_child
 from agent.model_metadata import CHARS_PER_TOKEN
 
-DigestMode = Literal["off", "suggest", "auto"]
+DigestMode = Literal["off", "suggest"]
 
 DEFAULT_DIGEST_THRESHOLD_CHARS: int = 200_000
 DEFAULT_DIGEST_CHUNK_CHARS: int = 80_000
 DEFAULT_DIGEST_MAX_CHUNKS: int = 12
 DEFAULT_DIGEST_MAX_TURNS: int = 6
 DEFAULT_DIGEST_MAX_DEPTH: int = 1
+MAX_READ_FILE_LINE_CHARS: int = 2_000  # matches tools.results.DEFAULT_MAX_LINE_LENGTH
 
 _WINDOW_DIGEST_FRACTION: float = 0.40
 _WINDOW_INLINE_FRACTION: float = 0.15
@@ -84,7 +85,13 @@ class PayloadClassification(StrEnum):
 
 @dataclass(frozen=True)
 class DigestPolicy:
-    """Configuration for massive-payload digestion guidance."""
+    """Configuration for massive-payload digestion guidance.
+
+    ``mode`` is ``"off"`` (disable digestion guidance) or ``"suggest"`` (default; emit
+    structure outline plus paged-read / isolated-subagent guidance). Legacy ``"auto"``
+    config values normalize to ``"suggest"`` so no background subagent tokens are spent
+    implicitly.
+    """
 
     mode: DigestMode = "suggest"
     threshold_chars: int = DEFAULT_DIGEST_THRESHOLD_CHARS
@@ -104,6 +111,7 @@ class DigestChunk:
     char_count: int
     covered_chunks: int
     total_chunks: int
+    max_line_chars: int = 0
 
 
 def _positive_int(raw: Any, default: int) -> int:
@@ -131,7 +139,11 @@ def _non_negative_int(raw: Any, default: int) -> int:
 
 
 def load_digest_policy() -> DigestPolicy:
-    """Read optional ``payload_digest:`` config via ``load_config_readonly``; fail-open."""
+    """Read optional ``payload_digest:`` config via ``load_config_readonly``; fail-open.
+
+    ``mode`` accepts ``"off"`` (or YAML boolean ``false``) and ``"suggest"`` (default).
+    Legacy ``"auto"`` values normalize to ``"suggest"``.
+    """
     try:
         from hermes_cli.config import load_config_readonly
 
@@ -147,9 +159,7 @@ def load_digest_policy() -> DigestPolicy:
         mode: DigestMode = "off"
     else:
         raw_mode = str(raw_val).strip().lower()
-        mode = (
-            "off" if raw_mode == "off" else "auto" if raw_mode == "auto" else "suggest"
-        )
+        mode = "off" if raw_mode == "off" else "suggest"
     return DigestPolicy(
         mode=mode,
         threshold_chars=_positive_int(block.get("threshold_chars"), DEFAULT_DIGEST_THRESHOLD_CHARS),
@@ -158,6 +168,20 @@ def load_digest_policy() -> DigestPolicy:
         max_turns=_positive_int(block.get("max_turns"), DEFAULT_DIGEST_MAX_TURNS),
         max_depth=_non_negative_int(block.get("max_depth"), DEFAULT_DIGEST_MAX_DEPTH),
     )
+
+
+def extract_agent_context_usage(agent: Any) -> tuple[int | None, int | None]:
+    """Read ``(context_length, used_tokens)`` from an agent's context compressor; fail-open."""
+    if agent is None:
+        return None, None
+    cc = getattr(agent, "context_compressor", None)
+    if cc is None:
+        return None, None
+    raw_ctx = getattr(cc, "context_length", None)
+    ctx = raw_ctx if isinstance(raw_ctx, int) and not isinstance(raw_ctx, bool) and raw_ctx > 0 else None
+    raw_used = getattr(cc, "last_prompt_tokens", None)
+    used = raw_used if isinstance(raw_used, int) and not isinstance(raw_used, bool) and raw_used > 0 else None
+    return ctx, used
 
 
 def effective_threshold_chars(
@@ -539,6 +563,17 @@ def _read_text_or_path(text_or_path: str | Path) -> str:
     return text_or_path
 
 
+def _max_line_chars(text: str) -> int:
+    """Return the longest line length (excluding trailing CR/LF) in ``text``."""
+    if not text:
+        return 0
+    return max((len(ln) for ln in _split_lf_lines(text)), default=0)
+
+
+def _visible_line_len(line: str) -> int:
+    return len(line[:-1].removesuffix("\r")) if line.endswith("\n") else len(line.removesuffix("\r"))
+
+
 def plan_digest_chunks(
     text_or_path: str | Path,
     *,
@@ -553,21 +588,25 @@ def plan_digest_chunks(
         return []
 
     lines = _split_lf_lines_keepends(text)
-    raw_ranges: list[tuple[int, int, int]] = []
+    raw_ranges: list[tuple[int, int, int, int]] = []
     start_line = 1
     current_chars = 0
+    current_max_line = 0
 
     for lineno, line in enumerate(lines, start=1):
         line_len = len(line)
+        vis_len = _visible_line_len(line)
         if current_chars > 0 and current_chars + line_len > chunk_chars:
-            raw_ranges.append((start_line, lineno - 1, current_chars))
+            raw_ranges.append((start_line, lineno - 1, current_chars, current_max_line))
             start_line = lineno
             current_chars = line_len
+            current_max_line = vis_len
         else:
             current_chars += line_len
+            current_max_line = max(current_max_line, vis_len)
 
     if current_chars > 0:
-        raw_ranges.append((start_line, len(lines), current_chars))
+        raw_ranges.append((start_line, len(lines), current_chars, current_max_line))
 
     total_chunks = len(raw_ranges)
     covered_chunks = min(total_chunks, max_chunks)
@@ -579,8 +618,9 @@ def plan_digest_chunks(
             char_count=chars,
             covered_chunks=covered_chunks,
             total_chunks=total_chunks,
+            max_line_chars=max_ln,
         )
-        for idx, (start, end, chars) in enumerate(raw_ranges[:max_chunks], start=1)
+        for idx, (start, end, chars, max_ln) in enumerate(raw_ranges[:max_chunks], start=1)
     ]
 
 
@@ -595,6 +635,39 @@ def build_digest_brief(
     pol = policy or load_digest_policy()
     covered = chunks[0].covered_chunks if chunks else 0
     total = chunks[0].total_chunks if chunks else 0
+    max_line = max((c.max_line_chars for c in chunks), default=0)
+    task_goal = f"Digest massive payload at {spill_path}: {goal}"
+
+    if max_line > MAX_READ_FILE_LINE_CHARS:
+        total_chars = sum(c.char_count for c in chunks)
+        context = (
+            f"Target file (READ-ONLY confinement): {spill_path}\n"
+            "Constraints:\n"
+            f"- Long-line warning: this file contains lines up to {max_line:,} chars, exceeding "
+            f"read_file's {MAX_READ_FILE_LINE_CHARS:,}-char line clamp. Do NOT use read_file line "
+            "paging (it truncates long lines and yields incomplete coverage).\n"
+            f"- Read-only confinement: ONLY inspect {spill_path} using execute_code to parse or "
+            f"char/byte-slice the file (e.g. `json.load(open({spill_path!r}, encoding='utf-8-sig'))` for JSON or "
+            "`f.seek(offset); f.read(n)` for char slices). Do NOT modify files or spawn subagents "
+            "(max_depth=1).\n"
+            f"- Budget & stop conditions: at most {pol.max_turns} turns; stop as soon as the goal is "
+            "answered or the target file is covered. Never recursively delegate.\n"
+            "- Verifiable locators: cite EVERY finding with an exact char/byte range formatted as "
+            f"`{spill_path}:<start>-<end>` (or key/record path).\n"
+            f"- Coverage reporting: end your response with `Coverage: <read_chars>/{total_chars:,} chars` "
+            "(or record count parsed) and list any unread byte/char ranges."
+        )
+        return {
+            "goal": task_goal,
+            "context": context,
+            "spill_path": spill_path,
+            "read_only": True,
+            "max_turns": pol.max_turns,
+            "max_depth": pol.max_depth,
+            "long_lines_detected": True,
+            "max_line_chars": max_line,
+            "coverage": {"covered_chunks": 0, "total_chunks": 0, "mode": "char_slice"},
+        }
 
     chunk_lines = [
         f"  - Chunk {c.index}/{total}: read_file(path={spill_path!r}, "
@@ -610,7 +683,6 @@ def build_digest_brief(
         else ""
     )
 
-    task_goal = f"Digest massive payload at {spill_path}: {goal}"
     context = (
         f"Target file (READ-ONLY confinement): {spill_path}\n"
         "Constraints:\n"
@@ -657,14 +729,30 @@ def format_large_payload_guidance(
         return ""
 
     outline = extract_structure_outline(text, path=spill_path)
+    max_line = _max_line_chars(text)
+    parts: list[str] = []
+    if outline:
+        parts.append(outline)
+
+    if max_line > MAX_READ_FILE_LINE_CHARS:
+        parts.append(
+            f"Large payload navigation ({len(text):,} chars, max line {max_line:,} chars, mode={pol.mode}):\n"
+            f"- Long-line warning: this file contains lines exceeding read_file's "
+            f"{MAX_READ_FILE_LINE_CHARS:,}-char line clamp; do NOT rely on read_file line paging "
+            "(it truncates long lines).\n"
+            f"- Targeted inspection: use execute_code to parse or char-slice {spill_path!r} "
+            f"(e.g. `json.load(open({spill_path!r}, encoding='utf-8-sig'))` for JSON, or `f.seek(offset); f.read(n)`).\n"
+            f"- Holistic digestion: delegate_task to one read-only subagent confined to {spill_path} "
+            f"(max_turns={pol.max_turns}, no nested delegation) using execute_code to parse or "
+            f"char-slice the file, citing `{spill_path}:<start>-<end>` byte/char offsets and reporting "
+            "bytes/chars covered."
+        )
+        return "\n\n".join(parts)
+
     chunks = plan_digest_chunks(text, chunk_chars=pol.chunk_chars, max_chunks=pol.max_chunks)
     covered = chunks[0].covered_chunks if chunks else 0
     total = chunks[0].total_chunks if chunks else 0
     first_limit = (chunks[0].end_line - chunks[0].start_line + 1) if chunks else 200
-
-    parts: list[str] = []
-    if outline:
-        parts.append(outline)
 
     parts.append(
         f"Large payload navigation ({len(text):,} chars, {total} chunk(s), mode={pol.mode}):\n"

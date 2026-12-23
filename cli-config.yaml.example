@@ -878,6 +878,19 @@ compression:
 #
 # tool_budget:
 #   mcp_result_size_chars: 50000   # per-result spillover threshold for mcp_* tools
+#
+# Massive-payload digestion guidance (optional):
+# When a spilled tool result crosses threshold_chars (automatically scaled down
+# for smaller context windows), Hermes appends a compact structure outline plus
+# paged-read / execute_code / read-only subagent digestion guidance.
+#
+# payload_digest:
+#   mode: "suggest"          # "suggest" (default; "auto" aliases "suggest") or "off"
+#   threshold_chars: 200000  # ceiling before digestion guidance (scales down on small windows)
+#   chunk_chars: 80000       # target line-aligned chunk size for read_file paging
+#   max_chunks: 12           # max planned chunks per digest brief
+#   max_turns: 6             # max turns suggested for a read-only digest subagent
+#   max_depth: 1             # max delegation depth (0 disables; subagents never recurse)
 
 # =============================================================================
 # Anthropic prompt caching TTL

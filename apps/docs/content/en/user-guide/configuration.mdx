@@ -1151,6 +1151,18 @@ The MCP threshold is always capped at the (possibly context-scaled) generic per-
 
 Hermes also flags **provider-side elision**: when an MCP or web tool result embeds its own truncation markers (`...N more items`, `"has_more": true`, "saved to sandbox" notes), a one-line notice is appended to the result warning that the visible data is incomplete and should be paged/fetched before treating any enumeration as complete.
 
+For **massive spilled payloads** (200,000+ chars by default, scaled down automatically for smaller context windows or tight remaining headroom), Hermes appends a compact structure outline (Markdown headings, JSON keys/shapes, code symbols, or log error/timestamp summaries) together with navigation guidance — `read_file` line chunks for normal multi-line files, or `execute_code` parsing/char-slicing when lines exceed `read_file`'s 2,000-character line clamp — plus a read-only `delegate_task` digestion option. Configure or disable this via:
+
+```yaml
+payload_digest:
+  mode: "suggest"          # "suggest" (default; "auto" aliases "suggest") or "off"
+  threshold_chars: 200000  # ceiling before digestion guidance (scales down on small windows)
+  chunk_chars: 80000       # target line-aligned chunk size
+  max_chunks: 12           # max planned chunks per digest brief
+  max_turns: 6             # max turns suggested for a read-only digest subagent
+  max_depth: 1             # 0 disables; delegated subagents never recursively digest
+```
+
 ## Global Toolset Disable
 
 To suppress specific toolsets across the CLI and every gateway platform in one

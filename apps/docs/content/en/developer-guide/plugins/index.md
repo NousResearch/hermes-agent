@@ -1557,7 +1557,7 @@ skill_view("my-workflow")              # → built-in version (unchanged)
 
 **Key properties:**
 - Plugin skills are **read-only** — they don't enter `~/.hermes/skills/` and can't be edited via `skill_manage`.
-- Plugin skills are **not** listed in the system prompt's `<available_skills>` index — they're opt-in explicit loads.
+- Plugin skills are listed by `skills_list` and in the system prompt's `<available_skills>` index while the plugin is enabled. The `platforms`, `environments` and `requires_apps` fields in a `SKILL.md` hide it there when they don't match. A skill hidden by `environments` or `requires_apps` still loads with an explicit `skill_view`. The [conditions under `metadata.hermes`](../creating-skills.md#conditional-skill-activation), such as `requires_tools`, hide a skill from the system prompt only. Hermes reads these fields, and the `description` if you don't pass one, when the plugin loads.
 - Bare skill names are unaffected — the namespace prevents collisions with built-in skills.
 - When the agent loads a plugin skill, a bundle context banner is prepended listing sibling skills from the same plugin.
 

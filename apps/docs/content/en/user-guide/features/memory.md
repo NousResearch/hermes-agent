@@ -541,7 +541,8 @@ auxiliary:
 | `never` | Old behavior everywhere: spawn immediately at turn end, even on the managed local GPU. |
 
 Queued reviews coalesce per session (a newer turn's snapshot replaces the
-older one — the review replays the whole conversation, so nothing is lost),
+older one — the review replays the whole conversation, so nothing is lost —
+and a queued memory review and skill review become one review of both),
 a review preempted by a new prompt is re-queued instead of discarded, and a
 review that has waited longer than `defer_max_age_s` runs even if the machine
 never goes idle. Explicit `/refine` always runs immediately. The queue is

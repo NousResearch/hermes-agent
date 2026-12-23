@@ -27,7 +27,7 @@ from agent.compression_marker import _COMPRESSION_MARKER_ARTIFACT_RE, _COMPRESSI
 from agent.message_metadata import stamp_message_timestamp
 from agent.redact_secret_sources import redact_secret_source_values
 from tools.builtin.files.v4a import PatchShape, patch_shape
-from tools.context import acting_for_tid
+from tools.context import acting_for_tid, bound_call_abandoned
 from tools.mcp.schema import MCP_TOOL_NAME_PREFIX
 from tools.results import (
     FILE_MUTATING_TOOL_NAMES as _FILE_MUTATING_TOOLS,
@@ -176,7 +176,8 @@ def _worker_abandoned() -> bool:
 def _bound_post_claim(claim: _TerminalPostClaim):
     token = _worker_post_claim.set(claim)
     try:
-        yield
+        with bound_call_abandoned(claim.abandoned):  # outlives _release_post_claim: the handler reads it
+            yield
     finally:
         _worker_post_claim.reset(token)
 

@@ -4497,7 +4497,7 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
             flipped = False
             try:
                 from approval.clarify_gateway import mark_awaiting_text
-                flipped = mark_awaiting_text(clarify_id)
+                flipped = mark_awaiting_text(clarify_id, literal=True)
             except Exception as exc:
                 logger.warning("[%s] mark_awaiting_text failed: %s", self.name, exc)
             if not flipped:

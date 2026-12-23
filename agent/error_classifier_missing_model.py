@@ -26,6 +26,13 @@ _MODEL_NOT_FOUND_PATTERNS = (
 # request-shape error. A regex entry in a rule's pattern list is honoured by ``_first_match``.
 _QUOTED_MODEL_NOT_FOUND = re.compile(r"\bmodel\s+['\"`][^'\"`]+['\"`]\s+(?:was\s+)?not\s+found")
 _MODEL_NOT_FOUND_MATCHERS = _MODEL_NOT_FOUND_PATTERNS + (_QUOTED_MODEL_NOT_FOUND,)
+# A 404 also answers a wrong path or a stale object id, so there "does not exist" counts only
+# when it is a model that doesn't.
+_404_MODEL_NOT_FOUND_MATCHERS = tuple(m for m in _MODEL_NOT_FOUND_MATCHERS if m != "does not exist") + (
+    re.compile(r"\bmodel\b.{0,120}?\bdoes not exist"),
+    re.compile(r"\bmodels/\S+ is not found"),  # Gemini: "models/<id> is not found for API version …"
+    "not found the model",  # Moonshot: "Not found the model <id> or Permission denied"
+)
 
 
 def names_missing_model(text: str) -> bool:

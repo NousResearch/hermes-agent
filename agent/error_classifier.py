@@ -16,7 +16,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, Iterator, Optional, Sequence
 
-from agent.error_classifier_missing_model import _MODEL_NOT_FOUND_MATCHERS
+from agent.error_classifier_missing_model import _404_MODEL_NOT_FOUND_MATCHERS, _MODEL_NOT_FOUND_MATCHERS
 from agent.provider_error_resets import body_reset
 from agent.retry_utils import (
     _from_cause_chain, _status_of, parse_retry_after_seconds, provider_error_source, reset_delay_from_message, reset_envelope,
@@ -611,6 +611,7 @@ _V_RATE_LIMIT = _v(_R.rate_limit, **_ROTATE_FALLBACK)
 _V_AUTH_ROTATE = _v(_R.auth, retryable=False, **_ROTATE_FALLBACK)
 _V_AUTH_FALLBACK = _v(_R.auth, **_ABORT_FALLBACK)
 _V_MODEL_NOT_FOUND = _v(_R.model_not_found, **_ABORT_FALLBACK)
+_V_UNCONFIRMED_404 = _v(_R.unknown, retryable=False, should_fallback=False)
 _V_UPSTREAM_BLOCKED = _v(_R.upstream_blocked, **_ABORT_FALLBACK)
 # Region-restricted like upstream_blocked: no retry helps, another provider (or a supported egress) can.
 _V_REGION_BLOCKED = _v(_R.region_blocked, **_ABORT_FALLBACK)
@@ -794,7 +795,7 @@ _OVERFLOW_AS_5XX_RULES = (
 # Free Tier (billing, not missing model); policy block before model_not_found.
 _404_RULES = (
     (_403_404_WALL_PATTERNS, _V_BILLING), (_PROVIDER_POLICY_BLOCKED_PATTERNS, _V_POLICY_BLOCKED),
-    (_MODEL_NOT_FOUND_MATCHERS, _V_MODEL_NOT_FOUND),
+    (_404_MODEL_NOT_FOUND_MATCHERS, _V_MODEL_NOT_FOUND),
 )
 
 # 400 tail after the deterministic request-shape checks. Some providers return
@@ -827,11 +828,12 @@ _MESSAGE_TAIL_RULES = (
 
 # Structured error code → verdict. The error-code rate_limit verdict rotates
 # but does not set should_fallback (unlike the message/status paths).
+_MODEL_NOT_FOUND_CODES = ("model_not_found", "model_not_available", "invalid_model")
 _ERROR_CODE_VERDICTS: dict[str, Verdict] = {
     **dict.fromkeys(("resource_exhausted", "throttled", "rate_limit_exceeded"),
                     _v(_R.rate_limit, should_rotate_credential=True)),
     **dict.fromkeys(_BILLING_ERROR_CODES, _V_BILLING),
-    **dict.fromkeys(("model_not_found", "model_not_available", "invalid_model"), _V_MODEL_NOT_FOUND),
+    **dict.fromkeys(_MODEL_NOT_FOUND_CODES, _V_MODEL_NOT_FOUND),
     **dict.fromkeys((*_CONTEXT_OVERFLOW_ERROR_CODES, "max_tokens_exceeded"), _V_CONTEXT_OVERFLOW),
     **dict.fromkeys(_MEMORY_CEILING_ERROR_CODES, _V_OVERLOADED),
     "invalid_encrypted_content": _V_INVALID_ENCRYPTED,
@@ -1410,10 +1412,19 @@ def _status_404(c: _Ctx) -> Verdict:
     verdict = _first_match(c.msg, _404_RULES)
     if verdict is not None:
         return verdict
-    # Bare id the catalogue only knows prefixed → malformed id (NVIDIA NIM "404
-    # page not found", #78796). A generic 404 (wrong path, proxy glitch) stays
-    # unknown so the real error surfaces instead of a silent misreported fallback.
-    return _V_MODEL_NOT_FOUND if _model_id_missing_known_prefix(c.model_slug, c.provider_slug) else _V_UNKNOWN
+    # Other shapes that still name the model: a structured code, Anthropic's
+    # ``not_found_error`` with ``model: <id>``, OpenRouter's "no endpoints", or a bare id
+    # the catalogue only knows prefixed (NVIDIA NIM "404 page not found", #78796).
+    if (
+        c.code in _MODEL_NOT_FOUND_CODES
+        or (c.code == "not_found_error" and "model: " in c.msg)
+        or "no endpoints found for" in c.msg
+        or _model_id_missing_known_prefix(c.model_slug, c.provider_slug)
+    ):
+        return _V_MODEL_NOT_FOUND
+    # A vague 404 (wrong path, proxy glitch): resending meets the same answer, so fail
+    # fast, but don't blame the model or switch providers — the real error surfaces.
+    return _V_UNCONFIRMED_404
 
 
 def _status_429(c: _Ctx) -> Verdict:

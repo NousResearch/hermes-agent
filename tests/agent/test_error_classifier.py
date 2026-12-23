@@ -542,14 +542,12 @@ class TestClassifyApiError:
         assert result.retryable is False
 
     def test_404_generic(self):
-        # Generic 404 with no "model not found" signal — common for local
-        # llama.cpp/Ollama/vLLM endpoints with slightly wrong paths.  Treat
-        # as unknown (retryable) so the real error surfaces, rather than
-        # claiming the model is missing and silently falling back.
+        # No "model not found" signal (wrong path, proxy glitch): fail fast, but leave
+        # it unknown so the real error surfaces instead of a silent misreported fallback.
         e = MockAPIError("Not Found", status_code=404)
         result = classify_api_error(e)
         assert result.reason == FailoverReason.unknown
-        assert result.retryable is True
+        assert result.retryable is False
         assert result.should_fallback is False
 
     def test_404_bare_model_id_missing_prefix_is_model_not_found(self):
@@ -569,21 +567,20 @@ class TestClassifyApiError:
         assert result.retryable is False
 
     def test_404_correctly_prefixed_model_stays_generic(self):
-        """A properly prefixed id hitting a 404 is a real endpoint problem —
-        it must keep the retryable generic classification."""
+        """A properly prefixed id hitting a vague 404 does not blame the model."""
         e = MockAPIError("404 page not found", status_code=404)
         result = classify_api_error(
             e, provider="nvidia", model="nvidia/nemotron-3-ultra-550b-a55b"
         )
         assert result.reason == FailoverReason.unknown
-        assert result.retryable is True
+        assert result.retryable is False
 
     def test_404_unknown_bare_model_stays_generic(self):
         """A local NIM container isn't in the catalogue — no verdict invented."""
         e = MockAPIError("404 page not found", status_code=404)
         result = classify_api_error(e, provider="nvidia", model="my-local-nim")
         assert result.reason == FailoverReason.unknown
-        assert result.retryable is True
+        assert result.retryable is False
 
     # ── Provider policy-block (OpenRouter privacy/guardrail) ──
 

@@ -94,6 +94,9 @@ def fallback_label(failure: Failure, *, rung_spent: bool = False) -> Optional[st
         return "connection error" if context.get("transport") == "connection" else "request timed out"
     if reason in _LABELS:
         return _LABELS[reason]
+    # A vague 404 inside a status-less stream body still gets another route; a plain HTTP one is terminal.
+    if reason is _R.unknown and verdict.status_code == 404 and structured:
+        return structured
     # Terminal: every provider would get the same request (a safety refusal is of the content itself).
     if reason is _R.content_policy_blocked or not (verdict.retryable or verdict.should_fallback):
         return None

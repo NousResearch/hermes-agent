@@ -1119,7 +1119,8 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
             except subprocess.TimeoutExpired:
                 return {"error_result": tool_error(
                     f"browser-use exec timed out after {timeout}s. Clicks, typing or submits may already have taken "
-                    "effect, and the daemon may still be working: read the page before repeating any of them. For "
+                    "effect, and the daemon may still be working. Check the page for confirmation; an unchanged page "
+                    "does not prove failure. Do not repeat an action that could have a second effect while its outcome is unknown. For "
                     f"longer work use a larger timeout_s (max {_MAX_TIMEOUT_S}), or split it into several calls that "
                     "append to workspace files — anything already written to the workspace is preserved."
                 )}

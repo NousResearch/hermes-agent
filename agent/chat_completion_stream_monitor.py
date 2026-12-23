@@ -259,6 +259,30 @@ class StreamingWaitMonitor:
             self.first_delta_fired["done"] = False
         return tool_in_flight
 
+    def _stop_for_run_budget(self) -> bool:
+        """Record an expired turn budget before any stream retry or fallback dispatch."""
+        from agent.run_budget import run_budget_expired
+
+        if not getattr(self, "_run_budget_expired", False) and not run_budget_expired(self.agent):
+            return False
+        self._run_budget_expired = True
+        self.result["error"] = TimeoutError(
+            "Configured run budget expired during streaming API call")
+        return True
+
+    def _check_retry_dispatch_allowed(self, stream_attempt_id: int | None = None) -> None:
+        if self._request_cancelled["value"] or self.agent._interrupt_requested:
+            self._cancel_current_stream_attempt("interrupt_before_stream_retry")
+            raise InterruptedError("Agent interrupted before stream retry")
+        if self._stop_for_run_budget():
+            raise self.result["error"]
+        if stream_attempt_id is not None and not self._stream_attempt_is_active(stream_attempt_id):  # ty: ignore[missing-attribute]
+            import httpx as _httpx
+            raise _httpx.RemoteProtocolError(f"stream attempt {stream_attempt_id} was superseded before send")
+        retry_err = getattr(self, "_last_retry_error", None)
+        if retry_err is not None and self._route_switched_under_request():  # ty: ignore[missing-attribute]
+            raise _cch()._RouteSwitchedRetryAbort(retry_err)
+
     def _issue_unmask_probe(self, e: Exception) -> bool:
         """Send the non-streaming probe for a pre-delta stream 5xx (gates and booking: the
         host's ``_unmask_server_error_with_nonstreaming``). The stale check is suspended for
@@ -268,6 +292,8 @@ class StreamingWaitMonitor:
             raise InterruptedError("Agent interrupted before stream unmask probe")
         if self._route_switched_under_request():  # ty: ignore[missing-attribute]
             return False
+        if self._stop_for_run_budget():
+            return True
         probe_kwargs = {k: v for k, v in self.api_kwargs.items() if k not in ("stream", "stream_options")}
         stale_timeout = self._stream_stale_timeout
         self._stream_stale_timeout = float("inf")  # no chunks arrive during the probe
@@ -291,6 +317,8 @@ class StreamingWaitMonitor:
                 raise InterruptedError("Agent interrupted before stream unmask probe")
             if self._route_switched_under_request():  # ty: ignore[missing-attribute]
                 raise h._RouteSwitchedRetryAbort(e)
+            if self._stop_for_run_budget():
+                raise self.result["error"]
             if commit:
                 _stamp(sent=True)
 
@@ -309,6 +337,8 @@ class StreamingWaitMonitor:
         except (KeyboardInterrupt, InterruptedError):
             raise  # the outer handler routes user interrupts; never swallow them
         except Exception as probe_err:
+            if self._stop_for_run_budget():
+                return True
             h.logger.debug("Non-streaming probe failed while diagnosing a streaming 5xx", exc_info=True)
             probe_status = h._extract_status_code(probe_err)
             if probe_status is not None and probe_status < 500:

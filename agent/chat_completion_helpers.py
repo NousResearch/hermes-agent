@@ -2860,17 +2860,6 @@ class _StreamingCall(StreamingWaitMonitor):
         self._mark_finish_seen(diag, finish_reason)
         return usage, finish_reason
 
-    def _check_retry_dispatch_allowed(self, stream_attempt_id: int | None = None) -> None:
-        if self._request_cancelled["value"] or self.agent._interrupt_requested:
-            self._cancel_current_stream_attempt("interrupt_before_stream_retry")
-            raise InterruptedError("Agent interrupted before stream retry")
-        if stream_attempt_id is not None and not self._stream_attempt_is_active(stream_attempt_id):
-            import httpx as _httpx
-            raise _httpx.RemoteProtocolError(f"stream attempt {stream_attempt_id} was superseded before send")
-        retry_err = getattr(self, "_last_retry_error", None)
-        if retry_err is not None and self._route_switched_under_request():
-            raise _RouteSwitchedRetryAbort(retry_err)
-
     def _open_chat_stream(self, stream_kwargs: dict[str, Any]):
         stream_attempt_id = getattr(self, "_active_stream_attempt_id", None)
         self._check_retry_dispatch_allowed(stream_attempt_id)
@@ -3517,6 +3506,8 @@ class _StreamingCall(StreamingWaitMonitor):
         if self._request_cancelled["value"]:
             logger.debug("Streaming worker caught %s after request cancellation — exiting without retry.", type(e).__name__)
             return False
+        if self._stop_for_run_budget():
+            return False
         e = self._as_lifetime_error(e)  # a cap kill: transient, and its copy names the setting
         _is_timeout = isinstance(e, (_httpx.ReadTimeout, _httpx.ConnectTimeout, _httpx.PoolTimeout, StreamLifetimeExceeded))
         # ReadError: abort/reset mid-body (stale-kill shutdown under a parked reader, ECONNRESET) — retry loop owns it.
@@ -3665,7 +3656,12 @@ class _StreamingCall(StreamingWaitMonitor):
                 _stream_attempt = self._stream_attempt
                 stream_attempt_id = self._start_stream_attempt()
                 # Else /stop closes the socket and the retry opens a fresh one (a full read timeout each).
-                self._check_retry_dispatch_allowed()
+                try:
+                    self._check_retry_dispatch_allowed()
+                except TimeoutError:
+                    if self._run_budget_expired:
+                        return
+                    raise
                 try:
                     self.result["response"] = _with_stream_emitters(
                         self.agent, lambda: self._call_wire(stream_attempt_id))

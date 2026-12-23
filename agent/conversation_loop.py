@@ -1446,8 +1446,7 @@ def _preflight_timeout_result(agent, exc, conversation_history) -> dict[str, Any
     logger.warning(
         "Turn-start preflight compression timed out — ending turn with typed recovery result: %s", exc,
     )
-    # Clear the tripwire slot note_turn_start registered (the early return skips the persist
-    # funnel). The user row is deliberately NOT persisted (#7100).
+    # Clear note_turn_start's tripwire slot: the early return skips the persist funnel (#7100).
     from agent.agent_runtime_helpers import note_turn_persisted
     note_turn_persisted(agent)
     # Not _COMPRESSION_TIMEOUT_FINAL_RESPONSE — that describes a different state

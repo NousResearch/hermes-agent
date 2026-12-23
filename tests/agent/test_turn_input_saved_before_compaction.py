@@ -229,3 +229,57 @@ def test_refusal_after_a_committed_pass_keeps_the_input_marked_saved(chat):
     assert _saved(chat, "LIVE ASK") == ["LIVE ASK"]
     chat.agent._flush_messages_to_session_db([staged])
     assert _saved(chat, "LIVE ASK") == ["LIVE ASK"]
+
+
+@pytest.mark.parametrize("passes", [1, 2, 3])
+@pytest.mark.parametrize("arrives", ["during_summary", "before_lease"])
+@pytest.mark.parametrize("chat", [False], indirect=True, ids=["rotate"])
+def test_delivery_mirrored_during_compaction_reaches_the_live_chat_unsent(chat, monkeypatch, arrives, passes):
+    """The early-save mark names a row of the session it was written in. Counted against a later pass's child it
+    hid a cron delivery mirrored into the chat meanwhile: neither summarized nor carried, it stayed behind in a
+    closed session."""
+    from gateway.mirror import mirror_to_session
+    from persistence_assembly import open_persistence, profile_scope
+
+    monkeypatch.setenv("HERMES_HOME", str(chat.path.parent))
+
+    agent, compress, summaries, sessions, mirrored = chat.agent, chat.agent._compress_context, [], [], []
+
+    def mirror():
+        if not mirrored:
+            assert mirror_to_session("telegram", "1", "CRON BRIEF", role="user", session_id=agent.session_id)
+            mirrored.append(transcript_rows(chat.db, agent.session_id)[-1]["message_uid"])
+
+    def summary(**kw):
+        summaries.append(str(kw["messages"]))
+        mirror()
+        return _reply("## Goal\nSteps.")
+
+    def one_pass(messages, system, **kw):
+        if arrives == "before_lease":
+            mirror()
+        agent.context_compressor.tail_token_budget = 7_000 - 3_000 * len(sessions)  # each pass has rows left to fold
+        out = compress(messages, system, **kw)
+        sessions.append(agent.session_id)
+        return out
+
+    def tokens(*_a):
+        return 1_000 if len(sessions) >= passes else 200_000 - 15_000 * len(sessions)
+
+    with patch.object(agent, "_compress_context", one_pass), \
+            patch("agent.turn_context._preflight_request_tokens", tokens):
+        chat.turn("LIVE ASK", summary)
+
+    assert len(summaries) == passes
+    assert len({"sid", *sessions}) == passes + 1
+    fresh = open_persistence(profile_scope(home=chat.path.parent))
+    try:
+        rows = [r for r in transcript_rows(fresh, agent.session_id) if r["role"] == "user"]
+        live = [m["content"] for m in conversation(fresh, agent.session_id, ConversationRequest())]
+    finally:
+        fresh.close()
+    assert [r["message_uid"] for r in rows if "CRON BRIEF" in r["content"]] == mirrored
+    assert sum("CRON BRIEF" in str(c) for c in live) == sum("LIVE ASK" in str(c) for c in live) == 1
+    # The next turn reads it: no summary and no request of the running turn carries it.
+    assert not any("CRON BRIEF" in s for s in summaries)
+    assert "CRON BRIEF" not in str(agent.client.chat.completions.create.call_args.kwargs["messages"])

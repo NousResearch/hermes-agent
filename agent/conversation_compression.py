@@ -59,7 +59,7 @@ from process_identity import holder_namespace_token
 from session_rules.session_ids import new_session_id as mint_session_id
 from agent.conversation_compression_watermark import held_archive_watermark, held_history_predates_commit
 from agent.conversation_compression_store import (
-    _active_watermark, _capture_authoritative_cooldown_under_lease, _own_early_rows, _parent_deliberately_ended,
+    _active_watermark, _capture_authoritative_cooldown_under_lease, _held_rows, _parent_deliberately_ended,
     _read_conversation, _reopen_orphaned_parent, _rollback_durable_cooldown, _session_was_rotated_by_compression,
     _adopted_head, RetainedTail,
 )
@@ -2698,8 +2698,8 @@ def _adopt_grown_durable_parent(agent: Any, lease: _CompressionLease, messages: 
         durable_loader = getattr(type(lease.db), "get_messages_as_conversation", None)
         if not callable(durable_loader):
             return None
-    durable_parent = durable_loader(lease.db, lease.sid)
-    if not (isinstance(durable_parent, list) and len(durable_parent) - _own_early_rows(agent) > len(messages)):
+    durable_parent, own = _held_rows(agent, lease, messages, durable_loader(lease.db, lease.sid, include_row_ids=True))
+    if not (isinstance(durable_parent, list) and len(durable_parent) - own > len(messages)):
         return None
     # The in-memory transcript carries the CURRENT turn's un-persisted user tail (anchored by
     # _persist_user_message_idx) that the durable snapshot read above does not contain yet. Flush that tail
@@ -2723,7 +2723,7 @@ def _adopt_grown_durable_parent(agent: Any, lease: _CompressionLease, messages: 
         )
         return None
     # Re-read after the flush so the adopted snapshot carries the just-persisted tail.
-    durable_parent = durable_loader(lease.db, lease.sid, include_row_ids=True)
+    durable_parent, _ = _held_rows(agent, lease, messages, durable_loader(lease.db, lease.sid, include_row_ids=True))
     if not (isinstance(durable_parent, list) and len(durable_parent) > len(messages)):
         return None
     adopted_row_ids = [rid for m in durable_parent if isinstance(rid := m.pop("_row_id", None), int)]

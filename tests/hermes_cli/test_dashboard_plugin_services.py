@@ -429,20 +429,39 @@ def test_a_portable_package_uses_only_the_secrets_its_schema_declares(served, is
         refused = served.get("secret", name=name)
         assert refused["error"] == "ValueError" and name in refused["text"], refused
 
-    assert served.get("secret", name=KEY, value="new") == {"value": None}
-    assert served.get("secret", name=KEY) == {"value": "new"}
-    for name in ("UNDECLARED_KEY", "PATH", FOREIGN, "PANEL_TOKEN"):  # the last is optional: read only
+    for name in (KEY, "PANEL_TOKEN"):  # required and optional
+        assert served.get("secret", name=name, value="new") == {"value": None}
+        assert served.get("secret", name=name) == {"value": "new"}
+    for name in ("UNDECLARED_KEY", "PATH", FOREIGN):
         assert served.get("secret", name=name, value="x")["error"] == "ValueError"
     assert FOREIGN not in (served.launch / ".env").read_text()
 
 
 @pytest.mark.parametrize("required_first", [True, False])
-def test_a_secret_two_fields_share_is_writable_when_either_requires_it(served, monkeypatch, required_first):
+def test_a_secret_two_fields_share_is_claimed_when_either_requires_it(served, monkeypatch, required_first):
+    """One required field is enough to keep another plugin, which lists the name as optional, from changing it."""
+    from hermes_cli.plugin_sdk.dashboard import _with_declared_env
+    from hermes_cli.plugins_context import PluginContext
+    from hermes_cli.plugins_settings.fields import portable_secret_env
     fields = [("token", {"type": "secret", "required": True}), ("old_token", {"type": "secret", "env": "PANEL_TOKEN"})]
     monkeypatch.setitem(globals(), "_PORTABLE_SCHEMA", dict(fields if required_first else reversed(fields)))
     _panel(served.launch / "plugins", portable=True)
+    rival = served.launch / "plugins" / "rival"
+    rival.mkdir()
+    (rival / "plugin.yaml").write_text("name: rival\nversion: '1.0'\noptional_env: [PANEL_TOKEN, RIVAL_TOKEN]\n")
+    (rival / "__init__.py").write_text("def register(ctx):\n    pass\n")
     _configure(served.launch)
+    manager = _discover(served.launch)
+    installed = manager.installed_manifests()
+
+    assert portable_secret_env(installed[NAME]) == {"PANEL_TOKEN": True}
+    declared = _with_declared_env(installed[NAME])
+    assert (declared.requires_env, declared.optional_env) == (["PANEL_TOKEN"], [])
     assert served.get("secret", name="PANEL_TOKEN", value="new") == {"value": None}
+    other = PluginContext(installed["rival"], manager)
+    other.set_declared_secret("RIVAL_TOKEN", "own")
+    with pytest.raises(ValueError, match=f"plugin '{NAME}' requires 'PANEL_TOKEN'"):
+        other.set_declared_secret("PANEL_TOKEN", "stolen")
     assert served.get("secret", name="PANEL_TOKEN") == {"value": "new"}
 
 

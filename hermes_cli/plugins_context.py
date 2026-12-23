@@ -27,7 +27,7 @@ from hermes_cli.plugins_state import PluginState
 
 if TYPE_CHECKING:
     from cron.execution_identity import CronExecution
-    from gateway.platform_adapter import ButtonPress, PlatformAdapter, RouteRequest, RouteResponse
+    from gateway.platform_adapter import ButtonPress, PlatformAdapter, PlatformSettings, RouteRequest, RouteResponse
     from gateway.platforms.plugin import ApiRoute, TelegramButtons
     from hermes_cli.plugin_events import PluginInventory, SubagentEvent
     from hermes_cli.plugin_media import PluginMedia
@@ -447,6 +447,9 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
             return "worker"
         if self._manager.has_gateway_message_injector or os.environ.get("_HERMES_GATEWAY") == "1":
             return "gateway"
+        from hermes_cli.process_identity import is_serve_backend
+        if is_serve_backend():  # before "tui": the backend sets HERMES_GATEWAY_SESSION for its own chats
+            return "serve"
         if os.environ.get("HERMES_GATEWAY_SESSION") == "1":
             return "tui"
         return "cli"
@@ -953,19 +956,14 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
 
     def register_sdk_platform(
         self, name: str, label: str, *, available: Callable[[], bool],
-        create: Callable[[], PlatformAdapter], cards: bool, access_policy: bool = False,
-        streaming_voice: bool = False,
+        create: Callable[[PlatformSettings], PlatformAdapter], **declared: Any,
     ) -> PluginRegistration | None:
         """``create`` builds one transport per gateway adapter; in the host it returns a hosted proxy.
-        ``access_policy`` gates inbound messages on the platform's ``dm_policy``/``group_policy`` config
-        and refuses to start an ``open`` policy without an allow-all opt-in."""
-        from gateway.platform_adapter import AdapterFactory
-        from gateway.platforms.plugin import allow_all_env
+        ``declared`` is the rest of the declaration (``hermes_cli.plugin_sdk.platform_entry``)."""
+        from hermes_cli.plugin_sdk.platform_entry import platform_entry
 
-        policy: dict[str, Any] = {"own_policy_env": ("", ""), "allow_all_env": allow_all_env(name)} \
-            if access_policy else {}
-        factory = AdapterFactory(name, lambda _config: create(), cards, access_policy, streaming_voice)
-        return self.register_platform(name, label, factory, available, **policy)
+        factory, fields = platform_entry(name, label, create, **declared)
+        return self.register_platform(name, label, factory, available, **fields)
 
     def register_sdk_button(
         self, prefix: str, press: Callable[[ButtonPress], str | None | Awaitable[str | None]],

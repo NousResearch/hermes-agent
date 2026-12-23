@@ -306,6 +306,11 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # Env vars passed into sandboxed terminal/execute_code (plus skill-declared required_environment_variables).
         "env_passthrough": [],
         "client_env_passthrough": [],  # Extra non-secret toolchain names a CLI/TUI client sends for its tools
+        # Names (or PREFIX* name prefixes) kept out of the shared shell snapshot, e.g. per-run values
+        # a launcher sets for each process; without this the first run's value persists for later runs.
+        "snapshot_env_exclude": [],
+        # Source the file named by $BASH_ENV again after the snapshot, so a per-process BASH_ENV wins.
+        "resource_bash_env": False,
         # Remote-backend sync-back refuses to extract a downloaded state archive larger than this
         # (bytes); raise it for a ~/.hermes tree that legitimately exceeds 2 GiB.
         "sync_back_max_bytes": 2 * 1024 * 1024 * 1024,

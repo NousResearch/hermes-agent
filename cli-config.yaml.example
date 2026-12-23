@@ -470,6 +470,13 @@ terminal:
   # …KEY, …SECRET, …PASSWORD, …AUTH, …DSN, …WEBHOOK, …CREDS, …BEARER, …COOKIE) and HERMES_* names
   # are never sent: pass secrets with `env_passthrough` instead.
   client_env_passthrough: []  # e.g. ["GEM_HOME", "POETRY_HOME"]
+  # The local shell keeps one environment snapshot that every later command sources. A launcher
+  # that hands each process its own values (a job id, a per-job token, a per-job TMPDIR) loses them
+  # to the first process's snapshot. List those names here, or a prefix with a trailing `*`, so
+  # they never enter the snapshot. Add BASH_ENV itself when each process gets its own BASH_ENV file.
+  snapshot_env_exclude: []  # e.g. ["JOB_*", "TMPDIR", "BASH_ENV"]
+  # Source $BASH_ENV again after the snapshot (bash reads it at startup, before the snapshot).
+  resource_bash_env: false
   # Sudo password belongs in ~/.hermes/.env (SUDO_PASSWORD=...), not config.yaml.
   # Interactive CLI/TUI sessions prompt out-of-band when sudo needs a password.
   # Legacy `sudo_password:` here still works as a fallback when SUDO_PASSWORD is unset,

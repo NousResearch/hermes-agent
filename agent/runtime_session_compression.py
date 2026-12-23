@@ -14,6 +14,23 @@ def _handoff_rows(messages):
             for m in messages]
 
 
+# What the owner's held-row compare (held_row_mismatches) reads from a row that carries its stored
+# digest: the row is addressed by _row_id or message_uid and compared by the digest alone.
+_CAS_DIGEST_FIELDS = ('role', '_row_id', 'message_uid', '_db_persisted', '_db_row_snapshot')
+
+
+def _held_cas_row(message):
+    """One held row for ``held_for_cas``. A row with a stored-row digest travels as its identity and
+    digest only, since the owner compares nothing else for it; sending its body too doubled a
+    prune's receipt and could push it past the journal cap (#150588). A persisted row without a
+    digest keeps its handoff body, which is what the owner compares then. Unpersisted rows are
+    dropped by the caller: the owner skips them."""
+    from persistence.workers.vocabulary import HANDOFF_MESSAGE_FIELDS
+    if isinstance(message.get('_db_row_snapshot'), str):
+        return {k: message[k] for k in _CAS_DIGEST_FIELDS if k in message}
+    return {k: v for k, v in message.items() if k in HANDOFF_MESSAGE_FIELDS or k == '_db_persisted'}
+
+
 class RuntimeSessionCompressionMixin:
     def _append_compression_messages(self, session_id, messages, compression_lock_holder,
                                      turn_lease_holder, turn_lease_ttl_seconds):
@@ -79,11 +96,8 @@ class RuntimeSessionCompressionMixin:
         # The lease-less staleness fence (#124102): the owner re-verifies the caller's held rows
         # inside its commit transaction. The projection keeps the closed handoff fields plus the
         # persistence marker the CAS compare reads; anything else stays worker-local.
-        from persistence.workers.vocabulary import HANDOFF_MESSAGE_FIELDS
         cas = None if held_for_cas is None else [
-            {k: v for k, v in m.items()
-             if k in HANDOFF_MESSAGE_FIELDS or k == '_db_persisted'}
-            for m in held_for_cas if isinstance(m, dict)]
+            _held_cas_row(m) for m in held_for_cas if isinstance(m, dict) and m.get('_db_persisted')]
         result = self._apply('compression.archive', dict(messages=_handoff_rows(compacted_messages),
             model_config_patch=model_config_patch, watermark=watermark, lock_holder=lock_holder,
             tail_count=tail_count, carried_messages=carried, covered_ids=covered_ids,
@@ -98,13 +112,16 @@ class RuntimeSessionCompressionMixin:
     def publish_compression_child(self, *, parent_session_id, child_session_id, source, messages,
             model=None, model_config=None, system_prompt=None, cwd=None, profile_name=None,
             compression_lock_holder=None, require_compression_lease=True, require_lease_refresh=False,
-            lease_ttl_seconds=300.0, watermark=None, watermark_ceiling=None):
+            lease_ttl_seconds=300.0, watermark=None, watermark_ceiling=None,
+            excluded_tail_ids=None, excluded_tail_uids=None):
         self._session(parent_session_id)
         result = self._apply('compression.publish', dict(child_session_id=child_session_id, source=source,
             messages=_handoff_rows(messages), model=model, model_config=model_config, system_prompt=system_prompt,
             cwd=cwd, profile_name=profile_name, compression_lock_holder=compression_lock_holder,
             require_compression_lease=require_compression_lease, require_lease_refresh=require_lease_refresh,
-            lease_ttl_seconds=lease_ttl_seconds, watermark=watermark, watermark_ceiling=watermark_ceiling))
+            lease_ttl_seconds=lease_ttl_seconds, watermark=watermark, watermark_ceiling=watermark_ceiling,
+            **({'excluded_tail_ids': list(excluded_tail_ids)} if excluded_tail_ids is not None else {}),
+            **({'excluded_tail_uids': list(excluded_tail_uids)} if excluded_tail_uids is not None else {})))
         from agent.runtime_session_store import apply_row_annotations
         apply_row_annotations(messages, result['annotations'])
 

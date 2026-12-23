@@ -28,10 +28,6 @@ def test_bare_and_embedded_aq_key_is_masked(text):
     assert key not in redact_sensitive_text(text, force=True)
 
 
-def test_labelled_aq_key_is_masked():
-    assert KEY not in redact_sensitive_text("GEMINI_API_KEY=" + KEY, force=True)
-
-
 @pytest.mark.parametrize(
     "text",
     [

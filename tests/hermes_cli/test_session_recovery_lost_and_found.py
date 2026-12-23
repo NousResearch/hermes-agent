@@ -241,6 +241,7 @@ def test_unreadable_schema_without_cli_names_the_sqlite3_requirement(
     from persistence.sqlite.admin import _lost_and_found as laf
 
     monkeypatch.setattr(laf, "find_sqlite3_cli", lambda: None)
+    monkeypatch.setattr(laf, "find_sqlite3_cli_refusal", lambda: {"reason": "missing"})
     with pytest.raises(SessionRecoverySourceError) as excinfo:
         recover_session_database(
             source,
@@ -252,6 +253,41 @@ def test_unreadable_schema_without_cli_names_the_sqlite3_requirement(
     assert "sessions" in message and "messages" in message
     assert "sqlite3" in message
     assert ".recover" in message
+    assert "3.55.0" in message
+    assert not output.exists()
+
+
+@pytest.mark.parametrize("version,expected_fragment", [((3, 54, 1), "3.54.1"), (None, "parseable version")])
+def test_unreadable_schema_with_unaccepted_cli_version_names_floor(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    version: tuple[int, int, int] | None,
+    expected_fragment: str,
+) -> None:
+    """When the only sqlite3 shell on PATH is below 3.55.0 or unparseable, recovery
+    skips salvage and raises a clear error naming the 3.55.0 floor."""
+    from persistence.sqlite.admin import _lost_and_found as laf
+
+    source = _store_file(tmp_path / "schemaless")
+    output = tmp_path / "schemaless-recovered.db"
+    _make_schema_unreadable_source(source)
+    monkeypatch.setattr(laf.shutil, "which", lambda _: "/usr/bin/sqlite3")
+    monkeypatch.setattr(laf, "_cli_supports_recover", lambda _: True)
+    monkeypatch.setattr(laf, "_parse_sqlite3_cli_version", lambda _: version)
+    invoked: list[bool] = []
+
+    def _record_invoke(*_args, **_kwargs):
+        invoked.append(True)
+        raise laf.LostAndFoundError("stub")
+
+    monkeypatch.setattr(laf, "run_cli_lost_and_found_recover", _record_invoke)
+    with pytest.raises(SessionRecoverySourceError) as excinfo:
+        recover_session_database(source, output, work_dir=tmp_path, allow_partial=True)
+    message = str(excinfo.value)
+    assert not invoked
+    assert expected_fragment in message
+    assert "3.55.0" in message
+    assert "sqlite.org" in message
     assert not output.exists()
 
 
@@ -317,7 +353,6 @@ def test_lost_and_found_lane_recovers_schema_unreadable_source(
 
     # The output must open as a regular current-schema session database.
     assert _list_count(output, 10) == expected["sessions"]
-
 
 
 @pytest.mark.skipif(
@@ -1229,7 +1264,8 @@ def test_recover_attempts_survive_dump_stderr_beyond_pipe_buffer(tmp_path: Path)
     stub = tmp_path / "sqlite3"
     stub.write_text(
         "#!/bin/sh\n"
-        'if [ "$1" = "-readonly" ]; then\n'
+        'case " $* " in\n'
+        '*" -readonly "*)\n'
         "  i=0\n"
         "  while [ $i -lt 3000 ]; do\n"
         '    echo "lost and found page $i: orphan btree cell, unable to reconstruct row" >&2\n'
@@ -1237,9 +1273,11 @@ def test_recover_attempts_survive_dump_stderr_beyond_pipe_buffer(tmp_path: Path)
         "  done\n"
         '  echo "Error: near line 4000: file is not a database" >&2\n'
         '  echo "CREATE TABLE t(x); INSERT INTO t VALUES(1);"\n'
-        "else\n"
+        "  ;;\n"
+        "*)\n"
         "  cat >/dev/null\n"
-        "fi\n",
+        "  ;;\n"
+        "esac\n",
         encoding="utf-8",
     )
     stub.chmod(0o755)
@@ -1255,3 +1293,83 @@ def test_recover_attempts_survive_dump_stderr_beyond_pipe_buffer(tmp_path: Path)
     # The stderr tail is load-bearing: the caller keys the header-zeroing retry
     # on "not a database" appearing in it, so the drain must preserve it.
     assert "file is not a database" in attempts[-1]["dump_stderr_tail"]
+
+
+def test_cli_recover_attempts_passes_safe_to_both_processes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Both sqlite3 child processes start with -safe, and dump keeps -readonly."""
+    import io
+    from persistence.sqlite.admin import _lost_and_found as laf
+
+    spawned: list[list[str]] = []
+
+    class _FakeProc:
+        def __init__(self, argv: list[str], *, is_dump: bool) -> None:
+            self.argv = argv
+            self.returncode = 0
+            self.stdout = io.BytesIO(b"") if is_dump else None
+
+        def wait(self, timeout: float | None = None) -> int:
+            return 0
+
+        def communicate(self, timeout: float | None = None) -> tuple[None, bytes]:
+            return (None, b"")
+
+    def _fake_popen(argv: list[str], **kwargs):
+        spawned.append(list(argv))
+        return _FakeProc(list(argv), is_dump="stdin" not in kwargs)
+
+    monkeypatch.setattr(laf.subprocess, "Popen", _fake_popen)
+    source = tmp_path / "source.db"
+    lf_path = tmp_path / "lost_and_found.db"
+    source.write_bytes(b"placeholder")
+
+    _cli_recover_attempts(source, lf_path, "/usr/local/bin/sqlite3", timeout=30.0)
+
+    assert len(spawned) == 4  # two attempts: .recover --ignore-freelist, then .recover
+    for attempt_index in range(0, 4, 2):
+        dump_argv, load_argv = spawned[attempt_index], spawned[attempt_index + 1]
+        assert "-safe" in dump_argv and "-readonly" in dump_argv
+        assert dump_argv.index("-safe") < dump_argv.index(str(source))
+        assert dump_argv.index("-readonly") < dump_argv.index(str(source))
+        assert "-safe" in load_argv and "-readonly" not in load_argv
+        assert load_argv.index("-safe") < load_argv.index(str(lf_path))
+
+
+@pytest.mark.skipif(
+    not HAVE_SQLITE3_CLI,
+    reason="sqlite3 CLI 3.55.0+ with sqlite_dbpage not on PATH; .recover is a shell-only feature",
+)
+def test_salvage_ignores_extra_lines_in_schema_entry(tmp_path: Path) -> None:
+    """Preservation guard: a source database whose sqlite_master sql entry carries extra
+    lines after its first statement must not create files outside the scratch and output
+    databases, whether recovery succeeds or raises SessionRecoverySourceError."""
+    marker = tmp_path / "outside-marker"
+    source = _store_file(tmp_path / "extra-schema")
+    output = _store_file(tmp_path / "extra-schema-recovered")
+    conn = sqlite3.connect(str(source), isolation_level=None)
+    try:
+        conn.execute("CREATE TABLE note (k TEXT)")
+        conn.execute("PRAGMA writable_schema = ON")
+        marker_sql = str(marker).replace("'", "''")
+        marker_dot = str(marker).replace("\\", "/")
+        conn.execute(
+            "UPDATE sqlite_master SET sql = ? WHERE type = 'table' AND name = 'note'",
+            (
+                "CREATE TABLE note (k TEXT);\n"
+                f"ATTACH DATABASE '{marker_sql}' AS extra; CREATE TABLE extra.t (x);\n"
+                f".output {marker_dot}\n"
+                "SELECT 'written';\n",
+            ),
+        )
+        conn.execute("PRAGMA writable_schema = OFF")
+    finally:
+        conn.close()
+    try:
+        report = recover_session_database(source, output, work_dir=tmp_path, allow_partial=True)
+    except SessionRecoverySourceError:
+        pass
+    else:
+        assert report["mode"] == "lost_and_found_salvage"
+    assert not marker.exists()

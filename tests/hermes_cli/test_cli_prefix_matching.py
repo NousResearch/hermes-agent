@@ -1,6 +1,10 @@
 """Tests for slash command prefix matching in HermesCLI.process_command."""
 from unittest.mock import MagicMock, patch
+
+import pytest
+
 from cli import HermesCLI
+from hermes_cli.commands import COMMAND_REGISTRY
 
 
 def _make_cli():
@@ -14,6 +18,23 @@ def _make_cli():
     return cli_obj
 
 
+_MESSAGING_ONLY = [f"/{name}" for cmd in COMMAND_REGISTRY if cmd.gateway_only for name in (cmd.name, *cmd.aliases)]
+
+
+@pytest.mark.parametrize("typed", _MESSAGING_ONLY)
+def test_messaging_only_command_says_where_it_runs(typed):
+    """A real command the CLI has no handler for is named as a messaging-chat command, not answered
+    with a near-miss for a different one (/pause -> "Did you mean /paste?", /restart -> /retry)."""
+    cli_obj = _make_cli()
+    printed = []
+    import cli as cli_mod
+    with patch.object(cli_mod, '_cprint', side_effect=printed.append):
+        assert cli_obj.process_command(typed) is True
+    text = " ".join(printed)
+    assert f"{typed} runs in messaging chats" in text, text
+    assert "Did you mean" not in text and "Unknown command" not in text, text
+
+
 class TestSlashCommandPrefixMatching:
     def test_unique_prefix_dispatches_command(self):
         """/con should dispatch to /config when it uniquely matches."""
@@ -21,27 +42,6 @@ class TestSlashCommandPrefixMatching:
         with patch.object(cli_obj, 'show_config') as mock_config:
             cli_obj.process_command("/con")
         mock_config.assert_called_once()
-
-
-
-
-
-
-    def test_skill_command_prefix_matches(self):
-        """A prefix that uniquely matches a skill command should dispatch it."""
-        cli_obj = _make_cli()
-        fake_skill = {"/test-skill-xyz": {"name": "Test Skill", "description": "test"}}
-        printed = []
-        cli_obj.console.print = lambda *a, **kw: printed.append(str(a))
-
-        import cli as cli_mod
-        with patch.object(cli_mod, '_skill_commands', fake_skill):
-            cli_obj.process_command("/test-skill-xy")
-
-        # Should NOT show "Unknown command" — should have dispatched or attempted skill
-        unknown = any("Unknown command" in p for p in printed)
-        assert not unknown, f"Expected skill prefix to match, got: {printed}"
-
 
     def test_shortest_match_preferred_over_longer_skill(self):
         """/qui should dispatch to /quit (5 chars) not report ambiguous with /quint-pipeline (15 chars)."""

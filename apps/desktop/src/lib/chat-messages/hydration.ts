@@ -1,13 +1,22 @@
 import { skillInvocationText } from '@hermes/shared'
 
 import { formatRefValue } from '@/components/assistant-ui/directive-text'
-import { splitLeadingAttachmentRefs } from '@/components/assistant-ui/reference-kinds'
+import {
+  splitLeadingAttachmentRefs,
+  unquoteReferenceValue,
+  unwrapReferenceValue
+} from '@/components/assistant-ui/reference-kinds'
 import { extractImageRefs } from '@/lib/embedded-images'
 import { parseErrorSurface } from '@/lib/error-surface'
 import { dedupeGeneratedImageEchoesInParts } from '@/lib/generated-images'
+import { splitFencedCode } from '@/lib/markdown-preprocess'
+import { liftMediaHints } from '@/lib/media-attachments'
 import { isTodoToolName } from '@/lib/todos'
+import { parseReplyTo } from '@/store/reply-target'
 import type { MessageReaction, SessionMessage } from '@/types/hermes'
 
+import { startsHiddenTurn } from './hidden-turn'
+import { asyncResultBody, internalNotificationNotice } from './internal-notification'
 import {
   assistantTextPart,
   chatMessageText,
@@ -17,11 +26,15 @@ import {
   renderMediaTags,
   textPart
 } from './parts'
+import { parsePluginCard } from './plugin-card'
+import { legacyCronReport, scheduledReportField } from './scheduled-report'
+import { storedRendererId, storedRowId } from './stored-ids'
+import { storedSubmissionIds } from './submission-ids'
+import { textFromUnknown } from './text-coerce'
 import {
   applyStoredToolResult,
   applyStoredToolResultToParts,
   storedToolMessagePart,
-  textFromUnknown,
   toolPartFromStoredCall,
   withUniqueToolCallIds
 } from './tool-parts'
@@ -47,6 +60,73 @@ function persistedImageRefs(text: string) {
   const extracted = extractImageRefs(text.slice(0, suffix.index))
 
   return { cleanedText: extracted.cleanedText, refs: [...extracted.refs, ...paths.map(path => `@image:${formatRefValue(path)}`)] }
+}
+
+const MEDIA_LINE_RE = /^MEDIA:\s*(\S(?:.*\S)?)$/
+const FILE_REF_LINE_RE = /^@file:(\S.*)$/
+const ABSOLUTE_MEDIA_PATH_RE = /^(?:\/|~\/|[a-z]:[\\/]|\\\\|file:)/i
+
+/**
+ * A user turn from the mobile app carries its voice note as a `MEDIA:<absolute path>` line plus
+ * an `@file:<relative path>` line naming the same file, after a line of prose. Neither is a
+ * leading ref, so the bubble painted the `MEDIA:` line as text and the relative ref's player
+ * under the pinned bubble's clamp (#167008). Lift each whole-line absolute `MEDIA:` path into one
+ * `@file:` attachment ref, the absolute path that plays on every host, and drop the relative
+ * line naming the same file. Fenced code (nested fences included) is left exactly as written.
+ */
+function persistedMediaRefs(text: string) {
+  const segments = splitFencedCode(text)
+
+  const media = segments.flatMap(segment =>
+    segment.code
+      ? []
+      : segment.text.split('\n').flatMap(line => {
+          const value = MEDIA_LINE_RE.exec(line.trim())?.[1]
+          const path = value ? unquoteReferenceValue(value) : ''
+
+          return path && ABSOLUTE_MEDIA_PATH_RE.test(path) ? [{ line, path }] : []
+        })
+  )
+
+  if (!media.length) {
+    return null
+  }
+
+  const lifted = new Set(media.map(({ line }) => line))
+  const paths = media.map(({ path }) => path.replace(/\\/g, '/'))
+
+  const namesLiftedFile = (line: string) => {
+    const value = FILE_REF_LINE_RE.exec(line.trim())?.[1]
+    const relative = value ? unwrapReferenceValue(value).replace(/\\/g, '/').replace(/^\.\//, '') : ''
+
+    return Boolean(relative) && !ABSOLUTE_MEDIA_PATH_RE.test(relative) && paths.some(path => path.endsWith(`/${relative}`))
+  }
+
+  const cleanedText = segments
+    .map(segment =>
+      segment.code
+        ? segment.text
+        : segment.text
+            .split('\n')
+            .filter(line => !lifted.has(line) && !namesLiftedFile(line))
+            .join('\n')
+    )
+    .join('')
+    .trim()
+
+  return { cleanedText, refs: media.map(({ path }) => `@file:${formatRefValue(path, 'file')}`) }
+}
+
+/** A stored user prompt's text minus the refs its bubble shows in the attachment row below it:
+ *  the leading `@file:` block, voice notes and other `MEDIA:` files, then `@image:` refs. */
+function userTurnAttachmentRefs(text: string, { keepMediaLines = false } = {}) {
+  const clips = liftMediaHints(text, formatRefValue)
+  const images = persistedImageRefs(clips.text)
+  const media = keepMediaLines ? null : persistedMediaRefs(images.cleanedText)
+  const files = splitLeadingAttachmentRefs(media?.cleanedText ?? images.cleanedText)
+  const refs = [...files.refs, ...(media?.refs ?? []), ...images.refs, ...clips.refs]
+
+  return { refs: refs.length ? refs : undefined, text: files.text }
 }
 
 // Gateway routing note for Discord turns (gateway/run_inbound.py::discord_triggering_note).
@@ -185,7 +265,9 @@ const NOTICE_DISPLAY_KINDS = [
   'failed_turn',
   // A safety-refused turn retained for display: the user's own message, shown
   // greyed with a notice. Rendered through the system path, never a user bubble.
-  'content_refused'
+  'content_refused',
+  // A plugin's card (`ctx.post_card`): a note no one typed, rendered by the plugin.
+  'plugin_card'
 ] as const
 
 // agent/turn_failure_copy.py::CONTENT_REFUSED_DISPLAY_KIND. The retained turn
@@ -195,6 +277,41 @@ const CONTENT_REFUSED_DISPLAY_KIND = 'content_refused'
 
 function isMachineNotice(displayKind: SessionMessage['display_kind']): boolean {
   return displayKind !== undefined && (NOTICE_DISPLAY_KINDS as readonly string[]).includes(displayKind)
+}
+
+// main's check for a process notice stored as a plain user row, kept for rows written before producers
+// declared their presentation (a released standalone TUI stored a single watch match this way).
+const LEGACY_PROCESS_NOTICE_RE = /^\[IMPORTANT: Background process [\s\S]*\]$/
+
+/** The presentation a generic or untyped prompt row's producer declared
+ *  (`session_rules/display_kinds.py::PRESENTATION_KEY`): `notice` for a delivered background result,
+ *  `user` for words a person wrote. A row stored before the declaration existed has none. */
+function declaredPresentation(message: SessionMessage): 'notice' | 'user' | undefined {
+  if (message.display_kind && message.display_kind !== 'internal_notification') {
+    return undefined
+  }
+
+  const declared = parseDisplayMetadata(message.display_metadata)?.presentation
+
+  return declared === 'notice' || declared === 'user' ? declared : undefined
+}
+
+/** A row renders as a notice by its producer's declaration alone; an undeclared (older) row by its kind,
+ *  exactly as before the declaration existed (a generic `internal_notification` stayed a user row). */
+function isNoticeRow(message: SessionMessage | undefined): boolean {
+  const declared = message && declaredPresentation(message)
+
+  return declared ? declared === 'notice' : isMachineNotice(message?.display_kind)
+}
+
+/** An undeclared user row in main's process-notice shape: rendered as main rendered it. */
+function legacyNoticeField(message: SessionMessage, content: unknown): Pick<ChatMessage, 'legacyProcessNotice'> {
+  return message.role === 'user' &&
+    declaredPresentation(message) === undefined &&
+    !isMachineNotice(message.display_kind) &&
+    LEGACY_PROCESS_NOTICE_RE.test(displayContentForMessage(message.role, content).trim())
+    ? { legacyProcessNotice: true }
+    : {}
 }
 
 // A remote backend older than this app serves display_metadata as raw JSON text,
@@ -225,15 +342,98 @@ function failedTurnError(
   metadata: SessionMessage['display_metadata']
 ): null | Pick<ChatMessage, 'error' | 'errorSurface'> {
   const parsed = parseDisplayMetadata(metadata)
-  const errorSurface = parseErrorSurface(parsed?.error_surface)
+  const rawError = typeof parsed?.error === 'string' && parsed.error.trim() ? parsed.error : ''
+  const errorSurface = parseErrorSurface(parsed?.error_surface, rawError)
 
   if (!errorSurface) {
     return null
   }
 
-  const error = typeof parsed?.error === 'string' && parsed.error.trim() ? parsed.error : errorSurface.code
+  const error = rawError || errorSurface.code
 
   return { error, errorSurface }
+}
+
+const FAILED_TURN_RETRY_PHRASE_RE = /\bSend it again\b/
+
+// The notice's own resend invitation is the phrase the inline button replaces.
+// Only the failed-turn boundary carries it, and only when the prompt it closes
+// is still on the transcript (the previous user row), so the retry can resubmit
+// that exact prompt with its original attachment refs.
+function failedTurnRetryField(
+  message: SessionMessage,
+  notice: string | null | undefined,
+  result: ChatMessage[],
+  messages: SessionMessage[],
+  index: number
+): Pick<ChatMessage, 'failedTurnRetry'> | Record<string, never> {
+  if (message.display_kind !== 'failed_turn' || !notice?.trim() || !FAILED_TURN_RETRY_PHRASE_RE.test(notice)) {
+    return {}
+  }
+
+  // A hidden prompt (heartbeat / widget wake) is often dropped from the painted
+  // result entirely. Check the source rows first: binding the notice to an
+  // earlier visible prompt would rewind a different turn.
+  const sourceUser = messages.slice(0, index).findLast(candidate => candidate.role === 'user')
+
+  // A notice-started turn (a delivered result) has no prompt of the user's to resend.
+  const noticePrompt = sourceUser?.display_kind !== CONTENT_REFUSED_DISPLAY_KIND && isNoticeRow(sourceUser)
+
+  if (!sourceUser || sourceUser.display_kind === 'hidden' || noticePrompt) {
+    return {}
+  }
+
+  const userIndex = result.findLastIndex(candidate => candidate.role === 'user')
+  const user = userIndex >= 0 ? result[userIndex] : null
+
+  if (!user || user.hidden) {
+    return {}
+  }
+
+  // The notice closes the prompt directly: a completed reply after that row
+  // means the failure belongs to an older turn, not to this prompt.
+  if (result.slice(userIndex + 1).some(candidate => candidate.role === 'assistant' && !candidate.error)) {
+    return {}
+  }
+
+  const prompt = chatMessageText(user).trim()
+  const attachmentRefs = user.attachmentRefs ?? []
+
+  if (!prompt && !attachmentRefs.length) {
+    return {}
+  }
+
+  return {
+    failedTurnRetry: {
+      prompt,
+      ...(attachmentRefs.length ? { attachmentRefs } : {})
+    }
+  }
+}
+
+function appendFailedTurnCard(result: ChatMessage[], message: SessionMessage, index: number, rowId?: number): boolean {
+  const failure = message.display_kind === 'failed_turn' ? failedTurnError(message.display_metadata) : null
+
+  if (!failure) {
+    return false
+  }
+
+  // The free-limit card already explains why this prompt stopped and offers the
+  // resend. It represents the durable boundary itself, not an extra zero-row
+  // card followed by a contradictory generic "send it again" notice.
+  const replacesNotice = failure.errorSurface?.code === 'free_plan_limit'
+  result.push({
+    id: storedRendererId(message, 'error') ?? `${message.timestamp || Date.now()}-${index}-failed-turn-error`,
+    role: 'assistant',
+    parts: [],
+    pending: false,
+    serverRowSpan: replacesNotice ? 1 : 0,
+    ...(replacesNotice && rowId !== undefined ? { rowId } : {}),
+    ...failure,
+    ...(message.timestamp ? { timestamp: message.timestamp } : {})
+  })
+
+  return replacesNotice
 }
 
 // agent/turn_failure_copy.py::CONTENT_REFUSED_NOTICE, stored under
@@ -278,8 +478,39 @@ function timelineDisplayText(metadata: SessionMessage['display_metadata']): stri
   return typeof text === 'string' && text.trim() ? text : undefined
 }
 
+function promptSubmission(message: SessionMessage): Pick<ChatMessage, 'submissionId' | 'submissionIds'> {
+  const [first, ...rest] = message.role === 'user' ? storedSubmissionIds(message.display_metadata) : []
+
+  return first ? { submissionId: first, ...(rest.length > 0 ? { submissionIds: [first, ...rest] } : {}) } : {}
+}
+
+// `session_rules/turns.py::VOICE_ASIDE_DISPLAY_METADATA_KEY`.
+// `display_metadata.reply_to` (HADESK-838): the quote a user turn replied to, stored so the
+// header renders after reload and compaction even though the original may be gone.
+function replyToField(message: SessionMessage): Pick<ChatMessage, 'replyTo'> {
+  const replyTo = message.role === 'user' ? parseReplyTo(parseDisplayMetadata(message.display_metadata)?.reply_to) : undefined
+
+  return replyTo ? { replyTo } : {}
+}
+
+function voiceAsideField(message: SessionMessage): Pick<ChatMessage, 'voiceAside'> {
+  return message.role === 'user' && parseDisplayMetadata(message.display_metadata)?.voice_aside === true
+    ? { voiceAside: true }
+    : {}
+}
+
 function messageInterrupted(metadata: SessionMessage['display_metadata']): boolean {
   return parseDisplayMetadata(metadata)?.interrupted === true
+}
+
+function pluginCardField(message: SessionMessage): Pick<ChatMessage, 'pluginCard'> {
+  if (message.display_kind !== 'plugin_card') {
+    return {}
+  }
+
+  const pluginCard = parsePluginCard(parseDisplayMetadata(message.display_metadata)?.plugin_card)
+
+  return pluginCard ? { pluginCard } : {}
 }
 
 /** An assistant row read into the tool bubble before it. A reply stopped after a
@@ -307,40 +538,6 @@ function messageReactions(metadata: SessionMessage['display_metadata']): Message
 
   return reactions.filter(
     (r): r is MessageReaction => Boolean(r) && typeof r === 'object' && typeof (r as MessageReaction).emoji === 'string'
-  )
-}
-
-// Only parse producer-owned boundaries, never render the model's task preamble.
-// Older backends can persist an unwrapped result rather than an envelope.
-function asyncResultBody(content: string): string | undefined {
-  let bodies = [content]
-
-  if (content.startsWith('[IMPORTANT: ')) {
-    // Background-process completion: one `[IMPORTANT: …]` block per process, a batch header first.
-    bodies = content
-      .split(/\n\n(?=\[IMPORTANT: )/)
-      .map(block => block.replace(/^\[IMPORTANT:\s*/, '').replace(/\]$/, ''))
-      .filter(block => !/^\d+ background processes completed\./.test(block))
-  } else if (content.startsWith('[ASYNC DELEGATION')) {
-    if (content.startsWith('[ASYNC DELEGATION BATCH COMPLETE')) {
-      // Task goals can span lines; stopping at a newline leaks the next goal and transcript footer.
-      bodies = content.split(/^--- [✓✗⚠] TASK \d+\/\d+(?:: [\s\S]*?)? {2}\(status=[^\n]*\) ---\r?\n/gm).slice(1)
-    } else {
-      const result = content.match(/^--- (?:RESULT|ERROR) ---\r?\n/m)
-      bodies = result ? [content.slice(result.index! + result[0].length)] : []
-    }
-  }
-
-  return (
-    bodies
-      .map(body => {
-        const output = body.startsWith('Cron job ') ? body.match(/^--- JOB OUTPUT ---\r?\n/m) : null
-        const result = output ? body.slice(output.index! + output[0].length) : body
-
-        return result.replace(/\nFull live transcript \(complete tool\/assistant trace\): [^\n]*\n*$/, '').trim()
-      })
-      .filter(Boolean)
-      .join('\n\n') || undefined
   )
 }
 
@@ -372,13 +569,70 @@ function timelineDisplayContent(message: SessionMessage, content: string): strin
     return timelineDisplayText(message.display_metadata) ?? 'background process finished'
   }
 
+  if (message.display_kind === 'plugin_card') {
+    // The row's content is the model's factual line; people read the card's own text.
+    return timelineDisplayText(message.display_metadata) ?? content
+  }
+
+  if (declaredPresentation(message) === 'notice') {
+    return internalNotificationNotice(content, timelineDisplayText(message.display_metadata)).title
+  }
+
   return content
+}
+
+// The collapsible result under a background notice: the producer's envelope parsed out,
+// or an internal notification's result without the text addressed to the model.
+// An internal notification's result is tool output: it renders verbatim (`log`), never as Markdown.
+function asyncResultField(message: SessionMessage, content: unknown): Pick<ChatMessage, 'asyncResult' | 'asyncResultKind'> {
+  if (declaredPresentation(message) === 'notice') {
+    // The same text the title is parsed from; an empty body still marks the turn a notice started.
+    return {
+      asyncResult: internalNotificationNotice(
+        displayContentForMessage(message.role, content),
+        timelineDisplayText(message.display_metadata)
+      ).body,
+      asyncResultKind: 'log'
+    }
+  }
+
+  return message.display_kind === 'async_delegation_complete' || message.display_kind === 'process_complete'
+    ? {
+        asyncResult: asyncResultBody(displayContentForMessage(message.role, message.content || content)),
+        ...(message.display_kind === 'process_complete' ? { asyncResultKind: 'process' as const } : {})
+      }
+    : {}
+}
+
+/** Each text part keeps the stored row it came from, its session, and whether compaction archived it. */
+function stampSourceRow(parts: ChatMessagePart[], message: SessionMessage, rowId: number | undefined) {
+  if (rowId === undefined) {
+    return
+  }
+
+  const archived = Boolean(message.compacted) && !message.active
+  const session = typeof message.session_id === 'string' && message.session_id ? message.session_id : undefined
+
+  for (const part of parts) {
+    if (part.type === 'text') {
+      part.sourceRowId = rowId
+
+      if (archived) {
+        part.sourceRowArchived = true
+      }
+
+      if (session) {
+        part.sourceSessionId = session
+      }
+    }
+  }
 }
 
 export function toChatMessages(messages: SessionMessage[]): ChatMessage[] {
   const result: ChatMessage[] = []
   let pendingToolParts: ChatMessagePart[] = []
   let pendingToolTimestamp: number | undefined
+  let pendingToolId: string | undefined
   // Backend rows the pending batch stands for. The fold merges a turn's tool
   // rows into one message, and the store's older-page offset is counted in
   // backend rows, so the folded message has to report how many it covers
@@ -417,9 +671,18 @@ export function toChatMessages(messages: SessionMessage[]): ChatMessage[] {
     })
   }
 
+  // A tool-only bubble keeps its first row's identity when the answer joins it.
+  const queueTools = (message: SessionMessage, parts: ChatMessagePart[]) => {
+    pendingToolId ??= storedRendererId(message, 'assistant')
+    pendingToolTimestamp ??= message.timestamp
+    pendingToolParts.push(...parts)
+    pendingToolRows += 1
+  }
+
   const clearPendingTools = () => {
     pendingToolParts = []
     pendingToolTimestamp = undefined
+    pendingToolId = undefined
     pendingToolRows = 0
   }
 
@@ -436,6 +699,59 @@ export function toChatMessages(messages: SessionMessage[]): ChatMessage[] {
     return timestamps.length ? Math.min(...timestamps) : undefined
   }
 
+  // A stopped mark says the reply ended there. When the same reply goes on with no visible
+  // row between (a host plugin paused the turn to apply a grant and continued it with a hidden
+  // prompt), it was not stopped for the reader: the mark comes off. A visible user or system
+  // row (the user writing next, the "resumed interrupted turn" notice) keeps it.
+  let stoppedBubble: ChatMessage | null = null
+  let hiddenTurn = false
+
+  /** `bubble` takes output that continues the reply, so a stopped bubble before it did not end there. */
+  const wentOn = (bubble: ChatMessage) => {
+    if (stoppedBubble) {
+      delete stoppedBubble.interrupted
+    }
+
+    if (hiddenTurn) {
+      bubble.afterHiddenPrompt = true
+    }
+
+    stoppedBubble = bubble.interrupted ? bubble : null
+    hiddenTurn = false
+  }
+
+  /** A row drawn on its own: assistant output goes on with the reply, anything else stands between. */
+  const drawnRow = (bubble: ChatMessage) => {
+    if (bubble.role === 'assistant') {
+      wentOn(bubble)
+    } else {
+      stoppedBubble = null
+      hiddenTurn = false
+    }
+  }
+
+  /** A row that draws nothing stands between only when the reader would have seen it. */
+  const emptyRow = (message: SessionMessage) => {
+    if (message.display_kind !== 'hidden') {
+      stoppedBubble = null
+    }
+  }
+
+  /** The row goes on with the tool bubble; a stopped reply folded in brings its own mark. */
+  const foldContinuing = (
+    bubble: ChatMessage,
+    message: SessionMessage,
+    parts: ChatMessagePart[],
+    durableComplete: boolean | undefined
+  ) => {
+    wentOn(bubble)
+    foldIntoToolBubble(bubble, message, parts, durableComplete)
+
+    if (bubble.interrupted) {
+      stoppedBubble = bubble
+    }
+  }
+
   const appendPartsToActiveAssistant = (parts: ChatMessagePart[], timestamp?: number): boolean => {
     if (activeAssistantIndex === null) {
       return false
@@ -449,6 +765,7 @@ export function toChatMessages(messages: SessionMessage[]): ChatMessage[] {
       return false
     }
 
+    wentOn(active)
     active.parts = [...active.parts, ...parts]
     active.durableComplete = false
     active.timestamp = earliestTimestamp(active.timestamp, timestamp, ...parts.map(part => part.timestamp))
@@ -464,7 +781,7 @@ export function toChatMessages(messages: SessionMessage[]): ChatMessage[] {
 
     if (!appendPartsToActiveAssistant(pendingToolParts, pendingToolTimestamp)) {
       result.push({
-        id: `${pendingToolTimestamp || Date.now()}-${index}-tools`,
+        id: pendingToolId ?? `${pendingToolTimestamp || Date.now()}-${index}-tools`,
         role: 'assistant',
         parts: pendingToolParts,
         durableComplete: false,
@@ -472,6 +789,7 @@ export function toChatMessages(messages: SessionMessage[]): ChatMessage[] {
         timestamp: pendingToolTimestamp
       })
       activeAssistantIndex = result.length - 1
+      wentOn(result[activeAssistantIndex])
     }
 
     clearPendingTools()
@@ -490,10 +808,11 @@ export function toChatMessages(messages: SessionMessage[]): ChatMessage[] {
 
     if (bubble?.role === 'assistant') {
       bubble.interrupted = true
+      stoppedBubble = bubble
     }
   }
 
-  // `index` stays the stored row position (it keys tool-part and message ids), so skipped merges shift nothing.
+  // Keep the original index for tool parts and legacy rows with no durable identity.
   const painted = messages.flatMap((message, index) => (isPainted(message) ? [{ index, message }] : []))
 
   painted.forEach(({ message, index }) => {
@@ -505,9 +824,7 @@ export function toChatMessages(messages: SessionMessage[]): ChatMessage[] {
 
     if (message.role === 'tool') {
       if (isTodoToolName(message.tool_name) && !pairedTodoResult(message)) {
-        pendingToolParts = [...pendingToolParts, storedToolMessagePart(message, index)]
-        pendingToolTimestamp ??= message.timestamp
-        pendingToolRows += 1
+        queueTools(message, [storedToolMessagePart(message, index)])
 
         return
       }
@@ -525,9 +842,7 @@ export function toChatMessages(messages: SessionMessage[]): ChatMessage[] {
         return
       }
 
-      pendingToolParts = [...pendingToolParts, storedToolMessagePart(message, index)]
-      pendingToolTimestamp ??= message.timestamp
-      pendingToolRows += 1
+      queueTools(message, [storedToolMessagePart(message, index)])
 
       return
     }
@@ -543,7 +858,7 @@ export function toChatMessages(messages: SessionMessage[]): ChatMessage[] {
       timelineDisplayContent(message, displayContentForMessage(message.role, content))
     )
 
-    const displayRole = isMachineNotice(message.display_kind) ? 'system' : message.role
+    const displayRole = isNoticeRow(message) ? 'system' : message.role
 
     // Persisted user turns carry `@image:<path>` directive lines inline in
     // the text (see tui_gateway/server.py's persist-time rewrite). The
@@ -553,14 +868,17 @@ export function toChatMessages(messages: SessionMessage[]): ChatMessage[] {
     // optimistic composer already uses) and render them via the dedicated
     // attachments row below the bubble instead. The leading `@file:` block
     // (attached files, large pastes) moves there too, for the same parity.
-    const imageRefExtraction = displayRole === 'user' && rawDisplayContent ? persistedImageRefs(rawDisplayContent) : null
-    const fileRefExtraction = imageRefExtraction ? splitLeadingAttachmentRefs(imageRefExtraction.cleanedText) : null
-    const displayContent = fileRefExtraction ? fileRefExtraction.text : rawDisplayContent
-    const liftedRefs = [...(fileRefExtraction?.refs ?? []), ...(imageRefExtraction?.refs ?? [])]
-    const extractedAttachmentRefs = liftedRefs.length ? liftedRefs : undefined
+    const userRefs =
+      displayRole === 'user' && rawDisplayContent
+        ? userTurnAttachmentRefs(rawDisplayContent, {
+            keepMediaLines: Boolean(legacyCronReport(rawDisplayContent, true))
+          })
+        : null
+    const displayContent = userRefs ? userRefs.text : rawDisplayContent
+    const extractedAttachmentRefs = userRefs?.refs
 
     const parts: ChatMessagePart[] = []
-    const rowId = message.row_id ?? (typeof message.id === 'number' ? message.id : undefined)
+    const rowId = storedRowId(message)
     const sourceHasTools = Array.isArray(message.tool_calls) && message.tool_calls.length > 0
     const durableComplete = sourceHasTools ? false : rowId !== undefined ? true : undefined
 
@@ -572,7 +890,10 @@ export function toChatMessages(messages: SessionMessage[]): ChatMessage[] {
     const rawReasoning =
       message.reasoning || message.reasoning_content || reasoningTextFromDetails(message.reasoning_details)
 
-    const reasoning = message.display_reasoning !== undefined ? message.display_reasoning : rawReasoning
+    // The gateway passes stored reasoning through as it was written, so it is made text here.
+    const reasoning = textFromUnknown(
+      message.display_reasoning !== undefined ? message.display_reasoning : rawReasoning
+    )
 
     if (reasoning && message.role === 'assistant') {
       parts.push(reasoningPart(reasoning, message.timestamp))
@@ -606,13 +927,7 @@ export function toChatMessages(messages: SessionMessage[]): ChatMessage[] {
       )
     }
 
-    if (rowId !== undefined) {
-      for (const part of parts) {
-        if (part.type === 'text') {
-          part.sourceRowId = rowId
-        }
-      }
-    }
+    stampSourceRow(parts, message, rowId)
 
     if (!parts.length && !extractedAttachmentRefs?.length) {
       if (message.role === 'assistant') {
@@ -620,6 +935,8 @@ export function toChatMessages(messages: SessionMessage[]): ChatMessage[] {
       } else {
         flushPendingTools(index)
         activeAssistantIndex = null
+        hiddenTurn = startsHiddenTurn(rawDisplayContent, content, stoppedBubble, hiddenTurn)
+        emptyRow(message)
       }
 
       return
@@ -629,14 +946,13 @@ export function toChatMessages(messages: SessionMessage[]): ChatMessage[] {
       message.role === 'assistant' && parts.length > 0 && parts.every(part => part.type === 'tool-call')
 
     if (isToolOnlyAssistant) {
-      pendingToolParts = [...pendingToolParts, ...parts]
-      pendingToolTimestamp ??= message.timestamp
-      pendingToolRows += 1
+      queueTools(message, parts)
 
       return
     }
 
     let pendingAbsorbedRows = 0
+    let foldedId: string | undefined
 
     // A machine notice stored as an assistant row (the failed-turn boundary) is
     // Hermes speaking: it must not join the tool-call reply it follows.
@@ -645,6 +961,7 @@ export function toChatMessages(messages: SessionMessage[]): ChatMessage[] {
         if (!appendPartsToActiveAssistant(pendingToolParts, message.timestamp ?? pendingToolTimestamp)) {
           parts.unshift(...pendingToolParts)
           pendingAbsorbedRows = pendingToolRows
+          foldedId = pendingToolId
         }
 
         clearPendingTools()
@@ -659,7 +976,7 @@ export function toChatMessages(messages: SessionMessage[]): ChatMessage[] {
       const activeHasToolCall = Boolean(activeAssistant?.parts.some(part => part.type === 'tool-call'))
 
       if (activeAssistant && (currentHasToolCall || activeHasToolCall)) {
-        foldIntoToolBubble(activeAssistant, message, parts, durableComplete)
+        foldContinuing(activeAssistant, message, parts, durableComplete)
         activeAssistant.timestamp = earliestTimestamp(
           activeAssistant.timestamp,
           message.timestamp,
@@ -673,47 +990,42 @@ export function toChatMessages(messages: SessionMessage[]): ChatMessage[] {
       flushPendingTools(index)
     }
 
-    const failure = message.display_kind === 'failed_turn' ? failedTurnError(message.display_metadata) : null
+    if (appendFailedTurnCard(result, message, index, rowId)) {
+      activeAssistantIndex = null
+      emptyRow(message)
 
-    if (failure) {
-      // Stands for no backend row of its own; the boundary row below counts itself.
-      result.push({
-        id: `${message.timestamp || Date.now()}-${index}-failed-turn-error`,
-        role: 'assistant',
-        parts: [],
-        pending: false,
-        serverRowSpan: 0,
-        ...failure,
-        ...(message.timestamp ? { timestamp: message.timestamp } : {})
-      })
+      return
     }
 
     const reactions = messageReactions(message.display_metadata)
 
     const contentRefused = contentRefusedField(message)
 
-    // Gateway resume names the durable row id `row_id`; the REST transcript
-    // prefetch ships the same messages.id as a numeric `id`. Either one lets
-    // reactions address this exact row later.
     result.push({
-      id: `${message.timestamp || Date.now()}-${index}-${displayRole}`,
+      id:
+        foldedId ?? storedRendererId(message, displayRole) ?? `${message.timestamp || Date.now()}-${index}-${displayRole}`,
       role: displayRole,
       parts,
       ...(message.role === 'assistant' && durableComplete !== undefined ? { durableComplete } : {}),
-      ...(message.display_kind === 'async_delegation_complete' || message.display_kind === 'process_complete'
-        ? { asyncResult: asyncResultBody(displayContentForMessage(message.role, message.content || content)) }
-        : {}),
-      ...(message.display_kind === 'process_complete' ? { asyncResultKind: 'process' as const } : {}),
+      ...asyncResultField(message, content),
+      ...legacyNoticeField(message, content),
+      ...scheduledReportField(message),
+      ...pluginCardField(message),
       timestamp: earliestTimestamp(message.timestamp, ...parts.map(part => part.timestamp)),
       ...(rowId !== undefined ? { rowId } : {}),
+      ...promptSubmission(message),
+      ...replyToField(message),
+      ...voiceAsideField(message),
       ...(pendingAbsorbedRows > 0 ? { serverRowSpan: pendingAbsorbedRows + 1 } : {}),
       ...(reactions.length ? { reactions } : {}),
       ...(message.role === 'assistant' && messageInterrupted(message.display_metadata) ? { interrupted: true } : {}),
       ...(extractedAttachmentRefs ? { attachmentRefs: extractedAttachmentRefs } : {}),
+      ...failedTurnRetryField(message, reply, result, messages, index),
       ...contentRefused
     })
 
     activeAssistantIndex = message.role === 'assistant' ? result.length - 1 : null
+    drawnRow(result[result.length - 1])
   })
   flushPendingTools(messages.length)
 

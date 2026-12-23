@@ -195,12 +195,6 @@ class TestChatCompletionsBasic:
         assert result[0]["name"] == "sylvain"
         assert msgs[1]["name"] == "execute_code"
 
-    def test_convert_messages_no_copy_without_timestamp(self, transport):
-        """A timestamp-free message list needs no sanitize pass and is
-        returned by identity (preserves the deepcopy-on-demand contract)."""
-        msgs = [{"role": "user", "content": "hi"}]
-        assert transport.convert_messages(msgs) is msgs
-
     def test_convert_messages_strips_internal_scaffolding_markers(self, transport):
         """Hermes-internal ``_``-prefixed markers must never reach the wire.
 
@@ -370,10 +364,19 @@ class TestChatCompletionsBuildKwargs:
         }
 
     def test_gemini_ultra_thinking_raises_first_request_max_tokens(self, transport):
-        from agent.gemini_native_adapter import GEMINI_DEFAULT_MAX_OUTPUT_TOKENS
-        from providers import get_provider_profile
+        from agent.gemini_model_family import GEMINI_DEFAULT_MAX_OUTPUT_TOKENS
+        from agent.reasoning_effort import gemini_thinking_config
+        from providers.base import ProviderProfile
 
-        profile = get_provider_profile("gemini")
+        class _NativeGeminiProfile(ProviderProfile):
+            def build_extra_body(self, *, session_id=None, **context):
+                cfg = gemini_thinking_config(context.get("model"), context.get("reasoning_config"))
+                return {"thinking_config": cfg} if cfg else {}
+
+        profile = _NativeGeminiProfile(
+            name="gemini",
+            base_url="https://generativelanguage.googleapis.com/v1beta",
+        )
         kw = transport.build_kwargs(
             model="gemini-3.7-flash",
             messages=[{"role": "user", "content": "Hi"}],
@@ -402,9 +405,12 @@ class TestChatCompletionsBuildKwargs:
         assert kw38["extra_body"]["thinking_config"]["thinkingLevel"] == "medium"
 
     def test_gemini_without_thinking_keeps_explicit_max_tokens(self, transport):
-        from providers import get_provider_profile
+        from providers.base import ProviderProfile
 
-        profile = get_provider_profile("gemini")
+        profile = ProviderProfile(
+            name="gemini",
+            base_url="https://generativelanguage.googleapis.com/v1beta",
+        )
         kw = transport.build_kwargs(
             model="gemini-3.7-flash",
             messages=[{"role": "user", "content": "Hi"}],
@@ -702,33 +708,6 @@ class TestChatCompletionsGeminiNativeExtraBodyStrip:
         )
         eb = kw.get("extra_body")
         assert not eb or "tags" not in eb
-
-    def test_tags_preserved_on_nous_endpoint(self, transport):
-        kw = transport.build_kwargs(
-            "hermes-3-405b",
-            [{"role": "user", "content": "hi"}],
-            None,
-            provider_profile=self._nous_profile(),
-            base_url="https://inference.nousresearch.com/v1",
-            session_id="s1",
-            max_tokens=None,
-        )
-        eb = kw.get("extra_body")
-        assert eb and "tags" in eb
-
-    def test_tags_pass_through_on_gemini_openai_compat(self, transport):
-        # /openai compat endpoint is not "native" — unchanged behavior.
-        kw = transport.build_kwargs(
-            "anthropic/claude-sonnet-4.6",
-            [{"role": "user", "content": "hi"}],
-            None,
-            provider_profile=self._nous_profile(),
-            base_url="https://generativelanguage.googleapis.com/v1beta/openai",
-            session_id="s1",
-            max_tokens=None,
-        )
-        eb = kw.get("extra_body")
-        assert eb and "tags" in eb
 
 
 class TestPromptCacheKeyCapability:

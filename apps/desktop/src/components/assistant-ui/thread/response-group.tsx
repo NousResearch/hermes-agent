@@ -360,6 +360,12 @@ export function responseTurnWorkFoldSignature(
     }
 
     stretches.at(-1)!.rows.push(cachedTurnWorkRow(id, message))
+
+    // Only the settled reply carries a receipt. Even a viewer that missed the next
+    // message.start must not fold this answer into the next turn's work.
+    if (Array.isArray(message.metadata?.custom?.turnRowIds)) {
+      stretches.push({ rows: [] })
+    }
   }
 
   // Only turns with rows count: back-to-back deliveries open empty stretches live and stored history

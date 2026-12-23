@@ -402,14 +402,18 @@ def skill_search_dirs() -> tuple[list[tuple[int, Path]], Path]:
     return roots, active_skills_dir
 
 
-def _skill_catalog(*, skip_disabled: bool = False, include_hidden: bool = False) -> list[dict[str, Any]]:
+def _skill_catalog(
+    *, skip_disabled: bool = False, include_hidden: bool = False, include_hidden_revoked: bool = False,
+) -> list[dict[str, Any]]:
     """Every scanned skill resolved by ``agent.skill_utils.resolve_skill_catalog`` (status /
     load_name / tier / path), visible ones only unless *include_hidden*; cached per session.
     Resolution runs over ALL files first — skill_view ignores platform/disabled gates when
-    collecting candidates, so it asks for hidden rows too."""
+    collecting candidates, so it asks for hidden rows too. When *skip_disabled* is set, revoked
+    rows blocked by platform/environment/app gates are included only when *include_hidden_revoked*
+    (or *include_hidden*) is also True."""
     from agent.skill_utils import (
         TIER_PROJECT, is_disabled_entry, iter_project_skill_files, iter_skill_index_files, resolve_skill_catalog)
-    cache_key = ("with_disabled" if skip_disabled else "filtered", include_hidden)
+    cache_key = ("with_disabled" if skip_disabled else "filtered", include_hidden, include_hidden_revoked)
     disabled = set() if skip_disabled else _get_disabled_skill_names()
     roots, _ = skill_search_dirs()
     signature = _skills_scan_signature([d for _t, d in roots], disabled)
@@ -478,7 +482,7 @@ def _skill_catalog(*, skip_disabled: bool = False, include_hidden: bool = False)
     if skip_disabled:  # config UIs show revoked ones, marked; first, so a live skill wins a map by name
         skills[:0] = [{**s, "status": "revoked", "load_name": s["name"], "revoked": notice,
                        "relative_path": s["path"].parent.relative_to(s["root"]).as_posix()}
-                      for s, notice in revoked if s.pop("visible") or include_hidden]
+                      for s, notice in revoked if s.pop("visible") or include_hidden or include_hidden_revoked]
     # Keyed by the signature computed BEFORE the scan: a write racing the scan changes the
     # signature, so the next call re-scans instead of serving a torn result.
     _SKILLS_CACHE[cache_key] = (signature, now, skills, tuple(environment.items()))

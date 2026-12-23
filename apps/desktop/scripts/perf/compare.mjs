@@ -1,8 +1,9 @@
 // Same-VM base-vs-head comparator for Desktop perf runs (.github/workflows/desktop-perf.yml).
 //
 // Compare `scripts/perf/run.mjs --json` reports captured on the same runner. Each side
-// may be several reports (one per interleaved run); a side's value for a metric is the
-// median across its reports:
+// may be several reports (one per interleaved run). Equal-length sides are paired by
+// index (base-i with head-i) and judged on the median per-run delta, which cancels the
+// VM drift a pair shares; otherwise each side is reduced to per-metric medians:
 //   node scripts/perf/compare.mjs --base b1.json [--base b2.json ...] --head h1.json [...] \
 //     [--markdown] [--fail-on-regression]
 //
@@ -36,6 +37,14 @@ const COUNT_METRICS = new Set([
 
 const EVENT_SPIKE_METRICS = new Set(['keystroke_slow_16', 'longtasks_n', 'slow_frames_33'])
 
+// A single worst frame/long task is one sample, not a distribution: show it in the
+// report, never gate on it. The pooled percentiles and >50 ms counts carry the verdict.
+// Explicit, not `/_max_ms$/`: `multitab`'s `reveal_max_ms` is a real gated timing.
+const INFORMATIONAL_METRICS = new Set(['frame_max_ms', 'longtask_max_ms'])
+
+// Counts that only regress when they move by a meaningful number of events.
+const MIN_DELTA_METRICS = new Map([['longtasks_over_50', 2]])
+
 // The regression rule. A metric regresses only when the head median clears BOTH a relative
 // threshold and an absolute floor; improvements mirror it. Floors are sized from an A/A run
 // (one commit against itself, 3 interleaved runs per side, blacksmith-4vcpu under xvfb: run
@@ -58,6 +67,18 @@ const TIMING_FLOORS_MS = {
 // 45 ms from 100 ms up [41.5 reveal_max_ms, 31 transcript_longtask_ms].
 const timingFloorMs = (metric, base) => TIMING_FLOORS_MS[metric] ?? (base >= 100 ? 45 : 12)
 
+// `scroll` pools 3 timing sweeps and the workflow pairs its interleaved runs, so a
+// scroll p95/p99 is a far steadier statistic than the single-sweep numbers the global
+// floors above were tuned on. The A/A run behind them (48960993819) predated `scroll`,
+// where single-sweep same-commit p99 swings reached ~20-27 ms; on unchanged scroll code
+// the paired p99 deltas in CI runs 51269127578 / 51432971873 were still 11.6 and 12.7 ms.
+// These floors sit above that observed paired noise, while a real 60 ms -> 76 ms shift
+// (the lane's typical scroll frame) still flags.
+const SCROLL_TIMING_FLOORS_MS = {
+  frame_p95_ms: 12,
+  frame_p99_ms: 15
+}
+
 // Reports round metrics to tenths of a ms; comparing in integer tenths prevents
 // IEEE-754 drift (e.g. 16.1 - 9.1 === 7.000000000000002) from crossing an exact
 // floor or percentage boundary.
@@ -76,17 +97,26 @@ function judge(base, head, regressPct, improvePct, floor) {
   return 'ok'
 }
 
-function classifyMetricDelta(metric, base, head) {
-  const delta = Math.round((head - base) * 10) / 10
-  const deltaPct = base > 0 ? Math.round(((head - base) / base) * 1000) / 10 : null
+function classifyMetricDelta(metric, base, head, scenarioName) {
+  if (INFORMATIONAL_METRICS.has(metric)) {
+    return 'info'
+  }
 
-  const status = COUNT_METRICS.has(metric)
+  const minDelta = MIN_DELTA_METRICS.get(metric)
+
+  if (minDelta !== undefined) {
+    const moved = toTenths(head) - toTenths(base)
+
+    return moved >= toTenths(minDelta) ? 'REGRESSED' : moved <= -toTenths(minDelta) ? 'improved' : 'ok'
+  }
+
+  return COUNT_METRICS.has(metric)
     ? judge(base, head, 15, 15, 5)
     : EVENT_SPIKE_METRICS.has(metric)
       ? judge(base, head, 50, 33, 30)
-      : judge(base, head, 30, 25, timingFloorMs(metric, base))
-
-  return { delta, deltaPct, status }
+      : scenarioName === 'scroll' && metric in SCROLL_TIMING_FLOORS_MS
+        ? judge(base, head, 20, 20, SCROLL_TIMING_FLOORS_MS[metric])
+        : judge(base, head, 30, 25, timingFloorMs(metric, base))
 }
 
 function median(values) {
@@ -94,6 +124,33 @@ function median(values) {
   const mid = sorted.length >> 1
 
   return sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2
+}
+
+/**
+ * Assemble one scenario's rows and regression flag from its comparable metrics.
+ * Each measurement is `{ metric, base, head, delta }`, where `delta` is the
+ * difference the thresholds judge: the measured delta between runs, or the paired
+ * median delta between interleaved runs. `base + delta` is the head the shared
+ * floors see; `head` itself is carried only for the report.
+ */
+function compareScenario(name, measurements) {
+  const rows = []
+  let regressed = false
+
+  for (const { metric, base, head, delta } of measurements) {
+    const status = classifyMetricDelta(metric, base, base + delta, name)
+    regressed = regressed || status === 'REGRESSED'
+    rows.push({
+      base,
+      delta,
+      deltaPct: base > 0 ? Math.round((delta / base) * 1000) / 10 : null,
+      head,
+      metric,
+      status
+    })
+  }
+
+  return rows.length > 0 ? { name, regressed, rows } : null
 }
 
 /** Fold several `run.mjs --json` reports of one side into one: per scenario, the median of each metric. */
@@ -130,7 +187,6 @@ export function compareRuns(baseReport, headReport) {
   const headNames = new Set((headReport?.results ?? []).map(r => r.name))
   const scenarios = []
   const unmatched = []
-  let regressed = false
 
   for (const baseEntry of baseReport?.results ?? []) {
     if (!headNames.has(baseEntry.name)) {
@@ -146,37 +202,104 @@ export function compareRuns(baseReport, headReport) {
       continue
     }
 
-    const rows = []
-    let scenarioRegressed = false
+    const measurements = []
 
     for (const [metric, headVal] of Object.entries(headEntry.metrics ?? {})) {
       const baseVal = baseEntry.metrics?.[metric]
 
-      if (!Number.isFinite(headVal) || !Number.isFinite(baseVal)) {
-        continue
+      if (Number.isFinite(headVal) && Number.isFinite(baseVal)) {
+        measurements.push({
+          base: baseVal,
+          delta: Math.round((headVal - baseVal) * 10) / 10,
+          head: headVal,
+          metric
+        })
       }
-
-      const verdict = classifyMetricDelta(metric, baseVal, headVal)
-      scenarioRegressed = scenarioRegressed || verdict.status === 'REGRESSED'
-      rows.push({
-        base: baseVal,
-        delta: verdict.delta,
-        deltaPct: verdict.deltaPct,
-        head: headVal,
-        metric,
-        status: verdict.status
-      })
     }
 
-    if (rows.length > 0) {
-      regressed = regressed || scenarioRegressed
-      scenarios.push({ name: headEntry.name, regressed: scenarioRegressed, rows })
+    const scenario = compareScenario(headEntry.name, measurements)
+
+    if (scenario) {
+      scenarios.push(scenario)
     } else {
       unmatched.push(headEntry.name)
     }
   }
 
-  return { regressed, scenarios, unmatched }
+  return { regressed: scenarios.some(scenario => scenario.regressed), scenarios, unmatched }
+}
+
+const scenarioEntry = (report, name) => (report?.results ?? []).find(entry => entry.name === name)
+
+/**
+ * Compare interleaved report pairs (`base-i` with `head-i`, the ABBA order
+ * `.github/workflows/desktop-perf.yml` runs). Per-run deltas share the VM state a pair
+ * was measured under -- load, thermal drift, page cache -- so gating on their median
+ * cancels drift that would otherwise look like a one-sided regression (e.g. a single
+ * base run whose only long task was 60 ms against two clean 0 ms runs).
+ *
+ * The report still shows each side's median for visibility; `delta` is the median
+ * paired difference, which is what the floors and percentages are judged against.
+ */
+export function comparePairedRuns(baseReports, headReports) {
+  const pairCount = Math.min(baseReports.length, headReports.length)
+  const baseNames = new Set(baseReports.flatMap(report => (report?.results ?? []).map(entry => entry.name)))
+  const headNames = new Set(headReports.flatMap(report => (report?.results ?? []).map(entry => entry.name)))
+  const unmatched = [
+    ...new Set([
+      ...[...baseNames].filter(name => !headNames.has(name)),
+      ...[...headNames].filter(name => !baseNames.has(name))
+    ])
+  ]
+  const scenarios = []
+
+  for (const name of baseNames) {
+    if (!headNames.has(name)) {
+      continue
+    }
+
+    const pairsByMetric = new Map()
+
+    for (let i = 0; i < pairCount; i++) {
+      const baseMetrics = scenarioEntry(baseReports[i], name)?.metrics
+      const headMetrics = scenarioEntry(headReports[i], name)?.metrics
+
+      if (!baseMetrics || !headMetrics) {
+        continue
+      }
+
+      for (const [metric, headVal] of Object.entries(headMetrics)) {
+        const baseVal = baseMetrics[metric]
+
+        if (Number.isFinite(baseVal) && Number.isFinite(headVal)) {
+          const pairs = pairsByMetric.get(metric) ?? []
+          pairs.push([baseVal, headVal])
+          pairsByMetric.set(metric, pairs)
+        }
+      }
+    }
+
+    const measurements = []
+
+    for (const [metric, pairs] of pairsByMetric) {
+      measurements.push({
+        base: Math.round(median(pairs.map(([value]) => value)) * 10) / 10,
+        delta: Math.round(median(pairs.map(([base, head]) => head - base)) * 10) / 10,
+        head: Math.round(median(pairs.map(([, value]) => value)) * 10) / 10,
+        metric
+      })
+    }
+
+    const scenario = compareScenario(name, measurements)
+
+    if (scenario) {
+      scenarios.push(scenario)
+    } else {
+      unmatched.push(name)
+    }
+  }
+
+  return { paired: true, regressed: scenarios.some(scenario => scenario.regressed), scenarios, unmatched }
 }
 
 export function renderMarkdownReport(comparison, options = {}) {
@@ -190,10 +313,11 @@ export function renderMarkdownReport(comparison, options = {}) {
       ? '### ⚠️ Desktop Perf Check — Regression Detected'
       : '### ✅ Desktop Perf Check — No Regressions'
 
+  const method = comparison.paired ? 'median of paired per-run deltas' : 'median of runs'
   const lines = [
     headline,
     '',
-    `Same-runner comparison (\`${baseLabel}\` → \`${headLabel}\`, production renderer under \`xvfb\`, median of runs). Advisory only — never blocks a release.`
+    `Same-runner comparison (\`${baseLabel}\` → \`${headLabel}\`, production renderer under \`xvfb\`, ${method}). Advisory only — never blocks a release.`
   ]
 
   if (emptyComparison) {
@@ -206,7 +330,13 @@ export function renderMarkdownReport(comparison, options = {}) {
         const sign = row.delta > 0 ? '+' : ''
         const pct = row.deltaPct === null ? '' : ` (${row.deltaPct > 0 ? '+' : ''}${row.deltaPct}%)`
         const badge =
-          row.status === 'REGRESSED' ? '⚠️ **REGRESSED**' : row.status === 'improved' ? '🟢 improved' : 'ok'
+          row.status === 'REGRESSED'
+            ? '⚠️ **REGRESSED**'
+            : row.status === 'improved'
+              ? '🟢 improved'
+              : row.status === 'info'
+                ? 'ℹ️ info'
+                : 'ok'
         lines.push(
           `| \`${scenario.name}\` | \`${row.metric}\` | ${row.base} | ${row.head} | ${sign}${row.delta}${pct} | ${badge} |`
         )
@@ -251,8 +381,16 @@ function runCli() {
     process.exit(2)
   }
 
-  const load = paths => mergeReports(paths.map(path => JSON.parse(readFileSync(resolve(path), 'utf8'))))
-  const comparison = compareRuns(load(flags.base), load(flags.head))
+  const load = paths => paths.map(path => JSON.parse(readFileSync(resolve(path), 'utf8')))
+  const baseReports = load(flags.base)
+  const headReports = load(flags.head)
+  // Equal-length sides are the workflow's interleaved base-i/head-i pairs; compare
+  // per-run deltas so VM drift shared by a pair cancels. Unequal sides fall back to
+  // comparing the per-side medians.
+  const comparison =
+    baseReports.length === headReports.length
+      ? comparePairedRuns(baseReports, headReports)
+      : compareRuns(mergeReports(baseReports), mergeReports(headReports))
   const markdown = renderMarkdownReport(comparison, {
     baseLabel: flags['base-label'] ?? 'base',
     headLabel: flags['head-label'] ?? 'head',

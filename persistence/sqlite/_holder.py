@@ -566,7 +566,11 @@ class StoreHolder:
                             _fts_table_probe(self, cursor, "messages_fts_trigram") is True
                         )
                     # Last: the probes loaded the schema, so this takes no lock on a store without WAL.
-                    self._read_only_wal = _on_disk_journal_mode(conn) == "wal"
+                    try:
+                        self._read_only_wal = _on_disk_journal_mode(conn) == "wal"
+                    except (sqlite3.DatabaseError, UnicodeDecodeError):
+                        # An unreadable schema can also break PRAGMA. Snapshot support is optional.
+                        self._read_only_wal = False
                 except BaseException:
                     self._conn = None
                     self._close_connection_quietly(conn)

@@ -853,7 +853,7 @@ const setupBeat: Handler = ctx => {
  *  act (`windowShowsSession`, `request.decline()`); a window without the
  *  plugin's handler answers `ok: false` at once rather than leaving the tool
  *  waiting out its deadline. */
-const pluginRequest: Handler = ({ deps, request, sessionId }) => {
+const pluginRequest: Handler = ({ isPrimarySession, request, sessionId }) => {
   const p = request.params
   const pluginId = str(p.plugin)
   const name = str(p.name)
@@ -875,7 +875,7 @@ const pluginRequest: Handler = ({ deps, request, sessionId }) => {
 
   const windowShowsSession =
     inWindowScope &&
-    (requestNames(deps, sessionId, deps.activeSessionIdRef.current) ||
+    (isPrimarySession ||
       $sessionTiles
         .get()
         .some(tile => tile.runtimeId === sessionId && normalizeProfileKey(tile.ownerProfile ?? profile) === profile))
@@ -990,7 +990,13 @@ export function handleServerRequest(
             storedIdForRuntimeId
           }) === 'run'
         ) {
-          handler({ deps, request, sessionId, isActiveSession: sessionIsActive(deps, sessionId) })
+          handler({
+            deps,
+            request,
+            sessionId,
+            isActiveSession: sessionIsActive(deps, sessionId),
+            isPrimarySession: requestNames(deps, sessionId, deps.activeSessionIdRef.current)
+          })
         } else {
           declineNotShown(request)
         }
@@ -1004,7 +1010,8 @@ export function handleServerRequest(
     deps,
     request,
     sessionId,
-    isActiveSession: sessionIsActive(deps, sessionId, activeSessionId)
+    isActiveSession: sessionIsActive(deps, sessionId, activeSessionId),
+    isPrimarySession: requestNames(deps, sessionId, activeSessionId)
   })
 
   return true

@@ -1244,7 +1244,7 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         """Run the turn with the per-session gateway approval callback registered: dangerous-command
         approval blocks the agent thread (mirrors CLI input()); the callback bridges sync→async."""
         from gateway.run import _wrap_current_message_with_observed_context
-        from approval import clarify_gateway, gate
+        from approval import clarify_gateway, gate, notices
         from approval.context import reset_current_session_key, set_current_session_key
         ctx = self._ctx
         session_key = ctx.session_key or ""
@@ -1253,7 +1253,7 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         with gate._lock:
             if turn_abandoned(ctx):  # an older worker must not overwrite its successor
                 raise TurnAbandoned(session_key)
-            gate.register_gateway_notify(session_key, notify)
+            notices.register_gateway_surface(session_key, notify)
         token = set_current_session_key(session_key)
         try:
             run_message = self._native_image_run_message()
@@ -1332,7 +1332,7 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
                 # belong together: do not let registration interleave with either removal.
                 with gate._lock:
                     if gate._gateway_notify_cbs.get(session_key) is notify:
-                        gate.unregister_gateway_notify(session_key)
+                        notices.unregister_gateway_surface(session_key, notify)
                         with suppress(Exception):
                             clarify_gateway.clear_session(session_key)
             finally:

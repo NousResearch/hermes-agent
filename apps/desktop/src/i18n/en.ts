@@ -3502,6 +3502,10 @@ export const en: Translations = {
     row: {
       pin: 'Pin',
       unpin: 'Unpin',
+      setDefaultChat: 'Set as default chat',
+      clearDefaultChat: 'Clear default chat',
+      defaultChatSet: 'This chat will open when Hermes starts.',
+      defaultChatCleared: 'Hermes will no longer open this chat on start.',
       markUnread: 'Mark as unread',
       markRead: 'Mark as read',
       unreadFailed: 'Could not update unread state',

@@ -5,6 +5,7 @@ import { $diskPluginsScanPending } from '@/contrib/runtime-loader'
 import { getSession } from '@/hermes'
 import { browserDraftOwnerFromHash } from '@/lib/browser-session-url'
 import { announceNewSessionDraftKey } from '@/store/composer'
+import { getDefaultChat, setDefaultChat } from '@/store/default-chat'
 import {
   type FocusedChat,
   focusedChatRow,
@@ -125,6 +126,47 @@ function tryRestoreFocusedChat({ navigate, sessions }: ColdStartRestoreContext, 
   navigate(sessionRoute(chat.id), { replace: true })
 
   return true
+}
+
+/**
+ * Open the user's chosen default chat on launch, through the owner it was
+ * stored with. A default whose chat was deleted or whose owner is gone is
+ * cleared so the normal launch restore (or a fresh chat) takes over.
+ */
+function tryRestoreDefaultChat({ navigate, sessions }: ColdStartRestoreContext, chat: FocusedChat): boolean {
+  const row = focusedChatRow(sessions, chat)
+  const ownerRoute = row?.source === 'subagent' ? undefined : sessionOwnerRouteFromRow(row)
+
+  if (!ownerRoute) {
+    setDefaultChat(null)
+
+    return false
+  }
+
+  // The click path's owner pinning: the resume dials this row's backend, never the active profile's.
+  setSessionOwnerHint(chat.id, ownerRoute)
+  requestSessionResume(chat.id, ownerRoute)
+  announceNewSessionDraftKey(resolveComposerSessionKey(chat.id, sessions))
+  navigate(sessionRoute(chat.id), { replace: true })
+
+  return true
+}
+
+/**
+ * Whether a stored default chat can still be resolved. Same bounded wait as the
+ * last-focused chat: a slower owner may list the chat after the startup agent's
+ * list answers. Once the wait is over an unlisted chat reads as deleted.
+ */
+function defaultChatPending({ focusedOwnerWaitOver, sessions }: ColdStartRestoreContext, chat: FocusedChat) {
+  if (focusedChatRow(sessions, chat)) {
+    return false
+  }
+
+  if (sessions.length === 0) {
+    return !focusedOwnerWaitOver
+  }
+
+  return !focusedOwnerWaitOver && !ownerHasListed(sessions, chat)
 }
 
 function tryRestoreRememberedRoute(
@@ -333,8 +375,7 @@ function focusedChatPending({ focusedOwnerWaitOver, sessions }: ColdStartRestore
  * here also keeps that entry from holding this window's restore in the owner wait,
  * and leaves it for the windows it belongs to.
  */
-function focusedChatForWindow(): FocusedChat | null {
-  const chat = getLastFocusedChat()
+function chatForWindow(chat: FocusedChat | null): FocusedChat | null {
   const pinnedProfile = windowProfileOverride()
   const pinnedConnection = windowConnectionOverride()
 
@@ -347,6 +388,10 @@ function focusedChatForWindow(): FocusedChat | null {
     pinnedProfile !== chat.owner.profile || (pinnedConnection !== null && pinnedConnection !== chat.owner.connectionId)
 
   return otherOwner ? null : chat
+}
+
+function focusedChatForWindow(): FocusedChat | null {
+  return chatForWindow(getLastFocusedChat())
 }
 
 /**
@@ -382,6 +427,19 @@ function runColdStartRestore(ctx: ColdStartRestoreContext): boolean {
   // display.resume_last_session (#60812): hold the latch until the config record answers.
   if (resumeLastSession === undefined) {
     return false
+  }
+
+  // An explicitly chosen default chat opens on every launch, even when
+  // display.resume_last_session is off: setting one is a stronger statement of
+  // intent than resuming whatever chat was last on screen.
+  const defaultChat = chatForWindow(getDefaultChat())
+  if (defaultChat) {
+    if (defaultChatPending(ctx, defaultChat)) {
+      return false
+    }
+    if (tryRestoreDefaultChat(ctx, defaultChat)) {
+      return true
+    }
   }
 
   if (!resumeLastSession) {

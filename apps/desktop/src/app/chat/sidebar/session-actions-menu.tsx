@@ -34,6 +34,7 @@ import { PROFILE_SWATCHES } from '@/lib/profile-color'
 import { exportSession } from '@/lib/session-export'
 import { useStoreSelector, useStoresSelector } from '@/lib/use-session-slice'
 import { confirm } from '@/store/confirm'
+import { isSameDefaultChat, setDefaultChat, useDefaultChat } from '@/store/default-chat'
 import { activeGateway } from '@/store/gateway'
 import { notify, notifyError } from '@/store/notifications'
 import {
@@ -549,6 +550,19 @@ function useSessionActions({
   const scope = useStore($apiRequestScope)
   const ambientOnly = useStore($sessionListSpansProfiles)
   const portal = usePortalShell()
+  const defaultChat = useDefaultChat()
+
+  // The owner this row's chat resumes through; an untagged (ambient) row rides
+  // the window's connection, like every other ambient-scoped action here.
+  const defaultOwner = ownerRoute
+    ? { connectionId: ownerRoute.connectionId, profile: ownerRoute.profile }
+    : {
+        connectionId: ambientOwnerConnectionId() ?? $connection.get()?.connectionId ?? 'local',
+        profile: normalizeProfileKey(profile ?? scope.profile)
+      }
+  const defaultRow = $sessions.get().find(s => sessionMatchesStoredId(s, sessionId))
+  const defaultId = defaultRow ? sessionPinId(defaultRow) : sessionId
+  const isDefaultChat = isSameDefaultChat(defaultChat, defaultId, defaultOwner)
 
   const actionScope = sessionActionScope(ownerRoute, profile, ambientOnly, scope.profile)
   const [renameOpen, setRenameOpen] = useState(false)
@@ -664,6 +678,25 @@ function useSessionActions({
       onSelect: () => {
         triggerHaptic('selection')
         onPin?.()
+      }
+    }),
+    spec({
+      disabled: !sessionId || archived,
+      icon: isDefaultChat ? 'star-full' : 'star-empty',
+      label: isDefaultChat ? r.clearDefaultChat : r.setDefaultChat,
+      onSelect: () => {
+        triggerHaptic('selection')
+
+        if (isDefaultChat) {
+          setDefaultChat(null)
+          notify({ durationMs: 2_000, kind: 'success', message: r.defaultChatCleared })
+
+          return
+        }
+
+        const row = $sessions.get().find(s => sessionMatchesStoredId(s, sessionId))
+        setDefaultChat({ id: row ? sessionPinId(row) : sessionId, owner: defaultOwner })
+        notify({ durationMs: 2_000, kind: 'success', message: r.defaultChatSet })
       }
     }),
     // One read-state item, driven by BOTH unread sources: the transient

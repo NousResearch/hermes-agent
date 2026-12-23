@@ -43,10 +43,23 @@ _CONTROL_MARKER_PATTERN = (
 _CONTROL_MARKER_RE = re.compile(_CONTROL_MARKER_PATTERN, re.IGNORECASE)
 _LEADING_SENTINELS_RE = re.compile(rf"^(?:\s*(?:{_CONTROL_MARKER_PATTERN})\s*)+", re.IGNORECASE)
 
+# Horizontal whitespace: ASCII tab + all Unicode Zs (Space_Separator) characters.
+_HWS = r"[\t\u0020\u00a0\u1680\u2000-\u200a\u202f\u205f\u3000]"
+
 # Standalone bare role-framing line outside a closed fenced code block (e.g. `user`, `assistant:`, `SYSTEM`).
 _BARE_ROLE_LINE_RE = re.compile(
-    r"^([ \t\u00a0]*)(?:system|user|assistant|developer|tool|human|model)[ \t\u00a0]*:?[ \t\u00a0]*$",
+    rf"^({_HWS}*)(?:system|user|assistant|developer|tool|human|model){_HWS}*:?{_HWS}*$",
     re.IGNORECASE,
+)
+
+# V4A patch file headers whose path operands must be stripped of leaked leading sentinels.
+_V4A_SINGLE_PATH_HEADER_RE = re.compile(
+    r"^(\*\*\*\s*(?:(?:Update|Add|Delete)\s+File|Move\s+to):\s*)(.+)$",
+    re.MULTILINE,
+)
+_V4A_MOVE_PAIR_HEADER_RE = re.compile(
+    r"^(\*\*\*\s*Move\s+File:\s*)(.+?)(\s*->\s*)(.+)$",
+    re.MULTILINE,
 )
 
 # CommonMark fenced code block openers/closers (0-3 leading spaces, 3+ backticks or tildes).
@@ -198,6 +211,36 @@ def strip_leading_control_sentinels(text: str) -> str:
     return current
 
 
+def _strip_v4a_header_path(raw: str) -> str:
+    if raw.endswith("\r"):
+        return strip_leading_control_sentinels(raw[:-1]) + "\r"
+    return strip_leading_control_sentinels(raw)
+
+
+def strip_leading_sentinels_from_v4a_patch(patch: str) -> str:
+    """Strip leaked leading LLM sentinels from V4A patch headers (idempotent).
+
+    Sanitizes leading sentinels before ``*** Begin Patch`` as well as the path
+    operands of ``*** Add File:``, ``*** Update File:``, ``*** Delete File:``,
+    ``*** Move to:``, and both endpoints of ``*** Move File: src -> dst``.
+    Hunk body lines (``+``, ``-``, `` ``, ``@@``) are left untouched.
+    """
+    if not isinstance(patch, str) or not patch or "<" not in patch:
+        return patch
+    cleaned = strip_leading_control_sentinels(patch)
+    cleaned = _V4A_SINGLE_PATH_HEADER_RE.sub(
+        lambda m: f"{m.group(1)}{_strip_v4a_header_path(m.group(2))}",
+        cleaned,
+    )
+    return _V4A_MOVE_PAIR_HEADER_RE.sub(
+        lambda m: (
+            f"{m.group(1)}{_strip_v4a_header_path(m.group(2))}"
+            f"{m.group(3)}{_strip_v4a_header_path(m.group(4))}"
+        ),
+        cleaned,
+    )
+
+
 def _split_line_ending(line: str) -> tuple[str, str]:
     if line.endswith("\r\n"):
         return line[:-2], "\r\n"
@@ -294,4 +337,5 @@ __all__ = [
     "neutralize_memory_entry",
     "neutralize_tool_result_content",
     "strip_leading_control_sentinels",
+    "strip_leading_sentinels_from_v4a_patch",
 ]

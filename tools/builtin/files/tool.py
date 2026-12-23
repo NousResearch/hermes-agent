@@ -20,7 +20,10 @@ from contextlib import ExitStack
 from pathlib import Path, PurePath, PurePosixPath
 from typing import Any, Optional
 
-from agent.control_marker_sanitize import strip_leading_control_sentinels
+from agent.control_marker_sanitize import (
+    strip_leading_control_sentinels,
+    strip_leading_sentinels_from_v4a_patch,
+)
 from agent.file_safety import get_nt_namespace_error, get_read_block_error, is_blocked_device_path
 from tools.results import GUARDRAIL_REFUSAL_KEY
 from tools.user_device.routes import current_machine_shell
@@ -1116,6 +1119,10 @@ def _strip_optional_path(path: str | None) -> str | None:
     return strip_leading_control_sentinels(path) if isinstance(path, str) else path
 
 
+def _strip_optional_v4a_patch(patch: str | None) -> str | None:
+    return strip_leading_sentinels_from_v4a_patch(patch) if isinstance(patch, str) else patch
+
+
 def patch_tool(mode: str | None = None, path: str | None = None, old_string: str | None = None,
                new_string: str | None = None, replace_all: bool = False, patch: str | None = None,
                task_id: str = "default", cross_profile: bool = False,
@@ -1128,6 +1135,7 @@ def patch_tool(mode: str | None = None, path: str | None = None, old_string: str
     bypass only).
     """
     path = _strip_optional_path(path)
+    patch = _strip_optional_v4a_patch(patch)
     shape = patch_shape({"mode": mode, "path": path, "old_string": old_string, "patch": patch})
     if shape is None:
         return tool_error(PATCH_SHAPE_ERROR)

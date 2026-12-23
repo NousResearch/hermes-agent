@@ -415,6 +415,105 @@ class TestWriteAndPatchLeadingSentinelBoundaryE2E:
         assert dispatched_target.read_text(encoding="utf-8-sig") == "omega\nbeta\n"
         assert not any("<|im_start|>" in p.name or "<|im_end|>" in p.name for p in workspace.iterdir())
 
+    def test_v4a_patch_headers_strip_leading_sentinels_via_live_dispatch(
+        self, isolated_env: tuple[Path, Path]
+    ):
+        _home, workspace = isolated_env
+        added = workspace / "v4a_added.txt"
+        moved = workspace / "v4a_moved.txt"
+
+        # Add File with leading sentinel on header path (both absolute and relative)
+        add_patch = (
+            "*** Begin Patch\n"
+            f"*** Add File: <|im_start|>{added}\n"
+            "+line one\n"
+            "+line two\n"
+            "*** Add File: <|im_end|><|im_start|>v4a_rel.txt\n"
+            "+relative ok\n"
+            "*** End Patch"
+        )
+        add_res = json.loads(
+            handle_function_call("patch", {"patch": add_patch}, task_id="e2e-v4a-1")
+        )
+        assert add_res.get("error") is None, add_res
+        assert added.read_text(encoding="utf-8-sig") == "line one\nline two"
+        assert (workspace / "v4a_rel.txt").read_text(encoding="utf-8-sig") == "relative ok"
+        assert not (workspace / "<|im_start|>").exists()
+        assert not (workspace / "<|im_end|>").exists()
+
+        # Update File with leading sentinel on header path
+        update_patch = (
+            "*** Begin Patch\n"
+            f"*** Update File: <|im_start|>{added}\n"
+            "@@\n"
+            "-line one\n"
+            "+line ONE\n"
+            " line two\n"
+            "*** End Patch"
+        )
+        upd_res = json.loads(
+            handle_function_call("patch", {"patch": update_patch}, task_id="e2e-v4a-1")
+        )
+        assert upd_res.get("error") is None, upd_res
+        assert added.read_text(encoding="utf-8-sig") == "line ONE\nline two"
+
+        # Move File with leading sentinels on both src and dst headers
+        move_patch = (
+            "*** Begin Patch\n"
+            f"*** Move File: <|im_start|>{added} -> <|im_start|>{moved}\n"
+            "*** End Patch"
+        )
+        move_res = json.loads(
+            handle_function_call("patch", {"patch": move_patch}, task_id="e2e-v4a-1")
+        )
+        assert move_res.get("error") is None, move_res
+        assert not added.exists()
+        assert moved.read_text(encoding="utf-8-sig") == "line ONE\nline two"
+
+        # Traversal hidden behind a leading sentinel must still be caught by _collect_v4a_header_paths
+        traversal_patch = (
+            "*** Begin Patch\n"
+            "*** Add File: <|im_start|>../escaped.txt\n"
+            "+nope\n"
+            "*** End Patch"
+        )
+        trav_res = json.loads(
+            handle_function_call("patch", {"patch": traversal_patch}, task_id="e2e-v4a-1")
+        )
+        assert trav_res.get("error") is not None
+        assert ".." in trav_res["error"]
+        assert not (workspace.parent / "escaped.txt").exists()
+        assert not any("<|im_start|>" in p.name or "<|im_end|>" in p.name for p in workspace.iterdir())
+
+        # Move to: header syntax with leading sentinel is sanitized cleanly before parsing
+        move_to_patch = (
+            "*** Begin Patch\n"
+            f"*** Update File: <|im_start|>{moved}\n"
+            "*** Move to: <|im_start|>renamed.txt\n"
+            "@@\n"
+            "-line ONE\n"
+            "+line TWO\n"
+            "*** End Patch"
+        )
+        move_to_res = json.loads(
+            handle_function_call("patch", {"patch": move_to_patch}, task_id="e2e-v4a-1")
+        )
+        assert not (workspace / "<|im_start|>").exists()
+        assert "<|im_start|>" not in json.dumps(move_to_res)
+
+        # Delete File with leading sentinel deletes the clean target
+        delete_patch = (
+            "*** Begin Patch\n"
+            f"*** Delete File: <|im_start|>{moved}\n"
+            "*** End Patch"
+        )
+        del_res = json.loads(
+            handle_function_call("patch", {"patch": delete_patch}, task_id="e2e-v4a-1")
+        )
+        assert del_res.get("error") is None, del_res
+        assert not moved.exists()
+        assert not any("<|im_start|>" in p.name or "<|im_end|>" in p.name for p in workspace.iterdir())
+
 
 class TestDirectToolMessageSitesSanitization:
     """Regression coverage for direct role='tool' builders bypassing make_tool_result_message."""

@@ -2221,6 +2221,7 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
         chat_id = await self._dm_target(chat_id, metadata)
         sent_ids: list[str] = []
         stream_result = None
+        preview_chars = None
         try:
             team_id = self._metadata_team_id(metadata)
             slash_ctx = slash_reply_owner(chat_id, team_id)
@@ -2239,7 +2240,7 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
             # messages even when the very first batch already exceeds the post limit.
             preview = bool((metadata or {}).get("expect_edits")) and len(formatted) > slack_streaming.TEXT_LIMIT
             if preview:
-                formatted = formatted[:slack_streaming.TEXT_LIMIT]
+                formatted, preview_chars = slack_streaming.bounded_preview(self.format_message, content)
                 content = ""
             last_result = await slack_streaming.post_chunks(
                 self, chat_id, team_id, content, formatted, thread_ts,
@@ -2253,19 +2254,19 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
             return SendResult(
                 success=False, error=str(e), retryable=retryable,
                 raw_response={"delivery_uncertain": uncertain, "partial_overflow": bool(sent_ids),
+                              "preview_source_chars": preview_chars,
                               "delivered_message_ids": sent_ids,
                               "retained_preview_id": stream_result.message_id if stream_result else None},
                 retry_after=self._retry_after_from_exc(e) if retryable else None)
 
         # A cleanup failure cannot turn a confirmed post into a failed send.
         if thread_ts:
-            await self._clear_thread_status_quietly(chat_id, metadata)
             self._bot_message_ts.add(self._workspace_message_marker(team_id, thread_ts))
         for ts in sent_ids:
             self._bot_message_ts.add(self._workspace_message_marker(team_id, ts))
         self._trim_bot_message_timestamps()
-        if stream_result and stream_result.message_id and stream_result.message_id not in sent_ids:
-            await self.delete_message(chat_id, stream_result.message_id, metadata=metadata)
+        await slack_streaming.finish_post(
+            self, chat_id, metadata, thread_ts, stream_result.message_id if stream_result else None, sent_ids)
         return SendResult(success=True, message_id=sent_ids[-1],
                           continuation_message_ids=tuple(sent_ids[:-1]),
                           raw_response=slack_streaming.receipt(last_result, sent_ids, preview))

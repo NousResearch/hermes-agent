@@ -527,11 +527,17 @@ class StreamTransportMixin:
             self._edit_supported = False
             return False
         if not result.success:
+            raw = getattr(result, "raw_response", None)
             if await self._uncertain_send_fully_shown(result):
+                # A bounded preview cannot have shown the rest of the frame,
+                # even when its request landed and only the receipt was lost.
+                end = raw.get("preview_source_chars") if isinstance(raw, dict) else None
+                if not finalize and isinstance(end, int) and 0 < end < len(text):
+                    raw_text = (raw_text or text)[:end]
+                    text = text[:end]
                 return self._hold_ambiguous_first_send(text, raw_text, finalize=finalize)
             # When a known part of it landed, got_done then sends only the unseen tail.
             self._adopt_partial_head(result, text)  # ty: ignore[missing-attribute]
-            raw = getattr(result, "raw_response", None)
             if isinstance(raw, dict) and raw.get("retained_preview_id"):
                 # A native draft's replacement failed. Do not re-enter first-send
                 # from the finalize pass after the adapter has closed its stream.

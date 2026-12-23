@@ -1,6 +1,7 @@
 """Payloads for Slack replies that outgrow one top-level text field."""
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 from typing import Any
@@ -63,6 +64,23 @@ def mrkdwn_sections(formatted: str) -> list[dict[str, Any]] | None:
     return blocks or None
 
 
+def bounded_preview(format_message, content: str) -> tuple[str, int]:
+    """Fit one preview and remember how much *source* text the request carries.
+
+    Slicing the formatted result can cut an escape sequence. A lost receipt
+    must also leave the unsent part of this frame available for continuation.
+    """
+    limit = min(len(content), TEXT_LIMIT)
+    while limit:
+        boundary = max(content.rfind(" ", 0, limit), content.rfind("\n", 0, limit))
+        end = boundary if boundary > limit // 2 else limit
+        formatted = format_message(content[:end])
+        if len(formatted) <= TEXT_LIMIT:
+            return formatted, end
+        limit = min(end - 1, end * TEXT_LIMIT // len(formatted))
+    raise ValueError("No Slack preview fits the text limit")
+
+
 class UnconfirmedPost(Exception):
     """The post returned without a receipt for the complete chunk."""
 
@@ -85,6 +103,21 @@ def receipt(response, sent_ids: list[str], bounded: bool):
         return response
     payload = response if isinstance(response, dict) else getattr(response, "data", {})
     return {**payload, "message_ids": sent_ids, "bounded_preview": bool(bounded)}
+
+
+async def finish_post(adapter, chat_id, metadata, thread_ts, preview_id, sent_ids):
+    """Only after every receipt is in hand, perform best-effort cleanup."""
+    try:
+        if preview_id and preview_id not in sent_ids:
+            await adapter.delete_message(chat_id, preview_id, metadata=metadata)
+        if thread_ts:
+            await adapter._clear_thread_status_quietly(chat_id, metadata)
+    except asyncio.CancelledError:
+        # The gateway cancels a slow final flush. Losing the receipt here can
+        # make its cancellation handler send the entire answer a second time.
+        if not (metadata or {}).get("notify"):
+            raise
+        logger.debug("[Slack] Cleanup cancelled after confirmed final delivery")
 
 
 async def post_chunks(adapter, chat_id, team_id, content, formatted, thread_ts, unfurls, sent_ids):

@@ -452,3 +452,88 @@ async def test_workspace_and_flat_reply_routing_survive_replacement():
     assert slack.messages == {"2": answer}
     assert all("thread_ts" not in kw for name, kw in slack.events if name == "post")
     assert [name for name, _ in slack.events] == ["post", "edit", "post", "delete"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("transport", ["edit", "auto"])
+@pytest.mark.parametrize("cleanup", ["status", "delete"])
+async def test_cancel_after_both_receipts_never_replays_confirmed_parts(transport, cleanup):
+    slack = Slack()
+    consumer = make_stream(slack, transport)
+    answer = prose(45000)
+    parts = consumer.adapter.truncate_message(answer, 39000)
+    entered = asyncio.Event()
+
+    async def stalled_cleanup(*args, **kwargs):
+        if not entered.is_set() and all(p in slack.messages.values() for p in parts):
+            entered.set()
+            await asyncio.Event().wait()
+
+    if cleanup == "delete":
+        slack.chat_delete = stalled_cleanup
+    else:
+        consumer.adapter.stop_typing = stalled_cleanup
+    consumer.on_delta(answer[:500])
+    task = asyncio.create_task(consumer.run())
+    try:
+        await async_wait_until(lambda: slack.messages, timeout=5)
+        consumer.on_delta(answer[500:])
+        consumer.finish(answer)
+        await asyncio.wait_for(entered.wait(), 5)
+    finally:
+        task.cancel()  # gateway flush deadline during post-confirmation cleanup
+        await asyncio.gather(task, return_exceptions=True)
+    assert [posted_body(kw) for op, kw in slack.events if op == "post" and kw.get("blocks")] == parts
+    assert consumer.final_response_sent and consumer.delivered_final_matches(answer)
+
+
+@pytest.mark.asyncio
+async def test_cancel_during_second_post_does_not_report_success_or_delete_preview():
+    slack = Slack()
+    consumer = make_stream(slack, "auto")
+    adapter = consumer.adapter
+    answer = prose(45000)
+    await adapter.send_draft("C1", 1, answer[:500], metadata=consumer.metadata)
+    original = slack.chat_postMessage
+
+    async def cancel_second(**kw):
+        if slack.posts:
+            raise asyncio.CancelledError
+        return await original(**kw)
+
+    slack.chat_postMessage = cancel_second
+    with pytest.raises(asyncio.CancelledError):
+        await adapter.send("C1", answer, metadata={**consumer.metadata, "notify": True})
+    assert list(slack.messages) == ["native", "1"]
+    assert not any(op == "delete" for op, _ in slack.events)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("prefix", ["word " * 1200, "a & b " * 1000], ids=["plain", "escaped"])
+async def test_lost_bounded_preview_receipt_does_not_skip_the_unsent_middle(prefix):
+    slack = Slack()
+    original = slack.chat_postMessage
+
+    async def lose_receipt(**kw):
+        result = await original(**kw)
+        if slack.posts == 1:
+            raise TimeoutError("timed out after delivery")
+        return result
+
+    slack.chat_postMessage = lose_receipt
+    consumer = make_stream(slack)
+    answer = prefix + "end."
+    consumer.on_delta(prefix)
+    task = asyncio.create_task(consumer.run())
+    try:
+        await async_wait_until(lambda: slack.messages, timeout=5)
+        consumer.on_delta("end.")
+        consumer.finish(answer)
+        await asyncio.wait_for(task, 5)
+    finally:
+        if not task.done():
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+    assert consumer.delivery_uncertain
+    assert " ".join(" ".join(slack.messages.values()).split()) == consumer.adapter.format_message(answer)
+    assert not any(op == "delete" for op, _ in slack.events)

@@ -46,6 +46,8 @@ For adapter-managed overflow or a server-closed stream, `raw_response.edit_previ
 the original draft timestamp to the editor. Reopening a Slack stream can split a word.
 `replace_preview` on a refused edit freezes updates until finalization. Keep the preview until
 all replacement posts are confirmed. Cleanup failure must never trigger another send.
+If a preview is capped, report `preview_source_chars` on an uncertain send so the
+continuation starts at the source boundary actually attempted, before formatting.
 Slack can split a long top-level `text` field again. Send long parts as blocks and
 track every timestamp in `split_message_timestamps` if Slack splits a fallback post.
 Tests live in `tests/gateway/test_stream_final_contract.py` and

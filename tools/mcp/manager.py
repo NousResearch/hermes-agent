@@ -7,6 +7,7 @@ import contextlib
 import contextvars
 import json
 import logging
+import re
 import threading
 import time
 from contextlib import contextmanager
@@ -15,6 +16,7 @@ from typing import Any, Callable, Dict, Generator, List, Mapping, Optional, Set,
 
 from agent import secret_scope
 from agent.i18n import t
+from agent.redact import redact_sensitive_text
 from agent.runtime_scope import bind_profile_scope
 from hermes_constants import get_hermes_home, hermes_home_key
 from tools.mcp import connection as _conn
@@ -888,13 +890,24 @@ def get_mcp_status(configured: Optional[dict[str, dict]] = None, *, include_runt
 
 
 _DOWN_REASON_MAX_CHARS = 200
+_URL_IN_TEXT_RE = re.compile(r"(https?://)(?:[^\s/@'\"]*@)?([^\s/?#'\"]+)[^\s'\"]*", re.IGNORECASE)
+
+
+def _model_safe_connect_error(error: str) -> str:
+    """*error* for the model: an HTTP error quotes the server's URL, whose userinfo, path or query may
+    be its credential, so a URL keeps only scheme and host. Redacted before it is cut to length."""
+    text = redact_sensitive_text(_URL_IN_TEXT_RE.sub(r"\1\2", error), force=True, redact_url_credentials=True)
+    return " ".join(text.split())[:_DOWN_REASON_MAX_CHARS]
 
 
 def mcp_servers_down(selected: Callable[[str], bool]) -> list[dict[str, str]]:
     """``{"name", "reason"}`` for each enabled server *selected* admits that serves no tools now, so a tool
-    lookup that misses can say the server is down instead of implying it was never set up (#156262)."""
+    lookup that misses can say the server is down instead of implying it was never set up (#156262).
+    One whose tools are still registered is not down: its next call reconnects it (idle timeout, lazy)."""
+    from tools.registry import registry  # health: allow PLC0415 -- avoid registry<->mcp cycle
     with _models.profile_registration_scope():
-        status = get_mcp_status()
+        status = [entry for entry in get_mcp_status()
+                  if not registry.get_tool_names_for_toolset(f"mcp-{entry['name']}")]
     rows = []
     for entry in status:
         name = entry["name"]
@@ -905,7 +918,7 @@ def mcp_servers_down(selected: Callable[[str], bool]) -> list[dict[str, str]]:
         elif entry.get("credentials_rejected"):
             reason = "its configured credentials were rejected"
         elif entry["status"] == "failed":
-            error = " ".join(str(entry.get("error") or "").split())[:_DOWN_REASON_MAX_CHARS]
+            error = _model_safe_connect_error(str(entry.get("error") or ""))
             reason = f"failed to connect: {error}" if error else "lost its connection"
         else:
             reason = "has not connected yet"

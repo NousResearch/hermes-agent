@@ -42,6 +42,11 @@ def _props(tool: dict) -> dict:
     return ((tool.get("function") or {}).get("parameters") or {}).get("properties") or {}
 
 
+def is_device_computer_use(tool: dict) -> bool:
+    """Desktop can supply this tool outright even when the host has no driver."""
+    return (tool.get("function") or {}).get("name") == "computer_use" and "device" in _props(tool)
+
+
 def _with_device(tool: dict, prop: Optional[dict]) -> dict:
     function = tool.get("function") or {}
     params = function.get("parameters") or {}

@@ -221,7 +221,7 @@ async def gateway_drain(request: Request):
     transition (the marker IS the control channel). Idempotent on both sides;
     ``POST /api/gateway/restart`` is the force-override that supersedes a drain.
     """
-    from gateway.drain_control import cancel_drain, request_drain
+    from gateway.drain_control import cancel_drain, parse_update_target, request_drain
 
     try:
         body = await request.json()
@@ -241,11 +241,14 @@ async def gateway_drain(request: Request):
 
     # Echo ``draining`` so a caller polling /api/status knows the marker is now set;
     # the gateway watcher flips gateway_state -> draining within ~1s.
+    update_to = parse_update_target(body)
     result = request_drain(
         principal=str(principal), suppress_notification=bool(body.get("suppress_notification", False)),
+        update_to=update_to,
     )
     _log.info(
-        "Gateway drain BEGIN requested by %s (suppress_notification=%s)", principal, result["suppress_notification"],
+        "Gateway drain BEGIN requested by %s (suppress_notification=%s, update_to=%s)",
+        principal, result["suppress_notification"], update_to,
     )
     return result
 

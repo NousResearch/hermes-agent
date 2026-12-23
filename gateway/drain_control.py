@@ -150,20 +150,24 @@ def drain_request_path(home: Optional[Path] = None) -> Path:
 
 
 def write_drain_request(
-    *, principal: str = "drain-control", suppress_notification: bool = False, home: Optional[Path] = None
+    *, principal: str = "drain-control", suppress_notification: bool = False, update_to: Optional[str] = None,
+    home: Optional[Path] = None,
 ) -> dict[str, Any]:
     """Write the begin-drain marker atomically; returns the payload.
 
     Re-writing refreshes ``requested_at`` (keep-alive past the max-age).
     ``suppress_notification`` skips ONLY the home-channel "gateway shutting down"
     broadcast (the per-session interrupt ping is never suppressed); which drains
-    are quiet is the caller's policy.  Stamped with the instantiation epoch so a
+    are quiet is the caller's policy.  ``update_to`` names the release an update drain installs, so
+    refused turns are told the agent is updating (:func:`drain_refusal_text`).  Stamped with the instantiation epoch so a
     copy surviving a machine restart on the durable volume reads as stale.
     """
     payload = {
         "action": "drain", "requested_at": datetime.now(UTC).isoformat(), "principal": principal,
         "epoch": current_instantiation_epoch(), "suppress_notification": bool(suppress_notification),
     }
+    if update_to:
+        payload["update_to"] = update_to
     atomic_json_write(drain_request_path(home), payload)
     return payload
 
@@ -181,11 +185,12 @@ def clear_drain_request(*, home: Optional[Path] = None) -> bool:
 
 
 def request_drain(
-    *, principal: str = "drain-control", suppress_notification: bool = False, home: Optional[Path] = None,
+    *, principal: str = "drain-control", suppress_notification: bool = False, update_to: Optional[str] = None,
+    home: Optional[Path] = None,
 ) -> dict[str, Any]:
     """Write the drain marker and return the canonical response shared by HTTP and socket callers."""
     payload = write_drain_request(
-        principal=principal, suppress_notification=bool(suppress_notification), home=home,
+        principal=principal, suppress_notification=bool(suppress_notification), update_to=update_to, home=home,
     )
     return {
         "ok": True,
@@ -324,6 +329,29 @@ def drain_notification_suppressed(*, home: Optional[Path] = None) -> bool:
     """
     body = _active_drain_body(home)
     return bool(body and body.get("suppress_notification"))
+
+
+_MAX_UPDATE_TARGET_CHARS = 64
+
+
+def parse_update_target(body: dict[str, Any]) -> Optional[str]:
+    """The release a begin-drain request says it updates to (``reason: "update"``), else None."""
+    target = body.get("target_version") if body.get("reason") == "update" else None
+    if isinstance(target, str) and target.isprintable() and 0 < len(target.strip()) <= _MAX_UPDATE_TARGET_CHARS:
+        return target.strip()
+    return None
+
+
+def drain_refusal_text(*, home: Optional[Path] = None) -> str:
+    """What a turn refused by the external drain is told: the update's release when the active marker
+    names one, else the generic maintenance notice."""
+    from agent.i18n import t
+
+    body = _active_drain_body(home)
+    target = body.get("update_to") if body else None
+    if isinstance(target, str) and target:
+        return t("gateway.busy.draining_update", version=target)
+    return t("gateway.busy.draining_maintenance")
 
 
 def read_drain_request(*, home: Optional[Path] = None) -> Optional[dict[str, Any]]:

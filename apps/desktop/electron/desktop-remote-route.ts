@@ -41,12 +41,13 @@ export function availableConnections(registry: ConnectionRegistry): ConnectionRe
  *  True when Light's primary is gone, so what was dialed for it is of no use. */
 export function keepLightPrimary(before: ConnectionRegistry, after: ConnectionRegistry): boolean {
   const was = availableConnections(before).primary
-  const { connections, primary } = availableConnections(after)
 
   if (!isLightVariant() || !was) {
     return false
   }
 
+  standIn = ''
+  const { connections, primary } = availableConnections(after)
   const kept = connections.find(connection => connection.id === was)
 
   if (!primary) {

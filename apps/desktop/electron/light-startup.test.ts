@@ -214,14 +214,15 @@ test('Light stays with a saved gateway when full Desktop makes its own agent pri
       list('local', ['north', 'east', 'west']),
       list('local', ['north', 'west']),
       list('west', ['north', 'west']),
+      list('local', ['north', 'west']),
       list('local', ['north']),
       list('local', []),
       // The same id again is a new gateway, not the one that was removed.
       list('local', ['north'])
     )
-  ).toEqual(['east', 'east', 'north', 'west', 'north', '', ''])
+  ).toEqual(['east', 'east', 'north', 'west', 'west', 'north', '', ''])
   // Only where Light's own primary went is there a dialed gateway to forget.
-  expect(gone).toEqual([false, false, true, false, true, true, false])
+  expect(gone).toEqual([false, false, true, false, false, true, true, false])
 })
 
 test('only Light clears a saved default gateway that left the list while closed', async () => {

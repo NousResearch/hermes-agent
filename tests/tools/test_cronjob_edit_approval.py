@@ -371,6 +371,34 @@ def test_an_allowed_edit_keeps_the_first_run_its_card_previewed(cron_store, monk
     assert saved == t0 + timedelta(hours=2)
 
 
+@pytest.mark.parametrize("paused", [False, True])
+@pytest.mark.parametrize("change", [{"schedule": "every 2h"}, {"timezone": "Asia/Tokyo"}])
+def test_an_allowed_edit_reaches_disk_once_with_the_run_its_card_showed(cron_store, monkeypatch, change, paused):
+    """A first write with a recomputed run, corrected by a second, leaves a time nobody approved on disk
+    if the process stops in between. A paused job's card shows no run, and its stored one stays."""
+    job = cron_store.create_job(prompt="Drink water.", schedule="every 3h", name="Water")
+    if paused:
+        job = cron_store.pause_job(job["id"])
+    t0 = cron_store._hermes_now()
+    monkeypatch.setattr(cron_store, "_hermes_now", lambda: t0)
+    on_disk, save = [], cron_store.save_jobs
+
+    def saving(jobs, *args, **kwargs):
+        save(jobs, *args, **kwargs)
+        on_disk.append(cron_store.load_jobs()[0])
+
+    def answered():
+        monkeypatch.setattr(cron_store, "_hermes_now", lambda: t0 + timedelta(minutes=7))
+        monkeypatch.setattr(cron_store, "save_jobs", saving)
+    cards = _answered_after(monkeypatch, answered)
+    result = json.loads(registry.dispatch("cronjob_manage", {"action": "update", "job_id": job["id"], **change}))
+    assert result["success"] is True and len(cards) == 1, result
+    shown = job["next_run_at"] if paused else (t0 + timedelta(hours=2 if "schedule" in change else 3)).isoformat()
+    assert [cron_store._parse_aware(saved["next_run_at"]) for saved in on_disk] == [cron_store._parse_aware(shown)]
+    assert (f"next run {_local(shown)}" in cards[0]) is not paused
+    assert (cron_store.effective_job_state(on_disk[0]) == "paused") is paused
+
+
 def test_an_edit_whose_previewed_run_passed_while_waiting_recomputes(cron_store, monkeypatch):
     t0, saved = _edit_answered_after(cron_store, monkeypatch, timedelta(hours=3))
     assert saved == t0 + timedelta(hours=5)

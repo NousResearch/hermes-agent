@@ -676,14 +676,12 @@ def save_edit(job: dict[str, Any], updates: dict[str, Any], *, asked: bool, resu
     # re-renders of the same (possibly replaced) file. Before a merge, which raises on a missing folder.
     if shown_inputs is not None and (changed := changed_since_card({**current, **updates}, *shown_inputs)):
         return None, changed
-    keep_shown = shown_next_run and not _passed_while_waiting(shown_next_run) and not _ran_since(job, current)
+    if shown_next_run and (_passed_while_waiting(shown_next_run) or _ran_since(job, current)):
+        shown_next_run = None
     if resume:
-        return cron_jobs.resume_job(job["id"], next_run_at=shown_next_run if keep_shown else None), None
-    saved = cron_jobs.update_job(job["id"], updates)
-    if (saved is not None and keep_shown and saved.get("next_run_at") != shown_next_run
-            and cron_jobs.effective_job_state(saved) != "paused"):
-        saved = cron_jobs.update_job(job["id"], {"next_run_at": shown_next_run})
-    return saved, None
+        return cron_jobs.resume_job(job["id"], next_run_at=shown_next_run), None
+    # One write: a recomputed time must never reach disk, not even until a second write corrects it.
+    return cron_jobs.update_job(job["id"], updates, shown_next_run=shown_next_run), None
 
 
 @dataclass(frozen=True)

@@ -2088,9 +2088,11 @@ def _fill_missing_next_run(updated: dict[str, Any]) -> None:
     updated["next_run_at"] = next_run
 
 
-def merge_job_update(job: dict[str, Any], updates: dict[str, Any]) -> dict[str, Any]:
+def merge_job_update(job: dict[str, Any], updates: dict[str, Any], *,
+                     shown_next_run: Optional[str] = None) -> dict[str, Any]:
     """*job* with *updates* applied and every update rule checked (ValueError when one fails), without
-    saving: what ``update_job`` stores, so a caller can show or check an edit before it lands."""
+    saving: what ``update_job`` stores, so a caller can show or check an edit before it lands.
+    ``shown_next_run`` is the next run the user approved: it replaces a recomputed one, unless paused."""
     job_id = str(job.get("id") or "")
     # ``id`` is a path component under OUTPUT_DIR — changing it would leak path-escape values.
     bad_fields = _IMMUTABLE_JOB_FIELDS.intersection(updates or {})
@@ -2133,14 +2135,18 @@ def merge_job_update(job: dict[str, Any], updates: dict[str, Any]) -> dict[str, 
         # left unclaimed — pause/resume/edit must not resurrect a slot from before the edit.
         updated.pop("pending_slot", None)
     _fill_missing_next_run(updated)
+    if shown_next_run and updated.get("next_run_at") != shown_next_run and effective_job_state(updated) != "paused":
+        updated["next_run_at"] = shown_next_run
+        updated.pop("pending_slot", None)
     _reject_terminal_activation(job, updated, job_id)
     return updated
 
 
-def update_job(job_id: str, updates: dict[str, Any]) -> Optional[dict[str, Any]]:
+def update_job(job_id: str, updates: dict[str, Any], *,
+               shown_next_run: Optional[str] = None) -> Optional[dict[str, Any]]:
     """Update a job by ID, refreshing derived schedule fields when needed (``merge_job_update``)."""
     def apply(jobs, i, job):
-        jobs[i] = updated = merge_job_update(job, updates)
+        jobs[i] = updated = merge_job_update(job, updates, shown_next_run=shown_next_run)
         save_jobs(jobs)
         return _normalize_job_record(updated)
     return _with_job(job_id, apply)

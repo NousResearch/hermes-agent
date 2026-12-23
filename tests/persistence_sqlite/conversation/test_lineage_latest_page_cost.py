@@ -16,6 +16,7 @@ from persistence.conversation.messages import TranscriptView
 from persistence.sqlite._holder import StoreHolder
 from persistence.sqlite.conversation._store.compression import publish_compression_child
 from persistence.sqlite.conversation._store import rare_rows, transcript_paging
+from persistence.sqlite.conversation._store.timeline import get_session_timeline
 from persistence.sqlite.conversation._store.messages import append_messages_batch, deactivate_message
 from persistence.sqlite.conversation._store.sessions import create_session
 from persistence.sqlite.conversation._store.todo import get_latest_todo_result
@@ -112,8 +113,10 @@ def _long_tip(tmp_path, rows: int) -> StoreHolder:
     publish_compression_child(db, parent_session_id="parent", child_session_id="tip", source="desktop",
                               messages=[{"role": "assistant", "content": "child", "timestamp": 2.0}],
                               require_compression_lease=False)
-    append_messages_batch(db, "tip", [{"role": "user" if i % 2 else "assistant", "content": f"m{i} " + "x" * 300,
-                                       "timestamp": 10.0 + i} for i in range(rows)])
+    create_session(db, "solo", source="desktop")
+    for sid in ("solo", "tip"):
+        append_messages_batch(db, sid, [{"role": "user" if i % 100 == 99 and i < 400 else "assistant",
+                                         "content": f"m{i} " + "x" * 300, "timestamp": 10.0 + i} for i in range(rows)])
     carried = db._read_all("SELECT id, role, content, timestamp, message_uid FROM messages WHERE session_id = 'tip' "
                            "ORDER BY id DESC LIMIT 2", ())
     db._execute_write(lambda conn: conn.execute(
@@ -125,8 +128,10 @@ def _long_tip(tmp_path, rows: int) -> StoreHolder:
     return db
 
 
-@pytest.mark.parametrize("read", [lambda db: _page(db, "tip"), lambda db: get_latest_todo_result(db, "tip", max_chars=10_000)],
-                         ids=["newest-page", "todo-plan"])
+@pytest.mark.parametrize("read", [
+    lambda db: _page(db, "tip"), lambda db: get_latest_todo_result(db, "tip", max_chars=10_000),
+    lambda db: get_session_timeline(db, "tip"), lambda db: get_session_timeline(db, "solo"),
+], ids=["newest-page", "todo-plan", "prompt-timeline", "prompt-timeline-one-segment"])
 def test_opening_a_chat_does_not_cost_more_as_its_tip_grows(tmp_path, read):
     """In-place compaction archives into one segment: a 45k-row chat took 12 s to resume, a 24k-row one 9 s to paint."""
     steps = []

@@ -387,7 +387,7 @@ Hermes supports Matrix end-to-end encryption, so you can chat with your bot in e
 
 ### Requirements
 
-E2EE requires the `mautrix` library with encryption extras (the `[matrix-e2ee]` extra) and the `libolm` C library:
+E2EE requires the `mautrix` library with encryption extras (the `[matrix-e2ee]` extra). On Linux:
 
 ```bash
 # Request the E2EE closure (mautrix[encryption] → python-olm; Linux only)
@@ -396,18 +396,58 @@ hermes pm install --extra matrix-e2ee
 
 With E2EE set to `optional` or `required` (`MATRIX_E2EE_MODE`, or the agent's `platforms.matrix.e2ee_mode` in `config.yaml`), the gateway also installs it when the adapter connects, and `hermes update` adds it, both judged by the same E2EE mode the adapter connects with. The `[matrix]` extra on its own is the plain client: it never resolves `python-olm`, so an E2EE-off deployment installs no crypto dependency and needs no C++ toolchain. `python-olm` ships wheels only for Linux on Python 3.11/3.12; elsewhere it compiles the bundled libolm, which needs `cmake` and a C++ compiler.
 
-You also need `libolm` installed on your system:
+If no wheel matches your Python, install the build tools first:
 
 ```bash
 # Debian/Ubuntu
-sudo apt install libolm-dev
-
-# macOS
-brew install libolm
+sudo apt install build-essential cmake
 
 # Fedora
-sudo dnf install libolm-devel
+sudo dnf install gcc-c++ cmake
 ```
+
+You do not need a system `libolm` package. `python-olm` builds and statically links its own copy, so `libolm-dev` or `brew install libolm` (a formula Homebrew has removed) does not help a failed build.
+
+#### Apple Silicon macOS
+
+The `[matrix]` and `[matrix-e2ee]` extras are Linux-only, but the same packages run natively on a Mac. Declare them in a small local plugin so Hermes installs them into its managed environment and keeps them across `hermes update`. Packages you add to that environment with `pip` or `uv pip` are lost at the next update, because each update builds a new one.
+
+1. Install the build tools:
+
+   ```bash
+   xcode-select --install
+   brew install cmake
+   ```
+
+2. Create the plugin:
+
+   ```bash
+   mkdir -p ~/.hermes/plugins/macos-matrix
+   cat > ~/.hermes/plugins/macos-matrix/plugin.yaml <<'EOF'
+   name: macos-matrix
+   version: 1.0.0
+   description: Native Matrix E2EE packages for macOS.
+   python_dependencies:
+     - "mautrix[encryption]>=0.21.1,<0.22"
+     - "aiosqlite>=0.22.1,<1"
+     - "asyncpg>=0.32,<1"
+     - "aiohttp-socks>=0.12,<1"
+   EOF
+   printf 'def register(ctx):\n    pass\n' > ~/.hermes/plugins/macos-matrix/__init__.py
+   ```
+
+   Use version ranges, not exact `==` pins. Hermes moves shared packages to the versions it ships, and an exact pin conflicts as soon as one of them changes.
+
+3. Enable it, which builds and installs the packages, then restart the gateway:
+
+   ```bash
+   CXXFLAGS=-fdelayed-template-parsing hermes plugins enable macos-matrix
+   hermes gateway restart
+   ```
+
+`CXXFLAGS` is needed because Apple clang 21 rejects an unused, invalid template method in libolm's `list.hh`; the flag stops clang from checking templates that are never used. Hermes caches the built package, so later updates normally reuse it. If an update has to rebuild it (a new Python version or a cleared cache) and fails on `python-olm`, run `CXXFLAGS=-fdelayed-template-parsing hermes update`.
+
+To avoid compiling on the Mac, use [proxy mode](#proxy-mode-e2ee-on-macos) instead.
 
 ### Enable E2EE
 
@@ -519,7 +559,7 @@ Other Matrix clients (Element, matrix-commander) may cache the old device keys. 
 :::
 
 :::info
-If `mautrix[encryption]` (the `[matrix-e2ee]` extra) cannot be installed or `libolm` is missing, `optional` mode falls back to a plain (unencrypted) client with a warning in the logs, and `required` mode refuses to start the Matrix adapter with an error. With `MATRIX_E2EE_MODE=off` (the default) nothing is installed and no warning is logged.
+If `mautrix[encryption]` (the `[matrix-e2ee]` extra) cannot be installed, `optional` mode falls back to a plain (unencrypted) client with a warning in the logs, and `required` mode refuses to start the Matrix adapter with an error. With `MATRIX_E2EE_MODE=off` (the default) nothing is installed and no warning is logged.
 :::
 
 ## Home Room
@@ -652,10 +692,10 @@ cd ~/.hermes/hermes-agent && python -c "import pm; pm.sync_venv(['matrix'], expl
 
 ### Encryption errors / "could not decrypt event"
 
-**Cause**: Missing encryption keys, `libolm` not installed, or the bot's device isn't trusted.
+**Cause**: Missing encryption keys, `python-olm` not installed, or the bot's device isn't trusted.
 
 **Fix**:
-1. Verify `libolm` is installed on your system (see the E2EE section above).
+1. Search the gateway log for `dependencies are missing`. If a Matrix E2EE line says so, `python-olm` is not installed in the Hermes environment (see [Requirements](#requirements), or [Apple Silicon macOS](#apple-silicon-macos)).
 2. Make sure `MATRIX_ENCRYPTION=true` is set in your `.env`.
 3. In your Matrix client (Element), go to the bot's profile -> Sessions -> verify/trust the bot's device.
 4. If the bot just joined an encrypted room, it can only decrypt messages sent *after* it joined. Older messages are inaccessible.
@@ -746,9 +786,10 @@ history, so other clients trust it immediately.
 
 ## Proxy Mode (E2EE on macOS)
 
-The `matrix` extra is gated to Linux. On macOS or Windows, run the Matrix
-adapter and encryption dependencies in a Linux container and forward requests
-to the native agent. The example below uses a macOS host; the same separation
+The `matrix` extra is gated to Linux. Apple Silicon Macs can run E2EE natively
+(see [Apple Silicon macOS](#apple-silicon-macos)). On Windows, or to avoid
+compiling on the Mac, run the Matrix adapter and encryption dependencies in a
+Linux container and forward requests to the native agent. The example below uses a macOS host; the same separation
 applies to Windows with the corresponding host address and authentication.
 
 ### How It Works

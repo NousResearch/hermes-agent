@@ -80,14 +80,14 @@ def _is_terminal_task(conn: sqlite3.Connection, task_id: str) -> bool:
 
 
 _OTHER_LIVE_PATHS_SQL = (
-    "SELECT workspace_path FROM tasks "
+    "SELECT DISTINCT workspace_path FROM tasks "
     "WHERE id != ? AND workspace_path IS NOT NULL "
     f"AND status NOT IN {_TERMINAL_STATUSES_SQL}"
 )
 # Sibling boards mint their own ids, so the id being cleaned up here can
 # name a different live task there. Do not exclude it.
 _ANY_LIVE_PATHS_SQL = (
-    "SELECT workspace_path FROM tasks "
+    "SELECT DISTINCT workspace_path FROM tasks "
     "WHERE workspace_path IS NOT NULL "
     f"AND status NOT IN {_TERMINAL_STATUSES_SQL}"
 )

@@ -1136,6 +1136,7 @@ def _defer_listener_only_isolated(
         token.setdefault("pre_update_runtime", pre_runtime)
     kept_ids = {e["pid"] for e in kept}
     token["kept_isolated_owners"] = kept
+    token["resume_needed"] = True
     print(f"  ↻ Keeping live isolated Webapp gateway(s) running for compatible listener-only update: {_names(kept)}")
     return (
         [e for e in supervised if e["pid"] not in kept_ids],
@@ -1482,10 +1483,9 @@ def kept_live_isolated() -> dict:
 
 
 def is_isolated_kept_live(pid: int) -> bool:
-    """*pid* is an isolated Webapp owner kept live during this update (same start time), not a recycled PID."""
-    from gateway.status import get_process_start_time
+    """*pid* is an isolated Webapp owner kept live during this update, not confirmed exited or recycled."""
     born = _KEPT_LIVE_ISOLATED["pids"].get(pid)
-    return born is not None and get_process_start_time(pid) == born
+    return born is not None and _alive(pid, born)
 
 
 def kept_live_isolated_units() -> set[str]:
@@ -1527,38 +1527,37 @@ def kept_live_isolated_abort_skips(plan, planned_profiles: set[str], service_mat
     return kept_profiles, kept_units, has_live
 
 
-def _adopt_saved_kept_live(saved: dict, get_start_time) -> None:
+def _adopt_saved_kept_live(saved: dict) -> None:
     for pid, ct in saved.get("pids") or ():
-        if ct is not None and get_start_time(int(pid)) == ct:
+        if ct is not None and _alive(int(pid), ct):
             _KEPT_LIVE_ISOLATED["pids"][int(pid)] = ct
     pinned_units: set[str] = set()
     for key, pid, ct in saved.get("unit_pids") or ():
         key_s = str(key)
         pinned_units.add(key_s)
-        if ct is not None and get_start_time(int(pid)) == ct:
+        if ct is not None and _alive(int(pid), ct):
             _KEPT_LIVE_ISOLATED["units"].add(key_s)
             _KEPT_LIVE_ISOLATED["unit_pids"][key_s] = (int(pid), ct)
             _KEPT_LIVE_ISOLATED["pids"][int(pid)] = ct
     _KEPT_LIVE_ISOLATED["units"].update(str(u) for u in saved.get("units") or () if str(u) not in pinned_units)
     _KEPT_LIVE_ISOLATED["labels"].update(str(lbl) for lbl in saved.get("labels") or ())
     for profile, pid, ct in saved.get("profiles") or ():
-        if ct is not None and get_start_time(int(pid)) == ct:
+        if ct is not None and _alive(int(pid), ct):
             _KEPT_LIVE_ISOLATED["profiles"][str(profile)] = (int(pid), ct)
             _KEPT_LIVE_ISOLATED["pids"][int(pid)] = ct
 
 
 def adopt_kept_live_isolated(token: dict | None) -> None:
     """Restore kept-live isolated owners in the completion child so fleet restart never kills them."""
-    from gateway.status import get_process_start_time
     if not isinstance(token, dict):
         return
     saved = token.get("kept_live_isolated")
     if isinstance(saved, dict):
-        _adopt_saved_kept_live(saved, get_process_start_time)
+        _adopt_saved_kept_live(saved)
     for entry in token.get("kept_isolated_owners") or ():
         if isinstance(entry, dict):
             pid, ct = entry.get("pid"), entry.get("ct")
-            if pid is not None and ct is not None and get_process_start_time(int(pid)) == ct:
+            if pid is not None and ct is not None and _alive(int(pid), ct):
                 _record_kept_live_isolated(token, entry)
 
 

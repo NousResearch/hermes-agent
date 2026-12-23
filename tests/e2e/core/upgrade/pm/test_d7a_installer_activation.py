@@ -22,8 +22,10 @@ import subprocess
 from contextlib import closing
 from pathlib import Path
 
+import psutil
 import pytest
 
+from gateway.status import live_gateway_pid_for_home
 from tests.e2e.core.upgrade import _helpers as H
 from tests.e2e.core.upgrade import _install_helpers as I
 from tests.e2e.core.upgrade.pm import _pm as P
@@ -57,6 +59,57 @@ def _assert_clean_install(sb: I.Sandbox) -> None:
     assert not (sb.checkout / ".git" / "hermes-update-pull").exists()
 
 
+def _stop_sandbox_gateway(sb: I.Sandbox, *, timeout: float = 30.0) -> None:
+    """Stop any client-auto-started gateway lingering under ``sb.hermes_home`` when bwrap is absent.
+
+    ``hermes -z`` auto-starts a detached gateway for ``gateway.unmanaged_idle_exit_seconds``; bwrap
+    reaps its PID namespace on exit, whereas bwrap-less runs leave that daemon holding ``state.db``
+    open in WAL mode and blocking ``PRAGMA journal_mode=DELETE``.
+    """
+    if H.BWRAP_OK:
+        return
+    pid = live_gateway_pid_for_home(sb.hermes_home)
+    if pid is None:
+        return
+    try:
+        proc = psutil.Process(pid)
+        if live_gateway_pid_for_home(sb.hermes_home) != pid:
+            return
+        proc.terminate()
+        try:
+            proc.wait(timeout=timeout)
+        except psutil.TimeoutExpired:
+            proc.kill()
+            proc.wait(timeout=10.0)
+    except psutil.NoSuchProcess:
+        return
+
+
+def _turn_and_quiesce(sb: I.Sandbox, provider: FakeLLMServer, marker: str) -> None:
+    try:
+        P.turn(sb, provider, marker)
+    finally:
+        _stop_sandbox_gateway(sb)
+
+
+def _format_listener_result(data: dict) -> str:
+    summary = {k: v for k, v in data.items() if k not in ("before", "after", "stdout", "stderr", "gw_log", "error")}
+    stdout = data.get("stdout") or ""
+    stderr = data.get("stderr") or ""
+    gw_log = data.get("gw_log") or ""
+    error = data.get("error") or ""
+    err_block = f"--- driver error ---\n{error}\n" if error else ""
+    return (
+        f"{err_block}"
+        f"summary={json.dumps(summary, indent=2, sort_keys=True)}\n"
+        f"before={json.dumps(data.get('before'), indent=2, sort_keys=True)}\n"
+        f"after={json.dumps(data.get('after'), indent=2, sort_keys=True)}\n"
+        f"--- update stdout ({len(stdout)} chars) ---\n{stdout}\n"
+        f"--- update stderr ({len(stderr)} chars) ---\n{stderr}\n"
+        f"--- gateway log ({len(gw_log)} chars) ---\n{gw_log}"
+    )
+
+
 @pytest.fixture(scope="module")
 def provider():
     with FakeLLMServer(default_text="fake reply for d7a installer activation") as srv:
@@ -67,11 +120,14 @@ def provider():
 def installed(tmp_path_factory, provider):
     root = tmp_path_factory.mktemp("pm-d7a-activation")
     sb, origin = P.install_head(root)
-    P.configure(sb, provider.base_url)
-    P.turn(sb, provider, "seed initial session state")
-    db = sb.hermes_home / "state.db"
-    assert db.is_file(), f"installer turn did not create state.db\n{P.diagnostics(sb)}"
-    return {"sb": sb, "origin": origin, "root": root, "provider": provider, "initial_sha": I.git("rev-parse", "HEAD", cwd=sb.checkout)}
+    try:
+        P.configure(sb, provider.base_url)
+        _turn_and_quiesce(sb, provider, "seed initial session state")
+        db = sb.hermes_home / "state.db"
+        assert db.is_file(), f"installer turn did not create state.db\n{P.diagnostics(sb)}"
+        yield {"sb": sb, "origin": origin, "root": root, "provider": provider, "initial_sha": I.git("rev-parse", "HEAD", cwd=sb.checkout)}
+    finally:
+        _stop_sandbox_gateway(sb)
 
 
 def test_compatible_upgrade_with_changed_dependencies_preserves_state_and_cleans_up(installed):
@@ -99,14 +155,20 @@ def test_compatible_upgrade_with_changed_dependencies_preserves_state_and_cleans
             "SELECT value FROM state_meta WHERE key = 'state_compat.writer.v1'"
         ).fetchone()
     assert writer_after is not None
-    P.turn(sb, provider, "post-upgrade turn preserves active state")
+    _turn_and_quiesce(sb, provider, "post-upgrade turn preserves active state")
     _assert_clean_install(sb)
 
 
 def test_incompatible_downgrade_refuses_before_swap_and_preserves_state_db(installed):
     sb, origin = installed["sb"], installed["origin"]
     db = sb.hermes_home / "state.db"
+    if I.git("rev-parse", "HEAD", cwd=sb.checkout) == installed["initial_sha"]:
+        target = P.publish_dependency_release(origin, installed["root"], 100)
+        P.ok(P.update(sb, env=P.lazy_env(sb)), "setup upgrade before downgrade refusal failed")
+        _stop_sandbox_gateway(sb)
+        assert I.git("rev-parse", "HEAD", cwd=sb.checkout) == target
     current_sha = I.git("rev-parse", "HEAD", cwd=sb.checkout)
+    assert current_sha != installed["initial_sha"]
     current_gen = P.selected_generation(sb)
     marker_key = "state_compat.feature.v1.d7a_e2e_only_marker"
     with closing(sqlite3.connect(db)) as conn:
@@ -242,7 +304,7 @@ def test_live_isolated_listener_switches_on_accept_only_update_and_preserves_con
     target = I.publish_commit(origin, root, "feat: e2e accept-only bump", {"gateway/listener/accept.py": accept_src})
     driver = sb.root / "d7a-live-listener-driver.py"
     driver.write_text(
-        "import http.client, json, pathlib, subprocess, sys, time\n"
+        "import contextlib, http.client, json, pathlib, subprocess, sys, time, traceback\n"
         "checkout, home, hermes, port = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2]), sys.argv[3], int(sys.argv[4])\n"
         "sys.path.insert(0, str(checkout))\n"
         "from gateway.control_socket import identify_gateway\n"
@@ -250,9 +312,10 @@ def test_live_isolated_listener_switches_on_accept_only_update_and_preserves_con
         "log = (home / 'd7a-e2e-gw.log').open('w', encoding='utf-8')\n"
         "up_out = home / 'd7a-e2e-up.out'\n"
         "up_err = home / 'd7a-e2e-up.err'\n"
+        "up_out.unlink(missing_ok=True); up_err.unlink(missing_ok=True)\n"
         "gw = subprocess.Popen([hermes, 'gateway', 'run'], stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT)\n"
-        "conn = None\n"
-        "up = None\n"
+        "conn = up = before = after = rc = r_final = obligation = rec_str = gw_poll = error = None\n"
+        "pings = 0; rec_exists = False; claims = []\n"
         "def _ping(c, expected_port, expected_fd):\n"
         "    assert c.sock is not None, 'keep-alive socket closed'\n"
         "    c.request('GET', '/api/health', headers={'Connection': 'keep-alive'})\n"
@@ -260,9 +323,10 @@ def test_live_isolated_listener_switches_on_accept_only_update_and_preserves_con
         "    assert resp.status == 200, f'/api/health failed: {resp.status} {body[:200]!r}'\n"
         "    assert c.sock is not None and c.sock.getsockname()[1] == expected_port and c.sock.fileno() == expected_fd\n"
         "    return resp.status\n"
+        "def _read_opt(path):\n"
+        "    return path.read_text(encoding='utf-8', errors='replace') if path.is_file() else ''\n"
         "try:\n"
         "    deadline = time.monotonic() + 180.0\n"
-        "    before = None\n"
         "    while time.monotonic() < deadline:\n"
         "        assert gw.poll() is None, f'gateway exited rc={gw.returncode}'\n"
         "        ident = identify_gateway(home)\n"
@@ -276,7 +340,6 @@ def test_live_isolated_listener_switches_on_accept_only_update_and_preserves_con
         "    conn.auto_open = 0\n"
         "    local_port = conn.sock.getsockname()[1]\n"
         "    sock_fd = conn.sock.fileno()\n"
-        "    pings = 0\n"
         "    _ping(conn, local_port, sock_fd); pings += 1\n"
         "    with up_out.open('w', encoding='utf-8') as fout, up_err.open('w', encoding='utf-8') as ferr:\n"
         "        up = subprocess.Popen([hermes, 'update', '--yes', '--branch', 'main'], stdout=fout, stderr=ferr)\n"
@@ -289,46 +352,88 @@ def test_live_isolated_listener_switches_on_accept_only_update_and_preserves_con
         "    after = identify_gateway(home)\n"
         "    r_final = _ping(conn, local_port, sock_fd); pings += 1\n"
         "    rec = pause_record.record_path()\n"
+        "    rec_str = str(rec); rec_exists = rec.exists()\n"
         "    claims = [p.name for p in rec.parent.glob(f'{pause_record.RECORD_STEM}*.claim')]\n"
         "    obligation = update_host_obligation.read_host_obligation()\n"
-        "    print(json.dumps({'rc': rc, 'stdout': up_out.read_text(encoding='utf-8'),\n"
-        "                      'stderr': up_err.read_text(encoding='utf-8'),\n"
-        "                      'before': before, 'after': after, 'gw_poll': gw.poll(),\n"
-        "                      'r_final': r_final, 'pings': pings, 'obligation': obligation,\n"
-        "                      'pause_record': str(rec), 'pause_record_exists': rec.exists(), 'pause_claims': claims}))\n"
+        "    gw_poll = gw.poll()\n"
+        "except BaseException:\n"
+        "    error = traceback.format_exc()\n"
         "finally:\n"
+        "    if gw_poll is None:\n"
+        "        gw_poll = gw.poll()\n"
+        "    if after is None:\n"
+        "        with contextlib.suppress(Exception):\n"
+        "            after = identify_gateway(home)\n"
+        "    if rec_str is None:\n"
+        "        with contextlib.suppress(Exception):\n"
+        "            rec = pause_record.record_path()\n"
+        "            rec_str = str(rec); rec_exists = rec.exists()\n"
+        "            claims = [p.name for p in rec.parent.glob(f'{pause_record.RECORD_STEM}*.claim')]\n"
+        "    if obligation is None:\n"
+        "        with contextlib.suppress(Exception):\n"
+        "            obligation = update_host_obligation.read_host_obligation()\n"
         "    if up is not None and up.poll() is None:\n"
-        "        up.terminate(); up.wait(timeout=15)\n"
+        "        up.terminate()\n"
+        "        try:\n"
+        "            up.wait(timeout=15)\n"
+        "        except subprocess.TimeoutExpired:\n"
+        "            up.kill(); up.wait(timeout=10)\n"
         "    if conn is not None:\n"
-        "        conn.close()\n"
+        "        with contextlib.suppress(Exception):\n"
+        "            conn.close()\n"
         "    if gw.poll() is None:\n"
         "        gw.terminate()\n"
         "        try:\n"
         "            gw.wait(timeout=30)\n"
         "        except subprocess.TimeoutExpired:\n"
-        "            gw.kill()\n"
-        "            gw.wait(timeout=10)\n"
-        "    log.close()\n",
+        "            gw.kill(); gw.wait(timeout=10)\n"
+        "    log.flush()\n"
+        "    print('D7A_DRIVER_JSON:' + json.dumps({\n"
+        "        'error': error, 'rc': rc, 'stdout': _read_opt(up_out), 'stderr': _read_opt(up_err),\n"
+        "        'gw_log': _read_opt(home / 'd7a-e2e-gw.log'), 'before': before, 'after': after,\n"
+        "        'gw_poll': gw_poll, 'r_final': r_final, 'pings': pings, 'obligation': obligation,\n"
+        "        'pause_record': rec_str, 'pause_record_exists': rec_exists, 'pause_claims': claims,\n"
+        "    }))\n"
+        "    log.close()\n"
+        "sys.exit(1 if error is not None else 0)\n",
         encoding="utf-8",
     )
+    _stop_sandbox_gateway(sb)
     try:
         cp = P.run_env(sb, [sb.python, str(driver), str(sb.checkout), str(sb.hermes_home), sb.hermes, str(port)],
                        P.lazy_env(sb), timeout=P.UPDATE_TIMEOUT)
-        P.ok(cp, "live isolated listener driver failed")
-        data = json.loads(cp.stdout.strip().splitlines()[-1])
+        raw_out, raw_err = cp.stdout or "", cp.stderr or ""
+        marker = "D7A_DRIVER_JSON:"
+        payload_line = next((line[len(marker):] for line in reversed(raw_out.splitlines()) if line.startswith(marker)), None)
+        if payload_line is None:
+            gw_log_path = sb.hermes_home / "d7a-e2e-gw.log"
+            gw_log = gw_log_path.read_text(encoding="utf-8", errors="replace") if gw_log_path.is_file() else ""
+            raise AssertionError(
+                f"live isolated listener driver exited rc={cp.returncode} without JSON payload\n"
+                f"--- driver stdout ({len(raw_out)} chars) ---\n{raw_out}\n"
+                f"--- driver stderr ({len(raw_err)} chars) ---\n{raw_err}\n"
+                f"--- gateway log ({len(gw_log)} chars) ---\n{gw_log}"
+            )
+        data = json.loads(payload_line)
         before, after = data["before"], data["after"]
-        assert data["rc"] == 0, data
-        assert I.git("rev-parse", "HEAD", cwd=sb.checkout) == target, data
-        assert data["gw_poll"] is None, data
-        assert isinstance(after, dict) and after["pid"] == before["pid"], data
-        assert after["instance_id"] == before["instance_id"], data
-        assert after["listener_pid"] != before["listener_pid"], data
-        assert data["r_final"] == 200 and data["pings"] >= 2, data
-        assert isinstance(data["obligation"], dict), data
-        assert data["obligation"].get("expected_sha") == target, data
-        assert not data["obligation"].get("restarted"), data
-        assert data["pause_record_exists"] is False, data
-        assert data["pause_claims"] == [], data
+        diag = _format_listener_result(data) + (
+            f"\n--- driver stderr ({len(raw_err)} chars) ---\n{raw_err}" if raw_err else ""
+        )
+        assert cp.returncode == 0 and data.get("error") is None, diag
+        assert P.TRACEBACK not in raw_err + (data.get("stdout") or "") + (data.get("stderr") or ""), diag
+        assert data["rc"] == 0, diag
+        assert I.git("rev-parse", "HEAD", cwd=sb.checkout) == target, diag
+        assert data["gw_poll"] is None, diag
+        assert isinstance(after, dict) and after["pid"] == before["pid"], diag
+        assert after["instance_id"] == before["instance_id"], diag
+        assert after["listener_pid"] != before["listener_pid"], diag
+        assert data["r_final"] == 200 and data["pings"] >= 2, diag
+        assert isinstance(data["obligation"], dict), diag
+        assert data["obligation"].get("expected_sha") == target, diag
+        assert not data["obligation"].get("restarted"), diag
+        assert data["pause_record_exists"] is False, diag
+        assert data["pause_claims"] == [], diag
     finally:
+        _stop_sandbox_gateway(sb)
         cfg_path.write_text(original_cfg, encoding="utf-8")
         _assert_clean_install(sb)

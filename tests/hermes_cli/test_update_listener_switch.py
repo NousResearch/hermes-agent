@@ -502,7 +502,8 @@ def test_listener_only_commit_point_and_fleet_restart_skip_live_isolated_owner(t
         )
         monkeypatch.setattr(gw_mod, "find_profile_gateway_processes", lambda **_kw: [])
         monkeypatch.setattr(update_cmd_fleet, "_scoped_manual_gateway_pids", lambda pids, **_kw: list(pids))
-        monkeypatch.setattr(os, "kill", lambda pid, sig: killed.append((pid, sig)))
+        real_kill = os.kill
+        monkeypatch.setattr(os, "kill", lambda pid, sig: real_kill(pid, 0) if sig == 0 else killed.append((pid, sig)))
         outcome = update_cmd_fleet._GatewayRestartOutcome(
             incomplete=False, phase_errors=[], pre_restart_gateway_pids=[info["pid"]],
             restarted_services=[], failed_or_stale_units=[], relaunched_profiles=[],
@@ -1396,3 +1397,536 @@ def test_resume_fenced_skips_exited_backoff_and_unsettled_isolated_entries(tmp_p
     assert cap.out == ""
     assert "dead-backoff" not in cap.err
     assert "dead-unit" not in cap.err
+
+
+_PM_HOLDER_SCRIPT = r"""
+import json, os, signal, sys
+from pathlib import Path
+
+repo_root, ready_file = sys.argv[1], sys.argv[2]
+spec = json.loads(sys.argv[3])
+sys.path.insert(0, repo_root)
+if spec.get("site_packages"):
+    sys.path.insert(1, spec["site_packages"])
+
+for key in ("PYTHONHOME", "PYTHONPATH", "VIRTUAL_ENV"):
+    os.environ.pop(key, None)
+
+releases = []
+open_files = []
+if spec.get("lease_venvs"):
+    from hermes_cli.runtime_state import lease_generation
+    for venv_str in spec["lease_venvs"]:
+        releases.append(lease_generation(Path(venv_str)))
+
+for raw_path in spec.get("open_paths", ()):
+    p = Path(raw_path)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(p, os.O_CREAT | os.O_RDWR, 0o600)
+    open_files.append(fd)
+
+for raw_path in spec.get("unlink_paths", ()):
+    Path(raw_path).unlink(missing_ok=True)
+
+if spec.get("listener"):
+    import asyncio
+    from types import SimpleNamespace
+    from gateway.control_socket import CONTROL_PROTOCOL_VERSION, GatewayControlServer
+    from gateway.listener import owner as owner_mod
+    from gateway.listener.control import listener_identity, replace_listener_verb
+    from gateway.status import get_process_start_time
+    from gateway.webapp_listener import clear_isolated_owner, mark_isolated_owner
+
+    home = Path(spec["home"])
+    checkout = Path(spec["checkout"])
+    owner_mod.__file__ = str(checkout / "gateway" / "listener" / "owner.py")
+
+    async def _serve():
+        import socket as _sock
+        s = _sock.socket(_sock.AF_INET, _sock.SOCK_STREAM)
+        s.setsockopt(_sock.SOL_SOCKET, _sock.SO_REUSEADDR, 1)
+        s.bind(("127.0.0.1", 0))
+        s.listen(8)
+        s.setblocking(False)
+        server = SimpleNamespace(should_exit=False, config=SimpleNamespace(http_protocol_class=asyncio.Protocol, backlog=8),
+                                 server_state=None, lifespan=SimpleNamespace(state={}))
+        acceptor = owner_mod.ListenerOwner(s, server)
+        marker = mark_isolated_owner(home)
+        loop = asyncio.get_running_loop()
+        inst = spec["instance_id"]
+        runner = SimpleNamespace(session_api=SimpleNamespace(acceptor=acceptor),
+                                 session_runtime_descriptor={"instance_id": inst, "state": "ready", "runtime_protocol": 1},
+                                 _draining=False, _restart_requested=False)
+        def _identify():
+            return {"protocol": CONTROL_PROTOCOL_VERSION, "pid": os.getpid(),
+                    "start_time": get_process_start_time(os.getpid()), "hermes_home": str(home.resolve()),
+                    "instance_id": inst, "state": "ready", **listener_identity(runner)}
+        ctrl = GatewayControlServer(home, verb_handlers={"identify": _identify})
+        ctrl.private_handlers["replace-listener"] = replace_listener_verb(runner, loop)
+        stop = asyncio.Event()
+        for sig in (signal.SIGTERM, signal.SIGINT):
+            loop.add_signal_handler(sig, stop.set)
+        try:
+            first_pid = await acceptor.replace(None)
+            assert await ctrl.start()
+            Path(ready_file).write_text(json.dumps({
+                "pid": os.getpid(), "ct": get_process_start_time(os.getpid()),
+                "listener_pid": first_pid, "instance_id": inst,
+            }), encoding="utf-8")
+            await stop.wait()
+        finally:
+            await ctrl.stop()
+            await acceptor.close()
+            s.close()
+            clear_isolated_owner(marker)
+
+    asyncio.run(_serve())
+else:
+    stop = False
+    def _stop(_sig, _frame):
+        global stop
+        stop = True
+    signal.signal(signal.SIGTERM, _stop)
+    signal.signal(signal.SIGINT, _stop)
+    Path(ready_file).write_text(json.dumps({"pid": os.getpid()}), encoding="utf-8")
+    while not stop:
+        signal.pause()
+
+for rel in releases:
+    rel()
+for fd in open_files:
+    os.close(fd)
+"""
+
+
+def _store_python() -> str:
+    real_py = os.path.realpath(sys.executable)
+    assert not (Path(real_py).parent.parent / "pyvenv.cfg").exists(), f"expected non-venv store python, got {real_py}"
+    return real_py
+
+
+@contextlib.contextmanager
+def _spawn_pm_holder(
+    tmp_path: Path,
+    home: Path,
+    spec: dict,
+    *,
+    python_exe: str | None = None,
+    isolated: bool = True,
+    extra_env: dict[str, str] | None = None,
+):
+    ready_file = tmp_path / f"pm-holder-{uuid.uuid4().hex[:8]}.json"
+    user_home = tmp_path / f"pm-u-{uuid.uuid4().hex[:6]}"
+    user_home.mkdir(parents=True, exist_ok=True)
+    env = hermes_child_env(
+        ("PATH", "LANG", "LC_ALL", "TZ", "TMPDIR"),
+        HOME=str(user_home),
+        HERMES_HOME=str(home),
+        PYTHONUNBUFFERED="1",
+        **(extra_env or {}),
+    )
+    if not extra_env or "VIRTUAL_ENV" not in extra_env:
+        env.pop("VIRTUAL_ENV", None)
+    if not extra_env or "PYTHONPATH" not in extra_env:
+        env.pop("PYTHONPATH", None)
+    if not extra_env or "PYTHONHOME" not in extra_env:
+        env.pop("PYTHONHOME", None)
+    exe = python_exe or _store_python()
+    flags = ["-I", "-c"] if isolated else ["-c"]
+    proc = subprocess.Popen(
+        [exe, *flags, _PM_HOLDER_SCRIPT, str(REPO_ROOT), str(ready_file), json.dumps(spec)],
+        env=env,
+        cwd=str(REPO_ROOT),
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        def _ready():
+            if proc.poll() is not None:
+                out, err = proc.communicate(timeout=5)
+                raise AssertionError(f"pm holder exited early rc={proc.returncode}\n{out}\n{err}")
+            if ready_file.is_file():
+                return json.loads(ready_file.read_text(encoding="utf-8"))
+            return None
+
+        info = wait_until(_ready, timeout=15.0, what="pm lease holder to start")
+        yield proc, info
+    finally:
+        import signal as _sig
+
+        if proc.poll() is None:
+            with contextlib.suppress(ProcessLookupError):
+                proc.send_signal(_sig.SIGTERM)
+            try:
+                proc.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                with contextlib.suppress(ProcessLookupError):
+                    proc.kill()
+                proc.wait(timeout=5)
+        if proc.stdout:
+            proc.stdout.close()
+        if proc.stderr:
+            proc.stderr.close()
+
+
+def _make_managed_pm_venv(envs: Path, name: str) -> Path:
+    gen_dir = envs / name
+    venv = _make_fake_venv(gen_dir)
+    (gen_dir / ".lease-managed").write_text("", encoding="utf-8")
+    return venv
+
+
+def _setup_pm_compat_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    from hermes_cli import update_listener_switch as uls
+
+    home = _short_home(tmp_path, "h")
+    checkout = _init_checkout(tmp_path / "repo")
+    _reset_pause_globals(monkeypatch, home, checkout)
+    state = home / "installs" / pm_env.install_key(checkout)
+    envs = state / "environments"
+    gen_old = _make_managed_pm_venv(envs, "gen-old")
+    gen_new = _make_managed_pm_venv(envs, "gen-new")
+    _write_pm_facts(home, checkout, gen_new)
+    return uls, home, checkout, state, gen_old, gen_new
+
+
+@pytest.mark.platforms("linux")
+@pytest.mark.parametrize("pollute_env", [False, True])
+def test_pm_lease_fd_store_python_matches_and_switches_listener(tmp_path, monkeypatch, capsys, pollute_env):
+    import sysconfig
+
+    uls, home, checkout, state, _gen_old, gen_new = _setup_pm_compat_env(tmp_path, monkeypatch)
+    pm_runtime_lease = state / "leases" / "pm-runtime" / "rt-gen" / "rt-lease-1"
+    other_venv = _make_fake_venv(tmp_path / "shell-venv")
+    spec = {
+        "lease_venvs": [str(gen_new), str(gen_new)],
+        "open_paths": [str(pm_runtime_lease)],
+        "listener": True,
+        "site_packages": sysconfig.get_path("purelib"),
+        "home": str(home),
+        "checkout": str(checkout),
+        "instance_id": "inst-pm-ok",
+    }
+    extra = {"VIRTUAL_ENV": str(other_venv)} if pollute_env else None
+    with _spawn_pm_holder(tmp_path, home, spec, extra_env=extra) as (proc, info):
+        entry = {
+            "pid": info["pid"],
+            "home": str(home),
+            "argv": [_store_python(), "-I", "-c", "gateway"],
+            "ct": info["ct"],
+            "_isolated_owner": True,
+        }
+        token = {
+            **pause._empty_token(),
+            "resume_needed": True,
+            "swap_committed": True,
+            "target_root": str(checkout),
+            "pre_update_runtime": uls.capture_runtime_fingerprint(checkout),
+            "kept_isolated_owners": [entry],
+        }
+        pause.resume_paused_set(token)
+        _ = capsys.readouterr()
+        assert proc.poll() is None
+        res = token["listener_switch_results"][0]
+        assert res["status"] == "replaced", res
+        assert res["new_listener_pid"] != info["listener_pid"]
+
+
+@pytest.mark.platforms("linux")
+@pytest.mark.parametrize("pollute_env", [False, True])
+def test_pm_lease_fd_different_generation_blocks_with_mismatch(tmp_path, monkeypatch, pollute_env):
+    uls, home, checkout, _state, gen_old, gen_new = _setup_pm_compat_env(tmp_path, monkeypatch)
+    extra = {"VIRTUAL_ENV": str(gen_new)} if pollute_env else None
+    with _spawn_pm_holder(tmp_path, home, {"lease_venvs": [str(gen_old)]}, extra_env=extra) as (_proc, info):
+        blocked = uls._check_runtime_compat(
+            {"pid": info["pid"], "home": str(home), "argv": [_store_python(), "-I", "-c", "gateway"]},
+            pid=info["pid"], home=home, root=checkout,
+            pre_runtime=uls.capture_runtime_fingerprint(checkout),
+            profile="default", check_accept_on_disk=False, check_state_compat=False,
+        )
+        assert blocked is not None
+        assert blocked.status == "deferred" and blocked.needs_full_restart is True
+        assert "different pm dependency generation" in blocked.reason.lower()
+
+
+@pytest.mark.platforms("linux")
+@pytest.mark.parametrize(
+    "case",
+    [
+        "zero_leases",
+        "zero_leases_polluted_env",
+        "zero_leases_polluted_pythonpath",
+        "matching_venv_cmdline_zero_leases_isolated",
+        "matching_venv_cmdline_zero_leases_non_isolated",
+        "dual_distinct_leases",
+        "foreign_install_only",
+        "foreign_install_alongside_valid",
+        "deleted_lease",
+        "malformed_lease_only",
+        "malformed_lease_uppercase",
+        "malformed_lease_short",
+        "malformed_lease_long",
+        "legacy_dot_leases",
+        "missing_pyvenv_cfg",
+        "symlink_pyvenv_cfg",
+        "symlink_venv_dir",
+        "cmdline_lease_conflict",
+    ],
+)
+def test_pm_lease_fd_ambiguous_or_invalid_fails_closed(tmp_path, monkeypatch, case):
+    uls, home, checkout, state, gen_old, gen_new = _setup_pm_compat_env(tmp_path, monkeypatch)
+    foreign_state = tmp_path / "other-home" / "installs" / "otherkey"
+    foreign_venv = _make_managed_pm_venv(foreign_state / "environments", "gen-new")
+    lease_dir = state / "leases" / "environments" / "gen-new"
+    deleted_lease = lease_dir / ("deadbeef" * 4)
+    legacy_lease = state / "environments" / "gen-new" / ".leases" / ("old0" * 8)
+    gen_new_site = gen_new / "lib" / f"python{sys.version_info.major}.{sys.version_info.minor}" / "site-packages"
+    gen_new_py = str(gen_new / "bin" / "python")
+
+    cases: dict[str, tuple[dict, dict[str, str] | None, str | None, bool]] = {
+        "zero_leases": ({}, None, None, True),
+        "zero_leases_polluted_env": ({}, {"VIRTUAL_ENV": str(gen_new)}, None, True),
+        "zero_leases_polluted_pythonpath": ({}, {"PYTHONPATH": str(gen_new_site)}, None, True),
+        "matching_venv_cmdline_zero_leases_isolated": ({}, None, gen_new_py, True),
+        "matching_venv_cmdline_zero_leases_non_isolated": ({}, {"VIRTUAL_ENV": str(gen_new)}, gen_new_py, False),
+        "dual_distinct_leases": ({"lease_venvs": [str(gen_old), str(gen_new)]}, {"VIRTUAL_ENV": str(gen_new)}, None, True),
+        "foreign_install_only": ({"lease_venvs": [str(foreign_venv)]}, {"VIRTUAL_ENV": str(gen_new)}, None, True),
+        "foreign_install_alongside_valid": ({"lease_venvs": [str(gen_new), str(foreign_venv)]}, None, None, True),
+        "deleted_lease": ({"open_paths": [str(deleted_lease)], "unlink_paths": [str(deleted_lease)]}, None, None, True),
+        "malformed_lease_only": ({"open_paths": [str(lease_dir / "not-a-lease")]}, None, None, True),
+        "malformed_lease_uppercase": ({"open_paths": [str(lease_dir / ("A1B2" * 8))]}, None, None, True),
+        "malformed_lease_short": ({"open_paths": [str(lease_dir / ("a" * 31))]}, None, None, True),
+        "malformed_lease_long": ({"open_paths": [str(lease_dir / ("a" * 33))]}, None, None, True),
+        "legacy_dot_leases": ({"lease_venvs": [str(gen_new)], "open_paths": [str(legacy_lease)]}, None, None, True),
+        "missing_pyvenv_cfg": ({"lease_venvs": [str(gen_new)]}, None, None, True),
+        "symlink_pyvenv_cfg": ({"lease_venvs": [str(gen_new)]}, None, None, True),
+        "symlink_venv_dir": ({"lease_venvs": [str(gen_new)]}, None, None, True),
+        "cmdline_lease_conflict": ({"lease_venvs": [str(gen_new)]}, None, str(gen_old / "bin" / "python"), True),
+    }
+    spec, extra_env, python_exe, isolated = cases[case]
+
+    pre_fp = uls.capture_runtime_fingerprint(checkout)
+    with _spawn_pm_holder(tmp_path, home, spec, python_exe=python_exe, isolated=isolated, extra_env=extra_env) as (_proc, info):
+        if case == "missing_pyvenv_cfg":
+            monkeypatch.setattr(uls, "capture_runtime_fingerprint", lambda _r: dict(pre_fp))
+            (gen_new / "pyvenv.cfg").unlink()
+        elif case == "symlink_pyvenv_cfg":
+            monkeypatch.setattr(uls, "capture_runtime_fingerprint", lambda _r: dict(pre_fp))
+            real_cfg = tmp_path / "real-pyvenv.cfg"
+            real_cfg.write_text((gen_new / "pyvenv.cfg").read_text(encoding="utf-8"), encoding="utf-8")
+            (gen_new / "pyvenv.cfg").unlink()
+            (gen_new / "pyvenv.cfg").symlink_to(real_cfg)
+        elif case == "symlink_venv_dir":
+            monkeypatch.setattr(uls, "capture_runtime_fingerprint", lambda _r: dict(pre_fp))
+            moved = tmp_path / "moved-venv"
+            shutil.move(str(gen_new), str(moved))
+            gen_new.symlink_to(moved)
+
+        argv_flags = ["-I", "-c"] if isolated else ["-c"]
+        blocked = uls._check_runtime_compat(
+            {"pid": info["pid"], "home": str(home), "argv": [python_exe or _store_python(), *argv_flags, "gateway"]},
+            pid=info["pid"], home=home, root=checkout,
+            pre_runtime=pre_fp,
+            profile="default", check_accept_on_disk=False, check_state_compat=False,
+        )
+        assert blocked is not None
+        assert blocked.status == "deferred" and blocked.needs_full_restart is True
+        assert "could not verify" in blocked.reason.lower()
+
+
+@pytest.mark.platforms("linux")
+def test_pm_lease_fd_traversal_symlinks_and_readlink_errors(tmp_path, monkeypatch):
+    uls, home, checkout, state, _gen_old, _gen_new = _setup_pm_compat_env(tmp_path, monkeypatch)
+    valid_id = "a1b2" * 8
+    sym_id = "c3d4" * 8
+    lease_dir = state / "leases" / "environments" / "gen-new"
+    real_lease = lease_dir / valid_id
+    lease_dir.mkdir(parents=True, exist_ok=True)
+    real_lease.write_text("", encoding="utf-8")
+    (lease_dir / "not-a-lease").write_text("", encoding="utf-8")
+    (lease_dir / ("A1B2" * 8)).write_text("", encoding="utf-8")
+    (lease_dir / ("a" * 31)).write_text("", encoding="utf-8")
+    (lease_dir / ("a" * 33)).write_text("", encoding="utf-8")
+    sym_lease = lease_dir / sym_id
+    sym_lease.symlink_to(real_lease)
+    sym_gen = state / "leases" / "environments" / "sym-gen"
+    sym_gen.symlink_to(lease_dir)
+    resolved_state = state.resolve()
+
+    pre_fp = uls.capture_runtime_fingerprint(checkout)
+    real_scandir = os.scandir
+    real_readlink = os.readlink
+
+    def _run_with_fds(fake_map: dict[str, str | Exception]):
+        with _spawn_pm_holder(tmp_path, home, {}) as (_proc, info):
+            fd_dir = f"/proc/{info['pid']}/fd"
+            entries = [SimpleNamespace(name=k, path=f"{fd_dir}/{k}") for k in fake_map]
+
+            def _scandir(path="."):
+                if str(path) == fd_dir:
+                    return contextlib.nullcontext(entries)
+                return real_scandir(path)
+
+            def _readlink(path):
+                s = str(path)
+                if s.startswith(fd_dir + "/"):
+                    val = fake_map[s.rsplit("/", 1)[1]]
+                    if isinstance(val, Exception):
+                        raise val
+                    return val
+                return real_readlink(path)
+
+            monkeypatch.setattr(os, "scandir", _scandir)
+            monkeypatch.setattr(os, "readlink", _readlink)
+            return uls._check_runtime_compat(
+                {"pid": info["pid"], "home": str(home), "argv": [_store_python(), "-I", "-c", "gateway"]},
+                pid=info["pid"], home=home, root=checkout,
+                pre_runtime=pre_fp,
+                profile="default", check_accept_on_disk=False, check_state_compat=False,
+            )
+
+    bad_targets = [
+        f"{resolved_state}/leases/environments/../environments/gen-new/{valid_id}",
+        f"{resolved_state}/leases/environments/gen-new/../gen-new/{valid_id}",
+        f"{resolved_state}/leases/../leases/environments/gen-new/{valid_id}",
+        f"{resolved_state}/leases/environments/gen-new/extra/{valid_id}",
+        f"{resolved_state}/leases/environments/gen-new",
+        f"{resolved_state}/leases/environments",
+        f"{resolved_state}/leases/environments//gen-new/{valid_id}",
+        f"{resolved_state}/leases/environments/gen-new/{sym_id}",
+        f"{resolved_state}/leases/environments/sym-gen/{valid_id}",
+        f"{resolved_state}/leases/environments/gen-new/{valid_id} (deleted)",
+        f"{resolved_state}/leases/environments/gen-new/not-a-lease",
+        f"{resolved_state}/leases/environments/gen-new/{'A1B2' * 8}",
+        f"{resolved_state}/leases/environments/gen-new/{'a' * 31}",
+        f"{resolved_state}/leases/environments/gen-new/{'a' * 33}",
+    ]
+    for bad in bad_targets:
+        res = _run_with_fds({"3": str(real_lease.resolve()), "4": bad})
+        assert res is not None and "could not verify" in res.reason.lower(), (bad, res)
+
+    res_eperm = _run_with_fds({"4": str(real_lease.resolve()), "5": PermissionError("denied")})
+    assert res_eperm is not None and "could not verify" in res_eperm.reason.lower(), res_eperm
+
+    res_enoent = _run_with_fds({"4": str(real_lease.resolve()), "5": FileNotFoundError("closed")})
+    assert res_enoent is None, res_enoent
+
+
+@pytest.mark.platforms("linux")
+def test_pm_lease_fd_symlinked_install_state_and_leases_ancestor(tmp_path, monkeypatch):
+    from hermes_cli import update_listener_switch as uls
+
+    base = tmp_path / "leases" / "environments" / "ws"
+    home = _short_home(base, "h")
+    checkout = _init_checkout(base / "repo")
+    _reset_pause_globals(monkeypatch, home, checkout)
+    real_state = tmp_path / "real-install-state"
+    gen_new = _make_managed_pm_venv(real_state / "environments", "gen-new")
+    link_state = home / "installs" / pm_env.install_key(checkout)
+    link_state.parent.mkdir(parents=True, exist_ok=True)
+    link_state.symlink_to(real_state)
+    (real_state / "facts.json").write_text(
+        json.dumps({"packages": {"venv": {"environment": str(gen_new.resolve())}}}),
+        encoding="utf-8",
+    )
+    sibling_file = home / "state.db"
+    spec = {"lease_venvs": [str(gen_new)], "open_paths": [str(sibling_file)]}
+    with _spawn_pm_holder(tmp_path, home, spec) as (_proc, info):
+        assert uls._process_venv(info["pid"]) is None
+        assert uls._process_venv(info["pid"], [str(gen_new / "bin" / "python")]) == str(gen_new.resolve())
+        blocked = uls._check_runtime_compat(
+            {"pid": info["pid"], "home": str(home), "argv": [_store_python(), "-I", "-c", "gateway"]},
+            pid=info["pid"], home=home, root=checkout,
+            pre_runtime=uls.capture_runtime_fingerprint(checkout),
+            profile="default", check_accept_on_disk=False, check_state_compat=False,
+        )
+        assert blocked is None, blocked
+
+
+@pytest.mark.platforms("linux")
+def test_kept_live_isolated_preserves_exclusion_on_unknown_birth_stamp(tmp_path, monkeypatch):
+    home = _short_home(tmp_path, "h")
+    checkout = _init_checkout(tmp_path / "repo")
+    _reset_pause_globals(monkeypatch, home, checkout)
+    my_pid = os.getpid()
+    my_ct = gateway_status.get_process_start_time(my_pid)
+    assert my_ct is not None
+    dead_pid = my_pid + 100000
+    monkeypatch.setattr(gateway_status, "get_process_start_time", lambda _pid: None)
+
+    pause.adopt_kept_live_isolated({
+        "kept_live_isolated": {
+            "units": ["user/hermes-gateway.service", "user/dead.service"],
+            "unit_pids": [["user/hermes-gateway.service", my_pid, my_ct], ["user/dead.service", dead_pid, 123]],
+            "labels": [],
+            "pids": [[my_pid, my_ct], [dead_pid, 123]],
+            "profiles": [["work", my_pid, my_ct], ["gone", dead_pid, 123]],
+        },
+        "kept_isolated_owners": [
+            {"pid": my_pid, "ct": my_ct, "kind": "systemd", "scope": "user", "unit": "owner.service"},
+        ],
+    })
+    assert pause.is_isolated_kept_live(my_pid) is True
+    assert pause.is_isolated_kept_live(dead_pid) is False
+    assert {"user/hermes-gateway.service", "user/owner.service"}.issubset(pause.kept_live_isolated_units())
+    assert "user/dead.service" not in pause.kept_live_isolated_units()
+    assert pause.kept_live_isolated_profiles() == {"work"}
+
+    monkeypatch.setattr(gateway_status, "get_process_start_time", lambda _pid: my_ct + 1)
+    assert pause.is_isolated_kept_live(my_pid) is False
+    assert "user/hermes-gateway.service" not in pause.kept_live_isolated_units()
+    assert "user/owner.service" not in pause.kept_live_isolated_units()
+    assert pause.unit_kept_live_isolated("user/hermes-gateway.service", lambda: my_pid) is False
+    assert pause.kept_live_isolated_profiles() == set()
+
+
+@pytest.mark.platforms("linux")
+def test_mixed_fleet_record_pause_failure_preserves_resume_needed(tmp_path, monkeypatch, capsys):
+    from hermes_cli import update_pause_record as pause_record
+
+    home_iso = _short_home(tmp_path, "hi")
+    home_bare = _short_home(tmp_path, "hb")
+    checkout = _init_checkout(tmp_path / "repo")
+    _reset_pause_globals(monkeypatch, home_iso, checkout)
+    with _spawn_listener_peer(tmp_path, home_iso, checkout, mode="ready") as (_proc, info):
+        entries = [
+            {"pid": info["pid"], "home": str(home_iso), "argv": [sys.executable, "-m", "gateway"]},
+            {"pid": info["pid"] + 100000, "home": str(home_bare), "argv": [sys.executable, "-m", "gateway"]},
+        ]
+        monkeypatch.setattr(pause, "_discover_systemd", list)
+        monkeypatch.setattr(pause, "_discover_launchd", list)
+        monkeypatch.setattr(pause, "_discover_bare", lambda _seen: ([dict(e) for e in entries], []))
+        monkeypatch.setattr(pause_record, "record_pause", lambda *_a, **_kw: (_ for _ in ()).throw(OSError("disk full")))
+        token = {**pause._empty_token(), "target_root": str(checkout)}
+        monkeypatch.setattr(pause, "_RUN", token)
+
+        assert pause.pause_at_commit_point(listener_only=True) is None
+        assert token["resume_needed"] is True
+        assert [e["pid"] for e in token.get("kept_isolated_owners") or []] == [info["pid"]]
+
+        token["swap_committed"] = True
+        pause.resume_paused_set(token)
+        assert "listener switched" in capsys.readouterr().out.lower()
+        statuses = {r["gateway_pid"]: r["status"] for r in token.get("listener_switch_results") or []}
+        assert statuses == {info["pid"]: "replaced"}
+
+
+def test_format_listener_switch_status_qualifies_default_profile():
+    from hermes_cli import update_listener_switch as uls
+
+    for prof in ("default", ""):
+        indet = uls.format_listener_switch_status(
+            uls.ListenerSwitchResult(profile=prof, gateway_pid=42, status="failed", reason="timed out", indeterminate=True)
+        )
+        assert "`hermes -p default gateway status`" in indet
+        assert "`hermes -p default gateway restart --listener-only`" in indet
+        full = uls.format_listener_switch_status(
+            uls.ListenerSwitchResult(profile=prof, gateway_pid=42, status="deferred", reason="mismatch", needs_full_restart=True)
+        )
+        assert "`hermes -p default gateway restart`" in full
+    named = uls.format_listener_switch_status(
+        uls.ListenerSwitchResult(profile="work", gateway_pid=42, status="deferred", reason="mismatch", needs_full_restart=True)
+    )
+    assert "`hermes -p work gateway restart`" in named

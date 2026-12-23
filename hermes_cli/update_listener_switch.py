@@ -15,6 +15,7 @@ from typing import Any, Literal
 LISTENER_ACCEPT_RELPATH = "gateway/listener/accept.py"
 LISTENER_PROTOCOL_VERSION = 2
 _REGULAR_GIT_MODES = frozenset({"100644", "100755"})
+_HEX_DIGITS = frozenset("0123456789abcdef")
 
 ListenerSwitchStatus = Literal["replaced", "deferred", "unsupported", "failed"]
 
@@ -176,18 +177,168 @@ def _process_executable(pid: int) -> str | None:
         return None
 
 
-def _process_venv(pid: int, argv: Any = None) -> str | None:
+def _install_state_for_venv(venv: str | Path | None) -> Path | None:
+    if not venv:
+        return None
+    path = Path(venv)
+    if path.name != "venv" or path.parent.parent.name != "environments":
+        return None
+    state = path.parent.parent.parent
+    if state == path.parent.parent:
+        return None
+    try:
+        return state.resolve()
+    except OSError:
+        return None
+
+
+def _is_regular_file_no_symlink(base: Path, parts: tuple[str, ...]) -> bool:
+    current = base
+    try:
+        for part in parts[:-1]:
+            current = current / part
+            st = os.lstat(current)
+            if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
+                return False
+        st = os.lstat(current / parts[-1])
+        return not stat.S_ISLNK(st.st_mode) and stat.S_ISREG(st.st_mode)
+    except OSError:
+        return False
+
+
+def _has_env_lease_outside_prefix(raw: str, expected_state: Path) -> bool:
+    parts = raw.split("/")
+    expected_str = str(expected_state)
+    expected_parts = expected_str.split("/")
+    common = 0
+    limit = min(len(parts), len(expected_parts))
+    while common < limit and parts[common] == expected_parts[common]:
+        common += 1
+    start = max(1, common)
+    if raw.startswith(expected_str + "/"):
+        for idx in range(start, len(parts) - 1):
+            if parts[idx] == "leases" and parts[idx + 1] == "environments":
+                return True
+            if idx + 2 < len(parts) and parts[idx] == "environments" and parts[idx + 2] == ".leases":
+                return True
+        return False
+    for idx in range(start, len(parts) - 1):
+        if parts[idx] == "leases" and parts[idx + 1] == "environments":
+            if len(parts) - (idx + 2) == 2 or (idx >= 2 and parts[idx - 2] == "installs"):
+                return True
+    return len(parts) >= 5 and len(parts) - 4 >= start and parts[-4] == "environments" and parts[-2] == ".leases"
+
+
+def _classify_lease_fd(
+    target: str,
+    expected_state: Path,
+) -> tuple[Literal["ignore", "invalid", "match"], str | None]:
+    if not target.startswith("/"):
+        return "ignore", None
+    deleted = target.endswith(" (deleted)")
+    raw = target[: -len(" (deleted)")] if deleted else target
+    leases_root = f"{expected_state}/leases/environments"
+    if raw == leases_root:
+        return "invalid", None
+    leases_prefix = f"{leases_root}/"
+    if raw.startswith(leases_prefix):
+        rel = raw[len(leases_prefix) :].split("/")
+        if deleted or len(rel) != 2 or any(seg in ("", ".", "..") or "\x00" in seg for seg in rel):
+            return "invalid", None
+        gen, lease_id = rel
+        # runtime_state.lease_directory always names active lease files with uuid.uuid4().hex.
+        if len(lease_id) != 32 or any(ch not in _HEX_DIGITS for ch in lease_id):
+            return "invalid", None
+        if not _is_regular_file_no_symlink(expected_state, ("leases", "environments", gen, lease_id)):
+            return "invalid", None
+        if not _is_regular_file_no_symlink(expected_state, ("environments", gen, "venv", "pyvenv.cfg")):
+            return "invalid", None
+        try:
+            return "match", str((expected_state / "environments" / gen / "venv").resolve())
+        except OSError:
+            return "invalid", None
+    if _has_env_lease_outside_prefix(raw, expected_state):
+        return "invalid", None
+    return "ignore", None
+
+
+def _venv_from_lease_fds(
+    pid: int,
+    install_state: Path | str,
+) -> tuple[Literal["none", "ambiguous", "ok"], str | None]:
+    try:
+        expected = Path(install_state).resolve()
+    except OSError:
+        return "ambiguous", None
+    if expected == expected.parent:
+        return "ambiguous", None
+    matched: set[str] = set()
+    try:
+        with os.scandir(f"/proc/{pid}/fd") as entries:
+            for entry in entries:
+                if not entry.name.isdigit():
+                    continue
+                try:
+                    target = os.readlink(entry.path)
+                except FileNotFoundError:
+                    continue
+                except OSError:
+                    return "ambiguous", None
+                kind, venv = _classify_lease_fd(target, expected)
+                if kind == "invalid":
+                    return "ambiguous", None
+                if kind == "match" and venv is not None:
+                    matched.add(venv)
+    except OSError:
+        return "ambiguous", None
+    if not matched:
+        return "none", None
+    if len(matched) != 1:
+        return "ambiguous", None
+    return "ok", next(iter(matched))
+
+
+def _is_isolated_python(args: list[str]) -> bool:
+    skip_next = False
+    for arg in args[1:]:
+        if skip_next:
+            skip_next = False
+            continue
+        if arg in ("-W", "-X", "--check-hash-based-pycs"):
+            skip_next = True
+            continue
+        if arg in ("-c", "-m", "--", "-") or not arg.startswith("-"):
+            return False
+        if not arg.startswith("--") and "I" in arg[1:]:
+            return True
+    return False
+
+
+def _process_venv(pid: int, argv: Any = None, *, install_state: Path | str | None = None) -> str | None:
+    cmdline_args: list[str] = []
+    cmdline_venv: str | None = None
     if sys.platform == "linux":
         with suppress(OSError):
             raw = Path(f"/proc/{pid}/cmdline").read_bytes()
-            parts = raw.split(b"\0")
-            if parts and parts[0]:
-                if found := _venv_for_executable(parts[0].decode("utf-8", "surrogateescape")):
-                    return found
-    if isinstance(argv, (list, tuple)) and argv:
-        if found := _venv_for_executable(str(argv[0])):
-            return found
-    if sys.platform == "linux":
+            raw_parts = raw.rstrip(b"\0").split(b"\0") if raw else []
+            cmdline_args = [part.decode("utf-8", "surrogateescape") for part in raw_parts]
+            if cmdline_args and cmdline_args[0]:
+                cmdline_venv = _venv_for_executable(cmdline_args[0])
+    if cmdline_venv is None and isinstance(argv, (list, tuple)) and argv:
+        if not cmdline_args:
+            cmdline_args = [str(part) for part in argv]
+        cmdline_venv = _venv_for_executable(str(argv[0]))
+    if sys.platform == "linux" and install_state is not None:
+        # Require a kernel-pinned PM lease FD for PM-managed generations: Linux keeps execve's
+        # initial envp after the launcher strips VIRTUAL_ENV/PYTHONPATH and an unleased venv
+        # invocation cannot prove the running generation or pin it against GC.
+        lease_state, lease_venv = _venv_from_lease_fds(pid, install_state)
+        if lease_state != "ok":
+            return None
+        return lease_venv if cmdline_venv in (None, lease_venv) else None
+    if cmdline_venv is not None:
+        return cmdline_venv
+    if sys.platform == "linux" and not _is_isolated_python(cmdline_args):
         with suppress(OSError):
             raw_env = Path(f"/proc/{pid}/environ").read_bytes()
             env_map: dict[str, str] = {}
@@ -338,7 +489,9 @@ def _check_runtime_compat(
             needs_full_restart=True,
         )
     if post_runtime["venv"] is not None:
-        proc_venv = _process_venv(pid, entry.get("argv"))
+        proc_venv = _process_venv(
+            pid, entry.get("argv"), install_state=_install_state_for_venv(post_runtime["venv"]),
+        )
         if proc_venv is None:
             return _blocked(
                 "deferred", profile, pid,
@@ -684,7 +837,8 @@ def format_listener_switch_status(result: ListenerSwitchResult) -> str:
             f"listener {result.old_listener_pid} → {result.new_listener_pid}; live gateway kept running "
             "(deferred runtime restart remains pending until idle)."
         )
-    prefix = f"hermes -p {result.profile}" if result.profile and result.profile != "default" else "hermes"
+    profile_arg = result.profile.strip() if isinstance(result.profile, str) and result.profile.strip() else "default"
+    prefix = f"hermes -p {profile_arg}"
     cmd = f"{prefix} gateway restart" if result.needs_full_restart else f"{prefix} gateway restart --listener-only"
     pid_text = f"gateway PID {result.gateway_pid}" if result.gateway_pid is not None else "gateway PID unknown"
     if result.indeterminate:

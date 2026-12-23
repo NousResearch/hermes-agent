@@ -37,7 +37,9 @@ const ESC = String.fromCharCode(27)
 const CSI_RE = new RegExp(`${ESC}\\[[0-?]*[ -/]*[@-~]`, 'g')
 const OSC_RE = new RegExp(`${ESC}\\][\\s\\S]*?(?:${BEL}|${ESC}\\\\)`, 'g')
 
-const renderRaw = (node: React.ReactNode) => {
+// The escape stream exactly as it reaches the terminal, OSC sequences and
+// all — the only view that can prove an OSC 8 hyperlink was emitted.
+const renderAnsi = (node: React.ReactNode) => {
   const stdout = new PassThrough()
   const stdin = new PassThrough()
   const stderr = new PassThrough()
@@ -64,15 +66,10 @@ const renderRaw = (node: React.ReactNode) => {
 }
 
 const renderPlain = (node: React.ReactNode) =>
-  renderRaw(node)
+  renderAnsi(node)
     .replace(OSC_RE, '')
     .split('\n')
     .map(line => stripAnsi(line).replace(CSI_RE, '').trimEnd())
-
-const hyperlinkUrls = (output: string) =>
-  [...output.matchAll(new RegExp(`${ESC}\\]8;[^;${BEL}]*;([^${BEL}]*)${BEL}`, 'g'))]
-    .map(match => match[1])
-    .filter(Boolean)
 
 describe('INLINE_RE emphasis', () => {
   it('matches word-boundary italic/bold', () => {
@@ -461,65 +458,20 @@ describe('Md link labels', () => {
 })
 
 describe('renderTable links', () => {
-  const tableWithLink = (notes = 'short words fit') =>
-    ['| Site | Notes |', '|---|---|', `| [Example](https://example.com) | ${notes} |`].join('\n')
+  // cols picks the layout: single-line rows, wrapped rows, then the vertical label/value fallback.
+  it.each([120, 34, 16])('keeps every link target at %i columns without moving a character', cols => {
+    const cell = '[the *setup* guide](https://a.example/setup) or https://b.example/x_y.'
+    const table = (text: string) => ['| Site | Notes |', '|---|---|', `| ${text} | short words fit here |`].join('\n')
 
-  it('preserves markdown link metadata in no-wrap table cells', () => {
-    const raw = renderRaw(
-      React.createElement(Box, null, React.createElement(Md, { cols: 120, t: DEFAULT_THEME, text: tableWithLink() }))
-    )
+    const md = (text: string) =>
+      React.createElement(Box, { width: 200 }, React.createElement(Md, { cols, t: DEFAULT_THEME, text: table(text) }))
 
-    const plain = renderPlain(
-      React.createElement(Box, null, React.createElement(Md, { cols: 120, t: DEFAULT_THEME, text: tableWithLink() }))
-    ).join('\n')
+    const linked = renderAnsi(md(cell))
+    const targets = [...linked.matchAll(new RegExp(`${ESC}\\]8;[^;${BEL}]*;([^${BEL}${ESC}]+)`, 'g'))].map(m => m[1])
 
-    expect(plain).toContain('Example')
-    expect(plain).not.toContain('https://example.com')
-    expect(hyperlinkUrls(raw)).toContain('https://example.com')
-  })
-
-  it('preserves markdown link metadata in wrapped horizontal table cells', () => {
-    const raw = renderRaw(
-      React.createElement(Box, null, React.createElement(Md, { cols: 25, t: DEFAULT_THEME, text: tableWithLink() }))
-    )
-
-    const plain = renderPlain(
-      React.createElement(Box, null, React.createElement(Md, { cols: 25, t: DEFAULT_THEME, text: tableWithLink() }))
-    ).join('\n')
-
-    expect(plain).toContain('Example')
-    expect(plain).not.toContain('https://example.com')
-    expect(hyperlinkUrls(raw)).toContain('https://example.com')
-  })
-
-  it('preserves markdown link metadata in vertical fallback table cells', () => {
-    const raw = renderRaw(
-      React.createElement(
-        Box,
-        null,
-        React.createElement(Md, {
-          cols: 22,
-          t: DEFAULT_THEME,
-          text: tableWithLink('alpha bravo charlie delta echo foxtrot golf hotel india juliet kilo lima')
-        })
-      )
-    )
-
-    const plain = renderPlain(
-      React.createElement(
-        Box,
-        null,
-        React.createElement(Md, {
-          cols: 22,
-          t: DEFAULT_THEME,
-          text: tableWithLink('alpha bravo charlie delta echo foxtrot golf hotel india juliet kilo lima')
-        })
-      )
-    ).join('\n')
-
-    expect(plain).toContain('Site: Example')
-    expect(plain).not.toContain('https://example.com')
-    expect(hyperlinkUrls(raw)).toContain('https://example.com')
+    expect([...new Set(targets)]).toEqual(['https://a.example/setup', 'https://b.example/x_y'])
+    // Same words without the markdown link: identical layout, so a link costs no width.
+    expect(renderPlain(md(cell))).toEqual(renderPlain(md('the setup guide or https://b.example/x_y.')))
   })
 })
 

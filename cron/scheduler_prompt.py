@@ -260,6 +260,8 @@ def _load_cron_skill_parts(job: dict, skill_names: list[str]) -> list[str]:
             "",
             str(loaded.get("content") or "").strip()])
         _inject_skill_config(loaded, parts)
+        if note := loaded.get("env_passthrough_skipped"):
+            parts.extend(["", f"[Skill environment note: {note}]"])
 
     if skipped:
         parts.insert(0, (

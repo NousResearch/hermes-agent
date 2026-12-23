@@ -1140,6 +1140,34 @@ def content_hash(skill_path: Path) -> str:
     return f"sha256:{_content_digest(skill_path)[:16]}"
 
 
+def matches_install_record(skill_path: Path, entry: dict) -> bool:
+    """Whether the files still match a Hub lock entry, including one written with an earlier hash.
+
+    From 3f78d8073cd until ee472a7fdbb the same input was hashed in Path order. Before that, records hold a
+    digest of the contents alone, also in Path order, plus the list of installed files. Together those pin
+    every path and byte, but not where one file ends and the next one starts.
+    """
+    recorded = entry.get("content_hash")
+    if recorded == content_hash(skill_path):
+        return True
+    files = sorted(p for p in skill_path.rglob("*") if p.is_file())
+    # Path order puts `api/auth.md` before `api.md`; string order does the opposite.
+    data = b"".join(p.relative_to(skill_path).as_posix().encode("utf-8") + b"\x00" + p.read_bytes() for p in files)
+    if recorded == f"sha256:{hashlib.sha256(data).hexdigest()[:16]}":
+        return True
+    if "scan_provenance" in entry:  # newer than the path-covering hash
+        return False
+    names = {p.relative_to(skill_path).as_posix() for p in files}
+    if names != {str(name).replace("\\", "/") for name in entry.get("files") or []}:
+        return False
+    data = b"".join(p.read_bytes() for p in files)
+    # Not every newer record has provenance. The path-covering hash reads a file name and NUL first, so
+    # contents that start that way could reproduce its input.
+    if data.startswith(tuple(name.encode("utf-8") + b"\x00" for name in names)):
+        return False
+    return recorded == f"sha256:{hashlib.sha256(data).hexdigest()[:16]}"
+
+
 def scan_skill_cached(skill_path: Path, source: str = "community", *, source_url: str = "",
                       cache_dir: Path | None = None, trust_level: str | None = None) -> tuple[ScanResult, dict]:
     """Scan plus attestation dict; the cache (keyed by content digest + source identity) only serves exact

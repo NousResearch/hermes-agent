@@ -35,7 +35,7 @@ from agent.turn_lineage import launched_by_hermes_turn
 from hermes_cli.cli_agent_setup_mixin import CLIAgentSetupMixin
 from hermes_cli.cli_commands_mixin import CLICommandsMixin
 from hermes_cli.cli_billing_mixin import CLIBillingMixin
-from hermes_cli.cli_loops_mixin import CLILoopsMixin
+from hermes_cli.cli_loops_mixin import CLILoopsMixin, preserve_slash_origin
 from hermes_cli.cli_info_mixin import CLIInfoMixin
 from hermes_cli.cli_terminal_mixin import CLITerminalMixin
 from hermes_cli.cli_modal_mixin import CLIModalMixin
@@ -1081,6 +1081,8 @@ class HermesCLI(CLIBacktrackMixin, CLIInitMixin, CLITuiRuntimeMixin, CLIProcessN
             api_key_display = label
         elif isinstance(display_key, str) and len(display_key) > 12:
             api_key_display = f"{display_key[:8]}...{display_key[-4:]}"
+        elif not display_key and self.base_url and self._provider_source is None:
+            api_key_display = "—"
         else:
             api_key_display = _t("cli.config.api_key_not_set")
 
@@ -1177,7 +1179,7 @@ class HermesCLI(CLIBacktrackMixin, CLIInitMixin, CLITuiRuntimeMixin, CLIProcessN
     # Shared-metrics surface for user-typed commands; None where another process owns the count
     # (the TUI slash worker: tui_gateway records the command it forwards).
     _slash_metrics_surface: str | None = "cli"
-
+    @preserve_slash_origin
     def process_command(self, command: str, *, redispatch: bool = False) -> bool:
         """Dispatch a slash command; returns False to exit the REPL. ``redispatch`` marks an internal
         re-entry (quick-command alias, prefix expansion) so the user's command is counted once."""
@@ -1498,11 +1500,14 @@ class HermesCLI(CLIBacktrackMixin, CLIInitMixin, CLITuiRuntimeMixin, CLIProcessN
         # Wake word listener off-thread so a first-run engine install never blocks the prompt.
         threading.Thread(target=self._tui_wake_startup, daemon=True, name="wake-startup").start()
 
-        atexit.register(_run_cleanup)
+        # The gateway finalizes a session it owns, with its real id; this process must not do it as well.
+        from hermes_cli.cli_shutdown import _is_gateway_viewer
+        finalize_here = not _is_gateway_viewer(self)
+        atexit.register(_run_cleanup, notify_session_finalize=finalize_here)
         self._tui_install_signal_handlers()
 
         if not self._tui_stdin_usable():
-            _run_cleanup()
+            _run_cleanup(notify_session_finalize=finalize_here)
             self._print_exit_summary()
             return
 
@@ -1529,7 +1534,8 @@ class HermesCLI(CLIBacktrackMixin, CLIInitMixin, CLITuiRuntimeMixin, CLIProcessN
                 if self._tui_multiline_shortcuts:
                     _enable_extended_enter_keys(app.output)
                 self._pet_start_anim()
-                app.run()
+                from hermes_cli.cli_typeahead import replay_on_start
+                app.run(pre_run=lambda: replay_on_start(app))
         except (EOFError, KeyboardInterrupt, BrokenPipeError):
             pass
         except (KeyError, OSError) as _stdin_err:

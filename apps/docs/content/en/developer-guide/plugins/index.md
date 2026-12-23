@@ -7,14 +7,25 @@ description: "Step-by-step guide to building a complete Hermes plugin with tools
 
 # Build a Hermes Plugin
 
-This guide walks through building a complete Hermes plugin from scratch. By the end you'll have a working plugin with multiple tools, lifecycle hooks, shipped data files, and a bundled skill — everything the plugin system supports.
+:::caution[Legacy native API — use the Python SDK for new plugins]
+`register(ctx)` and direct `ctx.register_*` registration are **deprecated for new Python plugins**. Start with the [Python SDK guide](./sdk-guide.md) (`hermes_sdk`) and the [SDK reference](./sdk/index.md).
+
+- **Existing native plugins keep loading.** No removal date is scheduled. Under the [deprecation policy](#deprecation-policy), removal requires migration guidance and coverage across at least two minor releases. It also needs at least one full calendar month of notice. To move a plugin, see [Migrate a native plugin](./sdk-guide.md#migrate-a-native-plugin).
+- **Not deprecated:**
+  - The [Desktop Plugin SDK](../desktop-plugin-sdk.md) (`@hermes/plugin-sdk`).
+  - Web dashboard extensions (`dashboard/manifest.json`).
+  - Config-driven and drop-in surfaces: MCP servers, shell hooks, `HOOK.yaml` gateway hooks and custom TTS/STT commands.
+  - The narrow capabilities listed under [Outside the current SDK](./sdk-guide.md#outside-the-current-sdk).
+:::
+
+This page documents the native registration API for existing plugins.
 
 :::info[Not sure which guide you need?]
 Hermes has several distinct pluggable interfaces — some use Python `register_*` APIs, others are config-driven or drop-in directories. Use this map first:
 
 | If you want to add… | Read |
 |---|---|
-| Custom tools, hooks, slash commands, skills, or CLI subcommands | **This guide** (the general plugin surface) |
+| Custom tools, hooks, slash commands, skills, or CLI subcommands | [Python SDK guide](./sdk-guide.md). **This guide** covers the legacy `register(ctx)` API for existing plugins |
 | A **native desktop app** extension (panes, pages, status bar, palette, themes) | [Desktop Plugin SDK](../desktop-plugin-sdk.md) |
 | A **web dashboard** extension (tabs, shell slots, themes) | [Extending the Dashboard](../../user-guide/features/extending-the-dashboard.md) |
 | An **LLM / inference backend** (new provider) | [Model Provider Plugins](../model-provider-plugin.md) |
@@ -35,6 +46,7 @@ Hermes has several distinct pluggable interfaces — some use Python `register_*
 | **Gateway event hooks** (fire on startup, session events, commands) | [Event Hooks](../../user-guide/features/hooks.md#gateway-event-hooks) — drop `HOOK.yaml` + `handler.py` into `~/.hermes/hooks/<name>/` |
 | **Shell hooks** (run a shell command on events) | [Shell Hooks](../../user-guide/features/hooks.md#shell-hooks) — declare under `hooks:` in `config.yaml` |
 | **Additional skill sources** (custom GitHub repos, private skill indexes) | [Skills](../../user-guide/features/skills.md) — `hermes skills tap add <repo>` · [Publishing a tap](../../user-guide/features/skills.md#publishing-a-custom-skill-tap) |
+| A **plugin-served skill catalog** with provider-owned review and installation | [Skill catalog providers](../skill-catalog-provider.md), experimental `ctx.register_skill_catalog` |
 | A first-class **core** inference provider (not a plugin) | [Adding Providers](../adding-providers.md) |
 
 See the full [Pluggable interfaces table](../../user-guide/features/plugins.md#pluggable-interfaces--where-to-go-for-each) for a consolidated view of every extension surface including config-driven (TTS, STT, MCP, shell hooks) and drop-in directory (gateway hooks) styles.
@@ -628,7 +640,12 @@ tokens are single-use: a plugin that refreshes on its own races Hermes's locked
 refresh, and the loser's rotation chain gets revoked, signing the user out.
 Ask Hermes to make the request instead. Hermes resolves the credential through
 its own refresh path, attaches `Authorization` itself and returns only the
-response. Your code never sees the token.
+response. Hermes never hands your code its auth objects, and replaces the
+exact token it attached with `[REDACTED]` wherever the response headers, body
+or a request error's message echo it. For a failed Nous refresh or guest
+mint, Hermes reports the error type or a known code and its own instructions,
+not the server's message. Encoded or derived forms of the token (base64 of it,
+for example) are not detected.
 
 Declare the sign-in in `plugin.yaml`:
 
@@ -672,10 +689,18 @@ The rules:
   from your own function. Handing the bare helper to `run_in_executor` leaves no
   plugin frame on the stack, so the call is refused.
 - **Provider origins only.** For `openai-codex` the token is sent only to
-  `https://chatgpt.com` and `https://api.openai.com`. Any other URL raises
-  `PermissionError` before a request is made. An agent whose Codex credential
-  routes to a custom gateway is refused too, because that key belongs to the
-  gateway.
+  `https://chatgpt.com` and `https://api.openai.com`; for `nous`, only to the
+  Portal the sign-in belongs to (see below). Any other URL raises
+  `PermissionError` before a request is made, as does a plaintext `http://` URL
+  to anything but localhost and a URL carrying `user:password@` userinfo, so
+  an HTTPS staging override works but a plaintext one does not. A plaintext
+  localhost request ignores `HTTP_PROXY`/`ALL_PROXY`, so the token is never sent
+  to a proxy in clear text; HTTPS requests still use your proxy settings. The
+  same holds for the Nous token refresh or free-tier token mint Hermes may run
+  first: plaintext requests to `localhost` or any loopback IP address go
+  straight to the Portal. Other Nous requests keep your proxy settings.
+  An agent whose Codex credential routes to a custom gateway is refused too,
+  because that key belongs to the gateway.
 - **No redirects.** A 3xx response comes back as-is and is never followed, so
   the header cannot reach a third host.
 - **Agent-scoped.** The credential is the active agent's Codex sign-in, the
@@ -684,6 +709,17 @@ The rules:
   names the sign-in command.
 - Your own `headers` are sent too, except any that would replace the
   `Authorization` (or account) headers Hermes attaches.
+
+**Nous Portal.** `requires_auth: [nous]` lets a plugin call Nous Portal APIs
+with the active agent's Nous sign-in (the one `hermes portal` creates). The
+token goes only to the origin of the Portal that issued it:
+`https://portal.nousresearch.com`, or the Portal named by the operator override
+(`HERMES_PORTAL_BASE_URL`) or by the stored sign-in. Any other URL, including
+production while the agent is signed in to another Portal, raises
+`PermissionError`. With no sign-in you get `ProviderNotSignedIn`, which names
+`hermes portal`. You get the same error if changing or removing the override
+would route the stored sign-in to a different Portal. Restore the original
+override or sign in to the new Portal.
 
 `requires_auth` appears in `hermes plugins show <name>` and at install time, and
 a catalog re-pin that adds it asks the user before updating. Like capabilities,
@@ -821,11 +857,12 @@ this Hermes understands still loads with a warning.
 | `python_runtime` | str | `external` — the plugin manages its own interpreter/venv (sidecar pattern); Hermes installs nothing and leaves any `pyproject.toml` alone. |
 | `config_schema` | mapping | JSON-schema-ish description of keys under `plugins.entries.<id>.settings`: `api_url: {type: str, default: "", description: "...", required: false}`. Validated at load; mismatches log actionable warnings naming the key and expected type — never load failures. Types: `str`, `int`, `float`, `bool`, `list`, `dict` (plus JSON-schema aliases) and `secret`. Also drives the settings form in the Desktop Plugins tab — see [Settings form in the Desktop](#settings-form-in-the-desktop). |
 | `config_keys` | list | Dotted paths in Hermes' own config sections that your code reads (e.g. `memory.mem0`). Each path covers itself and everything below it, so `hermes config get/set` recognizes those keys instead of warning "not a recognized config key", but only while the plugin is active (enabled, or the selected `memory.provider`). A path must be at least two segments deep, and paths Hermes already defines are ignored, so a declaration never hides a typo elsewhere in the section. Settings for your plugin alone belong in `config_schema`; use this only for a core section your plugin reads. Portable `plugin.json` packages put it under `extensions."com.nousresearch.hermes".config_keys`. |
+| `legacy_config_key` | str | A top-level `config.yaml` section your plugin's settings used to live in. It must equal the plugin's `name` and cannot be a section Hermes or a bundled plugin owns; anything else makes the manifest invalid. `get_config` falls back to it after `plugins.entries.<id>` and `plugins.<id>`; `set_config` never writes there. |
 | `license` | str | SPDX-style license id (e.g. `MIT`). |
 | `homepage` | str | Project URL. |
 | `tags` | list of str | Free-form discovery tags (e.g. `[gateway, telegram]`). |
 | `provides_locales` | list | Language pack declaration: ids (`- pl`) or `{id, endonym, rtl}` mappings whose `locales/<id>[.tui\|.desktop].yaml` the loader registers automatically — see [Ship a language pack](#ship-a-language-pack). |
-| `requires_auth` | list of str | Providers whose sign-in the plugin uses through Hermes (today: `openai-codex`). Required by `credentialed_provider_request`; shown at install and in `hermes plugins show`. See [Use the user's Codex sign-in](#use-the-users-codex-sign-in-core-made-requests). |
+| `requires_auth` | list of str | Providers whose sign-in the plugin uses through Hermes (`openai-codex`, `nous`). Required by `credentialed_provider_request`; shown at install and in `hermes plugins show`. See [Use the user's Codex sign-in](#use-the-users-codex-sign-in-core-made-requests). |
 | `oauth` | list of mappings | OAuth clients the plugin uses through Hermes: `id`, `authorize_url`, `token_url`, `scopes`, `client_id_env`, optional `client_secret_env`, `hosts`, optional `authorize_params`, `scope_separator`, `redirect_port`, `redirect_path`, `redirect_host`. Signed in with `hermes auth add <plugin>:<id>`, used through `credentialed_provider_request`. See [Use your own OAuth client](#use-your-own-oauth-client-google-and-other-apis). |
 
 ```yaml
@@ -1143,6 +1180,62 @@ def register(ctx):
 - `ctx.get_config()` / `ctx.set_config()` access only this plugin's settings namespace; `ctx.state` stores plugin-owned runtime data under the active agent.
 - If this function crashes, the plugin is disabled but Hermes continues fine
 
+### Inspect a profile and follow delegated work
+
+`ctx.inventory()` returns a frozen `PluginInventory` with two tuples. `plugins` lists discovered
+plugins by registry key, including disabled ones. `tools` lists registered tools by name, with
+their toolset and description. This includes global tools and this profile's registrations,
+not a session's temporary tools. The inventory does not run availability checks or grant
+permission to call a tool. Use `ctx.dispatch_tool()` for a call.
+
+`ctx.register_subagent_observer()` delivers a `SubagentEvent` when Hermes announces a child
+and when it reports the result. The event contains IDs and the role, not the goal, summary
+or tool arguments. A stop also carries the status and elapsed milliseconds. Hermes removes
+both subscriptions on unload. The callback is synchronous and its return value is ignored.
+
+```python
+from hermes_cli.plugin_events import SubagentEvent
+
+
+def register(ctx):
+    def observe(event: SubagentEvent) -> None:
+        if event.phase == "stop":
+            ctx.state.set("last_status", event.status)
+
+    ctx.register_subagent_observer(observe)
+```
+
+`ctx.current_cron_execution()` returns the same frozen `CronExecution` in both isolation
+modes. Outside the firing profile, after the run, or in delegated work it returns `None`.
+
+### Use speech and media from a plugin
+
+`ctx.media` runs in the profile that owns the plugin, even under `plugins.isolation: host`.
+Hermes selects the provider and resolves credentials. Calls from a different profile fail
+rather than borrowing its credentials. The records returned by the service are immutable.
+
+```python
+def repeat_recording(ctx, path: str) -> tuple[str, ...]:
+    if not ctx.media.settings().transcription_enabled:
+        return ()
+    transcript = ctx.media.transcribe(path)
+    return ctx.media.synthesize(transcript.text).paths
+```
+
+- `settings()` reports the transcription provider and language, synthesis provider and voice,
+  and the wake phrase and eligible surfaces. It never opens a microphone.
+- `transcribe(path, model=...)` uses the configured speech recognizer. `transcribe_local(path)`
+  only tries installed local recognizers. Neither overrides disabled transcription.
+- `synthesize(text)` returns the provider, all output paths and whether the files can be sent
+  as voice messages. `stream_pcm(text, receive)` calls `receive(chunk, sample_rate)` with mono
+  signed 16-bit little-endian audio. Return `False` to stop. If the method returns `False`,
+  no audio was delivered. The plugin decides whether to request file synthesis instead.
+- `cache("image", url)` and `cache("video", url)` store generated media under the profile
+  cache with the same URL, redirect and size checks as the native providers.
+- `accepts_images()` checks the current model route. `await ctx.media.native_image(source, question)`
+  returns text, an image data URL and a summary for that route. A refused route never triggers
+  an auxiliary model call.
+
 **`dispatch_tool` example — a slash command that runs a tool:**
 
 ```python
@@ -1255,6 +1348,8 @@ config_schema:
 name and whether a value is set; the Desktop stores the value through the same
 credential route as provider API keys (`PUT /api/env`), and your plugin reads it
 with `get_secret("MY_PLUGIN_API_KEY")` from `agent.secret_scope` — exactly like a `requires_env` entry.
+Local terminal commands do not see the value; a skill that needs it in a shell lists the name in
+`required_environment_variables`, or the user adds it to `terminal.env_passthrough`.
 Never read `.env`, `auth.json` or another tool's credential files yourself (catalog rule 11).
 The `plugins.manage settings` action refuses secret keys and any value whose type
 or `choices` disagree with the schema.
@@ -1469,6 +1564,10 @@ skill_view("my-workflow")              # → built-in version (unchanged)
 :::tip[Legacy pattern]
 The old `shutil.copy2` pattern (copying a skill into `~/.hermes/skills/`) still works but creates name collision risk with built-in skills. Prefer `ctx.register_skill()` for new plugins.
 :::
+
+### Serve a skill catalog (experimental)
+
+For valid JSON, requests with a provider identifier and requests to the review or confirm endpoints return HTTP 413 when the body exceeds 256 KiB, even if no provider is registered. Ordinary Hub identifiers keep the stock request handling and size limits.
 
 ### Read the skill catalog
 
@@ -1912,6 +2011,7 @@ Each hook is documented in full on the **[Event Hooks reference](../../user-guid
 | `pre_api_request` | Before each raw provider API request (several per turn when the model calls tools) | `session_id: str, model: str, provider: str, base_url: str, api_mode: str, api_call_count: int, message_count: int, tool_count: int, approx_input_tokens: int, max_tokens: int, request: dict` | ignored |
 | `post_api_request` | After each raw provider API request returns | `pre_api_request` fields plus `api_duration: float, finish_reason: str, response_model: str \| None, usage: dict, response: dict, assistant_content_chars: int, assistant_tool_call_count: int` | ignored |
 | `api_request_error` | A provider API call raised | correlation fields plus `status_code: int \| None, retry_count: int \| None, max_retries: int \| None, retryable: bool \| None, reason: str \| None, error: dict, request: dict` | ignored |
+| `llm_http_response` | Model HTTP response headers arrive, before SDK parsing or body consumption | `status_code: int, get_header: Callable[[str], str \| None]` | ignored |
 | `pre_auxiliary_call` | Before each provider attempt of an auxiliary LLM call (titling, compression, MoA, vision, approval, ...); not a `pre_api_request` | `aux_task: str` plus the `pre_api_request` fields (`session_id`/`task_id`/`turn_id` are the parent turn's or empty, `api_request_id: str`, `retry_count: int`, `streaming: bool`, `request: dict`) | ignored |
 | `post_auxiliary_call` | After that attempt returns or raises | `pre_auxiliary_call` fields plus `api_duration: float, finish_reason, response_model, usage: dict \| None, response: dict \| None, error: str \| None, error_type: str \| None` | ignored |
 | [`on_session_start`](../../user-guide/features/hooks.md#on_session_start) | New session created (first turn only) | `session_id: str, model: str, platform: str` | ignored |
@@ -1935,6 +2035,17 @@ The kanban lifecycle hooks fire **after** the board DB change commits, so a call
 
 The **API request hooks** are observers for the raw provider request, one level below the per-turn `pre_llm_call` / `post_llm_call` pair: a single turn that calls tools makes several API requests, and these hooks fire around each one. They exist for observability plugins (tracing, cost accounting, latency dashboards). The `request` and `response` kwargs are sanitized, size-capped JSON views of the provider payload (sensitive keys redacted, long strings truncated, SDK objects normalized), and `usage` is a plain token-summary dict. Every payload carries the correlation fields `turn_id`, `api_request_id`, `task_id`, `session_id`, and `api_call_count`, so a plugin can stitch requests, tool calls, and turns together. `api_request_error` fires when a provider call raises and adds `status_code`, `retry_count` / `max_retries`, `retryable`, `reason`, and an `error` dict with `type` and `message`.
 
+`llm_http_response` is an in-process Python observer for primary OpenAI-compatible and Anthropic
+clients and HTTPX-backed auxiliary clients. Register it with `ctx.register_hook`; shell hooks and
+`plugins.isolation: host` are not supported. It runs in the active model-call context, including
+error responses and each HTTP retry, before streaming starts. Call `get_header(name)` only during
+the callback; it returns a single value or `None` for missing, repeated or oversized values
+(header names up to 128 ASCII characters, values up to 4096 characters). No header collection,
+body, URL or client is supplied. Callbacks must be synchronous, short and nonblocking; results are ignored and
+exceptions do not change the HTTP result. Capture selected identifiers, not credentials. A
+response receipt does not establish successful body delivery. Non-HTTP clients and arbitrary
+tool subprocess requests do not emit this hook.
+
 ### Where each hook fires [#hook-fire-sites]
 
 Every name in `hermes_cli.plugins.VALID_HOOKS` has at least one core fire site. This table names the function that fires each one, so you can read the exact call and payload. Paths are relative to the repository root. When you add a hook, add its row here in the same change.
@@ -1956,6 +2067,7 @@ Every name in `hermes_cli.plugins.VALID_HOOKS` has at least one core fire site. 
 | `pre_api_request` | `agent/turn_api_request.py` `_fire_pre_api_request_hook` |
 | `post_api_request` | `agent/turn_response_intake.py` `_fire_post_api_request_hook` |
 | `api_request_error` | `agent/api_request_hooks.py` `ApiRequestHooksMixin._invoke_api_request_error_hook` |
+| `llm_http_response` | `agent/served_model.py` `_notify_response` / `_anotify_response` |
 | `pre_auxiliary_call` / `post_auxiliary_call` | `agent/auxiliary_hooks.py` `_AuxCallHooks.pre` / `_AuxCallHooks.post` |
 | `transform_api_error_classification` | `hermes_cli/plugins.py` `get_plugin_error_classification`, called from `agent/error_classifier.py` `_plugin_verdict` |
 | `on_session_start` | `agent/conversation_loop.py` `_restore_or_build_system_prompt` |
@@ -2593,6 +2705,23 @@ from hermes_cli.config_effective import load_root_config
 callback_url = cfg_get(load_root_config(), "myplugin", "callback_url", default="")
 ```
 
+### Hold new work while Hermes is paused
+
+`hermes pause` (or `/pause`) holds new work until `hermes resume`: cron, Kanban, `/loop` and new gateway turns stop starting it, and work already running is left alone. A plugin that starts agent work on its own, from a webhook, a poller or a platform event outside the normal message path, checks `agent.estop.check_paused(component, logger)` before it starts. It returns `True` while the pause is on, for the agent's own home or the root home. It logs one line to `logger` the first time `component` (a short name for your plugin's trigger) sees the pause, and logs again only after a call with that `component` has seen Hermes unpaused. Nothing is cached, so call it per event rather than once at startup.
+
+```python
+import logging
+
+from agent.estop import check_paused
+
+logger = logging.getLogger(__name__)
+
+def on_comment_event(event):
+    if check_paused("myplugin-comments", logger):
+        return  # paused: drop it, or keep it and retry after `hermes resume`
+    start_agent_turn(event)
+```
+
 ### Schedule a job once and read where cron delivers it
 
 `cron.plugin_api` is for plugin code that works with cron jobs directly, including code with no `ctx` (a dashboard route, a standalone process). Its functions call the code cron itself runs.
@@ -2700,7 +2829,7 @@ def register(ctx):
 **Runtime behavior:**
 
 - The handler is queued at plugin-load time and wired into the adapter's `slack_bolt.AsyncApp` when the Slack platform connects.
-- Each callback is wrapped defensively: if your handler raises, the gateway logs the error and best-effort-acks the click so Slack stops retrying.
+- Each callback is wrapped: a click from a user the gateway's allowlist does not admit (the same check as the built-in approval buttons) is acked and never reaches your handler; if your handler raises, the gateway logs the error and best-effort-acks the click so Slack stops retrying.
 - Standard slack_bolt rules apply — `await ack()` within 3 seconds, then do longer work.
 - For multi-workspace deployments the handler fires for clicks from any connected workspace; use `body["team"]["id"]` if you need to scope behaviour.
 

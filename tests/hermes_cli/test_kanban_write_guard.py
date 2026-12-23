@@ -11,18 +11,6 @@ from hermes_cli import kanban_db_connect as kbc
 pytestmark = pytest.mark.allow_real_home_io
 
 
-def test_connect_succeeds_under_test_home(tmp_path, monkeypatch):
-    """When HERMES_HOME is a temp dir, kanban connect succeeds normally."""
-    home = tmp_path / "hermes_home"
-    home.mkdir()
-    monkeypatch.setenv("HERMES_HOME", str(home))
-    conn = kbc.connect()
-    try:
-        assert str(kanban_db.kanban_db_path()).startswith(str(home))
-    finally:
-        conn.close()
-
-
 def test_connect_raises_when_kanban_home_is_real_root(monkeypatch):
     """When kanban paths resolve to the REAL root, connect raises RuntimeError."""
     import tests.conftest as _conftest

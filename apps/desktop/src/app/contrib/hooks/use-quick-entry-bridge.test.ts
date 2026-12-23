@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type * as QuickEntryModule from '@/store/quick-entry'
 import { sessionTileDelegate } from '@/store/session-states'
 
-import { quickEntrySubmitAck, useQuickEntryBridge } from './use-quick-entry-bridge'
+import { useQuickEntryBridge } from './use-quick-entry-bridge'
 
 const registeredSubmitHandler = vi.hoisted(() => ({
   current: null as ((payload: QuickEntryModule.QuickEntrySubmitPayload & { correlationId: string }) => void) | null
@@ -30,26 +30,6 @@ vi.mock('@/store/quick-entry', async importOriginal => {
 vi.mock('@/store/session-states', () => ({
   sessionTileDelegate: vi.fn()
 }))
-
-describe('quickEntrySubmitAck', () => {
-  it('reports a rejected prompt as failure instead of acknowledging success', () => {
-    expect(quickEntrySubmitAck(false)).toEqual({
-      code: 'submit-rejected',
-      message: 'The prompt was not accepted.',
-      ok: false,
-      retryable: true
-    })
-  })
-
-  it('names the accepted identity on an accepted ack', () => {
-    expect(quickEntrySubmitAck(true, { runtimeSessionId: 'rt-1', storedSessionId: 'st-1' })).toEqual({
-      ok: true,
-      runtimeSessionId: 'rt-1',
-      sessionId: 'st-1'
-    })
-    expect(quickEntrySubmitAck(true)).toEqual({ ok: true })
-  })
-})
 
 describe('useQuickEntryBridge', () => {
   const originalHermesDesktop = window.hermesDesktop

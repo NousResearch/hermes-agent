@@ -5,6 +5,7 @@ with memory and ephemeral prompts.
 """
 
 import contextvars
+import hashlib
 import json
 import logging
 import os
@@ -20,9 +21,11 @@ from hermes_constants import (
     get_hermes_home, get_scratch_dir, get_skills_dir, is_wsl, reset_hermes_home_override, set_hermes_home_override,
 )
 
+from agent.cache_bounds import publish_lru
 from agent.model_metadata import CHARS_PER_TOKEN
 from agent.runtime_cwd import resolve_agent_cwd
 from agent.skill_utils import (
+    can_read_skills,
     EXCLUDED_SKILL_DIRS, SKILL_PROMPT_DESC_LIMIT, SKILL_SUPPORT_DIRS,
     TIER_LOCAL, clip_skill_description, extract_skill_conditions, extract_skill_description,
     get_disabled_skill_names, get_skill_desc_limit, get_skill_search_roots,
@@ -86,6 +89,13 @@ def _read_text_with_timeout(
     return None
 
 
+# Context rules are fixed at import; cache only clean digests.
+_CLEAN_CONTEXT_DIGESTS_MAX = 128
+_MAX_CACHEABLE_CONTEXT_CHARS = 256 * 1024
+_CLEAN_CONTEXT_DIGESTS: OrderedDict[bytes, None] = OrderedDict()
+_CLEAN_CONTEXT_LOCK = threading.Lock()
+
+
 def _scan_context_content(content: str, filename: str, *, user_authored: bool = False) -> str:
     """Scan a context file (AGENTS.md, .cursorrules, SOUL.md) for injection; matches are BLOCKED.
 
@@ -103,8 +113,18 @@ def _scan_context_content(content: str, filename: str, *, user_authored: bool = 
     """
     # A leading UTF-8 BOM is a Windows-editor artifact, not an injection.
     content = content.removeprefix("\ufeff")
+    digest = None
+    if len(content) <= _MAX_CACHEABLE_CONTEXT_CHARS:
+        digest = hashlib.sha256(content.encode("utf-8", "surrogatepass")).digest()
+        with _CLEAN_CONTEXT_LOCK:
+            if digest in _CLEAN_CONTEXT_DIGESTS:
+                _CLEAN_CONTEXT_DIGESTS.move_to_end(digest)
+                return content
     findings = _scan_for_threats(content, scope="context")
     if not findings:
+        if digest is not None:
+            with _CLEAN_CONTEXT_LOCK:
+                publish_lru(_CLEAN_CONTEXT_DIGESTS, digest, None, _CLEAN_CONTEXT_DIGESTS_MAX)
         return content
     if user_authored:
         logger.warning("Context file %s matched injection pattern(s) %s; loaded anyway because it is the "
@@ -661,11 +681,10 @@ DEVELOPER_ROLE_MODELS = ("gpt-5", "codex")
 
 # The renderer works even when a terminal session has no Desktop tools pinned.
 DESKTOP_REPLY_HINT = (
-    "You are chatting inside the Hermes desktop app, a graphical chat surface. Markdown renders with full GitHub "
-    "flavor (tables, syntax-highlighted code, math via $...$, task lists, callouts). Deliver files by writing "
-    "MEDIA:/absolute/path/to/file — any file type: images/audio/video render inline, everything else becomes a "
-    "card with Download and preview buttons. Remote image URLs render via ![alt](url); local files ONLY via MEDIA: "
-    "(local markdown images are blocked)."
+    "Hermes app chat (desktop, web or mobile). For setup, give one plain next step; skip internals unless "
+    "needed or requested. GitHub Markdown renders (tables, highlighted code, $...$ math, tasks, callouts). "
+    "Local files ONLY via MEDIA:/absolute/path/to/file (local Markdown images blocked): images/audio/video "
+    "inline, others as cards with Download and preview. Remote images: ![alt](url)."
 )
 
 # Hints for core surfaces only. A messaging platform's hint ships with its plugin
@@ -1094,6 +1113,12 @@ def drain_truncation_warnings() -> list:
 _SKILLS_PROMPT_CACHE_MAX = 32
 _SKILLS_PROMPT_CACHE: OrderedDict[tuple, tuple[str, bool]] = OrderedDict()  # key -> (index, app_gated)
 _SKILLS_PROMPT_CACHE_LOCK = threading.Lock()
+# One launch profile, one cold scan. Consume each header at most once; never retain skill bodies.
+_SkillHeaders = dict[Path, tuple[bytes, dict]]
+_BOOT_HEADERS: dict[Path, _SkillHeaders] = {}
+_FIRST_INDEX_BUILD = threading.Event()
+_BOOT_HEADER_LIMIT = 512
+_BOOT_FILE_LIMIT = 64 * 1024
 # v2 added org provenance fields (org_id/org_author); v4 adds ``rel`` (SKILL.md path relative to its root) for
 # duplicate-name resolution; v5 stores descriptions clipped at a word boundary. Older snapshots are rebuilt.
 # ``desc_limit`` records the skills.index_desc_limit the rows were clipped at (absent = the 60 default).
@@ -1108,6 +1133,7 @@ def clear_skills_system_prompt_cache(*, clear_snapshot: bool = False) -> None:
     """Drop the in-process skills prompt cache (and optionally the disk snapshot)."""
     with _SKILLS_PROMPT_CACHE_LOCK:
         _SKILLS_PROMPT_CACHE.clear()
+        _BOOT_HEADERS.clear()
     with _MANIFEST_DIGESTS_LOCK:
         _MANIFEST_DIGESTS.clear()
     try:
@@ -1213,11 +1239,51 @@ def _build_snapshot_entry(skill_file: Path, skills_dir: Path, frontmatter: dict,
     return entry
 
 
-def _parse_skill_file(skill_file: Path) -> tuple[bool, dict, str]:
+def warm_skill_headers(stopping) -> None:
+    """Prepare only local YAML on a cold gateway. Offer-time gates and rendering stay live."""
+    if stopping() or not can_read_skills() or _skills_prompt_snapshot_path().exists():
+        return
+    root = get_skills_dir()
+    headers: _SkillHeaders = {}
+    with _SKILLS_PROMPT_CACHE_LOCK:
+        if _FIRST_INDEX_BUILD.is_set():
+            return
+        _BOOT_HEADERS.clear()
+        _BOOT_HEADERS[root] = headers
+    def cancelled():
+        return stopping() or _FIRST_INDEX_BUILD.is_set()
+
+    for path in iter_skill_index_files(root, "SKILL.md", limit=_BOOT_HEADER_LIMIT, stopping=cancelled):
+        if cancelled():
+            return
+        with _SKILLS_PROMPT_CACHE_LOCK:
+            if _BOOT_HEADERS.get(root) is not headers:
+                return
+        try:
+            if path.is_symlink() or not path.is_file():
+                continue
+            with path.open(encoding="utf-8-sig") as stream:
+                raw = stream.read(_BOOT_FILE_LIMIT + 1)
+            if len(raw) > _BOOT_FILE_LIMIT:
+                continue
+            header, _ = parse_frontmatter(raw)
+            digest = hashlib.sha256(raw.encode()).digest()
+        except (OSError, UnicodeError):
+            continue  # Let the real scan report unreadable files.
+        with _SKILLS_PROMPT_CACHE_LOCK:
+            if _BOOT_HEADERS.get(root) is not headers:
+                return  # The first scan took the batch, or the cache was cleared during I/O.
+            headers[path] = (digest, header)
+
+
+def _parse_skill_file(skill_file: Path, prepared: Optional[tuple[bytes, dict]] = None) -> tuple[bool, dict, str]:
     """Read a SKILL.md once -> (is_compatible, frontmatter, description); errors yield (True, {}, "")."""
     try:
         raw = skill_file.read_text(encoding="utf-8-sig")
-        frontmatter, _ = parse_frontmatter(raw)
+        if prepared is not None and prepared[0] == hashlib.sha256(raw.encode()).digest():
+            frontmatter = prepared[1]
+        else:
+            frontmatter, _ = parse_frontmatter(raw)
         # Host-platform / runtime-environment gates are offer-time only; explicit loads bypass them.
         if not skill_matches_platform(frontmatter) or not skill_matches_environment(frontmatter) or not skill_matches_apps(frontmatter):
             return False, frontmatter, extract_skill_description(frontmatter)
@@ -1307,10 +1373,7 @@ def build_skills_system_prompt(
     ``include_gateway_guides`` lists managed gateway guides; only a session that can reach the connector
     bridge sets it, because a guide names tools only the bridge reaches.
     """
-    from agent.safe_worker_policy import safe_worker_enabled
-    from tools.context import host_feature_enabled
-
-    if safe_worker_enabled() or not host_feature_enabled("skills"):
+    if not can_read_skills():
         return ""
     _home_token = None
     if skills_dir_override is not None:
@@ -1445,7 +1508,7 @@ def _build_skills_system_prompt_inner(
     # Plugin-registered skills (ctx.register_skill) are registry state, not files under any scanned
     # root — the snapshot manifest can't see them change, so they participate in the cache key.
     plugin_rows = _plugin_skill_prompt_rows(disabled, available_tools, available_toolsets, _platform_hint or None)
-    # Managed gateway guides come from a cache the turn-start refresh rewrites, so they key the LRU too.
+    # Managed gateway guides follow the cached token's flags claim, which a refresh changes, so they key the LRU too.
     from tools.gateway_skills import cached_gateway_skill_rows
     gateway_rows = cached_gateway_skill_rows(disabled) if include_gateway_guides else []
     # Skill files are part of the key: another process (a hub install in a second terminal, the curator
@@ -1464,6 +1527,10 @@ def _build_skills_system_prompt_inner(
     # An app-gated skill (``requires_apps``) is re-evaluated on every build: app presence is a host fact
     # that changes without any skill file changing, so its entry is never served from the cache.
     with _SKILLS_PROMPT_CACHE_LOCK:
+        # Transfer ownership once. The worker cannot publish into this batch after the pop.
+        _FIRST_INDEX_BUILD.set()
+        headers = _BOOT_HEADERS.pop(skills_dir, {})
+        _BOOT_HEADERS.clear()
         cached = _SKILLS_PROMPT_CACHE.get(cache_key)
         if cached is not None and not cached[1]:
             _SKILLS_PROMPT_CACHE.move_to_end(cache_key)
@@ -1485,7 +1552,7 @@ def _build_skills_system_prompt_inner(
     else:
         candidates = []
         for skill_file in iter_skill_index_files(skills_dir, "SKILL.md"):
-            is_compatible, frontmatter, desc = _parse_skill_file(skill_file)
+            is_compatible, frontmatter, desc = _parse_skill_file(skill_file, headers.get(skill_file))
             candidates.append((_build_snapshot_entry(skill_file, skills_dir, frontmatter, desc), is_compatible))
     # Every tier is resolved together, exactly as skill_view resolves names (agent.skill_utils precedence:
     # project > local > create_dir > external_dirs; same-tier duplicates listed by exact path). Hidden and

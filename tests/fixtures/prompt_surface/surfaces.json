@@ -3,9 +3,9 @@
     "prompt_tokens": {
       "context": 134,
       "stable": 1836,
-      "volatile": 1247
+      "volatile": 1246
     },
-    "tool_tokens": 10323,
+    "tool_tokens": 10457,
     "tools": [
       "browser_cdp",
       "browser_dialog",
@@ -35,9 +35,9 @@
     "prompt_tokens": {
       "context": 0,
       "stable": 1225,
-      "volatile": 1247
+      "volatile": 1246
     },
-    "tool_tokens": 10323,
+    "tool_tokens": 10457,
     "tools": [
       "browser_cdp",
       "browser_dialog",
@@ -69,7 +69,7 @@
       "stable": 1646,
       "volatile": 1245
     },
-    "tool_tokens": 10323,
+    "tool_tokens": 10457,
     "tools": [
       "browser_cdp",
       "browser_dialog",
@@ -101,7 +101,7 @@
       "stable": 2420,
       "volatile": 1243
     },
-    "tool_tokens": 10403,
+    "tool_tokens": 10538,
     "tools": [
       "browser_cdp",
       "browser_dialog",
@@ -131,9 +131,9 @@
     "prompt_tokens": {
       "context": 0,
       "stable": 1225,
-      "volatile": 1247
+      "volatile": 1246
     },
-    "tool_tokens": 10323,
+    "tool_tokens": 10457,
     "tools": [
       "browser_cdp",
       "browser_dialog",
@@ -165,7 +165,7 @@
       "stable": 1018,
       "volatile": 1247
     },
-    "tool_tokens": 10323,
+    "tool_tokens": 10457,
     "tools": [
       "browser_cdp",
       "browser_dialog",
@@ -194,10 +194,10 @@
   "desktop.claude": {
     "prompt_tokens": {
       "context": 0,
-      "stable": 1552,
-      "volatile": 1248
+      "stable": 1532,
+      "volatile": 1247
     },
-    "tool_tokens": 10979,
+    "tool_tokens": 11113,
     "tools": [
       "browser_cdp",
       "browser_dialog",
@@ -228,9 +228,9 @@
     "prompt_tokens": {
       "context": 0,
       "stable": 1244,
-      "volatile": 1248
+      "volatile": 1247
     },
-    "tool_tokens": 10323,
+    "tool_tokens": 10457,
     "tools": [
       "browser_cdp",
       "browser_dialog",
@@ -262,7 +262,7 @@
       "stable": 1330,
       "volatile": 1248
     },
-    "tool_tokens": 10323,
+    "tool_tokens": 10457,
     "tools": [
       "browser_cdp",
       "browser_dialog",

@@ -15,6 +15,96 @@ from persistence.sqlite.conversation._store.transcript_paging import get_message
 from session_rules.turns import _merge_consecutive_assistants
 
 
+@pytest.mark.parametrize("parts", [("interrupted", "", "notice B"), (" interrupted ", " notice A ", " notice B ")])
+def test_normalized_notices(backend, scope_a, parts):
+    from session_rules.turns import repair_message_sequence
+
+    db = backend.open(scope_a).holder()
+    create_session(db, "normalized", source="test")
+    seed = ["first", *parts, "next", "final"]
+    append_messages_batch(db, "normalized", [
+        dict(role="user" if i in (0, 4) else "assistant", content=text, timestamp=i + 1)
+        for i, text in enumerate(seed)
+    ])
+    messages = get_messages_as_conversation(db, "normalized", include_row_ids=True)
+    uids = [row["message_uid"] for row in messages]
+    assert repair_message_sequence(None, messages) == 2
+    assert messages[1]["message_uid"] == uids[1]
+    assert messages[1]["content"] == "\n".join(part.strip() for part in parts if part.strip())
+    archive_and_compact(db, "normalized", messages)
+    visible = get_messages_as_conversation(db, "normalized", include_compacted=True)
+    assert [row["content"] for row in visible] == [text.strip() for text in seed]
+    page, _, _ = get_messages_page(db, "normalized", include_compacted=True, latest=True, limit=1)
+    assert [row["content"] for row in page] == ["final"]
+
+
+@pytest.mark.parametrize("change", [None, "arguments", "order", "edited", "missing", "result", "copy", "uid"])
+def test_answered_join(backend, scope_a, change):
+    from copy import deepcopy
+    from session_rules.turns import repair_message_sequence
+
+    db = backend.open(scope_a).holder()
+    sid = "answered"
+    create_session(db, sid, source="test")
+    calls = [dict(id=k, type="function", function=dict(name="t", arguments='{"key":"' + k + '"}'))
+             for k in ("a", "b")]
+    seed = [
+        dict(role="user", content="question"),
+        dict(role="assistant", content="one", tool_calls=calls[:1]),
+        dict(role="assistant", content="two", tool_calls=calls[1:]),
+        dict(role="tool", content="first result", tool_call_id="a", name="t"),
+        dict(role="tool", content="second result", tool_call_id="b", name="t"),
+        dict(role="user", content="next"),
+        dict(role="assistant", content="final"),
+    ]
+    append_messages_batch(db, sid, seed)
+    messages = get_messages_as_conversation(db, sid, include_row_ids=True)
+    source = deepcopy(messages)
+    assert repair_message_sequence(None, messages) == 1
+    joined = messages[1]
+    assert joined["content"] == "one\ntwo"
+    assert joined["tool_calls"] == calls
+    assert joined["message_uid"] == source[1]["message_uid"]
+    assert joined["_absorbed_message_uids"] == [source[2]["message_uid"]]
+    assert joined["_tool_call_uids"] == {**source[1]["_tool_call_uids"], **source[2]["_tool_call_uids"]}
+    for result, key in zip(messages[2:4], ("a", "b")):
+        assert result["tool_call_id"] == key
+        assert result["_tool_call_uid"] == joined["_tool_call_uids"][key]
+    if change == "arguments":
+        joined["tool_calls"][1]["function"]["arguments"] = "{}"
+    elif change == "order":
+        joined["tool_calls"].reverse()
+    elif change == "edited":
+        joined["content"] += "!"
+    archive_and_compact(db, sid, messages)
+    damage = {
+        "missing": "UPDATE messages SET tool_call_uids=NULL WHERE role='assistant' AND compacted=1",
+        "result": "UPDATE messages SET tool_call_uid='wrong' WHERE tool_call_id='b'",
+        "copy": "UPDATE messages SET content='edit' WHERE active=1 AND tool_call_id='a'",
+        "uid": "UPDATE messages SET tool_call_uids='{}' WHERE active=1 AND role='assistant'",
+    }
+    if change in damage:
+        db._execute_write(lambda c: c.execute(damage[change]))
+    if change is None:
+        assert display_message_count(db, sid) == len(seed)
+        archive_and_compact(db, sid, get_messages_as_conversation(db, sid, include_row_ids=True))
+    visible = get_messages_as_conversation(db, sid, include_compacted=True)
+    page, _, _ = get_messages_page(db, sid, include_compacted=True, latest=True, limit=1)
+    if change:
+        assert joined["content"] in [row["content"] for row in visible]
+        # A real edit owns the original UID slot, never an extra slot at the tail.
+        assert len(visible) == display_message_count(db, sid) == len(seed)
+        assert visible[1]["content"] == joined["content"]
+        assert page[0]["content"] == "final"
+        slot, _, _ = get_messages_page(db, sid, include_compacted=True, offset=1, limit=1)
+        assert slot[0]["content"] == joined["content"]
+        assert slot[0]["tool_calls"] == joined["tool_calls"]
+    else:
+        assert [row["content"] for row in visible] == [row["content"] for row in seed]
+        assert [row["content"] for row in page] == ["final"]
+        assert display_message_count(db, sid) == len(seed)
+
+
 @pytest.mark.parametrize("view", ["history", "latest", "lineage"])
 def test_merged_notices_keep_their_place(backend, scope_a, view):
     db = backend.open(scope_a).holder()
@@ -140,7 +230,10 @@ def test_second_compaction_only_hides_explicit_model_only(backend, scope_a, expl
     if explicit:
         active[1]["display_metadata"] = {"model_only": True}
     archive_and_compact(db, "s", active)
-    expected = _SEED if explicit else [*_SEED, active[1]["content"]]
+    expected = _SEED if explicit else [_SEED[0], active[1]["content"], *_SEED[2:]]
+    assert display_message_count(db, "s") == len(expected)
+    slot, _, _ = get_messages_page(db, "s", include_compacted=True, offset=1, limit=1)
+    assert [row["content"] for row in slot] == expected[1:2]
     assert [row["content"] for row in get_messages_as_conversation(db, "s", include_compacted=True)] == expected
     page, _, _ = get_messages_page(db, "s", include_compacted=True, latest=True, limit=2)
     assert [row["content"] for row in page] == expected[-2:]
@@ -157,6 +250,27 @@ def test_timeline_jumps_match_display_offsets(backend, scope_a):
         assert jump["pagination"]["total"] == display_message_count(db, "s") == 6
         assert jump["pagination"]["offset"] == offset
         assert [r["content"] for r in jump["messages"]] == [r["content"] for r in page] == _SEED[offset:]
+
+
+def test_many_joins_share_page_queries(backend, scope_a):
+    db = backend.open(scope_a).holder()
+    db._wal_active = False
+    create_session(db, "many", source="desktop")
+    seed = [dict(role=role, content=f"t{i}", timestamp=100 + i)
+            for i, role in enumerate(["user", "assistant", "assistant"] * 40)]
+    append_messages_batch(db, "many", seed)
+    history = get_messages_as_conversation(db, "many", include_row_ids=True)
+    merged, repairs = _merge_consecutive_assistants(history)
+    assert repairs == 40
+    archive_and_compact(db, "many", merged)
+    queries = []
+    db._conn.set_trace_callback(queries.append)
+    try:
+        page, _, _ = get_messages_page(db, "many", include_compacted=True, latest=True, limit=120)
+    finally:
+        db._conn.set_trace_callback(None)
+    assert [r["content"] for r in page] == [r["content"] for r in seed]
+    assert len(queries) < 40, len(queries)
 
 
 def test_latest_window_cost_with_offset_and_join(backend, scope_a):

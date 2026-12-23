@@ -51,6 +51,20 @@
         "hermes_cli.plugin_provider_requests",
         "hermes_constants",
         "hermes_platform",
+        "hermes_sdk",
+        "hermes_sdk.commands",
+        "hermes_sdk.context",
+        "hermes_sdk.gemini",
+        "hermes_sdk.hooks",
+        "hermes_sdk.memory",
+        "hermes_sdk.middleware",
+        "hermes_sdk.models",
+        "hermes_sdk.platform",
+        "hermes_sdk.providers",
+        "hermes_sdk.services",
+        "hermes_sdk.surface",
+        "hermes_sdk.terminal",
+        "hermes_sdk.testing",
         "hermes_secret_port",
         "hermes_state:AsyncSessionDB",
         "hermes_state:DEFAULT_DB_PATH",
@@ -209,6 +223,13 @@
       ]
     },
     {
+      "source": "skill-catalog-provider.md (experimental synchronous catalog and skill-local provenance)",
+      "entries": [
+        "hermes_cli.skill_catalog:SkillCatalogProvider",
+        "tools.skill_usage:skill_file_lock"
+      ]
+    },
+    {
       "source": "plugins/index.md § platform plugins: read session identity through the task-local context",
       "entries": [
         "gateway.session_context:get_session_env"
@@ -349,6 +370,12 @@
       "entries": [
         "hermes_cli.config_effective:load_root_config",
         "hermes_cli.config_effective:RootConfigUnavailable"
+      ]
+    },
+    {
+      "source": "plugins/index.md § Hold new work while Hermes is paused",
+      "entries": [
+        "agent.estop:check_paused"
       ]
     }
   ]

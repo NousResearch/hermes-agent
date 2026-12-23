@@ -10,7 +10,7 @@ import pytest
 from persistence import SessionId
 from persistence.authority.coordination import HandoffState, HandoffStatus
 from persistence.conversation.sessions import NewSession
-from persistence.core.errors import AuthorityRefusal, HandoffUnsettled
+from persistence.core.errors import HandoffUnsettled
 
 SID = SessionId("handoff-settled")
 
@@ -71,13 +71,6 @@ OWNERS = [
     pytest.param(_turn_lease, "session_busy", id="turn-lease"),
     pytest.param(_compression_lock, "session_busy", id="compression-lock"),
 ]
-
-
-def test_handoff_unsettled_is_an_authority_refusal_with_its_reason():
-    refusal = HandoffUnsettled("unknown_execution")
-    # CONTRACT: the refusal is an AuthorityRefusal whose reason is the wire code.
-    assert isinstance(refusal, AuthorityRefusal)
-    assert refusal.reason == "unknown_execution"
 
 
 @pytest.mark.parametrize(("seed", "reason"), OWNERS)

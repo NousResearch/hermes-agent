@@ -7,6 +7,7 @@ import os
 import time
 
 from plugins.platforms.signal import signal_rate_limit as rl
+from plugins.platforms.signal.send_result import UNCONFIRMED_MESSAGE, may_have_reached_daemon, unconfirmed_send
 from plugins.platforms.signal.signal_format import markdown_to_signal
 from gateway.platforms.base import describe_proxy_error, env_proxy_for_redaction  # httpx reads HTTPS_PROXY itself
 from gateway.outbound.senders import _error, _success
@@ -23,6 +24,8 @@ async def _signal_send_batch(post, scheduler, rl, idx, n_batches, att_batch, bat
             await scheduler.acquire(n)
             _rpc_t0 = time.monotonic()
             data = await post(att_batch, batch_message)
+            if unconfirmed_send(data):
+                return _error(UNCONFIRMED_MESSAGE)
             if "error" not in data:
                 await scheduler.report_rpc_duration(time.monotonic() - _rpc_t0, n)
                 return None
@@ -40,6 +43,9 @@ async def _signal_send_batch(post, scheduler, rl, idx, n_batches, att_batch, bat
                            "scheduler will pace the retry",
                            idx + 1, n_batches, attempt, max_attempts, retry_after_label)
         except Exception as e:
+            if may_have_reached_daemon(e):
+                logger.warning("Signal: unconfirmed batch %d/%d (%s)", idx + 1, n_batches, type(e).__name__)
+                return _error(UNCONFIRMED_MESSAGE)
             if attempt >= max_attempts:
                 logger.error("Signal: send error on batch %d/%d after %d attempts: %s",
                              idx + 1, n_batches, attempt, describe_proxy_error(e, env_proxy_for_redaction(target)) or str(e))

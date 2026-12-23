@@ -45,6 +45,34 @@ export function describeResolved(data: RealProfileCandidates | undefined): null 
   return `${browser?.label ?? data.resolved_browser} · ${profile?.name ?? data.resolved_profile}`
 }
 
+function PickerError({ children }: { children: string }) {
+  return (
+    <p className="mt-1.5 flex items-start gap-1 text-[length:var(--conversation-caption-font-size)] text-ds-warning">
+      <AlertTriangle className="mt-0.5 size-3 shrink-0" />
+      <span className="min-w-0 wrap-anywhere">{children}</span>
+    </p>
+  )
+}
+
+/** What is wrong with the saved choice, under the row that fixes it: once a readable browser resolves, only the
+ *  profile can be wrong. The backend's text also serves the CLI and the agent, so for an unreadable browser it
+ *  names the path; here the browser's name does. */
+function pickerProblem(
+  current: RealProfileCandidates | undefined,
+  browser: RealProfileBrowser | undefined,
+  noAccessHelp: (browser: string) => string
+): { browser?: string; profile?: string } {
+  if (!current?.error) {
+    return {}
+  }
+
+  if (!current.resolved_browser) {
+    return { browser: current.error }
+  }
+
+  return browser?.access_denied ? { browser: noAccessHelp(browser.label) } : { profile: current.error }
+}
+
 interface RealProfilePickersProps {
   candidates: RealProfileCandidates
   config: Record<string, unknown> | undefined
@@ -69,6 +97,8 @@ export function RealProfilePickers({ candidates, config, disabled, enabled, onCh
   const lastUsed = activeBrowser?.profiles.find(row => row.last_used)
   const current = currentCandidates(candidates, config)
   const resolvedLabel = describeResolved(current)
+
+  const problem = pickerProblem(current, activeBrowser, pickerCopy.noAccessHelp)
 
   // A choice the backend rejects (removed profile, unknown browser) stays visible in its trigger
   // instead of reading as the default: config still says it, and the error row explains why.
@@ -113,6 +143,7 @@ export function RealProfilePickers({ candidates, config, disabled, enabled, onCh
             </SelectContent>
           </Select>
         }
+        below={problem.browser && <PickerError>{problem.browser}</PickerError>}
         description={pickerCopy.browserDescription}
         title={pickerCopy.browserLabel}
       />
@@ -144,19 +175,13 @@ export function RealProfilePickers({ candidates, config, disabled, enabled, onCh
             </SelectContent>
           </Select>
         }
+        below={problem.profile && <PickerError>{problem.profile}</PickerError>}
         description={pickerCopy.profileDescription}
         title={pickerCopy.profileLabel}
       />
 
       {enabled && !current?.error && resolvedLabel && (
-        <p className="px-1 pb-1 text-[0.68rem] text-muted-foreground">{pickerCopy.browsingAs(resolvedLabel)}</p>
-      )}
-
-      {current?.error && (
-        <p className="flex items-start gap-1 px-1 pb-2 text-[0.68rem] text-ds-warning">
-          <AlertTriangle className="mt-0.5 size-3 shrink-0" />
-          {current.error}
-        </p>
+        <p className="pb-3 text-[0.68rem] text-muted-foreground">{pickerCopy.browsingAs(resolvedLabel)}</p>
       )}
     </>
   )

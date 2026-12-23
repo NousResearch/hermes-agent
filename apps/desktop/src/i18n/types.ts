@@ -1986,6 +1986,8 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
         /** Shown instead when that machine's default Chromium has never been launched (no profile yet). */
         unavailableNoProfile: string
         reimportSignins: string
+        /** In place of the re-import action while an import runs (it starts a browser, so it takes seconds). */
+        importingSignins: string
         signinsImportedTitle: string
         signinsImported: (count: number) => string
         signinsRemote: string
@@ -2002,6 +2004,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
           notInstalled: string
           noProfile: string
           noAccess: string
+          noAccessHelp: (browser: string) => string
           failedLoad: string
           browsingAs: (target: string) => string
         }

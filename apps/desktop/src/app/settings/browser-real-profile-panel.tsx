@@ -3,6 +3,7 @@ import { useCallback, useState } from 'react'
 import type { PreviewSigninsResult } from '@/global'
 import { getBrowserRealProfile, type ProfileScope, saveHermesConfigRecord } from '@/hermes'
 import { useI18n } from '@/i18n'
+import { Loader2 } from '@/lib/icons'
 import { claimPreviewSigninsSync, syncPreviewSignins } from '@/lib/preview-signins'
 import { realProfileUnavailableText } from '@/lib/real-profile-unavailable'
 import { notify, notifyError } from '@/store/notifications'
@@ -71,6 +72,7 @@ export function BrowserRealProfilePanel({ profile, save }: BrowserRealProfilePan
   const { data: config, writeScope } = useHermesConfigRecord(profile)
   const setConfig = hermesConfigCacheWriter(profile)
   const [busy, setBusy] = useState(false)
+  const [importing, setImporting] = useState(false)
 
   const enabled = readUseRealProfile(config)
   const support = useHostSupport(profile)
@@ -92,17 +94,27 @@ export function BrowserRealProfilePanel({ profile, save }: BrowserRealProfilePan
     [copy]
   )
 
+  /** Bring the in-app sign-ins in line with the switch. Turning it on starts a browser, which takes seconds. */
+  const syncSignins = useCallback(
+    async (on: boolean, announce: boolean) => {
+      setImporting(on)
+
+      try {
+        reportSignins(await syncPreviewSignins(on, writeScope), announce)
+      } catch (err) {
+        notifyError(err, copy.signinsFailed)
+      } finally {
+        setImporting(false)
+      }
+    },
+    [copy, reportSignins, writeScope]
+  )
+
   const reimport = useCallback(async () => {
     setBusy(true)
-
-    try {
-      reportSignins(await syncPreviewSignins(true, writeScope), true)
-    } catch (err) {
-      notifyError(err, copy.signinsFailed)
-    } finally {
-      setBusy(false)
-    }
-  }, [copy, reportSignins, writeScope])
+    await syncSignins(true, true)
+    setBusy(false)
+  }, [syncSignins])
 
   const { data: candidates, error: candidatesError, refetch: refetchCandidates } = useRealProfileCandidates(profile)
 
@@ -150,18 +162,14 @@ export function BrowserRealProfilePanel({ profile, save }: BrowserRealProfilePan
       // The resolved identity is computed server-side from these very keys.
       void refetchCandidates()
 
-      try {
-        // After the save: the backend re-checks the keys it just wrote before exporting anything.
-        if (syncs) {
-          reportSignins(await syncPreviewSignins(on, writeScope), false)
-        }
-      } catch (err) {
-        notifyError(err, copy.signinsFailed)
-      } finally {
-        setBusy(false)
+      // After the save: the backend re-checks the keys it just wrote before exporting anything.
+      if (syncs) {
+        await syncSignins(on, false)
       }
+
+      setBusy(false)
     },
-    [config, copy, profile, refetchCandidates, reportSignins, save, setConfig, writeScope]
+    [config, copy, profile, refetchCandidates, save, setConfig, syncSignins, writeScope]
   )
 
   const toggle = (on: boolean) =>
@@ -186,7 +194,15 @@ export function BrowserRealProfilePanel({ profile, save }: BrowserRealProfilePan
     <div className="grid gap-1">
       <ToggleRow
         below={
-          enabled ? (
+          importing ? (
+            <p
+              className="mt-1.5 flex items-center gap-1.5 text-[length:var(--conversation-caption-font-size)] text-(--ui-text-secondary)"
+              role="status"
+            >
+              <Loader2 className="size-3 animate-spin" />
+              {copy.importingSignins}
+            </p>
+          ) : enabled ? (
             <RowFootnoteAction onClick={() => void reimport()}>{copy.reimportSignins}</RowFootnoteAction>
           ) : undefined
         }

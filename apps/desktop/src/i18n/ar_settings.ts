@@ -1218,6 +1218,7 @@ export const arSettings = {
         unavailableNoProfile:
           'غير متاح بعد: لم يُفتح المتصفح الافتراضي على الجهاز الذي يشغّل Hermes من قبل، لذا لا يوجد ملف تعريف لنسخه. افتحه مرة واحدة لإنشاء ملف تعريف، ثم عُد إلى هنا.',
         reimportSignins: 'إعادة استيراد تسجيلات الدخول',
+        importingSignins: 'جارٍ استيراد تسجيلات الدخول…',
         signinsImportedTitle: 'تسجيلات الدخول في المتصفح المدمج',
         signinsImported: count =>
           `تم تسجيل الدخول إلى المتصفح المدمج باستخدام ${count} من ملفات تعريف الارتباط من ملف متصفحك.`,
@@ -1235,6 +1236,8 @@ export const arSettings = {
           notInstalled: 'غير مثبّت',
           noProfile: 'لم يُفتح قط',
           noAccess: 'لا يمكن الوصول',
+          noAccessHelp: (browser: string) =>
+            `لا يستطيع Hermes قراءة ملفات ${browser}. أصلح أذوناتها أو اختر متصفحًا آخر.`,
           failedLoad: 'تعذّر عرض المتصفحات على هذا الجهاز',
           browsingAs: (target: string) => `يتصفح باسم ${target}`
         },

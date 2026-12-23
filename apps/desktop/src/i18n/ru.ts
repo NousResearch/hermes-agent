@@ -1609,6 +1609,7 @@ export const ruOverrides = {
         unavailableNoProfile:
           'Пока недоступно: браузер по умолчанию на машине, где работает Hermes, ещё ни разу не открывали, поэтому у него нет профиля для копирования. Откройте его один раз, чтобы создать профиль, и вернитесь.',
         reimportSignins: 'Импортировать входы заново',
+        importingSignins: 'Импорт входов…',
         signinsImportedTitle: 'Входы во встроенном браузере',
         signinsImported: count => `Встроенный браузер вошёл с cookie из профиля браузера: ${count}.`,
         signinsRemote:
@@ -1626,6 +1627,8 @@ export const ruOverrides = {
           notInstalled: 'Не установлен',
           noProfile: 'Ни разу не открывался',
           noAccess: 'Нет доступа',
+          noAccessHelp: (browser: string) =>
+            `Hermes не может прочитать файлы ${browser}. Исправьте права доступа или выберите другой браузер.`,
           failedLoad: 'Не удалось получить список браузеров на этом компьютере',
           browsingAs: (target: string) => `Работает как ${target}`
         },

@@ -45,6 +45,7 @@ const pickerCopy = {
   notInstalled: 'Not installed',
   noProfile: 'Never launched',
   noAccess: 'No access',
+  noAccessHelp: (browser: string) => `Cannot read ${browser}`,
   failedLoad: 'Could not list browsers on this machine',
   browsingAs: (target: string) => `Browsing as ${target}`
 }
@@ -64,6 +65,7 @@ vi.mock('@/i18n', () => ({
             failedSave: 'Could not save the real-profile setting',
             unavailable: 'Not available: no default Chromium where Hermes runs.',
             unavailableNoProfile: 'Not available yet: open that browser once to create its profile.',
+            importingSignins: 'Importing sign-ins…',
             picker: pickerCopy
           }
         }
@@ -460,6 +462,41 @@ describe('BrowserRealProfilePanel', () => {
 
     fireEvent.click(await screen.findByRole('combobox', { name: pickerCopy.browserLabel }))
     expect(await screen.findByRole('option', { name: /Google Chrome — No access/ })).toBeTruthy()
+  })
+
+  it('explains a problem in the row that fixes it, without the backend path', async () => {
+    const row = (title: string) => screen.getByText(title).closest('[data-slot="settings-row"]')!
+    const data = candidatesFixture({ resolved_profile: null, error: "'/home/u/.config/brave' cannot be read" })
+    Object.assign(data.browsers.find(b => b.key === data.resolved_browser)!, { access_denied: true, profiles: [] })
+    mocks.loadedConfig = toggleOn
+    mocks.candidates.mockResolvedValue(data)
+    const view = renderPanel(<BrowserRealProfilePanel />)
+
+    await screen.findByText('Cannot read Brave')
+    expect(row(pickerCopy.browserLabel).textContent).toContain('Cannot read Brave')
+    expect(screen.queryByText(/\/home\/u/)).toBeNull()
+    view.unmount()
+
+    mocks.candidates.mockResolvedValue(candidatesFixture({ resolved_profile: null, error: 'bad pin' }))
+    renderPanel(<BrowserRealProfilePanel />)
+    await screen.findByText('bad pin')
+    expect(row(pickerCopy.profileLabel).textContent).toContain('bad pin')
+  })
+
+  it('says sign-ins are importing while the controls are held', async () => {
+    const slow = Promise.withResolvers<null>()
+    mocks.sync.mockReturnValue(slow.promise)
+    mocks.loadedConfig = { browser: {} }
+    renderPanel(<BrowserRealProfilePanel />)
+    await screen.findByText(pickerCopy.browserLabel)
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('switch', { name: 'Use My Real Browser Profile' }))
+    })
+    expect(screen.getByRole('status').textContent).toBe('Importing sign-ins…')
+
+    await act(async () => slow.resolve(null))
+    expect(screen.queryByRole('status')).toBeNull()
   })
 
   it('scopes the discovery fetch to the panel profile', async () => {

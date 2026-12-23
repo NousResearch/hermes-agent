@@ -2168,14 +2168,15 @@ export const en: Translations = {
           'Not available yet: the default browser on the machine running Hermes has never been opened, so it has no profile to copy. Open it once to create one, then come back.',
         label: 'Use My Real Browser Profile',
         description:
-          "Copies your default browser's logins and cookies into a managed snapshot the agent browses with, and signs the in-app Browser tab in with them too. Your live profile is never opened directly. Applies to new sessions.",
+          "Copies your browser's logins and cookies into a managed snapshot the agent browses with, and signs the in-app Browser tab in with them too. Your live profile is never opened directly. Applies to new sessions.",
         enabledTitle: 'Real-profile browsing on',
-        enabledMessage: 'New sessions will browse with a snapshot of your default browser profile.',
+        enabledMessage: 'New sessions will browse with a snapshot of your browser profile.',
         disabledTitle: 'Real-profile browsing off',
         disabledMessage:
           'The profile snapshot will be deleted and the in-app browser signed out of it; new sessions use a clean browser.',
         failedSave: 'Could not save the real-profile setting',
         reimportSignins: 'Re-import sign-ins',
+        importingSignins: 'Importing sign-ins…',
         signinsImportedTitle: 'In-app browser sign-ins',
         signinsImported: count =>
           `Signed the in-app browser in with ${count} cookie${count === 1 ? '' : 's'} from your browser profile.`,
@@ -2194,12 +2195,14 @@ export const en: Translations = {
           notInstalled: 'Not installed',
           noProfile: 'Never launched',
           noAccess: 'No access',
+          noAccessHelp: (browser: string) =>
+            `Hermes can't read ${browser}'s files. Fix their permissions, or pick another browser.`,
           failedLoad: 'Could not list the installed browsers',
           browsingAs: (target: string) => `Browsing as ${target}`
         },
         prompt: {
           title: 'Stay signed in to your sites',
-          body: 'Let Hermes browse with a snapshot of your default browser profile, so sites open already signed in, both for the agent and in the in-app Browser tab.',
+          body: 'Let Hermes browse with a snapshot of your browser profile, so sites open already signed in, both for the agent and in the in-app Browser tab.',
           bulletSnapshot: 'Cookies and logins are copied into a managed snapshot.',
           bulletLiveProfile: 'Your live browser profile is never opened directly.',
           bulletLocal: 'Nothing leaves this computer.',

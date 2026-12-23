@@ -178,6 +178,46 @@ describe('GPT-Live on the ChatGPT sign-in (frameless bidi)', () => {
     expect(onSubmit.mock.calls[0][0]).toBe(timing === 'repeated' || timing === 'settled' ? first : first + last)
   })
 
+  it('a status question the voice answers never asks for a repeat, whatever words the hand-off adds', async () => {
+    vi.useFakeTimers()
+    const { receive, sent } = mockPeer('frameless_bidi')
+    const onSubmit = vi.fn()
+    const hook = renderHook(
+      ({ busy }: { busy: boolean }) =>
+        useVoiceLiveConversation({
+          busy,
+          consumePendingResponse: vi.fn(),
+          enabled: true,
+          mode: 'gpt-live',
+          onSubmit,
+          pendingResponse: () => null,
+          seedHistory: () => []
+        }),
+      { initialProps: { busy: false } }
+    )
+    await act(async () => {
+      await hook.result.current.start()
+    })
+
+    const ask = (id: string, said: string, handoffText: string) =>
+      act(async () => {
+        receive({ ...FRAMES.user, item: { ...FRAMES.user.item, text: said } })
+        receive({
+          ...FRAMES.delegation,
+          item: { ...FRAMES.delegation.item, id, content: [{ type: 'input_text', text: handoffText }] }
+        })
+        await vi.advanceTimersByTimeAsync(2500)
+      })
+
+    await ask('one', 'Plan a hike for the weekend.', 'Plan a hike for the weekend.')
+    expect(onSubmit).toHaveBeenCalledOnce()
+    hook.rerender({ busy: true })
+    await ask('two', 'How far along are you?', 'How far along are you? On the current task.')
+
+    expect(JSON.stringify(sent)).not.toMatch(/repeat the full request/i)
+    expect(onSubmit).toHaveBeenCalledOnce()
+  })
+
   it('answers a hand-off on its delegation item, and never sends a session.*.append', async () => {
     const { receive, sent, session } = await connected('frameless_bidi')
 

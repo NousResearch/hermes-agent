@@ -10,9 +10,11 @@ from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
+from typing import Any
 
 import pytest
 
+from agent import skill_commands
 from agent.delegation_context import delegated_child_context
 from cron.execution_identity import enter_cron_execution, exit_cron_execution
 from cron.jobs import create_job, load_jobs
@@ -31,11 +33,14 @@ from hermes_sdk.services import (
 )
 from hermes_sdk.testing import FakeServices, FakeSession
 from persistence.conversation.lineage import CompressionChild
-from persistence.conversation.messages import NewMessage
+from persistence.conversation.messages import NewMessage, TranscriptPage, TranscriptRead
 from persistence.conversation.sessions import NewSession
 from persistence.core.errors import StoreUnavailable
 from persistence.core.identity import SessionId
+from persistence.sqlite.conversation.messages import SQLiteMessageRepository
+from persistence.sqlite.conversation.sessions import SQLiteSessionRepository
 from persistence_assembly import open_persistence, profile_scope
+from session_rules.turns import _SUMMARY_END_MARKER, STEER_MARKER_CLOSE, STEER_MARKER_OPEN, SUMMARY_PREFIX
 from tests.hermes_cli.plugin_host_support import _home_with_plugins
 from tools.registry import registry
 
@@ -105,6 +110,18 @@ def read_tip(ctx: ToolCall):
     listed = next(row for row in sessions.list() if row.session_id == "s-tip")
     return {"pid": os.getpid(), "rows": [[row.parent_session_id, row.transcript_revision, row.message_count, row.last_active]
                                          for row in (listed, sessions.get("s-tip"))]}
+
+
+@plugin.tool
+def read_lineages(ctx: ToolCall, ids: list[str]):
+    return {"pid": os.getpid(), "chains": {sid: list(ctx.services.sessions.lineage(sid)) for sid in ids}}
+
+
+@plugin.tool
+def read_last(ctx: ToolCall, ids: list[str]):
+    last = lambda **options: {sid: [row.role, row.text]
+                              for sid, row in ctx.services.sessions.last_messages(ids, **options).items()}
+    return {"pid": os.getpid(), "any": last(), "user": last(roles=["user"])}
 
 
 @plugin.tool
@@ -289,6 +306,124 @@ def test_session_reads_cover_filters_lineage_paging_and_batches(loaded: tuple[Pa
     }
 
 
+def test_a_compressed_tool_run_is_one_conversation(loaded: tuple[Path, bool]) -> None:
+    home, hosted = loaded
+    store = open_persistence(profile_scope(home=home))
+    try:
+        store.sessions.create(NewSession(session_id=SessionId("run"), source="tool"))
+        for parent, child in (("run", "run-2"), ("run-2", "run-3")):
+            store.lineage.publish_compression_child(
+                SessionId(parent), CompressionChild(session_id=SessionId(child), source="tool"),
+                [NewMessage.from_live({"role": "user", "content": "go on"})], require_compression_lease=False)
+        store.sessions.create(NewSession(session_id=SessionId("open"), source="tool"))
+        store.sessions.create(NewSession(session_id=SessionId("fork"), source="tool", parent_session_id=SessionId("open")))
+    finally:
+        store.close()
+    run = ["run", "run-2", "run-3"]
+    assert _call("read_lineages", hosted, ids=[*run, "open", "fork"]) == {
+        "chains": {"run": run, "run-2": run, "run-3": run, "open": ["open"], "fork": ["fork"]}}
+
+
+def test_last_messages_answers_what_the_chat_shows(loaded: tuple[Path, bool]) -> None:
+    home, hosted = loaded
+    summary = f"{SUMMARY_PREFIX}\nearlier work\n\n{_SUMMARY_END_MARKER}"
+    question: dict[str, object] = {"role": "user", "content": "question"}
+    answer: dict[str, object] = {"role": "assistant", "content": "answer"}
+    call = {"id": "c1", "type": "function", "function": {"name": "web", "arguments": "{}"}}
+    photo: dict[str, object] = {"role": "user", "content": [{"type": "image_url", "image_url": {"url": "https://example.com/a.png"}}]}
+    chats: dict[str, Any] = {
+        "hidden": [question, answer, {"role": "user", "content": "scaffold", "display_kind": "hidden"}],
+        "notice": [question, answer, {"role": "user", "content": "[System: model switched]"}],
+        "calling": [question, answer, {"role": "assistant", "content": "", "tool_calls": [call]}],
+        "summary": [question, answer, {"role": "user", "content": summary}],
+        "carrier": [question, answer, {"role": "user", "content": f"{summary}\n\nstill here?", "display_kind": "hidden"}],
+        "steered": [question, answer, {"role": "user", "display_kind": "steer",
+                                       "content": f"{STEER_MARKER_OPEN}\nuse blue\n{STEER_MARKER_CLOSE}"}],
+        "photo": [question, answer, photo],
+        "only-hidden": [{"role": "user", "content": "scaffold", "display_kind": "hidden"}],
+        "buried": [question, answer, *({"role": "user", "content": f"s{n}", "display_kind": "hidden"} for n in range(45))],
+        "parent": [question, answer],
+    }
+    store = open_persistence(profile_scope(home=home))
+    try:
+        for session_id, rows in chats.items():
+            store.sessions.create(NewSession(session_id=SessionId(session_id), source="cli"))
+            for row in rows:
+                store.messages.append(SessionId(session_id), NewMessage.from_live(row))
+        store.lineage.publish_compression_child(
+            SessionId("parent"), CompressionChild(session_id=SessionId("fresh"), source="cli"),
+            [NewMessage.from_live({"role": "user", "content": summary})], require_compression_lease=False)
+    finally:
+        store.close()
+    said, asked = ["assistant", "answer"], ["user", "question"]
+    shown = {"carrier": ["user", "still here?"], "steered": ["user", "use blue"], "photo": ["user", ""]}
+    plain = ("hidden", "notice", "calling", "summary", "buried", "parent", "fresh")
+    assert _call("read_last", hosted, ids=[*chats, "fresh"]) == {
+        "any": {**dict.fromkeys(plain, said), **shown}, "user": {**dict.fromkeys(plain, asked), **shown}}
+
+
+def test_last_messages_shows_a_skill_command_as_typed(loaded: tuple[Path, bool], monkeypatch: pytest.MonkeyPatch) -> None:
+    home, hosted = loaded
+    monkeypatch.setattr(skill_commands, "get_interactive_skill_commands", lambda: {"/work": {"skill_dir": "work"}})
+    monkeypatch.setattr(skill_commands, "_load_skill_payload",
+                        lambda *args, **kwargs: ({"name": "work", "content": "BODY FOR THE MODEL"}, None, "work"))
+    store = open_persistence(profile_scope(home=home))
+    try:
+        for session_id, instruction in (("asked", "fix it"), ("bare", "")):
+            expanded = skill_commands.build_skill_invocation_message("/work", instruction)
+            assert expanded and "BODY FOR THE MODEL" in expanded
+            store.sessions.create(NewSession(session_id=SessionId(session_id), source="cli"))
+            store.messages.append(SessionId(session_id), NewMessage.from_live({"role": "user", "content": expanded}))
+    finally:
+        store.close()
+    typed = {"asked": ["user", "/work fix it"], "bare": ["user", "/work"]}
+    assert _call("read_last", hosted, ids=["asked", "bare"]) == {"any": typed, "user": typed}
+
+
+def test_a_role_search_does_not_load_tool_output(loaded: tuple[Path, bool], monkeypatch: pytest.MonkeyPatch) -> None:
+    home, hosted = loaded
+    store = open_persistence(profile_scope(home=home))
+    try:
+        store.sessions.create(NewSession(session_id=SessionId("long"), source="cli"))
+        store.messages.append(SessionId("long"), NewMessage.from_live({"role": "user", "content": "question"}))
+        for n in range(30):
+            store.messages.append(SessionId("long"), NewMessage.from_live(
+                {"role": "tool", "content": f"{n} " + "x" * 50_000, "tool_name": "web", "tool_call_id": f"c{n}"}))
+    finally:
+        store.close()
+    sizes: list[int] = []
+    read = SQLiteMessageRepository.read_transcript_page
+
+    def spy(self: SQLiteMessageRepository, session_id: SessionId, request: TranscriptRead) -> TranscriptPage:
+        page = read(self, session_id, request)
+        if request.tool_preview_chars is not None:
+            sizes.append(sum(len(str(row.content)) for row in page.rows))
+        return page
+
+    monkeypatch.setattr(SQLiteMessageRepository, "read_transcript_page", spy)
+    reply = _call("read_last", hosted, ids=["long"])
+    assert reply["user"] == {"long": ["user", "question"]}
+    assert "x" * 50_000 in json.dumps(reply["any"])  # asked for any role, the tool row is whole
+    assert len(sizes) == 2 and sum(sizes) < 50_000
+
+
+def test_a_listing_does_not_load_prompts_for_compressed_chats(
+    loaded: tuple[Path, bool], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    home, hosted = loaded
+    _seed(home)
+    full_reads: list[str] = []
+    read = SQLiteSessionRepository.get
+
+    def spy(self: SQLiteSessionRepository, session_id: SessionId) -> object:
+        full_reads.append(session_id)
+        return read(self, session_id)
+
+    monkeypatch.setattr(SQLiteSessionRepository, "get", spy)
+    assert _call("read_tip", hosted)["rows"]
+    assert full_reads == ["s-tip"]  # the tool's own get(), none from list()
+
+
 def test_an_edited_compressed_conversation_lists_what_get_returns(loaded: tuple[Path, bool]) -> None:
     home, hosted = loaded
     _seed(home)
@@ -318,6 +453,36 @@ def test_session_store_failures_reach_the_plugin_as_one_error(
     monkeypatch.setattr("persistence_assembly.open_persistence", unavailable)
     assert _call("delete_one", hosted) == {"message": reply["message"]}
     assert str(home) not in str(reply["message"]) and "state.db" not in str(reply["message"])
+
+
+def test_an_unreadable_profile_folder_is_a_store_error(
+    loaded: tuple[Path, bool], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    home, hosted = loaded
+
+    def denied(scope: object) -> bool:
+        raise PermissionError(13, "Permission denied", str(home / "state.db"))
+
+    monkeypatch.setattr("persistence_assembly.store_exists", denied)
+    reply = _call("read_broken", hosted)
+    assert reply["caught"] == [7, 7]
+    assert _call("delete_one", hosted) == {"message": reply["message"]}
+    assert str(home) not in str(reply["message"]) and "state.db" not in str(reply["message"])
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.skipif(hasattr(os, "geteuid") and os.geteuid() == 0, reason="root reads any folder")
+def test_a_blocked_profile_folder_does_not_read_as_empty(loaded: tuple[Path, bool]) -> None:
+    home, hosted = loaded
+    _seed(home)
+    home.chmod(0)
+    try:
+        reply = _call("read_broken", hosted)
+        assert reply["caught"] == [7, 7]
+        assert _call("delete_one", hosted) == {"message": reply["message"]}
+    finally:
+        home.chmod(0o700)
+    assert str(home) not in str(reply["message"])
 
 
 def test_cron_jobs_named_paused_and_previewed(loaded: tuple[Path, bool]) -> None:

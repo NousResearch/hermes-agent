@@ -43,7 +43,7 @@ logger = logging.getLogger("hermes_cli.plugins")
 JsonRecord = dict[str, object]
 
 _MAX_ROWS = 100
-_ROLE_PAGE = 20  # rows read back at a time while looking for a role
+_SCAN_PAGE = 20  # rows read back at a time while looking for a shown message
 
 
 def _window(limit: int, name: str = "limit") -> int:
@@ -87,7 +87,7 @@ def _listed(reader: "Persistence", entry: "SessionListEntry", include_preview: b
     """A compressed conversation is listed under its newest session but keeps its first one's parent, which
     the sidebar nests by. The plugin gets the newest session's own parent, as `get` answers."""
     row = _info(entry.session, entry.last_active, entry.preview if include_preview else None)
-    if entry.lineage_root_id is not None and (tip := reader.sessions.get(entry.session.session_id)):
+    if entry.lineage_root_id is not None and (tip := reader.sessions.list_row(entry.session.session_id)):
         row["parent_session_id"] = str(tip.parent_session_id) if tip.parent_session_id else None
     return row
 
@@ -100,6 +100,34 @@ def _message(row: "TranscriptRow") -> JsonRecord:
         "tool_name": row.tool_name,
         "message_id": str(int(row.id)),
     }
+
+
+def _shown(row: "TranscriptRow") -> JsonRecord | None:
+    """The message as a chat shows it, or `None` for a row it does not: the same rules, in the same order, as
+    the gateway's history projection. A summary is unwrapped first, since one marked hidden can hold a question."""
+    from session_rules.turns import (
+        STEER_DISPLAY_KIND,
+        describe_skill_invocation,
+        project_compaction_message_for_display,
+        steer_display_text,
+        withheld_prompt_text,
+    )
+
+    shown = project_compaction_message_for_display(row.as_wire_row())
+    if shown is None or row.role == "session_meta" or shown.get("display_kind") == "hidden":
+        return None
+    content = shown.get("content")
+    text = _text(content)
+    if row.role == "user":
+        if text.lstrip().startswith("[System:"):  # reserved for notices to the model
+            return None
+        steer = steer_display_text(shown) if shown.get("display_kind") == STEER_DISPLAY_KIND else None
+        text = steer or withheld_prompt_text(shown) or text
+        text = describe_skill_invocation(text, separator=" ") or text  # "/work fix it", not the skill's body
+    media = isinstance(content, list) and any(isinstance(part, dict) and part.get("type") != "text" for part in content)
+    if not text.strip() and not media and row.role != "tool":
+        return None
+    return {**_message(row), "text": text}
 
 
 def _text(content: object) -> str:
@@ -122,10 +150,25 @@ class HostSessions:
         self._receipt_key = secrets.token_bytes(32)
 
     def _scope(self) -> "ProfileScope | None":
-        from persistence_assembly import profile_scope, store_exists
+        from persistence.core.errors import StoreUnavailable
+        from persistence_assembly import profile_scope, store_exists, store_location
 
-        scope = profile_scope(home=self._home())
-        return scope if store_exists(scope) else None
+        home = self._home()
+        with self._store_errors():
+            try:
+                scope = profile_scope(home=home)
+                if store_exists(scope):
+                    return scope
+                # Since Python 3.14 an unreadable folder also reads as "no store": only a missing file is one.
+                store = store_location(scope)
+                if store is None:
+                    return None
+                store.stat()
+                return scope
+            except FileNotFoundError:
+                return None
+            except OSError as error:
+                raise StoreUnavailable(str(error)) from error
 
     @contextmanager
     def _store_errors(self) -> Iterator[None]:
@@ -169,7 +212,7 @@ class HostSessions:
         with self._reader(scope) as reader:
             if not reader.sessions.owns_session(target):
                 return []
-            return [str(sid) for sid in reader.lineage.lineage(target) if reader.sessions.owns_session(sid)]
+            return [str(sid) for sid in reader.lineage.rotation_lineage(target) if reader.sessions.owns_session(sid)]
 
     def list_sessions(
         self,
@@ -241,24 +284,42 @@ class HostSessions:
         with self._reader(scope) as reader:
             for session_id in wanted:
                 target = SessionId(session_id)
-                row = self._newest(reader, target, roles) if reader.sessions.owns_session(target) else None
-                if row is not None:
-                    found[session_id] = _message(row)
+                message = self._last_shown(reader, target, roles) if reader.sessions.owns_session(target) else None
+                if message is not None:
+                    found[session_id] = message
         return found
 
+    @classmethod
+    def _last_shown(cls, reader: "Persistence", session_id: "SessionId", roles: Sequence[str] | None) -> JsonRecord | None:
+        """A freshly compressed session can hold nothing but its summary: its earlier segments answer then."""
+        found = cls._newest(reader, session_id, roles)
+        if found is not None:
+            return found
+        segments = reader.lineage.resume_lineage_ids(session_id)
+        if len(segments) < 2 or not all(reader.sessions.owns_session(segment) for segment in segments):
+            return None
+        return cls._newest(reader, session_id, roles, include_lineage=True)
+
     @staticmethod
-    def _newest(reader: "Persistence", session_id: "SessionId", roles: Sequence[str] | None) -> "TranscriptRow | None":
+    def _newest(
+        reader: "Persistence", session_id: "SessionId", roles: Sequence[str] | None, *, include_lineage: bool = False
+    ) -> JsonRecord | None:
         from persistence.conversation.messages import TranscriptRead, TranscriptView
 
-        cursor = None
+        # Tool output is most of a long transcript's bytes: the store cuts it when no tool row can be the answer.
+        cut = None if roles is None or "tool" in roles else 1
+        cursor, limit = None, 1 if roles is None else _SCAN_PAGE  # any role: the newest row is usually the answer
         while True:
             page = reader.messages.read_transcript_page(session_id, TranscriptRead(
-                view=TranscriptView.DISPLAY, limit=1 if roles is None else _ROLE_PAGE, latest=True, before_cursor=cursor,
+                view=TranscriptView.DISPLAY, limit=limit, latest=True, before_cursor=cursor,
+                include_lineage=include_lineage, tool_preview_chars=cut,
             ))
-            row = next((row for row in reversed(page.rows) if roles is None or row.role in roles), None)
-            if row is not None or page.next_cursor is None:
-                return row
-            cursor = page.next_cursor
+            for row in reversed(page.rows):
+                if (roles is None or row.role in roles) and (message := _shown(row)) is not None:
+                    return message
+            if page.next_cursor is None:
+                return None
+            cursor, limit = page.next_cursor, _SCAN_PAGE
 
     def usage(self, session_id: str) -> JsonRecord | None:
         from persistence.core.identity import SessionId

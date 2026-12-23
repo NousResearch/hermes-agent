@@ -381,7 +381,7 @@ agent 可以通过 `skill_manage` 工具创建、更新和删除自己的 skills
 
 从在线注册表、直接的知名 skill 端点以及官方可选 skills 中浏览、搜索、安装和管理 skills。
 
-Hermes 不搜索 `skills.sh` 或 ClawHub，因为这两个注册表都不审核其收录的 skills。搜索和浏览不会访问它们，`--source skills-sh` 或 `--source clawhub` 只会显示一条提示，不返回结果。你仍可使用完整标识符（`skills-sh/<owner>/<repo>/<skill>` 或 `clawhub/<slug>`）安装其中的 skill，并照常进行安全扫描；已安装的 skills 仍可使用 `check`、`update` 和 `audit`。`hermes skills install my-skill` 这类短名称不会在这两个注册表中查找。
+Hermes 不会搜索或浏览 `skills.sh` 或 ClawHub，因为这两个注册表都不审核其收录的 skills。`--source skills-sh` 或 `--source clawhub` 只会显示一条提示，不返回结果。你仍可使用完整标识符（`skills-sh/<owner>/<repo>/<skill>` 或 `clawhub/<slug>`）安装其中的 skill，并照常进行安全扫描；已安装的 skills 仍可使用 `check`、`update` 和 `audit`。`hermes skills install my-skill` 这类短名称不会从这两个注册表安装 skill；如果索引中仍列有此类 skill，Hermes 会显示应使用的完整标识符。
 
 ### 常用命令
 

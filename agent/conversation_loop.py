@@ -218,8 +218,7 @@ _COMPRESSION_TIMEOUT_FINAL_RESPONSE = (
 )
 
 
-# Re-exported for existing importers (gateway/run.py, ACP, TUI, tests). The single owner of
-# the wait-for-model sentinel and its classification is ``agent.interrupt_control``.
+# Re-exported for existing importers; single owner is ``agent.interrupt_control``.
 from agent.interrupt_control import INTERRUPT_WAITING_FOR_MODEL_PREFIX
 
 

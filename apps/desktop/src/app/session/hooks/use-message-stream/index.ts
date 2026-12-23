@@ -90,7 +90,7 @@ function shouldHydrateCompletedTurn({
 }: {
   adoptedRunningTurn: boolean
   completionError: string | null | undefined
-  deferredBatchPrompt: boolean
+  deferredBatchPrompt?: boolean
   finalText: string
   hasInlineError: boolean
   localVisibleText: string
@@ -108,7 +108,7 @@ function shouldHydrateCompletedTurn({
     // A deferred combined batch must always re-read stored history: the live
     // bubbles cover only the sends already on screen, never the whole joined
     // prompt, so binding the batch's single stored row cannot substitute.
-    (deferredBatchPrompt ||
+    (deferredBatchPrompt === true ||
       adoptedRunningTurn ||
       !sawAssistantPayload ||
       (!pendingBranchGroup && hasMissingReceiptUserRow(messages, persistedTurn)))

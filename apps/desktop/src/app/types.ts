@@ -190,7 +190,7 @@ export interface ClientSessionState {
    *  (`user_prompt_batch`): any live bubble holds only part of the stored
    *  joined prompt, so the turn must hydrate from stored history when it
    *  settles even though a prompt bubble is already on screen. */
-  deferredBatchPrompt: boolean
+  deferredBatchPrompt?: boolean
   pendingBranchGroup: string | null
   interrupted: boolean
   /** True after message.interim finalized a bubble in the still-running turn. */

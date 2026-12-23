@@ -170,7 +170,6 @@ function SlowRemoteActions() {
 }
 
 function ConnectingOverlayView({ headline, onExit, onWingReady, phase, subtitle, waitingForRemote }: ConnectingOverlayViewProps) {
-  // Any phase past `live` is leaving: the copy fades out while the wing dissolves under it.
   const leaving = phase !== 'live'
   const waking = wakingMessage(useStore($notifications))
   const headlineRef = useRef<HTMLHeadingElement | null>(null)

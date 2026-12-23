@@ -169,7 +169,12 @@ describe('the launch due check', () => {
 
     // Remote launch (localProfile: null).
     vi.stubGlobal('hermesDesktop', { localProfile: null })
-    session.setConnection({ baseUrl: 'https://remote.example', connectionId: 'remote', mode: 'remote', profile: 'default' } as never)
+    session.setConnection({
+      baseUrl: 'https://remote.example',
+      connectionId: 'remote',
+      mode: 'remote',
+      profile: 'default'
+    } as never)
     expect(await guide.startOnboarding(request as never, { connectionId: 'remote', profile: 'default' })).toBe(true)
 
     // Local launch targeting a remote registry connection.

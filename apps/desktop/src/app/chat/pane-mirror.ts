@@ -9,7 +9,7 @@
 import type { ReadableAtom } from 'nanostores'
 import type { ReactElement, ReactNode, PointerEvent as ReactPointerEvent } from 'react'
 
-import { setTreePaneParked, startTreePaneOffscreen } from '@/components/pane-shell/tree/parked-panes'
+import { setTreePaneParked, startTreePaneBody, startTreePaneOffscreen } from '@/components/pane-shell/tree/parked-panes'
 import type { TabActionsMenu } from '@/components/pane-shell/tree/renderer/track-model'
 import {
   adoptContributedPanes,
@@ -218,8 +218,15 @@ export function paneMirror<T>(cfg: PaneMirror<T>): () => void {
   const startOffscreen = (tile: null | T) => {
     const key = tile ? cfg.key(tile) : ''
 
-    // Registered and not parked: it is on screen after all.
-    if (!tile || (registered.has(key) && !parked.has(key)) || !cfg.retain?.(key)) {
+    if (!tile || !cfg.retain?.(key)) {
+      return
+    }
+
+    // Docked already: a pinned page shows in every chat. Leave it where it is,
+    // but it may sit behind another tab, unloaded since the last restart.
+    if (registered.has(key) && !parked.has(key)) {
+      startTreePaneBody(paneId(key))
+
       return
     }
 

@@ -9,7 +9,7 @@ import { stubMenuDomApis } from '@/test/jsdom'
 import { PANE_TOGGLE_REVEAL_EVENT } from '../..'
 import { usePaneGroup, usePaneLifecycle, usePaneVisible } from '../../pane-visibility'
 import { group, type LayoutNode, split } from '../model'
-import { setTreePaneParked, startTreePaneOffscreen } from '../parked-panes'
+import { setTreePaneParked, startTreePaneBody, startTreePaneOffscreen } from '../parked-panes'
 import {
   $activeTreeGroup,
   $collapsedTreeSides,
@@ -216,6 +216,28 @@ it('starts only the body asked for off screen, hidden and laid out, and shows th
   expect(page.dataset.visible).toBe('true')
   expect(mounts.get('live')).toBe(1)
   act(() => setTreePaneParked('restored', false))
+})
+
+it('starts a docked body behind another tab, and keeps it laid out until it is shown', () => {
+  registerPane('files', false)
+  registerPane('live')
+  setTree(group(['files', 'live'], { active: 'files', id: 'side' }))
+  render(<LayoutTreeRoot />)
+  expect(guest()).toBeNull()
+
+  act(() => startTreePaneBody('live'))
+  const page = guest()!
+  const host = page.closest<HTMLElement>('[data-pane-host]')!
+  // The slot reports itself again when the panel changes; still never shown.
+  setTree(group(['files', 'live', 'extra'], { active: 'files', id: 'side-2' }))
+  expect(page.dataset.visible).toBe('false')
+  expect(host.style.width).toContain('1280px')
+
+  setTree(group(['files', 'live'], { active: 'live', id: 'side-2' }))
+  expect(guest()).toBe(page)
+  expect(page.dataset.visible).toBe('true')
+  expect(mounts.get('live')).toBe(1)
+  act(() => setTreePaneParked('live', false))
 })
 
 it('marks a hidden keep-alive host with data-pane-hidden and clears it when active', () => {

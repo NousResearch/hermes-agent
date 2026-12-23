@@ -19,9 +19,9 @@ export function isTreePaneParked(paneId: string): boolean {
   return $parkedTreePanes.get().has(paneId)
 }
 
-/** Parked panes whose keep-alive body must mount although it was never shown:
- *  a page the agent opened for a chat that is off screen. Every other body
- *  waits for its pane's first appearance, so a restored tab stays unloaded. */
+/** Panes whose keep-alive body must mount although it was never shown: a page
+ *  the agent opened for a chat that is off screen. Every other body waits for
+ *  its pane's first appearance, so a restored tab stays unloaded. */
 export const $offscreenStartPanes = atom<ReadonlySet<string>>(new Set())
 
 function withPane(panes: ReadonlySet<string>, paneId: string, present: boolean): ReadonlySet<string> {
@@ -48,8 +48,13 @@ export function setTreePaneParked(paneId: string, isParked: boolean): void {
   }
 }
 
+/** Start a pane's body where it is, shown or not; a no-op once it has mounted. */
+export function startTreePaneBody(paneId: string): void {
+  $offscreenStartPanes.set(withPane($offscreenStartPanes.get(), paneId, true))
+}
+
 /** Park a pane and start its body where nobody sees it. */
 export function startTreePaneOffscreen(paneId: string): void {
   setTreePaneParked(paneId, true)
-  $offscreenStartPanes.set(withPane($offscreenStartPanes.get(), paneId, true))
+  startTreePaneBody(paneId)
 }

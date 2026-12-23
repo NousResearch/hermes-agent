@@ -425,7 +425,10 @@ describe('preview tiles mirror the visible session tabs', () => {
     preview.openPreview(browserTarget('https://front.example'))
     const page = tree.treePanesWithPrefix('preview-tile:')[0]!
     tree.$layoutTree.set(
-      model.split('row', [model.group(['workspace']), model.group(['files', page], { active: 'files', id: 'grp-right' })])
+      model.split('row', [
+        model.group(['workspace']),
+        model.group(['files', page], { active: 'files', id: 'grp-right' })
+      ])
     )
     const front = () => model.findGroup(tree.$layoutTree.get()!, 'grp-right')?.active
 
@@ -460,6 +463,31 @@ describe('preview tiles mirror the visible session tabs', () => {
     expect($rightRailActiveTabId.get()).toBe(selected)
     expect(preview.$previewReveal.get()).toBe(revealed)
     expect(tree.$collapsedTreeSides.get().has(fileBrowserSide())).toBe(true)
+  })
+
+  it('starts a pinned page nobody has looked at since a restart, right where it is docked', async () => {
+    const { model, preview, session, tree } = await setup()
+    const { registry } = await import('@/contrib/registry')
+    const { $offscreenStartPanes, isTreePaneParked } = await import('@/components/pane-shell/tree/parked-panes')
+    registry.register({ area: 'panes', id: 'files', data: { placement: 'right' }, render: () => null })
+
+    session.$selectedStoredSessionId.set('sess-back')
+    preview.openPreview(browserTarget('https://pin.example'))
+    const tab = preview.$previewTabs.get()[0]!
+    preview.setPreviewTabPinned(tab.id, true)
+    session.$selectedStoredSessionId.set('sess-front')
+    const pane = `preview-tile:${tab.id}`
+    tree.$layoutTree.set(
+      model.split('row', [
+        model.group(['workspace']),
+        model.group(['files', pane], { active: 'files', id: 'grp-right' })
+      ])
+    )
+
+    preview.openPreview(browserTarget('https://pin.example/next'), 'sess-back', 'rt-back')
+    expect($offscreenStartPanes.get().has(pane)).toBe(true)
+    expect(isTreePaneParked(pane)).toBe(false)
+    expect(model.findGroup(tree.$layoutTree.get()!, 'grp-right')?.active).toBe('files')
   })
 
   it('navigates the Browser a chat off screen last had in front, not its newest one', async () => {

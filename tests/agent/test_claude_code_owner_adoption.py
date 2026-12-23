@@ -99,25 +99,50 @@ def test_open_chat_bound_refresh_records_keychain_size_refusal(monkeypatch, tmp_
 
 
 def test_peer_pool_retries_replacement_after_transient_keychain_read_failure(monkeypatch, tmp_path):
-    """Greptile 5030547923: a locked Keychain during peer sync does not permanently hide account B."""
+    """Greptile 5030547923 + F1: Keychain lock (returning None or stale file fallback) never permanently hides account B."""
     from agent.credential_pool import load_pool
 
     _enable_claude_code(monkeypatch, tmp_path)
     future = int(time.time() * 1000) + 3600_000
-    state = {"creds": {"accessToken": "A0", "refreshToken": "R0", "expiresAt": 1, "_owner": ("acct-A", "org-A")}}
-    monkeypatch.setattr(ac, "read_claude_code_credentials", lambda: state["creds"])
+    stale_a = {"accessToken": "A0", "refreshToken": "R0", "expiresAt": 1, "_owner": ("acct-A", "org-A")}
+    fresh_b = {"accessToken": "B0", "refreshToken": "RB", "expiresAt": future, "_owner": ("acct-B", "org-A")}
+    monkeypatch.setattr(ac, "refresh_anthropic_oauth_pure", lambda *_a, **_kw: (_ for _ in ()).throw(RuntimeError("offline")))
 
-    pool1 = load_pool("anthropic")
-    pool2 = load_pool("anthropic")
+    for locked_fallback in (None, stale_a, {**stale_a, "_owner": None}):
+        state = {"creds": stale_a}
+        monkeypatch.setattr(ac, "read_claude_code_credentials", lambda: state["creds"])
+        pool1 = load_pool("anthropic")
+        pool2 = load_pool("anthropic")
 
-    state["creds"] = {"accessToken": "B0", "refreshToken": "RB", "expiresAt": future, "_owner": ("acct-B", "org-A")}
-    sel1 = pool1.select()
-    assert sel1 is not None and sel1.access_token == "B0"
+        state["creds"] = fresh_b
+        sel1 = pool1.select()
+        assert sel1 is not None and sel1.access_token == "B0"
 
-    # Simulate locked Keychain on pool2's first sync, then unlock on retry.
-    state["creds"] = None
-    assert pool2.select() is None
+        # Simulate locked Keychain (either None or fallback to stale file creds), then unlock.
+        state["creds"] = locked_fallback
+        assert pool2.select() is None
 
-    state["creds"] = {"accessToken": "B0", "refreshToken": "RB", "expiresAt": future, "_owner": ("acct-B", "org-A")}
-    sel2 = pool2.select()
-    assert sel2 is not None and sel2.id == sel1.id and sel2.access_token == "B0"
+        state["creds"] = fresh_b
+        sel2 = pool2.select()
+        assert sel2 is not None and sel2.id == sel1.id and sel2.access_token == "B0"
+
+
+def test_fallback_provider_auth_failure_not_rewritten_as_claude_code_refusal():
+    """F2: when agent.provider switched to a fallback, a turn auth failure omitting result['provider'] keeps its failure_reason."""
+    from gateway.run_turn_runner import _apply_claude_code_refusal_if_applicable
+    from hermes_cli.auth_constants import CLAUDE_CODE_REFRESH_BLOCKED
+
+    class _FallbackAgent:
+        provider = "openrouter"
+
+    class _AnthropicAgent:
+        provider = "anthropic"
+
+    fallback_result = {"failed": True, "failure_reason": "auth", "failure_retryable": False}
+    _apply_claude_code_refusal_if_applicable(fallback_result, _FallbackAgent(), True)
+    assert fallback_result["failure_reason"] == "auth"
+
+    anthropic_result = {"failed": True, "failure_reason": "auth", "failure_retryable": True}
+    _apply_claude_code_refusal_if_applicable(anthropic_result, _AnthropicAgent(), True)
+    assert anthropic_result["failure_reason"] == CLAUDE_CODE_REFRESH_BLOCKED
+    assert anthropic_result["failure_retryable"] is False

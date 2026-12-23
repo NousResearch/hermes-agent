@@ -338,6 +338,20 @@ def _observed_turn_persist_message(run_message, override, live_text):
         return [{**first, "text": override + first["text"][len(live_text):]}, *run_message[1:]]
     return run_message
 
+def _apply_claude_code_refusal_if_applicable(result: object, agent: object, refused: bool) -> None:
+    """Rewrite an Anthropic auth failure when a Keychain size refusal blocked refresh during this turn."""
+    if not (refused and isinstance(result, dict) and result.get("failed")):
+        return
+    if result.get("failure_reason") not in ("auth", "auth_permanent"):
+        return
+    active_provider = str(getattr(agent, "provider", "") or result.get("provider") or "").strip().lower()
+    if active_provider != "anthropic":
+        return
+    from hermes_cli.auth_constants import CLAUDE_CODE_REFRESH_BLOCKED
+    result["failure_reason"] = CLAUDE_CODE_REFRESH_BLOCKED
+    result["failure_retryable"] = False
+
+
 class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
     """Per-turn collaborator carrying ``GatewayRunner._run_agent_inner``'s tool-progress callbacks."""
 
@@ -1323,14 +1337,9 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
                     if turn_abandoned(ctx):  # history and attachment preparation can outlive the turn
                         raise TurnAbandoned(ctx.session_key)
                     from agent.anthropic_credentials import capture_claude_code_refusal
-                    from hermes_cli.auth_constants import CLAUDE_CODE_REFRESH_BLOCKED
                     with capture_claude_code_refusal() as claude_refused:
                         result = agent.run_conversation(api_message, **kwargs)
-                        if (claude_refused() and isinstance(result, dict) and result.get("failed")
-                                and result.get("failure_reason") in ("auth", "auth_permanent")
-                                and str(result.get("provider") or "").strip().lower() in ("", "anthropic")):
-                            result["failure_reason"] = CLAUDE_CODE_REFRESH_BLOCKED
-                            result["failure_retryable"] = True
+                        _apply_claude_code_refusal_if_applicable(result, agent, claude_refused())
                 finally:
                     agent._silence_marker_needs_reply = False
             if captured is not None:

@@ -1404,11 +1404,15 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
         return self._sync_entry_from_auth_store(entry)
 
     def _maybe_hydrate_claude_code_row(self, new_selection: bool) -> None:
-        if new_selection and self.provider == "anthropic" and self._store_seen is not None and not any(
-            e.source == "claude_code" for e in self._entries
-        ):
-            disk_rows = auth_mod._entry_ids(auth_mod.read_credential_pool("anthropic"))
-            self._hydrate_replacement_claude_code_row(disk_rows, self._entries)
+        if not (new_selection and self.provider == "anthropic" and self._store_seen is not None):
+            return
+        if any(e.source == "claude_code" for e in self._entries):
+            return
+        from agent.credential_sources import adopt_claude_code_login_enabled
+        if not adopt_claude_code_login_enabled() or auth_mod.is_source_suppressed("anthropic", "claude_code"):
+            return
+        disk_rows = auth_mod._entry_ids(auth_mod.read_credential_pool("anthropic"))
+        self._hydrate_replacement_claude_code_row(disk_rows, self._entries)
 
     def _available_entries(
         self, *, clear_expired: bool = False, refresh: bool = False, model: Optional[str] = None,

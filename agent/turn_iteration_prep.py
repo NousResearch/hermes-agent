@@ -18,6 +18,7 @@ from typing import Any, Dict, List, Tuple
 
 from agent.display import KawaiiSpinner
 from agent.interrupt_control import interrupt_issuer, interrupted_during_api_call_reason
+from agent.reply_delivery import lift_silence_hold
 from agent.route_verdicts import route_visit
 from agent.turn_context_compaction import _reanchor
 from agent.turn_truncation import boosted_output_cap
@@ -418,6 +419,7 @@ def begin_iteration(
         # correction rows follow, the tail is no longer a tool result and an insert would bury it.
         _deliver_pending_steer_at_tool_tail(agent, messages)
         _apply_active_turn_redirect(agent, messages, _redirect_text)
+        lift_silence_hold(agent)
         if isinstance(original_user_message, str):
             original_user_message = (
                 f"{original_user_message}\n\n" f"User correction during the turn: {_redirect_text}"

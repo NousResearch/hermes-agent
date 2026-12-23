@@ -9,6 +9,7 @@ import threading
 from typing import Any, Literal, NamedTuple, Optional
 
 from agent.interrupt_compat import request_hard_interrupt
+from agent.reply_delivery import lift_silence_hold
 from tools.context import request_yield as _request_yield
 from tools.context import set_interrupt as _set_interrupt
 
@@ -663,6 +664,7 @@ class InterruptControlMixin:
                 accepted = bool(_native_steer(cleaned))
                 if accepted:
                     self._turn_user_intervened = self._turn_user_steered = True
+                    lift_silence_hold(self)  # the app-server hands it to its model: no drain here
                     return True
             except Exception as exc:
                 from agent.transports.codex_app_server import CodexAppServerTransportError

@@ -9,6 +9,7 @@ import threading
 from typing import Any, Dict, List
 
 from agent.memory_context import fence_recalled_context
+from agent.reply_delivery import silence_held, silence_lifted, verdict_decides
 from session_rules.turns import (
     _HANDOFF_MARKER_PREFIX, _MERGED_PRIOR_CONTEXT_HEADER, flatten_message_text, sanitize_context,
 )
@@ -78,13 +79,18 @@ class HandoffStreamHold:
         self._held = ""
         self._passing = False
 
-    def feed(self, text: str) -> str:
+    def feed(self, text: str, *, marker: bool = False) -> str:
+        """``marker``: hold a bare silence marker too (``silence_lifted``)."""
         if self._passing:
             return text
         self._held += text
         head = self._held.lstrip()
         if not head or any(frame.startswith(head) or head.startswith(frame) for frame in ECHOED_FRAMES):
             return ""
+        if marker:
+            from gateway.response_filters import is_partial_silence_marker
+            if is_partial_silence_marker(head):
+                return ""
         return self.release()
 
     def release(self) -> str:
@@ -103,7 +109,7 @@ def _handoff_hold(agent: Any) -> HandoffStreamHold | None:
 
 def _feed_handoff_hold(agent: Any, text: str) -> str:
     hold = _handoff_hold(agent)
-    return hold.feed(text) if hold is not None and text else text
+    return hold.feed(text, marker=silence_lifted(agent)) if hold is not None and text else text
 
 
 def settle_handoff_hold(agent: Any, *, deliver: bool) -> None:
@@ -112,6 +118,8 @@ def settle_handoff_hold(agent: Any, *, deliver: bool) -> None:
     text = hold.release() if hold is not None else ""
     if not (deliver and text) or agent._stream_writer_superseded():
         return
+    if silence_lifted(agent) and verdict_decides(agent, text):
+        return  # a bare marker: the turn's verdict hides it, so it is never drawn first
     if not getattr(agent, "_streamed_assistant_text_parts", None):
         text = text.lstrip("\n")
     if agent._deliver_to_stream_callbacks(text):
@@ -157,7 +165,7 @@ class StreamDeliveryMixin:
     def _deliver_to_stream_callbacks(self, text: str) -> bool:
         """Send ``text`` to the display + TTS delta callbacks; True if at least one accepted it.
         Nothing leaves while a ``hold_stream`` plugin holds this turn's reply (``_hold_stream``)."""
-        if getattr(self, "_hold_stream", False) or getattr(self, "_hold_silence_reply", False) is True:
+        if getattr(self, "_hold_stream", False) or silence_held(self):
             return False
         results = [self._call_quietly(cb, text) for cb in (self.stream_delta_callback, self._stream_callback)]
         return any(results)
@@ -291,14 +299,14 @@ class StreamDeliveryMixin:
             self._delivered_interim_texts.add(normalized)
 
     def _deliver_interim(self, visible: str, *, already_streamed: bool, record: list[str],
-                         asks_clarify: bool = False) -> None:
+                         asks_clarify: bool = False, progress: bool = False) -> None:
         """Hand ``visible`` to ``interim_assistant_callback`` and mark ``record`` delivered; swallows callback errors.
         Commentary is model text ``transform_llm_output`` never sees, so a held turn drops it. With interim
         messages off, prose in the same message as a ``clarify`` call still goes to
         ``clarify_context_callback``: it is what the user is asked to decide on."""
         if getattr(self, "_hold_stream", False):
             return
-        if getattr(self, "_hold_silence_reply", False) is True and not asks_clarify:
+        if verdict_decides(self, visible, progress=progress) and not asks_clarify:
             return
         cb = getattr(self, "interim_assistant_callback", None)
         if cb is None and asks_clarify:
@@ -322,7 +330,7 @@ class StreamDeliveryMixin:
         visible = self._visible_commentary(text)
         if not visible or visible == "(empty)" or self._interim_text_was_delivered(visible):
             return
-        self._deliver_interim(visible, already_streamed=False, record=[visible])
+        self._deliver_interim(visible, already_streamed=False, record=[visible], progress=True)
         note_first_output(self, "commentary")
 
     def _emit_interim_assistant_message(self, assistant_msg: dict[str, Any]) -> None:
@@ -356,7 +364,7 @@ class StreamDeliveryMixin:
         self._enqueue_stream_hook("on_interim_message", text=visible, already_streamed=already_streamed)
         self._deliver_interim(visible, already_streamed=already_streamed,
                               record=[visible] if clarify_content else undelivered_parts or [visible],
-                              asks_clarify=asks_clarify)
+                              asks_clarify=asks_clarify, progress=bool(assistant_msg.get("tool_calls")))
 
     def _ensure_stream_writer_state(self) -> None:
         """Lazily create the single-writer guard fields (#65991).

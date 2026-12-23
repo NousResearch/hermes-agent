@@ -102,12 +102,16 @@ requires those types. Strict field validation still runs. An editor that returns
 change leaves the normal tool refusal and status intact. An event must be finite JSON
 data with at most 64 levels of nesting and 1,000,000 values. If Hermes cannot build one,
 an argument editor, a decision hook or `middleware.tool_request` refuses the tool call,
-`tool.transform_result` withholds the result, `turn.before_start` blocks the turn and
-`middleware.llm_request` stops the request. Gateway and observing hooks are skipped with
-one warning. For synchronous hook dispatch that runs under a timeout, the same applies
-when Hermes cannot deliver the event in time, and `plugins.hook_callback_timeout` counts
-from the moment the plugin has its event. A middleware replacement that is not valid event
-data also refuses the tool call or request.
+`tool.transform_result`, `terminal.transform_output` and `model.output` replace the tool
+result, command output or reply with a notice that names the plugin, `turn.before_start`
+blocks the turn and `middleware.llm_request` stops the request. No later SDK transform on
+the same hook runs on withheld output; a separate downstream hook (such as
+`tool.transform_result` after `terminal.transform_output`) still runs on the notice. A
+reply held with `hold_stream=True` follows the hold rules above instead. Gateway and
+observing hooks are skipped with one warning. For synchronous hook dispatch that runs
+under a timeout, the same applies when Hermes cannot deliver the event in time, and
+`plugins.hook_callback_timeout` counts from the moment the plugin has its event. A
+middleware replacement that is not valid event data also refuses the tool call or request.
 
 `@plugin.tool(summary="Search the web")` sets the short registry label. Keep the full
 model-facing instructions in the function docstring. Without a summary the registry
@@ -165,6 +169,11 @@ these values. Only a returned edit changes what Hermes sends downstream.
 For a non-JSON tool result, `next_call()` returns a `Forward` with `lossy=True`
 and a bounded text preview in `value`. Return that same `Forward` to preserve the
 original result, or use `middleware.Return` to withhold it.
+
+In a model request, `logit_bias` token IDs are strings, and Bedrock Converse image bytes and
+redacted reasoning are base64 strings. Keep or replace them as base64. Hermes decodes them
+before sending, and refuses the request if a replacement is not valid base64. Without a
+replacement, the original request is sent unchanged.
 
 Legacy output transforms see the original input. Their first usable answer feeds
 SDK transforms, which run in registration order. If only a legacy plugin holds

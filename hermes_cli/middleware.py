@@ -34,6 +34,8 @@ VALID_MIDDLEWARE: set[str] = {
     TOOL_REQUEST_MIDDLEWARE, TOOL_EXECUTION_MIDDLEWARE, LLM_REQUEST_MIDDLEWARE, LLM_EXECUTION_MIDDLEWARE,
 }
 
+_MODEL_KINDS = (LLM_REQUEST_MIDDLEWARE, LLM_EXECUTION_MIDDLEWARE)
+
 
 @dataclass
 class RequestMiddlewareResult:
@@ -411,17 +413,18 @@ class SdkMiddleware:
         from hermes_sdk.middleware import ModelRequest, _TARGETS
 
         target = _TARGETS[self.kind]
-        key = "request" if self.kind in (LLM_REQUEST_MIDDLEWARE, LLM_EXECUTION_MIDDLEWARE) else "args"
+        key = "request" if self.kind in _MODEL_KINDS else "args"
         current = payload[key]
         if key == "request":
-            from hermes_cli.plugin_sdk.model import reasoning_view
+            from hermes_cli.plugin_sdk.model import reasoning_view, request_view
             from hermes_sdk.projection import route_locality
 
             payload.update(reasoning_view(current))
             payload["route_locality"] = route_locality(payload.get("base_url"))
             payload["has_private_fields"] = bool(current.keys() - _MODEL_INPUTS)
             for field_name in (key, "original_request"):
-                payload[field_name] = {k: v for k, v in payload[field_name].items() if k in _MODEL_INPUTS}
+                payload[field_name] = request_view(
+                    {k: v for k, v in payload[field_name].items() if k in _MODEL_INPUTS})
         try:
             event = project(target.event, payload)
         except (TypeError, ValueError) as exc:
@@ -439,15 +442,26 @@ class SdkMiddleware:
             if self.kind == LLM_REQUEST_MIDDLEWARE and "blocked" in rewrite:
                 raise RequestBlocked(rewrite["blocked"])
             route = event if isinstance(event, ModelRequest) else None
-            rewrite[key] = _replace_input(key, current, rewrite[key], route=route, namespace=self.namespace)
+            rewrite[key] = self._replacement(key, current, rewrite[key], route=route)
             if route is not None and "effort_edit" in rewrite:
                 from hermes_cli.plugin_sdk.model import apply_effort
                 apply_effort(rewrite[key], rewrite.pop("effort_edit"), current)
         return rewrite
 
+    def _replacement(self, key: str, current: dict, proposed: Any, *, route: ModelRequest | None = None) -> dict:
+        replaced = _replace_input(key, current, proposed, route=route, namespace=self.namespace)
+        if key != "request":
+            return replaced
+        from hermes_cli.plugin_sdk.model import restore_blobs
+
+        try:
+            return restore_blobs(replaced)
+        except ValueError as exc:
+            raise self._refusal(f"returned an unusable change: {exc}") from exc
+
     def _refusal(self, reason: str) -> SdkMiddlewareError:
         """The payload must not go ahead unchecked. The text is constant so that repeats are logged once."""
-        what = "model request was not sent" if self.kind == LLM_REQUEST_MIDDLEWARE else "tool call was not run"
+        what = "model request was not sent" if self.kind in _MODEL_KINDS else "tool call was not run"
         plugin = f"plugin '{self.plugin_id}'" if self.plugin_id else "a plugin"
         return SdkMiddlewareError(f"The {what} because {plugin} {reason}", plugin_id=self.plugin_id)
 
@@ -460,7 +474,7 @@ class SdkMiddleware:
 
         def advance(replacement: Any = None) -> dict:
             nonlocal failure, original
-            proposed = None if replacement is None else _replace_input(key, current, replacement)
+            proposed = None if replacement is None else self._replacement(key, current, replacement)
             try:
                 original = downstream(proposed)
             except _DownstreamExecutionError as exc:

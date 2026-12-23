@@ -60,6 +60,13 @@ _TRANSFORM_FIELDS = MappingProxyType({
 })
 
 
+_WITHHELD = MappingProxyType({
+    "transform_llm_output": "This reply",
+    "transform_tool_result": "The tool ran, but its result",
+    "transform_terminal_output": "The output of this command",
+})
+
+
 def _is_edit(answer: object) -> TypeGuard[dict[str, Any]]:
     return isinstance(answer, dict) and answer.get("action") == "modify" and isinstance(answer.get("args"), dict)
 
@@ -89,6 +96,8 @@ class Delivery:
         self.payload = payload
         self.results: list[Any] = []
         self.field = _TRANSFORM_FIELDS.get(name)
+        self.held = held
+        self.withheld = False  # once set, the notice is final: no later transform sees or replaces it
         if held and not any(isinstance(cb, SdkCallback) and cb.hold_stream for cb in self.callbacks):
             self.field = None
 
@@ -103,6 +112,8 @@ class Delivery:
                     self.payload = {**self.payload, self.field: value}
                     break
             for callback in self.callbacks:
+                if self.withheld:
+                    return
                 if isinstance(callback, SdkCallback):
                     yield callback, self.payload
             return
@@ -214,7 +225,7 @@ class Delivery:
         return True
 
     def accept(self, callback: Callable, answer: Any) -> None:
-        if answer is None:
+        if answer is None or self.withheld:
             return
         if self.field and isinstance(callback, SdkCallback):
             if isinstance(answer, str) and (answer or self.field != "response_text"):
@@ -226,8 +237,9 @@ class Delivery:
         self.results.append(answer)
 
     def refuse_uninspectable(self, callback: Callable, exc: BaseException, owner: str | None) -> None:
-        """Stop the turn, or withhold the tool result, that an SDK plugin could have refused or rewritten but
-        never saw. ``pre_tool_call`` blocks on any failure in the dispatcher; other hooks only report it."""
+        """Stop the turn, or withhold the output, that an SDK plugin could have refused or rewritten but never
+        saw. ``pre_tool_call`` blocks on any failure in the dispatcher, ``run_held_transforms`` settles a held
+        reply itself, and other hooks only report it."""
         if not isinstance(callback, SdkCallback) or not isinstance(exc, UninspectableEvent):
             return
         plugin = f"plugin '{owner}'" if owner else "a plugin"
@@ -236,11 +248,14 @@ class Delivery:
                 "action": "block",
                 "message": f"This turn was not started because {plugin} could not inspect it: {exc}",
             })
-        elif self.name == "transform_tool_result":
-            from tools.registry import tool_error
+        elif self.name in _WITHHELD and not self.held:
+            notice = f"{_WITHHELD[self.name]} was withheld because {plugin} could not inspect it: {exc}"
+            if self.name == "transform_tool_result":
+                from tools.registry import tool_error
 
-            self.accept(callback, tool_error(
-                f"The tool ran, but its result was withheld because {plugin} could not inspect it: {exc}"))
+                notice = tool_error(notice)
+            self.results[:] = [notice]
+            self.withheld = True
 
     def _apply_edit(self, answer: object) -> None:
         if _is_edit(answer):

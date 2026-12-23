@@ -1123,7 +1123,7 @@ class TestMediaInputs:
         monkeypatch.setattr("hermes_cli.config.load_config", lambda *a, **k: cfg)
         monkeypatch.setattr(vgt, "_read_configured_video_model", lambda: None)
         provider = fal_plugin.FALVideoGenProvider()
-        monkeypatch.setattr(vgt, "_resolve_active_provider", lambda: provider)
+        monkeypatch.setattr(vgt, "_resolve_active_provider", lambda **_: provider)
         assert "audio_input" in provider.capabilities()
         out = json.loads(vgt._handle_video_generate({"prompt": "talk", "image_url": "https://e/f.png", "audio_url": "https://e/a.mp3"}))
         assert out.get("endpoint") == "fal-ai/infinitalk", out

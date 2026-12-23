@@ -463,7 +463,8 @@ class MemoryManager:
 
     def sync_all(self, user_content: str, assistant_content: str, *, session_id: str = "",
                  messages: Optional[list[dict[str, Any]]] = None,
-                 turn_author: Optional[dict[str, Any]] = None) -> None:
+                 turn_author: Optional[dict[str, Any]] = None,
+                 kanban_card: Optional[dict[str, Any]] = None, kanban_user_idx: Optional[int] = None) -> None:
         """Sync a completed turn to all providers on the background worker.
 
         Never inline: a provider's ``sync_turn`` may block for minutes, which kept ``run_conversation``
@@ -480,15 +481,26 @@ class MemoryManager:
         clean_user_content = self._strip_skill_scaffolding(user_content) if providers else None
         if not clean_user_content or not self._owner_allows("sync_turn"):
             return
-        clean_user_content, assistant_content, redacted_messages = _redact_for_provider(
-            clean_user_content, assistant_content, messages)
+        clean_user_content, assistant_content, redacted_messages, redacted_card = _redact_for_provider(
+            clean_user_content, assistant_content, messages, kanban_card)
         optional_kwargs = {"messages": redacted_messages, "turn_author": turn_author}
+        card_messages = redacted_messages
+        if redacted_card is not None and redacted_messages is not None and kanban_user_idx is not None:
+            card_messages = list(redacted_messages)
+            card_messages[kanban_user_idx] = {**card_messages[kanban_user_idx], "kanban_card": redacted_card}
 
         def _sync(provider: MemoryProvider) -> None:
             kwargs: dict[str, Any] = {"session_id": session_id}
             for keyword, value in optional_kwargs.items():
                 if value is not None and self._provider_sync_accepts(provider, keyword):
                     kwargs[keyword] = value
+            if redacted_card is not None:
+                # Require explicit opt-in before changing a provider's transcript projection.
+                parameter = (_signature_params(provider.sync_turn) or {}).get("kanban_card")
+                if parameter is not None and parameter.kind in (parameter.KEYWORD_ONLY, parameter.POSITIONAL_OR_KEYWORD):
+                    kwargs["kanban_card"] = redacted_card
+                    if "messages" in kwargs:
+                        kwargs["messages"] = card_messages
             self._call_unless_stalled(
                 provider, lambda: provider.sync_turn(clean_user_content, assistant_content, **kwargs))
 

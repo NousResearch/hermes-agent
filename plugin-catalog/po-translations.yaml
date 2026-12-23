@@ -1,0 +1,23 @@
+name: po-translations
+title: PO Translations
+repo: https://github.com/nftpoetrist/hermes-po-translations
+sha: 73d928c9b1bd09f42fdba9aaecec118c28cfae12
+description: "Lets the agent work with a project's gettext translations (.po files, as Django, WordPress, GNOME and many others use), offline and read-only. po_status shows how complete each language is, with translated, fuzzy and untranslated counts; po_search finds messages by text or state, with context, plural forms, comments and source references, and shows a string in every language; po_check finds translations that would break a program, by the rules of GNU gettext's msgfmt -c: placeholders missing, unknown or of another type (python-format, python-brace-format, c-format), wrong plural forms, newlines that do not match, duplicates and files that do not parse. The parser agrees with polib on all 86,332 messages of Django 6.1.4's catalogs. The agent edits .po files with its own file tools; this plugin does not translate or change them. Standard library only; GNU gettext is not needed. Not affiliated with GNU gettext. Disclosure — reads only .po and .pot files in plugins.entries.po-translations.settings.paths (folders are listed to find them; hidden folders, installed packages and symbolic links are skipped); writes nothing, keeps nothing between calls, makes no network calls, needs no credentials and runs no commands."
+maintainer: nftpoetrist
+tier: community
+category: tools
+requires_hermes: ">=0.23.4"
+version: "0.1.0"
+docs_url: https://github.com/nftpoetrist/hermes-po-translations#readme
+readme: true
+known_issues:
+  - "Placeholders are checked for c-format, python-format and python-brace-format only, not for php-format, java-format, qt-format and others."
+  - "Nothing is cached: each call reads the catalogs again (about 0.5 s for Django's 1,274)."
+capabilities:
+  provides_tools:
+    - po_status
+    - po_search
+    - po_check
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

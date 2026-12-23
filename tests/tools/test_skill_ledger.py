@@ -636,14 +636,6 @@ def test_backup_fill_ignores_tar_path_traversal(ledger_env):
     # Malicious members are not.
     assert not any(p.endswith("evil.md") or p.endswith("outside.md") for p in paths)
 
-import pytest
-
-
-def _append_padded(skill_ledger, action: str, pad: str, n: int = 1) -> None:
-    """Append *n* entries padded with evidence text so the ledger file grows fast."""
-    for _ in range(n):
-        skill_ledger.append_entry(action, "my-skill", before=[], after=[], evidence={"pad": pad})
-
 
 def test_auto_compact_triggers_at_threshold(ledger_env, monkeypatch):
     """Crossing skills.ledger_max_bytes rewrites the ledger through the delta

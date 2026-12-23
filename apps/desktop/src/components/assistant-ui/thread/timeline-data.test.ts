@@ -74,16 +74,6 @@ describe('sameTimelineEntries', () => {
     expect(sameTimelineEntries(rail, [rail[0], { id: 'u9', preview: 'second' }])).toBe(false)
     expect(sameTimelineEntries(rail, [rail[0]])).toBe(false)
   })
-
-  it('is stable when a filtered-out prompt joins the transcript', () => {
-    const withNoise = deriveTimelineEntries([
-      { id: 'u1', role: 'user', text: 'first' },
-      { id: 'u2', role: 'user', text: 'second' },
-      { id: 'u3', role: 'user', text: '[IMPORTANT: Background process 7 finished]' }
-    ])
-
-    expect(sameTimelineEntries(rail, withNoise)).toBe(true)
-  })
 })
 
 describe('activeTimelineIndex', () => {

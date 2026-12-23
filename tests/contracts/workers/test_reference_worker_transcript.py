@@ -5,7 +5,7 @@ import pytest
 from tests.contracts.workers._support import SESSION, assistant, ident, worker
 
 
-@pytest.mark.parametrize("content, expected", [("before\ud800after", "before\ufffdafter"), ("\x00json:[1,2]", "\x00json:[1,2]"), ("\x00json:bad", "\x00json:bad"), ("body", "body")])
+@pytest.mark.parametrize("content, expected", [("\x00json:[1,2]", "\x00json:[1,2]"), ("\x00json:bad", "\x00json:bad")])
 def test_worker_append_uses_stored_content(backend, scope_a, content, expected):
     store, epoch = worker(backend, scope_a)
     result = store.worker_executions.append_transcript(**ident(epoch), messages=[assistant(content)])

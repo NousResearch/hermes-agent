@@ -15,37 +15,59 @@ from dataclasses import dataclass, field
 from typing import IO, Literal, Protocol
 
 from agent.provider_base import ProviderBase
+from hermes_sdk.commands import CliUI  # at runtime: the plugin host rebuilds the argument from this annotation
 
 
 class ProcessHandle(Protocol):
     """A running script with cancellable, streaming output."""
 
-    def poll(self) -> int | None: ...
-    def kill(self) -> None: ...
-    def wait(self, timeout: float | None = None) -> int: ...
+    def poll(self) -> int | None:
+        """Return the exit status, or `None` while the script runs."""
+        ...
+
+    def kill(self) -> None:
+        """Stop the script."""
+        ...
+
+    def wait(self, timeout: float | None = None) -> int:
+        """Wait for the script to exit and return its status."""
+        ...
 
     @property
-    def stdout(self) -> IO[str] | None: ...
+    def stdout(self) -> IO[str] | None:
+        """The script's output stream, if captured."""
+        ...
 
     @property
-    def returncode(self) -> int | None: ...
+    def returncode(self) -> int | None:
+        """The exit status, or `None` while the script runs."""
+        ...
 
 
 class TerminalEnvironment(Protocol):
     """One terminal session. Explicit working directories need not change the session cwd."""
 
     @property
-    def cwd(self) -> str: ...
+    def cwd(self) -> str:
+        """The session's current working directory."""
+        ...
 
     def execute(
         self, command: str, cwd: str = "", *, timeout: int | None = None, stdin_data: str | None = None,
         rewrite_compound_background: bool = True, bounded_capture: bool = False,
         yield_handler: Callable[[ProcessHandle, str, str], dict[str, object]] | None = None,
         allow_cwd_fallback: bool = False,
-    ) -> dict[str, object]: ...
+    ) -> dict[str, object]:
+        """Run one command and return its result."""
+        ...
 
-    def get_temp_dir(self) -> str: ...
-    def cleanup(self) -> None: ...
+    def get_temp_dir(self) -> str:
+        """Return a temporary directory inside the environment."""
+        ...
+
+    def cleanup(self) -> None:
+        """Release the environment's resources."""
+        ...
 
 
 @dataclass(frozen=True, slots=True)
@@ -81,10 +103,11 @@ class HostSandbox(ShellPolicy, abc.ABC):
         ...
 
     def open(self, *, cwd: str, timeout: int, scratch: str, persistent: bool = True) -> TerminalEnvironment:
-        """Use an existing scratch directory visible at the same path inside and outside the sandbox."""
-        from terminal_backends.plugin import SandboxedShell
+        """Use an existing scratch directory visible at the same path inside and outside the sandbox.
+        Under ``plugins.isolation: host`` Hermes runs the shell and calls this sandbox in the plugin host."""
+        from terminal_backends.plugin import open_sandbox
 
-        return SandboxedShell(self, cwd, timeout, scratch, persistent)
+        return open_sandbox(self, cwd, timeout, scratch, persistent)
 
 
 @dataclass(frozen=True, slots=True)
@@ -106,10 +129,11 @@ class ScriptBackend(ShellPolicy, abc.ABC):
         ...
 
     def open(self, *, cwd: str, timeout: int, scratch: str, persistent: bool = True) -> TerminalEnvironment:
-        """The backend owns its target-side scratch directory and its cleanup."""
-        from terminal_backends.plugin import TransportShell
+        """The backend owns its target-side scratch directory and its cleanup. In-process only: its process
+        handles cannot cross the plugin host, so ``plugins.isolation: host`` refuses it before any script starts."""
+        from terminal_backends.plugin import open_transport
 
-        return TransportShell(self, cwd, timeout, scratch, persistent)
+        return open_transport(self, cwd, timeout, scratch, persistent)
 
 
 class TerminalEnvironmentProvider(ProviderBase):
@@ -149,8 +173,9 @@ class TerminalEnvironmentProvider(ProviderBase):
       hosted scope refuses any backend without it (built-ins included). See below.
 
     ``default_cwd`` home resolution and ``exec_prefix`` need the environment object itself, so they
-    work for in-process plugins only; under ``plugins.isolation: host`` the environment reaches Hermes
-    as an opaque placeholder and Bot Desktop placement refuses a ``supports_streams`` backend.
+    work for in-process plugins only. Under ``plugins.isolation: host`` only an environment from
+    :meth:`HostSandbox.open` reaches Hermes, which runs its shell here; any other is cleaned up in the
+    host and refused, and Bot Desktop placement refuses a ``supports_streams`` backend.
 
     **Hosted scopes** (``terminal_backends/hosted_scope.py``). With a hosted
     :class:`hermes_scope.Scope` bound, the sandbox is the agent's: its identity is
@@ -190,18 +215,22 @@ class TerminalEnvironmentProvider(ProviderBase):
 
     @property
     def skip_container_guards(self) -> bool:
+        """Whether the sandbox is disposable enough to skip dangerous-command approval."""
         return self.is_container
 
     @property
     def cache_path_base(self) -> str | None:
+        """Where synced cache files land in the backend, or `None` when host paths apply."""
         return None
 
     @property
     def default_cwd(self) -> str | None:
+        """Where commands start when `terminal.cwd` is unset. `None` means `/root`."""
         return None
 
     @property
     def strip_env_keys(self) -> frozenset[str]:
+        """Vendor credential variables removed from every subprocess the agent starts."""
         return frozenset()
 
     @property
@@ -226,7 +255,19 @@ class TerminalEnvironmentProvider(ProviderBase):
         return []
 
     def post_setup(self) -> None:
-        """Optional interactive hook run by ``hermes setup`` after selection (prompt for tokens, install SDKs)."""
+        """Optional interactive hook run by ``hermes setup`` after selection (prompt for tokens, install SDKs).
+
+        An override that declares a ``ui`` parameter receives this terminal's pickers, a ``hermes_sdk.CliUI``."""
+
+    def post_setup_with_ui(self, ui: CliUI) -> None:
+        """What ``hermes setup`` calls. Runs :meth:`post_setup`, with *ui* when the override declares it."""
+        from hermes_sdk.tools import declaration
+
+        hook: Callable[..., None] = self.post_setup
+        if "ui" in declaration(hook).parameters:
+            hook(ui=ui)
+        else:
+            hook()
 
     def doctor_checks(self) -> list[tuple[bool, str, str]]:
         """``hermes doctor`` rows ``(ok, label, detail)``; default reflects :meth:`is_available`."""

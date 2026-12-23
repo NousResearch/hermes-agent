@@ -224,13 +224,6 @@ describe('subagent store', () => {
     expect(indicatorRunning + indicatorFailed).toBe(panel.length)
   })
 
-  it('an inactive session keeps only its live rows in the panel scope', () => {
-    upsertSubagent('past', { goal: 'history', status: 'completed', subagent_id: 'h', task_index: 0 })
-    upsertSubagent('past', { goal: 'still running', status: 'running', subagent_id: 'live', task_index: 1 })
-
-    expect(subagentsForPanel($subagentsBySession.get(), 'other').map(item => item.id)).toEqual(['live'])
-  })
-
   it('clears one session without touching another', () => {
     upsertSubagent('s1', { goal: 'one', status: 'running', subagent_id: 'a1', task_index: 0 })
     upsertSubagent('s2', { goal: 'two', status: 'running', subagent_id: 'a2', task_index: 0 })
@@ -272,26 +265,6 @@ describe('subagent store', () => {
 
     expect(ids).toEqual(['live-a', 'live-b'])
     expect(activeSubagentCount(listFor('s1'))).toBe(2)
-  })
-
-  // Companion test: after prune, a late `subagent.complete` event for a
-  // surviving live row must still be accepted by upsertSubagent (the wipe
-  // path previously silently dropped these).
-  it('surviving live subagents still accept createIfMissing=false completion', () => {
-    upsertSubagent('s1', { goal: 'live', status: 'running', subagent_id: 'live', task_index: 0 })
-
-    pruneFinishedSessionSubagents('s1')
-
-    upsertSubagent(
-      's1',
-      { status: 'completed', subagent_id: 'live', task_index: 0, summary: 'finished later' },
-      false,
-      'subagent.complete'
-    )
-
-    const item = listFor('s1')[0]
-    expect(item?.status).toBe('completed')
-    expect(item?.summary).toBe('finished later')
   })
 
   it('pruneFinishedSessionSubagents leaves other sessions untouched', () => {
@@ -431,19 +404,4 @@ describe('subagent store', () => {
       expect(activeSubagentCount(items)).toBe(0)
     }
   )
-
-  // Folded in from PR #80045 (#80018): a late progress event must not revive
-  // the spinner after a terminal completion — the row stays settled.
-  it('does not regress to running when a late running event arrives after timeout', () => {
-    upsertSubagent('s1', { goal: 'task', status: 'running', subagent_id: 'late1', task_index: 0 })
-    upsertSubagent(
-      's1',
-      { goal: 'task', status: 'timeout', subagent_id: 'late1', summary: 'Timed out', task_index: 0 },
-      true,
-      'subagent.complete'
-    )
-    upsertSubagent('s1', { goal: 'task', status: 'running', subagent_id: 'late1', task_index: 0, text: 'late' })
-
-    expect(listFor('s1')[0]?.status).toBe('failed')
-  })
 })

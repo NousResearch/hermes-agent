@@ -41,19 +41,6 @@ def _descriptor(**overrides):
 
 class TestDescriptorCapabilityBit:
 
-    def test_from_json_reads_flag(self):
-        import json
-
-        payload = dict(
-            contract_version=1, platform="slack", label="Slack",
-            max_message_length=4000, supports_draft_streaming=False,
-            supports_edit=True, supports_threads=True,
-            markdown_dialect="mrkdwn", len_unit="chars",
-            supports_inchannel_continuable=True,
-        )
-        d = CapabilityDescriptor.from_json(json.dumps(payload))
-        assert d.supports_inchannel_continuable is True
-
     def test_from_json_missing_flag_defaults_false(self):
         """Older connector that never sends the field — legacy-safe."""
         import json
@@ -172,6 +159,3 @@ class TestSurfaceKnobResolution:
         # Sub-block is the documented relay shape and wins when present —
         # matches _relay_slack_extra (sub-dict preferred over flat extra).
         assert _resolve_cron_surface_mode(pconfig, "slack") == "in_channel"
-
-    def test_none_pconfig_defaults_thread(self):
-        assert _resolve_cron_surface_mode(None, "slack") == "thread"

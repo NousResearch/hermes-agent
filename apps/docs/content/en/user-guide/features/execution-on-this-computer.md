@@ -44,6 +44,13 @@ own setting. Updating from a build where agents were **On** by default (or had *
 **Always allow**) resets every agent to not asked yet, so each asks once; an agent you had switched
 **Off** stays Off.
 
+A command approval card says which side of that line it is on. A command for your computer
+carries **Runs on your computer**: it runs through the app, outside the computer or sandbox the agent
+runs in, so approving it never means "inside the sandbox". A command for an agent on an SSH host, in
+a Docker container or in a cloud sandbox names that place instead (**Runs on the agent's SSH host**,
+and so on). A command on the agent's own machine shows no extra line. Tool rows that acted on your
+computer carry a **Your computer** badge.
+
 The setting is stored by the Desktop app on this computer, never on the agent's machine, so an agent
 cannot change it. It only appears in the Desktop app (never in the web dashboard) and only for an
 agent on another machine: an agent running on this same computer already acts here. In the classic

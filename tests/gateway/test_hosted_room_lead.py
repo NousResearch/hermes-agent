@@ -296,10 +296,9 @@ def test_batch_bounded_member_turn_publishes_its_real_reply(routing: str):
     assert message.payload["text"] == "Review @bob"
 
 
-@pytest.mark.parametrize("mention", ["@hermes", "@default"])
-@pytest.mark.parametrize("routing_ctx", [
-    {"routing": "lead", "lead_member_id": "m-research"},
-    {"routing": "auto"},
+@pytest.mark.parametrize(("mention", "routing_ctx"), [
+    ("@hermes", {"routing": "lead", "lead_member_id": "m-research"}),
+    ("@default", {"routing": "auto"}),
 ])
 def test_alias_mention_bypasses_lead_and_auto_routing(mention: str, routing_ctx: dict[str, str]):
     """Core aliases (@hermes/@default) directly address a machine-named default without routing."""

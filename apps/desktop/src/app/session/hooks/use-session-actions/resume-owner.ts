@@ -14,6 +14,12 @@ import { dropSessionState, runtimeSessionOwner } from '@/store/session-states'
 
 import type { ClientSessionState } from '../../../types'
 
+import {
+  createPersistedDisplayTranscriptProvenance,
+  hasPersistedDisplayTranscriptProvenance,
+  type TranscriptProvenanceScope
+} from './transcript-provenance'
+
 /**
  * Connection that supplied the current session list, captured before resume's
  * async metadata lookup.
@@ -172,7 +178,8 @@ export function takeWarmSessionCache(
   storedSessionId: string,
   runtimeIdByStoredSessionId: Map<string, string>,
   sessionStateByRuntimeId: Map<string, ClientSessionState>,
-  requestedOwner: SessionProfileRoute | undefined
+  requestedOwner: SessionProfileRoute | undefined,
+  hasPaintedTranscript: boolean
 ): { runtimeId: string; state: ClientSessionState } | null {
   const runtimeId = runtimeIdByStoredSessionId.get(storedSessionId)
   const state = runtimeId ? sessionStateByRuntimeId.get(runtimeId) : undefined
@@ -193,7 +200,40 @@ export function takeWarmSessionCache(
     return null
   }
 
+  // A session.info heartbeat can create a metadata-only slice while detached.
+  // Check the cache before grafting pending rows makes it look populated.
+  if (hasPaintedTranscript && !state.messages.length) {
+    return null
+  }
+
   return { runtimeId, state }
+}
+
+// session.info followed by message.delta can populate a replacement runtime
+// with just a live tail. Only the runtime that owned this view or a proven
+// history page may displace its painted transcript before session.resume.
+export function warmActivationProof(
+  hit: ReturnType<typeof takeWarmSessionCache>,
+  stored: SessionInfo | undefined,
+  storedSessionId: string,
+  scope: TranscriptProvenanceScope,
+  viewRuntimeId: null | string,
+  keepsPaintedTranscript: boolean,
+  paintedMessageCount: number
+) {
+  const expectedProvenance = stored
+    ? createPersistedDisplayTranscriptProvenance({
+        lineageRootId: stored._lineage_root_id ?? null,
+        scope,
+        storedSessionId
+      })
+    : null
+  const hasValidProvenance = Boolean(
+    hit && expectedProvenance && hasPersistedDisplayTranscriptProvenance(hit.state, expectedProvenance)
+  )
+  const canActivate = !keepsPaintedTranscript || !paintedMessageCount || hit?.runtimeId === viewRuntimeId || hasValidProvenance
+
+  return { canActivate, expectedProvenance, hasValidProvenance }
 }
 
 export function isSameSelectedSession(

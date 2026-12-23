@@ -3,7 +3,10 @@
 
 from __future__ import annotations
 
+from typing import Optional
+
 from persistence.conversation.messages import QUEUED_PROMPT_METADATA_KEY
+from persistence.conversation.search import SenderScope
 from persistence.sqlite._schema_ddl import (
     _BRANCH_CHILD_SQL, _RESET_CHILD_SQL, _non_continuation_child_sql, _sql_json_extract, _sql_literal,
 )
@@ -23,6 +26,18 @@ _PREVIEW_HEAD_CHARS = 63
 
 
 _PREVIEW_SCAFFOLD_WINDOW = 400
+
+
+def sender_scope_sql(scope: Optional[SenderScope], alias: str = "s") -> tuple[str, list]:
+    """``SenderScope`` as a predicate on the sessions row ``alias`` (same rule as ``SenderScope.admits``); ``None``
+    matches every row. A blank scope ``user_id`` matches nothing; a row with no stored ``user_id`` never equals one."""
+    if scope is None:
+        return "1", []
+    if not scope.user_id:
+        return "0", []
+    dm = f" OR {alias}.chat_type = 'dm'" if scope.include_dms else ""
+    return (f"({alias}.source = ? AND {alias}.user_id = ? AND ({alias}.chat_id = ?{dm}))",
+            [scope.source, scope.user_id, scope.chat_id])
 
 
 def escape_like(text: str) -> str:

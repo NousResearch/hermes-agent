@@ -719,6 +719,45 @@ def _migrate(root: Path, source: str, target: str):
     return run(installation, [migration], reporter=Mock(spec=api.Reporter), evidence=detect(installation))
 
 
+@pytest.mark.parametrize(("lane", "pair", "row", "mirror", "due"), [
+    # v0.23.0 rejects a label no plugin platform can claim, so the mirror decides; v0.23.5 holds the row.
+    ("yuanbao", ("0.23.0", "0.23.1"), {"platform": ["yuanbao"]}, {}, True),
+    ("yuanbao", ("0.23.0", "0.23.1"), {"platform": None}, {}, True),
+    ("yuanbao", ("0.23.0", "0.23.1"), {"platform": "some-plugin"}, {}, False),
+    ("feishu", ("0.23.5", "0.23.6"), {"platform": ["feishu"]}, {}, False),
+    # The loader files an entry under its outer key and never compares the embedded one.
+    ("feishu", ("0.23.5", "0.23.6"), {"session_key": "agent:main:feishu:dm:41"}, None, True),
+    ("feishu", ("0.23.5", "0.23.6"), None, {"session_key": "agent:main:feishu:dm:41"}, True),
+])
+def test_lane_title_notice_follows_the_last_loader(
+    tmp_path: Path, lane: str, pair: tuple[str, str], row: dict | None, mirror: dict | None, due: bool,
+) -> None:
+    root = tmp_path / "home"
+    route = f"agent:main:{lane}:dm:42"
+    store = _titled(root, route)
+
+    def entry(changes: dict) -> str:
+        data = _entry(route)
+        data["origin"]["platform"] = changes.get("platform", lane)
+        return json.dumps(data | {k: v for k, v in changes.items() if k != "platform"})
+
+    with closing(sqlite3.connect(store, autocommit=True)) as db:
+        db.execute("UPDATE sessions SET source=?", (lane,))
+        if row is not None:
+            db.execute("INSERT INTO gateway_routing VALUES (?,?,?)",
+                       (str((root / "sessions").resolve()), route, entry(row)))
+    (root / "sessions").mkdir()
+    index = root / "sessions" / "sessions.json"
+    if mirror is not None:
+        index.write_text(f"{{{json.dumps(route)}: {entry(mirror)}}}")
+    before = _rows(store, "SELECT * FROM gateway_routing"), index.read_bytes() if index.exists() else None
+    owed = _migrate(root, *pair).owed
+    assert any("conversation S was left" in o.message for o in owed) is due
+    assert _rows(store, "SELECT title FROM sessions WHERE id='S'") == [("Bot Chat",)]
+    assert (_rows(store, "SELECT * FROM gateway_routing"),
+            index.read_bytes() if index.exists() else None) == before
+
+
 def test_lane_title_notice_is_reported_in_the_registered_words(tmp_path: Path) -> None:
     root = tmp_path / "home"
     _feishu(root, "mirror")

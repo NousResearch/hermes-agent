@@ -359,11 +359,13 @@ def test_unresolved_title(db, sql, due):
     (_PLATFORM + ",'$.updated_at','bad')", _mirror(), True),
     (_PLATFORM + ",'$.session_id','')", _mirror(), True),
     (_PLATFORM + ")", _mirror(), False), (_PLATFORM + ",'$.session_id','T')", _mirror(), False),
+    # v0.23.0 (this lane's last loader) holds nothing: a missing label is no plugin's and is rejected.
     ("UPDATE gateway_routing SET entry_json=json_set(entry_json,'$.origin',json('{\"chat_id\":1}'))",
-     _mirror(), False),
+     _mirror(), True),
     # Admitted, but it names no usable session: still the primary copy.
     ("UPDATE gateway_routing SET entry_json=json_set(entry_json,'$.session_id',NULL)", _mirror(), False),
-    ("UPDATE gateway_routing SET entry_json=json_set(entry_json,'$.session_key','other')", _mirror(), False),
+    # The entry is filed under its outer key; the embedded one is not compared.
+    ("UPDATE gateway_routing SET entry_json=json_set(entry_json,'$.session_key','other')", {}, True),
     # What ends the tagged load, on whichever row, leaves the whole index unknown.
     ("INSERT INTO gateway_routing VALUES ('/abs/home/sessions','other',5)", {}, True),  # TEXT: rejected
     ("INSERT INTO gateway_routing VALUES ('/abs/home/sessions','other',NULL)", {}, False),

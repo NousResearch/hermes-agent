@@ -179,7 +179,12 @@ def _loaded(data: object, release: str) -> bool | None:
     label = origin.get("platform")
     if isinstance(label, str) and label.strip().lower() in ("api_server", "local"):
         return True
-    return True if messaging_lane(label, release) else None if data["session_id"] else False
+    if messaging_lane(label, release):
+        return True
+    # v0.23.0 has no _unparsed_routes: it rejects what no plugin can claim (gateway/config.py:244-249).
+    if release == "0.23.0" and not isinstance(label, str):
+        return False
+    return None if data["session_id"] else False
 
 
 # The index as the locked loader builds it (v0.23.5 gateway/session_persistence.py:367-379,412-428,470-495,
@@ -225,7 +230,7 @@ def stored(
             verdict = _loaded(data, release)
             if verdict and _retired(db, route, data["session_id"], now):
                 return None
-        if not verdict or data["session_key"] != route:
+        if not verdict:  # the loader files an entry under its outer key; the embedded one is not compared
             return None
         sid = data["session_id"]
         return sid if isinstance(sid, str) and sid else None

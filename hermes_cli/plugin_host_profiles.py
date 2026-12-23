@@ -170,7 +170,8 @@ def wire_result(attr: str, value: Any) -> Any:
     if attr == "get_usage_cost" and isinstance(value, CostResult):
         return {"amount_usd": None if value.amount_usd is None else str(value.amount_usd), "status": value.status,
                 "source": value.source, "label": value.label, "fetched_at": _stamp(value.fetched_at),
-                "pricing_version": value.pricing_version, "notes": list(value.notes)}
+                "pricing_version": value.pricing_version, "notes": list(value.notes),
+                "breakdown": [[kind, str(dollars)] for kind, dollars in value.breakdown]}
     if attr == "fetch_account_usage" and isinstance(value, AccountUsageSnapshot):
         windows = [{"label": w.label, "used_percent": w.used_percent, "reset_at": _stamp(w.reset_at),
                     "detail": w.detail, "scope": w.scope} for w in value.windows]
@@ -195,7 +196,8 @@ def native_result(attr: str, value: Any) -> Any:
         amount = value["amount_usd"]
         return CostResult(amount_usd=None if amount is None else Decimal(amount), status=value["status"],
                           source=value["source"], label=value["label"], fetched_at=_moment(value["fetched_at"]),
-                          pricing_version=value["pricing_version"], notes=tuple(value["notes"]))
+                          pricing_version=value["pricing_version"], notes=tuple(value["notes"]),
+                          breakdown=tuple((kind, Decimal(dollars)) for kind, dollars in value["breakdown"]))
     if attr == "fetch_account_usage":
         windows = tuple(AccountUsageWindow(label=w["label"], used_percent=w["used_percent"],
                                            reset_at=_moment(w["reset_at"]), detail=w["detail"], scope=w["scope"])

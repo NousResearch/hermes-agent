@@ -390,7 +390,9 @@ class CredentialPoolSelectionMixin:
             return disk_id
         live_fp = claude_owner_fingerprint(creds.get("_owner"))
         if live_fp != disk_fp:
-            return None
+            # Keychain lock can fall back to stale ~/.claude/.credentials.json; defer rather than permanently
+            # recording disk_id in _store_seen so peers still converge once Keychain unlocks.
+            return disk_id
         hydrated = {
             **disk_row,
             "access_token": creds["accessToken"],

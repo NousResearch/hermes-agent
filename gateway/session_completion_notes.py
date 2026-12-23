@@ -16,7 +16,8 @@ A result the parent carries on from (``resumes_parent``: an async delegation's f
 background process's exit) runs as a turn with no viewer too. A viewer going away is not the user
 ending the work: a laptop asleep, a dropped socket or a closed browser tab leaves the session's plan
 mid-flight, and the parent dispatched that work to carry on when it finished. Only a chat the user
-closed (exit, /new, a resume or branch switch, or a deliberate archive) keeps its results as notes, and
+closed (exit, /new, a resume or branch switch, or a deliberate archive, which also releases the viewers
+attached to it: ``session_viewer_close.release_viewers``) keeps its results as notes, and
 a finished Kanban card is a note only in a chat the user archived: a board keeps its pipeline moving
 through the chat that subscribed to it after exit or /new, as it always did. An async delegation whose
 final result has a failed child (``wakes_parent``) is a resume too, bounded: at most

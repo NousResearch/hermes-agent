@@ -162,7 +162,7 @@ def _held(authority, scope):
 
 
 def _viewed(authority, scope):
-    return any(live.subscribers and session_scope(authority, sid) == scope
+    return any((live.subscribers or live.released) and session_scope(authority, sid) == scope
                for sid, live in list(getattr(authority, 'sessions', {}).items()))
 
 

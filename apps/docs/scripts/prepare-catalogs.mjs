@@ -1,19 +1,29 @@
 #!/usr/bin/env node
 import { execFileSync } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
-import { feedFiles, validateFeeds } from './validate-feeds.mjs';
+import { feedFiles, retiredSkill, validateFeeds } from './validate-feeds.mjs';
 
 const docs = resolve(import.meta.dirname, '..');
 const api = join(docs, 'public/api');
 const cache = join(docs, '.cache');
 const catalogs = join(cache, 'catalogs');
 
-function extract(input, dir) {
-  for (const file of ['skills-index.json', 'plugin-stars.json']) {
-    copyFileSync(join(input, file), join(dir, file));
+// A deploy can reuse an artifact or the live index from before a source was
+// retired. Filter the staged raw feed too: the CLI and assets mirror consume it.
+export function publicationIndex(index) {
+  if (!Array.isArray(index.skills) || index.skill_count !== index.skills.length) {
+    throw new Error('skills-index.json skill_count disagrees with skills');
   }
+  const skills = index.skills.filter(row => !retiredSkill(row));
+  return { ...index, skills, skill_count: skills.length };
+}
+
+function extract(input, dir) {
+  const index = JSON.parse(readFileSync(join(input, 'skills-index.json'), 'utf8'));
+  writeFileSync(join(dir, 'skills-index.json'), JSON.stringify(publicationIndex(index)));
+  copyFileSync(join(input, 'plugin-stars.json'), join(dir, 'plugin-stars.json'));
   copyFileSync(join(api, 'model-catalog.json'), join(dir, 'model-catalog.json'));
   for (const script of ['extract-skills.py', 'extract-plugins.py', 'extract-automation-blueprints.py']) {
     execFileSync('python3', [join(import.meta.dirname, script), '--output-dir', dir], { stdio: 'inherit' });

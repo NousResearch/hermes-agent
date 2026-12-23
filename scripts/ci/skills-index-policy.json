@@ -1,0 +1,10 @@
+{
+  "retiredSources": ["skills.sh", "skills-sh", "clawhub"],
+  "sourceFloors": {
+    "lobehub": 100,
+    "official": 50,
+    "github": 30,
+    "browse-sh": 50
+  },
+  "minTotal": 1500
+}

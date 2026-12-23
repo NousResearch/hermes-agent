@@ -15,18 +15,12 @@ import json
 import sys
 from collections import Counter
 from datetime import UTC, datetime
+from pathlib import Path
 
 MAX_AGE_HOURS = 26
-MIN_TOTAL = 1500
-# Same as build_skills_index.py EXPECTED_FLOORS.
-SOURCE_FLOORS = {
-    "skills.sh": 100,
-    "lobehub": 100,
-    "clawhub": 50,
-    "official": 50,
-    "github": 30,
-    "browse-sh": 50,
-}
+POLICY = json.loads(Path(__file__).with_name("skills-index-policy.json").read_text(encoding="utf-8"))
+MIN_TOTAL = POLICY["minTotal"]
+SOURCE_FLOORS = POLICY["sourceFloors"]
 
 
 def _one_line(value) -> str:
@@ -57,10 +51,10 @@ def evaluate(data, now: datetime) -> list[str]:
     issues = []
     if age_hours is not None and age_hours > MAX_AGE_HOURS:
         issues.append(f"Index is {age_hours:.1f}h old (limit {MAX_AGE_HOURS}h)")
+    if any(src.strip().lower() in POLICY["retiredSources"] for src in by_src):
+        issues.append("Index contains a retired skill source")
     for src, floor in SOURCE_FLOORS.items():
         count = by_src.get(src, 0)
-        if src == "skills.sh":
-            count = by_src.get("skills.sh", 0) + by_src.get("skills-sh", 0)
         if count < floor:
             issues.append(f"{src}: {count} < {floor}")
     if total < MIN_TOTAL:

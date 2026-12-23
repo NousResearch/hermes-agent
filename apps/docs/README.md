@@ -143,6 +143,10 @@ uv run --no-project --with ruamel.yaml node scripts/prepare-catalogs.mjs --input
 ```
 
 It writes `.cache/catalogs` only when all nine feeds pass `scripts/validate-feeds.mjs`.
+The index builder and freshness
+watchdog share `scripts/ci/skills-index-policy.json`. Publication removes retired registries
+(skills.sh and ClawHub) from reused snapshots before generating any feeds, including the
+`skills-index.json` mirrored for clients. This does not disable direct CLI sources.
 
 `public/api` also contains machine-consumed catalogs. The repository retains
 `website/static/api/model-catalog.json` for released clients whose fallback URL

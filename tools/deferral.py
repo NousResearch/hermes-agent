@@ -792,7 +792,9 @@ def dispatch_tool_search(args: dict[str, Any], *, current_tool_defs: list[dict[s
                                "results": results, "tools": tools_map}
     if hosted_failure:
         payload["connectors"] = connectors_unavailable(hosted_failure, verb="searched")
-    if any(group["outcome"] in {"none", "partial"} for group in results):
+    # A hosted app that matches is not the user's own server: "create ticket" finds Linear while `tickets` is down.
+    if any(not group.get("loaded") and (group["outcome"] in {"none", "partial"}
+                                        or all(map(is_connector_name, group["matches"]))) for group in results):
         _note_down_servers(payload, down_servers)
     _record_search_metric(current_tool_defs, catalog=catalog, hits=len(tools_map),
                           outcome="connector_unavailable" if hosted_failure else "hits" if tools_map else "no_hits")

@@ -8,6 +8,8 @@ import pytest
 
 import model_tools
 from tests.tools.mcp.fixtures import reset_mcp_state, stdio_server_config
+from tools.connectors.gateway.bridge import ConnectorLeg
+from tools.deferral import dispatch_tool_search
 from tools.mcp.manager import discover_mcp_tools
 
 
@@ -38,3 +40,19 @@ def test_missed_lookup_names_down_servers_in_the_sessions_toolsets(hermes_home) 
 
     found = _lookup("tool_describe", {"names": ["mcp__live__echo"]}, toolsets)
     assert found["tools"] and "unavailable_mcp_servers" not in found
+
+
+def test_a_hosted_app_match_does_not_hide_the_down_server() -> None:
+    """ "create ticket" finds Linear while the user's own ``tickets`` server is down."""
+    down = [{"name": "tickets", "reason": "lost its connection"}]
+    found = json.loads(dispatch_tool_search(
+        {"queries": ["linear create issue"]},
+        current_tool_defs=[{"type": "function", "function": {"name": "manage_connections", "parameters": {}}}],
+        connector_search=lambda _queries: ConnectorLeg(payload={
+            "results": [{"use_case": "linear create issue", "tools": ["LINEAR_CREATE_ISSUE"]}],
+            "schemas": {"LINEAR_CREATE_ISSUE": {
+                "connector": "linear", "tool": "LINEAR_CREATE_ISSUE",
+                "description": "Create a linear issue", "input_schema": {}}}}),
+        down_servers=lambda: down))
+    assert found["results"][0]["outcome"] == "found"
+    assert found["unavailable_mcp_servers"]["servers"] == down

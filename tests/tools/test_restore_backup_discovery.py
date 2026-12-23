@@ -25,6 +25,26 @@ def test_failed_repair_keeps_original_discoverable(tmp_path, monkeypatch):
     assert "my edit" in json.loads(skill_view("widget"))["content"]
 
 
+def test_record_failure_rolls_back_repair(tmp_path, monkeypatch):
+    from tools import skills_sync_optional
+
+    def fail_record(*args):
+        raise OSError("record full")
+
+    skills = get_hermes_home() / "skills"
+    monkeypatch.setenv("HERMES_OPTIONAL_SKILLS", str(tmp_path / "optional"))
+    _write(tmp_path / "optional" / "widget", "widget", "official")
+    _write(skills / "other" / "widget", "widget", "edited copy")
+    _write(skills / "widget" / "outline", "outline", "independent")
+    monkeypatch.setattr(skills_sync_optional, "_record_replaced", fail_record)
+    with pytest.raises(OSError, match="record full"):
+        restore_official_optional_skill("widget", restore=True)
+    assert not (skills / "widget" / "SKILL.md").exists()
+    assert (skills / "widget" / "outline" / "SKILL.md").exists()
+    assert (skills / "other" / "widget" / "SKILL.md").exists()
+    assert "edited copy" in json.loads(skill_view("widget"))["content"]
+
+
 def test_nested_name_with_long_header_is_not_shadowed():
     skills = get_hermes_home() / "skills"
     _write(skills / "outline", "outline", "active")

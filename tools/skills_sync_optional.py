@@ -4,7 +4,7 @@ patchable helpers resolve through ``_ss()`` at call time so ``tools.skills_sync`
 import json
 import logging
 import tempfile
-from contextlib import suppress
+from contextlib import ExitStack, suppress
 from datetime import datetime, timezone, UTC
 from pathlib import Path, PurePosixPath
 from typing import Any, Dict, Iterator, List, Optional, Set, Tuple
@@ -114,15 +114,16 @@ def _optional_skill_index() -> dict[str, tuple[str, str, Path]]:
     return index
 
 
-def _record_replaced(backup: Path) -> None:
-    """List *backup* as a replaced copy, so discovery never offers it again."""
+def _record_replaced(backups: list[Path]) -> None:
+    """Publish all replaced roots for this skill together, or leave the old record intact."""
     root = _ss()._skills_dir() / RESTORE_BACKUPS_DIR
-    root.mkdir(parents=True, exist_ok=True)
-    with open(root / RESTORE_BACKUPS_RECORD, "a", encoding="utf-8", newline="\n") as record:
-        record.write(f"{backup.relative_to(root).as_posix()}\n")
+    record = root / RESTORE_BACKUPS_RECORD
+    previous = record.read_text(encoding="utf-8-sig").splitlines() if record.exists() else []
+    previous.extend(path.relative_to(root).as_posix() for path in backups)
+    atomic_write_text(record, "\n".join(previous) + "\n")
 
 
-def _move_to_restore_backup(path: Path, backup_root: Path, replaced: list[Path]) -> str:
+def _move_to_restore_backup(path: Path, backup_root: Path, replaced: list[Path], undo: ExitStack) -> str:
     """Move an existing skill directory into a restore backup, preserving rel path."""
     ss = _ss()
     rel = path.relative_to(ss._skills_dir())
@@ -131,6 +132,7 @@ def _move_to_restore_backup(path: Path, backup_root: Path, replaced: list[Path])
         suffix += 1
         target = (backup_root / rel).with_name(f"{rel.name}-{suffix}")
     ss._move_dir(path, target)
+    undo.callback(ss._move_dir, target, path)
     replaced.append(target)
     return rel.as_posix()
 
@@ -159,7 +161,7 @@ def restore_official_optional_skill(name: str, *, restore: bool = False) -> dict
         # into another category); ``dest`` itself is handled below.
         names = {folder_name, ss.read_skill_name(src / "SKILL.md", folder_name)}
         replaced: list[Path] = []
-        with tempfile.TemporaryDirectory(dir=ss._skills_dir().parent) as staging:
+        with tempfile.TemporaryDirectory(dir=ss._skills_dir().parent) as staging, ExitStack() as undo:
             staged = Path(staging) / "skill"
             if not canonical_ok:
                 ss._copy_dir(src, staged)  # Finish copying before touching the user's files.
@@ -170,14 +172,16 @@ def restore_official_optional_skill(name: str, *, restore: bool = False) -> dict
                     if match.is_relative_to(backup_root.parent):
                         replaced.append(match)  # already archived; never move it again
                     else:
-                        backed_up.append(_move_to_restore_backup(match, backup_root, replaced))
+                        backed_up.append(_move_to_restore_backup(match, backup_root, replaced, undo))
             if dest.exists() and not canonical_ok:
-                backed_up.append(_move_to_restore_backup(dest, backup_root, replaced))
+                backed_up.append(_move_to_restore_backup(dest, backup_root, replaced, undo))
             if not dest.exists():
                 ss._move_dir(staged, dest)
+                undo.callback(ss._move_dir, dest, staged)
                 restored.append(folder_name)
-            for archived in replaced:
-                _record_replaced(archived)
+            if replaced:
+                _record_replaced(replaced)
+            undo.pop_all()
     return {
         "ok": True, "message": "Official optional skill repair complete.", "restored": restored,
         "backfilled": _backfill_optional_provenance(quiet=True), "backed_up": backed_up,

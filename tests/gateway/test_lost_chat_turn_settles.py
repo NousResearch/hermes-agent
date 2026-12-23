@@ -9,7 +9,7 @@ from contextlib import asynccontextmanager
 
 import pytest
 
-STOPPED = 'restarted before it finished your last message'
+STOPPED = 'interrupted before Hermes finished it'
 
 
 @asynccontextmanager
@@ -86,6 +86,42 @@ async def test_a_crash_lost_chat_turn_settles_at_boot_tells_the_chat_once_and_it
         sid = chat.lost.target_session_id
         assert follower.status == 'queued' and {o[sid] for o in outcomes} == {'ready'}
         assert {r.session_id for r in scheduled} == {sid}
+
+
+@pytest.mark.asyncio
+async def test_a_chat_turn_lost_while_hermes_keeps_running_is_not_blamed_on_a_restart(tmp_path, monkeypatch):
+    """A lost managed worker is fenced ``unknown`` by the owner that is still running. The chat and its
+    transcript get the same notice as after a crash, so it may name no restart and must still say to
+    check for partial effects before resending."""
+    from gateway.run_runtime import recover_profile_native_sessions
+    from gateway.session_unattended_unknown import settle_unattended_unknown
+    async with _crashed_chat(tmp_path, monkeypatch) as (runner, booted, rows, sent):
+        booted._schedule = lambda ref: None
+        await recover_profile_native_sessions(runner, booted)
+        await _notices_sent(booted)
+        sent.clear()
+        ref, repo = rows['42'].follower.ref, booted.persistence.admissions
+        running = repo.claim(epoch=booted.epoch, session_id=ref.session_id)
+        repo.mark_unknown(epoch=booted.epoch, admission_id=running.admission_id, generation=running.generation)
+        assert await settle_unattended_unknown(booted, ref)
+        await _notices_sent(booted)
+        assert repo.get(admission_id=running.admission_id).outcome == 'interrupted'
+        [(_, told)] = sent
+        assert 'restart' not in told.lower() and STOPPED in told, told
+        assert 'check what it did before you send it again' in told, told
+
+
+def test_a_stored_lost_turn_notice_is_still_a_failed_turn_after_its_wording_changed():
+    """Rows written before the reworded notice keep their failed-turn display."""
+    from agent.turn_failure_copy import (
+        FAILED_TURN_DISPLAY_KIND, LOST_CHAT_TURN_NOTICE, untyped_failed_turn_display_kind,
+    )
+    stored = ('Hermes restarted before it finished your last message, so that request was stopped and will '
+              'not be run again. It may have partly run: check what it did before you send it again. The '
+              'conversation is not paused, so your next message runs normally.')
+    for text in (stored, LOST_CHAT_TURN_NOTICE):
+        assert untyped_failed_turn_display_kind('assistant', text) == FAILED_TURN_DISPLAY_KIND
+    assert untyped_failed_turn_display_kind('assistant', f'It said: {stored}') is None
 
 
 @pytest.mark.asyncio

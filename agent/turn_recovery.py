@@ -30,7 +30,7 @@ from agent.message_sanitization import (
     _looks_like_corrupt_image_rejection, _looks_like_image_content_rejection, _messages_carry_images,
     _sanitize_messages_non_ascii,
     _sanitize_messages_surrogates, _sanitize_structure_non_ascii, _sanitize_structure_surrogates,
-    _strip_images_from_messages, _strip_non_ascii, record_reasoning_field_rejection,
+    _strip_non_ascii, record_reasoning_field_rejection, strip_request_images,
 )
 from agent.thinking_timeout_guidance import build_thinking_timeout_guidance, is_thinking_timeout
 from agent.vision_message_prep import _provider_model_key
@@ -235,7 +235,7 @@ def _strip_request_images_and_retry(agent: Any, api_messages: Any) -> bool:
 
     Shared by the corrupt-image recoveries: a bad payload says nothing about the model, so it
     is stripped for this attempt only and the model is never recorded as image-rejecting."""
-    if isinstance(api_messages, list) and _strip_images_from_messages(api_messages):
+    if strip_request_images(agent, api_messages):
         _vlines(agent, "⚠️  Provider rejected a corrupted image — stripped images from the retry payload and retrying...")
         return True
     return False

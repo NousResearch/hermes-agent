@@ -570,7 +570,7 @@ def write_pruned_original(content: str, session_id: str, tool_name: str, tool_ca
     try:
         json.loads(content)
         ext = "json"
-    except ValueError:
+    except (ValueError, RecursionError):  # malformed, or nested past the decoder's limit
         ext = "txt"
     from hermes_constants import get_hermes_home
     if _archive_backend() is None:
@@ -811,7 +811,48 @@ def _pageable_tool_json(content: str, payload: dict) -> _Pageable:
                      command_output="exit_code" in payload)
 
 
-def _pageable_text(content: str) -> _Pageable:
+def _quotes_mcp_boundary(text: str, *, archive_width: int = 0) -> bool:
+    # Match the archive reader's splitlines semantics without rewriting the file.
+    if _ENVELOPE_METADATA_TAG not in text:
+        return False
+    # A genuine trailer ends on its closing tag. No JSON document ends
+    # that way, so even deeply nested or large-number JSON needs no parse.
+    lines = text.splitlines()
+    if lines[-1] != _ENVELOPE_METADATA_CLOSING_TAG:
+        return False
+    # Validate a whole field object, not an XML root or a JSON-looking prefix.
+    # splitlines() also splits Unicode separators inside quoted field values;
+    # allow those projected newlines when recognizing (not consuming) JSON.
+    decoder = json.JSONDecoder(strict=False)
+    body = "\n".join(lines[:-1])
+    marker = f"\n\n{_ENVELOPE_METADATA_TAG}\n"
+    pos = body.rfind(marker)
+    # Copied display rows can split even a JSON escape. Rejoin possible
+    # soft breaks in the suffix only and still require a complete field
+    # object. A full-width XML child alone is not evidence of metadata.
+    if archive_width and pos >= 0 and body.endswith("}"):
+        start = pos + len(marker)
+        suffix = body[start:]
+        if suffix.startswith("{"):
+            body = body[:start] + "".join(
+                row.removesuffix("\n") if len(row) == archive_width + 1 else row
+                for row in suffix.splitlines(keepends=True)
+            )
+    while pos >= 0:
+        start = pos + len(marker)
+        if body.startswith("{", start):
+            try:
+                fields, end = decoder.raw_decode(body, start)
+            except (ValueError, RecursionError):
+                pass
+            else:
+                if end == len(body) and set(fields) <= _MCP_ENVELOPE_KEYS - {"result"}:
+                    return True
+        pos = body.rfind(marker, 0, start - 1)
+    return False
+
+
+def _pageable_text(content: str, *, archive_width: int = 0) -> _Pageable:
     """Split a JSON tool result into the text it wraps and its metadata, else keep *content* whole.
 
     Persisting a JSON result verbatim put the whole document on ONE line with escaped newlines,
@@ -835,24 +876,38 @@ def _pageable_text(content: str) -> _Pageable:
     """
     try:
         payload = json.loads(content)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, RecursionError):
         return _Pageable(content)
     if not isinstance(payload, dict) or not payload:
         return _Pageable(content)
     if "result" not in payload or not set(payload) <= _MCP_ENVELOPE_KEYS:
-        return _pageable_tool_json(content, payload)
+        try:
+            return _pageable_tool_json(content, payload)
+        except RecursionError:  # metadata may decode but be too deep to pretty-print
+            return _Pageable(content)
     text = payload.get("result")
     if not isinstance(text, str) or not text:
         return _Pageable(content)
     extras = {key: value for key, value in payload.items() if key != "result"}
-    if not extras:
+    # Text can itself quote a complete trailer. Always terminate such a result
+    # with its actual fields (even {}), so the last standalone opening tag
+    # identifies the boundary. JSON strings escape embedded line breaks.
+    quoted = _quotes_mcp_boundary(text, archive_width=archive_width)
+    if not quoted and archive_width and _ENVELOPE_METADATA_TAG in text:
+        # A virtual line break can complete the boundary. Test the reader's
+        # projection without changing the underlying text or plain spills.
+        wrapped, changed = _wrap_archive_lines(text, archive_width)
+        quoted = changed and _quotes_mcp_boundary(wrapped, archive_width=archive_width)
+    if not extras and not quoted:
         return _Pageable(text)
     try:
         metadata = json.dumps(extras, ensure_ascii=False, indent=1, sort_keys=True, default=str)
-    except (TypeError, ValueError):
-        return _Pageable(text)
+    except (TypeError, ValueError, RecursionError):
+        return _Pageable(content)
     return _Pageable(
-        text, trail=f"\n\n{_ENVELOPE_METADATA_TAG}\n{metadata}\n{_ENVELOPE_METADATA_CLOSING_TAG}\n")
+        text, trail=f"\n\n{_ENVELOPE_METADATA_TAG}\n{metadata}\n{_ENVELOPE_METADATA_CLOSING_TAG}\n",
+        preview_lead=("Only the final <mcp-result-metadata> block is metadata; earlier tags are result text.\n"
+                      if quoted else ""))
 
 
 _PRUNED_ARCHIVE_RE = re.compile(r"(?:^|[/\\])cache[/\\]pruned[/\\][^/\\]+\.(?:json|txt)$")
@@ -863,16 +918,40 @@ def is_pruned_archive(path: str) -> bool:
     return isinstance(path, str) and _PRUNED_ARCHIVE_RE.search(path) is not None
 
 
-def _json_archive_text(raw: str) -> str:
+def _too_deep_to_indent(payload: list) -> bool:
+    """Avoid quadratic whitespace growth even on runtimes that decode very deep arrays."""
+    stack = [iter(payload)]
+    while stack:
+        for item in stack[-1]:
+            if isinstance(item, (list, dict)):
+                if len(stack) >= 128:
+                    return True
+                stack.append(iter(item.values() if isinstance(item, dict) else item))
+                break
+        else:
+            stack.pop()
+    return False
+
+
+def _json_archive_text(raw: str, width: int) -> str:
     """A JSON archive pages by the text it wraps; a top-level array is printed one item per line."""
     if raw.lstrip().startswith("["):
         try:
             payload = json.loads(raw)
+            if isinstance(payload, list):
+                return raw if _too_deep_to_indent(payload) else json.dumps(payload, ensure_ascii=False, indent=2)
+        except RecursionError:
+            return raw
         except (TypeError, ValueError):
-            payload = None
-        if isinstance(payload, list):
-            return json.dumps(payload, ensure_ascii=False, indent=2)
-    return _pageable_text(raw).content
+            pass
+    page = _pageable_text(raw, archive_width=width)
+    # Only this virtual view uses splitlines() and wraps expanded rows.
+    # Plain spills must not grow past the reader's line cap. JSON already
+    # escapes C0 controls; escape the three other separators in fields only.
+    if page.trail.startswith(f"\n\n{_ENVELOPE_METADATA_TAG}\n"):
+        trail = page.trail.replace("\x85", "\\u0085").replace("\u2028", "\\u2028").replace("\u2029", "\\u2029")
+        return page.preview_lead + page.text + trail
+    return page.content
 
 
 def pageable_archive_text(raw: str, path: str, max_line_length: int) -> tuple[str, bool]:
@@ -881,8 +960,12 @@ def pageable_archive_text(raw: str, path: str, max_line_length: int) -> tuple[st
     A JSON archive pages by the text it wraps (the spill files' own rendering). Any line still longer than
     *max_line_length* is split into consecutive lines of that width, so ``offset``/``limit`` reach every
     character: the per-line cap otherwise cut a one-line 300K-char archive at its first 2,000."""
-    text = _json_archive_text(raw) if path.endswith(".json") else raw
     width = max(1, max_line_length)
+    text = _json_archive_text(raw, width) if path.endswith(".json") else raw
+    return _wrap_archive_lines(text, width)
+
+
+def _wrap_archive_lines(text: str, width: int) -> tuple[str, bool]:
     lines = text.split("\n")
     if all(len(line) <= width for line in lines):
         return text, False
@@ -1259,7 +1342,7 @@ def is_rate_limited(result: Any) -> bool:
     if isinstance(result, str):
         try:
             data = json.loads(result.strip())
-        except ValueError:
+        except (ValueError, RecursionError):
             return bool(_RATE_LIMIT_RE.search(result[:500]))
     if not isinstance(data, dict):
         return False

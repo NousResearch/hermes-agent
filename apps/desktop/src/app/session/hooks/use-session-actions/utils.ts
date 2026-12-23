@@ -1,7 +1,7 @@
 import { resolveSessionRpcOwner } from '@/app/contrib/wiring-routing'
 import { textWithoutReferenceLines } from '@/components/assistant-ui/reference-kinds'
 import { getSession } from '@/hermes'
-import { concatPartsByToolCall, keepWaitingToolCallsRunning, spliceOlderPreservedRows } from '@/lib/chat-messages'
+import { concatPartsByToolCall, keepWaitingToolCallsRunning } from '@/lib/chat-messages'
 import {
   assistantTextPart,
   type ChatMessage,
@@ -87,11 +87,14 @@ import {
   liveOptimisticUserRun,
   optimisticUserPersistedOnPage,
   refusedPromptCounterparts,
+  unstoredLiveRows,
   withoutStoredOptimisticPrompts
 } from './optimistic-user-dedup'
 import {
   acknowledgedTranscriptBoundary,
   conflictingTranscriptIdentity,
+  placePreservedTurnRows,
+  receiptRetiresReply,
   transcriptRowIds
 } from './pending-turn-identity'
 import { withoutStoredPluginCards } from './plugin-card-overlay'
@@ -734,17 +737,7 @@ export function preserveLocalPendingTurnMessages(
       continue
     }
 
-    // A turn that compressed mid-flight earns only a partial receipt, which
-    // cannot vouch for the whole bubble. Once the store has moved past every
-    // row it names and holds none of them, a later compaction rewrote the turn.
-    const receiptRowIds = message.persistedTurn?.row_ids ?? []
-
-    if (
-      isPendingAssistant &&
-      message.pending !== true &&
-      receiptRowIds.length > 0 &&
-      receiptRowIds.every(rowId => rowId <= lastStoredRowId && !storedRowIds.has(rowId))
-    ) {
+    if (receiptRetiresReply(message, storedRowIds, lastStoredRowId)) {
       continue
     }
 
@@ -859,11 +852,11 @@ export function preserveLocalPendingTurnMessages(
   const withReplacements =
     replacements.size > 0 ? nextMessages.map(message => replacements.get(message.id) ?? message) : nextMessages
 
-  // #120978: a kept run whose rowIds predate the whole hydrated page belongs
-  // earlier — splice it in front of the first newer row instead of appending it
-  // below the newest turn (non-qualifying runs keep the trailing behavior).
   return withoutStoredOptimisticPrompts(
-    keepWaitingToolCallsRunning(spliceOlderPreservedRows(withReplacements, preserved), previousMessages)
+    keepWaitingToolCallsRunning(
+      placePreservedTurnRows(withReplacements, previousMessages, preserved),
+      previousMessages
+    )
   )
 }
 
@@ -957,10 +950,9 @@ export function appendLiveSessionProjection(messages: ChatMessage[], projection:
   })
 
   if (inflightUser && !inflightUserAlreadyPersisted) {
-    // Project the prompt through the same conversion history uses, so the live
-    // bubble matches its persisted twin: attachment refs lift into the chip row,
-    // and a synthetic starting prompt (process_complete, hidden, …) takes the
-    // display typing its row will get (#112144) — `hidden` yields nothing.
+    // Project the prompt through the same conversion history uses, so the live bubble matches its
+    // persisted twin: attachment refs lift into the chip row, and a synthetic starting prompt
+    // (process_complete, hidden, …) takes its row's display typing (#112144); `hidden` yields nothing.
     const displayKind = projection.inflight?.display_kind
 
     const typed = toChatMessages([
@@ -974,7 +966,7 @@ export function appendLiveSessionProjection(messages: ChatMessage[], projection:
       }
     ])
 
-    projected.push(...typed.map(message => ({ ...message, id: `user-inflight-${sessionId}` })))
+    projected.push(...unstoredLiveRows(messages, typed, projection.turn_started_at, `user-inflight-${sessionId}`))
   }
 
   // Keep a pending assistant boundary even before the first delta when a

@@ -513,12 +513,15 @@ class AuthorityConnection:
             _log_refusal(getattr(self.actor, 'profile_id', None), method, exc)
             return {'jsonrpc': '2.0', 'id': rid, 'error': {
                 'code': 4001, 'message': exc.reason, 'data': _refusal_data(exc)}}
-        from gateway.session_presence import touch
+        from gateway.session_presence import INPUT_METHODS, touch
         try:
             touch(self, method, params)  # the user's own input, even when the request is then refused
         except Exception:  # health: allow BLE001 -- observing input never fails the request
             logger.debug('presence touch failed for %s', method, exc_info=True)
         ref = SessionRef(self.actor.profile_id, params.get('session_id', ''))
+        if method in INPUT_METHODS:
+            from gateway.session_viewer_close import unpark_viewers
+            unpark_viewers(self.authority, ref.session_id, self.actor)
         from tui_gateway.contracts.registry import (
             CANONICAL_METHODS, METHODS, canonical_param_problems, check_params_accepted, check_result,
             unknown_method_message,

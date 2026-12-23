@@ -2,11 +2,12 @@
 
 A turn may start while another attempt still holds the session's compression lock only when the
 attempt cannot lose that turn's rows. An in-place attempt with a captured lease watermark is the one
-such case: its commit archives up to the watermark and keeps every later row live. A rotating attempt
-reads its tail ceiling before the parent flush, so a row appended after that read never reaches
-the child. An attempt whose watermark capture failed archives everything. A holder from another
-process cannot be identified at all. Each attempt attests here itself, after it captures the watermark
-for its own fixed mode, and withdraws when it releases the lock. Configuration is never read.
+such case: its commit archives up to the watermark and keeps every later row live. A rotating
+attempt falls back to a pre-flush tail ceiling only for older owners, so it is not attested for
+zero-wait credit. An attempt whose watermark capture failed
+archives everything. A holder from another process cannot be identified at all. Each attempt attests
+here itself, after it captures the watermark for its own fixed mode, and withdraws when it releases
+the lock. Configuration is never read.
 
 An attestation also lapses at the attempt's initial lease expiry, read before the lock claim, so it
 never outlives the row's first ``expires_at``: past that instant a successor may reclaim the row by

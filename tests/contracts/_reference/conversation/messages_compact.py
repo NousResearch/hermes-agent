@@ -69,7 +69,8 @@ def _matching_active_ids(active: Sequence[_StoredRow], held: HeldMessage, floor:
         return []
     stored = policy.loaded_view(held.role, held.content)
     return [row.id for row in active if row.message.role == held.role and row.message.content == stored
-            and (floor is None or row.id <= floor)]
+            and (floor is None or row.id <= floor)
+            and (held.persisted or not held.message_uid or row.message.message_uid in (None, held.message_uid))]
 
 
 def _retired_matches(active: Sequence[_StoredRow], retired: HeldMessage, floor: Optional[int]) -> list[int]:
@@ -141,6 +142,12 @@ def _proved_ids(active: Sequence[_StoredRow], coverage: Optional[HeldCoverage], 
         run = _merged_run(active, held, floor)
         if held.merged_durable_rows and not run:
             return None
+        named = [] if run or not held.message_uid else [
+            row for row in active if row.message.message_uid == held.message_uid and (floor is None or row.id <= floor)]
+        if named:  # the uid names the message; a row edited after the load stays live
+            proved.extend(row.id for row in named if held.db_row_snapshot in (None, _row_snapshot(row.message))
+                          or _stored_identity(row) == _held_identity(held))
+            continue
         matches = [] if run else _matching_active_ids(active, held, floor)
         if len(matches) > 1 or (held.persisted and len(matches) != 1 and not run):
             return None
@@ -329,6 +336,8 @@ def _superseded(active: Sequence[_StoredRow], replacement: Sequence[NewMessage],
     claimed, weak = _carried_tail(active, tail, replacement)
     below = replacement_tail - _carried_tail_slots(claimed, len(replacement), replacement_tail)
     if proved is not None:
+        edited = {row.message.message_uid for row in tail if row.id not in claimed} - {None}
+        below -= sum(message.message_uid in edited for message in replacement[len(replacement) - replacement_tail:])
         tail_ids = set(_tail_originals(covered_ids, below, proved[1])) if below > 0 else set()
         originals = [row for row in active if row.id in tail_ids]
     else:

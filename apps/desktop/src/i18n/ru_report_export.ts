@@ -15,7 +15,8 @@ export const ruReportExport: TranslationOverride<Translations['preview']['report
     python_docx_missing: 'python-docx не установлен',
     needs_word: 'Нужен экспорт в Word, а он недоступен',
     libreoffice_missing: 'LibreOffice не установлен',
-    remote_workspace: 'Этот файл находится в рабочей области SSH; экспорт выполняется на компьютере, где работает Hermes',
+    remote_workspace:
+      'Этот файл находится в рабочей области SSH; экспорт выполняется на компьютере, где работает Hermes',
     not_written: 'Этот формат не был записан при экспорте'
   },
   unsupported: 'Этот бэкенд не умеет экспортировать отчёты. Обновите Hermes, чтобы включить экспорт.',

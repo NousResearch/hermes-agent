@@ -8,8 +8,10 @@ import { isBrowserWindow, isHudWindow } from '@/store/windows'
  * the frame's z-40 drop sheets. The HUD (a chat bar and nothing else) and the Browser pop-out have
  * no terminal pane to chase.
  */
-export function TerminalHostSurface({ onAddSelectionToChat }: { onAddSelectionToChat: (text: string, label?: string) => void }) {
-  return isHudWindow() || isBrowserWindow() ? null : (
-    <PersistentTerminal onAddSelectionToChat={onAddSelectionToChat} />
-  )
+export function TerminalHostSurface({
+  onAddSelectionToChat
+}: {
+  onAddSelectionToChat: (text: string, label?: string) => void
+}) {
+  return isHudWindow() || isBrowserWindow() ? null : <PersistentTerminal onAddSelectionToChat={onAddSelectionToChat} />
 }

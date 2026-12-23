@@ -559,7 +559,12 @@ describe('schedule approval card', () => {
   it('draws a new job as "Schedule this job?" with its description, Deny / Allow; the same target without a kind stays a command card', () => {
     const description =
       'Schedule "Water reminder" (every 2h, first run Fri 10:00 PST, forever): Remind me to drink a glass of water'
-    const job = { command: '<cronjob_manage> (schedule a new job)', description, requestId: 'apr-job', sessionId: 'sess-1' }
+    const job = {
+      command: '<cronjob_manage> (schedule a new job)',
+      description,
+      requestId: 'apr-job',
+      sessionId: 'sess-1'
+    }
 
     $activeSessionId.set('sess-1')
     setApprovalRequest({ ...job, kind: 'schedule' })

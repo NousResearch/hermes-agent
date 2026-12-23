@@ -152,16 +152,29 @@ test('an archived chat is resumed again before its next request', async () => {
   const { server, frames, sent, state } = await fakeOwner('image.attach_bytes', staged, 'local-owner')
   const client = new HermesGateway()
   const updated: unknown[] = []
-  client.onEvent(event => { if ((event.type as string) === 'session.updated') { updated.push(event.payload) } })
+  client.onEvent(event => {
+    if ((event.type as string) === 'session.updated') {
+      updated.push(event.payload)
+    }
+  })
 
-  const send = (session_id: string) =>
-    client.request('image.attach_bytes', { session_id, profile: 'alpha', ...image })
+  const send = (session_id: string) => client.request('image.attach_bytes', { session_id, profile: 'alpha', ...image })
 
   const update = async (archived: boolean) => {
     const seen = updated.length
-    state.socket!.send(JSON.stringify({ jsonrpc: '2.0', method: 'event', params: {
-      type: 'session.updated', session_id: 'local-owner', replay_epoch: '1', seq: seen + 1,
-      payload: { session_id: 'local-owner', operation: 'sidebar', archived } } }))
+    state.socket!.send(
+      JSON.stringify({
+        jsonrpc: '2.0',
+        method: 'event',
+        params: {
+          type: 'session.updated',
+          session_id: 'local-owner',
+          replay_epoch: '1',
+          seq: seen + 1,
+          payload: { session_id: 'local-owner', operation: 'sidebar', archived }
+        }
+      })
+    )
     await expect.poll(() => updated.length).toBe(seen + 1)
     frames.length = 0
   }

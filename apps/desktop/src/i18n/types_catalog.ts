@@ -112,7 +112,18 @@ export interface CatalogTranslations {
     scanVerdict: string
     verdicts: Record<'safe' | 'caution' | 'dangerous' | 'unknown', string>
     preview: string
-    status: Record<'not_installed' | 'installed' | 'removed' | 'unmanaged_local' | 'pending' | 'unavailable' | 'unknown' | 'completed' | 'failed', string>
+    status: Record<
+      | 'not_installed'
+      | 'installed'
+      | 'removed'
+      | 'unmanaged_local'
+      | 'pending'
+      | 'unavailable'
+      | 'unknown'
+      | 'completed'
+      | 'failed',
+      string
+    >
   }
   toolsets: {
     mostUsed: string

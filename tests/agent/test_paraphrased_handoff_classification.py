@@ -3,7 +3,7 @@ classify as a summary row instead of being published as an ordinary assistant re
 
 import pytest
 
-from acp_adapter.server import _history_summary_meta
+from acp_adapter.history import _history_summary_meta
 from agent.compaction_display import project_compaction_message_for_display
 from agent.context_compressor import (
     _HANDOFF_MARKER_PREFIX,
@@ -81,8 +81,8 @@ def test_live_handoff_echo_is_never_returned_as_the_answer():
     from tests.agent.test_run_agent import _mock_response
 
     with (
-        patch("model_tools.get_tool_definitions", return_value=[]),
-        patch("model_tools.check_toolset_requirements", return_value={}),
+        patch("tools.schemas.get_tool_definitions", return_value=[]),
+        patch("tools.schemas.check_toolset_requirements", return_value={}),
         patch("agent.process_bootstrap.OpenAI"),
     ):
         agent = AIAgent(api_key="test-key-1234567890", base_url="https://openrouter.ai/api/v1",
@@ -143,8 +143,8 @@ def test_a_retried_stream_attempt_never_releases_the_dead_attempts_held_text():
     from run_agent import AIAgent
 
     with (
-        patch("model_tools.get_tool_definitions", return_value=[]),
-        patch("model_tools.check_toolset_requirements", return_value={}),
+        patch("tools.schemas.get_tool_definitions", return_value=[]),
+        patch("tools.schemas.check_toolset_requirements", return_value={}),
         patch("agent.process_bootstrap.OpenAI"),
     ):
         agent = AIAgent(api_key="test-key-1234567890", base_url="https://openrouter.ai/api/v1",

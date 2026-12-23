@@ -19,12 +19,14 @@ IDENTITY = "matches processes started before the move by their old command line"
 FROZEN = "frozen code for historical updaters"
 TORN_UPDATE = "torn-update fallback that reads the directory a killed update moved aside"
 OLD_NAMES = "a test of how old top-level names resolve, so it names them on purpose"
+LEGACY_CHECKOUT = "run with a checkout from before the move on PYTHONPATH, so it imports that checkout's names"
 KEPT_NAMES = (SHIPPED, PERSISTED, IDENTITY)
 """Reasons whose sites keep module names that tests may mirror: those names are flagged in test argv, not rewritten."""
 
 EXCLUDED: tuple[tuple[str, str, str], ...] = (
     ("hermes_cli/_old_updater.py", "", FROZEN),
     ("tests/compat/old_updater_dependencies.py", "", FROZEN),
+    ("tests/gateway/fixtures/legacy_bot_mailbox.py", "", LEGACY_CHECKOUT),
     ("hermes_cli/_launchers.py", "def runtime_command(", PERSISTED),
     ("hermes_cli/_launchers.py", '_CLOSURE_REPAIR = """\\', PERSISTED),
     ("hermes_cli/_launchers.py", "return (\n        # The repair's own stdlib", PERSISTED),

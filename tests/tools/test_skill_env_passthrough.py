@@ -7,8 +7,8 @@ from unittest.mock import patch
 
 import pytest
 
-import tools.env_passthrough as _ep_mod
-from tools.env_passthrough import clear_env_passthrough, is_env_passthrough
+import terminal_backends.env_passthrough as _ep_mod
+from terminal_backends.env_passthrough import clear_env_passthrough, is_env_passthrough
 
 # Real optional AgentMail skill — its CLI-first workflow runs `agentmail` through
 # the sandboxed terminal, which strips secrets unless the skill declares them.
@@ -84,7 +84,7 @@ class TestSkillViewRegistersPassthrough:
             result = json.loads(skill_view(name="simple-skill"))
 
         assert result["success"] is True
-        from tools.env_passthrough import get_all_passthrough
+        from terminal_backends.env_passthrough import get_all_passthrough
         assert len(get_all_passthrough()) == 0
 
 

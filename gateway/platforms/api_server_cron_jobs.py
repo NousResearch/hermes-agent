@@ -58,5 +58,8 @@ async def handle_update_job(adapter, request: web.Request) -> web.Response:
     if invalid is not None:
         return invalid
     # The store's ValueError is a rejected value (zone, schedule, repeat): 400 like POST.
-    return job_response(adapter, lambda jid: facade._cron_update(jid, sanitized), job_id, notify=True,
+    cron_update = facade._cron_update
+    if cron_update is None:
+        return web.json_response({"error": "Cron module not available"}, status=501)
+    return job_response(adapter, lambda jid: cron_update(jid, sanitized), job_id, notify=True,
                         invalid_input=ValueError)

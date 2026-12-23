@@ -32,13 +32,10 @@ from tests.fixtures.storage_seed import seed_messages, seed_session
 
 @pytest.fixture(autouse=True)
 def _no_compression_sleep(monkeypatch):
-    """Short-circuit the 2s time.sleep between compression retries.
-
-    Production code has ``time.sleep(2)`` in multiple places after a 413/context
-    compression, for rate-limit smoothing. Tests assert behavior, not timing.
-    """
+    """Zero every sleep and the compression-retry pause; tests assert behavior, not timing."""
     import time as _time
     monkeypatch.setattr(_time, "sleep", lambda *_a, **_k: None)
+    monkeypatch.setattr("agent.turn_interrupt_exit.COMPRESSION_RETRY_PAUSE_S", 0)
     from agent import retry_utils as _retry_utils
     monkeypatch.setattr(_retry_utils, "jittered_backoff", lambda *a, **k: 0.0)
 
@@ -84,8 +81,8 @@ def _make_413_error(*, use_status_code=True, message="Request entity too large")
 
 def _new_test_agent():
     with (
-        patch("model_tools.get_tool_definitions", return_value=_make_tool_defs("web_search")),
-        patch("model_tools.check_toolset_requirements", return_value={}),
+        patch("tools.schemas.get_tool_definitions", return_value=_make_tool_defs("web_search")),
+        patch("tools.schemas.check_toolset_requirements", return_value={}),
         patch("agent.process_bootstrap.OpenAI"),
     ):
         a = AIAgent(
@@ -1433,7 +1430,7 @@ class TestToolResultPreflightCompression:
         large_result = "x" * 100_000
 
         with (
-            patch("model_tools.handle_function_call", return_value=large_result),
+            patch("tools.calls.handle_function_call", return_value=large_result),
             patch.object(agent, "_compress_context") as mock_compress,
             patch.object(agent, "_persist_session"),
             patch.object(agent, "_save_trajectory"),
@@ -1483,7 +1480,7 @@ class TestToolResultPreflightCompression:
                 "agent.model_metadata.estimate_messages_tokens_rough",
                 side_effect=lambda *_a, **_k: next(assembled_estimates),
             ),
-            patch("model_tools.handle_function_call", return_value="x" * 100_000),
+            patch("tools.calls.handle_function_call", return_value="x" * 100_000),
             patch.object(
                 agent,
                 "_compress_context",

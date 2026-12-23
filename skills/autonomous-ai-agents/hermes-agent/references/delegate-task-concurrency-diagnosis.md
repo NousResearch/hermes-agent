@@ -11,8 +11,7 @@ choice.
 
 All resolved through `agent.subagents.spawn._get_max_concurrent_children()`,
 which reads `delegation.max_concurrent_children` from `config.yaml`
-(default 10; the `DELEGATION_MAX_CONCURRENT_CHILDREN` env var is read only
-when no config value is loaded). Floor of 1.
+(default 10). Floor of 1.
 **No hard ceiling.**
 
 1. **Per-call hard reject** — `agent/subagents/spawn.py` (~line 1953).

@@ -1,0 +1,13 @@
+{
+  "title": "Popular",
+  "pages": [
+    "../telegram",
+    "../discord",
+    "../slack",
+    "../whatsapp",
+    "../whatsapp-cloud",
+    "../signal",
+    "../email",
+    "../sms"
+  ]
+}

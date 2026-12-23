@@ -1,0 +1,288 @@
+name: Assemble Windows universal desktop bundle
+
+on:
+  workflow_call:
+    inputs:
+      tag:
+        description: 'Release, canary, or commit claim tag.'
+        required: true
+        type: string
+      claim-tag:
+        description: 'Admitted claim tag (candidate phase).'
+        required: true
+        type: string
+      claim-object:
+        description: 'Annotated tag object SHA of the admitted claim (candidate phase).'
+        required: true
+        type: string
+      bundle_env:
+        description: 'JSON object of baked bundle environment defaults (commit claims).'
+        required: false
+        default: '{}'
+        type: string
+      release-phase:
+        description: 'Must be candidate; this workflow only assembles admitted candidate claims.'
+        required: false
+        default: 'candidate'
+        type: string
+      skip-signed:
+        description: 'Skip assembling and signing the universal MSIX bundle.'
+        required: false
+        default: false
+        type: boolean
+      skip-store:
+        description: 'Skip assembling the unsigned Microsoft Store MSIX bundle.'
+        required: false
+        default: false
+        type: boolean
+    outputs:
+      win32-bundle-receipt-url:
+        description: 'R2 URL of the staged win32-bundle candidate receipt.'
+        value: ${{ jobs.assemble-win32-bundle.outputs.receipt-url }}
+      win32-bundle-receipt-sha256:
+        description: 'SHA256 digest of the staged win32-bundle candidate receipt.'
+        value: ${{ jobs.assemble-win32-bundle.outputs.receipt-sha256 }}
+
+permissions:
+  contents: write
+  actions: read
+  packages: write
+  id-token: write
+
+env:
+  RELEASE_CLAIM_TAG: ${{ inputs.claim-tag }}
+  RELEASE_CLAIM_OBJECT: ${{ inputs.claim-object }}
+
+jobs:
+  validate:
+    name: Verify Windows bundle claim
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    environment: release-signing
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      sha: ${{ steps.admission.outputs.sha }}
+      archive-tag: ${{ steps.admission.outputs.archive-tag }}
+      payload-version: ${{ steps.admission.outputs.payload-version }}
+      core-version: ${{ steps.admission.outputs.core-version }}
+      legacy-commit-build: ${{ steps.admission.outputs.legacy-commit-build || 'false' }}
+      public-root: ${{ steps.admission.outputs.public-root }}
+    steps:
+      - uses: useblacksmith/checkout@25227e61ff9dafe400e22fa487b673eac4e4409a  # v1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          filter: blob:none
+          fetch-tags: true
+          persist-credentials: false
+
+      - name: Revalidate candidate claim custody
+        id: admission
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_PHASE: ${{ inputs.release-phase }}
+          RELEASE_TAG: ${{ inputs.tag }}
+          RELEASE_CLAIM_TAG: ${{ inputs.claim-tag }}
+          RELEASE_CLAIM_OBJECT: ${{ inputs.claim-object }}
+          BUNDLE_ENV_JSON: ${{ inputs.bundle_env }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          CLOUDFLARE_R2_PUBLIC_URL: ${{ vars.CLOUDFLARE_R2_PUBLIC_URL }}
+        run: |
+          set -euo pipefail
+          if [ "$RELEASE_PHASE" != "candidate" ]; then
+            echo "::error::desktop-release-win32-bundle.yml only accepts release-phase=candidate"
+            exit 1
+          fi
+          python3 -m scripts.releases.stable verify
+          public_root="${CLOUDFLARE_R2_PUBLIC_URL%/}"
+          {
+            echo "archive-tag=$RELEASE_CLAIM_TAG"
+            echo "public-root=$public_root"
+          } >> "$GITHUB_OUTPUT"
+
+  assemble-win32-bundle:
+    name: Assemble and stage the Windows universal bundle
+    needs: [validate]
+    if: >-
+      !cancelled() && needs.validate.result == 'success' && needs.validate.outputs.sha != ''
+    runs-on: blacksmith-32vcpu-windows-2025
+    environment: release-signing
+    cache-mode: read
+    timeout-minutes: 45
+    outputs:
+      receipt-url: ${{ steps.receipt.outputs.receipt-url }}
+      receipt-sha256: ${{ steps.receipt.outputs.receipt-sha256 }}
+    env:
+      HERMES_PAYLOAD_TAG: ${{ inputs.tag }}
+      # Archive ref for the universal-bundle handoff: attempt ref for stable.
+      HERMES_ARCHIVE_TAG: ${{ needs.validate.outputs.archive-tag }}
+      # The commit identity for a commit claim in the candidate phase
+      # (commit.<stamp>-vX.Y.Z keeps the Commit<sha7> identity; its tag still versions the packages).
+      HERMES_BUILD_COMMIT: ${{ startsWith(inputs.tag, 'commit.') && needs.validate.outputs.sha || '' }}
+      HERMES_PAYLOAD_VERSION: ${{ needs.validate.outputs.payload-version }}
+      HERMES_CORE_VERSION: ${{ needs.validate.outputs.core-version }}
+      LEGACY_COMMIT_BUILD: ${{ needs.validate.outputs.legacy-commit-build }}
+      # The paths build-win32-x64 saves its bundle-assembly caches from.
+      ELECTRON_BUILDER_CACHE: ${{ github.workspace }}/.cache/desktop-inputs/packager/builder
+      CLOUDFLARE_R2_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_R2_ACCOUNT_ID }}
+      CLOUDFLARE_R2_ACCESS_KEY_ID: ${{ secrets.CLOUDFLARE_R2_ACCESS_KEY_ID }}
+      CLOUDFLARE_R2_SECRET_ACCESS_KEY: ${{ secrets.CLOUDFLARE_R2_SECRET_ACCESS_KEY }}
+      CLOUDFLARE_R2_BUCKET: ${{ vars.CLOUDFLARE_R2_BUCKET }}
+      CLOUDFLARE_R2_PUBLIC_URL: ${{ needs.validate.outputs.public-root }}
+      AZURE_SIGN_ENDPOINT: ${{ vars.AZURE_SIGN_ENDPOINT }}
+      AZURE_SIGN_ACCOUNT: ${{ vars.AZURE_SIGN_ACCOUNT }}
+      AZURE_SIGN_PROFILE: ${{ vars.AZURE_SIGN_PROFILE }}
+      AZURE_SIGN_PUBLISHER: ${{ vars.AZURE_SIGN_PUBLISHER }}
+    steps:
+      # Full checkout: stage-msixbundle.mjs imports ./msix-shared.mjs and the
+      # job runs it with no checkout at all today — ERR_MODULE_NOT_FOUND.
+      - uses: useblacksmith/checkout@25227e61ff9dafe400e22fa487b673eac4e4409a  # v1
+        with:
+          # Commit-claim assembly/receipt code stays at the trusted controller
+          # so pre-PR commits remain compatible and unreviewed commits never own assembly code.
+          ref: ${{ startsWith(inputs.tag, 'commit.') && github.sha || needs.validate.outputs.sha }}
+          # Stable candidates read git: MSIX version is the claim tag's tagger time,
+          # and the receipt step re-checks claim custody (claim tag object + release-line ancestry).
+          fetch-depth: 0
+          filter: blob:none
+          fetch-tags: true
+
+      - name: Set up the locked build toolchain
+        uses: ./.github/actions/setup-pm
+        with:
+          toolchain: all
+          archive-inputs: true
+          cache-python: false
+          save-tools-cache: false
+          # pnpm's store comes from build-win32-x64 below; nothing ever saves
+          # setup-pm's per-job node key for this read-only job.
+          cache-node: false
+
+      - name: Restore the bundle-assembly caches
+        # Exact key only (no prefix restore-keys): a stale or mismatched lockfile entry must
+        # never enter `pnpm install` before signing.
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ github.workspace }}/.cache/desktop-inputs/packager/builder
+            ${{ github.workspace }}/.cache/desktop-inputs/pnpm/store
+          key: win32-assembly-v1-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml', 'pnpm-workspace.yaml') }}
+
+      - name: Install the locked Windows bundle tooling
+        uses: ./.github/actions/retry
+        env:
+          # The store restored above. A step env, because setup-pm's
+          # GITHUB_ENV export would override a job-level one.
+          pnpm_config_store_dir: ${{ github.workspace }}/.cache/desktop-inputs/pnpm/store
+        with:
+          # No Electron/native postinstalls: only the builder's SDK downloader.
+          command: pnpm install --frozen-lockfile --filter "{./apps/desktop}..." --ignore-scripts
+
+      # 1.1-2.5 min since the ranged parallel fetch (6ff9f2707a); a slow runner crawling through
+      # the 8.9 GB used to hold the job to its 45-minute timeout before anyone could rerun it.
+      - name: Retrieve Windows packages from R2
+        timeout-minutes: 15
+        shell: bash
+        env:
+          RELEASE_COMMIT: ${{ needs.validate.outputs.sha }}
+        run: |
+          python -m scripts.releases.handoff fetch --tag "${HERMES_ARCHIVE_TAG:-$HERMES_PAYLOAD_TAG}" --commit "$RELEASE_COMMIT" \
+            --name win32-x64 --name win32-arm64 --root apps/desktop/release --include '*.msix'
+
+      - name: Azure login (OIDC)
+        if: inputs.skip-signed != true
+        uses: azure/login@f5d393ae46f8fde4be8b75f32e3fc50e654ad0ca # v3.0.1
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          allow-no-subscriptions: true
+
+      - name: Mint federated token for the signing dlib
+        if: inputs.skip-signed != true
+        shell: bash
+        run: |
+          file="$RUNNER_TEMP/azure-federated-token"
+          mint() {
+            curl -sSf -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+              "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=api://AzureADTokenExchange" \
+              | jq -r .value > "$file.tmp" && mv -f "$file.tmp" "$file"
+          }
+          mint
+          ( while sleep 240; do mint || true; done ) &
+          echo "AZURE_FEDERATED_TOKEN_FILE=$file" >> "$GITHUB_ENV"
+
+      - name: Assemble the signed MSIX bundle without publishing
+        shell: bash
+        env:
+          RELEASE_PHASE: ${{ inputs.release-phase }}
+          SKIP_SIGNED: ${{ inputs.skip-signed }}
+          SKIP_STORE: ${{ inputs.skip-store }}
+          AZURE_TOKEN_CREDENTIALS: prod
+          AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
+          AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+        run: |
+          # All modes stop at signed bytes. The separate handoff stages them
+          # for smoke; publication must not assemble or sign a second time.
+          if [ "${LEGACY_COMMIT_BUILD:-false}" = true ]; then
+            unset HERMES_PAYLOAD_TAG
+            node scripts/stage-msixbundle.mjs --commit "$HERMES_BUILD_COMMIT" --version "$HERMES_CORE_VERSION" --variant bundled --no-upload
+            exit 0
+          fi
+          if [ "$SKIP_SIGNED" != true ]; then
+            node scripts/stage-msixbundle.mjs --tag "$HERMES_PAYLOAD_TAG" --variant bundled --candidate
+          fi
+          if [ "$SKIP_STORE" != true ] && [[ "$HERMES_PAYLOAD_TAG" != commit.* ]]; then
+            node scripts/bundle-store-msixbundle.mjs --tag "$HERMES_PAYLOAD_TAG"
+          fi
+
+      - name: Stage universal bundles to R2
+        shell: bash
+        env:
+          RELEASE_COMMIT: ${{ needs.validate.outputs.sha }}
+        run: |
+          # The candidate manifest downloads metadata only, never these multi-GB bundles, so the
+          # per-arch bundles' uap13:AutoUpdate facts ride the handoff, bound to their digests.
+          # A commit claim feeds no channel, and a claimed payload older than the recorder has
+          # none to run (this checkout is the payload): both stage no verdict.
+          if [ -z "$HERMES_BUILD_COMMIT" ] && [ -f scripts/bundles/msix_autoupdate.py ]; then
+            python -m scripts.bundles.msix_autoupdate record --release-dir apps/desktop/release
+          fi
+          includes=(--include '*.msixbundle')
+          if [ -f apps/desktop/release/windows-autoupdate.json ]; then includes+=(--include windows-autoupdate.json); fi
+          python -m scripts.releases.handoff stage --tag "${HERMES_ARCHIVE_TAG:-$HERMES_PAYLOAD_TAG}" --commit "$RELEASE_COMMIT" \
+            --name windows-universal --root apps/desktop/release "${includes[@]}"
+
+      # The arm64 acceptance leg downloads this bundle next over a ~6-19 MB/s link; a cold CDN
+      # fill on top of that stalls it. Best-effort: a cold cache is only slower.
+      - name: Warm the CDN for the universal bundle
+        if: inputs.skip-signed != true && !startsWith(inputs.tag, 'commit.')
+        continue-on-error: true
+        timeout-minutes: 3
+        shell: bash
+        env:
+          CDN77_API_TOKEN: ${{ secrets.CDN77_API_TOKEN }}
+          CDN77_CDN_ID: ${{ vars.CDN77_CDN_ID }}
+        run: |
+          # A claimed commit older than the prefetch command has nothing to run.
+          grep -q 'def prefetch' scripts/releases/cdn77.py || exit 0
+          shopt -s nullglob
+          bundles=()
+          for file in apps/desktop/release/*.msixbundle; do
+            case "$(basename "$file")" in Store-*) ;; *) bundles+=("$file") ;; esac
+          done
+          [ "${#bundles[@]}" -eq 0 ] || python -m scripts.releases.cdn77 prefetch --tag "${HERMES_ARCHIVE_TAG:-$HERMES_PAYLOAD_TAG}" "${bundles[@]}"
+
+      - name: Stage the stable win32-bundle receipt
+        # Same receipt-before-smoke contract as the darwin arches (decision 11):
+        # the bundle and its per-arch metadata are staged and digest-verified;
+        # acceptance still blocks publication. A Store-only candidate has no signed bundle to receipt.
+        if: inputs.skip-signed != true
+        id: receipt
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.tag }}
+          RELEASE_CLAIM_TAG: ${{ inputs.claim-tag }}
+          RELEASE_CLAIM_OBJECT: ${{ inputs.claim-object }}
+          CLOUDFLARE_R2_PUBLIC_URL: ${{ needs.validate.outputs.public-root }}
+        run: python -m scripts.releases.stable stage-receipt --receipt win32-bundle

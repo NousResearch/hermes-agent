@@ -149,7 +149,7 @@ class CLICommandsSessionToolsMixin:
         """Handle /agents — show background processes and agent status. On the gateway both run there:
         the session's ``process.list`` and its usage's running-subagent count (no per-delegation rows)."""
         from hermes_cli.gateway_tools import process_registry as _registry, process_view
-        from tools.process_registry import format_uptime_short
+        from terminal_backends.process_registry import format_uptime_short
         process_registry, view = _registry(), process_view()
         if view is not None:
             view.refresh(force=True)
@@ -283,7 +283,7 @@ class CLICommandsSessionToolsMixin:
         _cp(_accent(_t("tools.disabling" if subcommand == "disable" else "tools.enabling",
                        names=", ".join(names))))
         self._run_tools_config(tools_action=subcommand, names=names, platform="cli")
-        from hermes_cli.tools_config import _get_platform_tools
+        from tools.toolsets import _get_platform_tools
         from hermes_cli.config import load_config
         self.enabled_toolsets = sorted(_get_platform_tools(load_config(), "cli"))  # plain data for session.create
         self.new_session()

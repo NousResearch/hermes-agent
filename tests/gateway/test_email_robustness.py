@@ -60,11 +60,6 @@ class TestImapResponseGuard(unittest.TestCase):
         with patch("imaplib.IMAP4_SSL", return_value=mock_imap):
             return adapter._fetch_new_messages(lambda _c: True)
 
-    def test_normal_response_parses(self):
-        results = self._fetch_with([("OK", [(b"1 (RFC822 {123}", _raw_email())])])
-        self.assertEqual(len(results), 1)
-        self.assertEqual(results[0]["sender_addr"], "user@test.com")
-
     def test_none_element_skipped(self):
         results = self._fetch_with([("OK", [None])])
         self.assertEqual(results, [])

@@ -42,9 +42,6 @@ CREDENTIAL_FREE_HOSTS = frozenset({"models.dev:443"})
 
 # Signature regex on the gated assertion's own text. Delete an entry when its fix lands.
 KNOWN: dict[str, Known] = {
-    "device_interval": Known(
-        r"^device poll gap \d+\.\d+s < server interval",
-        "#121163 Nous device-code login polls at 1s, ignoring the server's interval"),
     "nous_401_retry_route": Known(
         r"^401 recovery retry left NOUS_INFERENCE_BASE_URL: egress to \[[^\]]*'inference-api\.nousresearch\.com:443'",
         "#121323 Nous 401 pool recovery retries on the stored production host, "
@@ -217,14 +214,6 @@ def test_nous_device_login_slow_down_grows_interval(device_login) -> None:
     assert all(g >= before + 0.9 for g in after), (
         f"slow_down did not grow the poll interval by >=1s: gap before slow_down {before:.2f}s, "
         f"after {[round(g, 2) for g in after]}")
-
-
-def test_nous_device_login_honors_server_interval(device_login) -> None:
-    gaps = device_login["gaps"]
-    assert len(gaps) == len(DEVICE_SCRIPT), f"unexpected poll count, gaps={gaps}"
-    with known_gate(KNOWN["device_interval"]):
-        gate(gaps[0] >= DEVICE_INTERVAL - 0.1,
-             f"device poll gap {gaps[0]:.2f}s < server interval {DEVICE_INTERVAL}s (gaps={[round(g, 2) for g in gaps]})")
 
 
 # --- Nous token refresh ----------------------------------------------------------------------

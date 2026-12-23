@@ -6,10 +6,10 @@ target is validated against the live roster, the attribution prefix is applied
 server-side, and the reply arrives later via the background-process completion
 notification (fire-and-forget). Containment: the schema is injected ONLY into a
 bot's canonical "Bot Chat" session on a Bot-Mode-managed install (same gate as
-``tools/bot_mode_probe.py``; never in the registry or any toolset), and dispatch
+``bots/roster_probe.py``; never in the registry or any toolset), and dispatch
 re-checks that gate so a forged call returns a structured error. Delivery
 (target resolution, transports, DM files, the background runner) is
-``tools/bot_mode_dm.py``.
+``bots/dm_delivery.py``.
 """
 
 from __future__ import annotations
@@ -19,7 +19,9 @@ import logging
 from pathlib import Path
 from typing import Any, Optional
 
-from tools.bot_mode_dm import MESSAGE_MAX_CHARS, Sender, _default_home, _err
+from agent.system_prompt import is_bot_chat
+from bots.dm_delivery import MESSAGE_MAX_CHARS, Sender, _default_home, _err
+from bots.roster_probe import BOT_CHAT_TITLE
 
 logger = logging.getLogger(__name__)
 
@@ -93,7 +95,7 @@ def message_agent_authorized(agent: Any) -> bool:
     try:
         if not getattr(agent, "_bot_mode_protocol", True):
             return False
-        from tools.bot_mode_probe import BOT_CHAT_TITLE, is_bot_mode_managed
+        from bots.roster_probe import BOT_CHAT_TITLE, is_bot_mode_managed
 
         # Managed-install check, NOT section non-emptiness: a SOUL.md carrying the
         # legacy protocol text gets an empty section but must still get the tool.
@@ -105,8 +107,7 @@ def message_agent_authorized(agent: Any) -> bool:
 
 def ensure_message_agent_tool(agent: Any) -> bool:
     """Inject the ``message_agent`` schema into a Bot Chat agent's tool list (once per turn).
-    Idempotent and deterministic for the session's life (the gate is stable from the
-    first turn), so the tool list is byte-identical across turns — prompt-cache safe. Never raises."""
+    Idempotent while membership is unchanged. Drop the schema when the chat loses its title."""
     try:
         if not getattr(agent, "_bot_mode_protocol", True):
             return False
@@ -115,9 +116,14 @@ def ensure_message_agent_tool(agent: Any) -> bool:
             isinstance(t, dict) and t.get("function", {}).get("name") == MESSAGE_AGENT_TOOL_NAME
             for t in tools
         )
+        if not message_agent_authorized(agent):
+            if present:
+                agent.tools = [t for t in tools if not (isinstance(t, dict) and
+                               t.get("function", {}).get("name") == MESSAGE_AGENT_TOOL_NAME)]
+                if isinstance(getattr(agent, "valid_tool_names", None), set):
+                    agent.valid_tool_names.discard(MESSAGE_AGENT_TOOL_NAME)
+            return False
         if not present:
-            if not message_agent_authorized(agent):
-                return False
             if agent.tools is None:
                 agent.tools = []
             agent.tools.append(message_agent_tool_schema())
@@ -153,7 +159,7 @@ def message_agent_tool(target: str = "", message: str = "", task_id: Optional[st
     ``agent`` is the calling AIAgent — used for the Bot Chat gate and sender identity."""
     home = _agent_home(agent)
     try:
-        from tools.bot_mode_probe import (
+        from bots.roster_probe import (
             BOT_CHAT_TITLE, NO_REPLY_MARKER, _display_name, _handle, _hermes_root, _peers,
             _profile_name as _self_profile_name, _roster, is_bot_mode_managed,
         )
@@ -175,7 +181,7 @@ def message_agent_tool(target: str = "", message: str = "", task_id: Optional[st
     sender = Sender(home=home, root=root, me=me, roster_homes=roster_homes, peers=peers,
                     teammates=[_handle(n, list(roster_homes)) for n in roster_homes if n != me], task_id=task_id, agent=agent)
     if str(cancel or "").strip():
-        from tools.bot_mode_dm_coordination import cancel_own_delivery
+        from bots.dm_coordination import cancel_own_delivery
 
         return cancel_own_delivery(str(cancel).strip(), str(target or ""), sender)
 
@@ -186,7 +192,7 @@ def message_agent_tool(target: str = "", message: str = "", task_id: Optional[st
         return _err(f"message too long ({len(body)} chars > {MESSAGE_MAX_CHARS}). "
                     "Send the essentials; share large content as a file path instead.")
 
-    from tools.bot_mode_dm_coordination import split_targets
+    from bots.dm_coordination import split_targets
 
     targets = split_targets(target, sender)
     if not targets:
@@ -196,7 +202,7 @@ def message_agent_tool(target: str = "", message: str = "", task_id: Optional[st
     reply = _wants_reply(expects_reply)
     # Sender signature: the friendly name when the bot has one (#89720); the @handle stays the routing alias.
     signature = f"Message from 🤖 {_display_name(me, roster_homes.get(me, Path(home)), list(roster_homes))} (@{_handle(me, list(roster_homes))}): "
-    from tools.bot_mode_dm_chain import send_gated
+    from bots.dm_chain import send_gated
 
     # The runtime's chain rules run before any transport (hop cap, repeated ask, reply to a bot: #137027).
     return send_gated(targets, reply, body, lambda wants: signature + ("" if wants else f"{NO_REPLY_MARKER} ") + body,
@@ -216,16 +222,6 @@ def _agent_home(agent: Any) -> str:
 
 
 def _session_title(agent: Any) -> str:
-    title = str(getattr(agent, "_session_title_hint", "") or "").strip()
-    if title:
-        return title
     with contextlib.suppress(Exception):
-        from agent.runtime_session_store import RuntimeSessionStore
-
-        persistence, sid = getattr(agent, "persistence", None), getattr(agent, "session_id", None)
-        worker_store = getattr(agent, "_session_db", None)
-        if persistence is not None and sid:
-            return str(persistence.sessions.get_title(sid) or "").strip()
-        if isinstance(worker_store, RuntimeSessionStore) and sid:  # a managed worker reads its owner's row
-            return str(worker_store.get_session_title(sid) or "").strip()
+        return BOT_CHAT_TITLE if is_bot_chat(agent) else ""
     return ""

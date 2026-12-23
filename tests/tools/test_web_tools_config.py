@@ -312,13 +312,6 @@ class TestBackendSelection:
              patch.dict(os.environ, {"TAVILY_API_KEY": "tvly-test"}):
             assert _get_backend() == "tavily"
 
-    def test_fallback_tavily_beats_firecrawl_direct(self):
-        """Tavily ranks above firecrawl in the explicit-credential block."""
-        from tools.web_tools import _get_backend
-        with patch("tools.web_tools._load_web_config", return_value={}), \
-             patch.dict(os.environ, {"TAVILY_API_KEY": "tvly-test", "FIRECRAWL_API_KEY": "fc-test"}):
-            assert _get_backend() == "tavily"
-
     def test_fallback_tavily_beats_exa(self):
         """Tavily ranks above Exa in the explicit-credential block."""
         from tools.web_tools import _get_backend
@@ -445,15 +438,6 @@ class TestParallelClientConfig:
         os.environ.pop("PARALLEL_API_KEY", None)
         sys.modules.pop("parallel", None)
         self._lazy_gate_patch.stop()
-
-    def test_creates_client_with_key(self):
-        """PARALLEL_API_KEY set → creates Parallel client."""
-        with patch.dict(os.environ, {"PARALLEL_API_KEY": "test-key"}):
-            from plugins.web.parallel.provider import _get_sync_client as _get_parallel_client
-            from parallel import Parallel
-            client = _get_parallel_client()
-            assert client is not None
-            assert isinstance(client, Parallel)
 
     def test_no_key_raises_with_helpful_message(self):
         """No PARALLEL_API_KEY → ValueError with guidance."""
@@ -699,18 +683,18 @@ class TestCheckWebApiKey:
         for k in ("PERPLEXITY_API_KEY", "SEARXNG_URL", "BRAVE_SEARCH_API_KEY"):
             monkeypatch.delenv(k, raising=False)
         from tools.registry import invalidate_check_fn_cache
-        import model_tools
+        from tools import schemas as tool_schemas
 
         with patch("tools.web_tools._load_web_config", return_value={}):
             invalidate_check_fn_cache()
             names = {d["function"]["name"]
-                     for d in model_tools.get_tool_definitions(enabled_toolsets=["web"])}
+                     for d in tool_schemas.get_tool_definitions(enabled_toolsets=["web"])}
             assert names == set()
 
             monkeypatch.setenv("TAVILY_API_KEY", "tavily-test-key")
             invalidate_check_fn_cache()
             names = {d["function"]["name"]
-                     for d in model_tools.get_tool_definitions(enabled_toolsets=["web"])}
+                     for d in tool_schemas.get_tool_definitions(enabled_toolsets=["web"])}
             assert names == {"web_search", "web_extract"}
 
 

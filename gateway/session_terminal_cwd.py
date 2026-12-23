@@ -32,7 +32,7 @@ def _local_backend(policy) -> bool:
         # Only the scope-aware backend name: the full tool config also parses timeouts, ports and
         # Docker JSON, and a typo there must not fail a turn that never runs a command.
         from tools.terminal_tool import _ensure_terminal_env_bridged
-        from tools.terminal_tool_config import _tenv
+        from terminal_backends.config import _tenv
         _ensure_terminal_env_bridged()
         backend = _tenv("TERMINAL_ENV", "local")
     return str(backend or "local").strip().lower() == "local"

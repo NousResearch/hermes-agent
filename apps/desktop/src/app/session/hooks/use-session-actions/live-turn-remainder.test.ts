@@ -144,3 +144,55 @@ it('pairs only the queue projection, preserving equal corrections and different 
     expect(new Set(current.map(row => row.id)).size).toBe(current.length)
   }
 })
+it('keeps a steered tool turn anchored across hidden checkpoints and projected user text', () => {
+  const prompt = 'Check the branch'
+  const correction = 'Check the other branch'
+  const progress = 'Reading the files.'
+  const projection = {
+    session_id: 'runtime',
+    inflight: {
+      user: prompt, assistant: progress + 'Done.', streaming: true,
+      corrections: [correction], correction_offsets: [progress.length]
+    }
+  }
+  const before: SessionMessage[] = [
+    { id: 1, role: 'user', content: prompt },
+    {
+      id: 2, role: 'assistant', content: progress,
+      tool_calls: [{ id: 'read', type: 'function', function: { name: 'terminal', arguments: '{}' } }]
+    },
+    { id: 3, role: 'tool', tool_call_id: 'read', content: 'ok' }
+  ]
+  const steer: SessionMessage = {
+    id: 5, role: 'user', display_kind: 'steer', content: 'provider envelope', display_content: correction
+  }
+  for (const checkpoint of [undefined, '', '[response interrupted]']) {
+    const rows = [...before]
+    if (checkpoint !== undefined) {
+      rows.push({ id: 4, role: 'assistant', content: checkpoint, display_kind: 'hidden' })
+    }
+    rows.push(steer)
+    const merged = reconcilePersistedLiveTurn(toChatMessages(rows), [], rows, projection)
+    expect.soft(merged?.map(chatMessageText)).toEqual([prompt, progress, correction, 'Done.'])
+    expect.soft(merged?.at(-1)).toMatchObject({ id: 'assistant-stream-runtime', pending: true })
+  }
+  // A redirect before any output writes a blank checkpoint and plain user row.
+  const blank: SessionMessage = { id: 4, role: 'assistant', content: '', display_kind: 'hidden' }
+  const redirect = [...before, blank, { id: 5, role: 'user' as const, content: correction }]
+  const resumed = reconcilePersistedLiveTurn(toChatMessages(redirect), [], redirect, projection)
+  expect(resumed?.map(chatMessageText)).toEqual([prompt, progress, correction, 'Done.'])
+
+  const hidden: SessionMessage = { id: 4, role: 'assistant', content: '[response interrupted]', display_kind: 'hidden' }
+  const nextPrompt: SessionMessage = { id: 5, role: 'user', content: correction }
+  const unrelated = [...before, hidden, nextPrompt]
+  expect(reconcilePersistedLiveTurn(toChatMessages(unrelated), [], unrelated, projection)).toBeNull()
+
+  const repeated = [...before, blank, { ...nextPrompt, content: prompt }]
+  const repeatedProjection = { ...projection, inflight: { ...projection.inflight, corrections: [prompt] } }
+  const distinct = reconcilePersistedLiveTurn(toChatMessages(repeated), [], repeated, repeatedProjection)
+  expect(distinct?.filter(message => message.role === 'user')).toHaveLength(3)
+
+  const visible: SessionMessage = { id: 4, role: 'assistant', content: 'A finished reply' }
+  const separate = [...before, visible, steer]
+  expect(reconcilePersistedLiveTurn(toChatMessages(separate), [], separate, projection)).toBeNull()
+})

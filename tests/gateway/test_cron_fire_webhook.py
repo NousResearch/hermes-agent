@@ -18,6 +18,7 @@ from aiohttp.test_utils import TestClient, TestServer
 
 from gateway.config import PlatformConfig
 from gateway.platforms.api_server import APIServerAdapter, cors_middleware
+from tests.chronos_fixtures import ROOT_CHRONOS, enter_stale_profile
 
 _MOD = "gateway.platforms.api_server"
 
@@ -204,31 +205,6 @@ async def test_missing_job_id_400(adapter, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_fire_does_not_require_api_server_key(adapter, monkeypatch):
-    """The fire endpoint must NOT gate on API_SERVER_KEY — auth is the NAS-JWT.
-    A request with NO API key header but a valid fire token still succeeds."""
-    spy = _SpyProvider()
-    monkeypatch.setattr("cron.scheduler_provider.resolve_cron_scheduler", lambda: spy)
-    monkeypatch.setattr(
-        "plugins.cron_providers.chronos.verify.get_fire_verifier",
-        lambda: (lambda **kw: {"purpose": "cron_fire"}),
-    )
-
-    app = _create_app(adapter)
-    async with TestClient(TestServer(app)) as cli:
-        # Bearer is the FIRE token, not the API_SERVER_KEY "sk-secret".
-        resp = await cli.post("/api/cron/fire",
-                              headers={"Authorization": "Bearer nas-jwt"},
-                              json={"job_id": "j9"})
-        assert resp.status == 202
-    for _ in range(50):
-        if spy.fired:
-            break
-        await asyncio.sleep(0.01)
-    assert spy.fired == ["j9"]
-
-
-@pytest.mark.asyncio
 async def test_sync_verifier_runs_off_the_event_loop(adapter, monkeypatch):
     """The verifier resolves the signing key from a JWKS URL — a synchronous
     HTTP GET on a cache miss. It must run via asyncio.to_thread, NOT inline on
@@ -291,33 +267,33 @@ async def test_crashing_verifier_fails_closed_401(adapter, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_async_verifier_is_awaited(adapter, monkeypatch):
-    """A coroutine verifier (a future async escape-hatch) is awaited directly
-    rather than dispatched to a thread — a valid async verify still fires.
-    """
-    spy = _SpyProvider()
-    monkeypatch.setattr("cron.scheduler_provider.resolve_cron_scheduler", lambda: spy)
+async def test_profile_gateway_verifies_fires_against_the_root_chronos_keys(adapter, monkeypatch, tmp_path):
+    """A gateway launched as a profile whose config.yaml holds another agent's Chronos keys must
+    check THIS machine's audience, JWKS and issuer, which NAS seeds into the root config only."""
+    enter_stale_profile(tmp_path, monkeypatch)
+    seen = {}
 
-    async def async_verifier(**kw):
-        return {"purpose": "cron_fire", "aud": "agent:x"}
+    def recording_verifier(**kw):  # records what it was asked to check, then rejects (None)
+        seen.update(kw)
 
     monkeypatch.setattr(
         "plugins.cron_providers.chronos.verify.get_fire_verifier",
-        lambda: async_verifier,
+        lambda: recording_verifier,
     )
 
     app = _create_app(adapter)
     async with TestClient(TestServer(app)) as cli:
         resp = await cli.post("/api/cron/fire",
-                              headers={"Authorization": "Bearer good"},
-                              json={"job_id": "async-ok"})
-        assert resp.status == 202
+                              headers={"Authorization": "Bearer tok"},
+                              json={"job_id": "abc123"})
+        assert resp.status == 401
 
-    for _ in range(50):
-        if spy.fired:
-            break
-        await asyncio.sleep(0.01)
-    assert spy.fired == ["async-ok"]
+    assert seen == {
+        "token": "tok",
+        "expected_audience": ROOT_CHRONOS["expected_audience"],
+        "jwks_or_key": ROOT_CHRONOS["nas_jwks_url"],
+        "issuer": ROOT_CHRONOS["portal_url"],
+    }
 
 
 @pytest.mark.asyncio

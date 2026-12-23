@@ -15,6 +15,9 @@ from __future__ import annotations
 
 import hashlib
 import os
+import re
+import secrets
+import tempfile
 import threading
 import time
 from dataclasses import dataclass
@@ -39,6 +42,7 @@ from hermes_cli.gateway_connections_ssh_transport import (
     pick_local_port,
     resolve_ssh_binary,
 )
+from utils.atomic_rename import publish_file_exclusive
 
 __all__ = ["SshReachError", "SshTarget", "close_all", "disconnect", "ensure_tunnel", "tunnel_status"]
 
@@ -86,8 +90,33 @@ def store_root(root: Path | None = None) -> Path:
     return (home.parent.parent if home.parent.name.lower() == "profiles" else home).resolve()
 
 
+def _store_id(root: Path) -> str:
+    # The same home path can exist on many machines. Keep the identity outside the
+    # shared connection list so copying or rewriting the list does not transfer it.
+    path = root / "gateway-ssh-store-id"
+    try:
+        if not path.exists():
+            root.mkdir(mode=0o700, parents=True, exist_ok=True)
+            fd, staged = tempfile.mkstemp(dir=root, prefix=".gateway-ssh-store-id-")
+            try:
+                with os.fdopen(fd, "w", encoding="ascii") as stream:
+                    stream.write(secrets.token_hex(16))
+                # Concurrent first connections must all read the same winner.
+                publish_file_exclusive(staged, str(path))
+            finally:
+                Path(staged).unlink(missing_ok=True)
+        identity = path.read_text(encoding="ascii")
+    except (OSError, UnicodeError) as exc:
+        raise SshReachError("unknown", "Cannot load the SSH connections store identity.") from exc
+    if not re.fullmatch(r"[0-9a-f]{32}", identity):
+        raise SshReachError("unknown", "Invalid SSH connections store identity.")
+    return identity
+
+
 def ownership_id(root: Path, connection_id: str) -> str:
-    return hashlib.sha256(f"hermes-gateway-connections\0{root}\0{connection_id}".encode()).hexdigest()[:32]
+    # Never reclaim a legacy path-only slot: it may belong to another machine.
+    key = f"hermes-gateway-connections\0{_store_id(root)}\0{root}\0{connection_id}"
+    return hashlib.sha256(key.encode()).hexdigest()[:32]
 
 
 def _http_get(url: str, token: str = ""):
@@ -185,9 +214,11 @@ def ensure_tunnel(connection: dict, *, root: Path | None = None) -> SshTarget:
 
 
 def _bootstrap(connection: dict, root: Path, previous: _Tunnel | None) -> SshTarget:
+    # Check platform/binary support before _endpoint() computes a POSIX control dir (os.getuid()).
+    ssh_binary = resolve_ssh_binary()
     connection_id = str(connection["id"])
     oid = ownership_id(root, connection_id)
-    ssh = SshConnection(_endpoint(connection, root, oid), ssh_binary=resolve_ssh_binary())
+    ssh = SshConnection(_endpoint(connection, root, oid), ssh_binary=ssh_binary)
     ssh.open()
     reuse_token = previous.connected.token if previous else ""
     try:

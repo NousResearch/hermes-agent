@@ -26,12 +26,16 @@ import uuid
 from typing import Any, Callable, Optional
 
 from hermes_cli.config import DEFAULT_CONFIG
+from browser.session_real_profile import real_profile_key
 from hermes_constants import hermes_home_key
 from utils import env_int
 
 logger = logging.getLogger(__name__)
 
 LOCAL_SUFFIX = "::local"
+# browser_exec's ``local=true`` real-profile route under a cloud backend: its own key, so the cloud route's key
+# never resolves to the user's profile (and vice versa).
+REAL_PROFILE_SUFFIX = "::rp"
 
 # Inactivity timeout: config.yaml is authoritative; BROWSER_INACTIVITY_TIMEOUT stays a legacy env fallback.
 DEFAULT_SESSION_INACTIVITY_TIMEOUT = int(DEFAULT_CONFIG.get("browser", {}).get("inactivity_timeout", 120))
@@ -72,8 +76,8 @@ def build_browser_env() -> dict:
     (Chrome's SingletonSocket overflows the AF_UNIX path cap under a deep scratch dir)."""
     from agent.proxy_bypass import add_loopback_no_proxy
     from hermes_constants import socket_safe_tmpdir
-    from tools.bot_desktop.runtime import desktop_env
-    from tools.environments.local import served_profile_child_env
+    from bots.desktop.runtime import desktop_env
+    from terminal_backends.local import served_profile_child_env
     env = add_loopback_no_proxy(desktop_env(served_profile_child_env(inherit_credentials=False)))
     env["TMPDIR"] = socket_safe_tmpdir()
     return env
@@ -87,7 +91,7 @@ def shares_bot_desktop_browser(session_info: dict[str, Any]) -> bool:
     human lease with the screen already gone still fences (computer_use does the same)."""
     if not (session_info.get("features") or {}).get("local"):
         return False
-    from tools.bot_desktop import lease as _bd_lease, runtime as _bd_runtime
+    from bots.desktop import lease as _bd_lease, runtime as _bd_runtime
     return bool(_bd_runtime.published_env().get("DISPLAY")) or _bd_lease.human_holds()
 
 
@@ -96,7 +100,7 @@ def human_holds_shared_browser(session_info: dict[str, Any]) -> bool:
     janitor treats that as activity (reaping it mid-login kills the human's session, #110064)."""
     if not shares_bot_desktop_browser(session_info):
         return False
-    from tools.bot_desktop import lease as _bd_lease
+    from bots.desktop import lease as _bd_lease
     return _bd_lease.human_holds()
 
 
@@ -108,7 +112,7 @@ def run_fenced(session_info: dict[str, Any], fn: Callable[[], dict[str, Any]]) -
     """
     if not shares_bot_desktop_browser(session_info):
         return fn()
-    from tools.bot_desktop import lease as _bd_lease
+    from bots.desktop import lease as _bd_lease
     try:
         admitted = _bd_lease.assert_agent_may_act()
     except _bd_lease.HumanHasControl as e:
@@ -126,7 +130,7 @@ def ensure_screen_for_headed_chromium() -> None:
     profile gets its screen first. Headless browsing and Lightpanda never bring one up."""
     from browser.session_cloud import is_headed_mode
     if is_headed_mode():
-        from tools.bot_desktop.runtime import ensure_started_for_tool
+        from bots.desktop.runtime import ensure_started_for_tool
         ensure_started_for_tool()
 
 
@@ -146,6 +150,7 @@ def owner_task_id(session_key: str) -> str:
     """The task a session key belongs to: strips the ``::local`` sidecar suffix and the ``@<home>`` served
     profile tag browser_exec adds (per-turn cleanup is called with the bare task id)."""
     key = session_key[: -len(LOCAL_SUFFIX)] if is_local_sidecar_key(session_key) else session_key
+    key = key.removesuffix(REAL_PROFILE_SUFFIX)
     return key.rsplit("@", 1)[0] if "@" in key else key
 
 
@@ -171,7 +176,7 @@ def _bot_desktop_target() -> Optional[tuple[str, dict[str, Any]]]:
     """``(launcher key, launch kwargs)`` for the shared Bot Desktop profile while its host screen is up: the
     agent's Chromium and the dock's Browser icon are THE SAME browser (binary + user-data-dir), and a dock
     instance a human already started is attached, never relaunched."""
-    from tools.bot_desktop import runtime as _bd_runtime
+    from bots.desktop import runtime as _bd_runtime
     if not _bd_runtime.published_env().get("DISPLAY"):
         return None
     from browser import desktop_profile as _bd_browser
@@ -194,7 +199,7 @@ def _launch_target(cache_key: str) -> tuple[str, dict[str, Any], bool]:
 
 
 def _create_chromium_session(cache_key: str) -> dict[str, Any]:
-    from tools.bot_desktop import placement, runtime
+    from bots.desktop import placement, runtime
     try:
         # Policy first: a refused placement raises, a terminal placement starts its sandbox screen; neither
         # ever falls back to a host browser.
@@ -339,6 +344,20 @@ def _publish(cache_key: str, session_info: dict[str, Any], home_key: str) -> dic
     return session_info
 
 
+def register_real_profile_session(cache_key: str, cdp_url: str) -> dict[str, Any]:
+    """Publish the real-profile browser browser_exec reached directly under ``cache_key`` (the record
+    ``_create_local_session`` builds), so teardown and the janitor's tab sweep cover its tabs. Teardown of a
+    real-profile record only closes this session's tabs; the shared browser itself is never stopped here."""
+    with _cleanup_lock:
+        existing = _active_sessions.get(cache_key)
+        if existing is not None and (existing.get("cdp_url") == cdp_url
+                                     or not (existing.get("features") or {}).get("real_profile")):
+            return existing
+        info = _session_record("rp", cdp_url, {"local": True, "real_profile": True})
+        info.update(launcher_key=real_profile_key(), shared_profile=True)
+        return _publish(cache_key, info, hermes_home_key())
+
+
 def get_session_info(cache_key: Optional[str] = None) -> dict[str, Any]:
     """Get or create the session for ``cache_key`` (thread-safe); starts the inactivity janitor and touches
     activity. A ``::local`` key forces a local browser even with a cloud provider configured."""
@@ -376,6 +395,7 @@ def get_session_info(cache_key: Optional[str] = None) -> dict[str, Any]:
 
     # Cloud / CDP-override sessions get the supervisor here (dialogs, frame tree, vault fill). Local
     # browsers are attached by browser_exec per call under the task id.
+    assert session_info is not None
     if not (session_info.get("features") or {}).get("local"):
         ensure_cdp_supervisor(key)
     return session_info

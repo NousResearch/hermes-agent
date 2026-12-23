@@ -1448,117 +1448,139 @@ def test_environment_hidden_revoked_skill_stays_visible_in_list_and_dashboard(ho
     assert json.loads(skill_view("helper")).get("revoked") is True
 
 
-def test_refresh_shares_one_deadline_across_lock_wait_and_download(home, monkeypatch, online, tmp_path):
-    first_home, second_home = tmp_path / "p1", tmp_path / "p2"
-    first_home.mkdir()
-    second_home.mkdir()
-    a_started, release_b = threading.Event(), threading.Event()
-    calls, budgets = 0, []
-    orig_download = plugin_catalog.download_published_json
+class _ClockLock:
+    """Deterministic stand-in for ``_refresh_lock`` advancing a controlled monotonic clock."""
+
+    def __init__(self, clock: list[float], waits: list[float], *, acquired: bool = True):
+        self.clock, self.waits, self.acquired = clock, list(waits), acquired
+        self.calls: list[tuple[bool, float]] = []
+        self.released = 0
+        self._pending: float | None = None
+
+    def acquire(self, blocking: bool = True, timeout: float = -1) -> bool:
+        self.calls.append((blocking, timeout))
+        if not blocking:
+            wait = self.waits.pop(0) if self.waits else 0.0
+            if wait == 0.0 and self.acquired:
+                return True
+            self._pending = wait
+            return False
+        wait = self._pending if self._pending is not None else (self.waits.pop(0) if self.waits else 0.0)
+        self._pending = None
+        if not self.acquired or (timeout >= 0 and wait > timeout):
+            self.clock[0] += max(0.0, timeout)
+            return False
+        self.clock[0] += wait
+        return True
+
+    def release(self) -> None:
+        self.released += 1
+
+
+def test_refresh_shares_one_deadline_across_lock_wait_and_download(home, monkeypatch, online):
+    clock = [100.0]
+    lock = _ClockLock(clock, waits=[7.5])
+    budgets, join_timeouts = [], []
     body = json.dumps({"revoked": [LISTED]}).encode()
 
-    def record_download(httpx_mod, urls, check, budget_seconds):
+    def record_download(_httpx, _urls, check, budget_seconds):
         budgets.append(budget_seconds)
-        return orig_download(httpx_mod, urls, check, budget_seconds)
+        check(body)
+        return body
 
-    def stream(_method, _url, **_kw):
-        nonlocal calls
-        calls += 1
-        if calls == 1:
-            a_started.set()
-            time.sleep(0.25)  # health: allow HX013 -- holds _refresh_lock for part of the shared 0.4s deadline
-            return _response(lambda: iter([body]))
-        def hang():
-            release_b.wait(30)
-            yield b""
-        return _response(hang)
+    class _SyncThread:
+        def __init__(self, target):
+            self._target = target
 
+        def start(self):
+            self._target()
+
+        def join(self, timeout=None):
+            join_timeouts.append(timeout)
+
+    monkeypatch.setattr(online.module, "time", SimpleNamespace(monotonic=lambda: clock[0], time=time.time))
+    monkeypatch.setattr(online.module, "_refresh_lock", lock)
+    monkeypatch.setattr(online.module, "_DOWNLOAD_SECONDS", 10.0)
+    monkeypatch.setattr(online.module, "spawn_context_thread", lambda target, **_kw: _SyncThread(target))
     monkeypatch.setattr(plugin_catalog, "download_published_json", record_download)
-    monkeypatch.setattr(httpx, "stream", stream)
-    monkeypatch.setattr(online.module, "_DOWNLOAD_SECONDS", 0.4)
 
-    first = threading.Thread(target=online.module.refresh, args=(first_home,))
-    first.start()
-    try:
-        assert a_started.wait(5)
-        started = time.monotonic()
-        online.module.refresh(second_home)
-        elapsed = time.monotonic() - started
-        assert elapsed < 0.58
-        assert len(budgets) == 2 and budgets[1] < 0.25
-    finally:
-        release_b.set()
-        first.join(5)
-        for thread in threading.enumerate():
-            if thread.name == "revoked-skills-download":
-                thread.join(5)
+    online.module.refresh(home)
+    assert lock.calls == [(False, -1), (True, 10.0)]
+    assert lock.released == 1
+    assert budgets == [pytest.approx(2.5)]
+    assert join_timeouts == [pytest.approx(2.5)]
+    assert online.module._saved_path(home).exists()
 
 
 def test_refresh_returns_when_lock_wait_exhausts_deadline(home, monkeypatch, online):
-    monkeypatch.setattr(online.module, "_DOWNLOAD_SECONDS", 0.2)
-    online.module._refresh_lock.acquire()
-    timer = threading.Timer(0.6, online.module._refresh_lock.release)
-    timer.start()
-    try:
-        started = time.monotonic()
-        online.module.refresh(home)
-        elapsed = time.monotonic() - started
-        assert elapsed < 0.45 and online.hits == 0
-    finally:
-        timer.cancel()
-        if online.module._refresh_lock.locked():
-            try:
-                online.module._refresh_lock.release()
-            except RuntimeError:
-                pass
+    clock = [100.0]
+    lock = _ClockLock(clock, waits=[15.0], acquired=False)
+    monkeypatch.setattr(online.module, "time", SimpleNamespace(monotonic=lambda: clock[0], time=time.time))
+    monkeypatch.setattr(online.module, "_refresh_lock", lock)
+    monkeypatch.setattr(online.module, "_DOWNLOAD_SECONDS", 10.0)
+
+    online.module.refresh(home)
+    assert lock.calls == [(False, -1), (True, 10.0)]
+    assert lock.released == 0 and online.hits == 0 and clock[0] == pytest.approx(110.0)
+    assert online.module._fetch_failed_until == 0.0
+
+    # Acquiring the lock right as the deadline hits also skips the download and cooldown.
+    exact = _ClockLock(clock, waits=[10.0], acquired=True)
+    monkeypatch.setattr(online.module, "_refresh_lock", exact)
+    online.module.refresh(home)
+    assert exact.released == 1 and online.hits == 0 and online.module._fetch_failed_until == 0.0
 
 
 @pytest.mark.parametrize("short_error", ["deadline", "httpx-timeout"])
 def test_lock_wait_shortened_timeout_does_not_start_cooldown_while_full_or_real_failure_does(
     monkeypatch, online, tmp_path, short_error,
 ):
-    homes = [tmp_path / f"p{i}" for i in range(4)]
+    homes = [tmp_path / f"p{i}" for i in range(3)]
     for h in homes:
         h.mkdir()
+    clock = [100.0]
+    lock = _ClockLock(clock, waits=[9.5, 0.0, 0.0, 0.0, 0.0])
     body = json.dumps({"revoked": [LISTED]}).encode()
-    first_started = threading.Event()
-    calls = 0
+    calls, join_timeouts = 0, []
+    hang_once = short_error == "deadline"
 
     def fake_download(_httpx, _urls, check, _budget):
         nonlocal calls
         calls += 1
-        if calls == 1:
-            first_started.set()
-            time.sleep(0.28)  # health: allow HX013 -- consume most of the shared 0.4s deadline before p1 downloads
-            check(body)
-            return body
-        if calls == 2:
-            if short_error == "httpx-timeout":
-                raise httpx.ReadTimeout("cut short")
-            time.sleep(0.30)  # health: allow HX013 -- exceed the shortened remaining budget
+        if calls == 1 and short_error == "httpx-timeout":
+            raise httpx.ReadTimeout("cut short")
         check(body)
         return body
 
+    class _Thread:
+        def __init__(self, target):
+            self._target = target
+
+        def start(self):
+            nonlocal hang_once
+            if hang_once:
+                hang_once = False
+                return  # leave _download's `done` empty to trigger TimeoutError without sleeping
+            self._target()
+
+        def join(self, timeout=None):
+            join_timeouts.append(timeout)
+
+    monkeypatch.setattr(online.module, "time", SimpleNamespace(monotonic=lambda: clock[0], time=time.time))
+    monkeypatch.setattr(online.module, "_refresh_lock", lock)
+    monkeypatch.setattr(online.module, "_DOWNLOAD_SECONDS", 10.0)
+    monkeypatch.setattr(online.module, "spawn_context_thread", lambda target, **_kw: _Thread(target))
     monkeypatch.setattr(plugin_catalog, "download_published_json", fake_download)
-    monkeypatch.setattr(online.module, "_DOWNLOAD_SECONDS", 0.4)
 
-    first = threading.Thread(target=online.module.refresh, args=(homes[0],))
-    first.start()
-    try:
-        assert first_started.wait(5)
-        online.module.refresh(homes[1])
-    finally:
-        first.join(5)
-        for thread in threading.enumerate():
-            if thread.name == "revoked-skills-download":
-                thread.join(5)
-
+    online.module.refresh(homes[0])
+    assert join_timeouts == [pytest.approx(0.5)]
     assert online.module._fetch_failed_until == 0.0
-    assert not online.module._saved_path(homes[1]).exists()
+    assert not online.module._saved_path(homes[0]).exists()
+
+    online.module.refresh(homes[0])
     online.module.refresh(homes[1])
-    online.module.refresh(homes[2])
+    assert online.module._saved_path(homes[0]).exists()
     assert online.module._saved_path(homes[1]).exists()
-    assert online.module._saved_path(homes[2]).exists()
 
     # A full-budget timeout (no lock wait) MUST start the cooldown.
     def always_timeout(_httpx, _urls, _check, _budget):
@@ -1567,41 +1589,29 @@ def test_lock_wait_shortened_timeout_does_not_start_cooldown_while_full_or_real_
         raise TimeoutError("full timeout")
 
     monkeypatch.setattr(plugin_catalog, "download_published_json", always_timeout)
-    online.module.refresh(homes[3])
-    assert online.module._fetch_failed_until > time.monotonic()
+    online.module.refresh(homes[2])
+    assert online.module._fetch_failed_until == pytest.approx(clock[0] + online.module._FAILURE_SECONDS)
     after_fail = calls
-    online.module.refresh(homes[3])
+    online.module.refresh(homes[2])
     assert calls == after_fail
 
 
 def test_lock_wait_non_timeout_failure_still_starts_cooldown(monkeypatch, online, tmp_path):
-    first_home, second_home = tmp_path / "c1", tmp_path / "c2"
-    first_home.mkdir()
-    second_home.mkdir()
-    body = json.dumps({"revoked": [LISTED]}).encode()
-    first_started = threading.Event()
-    calls = 0
+    profile_home = tmp_path / "c1"
+    profile_home.mkdir()
+    clock = [200.0]
+    lock = _ClockLock(clock, waits=[4.0])
 
-    def fake_download(_httpx, _urls, check, _budget):
-        nonlocal calls
-        calls += 1
-        if calls == 1:
-            first_started.set()
-            time.sleep(0.1)  # health: allow HX013 -- force the second caller to wait on _refresh_lock
-            check(body)
-            return body
+    def fake_download(_httpx, _urls, _check, _budget):
         raise httpx.ConnectError("connection refused")
 
+    monkeypatch.setattr(online.module, "time", SimpleNamespace(monotonic=lambda: clock[0], time=time.time))
+    monkeypatch.setattr(online.module, "_refresh_lock", lock)
+    monkeypatch.setattr(online.module, "_DOWNLOAD_SECONDS", 10.0)
     monkeypatch.setattr(plugin_catalog, "download_published_json", fake_download)
-    monkeypatch.setattr(online.module, "_DOWNLOAD_SECONDS", 1.0)
-    first = threading.Thread(target=online.module.refresh, args=(first_home,))
-    first.start()
-    try:
-        assert first_started.wait(5)
-        online.module.refresh(second_home)
-    finally:
-        first.join(5)
-    assert online.module._fetch_failed_until > time.monotonic()
+
+    online.module.refresh(profile_home)
+    assert online.module._fetch_failed_until == pytest.approx(204.0 + online.module._FAILURE_SECONDS)
 
 
 def test_dashboard_deduplicates_overlapping_create_dir_and_allows_name_only_requests(home, dashboard):

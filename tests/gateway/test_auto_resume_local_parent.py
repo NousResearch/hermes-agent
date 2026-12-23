@@ -3,6 +3,31 @@ the session ended automatically and boot left it unrestored: the scheduler resto
 import pytest
 
 
+def test_a_stand_in_parent_keeps_an_empty_recorded_toolset_empty(monkeypatch):
+    """A chat limit makes ``[]`` a normal recorded answer: the stand-in parent keeps no tools, while
+    a missing record still means all of them (``None``) and a named list stays that list."""
+    from types import SimpleNamespace
+
+    from gateway import run_auto_resume
+    built: list[dict] = []
+
+    def build_agent(**kw):
+        built.append(kw)
+        return SimpleNamespace(**kw)
+
+    monkeypatch.setattr("run_agent.AIAgent", build_agent)
+    runner = SimpleNamespace(
+        _provider_routing={},
+        _resolve_session_agent_runtime=lambda **kw: ("m", {}),
+        _resolve_session_service_tier=lambda **kw: None,
+        _resolve_turn_agent_config=lambda *a, **kw: {"model": "m", "runtime": {}})
+    route = {"session_key": "k", "session_id": "s"}
+    for recorded, expected in (({"toolsets": []}, []), ({"toolsets": ["web"]}, ["web"]), ({}, None)):
+        built.clear()
+        run_auto_resume._stand_in_parent(runner, None, recorded, object(), route)
+        assert built[-1]["enabled_toolsets"] == expected, recorded
+
+
 @pytest.mark.asyncio
 async def test_an_unrestored_local_parent_is_restored_before_its_stand_in_is_built(tmp_path, monkeypatch):
     from persistence_assembly import close_stores_under

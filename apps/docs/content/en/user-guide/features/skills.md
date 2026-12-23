@@ -20,6 +20,8 @@ See also:
 
 `skills.index_desc_limit` limits the description shown for each skill in the model’s index (default 60 characters, range 60–1024). It does not truncate the instructions loaded when the skill is used.
 
+`skills.index_compact` (default `false`) collapses every category that ships a `DESCRIPTION.md` into one names-only row — the category blurb plus all its skill names. Per-skill descriptions stay one `skills_list(category="…")` call away. See [Compact skill index](../user-guide/configuration.mdx#compact-skill-index).
+
 ## Desktop install links [#install-from-the-website]
 
 Skill cards on the [Hermes Marketplace](https://hermesagent.com/marketplace) have an **Install in Hermes**

@@ -20,6 +20,8 @@ Skills 是 agent 在需要时可以加载的按需知识文档。它们遵循**�
 
 `skills.index_desc_limit` 控制模型索引中每个技能描述的字符数（默认 60，范围 60–1024）。调用技能时加载的指令不会因此截断。
 
+`skills.index_compact`（默认 `false`）把带有 `DESCRIPTION.md` 的类别折叠成一行：类别说明加全部技能名；每个技能的描述仍可通过 `skills_list(category="…")` 查看。
+
 ## 使用 Skills
 
 每个已安装的 skill 都会自动作为斜杠命令可用：

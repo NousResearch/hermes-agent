@@ -15,6 +15,7 @@ import tempfile
 from pathlib import Path
 
 from agent.skill_utils import DIST_SWAP_DIR
+from tools.builtin.files.fuzzy import fuzzy_find_and_replace
 from tools.skill_manager_guards import _is_path_redirect
 from utils import atomic_write_bytes
 
@@ -91,10 +92,30 @@ def _op_shape_error(action: str, args: dict):
     return None
 
 
-def _validate_batch_ops(operations, default_name, tool_error):
+def _op_file(smt, op, name, target, texts, labels):
+    """The file ``op`` will write, resolving ``name`` as the earlier ops leave the display names
+    (``texts``/``labels``: planned SKILL.md and display name per folder). None when that is unclear:
+    the op then reports its own error."""
+    with suppress(Exception):
+        if op["action"] == "create":
+            folder = smt._resolve_skill_dir(name, op.get("category"))
+        else:
+            folder = Path(smt._find_skill(name, labels)["path"])
+        if target == "SKILL.md":
+            if op["action"] == "patch" and not op.get("content"):
+                text = texts.get(folder) or (folder / target).read_text(encoding="utf-8-sig", errors="replace")
+                text = fuzzy_find_and_replace(text, op["old_string"], op["new_string"], op.get("replace_all", False))[0]
+            else:
+                text = op.get("content") or op.get("file_content") or ""
+            texts[folder], labels[folder] = text, smt._frontmatter_name(text)
+        # abspath, not normpath: Windows ignores trailing dots and spaces in a file name.
+        return os.path.normcase(os.path.abspath(os.path.join(os.path.realpath(folder), target)))
+    return None
+
+
+def _validate_batch_ops(operations, default_name, tool_error, smt):
     """Shape checks with no side effects. Returns (names, None) or (None, error_json)."""
     from tools.skill_manager_guards import _background_review_preflight
-    from tools.skill_manager_tool import _validate_category
     def fail(i, msg):
         return None, tool_error(f"operations[{i}]{msg}", success=False)
     names = []
@@ -114,7 +135,7 @@ def _validate_batch_ops(operations, default_name, tool_error):
             return fail(i, f" ({act} on '{nm}'): {shape_err}")
         # create's category is resolved to a target dir before the snapshot: reject a bad one here
         # so it returns a JSON error (not a TypeError) and never leaks the snapshot tempdir.
-        if act == "create" and (cat_err := _validate_category(op.get("category"))) is not None:
+        if act == "create" and (cat_err := smt._validate_category(op.get("category"))) is not None:
             return fail(i, f" ({act} on '{nm}'): {cat_err}")
         names.append(nm)
         if act == "create" and nm in names[:-1]:
@@ -123,8 +144,10 @@ def _validate_batch_ops(operations, default_name, tool_error):
             return None, json.dumps(preflight, ensure_ascii=False)
     # Clobber guard: a DESTRUCTIVE op (create/write_file/remove_file/full rewrite) on
     # a file an earlier op touched would SILENTLY discard its work — reject it.
-    # Additive patches are always legal. Paths are normalized against spelling variants.
+    # Additive patches are always legal. Paths are normalized against spelling variants, and a skill
+    # reached by several names (folder, category/folder, display name) is matched by its real file.
     touched_files = set()
+    texts, labels = {}, {}
     for i, op in enumerate(operations):
         act, nm = op["action"], names[i]
         # create and full-rewrite patch (content) always hit SKILL.md.
@@ -132,13 +155,16 @@ def _validate_batch_ops(operations, default_name, tool_error):
         fp = (op.get("file_path") or "").strip()
         target = ("SKILL.md" if (act == "create" or full_rewrite or not fp)
                   else posixpath.normpath(fp.lstrip("/")))
-        key = (nm, target)
-        if (act in ("create", "write_file", "remove_file") or full_rewrite) and key in touched_files:
+        keys = {(nm, target)}
+        if len(set(names)) > 1:
+            path = target if target == "SKILL.md" else op["file_path"].lstrip("/")
+            keys.add(_op_file(smt, op, nm, path, texts, labels) or (nm, target))
+        if (act in ("create", "write_file", "remove_file") or full_rewrite) and keys & touched_files:
             return fail(i, f": {act} on '{target}' of skill '{nm}' — an earlier op in this "
                            f"batch already touched that file, and this op would silently discard its work. "
                            f"One destructive op (write_file/remove_file/full rewrite) per file per batch; put "
                            f"it first, or fold the change in. Patch chains are fine.")
-        touched_files.add(key)
+        touched_files |= keys
     return names, None
 
 
@@ -321,7 +347,7 @@ def _skill_manage_batch(operations, default_name: str | None = None, task_id: st
             return tool_error("operations[0] (delete) needs a 'name'.", success=False)
         return _smt.skill_manage(action="delete", name=nm, task_id=task_id, session_id=session_id,
                                  absorbed_into=operations[0].get("absorbed_into"))
-    names, err = _validate_batch_ops(operations, default_name, tool_error)
+    names, err = _validate_batch_ops(operations, default_name, tool_error, _smt)
     if err is not None:
         return err
     if not _smt._skill_gate_bypass.get():

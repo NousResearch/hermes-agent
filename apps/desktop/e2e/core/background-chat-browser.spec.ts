@@ -187,8 +187,8 @@ test('a chat tab opens and works its first page while the user is already in ano
   await withTwoChats('bgopen', async ({ archive, page, provider, say }) => {
     const away = gate()
     provider.script(U(2), [
-      { ...open(archive.url), holdBeforeFinish: away, text: ['on it'] },
-      click,
+      // Both calls in one step: the click arrives before the page has mounted.
+      { holdBeforeFinish: away, text: ['on it'], toolCalls: [...open(archive.url).toolCalls, ...click.toolCalls] },
       { text: [`${A(2)} done`] }
     ])
     await say(2)
@@ -199,8 +199,8 @@ test('a chat tab opens and works its first page while the user is already in ano
     await page.keyboard.type('still my')
     away.open()
 
-    await expect.poll(() => provider.completions.some(c => c.marker === U(2) && c.step === 2)).toBe(true)
-    expect(toolResult(provider, U(2), 1)).toContain('clicked')
+    await expect.poll(() => provider.completions.some(c => c.marker === U(2) && c.step === 1)).toBe(true)
+    expect(toolResult(provider, U(2), 0)).toContain('clicked')
     await expect.poll(() => archive.clicks).toEqual(['1'])
 
     await page.keyboard.type(' keyboard')

@@ -20,13 +20,83 @@ process loaded from them is already in the launch env a caller passes.
 """
 from __future__ import annotations
 
+import contextlib
+import contextvars
+import copy
 import enum
+import functools
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import MappingProxyType
-from typing import Callable, Collection, Mapping, Optional
+from typing import Any, Callable, Collection, Mapping, Optional
 
 from hermes_cli import profile_env, profiles_run_elsewhere
+
+_CREDENTIAL_READ_SCOPE: contextvars.ContextVar[Optional[dict[str, Any]]] = contextvars.ContextVar(
+    "_CREDENTIAL_READ_SCOPE", default=None,
+)
+
+
+@contextlib.contextmanager
+def credential_read_scope():
+    """Memoize auth-store and profile secret-snapshot reads for one call; keep nothing afterward.
+
+    Re-entrant so nested callers share the same snapshot. The ContextVar is unconditionally
+    reset in ``finally`` so no credential data outlives the call or leaks across requests/threads.
+    """
+    if _CREDENTIAL_READ_SCOPE.get() is not None:
+        yield
+        return
+    token = _CREDENTIAL_READ_SCOPE.set({"auth": {}, "snapshots": {}, "env_loaded": set()})
+    try:
+        yield
+    finally:
+        _CREDENTIAL_READ_SCOPE.reset(token)
+
+
+def scoped_auth_get(key: Any, loader: Callable[[], dict[str, Any]]) -> dict[str, Any]:
+    """Return a defensive copy of a scoped auth-store read, or call *loader* directly outside a scope."""
+    scope = _CREDENTIAL_READ_SCOPE.get()
+    if scope is None:
+        return loader()
+    auth_memo = scope["auth"]
+    cached = auth_memo.get(key)
+    if cached is not None:
+        return copy.deepcopy(cached)
+    value = loader()
+    auth_memo[key] = copy.deepcopy(value)
+    return value
+
+
+def scoped_auth_reader(key_fn: Callable[..., Any]):
+    """Decorator memoizing an auth-store reader inside ``credential_read_scope()`` (returns deep copies)."""
+    def _decorate(fn: Callable[..., dict[str, Any]]):
+        @functools.wraps(fn)
+        def _wrapped(*args: Any, **kwargs: Any) -> dict[str, Any]:
+            if _CREDENTIAL_READ_SCOPE.get() is None:
+                return fn(*args, **kwargs)
+            return scoped_auth_get(key_fn(*args, **kwargs), lambda: fn(*args, **kwargs))
+        return _wrapped
+    return _decorate
+
+
+def invalidate_scoped_auth() -> None:
+    """Drop memoized auth-store reads in the current call after a write."""
+    scope = _CREDENTIAL_READ_SCOPE.get()
+    if scope is not None:
+        scope["auth"].clear()
+
+
+def should_load_scoped_env(env_path: str) -> bool:
+    """True outside a scope, or the first time *env_path* is noted inside the current scope."""
+    scope = _CREDENTIAL_READ_SCOPE.get()
+    if scope is None:
+        return True
+    loaded = scope["env_loaded"]
+    if env_path in loaded:
+        return False
+    loaded.add(env_path)
+    return True
 
 
 class Layer(str, enum.Enum):
@@ -126,12 +196,23 @@ def current_profile_secret_snapshot() -> ProfileSecretSnapshot:
     home = Path(current_secret_scope_home() or get_hermes_home())
     if worker_config_snapshot() is not None:
         return ProfileSecretSnapshot(home, {}, {})
-    if is_multiplex_active() and current_secret_scope() is None:
+    mux_unbound = is_multiplex_active() and current_secret_scope() is None
+    owned = False if mux_unbound else _owns(home, None)
+    scope = _CREDENTIAL_READ_SCOPE.get()
+    snap_key = (str(home), mux_unbound, owned) if scope is not None else None
+    if scope is not None:
+        cached = scope["snapshots"].get(snap_key)
+        if cached is not None:
+            return cached
+    if mux_unbound:
         own = profile_env.load_env_file(home / ".env")
-        return ProfileSecretSnapshot(home, own, dict.fromkeys(own, Layer.PROFILE_DOTENV))
-    owned = _owns(home, None)
-    layers = _layers(home, process_home=owned, launch_env=None, process_globals=_DOTENV_LAYERS if owned else ())
-    return _walk(home, layers, process_home=owned, template_env=None)
+        snap = ProfileSecretSnapshot(home, own, dict.fromkeys(own, Layer.PROFILE_DOTENV))
+    else:
+        layers = _layers(home, process_home=owned, launch_env=None, process_globals=_DOTENV_LAYERS if owned else ())
+        snap = _walk(home, layers, process_home=owned, template_env=None)
+    if scope is not None:
+        scope["snapshots"][snap_key] = snap
+    return snap
 
 
 def prefer_profile_value(name: str, values: Mapping[str, str],

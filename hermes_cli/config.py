@@ -2498,10 +2498,10 @@ def get_env_value(key: str) -> Optional[str]:
 
 
 def get_env_value_prefer_dotenv(key: str) -> Optional[str]:
-    """``key`` from the current profile's secret snapshot (``hermes_cli.secret_snapshot``: the load's precedence,
-    so a deliberate ``.env`` edit beats a stale value inherited from the parent shell); else the scoped environ."""
-    from hermes_cli.secret_snapshot import current_profile_secret_snapshot, prefer_profile_value
-    load_env()  # notes the profile's redaction policy for the log formatter (``_note_policy``)
+    """``key`` from the current profile's secret snapshot (``.env`` beats parent shell); else scoped environ."""
+    from hermes_cli.secret_snapshot import current_profile_secret_snapshot, prefer_profile_value, should_load_scoped_env
+    if should_load_scoped_env(str(get_env_path())):
+        load_env()  # notes the profile's redaction policy for the log formatter (``_note_policy``)
     return prefer_profile_value(key, current_profile_secret_snapshot().values, _scoped_environ_get)
 
 

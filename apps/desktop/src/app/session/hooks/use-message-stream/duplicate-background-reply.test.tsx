@@ -147,3 +147,58 @@ it.each(notices)('keeps both answers visible across a live %s, replay and refres
   view.rerender(thread(toChatMessages(rows)))
   await waitFor(checkAnswers)
 })
+
+it('deduplicates an unbound live background card against a mid-turn REST refresh and warm-resume message.start replay', async () => {
+  const h = renderMessageStream(SID)
+  const baseRows: SessionMessage[] = [
+    { id: 10, role: 'user', content: 'Start build', timestamp: 10 },
+    { id: 11, role: 'assistant', content: 'Running.', timestamp: 11 }
+  ]
+  h.states.set(SID, { ...h.state(), messages: toChatMessages(baseRows) })
+  const baselineBeforeStart = h.state().messages
+
+  const storedCard: SessionMessage = {
+    id: 12,
+    role: 'user',
+    content: '[IMPORTANT: checks finished]',
+    display_kind: 'process_complete',
+    display_metadata: { display_text: 'Checks finished' },
+    timestamp: 12
+  }
+
+  // Live message.start arrives before REST returns; card has rowId: undefined.
+  await act(() =>
+    h.handleEvent({
+      type: 'message.start',
+      payload: {
+        turn_id: 'wake-mid',
+        display_kind: 'process_complete',
+        display_text: 'Checks finished',
+        text: storedCard.content
+      },
+      session_id: SID
+    })
+  )
+
+  // Mid-turn REST refresh brings back the persisted card (id 12) before message.complete binds rowId.
+  const refreshed = toChatMessages([...baseRows, storedCard])
+  const merged = overlayConcurrentMessageChanges(refreshed, baselineBeforeStart, h.state().messages)
+  expect(merged.filter(m => m.role === 'system')).toHaveLength(1)
+  expect(merged.find(m => m.role === 'system')?.rowId).toBe(12)
+
+  // Warm resume / reconnect (streamTurnId null) replaying message.start onto hydrated history keeps 1 card.
+  h.states.set(SID, { ...h.state(), messages: refreshed, streamTurnId: null })
+  await act(() =>
+    h.handleEvent({
+      type: 'message.start',
+      payload: {
+        turn_id: 'wake-mid',
+        display_kind: 'process_complete',
+        display_text: 'Checks finished',
+        text: storedCard.content
+      },
+      session_id: SID
+    })
+  )
+  expect(h.state().messages.filter(m => m.role === 'system')).toHaveLength(1)
+})

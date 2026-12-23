@@ -98,7 +98,7 @@ import {
   receiptRetiresReply,
   transcriptRowIds
 } from './pending-turn-identity'
-import { withoutStoredPluginCards } from './plugin-card-overlay'
+import { isRepresentedByStoredBackgroundCard, withoutStoredPluginCards } from './plugin-card-overlay'
 import { reconcileOwnerApprovalMode } from './runtime-owner'
 import { publishSessionUsage } from './session-usage'
 export {
@@ -1412,10 +1412,10 @@ export function overlayConcurrentMessageChanges(
       !current.error &&
       isLiveTailReplyId(current.id) &&
       committedOnPage(current)) ||
-    // The receipt bound a prompt or background card while REST was in flight.
-    // The page already carries that row under its stored id.
-    (isTurnPrompt(current) && representedByStoredRow(current))
-
+    // The receipt bound a prompt or background card while REST was in flight,
+    // or REST committed the stored background card before message.complete bound rowId.
+    (isTurnPrompt(current) && representedByStoredRow(current)) ||
+    isRepresentedByStoredBackgroundCard(overlaid, committedNewRow, current)
   for (const current of withoutStoredPluginCards(nextMessages, currentMessages)) {
     const baseline = baselineById.get(current.id)
     const changedSinceBaseline = !baseline || !chatMessagesEquivalent(baseline, current)

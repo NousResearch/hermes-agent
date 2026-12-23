@@ -1170,7 +1170,8 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         # A mixed batch or delegation may have been covered via other tools. Only the
         # model can tell; an empty machinery reply takes the quiet exit without retries.
         if (ctx.persist_user_display_kind in PRODUCER_NOTICE_DISPLAY_KINDS and ctx.source.platform == Platform.LOCAL
-                and ctx.message and agent_history and agent_history[-1].get('role') == 'assistant'):
+                and ctx.message and agent_history and agent_history[-1].get('role') == 'assistant'
+                and agent_history[-1].get('display_kind') not in ('failed_turn', 'hidden')):
             persist_override = persist_override if persist_override is not None else ctx.message
             ctx.message += (
                 "\n\n[Check these results against your last answer. Continue any outstanding work and report "

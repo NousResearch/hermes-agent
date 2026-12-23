@@ -5,6 +5,7 @@ import { burstVibeHearts } from '@/components/chat/vibe-hearts'
 import { translateNow } from '@/i18n'
 import {
   type ChatMessage,
+  chatMessageText,
   type GatewayEventPayload,
   markQueuedPromptStarted,
   toChatMessages
@@ -165,10 +166,25 @@ function startMessages(messages: ChatMessage[], { payload, occurredAt }: Gateway
         display_metadata: payload.display_text ? { display_text: payload.display_text } : undefined
       }
     ])
+    const card = notice[0]
+    const tail = messages[messages.length - 1]
+
+    // Replayed message.start after warm resume/reconnect (when streamTurnId is null and
+    // history already hydrated the stored card) must not append a duplicate card.
+    if (
+      card &&
+      tail &&
+      (tail.id === card.id ||
+        (tail.role === 'system' &&
+          tail.asyncResultKind === card.asyncResultKind &&
+          chatMessageText(tail) === chatMessageText(card) &&
+          (tail.asyncResult ?? '') === (card.asyncResult ?? '')))
+    ) {
+      return messages
+    }
 
     return messages.concat(notice)
   }
-
   return continueStoppedReply(markQueuedPromptStarted(messages), payload)
 }
 

@@ -64,3 +64,66 @@ def test_a_failed_scan_is_retried_and_a_good_one_kept(tmp_path, scans, monkeypat
     for _ in range(2):
         assert plugin_declarations._read_site_packages_distributions(tmp_path) == {"alpha": frozenset({"1.0.0"})}
     assert len(scans) == 2
+
+@pytest.mark.parametrize("via_pth", [False, True])
+def test_rolled_back_install_does_not_pollute_the_original_listing(tmp_path, monkeypatch, via_pth):
+    import os
+
+    site = tmp_path / "site"
+    site.mkdir()
+    root = site
+    if via_pth:
+        root = tmp_path / "dev"
+        (site / "dev.pth").write_text(str(root) + "\n", encoding="utf-8")
+    original = plugin_declarations._site_versions
+    before = site.stat()
+
+    def during_install(paths):
+        root.mkdir(exist_ok=True)
+        _write_metadata(root, "beta-2.dist-info", "beta", "2")
+        try:
+            yield from original(paths)
+        finally:
+            shutil.rmtree(root if via_pth else root / "beta-2.dist-info")
+            os.utime(site, ns=(before.st_atime_ns, before.st_mtime_ns))
+
+    with monkeypatch.context() as patch:
+        patch.setattr(plugin_declarations, "_site_versions", during_install)
+        plugin_declarations._read_site_packages_distributions(site)
+    assert plugin_declarations._read_site_packages_distributions(site) == {}
+
+
+def test_repeated_listing_error_is_not_a_cache_key(tmp_path, monkeypatch):
+    _write_metadata(tmp_path, "beta-2.dist-info", "beta", "2")
+    original = Path.iterdir
+
+    def read_with_fault():
+        def fail_once(path):
+            if path == tmp_path:
+                patch.setattr(Path, "iterdir", original)
+                raise PermissionError("temporary listing failure")
+            return original(path)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(Path, "iterdir", fail_once)
+            return plugin_declarations._read_site_packages_distributions(tmp_path)
+
+    assert read_with_fault() == {"beta": {"2"}}
+    shutil.rmtree(tmp_path / "beta-2.dist-info")
+    assert read_with_fault() == {}
+
+
+def test_transient_metadata_failure_recovers_in_one_scan(tmp_path, monkeypatch, scans):
+    _write_metadata(tmp_path, "beta-2.dist-info", "beta", "2")
+    original = Path.read_text
+
+    def read(path, *args, **kwargs):
+        if path == tmp_path / "beta-2.dist-info" / "METADATA":
+            monkeypatch.setattr(Path, "read_text", original)
+            raise PermissionError("transient")
+        return original(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", read)
+    for _ in range(2):
+        assert plugin_declarations._read_site_packages_distributions(tmp_path) == {"beta": {"2"}}
+    assert len(scans) == 1

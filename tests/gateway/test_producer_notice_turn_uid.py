@@ -11,6 +11,8 @@ import pytest
 
 from agent.turn_context import _stage_turn_user_message
 from gateway.run_turn_runner import TurnRunner
+from gateway.session_authority import SessionAuthority
+from gateway.session_events import SessionEvents
 from gateway.turn_context import TurnContext
 from run_agent import AIAgent
 from session_rules.display_kinds import PRODUCER_NOTICE_DISPLAY_KINDS
@@ -32,29 +34,50 @@ def _stage(agent, turn_uid, kind):
     )[0]
 
 
-def _background_runner(live_segments, generation=7):
-    stream = SimpleNamespace(turn_segments=live_segments, lock=None)
-    authority = SimpleNamespace(sessions={'s': SimpleNamespace(event_stream=stream)})
-    runner = TurnRunner(SimpleNamespace(), TurnContext(session_id='s', session_key='key'))
-    runner._approval_owner = (authority, 's', generation)
-    return runner
+def _claimed_authority(generation=7, *, runtime_generation=None):
+    """A real authority whose claim already minted this turn's ``message.start`` (``_stamp_claim``)."""
+    starts = []
+    stream = SessionEvents()
+    stream.observers.add(lambda frame: starts.append(frame['params']['payload']))
+    live = SimpleNamespace(event_stream=stream)
+    authority = object.__new__(SessionAuthority)
+    authority.epoch = 1
+    authority.profile_id = 'p'
+    authority.sessions = {'s': live}
+    authority.executing = {}
+    authority._publish_pending = lambda ref: None
+    authority.logical_owner = lambda session_id: session_id
+    authority.persistence = SimpleNamespace(sessions=SimpleNamespace(get=lambda _sid: SimpleNamespace(
+        runtime_generation=generation if runtime_generation is None else runtime_generation)))
+    authority._stamp_claim(SimpleNamespace(session_id='s'), live,
+                           {'generation': generation, 'admission_id': 'adm', 'payload': {}})
+    return authority, starts[0]['turn_id']
 
 
-def test_turn_runner_reads_the_claim_wire_identity_for_producer_notices():
-    segments = TurnSegments()
-    payload = _start_payload(segments)
+def _runner_for(authority, kind):
+    ctx = TurnContext(session_id='s', session_key='key')
+    ctx.persist_user_display_kind = kind
+    return TurnRunner(SimpleNamespace(session_authority=authority), ctx)
 
+
+def test_turn_runner_carries_the_claim_wire_identity_for_producer_notices():
     for kind in PRODUCER_NOTICE_DISPLAY_KINDS:
-        runner = _background_runner((7, segments))
-        runner._ctx.persist_user_display_kind = kind
-        assert runner._notice_wire_turn_id() == payload['turn_id']
+        authority, turn_id = _claimed_authority()
+        runner = _runner_for(authority, kind)
+        assert runner._approval_owner == (authority, 's', 7)
+        assert runner._ctx.wire_turn_id == turn_id
 
-    human = _background_runner((7, segments))
-    assert human._ctx.persist_user_display_kind is None
-    assert human._notice_wire_turn_id() is None
-    stale = _background_runner((7, segments), generation=8)
-    stale._ctx.persist_user_display_kind = 'process_complete'
-    assert stale._notice_wire_turn_id() is None
+
+def test_human_turn_carries_no_wire_identity():
+    authority, _turn_id = _claimed_authority()
+    assert _runner_for(authority, None)._ctx.wire_turn_id is None
+
+
+def test_a_stale_claim_hands_over_no_wire_identity():
+    authority, _turn_id = _claimed_authority(generation=8, runtime_generation=7)
+    runner = _runner_for(authority, min(PRODUCER_NOTICE_DISPLAY_KINDS))
+    assert runner._approval_owner[2] == 7
+    assert runner._ctx.wire_turn_id is None
 
 
 @pytest.mark.parametrize('kind', sorted(PRODUCER_NOTICE_DISPLAY_KINDS))

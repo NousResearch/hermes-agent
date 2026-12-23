@@ -1538,6 +1538,11 @@ class SessionAuthority:
             observed = publish_api_event(self, session_id, event_type, payload)
             return bool(delivered or observed)
 
+    def executing_wire_turn_id(self, session_id, generation):
+        """The wire ``turn_id`` of *session_id*'s claim *generation* minted (see ``SessionEvents``)."""
+        live = self.sessions.get(session_id)
+        return live.event_stream.turn_wire_id(generation) if live is not None else None
+
     def register_approval(self, session_id, generation, route, data, *, timeout_s=None):
         from gateway.session_prompt_restore import open_approval
         open_approval(self, session_id, generation, route, data, timeout_s=timeout_s)

@@ -661,18 +661,21 @@ class SQLiteMessageRepository:
         with _refusals(holder, session_id):
             return assert_resume_safe(holder, session_id, max_messages, tip_only=tip_only)
 
-    def read_around(self, session_id: SessionId, anchor: MessageId, *, window: int = 5) -> AnchoredWindow:
+    def read_around(self, session_id: SessionId, anchor: MessageId, *, window: int = 5,
+                    exclude_rewound: bool = False) -> AnchoredWindow:
         holder = self._store.holder()
         with _refusals(holder, session_id):
-            around = get_messages_around(holder, session_id, anchor, window=window)
+            around = get_messages_around(holder, session_id, anchor, window=window, exclude_rewound=exclude_rewound)
         return AnchoredWindow(window=tuple(_message_record(r) for r in around["window"]),
                               before=around["messages_before"], after=around["messages_after"])
 
     def read_anchored_view(self, session_id: SessionId, anchor: MessageId, *, window: int = 5, bookend: int = 3,
-                           keep_roles: Optional[tuple[str, ...]] = ("user", "assistant")) -> AnchoredView:
+                           keep_roles: Optional[tuple[str, ...]] = ("user", "assistant"),
+                           exclude_rewound: bool = False) -> AnchoredView:
         holder = self._store.holder()
         with _refusals(holder, session_id):
-            view = get_anchored_view(holder, session_id, anchor, window=window, bookend=bookend, keep_roles=keep_roles)
+            view = get_anchored_view(holder, session_id, anchor, window=window, bookend=bookend, keep_roles=keep_roles,
+                                     exclude_rewound=exclude_rewound)
         return AnchoredView(
             window=tuple(_message_record(r) for r in view["window"]), before=view["messages_before"],
             after=view["messages_after"], bookend_start=tuple(_message_record(r) for r in view["bookend_start"]),

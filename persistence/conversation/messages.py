@@ -1342,11 +1342,13 @@ class MessageRepository(Protocol):
         """Count the rows a resume would load (the lineage display set, or with ``tip_only`` the tip's active rows) up to ``max_messages + 1`` and raise ``ResumeTooLarge`` above the limit. ``max_messages`` 0 returns 0 without counting; a negative limit is a ``ValueError``."""
         ...
 
-    def read_around(self, session_id: SessionId, anchor: MessageId, *, window: int = 5) -> AnchoredWindow:
-        """Up to ``window`` rows of every visibility either side of ``anchor``; an anchor outside the session reads an empty window."""
+    def read_around(self, session_id: SessionId, anchor: MessageId, *, window: int = 5,
+                    exclude_rewound: bool = False) -> AnchoredWindow:
+        """Up to ``window`` rows either side of ``anchor`` (all visibilities by default). When requested, exclude rewound rows before counting but allow a superseded original as the anchor for compaction recovery. Missing or excluded anchors give empty windows."""
         ...
 
-    def read_anchored_view(self, session_id: SessionId, anchor: MessageId, *, window: int = 5, bookend: int = 3, keep_roles: Optional[tuple[str, ...]] = ("user", "assistant")) -> AnchoredView:
+    def read_anchored_view(self, session_id: SessionId, anchor: MessageId, *, window: int = 5, bookend: int = 3, keep_roles: Optional[tuple[str, ...]] = ("user", "assistant"),
+                           exclude_rewound: bool = False) -> AnchoredView:
         """``read_around`` filtered to ``keep_roles`` (``None`` keeps every role) plus the session bookends outside the window."""
         ...
 

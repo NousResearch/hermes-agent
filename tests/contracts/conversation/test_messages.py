@@ -268,6 +268,15 @@ def test_read_around_window_counts_and_foreign_anchor(backend, scope_a):
     assert [m.id for m in (repo.read_around(SESSION, ids[4], window=-3)).window] == [ids[4]]
 
 
+def test_recall_excludes_rewound_rows_before_limiting(backend, scope_a):
+    ids = scroll_script().apply(backend, scope_a)
+    repo = backend.open(scope_a).messages
+    assert not repo.read_around(SESSION, ids[9], exclude_rewound=True).window
+    view = repo.read_anchored_view(SESSION, ids[5], window=1, bookend=2, exclude_rewound=True)
+    assert [m.id for m in view.bookend_end] == [ids[7]]
+    assert repo.read_around(SESSION, ids[8], exclude_rewound=True).after == 0
+
+
 def test_read_anchored_view_role_filter_and_bookends(backend, scope_a):
     """CONTRACT: the window keeps keep_roles plus the anchor; bookends are the first/last `bookend` kept-role non-empty rows strictly outside the unfiltered window; keep_roles=None keeps every role; bookend<=0 reads empty bookends."""
     ids = scroll_script().apply(backend, scope_a)

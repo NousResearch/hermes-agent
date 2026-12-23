@@ -20,7 +20,7 @@ from persistence.sqlite._schema_ddl import (
     FTS_STALE_KEY, FTS_TOOL_CONTENT_PREFIX_CHARS, FTS_TRIGRAM_EXCLUDED_SOURCES, fts_trigram_session_sql,
 )
 from persistence.sqlite.conversation._store.messages import _decode_content, _row_to_message_dict, get_messages_around
-from persistence.sqlite.conversation._store.uid_projection import search_representative_sql, search_timestamp_sql
+from persistence.sqlite.conversation._store.uid_projection import SUPERSEDED_ORIGINAL_SQL, search_representative_sql, search_timestamp_sql
 from persistence.sqlite.conversation._store.sessions import list_sessions_rich
 from persistence.sqlite.conversation._store.sql_common import (
     MAX_FTS5_QUERY_CHARS, _in_one_read, escape_like as _escape_like, sender_scope_sql,
@@ -193,15 +193,6 @@ def _displayed(where: list[str]) -> bool:
     return "(m.active = 1 OR m.compacted = 1)" in where
 
 
-# A rewound row whose text survives nowhere else: compaction replaced it with a rewritten copy (same uid, different
-# content; a demoted tool result's stub), live or archived by a later compaction. Undo rows and verbatim carried
-# copies have no such twin.
-SUPERSEDED_ORIGINAL_SQL = (
-    "(m.active = 0 AND m.compacted = 0 AND m.message_uid IS NOT NULL AND EXISTS ("
-    "SELECT 1 FROM messages twin WHERE twin.session_id = m.session_id AND twin.message_uid = m.message_uid "
-    "AND twin.id <> m.id AND (twin.active = 1 OR twin.compacted = 1) AND twin.content IS NOT m.content))")
-
-
 def _search_filter_clauses(
     where: list[str], params: list, *, include_inactive: bool, source_filter: Optional[list[str]],
     exclude_sources: Optional[list[str]], role_filter: Optional[list[str]],
@@ -342,7 +333,7 @@ _HOLDER_SCAN_INTERVAL_S = 2.0
 
 def get_anchored_view(
     holder: StoreHolder, session_id: str, around_message_id: int, window: int = 5, bookend: int = 3,
-    keep_roles: Optional[tuple[str, ...]] = ("user", "assistant")) -> dict[str, Any]:
+    keep_roles: Optional[tuple[str, ...]] = ("user", "assistant"), *, exclude_rewound: bool = False) -> dict[str, Any]:
     """Anchored window (``get_messages_around``) plus session bookends, so one call yields the
     goal and the resolution of a long session. ``window`` is filtered to ``keep_roles``
     (None disables) EXCEPT the anchor; ``bookend_start`` / ``bookend_end`` are the
@@ -350,7 +341,7 @@ def get_anchored_view(
     window (empty when it overlaps the head/tail). Empty result when the anchor isn't
     in the session."""
     bookend = max(bookend, 0)
-    primitive = get_messages_around(holder, session_id, around_message_id, window=window)
+    primitive = get_messages_around(holder, session_id, around_message_id, window=window, exclude_rewound=exclude_rewound)
     window_rows = primitive["window"]
     if not window_rows:
         return {"window": [], "messages_before": 0, "messages_after": 0, "bookend_start": [], "bookend_end": []}
@@ -362,13 +353,14 @@ def get_anchored_view(
     bookend_start_rows: list[Any] = []
     bookend_end_rows: list[Any] = []
     if bookend > 0:
+        visible = " AND (active = 1 OR compacted = 1)" if exclude_rewound else ""
         role_clause = "" if keep_roles is None else f" AND role IN ({','.join('?' for _ in keep_roles)})"
         role_params = [] if keep_roles is None else list(keep_roles)
         with holder._read_ctx() as conn:
             def _bookend(op: str, boundary_id: int, order: str):
                 return conn.execute(
                     f"SELECT * FROM messages "
-                    f"WHERE session_id = ? AND id {op} ?{role_clause} "
+                    f"WHERE session_id = ? AND id {op} ?{role_clause}{visible} "
                     f"AND length(content) > 0 "
                     f"ORDER BY id {order} LIMIT ?",
                     (session_id, boundary_id, *role_params, bookend),

@@ -92,6 +92,24 @@ class TestStreamReasoningDelta:
 
         assert sum("┌" in line for line in calls) == 1
 
+    def test_newline_only_delta_between_text_keeps_the_line_break(self, monkeypatch):
+        """Once the box is open, a lone newline delta is a line break, not noise to drop."""
+        from hermes_cli.cli_stream_mixin import CLIStreamMixin
+
+        calls: list[str] = []
+        _collect_cprint(monkeypatch, calls)
+        cli = _stream_cli()
+
+        CLIStreamMixin._stream_reasoning_delta(cli, "line one")
+        CLIStreamMixin._stream_reasoning_delta(cli, "\n")
+        CLIStreamMixin._stream_reasoning_delta(cli, "line two")
+        CLIStreamMixin._stream_reasoning_delta(cli, "\n")
+
+        text_lines = [line for line in calls if "line one" in line or "line two" in line]
+        assert len(text_lines) == 2
+        assert "line one" in text_lines[0] and "line two" not in text_lines[0]
+        assert "line two" in text_lines[1]
+
 
 class TestChatPrintReasoningBox:
     """Post-turn box. `_modern_layout` is exercised both ways so neither branch regresses."""
@@ -113,7 +131,7 @@ class TestChatPrintReasoningBox:
         return calls
 
     @pytest.mark.parametrize("modern", [False, True], ids=["classic", "modern"])
-    @pytest.mark.parametrize("payload", ["\n\n", "", None, "   \n\t \n"], ids=["lf-lf", "empty", "none", "mixed"])
+    @pytest.mark.parametrize("payload", ["\n\n", "", None, "   \n\t \n", ["not", "a", "string"]], ids=["lf-lf", "empty", "none", "mixed", "list"])
     def test_whitespace_only_renders_nothing(self, monkeypatch, payload, modern):
         assert self._print(monkeypatch, payload, modern=modern) == []
 
@@ -147,10 +165,15 @@ class TestGatewayPrependReasoning:
     def _runner():
         from gateway.run_turn_persistence import GatewayTurnPersistenceMixin
 
-        return types.SimpleNamespace(
+        runner = types.SimpleNamespace(
             _show_reasoning=True,
             _REASONING_QUOTE_STYLES=GatewayTurnPersistenceMixin._REASONING_QUOTE_STYLES,
+            _show_reasoning_for_source=lambda source: True,
         )
+        runner._hmwa_reasoning_block = types.MethodType(
+            GatewayTurnPersistenceMixin._hmwa_reasoning_block, runner
+        )
+        return runner
 
     @staticmethod
     def _source():

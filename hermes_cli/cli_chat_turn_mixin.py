@@ -937,7 +937,7 @@ class CLIChatTurnMixin:
             reasoning = turn.result.get("last_reasoning")
             # Whitespace-only reasoning ("\n\n") would render an empty box on either layout —
             # require real text before anything is drawn.
-            if reasoning and reasoning.strip():
+            if isinstance(reasoning, str) and reasoning.strip():
                 if getattr(self, "_modern_layout", False):
                     from hermes_cli.cli_modern_layout import thought_rows
                     for line in thought_rows(None, reasoning, self.reasoning_full):

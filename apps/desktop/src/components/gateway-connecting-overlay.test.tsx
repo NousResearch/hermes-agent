@@ -415,7 +415,8 @@ describe('a launch by someone who has set Hermes up', () => {
   const bootStep = (phase: string) =>
     act(async () => $desktopBoot.set({ ...$desktopBoot.get(), phase, progress: 50, running: true, visible: true }))
 
-  const launch = async (lastAnswer: 'due' | 'not due') => {
+  const launch = async (lastAnswer: 'due' | 'not due', localProfile: null | string = 'default') => {
+    vi.stubGlobal('hermesDesktop', { localProfile })
     rememberOnboardingDue(lastAnswer === 'due')
     resetOnboardingDecided()
     setGatewayState('connecting')
@@ -470,6 +471,11 @@ describe('a launch by someone who has set Hermes up', () => {
     await act(async () => markOnboardingDecided())
     await act(async () => vi.advanceTimersByTime(250))
     expect(loadingShown()).toBe(false)
+  })
+
+  it('still shows the connecting overlay for a remote launch even after local onboarding was not due', async () => {
+    await launch('not due', null)
+    expect(loadingShown()).toBe(true)
   })
 })
 

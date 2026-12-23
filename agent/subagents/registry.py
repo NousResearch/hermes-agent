@@ -204,7 +204,7 @@ def _request_stop(subagent_id: str, *, agent: Any = None, surface: str = "TUI") 
         # (cancelled), or the whole unit once all of its children are stopped, so list and the durable row stop
         # saying queued/running. A unit already running cancels its queued child on its next poll instead.
         try:
-            from agent.subagents.background import settle_stopped_waiting
+            from agent.subagents.background import settle_stopped_waiting  # health: allow PLC0415 -- background imports this module (cycle)
             settle_stopped_waiting(agent)
         except Exception:  # health: allow BLE001 -- the flag is set; the unit still settles when its lane drains
             logger.debug("settling a stopped waiting unit for %s failed", subagent_id, exc_info=True)

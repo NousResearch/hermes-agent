@@ -955,13 +955,14 @@ def _leave_lane(delegation_id: str, *, start_next: bool = True) -> None:
                 leaving.append(next_id)
 
 
-def _withdraw_waiting(delegation_id: str) -> Optional[Callable[[str], None]]:
+def _withdraw_waiting(delegation_id: Optional[str]) -> Optional[Callable[[str], None]]:
     """Take a unit still waiting in its call's lane out of the lane; its settle hook, or None once it was started
     (or never waited). Exactly one of a lane start and a withdrawal wins: both pop under ``_lanes_lock``."""
+    if not delegation_id:
+        return None
     with _lanes_lock:
         slot = _lane_of.get(delegation_id)
-        lane = _lanes.get(slot) if slot is not None else None
-        if lane is None:
+        if slot is None or (lane := _lanes.get(slot)) is None:
             return None
         for entry in lane["waiting"]:
             if entry[0] == delegation_id:
@@ -976,7 +977,7 @@ def _withdraw_waiting(delegation_id: str) -> Optional[Callable[[str], None]]:
 STOPPED_WAITING = "Stopped before it started: it was still waiting for a free slot."
 
 
-def _settle_waiting(delegation_id: str, why: str = STOPPED_WAITING) -> bool:
+def _settle_waiting(delegation_id: Optional[str], why: str = STOPPED_WAITING) -> bool:
     """Settle a stopped unit that is still waiting in its call's lane now (cancelled, never started) instead of when
     an earlier unit of the call leaves. False when it is no longer waiting."""
     cancel = _withdraw_waiting(delegation_id)

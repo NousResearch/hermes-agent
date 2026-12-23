@@ -99,12 +99,12 @@ class HostInstaller:
             return dashboard_install_plugin("", force=force, enable=enable, catalog_name=name, ref=ref, on_step=on_step)
 
     def skill_meta(self, identifier: str) -> Optional[dict[str, Any]]:
-        """The first hub source that knows the identifier; metadata only, no bundle download."""
+        """The first hub source that may look up and knows the identifier; metadata only, no bundle download."""
         from hermes_cli.skills_hub import _sources
         from tools.skills_hub import skills_hub_http_session
 
         with skills_hub_http_session():
-            for source in _sources():
+            for source in _sources(identifier):
                 try:
                     meta = source.inspect(identifier)
                 except Exception:

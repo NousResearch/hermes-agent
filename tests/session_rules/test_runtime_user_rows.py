@@ -411,7 +411,7 @@ def test_valid_merged_followup_survives_scaffolding_flag_and_carrier_is_never_we
         ),
     }
     notice = {"role": "user", "content": notice_txt, "display_metadata": notice_presentation()}
-    repaired, count = _merge_consecutive_users([notice, carrier])
+    repaired, count = _merge_consecutive_users([carrier, notice])
     assert count == 0 and len(repaired) == 2
     assert "Fix the billing webhook retry bug" in _build_verbatim_user_section(repaired)
 

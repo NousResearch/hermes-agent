@@ -39,6 +39,7 @@ class UserRowProvenance:
     human_text: str
     has_merged_human: bool
     explicit_user: bool = False
+    is_summary: bool = False
 
 
 def row_provenance_tag(message: Mapping[str, Any]) -> str:
@@ -186,7 +187,7 @@ def classify_user_row_provenance(
     if not isinstance(message, dict) or message.get("role") != "user":
         return UserRowProvenance(False, "", False, False)
     if is_context_summary(message):
-        return UserRowProvenance(True, "", False, False)
+        return UserRowProvenance(True, "", False, False, True)
     human_text, has_merged_human, explicit_user = project_human_constituents(
         message, content_to_text=content_to_text, is_runtime_text=is_runtime_text,
     )

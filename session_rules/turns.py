@@ -1654,10 +1654,9 @@ def _merge_consecutive_users(messages: list[dict]) -> tuple[list[dict], int]:
         if (
             prev is not None and prev.get("role") == "user"
             and isinstance(msg, dict) and msg.get("role") == "user"
-            # A summary carrier adjacent to another user row is a deliberate durable shape after
-            # retry/rewind; never mutate or weld a carrier (sanitizers merge copies later).
+            # A summary carrier followed by a new user row is a deliberate durable shape after
+            # retry/rewind; never mutate the persisted carrier (sanitizers merge copies later).
             and split_user_originated_turn(prev)[0] is None
-            and split_user_originated_turn(msg)[0] is None
             # A /steer row that ended the previous run is already persisted; merging the next
             # prompt into it would rewrite it in place and re-break replay parity.
             and prev.get("display_kind") != STEER_DISPLAY_KIND

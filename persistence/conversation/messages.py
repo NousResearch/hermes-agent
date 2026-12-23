@@ -632,6 +632,7 @@ _CONVERSATION_KEYS: tuple[tuple[str, str], ...] = (
     ("_tool_call_uid", "tool_call_uid"),
     ("_absorbed_row_ids", "absorbed_row_ids"),
     ("_merged_turn_prefix", "merged_turn_prefix"),
+    ("_merged_turn_provenance", "merged_turn_provenance"),
     ("_merged_durable_rows", "merged_durable_rows"),
     ("_unnamed_durable_rows", "unnamed_durable_rows"),
     ("_retired_durable_rows", "retired_durable_rows"),
@@ -701,6 +702,7 @@ class ConversationMessage:
     codex_message_items: Optional[JsonValue] = None
     absorbed_row_ids: tuple[MessageId, ...] = ()
     merged_turn_prefix: Optional[str] = None
+    merged_turn_provenance: Optional[JsonValue] = None
     merged_durable_rows: Optional[int] = None
     unnamed_durable_rows: Optional[int] = None
     retired_durable_rows: Optional[JsonValue] = None

@@ -172,14 +172,22 @@ def _detect_environment(env: str) -> bool:
     return result
 
 
-def skill_matches_environment(frontmatter: dict[str, Any]) -> bool:
+def skill_matches_environment(frontmatter: dict[str, Any], answers: Optional[dict[str, bool]] = None) -> bool:
     """True when ANY declared ``environments:`` tag is active (absent = all;
-    unknown tags fail open). Offer-time filter only."""
+    unknown tags fail open). Offer-time filter only. A caller filtering many skills passes one
+    *answers* dict (normalized tag -> verdict): each detector then runs at most once for all of them."""
     environments = frontmatter.get("environments")
     if not environments:
         return True
     tags = [str(env).lower().strip() for env in (environments if isinstance(environments, list) else [environments])]
-    return any(_detect_environment(tag) for tag in tags if tag)
+    if answers is None:
+        answers = {}
+    for tag in filter(None, tags):
+        if tag not in answers:
+            answers[tag] = _detect_environment(tag)
+        if answers[tag]:
+            return True
+    return False
 
 
 def skill_matches_apps(frontmatter: dict[str, Any]) -> bool:

@@ -160,6 +160,36 @@ def _deferred_reasons(conn, task_id: str) -> list:
     return [json.loads(r["payload"])["reason"] for r in rows]
 
 
+def test_gc_keeps_nested_live_workspace_until_last_user_finishes(board):
+    with kbc.connect_closing() as conn:
+        archived, live, parent = _shared_scratch(conn)
+        child = parent / "build" / "worker"
+        child.mkdir(parents=True)
+        note = child / "draft.txt"
+        note.write_text("live work", encoding="utf-8")
+        with kb.write_txn(conn):
+            conn.execute("UPDATE tasks SET workspace_path=? WHERE id=?", (str(child), live))
+    assert kanban_ops._cmd_gc(_args()) == 0
+    assert note.read_text(encoding="utf-8") == "live work"
+    with kbc.connect_closing() as conn:
+        assert _deferred_reasons(conn, archived) == ["shared"]
+        with kb.write_txn(conn):
+            conn.execute("UPDATE tasks SET status='done' WHERE id=?", (live,))
+    assert kanban_ops._cmd_gc(_args()) == 0
+    assert not parent.exists()
+
+
+def test_gc_does_not_confuse_a_common_prefix_with_a_child(board):
+    with kbc.connect_closing() as conn:
+        _, live, parent = _shared_scratch(conn)
+        sibling = parent.with_name(parent.name + "-other")
+        sibling.mkdir()
+        with kb.write_txn(conn):
+            conn.execute("UPDATE tasks SET workspace_path=? WHERE id=?", (str(sibling), live))
+    assert kanban_ops._cmd_gc(_args()) == 0
+    assert sibling.exists() and not parent.exists()
+
+
 def test_cmd_gc_keeps_a_scratch_dir_a_live_task_still_uses(board):
     from hermes_cli import kanban_db_workspace as kbw
 

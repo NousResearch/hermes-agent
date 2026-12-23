@@ -800,6 +800,9 @@ export type TimelineDisplayMetadata =
       display_text?: string
     }
   | { display_text: string }
+  // Who the row's producer says it is from (session_rules/display_kinds.py::PRESENTATION_KEY): a delivered
+  // result (`notice`) or a person's words (`user`). Rows stored before the declaration existed carry none.
+  | { presentation: 'notice' | 'user'; display_text?: string }
   // The prompt this user turn replies to (HADESK-838); optional, older
   // backends/clients simply carry no quote.
   | { reply_to: { author: 'assistant' | 'user'; excerpt: string; message_id?: string; row_id?: number } }
@@ -858,6 +861,7 @@ export interface SessionMessage {
     | 'model_switch'
     | 'personality_switch'
     | 'process_complete'
+    | 'internal_notification'
     | 'steer'
     | string
   /**

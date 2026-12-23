@@ -26,6 +26,30 @@ export function isPromptMessage(message: ChatMessage): boolean {
 export const isCommittedPrompt = (message: ChatMessage): boolean =>
   isPromptMessage(message) && !message.id.startsWith('user-inflight-') && !message.id.startsWith('user-queued-')
 
+/** The live prompt's rows under `id`, without a system notice (a delivered result's prompt)
+ *  whose stored twin this turn already wrote: the prompt-run checks see user rows only. */
+export function unstoredLiveRows(messages: ChatMessage[], live: ChatMessage[], turnStartedAt: unknown, id: string) {
+  const { latestPromptIndex } = latestPromptRunOf(messages, turnStartedAt)
+
+  const stored = messages
+    .slice(latestPromptIndex + 1)
+    .filter(
+      message =>
+        message.role === 'system' &&
+        (typeof turnStartedAt !== 'number' || (message.timestamp ?? -Infinity) >= turnStartedAt)
+    )
+
+  return live
+    .filter(
+      row =>
+        row.role !== 'system' ||
+        !stored.some(
+          message => message.asyncResult === row.asyncResult && chatMessageText(message) === chatMessageText(row)
+        )
+    )
+    .map(row => ({ ...row, id }))
+}
+
 /** Collect the latest turn's contiguous prompt run, excluding `[System:`
  *  gateway notices and skipping live-tail assistant rows. When a committed
  *  assistant reply between `latestPromptIndex` and a later `[System:` marker

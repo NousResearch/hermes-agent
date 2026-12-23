@@ -566,6 +566,43 @@ class TestDeleteSkill:
         assert not (tmp_path / "devops").exists()
 
 
+    @pytest.mark.parametrize("whole", [True, False])
+    def test_completed_removal_survives_denied_parent_cleanup(self, tmp_path, whole):
+        with _skill_dir(tmp_path):
+            _create_skill("my-skill", VALID_SKILL_CONTENT, category="devops")
+            skill = tmp_path / "devops" / "my-skill"
+            if not whole:
+                _write_file("my-skill", "references/api.md", "test")
+            target = skill if whole else skill / "references" / "api.md"
+            with patch.object(Path, "rmdir", side_effect=PermissionError("parent cleanup denied")) as tidy:
+                result = _delete_skill("my-skill") if whole else _remove_file("my-skill", "references/api.md")
+            tidy.assert_called_once()
+            assert result["success"] and not target.exists() and target.parent.is_dir()
+
+    def test_cleanup_never_attempts_to_remove_a_nonempty_category(self, tmp_path):
+        with _skill_dir(tmp_path):
+            _create_skill("my-skill", VALID_SKILL_CONTENT, category="devops")
+            sibling = tmp_path / "devops" / "other"
+            sibling.mkdir()
+            with patch.object(Path, "rmdir") as remove:
+                assert _delete_skill("my-skill")["success"]
+            remove.assert_not_called()  # Windows can remove a junction even when its target has children
+            assert sibling.is_dir()
+
+    def test_interrupted_deletion_reports_partial_result(self, tmp_path):
+        with _skill_dir(tmp_path):
+            _create_skill("my-skill", VALID_SKILL_CONTENT)
+
+            def partial(path):
+                (path / "SKILL.md").unlink()
+                raise PermissionError("supporting file denied")
+
+            with patch("tools.skill_manager_tool.shutil.rmtree", side_effect=partial):
+                result = _delete_skill("my-skill")
+            assert not result["success"] and "before retrying" in result["error"]
+            assert (tmp_path / "my-skill").is_dir()
+            assert not (tmp_path / "my-skill" / "SKILL.md").exists()
+
     def test_delete_with_absorbed_into_equals_self_rejected(self, tmp_path):
         with _skill_dir(tmp_path):
             _create_skill("narrow", VALID_SKILL_CONTENT)

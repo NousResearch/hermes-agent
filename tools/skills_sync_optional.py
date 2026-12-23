@@ -3,6 +3,7 @@ patchable helpers resolve through ``_ss()`` at call time so ``tools.skills_sync`
 
 import json
 import logging
+import tempfile
 from contextlib import suppress
 from datetime import datetime, timezone, UTC
 from pathlib import Path, PurePosixPath
@@ -121,7 +122,7 @@ def _record_replaced(backup: Path) -> None:
         record.write(f"{backup.relative_to(root).as_posix()}\n")
 
 
-def _move_to_restore_backup(path: Path, backup_root: Path) -> str:
+def _move_to_restore_backup(path: Path, backup_root: Path, replaced: list[Path]) -> str:
     """Move an existing skill directory into a restore backup, preserving rel path."""
     ss = _ss()
     rel = path.relative_to(ss._skills_dir())
@@ -129,8 +130,8 @@ def _move_to_restore_backup(path: Path, backup_root: Path) -> str:
     while target.exists():
         suffix += 1
         target = (backup_root / rel).with_name(f"{rel.name}-{suffix}")
-    _record_replaced(target)  # first: a failed write must not leave an unlisted copy
     ss._move_dir(path, target)
+    replaced.append(target)
     return rel.as_posix()
 
 
@@ -157,19 +158,26 @@ def restore_official_optional_skill(name: str, *, restore: bool = False) -> dict
         # Active copies by frontmatter name or folder slug (the curator may have moved the skill
         # into another category); ``dest`` itself is handled below.
         names = {folder_name, ss.read_skill_name(src / "SKILL.md", folder_name)}
-        for md in ss._iter_active_skill_mds(sort=True):
-            match = md.parent
-            if match != dest and match.exists() and (
-                    match.name == folder_name or ss.read_skill_name(md, match.name) in names):
-                if match.is_relative_to(backup_root.parent):
-                    _record_replaced(match)  # nested in an earlier backup: replaced in place, never moved again
-                else:
-                    backed_up.append(_move_to_restore_backup(match, backup_root))
-        if dest.exists() and not canonical_ok:
-            backed_up.append(_move_to_restore_backup(dest, backup_root))
-        if not dest.exists():
-            ss._copy_dir(src, dest)
-            restored.append(folder_name)
+        replaced: list[Path] = []
+        with tempfile.TemporaryDirectory(dir=ss._skills_dir().parent) as staging:
+            staged = Path(staging) / "skill"
+            if not canonical_ok:
+                ss._copy_dir(src, staged)  # Finish copying before touching the user's files.
+            for md in ss._iter_active_skill_mds(sort=True):
+                match = md.parent
+                if match != dest and match.exists() and (
+                        match.name == folder_name or ss.read_skill_name(md, match.name) in names):
+                    if match.is_relative_to(backup_root.parent):
+                        replaced.append(match)  # already archived; never move it again
+                    else:
+                        backed_up.append(_move_to_restore_backup(match, backup_root, replaced))
+            if dest.exists() and not canonical_ok:
+                backed_up.append(_move_to_restore_backup(dest, backup_root, replaced))
+            if not dest.exists():
+                ss._move_dir(staged, dest)
+                restored.append(folder_name)
+            for archived in replaced:
+                _record_replaced(archived)
     return {
         "ok": True, "message": "Official optional skill repair complete.", "restored": restored,
         "backfilled": _backfill_optional_provenance(quiet=True), "backed_up": backed_up,

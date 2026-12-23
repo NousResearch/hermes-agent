@@ -5,16 +5,20 @@ import shutil
 import subprocess
 import sys
 import threading
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
 
 from agent.session_client_env import client_env_scope
 from agent.terminal_env_provider import HostLaunch, HostSandbox, ShellBackend
-from terminal_backends.environment import EnvironmentConnectionError
+from hermes_cli import plugins_session_env
+from hermes_constants import hermes_home_key
+from terminal_backends.environment import EnvironmentConnectionError, shell_state_scope
 from terminal_backends.process_registry import ProcessRegistry
 from terminal_backends.streams import open_stream, run_in
 from tests.waiting import pid_gone, wait_until
+from tools.terminal_tool import _refuse_missing_local_workdir, _Rejected
 
 pytestmark = pytest.mark.platforms("posix")
 
@@ -63,6 +67,22 @@ class Prefixed(ShellBackend):
         self.closed += 1
         if self.pidfile is not None:
             self.alive_at_close.append(_alive(self.pidfile))
+
+
+class Detached(Prefixed):
+    """Its client runs the command in a session of its own, as a sandbox daemon would."""
+
+    lost = False
+
+    def exec_prefix(self, *, user: str | None = None, interactive: bool = True) -> tuple[str, ...] | None:
+        if self.lost:
+            raise ConnectionError("plugin host is gone")
+        return (sys.executable, "-c",
+                "import subprocess, sys; sys.exit(subprocess.run(sys.argv[1:], start_new_session=True).returncode)")
+
+
+LAUNCHES = [pytest.param(lambda shell, argv: shell.execute(" ".join(argv)), id="command"),
+            pytest.param(lambda shell, argv: shell.start_process("late", argv), id="service")]
 
 
 def _open(sandbox, tmp_path: Path, cwd: Path | None = None):
@@ -293,3 +313,255 @@ shell.execute("sleep 60 & echo $! > {pidfile}.new; mv {pidfile}.new {pidfile}; w
         hermes.kill()
         hermes.wait(timeout=20)
     assert wait_until(lambda: not _alive(pidfile), timeout=20)
+
+
+@pytest.mark.parametrize(("make", "spawner"), [(Box, "local.own_process_groups"), (Detached, "plugin._popen_bash")])
+def test_cleanup_ends_a_command_that_is_still_starting(make, spawner: str, tmp_path: Path, monkeypatch) -> None:
+    pidfile, started, release = tmp_path / "child.pid", threading.Event(), threading.Event()
+    sandbox = make(pidfile)
+    shell = _open(sandbox, tmp_path)
+    module, name = spawner.split(".")
+    real = getattr(sys.modules[f"terminal_backends.{module}"], name)
+
+    def slow(*args, **kwargs):
+        spawned = real(*args, **kwargs)
+        started.set()
+        release.wait(20)
+        return spawned
+
+    monkeypatch.setattr(f"terminal_backends.{spawner}", slow)
+    run = threading.Thread(target=lambda: shell.execute(f"sleep 60 & echo $! > {pidfile}.new; mv {pidfile}.new {pidfile}; wait"))
+    clean = threading.Thread(target=shell.cleanup)
+    run.start()
+    try:
+        assert started.wait(20) and wait_until(pidfile.exists, timeout=20)
+        clean.start()
+        clean.join(timeout=0.5)
+        assert sandbox.alive_at_close == []
+    finally:
+        release.set()
+        run.join(timeout=20)
+        clean.join(timeout=20)
+    assert sandbox.alive_at_close == [False]
+
+
+@pytest.mark.parametrize("make", [Box, Prefixed])
+@pytest.mark.parametrize("launch", LAUNCHES)
+def test_nothing_starts_once_cleanup_began(make, launch: Callable, tmp_path: Path) -> None:
+    shell = _open(make(), tmp_path)
+    shell.cleanup()
+    with pytest.raises(EnvironmentConnectionError, match="closed"):
+        launch(shell, ["touch", f"{tmp_path}/ran"])
+    assert not (tmp_path / "ran").exists()
+
+
+@pytest.mark.parametrize(("launch", "stalls_on"), [
+    *(pytest.param(*launch.values, False, id=launch.id) for launch in LAUNCHES),
+    pytest.param(lambda shell, argv: shell.execute(" ".join(argv), stdin_data="x"), True, id="command-interactive-prefix"),
+    pytest.param(*LAUNCHES[1].values, True, id="service-interactive-prefix")])
+def test_a_stalled_prefix_call_neither_blocks_cleanup_nor_launches_later(
+        launch: Callable, stalls_on: bool, tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr("terminal_backends.plugin._LAUNCH_WAIT_S", 0.2)
+    backend, asked, release = Prefixed(), threading.Event(), threading.Event()
+    shell = _open(backend, tmp_path)
+
+    def stalled(*, interactive=True, **_):
+        if interactive is stalls_on:
+            asked.set()
+            release.wait(20)
+        return ("env",)
+
+    backend.exec_prefix = stalled
+    errors: list[BaseException] = []
+
+    def run() -> None:
+        try:
+            launch(shell, ["touch", f"{tmp_path}/ran"])
+        except EnvironmentConnectionError as exc:
+            errors.append(exc)
+
+    thread = threading.Thread(target=run)
+    clean = threading.Thread(target=shell.cleanup)
+    thread.start()
+    try:
+        assert asked.wait(20)
+        clean.start()
+        clean.join(timeout=10)
+        assert backend.closed == 1 and not clean.is_alive()
+    finally:
+        release.set()
+        thread.join(timeout=20)
+        clean.join(timeout=20)
+    assert len(errors) == 1 and not (tmp_path / "ran").exists()
+
+
+@pytest.mark.parametrize(("replaced", "wait_s"), [(False, 20), (False, 0.2), (True, 20)],
+                         ids=["stopped", "stopped-but-stalled", "replaced"])
+def test_cleanup_waits_for_a_service_stop_already_in_progress(
+        replaced: bool, wait_s: float, tmp_path: Path, monkeypatch) -> None:
+    backend, stopping, release = Prefixed(), threading.Event(), threading.Event()
+    shell = _open(backend, tmp_path)
+    shell._long_lived_stop_wait_s = wait_s
+    shell.start_process("svc", ["sleep", "60"])
+    service = shell._long_lived()["svc"]
+    closed_with: list[tuple[bool, bool]] = []
+    backend.close = lambda: closed_with.append((release.is_set(), service.poll() is None))
+    real = shell._stop_remote_service
+
+    def slow(proc, scope):
+        if proc is service:
+            stopping.set()
+            release.wait(20)
+        real(proc, scope)
+
+    monkeypatch.setattr(shell, "_stop_remote_service", slow)
+    if replaced:  # a start reaps the exited service whose name it takes
+        service.kill()
+        service.wait(timeout=20)
+    stop = threading.Thread(target=lambda: shell.start_process("svc", ["sleep", "60"]) if replaced
+                            else shell.stop_process("svc"))
+    clean = threading.Thread(target=shell.cleanup)
+    stop.start()
+    try:
+        assert stopping.wait(20)
+        clean.start()
+        clean.join(timeout=0.5 if wait_s > 1 else 20)
+        assert clean.is_alive() is (wait_s > 1)
+    finally:
+        release.set()
+        stop.join(timeout=20)
+        clean.join(timeout=20)
+    assert closed_with == [(wait_s > 1, False)]
+
+
+def test_a_later_session_never_gets_an_earlier_ones_plugin_values(tmp_path: Path, monkeypatch) -> None:
+    from gateway.session_context import clear_session_vars, set_session_vars
+
+    monkeypatch.setattr(plugins_session_env, "_REGISTRATIONS", {})
+    monkeypatch.setattr(plugins_session_env, "_DECLARED", {})
+    values = {"one": {"PANE": "pane-one"}, "two": {"PANE": "pane-two"}, "three": {"PANE": None}}
+    plugins_session_env.register_session_env(hermes_home_key(), ["PANE"], values.get)
+
+    def pane(session_id: str) -> str:
+        tokens = set_session_vars(session_id=session_id)
+        try:
+            return shell.execute('echo "${PANE-unset}"')["output"].strip()
+        finally:
+            clear_session_vars(tokens)
+
+    shell = _open(Prefixed(), tmp_path)
+    try:
+        assert [pane(name) for name in ("one", "two", "three")] == ["pane-one", "pane-two", "unset"]
+    finally:
+        shell.cleanup()
+
+
+@pytest.mark.parametrize("declared_first", [True, False])
+def test_other_spellings_of_a_declared_key_never_reach_the_next_command(
+        declared_first: bool, tmp_path: Path, monkeypatch) -> None:
+    def declare() -> None:
+        monkeypatch.setattr("terminal_backends.local._home_declared_key_env", lambda: frozenset({"DECLARED_KEY"}))
+
+    shell = _open(Prefixed(), tmp_path)
+    try:
+        if declared_first:
+            declare()
+        shell.execute("export declared_key=a DECLARED_KEY_3=b Declared_Key_12=c DECLARED_KEY_X=kept OTHER_3='two words'")
+        declare()
+        names = "declared_key DECLARED_KEY_3 Declared_Key_12 DECLARED_KEY_X OTHER_3"
+        reply = shell.execute(f'for n in {names}; do echo "${{!n-unset}}"; done')
+        assert reply["output"].split("\n")[:5] == ["unset", "unset", "unset", "kept", "two words"]
+        snapshot = Path(shell._snapshot_path).read_text()
+        held = [name for name in names.split() if f" {name}=" in snapshot]
+        assert held == ["DECLARED_KEY_X", "OTHER_3"]
+    finally:
+        shell.cleanup()
+
+
+def test_cleanup_removes_only_its_own_snapshots(tmp_path: Path) -> None:
+    scratch = tmp_path / "it's scratch"
+    scratch.mkdir()
+    shell, other = (Prefixed().open(cwd=str(tmp_path), timeout=30, scratch=str(scratch)) for _ in range(2))
+    try:
+        shell.execute("export TOKEN=synthetic-secret")
+        with shell_state_scope(("child",)):
+            shell.execute("export TOKEN=synthetic-child-secret")
+        Path(f"{shell._snapshot_path}.tmp.orphan").write_text("synthetic-secret")
+        assert len(list(scratch.glob("hermes-snap-*"))) == 4
+        shell.cleanup()
+        assert [str(path) for path in scratch.iterdir()] == [other._snapshot_path]
+    finally:
+        other.cleanup()
+
+
+@pytest.mark.parametrize("hard", [False, True])
+def test_a_kill_works_without_the_plugin(hard: bool, tmp_path: Path) -> None:
+    pidfile = tmp_path / "child.pid"
+    backend = Detached(pidfile)
+    shell = _open(backend, tmp_path)
+    results: list[dict] = []
+    run = threading.Thread(target=lambda: results.append(shell.execute(
+        f"sleep 60 & echo $! > {pidfile}.new; mv {pidfile}.new {pidfile}; wait", timeout=60 if hard else 3)))
+    try:
+        run.start()
+        assert wait_until(pidfile.exists, timeout=20)
+        backend.lost = True
+        if hard:
+            (proc,) = shell._foreground._running
+            shell._force_kill_process(proc)
+        run.join(timeout=20)
+        assert len(results) == 1 and (hard or results[0]["returncode"] == 124)
+        assert wait_until(lambda: not _alive(pidfile), timeout=20)
+    finally:
+        shell.cleanup()
+    assert backend.closed == 1 and not list(tmp_path.glob("hermes-snap-*"))
+
+
+def test_cleanup_ends_a_service_without_the_plugin(tmp_path: Path) -> None:
+    pidfile = tmp_path / "service.pid"
+    backend = Detached(pidfile)
+    shell = _open(backend, tmp_path)
+    try:
+        shell.start_process("svc", ["sh", "-c", f"echo $$ > {pidfile}.new; mv {pidfile}.new {pidfile}; exec sleep 60"])
+        assert wait_until(pidfile.exists, timeout=20)
+        backend.lost = True
+    finally:
+        shell.cleanup()
+    assert backend.alive_at_close == [False]
+
+
+def test_a_stream_client_gets_its_own_callers_path(tmp_path: Path) -> None:
+    def path_of(call: Callable[[], object], scope: dict[str, str] | None) -> object:
+        with client_env_scope(scope):
+            return call()
+
+    shell = _open(Prefixed(), tmp_path)
+    here, there = ({"PATH": f"/{name}-bin:/usr/bin:/bin"} for name in ("here", "there"))
+
+    def stream() -> bool:
+        return b"/here-bin" in run_in(shell, ["sh", "-c", "echo $PATH"]).stdout
+
+    try:
+        path_of(lambda: shell.execute("true"), here)
+        path_of(lambda: shell.execute("true"), None)
+        assert path_of(stream, None) is True  # a thread without a session keeps the last session's
+        path_of(lambda: shell.execute("true"), there)
+        assert path_of(stream, here) is True
+        assert path_of(stream, there) is False
+    finally:
+        shell.cleanup()
+
+
+def test_the_sessions_hidden_directory_can_still_be_named_as_the_workdir(tmp_path: Path) -> None:
+    work = tmp_path / "work"
+    work.mkdir()
+    box = Box()
+    shell = _open(box, tmp_path)
+    try:
+        shell.execute(f"cd {work}")
+        box.hidden = frozenset({str(work)})
+        _refuse_missing_local_workdir(str(work), shell)
+        with pytest.raises(_Rejected, match="does not exist"):
+            _refuse_missing_local_workdir(str(work / "typo"), shell)
+    finally:
+        shell.cleanup()

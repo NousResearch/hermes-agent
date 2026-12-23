@@ -117,10 +117,15 @@ def remote_command(env: BaseEnvironment, argv: Sequence[str], *, child_env: Opti
 
 
 def open_stream(env: BaseEnvironment, argv: Sequence[str], *, child_env: Optional[dict] = None,
-                user: Optional[str] = None, stderr=subprocess.DEVNULL) -> subprocess.Popen:
+                user: Optional[str] = None, stderr=subprocess.DEVNULL,
+                prefix: Optional[Sequence[str]] = None) -> subprocess.Popen:
     """Spawn ``argv`` inside ``env`` with stdin and stdout as pipes (bytes). Raises ``RuntimeError`` for a
-    backend that cannot host a stream."""
-    command = remote_command(env, argv, child_env=child_env, user=user, interactive=True)
+    backend that cannot host a stream. ``prefix``: an interactive :func:`exec_prefix` the caller already
+    resolved, so the backend is not asked again."""
+    if prefix is not None:
+        command = remote_argv(prefix, argv, env=child_env, shell_joined=shell_joined(env))
+    else:
+        command = remote_command(env, argv, child_env=child_env, user=user, interactive=True)
     if command is None:
         raise RuntimeError(f"{type(env).__name__} cannot host a long-lived stdio stream")
     return subprocess.Popen(  # windows-footgun: ok — the prefix is a Linux sandbox's client (docker/ssh/apptainer)

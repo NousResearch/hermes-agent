@@ -91,6 +91,8 @@ export const esOnboarding: TranslationOverrides['onboarding'] = {
   reopenVerification: 'Volver a abrir página de verificación',
   copy: 'Copiar',
   defaultModel: 'Modelo predeterminado',
+  defaultReadyDesc: 'Puedes cambiar tu modelo predeterminado ahora o en cualquier momento desde el compositor.',
+  defaultUnchangedDesc: 'Tu modelo predeterminado no se cambió. Los nuevos modelos ya están disponibles en el selector.',
   freeTier: 'Nivel gratis',
   pro: 'Pro',
   free: 'Gratis',

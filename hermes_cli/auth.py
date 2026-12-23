@@ -405,14 +405,14 @@ def _resolve_api_key_provider_secret(provider_id: str, pconfig: ProviderConfig) 
     # selection (peek) but try the rest too so one malformed entry doesn't block a valid one.
     pool_source = f"credential_pool:{provider_id}"
     try:
-        from agent.credential_pool import load_pool
+        from agent.credential_pool import STATUS_DEAD, load_pool
         pool = load_pool(provider_id)
         if pool and pool.has_credentials():
             entry = pool.peek()
             candidates = [entry] if entry is not None else []
             try:
                 for extra in pool.entries():
-                    if extra is not None and all(extra is not c for c in candidates):
+                    if extra is not None and getattr(extra, "last_status", None) != STATUS_DEAD and all(extra is not c for c in candidates):
                         candidates.append(extra)
             except Exception:
                 pass

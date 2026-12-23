@@ -1,4 +1,4 @@
-import { LOCAL_CONNECTION_ID } from '@hermes/shared'
+import { isRootedPosixPath, LOCAL_CONNECTION_ID } from '@hermes/shared'
 
 import { hermesApi } from '@/api/client'
 import { type DesktopFsSessionScope, fsRoute, isDesktopFsRemoteMode } from '@/lib/desktop-fs'
@@ -8,7 +8,7 @@ import { type DesktopFsSessionScope, fsRoute, isDesktopFsRemoteMode } from '@/li
  *  gateway maps them, per session, under its own read guards (#143098). Remote
  *  mode already reads through the gateway, which translates on its own. */
 export async function resolveAgentHostPath(path: string, scope?: DesktopFsSessionScope): Promise<null | string> {
-  if (!path.startsWith('/') || path.startsWith('//')) {
+  if (!isRootedPosixPath(path)) {
     return null
   }
 

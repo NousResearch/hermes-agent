@@ -139,6 +139,142 @@ def delegate_stub(args: dict, content: str, content_len: int) -> str:
     return f"[delegate_task] {detail} ({content_len:,} chars result)" + _cc()._result_failure_suffix(content)
 
 
+def _code_result_payload(content: str) -> dict:
+    # Subdirectory instructions can follow the JSON result on the same tool row.
+    try:
+        payload, _ = json.JSONDecoder().raw_decode(content.lstrip())
+    except (ValueError, RecursionError):
+        return {}
+    return payload if isinstance(payload, dict) else {}
+
+
+def _kernel_note(payload: dict, status: str) -> str:
+    kernel = payload.get("kernel")
+    if not isinstance(kernel, dict):
+        return ""
+    if kernel.get("state_lost") is True or (
+        status in ("timeout", "interrupted")
+        and (kernel.get("mode") == "session" or kernel.get("remote") is True)
+    ):
+        return "kernel state lost"
+    return "; ".join(note for key, note in (("state_reset", "kernel state reset"), ("ended", "kernel ended"))
+                     if kernel.get(key) is True)
+
+
+def _code_result_suffix(payload: dict) -> str:
+    status = payload.get("status")
+    status = status if isinstance(status, str) else ""
+    label = {"error": "FAILED", "timeout": "TIMEOUT", "interrupted": "INTERRUPTED"}.get(status, "")
+    error, exit_code = payload.get("error"), payload.get("exit_code")
+    nonzero_exit = type(exit_code) is int and exit_code != 0
+    if not label and (error or payload.get("success") is False or nonzero_exit):
+        label = "FAILED"
+    errors = payload.get("tool_errors")
+    inner = None
+    if isinstance(errors, list):
+        inner = next((entry for entry in errors if isinstance(entry, dict) and entry.get("error")), None)
+    notes = "; ".join(filter(None, (label, "inner tool failed" if inner else "", _kernel_note(payload, status))))
+    if not notes:
+        return ""
+    reason = error
+    if not reason and inner:
+        reason = f"{_cc()._str_arg(inner, 'tool', 'tool')}: {inner['error']}"
+    if not reason and nonzero_exit:
+        reason = f"exit code {exit_code}"
+    if isinstance(reason, str) and reason.lstrip().startswith("Traceback (most recent call last):"):
+        reason = reason.rstrip().splitlines()[-1]
+    return _cc()._failure_suffix(reason, notes)
+
+
+def execute_code_outcome(content: str, args: dict) -> tuple[str | None, str]:
+    """Keep refusals distinct from execution failures on both compaction paths."""
+    payload = _code_result_payload(content)
+    if payload.get("approval_pending") is True:
+        payload = {**payload, "status": "pending_approval"}
+    status, error = payload.get("status"), payload.get("error")
+    if status in ("blocked", "pending_approval") or (
+        isinstance(error, str) and error.lstrip().startswith("BLOCKED")
+    ):
+        refused = _cc()._summarize_refused_tool_result("execute_code", args, json.dumps(payload))
+        if refused is not None:
+            return refused, ""
+    return None, _code_result_suffix(payload)
+
+
+_REFUSAL_STUB = re.compile(
+    r"(?s)^\[[\w.-]+\](?: `.{0,60}`)? (BLOCKED, not run|awaiting the user's approval, not run)"
+    r"(; the user did NOT consent, do not retry or reach the same outcome another way)?"
+    r"(?=$| — full result: | — the full output was demoted unread;)"
+)
+
+
+def _cell_prefix(args: dict) -> str:
+    cc = _cc()
+    code = cc._redact_compaction_text(cc._str_arg(args, "code"))
+    preview = code[:60].replace("\n", " ") + ("..." if len(code) > 60 else "")
+    return f"[execute_code] `{preview}` ("
+
+
+def _fallback_outcomes(item: str, args: str) -> list[str]:
+    """Read only the generated status fields, never code, error previews or archive paths."""
+    if item.startswith(("[execute_code output demoted ", "[tool output demoted ")):
+        item = item.partition("] ")[2]
+    if item.startswith("[execute_code] `") and " lines output)" in item:
+        # Match the actual call's prefix before whitespace folding. Neither code nor
+        # exception text is a reliable delimiter for the generated status field.
+        try:
+            prefix = _cell_prefix(_cc()._json_dict(args))
+        except RecursionError:
+            return []
+        if item.startswith(prefix) and (header := re.match(r"\d+ lines output\)", item[len(prefix):])):
+            item = item[len(prefix) + header.end():].lstrip()
+    refusal = _REFUSAL_STUB.match(item)
+    if refusal:
+        return ["denied" if refusal[2] else refusal[1]]
+    labels = item.partition(":")[0].partition(" — ")[0].split("; ")
+    return [label for label in labels if label in ("kernel state lost", "kernel state reset", "kernel ended")]
+
+
+def fallback_actions(assistant: list[str], tools: list[tuple[str, list[str]]]) -> list[str]:
+    """Reserve one slot per distinct outcome before repeated events consume the cap."""
+    limit = 12
+    # Preserve the original action order and repeated calls when everything fits.
+    if len(assistant) + len(tools) <= limit:
+        actions = assistant + [item for item, _ in tools]
+        return [f"{i}. {item}" for i, item in enumerate(actions, 1)]
+
+    representatives: dict[str, str] = {}
+    priority, ordinary = [], []
+    for item, outcomes in tools:
+        for outcome in outcomes:
+            representatives.setdefault(outcome, item)
+        (priority if outcomes else ordinary).append(item)
+    ranked = list(dict.fromkeys([*representatives.values(), *priority]))
+    return [f"{i}. {item}" for i, item in enumerate((ranked + assistant + ordinary)[:limit], 1)]
+
+
+def execute_code_stub(args: dict, content: str, line_count: int) -> str:
+    """Keep the execution outcome when deterministic compaction drops the output."""
+    cc = _cc()
+    limit = cc._PRUNE_MIN_CHARS - 1
+    # A second prune can receive an unread excerpt, or fallback can receive a lean stub.
+    if content.startswith("[execute_code] ") and "\n--- begin excerpt ---\n" in content:
+        # Both the code preview and the excerpt can quote the demotion marker.
+        header = content.partition("\n--- begin excerpt ---\n")[0]
+        content = header.rsplit(" — the full output was demoted unread;", 1)[0]
+    if "\n" not in content and content.startswith(("[execute_code output demoted ", "[tool output demoted ")) and cc.is_demoted_stub(content):
+        return content
+    if content.startswith("[execute_code] ") and "\n" not in content:
+        if len(content) <= limit or has_archive_pointer(content):
+            return content
+
+    refused, outcome = execute_code_outcome(content, args)
+    if refused:
+        return refused
+    stub = f"{_cell_prefix(args)}{line_count} lines output)"
+    return (stub + outcome)[:limit]
+
+
 def stub_arguments(args: dict) -> str:
     result = ""
     for key, value in args.items():
@@ -222,23 +358,27 @@ def unread_excerpt_stub(tool_name: str, tool_args: str, content: str) -> str:
     )
 
 
-def fallback_tool_action(tool_name: str, tool_args: str, msg: dict[str, Any], text: str) -> str:
-    """Static-fallback Completed-Actions line for one dropped tool row, summarized from the whole
-    (redacted) result: eliding a JSON envelope first broke it, so terminal's ``executed: false`` refusal
-    marker was lost and a refused call read as one that ran. A row the prune already shortened (marked
-    unread excerpt, or a ``[``-led stub naming its archived original; a JSON envelope merely quoting a
-    pointer is still parsed) keeps its own generated summary: re-summarizing it turned "did not run" into
-    "ran ... -> exit ?". Only that summary line is kept, never the excerpt of output after it."""
+def fallback_tool_action(
+    tool_name: str, tool_args: str, msg: dict[str, Any], text: str,
+) -> tuple[str, list[str]]:
+    """Classify a tool result before whitespace folding and elision can hide its verdict."""
     cc = _cc()
     content = msg.get("content")
-    if isinstance(content, str) and (
+    if tool_name == "execute_code" and isinstance(content, str):
+        # The cell formatter also handles unread excerpts and keeps existing archive pointers.
+        stub = cc._summarize_tool_result(tool_name, tool_args, cc._redact_compaction_text(content))
+    elif isinstance(content, str) and (
         is_unread_excerpt(msg) or (content.startswith("[") and has_archive_pointer(content))
     ):
         # A blocked multiline command can put its verdict after a newline.
-        summary = content.partition(_UNREAD_NOTE_SEP)[0].rsplit(ARCHIVE_POINTER_SEP, 1)[0]
-        return cc._compact_fallback_turn(summary)
-    raw = cc._redact_compaction_text(content) if isinstance(content, str) else text
-    return cc._compact_fallback_turn(cc._summarize_tool_result(tool_name, tool_args, raw or ""))
+        stub = content.partition(_UNREAD_NOTE_SEP)[0].rsplit(ARCHIVE_POINTER_SEP, 1)[0]
+    elif isinstance(content, str) and content.startswith(f"[{tool_name}] ") and (refusal := _REFUSAL_STUB.match(content)):
+        stub = refusal[0]
+    else:
+        # Parse the full envelope so terminal's executed=false survives long error messages.
+        raw = cc._redact_compaction_text(content) if isinstance(content, str) else text
+        stub = cc._summarize_tool_result(tool_name, tool_args, raw or "")
+    return cc._compact_fallback_turn(stub), _fallback_outcomes(stub, tool_args)
 
 
 class ProactivePruneMixin:

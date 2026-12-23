@@ -82,7 +82,9 @@ def demote_stale_tail_tools(
     a new list (untouched rows shared, demoted copied) and the number of rows demoted."""
     from agent.context_compressor import (
         SKILL_PRUNED_MARKER_PREFIX, _is_summary_stub, _result_failure_suffix, _rewritten, _skill_pruned_marker,
+        _tool_calls_by_id,
     )
+    from agent.context_compressor_prune import execute_code_outcome
 
     rounds_seen = 0
     protected: set[int] = set()
@@ -95,6 +97,7 @@ def demote_stale_tail_tools(
         protected.add(i)
     result = list(messages)
     demoted = 0
+    calls = None
     skills: dict[str, str] | None = None
     for i in range(tail_start, len(messages)):
         msg = messages[i]
@@ -103,7 +106,14 @@ def demote_stale_tail_tools(
             continue
         if len(content) < _LEAN_TAIL_DEMOTE_MIN_CHARS or SKILL_PRUNED_MARKER_PREFIX in content or _is_summary_stub(content):
             continue
+        name = msg.get("tool_name") or msg.get("name")
+        if not name:
+            calls = _tool_calls_by_id(messages) if calls is None else calls
+            name = calls.get(msg.get("tool_call_id"), ("",))[0]
         stub = _lean_recovery_stub(msg.get("tool_name") or "", len(content), session_id)
+        if name == "execute_code":
+            refused, outcome = execute_code_outcome(content, {})
+            stub += f" {refused}" if refused else outcome
         skills = skill_view_names_by_call_id(messages) if skills is None else skills
         if (skill := skills.get(str(msg.get("tool_call_id") or ""))) and not _result_failure_suffix(content):
             stub += " " + _skill_pruned_marker(skill)

@@ -36,7 +36,8 @@ from agent.context_compressor_refill import RAPID_REFILL_REASON, RefillWatch
 from agent.context_compressor_prellm import PreLlmSkipMixin
 from agent.context_compressor_window import CompactionWindowMixin, summary_tail_offset, summary_view
 from agent.context_compressor_prune import (
-    ProactivePruneMixin, delegate_stub, fallback_tool_action, search_stub, stub_arguments, terminal_stub, tool_output_text,
+    ProactivePruneMixin, delegate_stub, execute_code_stub, fallback_actions, fallback_tool_action,
+    search_stub, stub_arguments, terminal_stub, tool_output_text,
 )
 from agent.context_compressor_summary import (
     SummaryDispatchMixin, format_tool_result_for_summary, render_tool_call_for_summary, render_tool_calls_for_summary,
@@ -1505,9 +1506,7 @@ def _sum_delegate_task(name, args, content, content_len, line_count):
 
 
 def _sum_execute_code(name, args, content, content_len, line_count):
-    code_str = _str_arg(args, "code")
-    code_preview = code_str[:60].replace("\n", " ") + ("..." if len(code_str) > 60 else "")
-    return f"[execute_code] `{code_preview}` ({line_count} lines output)"
+    return execute_code_stub(args, content, line_count)
 
 
 def _sum_skill_view(name, args, content, content_len, line_count):
@@ -1656,7 +1655,7 @@ def _sum_skills_list(name, args, content, content_len, line_count):
 
 def _failure_suffix(reason: Any, label: str = "FAILED") -> str:
     """`` FAILED: <reason>`` on one line, or `` FAILED`` when the payload carries no message."""
-    preview = " ".join(str(reason).split())[:80] if reason else ""
+    preview = " ".join(_redact_compaction_text(reason).split())[:80] if reason else ""
     return f" {label}: {preview}" if preview else f" {label}"
 
 
@@ -3139,7 +3138,7 @@ class ContextCompressor(
         """Locally extractable anchors: user asks, actions, files, blockers, last dropped turns."""
         user_asks: list[str] = []
         assistant_actions: list[str] = []
-        tool_actions: list[str] = []
+        tool_actions: list[tuple[str, list[str]]] = []
         relevant_files: list[str] = []
         blockers: list[str] = []
         last_dropped_turns: list[str] = []
@@ -3190,7 +3189,7 @@ class ContextCompressor(
                     blockers.append(text[:500])
         return {
             "user_asks": user_asks,
-            "completed": [f"{idx}. {item}" for idx, item in enumerate((assistant_actions + tool_actions)[:12], start=1)],
+            "completed": fallback_actions(assistant_actions, tool_actions),
             "relevant_files": relevant_files,
             "blockers": blockers,
             "last_dropped_turns": last_dropped_turns,

@@ -231,14 +231,16 @@ class TestDisplayDedupe:
             "UPDATE messages SET display_order = NULL, display_identity = NULL"))
         writer._conn.execute("PRAGMA busy_timeout = 0")
         reader = StoreHolder(path, read_only=True)
-        identity = messages_store._display_identity
+        is_model_only = messages_store._is_model_only_row
+        checked = []
 
         def rewind():
             writer._execute_write(lambda conn: conn.execute(
                 "UPDATE messages SET content = 'rewound', active = 0, compacted = 0"), patience_s=0)
 
-        def rewind_after_identity(key):
-            result = identity(key)
+        def rewind_after_visibility(holder, row):
+            result = is_model_only(holder, row)
+            checked.append(row["id"])
             if journal_mode == "wal":
                 rewind()
             else:
@@ -248,13 +250,14 @@ class TestDisplayDedupe:
                     rewind()
             return result
 
-        monkeypatch.setattr(messages_store, "_display_identity", rewind_after_identity)
+        monkeypatch.setattr(messages_store, "_is_model_only_row", rewind_after_visibility)
         try:
             page = get_messages(reader, "snapshot", include_compacted=True, latest=True, limit=1)
+            assert checked == [page[0]["id"]]
             assert [(row["active"], row["content"]) for row in page] == [(1, "visible-at-scan")]
             assert reader._conn is not None
             assert not reader._conn.in_transaction
-            monkeypatch.setattr(messages_store, "_display_identity", identity)
+            monkeypatch.setattr(messages_store, "_is_model_only_row", is_model_only)
             if journal_mode == "delete":
                 rewind()
             assert get_messages(reader, "snapshot", include_compacted=True) == []

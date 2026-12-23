@@ -344,6 +344,15 @@ def _current_revision_or_empty(src, identifier: str) -> str:
         logger.debug("current_revision probe failed for %s", identifier, exc_info=True)
         return ""
 
+
+def _missing_files(entry: dict, install_dir: Path) -> list[str]:
+    """Files the lock recorded at install time that are gone from disk. Presence only: a hash mismatch
+    cannot tell damage from the user's own edits."""
+    recorded = [rel_path.replace("\\", "/") for rel_path in entry.get("files") or []
+                if not provenance._is_catalog_marker(rel_path)]
+    return [rel_path for rel_path in recorded if not (install_dir / rel_path).is_file()]
+
+
 def check_for_skill_updates(
     name: Optional[str] = None, *, lock: Optional[HubLockFile] = None,
     sources: Optional[list[SkillSource]] = None, auth: Optional[GitHubAuth] = None,
@@ -354,6 +363,9 @@ def check_for_skill_updates(
     Falling back to all sources let a same-named skill in a different registry
     satisfy the fetch and silently reassign provenance (names are not
     namespaced across registries), so a missing adapter reports "unavailable".
+
+    A row whose install lost recorded files lists them in ``missing_files``, and is
+    ``incomplete`` where it would otherwise be ``up_to_date``.
     """
     from tools.skills_hub import HubLockFile
     from tools.skills_hub_search import create_source_router
@@ -384,6 +396,9 @@ def check_for_skill_updates(
             # instead of re-paying it on every update run (#104291).
             results.append({**row, "status": "orphaned"})
             continue
+        unchanged = "up_to_date"
+        if missing := _missing_files(entry, install_dir):
+            row["missing_files"], unchanged = missing, "incomplete"
         if listed := skill_revocation.match_installed(entry, revoked):
             results.append({**row, "status": "revoked",
                             "reason": skill_revocation.installed_notice(row["name"], listed)})
@@ -397,7 +412,7 @@ def check_for_skill_updates(
             # Same upstream tree as at install time: the bundle bytes cannot differ, so
             # skip downloading SKILL.md + every support blob just to re-hash them (#101454).
             content_hash = entry.get("content_hash", "")
-            results.append({**row, "status": "up_to_date", "current_hash": content_hash, "latest_hash": content_hash})
+            results.append({**row, "status": unchanged, "current_hash": content_hash, "latest_hash": content_hash})
             continue
         bundle, refused = None, ""
         for src in matching:
@@ -421,7 +436,7 @@ def check_for_skill_updates(
             continue
         current_hash, latest_hash = entry.get("content_hash", ""), bundle_content_hash(bundle)
         results.append({
-            **row, "status": "up_to_date" if current_hash == latest_hash else "update_available",
+            **row, "status": unchanged if current_hash == latest_hash else "update_available",
             "current_hash": current_hash, "latest_hash": latest_hash, "bundle": bundle,
         })
     return results

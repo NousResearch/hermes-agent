@@ -189,6 +189,29 @@ def test_carrier_restatement_shows_the_request_once(db, monkeypatch):
     _assert_request_shown_once(db, "sid", _ACTIVE_REQUEST)
 
 
+def test_a_request_folded_into_carriers_keeps_naming_its_send(db, monkeypatch):
+    """The client pairs its own bubble with the stored row by ``submission_id``. A carrier that lost it left the
+    bubble unmatched, drawn below every later turn; each further compaction must hand it on."""
+    from persistence.conversation.messages import NewMessage
+    from tests.fixtures.storage_read import conversation
+    from tests.fixtures.storage_seed import seed_messages, seed_session
+
+    monkeypatch.setattr("agent.context_compressor.call_llm", _aux_llm)
+    turn = _oversized_active_turn()
+    request = next(i for i, m in enumerate(turn) if m["role"] == "user" and m["content"] == _ACTIVE_REQUEST)
+    turn[request] = {**turn[request], "display_metadata": {"submission_id": "send-1"}}
+    rows = turn
+    for sid in ("first", "second"):
+        seed_session(db, sid, "cli")
+        seed_messages(db, sid, *rows)
+        compacted = _make_compressor().compress(conversation(db, sid), current_tokens=90_000, force=True)
+        db.messages.compact(sid, [NewMessage.from_live(m) for m in compacted])
+        stored = conversation(db, sid)
+        holders = [m for m in stored if m["role"] == "user" and _ACTIVE_REQUEST in str(m["content"])]
+        assert [m["display_metadata"]["submission_id"] for m in holders] == ["send-1"], sid
+        rows = [holders[0], *turn[request + 1:]]
+
+
 _INDENTED = "    def shard():\n        return 1\nInspect every shard and preserve the active request exactly."
 
 

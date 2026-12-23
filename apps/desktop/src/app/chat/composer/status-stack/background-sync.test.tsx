@@ -8,7 +8,7 @@ import { $backgroundStatusBySession, resetBackgroundPollingGuard } from '@/store
 import { $gateway } from '@/store/gateway'
 import { $liveWorkRoster, setLiveWorkRosterSource } from '@/store/live-work-roster'
 import { $gatewayState } from '@/store/session'
-import { resetBackgroundPollingGuardAfterRebind } from '@/store/session-gone-latch'
+import { nextSessionClock, resetBackgroundPollingGuardAfterRebind } from '@/store/session-gone-latch'
 
 import { ComposerStatusStack } from './index'
 
@@ -277,5 +277,51 @@ describe('ComposerStatusStack background process bar sync', () => {
     await waitFor(() => {
       expect(screen.getByText('1 Background')).toBeTruthy()
     })
+  })
+
+  it('skips a duplicate process.list when an earlier session.activate resolves after the mount seed, but refreshes on a later rebind', async () => {
+    const request = vi.fn(async (method: string) => {
+      if (method === 'process.list') {
+        return { processes: [] }
+      }
+
+      if (method === 'session.control.read') {
+        return { control: null }
+      }
+
+      return {}
+    })
+
+    $gateway.set({ request } as never)
+    $gatewayState.set('open')
+
+    const activateStartedAt = nextSessionClock()
+    renderStack(true)
+    await act(async () => {
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    const countProcessList = () => request.mock.calls.filter(([method]) => method === 'process.list').length
+    expect(countProcessList()).toBe(1)
+
+    // session.activate started BEFORE the mount seed and recovered no gone latch.
+    act(() => {
+      resetBackgroundPollingGuardAfterRebind('session.activate', { session_id: SID }, { session_id: SID }, activateStartedAt)
+    })
+    await act(async () => {
+      await Promise.resolve()
+    })
+    expect(countProcessList()).toBe(1)
+
+    // A later rebind starting AFTER the seed still triggers a fresh read.
+    const laterRebindStartedAt = nextSessionClock()
+    act(() => {
+      resetBackgroundPollingGuardAfterRebind('session.resume', { session_id: SID }, { session_id: SID }, laterRebindStartedAt)
+    })
+    await act(async () => {
+      await Promise.resolve()
+    })
+    expect(countProcessList()).toBe(2)
   })
 })

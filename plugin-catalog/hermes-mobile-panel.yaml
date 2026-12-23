@@ -1,17 +1,17 @@
 name: hermes-mobile-panel
 title: Hermes Mobile Panel
 repo: https://github.com/jdaugaard/hermes-mobile-panel
-sha: 38df5be5a3398abb659a656e7054d9acbb79adc9
+sha: bf30279e63a2c4c27314108fa277c0cf8d30fd3f
 description: "Live Android screen mirroring, interactive mouse/keyboard control, and enforced Private Mode human-agent handover directly inside Hermes Desktop and Webapp — for mobile app development/QA, APK testing, and human-in-the-loop phone workflows. Disclosure — runs local adb commands on the Hermes host (list devices, battery/device health, ephemeral loopback port forwarding); downloads SHA-256-verified scrcpy-server-v5.1 from official Genymobile GitHub Releases on first stream unless scrcpy_server_path is configured, pushing it to /data/local/tmp/hermes-mobile-panel-scrcpy.jar; streams H.264 video and control frames over the authenticated Hermes gateway WebSocket with zero telemetry, zero video recording, and zero input logging; registers a global pre_tool_call lockout hook during Takeover and Private modes."
 maintainer: jdaugaard
 tier: community
 category: desktop
-requires_hermes: ">=0.21.6"
+requires_hermes: ">=1.0.0"
 docs_url: https://github.com/jdaugaard/hermes-mobile-panel#readme
 version: "0.3.0"
 screenshots:
-  - https://raw.githubusercontent.com/jdaugaard/hermes-mobile-panel/38df5be5a3398abb659a656e7054d9acbb79adc9/docs/assets/mobile-panel-live.png
-  - https://raw.githubusercontent.com/jdaugaard/hermes-mobile-panel/38df5be5a3398abb659a656e7054d9acbb79adc9/docs/assets/handover-card.png
+  - https://raw.githubusercontent.com/jdaugaard/hermes-mobile-panel/bf30279e63a2c4c27314108fa277c0cf8d30fd3f/docs/assets/mobile-panel-live.png
+  - https://raw.githubusercontent.com/jdaugaard/hermes-mobile-panel/bf30279e63a2c4c27314108fa277c0cf8d30fd3f/docs/assets/handover-card.png
 readme: true
 platforms: []
 known_issues:

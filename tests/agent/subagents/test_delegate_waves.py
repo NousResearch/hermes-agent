@@ -114,6 +114,40 @@ def test_manifest_refuses_duplicate_keys_and_lists_past_the_ceiling(monkeypatch)
     assert calls == []  # nothing was launched for either refused call
 
 
+@pytest.mark.parametrize("edit_after", range(1, 8))
+@pytest.mark.parametrize("first", ["one_at_a_time", "three_at_once"])
+def test_a_config_edit_mid_call_gives_one_snapshots_admission_and_width(monkeypatch, first, edit_after):
+    """The delegation section changes between two reads of one call (after read ``edit_after``, either direction).
+    "one_at_a_time" refuses three tasks; "three_at_once" runs all three together. The call must get ONE of those
+    outcomes -- not the mix the old split reads produced (admitted by one snapshot's cap, paced by the other's
+    width: accepted and run one at a time)."""
+    configs = {"one_at_a_time": {"max_concurrent_children": 1, "max_tasks_per_call": 0},
+               "three_at_once": {"max_concurrent_children": 3, "max_tasks_per_call": 0}}
+    second = next(name for name in configs if name != first)
+    reads, running, peak, lock, all_in = [0], [0], [0], threading.Lock(), threading.Event()
+
+    def section():
+        reads[0] += 1
+        return dict(configs[first if reads[0] <= edit_after else second])
+
+    def run(task_index, **kw):
+        with lock:
+            running[0] += 1
+            peak[0] = max(peak[0], running[0])
+            if running[0] == 3:
+                all_in.set()
+        all_in.wait(1.0)  # bounded gate: a width-3 call has all three inside at once; width 1 times out alone
+        with lock:
+            running[0] -= 1
+        return _entry(task_index)
+
+    _install(monkeypatch, {}, run)
+    monkeypatch.setattr("agent.subagents.config._load_config", section)
+    result = json.loads(dt.delegate_task(tasks=_tasks(3), parent_agent=_parent()))
+    outcome = ("refused", 0) if "results" not in result else ("accepted", peak[0])
+    assert outcome in {("refused", 0), ("accepted", 3)}, (outcome, reads[0], result)
+
+
 @pytest.mark.parametrize("startup", [False, True], ids=["paid-timeout", "startup-exception"])
 def test_failure_is_settled_before_next_admission(monkeypatch, startup):
     launched = []

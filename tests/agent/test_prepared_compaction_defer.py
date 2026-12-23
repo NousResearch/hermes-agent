@@ -15,6 +15,7 @@ from agent.prepared_compaction import (
     PreparedSummary,
     _PendingPass,
     _Window,
+    consume_deferred_prepared_guard,
     defer_for_running_prepared,
     is_deferred_prepared_active,
     prefix_identities,
@@ -411,33 +412,40 @@ def test_post_tool_path_defers_when_matching_pass_running(tmp_path, monkeypatch)
 
     agent._compress_context = _fail_compress
     try:
-        verdict = compress_after_tool_results(
-            agent,
-            messages=list(base_msgs),
-            system_message="You are helpful.",
-            user_message="run tool",
-            active_system_prompt="You are helpful.",
-            conversation_history=list(base_msgs),
-            compression_attempts=0,
-            max_compression_attempts=3,
-            final_response=None,
-            turn_exit_reason="",
-            current_turn_user_idx=1,
-            effective_task_id="t1",
-        )
+        with (
+            patch.object(agent, "_warn_context_overflow_blocked") as warn_blocked,
+            patch("agent.turn_preflight._proactive_tool_result_prune") as proactive_prune,
+        ):
+            verdict = compress_after_tool_results(
+                agent,
+                messages=list(base_msgs),
+                system_message="You are helpful.",
+                user_message="run tool",
+                active_system_prompt="You are helpful.",
+                conversation_history=list(base_msgs),
+                compression_attempts=0,
+                max_compression_attempts=3,
+                final_response=None,
+                turn_exit_reason="",
+                current_turn_user_idx=1,
+                effective_task_id="t1",
+            )
         assert not verdict.end_turn
         assert verdict.compression_attempts == 0
         assert compress_calls == 0
         assert len(verdict.messages) == len(base_msgs)
         assert is_deferred_prepared_active(agent)
+        warn_blocked.assert_not_called()
+        proactive_prune.assert_not_called()
     finally:
         release.set()
         thread.join(timeout=5.0)
 
 
-def test_expired_deferred_pass_does_not_refuse_as_busy(tmp_path, monkeypatch):
-    """expired-deferred-holder: once the running prepared pass completes, the marker
-    auto-expires so subsequent requests are not refused as busy."""
+def test_expired_deferred_pass_enforces_current_request_fit_once_then_clears(tmp_path, monkeypatch):
+    """If the background pass finishes after preflight deferral but before build_request_payload,
+    THIS uncompressed request still owes its one-shot wire fit check, and the next iteration
+    clears cleanly so expired-deferred-holder never refuses subsequent requests as busy."""
     base_msgs = _messages(24)
     threshold = int(estimate_messages_tokens_rough(base_msgs) * 1.08)
     agent, cc = _new_real_agent(
@@ -451,6 +459,9 @@ def test_expired_deferred_pass_does_not_refuse_as_busy(tmp_path, monkeypatch):
     assert is_deferred_prepared_active(agent)
     release.set()
     thread.join(timeout=5.0)
+    # One-shot wire fit obligation still fires for THIS deferred request, then clears.
+    assert consume_deferred_prepared_guard(agent) is True
+    assert consume_deferred_prepared_guard(agent) is False
     assert not is_deferred_prepared_active(agent)
     assert getattr(agent, "_deferred_prepared_pass", None) is None
 

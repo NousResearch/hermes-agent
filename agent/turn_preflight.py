@@ -344,8 +344,9 @@ def compress_after_tool_results(
             getattr(_compressor, "awaiting_real_usage_after_compression", False)
         )
         and _compressor.should_compress(_real_tokens)
-        and not defer_for_running_prepared(agent, messages, _real_tokens)
     ):
+        if defer_for_running_prepared(agent, messages, _real_tokens):
+            return _verdict(False)
         agent._deferred_prepared_pass = None
         compression_attempts += 1
         # Compression is running: reset blocked-overflow warning dedup so a

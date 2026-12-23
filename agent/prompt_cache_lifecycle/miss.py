@@ -124,6 +124,9 @@ class MissLedger:
     children: Optional[ChildTally] = None
     answered: Optional[RequestFacts] = field(default=None, repr=False)
     answered_cached: int = 0  # read + write of the previous answered request: what the next one can read
+    # Compactions the gateway owner published outside any request since the last reported reply
+    # (:func:`follow_published_compaction`): the next miss is the rebuild Hermes caused.
+    rewrites_pending: int = 0
     in_flight: Optional[RequestFacts] = field(default=None, repr=False)
 
     def payload(self) -> Optional[dict[str, Any]]:
@@ -390,6 +393,7 @@ def classify(ledger: MissLedger, current: RequestFacts, *, read: int, write: Opt
     if not reported:
         ledger.observed = "unreported"
         return None  # the baseline stays the last reply that reported its cache
+    rewritten, ledger.rewrites_pending = ledger.rewrites_pending > 0, 0  # only this reply is the rebuild
     if prompt_reported and prompt > 0:
         cached = min(cached, prompt)
     # What the next request can read: with no write counter only the read is known, so an earlier, larger
@@ -406,6 +410,8 @@ def classify(ledger: MissLedger, current: RequestFacts, *, read: int, write: Opt
         return None
     ledger.observed = "miss"
     kind, cause, point = _cause(previous, current)
+    if kind == "surprise" and rewritten:  # the owner rewrote the prefix; this request's agent never saw it
+        kind, cause = "expected", _EXPECTED_REASONS["compacted"]
     if kind == "expected":
         ledger.expected += 1
     else:
@@ -533,7 +539,8 @@ CARRY_PIECES = 4096
 _KIND_CODES = {"model": "m", "tools": "t", "system": "s", "user": "u", "assistant": "a", "tool": "T", "other": "o"}
 _CODE_KINDS = {code: kind for kind, code in _KIND_CODES.items()}
 _NAME = r"[a-z0-9_:.-]{1,64}"
-_COUNTS = ("requests", "expected", "surprises", "recached_tokens", "written_tokens", "writes_unknown", "answered_cached")
+_COUNTS = ("requests", "expected", "surprises", "recached_tokens", "written_tokens", "writes_unknown", "answered_cached",
+           "rewrites_pending")
 
 
 def _nat(value: Any) -> bool:
@@ -636,11 +643,18 @@ def export_state(agent: Any) -> Optional[dict[str, Any]]:
     return None
 
 
-def _register(home: str, session_ids: Any, ledger: MissLedger) -> None:
+def _register(home: str, session_ids: Any, ledger: MissLedger, *, aliases: bool = False) -> None:
+    """Keep ``ledger`` under ``session_ids``; with ``aliases``, also under every other id of this profile that
+    named the chat ledger one of those ids held (its logical id and compression tips), so no id keeps a stale copy."""
     with _BY_SESSION_LOCK:
-        for session_id in dict.fromkeys(str(s) for s in session_ids if s):
-            _BY_SESSION[(home, session_id)] = ledger
-            _BY_SESSION.move_to_end((home, session_id))
+        keys = [(home, session_id) for session_id in dict.fromkeys(str(s) for s in session_ids if s)]
+        replaced = [old for key in keys if (old := _BY_SESSION.get(key)) is not None] if aliases else []
+        if replaced:
+            keys += [key for key, old in _BY_SESSION.items()
+                     if key[0] == home and key not in keys and any(old is r for r in replaced)]
+        for key in keys:
+            _BY_SESSION[key] = ledger
+            _BY_SESSION.move_to_end(key)
         while len(_BY_SESSION) > _BY_SESSION_CAP:
             _BY_SESSION.popitem(last=False)
 
@@ -661,9 +675,28 @@ def hold_state(home: str, session_ids: Any, raw: Any) -> bool:
     with _suppress_debug("prompt-cache miss: worker state not held"):
         ledger = parse_state(raw)
         if ledger is not None:
-            _register(str(home), session_ids, ledger)
+            _register(str(home), session_ids, ledger, aliases=True)
             return True
     return False
+
+
+def follow_published_compaction(home: str, session_ids: Any, target: str) -> None:
+    """Owner side: a compaction this owner published outside any agent turn (canonical ``/compress``, in place
+    or rotating). The chat's ledger (held under the first of ``session_ids`` that has one) stays the chat's under
+    ``target``, the transcript it now lives in, and it records the rewrite: the next reported reply's miss is the
+    one rebuild Hermes caused, whether an in-process agent or a managed worker (which never sees this owner's
+    compaction count) sends it. Never replaces a ledger ``target`` already has. Never raises."""
+    with _suppress_debug("prompt-cache miss: published compaction not followed"), _BY_SESSION_LOCK:
+        found = (_BY_SESSION.get((str(home), str(s))) for s in session_ids if s)
+        ledger = next((held for held in found if isinstance(held, MissLedger)), None)
+        if ledger is None or not target:
+            return
+        ledger.rewrites_pending += 1
+        key = (str(home), str(target))
+        _BY_SESSION.setdefault(key, ledger)
+        _BY_SESSION.move_to_end(key)
+        while len(_BY_SESSION) > _BY_SESSION_CAP:
+            _BY_SESSION.popitem(last=False)
 
 
 def _held(home: str, session_id: str) -> Optional[MissLedger]:
@@ -699,6 +732,7 @@ __all__ = [
     "bind_child_root",
     "classify",
     "export_state",
+    "follow_published_compaction",
     "follow_session_rotation",
     "held_payload",
     "held_state",

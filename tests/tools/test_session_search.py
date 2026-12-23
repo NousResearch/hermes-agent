@@ -63,6 +63,25 @@ def test_natural_question_keeps_tool_exclusions(db, persistence, roles):
     assert result["success"] and not result["results"]
 
 
+def test_natural_question_retries_after_live_echo(db, persistence):
+    query = "When is the freezer audit or inspection?"
+    seed_session(db, "live", "cli")
+    seed_messages(db, "live", {"role": "user", "content": query})
+    seed_session(db, "archive", "cli")
+    seed_messages(db, "archive", {"role": "user", "content": "Freezer audit is on Tuesday."})
+    result = json.loads(session_search(query=query, current_session_id="live", persistence=persistence))
+    assert [r["session_id"] for r in result["results"]] == ["archive"]
+    assert result["relaxed_from"] == query
+
+
+def test_natural_question_keeps_stale_index_exclusion(db, persistence, monkeypatch):
+    seed_session(db, "archive", "cli")
+    seed_messages(db, "archive", {"role": "user", "content": "failed"})
+    monkeypatch.setattr(raw_holder(persistence), "_fts_stale", True)
+    result = json.loads(session_search(query="deployed not failed?", persistence=persistence))
+    assert result["success"] and not result["results"]
+
+
 def _seed_modpack_sessions(db):
     """Create three sessions about a modpack so FTS5 has hits to dedupe."""
     now = int(time.time())

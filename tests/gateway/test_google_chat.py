@@ -1957,3 +1957,27 @@ def test_thread_count_store_skips_a_deleted_or_renamed_profile_home(tmp_path, mo
     assert store.incr("spaces/a", "spaces/a/threads/t") == 0  # never raises
     assert store.incr("spaces/a", "spaces/a/threads/t") == 1
     assert not home.exists()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [None, 403], ids=["accepted", "refused"])
+async def test_file_without_a_user_grant_is_uploaded_as_the_bot(adapter, tmp_path, status):
+    """Google Chat accepts app-authenticated uploads since 2026-12-15; a refusal still posts the notice."""
+    report = tmp_path / "report.pdf"
+    report.write_bytes(b"%PDF")
+    adapter._user_chat_api = None
+    adapter._new_authed_http = MagicMock(return_value="bot-http")
+    adapter._post_attachment_fallback = AsyncMock(return_value=_gc_mod.SendResult(success=False, error="notice"))
+    upload = adapter._chat_api.media.return_value.upload.return_value.execute
+    create = adapter._chat_api.spaces.return_value.messages.return_value.create
+    create.return_value.execute.return_value = {"name": "spaces/S/messages/M"}
+    upload.return_value = {"attachmentDataRef": {"resourceName": "ref"}}
+    upload.side_effect = _FakeHttpError(status=status, reason="refused") if status else None
+    result = await adapter._send_file("spaces/S", str(report), None, mime_hint="application/pdf")
+    upload.assert_called_once_with(http="bot-http")
+    if status:
+        adapter._post_attachment_fallback.assert_awaited_once()
+        create.assert_not_called()
+    else:
+        assert result.success
+        assert create.call_args.kwargs["body"]["attachment"] == [{"attachmentDataRef": {"resourceName": "ref"}}]

@@ -233,7 +233,7 @@ Google Chat renders a limited markdown subset:
 |-----------|---------------|
 | `*bold*`, `_italic_`, `~strike~`, `` `code` `` | Headings, lists |
 | Inline images via URL | Interactive Card v2 buttons (v1 of this gateway) |
-| Native file attachments (after `/setup-files` — see Step 10) | Native voice notes / circular video notes |
+| Native file attachments (see Step 10) | Native voice notes / circular video notes |
 
 The agent's system prompt includes a Google Chat–specific hint so it knows these
 limits and avoids formatting that won't render.
@@ -259,21 +259,21 @@ clarify. No configuration needed.
 
 ## Step 10: Native attachment delivery (optional)
 
-Out of the box the bot can post text, inline images via URL, and download cards
-for audio/video/documents. To deliver **native** Chat attachments — the same
-file widget you get when a human drags-and-drops a file — each user authorizes
-the bot once via a per-user OAuth flow.
+The bot uploads files itself, as **native** Chat attachments, with no setup, when both are true:
+
+- the Chat app is private (not published to the Google Workspace Marketplace), and
+- the space or DM belongs to your organization and doesn't allow external users.
+
+Anywhere else Google refuses the bot's upload. Each user can then authorize the
+bot once via the per-user OAuth flow below, and it uploads as that user. A user
+who has authorized the bot keeps getting files that way everywhere.
 
 ### Why a separate flow
 
-Google Chat's `media.upload` endpoint hard-rejects service-account auth:
-
-> This method doesn't support app authentication with a service account.
-> Authenticate with a user account.
-
-There's no IAM role or scope that fixes this. The endpoint only accepts user
-credentials. So the bot has to act *as a user* whenever it uploads a file —
-specifically, as the user who asked for the file.
+Google opened `media.upload` to app authentication on December 15, 2026, for
+private apps only. For public apps, and for spaces that allow external users, it
+still accepts only user credentials, and no IAM role or scope changes that. There
+the bot has to act *as a user*: the one who asked for the file.
 
 ### One-time setup (per agent) [#one-time-setup-per-profile]
 
@@ -331,7 +331,7 @@ on purpose.
 
 When the asker has no per-user token yet, the bot falls back to a legacy
 single-user token at `~/.hermes/google_chat_user_token.json` (if present from
-a pre-multi-user install). When neither is available, the bot posts a clear
+a pre-multi-user install), then to its own upload. When Google refuses that too, the bot posts a clear
 text notice telling the asker to run `/setup-files`.
 
 A user revoking only clears their own slot. A 401/403 from one user's token
@@ -374,7 +374,8 @@ concise responses or raising the quota in the GCP console.
 
 **Bot keeps posting the "/setup-files" notice instead of files.**
 
-The asker has no per-user OAuth token and there's no legacy fallback. Run
+Google refused the bot's own upload (the gateway log has the reason), the asker
+has no per-user OAuth token and there's no legacy fallback. Run
 `/setup-files` in their DM and follow Step 10. After the exchange completes
 the next file request uploads natively without a gateway restart.
 

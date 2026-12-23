@@ -6,7 +6,7 @@ import json
 from typing import Any, Optional
 from persistence.sqlite._holder import StoreHolder
 from persistence.sqlite.conversation._store.messages import _display_dedupe_key, _display_identity, _resume_lineage_ids
-from persistence.sqlite.conversation._store.rare_rows import TODO_ROWS_SQL, rare_ids_sql
+from persistence.sqlite.conversation._store.rare_rows import TODO, TODO_ROWS_SQL, rare_ids_sql
 
 
 
@@ -29,7 +29,7 @@ def get_latest_todo_result(holder: StoreHolder, session_id: str, *, max_chars: O
     with holder._read_ctx() as conn:
         removed = _removed_todo_copies(holder, conn, session_ids)
         for sid in reversed(session_ids):
-            rare_ids, ids_params = rare_ids_sql(conn, [sid])
+            rare_ids, ids_params = rare_ids_sql(conn, [sid], TODO)
             before_id = 2**63 - 1
             while True:
                 rows = conn.execute(
@@ -99,7 +99,7 @@ def _todo_copies(holder: StoreHolder, row, identity: Any = None) -> list[Any]:
 def _removed_todo_copies(holder: StoreHolder, conn, session_ids: list[str]) -> dict[Any, int]:
     """Copy identity -> newest removed (``active=0, compacted=0``) Todo result row id in the lineage."""
     removed: dict[Any, int] = {}
-    rare_ids, ids_params = rare_ids_sql(conn, session_ids)
+    rare_ids, ids_params = rare_ids_sql(conn, session_ids, TODO)
     for row in conn.execute(
             "SELECT id, role, timestamp, tool_call_id, tool_calls, tool_name, message_uid, absorbed_message_uids, "
             "display_identity, CASE WHEN display_identity IS NULL THEN content END AS content "

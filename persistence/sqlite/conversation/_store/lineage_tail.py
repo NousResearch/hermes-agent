@@ -44,7 +44,7 @@ from persistence.sqlite._holder import StoreHolder
 from persistence.sqlite.conversation._store.identity import _uid_list
 from persistence.sqlite.conversation._store.messages import _dedupe_display_generations, _with_removed_identities
 from persistence.sqlite.conversation._store.messages_sql import _lineage_rows_sql
-from persistence.sqlite.conversation._store.rare_rows import covered_from, rare_ids_sql
+from persistence.sqlite.conversation._store.rare_rows import ABSORBED, covered_from, rare_ids_sql
 from persistence.sqlite.conversation._store.sql_common import _in_one_read, _placeholders
 from persistence.sqlite.conversation._store.uid_projection import UID_INDEX, has_uid_index
 
@@ -78,7 +78,7 @@ def _uid_holders(conn, prefix: list[str], uids: set[str], cut: tuple[str, int]):
         return
     yield from conn.execute(source.format(f"INDEXED BY {UID_INDEX}") + f"message_uid IS NOT NULL AND {named}{_LEFT_OUT}",
                             (*prefix, wanted, *cut))
-    rare_ids, ids_params = rare_ids_sql(conn, prefix)
+    rare_ids, ids_params = rare_ids_sql(conn, prefix, ABSORBED)
     yield from conn.execute(f"SELECT message_uid, absorbed_message_uids FROM messages WHERE id IN ({rare_ids}) "
                             f"AND +session_id IN ({_placeholders(prefix)}) AND absorbed_message_uids IS NOT NULL{_LEFT_OUT}",
                             (*ids_params, *prefix, *cut))

@@ -1,16 +1,17 @@
 """``message_rare_rows``: where a chat's few rows of a kind are, so opening the chat does not read all of it.
 
-Opening a chat asks for two kinds of rows: Todo results (the plan a resume restores) and rows that absorbed other
-messages (the newest page's copy check). No index holds either column, so each lookup read every row of the chat,
-bodies included: ~12 s on a 45k-row chat that is not in the page cache. A partial index would be the plain answer,
-but ``CREATE INDEX`` holds the write lock while it reads the whole table (minutes on an 18 GB state.db).
+Opening a chat asks for three kinds of rows: Todo results (the plan a resume restores), rows that absorbed other
+messages (the newest page's copy check) and user rows (the prompt timeline). No index serves any of them, so each
+lookup read every row of the chat, bodies included: 4 to 12 s each on a 45k-row chat that is not in the page cache.
+Partial indexes would be the plain answer, but ``CREATE INDEX`` holds the write lock while it reads the whole table
+(minutes on an 18 GB state.db).
 
-This side table lists those rows as ``(session_id, id)``. Two triggers keep it current for every writer, and
+This side table lists those rows as ``(session_id, kind, id)``. Two triggers keep it current for every writer, and
 :func:`backfill_rare_rows` walks existing history newest first in short steps on the housekeeping tick: the scan
-holds no lock, only the few ids found are written. The entry with the empty session id holds the first row id the
-walk has covered. A read takes the listed rows and looks at the chat's uncovered rows itself
-(:func:`rare_ids_sql`), so it is complete at any point. Entries only say where to look: a reader repeats its own
-predicate on the row, so an entry whose row changed or went away is harmless.
+holds no lock, only the ids found are written. The entry with the empty session id holds the first row id the walk
+has covered. A read takes the listed rows and looks at the chat's uncovered rows itself (:func:`rare_ids_sql`), so
+it is complete at any point. Entries only say where to look: a reader repeats its own predicate on the row, so an
+entry whose row changed or went away is harmless.
 """
 
 from __future__ import annotations
@@ -22,26 +23,29 @@ from persistence.sqlite.conversation._store.messages_sql import logger
 
 RARE_ROWS_TABLE = "message_rare_rows"
 TODO_ROWS_SQL = "tool_name IN ('todo_list', 'todo')"
+TODO, ABSORBED, USER = "todo", "absorbed", "user"
+_KIND_SQL = {TODO: "{0}" + TODO_ROWS_SQL, ABSORBED: "{0}absorbed_message_uids IS NOT NULL", USER: "{0}role = 'user'"}
 _MAX_ID = 2**63 - 1
 _BACKFILL_CHUNK = 2000
 _BACKFILL_STEP_S = 5.0
 
 
-def _is_rare_sql(row: str = "") -> str:
-    return f"({row}{TODO_ROWS_SQL} OR {row}absorbed_message_uids IS NOT NULL)"
+def _is_rare_sql(row: str = "", kinds=tuple(_KIND_SQL)) -> str:
+    return "(" + " OR ".join(_KIND_SQL[kind].format(row) for kind in kinds) + ")"
 
 
 def _trigger_sql(name: str, event: str) -> str:
-    return (f"CREATE TRIGGER IF NOT EXISTS {name} AFTER {event} ON messages WHEN {_is_rare_sql('new.')} BEGIN "
-            f"INSERT OR IGNORE INTO {RARE_ROWS_TABLE}(session_id, id) VALUES (new.session_id, new.id); END")
+    inserts = " ".join(f"INSERT OR IGNORE INTO {RARE_ROWS_TABLE}(session_id, kind, id) "
+                       f"SELECT new.session_id, '{kind}', new.id WHERE {sql.format('new.')};" for kind, sql in _KIND_SQL.items())
+    return f"CREATE TRIGGER IF NOT EXISTS {name} AFTER {event} ON messages WHEN {_is_rare_sql('new.')} BEGIN {inserts} END"
 
 
 _CREATE_SQL = (
     f"CREATE TABLE IF NOT EXISTS {RARE_ROWS_TABLE} "
-    "(session_id TEXT NOT NULL, id INTEGER NOT NULL, PRIMARY KEY (session_id, id)) WITHOUT ROWID",
+    "(session_id TEXT NOT NULL, kind TEXT NOT NULL, id INTEGER NOT NULL, PRIMARY KEY (session_id, kind, id)) WITHOUT ROWID",
     _trigger_sql("messages_rare_rows_insert", "INSERT"),
-    _trigger_sql("messages_rare_rows_update", "UPDATE OF session_id, tool_name, absorbed_message_uids"),
-    f"INSERT INTO {RARE_ROWS_TABLE}(session_id, id) SELECT '', (SELECT COALESCE(MAX(id) + 1, 0) FROM messages) "
+    _trigger_sql("messages_rare_rows_update", "UPDATE OF session_id, role, tool_name, absorbed_message_uids"),
+    f"INSERT INTO {RARE_ROWS_TABLE}(session_id, kind, id) SELECT '', '', (SELECT COALESCE(MAX(id) + 1, 0) FROM messages) "
     f"WHERE NOT EXISTS (SELECT 1 FROM {RARE_ROWS_TABLE} WHERE session_id = '')",
 )
 
@@ -60,17 +64,21 @@ def covered_from(conn) -> int:
     return _MAX_ID if row is None else int(row[0])
 
 
-def rare_ids_sql(conn, session_ids: list[str]) -> tuple[str, list[Any]]:
-    """``(subquery, parameters)`` for the ids of *session_ids*' rows that may be rare."""
-    marks, covered = ",".join("?" * len(session_ids)), covered_from(conn)
-    listed = f"SELECT id FROM {RARE_ROWS_TABLE} WHERE session_id IN ({marks})"
+def rare_ids_sql(conn, session_ids: list[str], *kinds: str) -> tuple[str, list[Any]]:
+    """``(subquery, parameters)`` for the ids of *session_ids*' rows that may be of one of *kinds*."""
+    sql, uses = rare_ids_query(conn, ",".join("?" * len(session_ids)), *kinds)
+    return sql, [*session_ids] * uses
+
+
+def rare_ids_query(conn, sessions: str, *kinds: str) -> tuple[str, int]:
+    """:func:`rare_ids_sql` over the SQL list *sessions*, with how many times the subquery repeats it."""
+    covered, names = covered_from(conn), ",".join(f"'{kind}'" for kind in kinds)
+    listed = f"SELECT id FROM {RARE_ROWS_TABLE} WHERE session_id IN ({sessions}) AND kind IN ({names})"
     if not covered:
-        return listed, list(session_ids)
-    uncovered = (f"SELECT id FROM messages INDEXED BY idx_messages_session_id WHERE session_id IN ({marks}) "
-                 f"AND id < {covered} AND {_is_rare_sql()}")
-    if covered == _MAX_ID:
-        return uncovered, list(session_ids)
-    return f"{listed} UNION {uncovered}", [*session_ids, *session_ids]
+        return listed, 1
+    uncovered = (f"SELECT id FROM messages INDEXED BY idx_messages_session_id WHERE session_id IN ({sessions}) "
+                 f"AND id < {covered} AND {_is_rare_sql(kinds=kinds)}")
+    return (uncovered, 1) if covered == _MAX_ID else (f"{listed} UNION {uncovered}", 2)
 
 
 def backfill_rare_rows(holder: Any, *, budget_s: float = _BACKFILL_STEP_S) -> None:
@@ -88,14 +96,15 @@ def backfill_rare_rows(holder: Any, *, budget_s: float = _BACKFILL_STEP_S) -> No
         while covered and time.monotonic() < deadline:
             low = max(0, covered - _BACKFILL_CHUNK)
             found += [tuple(row) for row in holder._read_all(
-                f"SELECT session_id, id FROM messages WHERE id >= ? AND id < ? AND {_is_rare_sql()}", (low, covered))]
+                f"SELECT session_id, id, {', '.join(sql.format('') for sql in _KIND_SQL.values())} FROM messages WHERE id >= ? AND id < ? AND {_is_rare_sql()}", (low, covered))]
             covered = low
         holder._execute_write(lambda conn: _record(conn, found, covered))
     except Exception:  # health: allow BLE001 -- an optional speedup; reads look at the uncovered rows themselves
         logger.debug("rare-row backfill step skipped", exc_info=True)
 
 
-def _record(conn, found: list[tuple[str, int]], covered: int) -> None:
-    conn.executemany(f"INSERT OR IGNORE INTO {RARE_ROWS_TABLE}(session_id, id) VALUES (?, ?)", found)
+def _record(conn, found: list[tuple], covered: int) -> None:
+    conn.executemany(f"INSERT OR IGNORE INTO {RARE_ROWS_TABLE}(session_id, kind, id) VALUES (?, ?, ?)",
+                     [(sid, kind, row_id) for sid, row_id, *flags in found for kind, flag in zip(_KIND_SQL, flags) if flag])
     # Another gateway on this store may have walked further.
     conn.execute(f"UPDATE {RARE_ROWS_TABLE} SET id = ? WHERE session_id = '' AND id > ?", (covered, covered))

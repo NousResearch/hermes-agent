@@ -218,6 +218,42 @@ def codex_account_offers_persistent(
     return None if levels is None else "persistent" in levels
 
 
+def with_catalog_efforts(
+    efforts: tuple[str, ...], model: Any, base_url: Any = None, *, fetch: bool = False,
+) -> tuple[str, ...]:
+    """``efforts`` (the built-in ladder) plus the wire levels the signed-in account's Codex catalog lists
+    for ``model``, so a model newer than the table keeps its real ceiling. Additive only: the catalog omits
+    levels the backend accepts (``none``), so absence proves nothing. Levels describe the model, not an
+    expiring entitlement, so a record of any age answers. Only a request passes ``fetch``; labels never
+    wait on the network."""
+    from agent import model_metadata as metadata
+    from agent.codex_headers import CODEX_AUX_BASE_URL, is_official_codex_base_url
+    from agent.reasoning_effort import OPENAI_COMPAT_WIRE_EFFORTS
+    base = str(base_url or "").strip() or CODEX_AUX_BASE_URL
+    if "max" in efforts or not is_official_codex_base_url(base):
+        return efforts
+    try:
+        token = _account_catalog_token(None)
+        if token is None:
+            return efforts
+        record = _catalogs.get(metadata._codex_oauth_token_fingerprint(token, base))
+        if record is None and fetch:
+            record = _fresh_catalog(token, base)
+    except Exception:  # a catalog read must never break a request or a label
+        logger.debug("Codex catalog effort lookup failed for %s", model, exc_info=True)
+        return efforts
+    slug = metadata.strip_codex_context_variant_suffix(metadata._bare_codex_slug(str(model or "")))
+    listed = (record.reasoning_levels.get(slug) if record else None) or ()
+    return tuple(level for level in OPENAI_COMPAT_WIRE_EFFORTS if level in efforts or level in listed)
+
+
+def prime_catalog_efforts(provider: Any, model: Any, base_url: Any = None) -> None:
+    """Read the catalog before a ``/reasoning`` menu, so its labels are right ahead of the first message."""
+    if str(provider or "").strip().lower() == "openai-codex":
+        from agent.reasoning_effort import codex_supported_efforts
+        with_catalog_efforts(codex_supported_efforts(model), model, base_url, fetch=True)
+
+
 _PERSISTENT_ROUTE_PROVIDERS = frozenset({"", "custom", "openai", "openai-api", "openai-codex"})
 
 

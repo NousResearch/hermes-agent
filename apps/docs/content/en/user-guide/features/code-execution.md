@@ -196,7 +196,7 @@ On the local terminal backend, `execute_code` does not start a fresh interpreter
 
 What ends a kernel:
 
-- **Timeout or interrupt.** A cell that hits the timeout (or is interrupted) kills the kernel process and its state is lost on purpose; the result says so and the next call starts a fresh kernel.
+- **Timeout or interrupt.** A cell that hits the timeout (or is interrupted) kills the kernel process and its state is lost on purpose; the result says so, includes what the cell had printed up to that point (the first million characters), and the next call starts a fresh kernel.
 - **`reset=true`.** The agent can pass `reset: true` to discard the kernel's state and start clean. This is also the way to pick up environment changes: a kernel's environment is frozen when it spawns, so a newly allowlisted passthrough variable is invisible until the kernel is reset.
 - **Idle timeout and eviction.** Kernels die with the session, after `code_execution.kernel_idle_timeout` idle seconds (default 1800), or when more than `code_execution.max_session_kernels` (default 4) top-level sessions' kernels are alive and the oldest is evicted (running subagents' kernels do not count against the cap). A kernel can also exit on its own. In each of these cases the session's next call that starts a replacement reports `state_lost: true` and a `note` naming the cause, so the agent knows why its earlier variables are gone instead of guessing from a `NameError`. A report that cannot be delivered (the replacement fails to start and the call falls back to a one-shot run) waits for the following call. `reset=true`, `/new` and session close are deliberate and report nothing.
 

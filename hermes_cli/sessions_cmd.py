@@ -491,12 +491,6 @@ def _cmd_export(args, *, persistence=None):
         if _too_large():
             return 1
         return [_redact(to_legacy_export_dict(s)) for s in persistence.maintenance.export_all(None, **projection)]
-    # Only the md/qmd transcript export verifies before deleting; any other path would export and keep the
-    # session while exiting 0, so refuse the flag there before writing anything.
-    if getattr(args, "delete_after_verified", False) and (getattr(args, "only", None)
-                                                          or args.format not in ("md", "qmd")):
-        print("--delete-after-verified is only supported with --format md or qmd (without --only) and --session-id.")
-        return 1
     if getattr(args, "only", None):
         return _export_flat("only", args, _collect_sessions)
     if args.format == "trace":
@@ -1500,6 +1494,13 @@ def cmd_sessions(args, sessions_parser=None):
     pre = _PRE_DB_HANDLERS.get(action)
     if pre is not None:
         return pre(args)
+    # Only the md/qmd transcript export verifies before deleting; any other path would export and keep the
+    # session while exiting 0. Refuse the flag before the store is opened, so a fresh profile with no store
+    # does not report "No sessions found." and exit 0 either.
+    if action == "export" and getattr(args, "delete_after_verified", False) and (
+            getattr(args, "only", None) or getattr(args, "format", None) not in ("md", "qmd")):
+        print("--delete-after-verified is only supported with --format md or qmd (without --only) and --session-id.")
+        return 1
     from hermes_constants import get_hermes_home
     # Verified deletion is an explicit mutation, not a read-only export.
     deleting_export = (

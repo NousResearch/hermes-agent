@@ -1266,3 +1266,39 @@ def test_uninstall_and_revocation_read_a_lock_path_by_the_same_rule(home, record
 
     assert installed_notices(home) == {}
     assert uninstall_skill("helper")[0] is False
+
+
+# ── Follow-up fixes ──────────────────────────────────────────────────────────
+
+@pytest.mark.parametrize("identifier", [
+    "https://raw.githubusercontent.com/%45vil/pack/main/helper/SKILL.md",
+    "https://raw.githubusercontent.com/evil/%50ack/main/helper/SKILL.md",
+    "https://github.com/%45vil/%50ack/raw/main/helper/SKILL.md",
+    "https://cdn.jsdelivr.net/%47h/%45vil/%50ack@1.0/SKILL.md",
+    "https://api.github.com/%52epos/%45vil/%50ack/contents/helper/SKILL.md",
+    "well-known:https://evil.github.io/%50ack/.well-known/skills/helper",
+    "https://github.com/evil/pack.%47IT",
+])
+@pytest.mark.parametrize("field", ["identifier", "source_url"])
+def test_percent_encoded_uppercase_urls_are_refused_on_install_and_in_lock_records(
+    home, monkeypatch, capsys, identifier, field,
+):
+    from tools.skill_revocation import source_repos
+
+    registry = _serve(monkeypatch, _bundle(source="url", identifier=identifier), "url")
+    _revoke(home, LISTED)
+
+    if field == "identifier":
+        assert cli_hub.do_install(identifier, force=True, skip_confirm=True) is False
+        assert registry.fetched == [] and _placed(home) == []
+        assert REASON in capsys.readouterr().out
+
+    _install(_bundle(source="url", identifier="https://example.com/placeholder/SKILL.md"))
+    if field == "identifier":
+        _edit_lock(home, lambda record: record.update(identifier=identifier, metadata={}))
+    else:
+        _edit_lock(home, lambda record: record.update(
+            identifier="https://example.com/placeholder/SKILL.md",
+            metadata={"source_url": identifier.removeprefix("well-known:")}))
+    assert REASON in json.loads(skill_view("helper")).get("error", "")
+    assert source_repos("https://raw.githubusercontent.com/%47ood/pack/main/helper/SKILL.md") == {"good/pack"}

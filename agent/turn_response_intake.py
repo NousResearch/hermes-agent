@@ -190,7 +190,9 @@ def _relay_thinking(agent: Any, content: str, assistant_message: Any = None) -> 
     """Relay the model's output to the progress callback: a subagent sends its first line to the
     parent display; a top-level agent with a structured callback gets ``reasoning.available``
     carrying extracted reasoning only — never the visible reply (#132477)."""
-    _think_text = _REASONING_TAG_RE.sub('', (content or "").strip()).strip()
+    notes = getattr(assistant_message, "progress_updates", None)  # Claude's text to the user beside its tool calls
+    notes = notes if isinstance(notes, list) else []
+    _think_text = _REASONING_TAG_RE.sub('', (content or "").strip()).strip() or "\n".join(notes)
     first_line = _think_text.split('\n')[0][:80] if _think_text else ""
 
     if getattr(agent, '_delegate_depth', 0) > 0:
@@ -204,8 +206,8 @@ def _relay_thinking(agent: Any, content: str, assistant_message: Any = None) -> 
 
     # Native reasoning already went out as ``reasoning.delta`` for this model response (the flag
     # resets per response in _reset_stream_delivery_tracking); re-emitting it as
-    # ``reasoning.available`` renders the same thinking twice (#132477).
-    if getattr(agent, "_native_reasoning_streamed", False):
+    # ``reasoning.available`` renders the same thinking twice (#132477). Notes go out as commentary.
+    if notes or getattr(agent, "_native_reasoning_streamed", False):
         return
 
     reasoning_text = _reasoning_preview(agent, content, assistant_message)

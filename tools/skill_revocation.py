@@ -269,8 +269,9 @@ def refuse_resolved(identifier: str, meta: Any = None, bundle: Any = None) -> No
     """:func:`refuse_install` for an identifier and whatever it resolved to: the repository the metadata
     names, and the source and content of the download."""
     refuse_install(identifier)
-    if meta:
-        named = {**(meta.extra or {}), **({"repo_url": meta.repo} if meta.repo else {})}
+    if meta:  # a source's result need not carry every SkillMeta field
+        repo = getattr(meta, "repo", None)
+        named = {**(getattr(meta, "extra", None) or {}), **({"repo_url": repo} if repo else {})}
         refuse_install(meta.identifier, meta.source, named)
     if bundle:
         from tools.skills_hub_install import bundle_content_hash  # health: allow PLC0415 -- import cycle

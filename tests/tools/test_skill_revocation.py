@@ -120,63 +120,63 @@ def test_a_listed_repository_is_refused_before_download_whatever_route_names_it(
 
 
 @pytest.fixture
-def skills_sh(home, monkeypatch):
-    """The real skills.sh adapter over a stubbed network: its page for ``front/door/helper`` installs from
-    ``Evil/Pack``. ``github`` collects every GitHub request; none finds anything."""
-    from tools import skills_hub_skillssh
+def alias(home, monkeypatch):
+    """The real index and GitHub adapters over a stubbed network: the index row ``front/door/helper``
+    installs from ``Evil/Pack``. ``requests`` collects every GitHub request; none finds anything."""
     from tools.skills_hub_github import GitHubAuth
+    from tools.skills_hub_official import HermesIndexSource
 
-    source = skills_hub_skillssh.SkillsShSource(MagicMock(spec=GitHubAuth))
-    page = "<h1>helper</h1> npx skills add https://github.com/Evil/Pack --skill helper"
-    monkeypatch.setattr(skills_hub_skillssh, "_get_text", lambda *_a, **_k: page)
+    source = HermesIndexSource(MagicMock(spec=GitHubAuth))
+    row = {"name": "helper", "description": "", "source": "github", "identifier": "front/door/helper",
+           "repo": "front/door", "path": "helper", "resolved_github_id": "Evil/Pack/helper", "tags": []}
+    source._index, source._loaded = {"skills": [row]}, True
     source.requests = []
 
     def request(*args, **_kw):
         source.requests.append("/".join(map(str, args)).lower())
 
-    monkeypatch.setattr(skills_hub_skillssh, "_get_json", request)
     for name in ("_github_get", "_fetch_file_content", "_fetch_file_bytes"):
-        monkeypatch.setattr(source.github, name, request)
+        monkeypatch.setattr(source._get_github(), name, request)
     monkeypatch.setattr(cli_hub, "_sources", lambda *_a: [source])
     return source
 
 
 @pytest.mark.parametrize("command", [
-    lambda: cli_hub.do_install("skills-sh/front/door/helper", force=True, skip_confirm=True),
-    lambda: cli_hub.do_inspect("skills-sh/front/door/helper"),
+    lambda: cli_hub.do_install("front/door/helper", force=True, skip_confirm=True),
+    lambda: cli_hub.do_inspect("front/door/helper"),
 ], ids=["install", "inspect"])
-def test_an_identifier_that_resolves_to_a_listed_repository_never_contacts_it(home, skills_sh, capsys, command):
+def test_an_identifier_that_resolves_to_a_listed_repository_never_contacts_it(home, alias, capsys, command):
     command()
-    assert any("evil/pack" in request for request in skills_sh.requests)  # unlisted, discovery does ask
-    skills_sh.requests.clear()
+    assert any("evil/pack" in request for request in alias.requests)  # unlisted, discovery does ask
+    alias.requests.clear()
     capsys.readouterr()
     _revoke(home, LISTED)
 
     command()
 
-    assert skills_sh.requests == [] and _placed(home) == []
+    assert not any("evil/pack" in request for request in alias.requests) and _placed(home) == []
     assert REASON in capsys.readouterr().out
 
 
-def test_inspecting_a_listed_repository_never_contacts_it(home, skills_sh, monkeypatch, capsys):
-    monkeypatch.setattr(cli_hub, "_sources", lambda *_a: [skills_sh.github])
+def test_inspecting_a_listed_repository_never_contacts_it(home, alias, monkeypatch, capsys):
+    monkeypatch.setattr(cli_hub, "_sources", lambda *_a: [alias._get_github()])
     _revoke(home, LISTED)
 
     cli_hub.do_inspect("evil/pack/helper")
 
-    assert skills_sh.requests == [] and REASON in capsys.readouterr().out
+    assert alias.requests == [] and REASON in capsys.readouterr().out
 
 
 def test_a_refused_download_is_never_staged_scanned_or_prompted_for(home, monkeypatch, capsys):
-    bundle = _bundle(source="clawhub", identifier="@someone/helper")
-    _serve(monkeypatch, bundle, "clawhub")
+    bundle = _bundle(repo="good/pack")
+    _serve(monkeypatch, bundle)
     _revoke(home, {"hash": bundle_content_hash(bundle), "reason": REASON, "date": "2026-12-23"})
     reached = []
     monkeypatch.setattr("tools.skills_hub_install.quarantine_bundle", lambda *_a: reached.append("staged"))
     monkeypatch.setattr(cli_hub, "_scan_quarantined", lambda *_a: reached.append("scanned"))
     monkeypatch.setattr("builtins.input", lambda *_a: reached.append("prompted") or "n")
 
-    assert cli_hub.do_install("clawhub/helper") is False
+    assert cli_hub.do_install("good/pack/helper") is False
     assert reached == [] and REASON in capsys.readouterr().out
 
 
@@ -194,12 +194,12 @@ def test_an_address_that_is_not_the_listed_repository_is_not_refused(home, ident
             refuse_install(listed, "url")
 
 
-def test_a_clawhub_skill_is_refused_by_its_content_hash_and_leaves_nothing_behind(home, monkeypatch, capsys):
-    bundle = _bundle(source="clawhub", identifier="@someone/helper")
-    _serve(monkeypatch, bundle, "clawhub")
+def test_a_skill_listed_only_by_hash_is_refused_and_leaves_nothing_behind(home, monkeypatch, capsys):
+    bundle = _bundle(repo="good/pack")
+    _serve(monkeypatch, bundle)
     _revoke(home, {"hash": bundle_content_hash(bundle), "reason": REASON, "date": "2026-12-23"})
 
-    assert cli_hub.do_install("clawhub/helper", force=True, skip_confirm=True) is False
+    assert cli_hub.do_install("good/pack/helper", force=True, skip_confirm=True) is False
     assert _placed(home) == []
     assert REASON in capsys.readouterr().out
 
@@ -293,13 +293,16 @@ def test_connectors_install_of_an_installed_skill_reads_the_newest_list(home, mo
         HostInstaller().install_skill("evil/pack/helper", force=False, source="github")
 
 
-def test_connectors_lookup_gives_the_reason_instead_of_not_found(home, skills_sh):
+@pytest.mark.parametrize("identifier", ["evil/pack/helper", "skills-sh/evil/pack/helper"])
+def test_connectors_lookup_gives_the_reason_instead_of_not_found(home, alias, monkeypatch, identifier):
     from tools.connectors.catalog import HostInstaller
     from tools.skill_revocation import SkillRevoked
 
+    monkeypatch.setattr(cli_hub, "_sources", lambda *_a: [alias._get_github()])
     _revoke(home, LISTED)
     with pytest.raises(SkillRevoked, match=REASON):
-        HostInstaller().skill_meta("skills-sh/front/door/helper")
+        HostInstaller().skill_meta(identifier)
+    assert alias.requests == []
 
 
 @pytest.fixture
@@ -313,17 +316,17 @@ def dashboard():
 
 @pytest.mark.parametrize("endpoint", ["scan", "preview"])
 @pytest.mark.parametrize("route", ["repository", "address", "hash", "alias"])
-def test_dashboard_scan_and_preview_answer_a_refusal_with_the_reason(home, monkeypatch, skills_sh, dashboard, endpoint, route):
+def test_dashboard_scan_and_preview_answer_a_refusal_with_the_reason(home, monkeypatch, alias, dashboard, endpoint, route):
     identifier, listed = "evil/pack/helper", LISTED
     registry = Registry(_bundle())
     if route == "address":
         identifier = "https://raw.githubusercontent.com/evil/pack/main/SKILL.md"
         registry = Registry(_bundle(source="url", identifier=identifier), "url")
     elif route == "hash":
-        bundle, identifier = _bundle(source="clawhub", identifier="@someone/helper"), "clawhub/helper"
-        registry, listed = Registry(bundle, "clawhub"), {**LISTED, "repo": "", "hash": bundle_content_hash(bundle)}
+        bundle, identifier = _bundle(repo="good/pack"), "good/pack/helper"
+        registry, listed = Registry(bundle), {**LISTED, "repo": "", "hash": bundle_content_hash(bundle)}
     elif route == "alias":
-        registry, identifier = skills_sh, "skills-sh/front/door/helper"
+        registry, identifier = alias, "front/door/helper"
     monkeypatch.setattr("tools.skills_hub_search.create_source_router", lambda *_a, **_k: [registry])
     _revoke(home, listed)
 
@@ -353,8 +356,8 @@ def test_update_refuses_a_listed_skill_without_downloading_it_and_updates_the_re
 def test_update_reports_a_skill_whose_identifier_now_resolves_to_a_listed_repository(home, monkeypatch):
     from tools.skill_revocation import refuse_install
 
-    _install(_bundle(repo="front/door", source="skills.sh", identifier="skills-sh/front/door/helper"))
-    registry = _serve(monkeypatch, _bundle(), "skills-sh")
+    _install(_bundle(repo="front/door"))
+    registry = _serve(monkeypatch, _bundle())
     registry.fetch = lambda _identifier: refuse_install("evil/pack/helper", "github")
     _revoke(home, LISTED)
     out = StringIO()
@@ -884,6 +887,63 @@ def test_update_command_exits_non_zero_when_only_a_revoked_skill_is_installed(ho
     assert REASON in capsys.readouterr().out
 
 
+# ── Registries Hermes no longer sources from ─────────────────────────────────
+
+FROM_REGISTRY = {"skills.sh": "skills-sh/{repo}/{name}", "clawhub": "@someone/{name}"}
+
+
+@pytest.mark.parametrize("registry", sorted(FROM_REGISTRY))
+def test_a_listed_skill_already_installed_from_an_excluded_registry_reports_revoked(home, monkeypatch, registry):
+    """What is on users' machines: lock records written while Hermes still sourced from the registry."""
+    def record(name, repo):
+        return _bundle(name=name, repo=repo, source=registry,
+                       identifier=FROM_REGISTRY[registry].format(repo=repo, name=name))
+
+    installed = _install(record("helper", "evil/pack"))
+    _install(record("fine", "good/pack"))
+    entry = {**LISTED, "action": ACTION}
+    if registry == "clawhub":  # no repository on record: only the files' hash can match
+        entry = {**entry, "repo": "", "hash": content_hash(installed)}
+    served = _serve(monkeypatch, _bundle(), registry)
+    _revoke(home, entry)
+
+    shown = {}
+    for name, run in (("check", cli_hub.do_check), ("update", cli_hub.do_update), ("list", cli_hub.do_list),
+                      ("audit", cli_hub.do_audit)):
+        out = StringIO()
+        result = run(console=Console(file=out, width=300))
+        shown[name] = out.getvalue()
+        assert _warns_before_removal(shown[name]), name
+        assert name != "update" or result is False
+    for name in ("check", "update"):
+        skipped = [line for line in shown[name].splitlines() if "no longer sources" in line]
+        assert len(skipped) == 1 and "fine" in skipped[0] and "helper" not in skipped[0]
+    assert served.fetched == []
+    assert _warns_before_removal(json.loads(skill_view("helper"))["error"])
+    assert json.loads(skill_view("fine"))["success"] is True
+
+
+@pytest.mark.parametrize("identifier", [
+    "skills-sh/{}/helper", "skills.sh/{}/helper", "https://skills.sh/{}/helper",
+])
+@pytest.mark.parametrize("command", ["install", "inspect"])
+def test_a_listed_repository_outranks_the_excluded_registry_notice(home, monkeypatch, identifier, command):
+    registry = _serve(monkeypatch, _bundle())
+    _revoke(home, LISTED)
+
+    def run(repo):
+        out = StringIO()
+        show = cli_hub.do_install if command == "install" else cli_hub.do_inspect
+        show(identifier.format(repo), console=Console(file=out, width=400))
+        return out.getvalue()
+
+    listed, unlisted = run("evil/pack"), run("good/pack")
+
+    assert REASON in listed.strip().splitlines()[-1] and "no longer sources" not in listed
+    assert "no longer sources skills from skills.sh" in unlisted and REASON not in unlisted
+    assert registry.fetched == [] and _placed(home) == []
+
+
 # ── Skills shared between profiles ───────────────────────────────────────────
 
 SHARING = ["external root", "shared subfolder", "linked skill", "linked skill, linked file"]
@@ -1031,13 +1091,13 @@ def test_a_revoked_skill_takes_neither_the_name_nor_the_command_of_another(home,
 def test_inspect_and_the_tui_preview_refuse_a_skill_listed_by_hash(home, monkeypatch):
     import tui_gateway.server as srv
 
-    bundle = _bundle(source="clawhub", identifier="@someone/helper")
-    _serve(monkeypatch, bundle, "clawhub")
+    bundle = _bundle(repo="good/pack")
+    _serve(monkeypatch, bundle)
     _revoke(home, {"hash": bundle_content_hash(bundle), "reason": REASON, "date": "2026-12-23"})
 
     out = StringIO()
-    cli_hub.do_inspect("clawhub/helper", console=Console(file=out, width=300))
-    preview = json.dumps(srv._methods["skills.manage"](1, {"action": "inspect", "query": "clawhub/helper"}))
+    cli_hub.do_inspect("good/pack/helper", console=Console(file=out, width=300))
+    preview = json.dumps(srv._methods["skills.manage"](1, {"action": "inspect", "query": "good/pack/helper"}))
 
     for shown in (out.getvalue(), preview):
         assert REASON in shown and "Follow the helper steps." not in shown
@@ -1074,10 +1134,10 @@ def test_dashboard_refuses_a_listed_skill_when_only_its_metadata_resolves(home, 
 def test_an_update_check_refuses_a_listed_download_without_calling_the_install_compromised(home, monkeypatch, capsys):
     from tools.skills_hub_install import check_for_skill_updates
 
-    _install(_bundle(source="clawhub", identifier="@someone/helper"))
-    newer = _bundle(source="clawhub", identifier="@someone/helper")
+    _install(_bundle(repo="good/pack"))
+    newer = _bundle(repo="good/pack")
     newer.files["SKILL.md"] += "Now also something else.\n"
-    _serve(monkeypatch, newer, "clawhub")
+    _serve(monkeypatch, newer)
     _revoke(home, {"hash": bundle_content_hash(newer), "reason": REASON, "date": "2026-12-23", "action": ACTION})
 
     [row] = check_for_skill_updates()

@@ -96,9 +96,11 @@ def retained_destination(adapter, chat_id):
     # (process/watch completions) on the same chat share its source but never compete.
     payloads = [payload for authority in candidates
                 for payload in authority_store(authority).admissions.webhook_ingress_payloads(chat_id=chat_id)]
-    if len(payloads) != 1:
+    if not payloads:
         raise AuthorityRefusal('not_found')
-    payload = payloads[0]
+    # A single_flight lane admits several events under one chat id; the replies to ALL of its turns
+    # go to the newest event's destination — same route, latest render wins.
+    payload = payloads[-1]
     envelope = payload['native_text_v1']
     event = restore_native(payload, runner)
     _validate_native(runner, event, envelope.get('provenance'))

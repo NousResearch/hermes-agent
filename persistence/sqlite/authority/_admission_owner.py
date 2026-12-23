@@ -325,7 +325,8 @@ def webhook_ingress_payloads(holder, chat_id):
     query = """SELECT payload_json FROM session_admissions
         WHERE json_extract(payload_json, '$.native_text_v1.source.chat_id')=?
           AND json_extract(payload_json, '$.native_text_v1.source.platform')='webhook'
-          AND json_extract(payload_json, '$.native_text_v1.automation') IS NULL"""
+          AND json_extract(payload_json, '$.native_text_v1.automation') IS NULL
+        ORDER BY seq"""
     return [json.loads(row['payload_json']) for row in holder._read_all(query, (chat_id,))]
 
 

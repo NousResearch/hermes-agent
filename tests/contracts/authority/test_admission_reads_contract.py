@@ -88,10 +88,14 @@ def test_webhook_reads_select_signed_ingress_rows(backend, scope_a):
     store = backend.open(scope_a)
     epoch = _seed(store, source="webhook")
     ingress = {"native_text_v1": {"source": {"platform": "webhook", "chat_id": "hook-1"}, "text": "event"}}
+    later = {"native_text_v1": {"source": {"platform": "webhook", "chat_id": "hook-1"}, "text": "event-2"}}
     automation = {"native_text_v1": {"source": {"platform": "webhook", "chat_id": "hook-1"}, "automation": {"kind": "watch"}}}
     first = _admit(store, epoch, "delivery-1", payload=ingress)
     _admit(store, epoch, "watch-1", payload=automation)
-    assert store.admissions.webhook_ingress_payloads(chat_id="hook-1") == [ingress]
+    _admit(store, epoch, "delivery-2", payload=later)
+    # CONTRACT: several ingress rows on one chat id come back in admission (seq) order — the
+    # newest entry is a shared-session lane's latest turn destination.
+    assert store.admissions.webhook_ingress_payloads(chat_id="hook-1") == [ingress, later]
     assert store.admissions.webhook_ingress_payloads(chat_id="hook-2") == []
     assert store.admissions.unfinalized_webhook_admissions() == []
     _settle_next(store, epoch)

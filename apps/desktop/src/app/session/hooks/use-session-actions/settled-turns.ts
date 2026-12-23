@@ -53,6 +53,14 @@ export function noteTurnSettled(runtimeSessionId: string, onView: boolean, at = 
   }
 }
 
+/** Test-only: the maps outlive a case, so a settle from one test would satisfy
+ *  another's `since` watermark once fake timers hand the next case an earlier
+ *  clock. */
+export function _resetSettledTurnsForTests(): void {
+  settledAt.clear()
+  settledAnywhereAt.clear()
+}
+
 /** Whether a turn of this runtime session settled on screen at or after `sinceMs`. */
 export function turnSettledSince(runtimeSessionId: string, sinceMs: number): boolean {
   return (settledAt.get(runtimeSessionId) ?? -Infinity) >= sinceMs

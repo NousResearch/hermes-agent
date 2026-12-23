@@ -128,6 +128,33 @@ export function selectPortalOwnersForSyncQueue(
   return targets
 }
 
+const PORTAL_SYNC_CONCURRENCY = 2
+
+function runPortalSyncQueue(
+  owners: readonly AgentSidebarOwner[],
+  isCancelled: () => boolean
+): void {
+  let cursor = 0
+
+  const worker = async () => {
+    while (!isCancelled() && cursor < owners.length) {
+      const owner = owners[cursor++]
+
+      try {
+        await syncPortalAgentProjects(owner)
+      } catch {
+        // syncPortalAgentProjects already degrades quietly
+      }
+    }
+  }
+
+  const count = Math.min(PORTAL_SYNC_CONCURRENCY, owners.length)
+
+  for (let i = 0; i < count; i += 1) {
+    void worker()
+  }
+}
+
 /** Sync backend `projects.db` records into `$portalAgentProjects` for every visible agent and
  *  re-sync on coalesced live `sessions.changed` / `projects.changed` ticks — scoped to ONLY
  *  the affected `(connectionId, profile)` owners when S5 metadata is present. */
@@ -160,6 +187,9 @@ export function useSyncPortalBackendProjects(
     }
 
     const seen = new Set<string>()
+    const owners: AgentSidebarOwner[] = []
+    const activeOwner: AgentSidebarOwner = { connectionId: activeConnection ?? null, profile: activeProfile || 'default' }
+    const activeKey = agentSidebarKey(activeOwner)
 
     for (const agent of agentsRef.current) {
       const owner = agentOwner(agent)
@@ -167,8 +197,20 @@ export function useSyncPortalBackendProjects(
 
       if (!seen.has(key)) {
         seen.add(key)
-        void syncPortalAgentProjects(owner)
+
+        if (key === activeKey) {
+          owners.unshift(owner)
+        } else {
+          owners.push(owner)
+        }
       }
+    }
+
+    let cancelled = false
+    runPortalSyncQueue(owners, () => cancelled)
+
+    return () => {
+      cancelled = true
     }
   }, [agentSyncKeys, gatewayState])
 
@@ -177,6 +219,7 @@ export function useSyncPortalBackendProjects(
       return
     }
 
+    let disposed = false
     let timer: null | number = null
     let pendingQueue = createPortalProjectSyncQueue()
 
@@ -185,9 +228,7 @@ export function useSyncPortalBackendProjects(
       const queue = pendingQueue
       pendingQueue = createPortalProjectSyncQueue()
 
-      for (const owner of selectPortalOwnersForSyncQueue(agentsRef.current, queue)) {
-        void syncPortalAgentProjects(owner)
-      }
+      runPortalSyncQueue(selectPortalOwnersForSyncQueue(agentsRef.current, queue), () => disposed)
     }
 
     const schedule = () => {
@@ -223,6 +264,7 @@ export function useSyncPortalBackendProjects(
     })
 
     return () => {
+      disposed = true
       unsubSessions()
       unsubProjects()
 

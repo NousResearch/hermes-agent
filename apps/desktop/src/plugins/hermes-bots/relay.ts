@@ -482,6 +482,28 @@ function rosterTrace(rows: RelayAgentRow[], installId: string): string {
 const RELAY_AGENTS_CACHE_MAX = 32
 const relayAgentsCache = new LruCache<string, RelayAgentRow[]>(RELAY_AGENTS_CACHE_MAX)
 
+const RELAY_SYNC_CONCURRENCY = 2
+
+async function mapWithConcurrencyLimit<T, R>(
+  items: readonly T[],
+  limit: number,
+  fn: (item: T) => Promise<R>
+): Promise<R[]> {
+  const results = new Array<R>(items.length)
+  let cursor = 0
+
+  const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (cursor < items.length) {
+      const index = cursor++
+      results[index] = await fn(items[index])
+    }
+  })
+
+  await Promise.all(workers)
+
+  return results
+}
+
 /** Push every gateway the union roster of agents on the OTHER connections. */
 async function syncRelayRosters() {
   if (relay.disposed || relay.rosterBusy || !relayBotModeOn()) {
@@ -526,8 +548,10 @@ async function syncRelayRosters() {
       // forgets it — a replacement sole connection has never been told. An
       // empty route list (registry not loaded yet) must not spend the clear.
       if (peerCount(connections) === 1 && connections[0].id !== relay.rosterClearedFor) {
-        const cleared = await Promise.all(
-          connections.map(async connection => {
+        const cleared = await mapWithConcurrencyLimit(
+          connections,
+          RELAY_SYNC_CONCURRENCY,
+          async connection => {
             if (!isCurrent()) {
               return false
             }
@@ -542,7 +566,7 @@ async function syncRelayRosters() {
               // machine's agents, so the clear is NOT spent and the next tick tries again.
               return false
             }
-          })
+          }
         )
 
         // Spend it only once every gateway has actually forgotten.
@@ -594,8 +618,10 @@ async function syncRelayRosters() {
       }
     }
 
-    await Promise.all(
-      connections.map(async connection => {
+    await mapWithConcurrencyLimit(
+      connections,
+      RELAY_SYNC_CONCURRENCY,
+      async connection => {
         if (!isCurrent()) {
           return
         }
@@ -613,7 +639,7 @@ async function syncRelayRosters() {
         } catch {
           // Older backend without the relay RPCs — skip this connection.
         }
-      })
+      }
     )
   } finally {
     if (relay.rosterGeneration === generation) {

@@ -113,13 +113,15 @@ _WS_DISPATCH_QUEUE_MAX = 512
 # blocked, which clears an expired wait by saving the whole goal it loaded, and a client applies the
 # reply as the loop's state. Beside a later ``/loop pause`` it could undo the persisted pause and
 # repaint "active" over the pause push, so it keeps arrival order with the control writes.
-# display_and_projects_concurrent_read: keep read-only display.status and projects.list
-# off the serial lane so they never stall behind session.resume or slow turns.
+# display_and_projects_concurrent_read: keep read-only display.status, projects.list,
+# projects.tree, and projects.project_sessions off the serial lane so they never stall
+# behind session.resume or slow turns (tree builds already use their own _tree_pool + cap).
 # ws_shared_socket_read_capacity: profiles.list runs off the serial lane and read admission
 # accommodates a 100-profile shared socket burst without parking the reader or blocking gateway.ping.
 _WS_CONCURRENT_READ_METHODS = frozenset({
     "session.context_breakdown", "session.transcript", "session.account_usage",
-    "groups.list", "groups.list_all", "display.status", "projects.list", "profiles.list",
+    "groups.list", "groups.list_all", "display.status", "projects.list",
+    "projects.tree", "projects.project_sessions", "profiles.list",
 })
 # Desktop's post-create burst. These qualify only on the session authority, whose handlers were read
 # as pure projections (gateway/session_ancillary.py, session_config.py, session_discovery.py,

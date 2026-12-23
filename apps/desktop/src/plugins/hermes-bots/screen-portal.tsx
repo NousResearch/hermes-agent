@@ -243,11 +243,23 @@ function scheduleWatchRetentionRetry(watch: ScreenPortalWatch): void {
   }, delayMs)
 }
 
-function probeWatchStatus(watch: ScreenPortalWatch): void {
-  if (watch.disposed || watch.inFlight) {
-    return
-  }
+const MAX_CONCURRENT_SCREEN_PROBES = 2
+let activeScreenProbes = 0
+const queuedScreenProbes: ScreenPortalWatch[] = []
 
+function drainScreenProbeQueue(): void {
+  while (activeScreenProbes < MAX_CONCURRENT_SCREEN_PROBES && queuedScreenProbes.length > 0) {
+    const next = queuedScreenProbes.shift()!
+
+    if (next.disposed || next.inFlight) {
+      continue
+    }
+
+    runWatchStatusProbe(next)
+  }
+}
+
+function runWatchStatusProbe(watch: ScreenPortalWatch): void {
   const current = screenStateFor($screenState.get(), watch.bot)
 
   if (current?.unavailable || botScreenRoute(watch.bot) === null) {
@@ -256,12 +268,15 @@ function probeWatchStatus(watch: ScreenPortalWatch): void {
 
   clearWatchRetry(watch)
   watch.inFlight = true
+  activeScreenProbes += 1
   const before = current?.status ?? null
   const request = beginScreenStatusRequest(watch.bot)
 
   void displayRequest<DisplayStatus>(watch.bot, 'display.status')
     .then(next => {
       watch.inFlight = false
+      activeScreenProbes = Math.max(0, activeScreenProbes - 1)
+      drainScreenProbeQueue()
 
       if (watch.disposed) {
         return
@@ -278,6 +293,8 @@ function probeWatchStatus(watch: ScreenPortalWatch): void {
     })
     .catch((error: unknown) => {
       watch.inFlight = false
+      activeScreenProbes = Math.max(0, activeScreenProbes - 1)
+      drainScreenProbeQueue()
 
       if (watch.disposed) {
         return
@@ -291,6 +308,28 @@ function probeWatchStatus(watch: ScreenPortalWatch): void {
 
       retryUnlessSettled(watch, before)
     })
+}
+
+function probeWatchStatus(watch: ScreenPortalWatch): void {
+  if (watch.disposed || watch.inFlight) {
+    return
+  }
+
+  const current = screenStateFor($screenState.get(), watch.bot)
+
+  if (current?.unavailable || botScreenRoute(watch.bot) === null) {
+    return
+  }
+
+  if (activeScreenProbes >= MAX_CONCURRENT_SCREEN_PROBES) {
+    if (!queuedScreenProbes.includes(watch)) {
+      queuedScreenProbes.push(watch)
+    }
+
+    return
+  }
+
+  runWatchStatusProbe(watch)
 }
 
 /** A probe that saved nothing (it failed, or a newer request's token dropped its reply) retries unless
@@ -482,6 +521,12 @@ function acquireScreenPortalWatch(key: string, bot: RosterRow): () => void {
     }
 
     watch.disposed = true
+    const queuedIdx = queuedScreenProbes.indexOf(watch)
+
+    if (queuedIdx >= 0) {
+      queuedScreenProbes.splice(queuedIdx, 1)
+    }
+
     clearWatchRetry(watch)
     releaseWatchRetention(watch)
     watch.offState()

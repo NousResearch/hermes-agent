@@ -27,7 +27,7 @@ from persistence.sqlite.conversation._store.compaction_display import (
     carried_text, display_copy_order_sql, durable_copy, later_copy_ids, not_a_later_copy_sql,
 )
 from persistence.sqlite.conversation._store.removed_copies import DigestCopies
-from persistence.sqlite.conversation._store.uid_projection import UidGroups, resolve_uid_rows, slot_sql, uid_admit_sql
+from persistence.sqlite.conversation._store.uid_projection import SUPERSEDED_ORIGINAL_SQL, UidGroups, resolve_uid_rows, slot_sql, uid_admit_sql
 from persistence.sqlite.conversation._store.uid_carry import (
     _carry_uid_timestamps, _new_occurrence_slot, recover_legacy_carry_uids, legacy_display_copies,
     link_legacy_display_copies, snapshot_display_links)
@@ -1422,24 +1422,24 @@ def find_pr_url_messages(holder: StoreHolder, session_ids: list[str]) -> list[di
             chunk)]
 
 
-def get_messages_around(holder: StoreHolder, session_id: str, around_message_id: int, window: int = 5) -> dict[str, Any]:
-    """Up to *window* messages either side of an anchor id (ascending). ``messages_before``/``_after`` count
-    strictly around the anchor (fewer than *window* = session boundary). Empty for a foreign anchor."""
+def get_messages_around(holder: StoreHolder, session_id: str, around_message_id: int, window: int = 5, *, exclude_rewound: bool = False) -> dict[str, Any]:
+    """Count up to *window* neighbours per side, excluding the anchor. Foreign or excluded anchor: empty."""
     window = max(window, 0)
+    anchor_filter = f" AND (active = 1 OR compacted = 1 OR {SUPERSEDED_ORIGINAL_SQL})" if exclude_rewound else ""
     with holder._read_ctx() as conn:
-        if not conn.execute("SELECT 1 FROM messages WHERE id = ? AND session_id = ? LIMIT 1",
-                            (around_message_id, session_id)).fetchone():
+        anchor = conn.execute(f"SELECT m.* FROM messages m WHERE id = ? AND session_id = ?{anchor_filter}",
+                              (around_message_id, session_id)).fetchone()
+        if anchor is None:
             return {"window": [], "messages_before": 0, "messages_after": 0}
         before_rows = conn.execute(
-            "SELECT * FROM messages WHERE session_id = ? AND id <= ? ORDER BY id DESC LIMIT ?",
-            (session_id, around_message_id, window + 1)).fetchall()
+            "SELECT * FROM messages WHERE session_id = ? AND id < ? AND (active = 1 OR compacted = 1 OR ?) ORDER BY id DESC LIMIT ?",
+            (session_id, around_message_id, not exclude_rewound, window)).fetchall()
         after_rows = conn.execute(
-            "SELECT * FROM messages WHERE session_id = ? AND id > ? ORDER BY id ASC LIMIT ?",
-            (session_id, around_message_id, window)).fetchall()
+            "SELECT * FROM messages WHERE session_id = ? AND id > ? AND (active = 1 OR compacted = 1 OR ?) ORDER BY id ASC LIMIT ?",
+            (session_id, around_message_id, not exclude_rewound, window)).fetchall()
     window_msgs = [_row_to_message_dict(holder, r, warn_context="get_messages_around", summary_flag=False)
-                   for r in (*reversed(before_rows), *after_rows)]
-    # before_rows includes the anchor itself.
-    return {"window": window_msgs, "messages_before": max(0, len(before_rows) - 1), "messages_after": len(after_rows)}
+                   for r in (*reversed(before_rows), anchor, *after_rows)]
+    return {"window": window_msgs, "messages_before": len(before_rows), "messages_after": len(after_rows)}
 
 
 # The resume walk's next step: the newest child that is not a branch, delegate, reset or tool row, nor a row a

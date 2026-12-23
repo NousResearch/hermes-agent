@@ -269,22 +269,27 @@ class MessageReadsMixin(MessageBase):
                     raise ResumeTooLarge(count, max_messages, scope="in its tip segment" if tip_only else "across its lineage")
         return count
 
-    def read_around(self, session_id: SessionId, anchor: MessageId, *, window: int = 5) -> AnchoredWindow:
+    def read_around(self, session_id: SessionId, anchor: MessageId, *, window: int = 5,
+                    exclude_rewound: bool = False) -> AnchoredWindow:
         scope = self._backend.scope
         window = max(window, 0)
         transcript = self._transcript(scope, session_id)
         rows = transcript.rows if transcript else []
-        if transcript is None or transcript.find(int(anchor)) is None:
+        if exclude_rewound:
+            rows = [r for r in rows if r.visibility is not RowVisibility.REWOUND
+                    or (r.id == int(anchor) and transcript is not None and transcript.superseded(r))]
+        if not any(r.id == int(anchor) for r in rows):
             return AnchoredWindow(window=(), before=0, after=0)
         before_rows = [r for r in rows if r.id <= int(anchor)][-(window + 1):]
         after_rows = [r for r in rows if r.id > int(anchor)][:window]
         return AnchoredWindow(window=tuple(r.as_record() for r in (*before_rows, *after_rows)), before=len(before_rows) - 1, after=len(after_rows))
 
     def read_anchored_view(self, session_id: SessionId, anchor: MessageId, *, window: int = 5, bookend: int = 3,
-                           keep_roles: Optional[tuple[str, ...]] = ("user", "assistant")) -> AnchoredView:
+                           keep_roles: Optional[tuple[str, ...]] = ("user", "assistant"),
+                           exclude_rewound: bool = False) -> AnchoredView:
         scope = self._backend.scope
         bookend = max(bookend, 0)
-        primitive = self.read_around(session_id, anchor, window=window)
+        primitive = self.read_around(session_id, anchor, window=window, exclude_rewound=exclude_rewound)
         if not primitive.window:
             return AnchoredView(window=(), before=0, after=0, bookend_start=(), bookend_end=())
         kept = primitive.window if keep_roles is None else tuple(m for m in primitive.window if int(m.id) == int(anchor) or m.role in keep_roles)
@@ -293,7 +298,8 @@ class MessageReadsMixin(MessageBase):
         if bookend > 0:
             transcript = self._transcript(scope, session_id)
             rows = transcript.rows if transcript else []
-            eligible = [r for r in rows if (keep_roles is None or r.message.role in keep_roles) and _text_length(r.message.content) > 0]
+            eligible = [r for r in rows if (not exclude_rewound or r.visibility is not RowVisibility.REWOUND)
+                        and (keep_roles is None or r.message.role in keep_roles) and _text_length(r.message.content) > 0]
             first_id, last_id = int(primitive.window[0].id), int(primitive.window[-1].id)
             start = tuple(r.as_record() for r in [r for r in eligible if r.id < first_id][:bookend])
             end = tuple(r.as_record() for r in [r for r in eligible if r.id > last_id][-bookend:])

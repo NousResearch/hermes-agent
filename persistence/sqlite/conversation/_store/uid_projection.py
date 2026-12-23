@@ -416,3 +416,12 @@ def resolve_uid_rows(conn, session_id: str, rows: list[Any], refetch: Callable[[
             target = dict(target, display_order=row["display_order"])
         out.append(with_timestamp(target, group.min_ts) if len(group.live_ids) <= 1 else target)
     return out
+
+
+# A rewound row whose text survives nowhere else: compaction replaced it with a rewritten copy (same uid, different
+# content; a demoted tool result's stub), live or archived by a later compaction. Undo rows and verbatim carried
+# copies have no such twin.
+SUPERSEDED_ORIGINAL_SQL = (
+    "(m.active = 0 AND m.compacted = 0 AND m.message_uid IS NOT NULL AND EXISTS ("
+    "SELECT 1 FROM messages twin WHERE twin.session_id = m.session_id AND twin.message_uid = m.message_uid "
+    "AND twin.id <> m.id AND (twin.active = 1 OR twin.compacted = 1) AND twin.content IS NOT m.content))")

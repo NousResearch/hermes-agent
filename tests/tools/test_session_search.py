@@ -82,6 +82,28 @@ def test_natural_question_keeps_stale_index_exclusion(db, persistence, monkeypat
     assert result["success"] and not result["results"]
 
 
+@pytest.mark.parametrize("mode", ["query", "scroll", "bookend", "title", "undone_anchor"])
+def test_rewound_turn_not_in_recall(db, persistence, mode):
+    sid = "colors"
+    seed_session(db, sid, "cli", title="Palette notebook")
+    seed_messages(db, sid, {"role": "user", "content": "Packing checklist"},
+                  {"role": "assistant", "content": "Ready"},
+                  {"role": "user", "content": "Choose marigold"},
+                  {"role": "assistant", "content": "Old confirmation"})
+    undone = db.messages.read_transcript(sid)[2].id
+    db.messages.rewind_user_turn(sid, 1)
+    if mode == "bookend":
+        seed_messages(db, sid, *({"role": "assistant", "content": f"detail {i}"} for i in range(9)))
+    seed_messages(db, sid, {"role": "user", "content": "Choose cyan for lighthouse"})
+    anchor = db.messages.read_transcript(sid)[-1].id
+    args = {"query": "Palette notebook" if mode == "title" else "lighthouse"}
+    if mode in ("scroll", "undone_anchor"):
+        args = {"session_id": sid, "around_message_id": undone if mode == "undone_anchor" else anchor}
+    raw = session_search(persistence=persistence, current_session_id="other", **args)
+    assert "Choose marigold" not in raw and "Old confirmation" not in raw
+    assert "Choose cyan" in raw and json.loads(raw)["success"]
+
+
 def _seed_modpack_sessions(db):
     """Create three sessions about a modpack so FTS5 has hits to dedupe."""
     now = int(time.time())
@@ -647,11 +669,12 @@ class TestScrollShape:
         first = seed_messages(db, "s_a", {"role": "user", "content": "alpha one"})[0]
         foreign = seed_messages(db, "s_b", {"role": "user", "content": "other session"})[0]
         after = seed_messages(db, "s_a", {"role": "assistant", "content": "alpha two"})[0]
-        for guess, expected in ((foreign, after), (after + 10_000, after)):
+        tail = seed_messages(db, "s_a", {"role": "user", "content": "alpha three"})[0]
+        for guess, expected in ((foreign, after), (tail + 10_000, tail)):
             result = json.loads(session_search(session_id="s_a", around_message_id=guess, persistence=persistence))
             assert result["success"] is True, result
             assert result["around_message_id"] == expected and "nearest" in result["warning"]
-            assert {m["id"] for m in result["messages"]} == {first, after}
+            assert {m["id"] for m in result["messages"]} == {first, after, tail}
 
     def test_scroll_and_discovery_cap_tool_output_but_keep_the_answer(self, db, persistence):
         """Stored tool-call arguments and tool rows were returned uncapped: one real 8-result discovery

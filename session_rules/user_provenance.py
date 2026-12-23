@@ -94,6 +94,29 @@ def record_merged_provenance(
         target.pop(MERGED_TURN_PROVENANCE, None)
 
 
+def reconcile_merged_display_identity(
+    target: dict[str, Any], absorbed: Mapping[str, Any], *, db_persisted_marker: str,
+) -> None:
+    """Keep a merged plain user row addressable when a display-marker row precedes it.
+
+    When a display-marker row (e.g. model-switch or notice) merges with a plain user row,
+    keeping the marker's ``display_kind`` hides the pair from user-turn indexes used for
+    rewind/submit addressing. Drop ``display_kind``, carry the plain row's ``_row_id``,
+    retire the marker's own id onto ``_absorbed_row_ids``, and stale the persist marker.
+    When both rows carry ``display_kind``, keep the first marker's classification and id.
+    """
+    if target.get("display_kind") and not absorbed.get("display_kind"):
+        marker_row_id = target.get("_row_id")
+        target.pop("display_kind", None)
+        if absorbed.get("_row_id") is not None:
+            if isinstance(marker_row_id, int) and not isinstance(marker_row_id, bool):
+                absorbed_ids = target.setdefault("_absorbed_row_ids", [])
+                if marker_row_id not in absorbed_ids:
+                    absorbed_ids.append(marker_row_id)
+            target["_row_id"] = absorbed["_row_id"]
+        target.pop(db_persisted_marker, None)
+
+
 def merged_text_constituents(message: Mapping[str, Any], content: Any) -> Optional[list[str]]:
     """Return recorded constituent texts of a merged user row, or None when unmerged/malformed."""
     if not isinstance(content, str):

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { AssistantRuntimeProvider, useAui, useExternalStoreRuntime } from '@assistant-ui/react'
+import { AssistantRuntimeProvider, type ThreadMessageLike, useAui, useExternalStoreRuntime } from '@assistant-ui/react'
 import { act, cleanup, fireEvent, render, renderHook, screen } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -16,6 +16,7 @@ import { useChatConnectionStatus } from '../connection-status'
 import { ComposerConnectionNotice, ComposerStartingNotice } from './connection-notice'
 import { useComposerConnection } from './hooks/use-composer-connection'
 import { refusesExternalSubmit } from './hooks/use-composer-submit'
+
 import { ChatBar } from './index'
 
 beforeEach(() => {
@@ -277,7 +278,7 @@ describe('ComposerStartingNotice', () => {
     }
 
     function Wrapper() {
-      const runtime = useExternalStoreRuntime({
+      const runtime = useExternalStoreRuntime<ThreadMessageLike>({
         convertMessage: message => message,
         isRunning: false,
         messages: [],
@@ -299,9 +300,11 @@ describe('ComposerStartingNotice', () => {
     await act(() => vi.advanceTimersByTimeAsync(1_100))
 
     const startingCopy = () =>
-      [...container.querySelectorAll('[data-slot="portal-composer-placeholder"],[data-slot="composer-connection-notice"]')].map(
-        element => element.textContent
-      )
+      [
+        ...container.querySelectorAll(
+          '[data-slot="portal-composer-placeholder"],[data-slot="composer-connection-notice"]'
+        )
+      ].map(element => element.textContent)
 
     expect(startingCopy()).toEqual(['Starting Hermes...'])
 

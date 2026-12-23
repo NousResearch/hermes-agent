@@ -9,11 +9,7 @@ import { setConnection } from './session'
 import { dropTilesForProfile, migrateTilesForProfile } from './session-states'
 
 const KEY_PREFIX = 'hermes-desktop-resume-last-session-v1:'
-const setSaved = (
-  profile: string,
-  value: boolean,
-  connection?: Parameters<typeof connectionScopeSuffix>[0]
-) => {
+const setSaved = (profile: string, value: boolean, connection?: Parameters<typeof connectionScopeSuffix>[0]) => {
   window.localStorage.setItem(`${KEY_PREFIX}${profile}${connectionScopeSuffix(connection, false)}`, value ? '1' : '0')
 }
 
@@ -62,8 +58,18 @@ describe('cached resume_last_session follows its profile', () => {
   })
 
   it('drops only the matching remote entry on a remote delete and fails closed for unknown remotes', () => {
-    const urlRemote = { baseUrl: 'https://box.example', connectionId: 'box', mode: 'remote' as const, remoteKind: 'url' as const }
-    const otherRemote = { baseUrl: 'https://other.example', connectionId: 'other', mode: 'remote' as const, remoteKind: 'url' as const }
+    const urlRemote = {
+      baseUrl: 'https://box.example',
+      connectionId: 'box',
+      mode: 'remote' as const,
+      remoteKind: 'url' as const
+    }
+    const otherRemote = {
+      baseUrl: 'https://other.example',
+      connectionId: 'other',
+      mode: 'remote' as const,
+      remoteKind: 'url' as const
+    }
     const sshRemote = {
       connectionId: 'mini',
       mode: 'remote' as const,
@@ -75,11 +81,21 @@ describe('cached resume_last_session follows its profile', () => {
 
     $connectionsRegistry.set({
       primary: 'local',
+      secureTokenStorage: false,
       version: 2,
       connections: [
         { id: 'local', kind: 'local', label: 'Local', tokenPreview: null, tokenSet: false },
         { id: 'box', kind: 'remote', label: 'Box', tokenPreview: null, tokenSet: true, url: 'https://box.example/' },
-        { id: 'mini', kind: 'ssh', label: 'Mini', host: 'mini.local', port: 2222, tokenPreview: null, tokenSet: false, user: 'me' }
+        {
+          id: 'mini',
+          kind: 'ssh',
+          label: 'Mini',
+          host: 'mini.local',
+          port: 2222,
+          tokenPreview: null,
+          tokenSet: false,
+          user: 'me'
+        }
       ]
     })
 

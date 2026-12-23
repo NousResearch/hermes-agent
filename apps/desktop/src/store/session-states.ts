@@ -61,10 +61,10 @@ import { dropPreviewArtifactsForProfile, migratePreviewArtifactsForProfile } fro
 import { $activeGatewayProfile, normalizeProfileKey } from './profile'
 import { dropProfileKeyedFamilies } from './profile-keyed-families'
 import { renameLocalOwnerRoute } from './profile-owner-rename'
-import { migrateResumeLastSessionForProfile } from './resume-last-session'
 import { $projectTree, allProjectTreeSessions } from './project-tree'
 import { clearAllProviderWaits, clearSessionProviderWait } from './provider-wait'
 import { matchesReconnectScope, type ReconcileBusyReconnectScope } from './reconnect-scope'
+import { migrateResumeLastSessionForProfile } from './resume-last-session'
 import {
   $activeSessionId,
   $connection,

@@ -39,10 +39,10 @@ export function useResumeLastSession(profile: string): boolean | undefined {
   const origin = dataUpdatedAt >= 0 || !isFetching ? peekConfigReadOrigin(data) : undefined
   const matchesTarget = Boolean(
     data &&
-      connection &&
-      origin?.profile &&
-      normalizeProfileKey(origin.profile) === targetProfile &&
-      originMatchesConnection(origin.connectionId, connection)
+    connection &&
+    origin?.profile &&
+    normalizeProfileKey(origin.profile) === targetProfile &&
+    originMatchesConnection(origin.connectionId, connection)
   )
   const resume = (data?.display as { resume_last_session?: unknown } | undefined)?.resume_last_session !== false
 

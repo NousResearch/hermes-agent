@@ -61,11 +61,7 @@ export function savedResumeLastSession(
   return saved === null ? undefined : saved === '1'
 }
 
-export function writeResumeLastSession(
-  profile: string,
-  resume: boolean,
-  connection: ConnectionScopeDescriptor
-): void {
+export function writeResumeLastSession(profile: string, resume: boolean, connection: ConnectionScopeDescriptor): void {
   writeKey(storageKey(profile, connection), resume ? '1' : '0')
 }
 

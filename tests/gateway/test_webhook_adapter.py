@@ -1224,3 +1224,53 @@ class TestBlankRouteSecretFailsClosed:
 )
 def test_is_usable_secret_classifies_configured_secrets(value, usable):
     assert _is_usable_secret(value) is usable
+
+
+# ===================================================================
+# Large payloads
+# ===================================================================
+
+
+class TestLargePayload:
+    @staticmethod
+    def _saved(prompt):
+        from session_rules.media import spillover_names_in_text
+        from tools.results import get_spillover_dir
+        (name,) = spillover_names_in_text(prompt)
+        return (get_spillover_dir() / name).read_text(encoding="utf-8")
+
+    @pytest.mark.parametrize("template", ["", "Before {__raw__} after", "Before {issue} after"])
+    def test_an_agent_gets_the_payload_whole_up_to_the_tool_result_limit(self, template):
+        payload = {"issue": {"body": "x" * 60_000, "last": "END"}}
+        prompt = _make_adapter()._render_prompt(template, payload, "push", "r", reader="agent")
+        assert "x" * 60_000 in prompt and '"last": "END"' in prompt
+
+    def test_beyond_it_the_agent_gets_a_preview_and_the_file(self):
+        payload = {"issue": {"body": "x" * 150_000, "last": "END"}, "title": "T"}
+        prompt = _make_adapter()._render_prompt("{title}: {issue}\nKeep these instructions.", payload, "push", "r",
+                                                reader="agent")
+        assert len(prompt) < 20_000 and prompt.startswith("T: ") and prompt.endswith("\nKeep these instructions.")
+        assert json.loads(self._saved(prompt)) == payload["issue"]
+
+    @pytest.mark.asyncio
+    async def test_a_chat_post_is_cut_visibly_and_names_no_file(self):
+        from tools.results import get_spillover_dir
+        route = {"secret": _INSECURE_NO_AUTH, "deliver": "telegram", "deliver_only": True,
+                 "deliver_extra": {"chat_id": "{chat}"}, "prompt": "{issue}"}
+        adapter = _make_adapter({"r": route})
+        adapter._handle_deliver_only = AsyncMock(return_value=web.json_response({}))
+        async with TestClient(TestServer(_create_app(adapter))) as cli:
+            resp = await cli.post("/webhooks/r", json={"chat": "7", "issue": {"body": "x" * 150_000}})
+            assert resp.status == 200
+        text = adapter._handle_deliver_only.await_args.args[0]
+        assert "[cut: the first 2,000 of" in text and len(text) < 2_100 and "spillover" not in text
+        assert not get_spillover_dir().exists()
+
+    def test_event_data_follows_the_same_rule_and_is_never_a_template(self):
+        from gateway.platforms.webhook_mcp_events import render_mcp_event_prompt
+        adapter = _make_adapter()
+        route = {"mcp_event": {"server": "s"}, "prompt": "{event_id} {data}"}
+        def render(body):
+            return render_mcp_event_prompt(adapter, route, {"event_id": "e1", "data": {"body": body}}, "t", "r", "agent")
+        assert "{event_id}" + "x" * 50_000 in render("{event_id}" + "x" * 50_000)
+        assert json.loads(self._saved(render("x" * 150_000))) == {"body": "x" * 150_000}

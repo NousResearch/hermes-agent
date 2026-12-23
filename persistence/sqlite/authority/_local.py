@@ -134,7 +134,13 @@ def local_receipt(holder, session_id):
     with holder._read_ctx() as conn:
         row = conn.execute('SELECT value FROM state_meta WHERE key=?', (POLICY_PREFIX + session_id,)).fetchone()
     if row is None:
-        raise AuthorityRefusal('storage_unavailable')
+        # The receipt row is simply absent — a purged session or one that never had a
+        # local receipt. That is a missing-receipt condition, NOT a storage outage: naming
+        # it ``storage_unavailable`` masked the real state in gateway.log and read as
+        # "storage is down" during t_f4800267's zombie-receipt loop. A distinct reason keeps
+        # the outage code (corrupt blob below, live-row collision in commit_local_session)
+        # reserved for actual storage faults and makes a dead wake target diagnosable.
+        raise AuthorityRefusal('receipt_missing')
     try:
         value = json.loads(row[0])
         if not isinstance(value, dict):

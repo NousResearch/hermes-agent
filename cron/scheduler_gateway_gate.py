@@ -6,12 +6,15 @@ caller (``hermes cron run``) and wrong for ``hermes cron tick`` from a system cr
 would leave a stray gateway behind. Headless surfaces refuse rather than spawn (same policy as
 approvals), so a headless tick skips its agent jobs while the gateway is down and lets them fire
 on the next tick once it is up — no run is recorded and the due instant does not move. The
-in-process ticker never reaches this gate: it runs inside the gateway by definition.
+in-process ticker never runs this pre-dispatch gate.
 
 "Down" is every outcome but ``ready``: a gateway still ``starting`` (or draining, or one whose
 control socket does not answer) would otherwise send the tick into ``ensure_gateway_runtime``'s
 30 s wait and book the deadline as a FAILED run, consuming the slot — the crontab minute is the
 budget, and a slot lost to a restart window is a missed fire, not a job failure.
+
+A fire that did get dispatched (the in-process ticker hands agent jobs to a worker that dials back
+in) and was then refused while draining or starting is held by ``hold_refused_fire``.
 """
 import logging
 import os
@@ -61,6 +64,34 @@ def _note_fire_refused(job_ids, detail: str) -> None:
             if job.get("run_claim") is not None:
                 job["run_claim"] = None
         save_jobs(jobs)
+
+
+def hold_refused_fire(job: dict, execution_id: str, fire_owner: str | None, detail: str) -> None:
+    """The in-process twin of the headless gate: a claimed fire whose admission was refused before
+    anything was submitted gives its slot back, so a later tick fires it (or books it as missed
+    under the ordinary lateness rules). The attempt closes as ``cancelled``, not ``failed``."""
+    from cron.executions import finish_execution
+    from cron.jobs import _hermes_now, _under_fire_fence, _with_job, save_jobs
+
+    def apply(jobs, _i, stored):
+        if (stored.get("fire_claim") or {}).get("by") != fire_owner:
+            return
+        stored["fire_claim"] = None
+        stored["last_fire_error"] = {"at": _hermes_now().isoformat(), "detail": f"Held: {detail}"[:500]}
+        if job["schedule"].get("kind") == "once":
+            # Never started: stays due past its grace window, and gets claim_dispatch's count back.
+            stored["run_claim"] = {"outage": True}
+            repeat = stored.get("repeat") or {}
+            if repeat.get("completed"):
+                repeat["completed"] -= 1
+        # An edit that landed meanwhile owns the schedule.
+        if all(stored.get(key) == job.get(key) for key in ("schedule", "next_run_at")):
+            stored["next_run_at"] = job["_scheduled_instant"]
+            stored.pop("pending_slot", None)
+        save_jobs(jobs)
+
+    _under_fire_fence(job["id"], lambda: _with_job(job["id"], apply, None))
+    finish_execution(execution_id, success=False, error=detail, cancelled=True)
 
 
 def refuse_agent_jobs_without_gateway(due_jobs: list) -> list:

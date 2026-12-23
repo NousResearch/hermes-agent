@@ -133,6 +133,43 @@ def test_tick_holds_agent_jobs_while_gateway_is_starting_or_silent(cron_home, mo
     assert len([r for r in caplog.records if "skipped" in r.getMessage()]) == 1
 
 
+@pytest.mark.parametrize("schedule", ["every 1h", "30m"], ids=["recurring", "one_shot"])
+def test_fire_refused_during_an_update_pause_is_held_not_failed(cron_home, schedule):
+    """The in-process ticker dispatches an agent fire while ``hermes update`` holds the install, so
+    the connect is refused before anything is submitted. The slot waits for a later tick: no failed
+    run, no output, and a one-shot survives a pause longer than its grace window."""
+    import time
+
+    from cron.executions import list_executions
+    from hermes_cli import update_lock
+
+    marker = cron_home / update_lock.MARKER_NAME
+    marker.write_text(f"{os.getpid()}\n{int(time.time())}\nct:{update_lock.process_create_time():.3f}\n",
+                      encoding="utf-8")
+    job = J.create_job(prompt="summarise inbox", schedule=schedule, name="agent", deliver="local")
+    _make_due(job["id"])
+    before = J.get_job(job["id"])
+
+    for _still_paused_a_minute_later in range(2):
+        S.tick(verbose=False)
+        stored = J.get_job(job["id"])
+        assert stored["last_status"] is None, stored["last_error"]
+        assert stored["last_run_at"] is None and not stored.get("failure_streak")
+        assert stored["next_run_at"] == before["next_run_at"]
+        assert stored["repeat"] == before["repeat"]
+        assert stored["fire_claim"] is None
+        assert "update_paused" in stored["last_fire_error"]["detail"]
+
+    assert {row["status"] for row in list_executions(job_id=job["id"])} == {"cancelled"}
+    assert not list((cron_home / "cron" / "output").rglob("*.md"))
+
+    marker.unlink()
+    stored = J.load_jobs()
+    stored[0]["next_run_at"] = (J._hermes_now() - timedelta(minutes=10)).replace(microsecond=0).isoformat()
+    J.save_jobs(stored)
+    assert [due["id"] for due in J.get_due_jobs()] == [job["id"]]
+
+
 def test_headless_receipt_recovery_never_connects_or_spawns(cron_home, monkeypatch):
     import json
     from hermes_cli import gateway_client

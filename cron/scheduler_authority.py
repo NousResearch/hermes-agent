@@ -2,12 +2,41 @@
 import asyncio
 import hashlib
 import json
+import logging
 import uuid
 from typing import Any
 
 
+logger = logging.getLogger(__name__)
+
+
 class CronExecutionUnknown(RuntimeError):
     """The owner may have accepted this fire; never book it as failed or re-fire."""
+
+
+class CronFireRefused(RuntimeError):
+    """A scheduled fire refused before anything was submitted (gateway draining or starting):
+    the firer holds it for a later tick, never books it as a run."""
+
+
+def settle_without_result(job, execution_id, fire_owner, exc) -> bool | None:
+    """Book a fire that raised instead of returning a result: a refused one is held for a later tick
+    (True), an unverified admission pauses the job (False). ``None``: *exc* is an ordinary failure."""
+    if isinstance(exc, CronFireRefused):
+        from cron.scheduler_gateway_gate import hold_refused_fire
+        hold_refused_fire(job, execution_id, fire_owner, str(exc))
+        logger.warning("Cron %s held, nothing was submitted: %s", job["id"], exc)
+        return True
+    if not isinstance(exc, CronExecutionUnknown):
+        return None
+    from cron.executions import give_up_execution
+    from cron.jobs_error_text import sanitize_persisted_error
+    # One sanitized string for both stores: _lift_pause matches the pause by its reason.
+    reason = sanitize_persisted_error(str(exc)) or "unverified admission"
+    pause_for_unknown(job["id"], execution_id, reason)
+    give_up_execution(execution_id, reason=reason)
+    logger.error("Cron %s paused with unverified admission: %s", job["id"], exc)
+    return False
 
 
 def job_executes_in_gateway(job: dict) -> bool:
@@ -83,7 +112,7 @@ def run_canonical_job(job, *, extra_prompt=None, cancel_event=None, execution_id
     params. ``booked``: the result a finished ledger identity already booked; such an identity is
     only observed (its existing admission) and never submitted again."""
     from gateway.session_cron import owner_for_home, operation
-    from hermes_cli.gateway_client import connect_gateway
+    from hermes_cli.gateway_client import GatewayUnavailableError, connect_gateway
     from hermes_constants import get_hermes_home
     from storage_user_copy import error_type_name
     from utils import atomic_json_write
@@ -216,6 +245,9 @@ def run_canonical_job(job, *, extra_prompt=None, cancel_event=None, execution_id
         if attempted:
             raise CronExecutionUnknown(f'Cron execution unverified; reconcile {journal}: {exc}') from exc
         error = f'{error_type_name(exc)}: {exc}'
+        if (isinstance(exc, GatewayUnavailableError) and exc.state in {'draining', 'starting'}
+                and booked is None and job.get('_scheduled_instant')):
+            raise CronFireRefused(error) from exc
         return False, f'# Cron Job: {job["id"]} (FAILED)\n\n{error}\n', '', error
 
 def _retire_deleted_job(state, params, journal):

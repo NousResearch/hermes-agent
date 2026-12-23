@@ -84,3 +84,46 @@ def test_healthy_crawl_writes_index_with_all_sources(tmp_path, monkeypatch):
     # Every GitHub-API-backed source that vanished in the regression is present.
     assert sources == {"github", "well-known", "official", "lobehub", "browse-sh"}
     assert data["skill_count"] == len(data["skills"])
+
+
+def test_retained_scale_crawl_without_well_known_succeeds(tmp_path, monkeypatch):
+    """A ~2,386-row crawl matching the retained sources (well-known empty) is accepted."""
+    out = tmp_path / "skills-index.json"
+    monkeypatch.setattr(build_mod, "OUTPUT_PATH", str(out))
+    monkeypatch.setattr(build_mod, "OptionalSkillSource", lambda: _FakeSource("official", 142))
+    monkeypatch.setattr(build_mod, "WellKnownSkillSource", lambda: _FakeSource("well-known", 0))
+    monkeypatch.setattr(build_mod, "GitHubSource", lambda auth: _FakeSource("github", 1260))
+    monkeypatch.setattr(build_mod, "LobeHubSource", lambda: _FakeSource("lobehub", 505))
+    monkeypatch.setattr(build_mod, "BrowseShSource", lambda: _FakeSource("browse-sh", 479))
+    monkeypatch.setattr(build_mod, "GitHubAuth", lambda: types.SimpleNamespace(auth_method=lambda: "token"))
+
+    build_mod.main()
+
+    import json
+    data = json.loads(out.read_text(encoding="utf-8"))
+    assert data["skill_count"] == 2386
+    assert {s["source"] for s in data["skills"]} == {"github", "official", "lobehub", "browse-sh"}
+
+
+@pytest.mark.parametrize("bad_meta", [
+    build_mod.SkillMeta(name="x", description="d", source="skills.sh", identifier="skills-sh/o/r/x", trust_level="community"),
+    build_mod.SkillMeta(name="y", description="d", source="github", identifier="clawhub/example", trust_level="community"),
+    build_mod.SkillMeta(name="z", description="d", source="github", identifier="skills-sh/o/r/z", trust_level="community"),
+])
+def test_retired_source_or_identifier_prefix_fails_health_check(tmp_path, monkeypatch, capsys, bad_meta):
+    out = tmp_path / "skills-index.json"
+    monkeypatch.setattr(build_mod, "OUTPUT_PATH", str(out))
+    _install_fake_sources(monkeypatch, github_count=950)
+
+    class _InjectedSource(_FakeSource):
+        def search(self, query, limit=10):
+            return super().search(query, limit) + [bad_meta]
+
+    monkeypatch.setattr(build_mod, "GitHubSource", lambda auth: _InjectedSource("github", 950))
+
+    with pytest.raises(SystemExit) as exc:
+        build_mod.main()
+
+    assert exc.value.code == 2
+    assert "retired" in capsys.readouterr().err
+    assert not out.exists()

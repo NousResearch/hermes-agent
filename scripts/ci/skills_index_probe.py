@@ -3,9 +3,10 @@
 
 Run by ``.github/workflows/skills-index-freshness.yml`` after it downloads the live
 ``hermes-assets.nousresearch.com/api/skills-index.json``; the step appends stdout to ``$GITHUB_OUTPUT``. The index is
-``degraded`` when it is more than 26 hours old, a major source has collapsed below its floor, or
-the total falls under 1500. ``parse-failed`` and ``invalid-shape`` cover a file that is not the
-expected JSON. Every verdict exits 0 so the workflow's issue step decides what to do.
+``degraded`` when it is more than 26 hours old, contains a retired source, a major source has
+collapsed below its floor, or the total falls under 1500. ``parse-failed`` and ``invalid-shape``
+cover a file that is not the expected JSON. Every verdict exits 0 so the workflow's issue step
+decides what to do.
 """
 
 from __future__ import annotations
@@ -16,6 +17,11 @@ import sys
 from collections import Counter
 from datetime import UTC, datetime
 from pathlib import Path
+
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
+from scripts.ci.validate_deploy_index import is_retired
 
 MAX_AGE_HOURS = 26
 POLICY = json.loads(Path(__file__).with_name("skills-index-policy.json").read_text(encoding="utf-8-sig"))
@@ -51,7 +57,7 @@ def evaluate(data, now: datetime) -> list[str]:
     issues = []
     if age_hours is not None and age_hours > MAX_AGE_HOURS:
         issues.append(f"Index is {age_hours:.1f}h old (limit {MAX_AGE_HOURS}h)")
-    if any(src.strip().lower() in POLICY["retiredSources"] for src in by_src):
+    if any(is_retired(s) for s in skills):
         issues.append("Index contains a retired skill source")
     for src, floor in SOURCE_FLOORS.items():
         count = by_src.get(src, 0)

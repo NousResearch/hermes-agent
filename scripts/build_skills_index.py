@@ -31,6 +31,7 @@ sys.path.insert(0, REPO_ROOT)
 # Ensure HERMES_HOME is set (needed by tools/skills_hub*.py imports)
 os.environ.setdefault("HERMES_HOME", os.path.join(os.path.expanduser("~"), ".hermes"))
 
+from scripts.ci.validate_deploy_index import is_retired
 from tools.skills_hub_github import GitHubAuth, GitHubSource
 from tools.skills_hub_models import SkillMeta
 from tools.skills_hub_official import OptionalSkillSource
@@ -150,7 +151,7 @@ def main():
     # or rate limiting kicked in.  Failing here forces a human look before
     # the broken index reaches the live docs.
     health_errors = []
-    if any(src.strip().lower() in POLICY["retiredSources"] for src in by_source):
+    if any(is_retired(skill) for skill in deduped):
         health_errors.append("  retired skill source returned by a crawler")
     for src, floor in POLICY["sourceFloors"].items():
         count = by_source.get(src, 0)

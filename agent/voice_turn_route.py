@@ -170,6 +170,7 @@ def spoken_steer_row(agent: Any, steer_text: str) -> dict[str, Any]:
     from agent.interrupt_control import last_drained_steer_parts, stage_steer_row
     from agent.message_metadata import tag_turn_row
     from agent.prompt_builder import format_steer_marker, steer_user_row
+    from agent.reply_delivery import lift_silence_hold
     row = tag_turn_row(steer_user_row(steer_text))
     parts = last_drained_steer_parts(agent, steer_text)
     if any(mode for _, mode in parts):
@@ -177,6 +178,7 @@ def spoken_steer_row(agent: Any, steer_text: str) -> dict[str, Any]:
     if spoken_mode(mode for _, mode in parts):
         row["display_metadata"] = {VOICE_ASIDE_DISPLAY_METADATA_KEY: True}
     stage_steer_row(agent, steer_text, row)  # a ticketed one is sent only once a request carries it
+    lift_silence_hold(agent)  # what the model writes next answers a person
     return row
 
 

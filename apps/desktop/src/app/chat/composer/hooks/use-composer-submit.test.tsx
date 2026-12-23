@@ -1172,6 +1172,31 @@ describe('useComposerSubmit with a blocking prompt parked on the session', () =>
     expect(onCancel).not.toHaveBeenCalled()
   })
 
+  it('sends a typed message through the queue while a job suggestion card is open', () => {
+    // The owner withdraws an open job suggestion when this queued message is admitted
+    // (gateway/session_busy_controls.py::dismiss_job_suggestions): the turn ends and the message runs next.
+    setApprovalRequest({
+      command: '<cronjob_manage>',
+      description: 'Schedule these 2 jobs',
+      jobs: [
+        { index: 1, name: 'Check-in', summary: 'a' },
+        { index: 2, name: 'Pack', summary: 'b' }
+      ],
+      kind: 'schedule',
+      sessionId: 'runtime-session'
+    })
+
+    const { hook, onCancel, onSteer, queueCurrentDraft } = renderSubmitHook({ busy: true, text: 'book a taxi too' })
+
+    act(() => {
+      hook.result.current.submitDraft()
+    })
+
+    expect(queueCurrentDraft).toHaveBeenCalledTimes(1)
+    expect(onSteer).not.toHaveBeenCalled()
+    expect(onCancel).not.toHaveBeenCalled()
+  })
+
   it('queues while a sudo prompt is pending', () => {
     setSudoRequest({ requestId: 'sudo-1', sessionId: 'runtime-session' })
 

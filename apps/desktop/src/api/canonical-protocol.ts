@@ -48,7 +48,8 @@ export function canonicalPromptParams(kind: unknown, sessionId: string, prompt: 
     ? { session_id: sessionId, answers: prompt.answers,
         questions: Array.isArray(prompt.questions) ? prompt.questions : [{ qid: prompt.prompt_id, question: prompt.question, choices, multi_select: prompt.multi_select }] }
     : { session_id: sessionId, request_id: prompt.prompt_id, command: prompt.command, description: prompt.description, choices,
-        allow_permanent: choices.includes('always'), edit: prompt.edit, why: prompt.why, effect: prompt.effect,
+        allow_permanent: choices.includes('always'), edit: prompt.edit, kind: prompt.approval_kind, jobs: prompt.jobs,
+        why: prompt.why, effect: prompt.effect,
         ...(typeof prompt.runs_on === 'string' ? { runs_on: prompt.runs_on } : {}),
         ...(prompt.boundary && typeof prompt.boundary === 'object' ? { boundary: prompt.boundary } : {}) }
 }
@@ -634,8 +635,11 @@ export class CanonicalDesktopProtocol {
     }
 
     const field = method === 'approval.respond' ? 'choice' : 'answer'
+    // Only a prompt that lists its jobs takes `include`: the gateway refuses any other extra field.
+    const include = method === 'approval.respond' && Array.isArray(prompt.jobs) && Array.isArray(params.include)
+      ? { include: params.include } : {}
 
-    return { session_id: sessionId, execution_generation: prompt.execution_generation, prompt_id: id, [field]: params[field] }
+    return { session_id: sessionId, execution_generation: prompt.execution_generation, prompt_id: id, [field]: params[field], ...include }
   }
 
   private prepareUnknownTurn(method: string, params: Record<string, unknown>): Record<string, unknown> {

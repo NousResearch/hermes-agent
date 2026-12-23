@@ -995,6 +995,21 @@ def _unique_wait_label(rows: list[UIElement], label: str) -> bool:
     return matches == [label]
 
 
+class _TitleChanged(ValueError):
+    """The bound window kept its identity and input target; only its title differs."""
+
+
+def _title_only_change(anchor, current) -> bool:
+    # The public inventory clips app names at 80 characters; equality at that limit is ambiguous.
+    return bool(anchor and current and 0 < len(anchor.get("app", "")) < 80 and current != anchor
+                and {**current, "title": anchor["title"]} == anchor)
+
+
+def _window_changed(backend, target, anchor, current, message) -> ValueError:
+    same_target = backend._last_target == target
+    return (_TitleChanged if same_target and _title_only_change(anchor, current) else ValueError)(message)
+
+
 def _wait_projection(backend, target, anchor, label, fence):
     # The native predicate is a substring wakeup. A transient "Loading Ready" isn't "Ready".
     deadline = time.monotonic() + 1.5
@@ -1003,9 +1018,11 @@ def _wait_projection(backend, target, anchor, label, fence):
         fence()
         windows = observation.inventory(backend)
         fence()
-        if backend._last_target != target or lookup(windows, target) != anchor:
+        current = lookup(windows, target)
+        if backend._last_target != target or current != anchor:
+            error = _window_changed(backend, target, anchor, current, "Window changed during control wait")
             backend._clear_active_target()
-            raise ValueError("Window changed during control wait")
+            raise error
         # Require a complete, token-validated walk and keep pixel grounding for the next input.
         cap = backend.read_ax(**target, include_screenshot=True).capture
         fence()
@@ -1027,8 +1044,9 @@ def _live_ax(backend, target, anchor, fence):
     fence()
     windows = observation.inventory(backend)
     fence()
-    if not anchor or lookup(windows, target) != anchor or backend._last_target != target:
-        raise ValueError("Window changed before live refresh")
+    current = lookup(windows, target)
+    if not anchor or current != anchor or backend._last_target != target:
+        raise _window_changed(backend, target, anchor, current, "Window changed before live refresh")
     label = book.runtime.wait_label
     if label is not None:
         windows, cap = _wait_projection(backend, target, anchor, label, fence)
@@ -1052,6 +1070,8 @@ def _execute_live(backend, args, target, plan, fence, session_id):
     runtime = book.runtime
     prior_dialog = book.dialog
     receipts = []
+    landed_output = []
+    confirmed_prefix = True
     report = {"action": "program", "ok": False, "completed": 0, "live_ax_reads": 0, "segments": receipts}
     try:
         while True:
@@ -1079,10 +1099,15 @@ def _execute_live(backend, args, target, plan, fence, session_id):
                 receipts.append({key: value for key, value in receipt.items() if key != "meta"})
                 report["completed"] += receipt.get("completed", 0)
                 if not receipt.get("ok", True) or receipt.get("completed") != len(steps):
-                    raise ValueError(receipt.get("error", "Segment stopped; inspect the receipt"))
+                    stop = _TitleChanged if receipt.get("title_changed") else ValueError
+                    raise stop(receipt.get("error", "Segment stopped; inspect the receipt"))
             fence()
             if book.runtime is not runtime:
                 raise ValueError("Notebook reset during input")
+            # Output is cumulative. A wait-only or empty segment did not check the window.
+            confirmed_prefix = confirmed_prefix and any(s["action"] != "wait" for s in steps)
+            if confirmed_prefix:
+                landed_output = output
             if not runtime.pending:
                 book.state = state
                 report.update(ok=True, output=output)
@@ -1093,6 +1118,9 @@ def _execute_live(backend, args, target, plan, fence, session_id):
     except Exception as exc:  # health: allow BLE001 -- preserve delivered prefix, fence takeover below
         fence()
         report.update(error=str(exc), runtime_reset=True, hint="Inspect the result; do not replay input.")
+        # Same window, no refusal or takeover: these reads were already allowed and may be gone from the screen.
+        if isinstance(exc, _TitleChanged) and landed_output:
+            report["partial_output"] = landed_output
     finally:
         if not report["ok"]:
             book.reset_worker()
@@ -1191,8 +1219,11 @@ def _do_run_steps(backend, args, fence, session_id, expected_target=None, anchor
             if anchor and step["action"] != "wait":
                 current = lookup(observation.inventory(backend), expected_target)
                 fence()
+                if expected_target != backend._last_target:
+                    return stopped_at(i, error="Target changed. Capture again before continuing.")
                 if current != anchor:
-                    return stopped_at(i, error="Window changed; inspect the new capture before continuing.")
+                    return stopped_at(i, error="Window changed; inspect the new capture before continuing.",
+                                      **({"title_changed": True} if _title_only_change(anchor, current) else {}))
             blocked = getattr(backend, "sequence_blocked", None)
             if expected_target and step["action"] != "wait" and callable(blocked):
                 stop = blocked(expected_target, foreground=step.get("delivery_mode") == "foreground")

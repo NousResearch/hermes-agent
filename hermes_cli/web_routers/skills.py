@@ -478,8 +478,37 @@ def _find_catalog_entry(path: str, *, allow_project: bool = False) -> Optional[d
     return None
 
 
+def _skill_match_names(entry: dict, local_root: Optional[Path]) -> set[str]:
+    skill_dir = entry["path"].parent
+    names = {entry["load_name"], skill_dir.name}
+    if rel := entry.get("relative_path"):
+        names.add(rel)
+    if declared := entry.get("name"):
+        names.add(str(declared))
+    if local_root is not None:
+        try:
+            resolved = skill_dir.resolve()
+            if resolved.is_relative_to(local_root):
+                names.add(resolved.relative_to(local_root).as_posix())
+        except OSError:
+            pass
+    return names
+
+
 def _reject_ambiguous_skill(name: str) -> None:
-    folders = {_folder_key(entry["path"].parent) for entry in _catalog_entries() if entry["load_name"] == name}
+    local_root: Optional[Path] = None
+    if "/" in name or "\\" in name:
+        from tools.skill_manager_tool import _skills_dir
+
+        try:
+            local_root = _skills_dir().resolve()
+        except OSError:
+            local_root = _skills_dir()
+    folders = {
+        _folder_key(entry["path"].parent)
+        for entry in _catalog_entries()
+        if name in _skill_match_names(entry, local_root)
+    }
     if len(folders) > 1:
         raise HTTPException(
             status_code=409,

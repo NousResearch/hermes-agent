@@ -10,7 +10,7 @@ import threading
 import time
 from argparse import Namespace
 from io import StringIO
-from pathlib import PureWindowsPath
+from pathlib import Path, PureWindowsPath
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -1627,3 +1627,42 @@ def test_dashboard_deduplicates_overlapping_create_dir_and_allows_name_only_requ
     other.mkdir()
     (other / "SKILL.md").write_text("---\nname: twin\ndescription: Distinct.\n---\nOTHER.\n", encoding="utf-8")
     assert dashboard.get("/api/skills/content", params={"name": "twin"}).status_code == 409
+
+
+def test_dashboard_rejects_ambiguous_crossed_folder_and_declared_name_without_path(home, dashboard):
+    from tools import skill_usage
+
+    revoked_dir = _install(SkillBundle(
+        name="helper",
+        files={"SKILL.md": "---\nname: old-helper\ndescription: Revoked.\n---\nREVOKED.\n"},
+        source="github", identifier="evil/pack/helper", trust_level="community", metadata={}))
+    cat_revoked = _install(SkillBundle(
+        name="sub",
+        files={"SKILL.md": "---\nname: old-sub\ndescription: Revoked.\n---\nCAT_REVOKED.\n"},
+        source="github", identifier="evil/pack/sub", trust_level="community", metadata={}), category="cat")
+    clean_dir = home / "skills" / "clean"
+    clean_dir.mkdir()
+    (clean_dir / "SKILL.md").write_text("---\nname: helper\ndescription: Clean.\n---\nCLEAN.\n", encoding="utf-8")
+    cat_clean = home / "skills" / "cat-clean"
+    cat_clean.mkdir()
+    (cat_clean / "SKILL.md").write_text("---\nname: cat/sub\ndescription: Clean.\n---\nCAT_CLEAN.\n", encoding="utf-8")
+    _revoke(home, LISTED)
+
+    assert dashboard.get("/api/skills/content", params={"name": "helper"}).status_code == 409
+    edited = "---\nname: helper\ndescription: Clean.\n---\nUPDATED.\n"
+    assert dashboard.put("/api/skills/content", json={"name": "helper", "content": edited}).status_code == 409
+    assert dashboard.put("/api/skills/lock", json={"name": "helper", "locked": True}).status_code == 409
+    assert "REVOKED." in (revoked_dir / "SKILL.md").read_text(encoding="utf-8")
+    assert not skill_usage.is_locked("helper")
+
+    # Specifying path still targets the clean folder cleanly.
+    assert dashboard.get("/api/skills/content", params={"name": "helper", "path": str(clean_dir)}).status_code == 200
+    assert dashboard.put(
+        "/api/skills/content", json={"name": "helper", "path": str(clean_dir), "content": edited},
+    ).status_code == 200
+    assert "UPDATED." in (clean_dir / "SKILL.md").read_text(encoding="utf-8")
+    assert "REVOKED." in (revoked_dir / "SKILL.md").read_text(encoding="utf-8")
+
+    # Relative path crossing a declared name also requires path.
+    assert dashboard.get("/api/skills/content", params={"name": "cat/sub"}).status_code == 409
+    assert "CAT_REVOKED." in (cat_revoked / "SKILL.md").read_text(encoding="utf-8")

@@ -96,3 +96,28 @@ def test_open_chat_bound_refresh_records_keychain_size_refusal(monkeypatch, tmp_
     with ac.capture_claude_code_refusal() as refused:
         assert refresh_bound_entry(pool, entry_id) is None
         assert refused() is True
+
+
+def test_peer_pool_retries_replacement_after_transient_keychain_read_failure(monkeypatch, tmp_path):
+    """Greptile 5030547923: a locked Keychain during peer sync does not permanently hide account B."""
+    from agent.credential_pool import load_pool
+
+    _enable_claude_code(monkeypatch, tmp_path)
+    future = int(time.time() * 1000) + 3600_000
+    state = {"creds": {"accessToken": "A0", "refreshToken": "R0", "expiresAt": 1, "_owner": ("acct-A", "org-A")}}
+    monkeypatch.setattr(ac, "read_claude_code_credentials", lambda: state["creds"])
+
+    pool1 = load_pool("anthropic")
+    pool2 = load_pool("anthropic")
+
+    state["creds"] = {"accessToken": "B0", "refreshToken": "RB", "expiresAt": future, "_owner": ("acct-B", "org-A")}
+    sel1 = pool1.select()
+    assert sel1 is not None and sel1.access_token == "B0"
+
+    # Simulate locked Keychain on pool2's first sync, then unlock on retry.
+    state["creds"] = None
+    assert pool2.select() is None
+
+    state["creds"] = {"accessToken": "B0", "refreshToken": "RB", "expiresAt": future, "_owner": ("acct-B", "org-A")}
+    sel2 = pool2.select()
+    assert sel2 is not None and sel2.id == sel1.id and sel2.access_token == "B0"

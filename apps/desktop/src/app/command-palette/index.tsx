@@ -615,6 +615,19 @@ export function CommandPalette() {
   const open = useStore($commandPaletteOpen)
   const [mounted, setMounted] = useState(open)
   const [openCount, setOpenCount] = useState(0)
+  const [prevOpen, setPrevOpen] = useState(open)
+
+  // Mount synchronously during the opening render so the palette does not wait
+  // an extra passive-effect commit before its body paints, and bump openCount
+  // so reopening mid-exit still starts from a clean instance.
+  if (open !== prevOpen) {
+    setPrevOpen(open)
+
+    if (open) {
+      setOpenCount(count => count + 1)
+      setMounted(true)
+    }
+  }
 
   const retire = useCallback(() => {
     // Only retire the body if the palette is still closed — a reopen mid-fade
@@ -625,10 +638,7 @@ export function CommandPalette() {
   }, [])
 
   useEffect(() => {
-    if (open) {
-      setOpenCount(count => count + 1)
-      setMounted(true)
-
+    if (open || !mounted) {
       return
     }
 
@@ -638,7 +648,7 @@ export function CommandPalette() {
     const timer = setTimeout(retire, EXIT_FALLBACK_MS)
 
     return () => clearTimeout(timer)
-  }, [open, retire])
+  }, [mounted, open, retire])
 
   return (
     <DialogPrimitive.Root onOpenChange={setCommandPaletteOpen} open={open}>
@@ -848,7 +858,11 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
   // autofocuses on mount; a page swap re-renders the same input, and the
   // back-button click moves focus to the button.
   useEffect(() => {
-    inputRef.current?.focus()
+    // Radix onOpenAutoFocus already focuses the input with preventScroll on mount;
+    // avoid a redundant scroll-triggering focus() unless a page change moved it.
+    if (inputRef.current && document.activeElement !== inputRef.current) {
+      inputRef.current.focus({ preventScroll: true })
+    }
   }, [page])
 
   // Type-to-search hand-off: the keystroke that opened the palette (typing on

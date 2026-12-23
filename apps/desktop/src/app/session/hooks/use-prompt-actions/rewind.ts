@@ -40,7 +40,6 @@ import {
   isAdmittedFailedTurn,
   isFailedUserTurn,
   isSessionBusyError,
-  isVisibleUserMessage,
   readImageForRemoteAttach,
   submitWithAgentNoteFallback,
   visibleUserIndexAtOrdinal,
@@ -813,6 +812,9 @@ function startsTurn(m: ChatMessage): boolean {
   return m.role === 'user' || (m.role === 'system' && m.asyncResult !== undefined)
 }
 
+/** A later turn a cut archives in front of the user: their own prompt's, or a delivered result's. */
+const startsVisibleTurn = (m: ChatMessage): boolean => !m.hidden && startsTurn(m)
+
 function userPromptAt(messages: ChatMessage[], index: number): ChatMessage | undefined {
   const message = messages[index]
 
@@ -905,7 +907,7 @@ export async function planConfirmedReload(
 }
 
 /**
- * A cut at *anchorIndex* that keeps a later user turn archives it: ask first and mark the plan
+ * A cut at *anchorIndex* with a later turn after it archives that turn: ask first and mark the plan
  * confirmed, or null when declined. A plan with no truncation address (failed turn) cuts nothing.
  */
 async function confirmIfDeepCut<P extends { truncateOrdinal: number | undefined }>(
@@ -914,7 +916,7 @@ async function confirmIfDeepCut<P extends { truncateOrdinal: number | undefined 
   anchorIndex: number,
   confirmDeep: () => Promise<boolean>
 ): Promise<null | (P & { confirmDeepTruncate: boolean })> {
-  if (plan.truncateOrdinal === undefined || !messages.some((m, i) => i > anchorIndex && isVisibleUserMessage(m))) {
+  if (plan.truncateOrdinal === undefined || !messages.some((m, i) => i > anchorIndex && startsVisibleTurn(m))) {
     return { ...plan, confirmDeepTruncate: false }
   }
 
@@ -1101,9 +1103,9 @@ export async function planConfirmedEdit(
   return plan && confirmIfDeepCut(messages, plan, plan.sourceIndex, confirmDeep)
 }
 
-/** Visible user turns after *index*: what a cut there archives, and what a deep confirm covered. */
-export const laterVisibleUserTurns = (messages: ChatMessage[], index: number) =>
-  messages.filter((m, i) => i > index && isVisibleUserMessage(m)).length
+/** Visible turns after *index*, a delivered result's included: what a cut there archives, and what a deep confirm covered. */
+export const laterVisibleTurns = (messages: ChatMessage[], index: number) =>
+  messages.filter((m, i) => i > index && startsVisibleTurn(m)).length
 
 /**
  * After an awaited confirm, an edit plan still holds when the same turn is the target in the
@@ -1118,13 +1120,13 @@ export function revalidateEditPlan<P extends EditPlan>(
 ): P | null {
   const fresh = planEdit(current, edited)
 
-  // A new later user turn landed during the confirm: the user never answered for archiving it.
+  // A new later turn landed during the confirm: the user never answered for archiving it.
   if (
     !fresh ||
     fresh.truncateMessageId !== plan.truncateMessageId ||
     fresh.truncateRowId !== plan.truncateRowId ||
     fresh.truncateOrdinal !== plan.truncateOrdinal ||
-    laterVisibleUserTurns(current, fresh.sourceIndex) !== laterVisibleUserTurns(planned, plan.sourceIndex)
+    laterVisibleTurns(current, fresh.sourceIndex) !== laterVisibleTurns(planned, plan.sourceIndex)
   ) {
     return null
   }
@@ -1178,7 +1180,7 @@ export function retryKeepsDeepConfirm(
   return (
     plan.confirmDeepTruncate &&
     retryPlan !== null &&
-    laterVisibleUserTurns(refreshed, retryPlan.sourceIndex) === laterVisibleUserTurns(planned, plan.sourceIndex)
+    laterVisibleTurns(refreshed, retryPlan.sourceIndex) === laterVisibleTurns(planned, plan.sourceIndex)
   )
 }
 

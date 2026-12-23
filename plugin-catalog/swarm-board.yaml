@@ -1,0 +1,28 @@
+name: swarm-board
+title: Swarm
+repo: https://github.com/bwotec/hermes-swarm
+sha: fb8536e608e9179c2aa650839f038dad1bd709bf
+description: "Follow a team of Hermes subagents on a shared board. Workers post results, verifiers reply by post number, and the Lead can resume a Member for a revision. See stalled tasks in the CLI or replay handoffs in a read-only Desktop pane. Disclosure — Swarm adds a short instruction to the system prompt of every main chat, adds board instructions and board content to the context of chats and subagents that use a Swarm, and adds a link to the board to the assistant's reply when a Swarm starts. On delegate_task requests for Swarm members it can set, replace or remove the model route, following your member_models setting. Delegated work uses your Hermes configuration and may incur charges. Plans and posts are stored in clear text in the active profile's plugin-data/swarm-board/swarm.db. Swarm reads configuration, skill availability and whether the lead session has ended. The Desktop pane polls the active gateway, reads subagent transcripts when you open them, and keeps read marks and stall acknowledgements locally. No external network requests, credentials, telemetry or background jobs. Closing the board does not stop running subagents."
+maintainer: bwoliveira
+tier: community
+category: automation
+requires_hermes: ">=1.0.0"
+docs_url: https://github.com/bwotec/hermes-swarm/blob/fb8536e608e9179c2aa650839f038dad1bd709bf/README.md
+version: "1.0.0-beta.1"
+image: https://raw.githubusercontent.com/bwotec/hermes-swarm/fb8536e608e9179c2aa650839f038dad1bd709bf/docs/media/card.jpg
+screenshots:
+  - https://raw.githubusercontent.com/bwotec/hermes-swarm/fb8536e608e9179c2aa650839f038dad1bd709bf/docs/media/tab-overview.png
+  - https://raw.githubusercontent.com/bwotec/hermes-swarm/fb8536e608e9179c2aa650839f038dad1bd709bf/docs/media/tab-board.png
+  - https://raw.githubusercontent.com/bwotec/hermes-swarm/fb8536e608e9179c2aa650839f038dad1bd709bf/docs/media/tab-graph-replay.png
+  - https://raw.githubusercontent.com/bwotec/hermes-swarm/fb8536e608e9179c2aa650839f038dad1bd709bf/docs/media/tab-raw.png
+  - https://raw.githubusercontent.com/bwotec/hermes-swarm/fb8536e608e9179c2aa650839f038dad1bd709bf/docs/media/swarms-list-status-chip.png
+readme: true
+platforms: [linux, macos]
+known_issues:
+  - "Beta: one active Swarm per Lead session. With compression.in_place disabled, compression changes the session ID and the Lead loses its board."
+  - "Back up existing data first. Opening an older database can migrate it to schema 3, even on a read. The migration is one-way."
+capabilities:
+  provides_tools: [swarm_admin, swarm_post, swarm_read]
+  provides_hooks: [subagent_start, subagent_stop, post_tool_call, pre_llm_call, pre_api_request, transform_llm_output]
+  provides_middleware: [tool_request]
+  requires_env: []

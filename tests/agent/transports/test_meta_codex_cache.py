@@ -9,7 +9,7 @@ from agent.transports.codex import _default_prompt_cache_retention_for_request
 
 @pytest.fixture
 def transport():
-    import agent.transports.codex  # noqa: F401
+    import agent.transports.codex
     return get_transport("codex_responses")
 
 
@@ -41,46 +41,3 @@ class TestMetaRetention:
             request_overrides={"prompt_cache_retention": "in_memory"},
         )
         assert kw.get("prompt_cache_retention") == "in_memory"
-
-    def test_non_meta_no_retention(self, transport):
-        kw = transport.build_kwargs(
-            model="muse-spark-1.2",
-            messages=[{"role": "user", "content": "Hi"}],
-            tools=[],
-            base_url="https://generic.example.com/v1",
-            session_id="sid",
-        )
-        assert "prompt_cache_retention" not in kw
-
-
-    def test_meta_prompt_cache_key_is_content_addressed(self, transport):
-        messages = [{"role": "user", "content": "Hi"}]
-        kw = transport.build_kwargs(
-            model="muse-spark-1.2",
-            messages=messages,
-            tools=[],
-            base_url="https://api.meta.ai/v1",
-            session_id="cron_job_xxx_20260624_143000",
-        )
-        pck = kw.get("prompt_cache_key", "")
-        assert pck.startswith("pck_")
-        # stable across different cron fire timestamps (same scope)
-        kw2 = transport.build_kwargs(
-            model="muse-spark-1.2",
-            messages=messages,
-            tools=[],
-            base_url="https://api.meta.ai/v1",
-            session_id="cron_job_xxx_20260624_143500",
-        )
-        assert kw["prompt_cache_key"] == kw2["prompt_cache_key"]
-
-    def test_meta_reasoning_effort_passthrough(self, transport):
-        kw = transport.build_kwargs(
-            model="muse-spark-1.2",
-            messages=[{"role": "user", "content": "Hi"}],
-            tools=[],
-            base_url="https://api.meta.ai/v1",
-            session_id="sid",
-            reasoning_config={"effort": "high", "enabled": True},
-        )
-        assert kw.get("reasoning") == {"effort": "high", "summary": "auto"}

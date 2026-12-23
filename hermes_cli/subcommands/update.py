@@ -31,6 +31,12 @@ def build_update_parser(subparsers, *, cmd_update: Callable) -> None:
             "Read-only; kind is gateway / backend (Desktop serve) / hermes:<subcommand> / python, so a "
             "scheduled update can stop exactly those PIDs instead of looping. Always [] off Windows.")
     update_parser.add_argument(
+        "--check-state-compat", action="store_true", default=False,
+        help="Check whether every profile's saved state database is compatible with this running build, "
+            "print a JSON report, and exit: 0 when compatible, 4 when blocked or unverified. "
+            "Read-only; never creates or modifies state databases.",
+    )
+    update_parser.add_argument(
         "--no-backup", action="store_true", default=False,
         help="Skip ALL pre-update backups for this run (both the quick state snapshot and the full zip; overrides updates.pre_update_backup)",
     )
@@ -67,7 +73,12 @@ def build_update_parser(subparsers, *, cmd_update: Callable) -> None:
             "Still refuses to touch a dirty tree.")
     update_parser.add_argument(
         "--force", action="store_true", default=False,
-        help="Windows: proceed with the update even when another hermes.exe is detected. The concurrent process will likely cause WinError 32 warnings. Does NOT bypass the venv-process guard (see --force-venv).",
+        help="Linux/macOS: stop every gateway this update owns NOW instead of waiting for in-flight work "
+            "to finish: running turns are interrupted, background subagents and tool/background processes "
+            "are stopped (anything still alive after ~12s is killed), then the update runs and the gateways "
+            "restart on the new code. Choose it when starting the update; it cannot interrupt another update "
+            "that is already waiting. Windows: proceed when another hermes.exe is detected (the Windows "
+            "pause keeps its drain). Does NOT bypass the Windows venv-process guard (see --force-venv).",
     )
     update_parser.add_argument(
         "--force-venv", action="store_true", default=False,
@@ -81,9 +92,10 @@ def build_update_parser(subparsers, *, cmd_update: Callable) -> None:
         help=(
             "Persist the update channel for THIS install (recorded per "
             "install in config.yaml under update.installs). Names are resolved "
-            "from the release archive, not a built-in list. Source installs "
-            "check out the published build's exact commit; main follows the "
-            "source branch. Package channels are baked into their identities."
+            "from the release archive, not a built-in list. Official source "
+            "checkouts default to 'stable' (the latest published vX.Y.Z "
+            "release, exact commit); 'main' follows the source branch. "
+            "Package channels are baked into their identities."
         ),
     )
     update_parser.add_argument(

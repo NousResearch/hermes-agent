@@ -4,8 +4,6 @@ from datetime import datetime, timedelta
 
 from hermes_cli.logs import (
     LOG_FILES,
-    _extract_level,
-    _extract_logger_name,
     _line_matches_component,
     _matches_filters,
     _parse_line_timestamp,
@@ -46,22 +44,6 @@ class TestParseLineTimestamp:
         assert _parse_line_timestamp("2026-09-29T21:36:18Z step stalled") == datetime(
             2026, 9, 29, 21, 36, 18
         )
-
-class TestExtractLevel:
-    def test_info(self):
-        assert _extract_level("2026-01-01 00:00:00 INFO gateway.run: msg") == "INFO"
-
-# ---------------------------------------------------------------------------
-# Logger name extraction (new for component filtering)
-# ---------------------------------------------------------------------------
-
-class TestExtractLoggerName:
-    def test_standard_line(self):
-        line = "2026-04-11 10:23:45 INFO gateway.run: Starting gateway"
-        assert _extract_logger_name(line) == "gateway.run"
-
-    def test_no_match(self):
-        assert _extract_logger_name("random text") is None
 
 class TestLineMatchesComponent:
 
@@ -177,7 +159,7 @@ def _python_log_line(logger_name: str) -> str:
 def _mcp_output_line() -> str:
     import io
 
-    from tools.mcp_tool_config import _StderrTee
+    from tools.mcp.transport import _StderrTee
 
     log = io.StringIO()
     tee = _StderrTee(log)
@@ -228,3 +210,26 @@ def test_every_log_file_writes_a_stamp_hermes_logs_since_can_read():
     # gateway.error.log (launchd stderr, not in LOG_FILES) uses the shared stamper.
     from hermes_cli.stderr_timestamp import stamp_line
     assert _parse_line_timestamp(stamp_line("raw gateway stderr")) is not None
+
+
+def test_update_logs_are_read_from_the_root_home_under_a_profile(tmp_path, monkeypatch, capsys):
+    # ``hermes update`` mirrors to <root>/logs/update.log and the hand-off scripts write the root
+    # too; `hermes logs update` under a sticky profile read the profile's (absent) copy.
+    from hermes_cli.logs import list_logs, log_file_path, tail_log
+
+    root = tmp_path / "root"
+    profile = root / "profiles" / "coder"
+    (root / "logs").mkdir(parents=True)
+    (profile / "logs").mkdir(parents=True)
+    (root / "logs" / "update.log").write_text("=== hermes update started 2026-10-03T10:00:00 ===\n✓ Update complete!\n")
+    (profile / "logs" / "agent.log").write_text("2026-10-03 10:00:00,000 INFO run_agent: hi\n")
+    monkeypatch.setenv("HERMES_HOME", str(profile))
+
+    assert log_file_path("update") == root / "logs" / "update.log"
+    assert log_file_path("handoff") == root / "logs" / "desktop-update-handoff.log"
+    assert log_file_path("agent") == profile / "logs" / "agent.log"
+    tail_log("update", num_lines=5)
+    assert "✓ Update complete!" in capsys.readouterr().out
+    list_logs()
+    listing = capsys.readouterr().out
+    assert "agent.log" in listing and "update.log (root)" in listing

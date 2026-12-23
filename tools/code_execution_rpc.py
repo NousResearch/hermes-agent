@@ -15,7 +15,9 @@ import socket
 import threading
 import time
 
+from agent.session_worktrees import note_nested_tool_call
 from agent.thread_scoped_output import thread_scoped_silence
+from tools.builtin.files.tracking import programmatic_file_read
 from tools.registry import tool_error
 
 # Logger name kept as the origin module's so existing log expectations hold.
@@ -25,9 +27,22 @@ logger = logging.getLogger("tools.code_execution_tool")
 _TERMINAL_BLOCKED_PARAMS = {"background", "pty", "notify", "notify_on_complete", "watch_patterns", "heartbeat", "persist_on_release"}
 
 
-def _default_dispatch(task_id):
-    from model_tools import handle_function_call
-    return lambda tool_name, tool_args: handle_function_call(tool_name, tool_args, task_id=task_id)
+def dispatch_sandbox_call(tool_name: str, tool_args: dict, task_id: str, **identity) -> str:
+    """Run one tool call a sandbox script made, then record it like the same call made directly."""
+    # health: allow PLC0415 -- tools.calls triggers discovery of code_execution_tool, which imports this module.
+    from tools import calls as tool_calls
+
+    with programmatic_file_read():
+        result = tool_calls.handle_function_call(tool_name, tool_args, task_id=task_id, **identity)
+    note_nested_tool_call(tool_name, tool_args, task_id, result)
+    return result
+
+
+def _default_dispatch(task_id, session_id=None, turn_id=None, conversation_id=None):
+    def dispatch(tool_name, tool_args):
+        return dispatch_sandbox_call(tool_name, tool_args, task_id, session_id=session_id,
+                                     turn_id=turn_id, conversation_id=conversation_id)
+    return dispatch
 
 
 def _private_dirs_cmd(root: str, *subdirs: str) -> str:
@@ -59,7 +74,7 @@ def _remote_write(env, remote_path: str, content: str, *, atomic: bool = False,
     (``check=True`` raises on failure via _execute_checked).
 
     The base64 payload always travels as ``stdin_data``: pipe-mode backends
-    (ssh, docker, local, singularity: the real shared-host ones) deliver it on
+    (ssh, docker, local: the real shared-host ones) deliver it on
     real stdin, so it never enters argv where a co-tenant can read it via
     ``/proc/*/cmdline``; ``BaseEnvironment.execute`` embeds it as a heredoc
     for heredoc-mode backends (modal, daytona, vercel), and managed_modal
@@ -84,6 +99,12 @@ def _rpc_token_ok(request: dict, rpc_token: str) -> bool:
     )
 
 
+class RpcLog(list):
+    """Dispatch receipts only. Keep the first over-budget refusal separately per cell."""
+
+    limit_error: dict[str, str] | None = None
+
+
 def _handle_rpc_request(request: dict, *, allowed_tools: frozenset, tool_call_counter: list,
                         max_tool_calls: int, dispatch, tool_call_log: list, call_start: float,
                         where: str) -> str:
@@ -95,8 +116,11 @@ def _handle_rpc_request(request: dict, *, allowed_tools: frozenset, tool_call_co
         return tool_error(f"Tool '{tool_name}' is not available in execute_code. "
                           f"Available: {', '.join(sorted(allowed_tools))}")
     if tool_call_counter[0] >= max_tool_calls:
-        return tool_error(f"Tool call limit reached ({max_tool_calls}). "
-                          "No more tool calls allowed in this execution.")
+        message = (f"Tool call limit reached ({max_tool_calls}). "
+                   "No more tool calls allowed in this execution.")
+        if isinstance(tool_call_log, RpcLog) and tool_call_log.limit_error is None:
+            tool_call_log.limit_error = {"tool": tool_name, "error": message}
+        return tool_error(message)
     if tool_name == "terminal" and isinstance(tool_args, dict):
         for param in _TERMINAL_BLOCKED_PARAMS:
             tool_args.pop(param, None)
@@ -133,7 +157,10 @@ def tool_errors_since(tool_call_log: list, start: int = 0) -> list:
     """Failed in-script tool calls since *start*, for the execute_code result: a script that
     ignores a helper's ``{"error": ...}`` return would otherwise report plain success while
     the write/patch it relied on never happened."""
-    return [{"tool": e["tool"], "error": e["error"]} for e in tool_call_log[start:] if e.get("error")][:5]
+    errors = [{"tool": e["tool"], "error": e["error"]} for e in tool_call_log[start:] if e.get("error")]
+    if isinstance(tool_call_log, RpcLog) and tool_call_log.limit_error:
+        return errors[:4] + [tool_call_log.limit_error]
+    return errors[:5]
 
 
 def _rpc_server_loop(server_sock: socket.socket, task_id: str, tool_call_log: list,
@@ -153,7 +180,7 @@ def _rpc_server_loop(server_sock: socket.socket, task_id: str, tool_call_log: li
             try:
                 conn, _ = server_sock.accept()
                 break
-            except socket.timeout:
+            except TimeoutError:
                 continue
         if conn is None:
             return
@@ -162,7 +189,7 @@ def _rpc_server_loop(server_sock: socket.socket, task_id: str, tool_call_log: li
         while True:
             try:
                 chunk = conn.recv(65536)
-            except socket.timeout:
+            except TimeoutError:
                 break
             if not chunk:
                 break
@@ -184,7 +211,7 @@ def _rpc_server_loop(server_sock: socket.socket, task_id: str, tool_call_log: li
                         call_start=call_start, where="sandbox",
                     ) if _rpc_token_ok(request, rpc_token) else tool_error("Unauthorized RPC request")
                 conn.sendall((resp + "\n").encode())
-    except socket.timeout:
+    except TimeoutError:
         logger.debug("RPC listener socket timeout")
     except OSError as e:
         logger.debug("RPC listener socket error: %s", e, exc_info=True)
@@ -198,11 +225,11 @@ def _rpc_server_loop(server_sock: socket.socket, task_id: str, tool_call_log: li
 
 def _rpc_poll_loop(env, rpc_dir: str, task_id: str, tool_call_log: list, tool_call_counter: list,
                    max_tool_calls: int, allowed_tools: frozenset, stop_event: threading.Event,
-                   rpc_token: str):
+                   rpc_token: str, session_id=None, turn_id=None, conversation_id=None):
     """Poll the remote filesystem for request files and answer them. Background thread; each
     ``env.execute()`` is an independent process, so this is safe alongside the script-execution
     thread. Malformed or unauthorized requests are removed without a response."""
-    dispatch = _default_dispatch(task_id)
+    dispatch = _default_dispatch(task_id, session_id, turn_id, conversation_id)
     poll_interval = 0.1
     quoted_rpc_dir = shlex.quote(rpc_dir)
     while not stop_event.is_set():

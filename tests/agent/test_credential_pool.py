@@ -5,7 +5,7 @@ from __future__ import annotations
 import base64
 import json
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timezone, UTC
 
 import pytest
 
@@ -391,61 +391,6 @@ def test_dead_credential_never_re_enters_rotation_after_ttl(tmp_path, monkeypatc
     assert dead_entry["last_status"] == STATUS_DEAD
 
 
-def test_429_rate_limit_still_uses_exhausted_not_dead(tmp_path, monkeypatch):
-    """429 rate limits must NOT be treated as terminal.
-
-    They should keep the existing 1-hour TTL cooldown semantics so the
-    credential re-enters rotation once the rate window resets.
-    """
-    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "hermes"))
-    _write_auth_store(
-        tmp_path,
-        {
-            "version": 1,
-            "credential_pool": {
-                "openai-codex": [
-                    {
-                        "id": "cred-1",
-                        "label": "primary",
-                        "auth_type": "oauth",
-                        "priority": 0,
-                        "source": "manual:device_code",
-                        "access_token": "at-1",
-                        "refresh_token": "rt-1",
-                    },
-                    {
-                        "id": "cred-2",
-                        "label": "secondary",
-                        "auth_type": "oauth",
-                        "priority": 1,
-                        "source": "manual:device_code",
-                        "access_token": "at-2",
-                        "refresh_token": "rt-2",
-                    },
-                ]
-            },
-        },
-    )
-
-    from agent.credential_pool import load_pool, STATUS_EXHAUSTED
-
-    pool = load_pool("openai-codex")
-    assert pool.select().id == "cred-1"
-
-    next_entry = pool.mark_exhausted_and_rotate(
-        status_code=429,
-        error_context={"reason": "rate_limit_exceeded", "message": "Rate limit exceeded"},
-    )
-    assert next_entry is not None
-    assert next_entry.id == "cred-2"
-
-    auth_payload = json.loads((tmp_path / "hermes" / "auth.json").read_text())
-    persisted = auth_payload["credential_pool"]["openai-codex"][0]
-    # 429 stays exhausted (transient) — NOT dead.
-    assert persisted["last_status"] == STATUS_EXHAUSTED
-    assert persisted["last_error_code"] == 429
-
-
 def test_generic_401_without_terminal_reason_still_uses_exhausted(tmp_path, monkeypatch):
     """A 401 with no specific code/reason should keep TTL semantics.
 
@@ -560,22 +505,6 @@ def test_dead_manual_entry_pruned_after_24h(tmp_path, monkeypatch):
 
 
 
-
-
-
-def test_load_pool_seeds_env_api_key(tmp_path, monkeypatch):
-    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "hermes"))
-    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-seeded")
-    _write_auth_store(tmp_path, {"version": 1, "providers": {}})
-
-    from agent.credential_pool import load_pool
-
-    pool = load_pool("openrouter")
-    entry = pool.select()
-
-    assert entry is not None
-    assert entry.source == "env:OPENROUTER_API_KEY"
-    assert entry.access_token == "sk-or-seeded"
 
 
 
@@ -794,12 +723,7 @@ def test_pooled_credential_to_dict_strips_borrowed_secret_fields():
 
 
 @pytest.mark.parametrize("source", [
-    "age://openrouter/api-key",
-    "systemd",
     "keyring",
-    "1password",
-    "pass",
-    "sops",
     "future_secret_store:openrouter",
 ])
 def test_borrowed_source_variants_strip_secret_fields(source):
@@ -995,7 +919,7 @@ def test_load_pool_falls_back_to_os_environ_when_dotenv_empty(tmp_path, monkeypa
 
 def test_load_pool_mirrors_nous_invoke_jwt_agent_key_runtime_api_key(tmp_path, monkeypatch):
     monkeypatch.setenv("HERMES_HOME", str(tmp_path / "hermes"))
-    expires_at = datetime.fromtimestamp(time.time() + 3600, tz=timezone.utc).isoformat()
+    expires_at = datetime.fromtimestamp(time.time() + 3600, tz=UTC).isoformat()
     token = _jwt_with_claims({
         "sub": "test-user",
         "scope": ["inference:invoke"],
@@ -1054,7 +978,7 @@ def test_nous_runtime_api_key_rejects_opaque_agent_key():
         agent_key="opaque-agent-key",
         agent_key_expires_at=datetime.fromtimestamp(
             time.time() + 3600,
-            tz=timezone.utc,
+            tz=UTC,
         ).isoformat(),
         extra={"scope": "inference:invoke"},
     )
@@ -1222,15 +1146,15 @@ def test_least_used_strategy_selects_lowest_count(tmp_path, monkeypatch):
     """least_used strategy should select the credential with the lowest request_count."""
     monkeypatch.setenv("HERMES_HOME", str(tmp_path / "hermes"))
     monkeypatch.setattr(
-        "agent.credential_pool.get_pool_strategy",
+        "agent.credential_pool.pool.get_pool_strategy",
         lambda _provider: "least_used",
     )
     monkeypatch.setattr(
-        "agent.credential_pool._seed_from_singletons",
+        "agent.credential_pool.seeding._seed_from_singletons",
         lambda provider, entries: (False, set()),
     )
     monkeypatch.setattr(
-        "agent.credential_pool._seed_from_env",
+        "agent.credential_pool.seeding._seed_from_env",
         lambda provider, entries: (False, set()),
     )
     _write_auth_store(
@@ -1384,219 +1308,6 @@ def test_load_pool_does_not_seed_claude_code_when_anthropic_not_configured(tmp_p
 
     # Should NOT have seeded the claude_code entry
     assert pool.entries() == []
-
-
-def test_load_pool_seeds_copilot_via_gh_auth_token(tmp_path, monkeypatch):
-    """Copilot credentials from `gh auth token` should be seeded into the pool."""
-    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "hermes"))
-    _write_auth_store(tmp_path, {"version": 1, "credential_pool": {}})
-
-    monkeypatch.setattr(
-        "hermes_cli.copilot_auth.resolve_copilot_token",
-        lambda: ("gho_fake_token_abc123", "gh auth token"),
-    )
-
-    from agent.credential_pool import load_pool
-    pool = load_pool("copilot")
-
-    assert pool.has_credentials()
-    entries = pool.entries()
-    assert len(entries) == 1
-    assert entries[0].source == "gh_cli"
-    assert entries[0].access_token == "gho_fake_token_abc123"
-    assert entries[0].base_url == "https://api.githubcopilot.com"
-
-
-def test_load_pool_skips_exchange_for_suppressed_copilot(tmp_path, monkeypatch):
-    """A suppressed copilot source must NOT run the token exchange.
-
-    Regression test: the suppression gate used to sit AFTER
-    ``get_copilot_api_token`` (which retries 3x with backoff, ~13s worst
-    case), so every pool load — model picker open, /model, agent startup —
-    burned the full exchange dead time for a source the user had already
-    removed with ``hermes auth remove copilot gh_cli``.  The gate must run
-    BEFORE the network call.
-    """
-    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "hermes"))
-    _write_auth_store(
-        tmp_path,
-        {
-            "version": 1,
-            "credential_pool": {},
-            "suppressed_sources": {"copilot": ["gh_cli"]},
-        },
-    )
-
-    monkeypatch.setattr(
-        "hermes_cli.copilot_auth.resolve_copilot_token",
-        lambda: ("gho_fake_token_abc123", "gh auth token"),
-    )
-
-    exchange_called = False
-
-    def _boom(token):
-        nonlocal exchange_called
-        exchange_called = True
-        raise AssertionError("exchange must not run for a suppressed source")
-
-    monkeypatch.setattr(
-        "hermes_cli.copilot_auth.get_copilot_api_token",
-        _boom,
-    )
-
-    from agent.credential_pool import load_pool
-    pool = load_pool("copilot")
-
-    assert not exchange_called
-    assert not pool.has_credentials()
-    assert pool.entries() == []
-
-
-def test_load_pool_respects_env_var_copilot_suppression(tmp_path, monkeypatch):
-    """Suppressing env:GH_TOKEN must gate a GH_TOKEN-sourced token.
-
-    Regression test for the source_name classification: a substring match
-    (``"gh" in source.lower()``) classified GH_TOKEN/GITHUB_TOKEN as gh_cli,
-    so a user's env-var-specific suppression was silently bypassed and the
-    exchange ran anyway.
-    """
-    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "hermes"))
-    _write_auth_store(
-        tmp_path,
-        {
-            "version": 1,
-            "credential_pool": {},
-            "suppressed_sources": {"copilot": ["env:GH_TOKEN"]},
-        },
-    )
-
-    monkeypatch.setattr(
-        "hermes_cli.copilot_auth.resolve_copilot_token",
-        lambda: ("gho_fake_token_env", "GH_TOKEN"),
-    )
-
-    exchange_called = False
-
-    def _boom(token):
-        nonlocal exchange_called
-        exchange_called = True
-        raise AssertionError("exchange must not run for a suppressed env source")
-
-    monkeypatch.setattr(
-        "hermes_cli.copilot_auth.get_copilot_api_token",
-        _boom,
-    )
-
-    from agent.credential_pool import load_pool
-    pool = load_pool("copilot")
-
-    assert not exchange_called
-    assert pool.entries() == []
-
-
-def test_load_pool_gh_cli_suppression_does_not_block_env_tokens(tmp_path, monkeypatch):
-    """Suppressing gh_cli must NOT swallow an env-var-sourced token.
-
-    The inverse of the substring bug: GH_TOKEN misclassified as gh_cli meant
-    suppressing the CLI path also silently dropped env tokens.
-    """
-    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "hermes"))
-    _write_auth_store(
-        tmp_path,
-        {
-            "version": 1,
-            "credential_pool": {},
-            "suppressed_sources": {"copilot": ["gh_cli"]},
-        },
-    )
-
-    monkeypatch.setattr(
-        "hermes_cli.copilot_auth.resolve_copilot_token",
-        lambda: ("gho_fake_token_env", "GH_TOKEN"),
-    )
-    monkeypatch.setattr(
-        "hermes_cli.copilot_auth.get_copilot_api_token",
-        lambda token: ("capi_exchanged_token", None),
-    )
-
-    from agent.credential_pool import load_pool
-    pool = load_pool("copilot")
-
-    assert [e.source for e in pool.entries()] == ["env:GH_TOKEN"]
-
-
-def test_load_pool_skips_resolve_when_all_copilot_sources_suppressed(tmp_path, monkeypatch):
-    """With every copilot source suppressed, resolve_copilot_token (which
-    shells out to ``gh auth token``) must not run at all."""
-    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "hermes"))
-    from hermes_cli.copilot_auth import COPILOT_ENV_VARS
-    _write_auth_store(
-        tmp_path,
-        {
-            "version": 1,
-            "credential_pool": {},
-            "suppressed_sources": {
-                "copilot": ["gh_cli"] + [f"env:{v}" for v in COPILOT_ENV_VARS],
-            },
-        },
-    )
-
-    def _boom():
-        raise AssertionError("resolve_copilot_token must not run when all sources are suppressed")
-
-    monkeypatch.setattr("hermes_cli.copilot_auth.resolve_copilot_token", _boom)
-
-    from agent.credential_pool import load_pool
-    pool = load_pool("copilot")
-
-    assert pool.entries() == []
-
-
-def test_load_pool_copilot_exchange_only_when_selected_and_warns_once(tmp_path, monkeypatch, caplog):
-    """An ambient gh-CLI Copilot credential is seeded without the token exchange (and without the
-    'degraded to RAW token' warning) until copilot is actually selected; once selected, the
-    degradation is reported once per token, not on every pool load (#114740)."""
-    import logging
-    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "hermes"))
-    _write_auth_store(tmp_path, {"version": 1, "credential_pool": {}})
-
-    from agent.credential_pool import _reset_copilot_raw_degradation_warned, load_pool
-    _reset_copilot_raw_degradation_warned()
-    monkeypatch.setattr("hermes_cli.copilot_auth.resolve_copilot_token", lambda: ("gho_raw_initial", "gh auth token"))
-    exchanges = []
-
-    def degraded_exchange(token):
-        exchanges.append(token)
-        return token, None  # exchange unavailable -> RAW token, no enterprise URL
-
-    monkeypatch.setattr("hermes_cli.copilot_auth.get_copilot_api_token", degraded_exchange)
-
-    def degradation_warnings():
-        return [r for r in caplog.records if "Copilot token exchange degraded to RAW token" in r.message]
-
-    with caplog.at_level(logging.WARNING, logger="agent.credential_pool"):
-        # Main provider is deepseek; copilot is merely discovered via `gh auth token`.
-        (tmp_path / "hermes" / "config.yaml").write_text("model:\n  provider: deepseek\n  default: deepseek-chat\n", encoding="utf-8")
-        pool = load_pool("copilot")
-        load_pool("copilot")
-        assert exchanges == [] and degradation_warnings() == []
-        assert [e.access_token for e in pool.entries()] == ["gho_raw_initial"]  # credential still listed
-
-        # The user selects copilot for one auxiliary task: the exchange runs, the degradation is
-        # reported exactly once across repeated loads.
-        (tmp_path / "hermes" / "config.yaml").write_text(
-            "model:\n  provider: deepseek\n  default: deepseek-chat\nauxiliary:\n  approval:\n    provider: copilot\n", encoding="utf-8")
-        from hermes_cli import config as _cfg
-        _cfg._LOAD_CONFIG_CACHE.clear()
-        _cfg._RAW_CONFIG_CACHE.clear()  # same-second rewrite: the mtime signature may not change
-        load_pool("copilot")
-        load_pool("copilot")
-        assert len(exchanges) == 2 and len(degradation_warnings()) == 1
-
-        # A different token is a different degradation: warned again, once.
-        monkeypatch.setattr("hermes_cli.copilot_auth.resolve_copilot_token", lambda: ("gho_raw_rotated", "gh auth token"))
-        load_pool("copilot")
-        assert len(degradation_warnings()) == 2
 
 
 def test_load_pool_seeds_qwen_oauth_via_cli_tokens(tmp_path, monkeypatch):

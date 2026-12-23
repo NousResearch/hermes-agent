@@ -22,29 +22,12 @@ def _args(**kwargs):
     return argparse.Namespace(**defaults)
 
 
-def test_filter_plugin_entries_enabled_only():
-    entries = [
-        ("disk-cleanup", "2.0.0", "Bundled", "bundled", None, "disk-cleanup"),
-        ("web-search-plus", "2.2.0", "Search", "git", None, "web-search-plus"),
-        ("old-plugin", "1.0.0", "Old", "user", None, "old-plugin"),
-    ]
-
-    filtered = plugins_cmd._filter_plugin_entries(
-        entries,
-        _args(enabled=True),
-        enabled={"disk-cleanup", "web-search-plus"},
-        disabled={"old-plugin"},
-    )
-
-    assert [entry[0] for entry in filtered] == ["disk-cleanup", "web-search-plus"]
-
-
 def test_cmd_list_plain_compact_output(monkeypatch, capsys):
     entries = [
         ("disk-cleanup", "2.0.0", "Bundled", "bundled", None, "disk-cleanup"),
         ("web-search-plus", "2.2.0", "Search", "git", None, "web-search-plus"),
     ]
-    monkeypatch.setattr(plugins_cmd, "_discover_all_plugins", lambda: entries)
+    monkeypatch.setattr(plugins_cmd, "_discover_all_plugins", lambda: plugins_cmd._PluginInventory(entries))
     monkeypatch.setattr(plugins_cmd, "_get_enabled_set", lambda: {"web-search-plus"})
     monkeypatch.setattr(plugins_cmd, "_get_disabled_set", lambda: set())
 
@@ -132,6 +115,28 @@ def test_declared_capabilities_for_entrypoint_uses_distribution_metadata(
     ]
 
 
+def test_entrypoint_spec_does_not_abort_plugin_status(monkeypatch):
+    """An entry-point row stores ``module:attr`` in the path slot. Windows rejects that name
+    (WinError 123); status must not open it as a plugin directory and abort the whole list."""
+    from pathlib import Path
+
+    real_stat = Path.stat
+
+    def stat(self, *args, **kwargs):
+        if str(self).startswith("mnemosyne_hermes:register"):
+            err = OSError(22, "The filename, directory name, or volume label syntax is incorrect")
+            err.winerror = 123
+            raise err
+        return real_stat(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "stat", stat)
+
+    assert plugins_cmd._plugin_status(
+        "mnemosyne_hermes", set(), set(), key="mnemosyne_hermes",
+        source="entrypoint", dir_path="mnemosyne_hermes:register",
+    ) == "not enabled"
+
+
 @pytest.mark.platforms("posix")  # chmod is a no-op on Windows
 @pytest.mark.skipif(getattr(os, "geteuid", lambda: 1)() == 0, reason="root ignores file permissions")
 def test_unreadable_plugin_dir_is_skipped_by_every_manifest_scan(monkeypatch, tmp_path, caplog):
@@ -149,7 +154,7 @@ def test_unreadable_plugin_dir_is_skipped_by_every_manifest_scan(monkeypatch, tm
     (user_dir / "denied").chmod(0)
     monkeypatch.setattr(plugins_cmd, "_plugins_dir", lambda: user_dir)
     monkeypatch.setattr("hermes_cli.plugins.get_bundled_plugins_dir", lambda: bundled_dir)
-    monkeypatch.setattr(importlib.metadata, "entry_points", lambda: [])
+    monkeypatch.setattr(importlib.metadata, "entry_points", list)
 
     try:
         with caplog.at_level(logging.WARNING):

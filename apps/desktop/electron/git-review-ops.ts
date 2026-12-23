@@ -8,8 +8,17 @@ import { execFile } from 'node:child_process'
 import fs from 'node:fs/promises'
 import path from 'node:path'
 
-import simpleGit from 'simple-git'
+import { isGitEnvKey } from '@simple-git/argv-parser'
+import { simpleGit } from 'simple-git'
 
+import {
+  NO_DRIVER_DIFF_FLAGS,
+  READ_GIT_UNSAFE,
+  READ_ONLY_GIT_CONFIG,
+  REPO_PROGRAM_GIT_CONFIG,
+  REPO_PROGRAM_GIT_CONFIG_UNSAFE,
+  repoProgramEnv
+} from './git-repo-programs'
 import { resolveRequestedPathForIpc } from './hardening'
 import { execGit, noConsoleGitEnv, simpleGitBinary, windowsGitHost } from './no-console-git'
 
@@ -18,36 +27,65 @@ const COMMIT_CONTEXT_UNTRACKED_MAX = 80
 const REVIEW_FILE_CAP = 2_000
 const UNTRACKED_LINE_COUNT_CONCURRENCY = 16
 const UNTRACKED_LINE_COUNT_MAX_BYTES = 1024 * 1024
-// An untracked directory arrives as ONE row, so opening it can mean diffing an
-// unbounded subtree (a build output, a browser profile). Cap the expansion.
-const UNTRACKED_DIR_FILE_CAP = 50
-const UNTRACKED_LIST_MAX_BYTES = 4 * 1024 * 1024
 
-// EVERY pathspec this module hands git is a literal path that came out of
-// `git status` — never a glob the user typed. Without this flag a real filename
-// containing pathspec wildcards (`weird[1].txt`) also matches its neighbours
-// (`weird1.txt`), so the pane showed a different file's diff and — far worse —
-// `add` / `reset` / `checkout` / `clean` mutated files the user never selected
-// (`checkout HEAD -- 'weird[1].txt'` silently discarded edits to `weird1.txt`).
-//
-// It has to LEAD the argv: git rejects `--literal-pathspecs` after the
-// subcommand, which is why the pathspec-taking reads go through `raw()` rather
-// than simple-git's typed `.diff()`. It deliberately is NOT set via simple-git's
-// `.env()` either: that REPLACES the child environment instead of merging it,
-// which would strip the PATH this file works hard to keep alive for
-// GUI-launched Electron (plus HOME, and with it the user's gitconfig).
-const LITERAL_PATHSPECS = '--literal-pathspecs'
-
-// simple-git 3.x validates a custom binary path against an ASCII whitelist —
-// `isBadArgument` in node_modules/simple-git/dist/cjs/index.js accepts only
-// `/^([a-z]:)?([a-z0-9/.\_~-]+)$/i`. Everything outside it is "restricted": a
+// simple-git validates a custom binary path against an ASCII whitelist
+// (`/^([a-z]:)?([a-z0-9/.\_~-]+)$/i`). Everything outside it is "restricted": a
 // space in the default `C:\Program Files\Git\...`, the parentheses in
 // `Program Files (x86)`, the accented user name in `C:\Users\João\...`. Without
-// the escape hatch simple-git THROWS on such a path; with it, it console.warns
-// this exact message — the flag only downgrades the throw. Exported so gitFor
-// and its tests share one source of truth.
-export const SIMPLE_GIT_UNSAFE_BINARY_WARN =
-  'Invalid value supplied for custom binary, restricted characters must be removed or supply the unsafe.allowUnsafeCustomBinary option'
+// `unsafe.allowUnsafeCustomBinary` simple-git THROWS on such a path.
+
+// simple-git 4 strips every guarded variable (any `GIT_*`, plus EDITOR, VISUAL,
+// PAGER, PREFIX, SSH_ASKPASS) from the environment git runs with, and rejects
+// the task when one is passed explicitly through `.env()`. These are the ones
+// the Review pane keeps forwarding from the user's own environment: the SSH
+// transport and askpass helpers `git push` authenticates with, and
+// GIT_TERMINAL_PROMPT, which stops a credential prompt from blocking a git
+// process that has no terminal.
+export const SIMPLE_GIT_ALLOWED_ENV = ['GIT_SSH_COMMAND', 'GIT_SSH', 'GIT_ASKPASS', 'SSH_ASKPASS', 'GIT_TERMINAL_PROMPT']
+
+// simple-git's vulnerability check additionally rejects GIT_SSH/GIT_SSH_COMMAND
+// and GIT_ASKPASS/SSH_ASKPASS in an explicit `.env()` (the Windows host path
+// below) unless these categories are enabled. The values come from the user's
+// environment, never from the renderer.
+const SIMPLE_GIT_ALLOWED_ENV_UNSAFE = { allowUnsafeAskPass: true, allowUnsafeSshCommand: true }
+
+// The Review pane parses diff text: a repo's `color.ui`/`color.diff = always` wraps every line in
+// ANSI codes (no `@@` hunk is found, so the pane shows nothing) and `diff.suppressBlankEmpty` drops
+// the ' ' marker on blank context lines. `-c` outranks the repo's own config. Mirrors
+// hermes_cli/_subprocess_compat.py::_GIT_CONFIG_OVERRIDES for the Python review routes.
+export const PLAIN_OUTPUT_GIT_CONFIG = ['color.ui=false', 'color.diff=false', 'diff.suppressBlankEmpty=false']
+
+const GIT_CONFIG = [...REPO_PROGRAM_GIT_CONFIG, ...PLAIN_OUTPUT_GIT_CONFIG]
+
+const READ_GIT_CONFIG = [...READ_ONLY_GIT_CONFIG, ...GIT_CONFIG]
+
+const readGitArgs = (args: string[]) => [...READ_GIT_CONFIG.flatMap(entry => ['-c', entry]), ...args]
+
+const ALLOWED_ENV_KEYS = new Set(SIMPLE_GIT_ALLOWED_ENV.map(key => key.toLowerCase()))
+
+// Same test simple-git's environment guard applies, so the explicit env never
+// carries a key the guard would reject.
+function isGuardedGitEnvKey(key: string): boolean {
+  const lower = key.toLowerCase().trim()
+
+  return lower.startsWith('git_') || isGitEnvKey(lower)
+}
+
+// Explicit env for the Windows no-console host tuple: the host script needs
+// HERMES_GIT_ARGV0, and simple-git replaces the inherited env with whatever
+// `.env()` receives, so the rest of the environment is forwarded minus the
+// guarded keys that are not allow-listed.
+export function simpleGitHostEnv(base: NodeJS.ProcessEnv | undefined, gitBin: string): NodeJS.ProcessEnv {
+  const env = noConsoleGitEnv(base, gitBin)
+
+  for (const key of Object.keys(env)) {
+    if (isGuardedGitEnvKey(key) && !ALLOWED_ENV_KEYS.has(key.toLowerCase().trim())) {
+      delete env[key]
+    }
+  }
+
+  return env
+}
 
 // GUI-launched Electron apps on macOS inherit only a minimal PATH (no
 // /opt/homebrew/bin or /usr/local/bin), so `gh` — and the `git` gh shells out
@@ -75,7 +113,35 @@ function runGh(args, cwd, ghBin): Promise<{ ok: boolean; stdout: string; stderr:
   })
 }
 
+function requireGit(gitBin: string | null | undefined): string | undefined {
+  if (gitBin === null) {
+    throw new Error('git is not available')
+  }
+
+  return gitBin
+}
+
+// User-clicked git (stage, commit, push, revert) and inert ref lookups; the repository's hooks run.
 function gitFor(cwd, gitBin) {
+  return simpleGitFor(cwd, gitBin, GIT_CONFIG)
+}
+
+// Git for an automatic read (status, diff, log of whatever project is open), with the repository's
+// filter drivers, configured hooks and hooks directory pinned off. Null when the repository's program
+// names cannot be discovered: the caller treats that like a folder git cannot read.
+async function readGitFor(cwd, gitBin) {
+  const env = await repoProgramEnv(cwd, gitBin || 'git', simpleGitHostEnv(process.env, gitBin || 'git'), READ_GIT_CONFIG)
+
+  if (!env) {
+    return null
+  }
+
+  const pinned = Object.keys(env).filter(isGuardedGitEnvKey)
+
+  return { env, git: simpleGitFor(cwd, gitBin, READ_GIT_CONFIG, { env, pinned }) }
+}
+
+function simpleGitFor(cwd, gitBin, config: string[], read?: { env: NodeJS.ProcessEnv; pinned: string[] }) {
   // `gitBin` is resolved inside the Electron main process from known install
   // locations or PATH — never renderer/user input, and the Windows tuple below is
   // built there too: `gitBin` is the resolved install/path and the python host is
@@ -91,44 +157,30 @@ function gitFor(cwd, gitBin) {
   // On Windows the binary tuple is [python.exe, host script]. simple-git has no
   // creationFlags slot; the script spawns the real git with CREATE_NO_WINDOW and
   // forwards argv unchanged.
-  const host = windowsGitHost()
+  const host = windowsGitHost(gitBin)
   const binary = simpleGitBinary(gitBin, host)
-  const unsafe = Boolean(gitBin) || Array.isArray(binary)
+  const unsafeBinary = Boolean(gitBin) || Array.isArray(binary)
 
-  const makeGit = () =>
-    simpleGit({
-      baseDir: cwd,
-      binary,
-      maxConcurrentProcesses: 4,
-      trimmed: false,
-      ...(unsafe ? { unsafe: { allowUnsafeCustomBinary: true } } : {})
-    })
-
-  if (!unsafe) {
-    return makeGit()
-  }
-
-  // With the escape hatch set, simple-git still console.warns that same message on
-  // every factory call — the flag only downgrades the throw to a warning. The
-  // binary was resolved by this process, never supplied by the renderer, so on
-  // Windows (where the standard git lives under a spaced "Program Files") that
-  // warning is pure console spam. Filter exactly that message, for the
-  // synchronous factory call only.
-  const originalWarn = console.warn
-
-  console.warn = (message?: unknown, ...rest: unknown[]) => {
-    if (typeof message !== 'string' || !message.startsWith(SIMPLE_GIT_UNSAFE_BINARY_WARN)) {
-      originalWarn(message, ...rest)
+  const git = simpleGit({
+    allowEnvironment: [...SIMPLE_GIT_ALLOWED_ENV, ...(read?.pinned ?? [])],
+    baseDir: cwd,
+    binary,
+    config,
+    maxConcurrentProcesses: 4,
+    trimmed: false,
+    unsafe: {
+      ...SIMPLE_GIT_ALLOWED_ENV_UNSAFE,
+      ...REPO_PROGRAM_GIT_CONFIG_UNSAFE,
+      ...(read ? READ_GIT_UNSAFE : {}),
+      ...(unsafeBinary ? { allowUnsafeCustomBinary: true } : {})
     }
+  })
+
+  if (read) {
+    return git.env(read.env)
   }
 
-  try {
-    const git = makeGit()
-
-    return Array.isArray(binary) ? git.env(noConsoleGitEnv(process.env, gitBin || 'git')) : git
-  } finally {
-    console.warn = originalWarn
-  }
+  return Array.isArray(binary) ? git.env(simpleGitHostEnv(process.env, gitBin || 'git')) : git
 }
 
 // simple-git reports renames as `old => new` (and `dir/{old => new}/f`); resolve
@@ -148,7 +200,7 @@ function resolveRenamePath(raw) {
     return `${prefix}${to}${suffix}`.replace(/\/{2,}/g, '/')
   }
 
-  return path.split(' => ').pop().trim()
+  return (path.split(' => ').pop() ?? '').trim()
 }
 
 // DiffResult.files → Map<path, {added, removed}> (binary files carry no line
@@ -224,7 +276,7 @@ async function fillUntrackedCounts(cwd, files) {
 // Resolve the base ref for "all branch changes": merge-base with the remote
 // default branch (origin/HEAD), falling back to common trunk names.
 async function branchBase(git) {
-  const candidates = []
+  const candidates: string[] = []
 
   try {
     const head = (await git.revparse(['--abbrev-ref', 'origin/HEAD'])).trim()
@@ -304,6 +356,10 @@ function statusLetter(file) {
 const isStaged = file => Boolean(file.index && file.index !== ' ' && file.index !== '?')
 
 async function reviewList(repoPath, scope, baseRef, gitBin) {
+  if (gitBin === null) {
+    return { files: [], base: null }
+  }
+
   let cwd
 
   try {
@@ -312,7 +368,13 @@ async function reviewList(repoPath, scope, baseRef, gitBin) {
     return { files: [], base: null }
   }
 
-  const git = gitFor(cwd, gitBin)
+  const read = await readGitFor(cwd, gitBin)
+
+  if (!read) {
+    return { files: [], base: null }
+  }
+
+  const { git } = read
 
   try {
     if (scope === 'branch' || scope === 'lastTurn') {
@@ -396,97 +458,50 @@ async function reviewList(repoPath, scope, baseRef, gitBin) {
   }
 }
 
-// All-add diff for ONE untracked file. `--no-index` exits non-zero by design
-// when the two sides differ, so go around simple-git's reject-on-nonzero with a
-// execGit and read stdout even for its normal exit code 1.
-function synthesizeAddDiff(cwd, gitBin, filePath): Promise<string> {
-  return execGit(gitBin || 'git', ['diff', '--no-index', '--', '/dev/null', filePath], {
-    cwd,
-    timeoutMs: 30_000,
-    maxBufferBytes: 32 * 1024 * 1024
-  }).then(
-    result => result.stdout,
-    error => String(error.stdout || '')
-  )
-}
+// Status collapses untracked folders into one row. Git treats a directory
+// opposite /dev/null as a tree comparison, so preview its files individually.
+async function untrackedFolderDiff(cwd: string, gitBin: string, env: NodeJS.ProcessEnv, folder: string) {
+  const options = { cwd, env, timeoutMs: 30_000 }
+  const listing = await execGit(
+    gitBin,
+    readGitArgs(['--literal-pathspecs', 'ls-files', '--others', '--exclude-standard', '-z', '--', folder]),
+    { ...options, maxOutputBytes: 4 * 1024 * 1024 }
+  ).catch(() => null)
 
-// The untracked paths git reports under `pathspec`. Resolved through git rather
-// than a filesystem walk so .gitignore is honored and the enumeration can never
-// escape the repo. An untracked FILE resolves to itself; an untracked DIRECTORY
-// resolves to its descendants; a nested git repo stays opaque and resolves to
-// the `dir/` row itself (nothing to expand).
-//
-// Bounded by maxBuffer rather than buffered whole: the point of listing with
-// `--untracked-files=normal` is that an untracked tree can be a browser profile
-// with hundreds of thousands of entries, and expanding one on click shouldn't
-// re-introduce that cost. On overflow execGit kills the process tree and hands back truncated
-// stdout, which still fills the capped preview.
-function untrackedPathsUnder(cwd, gitBin, pathspec): Promise<string[]> {
-  return execGit(
-    gitBin || 'git',
-    [LITERAL_PATHSPECS, 'ls-files', '--others', '--exclude-standard', '-z', '--', pathspec],
-    {
-      cwd,
-      timeoutMs: 30_000,
-      maxBufferBytes: UNTRACKED_LIST_MAX_BYTES
-    }
-  )
-    .then(
-      result => result.stdout,
-      error => String(error.stdout || '')
-    )
-    .then(stdout => {
-      const parts = stdout.split('\0')
-      // Only NUL-terminated paths are complete when an oversized listing is cut short.
-      parts.pop()
-
-      return parts.filter(Boolean)
-    })
-}
-
-// All-add diff for an untracked row, which may be a file OR a directory.
-// `git status --untracked-files=normal` deliberately collapses an untracked
-// directory into a single `dir/` row (keeping generated trees from flooding the
-// pane), but `git diff --no-index -- /dev/null dir/` can't diff that: it pairs
-// the operands as trees and fails looking for `dir/null`, printing nothing to
-// stdout. That left the pane rendering "No diff to show" under a fully
-// populated header. Expand the row to the files git actually sees underneath
-// and concatenate their all-add diffs into one multi-file payload.
-async function untrackedDiff(cwd, gitBin, filePath): Promise<string> {
-  const entries = await untrackedPathsUnder(cwd, gitBin, filePath)
-
-  // A plain untracked file resolves to itself — the common case, one diff.
-  if (entries.length === 1 && entries[0] === filePath) {
-    return synthesizeAddDiff(cwd, gitBin, filePath)
+  if (!listing || listing.code !== 0) {
+    return '# Folder preview unavailable\n'
   }
 
-  // Entries that keep a trailing slash are opaque to this repo (a nested git
-  // repo); there is no file to synthesize a diff from.
-  const files = entries.filter(entry => !entry.endsWith('/'))
+  // Nested repositories remain opaque. Bound both process fan-out and total preview size.
+  const files = listing.stdout.split('\0').filter(name => name.startsWith(folder) && !name.endsWith('/'))
+  const visible = files.slice(0, 50)
+  const parts: string[] = []
 
-  if (files.length === 0) {
+  for (let i = 0; i < visible.length; i += 4) {
+    const batch = await Promise.all(
+      visible.slice(i, i + 4).map(async name => {
+        const result = await execGit(
+          gitBin,
+          readGitArgs(['diff', ...NO_DRIVER_DIFF_FLAGS, '--no-index', '--', '/dev/null', name]),
+          { ...options, maxOutputBytes: 256 * 1024 }
+        ).catch(() => null)
+
+        return result?.code === 1 ? result.stdout : ''
+      })
+    )
+
+    parts.push(...batch.filter(Boolean))
+  }
+
+  const omitted = files.length - parts.length
+  return parts.join('') + (omitted ? `# ${omitted} more file(s) omitted\n` : '')
+}
+
+async function reviewDiff(repoPath, filePath, scope, baseRef, staged, gitBin) {
+  if (gitBin === null) {
     return ''
   }
 
-  const visible = files.slice(0, UNTRACKED_DIR_FILE_CAP)
-  const diffs = []
-
-  for (let i = 0; i < visible.length; i += UNTRACKED_LINE_COUNT_CONCURRENCY) {
-    diffs.push(
-      ...(await Promise.all(
-        visible.slice(i, i + UNTRACKED_LINE_COUNT_CONCURRENCY).map(entry => synthesizeAddDiff(cwd, gitBin, entry))
-      ))
-    )
-  }
-
-  const omitted = files.length - visible.length
-  const body = diffs.filter(Boolean).join('')
-
-  // Never truncate silently — the reader has to know the view is partial.
-  return omitted > 0 ? `${body}# ${omitted} more file(s) omitted\n` : body
-}
-
-async function reviewDiff(repoPath, filePath, scope, baseRef, staged, gitBin): Promise<string> {
   let cwd
 
   try {
@@ -495,9 +510,14 @@ async function reviewDiff(repoPath, filePath, scope, baseRef, staged, gitBin): P
     return ''
   }
 
-  const git = gitFor(cwd, gitBin)
-  // `raw` rather than `.diff()` so LITERAL_PATHSPECS can lead the argv.
-  const safe = args => git.raw([LITERAL_PATHSPECS, 'diff', ...args]).catch(() => '')
+  const read = await readGitFor(cwd, gitBin)
+
+  if (!read) {
+    return ''
+  }
+
+  const { env, git } = read
+  const safe = args => git.diff([...NO_DRIVER_DIFF_FLAGS, ...args]).catch(() => '')
 
   if (scope === 'branch') {
     const base = await branchBase(git)
@@ -510,18 +530,11 @@ async function reviewDiff(repoPath, filePath, scope, baseRef, staged, gitBin): P
   }
 
   if (staged) {
-    // The row's +/- sums the staged AND unstaged churn for this path, so the
-    // diff has to cover both: HEAD..worktree is the whole story. `--cached`
-    // alone silently dropped the unstaged half of a partially-staged file.
-    // Fall back to the index-only diff in a repo with no commits yet, where
-    // there is no HEAD to diff against.
-    const combined = await safe(['HEAD', '--', filePath])
-
-    if (combined.trim()) {
-      return combined
-    }
-
     return safe(['--cached', '--', filePath])
+  }
+
+  if (filePath.endsWith('/')) {
+    return untrackedFolderDiff(cwd, gitBin || 'git', env, filePath)
   }
 
   const worktree = await safe(['--', filePath])
@@ -530,14 +543,28 @@ async function reviewDiff(repoPath, filePath, scope, baseRef, staged, gitBin): P
     return worktree
   }
 
-  return untrackedDiff(cwd, gitBin, filePath)
+  // Untracked file: no worktree diff exists, so synthesize an all-add diff via
+  // --no-index (exits non-zero by design when files differ, so go around
+  // simple-git's reject-on-nonzero with a raw execFile).
+  return execGit(gitBin || 'git', readGitArgs(['diff', ...NO_DRIVER_DIFF_FLAGS, '--no-index', '--', '/dev/null', filePath]), {
+    cwd,
+    env,
+    timeoutMs: 30_000
+  }).then(
+    result => result.stdout,
+    () => ''
+  )
 }
 
 // Working-tree-vs-HEAD diff for ONE file — the "what changed since the last
 // commit" view used by the file preview. Unlike reviewDiff this never synthesizes
 // a full-add for a clean tracked file (so a pristine file shows no diff); it only
 // all-adds a genuinely untracked file.
-async function fileDiffVsHead(repoPath, filePath, gitBin): Promise<string> {
+async function fileDiffVsHead(repoPath, filePath, gitBin) {
+  if (gitBin === null) {
+    return ''
+  }
+
   let cwd
 
   try {
@@ -546,8 +573,14 @@ async function fileDiffVsHead(repoPath, filePath, gitBin): Promise<string> {
     return ''
   }
 
-  const git = gitFor(cwd, gitBin)
-  const head = await git.raw([LITERAL_PATHSPECS, 'diff', 'HEAD', '--', filePath]).catch(() => '')
+  const read = await readGitFor(cwd, gitBin)
+
+  if (!read) {
+    return ''
+  }
+
+  const { env, git } = read
+  const head = await git.diff([...NO_DRIVER_DIFF_FLAGS, 'HEAD', '--', filePath]).catch(() => '')
 
   if (head.trim()) {
     return head
@@ -555,21 +588,26 @@ async function fileDiffVsHead(repoPath, filePath, gitBin): Promise<string> {
 
   // No tracked changes vs HEAD. Only synthesize an all-add diff for a file git
   // doesn't know yet; a clean tracked file must return empty.
-  const status = await git.raw([LITERAL_PATHSPECS, 'status', '--porcelain', '--', filePath]).catch(() => '')
+  const status = await git.raw(['status', '--porcelain', '--', filePath]).catch(() => '')
 
   if (!status.trim().startsWith('??')) {
     return ''
   }
 
-  // Same directory caveat as reviewDiff: an untracked row can be a collapsed
-  // directory, which --no-index cannot diff against /dev/null.
-  return untrackedDiff(cwd, gitBin, filePath)
+  return execGit(gitBin || 'git', readGitArgs(['diff', ...NO_DRIVER_DIFF_FLAGS, '--no-index', '--', '/dev/null', filePath]), {
+    cwd,
+    env,
+    timeoutMs: 30_000
+  }).then(
+    result => result.stdout,
+    () => ''
+  )
 }
 
 async function reviewStage(repoPath, filePath, gitBin) {
   const cwd = resolveRequestedPathForIpc(repoPath, { purpose: 'Review stage' })
 
-  await gitFor(cwd, gitBin).raw([LITERAL_PATHSPECS, 'add', ...(filePath ? ['--', filePath] : ['-A'])])
+  await gitFor(cwd, requireGit(gitBin)).raw(filePath ? ['add', '--', filePath] : ['add', '-A'])
 
   return { ok: true }
 }
@@ -577,7 +615,7 @@ async function reviewStage(repoPath, filePath, gitBin) {
 async function reviewUnstage(repoPath, filePath, gitBin) {
   const cwd = resolveRequestedPathForIpc(repoPath, { purpose: 'Review unstage' })
 
-  await gitFor(cwd, gitBin).raw([LITERAL_PATHSPECS, 'reset', '-q', 'HEAD', ...(filePath ? ['--', filePath] : [])])
+  await gitFor(cwd, requireGit(gitBin)).raw(filePath ? ['reset', '-q', 'HEAD', '--', filePath] : ['reset', '-q', 'HEAD'])
 
   return { ok: true }
 }
@@ -586,14 +624,14 @@ async function reviewUnstage(repoPath, filePath, gitBin) {
 // confirms first. Restores tracked files and removes untracked ones.
 async function reviewRevert(repoPath, filePath, gitBin) {
   const cwd = resolveRequestedPathForIpc(repoPath, { purpose: 'Review revert' })
-  const git = gitFor(cwd, gitBin)
+  const git = gitFor(cwd, requireGit(gitBin))
 
   if (filePath) {
-    await git.raw([LITERAL_PATHSPECS, 'checkout', 'HEAD', '--', filePath]).catch(() => undefined)
-    await git.raw([LITERAL_PATHSPECS, 'clean', '-fd', '--', filePath]).catch(() => undefined)
+    await git.raw(['checkout', 'HEAD', '--', filePath]).catch(() => undefined)
+    await git.raw(['clean', '-fd', '--', filePath]).catch(() => undefined)
   } else {
-    await git.raw([LITERAL_PATHSPECS, 'checkout', 'HEAD', '--', '.']).catch(() => undefined)
-    await git.raw([LITERAL_PATHSPECS, 'clean', '-fd']).catch(() => undefined)
+    await git.raw(['checkout', 'HEAD', '--', '.']).catch(() => undefined)
+    await git.raw(['clean', '-fd']).catch(() => undefined)
   }
 
   return { ok: true }
@@ -601,6 +639,10 @@ async function reviewRevert(repoPath, filePath, gitBin) {
 
 // Resolve a ref to a commit sha (captures the turn baseline for "Last turn").
 async function reviewRevParse(repoPath, ref, gitBin) {
+  if (gitBin === null) {
+    return null
+  }
+
   let cwd
 
   try {
@@ -621,7 +663,7 @@ async function reviewRevParse(repoPath, ref, gitBin) {
 // setting upstream on the first push.
 async function reviewCommit(repoPath, message, push, gitBin) {
   const cwd = resolveRequestedPathForIpc(repoPath, { purpose: 'Review commit' })
-  const git = gitFor(cwd, gitBin)
+  const git = gitFor(cwd, requireGit(gitBin))
   const status = await git.status()
 
   if (status.staged.length === 0) {
@@ -649,6 +691,10 @@ async function reviewCommit(repoPath, message, push, gitBin) {
 // the names of untracked files (which carry no diff), and recent commit
 // subjects for style. Diff is capped so the payload stays bounded. Reads only.
 async function reviewCommitContext(repoPath, gitBin) {
+  if (gitBin === null) {
+    return { diff: '', recent: '' }
+  }
+
   let cwd
 
   try {
@@ -657,8 +703,14 @@ async function reviewCommitContext(repoPath, gitBin) {
     return { diff: '', recent: '' }
   }
 
-  const git = gitFor(cwd, gitBin)
-  const safe = args => git.diff(args).catch(() => '')
+  const read = await readGitFor(cwd, gitBin)
+
+  if (!read) {
+    return { diff: '', recent: '' }
+  }
+
+  const { git } = read
+  const safe = args => git.diff([...NO_DRIVER_DIFF_FLAGS, ...args]).catch(() => '')
 
   let status
 
@@ -689,14 +741,15 @@ async function reviewCommitContext(repoPath, gitBin) {
     diff = diff ? `${diff}${note}` : note
   }
 
-  const recent = await git.raw(['log', '-n', '10', '--pretty=format:%s']).catch(() => '')
+  // log.showSignature would verify each signed commit with the repository's gpg.program.
+  const recent = await git.raw(['log', '--no-show-signature', '-n', '10', '--pretty=format:%s']).catch(() => '')
 
   return { diff: diff || '', recent: String(recent || '').trim() }
 }
 
 async function reviewPush(repoPath, gitBin) {
   const cwd = resolveRequestedPathForIpc(repoPath, { purpose: 'Review push' })
-  const git = gitFor(cwd, gitBin)
+  const git = gitFor(cwd, requireGit(gitBin))
   const status = await git.status()
 
   if (status.tracking) {
@@ -711,7 +764,11 @@ async function reviewPush(repoPath, gitBin) {
 // gh availability + auth + whether this branch already has a PR. Reads only;
 // drives the PR button's enabled/label state. `ghReady` is false when gh is
 // missing OR not authenticated — either way the PR action can't run.
-async function reviewShipInfo(repoPath, ghBin) {
+async function reviewShipInfo(repoPath, ghBin, gitBin?: string | null) {
+  if (gitBin === null) {
+    return { ghReady: false, pr: null }
+  }
+
   let cwd
 
   try {
@@ -780,7 +837,11 @@ const prPayload = pr => ({
 // branches we actually have sessions on rather than listing the repo's newest
 // PRs and hoping ours are in the page — on a busy repo they are not. One
 // GraphQL request per 50 branches; reads only.
-async function reviewPrList(repoPath, ghBin, branches, numbers) {
+async function reviewPrList(repoPath, ghBin, branches, numbers, gitBin?: string | null) {
+  if (gitBin === null) {
+    return { ghReady: false, prs: [] }
+  }
+
   let cwd
 
   try {
@@ -804,8 +865,8 @@ async function reviewPrList(repoPath, ghBin, branches, numbers) {
     return { ghReady: false, prs: [] }
   }
 
-  const prs = []
-  const chunks = []
+  const prs: Array<ReturnType<typeof prPayload>> = []
+  const chunks: Array<[unknown[], unknown[]]> = []
 
   for (let start = 0; start < wanted.length; start += PR_QUERY_BRANCH_CHUNK) {
     chunks.push([wanted.slice(start, start + PR_QUERY_BRANCH_CHUNK), []])
@@ -851,8 +912,9 @@ async function reviewPrList(repoPath, ghBin, branches, numbers) {
 // letting gh fill title/body from the commits. Returns the new PR url.
 async function reviewCreatePr(repoPath, gitBin, ghBin) {
   const cwd = resolveRequestedPathForIpc(repoPath, { purpose: 'Review create PR' })
+  const usableGit = requireGit(gitBin)
 
-  await reviewPush(repoPath, gitBin).catch(() => undefined)
+  await reviewPush(repoPath, usableGit).catch(() => undefined)
 
   const created = await runGh(['pr', 'create', '--fill'], cwd, ghBin)
 
@@ -873,6 +935,10 @@ async function reviewCreatePr(repoPath, gitBin, ghBin) {
 // Compact working-tree status for the composer coding rail: branch, ahead/behind,
 // per-state change counts, +/- vs HEAD, and a capped changed-file list.
 async function repoStatus(repoPath, gitBin) {
+  if (gitBin === null) {
+    return null
+  }
+
   let cwd
 
   try {
@@ -897,8 +963,12 @@ async function repoStatus(repoPath, gitBin) {
   let git
 
   try {
-    git = gitFor(cwd, gitBin)
+    git = (await readGitFor(cwd, gitBin))?.git
   } catch {
+    return null
+  }
+
+  if (!git) {
     return null
   }
 

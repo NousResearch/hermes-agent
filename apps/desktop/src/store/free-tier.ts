@@ -1,6 +1,10 @@
-import { atom } from 'nanostores'
+import { atom, computed } from 'nanostores'
 
-import { onboardingSurfaceActive } from '@/store/onboarding-presence'
+import { runFreeTierChallenge } from '@/store/free-tier-challenge'
+import { noticesFromWire, setFreeTierNotices } from '@/store/free-tier-notices'
+import { setModeContext } from '@/store/interface-mode'
+import { $onboardingSurfaceClear, onboardingSurfaceActive } from '@/store/onboarding-presence'
+import { $connection } from '@/store/session'
 import type { FreeTierStatus } from '@/types/hermes'
 
 /** The model the free-tier route runs on. Used to recognise a session that is
@@ -22,8 +26,47 @@ export type FreeTierRequester = <T = unknown>(method: string, params?: Record<st
  */
 export const $freeTierStatus = atom<FreeTierStatus | null>(null)
 
+/**
+ * A signed-out user who should see the standing Sign in: the free tier is on
+ * with an identity (`available`), or a guest identity holds connected apps
+ * without the trial (`has_guest`). A sign-in replaces the identity, so both read
+ * false afterwards. First-run onboarding must not own the moment. The statusbar
+ * chip shows on it, and Simple mode keeps the statusbar up on it.
+ */
+export const $freeTierSignInOpen = computed(
+  [$freeTierStatus, $onboardingSurfaceClear],
+  (status, clear) => Boolean(status?.available || status?.has_guest) && clear
+)
+
+// Fed here, beside the atom, so every importer of this store gets the same link.
+$freeTierSignInOpen.subscribe(open => setModeContext({ freeTierSignInOpen: open }))
+/** Only the newest `refreshFreeTierStatus` may publish status/notices; older overlapping replies are dropped. */
+let freeTierRefreshSequence = 0
+
+$freeTierStatus.listen(status => {
+  if (status === null) {
+    freeTierRefreshSequence += 1
+    setFreeTierNotices([])
+  }
+})
+
+/** Unconditionally drop cached free-tier state and invalidate in-flight reads, even if status was already `null`. */
+export function resetFreeTierStatus() {
+  freeTierRefreshSequence += 1
+  $freeTierStatus.set(null)
+  setFreeTierNotices([])
+}
 function isFreeTierStatus(value: unknown): value is FreeTierStatus {
   return typeof value === 'object' && value !== null && typeof (value as FreeTierStatus).has_guest === 'boolean'
+}
+
+/** The connection this read answers for: the published descriptor's registry id, with a local
+ *  gateway normalized to the stable `local` id its sessions carry. Absent a descriptor the read
+ *  belongs to the active/default connection, which is also how a chat with no owner is matched. */
+function activeFreeTierConnectionId(): null | string {
+  const connection = $connection.get()
+
+  return connection?.connectionId?.trim() || (connection?.mode === 'local' ? 'local' : null)
 }
 
 /**
@@ -31,19 +74,44 @@ function isFreeTierStatus(value: unknown): value is FreeTierStatus {
  * cadence (the ambient status snapshot) or a seam that just changed the answer
  * (boot, a completed sign-in, an acknowledged notice).
  *
+ * `isCurrent` lets a caller whose read belongs to one backend/profile drop a
+ * reply that lands after that scope moved: the atom is single and shared, so an
+ * in-flight read from the previous profile must not repaint the new one. Omit
+ * it where the read cannot outlive its scope.
+ *
+ * `ownerConnectionId` records which backend supplied the verdict's optional
+ * notices, so a paused Cloud trial never replaces the composer on a chat that
+ * runs on another connection. It defaults to the connection in front NOW —
+ * i.e. the one this read is addressed to.
+ *
  * A failed read leaves the last known answer in place rather than blanking the
  * chrome — an older backend without the method, or a gateway flap, is not
  * evidence that the free tier went away.
  */
-export async function refreshFreeTierStatus(requestGateway: FreeTierRequester): Promise<FreeTierStatus | null> {
+export async function refreshFreeTierStatus(
+  requestGateway: FreeTierRequester,
+  isCurrent?: () => boolean,
+  ownerConnectionId: null | string = activeFreeTierConnectionId()
+): Promise<FreeTierStatus | null> {
+  const sequence = ++freeTierRefreshSequence
+
   try {
     const status = await requestGateway<FreeTierStatus>('free_tier.status')
 
-    if (!isFreeTierStatus(status)) {
+    if (!isFreeTierStatus(status) || sequence !== freeTierRefreshSequence || (isCurrent && !isCurrent())) {
       return $freeTierStatus.get()
     }
 
     $freeTierStatus.set(status)
+    // A newer backend may attach optional announcements to the same read. An
+    // older one sends none, which clears the cache rather than leaving stale
+    // copy behind. `setFreeTierNotices` validates every entry and every link;
+    // gated notices are evaluated lazily by the surface that displays them so
+    // startup reads never start a conversion window before exposure.
+    setFreeTierNotices(noticesFromWire(status.notices), ownerConnectionId)
+    // A client that connected after the `free_tier.challenge` event still has
+    // a window to open; the run is de-duplicated per URL.
+    void runFreeTierChallenge(status.challenge, requestGateway)
 
     return status
   } catch {

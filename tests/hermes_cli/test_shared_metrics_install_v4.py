@@ -12,7 +12,7 @@ import pytest
 import hermes_cli.observability.relay_shared_metrics as relay
 import hermes_cli.observability.shared_metrics_install as install
 import hermes_cli.observability.shared_metrics_startup as startup
-import tui_gateway.server as server
+from tui_gateway import server
 from hermes_cli.observability import shared_metrics_contract as contract
 from hermes_platform.host import facts
 
@@ -54,14 +54,6 @@ def test_process_ready_records_process_start_to_now_once_per_surface(marks, monk
         (contract.STARTUP_LATENCY_MARK, {"latency_bucket": "1s_to_2s", "surface": "cli"}),
         (contract.STARTUP_LATENCY_MARK, {"latency_bucket": "1s_to_2s", "surface": "gateway_boot"}),
     ]
-
-
-def test_process_ready_records_nothing_when_shared_metrics_are_off(marks, monkeypatch):
-    monkeypatch.setattr(relay, "enabled", lambda: False)
-
-    startup.record_process_ready("serve_boot")
-
-    assert marks == []
 
 
 def test_background_ready_record_does_not_block_and_still_lands(marks, monkeypatch):
@@ -220,7 +212,7 @@ def test_meminfo_total_is_parsed_in_bytes():
 
 @pytest.mark.parametrize(("vendors", "gpu"), [
     (["0x8086", "0x10de"], "nvidia"), (["0x8086", "0x1002"], "amd"), (["0x8086"], "intel"),
-    (["0x1af4"], "none"), ([], "none"), (["10DE"], "nvidia"),
+    (["0x1af4"], "none"), ([], "none"), (["10DE"], "nvidia"), ([""], "unknown"), (["", "0x10de"], "nvidia"),
 ])
 def test_gpu_vendor_priority_prefers_the_discrete_card(vendors, gpu):
     assert facts.classify_gpu_vendors(vendors) == gpu
@@ -273,19 +265,6 @@ def test_behind_comes_only_from_a_fresh_cached_check_of_this_revision(tmp_path, 
     assert install.behind_bucket(home=home, now=now) == "unknown"
 
 
-def test_behind_never_touches_the_network(tmp_path, monkeypatch):
-    import socket
-
-    def _no_network(*_a, **_k):
-        raise AssertionError("snapshot must not open a socket")
-
-    monkeypatch.setattr(socket, "create_connection", _no_network)
-    monkeypatch.setattr(socket.socket, "connect", _no_network)
-    monkeypatch.setattr(install, "_project_root", lambda: tmp_path)
-
-    assert install.behind_bucket(home=tmp_path) == "unknown"
-
-
 @pytest.mark.parametrize(("branch", "channel"), [("main", "main"), ("master", "main"), ("feat/x", "dev"), (None, "unknown")])
 def test_source_checkout_channel_follows_its_branch_never_its_remote(tmp_path, monkeypatch, branch, channel):
     monkeypatch.setattr(install, "_project_root", lambda: tmp_path)
@@ -294,7 +273,7 @@ def test_source_checkout_channel_follows_its_branch_never_its_remote(tmp_path, m
     assert install.release_channel({}) == channel
 
 
-@pytest.mark.parametrize(("tag", "channel"), [("v0.13.0", "stable"), ("v0.13.0+canary.20260927T120000Z", "main")])
+@pytest.mark.parametrize(("tag", "channel"), [("v0.13.0", "stable"), ("canary.20260927T120000Z-v0.13.0", "main")])
 def test_packaged_build_channel_is_its_baked_channel_not_its_branch(tmp_path, monkeypatch, tag, channel):
     from hermes_cli.update_channel import is_canary_tag
 

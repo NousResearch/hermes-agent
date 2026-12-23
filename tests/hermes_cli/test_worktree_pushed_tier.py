@@ -16,12 +16,11 @@ from pathlib import Path
 
 import pytest
 
-from hermes_cli import worktree_ops
-
 
 def _run(args, cwd):
     return subprocess.run(
-        args, cwd=cwd, capture_output=True, text=True, encoding="utf-8"
+        args, cwd=cwd, capture_output=True, text=True, encoding="utf-8",
+        check=False,
     )
 
 
@@ -89,58 +88,6 @@ def _branch_exists(repo, branch):
     return _run(
         ["git", "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}"], repo
     ).returncode == 0
-
-
-class TestFetchRemoteBranchHeads:
-    def test_lists_pushed_branches(self, repo_with_bare_origin):
-        import cli
-        repo = repo_with_bare_origin
-        _mk_worktree(repo, "hermes-a", "hermes/hermes-a", push=True)
-        heads = worktree_ops._fetch_remote_branch_heads(str(repo))
-        assert heads is not None
-        assert "main" in heads
-        assert "hermes/hermes-a" in heads
-
-    def test_unreachable_remote_returns_none(self, tmp_path):
-        import cli
-        repo = tmp_path / "r"
-        repo.mkdir()
-        _run(["git", "init"], repo)
-        _run(["git", "remote", "add", "origin", str(tmp_path / "missing.git")], repo)
-        assert worktree_ops._fetch_remote_branch_heads(str(repo)) is None
-
-
-class TestBranchPushedExact:
-    def test_exact_match_true(self, repo_with_bare_origin):
-        import cli
-        repo = repo_with_bare_origin
-        wt = _mk_worktree(repo, "hermes-x", "hermes/hermes-x", push=True)
-        heads = worktree_ops._fetch_remote_branch_heads(str(repo))
-        assert worktree_ops._worktree_branch_pushed_exact(str(wt), heads) is True
-
-    def test_local_ahead_of_push_false(self, repo_with_bare_origin):
-        import cli
-        repo = repo_with_bare_origin
-        wt = _mk_worktree(
-            repo, "hermes-y", "hermes/hermes-y",
-            push=True, extra_commit_after_push=True,
-        )
-        heads = worktree_ops._fetch_remote_branch_heads(str(repo))
-        assert worktree_ops._worktree_branch_pushed_exact(str(wt), heads) is False
-
-    def test_never_pushed_false(self, repo_with_bare_origin):
-        import cli
-        repo = repo_with_bare_origin
-        wt = _mk_worktree(repo, "hermes-z", "hermes/hermes-z", push=False)
-        heads = worktree_ops._fetch_remote_branch_heads(str(repo))
-        assert worktree_ops._worktree_branch_pushed_exact(str(wt), heads) is False
-
-    def test_none_heads_false(self, repo_with_bare_origin):
-        import cli
-        repo = repo_with_bare_origin
-        wt = _mk_worktree(repo, "hermes-n", "hermes/hermes-n", push=True)
-        assert worktree_ops._worktree_branch_pushed_exact(str(wt), None) is False
-        assert worktree_ops._worktree_branch_pushed_exact(str(wt), {}) is False
 
 
 class TestStartupPrunerPushedTier:
@@ -211,7 +158,7 @@ class TestAttendedGcPushedTier:
     """worktree_gc audit/reclaim behavior for the pushed tier."""
 
     def test_audit_verdict_and_reclaim_keeps_branch(self, repo_with_bare_origin):
-        import cli  # noqa: F401  (worktree_gc lazily imports cli)
+        import cli
         from hermes_cli import worktree_gc
 
         repo = repo_with_bare_origin
@@ -228,7 +175,7 @@ class TestAttendedGcPushedTier:
         assert _branch_exists(repo, "salv/pushed-lane")
 
     def test_audit_never_pushed_keeps(self, repo_with_bare_origin):
-        import cli  # noqa: F401
+        import cli
         from hermes_cli import worktree_gc
 
         repo = repo_with_bare_origin

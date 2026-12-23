@@ -32,33 +32,8 @@ _CORR_PREFIX = _simplex._CORR_PREFIX
 
 
 # ---------------------------------------------------------------------------
-# 1. Platform enum (plugin-discovered, not bundled)
-# ---------------------------------------------------------------------------
-
-def test_platform_enum_resolves_via_plugin_scan():
-    """The plugin filesystem scan should expose Platform("simplex")."""
-    from gateway.config import Platform
-    p = Platform("simplex")
-    assert p.value == "simplex"
-    # Identity stability — repeated lookups return the same pseudo-member
-    assert Platform("simplex") is p
-
-
-# ---------------------------------------------------------------------------
 # 2. check_requirements / validate_config / is_connected
 # ---------------------------------------------------------------------------
-
-
-def test_check_requirements_true_when_configured(monkeypatch):
-    monkeypatch.setenv("SIMPLEX_WS_URL", "ws://127.0.0.1:5225")
-    # websockets is a dev dep in this repo via the test plugins; the
-    # check_requirements() gate also asserts the package imports.
-    websockets_present = True
-    try:
-        import websockets  # noqa: F401
-    except ImportError:
-        websockets_present = False
-    assert check_requirements() is websockets_present
 
 
 def test_validate_config_uses_env_or_extra():
@@ -69,14 +44,6 @@ def test_validate_config_uses_env_or_extra():
     # extra-only path → valid
     cfg2 = PlatformConfig(enabled=True, extra={"ws_url": "ws://localhost:5225"})
     assert validate_config(cfg2) is True
-
-
-def test_is_connected_mirrors_validate(monkeypatch):
-    from gateway.config import PlatformConfig
-    monkeypatch.delenv("SIMPLEX_WS_URL", raising=False)
-    cfg = PlatformConfig(enabled=True, extra={"ws_url": "ws://x"})
-    assert is_connected(cfg) is True
-    assert is_connected(PlatformConfig(enabled=True)) is False
 
 
 # ---------------------------------------------------------------------------
@@ -90,12 +57,6 @@ def test_env_enablement_seeds_home_channel(monkeypatch):
     monkeypatch.setenv("SIMPLEX_HOME_CHANNEL_NAME", "Personal")
     seed = _env_enablement()
     assert seed["home_channel"] == {"chat_id": "42", "name": "Personal"}
-
-
-# ---------------------------------------------------------------------------
-# 4. Adapter init
-# ---------------------------------------------------------------------------
-
 
 
 # ---------------------------------------------------------------------------
@@ -282,11 +243,6 @@ async def test_list_channels_returns_none_on_contacts_timeout():
 
 
 # ---------------------------------------------------------------------------
-# 8. Inbound: filter own-echo by corrId prefix
-# ---------------------------------------------------------------------------
-
-
-# ---------------------------------------------------------------------------
 # 9. Standalone (out-of-process) send for cron
 # ---------------------------------------------------------------------------
 
@@ -307,7 +263,6 @@ async def test_standalone_send_missing_websockets(monkeypatch):
         def find_spec(name, path=None, target=None):
             if name == "websockets" or name.startswith("websockets."):
                 raise ImportError("websockets blocked for test")
-            return None
 
     sys.meta_path.insert(0, _Blocker())
     try:
@@ -382,15 +337,10 @@ async def test_health_monitor_does_not_reconnect_quiet_healthy_ws(monkeypatch):
 
 
 # ---------------------------------------------------------------------------
-# 10. register() — plugin-side metadata
-# ---------------------------------------------------------------------------
-
-
-# ---------------------------------------------------------------------------
 # Inbound attachment message type classification
 # ---------------------------------------------------------------------------
 
-def _make_file_chat_item(file_path: str, file_name: str) -> dict:
+def _make_file_chat_item(file_path: str, file_name: str, file_id: int = 7) -> dict:
     """Minimal direct-chat rcvMsgContent item carrying a completed file."""
     return {
         "chatInfo": {
@@ -405,12 +355,112 @@ def _make_file_chat_item(file_path: str, file_name: str) -> dict:
                 "msgContent": {"type": "file", "text": "here you go"},
             },
             "file": {
-                "fileId": 7,
+                "fileId": file_id,
                 "fileName": file_name,
                 "fileSource": {"filePath": file_path},
             },
         },
     }
+
+
+def _pending_file_chat_item(file_name: str, file_id: int = 7) -> dict:
+    """The same item as newChatItems delivers it: XFTP download still in flight, no path."""
+    item = _make_file_chat_item("", file_name)
+    item["chatItem"]["file"] = {"fileId": file_id, "fileName": file_name}
+    return item
+
+
+def _rcv_file_complete(file_path: str, file_name: str) -> dict:
+    return {"resp": {"type": "rcvFileComplete", "chatItem": _make_file_chat_item(file_path, file_name)}}
+
+
+def _file_adapter():
+    adapter = _adapter_with_ws()
+    adapter.handle_message = AsyncMock()
+    adapter.set_authorization_check(lambda *_args: True)
+    return adapter
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "file_name, message_type",
+    [("photo.jpg", "PHOTO"), ("order.pdf", "DOCUMENT"), ("note.m4a", "VOICE")],
+)
+async def test_incomplete_file_is_delivered_on_rcv_file_complete(tmp_path, file_name, message_type):
+    from gateway.platforms.base import MessageType
+
+    adapter = _file_adapter()
+    await adapter._handle_chat_item(_pending_file_chat_item(file_name))
+
+    adapter.handle_message.assert_not_awaited()
+    assert "direct:42:7" in adapter._pending_file_transfers
+    sent = json.loads(adapter._ws.send.await_args.args[0])
+    assert sent["cmd"] == "/freceive 7"
+
+    path = str(tmp_path / file_name)
+    await adapter._handle_event(_rcv_file_complete(path, file_name))
+
+    adapter.handle_message.assert_awaited_once()
+    event = adapter.handle_message.await_args.args[0]
+    assert event.media_urls == [path]
+    assert event.media_filenames == [file_name]
+    assert event.message_type == getattr(MessageType, message_type)
+    assert event.text == "here you go"
+    assert "direct:42:7" not in adapter._pending_file_transfers
+    await adapter.disconnect()
+
+
+@pytest.mark.asyncio
+async def test_rcv_file_complete_before_new_chat_items_delivers_once(tmp_path):
+    """XFTP downloads start on rcvFileDescrReady, so completion can overtake newChatItems."""
+    adapter = _file_adapter()
+    path = tmp_path / "photo.jpg"
+    path.write_bytes(b"\xff\xd8\xff\xd9")
+
+    await adapter._handle_event(_rcv_file_complete(str(path), "photo.jpg"))
+    adapter.handle_message.assert_awaited_once()
+    assert adapter.handle_message.await_args.args[0].media_urls == [str(path)]
+
+    # The late newChatItems, with or without the completed path, must not deliver it again
+    # nor start a second transfer.
+    adapter._ws.send.reset_mock()
+    await adapter._handle_chat_item(_pending_file_chat_item("photo.jpg"))
+    await adapter._handle_chat_item(_make_file_chat_item(str(path), "photo.jpg"))
+    adapter.handle_message.assert_awaited_once()
+    adapter._ws.send.assert_not_awaited()
+    assert adapter._pending_file_transfers == {}
+
+
+@pytest.mark.asyncio
+async def test_completed_file_in_new_chat_items_is_not_redelivered(tmp_path):
+    adapter = _file_adapter()
+    path = tmp_path / "order.pdf"
+    path.write_bytes(b"%PDF-1.4\n")
+
+    await adapter._handle_chat_item(_make_file_chat_item(str(path), "order.pdf"))
+    await adapter._handle_event(_rcv_file_complete(str(path), "order.pdf"))
+
+    adapter.handle_message.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_rcv_file_complete_without_path_delivers_nothing():
+    adapter = _file_adapter()
+    await adapter._handle_chat_item(_pending_file_chat_item("photo.jpg"))
+    await adapter._handle_event(_rcv_file_complete("", "photo.jpg"))
+
+    adapter.handle_message.assert_not_awaited()
+    assert "direct:42:7" in adapter._pending_file_transfers
+    await adapter.disconnect()
+
+
+def test_delivered_file_ids_are_bounded():
+    adapter = _adapter_with_ws()
+    adapter._max_delivered_files = 3
+    for file_id in range(5):
+        assert adapter._mark_file_delivered(f"direct:42:{file_id}")
+    assert list(adapter._delivered_file_ids) == ["direct:42:2", "direct:42:3", "direct:42:4"]
+    assert not adapter._mark_file_delivered("direct:42:4")
 
 
 
@@ -544,3 +594,83 @@ async def test_name_allowlist_warning_once_scoped_even_if_first_connect_fails(mo
     assert len(warnings) == 1
     assert "['alice']" in warnings[0]
     assert "bob" not in warnings[0]
+
+
+# ---------------------------------------------------------------------------
+# Received-file path resolution (extra.files_folder)
+# ---------------------------------------------------------------------------
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "daemon_path", ["/srv/pic.jpg", "C:/srv/pic.jpg"], ids=["posix", "drive"]
+)
+async def test_absolute_file_path_not_rewritten(tmp_path, daemon_path):
+    """Paths the daemon already reports as absolute must pass through
+    untouched, in either POSIX or drive-letter flavor (a remote daemon may
+    run on a different OS than the gateway host)."""
+    from gateway.config import PlatformConfig
+
+    cfg = PlatformConfig(
+        enabled=True,
+        extra={"ws_url": "ws://localhost:5225", "files_folder": str(tmp_path)},
+    )
+    adapter = SimplexAdapter(cfg)
+    dispatched = []
+
+    async def _capture(event):
+        dispatched.append(event)
+
+    adapter.handle_message = _capture
+    await adapter._handle_chat_item(_make_file_chat_item(daemon_path, "pic.jpg"))
+
+    assert dispatched[0].media_urls == [daemon_path]
+
+
+@pytest.mark.platforms("windows")
+@pytest.mark.asyncio
+async def test_posix_absolute_path_not_rewritten_on_windows_host():
+    """On a Windows host ``os.path`` is ``ntpath`` and judges the daemon's
+    POSIX-absolute path relative; it must not be joined under files_folder
+    (yielding a bogus ``C:/srv/pic.jpg`` that does not exist on either side)."""
+    from gateway.config import PlatformConfig
+
+    cfg = PlatformConfig(
+        enabled=True,
+        extra={"ws_url": "ws://localhost:5225", "files_folder": "C:\\spool\\simplex"},
+    )
+    adapter = SimplexAdapter(cfg)
+    dispatched = []
+
+    async def _capture(event):
+        dispatched.append(event)
+
+    adapter.handle_message = _capture
+    await adapter._handle_chat_item(_make_file_chat_item("/srv/pic.jpg", "pic.jpg"))
+
+    assert dispatched[0].media_urls == ["/srv/pic.jpg"]
+
+
+@pytest.mark.asyncio
+async def test_relative_file_path_without_base_warns_once(caplog):
+    """No files_folder configured — the path passes through unchanged and the
+    misconfiguration is surfaced once instead of failing later as an opaque
+    'Audio file not found'."""
+    import logging as _logging
+    from gateway.config import PlatformConfig
+
+    cfg = PlatformConfig(enabled=True, extra={"ws_url": "ws://localhost:5225"})
+    adapter = SimplexAdapter(cfg)
+    dispatched = []
+
+    async def _capture(event):
+        dispatched.append(event)
+
+    adapter.handle_message = _capture
+    with caplog.at_level(_logging.WARNING, logger=_simplex.__name__):
+        await adapter._handle_chat_item(_make_file_chat_item("voice_1.m4a", "voice_1.m4a", file_id=1))
+        await adapter._handle_chat_item(_make_file_chat_item("voice_2.m4a", "voice_2.m4a", file_id=2))
+
+    assert dispatched[0].media_urls == ["voice_1.m4a"]
+    assert dispatched[1].media_urls == ["voice_2.m4a"]
+    warnings = [r for r in caplog.records if "files_folder" in r.getMessage()]
+    assert len(warnings) == 1

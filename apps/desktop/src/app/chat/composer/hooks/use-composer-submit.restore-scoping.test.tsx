@@ -16,7 +16,9 @@ import {
   stashSessionDraft,
   takeSessionDraft
 } from '@/store/composer'
+import { getQueuedPrompts } from '@/store/composer-queue'
 import { requestGatewayForAgent, requestGatewayForProfile } from '@/store/gateway'
+import { reconcilePendingSubmissions } from '@/store/pending-submissions'
 import { $newChatRoute } from '@/store/profile'
 import {
   $activeSessionId,
@@ -30,7 +32,8 @@ import {
   setSessions,
   setYoloActive
 } from '@/store/session'
-import { _resetSessionOwnerHoldsForTests } from '@/store/session-states'
+import { $sessionStates, _resetSessionOwnerHoldsForTests } from '@/store/session-states'
+import { pageStorage } from '@/test/page-storage'
 
 import { composerPlainText } from '../rich-editor'
 import type { ChatBarProps } from '../types'
@@ -263,17 +266,24 @@ const flushDraft = () => act(() => window.dispatchEvent(new Event('pagehide')))
 
 afterEach(() => {
   cleanup()
+  composer.aui.composer().setText('')
+  busyRef.current = false
+  route = 'stored-B'
   mainComposerScope.clear()
   clearSessionDraft('stored-A')
   clearSessionDraft('stored-B')
   clearSessionDraft(null)
   _resetSessionOwnerHintsForTests({ storage: true })
   _resetSessionOwnerHoldsForTests()
+  $sessionStates.set({})
   setYoloActive(false)
   announceNewSessionDraftKey(null)
   $newChatRoute.set(null)
   window.localStorage.clear()
-  vi.resetAllMocks()
+  window.sessionStorage.clear()
+  vi.clearAllMocks()
+  vi.mocked(requestGatewayForAgent).mockReset()
+  vi.mocked(requestGatewayForProfile).mockReset()
   setActiveSessionId(null)
   setSelectedStoredSessionId(null)
   setSessions([])
@@ -352,6 +362,7 @@ it('restores text and attachments by the loaded draft owner, not an uncommitted 
   const rendered = seed({ onSubmit })
   act(() => handles.submit.submitDraft())
   expect(onSubmit).toHaveBeenCalledWith(expect.stringContaining('draft B'), {
+    submission_id: expect.any(String),
     attachments: [attachmentB],
     composerScope: 'stored-B'
   })
@@ -389,6 +400,7 @@ it('restores text and attachments by the loaded draft owner, not an uncommitted 
   onSubmit.mockResolvedValueOnce(false)
   await act(async () => handles.submit.submitDraft())
   expect(onSubmit).toHaveBeenLastCalledWith(expect.stringContaining('draft B'), {
+    submission_id: expect.any(String),
     attachments: [attachmentB],
     composerScope: 'stored-B'
   })
@@ -534,4 +546,124 @@ it('sends the first prompt of a chat keyed by its per-lifecycle fresh-draft scop
     { method: 'prompt.submit', text: 'hello from a fresh chat' }
   ])
   expect(route).toBe('stored-B')
+})
+
+// N7: the owner deduplicates by submission identity (`admit_session_input` replays the
+// terminal row). Only an explicit retry of the restored draft may reuse an uncertain send's
+// identity; a new message with the same text is a new turn, and a reload keeps the retry.
+it('a new identical message never adopts an unconfirmed send; the restored draft retries it exactly', async () => {
+  const admitted = new Set<string>()
+  let loseAck = true
+  vi.mocked(requestGatewayForProfile).mockImplementation(async (_profile, method, params) => {
+    if (method !== 'prompt.submit') { throw new Error(`unexpected ${method}`) }
+    const id = String((params as Record<string, unknown>).submission_id)
+    const replay = admitted.has(id)
+    admitted.add(id)
+
+    if (loseAck) {
+      loseAck = false
+      throw new Error('connection closed')
+    }
+
+    return { admission_id: id, status: replay ? 'terminal' : 'started' }
+  })
+  const ids = () => vi.mocked(requestGatewayForProfile).mock.calls.map(([, , params]) => String((params as Record<string, unknown>).submission_id))
+  stashSessionDraft('stored-B', 'continue', [])
+  seed()
+
+  // The ACK is lost (the turn may have run): the draft comes back for the user to decide.
+  act(() => handles.submit.submitDraft())
+  await waitFor(() => expect(editorText()).toBe('continue'))
+  expect(ids()).toHaveLength(1)
+
+  // Typing the same words anew is a new message: a fresh identity, so a turn really runs.
+  act(() => {
+    composer.aui.composer().setText('')
+    composer.aui.composer().setText('continue')
+  })
+  await act(async () => handles.submit.submitDraft())
+  await waitFor(() => expect(ids()).toHaveLength(2))
+  expect(ids()[1]).not.toBe(ids()[0])
+
+  // A restored draft, unchanged across a renderer reload, is the explicit retry: the same
+  // identity, so the owner replays instead of running it twice. (Session A: B is now busy.)
+  cleanup()
+  loseAck = true
+  stashSessionDraft('stored-A', 'retry me', [])
+  seed({}, null)
+  act(() => navigate('A'))
+  act(() => handles.submit.submitDraft())
+  await waitFor(() => expect(ids()).toHaveLength(3))
+  await waitFor(() => expect(editorText()).toBe('retry me'))
+  flushDraft()
+  cleanup()
+  seed({}, null)
+  act(() => navigate('A'))
+  await waitFor(() => expect(editorText()).toBe('retry me'))
+  await act(async () => handles.submit.submitDraft())
+  await waitFor(() => expect(ids()).toHaveLength(4))
+  expect(ids()[3]).toBe(ids()[2])
+})
+
+it('keeps one execution per unchanged draft and never revives a verified hold under storage faults', async () => {
+  let state = 1035
+  const random = () => (state = (Math.imul(state, 1664525) + 1013904223) >>> 0) / 2 ** 32
+  const executions = new Set<string>()
+  let loseAck = true
+  vi.mocked(requestGatewayForProfile).mockImplementation(async (_profile, method, params) => {
+    if (method !== 'prompt.submit') { throw new Error(`unexpected ${method}`) }
+    const id = String((params as Record<string, unknown>).submission_id)
+    executions.add(id)
+    if (loseAck) { throw new Error('connection closed') }
+    return { admission_id: id, status: 'terminal' }
+  })
+  stashSessionDraft('stored-B', 'continue', [])
+  seed()
+  const storage = window.localStorage
+  const read = storage.getItem.bind(storage)
+  const write = storage.setItem.bind(storage)
+  const enumerate = storage.key.bind(storage)
+  const keyAt = vi.spyOn(pageStorage(), 'key').mockImplementation(index => {
+    if (random() < 0.2) { throw new DOMException('blocked', 'SecurityError') }
+    return enumerate(index)
+  })
+  const denied = new DOMException('blocked', 'SecurityError')
+  const full = new DOMException('full', 'QuotaExceededError')
+  const get = vi.spyOn(pageStorage(), 'getItem').mockImplementation(key => {
+    if (/Submissions|draft-retry|composer-outbox/.test(key) && random() < 0.5) { throw denied }
+    return read(key)
+  })
+  const set = vi.spyOn(pageStorage(), 'setItem').mockImplementation((key, value) => {
+    if (key.includes('draft-retry') || random() < 0.5) { throw full }
+    write(key, value)
+  })
+  try {
+    for (let turn = 0; turn < 8; turn++) {
+      loseAck = turn !== 7
+      await act(async () => handles.submit.submitDraft())
+      await waitFor(() => expect(requestGatewayForProfile).toHaveBeenCalledTimes(turn + 1))
+      expect(executions.size).toBe(1)
+      if (!loseAck) { break }
+      await waitFor(() => expect(editorText()).toBe('continue'))
+      for (let hops = 1 + Math.floor(random() * 3); hops > 0; hops--) {
+        await act(async () => { navigate('A') })
+        await act(async () => { navigate('B') })
+      }
+      const chat = `receipt-${turn}`
+      const held = { admission_id: 'u', user: 'message', status: 'unknown',
+        detached_hold: { first_detected_at: 100, check_deadline_at: 130, remaining_s: 0 } }
+      const fence = (sequence: number) => ({ epoch: 'e', sequence })
+      reconcilePendingSubmissions(chat, [held], fence(3))
+      expect(getQueuedPrompts(chat)).toHaveLength(1)
+      reconcilePendingSubmissions(chat, [{ admission_id: 'u', status: 'started' }], fence(4))
+      for (let replay = 1 + Math.floor(random() * 4); replay > 0; replay--) {
+        reconcilePendingSubmissions(chat, [held], fence(3))
+        expect(getQueuedPrompts(chat)).toEqual([])
+      }
+    }
+  } finally {
+    get.mockRestore()
+    set.mockRestore()
+    keyAt.mockRestore()
+  }
 })

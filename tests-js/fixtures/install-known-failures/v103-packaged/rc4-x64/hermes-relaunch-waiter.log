@@ -1,0 +1,4 @@
+2026-12-13T21:42:37.4499575+00:00 [hermes-relaunch-czvjtA] pid=7464 start: parent=3136 identity=NousResearch.HermesBundled timeout=900s staged=NousResearch.HermesBundled_2026.8325.208.0_x64__e60prshbsznhj
+2026-12-13T21:42:37.6544253+00:00 [hermes-relaunch-czvjtA] pid=7464 ready: from=2026.8299.1770.0 family=NousResearch.HermesBundled_e60prshbsznhj app=HermesBundled
+2026-12-13T21:42:39.7133479+00:00 [hermes-relaunch-czvjtA] pid=7464 register attempt=1 options=None fullName=NousResearch.HermesBundled_2026.8325.208.0_x64__e60prshbsznhj hr=0x80073D02 sec=0.28 err=The package could not be installed because resources it modifies are currently in use.
+2026-12-13T21:42:39.7133479+00:00 [hermes-relaunch-czvjtA] pid=7464 error 0x80073D02: Unable to install because the following apps need to be closed NousResearch.HermesBundled_2026.8299.1770.0_x64__e60prshbsznhj.

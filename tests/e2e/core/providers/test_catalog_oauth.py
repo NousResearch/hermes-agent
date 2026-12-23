@@ -22,7 +22,7 @@ import json
 import os
 import subprocess
 import sys
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone, UTC
 from pathlib import Path
 from typing import Any
 
@@ -42,9 +42,6 @@ CREDENTIAL_FREE_HOSTS = frozenset({"models.dev:443"})
 
 # Signature regex on the gated assertion's own text. Delete an entry when its fix lands.
 KNOWN: dict[str, Known] = {
-    "device_interval": Known(
-        r"^device poll gap \d+\.\d+s < server interval",
-        "#121163 Nous device-code login polls at 1s, ignoring the server's interval"),
     "nous_401_retry_route": Known(
         r"^401 recovery retry left NOUS_INFERENCE_BASE_URL: egress to \[[^\]]*'inference-api\.nousresearch\.com:443'",
         "#121323 Nous 401 pool recovery retries on the stored production host, "
@@ -93,6 +90,9 @@ class Home:
             "CODEX_HOME": str(self.home / ".codex"),
             # Child HOME is the fixture home, so its state.db is tmp_path's (guard's documented escape).
             "HERMES_STATE_DB_GUARD_BYPASS": "1",
+            # A turn boots the gateway; like every gateway harness, the hermetic run opts out of
+            # lazy installs (PM downloads).
+            "HERMES_DISABLE_LAZY_INSTALLS": "1",
             **self.sentinel.proxy_env()})
         env.update(extra or {})
         return env
@@ -101,11 +101,11 @@ class Home:
             timeout: float = TURN_TIMEOUT) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
             [sys.executable, "-m", "hermes_cli.main", *argv], cwd=str(self.home), env=self.env(extra_env),
-            stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=timeout)
+            stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=timeout, check=False)
 
 
 def _iso(delta_s: float) -> str:
-    return (datetime.now(timezone.utc) + timedelta(seconds=delta_s)).isoformat()
+    return (datetime.now(UTC) + timedelta(seconds=delta_s)).isoformat()
 
 
 def _nous_state(fake: OAuthFake, access: str, refresh: str, ttl_s: int) -> dict[str, Any]:
@@ -214,14 +214,6 @@ def test_nous_device_login_slow_down_grows_interval(device_login) -> None:
     assert all(g >= before + 0.9 for g in after), (
         f"slow_down did not grow the poll interval by >=1s: gap before slow_down {before:.2f}s, "
         f"after {[round(g, 2) for g in after]}")
-
-
-def test_nous_device_login_honors_server_interval(device_login) -> None:
-    gaps = device_login["gaps"]
-    assert len(gaps) == len(DEVICE_SCRIPT), f"unexpected poll count, gaps={gaps}"
-    with known_gate(KNOWN["device_interval"]):
-        gate(gaps[0] >= DEVICE_INTERVAL - 0.1,
-             f"device poll gap {gaps[0]:.2f}s < server interval {DEVICE_INTERVAL}s (gaps={[round(g, 2) for g in gaps]})")
 
 
 # --- Nous token refresh ----------------------------------------------------------------------

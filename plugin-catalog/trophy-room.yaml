@@ -1,0 +1,36 @@
+name: trophy-room
+repo: https://github.com/abundantbeing/hermes-trophy-room
+sha: 0fe2b89a6d56fa8b6fd795df43f8aef0cc4b8c85
+title: Trophy Room
+description: "Achievements for Hermes Desktop, in both its classic look and the Hermes 1.0 redesign: 132 illustrated trophies across 19 categories earned from real Hermes work (tools, skills, profiles, Team Play multi-profile Bot Mode DMs/fan-outs/relays/Group Chats/kanban handoffs, cron, plugins, messaging, kanban, media), collectible cards across five tiers, unlock pop-ups with a synth sting, optional OS notifications, recent trophies and replayable away collections, with responsive layouts across wide, laptop, split-pane, narrow and touch viewports. Hooks only on the agent side (no tools, middleware or env vars; pre_llm_call is strictly a read-only observer returning None); progress is stored in the plugin's own data directory. No telemetry or third-party services; artwork is bundled and the sound is synthesized locally. Optional opt-in read-only reads: import from the bundled hermes-achievements plugin, and an opt-in (default off) cross-profile Bot Mode history scan opening local profile state.db files in SQLite read-only mode (mode=ro) without storing message content. Derived in part from hermes-achievements by PCinkusz (MIT): the 60 original achievement definitions. Disclosure — an opt-in, default-off Team Play setting scans the local Hermes state.db of the root home and every profile in SQLite read-only mode, storing only achievement counters, profile names and read cursors, never message content."
+maintainer: abundantbeing
+tier: community
+category: desktop
+version: "0.2.1"
+requires_hermes: ">=0.23.0"
+docs_url: https://github.com/abundantbeing/hermes-trophy-room#readme
+image: https://raw.githubusercontent.com/abundantbeing/hermes-trophy-room/0fe2b89a6d56fa8b6fd795df43f8aef0cc4b8c85/docs/catalog-cover.jpg
+screenshots:
+  - https://raw.githubusercontent.com/abundantbeing/hermes-trophy-room/0fe2b89a6d56fa8b6fd795df43f8aef0cc4b8c85/docs/screenshots/redesign-gallery-dark.png
+  - https://raw.githubusercontent.com/abundantbeing/hermes-trophy-room/0fe2b89a6d56fa8b6fd795df43f8aef0cc4b8c85/docs/screenshots/release-team-play.png
+  - https://raw.githubusercontent.com/abundantbeing/hermes-trophy-room/0fe2b89a6d56fa8b6fd795df43f8aef0cc4b8c85/docs/screenshots/release-trophy-detail.png
+  - https://raw.githubusercontent.com/abundantbeing/hermes-trophy-room/0fe2b89a6d56fa8b6fd795df43f8aef0cc4b8c85/docs/screenshots/release-card-full.png
+  - https://raw.githubusercontent.com/abundantbeing/hermes-trophy-room/0fe2b89a6d56fa8b6fd795df43f8aef0cc4b8c85/docs/screenshots/release-recent-trophies.png
+  - https://raw.githubusercontent.com/abundantbeing/hermes-trophy-room/0fe2b89a6d56fa8b6fd795df43f8aef0cc4b8c85/docs/screenshots/redesign-gallery-light.png
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks:
+    - post_tool_call
+    - on_session_start
+    - on_session_end
+    - pre_llm_call
+    - post_llm_call
+    - post_compaction
+    - on_room_member_activity
+    - kanban_task_completed
+    - kanban_task_claimed
+    - kanban_task_blocked
+    - gateway_platform_event
+  provides_middleware: []
+  requires_env: []

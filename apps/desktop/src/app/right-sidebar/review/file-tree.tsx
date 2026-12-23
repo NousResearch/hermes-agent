@@ -60,7 +60,8 @@ import {
 const INDENT = 12
 
 // Per git status letter: a tinted diff codicon so the file's nature reads at a
-// glance (added / modified / deleted / renamed / untracked).
+// glance (added / modified / deleted / renamed / untracked). These are the diff palette, not
+// status roles.
 const STATUS_GLYPH: Record<string, { icon: string; tone: string }> = {
   A: { icon: 'diff-added', tone: 'text-(--ui-green)' },
   C: { icon: 'diff-added', tone: 'text-(--ui-green)' },
@@ -70,10 +71,6 @@ const STATUS_GLYPH: Record<string, { icon: string; tone: string }> = {
   U: { icon: 'warning', tone: 'text-(--ui-red)' },
   '?': { icon: 'diff-added', tone: 'text-muted-foreground/60' }
 }
-
-// Untracked directories come through as a single collapsed `dir/` row; they read
-// as folders, not as the new file the '?' glyph implies.
-const DIR_ROW_GLYPH = { icon: 'folder', tone: 'text-(--ui-text-tertiary)' }
 
 // Review paths are repo-relative; the composer drop expects absolute paths, so
 // join against the pane's repo (its pinned scope, else the active session cwd).
@@ -147,7 +144,7 @@ export function ReviewFileTree() {
   const [animate, setAnimate] = useState(false)
   const armed = useRef(false)
 
-  // eslint-disable-next-line no-restricted-syntax -- legitimate non-atom ref write (see eslint rule comment)
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- legitimate non-atom ref write (see eslint rule comment)
   useEffect(() => {
     if (!open) {
       armed.current = false
@@ -155,7 +152,7 @@ export function ReviewFileTree() {
     }
   }, [open])
 
-  // eslint-disable-next-line no-restricted-syntax -- legitimate non-atom ref write (see eslint rule comment)
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- legitimate non-atom ref write (see eslint rule comment)
   useEffect(() => {
     if (open && !loading && !armed.current) {
       armed.current = true
@@ -319,11 +316,7 @@ function ReviewFileRow({ node, depth }: { node: ReviewTreeNode; depth: number })
   const selectedPath = useStore($reviewSelectedPath)
   const file = node.file!
   const selected = file.path === selectedPath
-  // An untracked directory arrives as one collapsed `dir/` row. It still opens
-  // a diff (of everything git sees underneath), so it stays a leaf row — but it
-  // gets a folder glyph instead of the untracked-file one it used to borrow.
-  const isDirRow = file.path.endsWith('/')
-  const glyph = isDirRow ? DIR_ROW_GLYPH : (STATUS_GLYPH[file.status] ?? STATUS_GLYPH.M)
+  const glyph = STATUS_GLYPH[file.status] ?? STATUS_GLYPH.M
   const dragPath = absolutePath(file.path)
   // Reactive mirror of reviewRepoCwd(): the pinned scope wins, else the
   // active session's cwd (subscribing to both keeps the row live either way).

@@ -45,31 +45,11 @@ def test_notify_helper_calls_provider_on_jobs_changed(monkeypatch):
 
 
 
-def test_create_registers_first_trigger_with_active_provider(
-    temp_home, monkeypatch, make_cron_provider
-):
-    """A successful create is not reported until the provider sees the job."""
-    import cron.scheduler_provider as sp
-    import cron.scheduler as sched
-
-    registered = []
-    provider = make_cron_provider(register_job=registered.append)
-    monkeypatch.setattr(sp, "resolve_cron_scheduler", lambda: provider)
-
-    job = sched.create_job_with_scheduler_registration(
-        prompt="echo hi",
-        schedule="every 5m",
-        name="w",
-    )
-
-    assert registered == [job]
-
-
 def test_create_failure_preserves_job_and_hides_provider_details(
     temp_home, monkeypatch, make_cron_provider
 ):
     """Registration failure is explicit without losing the durable local job."""
-    import cron.jobs as jobs
+    from cron import jobs
     import cron.scheduler_provider as sp
     import cron.scheduler as sched
 

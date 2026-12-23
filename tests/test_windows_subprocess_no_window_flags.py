@@ -63,7 +63,7 @@ def _make_fake_popen(spawns, *, stdout="ok\n", returncode=0):
                 spawns.append((cmd, kwargs))
             self.returncode = returncode
 
-        def communicate(self, timeout=None):
+        def communicate(self, input=None, timeout=None):
             return (stdout, "")
 
         def kill(self):  # pragma: no cover - never reached on the fast path
@@ -169,7 +169,7 @@ def test_bounded_git_probe_spawn_failure_returns_empty(monkeypatch):
 
 @pytest.mark.platforms("windows")
 def test_shell_hooks_hide_hook_command_windows(monkeypatch):
-    """``platforms("windows")``: ``shell_hooks._spawn`` only adds ``creationflags``
+    """``platforms("windows")``: ``shell_hooks.spawn.spawn_hook`` only adds ``creationflags``
     under its module-level ``IS_WINDOWS``, so on Linux the flag patch was
     what created the thing being asserted."""
     from agent import shell_hooks
@@ -186,10 +186,10 @@ def test_shell_hooks_hide_hook_command_windows(monkeypatch):
         captured.append((cmd, kwargs))
         return FakeProc()
 
-    monkeypatch.setattr(shell_hooks, "windows_hide_flags", lambda: _CREATE_NO_WINDOW)
-    monkeypatch.setattr(shell_hooks.subprocess, "Popen", fake_popen)
+    monkeypatch.setattr(shell_hooks.spawn, "windows_hide_flags", lambda: _CREATE_NO_WINDOW)
+    monkeypatch.setattr(shell_hooks.spawn.subprocess, "Popen", fake_popen)
 
-    result = shell_hooks._spawn(
+    result = shell_hooks.spawn.spawn_hook(
         shell_hooks.ShellHookSpec(event="post_tool_call", command="hook-bin --flag"),
         "{}",
     )
@@ -277,6 +277,7 @@ def test_lsp_client_spawn_hides_console_window(monkeypatch):
     captured = []
 
     class _FakeProc:
+        pid = 424242
         stdin = None
         stdout = None
         stderr = None
@@ -286,6 +287,9 @@ def test_lsp_client_spawn_hides_console_window(monkeypatch):
         return _FakeProc()
 
     monkeypatch.setattr(lsp_client, "windows_hide_flags", lambda: _CREATE_NO_WINDOW)
+    # No real child: keep the fake pid away from the owner-death supervisor and the spawn ledger.
+    monkeypatch.setattr(lsp_client, "own_process_groups", lambda pgids: None)
+    monkeypatch.setattr(lsp_client, "register_child", lambda pid, purpose: None)
     monkeypatch.setattr(
         lsp_client.asyncio, "create_subprocess_exec", fake_exec
     )
@@ -315,7 +319,7 @@ def test_lsp_client_spawn_hides_console_window(monkeypatch):
 # ── #67690 env probes, lazy installs, platform.win32_ver() (@m4r13y) ───────
 #
 # Windowless processes (pythonw gateway + kanban workers) flashed consoles
-# from three more spawn families: tools/env_probe._run's interpreter/pip
+# from three more spawn families: agent/environment_probe._run's interpreter/pip
 # probes and CPython
 # 3.11/3.12's platform.win32_ver() which shells out `cmd /c ver` with
 # shell=True and no CREATE_NO_WINDOW. All are hide-only (creationflags);
@@ -324,7 +328,7 @@ def test_lsp_client_spawn_hides_console_window(monkeypatch):
 
 
 def test_env_probe_run_hides_console_window(monkeypatch):
-    from tools import env_probe
+    from agent import environment_probe as env_probe
 
     captured = []
 
@@ -335,7 +339,7 @@ def test_env_probe_run_hides_console_window(monkeypatch):
     monkeypatch.setattr(env_probe, "windows_hide_flags", lambda: _CREATE_NO_WINDOW)
     monkeypatch.setattr(env_probe.subprocess, "run", fake_run)
 
-    rc, out, err = env_probe._run(["python3", "--version"], timeout=1.0)
+    rc, _out, _err = env_probe._run(["python3", "--version"], timeout=1.0)
 
     assert rc == 0
     spawns = _spawns(captured, "python3", "--version")

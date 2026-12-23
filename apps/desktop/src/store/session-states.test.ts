@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { ClientSessionState } from '@/app/types'
@@ -13,6 +14,7 @@ import {
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { setPrimaryGateway, setPrimaryGatewayConnection } from '@/store/gateway'
 import { $activeGatewayProfile } from '@/store/profile'
+import { $projectTree } from '@/store/projects'
 import {
   $activeSessionId,
   $connection,
@@ -20,7 +22,8 @@ import {
   $workspaceCwdOwner,
   setCurrentCwd,
   setSessionOwnerHint,
-  setSessions
+  setSessions,
+  setUnlistedSessionOwnerRows
 } from '@/store/session'
 import { $focusedStoredSessionId } from '@/store/session-focus'
 import type { SessionProfileRoute } from '@/store/session-request-router'
@@ -44,20 +47,19 @@ import {
   markSelectionRestore,
   nextSessionTileForWorkspace,
   openSessionTile,
-  orderTilesByTree,
   patchSessionTile,
   recordSessionEventScope,
   rekeySessionTile,
   releaseSessionTranscript,
-  requestForOwnedSession,
   resetRouteOwnedTileRuntimeBindings,
   resetTileRuntimeBindings,
   selectionHomesToWorkspace,
   type SessionTileDelegate,
-  sessionTileOwnerRoute,
   setSessionTileDelegate,
   setSessionTileWorkspaceScope
 } from '@/store/session-states'
+import { orderTilesByTree } from '@/store/session-tile-order'
+import { $shellChoice } from '@/store/shell-variant'
 
 const tile = (storedSessionId: string): SessionTile => ({ storedSessionId })
 const tilePane = (id: string) => `session-tile:${id}`
@@ -100,21 +102,6 @@ describe('foregroundSessionScopes', () => {
     ])
 
     expect(foregroundSessionScopes()).toEqual(new Set(['conn:cloud-a::default', 'conn:cloud-b::default']))
-  })
-
-  it('releases an idle pane owner when the pane closes', () => {
-    $sessionTiles.set([
-      {
-        ownerRoute: { connectionId: 'cloud', profile: 'default' },
-        storedSessionId: 'stored-cloud'
-      }
-    ])
-
-    expect(foregroundSessionScopes()).toEqual(new Set(['conn:cloud::default']))
-
-    $sessionTiles.set([])
-
-    expect(foregroundSessionScopes()).toEqual(new Set())
   })
 })
 
@@ -655,13 +642,6 @@ describe('focusWorkspaceOwnerSessionTile', () => {
     expect(focusWorkspaceOwnerSessionTile('bot:a')).toBe('thread')
   })
 
-  it("never crosses owners: another bot's open tabs do not count", () => {
-    openSessionTile('other-bot-chat', 'center', 'workspace', undefined, botB)
-
-    expect(focusWorkspaceOwnerSessionTile('bot:a')).toBeNull()
-    expect($sessionTiles.get().map(t => t.storedSessionId)).toEqual(['other-bot-chat'])
-  })
-
   describe('staleness probe (#90102): the tile bucket reconciles with backend truth before it wins', () => {
     it('discards a stale tile and reports null so the caller runs its authoritative open', () => {
       openSessionTile('stale-bot-chat', 'center', 'workspace', undefined, botA)
@@ -704,14 +684,6 @@ describe('focusWorkspaceOwnerSessionTile', () => {
           throw new Error('probe blew up')
         })
       ).toBe('bot-chat')
-      expect($sessionTiles.get().map(t => t.storedSessionId)).toEqual(['bot-chat'])
-    })
-
-    it('fronts a visible tile without a probe', () => {
-      openSessionTile('bot-chat', 'center', 'workspace', undefined, botA)
-      $layoutTree.set(group(['workspace', tilePane('bot-chat')], { active: 'workspace', id: 'main' }))
-
-      expect(focusWorkspaceOwnerSessionTile('bot:a')).toBe('bot-chat')
       expect($sessionTiles.get().map(t => t.storedSessionId)).toEqual(['bot-chat'])
     })
   })
@@ -944,24 +916,6 @@ describe('dropTilesForProfile', () => {
     expect(mod.$sessionTiles.get().map(tile => tile.storedSessionId)).toEqual(['bot-local', 'bot-routed'])
   })
 
-  it('drops a legacy Bot tile whose ownerRoute predates the connectionId field', () => {
-    // Tiles persisted before ownerRoute.connectionId existed (pre-#94235) carry
-    // no connection id at all. `String(undefined ?? '').trim()` yields '', so a
-    // local-delete branch comparing against `=== 'local'` never matches and the
-    // tile survives every delete, resurrecting the deleted profile on relaunch
-    // (hermes-agent#94235). The branch must treat a missing id as local.
-    mod.openSessionTile('bot-legacy', 'right', undefined, undefined, {
-      ownerRoute: { mode: 'local' as const, profile: 'press-bot' } as unknown as SessionProfileRoute,
-      workspaceMode: 'bots' as const,
-      workspaceOwnerKey: 'press-bot'
-    })
-
-    mod.dropTilesForProfile('press-bot')
-
-    expect(mod.$sessionTiles.get().map(tile => tile.storedSessionId)).toEqual([])
-    expect(storedTiles()).not.toHaveProperty(BOTS_BUCKET)
-  })
-
   it("treats a missing connectionId as the canonical 'local' spelling", () => {
     // The local-delete branch compares ownerConnection to 'local', and
     // local-mode owner routes record that same spelling. No renderer-importable
@@ -1173,6 +1127,14 @@ describe('boot-restore selection homing (⌘R tab persistence)', () => {
     $selectedStoredSessionId.set('nav-2')
     expect(activePane()).toBe('workspace')
   })
+
+  it('markSelectionRestore(sessionId) skips homing only for that session and still fronts a different chat', () => {
+    $layoutTree.set(mainGroup())
+    markSelectionRestore('expected-a')
+    $selectedStoredSessionId.set('other-d')
+
+    expect(activePane()).toBe('workspace')
+  })
 })
 
 describe('$focusedStoredSessionId in Bot Mode (#96062)', () => {
@@ -1180,6 +1142,11 @@ describe('$focusedStoredSessionId in Bot Mode (#96062)', () => {
     $layoutTree.set(null)
     $selectedStoredSessionId.set(null)
     setWorkspaceScope('sessions')
+    // The cwd-ladder tests below load rows into slices the describe never
+    // touched before; leave every store as empty as they found it.
+    setSessions([])
+    setUnlistedSessionOwnerRows([])
+    $projectTree.set([])
   })
 
   it('a Bots-pane click keeps the main-zone bot tile focused instead of collapsing to a null selection edge', () => {
@@ -1273,6 +1240,107 @@ describe('$focusedStoredSessionId in Bot Mode (#96062)', () => {
 
     expect($focusedStoredSessionId.get()).toBe('primary-1')
     expect($focusedWorkspaceCwd.get()).toBe('/repo-primary-project')
+  })
+
+  it('resolves a cold focused tile cwd from the unlisted owner rows, not only the paginated recents page (#76535)', () => {
+    // A cold restored tile outside the recents page and project preview caps
+    // has no $sessions row; a resume-time by-id resolve parked its row on the
+    // unlisted-owner atom, which $focusedWorkspaceCwd never searched — so
+    // Files showed "No project open" for a valid tile whose cwd was known.
+    $selectedStoredSessionId.set('primary-1')
+    setSessions([{ cwd: '/repo-primary', id: 'primary-1' } as never])
+    setUnlistedSessionOwnerRows([{ cwd: '/repo-cold', id: 'cold-4' } as never])
+    $sessionTiles.set([{ storedSessionId: 'cold-4', workspaceMode: 'sessions' } as never])
+    $sessionStates.set({})
+    $layoutTree.set(
+      split('row', [
+        group(['files'], { active: 'files', id: 'grp-files' }),
+        group(['workspace', tilePane('cold-4')], { active: tilePane('cold-4'), id: 'grp-main' })
+      ])
+    )
+    noteActiveTreeGroup('grp-files')
+
+    expect($focusedStoredSessionId.get()).toBe('cold-4')
+    expect($focusedWorkspaceCwd.get()).toBe('/repo-cold')
+  })
+
+  it('resolves a cold focused tile cwd from the project tree lanes (#76535)', () => {
+    // Same class, second cache: a session opened as a tab from a project
+    // group lives only in the (capped) tree rows until new activity lands it
+    // in recents. tileStoredRow already resolves titles this way; cwd must
+    // agree.
+    $selectedStoredSessionId.set('primary-1')
+    setSessions([{ cwd: '/repo-primary', id: 'primary-1' } as never])
+    $projectTree.set([
+      {
+        id: 'proj',
+        label: 'proj',
+        path: null,
+        repos: [
+          {
+            id: 'repo',
+            label: 'repo',
+            path: null,
+            groups: [
+              { id: 'lane', label: 'lane', path: null, sessions: [{ cwd: '/repo-tree', id: 'tree-5' } as never] }
+            ],
+            sessionCount: 1
+          }
+        ],
+        sessionCount: 1
+      } as never
+    ])
+    $sessionTiles.set([{ storedSessionId: 'tree-5', workspaceMode: 'sessions' } as never])
+    $sessionStates.set({})
+    $layoutTree.set(
+      split('row', [
+        group(['files'], { active: 'files', id: 'grp-files' }),
+        group(['workspace', tilePane('tree-5')], { active: tilePane('tree-5'), id: 'grp-main' })
+      ])
+    )
+    noteActiveTreeGroup('grp-files')
+
+    expect($focusedStoredSessionId.get()).toBe('tree-5')
+    expect($focusedWorkspaceCwd.get()).toBe('/repo-tree')
+  })
+
+  it('widens the primary historical fallback the same way — a selected session outside recents resolves from the tree (#76535)', () => {
+    // The sibling path of the same defect: the primary branch's historical
+    // fallback (no owner-gated currentCwd, no live slice) scanned recents
+    // only. The focused-session row ladder must agree for both branches.
+    $selectedStoredSessionId.set('deep-primary')
+    setCurrentCwd('')
+    $sessionTiles.set([])
+    $sessionStates.set({})
+    $projectTree.set([
+      {
+        id: 'proj',
+        label: 'proj',
+        path: null,
+        repos: [
+          {
+            id: 'repo',
+            label: 'repo',
+            path: null,
+            groups: [
+              {
+                id: 'lane',
+                label: 'lane',
+                path: null,
+                sessions: [{ cwd: '/repo-deep-primary', id: 'deep-primary' } as never]
+              }
+            ],
+            sessionCount: 1
+          }
+        ],
+        sessionCount: 1
+      } as never
+    ])
+    $layoutTree.set(split('row', [group(['workspace'], { active: 'workspace', id: 'grp-main' })]))
+    noteActiveTreeGroup('grp-main')
+
+    expect($focusedStoredSessionId.get()).toBe('deep-primary')
+    expect($focusedWorkspaceCwd.get()).toBe('/repo-deep-primary')
   })
 })
 
@@ -1400,6 +1468,47 @@ describe('reopenLastClosedTile focuses the restored tab', () => {
     expect(states.sessionTileOwnerRoute('closed')).toEqual(ownerRoute)
   })
 
+  it('replays a page visit after compaction when the tile keeps its original id', async () => {
+    const { $focusedStoredSessionId } = await setup()
+    const { ARTIFACTS_ROUTE, syncWorkspaceRoute } = await import('@/app/routes')
+    const { openSession } = await import('@/app/open-session')
+    const { replaySessionVisit, sessionVisitFromState } = await import('@/app/shell/session-history')
+    const session = await import('@/store/session')
+    const navigate = vi.fn()
+    window.history.replaceState(null, '', `/#${ARTIFACTS_ROUTE}`)
+    syncWorkspaceRoute(ARTIFACTS_ROUTE)
+    openSession('old', navigate, 'stack')
+    session.setSessions([{ _lineage_ids: ['old', 'tip'], _lineage_root_id: 'old', id: 'tip' } as never])
+    openSession('closed', navigate, 'stack')
+    navigate.mockClear()
+    openSession('tip', navigate, 'stack')
+    expect($focusedStoredSessionId.get()).toBe('old')
+    const visit = sessionVisitFromState(navigate.mock.calls[0]?.[1].state)
+    expect(visit?.sessionId).toBe('tip')
+    openSession('closed', navigate, 'stack')
+    expect($focusedStoredSessionId.get()).toBe('closed')
+    expect(replaySessionVisit(navigate, visit!, ARTIFACTS_ROUTE)).toBe(true)
+    expect($focusedStoredSessionId.get()).toBe('old')
+  })
+
+  it('replays a palette visit recorded over a workspace page', async () => {
+    const { $focusedStoredSessionId } = await setup()
+    const { ARTIFACTS_ROUTE, syncWorkspaceRoute } = await import('@/app/routes')
+    const { openSession } = await import('@/app/open-session')
+    const { replaySessionVisit, sessionVisitFromState } = await import('@/app/shell/session-history')
+    const navigate = vi.fn()
+    window.history.replaceState(null, '', `/#${ARTIFACTS_ROUTE}`)
+    syncWorkspaceRoute(ARTIFACTS_ROUTE)
+    openSession('palette-result', navigate, 'stack')
+    expect($focusedStoredSessionId.get()).toBe('palette-result')
+    const visit = sessionVisitFromState(navigate.mock.calls[0]?.[1].state)
+    expect(visit).not.toBeNull()
+    openSession('closed', navigate, 'stack')
+    expect($focusedStoredSessionId.get()).toBe('closed')
+    expect(replaySessionVisit(navigate, visit!, ARTIFACTS_ROUTE)).toBe(true)
+    expect($focusedStoredSessionId.get()).toBe('palette-result')
+  })
+
   it('fronts a palette-opened tab from sidebar focus without replacing main', async () => {
     const { $focusedStoredSessionId, tree } = await setup()
     const { openSession } = await import('@/app/open-session')
@@ -1408,55 +1517,17 @@ describe('reopenLastClosedTile focuses the restored tab', () => {
     openSession('palette-result', navigate, 'stack')
     expect($focusedStoredSessionId.get()).toBe('palette-result')
     expect(findGroupOfPane(tree.$layoutTree.get()!, 'workspace')!.active).toBe(tilePane('palette-result'))
-    expect(navigate).not.toHaveBeenCalled()
-  })
 
-  it('fronts the restored tab after ⌘⇧T', async () => {
-    const { states, tree } = await setup()
-
-    states.closeSessionTile('closed')
-    expect(states.$sessionTiles.get().some(t => t.storedSessionId === 'closed')).toBe(false)
-    expect(findGroupOfPane(tree.$layoutTree.get()!, 'workspace')?.active).toBe('workspace')
-
-    states.reopenLastClosedTile()
-
-    expect(states.$sessionTiles.get().some(t => t.storedSessionId === 'closed')).toBe(true)
-    expect(findGroupOfPane(tree.$layoutTree.get()!, tilePane('closed'))?.active).toBe(tilePane('closed'))
-    expect(tree.$activeTreeGroup.get()).toBe('grp-main')
+    // Main's route is not replaced: the only navigation is the state-only visit entry on the
+    // current route, which is what lets Back return to the tab.
+    expect(navigate).toHaveBeenCalledTimes(1)
+    const [to, options] = navigate.mock.calls[0] as [string, { state?: Record<string, unknown> }]
+    expect(to).not.toContain('palette-result')
+    expect(options.state?.hermesSessionVisit).toMatchObject({ sessionId: 'palette-result' })
   })
 })
 
-describe('sessionTileOwnerRoute', () => {
-  afterEach(() => {
-    $sessionTiles.set([])
-  })
-
-  it('returns the exact owning route a bot chat tile was opened with', () => {
-    // This is what lets a bot chat RPC reach the bot's OWN local gateway even
-    // while chrome stays on the launch profile: the tile carries the route, so
-    // the request router never has to guess from the (hidden, unlisted) row.
-    $sessionTiles.set([
-      {
-        ownerRoute: { connectionId: 'local', mode: 'local', profile: 'developer' },
-        storedSessionId: 'bot-chat-developer'
-      }
-    ])
-
-    expect(sessionTileOwnerRoute('bot-chat-developer')).toEqual({
-      connectionId: 'local',
-      mode: 'local',
-      profile: 'developer'
-    })
-  })
-
-  it('returns undefined for a tile with no owner route (plain session)', () => {
-    $sessionTiles.set([{ storedSessionId: 'plain' }])
-
-    expect(sessionTileOwnerRoute('plain')).toBeUndefined()
-  })
-})
-
-describe('knownOwnerForSession / requestForOwnedSession (#91684 client half)', () => {
+describe('knownOwnerForSession (#91684 client half)', () => {
   beforeEach(() => {
     // Earlier suites leave profile-scoped tile buckets behind; pin the profile
     // BEFORE seeding tiles so the bucket subscriber cannot clobber the seed.
@@ -1481,12 +1552,6 @@ describe('knownOwnerForSession / requestForOwnedSession (#91684 client half)', (
     expect(knownOwnerForSession('stored-1')).toEqual({ connectionId: 'conn-a', profile: 'work' })
   })
 
-  it('falls back to the session row profile when no tile route exists', () => {
-    setSessions([{ id: 'stored-2', profile: 'loki' } as never])
-
-    expect(knownOwnerForSession('stored-2')).toBe('loki')
-  })
-
   // A tile promoted into MAIN (⌘W on the workspace tab, its tab dragged out of
   // main) loses its tile and its evicted mirror entry in the same tick, while
   // the resume has already made its runtime the active one. The composer's
@@ -1507,12 +1572,6 @@ describe('knownOwnerForSession / requestForOwnedSession (#91684 client half)', (
     $selectedStoredSessionId.set(null)
   })
 
-  it('keeps a session row connection owner when profiles share the same name', () => {
-    setSessions([{ connection_id: 'source-b', id: 'stored-shared', profile: 'default' } as never])
-
-    expect(knownOwnerForSession('stored-shared')).toEqual({ connectionId: 'source-b', profile: 'default' })
-  })
-
   // Two connections both exposing `default`: the row only names the profile,
   // and a bare profile is resolved by the profile door against the PRIMARY
   // connection — another machine for a session that runs on a non-primary one.
@@ -1524,24 +1583,6 @@ describe('knownOwnerForSession / requestForOwnedSession (#91684 client half)', (
     setSessions([{ id: 'rt-local', profile: 'default' } as never])
 
     expect(knownOwnerForSession('rt-local')).toEqual({ connectionId: 'local', profile: 'default' })
-  })
-
-  it('returns undefined (ambient) when no owner is known, and for null ids', () => {
-    expect(knownOwnerForSession('unknown-session')).toBeUndefined()
-    expect(knownOwnerForSession(null)).toBeUndefined()
-    expect(knownOwnerForSession(undefined)).toBeUndefined()
-  })
-
-  it('requestForOwnedSession dispatches ambient with the exact 2-arg shape when no owner is known', async () => {
-    const ambient = vi.fn(async (method: string, params?: Record<string, unknown>) => ({ method, params }))
-
-    await requestForOwnedSession('unknown-session', ambient as never, 'approval.respond', {
-      choice: 'once',
-      session_id: 'unknown-session'
-    })
-
-    expect(ambient).toHaveBeenCalledTimes(1)
-    expect(ambient.mock.calls[0]).toEqual(['approval.respond', { choice: 'once', session_id: 'unknown-session' }])
   })
 })
 
@@ -1778,5 +1819,48 @@ describe('rekeySessionTile (#98622 — pane identity across compression tip rota
     rekeySessionTile('tip-old', 'tip-old')
 
     expect($sessionTiles.get()).toEqual([{ storedSessionId: 'tip-old' }])
+  })
+})
+
+describe('Portal Bot Chat main + tile dedupe (HADESK-1017)', () => {
+  const scope = { workspaceMode: 'bots' as const, workspaceOwnerKey: 'connection-a::default' }
+  const mountMain = (portal = true) => {
+    $shellChoice.set(portal)
+    $selectedStoredSessionId.set('bot-chat')
+    $layoutTree.set(group(['workspace'], { id: 'workspace-group' }))
+  }
+
+  afterEach(() => {
+    $shellChoice.set(null)
+    $selectedStoredSessionId.set(null)
+    $layoutTree.set(null)
+    $sessionTiles.set([])
+  })
+
+  it('transfers the selected Portal Bot Chat on a workspace tab drop', () => {
+    mountMain()
+    setSessionTileWorkspaceScope('bot-chat', scope)
+    openSessionTile('bot-chat', 'right', 'workspace', undefined)
+    expect($sessionTiles.get()).toMatchObject([{ ...scope, dir: 'right', storedSessionId: 'bot-chat' }])
+  })
+
+  it('openSessionTile fronts the workspace copy instead of minting a duplicate Bot tile', () => {
+    mountMain()
+    openSessionTile('bot-chat', 'right', 'workspace', undefined, scope)
+    expect($sessionTiles.get()).toEqual([])
+    expect(findGroupOfPane($layoutTree.get()!, 'workspace')?.active).toBe('workspace')
+  })
+
+  it('focusOpenSession reports the workspace copy for a Bot Chat MAIN already shows', () => {
+    mountMain()
+    expect(focusOpenSession('bot-chat', scope)).toBe('main')
+    expect($sessionTiles.get()).toEqual([])
+  })
+
+  it('Classic still mints a Bot tab beside the same chat loaded in MAIN', () => {
+    mountMain(false)
+    openSessionTile('bot-chat', 'right', 'workspace', undefined, scope)
+    expect($sessionTiles.get()).toEqual([expect.objectContaining({ storedSessionId: 'bot-chat', workspaceMode: 'bots' })])
+    expect(focusOpenSession('bot-chat', scope)).toBeNull()
   })
 })

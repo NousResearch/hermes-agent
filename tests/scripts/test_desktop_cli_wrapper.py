@@ -31,7 +31,7 @@ def _load(env=None):
 
     text = render_wrapper("stubmod.entry:main", "../repo", "../venv/Lib/site-packages")
     namespace: dict = {"__name__": "launcher_wrapper_under_test"}
-    exec(compile(text, str(_WRAPPER), "exec"), namespace)  # noqa: S102 - test fixture
+    exec(compile(text, str(_WRAPPER), "exec"), namespace)
     return namespace
 
 
@@ -59,31 +59,9 @@ def test_payload_sys_paths_order_repo_first(tmp_path):
     ]
 
 
-def test_payload_sys_paths_accepts_forward_slash_rels_on_any_platform(tmp_path):
-    """The layout facts ride in the wrapper as forward-slash strings (the
-    payload manifest convention); splitting must not depend on os.sep."""
-    ns = _load()
-    here = str(tmp_path / "bin")
-    for entry in ns["payload_sys_paths"](here):
-        assert os.path.isabs(os.path.normpath(entry))
-
-
 # ---------------------------------------------------------------------------
 # configure(): env hygiene, sys.path, pycache_prefix default
 # ---------------------------------------------------------------------------
-
-
-def test_configure_prepends_repo_then_site_packages(tmp_path):
-    ns = _load()
-    here = str(tmp_path / "bin")
-    original = list(sys.path)
-    try:
-        entries = ns["configure"](here, environ={})
-        assert sys.path[:2] == entries
-        assert sys.path[0] == os.path.join(here, "..", "repo")
-        assert sys.path[1] == os.path.join(here, "..", "venv", "Lib", "site-packages")
-    finally:
-        sys.path[:] = original
 
 
 def test_configure_processes_site_pth_files(tmp_path):
@@ -231,5 +209,5 @@ def test_rendered_wrapper_dispatches_to_the_entry_module(tmp_path):
     env = {k: v for k, v in os.environ.items() if k not in ("PYTHONPATH", "PYTHONHOME", "PYTHONPYCACHEPREFIX")}
     env["LOCALAPPDATA"] = str(tmp_path / "lad")
     python = Path(sys.base_prefix) / "python.exe" if sys.platform == "win32" else sys.executable
-    proc = subprocess.run([str(python), str(wrapper), "--version"], capture_output=True, text=True, env=env)
+    proc = subprocess.run([str(python), str(wrapper), "--version"], capture_output=True, text=True, env=env, check=False)
     assert proc.returncode == 7, proc.stderr

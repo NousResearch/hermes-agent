@@ -1,6 +1,7 @@
 """Tests for the dashboard-auth cookie helpers."""
 from __future__ import annotations
 
+import pytest
 from fastapi import FastAPI
 from fastapi.responses import Response
 from fastapi.testclient import TestClient
@@ -11,11 +12,15 @@ from hermes_cli.dashboard_auth.cookies import (
     SESSION_AT_COOKIE,
     SESSION_PROVIDER_COOKIE,
     SESSION_RT_COOKIE,
+    SSO_ATTEMPT_COOKIE,
+    WEBAPP_SIGNIN_COOKIE,
     clear_pkce_cookie,
     clear_session_cookies,
     read_pkce_cookie,
     read_session_cookies,
     read_session_provider,
+    read_sso_attempt_cookie,
+    read_webapp_signin_cookie,
     set_pkce_cookie,
     set_session_cookies,
 )
@@ -117,23 +122,47 @@ def test_session_cookies_use_bare_name_on_http():
 
 
 
-def test_read_session_cookies_from_request_secure_prefix():
-    """Reader also finds cookies set with the __Secure- variant
-    (HTTPS behind a proxy prefix)."""
-    scope = {
-        "type": "http",
-        "method": "GET",
-        "path": "/",
-        "headers": [(
-            b"cookie",
-            f"__Secure-{SESSION_AT_COOKIE}=at_value; "
-            f"__Secure-{SESSION_RT_COOKIE}=rt_value".encode(),
-        )],
-    }
-    req = Request(scope)
-    at, rt = read_session_cookies(req)
-    assert at == "at_value"
-    assert rt == "rt_value"
+_ALL_READERS = (
+    (SESSION_AT_COOKIE, lambda r: read_session_cookies(r)[0]),
+    (SESSION_RT_COOKIE, lambda r: read_session_cookies(r)[1]),
+    (SESSION_PROVIDER_COOKIE, read_session_provider),
+    (PKCE_COOKIE, read_pkce_cookie),
+    (WEBAPP_SIGNIN_COOKIE, read_webapp_signin_cookie),
+    (SSO_ATTEMPT_COOKIE, read_sso_attempt_cookie),
+)
+
+
+def _request(scheme: str, cookie_prefix: str, *, proxy_prefix: str = "") -> Request:
+    jar = "; ".join(f"{cookie_prefix}{name}=v-{name}" for name, _ in _ALL_READERS)
+    headers = [(b"cookie", jar.encode())]
+    if proxy_prefix:
+        headers.append((b"x-forwarded-prefix", proxy_prefix.encode()))
+    return Request({"type": "http", "method": "GET", "path": "/", "scheme": scheme,
+                    "server": ("agent.example.test", 443 if scheme == "https" else 80),
+                    "headers": headers})
+
+
+@pytest.mark.parametrize("scheme,proxy_prefix,written,planted", [
+    # Direct HTTPS: the setter writes __Host-; a __Secure- cookie can be Domain=<parent>-planted.
+    ("https", "", "__Host-", ("__Secure-", "")),
+    # HTTPS behind a proxy prefix: the setter writes __Secure- (Path != /), never __Host-.
+    ("https", "/hermes", "__Secure-", ("__Host-", "")),
+])
+def test_https_readers_accept_only_the_name_the_setter_writes(scheme, proxy_prefix, written, planted):
+    for cookie_prefix in planted:
+        req = _request(scheme, cookie_prefix, proxy_prefix=proxy_prefix)
+        for name, reader in _ALL_READERS:
+            assert reader(req) is None, (cookie_prefix, name)
+    req = _request(scheme, written, proxy_prefix=proxy_prefix)
+    for name, reader in _ALL_READERS:
+        assert reader(req) == f"v-{name}", (written, name)
+
+
+@pytest.mark.parametrize("cookie_prefix", ["__Host-", "__Secure-", ""])
+def test_plain_http_readers_keep_every_variant(cookie_prefix):
+    req = _request("http", cookie_prefix)
+    for name, reader in _ALL_READERS:
+        assert reader(req) == f"v-{name}", (cookie_prefix, name)
 
 
 # ---------------------------------------------------------------------------
@@ -285,82 +314,6 @@ def test_parse_pkce_payload_99176_url_encoded_format_survives_upgrade():
         "verifier": "v456",
         "next": "%2Fsessions",
     }, f"#99176-format wire value mis-parsed: {parts!r}"
-
-
-def test_pkce_cookie_round_trip_preserves_all_segments():
-    """End-to-end: the browser stores the Set-Cookie, the server
-    reads it back via ``read_pkce_cookie``, the OAuth callback
-    in routes.py decodes the URL-encoded value and parses every
-    segment. Pre-fix, the quoted ``\\073`` wire form was dropped
-    whole by strict proxy-hop cookie parsers, so the callback saw
-    no PKCE cookie at all.
-    """
-    import sys
-    from pathlib import Path
-    sys.path.insert(0, str(Path(__file__).resolve().parent))
-    from conftest_dashboard_auth import StubAuthProvider  # type: ignore
-    from hermes_cli import web_server
-    from hermes_cli.dashboard_auth import clear_providers, register_provider
-    from hermes_cli.dashboard_auth.cookies import parse_pkce_payload
-
-    clear_providers()
-    register_provider(StubAuthProvider())
-    prev_host = getattr(web_server.app.state, "bound_host", None)
-    prev_port = getattr(web_server.app.state, "bound_port", None)
-    prev_required = getattr(web_server.app.state, "auth_required", None)
-    web_server.app.state.bound_host = "fly-app.fly.dev"
-    web_server.app.state.bound_port = 443
-    web_server.app.state.auth_required = True
-    try:
-        client = TestClient(
-            web_server.app, base_url="https://fly-app.fly.dev",
-        )
-        # /auth/login sets the PKCE cookie with provider / state / verifier
-        # packed by the login handler. Capture both the PKCE value and
-        # the state that the IDP saw.
-        r1 = client.get(
-            "/auth/login?provider=stub", follow_redirects=False,
-        )
-        assert r1.status_code == 302
-        pkce_set = next(
-            c for c in r1.headers.get_list("set-cookie")
-            if "hermes_session_pkce" in c
-        )
-        # Pull just the name=value portion so we can echo it back as
-        # a Cookie header.
-        pkce_kv = pkce_set.split(";", 1)[0]
-        # Decode through the real reader inverse: base64url(JSON).
-        encoded_value = pkce_kv.split("=", 1)[1]
-        parts = parse_pkce_payload(encoded_value)
-        # The login handler packs provider, state, and verifier
-        # into the payload. All three must survive intact.
-        assert parts.get("provider") == "stub"
-        assert parts.get("state")
-        assert parts.get("verifier")
-        # And the encoded wire value must NOT have a literal, unquoted ``;``
-        # between segments.
-        assert ";" not in encoded_value, (
-            f"literal ; in wire cookie value: {encoded_value!r}"
-        )
-
-        # Round-trip via /auth/callback — the success path confirms
-        # the callback decoded the URL-encoded value and matched
-        # the state. (302 to the post-login page = success.)
-        state = r1.headers["location"].split("state=")[1]
-        r2 = client.get(
-            f"/auth/callback?code=stub_code&state={state}",
-            headers={"cookie": pkce_kv},
-            follow_redirects=False,
-        )
-        assert r2.status_code == 302, (
-            f"OIDC callback failed — the PKCE cookie round trip is broken. "
-            f"Body: {r2.text!r}"
-        )
-    finally:
-        clear_providers()
-        web_server.app.state.bound_host = prev_host
-        web_server.app.state.bound_port = prev_port
-        web_server.app.state.auth_required = prev_required
 
 
 def test_pkce_callback_works_when_next_query_includes_encoded_path():

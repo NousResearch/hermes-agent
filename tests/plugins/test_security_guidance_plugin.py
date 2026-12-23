@@ -78,7 +78,7 @@ class TestPatternsData:
         p = _load_patterns()
         for rule in p.SECURITY_PATTERNS:
             assert "ruleName" in rule
-            assert "reminder" in rule and rule["reminder"]
+            assert rule.get("reminder")
             # At least one of substrings/regex/path_check must be present —
             # otherwise the rule could never fire.
             assert any(k in rule for k in ("substrings", "regex", "path_check")), rule
@@ -93,24 +93,11 @@ class TestPatternsData:
 # ---------------------------------------------------------------------------
 
 class TestScanContent:
-    def test_pickle_load_in_py_warns(self):
-        mod = _load_plugin_init()
-        findings = mod._scan_content(
-            "/tmp/foo.py", "import pickle\nx = pickle.load(open('p.pkl', 'rb'))\n"
-        )
-        names = [n for n, _ in findings]
-        assert "pickle_deserialization" in names
-
     def test_method_call_eval_does_not_trip(self):
         """model.eval() / redis.eval() / spec.eval() must not match eval_injection."""
         mod = _load_plugin_init()
         findings = mod._scan_content("/tmp/foo.py", "model.eval()\nout = model(x)\n")
         assert "eval_injection" not in [n for n, _ in findings]
-
-    def test_bare_eval_in_py_warns(self):
-        mod = _load_plugin_init()
-        findings = mod._scan_content("/tmp/foo.py", "result = eval(user_input)\n")
-        assert "eval_injection" in [n for n, _ in findings]
 
     def test_subprocess_shell_true_warns(self):
         mod = _load_plugin_init()

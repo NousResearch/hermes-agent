@@ -9,9 +9,10 @@ import threading
 from pathlib import Path
 from hermes_cli import source_check
 # Historical updater import (tests/compat/old_updater_surface.json). In-tree callers use the owner.
-from hermes_cli.source_check import _github_compare_behind  # noqa: F401
+from hermes_cli.source_check import _github_compare_behind
 from hermes_constants import get_hermes_home
 from typing import TYPE_CHECKING, Any, Dict, List, Optional
+from hermes_cli._startup_fast import project_root_str
 
 # rich and prompt_toolkit are imported lazily: this module sits on the TUI gateway's critical
 # startup path purely for the lightweight update-check helpers, and eager rich/prompt_toolkit
@@ -101,6 +102,8 @@ _available_skills_cache: Optional[tuple] = None
 _git_banner_state_cache: Optional[tuple] = None
 _latest_release_cache: Optional[tuple] = None
 
+_MEMO_LOCKS = {name: threading.Lock() for name in (
+    "_available_skills_cache", "_git_banner_state_cache", "_latest_release_cache")}
 _UNCACHED = object()  # compute() result that must not be memoized
 
 
@@ -112,30 +115,31 @@ def _memo(cache_name: str, compute):
     from hermes_constants import get_hermes_home_override
     if get_hermes_home_override() is not None:
         return compute()
-    cached = globals()[cache_name]
-    if cached is not None:
-        return cached[0]
-    value = compute()
-    if value is not _UNCACHED:
-        globals()[cache_name] = (value,)
-    return value
+    with _MEMO_LOCKS[cache_name]:  # a reader arriving while the prefetch computes waits for that answer
+        cached = globals()[cache_name]
+        if cached is not None:
+            return cached[0]
+        value = compute()
+        if value is not _UNCACHED:
+            globals()[cache_name] = (value,)
+        return value
 
 
-def get_available_skills() -> Dict[str, List[str]]:
+def get_available_skills() -> dict[str, list[str]]:
     """Return skills grouped by category, filtered by platform and disabled state.
 
-    Cached per-process (the skills-tree walk costs ~100ms and feeds only the startup banner);
-    ``prefetch_banner_data()`` pays it off-thread. A failed scan yields ``{}`` and is not cached.
+    Cached per-process (the skills-tree walk costs ~100ms). A chat's banner lists its gateway session's
+    skills, which the gateway computes here. A failed scan yields ``{}`` and is not cached.
     """
     def _scan():
-        from tools.skills_tool import _find_all_skills
-        return _find_all_skills()  # already filtered
+        from tools.skills_tool import find_all_skills
+        return find_all_skills()  # already filtered
 
     def _compute():
         all_skills = _quiet(_scan)
         if all_skills is None:
             return _UNCACHED
-        skills_by_category: Dict[str, List[str]] = {}
+        skills_by_category: dict[str, list[str]] = {}
         for skill in all_skills:
             skills_by_category.setdefault(skill.get("category") or "general", []).append(skill["name"])
         return skills_by_category
@@ -149,7 +153,7 @@ def _resolve_repo_dir() -> Optional[Path]:
     Prefers the running code's location: ``$HERMES_HOME/hermes-agent/`` may be a stale copy
     carried over by ``--clone-all``.
     """
-    repo_dir = Path(__file__).parent.parent.resolve()
+    repo_dir = Path(project_root_str())
     if not (repo_dir / ".git").exists():
         repo_dir = get_hermes_home() / "hermes-agent"
     return repo_dir if (repo_dir / ".git").exists() else None
@@ -224,10 +228,15 @@ def format_banner_version_label() -> str:
         return label
 
     base = f"Hermes Agent v{get_version_info().derived_version} ({RELEASE_DATE})"
-    from hermes_cli.config import load_config
-    from hermes_cli.update_channel import resolve_update_channel
+    from hermes_cli.config_backend import ConfigBackendUnavailable, user_config_ignored
+    from hermes_cli.update_channel import read_channel_config, resolve_update_channel
 
-    channel = resolve_update_channel(_quiet(load_config), get_project_root())
+    if user_config_ignored():
+        return base  # this run reads no config.yaml (and refuses `hermes update`): no track to name
+    try:
+        channel = resolve_update_channel(read_channel_config(), get_project_root())
+    except (Exception, ConfigBackendUnavailable):  # health: allow BLE001 -- display only: no label beats a false one (the outage is a SystemExit)
+        return base
     if channel != "main":
         head = source_check._git_stdout(["rev-parse", "HEAD"], cwd=get_project_root())
         return f"{base} · {channel}" + (f" · local {head[:12]}" if head else "")
@@ -291,11 +300,12 @@ _banner_data_prefetch_started = False
 
 
 def prefetch_banner_data():
-    """Warm the banner's subprocess/I/O-heavy inputs in a daemon thread.
+    """Warm the banner title's git inputs, each on its own daemon thread.
 
-    Git state (~130ms) and the skills index (~110ms) are cached per-process by their own modules,
-    so warming them while the main thread pays the CPU-bound imports overlaps GIL-releasing I/O
-    with import work. Idempotent; failures don't matter because the banner recomputes anything missing.
+    On a source checkout the version (~0.5s), the latest tag (~0.25s) and the git state (~0.1s) are all
+    git subprocesses: run side by side they overlap the main thread's imports, and a banner drawn first
+    waits for the one still running instead of repeating it. Skills are not warmed: a chat's banner lists
+    the gateway session's. Idempotent; failures don't matter because the banner recomputes anything missing.
     """
     global _banner_data_prefetch_started
     if _banner_data_prefetch_started:
@@ -308,8 +318,10 @@ def prefetch_banner_data():
         _banner_data_prefetch_started = True
         return
     _banner_data_prefetch_started = True
-    _daemon("banner-data-prefetch", lambda: [_quiet(warm) for warm in (
-        get_git_banner_state, get_latest_release_tag, get_available_skills)])
+    from hermes_cli.version_info import prefetch_version_info
+    prefetch_version_info()
+    _daemon("banner-git-state", get_git_banner_state)
+    _daemon("banner-latest-release", get_latest_release_tag)
 
 
 def get_update_result(timeout: float = 0.5) -> Optional[int]:
@@ -428,7 +440,7 @@ def banner_snapshot_fingerprint() -> Optional[str]:
     return hashlib.sha256("|".join(parts).encode("utf-8")).hexdigest()
 
 
-def load_banner_snapshot(enabled_toolsets: List[str] = None) -> Optional[Dict[str, Any]]:
+def load_banner_snapshot(enabled_toolsets: list[str] | None = None) -> Optional[dict[str, Any]]:
     """Return the stored banner snapshot when its fingerprint is current."""
     blob = _quiet(lambda: json.loads(_banner_snapshot_path().read_text(encoding="utf-8-sig")))
     if not isinstance(blob, dict):
@@ -443,8 +455,8 @@ def load_banner_snapshot(enabled_toolsets: List[str] = None) -> Optional[Dict[st
     return blob
 
 
-def save_banner_snapshot(tools: List[dict], enabled_toolsets: List[str], availability: Dict[str, Any],
-                         toolset_map: Dict[str, str]) -> None:
+def save_banner_snapshot(tools: list[dict], enabled_toolsets: list[str], availability: dict[str, Any],
+                         toolset_map: dict[str, str]) -> None:
     """Persist the banner tool panel inputs for next launch (best-effort)."""
     fp = banner_snapshot_fingerprint()
     if not fp:
@@ -467,12 +479,12 @@ def save_banner_snapshot(tools: List[dict], enabled_toolsets: List[str], availab
     _quiet(_write)
 
 
-def compute_toolset_availability(enabled_toolsets: List[str] = None) -> Dict[str, Any]:
+def compute_toolset_availability(enabled_toolsets: list[str] | None = None) -> dict[str, Any]:
     """Compute ``{"unavailable_toolsets", "lazy_tools", "disabled_tools"}`` for the banner.
 
     Split out so the result can be snapshotted and replayed without importing ``model_tools``.
     """
-    from model_tools import check_tool_availability, TOOLSET_REQUIREMENTS
+    from tools.schemas import check_tool_availability, TOOLSET_REQUIREMENTS
     enabled_toolsets = enabled_toolsets or []
     _, unavailable_toolsets = check_tool_availability(quiet=True)
     # The availability check walks the GLOBAL registry, so it includes toolsets outside this
@@ -516,17 +528,17 @@ def _mcp_failed_line(name: str, transport: str, error: Optional[str]) -> str:
     exact next command, so 'failed' is never the whole story."""
     from rich.markup import escape
     reason = escape(" ".join(str(error or "").split())[:120]) or "no details recorded"
-    next_cmd = (f"hermes mcp login {name}" if re.search(r"\b401\b|unauthori[sz]ed", reason, re.I)
+    next_cmd = (f"hermes mcp login {name}" if re.search(r"\b401\b|unauthori[sz]ed", reason, re.IGNORECASE)
                 else f"hermes mcp test {name}")
     return (f"[red]{name}[/] [dim]({transport})[/] [red]— could not connect:[/] {reason} "
             f"[dim]— run `{next_cmd}`[/]")
 
 
-def _truncate_tool_names(tool_names: List[str]) -> List[Optional[str]]:
+def _truncate_tool_names(tool_names: list[str]) -> list[Optional[str]]:
     """Cut a toolset's tool list to ~42 columns; ``None`` marks the elided tail."""
     if len(", ".join(tool_names)) <= 45:
         return list(tool_names)
-    short_names: List[Optional[str]] = []
+    short_names: list[Optional[str]] = []
     length = 0
     for name in tool_names:
         if length + len(name) + 2 > 42:
@@ -537,9 +549,9 @@ def _truncate_tool_names(tool_names: List[str]) -> List[Optional[str]]:
     return short_names
 
 
-def _pack_skill_names(skill_names: List[str], avail: int) -> str:
+def _pack_skill_names(skill_names: list[str], avail: int) -> str:
     """Join skill names into ``avail`` columns, ending with ``+N more`` when they don't all fit."""
-    parts: List[str] = []
+    parts: list[str] = []
     length = 0
     for i, name in enumerate(skill_names):
         needed = (2 if parts else 0) + len(name)
@@ -580,7 +592,7 @@ def _mcp_configured() -> bool:
 
 
 def _probe_mcp_status() -> list:
-    from tools.mcp_tool_discovery import get_mcp_status
+    from tools.mcp.manager import get_mcp_status
     return get_mcp_status()
 
 
@@ -596,30 +608,18 @@ def _active_profile_name() -> Optional[str]:
     return get_active_profile_name()
 
 
-def _route_model_for_banner(provider: Any) -> str:
-    """The model the resolved route will actually serve when config names none: today only the Nous
-    free tier (welcome host -> ``nous/welcome``). Read from the boot record and local auth state;
-    no network. Empty when nothing resolves, so the caller keeps its "no model configured" line."""
-    if (provider or "auto").strip().lower() not in ("auto", "nous"):
-        return ""
-    from hermes_cli.anon_auth import GUEST_MODEL, free_tier_route
-    return GUEST_MODEL if free_tier_route() else ""
-
-
 def _banner_left_lines(model: str, cwd: str, session_id, context_length, provider, *, accent: str, dim: str,
-                       context_pinned: bool = False) -> list:
+                       context_pinned: bool = False, context_marker: str = "") -> list:
     """Model / cwd / session lines under the hero art. ``context_pinned`` marks a
-    ``model.context_length`` pin so the user can tell it apart from provider metadata (#66168)."""
+    ``model.context_length`` pin so the user can tell it apart from provider metadata (#66168);
+    ``context_marker`` (``"pinned"`` / ``"fallback"``, agent.context_pin) also marks a defaulted window."""
     def _dim_sep(label: str) -> str:
         return f" [dim {dim}]·[/] [dim {dim}]{label}[/]"
     lines = []
-    pin = " (pinned)" if context_pinned else ""
+    marker = context_marker or ("pinned" if context_pinned else "")
+    pin = f" ({marker})" if marker else ""
     ctx_str = _dim_sep(f"{_format_context_length(context_length)} context{pin}") if context_length else ""
     nous_str = _dim_sep("Nous Research")
-    if not (model or "").strip():
-        # Credentials resolve lazily on the first message; the banner prints first. Ask the route
-        # the same question so a fresh free-tier install shows its model, not a red "unconfigured".
-        model = _quiet(lambda: _route_model_for_banner(provider), "") or model
     if (provider or "").strip().lower() == "moa":
         # MoA virtual provider: ``model`` is a preset name; show it with its aggregator.
         agg_label = _quiet(lambda: _moa_aggregator_label(model), "")
@@ -644,7 +644,7 @@ def _banner_tool_lines(
     lazy_tools: set, disabled_tools: set, accent: str, dim: str, text: str) -> list:
     """"Available Tools" section: up to 8 toolsets, each truncated to ~42 columns."""
     lines = [f"[bold {accent}]Available Tools[/]"]
-    toolsets_dict: Dict[str, list] = {}
+    toolsets_dict: dict[str, list] = {}
     for tool in tools:
         tool_name = tool["function"]["name"]
         toolset = _display_toolset_name(get_toolset_for_tool(tool_name) or "other")
@@ -669,7 +669,7 @@ def _banner_tool_lines(
     return lines
 
 
-def _banner_skill_lines(skills_by_category: Dict[str, List[str]], skills_enabled: bool, *, dim: str, text: str) -> list:
+def _banner_skill_lines(skills_by_category: dict[str, list[str]], skills_enabled: bool, *, dim: str, text: str) -> list:
     """"Available Skills" body, sized to ~60% of the terminal width (the right grid column)."""
     if not skills_enabled:
         return [f"[dim {dim}]Skills toolset disabled[/]"]
@@ -685,21 +685,22 @@ def _banner_skill_lines(skills_by_category: Dict[str, List[str]], skills_enabled
 
 
 def build_welcome_banner(
-    console: "Console", model: str, cwd: str, tools: List[dict] = None, enabled_toolsets: List[str] = None,
-    session_id: str = None, get_toolset_for_tool=None, context_length: int = None, provider: str = None,
-    availability: Dict[str, Any] = None, skills_by_category: Dict[str, List[str]] = None,
-    context_pinned: bool = False,
+    console: "Console", model: str, cwd: str, tools: list[dict] | None = None, enabled_toolsets: list[str] | None = None,
+    session_id: str | None = None, get_toolset_for_tool=None, context_length: int | None = None, provider: str | None = None,
+    availability: dict[str, Any] | None = None, skills_by_category: dict[str, list[str]] | None = None,
+    context_pinned: bool = False, context_marker: str = "", mcp_status: list[dict] | None = None,
 ):
     """Build and print a welcome banner with caduceus on left and info on right.
 
     When ``provider == "moa"``, ``model`` is a MoA preset name and the aggregator is rendered.
     Passing a precomputed ``availability`` together with ``get_toolset_for_tool`` avoids any
-    ``model_tools`` import (banner snapshot replay).
+    ``model_tools`` import (banner snapshot replay). A precomputed ``mcp_status`` (a gateway
+    session's servers: the gateway connects them, this process never does) skips the local MCP probe.
     """
     from rich.panel import Panel
     from rich.table import Table
     if get_toolset_for_tool is None:
-        from model_tools import get_toolset_for_tool
+        from tools.schemas import get_toolset_for_tool
     tools = tools or []
     enabled_toolsets = enabled_toolsets or []
     if availability is None:
@@ -713,13 +714,14 @@ def build_welcome_banner(
     _bskin = _quiet(_active_skin)
     left_lines = ["", getattr(_bskin, "banner_hero", None) or HERMES_CADUCEUS, ""]
     left_lines += _banner_left_lines(model, cwd, session_id, context_length, provider, accent=accent, dim=dim,
-                                     context_pinned=context_pinned)
+                                     context_pinned=context_pinned, context_marker=context_marker)
     right_lines = _banner_tool_lines(
         tools, availability.get("unavailable_toolsets", []), get_toolset_for_tool,
         lazy_tools=set(availability.get("lazy_tools", [])), disabled_tools=set(availability.get("disabled_tools", [])),
         accent=accent, dim=dim, text=text)
     # MCP Servers section (only if configured) — see ``_mcp_configured`` for why the cheap probe.
-    mcp_status = _quiet(_probe_mcp_status, []) if _mcp_configured() else []
+    if mcp_status is None:
+        mcp_status = _quiet(_probe_mcp_status, []) if _mcp_configured() else []
     if mcp_status:
         right_lines += ["", f"[bold {accent}]MCP Servers[/]"]
         right_lines.extend(_mcp_server_line(srv, dim=dim, text=text) for srv in mcp_status)

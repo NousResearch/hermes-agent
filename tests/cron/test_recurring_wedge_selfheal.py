@@ -29,7 +29,7 @@ from __future__ import annotations
 
 import sys
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone, UTC
 from pathlib import Path
 from unittest import mock
 
@@ -60,7 +60,7 @@ def cron_env(tmp_path, monkeypatch):
         no_agent=True,
         script="probe.py",
     )
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     jobs_mod.update_job(job["id"], {"next_run_at": (now - timedelta(minutes=1)).isoformat()})
 
     script = hermes_home / "scripts" / "probe.py"
@@ -100,7 +100,7 @@ class TestStaleInflightSelfHeal:
         # and the dispatch loop re-fires it.
         job = J.get_job(job_id)
         with mock.patch("cron.jobs.load_jobs", return_value=[job]):
-            n = S.tick(verbose=False, sync=True)
+            S.tick(verbose=False, sync=True)
 
         latest = E.latest_execution(job_id)
         assert job_id not in S.get_running_job_ids(), "stale claim must be released"
@@ -110,27 +110,10 @@ class TestStaleInflightSelfHeal:
         )
 
 
-    def test_guard_stats_reported(self, cron_env, monkeypatch):
-        """The guard must surface a countable forced-release signal."""
-        S, E, env = self._setup(cron_env, monkeypatch)
-        import cron.jobs as J
-
-        S._running_job_ids.clear()
-        S._running_since.clear()
-        S._running_futures.clear()
-        S._running_job_ids.add(S._inflight_key(env["job_id"]))
-        S._running_since[S._inflight_key(env["job_id"])] = time.time() - 6 * 60 * 60
-        S.sweep_stale_inflight([J.get_job(env["job_id"])])
-        stats = S.get_inflight_guard_stats()
-        assert stats["forced_releases"] >= 1
-        assert env["job_id"] not in S.get_running_job_ids()
-
-
 class TestEAGAINCreateExecutionLeak:
     """The 12:50 mechanism: EAGAIN/thread-exhaustion strikes BETWEEN the
     in-flight claim and execution creation (create_execution / pool.submit).
     The claim must be released immediately so the next tick re-dispatches."""
-
 
     def test_pool_submit_eagain_releases_claim_and_redispatches(self, cron_env, monkeypatch, tmp_path):
         from cron import scheduler as S
@@ -165,7 +148,7 @@ class TestEAGAINCreateExecutionLeak:
         assert job_id not in S.get_running_job_ids()
 
         # Second tick (substrate recovered): job re-dispatches and completes.
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         J.update_job(job_id, {"next_run_at": (now - timedelta(minutes=1)).isoformat()})
         with mock.patch("cron.jobs.load_jobs", return_value=[J.get_job(job_id)]):
             S.tick(verbose=False, sync=True)

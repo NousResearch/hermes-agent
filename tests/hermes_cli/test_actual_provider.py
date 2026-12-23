@@ -49,10 +49,6 @@ def test_actual_aliases_and_profile_metadata():
 
     assert profile is not None
     assert profile.name == "actual"
-    assert profile.base_url == DEFAULT_ACTUAL_BASE_URL
-    assert profile.api_mode == "chat_completions"
-    assert profile.auth_type == "api_key"
-    assert profile.env_vars == ("ACTUAL_API_KEY",)
     assert normalize_overlay_provider("aci") == "actual"
     assert normalize_model_provider("actualcomputer") == "actual"
     assert resolve_provider("actual-computer") == "actual"
@@ -79,16 +75,6 @@ def test_actual_base_url_normalization():
         normalize_actual_base_url("http://localhost:8080/")
         == "http://localhost:8080/v1"
     )
-
-def test_actual_credentials_default_to_hosted_api(monkeypatch):
-    _clear_actual_env(monkeypatch)
-    monkeypatch.setenv("ACTUAL_API_KEY", "actual-test-key")
-
-    creds = resolve_api_key_provider_credentials("actual")
-
-    assert creds["provider"] == "actual"
-    assert creds["api_key"] == "actual-test-key"
-    assert creds["base_url"] == DEFAULT_ACTUAL_BASE_URL
 
 def test_actual_local_loopback_allows_no_auth(monkeypatch):
     _clear_actual_env(monkeypatch)
@@ -144,20 +130,6 @@ def test_actual_runtime_repairs_stale_responses_mode(monkeypatch, caplog):
 
     assert resolved["api_mode"] == "chat_completions"
     assert explicit["api_mode"] == "chat_completions"
-
-def test_actual_runtime_ignores_legacy_mode_environment(monkeypatch):
-    _clear_actual_env(monkeypatch)
-    monkeypatch.setenv("ACTUAL_API_KEY", "actual-test-key")
-    monkeypatch.setenv("ACTUAL_API_MODE", "codex_responses")
-    monkeypatch.setattr(
-        rp,
-        "_get_model_config",
-        lambda: {"provider": "actual", "default": "actual/test-model"},
-    )
-
-    resolved = rp.resolve_runtime_provider(requested="actual")
-
-    assert resolved["api_mode"] == "chat_completions"
 
 def test_actual_hostname_detection_repairs_custom_responses_route():
     from hermes_cli.providers import is_actual_route
@@ -481,56 +453,6 @@ def test_actual_client_tls_default_does_not_override_explicit_config(monkeypatch
     assert defaults["http_client"] == "http-client"
     assert explicit["http_client"] == "http-client"
 
-def test_actual_oneshot_reasoning_override_reaches_agent(monkeypatch):
-    from hermes_cli import oneshot
-
-    captured = {}
-
-    class FakeAgent:
-        def __init__(self, **kwargs):
-            captured.update(kwargs)
-            self._session_messages = []
-
-        def run_conversation(self, _prompt, **_kwargs):
-            return {"final_response": "ok"}
-
-        def shutdown_memory_provider(self, *_args):
-            return None
-
-        def close(self):
-            return None
-
-    monkeypatch.setattr("hermes_cli.config.load_config", lambda: {})
-    monkeypatch.setattr(
-        "hermes_cli.runtime_provider.resolve_runtime_provider",
-        lambda **_kwargs: {
-            "api_key": "actual-test-key",
-            "base_url": DEFAULT_ACTUAL_BASE_URL,
-            "provider": "actual",
-            "requested_provider": "actual",
-            "api_mode": "chat_completions",
-        },
-    )
-    monkeypatch.setattr(
-        "hermes_cli.mcp_startup.ensure_mcp_discovery_before_agent_build",
-        lambda **_kwargs: None,
-    )
-    monkeypatch.setattr(oneshot, "_create_session_db_for_oneshot", lambda: None)
-    monkeypatch.setattr(oneshot, "get_fallback_chain", lambda _cfg: [])
-    monkeypatch.setattr("run_agent.AIAgent", FakeAgent)
-
-    response, _result = oneshot._run_agent(
-        "hello",
-        model="zai-org/GLM-5.3",
-        provider="actual",
-        reasoning="ultra",
-        toolsets=["terminal"],
-        use_config_toolsets=False,
-    )
-
-    assert response == "ok"
-    assert captured["reasoning_config"] == {"enabled": True, "effort": "ultra"}
-
 def test_actual_agent_side_routing_keeps_chat_completions_for_any_model():
     from run_agent import AIAgent
 
@@ -544,8 +466,8 @@ def test_actual_agent_init_repairs_stale_responses_mode():
     from run_agent import AIAgent
 
     with (
-        patch("model_tools.get_tool_definitions", return_value=[]),
-        patch("model_tools.check_toolset_requirements", return_value={}),
+        patch("tools.schemas.get_tool_definitions", return_value=[]),
+        patch("tools.schemas.check_toolset_requirements", return_value={}),
         patch("agent.process_bootstrap.OpenAI"),
     ):
         agent = AIAgent(

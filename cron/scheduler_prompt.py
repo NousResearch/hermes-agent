@@ -14,6 +14,8 @@ import re
 from hermes_time import now as _hermes_now
 from typing import Optional
 
+from cron.scheduler_failure_copy import script_failure_summary
+
 # Log-record parity with the origin module.
 logger = logging.getLogger("cron.scheduler")
 
@@ -77,6 +79,16 @@ _PROMPT_FRAME_RE = re.compile(
     rf"(?m)^{re.escape(_PROMPT_FRAME)}(\d+)\n{re.escape(_PROMPT_HEADING)}")
 _RESPONSE_FRAME_RE = re.compile(
     rf"(?m)^{re.escape(_RESPONSE_FRAME)}(\d+)\n{re.escape(_RESPONSE_HEADING)}")
+
+
+def _job_doc_header(job_name: str, job_id: str, now_iso: str, mode: str) -> str:
+    """Common markdown header for the short-circuit run docs (no_agent / monitor)."""
+    return (
+        f"# Cron Job: {job_name}\n\n"
+        f"**Job ID:** {job_id}\n"
+        f"**Run Time:** {now_iso}\n"
+        f"**Mode:** {mode}\n"
+    )
 
 
 def _archive_answer(archive: str) -> str | None:
@@ -176,8 +188,10 @@ def _inject_context_from(job: dict, prompt: str) -> tuple[str, bool]:
                 continue  # silent skip — no archive with a usable answer
             latest_output = _clip_to_context_budget(latest_output)
             if is_self:
+                from cron.delivery_outcome import previous_output_delivery_note
+                intro = f"{_SELF_CONTEXT_INTRO} {previous_output_delivery_note(job)}".rstrip()
                 prompt = _prepend_context_block(
-                    prompt, "Your previous run's output", _SELF_CONTEXT_INTRO, latest_output)
+                    prompt, "Your previous run's output", intro, latest_output)
             else:
                 prompt = _prepend_context_block(
                     prompt, f"Output from job '{source_job_id}'", _UPSTREAM_CONTEXT_INTRO,
@@ -195,16 +209,16 @@ def _load_cron_skill_parts(job: dict, skill_names: list[str]) -> list[str]:
     from tools.skills_tool import skill_view
     from tools.skill_usage import bump_use
     from agent.skill_bundles import build_bundle_invocation_message, resolve_bundle_command_key
-    from agent.skill_commands import _inject_skill_config
+    from agent.skill_commands import _inject_skill_config, ambiguous_skill_label
     from agent.skill_utils import normalize_skill_lookup_name
     job_label = job.get("name", job.get("id"))
     task_id = str(job.get("id") or "") or None
     parts: list[str] = []
     skipped: list[str] = []
 
-    def _skip(msg: str, *args) -> None:
+    def _skip(msg: str, *args, label: str | None = None) -> None:
         logger.warning("Cron job '%s': " + msg, job_label, *args)
-        skipped.append(skill_name)
+        skipped.append(label or skill_name)
 
     for skill_name in skill_names:
         # Bundles shadow same-slug skills, mirroring the CLI/gateway slash-command path.
@@ -224,6 +238,9 @@ def _load_cron_skill_parts(job: dict, skill_names: list[str]) -> list[str]:
             loaded = json.loads(skill_view(normalize_skill_lookup_name(skill_name)))
         except (json.JSONDecodeError, TypeError):
             _skip("skill '%s' returned invalid JSON, skipping", skill_name)
+            continue
+        if ambiguous := ambiguous_skill_label(skill_name, loaded):
+            _skip("%s — skipping", ambiguous, label=ambiguous)
             continue
         if not loaded.get("success"):
             _skip(
@@ -277,10 +294,27 @@ _CRON_HINT = (
 )
 
 
+def _run_time_line(job: Optional[dict] = None) -> str:
+    """This fire's wall-clock time in the job's pinned zone, else the configured one. The system
+    prompt is date-only (byte-stable for caching), so without it a 07:00 brief can't tell itself
+    from a 19:00 retry. Kept outside ``_CRON_HINT`` and after it: the hint stays byte-stable, and
+    cron sessions are fresh per fire. A pinned job reads its schedule in its own zone, so its run
+    time is stated there too (a 09:00 New York job is not told 06:00 from a Los Angeles profile)."""
+    from cron.jobs_time import zone_for_job
+    from hermes_time import safe_strftime
+    now = _hermes_now()
+    pinned = zone_for_job(job or {})
+    if pinned is not None:
+        now = now.astimezone(pinned)
+    offset = now.strftime("%z")
+    zone = f" (UTC{offset[:3]}:{offset[3:]})" if offset else ""
+    return f"[CURRENT RUN TIME: {safe_strftime(now, '%A, %Y-%m-%d %H:%M %Z').strip()}{zone}]\n\n"
+
+
 def _build_job_prompt(
     job: dict, prerun_script: Optional[tuple] = None, extra_prompt: Optional[str] = None,
     runtime_data_prompt: Optional[str] = None,
-) -> str:
+) -> Optional[str]:
     """Build the effective prompt for a cron job, optionally loading skills first.
     ``prerun_script``: cached ``(success, stdout)`` from a script the caller already ran (wake-gate
     check) — skips re-execution. ``extra_prompt``: user-authored per-run ``## Run Context`` for this
@@ -311,13 +345,21 @@ def _build_job_prompt(
                 interpreter=job.get("interpreter")))
         if success and not script_output:
             return None  # no output → nothing to report, skip the AI call
-        heading, intro = (
-            ("Script Output", "The following data was collected by a pre-run script. "
-                              "Use it as context for your analysis.")
-            if success
-            else ("Script Error", "The data-collection script failed. Report this to the user.")
-        )
-        prompt = _prepend_context_block(prompt, heading, intro, script_output)
+        if success:
+            heading, intro, body = (
+                "Script Output", "The following data was collected by a pre-run script. "
+                                 "Use it as context for your analysis.", script_output)
+        else:
+            # The model is told to report this and its reply is delivered to chat, so the captured
+            # stderr (a traceback carrying the script's own command line, credentials included)
+            # stays on this host: the full text goes to the local log, the model gets one vetted
+            # line (#156227).
+            logger.warning("Cron job '%s': pre-run script failed: %s", job.get("id"), script_output)
+            heading, intro, body = (
+                "Script Error", "The data-collection script failed. Report this to the user; its "
+                                "full output is in the Hermes log on this machine (`hermes logs errors`).",
+                script_failure_summary(script_output))
+        prompt = _prepend_context_block(prompt, heading, intro, body)
         has_injected_data = True
 
     prompt, _ctx_injected = _inject_context_from(job, prompt)
@@ -330,7 +372,7 @@ def _build_job_prompt(
         prompt = f"{notepad_section}{prompt}"
         has_injected_data = True
 
-    prompt = _CRON_HINT + prompt
+    prompt = _CRON_HINT + _run_time_line(job) + prompt
     skill_names = _job_skill_names(job)
     if not skill_names:
         return _scan_assembled_cron_prompt(
@@ -376,7 +418,7 @@ def _scan_assembled_cron_prompt(
     payload bypassed every gate. See #3968.
     """
     from tools.cronjob_tools import _scan_cron_prompt
-    from tools.cronjob_prompt_scan import _scan_cron_skill_assembled
+    from cron.prompt_scan import _scan_cron_skill_assembled
     if has_skills or has_injected_data:
         # The cleaned (sanitized) prompt is what actually runs.
         assembled, scan_error = _scan_cron_skill_assembled(assembled)
@@ -442,6 +484,6 @@ def _block_and_pause_job(
 
 # Late-bound origin namespace (see module docstring). Imported LAST so this module is fully
 # populated before ``scheduler`` re-exports from it.
-from cron import scheduler as _sched  # noqa: E402
-from cron import scheduler_delivery as _delivery  # noqa: E402
-from cron import scheduler_script as _script  # noqa: E402
+from cron import scheduler as _sched
+from cron import scheduler_delivery as _delivery
+from cron import scheduler_script as _script

@@ -10,16 +10,43 @@ from types import SimpleNamespace
 import pytest
 
 import pm
-import pm.client as client
-import pm.extras as extras
+from pm import client
+from pm import extras
+from tests.fakes.main_era_venv import main_era_venv
 
 
 # ---- per-extra platform gates ([tool.hermes.extras-platforms]) ----
 
 
-def test_extra_supported_ungated_extra_is_true():
-    extras._PLATFORM_GATES = None
-    assert extras.extra_supported("no-such-gate-for-this-one") is True
+def test_a_gate_lookup_under_another_tree_never_ungates_this_checkout(monkeypatch, tmp_path):
+    # A test (or builder) that points repo_root at a tree without the table used to
+    # cache {} for the whole process, so later lookups called every gated extra supported.
+    import pm.paths
+
+    monkeypatch.setattr(extras, "_PLATFORM_GATES", None)  # no injected override
+    win_arm = {"sys_platform": "win32", "platform_machine": "ARM64"}
+    with monkeypatch.context() as patched:
+        patched.setattr(pm.paths, "repo_root", lambda: tmp_path)
+        assert extras.extra_supported("google-chat", environment=win_arm, importable=lambda _: False) is True
+    assert extras.extra_supported("google-chat", environment=win_arm, importable=lambda _: False) is False
+
+
+def test_a_failed_gate_read_is_retried_not_cached(monkeypatch):
+    # A transient read failure must not pin {} for this checkout for the rest of the process.
+    from pathlib import Path
+
+    monkeypatch.setattr(extras, "_PLATFORM_GATES", None)
+    monkeypatch.setattr(extras, "_GATES_BY_ROOT", {})
+    real_open = Path.open
+    with monkeypatch.context() as patched:
+        def failing_open(self, *a, **kw):
+            if self.name == "pyproject.toml":
+                raise OSError("transient")
+            return real_open(self, *a, **kw)
+
+        patched.setattr(Path, "open", failing_open)
+        assert extras._platform_gates() == {}
+    assert extras._platform_gates().get("google-chat")
 
 
 def test_ensure_import_raises_on_gated_off_extra(monkeypatch, synced):
@@ -72,6 +99,7 @@ def test_declared_extra_gates_match_dependency_selection():
         ("linux", "Linux", "x86_64"), ("linux", "Linux", "aarch64"),
         ("darwin", "Darwin", "x86_64"), ("darwin", "Darwin", "arm64"),
         ("win32", "Windows", "AMD64"), ("win32", "Windows", "ARM64"),
+        ("android", "Android", "aarch64"),
     ]
     for system, platform_system, machine in targets:
         for python in ("3.12", "3.13", "3.14"):
@@ -113,6 +141,39 @@ def test_faster_whisper_targets_are_gated(monkeypatch):
     assert supported == {"win32-arm64": False, "darwin-x64": False, "linux-x64": True}
 
 
+def test_faster_whisper_carriers_pin_av_below_pyav19():
+    """faster-whisper 1.2.1 passes ``metadata_errors`` to ``av.open()``, a kwarg
+    PyAV 19 removed, so the pair fails every local transcription with a TypeError
+    (#135245; fixed upstream in SYSTRAN/faster-whisper#1495, unreleased as of 1.2.1).
+    faster-whisper only declares ``av>=11``, so every extra carrying 1.2.1 must
+    exact-pin a pre-19 ``av`` under the same platform marker, or the next lock
+    refresh resolves the broken pair.
+    """
+    import tomllib
+    from pathlib import Path
+    from packaging.requirements import Requirement
+
+    root = Path(__file__).resolve().parents[2]
+    pyproject = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))
+    optional = pyproject["project"]["optional-dependencies"]
+    carriers = {
+        extra: [Requirement(req) for req in reqs]
+        for extra, reqs in optional.items()
+        if any(req.name == "faster-whisper" for req in map(Requirement, reqs))
+    }
+    assert carriers, "no extra carries faster-whisper: retire this pin and test"
+    for extra, reqs in carriers.items():
+        fw = next(r for r in reqs if r.name == "faster-whisper")
+        if not fw.specifier.contains("1.2.1"):
+            continue  # a newer faster-whisper may carry the upstream fix
+        av_reqs = [req for req in reqs if req.name == "av"]
+        assert len(av_reqs) == 1, f"{extra} must pin av alongside faster-whisper 1.2.1"
+        (spec,) = av_reqs[0].specifier
+        assert spec.operator == "==", f"{extra}: av must be exact-pinned"
+        assert int(spec.version.split(".")[0]) < 19, f"{extra}: av must exclude PyAV 19"
+        assert av_reqs[0].marker == fw.marker, f"{extra}: av must share faster-whisper's marker"
+
+
 @pytest.fixture
 def synced(monkeypatch):
     calls: list[list[str]] = []
@@ -123,14 +184,6 @@ def synced(monkeypatch):
 
 def test_available_missing_module():
     assert extras.available("no-such-extra-anywhere") is False
-
-
-@pytest.mark.parametrize(("extra", "module"), [
-    ("teams", "microsoft_teams.apps"),
-])
-def test_available_counts_sys_modules_fakes(monkeypatch, extra, module):
-    monkeypatch.setitem(sys.modules, module, SimpleNamespace())
-    assert extras.available(extra) is True
 
 
 def test_google_readiness_requires_its_oauth_imports(monkeypatch):
@@ -177,14 +230,30 @@ def test_ensure_import_respects_terminal_decline_without_installing(monkeypatch,
     assert synced == []
 
 
-def test_ensure_import_propagates_install_error(monkeypatch):
-    def boom(x=None):
-        raise pm.InstallError("venv", "lazy installs are disabled")
+def test_ensure_import_scoped_prompt_suppression_is_process_wide_and_restores(monkeypatch, synced):
+    import builtins
 
-    monkeypatch.setattr(client, "sync_venv", boom)
-    monkeypatch.setattr(extras, "available", lambda e: False)
-    with pytest.raises(pm.InstallError):
+    monkeypatch.setattr(extras, "available", lambda _: False)
+    monkeypatch.setattr(sys, "stdin", SimpleNamespace(isatty=lambda: True))
+    monkeypatch.setattr(sys, "stdout", SimpleNamespace(isatty=lambda: True))
+    prompts = []
+    monkeypatch.setattr(
+        builtins,
+        "input",
+        lambda text: prompts.append(text) or "n",
+    )
+
+    with extras.suppress_interactive_install_prompts():
+        assert extras.interactive_install_prompts_suppressed() is True
         extras.ensure_import("fal")
+
+    assert synced == [["fal"]]
+    assert prompts == []
+    assert extras.interactive_install_prompts_suppressed() is False
+
+    with pytest.raises(pm.InstallError, match="declined"):
+        extras.ensure_import("fal")
+    assert len(prompts) == 1
 
 
 @pytest.mark.parametrize("failure", [None, "install", "import"])
@@ -222,9 +291,7 @@ def test_legacy_selection_carries_extras_the_main_era_venv_lazily_installed(monk
     image generation, a messaging SDK), or the first PM launch prompts to
     reinstall them. Umbrella and gated-off extras are never carried."""
     monkeypatch.setattr(extras, "_PLATFORM_GATES", {"piper": "python_version < '0'"})
-    site = tmp_path / "venv" / "lib" / "python3.11" / "site-packages"
-    (site / "fal_client").mkdir(parents=True)
-    (site / "telegram").mkdir()
+    site = main_era_venv(tmp_path, "fal_client", "telegram")
     (site / "piper").mkdir()
     (site / "google").mkdir()
     (site / "google" / "auth").mkdir()

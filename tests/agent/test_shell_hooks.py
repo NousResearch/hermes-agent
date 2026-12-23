@@ -120,16 +120,18 @@ class TestHookCwd:
 
     @pytest.mark.platforms("posix")
     def test_a_bare_script_name_mapped_to_its_interpreter_survives_a_session_move(self, tmp_path, monkeypatch):
-        """Windows runs ``check.py`` as ``python check.py``; unfound, python exits 2, which blocks the tool."""
-        (tmp_path / "check.py").write_text("print('{}')\n", encoding="utf-8")
+        """Windows runs ``check.py`` as ``python check.py``; unfound, python exits 2, which blocks the tool.
+        The hook's own arguments stay as written even when they name a file."""
+        (tmp_path / "check.py").write_text("import sys\nprint(sys.argv[1:])\n", encoding="utf-8")
+        (tmp_path / "README.md").touch()
         (tmp_path / "proj").mkdir()
         monkeypatch.chdir(tmp_path)
         monkeypatch.setattr(shell_hooks.spawn, "_windows_script_argv", lambda argv: [sys.executable, *argv])
         monkeypatch.setattr(shell_hooks.spawn, "IS_WINDOWS", True)
         monkeypatch.setattr(shell_hooks.spawn, "windows_hide_flags", lambda: 0)
         result = shell_hooks.spawn.spawn_hook(
-            shell_hooks.spec.ShellHookSpec(event="pre_tool_call", command="check.py"), "{}", cwd=str(tmp_path / "proj"))
-        assert (result["returncode"], result["stdout"].strip()) == (0, "{}"), result
+            shell_hooks.spec.ShellHookSpec(event="pre_tool_call", command="check.py --exclude README.md"), "{}", cwd=str(tmp_path / "proj"))
+        assert (result["returncode"], result["stdout"].strip()) == (0, "['--exclude', 'README.md']"), result
 
 
 # ── Matcher behaviour ─────────────────────────────────────────────────────

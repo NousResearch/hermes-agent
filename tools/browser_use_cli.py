@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, NamedTuple, Optional
 from urllib.parse import urlsplit
 
+from hermes_cli import browser_connect
 from hermes_cli.process_identity import (
     own_process_groups, register_child, release_process_group_once_empty, spawn_env, spawned_by_this_process)
 from hermes_constants import get_hermes_home, hermes_home_key
@@ -695,8 +696,10 @@ _live_generation = functools.partial(_lazy_call, "browser.session_cdp", "live_cd
                                      "live CDP generation lookup failed")  # this profile's publish count
 # Route cache key -> whether its last browser_exec ran on the hybrid local sidecar.
 _exec_route_is_sidecar: dict[str, bool] = {}
-# Route cache key -> the note from its real-profile fallback; that route stays on the fallback browser.
+# Route cache key -> the note from its real-profile fallback; that route stays on the fallback browser until the
+# user chooses another browser or profile than the one that failed (_real_profile_fallback_choice).
 _real_profile_fallback: dict[str, str] = {}
+_real_profile_fallback_choice: dict[str, Any] = {}
 _real_profile_note_delivered: set = set()
 
 
@@ -951,12 +954,18 @@ def _route_exec(env: dict, session: str, task_id: Optional[str], local: bool, lo
                 route_key: str) -> tuple[Optional[str], bool]:
     """``_route_backend`` for one browser_exec call; returns ``(error, runs on the local sidecar)``.
     A real-profile fallback is remembered per route: the route keeps its fresh browser and the note
-    waits until a result carries it (``_take_real_profile_note``)."""
+    waits until a result carries it (``_take_real_profile_note``). A new browser or profile choice is tried again."""
+    choice = browser_connect.real_profile_choice()
+    if _real_profile_fallback_choice.get(route_key, choice) != choice:
+        _real_profile_fallback_choice.pop(route_key, None)
+        _real_profile_fallback.pop(route_key, None)
+        _real_profile_note_delivered.discard(route_key)
     route_err = _route_backend(env, session, task_id, local, force_local_sidecar=local_sidecar,
                                real_profile=route_key not in _real_profile_fallback)
     note = env.pop(_REAL_PROFILE_FALLBACK_SENTINEL, None)
     if note:
         _real_profile_fallback.setdefault(route_key, note)
+        _real_profile_fallback_choice.setdefault(route_key, choice)
     return route_err, local_sidecar or bool(env.pop(_LOCAL_FALLBACK_SENTINEL, None))
 
 

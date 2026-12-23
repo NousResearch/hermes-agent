@@ -51,13 +51,20 @@ def _seed_login_data(copy_dir: Path, origin: str = "https://example.com/login",
     con.close()
 
 
+def _live_root(tmp_path):
+    (tmp_path / "chrome-data" / "Default").mkdir(parents=True, exist_ok=True)
+    return str(tmp_path / "chrome-data")
+
+
 @pytest.fixture
 def real_profile(tmp_path, monkeypatch):
     """Scratch HERMES_HOME with a seeded snapshot for the 'chrome' default browser and consent on."""
     monkeypatch.setenv("HERMES_HOME", str(tmp_path / ".hermes"))
     copy_dir = tmp_path / ".hermes" / "browser-profile" / "chrome"
     _seed_login_data(copy_dir)
+    (copy_dir / ".hermes-snapshot-complete").write_text("Default")
     with patch("hermes_cli.browser_connect.detect_default_chromium", return_value="chrome"), \
+         patch("hermes_cli.browser_connect.real_profile_data_dir", return_value=_live_root(tmp_path)), \
          patch("hermes_cli.browser_connect.real_profile_copy_dir", return_value=str(copy_dir)):
         yield copy_dir
 
@@ -241,6 +248,7 @@ def test_list_prepares_snapshot_when_none_exists(tmp_path, monkeypatch):
 
     def prepare_snapshot():
         _seed_login_data(copy_dir)  # the lifecycle call is what materialises the snapshot
+        (copy_dir / ".hermes-snapshot-complete").write_text("Default")
         return ("ws://x", None)
 
     prepared = {"n": 0}
@@ -250,6 +258,7 @@ def test_list_prepares_snapshot_when_none_exists(tmp_path, monkeypatch):
         return prepare_snapshot()
 
     with patch("hermes_cli.browser_connect.detect_default_chromium", return_value="chrome"), \
+         patch("hermes_cli.browser_connect.real_profile_data_dir", return_value=_live_root(tmp_path)), \
          patch("hermes_cli.browser_connect.real_profile_copy_dir", return_value=str(copy_dir)), \
          patch("browser.session_real_profile.real_profile_cdp", side_effect=counted), \
          _set_consent(True):
@@ -518,7 +527,7 @@ def test_list_refreshes_when_pin_changed_to_another_profile(tmp_path, monkeypatc
     _write_snapshot(copy_dir, source="Default", origin="https://alice.example/login", username="alice")
 
     # Config pins the source to 'Profile 2' now.
-    monkeypatch.setattr("hermes_cli.browser_connect._real_profile_pin", lambda: "Profile 2")
+    monkeypatch.setattr("hermes_cli.browser_connect.real_profile_choice", lambda: (None, "Profile 2"))
 
     def refresh():
         # The lifecycle rebuild: re-snapshot from the pinned 'Profile 2' (bob) and re-stamp the marker.
@@ -556,7 +565,7 @@ def test_list_does_not_refresh_when_snapshot_source_still_matches(tmp_path, monk
     copy_dir = tmp_path / ".hermes" / "browser-profile" / "chrome"
     _write_snapshot(copy_dir, source="Default", origin="https://alice.example/login", username="alice")
 
-    monkeypatch.setattr("hermes_cli.browser_connect._real_profile_pin", lambda: "Default")
+    monkeypatch.setattr("hermes_cli.browser_connect.real_profile_choice", lambda: (None, "Default"))
     refreshed = {"n": 0}
 
     with patch("agent.vault_backends.base._browser_profile_enabled", return_value=True), \
@@ -598,7 +607,7 @@ def test_list_refreshes_when_pin_changed_and_browser_is_running(tmp_path, monkey
     copy_dir = tmp_path / ".hermes" / "browser-profile" / "chrome"
     _write_snapshot(copy_dir, source="Default", origin="https://alice.example/login", username="alice")
 
-    monkeypatch.setattr("hermes_cli.browser_connect._real_profile_pin", lambda: "Profile 2")
+    monkeypatch.setattr("hermes_cli.browser_connect.real_profile_choice", lambda: (None, "Profile 2"))
 
     # Browser lifecycle state: a browser is running, attached to the old (alice) snapshot.
     state = {"running": True}
@@ -647,7 +656,7 @@ def test_list_uses_a_matching_copy_under_its_old_name_when_no_browser_can_start(
     live_root, store = tmp_path / "chrome-data", tmp_path / "home" / "browser-profile"
     (live_root / "Profile 2").mkdir(parents=True)
     _write_snapshot(store / "chrome", source="Profile 2", origin="https://bob.example/login", username="bob")
-    monkeypatch.setattr("hermes_cli.browser_connect._real_profile_pin", lambda: "Profile 2")
+    monkeypatch.setattr("hermes_cli.browser_connect.real_profile_choice", lambda: (None, "Profile 2"))
     patches, backend = _backend_on(store, live_root, lambda: (None, "locked"))
     with patches[0], patches[1], patches[2], patches[3]:
         assert {m.origin for m in backend().list_items()} == {"https://bob.example"}
@@ -662,7 +671,7 @@ def test_list_reads_again_when_the_copy_is_deleted_under_it(tmp_path, monkeypatc
     (live_root / "Default").mkdir(parents=True)
     copy = store / "chrome"
     _write_snapshot(copy, source="Default", origin="https://alice.example/login", username="alice")
-    monkeypatch.setattr("hermes_cli.browser_connect._real_profile_pin", lambda: None)
+    monkeypatch.setattr("hermes_cli.browser_connect.real_profile_choice", lambda: (None, None))
     real_read, reads = logins.read_login_metadata, []
 
     def read(copy_dir):
@@ -679,3 +688,16 @@ def test_list_reads_again_when_the_copy_is_deleted_under_it(tmp_path, monkeypatc
     patches, backend = _backend_on(store, live_root, relaunch)
     with patches[0], patches[1], patches[2], patches[3]:
         assert {m.origin for m in backend().list_items()} == {"https://alice.example"}
+
+
+def test_a_copy_without_its_done_marker_is_nobodys(tmp_path, monkeypatch):
+    """Being built, rebuilt or deleted: its logins may still be the previous profile's."""
+    live_root, store = tmp_path / "chrome-data", tmp_path / "home" / "browser-profile"
+    (live_root / "Default").mkdir(parents=True)
+    _write_snapshot(store / "chrome@Default", source="Default", origin="https://alice.example/login", username="alice")
+    monkeypatch.setattr("hermes_cli.browser_connect.real_profile_choice", lambda: (None, None))
+    patches, backend = _backend_on(store, live_root, lambda: (None, "busy"))
+    with patches[0], patches[1], patches[2], patches[3]:
+        assert backend().list_items()
+        (store / "chrome@Default" / ".hermes-snapshot-complete").unlink()
+        assert backend().list_items() == []

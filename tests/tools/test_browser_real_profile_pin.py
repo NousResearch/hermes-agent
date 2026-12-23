@@ -36,7 +36,7 @@ class TestRealProfilePin:
         src = self._make_profile(tmp_path / "real", last_used="Profile 4")
         home = tmp_path / "hermes-home"
         monkeypatch.setattr(bc, "get_hermes_home", lambda: home)
-        monkeypatch.setattr(bc, "_real_profile_pin", lambda: "Profile 2")
+        monkeypatch.setattr(bc, "real_profile_choice", lambda: (None, "Profile 2"))
 
         dst, err = bc.snapshot_real_profile("chrome", src=str(src))
         assert err is None and dst
@@ -48,13 +48,13 @@ class TestRealProfilePin:
 
         src = self._make_profile(tmp_path / "real")
         monkeypatch.setattr(bc, "get_hermes_home", lambda: tmp_path / "hh")
-        monkeypatch.setattr(bc, "_real_profile_pin", lambda: "Profile 99")
+        monkeypatch.setattr(bc, "real_profile_choice", lambda: (None, "Profile 99"))
 
         dst, err = bc.snapshot_real_profile("chrome", src=str(src))
         assert dst is None
         assert err and "real_profile_pin" in err and "Profile 99" in err
         # Nothing may have been copied when the pin failed closed
-        assert not (tmp_path / "hh" / "browser-profile" / "chrome" / "Default").exists()
+        assert not (tmp_path / "hh" / "browser-profile").exists()
 
     def test_no_pin_keeps_native_last_used(self, tmp_path, monkeypatch):
         import hermes_cli.browser_connect as bc
@@ -62,11 +62,11 @@ class TestRealProfilePin:
         src = self._make_profile(tmp_path / "real", last_used="Profile 4")
         home = tmp_path / "hermes-home"
         monkeypatch.setattr(bc, "get_hermes_home", lambda: home)
-        monkeypatch.setattr(bc, "_real_profile_pin", lambda: None)
+        monkeypatch.setattr(bc, "real_profile_choice", lambda: (None, None))
 
         dst, err = bc.snapshot_real_profile("chrome", src=str(src))
         assert err is None and dst
-        got = _auth_db(home / "browser-profile" / "chrome" / "Default" / "Cookies")
+        got = _auth_db(home / "browser-profile" / "chrome@Profile 4" / "Default" / "Cookies")
         assert got == "cookies-Profile 4", "no pin = native last_used"
 
     def test_re_sync_respects_pin_when_last_used_flips(self, tmp_path, monkeypatch):
@@ -77,7 +77,7 @@ class TestRealProfilePin:
         src = self._make_profile(tmp_path / "real", last_used="Profile 2")
         home = tmp_path / "hermes-home"
         monkeypatch.setattr(bc, "get_hermes_home", lambda: home)
-        monkeypatch.setattr(bc, "_real_profile_pin", lambda: "Profile 2")
+        monkeypatch.setattr(bc, "real_profile_choice", lambda: (None, "Profile 2"))
 
         dst1, err1 = bc.snapshot_real_profile("chrome", src=str(src))
         assert err1 is None

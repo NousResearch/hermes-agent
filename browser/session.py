@@ -25,8 +25,10 @@ import threading
 import uuid
 from typing import Any, Callable, Optional
 
+from hermes_cli import browser_connect
 from hermes_cli.config import DEFAULT_CONFIG
-from browser.session_real_profile import real_profile_key
+from browser import session_cloud
+from browser.session_real_profile import real_profile_key, serving_choice
 from hermes_constants import hermes_home_key
 from utils import env_int
 
@@ -242,19 +244,20 @@ def _create_local_session(cache_key: str, allow_real_profile: bool = True) -> di
     fallback_note = None
     if allow_real_profile:
         from browser.session_real_profile import real_profile_cdp, real_profile_fallback_note, real_profile_key
+        choice = _real_profile_choice()  # before the launch: one saved meanwhile must read as a change
         cdp_url, err = real_profile_cdp()
         if err:
             logger.warning("real-profile unavailable for %s, using a fresh browser: %s", cache_key, err)
             fallback_note = real_profile_fallback_note(err)
         elif cdp_url:
             info = _session_record("rp", cdp_url, {"local": True, "real_profile": True})
-            info.update(launcher_key=real_profile_key(), shared_profile=True)
+            info.update(launcher_key=real_profile_key(), shared_profile=True, real_profile_choice=choice)
             logger.info("Created real-profile local session %s for %s", info["session_name"], cache_key)
             return info
     from browser.lightpanda import using_lightpanda_engine
     info = _create_lightpanda_session(cache_key) if using_lightpanda_engine() else _create_chromium_session(cache_key)
     if fallback_note:
-        info["real_profile_unavailable"] = fallback_note
+        info.update(real_profile_unavailable=fallback_note, real_profile_choice=choice)
     return info
 
 
@@ -320,15 +323,29 @@ def _backend_dead(session_info: dict[str, Any]) -> bool:
     return False
 
 
-def _reuse_or_evict(cache_key: str) -> Optional[dict[str, Any]]:
+def _real_profile_choice() -> Optional[tuple]:
+    """Whose browser the user chose for the agent; None with real-profile browsing off."""
+    return browser_connect.real_profile_choice() if session_cloud.use_real_profile() else None
+
+
+def _choice_changed(session_info: dict[str, Any]) -> bool:
+    """True for a session on the real profile, or on the fresh browser that stood in for it, made for an earlier
+    choice: however alive its browser is, it is the wrong one now."""
+    return "real_profile_choice" in session_info and session_info["real_profile_choice"] != _real_profile_choice()
+
+
+def _reuse_or_evict(cache_key: str, *, choice_only: bool = False) -> Optional[dict[str, Any]]:
+    """The live session under ``cache_key``, else None once an unusable one is torn down. ``choice_only`` judges
+    just the choice it was made for."""
     from browser import session_lifecycle as _lifecycle
     with _cleanup_lock:
         existing = _active_sessions.get(cache_key)
     if existing is None:
         return None
-    if not _lifecycle.session_has_expired(existing) and not _backend_dead(existing):
+    if not (_choice_changed(existing) or not choice_only
+            and (_lifecycle.session_has_expired(existing) or _backend_dead(existing))):
         return existing
-    logger.info("Replacing expired or dead browser session for %s", cache_key)
+    logger.info("Replacing expired, dead or no longer chosen browser session for %s", cache_key)
     _lifecycle.cleanup_single_session(cache_key)
     _lifecycle.update_session_activity(cache_key)  # teardown dropped the entry; track the replacement
     with _cleanup_lock:
@@ -349,13 +366,14 @@ def register_real_profile_session(cache_key: str, cdp_url: str) -> dict[str, Any
     """Publish the real-profile browser browser_exec reached directly under ``cache_key`` (the record
     ``_create_local_session`` builds), so teardown and the janitor's tab sweep cover its tabs. Teardown of a
     real-profile record only closes this session's tabs; the shared browser itself is never stopped here."""
+    _reuse_or_evict(cache_key, choice_only=True)
     with _cleanup_lock:
         existing = _active_sessions.get(cache_key)
         if existing is not None and (existing.get("cdp_url") == cdp_url
                                      or not (existing.get("features") or {}).get("real_profile")):
             return existing
         info = _session_record("rp", cdp_url, {"local": True, "real_profile": True})
-        info.update(launcher_key=real_profile_key(), shared_profile=True)
+        info.update(launcher_key=real_profile_key(), shared_profile=True, real_profile_choice=serving_choice())
         return _publish(cache_key, info, hermes_home_key())
 
 

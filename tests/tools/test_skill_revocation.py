@@ -1741,3 +1741,14 @@ def test_dashboard_edits_and_locks_user_skill_linked_into_trusted_project(home, 
         ).status_code == 404
     assert "PROJ." in (proj_only / "SKILL.md").read_text(encoding="utf-8")
     assert "OUT." in (outside / "SKILL.md").read_text(encoding="utf-8")
+
+
+def test_dashboard_keeps_linked_skill_alias_with_distinct_load_name(home, dashboard):
+    real_dir = home / "skills" / "real"
+    real_dir.mkdir()
+    (real_dir / "SKILL.md").write_text("---\ndescription: Shared body.\n---\nSteps.\n", encoding="utf-8")
+    alias_dir = home / "skills" / "alias"
+    alias_dir.symlink_to(real_dir)
+
+    names = {r["name"] for r in dashboard.get("/api/skills").json()}
+    assert {"real", "alias"}.issubset(names)

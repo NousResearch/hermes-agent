@@ -968,8 +968,7 @@ export function useGatewayBoot({
         primaryReauth.clear()
         bootFailed = false
 
-        // Light reuses the first-run form over the failure dialog. A successful
-        // Apply closes that form before the replacement socket has opened.
+        // Light reuses the first-run form over the failure dialog; Apply closes it before the new socket opens.
         if (desktop.remoteOnlyBackend && $desktopBoot.get().error) {
           resumeDesktopBootForRetry(translateNow('boot.steps.retryingRemoteBackend'))
         }
@@ -1032,8 +1031,7 @@ export function useGatewayBoot({
 
         initialDialCompleted = true
 
-        // Adopt profile before session-scoped reads. Re-fetch the rail from
-        // the new machine (#85731), without waiting for its retry backoff.
+        // Adopt profile before session-scoped reads; re-fetch the rail without waiting on retry backoff (#85731).
         if (
           !(await adoptPrimaryProfile(
             conn,
@@ -1099,8 +1097,7 @@ export function useGatewayBoot({
         return
       }
 
-      // Late progress must not hide recovery or cover a healthy chat.
-      // Only confirmed reauth can interrupt a reconnect.
+      // Late progress must not hide recovery or a healthy chat; only confirmed reauth interrupts reconnect.
       if ($gatewaySwitching.get() || bootCompleted || bootFailed) {
         // The blocked-update screen is not a boot step: a pool/profile backend
         // can meet a hold after the primary booted (R8 M6).
@@ -1665,8 +1662,7 @@ export function useGatewayBoot({
         // cold spawn, so it gets the shared backend-boot budget, not the shorter reconnect budget.
         const first = await cloudPrimary.startupDial(() => getWindowBackend(true), BACKEND_BOOT_WAIT_TIMEOUT_MS)
 
-        // Main waits for a first-run choice even while Portal is open or has no agents.
-        // Only charge the connection budget once the user has chosen a backend.
+        // Main waits for a first-run choice; only charge the connection budget once a backend is chosen.
         const conn = await withPausableTimeout(
           first.dial,
           first.budgetMs,
@@ -1832,8 +1828,7 @@ export function useGatewayBoot({
         // launch is the common path, so it must warn too, not only softSwitch.
         warnIfBackendNeedsAttention()
       } catch (err) {
-        // A new connection can be applied while the initial dial is pending.
-        // Its predecessor must never fail or retry over the new connection.
+        // A superseded initial dial must not fail or retry over the newer connection.
         if (!attemptLive()) {
           return
         }

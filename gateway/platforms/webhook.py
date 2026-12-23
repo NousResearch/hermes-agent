@@ -857,9 +857,13 @@ class WebhookAdapter(BasePlatformAdapter):
                     logger.info("[webhook] script ignored event=%s route=%s", event_type, route_name)
                     return web.json_response({"status": "ignored", "reason": "script", "route": route_name})
                 payload = transformed_payload or payload
-            prompt = (render_mcp_event_prompt(self, route_config, payload, event_type, route_name, reader)
-                      or self._render_prompt(route_config.get("prompt", ""), payload, event_type, route_name,
-                                             reader=reader))
+
+            def render(limit: Optional[int] = None) -> str:
+                return (render_mcp_event_prompt(self, route_config, payload, event_type, route_name, reader, limit)
+                        or self._render_prompt(route_config.get("prompt", ""), payload, event_type, route_name,
+                                               reader=reader, limit=limit))
+
+            prompt = render()
             # cron_job routes: the job's own skills apply; the rendered prompt is only per-run context.
             if (skills := route_config.get("skills", [])) and not route_config.get("cron_job"):
                 prompt = self._apply_skills(prompt, skills)
@@ -877,7 +881,8 @@ class WebhookAdapter(BasePlatformAdapter):
             return refused
         if route_config is not None and route_config.get("cron_job"):
             if isinstance(route_config.get("batch"), dict):
-                return await queue_cron_event(self, route_config, route_name, event_type, delivery_id, profile, prompt)
+                return await queue_cron_event(self, route_config, route_name, event_type, delivery_id, profile, prompt,
+                                              render)
             return self._handle_cron_trigger(prompt, route_config, route_name, event_type, delivery_id, profile)
         if deliver_only:
             return await self._handle_deliver_only(prompt, payload, route_config, route_name, event_type, delivery_id,
@@ -1092,23 +1097,26 @@ class WebhookAdapter(BasePlatformAdapter):
     # --- Prompt rendering ---
 
     def _render_prompt(self, template: str, payload: dict, event_type: str, route_name: str, *,
-                       reader: str = "value", values: Optional[dict[str, str]] = None) -> str:
+                       reader: str = "value", values: Optional[dict[str, str]] = None,
+                       limit: Optional[int] = None) -> str:
         """Render a prompt template with dot-notation payload access (``{pull_request.title}``);
         ``{__raw__}`` dumps the whole payload as indented JSON. *values* pre-fills placeholders.
 
-        *reader* decides what happens to a large payload. ``agent``: whole up to the tool-result limit
-        for the prompt, beyond it the largest values become a preview plus a saved file. ``chat``: posted
+        *reader* decides what happens to a large payload. ``agent``: whole up to *limit* (the tool-result
+        limit) for the prompt, beyond it the largest JSON dumps become a preview plus a saved file; a text
+        field stays whole, because the default webhook toolset cannot open files. ``chat``: posted
         to people, so JSON dumps are cut with a visible marker and never name a file on this host.
         ``value``: a delivery target or grouping key, cut without a marker."""
-        def _dump(value: Any, cap: int) -> str:
+        def _dump(key: str, value: Any, cap: int) -> str:
             text = json.dumps(value, indent=2)
+            dumps.add(key)
             if reader == "agent" or len(text) <= cap:
                 return text
             return text[:cap] + (f"\n[cut: the first {cap:,} of {len(text):,} characters]" if reader == "chat" else "")
 
         def _value(key: str) -> str:
             if key == "__raw__":
-                return _dump(payload, 4000)
+                return _dump(key, payload, 4000)
             if key == "event_type":
                 return event_type
             value: Any = payload
@@ -1116,13 +1124,15 @@ class WebhookAdapter(BasePlatformAdapter):
                 if not isinstance(value, dict):
                     return f"{{{key}}}"
                 value = value.get(part, f"{{{key}}}")
-            return _dump(value, 2000) if isinstance(value, (dict, list)) else str(value)
+            return _dump(key, value, 2000) if isinstance(value, (dict, list)) else str(value)
 
         if not template:
             # Not a template: event and route names are data, so only the payload is a placeholder.
             before, after = f"Webhook event '{event_type}' on route '{route_name}':\n\n```json\n", "\n```"
-            return before + self._render_prompt("{__raw__}", payload, event_type, route_name, reader=reader) + after
+            return before + self._render_prompt("{__raw__}", payload, event_type, route_name, reader=reader,
+                                                limit=limit) + after
         rendered = dict(values or {})
+        dumps = set(rendered)
         for match in _TEMPLATE_KEY_RE.finditer(template):
             if match.group(1) not in rendered:
                 rendered[match.group(1)] = _value(match.group(1))
@@ -1131,14 +1141,17 @@ class WebhookAdapter(BasePlatformAdapter):
             return _TEMPLATE_KEY_RE.sub(lambda match: rendered[match.group(1)], template)
 
         prompt = _fill()
-        if reader == "agent":
+        if reader == "agent" and dumps:
             from agent.hook_output_spill import DEFAULT_MAX_CHARS, INJECTED_PREVIEW_CHARS, spill_injected
+            limit = limit or DEFAULT_MAX_CHARS
+            head = min(8 * INJECTED_PREVIEW_CHARS, max(INJECTED_PREVIEW_CHARS, limit // (3 * len(dumps))))
             # Per value, never the finished prompt: the route's own instructions stay in full.
-            for key in sorted(rendered, key=lambda k: len(rendered[k]), reverse=True):
-                if len(prompt) <= DEFAULT_MAX_CHARS:
+            for key in sorted(dumps, key=lambda k: len(rendered[k]), reverse=True):
+                if len(prompt) <= limit:
                     break
                 rendered[key] = spill_injected(rendered[key], source="webhook payload" if key == "__raw__"
-                                               else f"webhook payload field {key}", limit=3 * INJECTED_PREVIEW_CHARS)
+                                               else f"webhook payload field {key}",
+                                               limit=head + head // 4, head=head, tail=head // 4)
                 prompt = _fill()
         return prompt
 

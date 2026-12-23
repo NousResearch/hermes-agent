@@ -683,7 +683,9 @@ def _guidance_parts(agent: Any) -> list[str]:
     # DeepSeek/Kimi/Qwen-class models get it even with enforcement off.
     if _model_gate(agent._tool_use_enforcement, agent.model, TOOL_USE_ENFORCEMENT_MODELS):
         _model = (agent.model or "").lower()
-        follow_through = any(g in _model for g in GPT_FOLLOW_THROUGH_MODELS)
+        # Only where a person is asking: a saved cron "check nginx" or a delegated check must not turn into a repair.
+        unattended = getattr(agent, "platform", None) in ("cron", "subagent") or getattr(agent, "_delegate_depth", 0) > 0
+        follow_through = not unattended and any(g in _model for g in GPT_FOLLOW_THROUGH_MODELS)
         parts.append(GPT_FOLLOW_THROUGH_GUIDANCE if follow_through else TOOL_USE_ENFORCEMENT_GUIDANCE)
         if any(g in _model for g in ("gemini", "gemma")):
             parts.append(GOOGLE_MODEL_OPERATIONAL_GUIDANCE)

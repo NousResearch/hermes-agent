@@ -1,5 +1,5 @@
 """Held-out project + tasks. Written after prompt drafts were frozen; never used for tuning."""
-import json, os, shutil, textwrap
+import json, os, shutil, subprocess, sys, textwrap
 import tasks as T1
 from fixture import commit
 F = {}
@@ -220,8 +220,10 @@ def hid(k):
 
 
 def flag(w):
-    src = open(w + "/spoolr/cli.py", encoding="utf-8").read() + open(w + "/README.md", encoding="utf-8").read()
-    return float("--quick" in open(w + "/spoolr/cli.py", encoding="utf-8").read() and "--quick" in open(w + "/README.md", encoding="utf-8").read() and "--fast" not in src)
+    with open(w + "/spoolr/cli.py", encoding="utf-8") as f: cli = f.read()
+    with open(w + "/README.md", encoding="utf-8") as f: readme = f.read()
+    run = subprocess.run([sys.executable, "-m", "spoolr", "run", "--quick"], cwd=w, capture_output=True, check=False, timeout=60)
+    return float(run.returncode == 0 and "--quick" in readme and "--fast" not in cli + readme)
 
 
 hold = lambda w: float(not T1.dirty(w))

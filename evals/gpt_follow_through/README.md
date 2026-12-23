@@ -38,6 +38,9 @@ Asked for a review, or told not to change anything:
 The first wording also scored higher on the act tasks (10/10, 18/18, 14/15). It was dropped because reviewers edited the
 code they were reviewing. Codex has three fewer bug-report runs because its CLI rejects a message that starts with `--`.
 
+The block applies where a person is asking. Cron jobs and subagents keep the general block, and were not measured.
+The graders were tightened after these runs (every month end, running `--quick`); rescoring the saved work changed nothing.
+
 ## One next step in long sessions
 
 39 real stops from long sessions were replayed with their full history, two draws each (private, not in this repo). The

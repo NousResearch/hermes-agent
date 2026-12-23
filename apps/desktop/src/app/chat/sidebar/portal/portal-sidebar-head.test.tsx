@@ -54,3 +54,32 @@ it('folds the filter into search on slim and rows, and keeps a narrowed list fil
   act(() => setSidebarShowArchived(true))
   expect(filterButtons().map(inSearchField)).toEqual([false])
 })
+
+it('shows a calm inline Connecting status inside header actions while a remote saved launch connects, then hides it on open', async () => {
+  const { $remoteLaunchActive, _resetRemoteLaunchForTests } = await import('@/store/remote-launch')
+  const { setGatewayState } = await import('@/store/session')
+  const { $sidebarSnapshotRefreshing } = await import('@/store/sidebar-snapshot')
+
+  try {
+    setGatewayState('connecting')
+    $sidebarSnapshotRefreshing.set(false)
+    $remoteLaunchActive.set(true)
+    const { container } = render(<Head />)
+    const badge = container.querySelector('[data-slot="sidebar-snapshot-connecting"]')
+    expect(badge).not.toBeNull()
+    expect(badge?.textContent).toBe(en.shell.gatewayMenu.connecting)
+    expect(badge?.getAttribute('role')).toBe('status')
+    // Lives inside the fixed-height horizontal actions row so disappearing causes no vertical row shift.
+    expect(badge?.closest('[data-slot="portal-sidebar-head-actions"]')).not.toBeNull()
+
+    act(() => {
+      $remoteLaunchActive.set(false)
+      setGatewayState('open')
+    })
+    expect(container.querySelector('[data-slot="sidebar-snapshot-connecting"]')).toBeNull()
+  } finally {
+    $sidebarSnapshotRefreshing.set(false)
+    setGatewayState('idle')
+    _resetRemoteLaunchForTests()
+  }
+})

@@ -320,4 +320,58 @@ describe('ComposerStartingNotice', () => {
     expect(startingCopy()).toEqual(['Starting Hermes...'])
     expect(container.querySelector('[data-slot="composer-connection-notice"]')).not.toBeNull()
   })
+
+  it('shows Connecting immediately during a returning remote launch and clears when connected', async () => {
+    const { $remoteLaunchActive, _resetRemoteLaunchForTests } = await import('@/store/remote-launch')
+    $remoteLaunchActive.set(true)
+    $desktopBoot.set({ ...$desktopBoot.get(), error: null, running: true })
+
+    try {
+      render(
+        <I18nProvider configClient={null} initialLocale="en">
+          <ComposerStartingNotice visible={true} />
+        </I18nProvider>
+      )
+      const status = screen.getByRole('status')
+      expect(status.textContent).toContain('Connecting')
+      expect(status.getAttribute('data-state')).toBe('reconnecting')
+
+      act(() => {
+        $remoteLaunchActive.set(false)
+        completeDesktopBoot()
+      })
+      expect(screen.queryByRole('status')).toBeNull()
+    } finally {
+      _resetRemoteLaunchForTests()
+    }
+  })
+
+  it('keeps input editable and blocks repeated sends while disconnected until connected', async () => {
+    const { composerEnterGuard } = await import('./hooks/use-composer-connection')
+    const guardDisconnected = composerEnterGuard({
+      blockPendingPaste: () => false,
+      disabled: true,
+      loading: 'Loading',
+      notice: 'Connecting',
+      placeholder: 'Connecting',
+      replyPaused: false,
+      sessionLoading: false,
+      title: 'Wait'
+    })
+    // Repeated Enter while disconnected is blocked (returns true); draft is untouched.
+    expect(guardDisconnected(true)).toBe(true)
+    expect(guardDisconnected(true)).toBe(true)
+
+    const guardConnected = composerEnterGuard({
+      blockPendingPaste: () => false,
+      disabled: false,
+      loading: 'Loading',
+      notice: null,
+      placeholder: 'Ask',
+      replyPaused: false,
+      sessionLoading: false,
+      title: 'Wait'
+    })
+    expect(guardConnected(true)).toBe(false)
+  })
 })

@@ -4802,9 +4802,12 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
                 routing_text, bot_uid, channel_id=channel_id, opens_own_session=thread_ts == ts,
                 channel_thread_followup=is_thread_reply and not is_dm,
                 addressed=is_one_to_one_dm or is_mentioned or is_command_text or force_process))
-        # React only when directly addressed; MPIMs are shared, so they need a
-        # mention like any channel.
-        if (is_one_to_one_dm or is_mentioned) and self._reactions_enabled():
+        # React when directly addressed. Explicit free-response channels are direct
+        # addressing too: their unmentioned messages passed the channel gate as work
+        # requests, unlike wake-driven thread traffic which stays reaction-quiet.
+        if (
+            is_one_to_one_dm or is_mentioned or self._slack_is_free_channel(channel_id)
+        ) and self._reactions_enabled():
             self._track_reacting_message(team_id, ts)
         # App-context is per-turn UI state: in the user message, not SessionSource (would rebuild
         # the agent per view switch and leak stale context). Inert label, never a channel body.

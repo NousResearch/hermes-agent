@@ -28,7 +28,17 @@ from .invocation import HookContext
 from .snapshots import ModelOutput
 from .hooks import Hook, OutputHook, model
 from .middleware import Middleware, MiddlewareContext, Next, _TARGETS
-from .platform import Button, ButtonHandler, HttpMethod, HttpRoute, Platform, RouteHandler
+from .platform import (
+    Button,
+    ButtonHandler,
+    HttpMethod,
+    HttpRoute,
+    Platform,
+    RouteHandler,
+    WorkerAuthorize,
+    WorkerWs,
+    WorkerWsHandler,
+)
 from .services import ModelServices, Services, SetupContext
 
 if TYPE_CHECKING:
@@ -142,7 +152,7 @@ class Plugin:
     def __init__(self) -> None:
         self._tools: dict[str, Tool] = {}
         self._platforms: dict[str, Platform] = {}
-        self._endpoints: dict[str, Button | HttpRoute] = {}
+        self._endpoints: dict[str, Button | HttpRoute | WorkerWs] = {}
         self._subscriptions: list[Subscription] = []
         self._wrappers: list[Wrapper] = []
         self._setup: Setup | None = None
@@ -479,8 +489,12 @@ class Plugin:
         """Platform declarations in registration order."""
         return tuple(self._platforms.values())
 
-    def _endpoint(self, key: str, endpoint: Button | HttpRoute) -> None:
-        declaration(endpoint.callback).bind(None, None)
+    def _endpoint(self, key: str, endpoint: Button | HttpRoute | WorkerWs) -> None:
+        if isinstance(endpoint, WorkerWs):
+            declaration(endpoint.callback).bind(None, None, None)
+            declaration(endpoint.authorize).bind(None, None)
+        else:
+            declaration(endpoint.callback).bind(None, None)
         if key in self._endpoints:
             raise ValueError(f"Duplicate endpoint: {key}")
         self._endpoints[key] = endpoint
@@ -510,9 +524,30 @@ class Plugin:
 
         return declare
 
+    def worker_ws(
+        self, protocol: str, *, authorize: WorkerAuthorize, auth_header: str = "x-hermes-device-token"
+    ) -> Callable[[WorkerWsHandler], WorkerWsHandler]:
+        """Serve remote workers that connect to `/api/ws` with the subprotocol `protocol`.
+
+        `protocol` is `hermes-worker.<plugin id>.v<number>`. `authorize(services, upgrade)` gets the
+        `WorkerUpgrade` without Hermes' own credentials and returns a `WorkerPrincipal` whose `plugin_id`
+        is this plugin's, or `None` to refuse. Only then does the async handler get
+        (Services, WebSocket, WorkerPrincipal) and accept the socket. `auth_header` names the header that
+        carries the worker's token.
+
+        Only the profile Hermes started with serves workers. In any other profile Hermes logs a warning,
+        leaves the endpoint out and loads the rest. Requires `plugins.isolation: in_process`.
+        """
+
+        def declare(fn: WorkerWsHandler) -> WorkerWsHandler:
+            self._endpoint(f"worker {protocol}", WorkerWs(protocol, fn, authorize, auth_header))
+            return fn
+
+        return declare
+
     @property
-    def endpoints(self) -> tuple[Button | HttpRoute, ...]:
-        """Button and API route declarations in registration order."""
+    def endpoints(self) -> tuple[Button | HttpRoute | WorkerWs, ...]:
+        """Button, API route and worker WebSocket declarations in registration order."""
         return tuple(self._endpoints.values())
 
     @property
@@ -756,7 +791,10 @@ class Plugin:
             return True
         if any(p._owns(callback) for p in self._platforms.values()):
             return True
-        if any(e.callback is callback for e in self._endpoints.values()):
+        if any(
+            e.callback is callback or (isinstance(e, WorkerWs) and e.authorize is callback)
+            for e in self._endpoints.values()
+        ):
             return True
         if any(
             isinstance(item, (SlashCommand, CliCommand, Rpc, IdleTask))

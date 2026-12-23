@@ -51,6 +51,7 @@ __all__ = [
     "FakeEvents",
     "FakeLlm",
     "FakeOAuth",
+    "FakePlacementSecrets",
     "FakePolicy",
     "FakeRedaction",
     "FakeSecrets",
@@ -224,6 +225,28 @@ class FakeSecrets(_Guarded):
         """Return the configured label."""
         self._check()
         return self._location
+
+
+class FakePlacementSecrets(_Guarded):
+    """In-memory ``PlacementSecrets``. Without values it refuses, as Hermes does unless the plugin places tasks."""
+
+    def __init__(self, values: Mapping[str, str] | None = None) -> None:
+        super().__init__()
+        self._values = None if values is None else dict(values)
+
+    def _read(self) -> dict[str, str]:
+        self._check()
+        if self._values is None:
+            raise PermissionError("Only the active placement provider can read forwardable secrets")
+        return self._values
+
+    def names(self) -> tuple[str, ...]:
+        """Return the names you supplied, sorted. Raises `PermissionError` when you supplied no values."""
+        return tuple(sorted(self._read()))
+
+    def get(self, name: str) -> str | None:
+        """Return the value or `None`. Raises `PermissionError` when you supplied no values."""
+        return self._read().get(name)
 
 
 class FakeState(_Guarded):
@@ -435,13 +458,14 @@ class FakeRedaction(_Guarded):
     ) -> None:
         super().__init__()
         self._secrets = tuple(item for item in secrets if item)
-        self._registered = tuple(item for item in registered if item)
+        self.registered: list[str] = [item for item in registered if item]
+        """Values `redact_registered` masks, including those a plugin added, oldest first."""
 
     def redact(self, text: str) -> str:
         """Replace every configured value with `[REDACTED]`."""
         self._check()
         output = text
-        for token in (*self._secrets, *self._registered):
+        for token in (*self._secrets, *self.registered):
             output = output.replace(token, "[REDACTED]")
         return output
 
@@ -449,9 +473,19 @@ class FakeRedaction(_Guarded):
         """Replace only the `registered` values with `[REDACTED]`."""
         self._check()
         output = text
-        for token in self._registered:
+        for token in self.registered:
             output = output.replace(token, "[REDACTED]")
         return output
+
+    def redact_output(self, text: str) -> str:
+        """Same as `redact`: only configured values are masked. Hermes also masks URL credentials."""
+        return self.redact(text)
+
+    def register_value(self, value: str) -> None:
+        """Add the value to `registered`. Hermes' refusal of its own public identity is not simulated."""
+        self._check()
+        if value and value not in self.registered:
+            self.registered.append(value)
 
     def redact_value(self, value: object) -> Json:
         """`redact` applied to every string and key. Key names are not judged."""
@@ -509,6 +543,7 @@ class FakePolicy(_Guarded):
         self._denied_writes = frozenset(denied_writes)
         self._blocked_hosts = frozenset(blocked_hosts)
         self._connected = tuple(sorted(connected_platforms))
+        self._session: FakeSession | None = None
 
     def version(self) -> str:
         """Return the configured version."""
@@ -571,6 +606,17 @@ class FakePolicy(_Guarded):
         """The configured platforms, sorted."""
         self._check()
         return self._connected
+
+    def session_surface(self) -> str:
+        """The `surface` of the `FakeServices` session, empty without one."""
+        self._check()
+        return "" if self._session is None else self._session.surface
+
+    def in_delegated_child(self, *, include_subprocesses: bool = False) -> bool:
+        """The `delegated_child` of the `FakeServices` session, `False` without one."""
+        del include_subprocesses
+        self._check()
+        return self._session is not None and self._session.delegated_child
 
 
 class FakeLlm(_Guarded):
@@ -807,6 +853,7 @@ class FakeServices:
         inventory: Callable[[], PluginInventory] = _offline,
         skills: tuple[SkillInfo, ...] = (),
         curated_memory: Mapping[CuratedMemory, str] | None = None,
+        placement_secrets: Mapping[str, str] | None = None,
     ) -> None:
         self._disposed = False
         self._tempdir = TemporaryDirectory(prefix="hermes-sdk-test-")
@@ -827,6 +874,8 @@ class FakeServices:
         self.llm = llm if llm is not None else FakeLlm()
         self.redaction = redaction if redaction is not None else FakeRedaction()
         self.policy = policy if policy is not None else FakePolicy()
+        self.policy._session = self.session
+        self.placement_secrets = FakePlacementSecrets(placement_secrets)
         self.oauth = oauth if oauth is not None else FakeOAuth()
         self.events = FakeEvents()
         self._memory = dict(curated_memory or {})
@@ -838,6 +887,7 @@ class FakeServices:
             self.llm,
             self.redaction,
             self.policy,
+            self.placement_secrets,
             self.oauth,
             self.events,
         ):
@@ -892,7 +942,7 @@ class FakeServices:
             mcp=guard(mcp), host_settings=guard(host_settings), _skills=get_skills,
             state=self.state, events=self.events,
             _legacy_directory=lambda: self.legacy_data_dir, _curated_memory=get_memory,
-            _cli_prefix=get_cli_prefix,
+            _cli_prefix=get_cli_prefix, placement_secrets=self.placement_secrets,
         )
 
     def _check(self) -> None:
@@ -938,7 +988,7 @@ class FakeServices:
         """Return whether ``(family, name)`` was registered in this fake harness."""
         self._check()
         if family not in ("image_gen", "video_gen", "web_search", "browser", "terminal_environment",
-                          "tts", "transcription", "delegation"):
+                          "tts", "transcription", "delegation", "placement"):
             raise ValueError(f"Unknown scoped provider family: {family}")
         return (family, name) in self._providers
 

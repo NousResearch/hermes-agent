@@ -29,6 +29,13 @@ if TYPE_CHECKING:
         success_response as image_result,
     )
     from agent.memory_provider import MemoryProvider
+    from agent.placement_provider import (
+        PlacementError,
+        PlacementHandle,
+        PlacementPlan,
+        PlacementProvider,
+        list_sanitized_ssh_machines,
+    )
     from agent.secret_sources.base import ErrorKind, FetchResult, SecretSource
     from agent.terminal_env_provider import TerminalEnvironmentProvider
     from agent.transcription_provider import (
@@ -69,6 +76,7 @@ if TYPE_CHECKING:
         | ContextEngine
         | ContextReferenceProvider
         | DelegationProvider
+        | PlacementProvider
         | WebSearchProvider
         | SecretSource
         | ComputerUseProvider
@@ -95,6 +103,10 @@ __all__ = [
     "MemoryProvider",
     "ModelProvider",
     "PageValue",
+    "PlacementError",
+    "PlacementHandle",
+    "PlacementPlan",
+    "PlacementProvider",
     "ProviderProfile",
     "RouteContext",
     "SecretSource",
@@ -109,6 +121,7 @@ __all__ = [
     "image_result",
     "interrupted",
     "is_page_value",
+    "list_sanitized_ssh_machines",
     "normalize_reference_images",
     "resolve_aspect_ratio",
     "resolve_output_format",
@@ -150,12 +163,16 @@ def _exports() -> dict[str, tuple[str, str]]:
         "FetchResult": ("agent.secret_sources.base", "FetchResult"),
         "MemoryProvider": ("agent.memory_provider", "MemoryProvider"),
         "PageValue": ("agent.browser_page_backend", "PageValue"),
+        "PlacementError": ("agent.placement_provider", "PlacementError"),
+        "PlacementHandle": ("agent.placement_provider", "PlacementHandle"),
+        "PlacementPlan": ("agent.placement_provider", "PlacementPlan"),
         "TranscriptionStreamSession": ("agent.transcription_provider", "TranscriptionStreamSession"),
         "InputTarget": ("tools.computer_use.backend", "InputTarget"),
         "UIElement": ("tools.computer_use.backend", "UIElement"),
         "error_response": ("agent.image_gen_provider", "error_response"),
         "image_result": ("agent.image_gen_provider", "success_response"),
         "is_page_value": ("agent.browser_page_backend", "is_page_value"),
+        "list_sanitized_ssh_machines": ("agent.placement_provider", "list_sanitized_ssh_machines"),
         "normalize_reference_images": ("agent.image_gen_provider", "normalize_reference_images"),
         "resolve_aspect_ratio": ("agent.image_gen_provider", "resolve_aspect_ratio"),
         "resolve_output_format": ("agent.tts_provider", "resolve_output_format"),
@@ -181,6 +198,7 @@ def _families() -> tuple[tuple[str, str], ...]:
         ("agent.context_engine", "ContextEngine"),
         ("agent.context_references", "ContextReferenceProvider"),
         ("agent.delegation_provider", "DelegationProvider"),
+        ("agent.placement_provider", "PlacementProvider"),
         ("agent.web_search_provider", "WebSearchProvider"),
         ("agent.secret_sources.base", "SecretSource"),
         ("tools.computer_use.backend", "ComputerUseProvider"),
@@ -231,4 +249,7 @@ def identity(provider: object) -> tuple[type, str]:
     name = getattr(provider, attr, None)
     if not isinstance(name, str) or not name.strip():
         raise ValueError("A provider needs a nonempty name or reference prefix")
-    return matches[0], name.strip()
+    name = name.strip()
+    # The placement registry keys on the lowercase name, so `Fleet` and `fleet` are one provider.
+    placement = getattr(sys.modules.get("agent.placement_provider"), "PlacementProvider", None)
+    return matches[0], name.lower() if matches[0] is placement else name

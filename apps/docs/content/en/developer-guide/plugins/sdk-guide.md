@@ -222,6 +222,20 @@ The host checks access before calling either handler. Use `services.media.save_i
 to store incoming files. Set `access_policy=True` for direct and group message policy,
 and `streaming_voice=True` only for a transport implementing `VoiceTransport`.
 
+`@plugin.worker_ws(protocol, authorize=check)` serves remote workers that connect to `/api/ws`
+with the subprotocol `hermes-worker.<plugin id>.v<number>`. `check(services, upgrade)` returns a
+`WorkerPrincipal` or `None` to refuse the connection. The async handler then receives
+`(services, ws, principal)` and accepts the socket. Hermes serves workers only for the profile it
+started with. In other profiles it logs a warning and loads the rest of the plugin.
+
+A `PlacementProvider` decides on which machine a delegated task runs. Pass it to
+`plugin.provider` like any other provider. While it is the provider that places tasks in this
+profile, `services.placement_secrets` lists and reads the secrets it may forward to a remote machine.
+Set `placement.provider` to choose between several providers, or to `none` to turn placement off.
+Hermes withholds tokens that open a secret manager. Forward only what the user chose, and call
+`services.redaction.register_value(value)` before you send it. Worker endpoints and placement
+providers require `plugins.isolation: in_process`.
+
 For a provider that needs profile services, pass a factory to `plugin.provider`.
 Hermes calls it with `Services` at activation and when a dedicated loader requests a fresh
 provider. Read profile values in the provider method, not during validation. Select a declared `ComputerUseProvider`
@@ -267,7 +281,7 @@ plugin. Its `evaluate` method returns a `PageValue`.
 ## Outside the current SDK
 
 - **Global configuration:** plugins can read and write their own settings, not arbitrary keys in `config.yaml`. The host owns model selection and rollback.
-- **Environment files:** plugins can read their declared secrets and show where the user can configure them. They cannot write arbitrary `.env` entries through the SDK.
+- **Environment files:** plugins can read their declared secrets and show where the user can configure them. They cannot write arbitrary `.env` entries through the SDK. Only the active placement provider can read undeclared names, through `services.placement_secrets`.
 - **Vault and routing:** Browser vault fills, raw provider authorization headers, credential stores and internal tier routing belong to the host. A browser provider does not grant access to vault operations. Use `services.oauth` for a declared OAuth client.
 
 Keep integrations that require these operations on their existing native contract. The SDK import check does not accept internal Hermes modules as substitutes.
@@ -315,7 +329,7 @@ Before opening a file, pass its absolute path to `services.policy.check_read(pat
 
 For a local browser, call `check_navigation(url)` before navigation. On refusal, stop and return the decision's `error`. Otherwise use its normalized `url`. The check covers known secret patterns, metadata endpoints and the profile's website blocklist. It does not grant permission to fetch a URL from a server or authorize the next redirect.
 
-`cache_path(path)` translates a saved cache path for the active terminal backend. `ctx.services.redaction.redact_registered(text)` masks exact values registered for this profile. Use `ctx.services.redaction.redact(text)` for general output redaction.
+`cache_path(path)` translates a saved cache path for the active terminal backend. `session_surface()` and `in_delegated_child()` tell a provider method, which gets no session, who is calling. `ctx.services.redaction.redact_registered(text)` masks exact values registered for this profile, and `register_value(value)` adds one. Use `ctx.services.redaction.redact(text)` for general output redaction, or `redact_output(text)` for program output that may be JSON: it leaves ordinary JSON intact.
 
 ## Test a plugin offline
 

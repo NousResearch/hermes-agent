@@ -68,6 +68,7 @@ __all__ = [
     "OAuthService",
     "OAuthState",
     "OAuthStatus",
+    "PlacementSecrets",
     "PluginInventory",
     "PolicyService",
     "PostedMessage",
@@ -352,6 +353,43 @@ class SecretsService(SecretsReader, Protocol):
         ...
 
 
+class PlacementSecrets(Protocol):
+    """Secrets a placement provider may forward to the remote machines it runs tasks on, read-only.
+
+    Hermes answers only while this plugin's own `PlacementProvider` is the one that places tasks in the
+    serving profile: the provider `placement.provider` names, or the only one registered. Every call
+    raises `PermissionError` otherwise. Forward a value only when the user chose to, and pass it to
+    `Services.redaction.register_value` first. `Services.secrets` still reads declared names only.
+    """
+
+    def names(self) -> tuple[str, ...]:
+        """Names set for the serving profile, sorted, those exported to Hermes included. Never values.
+
+        Tokens that open a secret manager, such as Bitwarden's or 1Password's, and the credentials Hermes
+        stores for its own model and relay calls are left out.
+        """
+        ...
+
+    def get(self, name: str) -> str | None:
+        """The current value, or `None` when it is unset or `names` leaves it out.
+
+        A listed name whose value is a secret manager's token also reads as `None`.
+        """
+        ...
+
+
+class _UnavailablePlacementSecrets:
+    def names(self) -> tuple[str, ...]:
+        raise RuntimeError("placement secrets are unavailable")
+
+    def get(self, name: str) -> str | None:
+        raise RuntimeError("placement secrets are unavailable")
+
+
+def _unavailable_placement_secrets() -> PlacementSecrets:
+    return _UnavailablePlacementSecrets()
+
+
 Image = tuple[str, bytes]
 """A picture for the model: `(mime type, bytes)`, such as `("image/png", data)`."""
 
@@ -456,6 +494,23 @@ class RedactionService(Protocol):
         """Mask only exact values registered for redaction in this profile."""
         ...
 
+    def redact_output(self, text: str) -> str:
+        """Mask registered values, recognized secrets and URL credentials in program output.
+
+        Leaves ordinary JSON intact, where `redact` may mask a harmless `"a:b"`. When the user turned
+        `security.redact_secrets` off, only registered values are masked.
+        """
+        ...
+
+    def register_value(self, value: str) -> None:
+        """Mask this exact secret from now on in what the model reads in this profile, until Hermes exits.
+
+        Hermes keeps it in memory only and ignores an empty value. It refuses, with a logged warning, a
+        value that is its own public identity: its agent ID, a process ID, or the path or one part of the
+        path of its home, the user's home or the install. Masking one would damage ordinary links and paths.
+        """
+        ...
+
     def redact_value(self, value: object) -> Json:
         """Copy a JSON value with secrets masked in its strings, keys and credential-named fields.
 
@@ -536,6 +591,17 @@ class PolicyService(Protocol):
 
     def connected_platforms(self) -> tuple[str, ...]:
         """Messaging platforms this profile's running gateway reports connected, sorted. Empty when none runs."""
+        ...
+
+    def session_surface(self) -> str:
+        """The client or messaging platform whose turn is calling, empty outside a session.
+
+        `SessionService.surface` for code that gets only `Services`, such as a provider's methods.
+        """
+        ...
+
+    def in_delegated_child(self, *, include_subprocesses: bool = False) -> bool:
+        """`SessionService.in_delegated_child` for code that gets only `Services`."""
         ...
 
 
@@ -1430,6 +1496,7 @@ class Services:
     _curated_memory: Callable[[CuratedMemory], str] = field(default=_unavailable_memory, repr=False)
     _cli_prefix: Callable[[], str] = field(default=_unavailable_prefix, repr=False)
     state: StateService = field(default_factory=_unavailable_state, kw_only=True)
+    placement_secrets: PlacementSecrets = field(default_factory=_unavailable_placement_secrets, kw_only=True)
 
     @property
     def media(self) -> MediaService:

@@ -56,6 +56,16 @@ def configured_provider(config: Optional[Mapping[str, Any]] = None) -> str:
     return lower_key(raw) if isinstance(raw, str) and raw.strip() else ""
 
 
+def selected_provider_name() -> str:
+    """Key of the provider that places the active profile's tasks: the configured one, else the only one
+    registered. Empty when placement is off or several compete. Does not ask whether it is available."""
+    selected = configured_provider(load_placement_config())
+    if selected:
+        return "" if selected in _DISABLED_NAMES else selected
+    providers = _registry.list_providers()
+    return lower_key(providers[0].name) if len(providers) == 1 else ""
+
+
 def has_registered_providers(*, scope: Optional[str] = None) -> bool:
     """Fast check whether any placement provider is registered in the global or active scope."""
     return bool(_registry.list_providers(scope=scope))

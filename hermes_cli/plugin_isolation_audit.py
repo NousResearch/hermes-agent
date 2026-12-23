@@ -47,6 +47,9 @@ _PROVIDERS_MODULES = {"providers", current_module("providers")}
 _MANIFEST_KIND_REASONS: dict[str, str] = {
     "platform": "kind 'platform': gateway platform adapters run in the Hermes process",
 }
+# SDK declarations (``hermes_sdk``) Hermes binds through a ctx method that the plugin's source never names.
+_SDK_BASE_METHODS = {"PlacementProvider": "register_placement_provider"}
+_SDK_CALL_METHODS = {"worker_ws": "register_worker_ws_handler"}
 _STREAMING_MARKERS = ("StreamingResponse", "EventSourceResponse", ".websocket(", "WebSocket")
 _SKIP_DIRS = frozenset({"tests", "test", ".git", "__pycache__", "node_modules", ".venv", "venv", "docs"})
 
@@ -100,6 +103,7 @@ class _SourceVisitor(ast.NodeVisitor):
         self.rel = rel
         # A model-provider plugin's register_provider() call is its contract; the host captures it.
         self.model_provider = model_provider
+        self.sdk_bases = dict(_SDK_BASE_METHODS)  # local name -> the ctx method its subclasses bind through
         self.aliases: dict[str, str] = {}  # local name -> hermes module path (or module.attr)
         self.reasons: list[str] = []
         self.notes: list[str] = []
@@ -115,6 +119,9 @@ class _SourceVisitor(ast.NodeVisitor):
                     alias.name if alias.asname else alias.name.split(".")[0])
 
     def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
+        if node.module == "hermes_sdk.providers":
+            self.sdk_bases.update({alias.asname: _SDK_BASE_METHODS[alias.name] for alias in node.names
+                                   if alias.asname and alias.name in _SDK_BASE_METHODS})
         if node.level == 0 and node.module and self._hermes(node.module):
             for alias in node.names:
                 self.aliases[alias.asname or alias.name] = f"{node.module}.{alias.name}"
@@ -151,6 +158,7 @@ class _SourceVisitor(ast.NodeVisitor):
                 self.reasons.append(f"{self.rel}:{node.lineno} setattr() on {owner} (patches a Hermes module)")
         if isinstance(func, ast.Attribute):
             name = func.attr
+            self._flag_sdk(_SDK_CALL_METHODS.get(name, ""), name, node.lineno)
             if name in self._unsupported:
                 self.reasons.append(f"{self.rel}:{node.lineno} ctx.{name}(): {self._unsupported[name]}")
             elif name in self._skipped:
@@ -181,7 +189,14 @@ class _SourceVisitor(ast.NodeVisitor):
             self.reasons.append(f"{self.rel}:{line} calls {target}() directly instead of "
                                 f"through ctx (registers in the host, not in Hermes)")
 
+    def _flag_sdk(self, method: str, declared: str, line: int) -> None:
+        if method in self._unsupported:
+            self.reasons.append(f"{self.rel}:{line} declares {declared}: {self._unsupported[method]}")
+
     def visit_ClassDef(self, node: ast.ClassDef) -> None:
+        for base in node.bases:
+            name = ast.unparse(base).rpartition(".")[2]
+            self._flag_sdk(self.sdk_bases.get(name, ""), "a PlacementProvider", node.lineno)
         if self.model_provider and any(isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef))
                                        and item.name == "create_client" for item in node.body):
             self.reasons.append(f"{self.rel}:{node.lineno} {node.name}.create_client() returns a live SDK "

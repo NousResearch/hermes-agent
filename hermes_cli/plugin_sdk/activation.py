@@ -31,6 +31,7 @@ if TYPE_CHECKING:
 
 _PROVIDER_REGISTRARS: Mapping[tuple[str, str], str] = MappingProxyType({
     ("agent.delegation_provider", "DelegationProvider"): "register_delegation_provider",
+    ("agent.placement_provider", "PlacementProvider"): "register_placement_provider",
     ("agent.web_search_provider", "WebSearchProvider"): "register_web_search_provider",
     ("agent.secret_sources.base", "SecretSource"): "register_secret_source",
     ("agent.context_engine", "ContextEngine"): "register_context_engine",

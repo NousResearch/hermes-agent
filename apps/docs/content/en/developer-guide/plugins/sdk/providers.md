@@ -1307,6 +1307,193 @@ A plain JSON value returned from page JavaScript.
 PageValue: TypeAlias = None | bool | int | float | str | list['PageValue'] | dict[str, 'PageValue']
 ```
 
+## PlacementError [#placement-error]
+
+Raised when a remote placement cannot be planned, validated, or acquired.
+
+`from hermes_sdk.providers import PlacementError`
+
+```python
+PlacementError(message: str, *, code: str = 'PLACEMENT_FAILED', details: Optional[Mapping[str, Any]] = None)
+```
+
+## PlacementHandle [#placement-handle]
+
+Acquired remote execution lease bound to a single delegated child run.
+
+`from hermes_sdk.providers import PlacementHandle`
+
+```python
+PlacementHandle(
+    enrolled_target_id: str,
+    kind: str = 'device',
+    lease_id: str = '',
+    worker_id: str = '',
+    ssh_machine_id: str = '',
+    route: Any = None,
+    remote_cwd: str = '',
+    os_name: str = '',
+    arch: str = '',
+    shell: str = '',
+    label: str = '',
+    allow_cua: bool = False,
+    allow_cua_check: Optional[Callable[[], bool]] = None,
+    path_hints: Mapping[str, str] = dict(),
+    release_fn: Optional[Callable[..., Any]] = None,
+    cancel_fn: Optional[Callable[[], Any]] = None,
+    metadata: Mapping[str, Any] = dict(),
+    allow_browser: bool = False,
+    allow_browser_check: Optional[Callable[[], bool]] = None,
+    cdp_url: Optional[str] = None,
+)
+```
+
+## PlacementPlan [#placement-plan]
+
+Pre-construction placement intent returned by `PlacementProvider.plan_task`.
+
+`from hermes_sdk.providers import PlacementPlan`
+
+```python
+PlacementPlan(
+    kind: str = 'device',
+    target_id: str = '',
+    ssh_machine_id: str = '',
+    profile_id: str = '',
+    allow_cua: bool = False,
+    reason: str = '',
+    spec: Any = None,
+    metadata: Mapping[str, Any] = dict(),
+    allow_browser: bool = False,
+    allow_browser_check: Optional[Callable[[], bool]] = None,
+    cdp_url: Optional[str] = None,
+)
+```
+
+### PlacementPlan.is_remote [#placement-plan-is-remote]
+
+True when this plan targets a remote device or SSH machine.
+
+```python
+PlacementPlan.is_remote: bool
+```
+
+## PlacementProvider [#placement-provider]
+
+Abstract base class for a pluggable remote-placement provider.
+
+`from hermes_sdk.providers import PlacementProvider`
+
+```python
+class PlacementProvider: ...
+```
+
+### PlacementProvider.display_name [#placement-provider-display-name]
+
+Human-readable label shown in `hermes tools`. Defaults to `name`.
+
+```python
+PlacementProvider.display_name: str
+```
+
+### PlacementProvider.get_setup_schema [#placement-provider-get-setup-schema]
+
+Provider row for the `hermes tools` picker.
+
+```python
+PlacementProvider.get_setup_schema() -> dict[str, Any]
+```
+
+### PlacementProvider.name [#placement-provider-name]
+
+Stable short identifier matched by `placement.provider` (or sole active provider).
+
+Required in subclasses.
+
+```python
+PlacementProvider.name: str
+```
+
+### PlacementProvider.rule_revision [#placement-provider-rule-revision]
+
+Monotonic revision bumped when saved user rules or profiles change.
+
+```python
+PlacementProvider.rule_revision: int
+```
+
+### PlacementProvider.summary [#placement-provider-summary]
+
+One user-facing line describing this provider.
+
+```python
+PlacementProvider.summary: str
+```
+
+### PlacementProvider.is_available [#placement-provider-is-available]
+
+Whether this provider can currently serve placement calls. Must not do network I/O.
+
+```python
+PlacementProvider.is_available() -> bool
+```
+
+### PlacementProvider.task_parameters [#placement-provider-task-parameters]
+
+Extra per-task JSON-schema properties merged into `delegate_task` `tasks.items.properties`.
+
+```python
+PlacementProvider.task_parameters(config: Mapping[str, Any]) -> dict[str, dict[str, Any]]
+```
+
+### PlacementProvider.description [#placement-provider-description]
+
+Optional guidance appended to `delegate_task`'s description (same caching rule).
+
+```python
+PlacementProvider.description(config: Mapping[str, Any]) -> str
+```
+
+### PlacementProvider.plan_task [#placement-provider-plan-task]
+
+Return a `PlacementPlan` before child construction, or `None` for local execution.
+
+Required in subclasses.
+
+```python
+PlacementProvider.plan_task(task: Mapping[str, Any], config: Mapping[str, Any]) -> Optional[PlacementPlan]
+```
+
+See [`PlacementPlan`](./providers.md#placement-plan).
+
+### PlacementProvider.acquire [#placement-provider-acquire]
+
+Atomically reserve and bind a remote target inside `_ChildRun.seed_workspace()`.
+
+Required in subclasses.
+
+```python
+PlacementProvider.acquire(plan: PlacementPlan, child_task_id: str, session_id: Optional[str]) -> PlacementHandle
+```
+
+See [`PlacementPlan`](./providers.md#placement-plan), [`PlacementHandle`](./providers.md#placement-handle).
+
+### PlacementProvider.list_named_devices [#placement-provider-list-named-devices]
+
+Return enrolled named devices exposed to the main agent via `device="<id>"`.
+
+```python
+PlacementProvider.list_named_devices() -> tuple[Mapping[str, Any], ...]
+```
+
+### PlacementProvider.resolve_named_device [#placement-provider-resolve-named-device]
+
+Return a `DeviceRoute` for *device_id*, or `None` when unknown to this provider.
+
+```python
+PlacementProvider.resolve_named_device(device_id: str) -> Any | None
+```
+
 ## RouteContext [#route-context]
 
 The delegating turn as Hermes sees it where the turn runs, also for a provider in the plugin host.
@@ -1885,6 +2072,16 @@ is_page_value(value: object) -> TypeGuard[PageValue]
 ```
 
 See [`PageValue`](./providers.md#page-value).
+
+## list_sanitized_ssh_machines [#list_sanitized_ssh_machines]
+
+Return saved SSH machines opted into `agentExec` with only `id`, `label`, `kind`.
+
+`from hermes_sdk.providers import list_sanitized_ssh_machines`
+
+```python
+list_sanitized_ssh_machines() -> tuple[dict[str, str], ...]
+```
 
 ## normalize_reference_images [#normalize_reference_images]
 

@@ -1,4 +1,4 @@
-"""Gateway transports, buttons and API routes. Plugin clients stay beside the callbacks."""
+"""Gateway transports, buttons, API routes and worker WebSockets. Plugin clients stay beside the callbacks."""
 
 import re
 from collections.abc import Awaitable, Callable, Iterable, Mapping
@@ -41,6 +41,8 @@ if TYPE_CHECKING:
         VoiceTransport,
     )
     from gateway.platforms.plugin import CardAdapter, PluginAdapter
+    from hermes_cli.plugin_worker_ws import WorkerPrincipal, WorkerUpgrade
+    from starlette.websockets import WebSocket
 
 _GATEWAY_ADAPTER_EXPORTS = frozenset({
     "ApprovalCard",
@@ -70,6 +72,7 @@ _GATEWAY_ADAPTER_EXPORTS = frozenset({
     "VoiceTransport",
 })
 _PLUGIN_ADAPTER_EXPORTS = frozenset({"PluginAdapter", "CardAdapter"})
+_WORKER_WS_EXPORTS = frozenset({"WorkerPrincipal", "WorkerUpgrade"})
 
 
 def __getattr__(name: str) -> object:
@@ -83,6 +86,12 @@ def __getattr__(name: str) -> object:
         from gateway.platforms import plugin
 
         value = getattr(plugin, name)
+        globals()[name] = value
+        return value
+    if name in _WORKER_WS_EXPORTS:
+        from hermes_cli import plugin_worker_ws
+
+        value = getattr(plugin_worker_ws, name)
         globals()[name] = value
         return value
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
@@ -127,6 +136,11 @@ __all__ = [
     "SendPolicy",
     "TypingTransport",
     "VoiceTransport",
+    "WorkerAuthorize",
+    "WorkerPrincipal",
+    "WorkerUpgrade",
+    "WorkerWs",
+    "WorkerWsHandler",
     "button_data",
     "is_silent",
     "strip_silence_marker",
@@ -444,9 +458,17 @@ RouteHandler = Callable[[Services, "RouteRequest"], "RouteResponse | Awaitable[R
 """Handles an authorized API route request, synchronously or not."""
 HttpMethod = Literal["GET", "POST", "PUT", "PATCH", "DELETE"]
 """HTTP methods a plugin route can serve."""
+WorkerWsHandler = Callable[[Services, "WebSocket", "WorkerPrincipal"], Awaitable[None]]
+"""Serves one authorized worker connection until it closes. The Starlette socket is not accepted yet."""
+WorkerAuthorize = Callable[
+    [Services, "WorkerUpgrade"], "WorkerPrincipal | None | Awaitable[WorkerPrincipal | None]"
+]
+"""Identifies a worker from its upgrade request, synchronously or not. `None` or an error refuses it."""
 
 _PREFIX = re.compile(r"[a-z][a-z0-9-]{3,15}")
 _PATH = re.compile(r"(?:/[A-Za-z0-9._~-]+|/\{[a-z_][a-z0-9_]*\})+")
+_WORKER_PROTOCOL = re.compile(r"hermes-worker\.\S+\.v[1-9][0-9]*")
+_HEADER_NAME = re.compile(r"[A-Za-z0-9_-]+")
 _TELEGRAM_DATA_BYTES = 64
 
 
@@ -491,3 +513,19 @@ class HttpRoute:
             raise ValueError(
                 "A route path starts with / and uses plain segments or {name} parameters"
             )
+
+
+@record(frozen=True, slots=True)
+class WorkerWs:
+    """A worker WebSocket endpoint. Declare one with `plugin.worker_ws`."""
+
+    protocol: str
+    callback: WorkerWsHandler
+    authorize: WorkerAuthorize
+    auth_header: str = "x-hermes-device-token"
+
+    def __post_init__(self) -> None:
+        if not _WORKER_PROTOCOL.fullmatch(self.protocol):
+            raise ValueError("A worker protocol is hermes-worker.<plugin id>.v<number>")
+        if not _HEADER_NAME.fullmatch(self.auth_header):
+            raise ValueError("auth_header must name one HTTP header")

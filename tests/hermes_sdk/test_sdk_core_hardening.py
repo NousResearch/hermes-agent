@@ -620,12 +620,14 @@ def test_hermes_sdk_import_loads_no_host_modules_and_platform_exports_lazily(tmp
 
 def test_services_state_kw_only_and_fake_services_disposal() -> None:
     svc_fields = fields(Services)
-    assert svc_fields[-1].name == "state" and svc_fields[-1].kw_only is True
-    assert all(not f.kw_only for f in svc_fields[:-1])
+    assert [f.name for f in svc_fields if f.kw_only] == ["state", "placement_secrets"]
+    assert all(not f.kw_only for f in svc_fields[:-2])
 
     stub = object()
-    legacy = Services(*([stub] * (len(svc_fields) - 1)))  # type: ignore[arg-type]
+    legacy = Services(*([stub] * (len(svc_fields) - 2)))  # type: ignore[arg-type]
     for call in (
+        lambda: legacy.placement_secrets.names(),
+        lambda: legacy.placement_secrets.get("k"),
         lambda: legacy.state.get("k"),
         lambda: legacy.state.set("k", 1),
         lambda: legacy.state.delete("k"),

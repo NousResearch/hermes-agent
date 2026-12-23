@@ -59,6 +59,7 @@ Public imports from `hermes_sdk` and its submodules.
 [`EventService`](./services.md#event-service), [`IdleTaskRun`](./services.md#idle-task-run),
 [`MediaKind`](./services.md#media-kind), [`NativeImage`](./services.md#native-image),
 [`OAuthFailure`](./services.md#oauth-failure), [`OAuthState`](./services.md#oauth-state),
+[`PlacementSecrets`](./services.md#placement-secrets),
 [`PluginInventory`](./services.md#plugin-inventory),
 [`RegisteredPlatform`](./services.md#registered-platform),
 [`RegisteredPlugin`](./services.md#registered-plugin),
@@ -261,7 +262,11 @@ Public imports from `hermes_sdk` and its submodules.
 [`ResumeTransport`](./platform.md#resume-transport), [`RouteHandler`](./platform.md#route-handler),
 [`RouteRequest`](./platform.md#route-request), [`RouteResponse`](./platform.md#route-response),
 [`SendPolicy`](./platform.md#send-policy), [`TypingTransport`](./platform.md#typing-transport),
-[`VoiceTransport`](./platform.md#voice-transport), [`button_data`](./platform.md#button_data),
+[`VoiceTransport`](./platform.md#voice-transport),
+[`WorkerAuthorize`](./platform.md#worker-authorize),
+[`WorkerPrincipal`](./platform.md#worker-principal),
+[`WorkerUpgrade`](./platform.md#worker-upgrade), [`WorkerWs`](./platform.md#worker-ws),
+[`WorkerWsHandler`](./platform.md#worker-ws-handler), [`button_data`](./platform.md#button_data),
 [`is_silent`](./platform.md#is_silent), [`strip_silence_marker`](./platform.md#strip_silence_marker)
 
 ## [Provider interfaces](./providers.md)
@@ -283,6 +288,10 @@ Public imports from `hermes_sdk` and its submodules.
 [`ErrorKind`](./providers.md#error-kind), [`FetchResult`](./providers.md#fetch-result),
 [`ImageGenProvider`](./providers.md#image-gen-provider),
 [`InputTarget`](./providers.md#input-target), [`PageValue`](./providers.md#page-value),
+[`PlacementError`](./providers.md#placement-error),
+[`PlacementHandle`](./providers.md#placement-handle),
+[`PlacementPlan`](./providers.md#placement-plan),
+[`PlacementProvider`](./providers.md#placement-provider),
 [`RouteContext`](./providers.md#route-context), [`SecretSource`](./providers.md#secret-source),
 [`TTSProvider`](./providers.md#ttsprovider),
 [`TranscriptionProvider`](./providers.md#transcription-provider),
@@ -291,6 +300,7 @@ Public imports from `hermes_sdk` and its submodules.
 [`WebSearchProvider`](./providers.md#web-search-provider),
 [`error_response`](./providers.md#error_response), [`image_result`](./providers.md#image_result),
 [`interrupted`](./providers.md#interrupted), [`is_page_value`](./providers.md#is_page_value),
+[`list_sanitized_ssh_machines`](./providers.md#list_sanitized_ssh_machines),
 [`normalize_reference_images`](./providers.md#normalize_reference_images),
 [`resolve_aspect_ratio`](./providers.md#resolve_aspect_ratio),
 [`resolve_output_format`](./providers.md#resolve_output_format),
@@ -317,8 +327,9 @@ Public imports from `hermes_sdk` and its submodules.
 ## [Testing a plugin offline](./testing.md)
 
 [`FakeEvents`](./testing.md#fake-events), [`FakeLlm`](./testing.md#fake-llm),
-[`FakeOAuth`](./testing.md#fake-oauth), [`FakePolicy`](./testing.md#fake-policy),
-[`FakeRedaction`](./testing.md#fake-redaction), [`FakeSecrets`](./testing.md#fake-secrets),
-[`FakeServices`](./testing.md#fake-services), [`FakeSession`](./testing.md#fake-session),
-[`FakeSettings`](./testing.md#fake-settings), [`FakeState`](./testing.md#fake-state),
-[`TestHost`](./testing.md#test-host)
+[`FakeOAuth`](./testing.md#fake-oauth),
+[`FakePlacementSecrets`](./testing.md#fake-placement-secrets),
+[`FakePolicy`](./testing.md#fake-policy), [`FakeRedaction`](./testing.md#fake-redaction),
+[`FakeSecrets`](./testing.md#fake-secrets), [`FakeServices`](./testing.md#fake-services),
+[`FakeSession`](./testing.md#fake-session), [`FakeSettings`](./testing.md#fake-settings),
+[`FakeState`](./testing.md#fake-state), [`TestHost`](./testing.md#test-host)

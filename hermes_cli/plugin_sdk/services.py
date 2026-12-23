@@ -11,7 +11,9 @@ from .facts import _Models
 from .http import _Http
 from .llm import _Llm
 from .model_host import ModelHost, ModelSecrets, ProfileModelHost, model_manifest, process_env
-from .policy import HostPolicy, _Events, _HostSettings, _Policy, _Redaction, _Secrets, _Settings, _skills, _StateAdapter
+from .policy import (
+    HostPolicy, _Events, _HostSettings, _PlacementSecrets, _Policy, _Redaction, _Secrets, _Settings, _skills,
+    _StateAdapter)
 from .sessions import _Sessions
 
 if TYPE_CHECKING:
@@ -99,5 +101,5 @@ def bind_services(
         mcp=_Mcp(ctx, check), host_settings=_HostSettings(ctx, check), _skills=skills,
         state=_StateAdapter(ctx, check), events=_Events(ctx, check),
         _legacy_directory=legacy_data_dir, _curated_memory=curated_memory,
-        _cli_prefix=cli_prefix,
+        _cli_prefix=cli_prefix, placement_secrets=_PlacementSecrets(ctx, check),
     )

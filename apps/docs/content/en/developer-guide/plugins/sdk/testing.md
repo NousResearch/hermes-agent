@@ -157,6 +157,32 @@ Mark the client signed out. `False` when it already was.
 FakeOAuth.sign_out(client: str) -> bool
 ```
 
+## FakePlacementSecrets [#fake-placement-secrets]
+
+In-memory `PlacementSecrets`. Without values it refuses, as Hermes does unless the plugin places tasks.
+
+`from hermes_sdk.testing import FakePlacementSecrets`
+
+```python
+FakePlacementSecrets(values: Mapping[str, str] | None = None)
+```
+
+### FakePlacementSecrets.names [#fake-placement-secrets-names]
+
+Return the names you supplied, sorted. Raises `PermissionError` when you supplied no values.
+
+```python
+FakePlacementSecrets.names() -> tuple[str, ...]
+```
+
+### FakePlacementSecrets.get [#fake-placement-secrets-get]
+
+Return the value or `None`. Raises `PermissionError` when you supplied no values.
+
+```python
+FakePlacementSecrets.get(name: str) -> str | None
+```
+
 ## FakePolicy [#fake-policy]
 
 In-memory `PolicyService` with configurable denials and blocked hosts.
@@ -241,6 +267,22 @@ The configured platforms, sorted.
 FakePolicy.connected_platforms() -> tuple[str, ...]
 ```
 
+### FakePolicy.session_surface [#fake-policy-session-surface]
+
+The `surface` of the `FakeServices` session, empty without one.
+
+```python
+FakePolicy.session_surface() -> str
+```
+
+### FakePolicy.in_delegated_child [#fake-policy-in-delegated-child]
+
+The `delegated_child` of the `FakeServices` session, `False` without one.
+
+```python
+FakePolicy.in_delegated_child(*, include_subprocesses: bool = False) -> bool
+```
+
 ## FakeRedaction [#fake-redaction]
 
 In-memory `RedactionService` masking configured literal values.
@@ -265,6 +307,22 @@ Replace only the `registered` values with `[REDACTED]`.
 
 ```python
 FakeRedaction.redact_registered(text: str) -> str
+```
+
+### FakeRedaction.redact_output [#fake-redaction-redact-output]
+
+Same as `redact`: only configured values are masked. Hermes also masks URL credentials.
+
+```python
+FakeRedaction.redact_output(text: str) -> str
+```
+
+### FakeRedaction.register_value [#fake-redaction-register-value]
+
+Add the value to `registered`. Hermes' refusal of its own public identity is not simulated.
+
+```python
+FakeRedaction.register_value(value: str) -> None
 ```
 
 ### FakeRedaction.redact_value [#fake-redaction-redact-value]
@@ -339,7 +397,7 @@ Test code can examine the recorded posts, injected turns and model calls after a
 `from hermes_sdk.testing import FakeServices`
 
 ```python
-FakeServices(*, settings: Mapping[str, object] | FakeSettings | None = None, secrets: Mapping[str, str] | FakeSecrets | None = None, state: Mapping[str, object] | FakeState | None = None, session_id: str = '', cwd: str | Path | None = None, surface: str = 'test', llm: FakeLlm | None = None, redaction: FakeRedaction | None = None, policy: FakePolicy | None = None, oauth: FakeOAuth | None = None, providers: set[tuple[str, str]] | frozenset[tuple[str, str]] = frozenset(), profile_home: str | Path | None = None, profile: str = 'default', process_role: ProcessRole = 'cli', session: FakeSession | None = None, http: HttpService | None = None, sessions: SessionReader | None = None, models: ModelFacts | None = None, backends: Backends | None = None, tools: ToolsService | None = None, cron: CronService | None = None, mcp: McpService | None = None, host_settings: HostSettings | None = None, media: MediaService | None = None, inventory: Callable[[], PluginInventory] = _offline, skills: tuple[SkillInfo, ...] = (), curated_memory: Mapping[CuratedMemory, str] | None = None)
+FakeServices(*, settings: Mapping[str, object] | FakeSettings | None = None, secrets: Mapping[str, str] | FakeSecrets | None = None, state: Mapping[str, object] | FakeState | None = None, session_id: str = '', cwd: str | Path | None = None, surface: str = 'test', llm: FakeLlm | None = None, redaction: FakeRedaction | None = None, policy: FakePolicy | None = None, oauth: FakeOAuth | None = None, providers: set[tuple[str, str]] | frozenset[tuple[str, str]] = frozenset(), profile_home: str | Path | None = None, profile: str = 'default', process_role: ProcessRole = 'cli', session: FakeSession | None = None, http: HttpService | None = None, sessions: SessionReader | None = None, models: ModelFacts | None = None, backends: Backends | None = None, tools: ToolsService | None = None, cron: CronService | None = None, mcp: McpService | None = None, host_settings: HostSettings | None = None, media: MediaService | None = None, inventory: Callable[[], PluginInventory] = _offline, skills: tuple[SkillInfo, ...] = (), curated_memory: Mapping[CuratedMemory, str] | None = None, placement_secrets: Mapping[str, str] | None = None)
 ```
 
 See [`FakeSettings`](./testing.md#fake-settings), [`FakeSecrets`](./testing.md#fake-secrets), [`FakeState`](./testing.md#fake-state), [`FakeLlm`](./testing.md#fake-llm), [`FakeRedaction`](./testing.md#fake-redaction), [`FakePolicy`](./testing.md#fake-policy), [`FakeOAuth`](./testing.md#fake-oauth), [`ProcessRole`](./services.md#process-role), [`FakeSession`](./testing.md#fake-session), [`HttpService`](./services.md#http-service), [`SessionReader`](./services.md#session-reader), [`ModelFacts`](./models.md#model-facts), [`Backends`](./services.md#backends), [`ToolsService`](./services.md#tools-service), [`CronService`](./services.md#cron-service), [`McpService`](./services.md#mcp-service), [`HostSettings`](./services.md#host-settings), [`MediaService`](./services.md#media-service), [`PluginInventory`](./services.md#plugin-inventory), [`SkillInfo`](./services.md#skill-info), [`CuratedMemory`](./services.md#curated-memory).

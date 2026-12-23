@@ -1163,6 +1163,79 @@ Close the stream. `error` is set when synthesis failed.
 VoiceTransport.end_voice(stream_id: str, *, interrupted: bool, error: str | None) -> None
 ```
 
+## WorkerAuthorize [#worker-authorize]
+
+Identifies a worker from its upgrade request, synchronously or not. `None` or an error refuses it.
+
+`from hermes_sdk.platform import WorkerAuthorize`
+
+```python
+WorkerAuthorize = Callable[[Services, 'WorkerUpgrade'], 'WorkerPrincipal | None | Awaitable[WorkerPrincipal | None]']
+```
+
+See [`Services`](./services.md#services), [`WorkerUpgrade`](./platform.md#worker-upgrade), [`WorkerPrincipal`](./platform.md#worker-principal).
+
+## WorkerPrincipal [#worker-principal]
+
+Authenticated remote worker identity returned by a plugin's `authorize` hook.
+
+`from hermes_sdk.platform import WorkerPrincipal`
+
+```python
+WorkerPrincipal(
+    device_id: str,
+    plugin_id: str,
+    token_id: str = '',
+    metadata: Mapping[str, Any] = dict(),
+)
+```
+
+## WorkerUpgrade [#worker-upgrade]
+
+Sanitized WebSocket upgrade metadata passed to a plugin's `authorize` hook.
+
+`from hermes_sdk.platform import WorkerUpgrade`
+
+```python
+WorkerUpgrade(
+    protocol: str,
+    path: str,
+    headers: Mapping[str, str],
+    query_params: Mapping[str, str],
+    client: tuple[str, int] | None,
+    profile_home: str,
+)
+```
+
+## WorkerWs [#worker-ws]
+
+A worker WebSocket endpoint. Declare one with `plugin.worker_ws`.
+
+`from hermes_sdk.platform import WorkerWs`
+
+```python
+WorkerWs(
+    protocol: str,
+    callback: WorkerWsHandler,
+    authorize: WorkerAuthorize,
+    auth_header: str = 'x-hermes-device-token',
+)
+```
+
+See [`WorkerWsHandler`](./platform.md#worker-ws-handler), [`WorkerAuthorize`](./platform.md#worker-authorize).
+
+## WorkerWsHandler [#worker-ws-handler]
+
+Serves one authorized worker connection until it closes. The Starlette socket is not accepted yet.
+
+`from hermes_sdk.platform import WorkerWsHandler`
+
+```python
+WorkerWsHandler = Callable[[Services, 'WebSocket', 'WorkerPrincipal'], Awaitable[None]]
+```
+
+See [`Services`](./services.md#services), [`WorkerPrincipal`](./platform.md#worker-principal).
+
 ## button_data [#button_data]
 
 The callback data of a Telegram inline button that `plugin.button(prefix)` receives.

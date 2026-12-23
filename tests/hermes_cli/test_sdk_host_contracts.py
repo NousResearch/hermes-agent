@@ -67,6 +67,11 @@ _MODELS = {
     "ModelProvider": 'ModelProvider("sdktest", ApiEndpoint("https://sdk.invalid", ()), display_name=str(os.getpid()))',
 }
 
+_IN_PROCESS_ONLY = {
+    "BrowserPageBackend": "register_browser_page_backend",
+    "PlacementProvider": "register_placement_provider",
+}
+
 
 def _package(family):
     header = _HEADER + f"from hermes_sdk.providers import {family}\n"
@@ -82,7 +87,7 @@ class Example({family}):
     initialize = get_tool_schemas = generate = synthesize = transcribe = unused
     create_session = close_session = emergency_cleanup = create_environment = unused
     update_from_response = should_compress = compress = route_task = fetch = unused
-    autocomplete = expand = evaluate = has_page = create_backend = unused
+    autocomplete = expand = evaluate = has_page = create_backend = plan_task = acquire = unused
 
 {declaration}
 """
@@ -98,10 +103,10 @@ def test_provider_round_trip(tmp_path, monkeypatch, family):
     with isolated_provider_registry():
         try:
             manager.discover_and_load(force=True)
-            if family == "BrowserPageBackend":
+            if family in _IN_PROCESS_ONLY:
                 (failure,) = manager.failed_loads()
                 assert failure.error
-                assert "register_browser_page_backend" in failure.error
+                assert _IN_PROCESS_ONLY[family] in failure.error
                 assert "plugins.isolation: in_process" in failure.error
                 return
             assert not manager.failed_loads()

@@ -1,4 +1,4 @@
-"""Bind SDK transports, buttons and API routes to the gateway's registrars."""
+"""Bind SDK transports, buttons, API routes and worker WebSockets to the gateway's registrars."""
 
 import re
 from collections.abc import Awaitable, Callable, Mapping
@@ -20,6 +20,9 @@ from hermes_sdk.platform import (
     Receipt,
     RouteRequest,
     RouteResponse,
+    WorkerPrincipal,
+    WorkerUpgrade,
+    WorkerWs,
 )
 from hermes_sdk.tools import availability_check, declaration
 
@@ -28,6 +31,7 @@ from .adapters import _rebuilt
 if TYPE_CHECKING:
     from hermes_cli.plugin_sdk.activation import Registrar
     from hermes_sdk import Plugin, Services
+    from starlette.websockets import WebSocket
 
 
 def bind_platforms(
@@ -211,6 +215,8 @@ def bind_endpoints(
     for endpoint in declaration.endpoints:
         if isinstance(endpoint, Button):
             bind_button(ctx, endpoint, services)
+        elif isinstance(endpoint, WorkerWs):
+            bind_worker_ws(ctx, endpoint, services)
         else:
             bind_route(ctx, endpoint, services)
 
@@ -237,3 +243,15 @@ def bind_route(ctx: "Registrar", route: HttpRoute, services: "Services") -> None
         return route.callback(services, _as_route_request(request))
 
     ctx.register_sdk_http_route(route.method, route.path, handle)
+
+
+def bind_worker_ws(ctx: "Registrar", endpoint: WorkerWs, services: "Services") -> None:
+    def authorize(upgrade: WorkerUpgrade) -> WorkerPrincipal | None | Awaitable[WorkerPrincipal | None]:
+        return endpoint.authorize(services, upgrade)
+
+    async def serve(ws: "WebSocket", principal: WorkerPrincipal) -> None:
+        await endpoint.callback(services, ws, principal)
+
+    # None means this is not the launch profile, which alone serves workers. The registrar has logged it, and
+    # the plugin's other declarations still belong in this profile.
+    ctx.register_worker_ws_handler(endpoint.protocol, serve, authorize=authorize, auth_header=endpoint.auth_header)

@@ -310,13 +310,34 @@ Plugin.http_route(method: HttpMethod, path: str) -> Callable[[RouteHandler], Rou
 
 See [`HttpMethod`](./platform.md#http-method), [`RouteHandler`](./platform.md#route-handler).
 
-### Plugin.endpoints [#plugin-endpoints]
+### Plugin.worker_ws [#plugin-worker-ws]
 
-Button and API route declarations in registration order.
+Serve remote workers that connect to `/api/ws` with the subprotocol `protocol`.
+
+`protocol` is `hermes-worker.<plugin id>.v<number>`. `authorize(services, upgrade)` gets the
+`WorkerUpgrade` without Hermes' own credentials and returns a `WorkerPrincipal` whose `plugin_id`
+is this plugin's, or `None` to refuse. Only then does the async handler get
+(Services, WebSocket, WorkerPrincipal) and accept the socket. `auth_header` names the header that
+carries the worker's token.
+
+Only the profile Hermes started with serves workers. In any other profile Hermes logs a warning,
+leaves the endpoint out and loads the rest. Requires `plugins.isolation: in_process`.
 
 ```python
-Plugin.endpoints: tuple[Button | HttpRoute, ...]
+Plugin.worker_ws(protocol: str, *, authorize: WorkerAuthorize, auth_header: str = 'x-hermes-device-token') -> Callable[[WorkerWsHandler], WorkerWsHandler]
 ```
+
+See [`WorkerAuthorize`](./platform.md#worker-authorize), [`WorkerWsHandler`](./platform.md#worker-ws-handler).
+
+### Plugin.endpoints [#plugin-endpoints]
+
+Button, API route and worker WebSocket declarations in registration order.
+
+```python
+Plugin.endpoints: tuple[Button | HttpRoute | WorkerWs, ...]
+```
+
+See [`WorkerWs`](./platform.md#worker-ws).
 
 ### Plugin.surfaces [#plugin-surfaces]
 
@@ -564,15 +585,20 @@ IdleHandler = Callable[[Services, 'IdleTaskRun'], str | None]
 Extension = SlashCommand | CliCommand | Skill | AuxiliaryTask | Rpc | LocaleDir | IdleTask
 _GATEWAY_ADAPTER_EXPORTS = frozenset({'ApprovalCard', 'Attachment', 'Authorized', 'ButtonPress', 'ChatInfo', 'ClarifyCard', 'DeleteTransport', 'Dispatch', 'EditTransport', 'HomeChat', 'Inbound', 'IntakeAllowed', 'Media', 'Outbound', 'PlatformAdapter', 'PlatformSettings', 'ProcessingTransport', 'Receipt', 'ReportFailure', 'ReportStatus', 'ResumeTransport', 'RouteRequest', 'RouteResponse', 'TypingTransport', 'VoiceTransport'})
 _PLUGIN_ADAPTER_EXPORTS = frozenset({'PluginAdapter', 'CardAdapter'})
+_WORKER_WS_EXPORTS = frozenset({'WorkerPrincipal', 'WorkerUpgrade'})
 _ENV_NAME = re.compile('[A-Z][A-Z0-9_]*')
 _ENV_FIELDS = ('home_channel_env', 'allowed_users_env', 'allow_all_env', 'allow_bots_env', 'group_allowed_chats_env', 'dm_policy_env', 'group_policy_env')
 _CALLBACK_FIELDS = ('available', 'create', 'configured', 'seed', 'credential', 'standalone_send', 'parse_target', 'target_ref_syntax', 'config_connected', 'binds_port', 'setup')
 ButtonHandler = Callable[[Services, 'ButtonPress'], str | None | Awaitable[str | None]]
 RouteHandler = Callable[[Services, 'RouteRequest'], 'RouteResponse | Awaitable[RouteResponse]']
 HttpMethod = Literal['GET', 'POST', 'PUT', 'PATCH', 'DELETE']
+WorkerWsHandler = Callable[[Services, 'WebSocket', 'WorkerPrincipal'], Awaitable[None]]
+WorkerAuthorize = Callable[[Services, 'WorkerUpgrade'], 'WorkerPrincipal | None | Awaitable[WorkerPrincipal | None]']
 _PREFIX = re.compile('[a-z][a-z0-9-]{3,15}')
 _PATH = re.compile('(?:/[A-Za-z0-9._~-]+|/\\{[a-z_][a-z0-9_]*\\})+')
+_WORKER_PROTOCOL = re.compile('hermes-worker\\.\\S+\\.v[1-9][0-9]*')
+_HEADER_NAME = re.compile('[A-Za-z0-9_-]+')
 _TELEGRAM_DATA_BYTES = 64
-Provider = BrowserProvider | BrowserPageBackend | ModelProvider | ImageGenProvider | TTSProvider | TerminalEnvironmentProvider | TranscriptionProvider | VideoGenProvider | ProviderProfile | ContextEngine | ContextReferenceProvider | DelegationProvider | WebSearchProvider | SecretSource | ComputerUseProvider
+Provider = BrowserProvider | BrowserPageBackend | ModelProvider | ImageGenProvider | TTSProvider | TerminalEnvironmentProvider | TranscriptionProvider | VideoGenProvider | ProviderProfile | ContextEngine | ContextReferenceProvider | DelegationProvider | PlacementProvider | WebSearchProvider | SecretSource | ComputerUseProvider
 _remote_interrupt: Callable[[], bool] | None = None
 ```

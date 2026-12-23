@@ -957,6 +957,24 @@ Messaging platforms this profile's running gateway reports connected, sorted. Em
 PolicyService.connected_platforms() -> tuple[str, ...]
 ```
 
+### PolicyService.session_surface [#policy-service-session-surface]
+
+The client or messaging platform whose turn is calling, empty outside a session.
+
+`SessionService.surface` for code that gets only `Services`, such as a provider's methods.
+
+```python
+PolicyService.session_surface() -> str
+```
+
+### PolicyService.in_delegated_child [#policy-service-in-delegated-child]
+
+`SessionService.in_delegated_child` for code that gets only `Services`.
+
+```python
+PolicyService.in_delegated_child(*, include_subprocesses: bool = False) -> bool
+```
+
 ## PostedMessage [#posted-message]
 
 A message this plugin posted in the session's chat. A refused post has `ok` False and an `error` code.
@@ -1025,6 +1043,29 @@ Mask only exact values registered for redaction in this profile.
 
 ```python
 RedactionService.redact_registered(text: str) -> str
+```
+
+### RedactionService.redact_output [#redaction-service-redact-output]
+
+Mask registered values, recognized secrets and URL credentials in program output.
+
+Leaves ordinary JSON intact, where `redact` may mask a harmless `"a:b"`. When the user turned
+`security.redact_secrets` off, only registered values are masked.
+
+```python
+RedactionService.redact_output(text: str) -> str
+```
+
+### RedactionService.register_value [#redaction-service-register-value]
+
+Mask this exact secret from now on in what the model reads in this profile, until Hermes exits.
+
+Hermes keeps it in memory only and ignores an empty value. It refuses, with a logged warning, a
+value that is its own public identity: its agent ID, a process ID, or the path or one part of the
+path of its home, the user's home or the install. Masking one would damage ordinary links and paths.
+
+```python
+RedactionService.register_value(value: str) -> None
 ```
 
 ### RedactionService.redact_value [#redaction-service-redact-value]
@@ -1157,9 +1198,10 @@ class Services:
     host_settings: HostSettings
     events: EventService = field(default_factory=_unavailable_events)
     state: StateService = field(default_factory=_unavailable_state, kw_only=True)
+    placement_secrets: PlacementSecrets = field(default_factory=_unavailable_placement_secrets, kw_only=True)
 ```
 
-See [`SettingsService`](./services.md#settings-service), [`SecretsService`](./services.md#secrets-service), [`LlmService`](./services.md#llm-service), [`RedactionService`](./services.md#redaction-service), [`PolicyService`](./services.md#policy-service), [`OAuthService`](./services.md#oauth-service), [`SessionReader`](./services.md#session-reader), [`Backends`](./services.md#backends), [`HttpService`](./services.md#http-service), [`ModelFacts`](./models.md#model-facts), [`ToolsService`](./services.md#tools-service), [`CronService`](./services.md#cron-service), [`McpService`](./services.md#mcp-service), [`HostSettings`](./services.md#host-settings), [`EventService`](./services.md#event-service), [`StateService`](./services.md#state-service).
+See [`SettingsService`](./services.md#settings-service), [`SecretsService`](./services.md#secrets-service), [`LlmService`](./services.md#llm-service), [`RedactionService`](./services.md#redaction-service), [`PolicyService`](./services.md#policy-service), [`OAuthService`](./services.md#oauth-service), [`SessionReader`](./services.md#session-reader), [`Backends`](./services.md#backends), [`HttpService`](./services.md#http-service), [`ModelFacts`](./models.md#model-facts), [`ToolsService`](./services.md#tools-service), [`CronService`](./services.md#cron-service), [`McpService`](./services.md#mcp-service), [`HostSettings`](./services.md#host-settings), [`EventService`](./services.md#event-service), [`StateService`](./services.md#state-service), [`PlacementSecrets`](./services.md#placement-secrets).
 
 ### Services.media [#services-media]
 
@@ -2042,6 +2084,42 @@ See [`HttpFailure`](./services.md#http-failure).
 
 ```python
 OAuthState = Literal['signed_in', 'signed_out', 'sign_in_needed', 'revoked']
+```
+
+## PlacementSecrets [#placement-secrets]
+
+Secrets a placement provider may forward to the remote machines it runs tasks on, read-only.
+
+Hermes answers only while this plugin's own `PlacementProvider` is the one that places tasks in the
+serving profile: the provider `placement.provider` names, or the only one registered. Every call
+raises `PermissionError` otherwise. Forward a value only when the user chose to, and pass it to
+`Services.redaction.register_value` first. `Services.secrets` still reads declared names only.
+
+`from hermes_sdk.services import PlacementSecrets`
+
+```python
+class PlacementSecrets(Protocol): ...
+```
+
+### PlacementSecrets.names [#placement-secrets-names]
+
+Names set for the serving profile, sorted, those exported to Hermes included. Never values.
+
+Tokens that open a secret manager, such as Bitwarden's or 1Password's, and the credentials Hermes
+stores for its own model and relay calls are left out.
+
+```python
+PlacementSecrets.names() -> tuple[str, ...]
+```
+
+### PlacementSecrets.get [#placement-secrets-get]
+
+The current value, or `None` when it is unset or `names` leaves it out.
+
+A listed name whose value is a secret manager's token also reads as `None`.
+
+```python
+PlacementSecrets.get(name: str) -> str | None
 ```
 
 ## PluginInventory [#plugin-inventory]

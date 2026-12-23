@@ -15,6 +15,7 @@ if TYPE_CHECKING:
     from gateway.platform_registry import PlatformEntry
     from hermes_cli.plugins_context import PluginContext
     from hermes_cli.plugins_manifest import PluginManifest
+    from hermes_secret_port import SecretStore
     from hermes_sdk import NavigationDecision
     from hermes_sdk.projection import Json
     from hermes_sdk.services import HostSetting, SkillInfo
@@ -90,6 +91,20 @@ def _named_platforms(manifest: "PluginManifest") -> set[str]:
     except ValueError:  # unreadable, so it names nothing more
         listed = None
     return names.union(name for name in listed if isinstance(name, str)) if isinstance(listed, list) else names
+
+
+def _unlocks_secret_manager() -> Callable[[str], bool]:
+    """Tells the names holding a token that opens a secret manager, renamed ones included, in the bound profile."""
+    from terminal_backends.local_env_policy import _bootstrap_token_env_now, _is_op_vault_auth
+
+    tokens = _bootstrap_token_env_now()
+    return lambda name: name.upper() in tokens or _is_op_vault_auth(name)
+
+
+def _is_hermes_internal(name: str) -> bool:
+    from terminal_backends.local_env_policy import _is_hermes_internal_secret
+
+    return _is_hermes_internal_secret(name)
 
 
 def _may_hold_proxy_login(url: str) -> bool:
@@ -210,6 +225,38 @@ class HostPolicy:
     def delete_declared_secret(self, name: str) -> None:
         self._in_owner_profile(lambda: self._require_ctx().delete_declared_secret(name))
 
+    def _placement_store(self) -> "SecretStore":
+        """The owning profile's secrets, only for the plugin whose provider places that profile's tasks.
+        Call it in the owner's profile scope."""
+        from agent.placement_registry import selected_provider_name
+        from hermes_secret_port import resolve_secret_store
+
+        selected = selected_provider_name()
+        if not selected or not self._require_ctx()._owns_provider("placement_provider", selected):
+            raise PermissionError("Only the active placement provider can read forwardable secrets")
+        return resolve_secret_store("local").open(self._home())
+
+    def placement_secret_names(self) -> list[str]:
+        def collect() -> list[str]:
+            store = self._placement_store()
+            unlocks = _unlocks_secret_manager()
+            return [name for name in store.names() if not unlocks(name) and not _is_hermes_internal(name)]
+
+        return self._in_owner_profile(collect)
+
+    def placement_secret(self, name: str) -> str | None:
+        def read() -> str | None:
+            store = self._placement_store()
+            unlocks = _unlocks_secret_manager()
+            if unlocks(name) or _is_hermes_internal(name) or not (value := store.get(name)):
+                return None
+            # The same token saved under an ordinary name would still open the whole vault.
+            tokens = [store.get(key) for key in store.names() if unlocks(key)]
+            tokens += [token for key, token in os.environ.items() if unlocks(key)]
+            return None if value.strip() in {token.strip() for token in tokens if token} else value
+
+        return self._in_owner_profile(read)
+
     def secret_location(self) -> str:
         return self._in_owner_home(lambda: self._require_ctx().secret_location())
 
@@ -222,6 +269,16 @@ class HostPolicy:
 
         with _plugin_home_scope(self._home()):
             return redact_registered_vault_values(text)
+
+    def redact_output(self, text: str) -> str:
+        from agent.redact import redact_sensitive_text
+
+        return self._in_owner_home(lambda: redact_sensitive_text(text, redact_url_credentials=True))
+
+    def register_redaction_value(self, value: str) -> None:
+        from agent.placement_provider import register_secret_redaction_value
+
+        self._in_owner_home(lambda: register_secret_redaction_value(value))
 
     def redact_value(self, value: "Json") -> "Json":
         """Structure and key names first, then the URL and assignment rules `redact_text` adds."""
@@ -311,6 +368,12 @@ class HostPolicy:
                           if ":" not in name and isinstance(row, Mapping) and row.get("state") == "connected")
 
         return self._in_owner_home(collect)
+
+    def session_surface(self) -> str:
+        return self._require_ctx().session_surface()
+
+    def in_delegated_child(self, include_subprocesses: bool = False) -> bool:
+        return self._require_ctx().in_delegated_child(include_subprocesses=include_subprocesses)
 
     def check_fetch(self, url: str) -> str | None:
         from agent.redact import contains_secret_prefix
@@ -581,6 +644,20 @@ class _Secrets:
         return self._ctx.policy.secret_location()
 
 
+class _PlacementSecrets:
+    def __init__(self, ctx: "Registrar", check: Callable[[], None]) -> None:
+        self._ctx = ctx
+        self._check = check
+
+    def names(self) -> tuple[str, ...]:
+        self._check()
+        return tuple(self._ctx.policy.placement_secret_names())
+
+    def get(self, name: str) -> str | None:
+        self._check()
+        return self._ctx.policy.placement_secret(name)
+
+
 class _Redaction:
     def __init__(self, ctx: "Registrar", check: Callable[[], None]) -> None:
         self._ctx = ctx
@@ -593,6 +670,14 @@ class _Redaction:
     def redact_registered(self, text: str) -> str:
         self._check()
         return self._ctx.policy.redact_registered(text)
+
+    def redact_output(self, text: str) -> str:
+        self._check()
+        return self._ctx.policy.redact_output(text)
+
+    def register_value(self, value: str) -> None:
+        self._check()
+        self._ctx.policy.register_redaction_value(value)
 
     def redact_value(self, value: object) -> "Json":
         from hermes_sdk.projection import thaw
@@ -659,6 +744,14 @@ class _Policy:
     def connected_platforms(self) -> tuple[str, ...]:
         self._check()
         return tuple(self._ctx.policy.connected_platforms())
+
+    def session_surface(self) -> str:
+        self._check()
+        return self._ctx.policy.session_surface()
+
+    def in_delegated_child(self, *, include_subprocesses: bool = False) -> bool:
+        self._check()
+        return bool(self._ctx.policy.in_delegated_child(include_subprocesses))
 
 
 class _HostSettings:

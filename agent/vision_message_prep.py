@@ -110,13 +110,15 @@ class VisionMessagePrepMixin:
         vision_source = str(image_url or "")
         is_data_url = vision_source.startswith("data:")
         cleanup_path: Optional[Path] = None
-
         if is_data_url:
             try:
                 vision_source, cleanup_path = self._materialize_data_url_for_vision(vision_source)
             except (OSError, ValueError):
-                # Retry local failures on the next request. Even strerror can contain private paths.
-                return f"[The {role_label} attached an image. Image analysis failed locally: could not prepare the inline image.]"
+                # Keep the note: describing the image later would change a message already sent and break
+                # prompt caching. Even strerror can contain private paths.
+                note = f"[The {role_label} attached an image. Image analysis failed locally: could not prepare the inline image.]"
+                self._anthropic_image_fallback_cache[cache_key] = note
+                return note
             if not vision_source:
                 # Only the size guard returns an empty source. It counts base64; people see file size (3/4).
                 limit_mib = VisionMessagePrepMixin._MAX_DATA_URL_BASE64_BYTES * 3 // 4 // 1024 ** 2

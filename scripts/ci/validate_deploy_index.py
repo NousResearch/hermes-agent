@@ -16,21 +16,45 @@ import json
 import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from urllib.parse import urlsplit
 
 POLICY = json.loads(Path(__file__).with_name("skills-index-policy.json").read_text(encoding="utf-8-sig"))
 RETIRED = {source.strip().lower() for source in POLICY["retiredSources"]}
+RETIRED_HOSTS = {host.strip().lower() for host in POLICY["retiredHosts"]}
+_TRIM_CHARS = "/ \t\r\n"
+
+
+def _is_retired_source(value):
+    return isinstance(value, str) and value.strip().lower() in RETIRED
+
+
+def _is_retired_identifier(value):
+    if not isinstance(value, str):
+        return False
+    text = value.strip(_TRIM_CHARS)
+    if not text:
+        return False
+    if text.startswith("@"):
+        return True
+    lowered = text.lower()
+    if lowered.startswith(("http://", "https://")):
+        try:
+            host = (urlsplit(text).hostname or "").removeprefix("www.")
+        except ValueError:
+            return False
+        return host in RETIRED_HOSTS
+    return "/" in lowered and lowered.split("/", 1)[0].strip() in RETIRED
 
 
 def is_retired(row):
-    """Match retiredSkill() in apps/docs/scripts/validate-feeds.mjs."""
-    def retired(value):
-        return isinstance(value, str) and value.strip().lower() in RETIRED
-
-    target = row.get("installIdentifier") if isinstance(row, dict) else None
-    if target is None and isinstance(row, dict):
-        target = row.get("identifier")
-    owner = target.split("/", 1)[0] if isinstance(target, str) and "/" in target else None
-    return retired(row.get("source") if isinstance(row, dict) else None) or retired(owner)
+    """Match retiredSkill() in apps/docs/scripts/validate-feeds.mjs and source_refusal_notice()."""
+    if not isinstance(row, dict):
+        return False
+    return (
+        _is_retired_source(row.get("source"))
+        or _is_retired_identifier(row.get("identifier"))
+        or _is_retired_identifier(row.get("installIdentifier"))
+    )
 
 
 def validate(path, min_generated_at=""):

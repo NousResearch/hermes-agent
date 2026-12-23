@@ -58,7 +58,7 @@ const members = [{ member_id: 'ops', profile: 'ops', handle: 'ops', display_name
 const binding = { connectionId: 'local', profile: 'team', roomId: 'busy', roomName: 'Room' }
 
 beforeEach(() => { Object.defineProperty(window, 'hermesDesktop', { configurable: true, writable: true, value: undefined }) })
-afterEach(() => { cleanup(); request.mockReset(); localStorage.clear(); vi.useRealTimers(); handoffScans.count = 0; cycleRuns.count = 0; outcomeRuns.count = 0; historyRenders.count = 0 })
+afterEach(() => { cleanup(); request.mockReset(); localStorage.clear(); Reflect.deleteProperty(window.document, 'visibilityState'); vi.useRealTimers(); handoffScans.count = 0; cycleRuns.count = 0; outcomeRuns.count = 0; historyRenders.count = 0 })
 
 it('ticks only the working member’s time, never re-deriving the room each second', async () => {
   vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] })
@@ -325,4 +325,57 @@ it('preserves fractional start and progress times through elapsed, stall and rec
   view.rerender(<ul><MemberStatusChip {...props} status={{ kind: 'working', startedAt: 1000.1, lastSignAt: 1120.9 }} /></ul>)
   expect(view.container.querySelector('li')?.getAttribute('data-member-status')).toBe('working')
   expect(view.container.textContent).toContain('2m00s')
+})
+
+it('pauses the shared room clock when the pane or window is hidden and catches up on return', async () => {
+  const { MemberStatusChip, RoomClockActiveContext } = await import('./group-room-ui')
+  const { CANONICAL_GROUP_LOCALES } = await import('./canonical-group-locales')
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] })
+  const start = 6_000_000
+  vi.setSystemTime(new Date((start + 5) * 1000))
+  const labels = CANONICAL_GROUP_LOCALES.en as never
+  const status = { kind: 'working' as const, startedAt: start }
+
+  const view = render(
+    <RoomClockActiveContext.Provider value={true}>
+      <ul><MemberStatusChip avatar={null} labels={labels} name="Ops" status={status} /></ul>
+    </RoomClockActiveContext.Provider>
+  )
+  expect(view.container.textContent).toContain('5s')
+  expect(vi.getTimerCount()).toBe(1)
+
+  // Hidden pane: timer stops completely, text stays frozen until return.
+  view.rerender(
+    <RoomClockActiveContext.Provider value={false}>
+      <ul><MemberStatusChip avatar={null} labels={labels} name="Ops" status={status} /></ul>
+    </RoomClockActiveContext.Provider>
+  )
+  expect(vi.getTimerCount()).toBe(0)
+  await act(async () => { vi.advanceTimersByTime(10_000) })
+  expect(view.container.textContent).toContain('5s')
+
+  // Return to pane: catches up immediately to 15s and restarts timer.
+  view.rerender(
+    <RoomClockActiveContext.Provider value={true}>
+      <ul><MemberStatusChip avatar={null} labels={labels} name="Ops" status={status} /></ul>
+    </RoomClockActiveContext.Provider>
+  )
+  expect(view.container.textContent).toContain('15s')
+  expect(vi.getTimerCount()).toBe(1)
+
+  // Hidden window: timer stops completely.
+  Object.defineProperty(window.document, 'visibilityState', { configurable: true, value: 'hidden' })
+  act(() => { window.document.dispatchEvent(new Event('visibilitychange')) })
+  expect(vi.getTimerCount()).toBe(0)
+  await act(async () => { vi.advanceTimersByTime(10_000) })
+  expect(view.container.textContent).toContain('15s')
+
+  // Visible window: catches up immediately to 25s and restarts timer.
+  Object.defineProperty(window.document, 'visibilityState', { configurable: true, value: 'visible' })
+  act(() => { window.document.dispatchEvent(new Event('visibilitychange')) })
+  expect(view.container.textContent).toContain('25s')
+  expect(vi.getTimerCount()).toBe(1)
+
+  view.unmount()
+  expect(vi.getTimerCount()).toBe(0)
 })

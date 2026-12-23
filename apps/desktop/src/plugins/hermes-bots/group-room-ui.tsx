@@ -18,7 +18,7 @@ import {
   Tip,
   useI18n
 } from '@hermes/plugin-sdk'
-import { type ComponentProps, type FormEvent, type ReactNode, useLayoutEffect, useReducer, useSyncExternalStore } from 'react'
+import { type ComponentProps, createContext, type FormEvent, type ReactNode, useContext, useLayoutEffect, useReducer, useSyncExternalStore } from 'react'
 
 import type { GroupReasonMessages } from './group-reason-locales'
 import { groupReasonText } from './group-reason-text'
@@ -58,8 +58,18 @@ export interface RoomStatusLabels extends GroupReasonMessages {
 type ShownStatus = Exclude<MemberStatus, BusyMember> | ReturnType<typeof busyAt>
 type ShownKind = ShownStatus['kind']
 
+/** Whether elapsed-time clocks inside a room surface should tick (false for hidden keep-alive panes). */
+export const RoomClockActiveContext = createContext(true)
+
+const clockHidden = () => typeof document !== 'undefined' && document.visibilityState === 'hidden'
+
 // Every view reads one published snapshot, including during unrelated renders between timer ticks.
-const clock = { now: Date.now() / 1000, listeners: new Set<() => void>(), timer: undefined as ReturnType<typeof setInterval> | undefined }
+const clock = {
+  now: Date.now() / 1000,
+  listeners: new Set<() => void>(),
+  timer: undefined as ReturnType<typeof setInterval> | undefined,
+  watchingVisibility: false
+}
 const clockSeconds = () => clock.now
 
 const publishClock = () => {
@@ -70,14 +80,42 @@ const publishClock = () => {
   clock.listeners.forEach(notify => notify())
 }
 
+const syncClockTimer = () => {
+  if (!clock.listeners.size || clockHidden()) {
+    if (clock.timer !== undefined) {
+      clearInterval(clock.timer)
+      clock.timer = undefined
+    }
+
+    return
+  }
+
+  clock.timer ??= setInterval(publishClock, 1000)
+}
+
+const onClockVisibilityChange = () => {
+  if (!clockHidden() && clock.listeners.size) {publishClock()}
+  syncClockTimer()
+}
+
 const subscribeClock = (listener: () => void) => {
   clock.listeners.add(listener)
-  clock.timer ??= setInterval(publishClock, 1000)
+
+  if (!clock.watchingVisibility && typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', onClockVisibilityChange)
+    clock.watchingVisibility = true
+  }
+
+  syncClockTimer()
 
   return () => {
     clock.listeners.delete(listener)
+    syncClockTimer()
 
-    if (!clock.listeners.size) {clearInterval(clock.timer); clock.timer = undefined}
+    if (!clock.listeners.size && clock.watchingVisibility && typeof document !== 'undefined') {
+      document.removeEventListener('visibilitychange', onClockVisibilityChange)
+      clock.watchingVisibility = false
+    }
   }
 }
 
@@ -89,10 +127,12 @@ function useClockSeconds(live: boolean): number {
   const [, redraw] = useReducer((value: number) => value + 1, 0)
 
   useLayoutEffect(() => {
-    if (!live) {return}
+    if (!live || clockHidden()) {return}
     publishClock()
-    // useSyncExternalStore subscribes passively; the joining leaf must also reread before paint.
-    redraw()
+
+    // useSyncExternalStore subscribes passively; the joining leaf must also reread before paint when the clock moved.
+    if (clock.now !== now) {redraw()}
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- only flush on activation; `now` is checked against the just-published snapshot
   }, [live])
 
   return now
@@ -100,8 +140,9 @@ function useClockSeconds(live: boolean): number {
 
 /** `status` on the shared clock. A newly busy leaf refreshes the snapshot before its first paint. */
 export function useShownStatus(status: MemberStatus): ShownStatus {
+  const active = useContext(RoomClockActiveContext)
   const busy = isBusyStatus(status)
-  const now = useClockSeconds(busy)
+  const now = useClockSeconds(busy && active)
 
   return busy ? busyAt(status, now) : status
 }

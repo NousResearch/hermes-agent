@@ -22,7 +22,7 @@ import type { CanonicalGroupBinding, CanonicalPendingAction, CanonicalRoom, Cano
 import { focusComposerEnd, GroupMentionInput } from './group-chat-parts'
 import { RoomBotAvatar } from './group-room-avatar'
 import type { MemberStatus } from './group-room-status'
-import { fill, ROOM_COMPOSER_INPUT_CLASS, RoomComposer, RoomReplyChip } from './group-room-ui'
+import { fill, ROOM_COMPOSER_INPUT_CLASS, RoomClockActiveContext, RoomComposer, RoomReplyChip } from './group-room-ui'
 import { useRoomComposerClaim } from './room-composer-claim'
 import { useRoomEscapeStop } from './room-escape-stop'
 import { retainRouteSocket } from './route-lease'
@@ -1120,7 +1120,7 @@ function CanonicalRoomView({ binding: initialBinding, visible, onBack, onReplace
     [avatarFor, binding, busy, downloads, events, maxContinues, members, onHistoryContinue, onHistoryReply, onHistoryStop, stopping, visible]
   )
 
-  return <section className="flex h-full min-h-0" data-room-surface="" ref={roomSurface}>
+  return <RoomClockActiveContext.Provider value={active}><section className="flex h-full min-h-0" data-room-surface="" ref={roomSurface}>
     <div className="flex min-h-0 min-w-0 flex-1 flex-col">
       <CanonicalGroupHeader binding={binding} busy={busy} canDisband={offersGroupMethod(methods, 'groups.disband')} canRename={offersGroupMethod(methods, 'groups.rename')}
         canStop={canStopRoom} detailsOpen={detailsOpen} driver={driver} methods={methods} onBack={onBack}
@@ -1174,5 +1174,5 @@ function CanonicalRoomView({ binding: initialBinding, visible, onBack, onReplace
     </div>
     {state?.room && <CanonicalGroupRoomSettingsDialog autoRouting={!!driver?.routing_modes?.includes('auto')} binding={binding} context={state.context} members={state.room.members} onClose={() => setSettingsOpen(false)} onSaved={refreshAfterChange} open={settingsOpen} />}
     {memberEditor}
-  </section>
+  </section></RoomClockActiveContext.Provider>
 }

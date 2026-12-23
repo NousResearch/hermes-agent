@@ -177,6 +177,7 @@ export function useAutoSpeakReplies({
           connectionId,
           messageId: reply.id,
           profile,
+          queue: true,
           source: 'read-aloud',
           ...(segmentKey ? { turnKey: segmentKey } : {})
         }).then(

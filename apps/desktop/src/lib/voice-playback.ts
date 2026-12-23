@@ -43,6 +43,11 @@ const outputs = new Map<AudioContext, GainNode>()
 const soundingUntil = new Map<AudioContext, number>()
 let claimTurnKey: string | null = null
 let inFlight: { done: Promise<boolean>; turnKey: string } | null = null
+// Bumped by every real stop. A queued segment captured the epoch it was queued
+// in; if it moved by the time its turn comes, the user (or a newer reply) cut
+// the reply and the segment must not start.
+let stopEpoch = 0
+let queueTail: { done: Promise<boolean>; epoch: number } | null = null
 
 // A shared, lazily-created AudioContext used only to nudge the browser's
 // autoplay state out of "suspended". A wake-word-started voice turn has no
@@ -100,6 +105,9 @@ export interface VoicePlaybackOptions extends OwnerScope {
   source: VoicePlaybackSource
   /** Stable across a live-id rewrite. A second start of this turn must not stop the first. */
   turnKey?: string
+  /** One of several messages of the same reply: play after the one already
+   *  playing finishes (in order) instead of stopping it. A stop drops the rest. */
+  queue?: boolean
   /** This playback's first audio is sounding (any rung): the voice turn's timing mark. */
   onFirstAudio?: () => void
   /** Audio already synthesized for this text (lib/voice-ack-cache.ts); null → synthesize as usual. */
@@ -229,6 +237,13 @@ export function isVoiceReplyAudible(): boolean {
 }
 
 export function stopVoicePlayback() {
+  stopEpoch += 1
+  haltPlayback()
+}
+
+/** Silence everything live without invalidating queued segments (a queued
+ *  segment halts the drained predecessor's leftovers before it starts). */
+function haltPlayback() {
   inFlight = null
   sequence += 1
 
@@ -771,13 +786,47 @@ export async function playSpeechText(text: string, options: VoicePlaybackOptions
     return inFlight?.turnKey === options.turnKey ? inFlight.done : Promise.resolve(true)
   }
 
+  // Queued segment (several messages of one reply): wait for the one playing
+  // instead of stopping it. Only a real stop (barge-in, Stop, another turn's
+  // start) bumps `stopEpoch`, and that drops everything still waiting.
+  const queued = options.queue && queueTail && queueTail.epoch === stopEpoch ? queueTail : null
+  const epoch = stopEpoch
+
   const previousClaim = claimTurnKey
   claimTurnKey = options.turnKey ?? null
 
   try {
-    stopVoicePlayback()
+    let done: Promise<boolean>
 
-    const done = startSpeechText(text, options)
+    if (queued) {
+      done = queued.done
+        .catch(() => false)
+        .then(() => {
+          if (epoch !== stopEpoch) {
+            return false
+          }
+
+          haltPlayback()
+
+          return startSpeechText(text, options)
+        })
+    } else {
+      stopVoicePlayback()
+      done = startSpeechText(text, options)
+    }
+
+    if (options.queue) {
+      const tail = { done, epoch: stopEpoch }
+
+      queueTail = tail
+      void done
+        .finally(() => {
+          if (queueTail === tail) {
+            queueTail = null
+          }
+        })
+        .catch(() => undefined)
+    }
 
     if (options.turnKey) {
       inFlight = { done, turnKey: options.turnKey }

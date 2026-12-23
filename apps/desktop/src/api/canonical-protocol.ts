@@ -24,8 +24,32 @@ export function openGatewaySocket(url: string): WebSocket {
 export const canonicalProfile = (profile: unknown): string =>
   typeof profile === 'string' && profile ? profile : 'default'
 
-export const canonicalSessionKey = (sessionId: unknown, profile?: unknown): string =>
-  JSON.stringify([canonicalProfile(profile), sessionId])
+let lastSessionKeyId = ''
+let lastSessionKeyProfile = ''
+let lastSessionKey = ''
+
+export const canonicalSessionKey = (sessionId: unknown, profile?: unknown): string => {
+  const normalizedProfile = canonicalProfile(profile)
+
+  if (
+    typeof sessionId === 'string' &&
+    lastSessionKey !== '' &&
+    sessionId === lastSessionKeyId &&
+    normalizedProfile === lastSessionKeyProfile
+  ) {
+    return lastSessionKey
+  }
+
+  const key = JSON.stringify([normalizedProfile, sessionId])
+
+  if (typeof sessionId === 'string') {
+    lastSessionKeyId = sessionId
+    lastSessionKeyProfile = normalizedProfile
+    lastSessionKey = key
+  }
+
+  return key
+}
 
 type AdmissionObserver = (admissionId: string, status: string, submissionId?: string, sessionId?: string) => void
 
@@ -684,16 +708,17 @@ export class CanonicalDesktopProtocol {
   // is where a viewer learns the value its next mutation must present. N91: another viewer's
   // committed mutation broadcasts its receipt as session.updated: adopt it monotonically (a
   // replayed older receipt never rewinds) and settle this viewer's superseded retained edits.
-  private adoptEventRevision(type: string, sid: string, profile: string, payload: Record<string, unknown>): void {
-    const owner = canonicalSessionKey(sid, profile)
+  private adoptEventRevision(type: string, sid: string, profile: string, payload: Record<string, unknown>, owner?: string): void {
     const revision = payload.revision
 
     if (typeof revision !== 'number') { return }
 
-    if (type === 'session.info') { this.revisions.set(owner, revision) }
+    const key = owner ?? canonicalSessionKey(sid, profile)
 
-    if (type === 'session.updated' && (payload.session_id ?? sid) === sid && revision > (this.revisions.get(owner) ?? -1)) {
-      this.revisions.set(owner, revision)
+    if (type === 'session.info') { this.revisions.set(key, revision) }
+
+    if (type === 'session.updated' && (payload.session_id ?? sid) === sid && revision > (this.revisions.get(key) ?? -1)) {
+      this.revisions.set(key, revision)
       this.retireSupersededMutations({ session_id: sid, profile }, revision)
     }
   }
@@ -714,7 +739,7 @@ export class CanonicalDesktopProtocol {
       const current = this.generations.get(owner) ?? -1
 
       if (generation < current) { return }
-      this.generations.set(owner, generation)
+      if (generation > current) { this.generations.set(owner, generation) }
     }
 
     // C20: only a frame that passed the generation fence may retire a live Discard action.
@@ -722,7 +747,7 @@ export class CanonicalDesktopProtocol {
       this.reconcileUnknownAdmissions(sid, profile, payload.pending, event.replay_epoch, event.seq)
     }
 
-    this.adoptEventRevision(event.type, sid, profile, payload)
+    this.adoptEventRevision(event.type, sid, profile, payload, owner)
 
     // A pick deferred during a turn asked at the boundary (a guarded target): keep the owner's token, so
     // the user's confirmed resend of that target carries it exactly like an idle pick's confirmation.

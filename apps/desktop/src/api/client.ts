@@ -402,24 +402,39 @@ export class HermesGateway extends JsonRpcGatewayClient {
   }
 
   private deliverNormalized(event: GatewayEvent, handler: (event: GatewayEvent) => void): void {
-    const key = JSON.stringify([event.session_id, event.replay_epoch])
-    // While an owner probe for this (session, epoch) runs, its frames wait and deliver in order.
-    const parked = this.canonical && event.session_id ? this.parkedFrames.get(key) : undefined
+    if (!this.canonical || !event.session_id) {
+      handler(event)
 
-    const deliver = () => {
-      if (!this.canonical || this.normalizeCanonicalEvent(event)) {
-        handler(event)
+      return
+    }
+
+    if (this.parkedFrames.size > 0) {
+      // While an owner probe for this (session, epoch) runs, its frames wait and deliver in order.
+      const parked = this.parkedFrames.get(JSON.stringify([event.session_id, event.replay_epoch]))
+
+      if (parked) {
+        parked.push(() => {
+          if (!this.canonical || this.normalizeCanonicalEvent(event)) {
+            handler(event)
+          }
+        })
+
+        return
       }
     }
 
-    if (parked) {
-      parked.push(deliver)
-    } else if (!this.canonical || this.normalizeCanonicalEvent(event)) {
+    if (this.normalizeCanonicalEvent(event)) {
       handler(event)
-    } else {
-      // The owner probe this frame just started may establish its route; it is the first frame parked.
-      this.parkedFrames.get(key)?.push(deliver)
+
+      return
     }
+
+    // The owner probe this frame just started may establish its route; it is the first frame parked.
+    this.parkedFrames.get(JSON.stringify([event.session_id, event.replay_epoch]))?.push(() => {
+      if (!this.canonical || this.normalizeCanonicalEvent(event)) {
+        handler(event)
+      }
+    })
   }
 
   private beginAttachment(method: string, params: Record<string, unknown>) {
@@ -458,6 +473,10 @@ export class HermesGateway extends JsonRpcGatewayClient {
   }
 
   private resolveSessionProfile(sessionId: string, profile: unknown): string {
+    if (this.profileAliases.size === 0) {
+      return canonicalProfile(profile)
+    }
+
     return this.profileAliases.get(canonicalSessionKey(sessionId, profile)) ?? canonicalProfile(profile)
   }
 
@@ -487,18 +506,19 @@ export class HermesGateway extends JsonRpcGatewayClient {
   }
 
   private normalizeCanonicalEvent(event: GatewayEvent): boolean {
-    if (!event.session_id) {
+    if (!event.session_id || this.eventRoutes.has(event)) {
       return true
     }
 
     const owner = event.replay_epoch ? this.replayProfiles.get(event.replay_epoch) : undefined
-    const profiles = this.frameProfiles(event.session_id)
+    let profile: string | undefined
 
-    let profile =
-      owner?.sessionId === event.session_id
-        ? owner.profile
-        : (this.eventRoutes.get(event) ??
-          (profiles?.size === 1 ? profiles.values().next().value : profiles?.size ? undefined : 'default'))
+    if (owner?.sessionId === event.session_id) {
+      profile = owner.profile
+    } else {
+      const profiles = this.frameProfiles(event.session_id)
+      profile = profiles.size === 1 ? profiles.values().next().value : profiles.size ? undefined : 'default'
+    }
 
     if (profile === undefined) {
       this.reconcileAmbiguousEvent(event.session_id, event.replay_epoch)
@@ -509,9 +529,13 @@ export class HermesGateway extends JsonRpcGatewayClient {
     profile = this.resolveSessionProfile(event.session_id, profile)
     // The renderer already understands an owner profile tag on shared-socket events.
     this.eventRoutes.set(event, profile)
-    event.profile = this.displayProfiles.get(canonicalSessionKey(event.session_id, profile)) ?? profile
-    recordCanonicalOwner(event, event.profile)
-    this.protocol.event({ ...event, profile })
+    const displayProfile =
+      this.displayProfiles.size > 0
+        ? (this.displayProfiles.get(canonicalSessionKey(event.session_id, profile)) ?? profile)
+        : profile
+    event.profile = displayProfile
+    recordCanonicalOwner(event, displayProfile)
+    this.protocol.event(displayProfile === profile ? event : { ...event, profile })
     this.retireSettledRun(event, profile)
 
     return true
@@ -520,14 +544,19 @@ export class HermesGateway extends JsonRpcGatewayClient {
   // The owner reporting the attached run idle revokes the attach's proof that it is still running, so an
   // automatic Stop retry cannot hold a queue after the turn ended. A replay from an older run cannot.
   private retireSettledRun(event: GatewayEvent, profile: string): void {
+    if (event.type !== 'session.info' || this.runningAtAttach.size === 0) {
+      return
+    }
+
     const info = event.payload as AttachSnapshotFence | undefined
+
+    if (info?.running !== false) {
+      return
+    }
+
     const key = canonicalSessionKey(event.session_id, profile)
 
-    if (
-      event.type === 'session.info' &&
-      info?.running === false &&
-      (event.execution_generation ?? info.execution_generation) === this.runningAtAttach.get(key)
-    ) {
+    if ((event.execution_generation ?? info.execution_generation) === this.runningAtAttach.get(key)) {
       this.runningAtAttach.delete(key)
     }
   }

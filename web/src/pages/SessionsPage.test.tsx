@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, useLayoutEffect } from "react";
+import { act, Profiler, useLayoutEffect } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { MemoryRouter, Route, Routes, useNavigate } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -67,7 +67,7 @@ function click(el: Element | null) {
 
 const button = (label: string) => document.querySelector(`button[aria-label="${label}"]`);
 
-async function renderSessionsPage(rows: Record<string, unknown>[]) {
+async function renderSessionsPage(rows: Record<string, unknown>[], onRender = () => {}) {
   // Page list uses limit 20; the overview tab's recent-cards fetch uses 50 —
   // keep the overview empty so the list view (with row actions) renders.
   apiMocks.getSessions.mockImplementation(async (limit: number) => ({
@@ -86,7 +86,7 @@ async function renderSessionsPage(rows: Record<string, unknown>[]) {
           <SystemActionsProvider>
             <ProfileProvider>
               <PageHeaderProvider pluginTabs={[]}>
-                <SessionsPage />
+                <Profiler id="sessions" onRender={onRender}><SessionsPage /></Profiler>
               </PageHeaderProvider>
             </ProfileProvider>
           </SystemActionsProvider>
@@ -123,6 +123,65 @@ afterEach(async () => {
   await act(async () => root?.unmount());
   container?.remove();
   vi.unstubAllGlobals();
+});
+
+describe("SessionsPage overview polling", () => {
+  const row = { id: "first", title: "First", source: "cli", last_active: 1, message_count: 2 };
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it("ignores unchanged overview data and still shows new gateway failures", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const commits = vi.fn();
+    let heartbeat = 0;
+    apiMocks.getStatus.mockImplementation(async () => ({
+      gateway_state: "running", gateway_platforms: {}, gateway_heartbeat_stale_s: ++heartbeat,
+    }));
+    await renderSessionsPage([row], commits);
+    commits.mockClear();
+    apiMocks.getStatus.mockClear();
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+    expect(apiMocks.getStatus).toHaveBeenCalledTimes(2);
+    expect(commits).not.toHaveBeenCalled();
+
+    apiMocks.getStatus.mockResolvedValue({ gateway_state: "startup_failed", gateway_exit_reason: "Port unavailable" });
+    await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+    expect(container.textContent).toContain("Port unavailable");
+  });
+
+  it("pauses both reads while hidden, and a slow status read does not stall session discovery", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+    await renderSessionsPage([row]);
+    const overview = () => apiMocks.getSessions.mock.calls.filter(([limit]) => limit === 50).length;
+    const before = overview();
+    apiMocks.getStatus.mockClear();
+    visibility.mockReturnValue("hidden");
+    await act(async () => { await vi.advanceTimersByTimeAsync(15_000); });
+    expect(overview()).toBe(before);
+    expect(apiMocks.getStatus).not.toHaveBeenCalled();
+
+    let finish!: (status: object) => void;
+    apiMocks.getStatus.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+    const next = { ...row, id: "next", title: "From another terminal", is_active: true };
+    let newest = { ...row, is_active: true };
+    apiMocks.getSessions.mockImplementation(async (limit: number) => ({
+      sessions: [newest], total: 1, limit, offset: 0,
+    }));
+    visibility.mockReturnValue("visible");
+    await act(async () => { document.dispatchEvent(new Event("visibilitychange")); });
+    expect(overview()).toBe(before + 1);
+    newest = next;
+    await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+    expect(overview()).toBe(before + 2);
+    expect(apiMocks.getStatus).toHaveBeenCalledTimes(1);
+    expect(container.textContent).toContain("From another terminal");
+    await act(async () => { finish({}); });
+  });
 });
 
 describe("SessionsPage per-row profile routing (#99387)", () => {

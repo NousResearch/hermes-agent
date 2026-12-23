@@ -1,7 +1,13 @@
+import { useStore } from '@nanostores/react'
+
+import { useDelayedLoading } from '@/components/assistant-ui/thread/use-delayed-loading'
 import { Button } from '@/components/ui/button'
 import { useI18n } from '@/i18n'
 import { AlertCircle, Loader2 } from '@/lib/icons'
 import { cn } from '@/lib/utils'
+import { $hermesStarting } from '@/store/boot'
+
+import { SLOW_START_MS } from './portal/portal-placeholder'
 
 /**
  * Compact status above the composer while this chat's machine cannot answer.
@@ -50,4 +56,20 @@ export function ComposerConnectionNotice({
       )}
     </div>
   )
+}
+
+/**
+ * Calm status above the composer while Hermes is still starting and a draft or attachment hides
+ * the placeholder. Stays mounted so the slow-start delay ticks from boot rather than resetting
+ * when the user begins typing.
+ */
+export function ComposerStartingNotice({ visible }: { visible: boolean }) {
+  const { t } = useI18n()
+  const slowStart = useDelayedLoading(useStore($hermesStarting), SLOW_START_MS)
+
+  if (!visible || !slowStart) {
+    return null
+  }
+
+  return <ComposerConnectionNotice machine={null} message={t.composer.placeholderStarting} reconnecting />
 }

@@ -33,7 +33,9 @@ function hostnameRun(
     content: [
       call(
         't1',
-        userDevice ? { command: 'hostname', device: 'user', ...firstExtraArgs } : { command: 'hostname', ...firstExtraArgs },
+        userDevice
+          ? { command: 'hostname', device: 'user', ...firstExtraArgs }
+          : { command: 'hostname', ...firstExtraArgs },
         1,
         'LAPTOP'
       ),

@@ -35,7 +35,10 @@ import { openPreview } from '@/store/preview'
 
 type Copy = Translations['preview']['reportExport']
 
-type Preflight = { kind: 'error'; message: string } | { kind: 'loading' } | { kind: 'ready'; formats: ReportFormatTable }
+type Preflight =
+  | { kind: 'error'; message: string }
+  | { kind: 'loading' }
+  | { kind: 'ready'; formats: ReportFormatTable }
 
 function reasonText(copy: Copy, reason?: string) {
   return (reason && copy.reasons[reason as keyof Copy['reasons']]) || reason || ''
@@ -61,7 +64,13 @@ export async function openExported(path: string, { scope }: ExportOwner) {
   const target = await normalizeOrLocalPreviewTarget(path, null, scope)
 
   if (target) {
-    openPreview(target, scope.sessionId ?? undefined, undefined, scope.owner.profile ?? null, scope.owner.connectionId ?? null)
+    openPreview(
+      target,
+      scope.sessionId ?? undefined,
+      undefined,
+      scope.owner.profile ?? null,
+      scope.owner.connectionId ?? null
+    )
   }
 }
 
@@ -80,7 +89,9 @@ function announce(
   const lines = [copy.doneMessage(files, opened ? basename(result.out_dir) : result.out_dir)]
 
   if (summary.skipped.length) {
-    lines.push(copy.skipped(summary.skipped.map(s => `${copy.formats[s.format]} (${reasonText(copy, s.reason)})`).join('; ')))
+    lines.push(
+      copy.skipped(summary.skipped.map(s => `${copy.formats[s.format]} (${reasonText(copy, s.reason)})`).join('; '))
+    )
   }
 
   if (summary.unverified.length) {
@@ -92,7 +103,12 @@ function announce(
     title: copy.doneTitle,
     message: lines.join('\n'),
     ...(opened
-      ? { action: { label: result.outputs?.pdf ? copy.openPdf : copy.openCopy, onClick: () => void openExported(opened, owner) } }
+      ? {
+          action: {
+            label: result.outputs?.pdf ? copy.openPdf : copy.openCopy,
+            onClick: () => void openExported(opened, owner)
+          }
+        }
       : {}),
     // Only a file this machine wrote can be shown in this machine's file manager.
     ...(shouldOfferLocalReveal(owner.scope.owner.connectionId ?? null)
@@ -103,7 +119,15 @@ function announce(
 
 /** Export menu for a rendered Markdown report: says which formats this host can write before any
  *  work starts, then exports the exact text the preview showed when the menu was opened. */
-export function ReportExportMenu({ filePath, sessionId, text }: { filePath: string; sessionId?: string; text: string }) {
+export function ReportExportMenu({
+  filePath,
+  sessionId,
+  text
+}: {
+  filePath: string
+  sessionId?: string
+  text: string
+}) {
   const { t } = useI18n()
   const copy = t.preview.reportExport
   const [preflight, setPreflight] = useState<Preflight>({ kind: 'loading' })
@@ -205,7 +229,11 @@ export function ReportExportMenu({ filePath, sessionId, text }: { filePath: stri
         {preflight.kind === 'ready' && (
           <>
             <DropdownMenuSeparator />
-            <DropdownMenuItem data-testid="report-export-run" disabled={!chosen.length || busy} onSelect={() => void run()}>
+            <DropdownMenuItem
+              data-testid="report-export-run"
+              disabled={!chosen.length || busy}
+              onSelect={() => void run()}
+            >
               <Download className="size-3.5" />
               {copy.exportAction(chosen.length)}
             </DropdownMenuItem>

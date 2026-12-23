@@ -102,8 +102,7 @@ export const zhHantAssistant = {
       errorRetryAtResetShort: time => `${time} 重試`,
       errorRateLimitResetBody: (provider, time) => `你已達到 ${provider} 的速率限制，將於 ${time} 重設。`,
       errorRateLimitQuotaTitle: provider => `已達到 ${provider} 使用上限`,
-      errorRateLimitQuotaResetBody: provider =>
-        `你的 ${provider} 使用上限已重設。重試即可再次傳送。`,
+      errorRateLimitQuotaResetBody: provider => `你的 ${provider} 使用上限已重設。重試即可再次傳送。`,
       errorResolvedNote: title => `${title} · 已解決，後續回覆已成功送達。`,
       errorLayerBodies: {
         generic: 'Hermes 回覆時發生問題。請重試；若問題持續，請複製錯誤詳細資訊。',
@@ -194,8 +193,7 @@ export const zhHantAssistant = {
         },
         truncated: {
           title: '回覆被截斷',
-          body: (_provider, model) =>
-            `${model || '模型'}的回覆在完成前中斷了。按「繼續」即可從中斷處接續。`
+          body: (_provider, model) => `${model || '模型'}的回覆在完成前中斷了。按「繼續」即可從中斷處接續。`
         },
         invalid_response: {
           title: '無法讀取回覆',
@@ -392,8 +390,7 @@ export const zhHantAssistant = {
         alwaysTitle: '一律允許新的排程工作？',
         alwaysDescription:
           'Hermes 將不經詢問直接建立排程工作。從 config.yaml 的 command_allowlist 移除 cron_create 即可重新開啟詢問。',
-        timedOutSystemLine:
-          '審核已逾時 — 工作未建立。請讓 Hermes 再試一次，或在 設定 → 安全 → 審核逾時 中提高上限。',
+        timedOutSystemLine: '審核已逾時 — 工作未建立。請讓 Hermes 再試一次，或在 設定 → 安全 → 審核逾時 中提高上限。',
         editTitle: '修改此工作？',
         editTimedOutSystemLine:
           '審核已逾時 — 工作未修改。請讓 Hermes 再試一次，或在 設定 → 安全 → 審核逾時 中提高上限。',
@@ -419,7 +416,12 @@ export const zhHantAssistant = {
         toolHost: '代理的工具主機',
         device: '你的電腦',
         availabilityLabel: '可用性',
-        availability: { verified: '剛剛已驗證', configured: '已設定，尚未檢查', unavailable: '無法使用', unknown: '未知' },
+        availability: {
+          verified: '剛剛已驗證',
+          configured: '已設定，尚未檢查',
+          unavailable: '無法使用',
+          unknown: '未知'
+        },
         unavailableNotice: '目前無法使用。此命令不會執行，Hermes 也不會改在其他地方執行它。',
         filesLabel: '檔案',
         files: { host: '那台機器的全部', device: '你的整台電腦', unknown: '未回報' },
@@ -489,7 +491,8 @@ export const zhHantAssistant = {
       resultInterrupted: '已中斷',
       connectorOutcome: {
         unknown: '結果不明',
-        unknownDetail: '沒有收到回應，因此此動作可能已在應用程式中完成。如果它會變更應用程式中的內容，請先在應用程式中確認，再重試。'
+        unknownDetail:
+          '沒有收到回應，因此此動作可能已在應用程式中完成。如果它會變更應用程式中的內容，請先在應用程式中確認，再重試。'
       },
       memoryWriteNoted: '已記下記憶寫入',
       previewSummary: size => `目前為預覽（共 ${size}）`,

@@ -50,8 +50,7 @@ export const DelegateTool: FC<Pick<ToolPart, 'args' | 'result' | 'toolCallId'>> 
   const live = useSessionSlice($subagentsBySession, sessionId)
 
   const tasks = useMemo(
-    () =>
-      mergeDelegateRows(delegateRowsFromCall(args, result, toolCallId), live, toolCallId).map(taskOf),
+    () => mergeDelegateRows(delegateRowsFromCall(args, result, toolCallId), live, toolCallId).map(taskOf),
     [args, live, result, toolCallId]
   )
 

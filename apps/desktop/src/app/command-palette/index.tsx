@@ -58,6 +58,7 @@ import {
   Wrench,
   Zap
 } from '@/lib/icons'
+import { $offeredKeybindActions } from '@/lib/keybinds/actions'
 import { getServers } from '@/lib/mcp-servers'
 import { normalize } from '@/lib/text'
 import { cn } from '@/lib/utils'
@@ -126,6 +127,7 @@ import { useAgentSettingsItems } from './agent-settings-items'
 import { type PaletteContributionRow, usePaletteContributions } from './contrib'
 import { HighlightWatcher } from './highlight-watcher'
 import { interfaceModePaletteRow } from './interface-mode-rows'
+import { keybindActionRows } from './keybind-actions'
 import { MarketplaceThemePage } from './marketplace-theme-page'
 import { useOldNameRows } from './old-name-rows'
 import { PetInlineToggle, PetPalettePage } from './pet-palette-page'
@@ -715,6 +717,7 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
   const connections = useConnectionsPaletteTerms(portal)
   const { interfaceMode, pendingPage, pendingSeed } = usePaletteInputs()
   const bindings = useStore($bindings)
+  const offeredKeybindActions = useStore($offeredKeybindActions)
   const worktrees = useStore($repoWorktrees)
   const projectTree = useStore($projectTree)
   const dismissedAutoProjects = useStore($dismissedAutoProjectIds)
@@ -1206,6 +1209,16 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
     updateVersionLabel
   ])
 
+  // Keyboard Shortcuts actions the root rows don't already cover, by name and
+  // live combo. Search-only so the empty palette doesn't grow a second catalog.
+  const keybindRows = useMemo(() => {
+    const existing = new Set(
+      baseGroups.flatMap(group => group.items.flatMap(item => (item.action ? [item.action] : [])))
+    )
+
+    return keybindActionRows(offeredKeybindActions, t, existing)
+  }, [baseGroups, offeredKeybindActions, t])
+
   // The long, granular lists (settings fields, API keys, MCP servers, archived
   // chats) only surface once the user types — otherwise they'd bury the
   // navigation entries on an empty palette.
@@ -1311,6 +1324,10 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
         }
       ]
     })
+
+    if (keybindRows.length > 0) {
+      result.push({ heading: t.keybinds.title, items: keybindRows })
+    }
 
     // Apply a theme directly from the root search (e.g. "nous" → Nous). Live
     // preview via keepOpen, mirroring the nested theme picker. If the theme
@@ -1458,6 +1475,7 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
     connections,
     go,
     goSession,
+    keybindRows,
     mcpServers,
     mode,
     pinnedSessions,

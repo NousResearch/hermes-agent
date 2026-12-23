@@ -35,7 +35,7 @@ def is_retired(row):
 
 def validate(path, min_generated_at=""):
     try:
-        data = json.loads(Path(path).read_text(encoding="utf-8"))
+        data = json.loads(Path(path).read_text(encoding="utf-8-sig"))
     except (OSError, ValueError) as exc:
         print(f"invalid skills index JSON: {exc}", file=sys.stderr)
         return 1

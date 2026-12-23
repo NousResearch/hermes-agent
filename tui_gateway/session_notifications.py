@@ -130,10 +130,61 @@ def _session_owns_notification_event(sid: str, session: dict, evt: dict, *, reso
     return tip in current_keys
 
 
-def _notif_claim_parked(sid: str, session: dict) -> list:
+def _notif_busy(session: dict) -> bool:
+    """No notification turn can start: one is running, or the user's Stop holds them (``_notif_claim_turn``)."""
+    return bool(session.get("running") or session.get("_turn_cancel_requested"))
+
+
+def _notif_ownership_scope(sid: str, session: dict) -> tuple:
+    """Every live session and its keys: an ownership verdict holds only while none opens, closes or rotates its key."""
+    live = _notif_locked_sessions(
+        lambda ss: frozenset((other_sid, *sorted(_notif_current_keys(other_sid, other)))
+                             for other_sid, other in ss.items() if not other.get("_finalized")), frozenset())
+    return live, frozenset(_notif_current_keys(sid, session))
+
+
+def _notif_select_queued(sid: str, session: dict, events: list, foreign, waiting) -> list:
+    """The queued ``events`` this poller takes; the rest keep their place, in order. Another live session's go into
+    ``foreign``. Ours go into ``waiting`` while the session is busy and their status rows are already out; a new one
+    takes the waiting ones along, so it cannot start a turn ahead of them."""
+    from terminal_backends.hosted_scope import event_visible
+    from terminal_backends.process_registry import process_registry
+
+    def is_foreign(evt):
+        if evt in foreign:
+            return True
+        if evt in waiting:
+            return False
+        try:
+            if event_visible(evt) and not _notification_event_belongs_elsewhere(sid, session, evt):
+                return False
+        except Exception:  # take it: routing raises the same way and disposes of it, where leaving it would loop
+            logger.debug("Could not judge a queued notification in place", exc_info=True)
+            return False
+        foreign.add(evt)
+        return True
+
+    def needs_routing(evt):
+        """Even while busy: its status row is not out yet, or the running turn already read the result (drop it)."""
+        return evt not in waiting and (
+            _notification_event_dedup_key(evt) not in emitted
+            or evt.get("type", "completion") == "completion"
+            and process_registry.is_completion_consumed(evt.get("session_id", "")))
+
+    mine = [evt for evt in events if not is_foreign(evt)]
+    emitted = session.get("_notification_emitted", ())
+    if not _notif_busy(session) or any(needs_routing(evt) for evt in mine):
+        return mine
+    for evt in mine:
+        if evt not in waiting:
+            waiting.add(evt)
+    return []
+
+
+def _notif_claim_parked(sid: str, session: dict, foreign) -> list:
     """Share one lazy profile handle and one lookup per key within a park snapshot.
 
-    Recheck UI origin and liveness per event. A new poll must see any new compression tip.
+    Recheck UI origin and liveness per event. One that is not ours goes into ``foreign``.
     """
     from functools import cache
     from tui_gateway import notification_park
@@ -152,7 +203,15 @@ def _notif_claim_parked(sid: str, session: dict) -> list:
                 logger.debug("Could not resolve parked notification lineage", exc_info=True)
                 return key
 
-        return notification_park.claim(lambda evt: _session_owns_notification_event(sid, session, evt, resolve=resolve))
+        def owns(evt):
+            if evt in foreign:
+                return False
+            if _session_owns_notification_event(sid, session, evt, resolve=resolve):
+                return True
+            foreign.add(evt)
+            return False
+
+        return notification_park.claim(owns)
 
 
 def _notification_event_requires_owner(evt: dict) -> bool:
@@ -756,7 +815,7 @@ def _notif_handle_event(sid, session, evt, emitted, registry, fmt, deferred, com
     if not event_visible(evt) or not owned and _notification_event_belongs_elsewhere(sid, session, evt):
         if deferred is not None:
             deferred.append(evt)
-        else:  # otherwise a process started in session A surfaces in whichever poller wakes first
+        else:  # the poller leaves foreign events queued (_notif_select_queued): its owner changed since that check
             queue.put(evt)
             time.sleep(0.1)
         return True
@@ -953,6 +1012,9 @@ def _notification_poller_scoped_loop(stop_event: threading.Event, sid: str, sess
     emitted = session.setdefault("_notification_emitted", set())
     handle = lambda events, deferred: _notif_handle_ready(
         sid, session, events, emitted, process_registry, format_process_notification, deferred)
+    foreign, waiting = notification_park.Passed(), notification_park.Passed()
+    skip = lambda evt: evt in foreign or evt in waiting and _notif_busy(session)
+    select = lambda events: _notif_select_queued(sid, session, events, foreign, waiting)
     last_kanban_poll = last_loop_poll = 0.0
     while not stop_event.is_set() and not session.get("_finalized"):
         now = time.monotonic()
@@ -974,10 +1036,16 @@ def _notification_poller_scoped_loop(stop_event: threading.Event, sid: str, sess
         # owner session stays protected from the reapers (it is in neither the queue nor ``running`` meanwhile).
         # Addressed events parked while their owner was not live (notification_park): once this session proves it
         # owns one, it is this session's to deliver, ahead of the shared queue.
-        parked = _notif_claim_parked(sid, session)
+        if not queue.empty() or notification_park.parked():
+            scope = _notif_ownership_scope(sid, session)
+            foreign.refresh(scope)
+            waiting.refresh(scope)
+        parked = _notif_claim_parked(sid, session, foreign)
         ready = []
         try:
-            ready = take_ready(queue, 0 if parked else 0.5)
+            # Nothing signals the end of a turn: look again sooner while a result of ours waits for it.
+            timeout = 0 if parked else 0.25 if waiting and _notif_busy(session) else 0.5
+            ready = take_ready(queue, timeout, skip=skip, select=select)
             if not parked and not ready:
                 continue
             handle(parked + ready, None)

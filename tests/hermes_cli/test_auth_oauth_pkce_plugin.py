@@ -459,7 +459,8 @@ def test_refreshable_oauth_session_counts_as_configured_and_default_model_fallba
     assert get_default_model_for_provider("fireworks") == ""
 
     # Launch-policy runtime populates empty model from get_default_model_for_provider.
-    fake_policy = SimpleNamespace(effective=lambda auth: ({"model": {"provider": "auto"}}, ""))
+    fake_policy = SimpleNamespace(effective=lambda auth: ({"model": {"provider": "auto"}}, ""), config_json="{}",
+                                  safe_mode=False, ignore_user_config=False, followed_sections=())
     monkeypatch.setattr(session_authorities, "active_authority", lambda runner: object())
     monkeypatch.setattr(session_policy, "route_launch_key", lambda *a, **k: None)
     monkeypatch.setattr(

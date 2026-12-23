@@ -16,22 +16,23 @@ def construct_inputs(authority, policy, chat_id, source=None):
     ``channel_overrides`` come from the profile serving it, as for the in-process turn."""
     from gateway.session_authorities import owner_scope
     with owner_scope(authority):
-        return {'fallback_model': _fallback_chain(authority, policy),
+        return {'fallback_model': _fallback_chain(authority, policy, authority.runner),
                 'ephemeral_system_prompt': _ephemeral_prompt(authority, policy, chat_id, source),
                 'prefill_messages': session_prefill(authority, policy, chat_id)}
 
 
-def _fallback_chain(authority, policy):
+def _fallback_chain(authority, policy, runner):
     """The chain ``_build_fresh_agent`` gives an in-process turn. Ordinary sessions keep the
     profile refresh semantics (re-read per turn, last-known-good per home); a config-only session
     takes its frozen explicit snapshot (never the profile); a following session takes the turn's one
-    profile read, whose ``providers`` its entries name; safe mode carries none."""
+    profile read, whose ``providers`` its entries name; safe mode carries none. The pre-agent walk of
+    a snapshot with no chain (``_resolve_policy_agent_runtime``) reads the same one."""
     if policy.safe_mode:
         return None
     if policy.ignore_user_config or policy.followed_sections:
         from hermes_cli.fallback_config import get_fallback_chain
         return get_fallback_chain(policy.config(authority)) or None
-    refresh = getattr(authority.runner, '_refresh_fallback_model', None)
+    refresh = getattr(runner, '_refresh_fallback_model', None)
     return refresh() if refresh is not None else None
 
 

@@ -440,6 +440,13 @@ def _resolve_aggregator_pricing_route(
     return model, provider, base_url
 
 
+def _observe_proactive_prune_usage(compressor: Any, usage_dict: dict[str, Any]) -> None:
+    """Feed observed cache-hit/output telemetry to proactive pruning schedulers (e.g. LazySweep_q)."""
+    observe = getattr(compressor, "observe_proactive_prune_usage", None)
+    if callable(observe):
+        observe(usage_dict)
+
+
 def record_response_usage(
     agent: Any, response: Any, *, messages: list[dict[str, Any]], api_call_count: int,
     api_duration: float, compression_attempts: int, max_compression_attempts: int,
@@ -506,6 +513,7 @@ def record_response_usage(
             getattr(compressor, "_verify_compaction_cleared_threshold", False)
         )
         compressor.update_from_response(usage_dict)
+        _observe_proactive_prune_usage(compressor, usage_dict)
         # Usage-anchored accounting: snapshot exact provider usage against the durable
         # transcript (main-loop ONLY; MoA uses pre-fold aggregator usage). The display meter
         # anchors on the turn's FIRST response: later same-turn responses inflate

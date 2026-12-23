@@ -2563,7 +2563,7 @@ class ContextCompressor(
         model_thresholds: dict[str, float] | None = None, threshold_tokens_cap: Any = None,
         proactive_prune_tokens: int = 0, proactive_prune_min_result_chars: int = 8000,
         proactive_prune_min_reclaim_tokens: int = 4096, min_tail_user_messages: int = 1, tail_mode: str = "lean",
-        custom_providers: list | None = None,
+        custom_providers: list | None = None, proactive_prune_policy: str = "fixed",
     ):
         self.model, self.base_url, self.api_key, self.provider, self.api_mode = model, base_url, api_key, provider, api_mode
         # "lean" = small clamped tail + verbatim-user summary section; "legacy" = 0.20*window tail.
@@ -2587,13 +2587,14 @@ class ContextCompressor(
         # Floor at 200 chars: below that a summary can exceed what it replaces and pass 2 re-summarizes
         # its own output every turn. Configured 0 keeps the 8000 default via `or`.
         self.proactive_prune_min_result_chars = max(_PRUNE_MIN_CHARS, int(proactive_prune_min_result_chars or 8000))
-        # Every commit breaks the prompt-cache prefix; require a meaningful reclaim batch so fires are episodic.
+        # Every commit breaks the prompt-cache prefix; require a meaningful reclaim batch (or LazySweep_q).
         self.proactive_prune_min_reclaim_tokens = max(0, int(proactive_prune_min_reclaim_tokens or 0))
-        # Rearm after a committed prune only once the prompt regrows; cold prunes credit the next warm gate.
+        from agent.context_compressor_lazysweep import parse_proactive_prune_policy
+        self.proactive_prune_policy = parse_proactive_prune_policy(proactive_prune_policy)
         self._proactive_prune_rearm_tokens = self._proactive_prune_cold_credit = 0
-        # Dedup key for the over-threshold "reclamation no-oped" warning
-        # (#101889) so a tool loop riding above the threshold warns once per
-        # distinct reason + rearm snapshot instead of every iteration.
+        self._lazysweep_state = None
+        # Dedup key for the over-threshold "reclamation no-oped" warning (#101889) so a tool loop riding
+        # above the threshold warns once per distinct reason + rearm snapshot instead of every iteration.
         self._last_reclaim_block_warn: tuple[str, int] | None = None
         self.min_tail_user_messages = min_tail_user_messages
         self.summary_target_ratio = max(0.10, min(summary_target_ratio, 0.80))
@@ -3011,13 +3012,12 @@ class ContextCompressor(
     def _reset_proactive_prune_rearm(self) -> None:
         """Fully rearm the proactive prune and let a future lockout warn again.
 
-        Every path that zeroes the rearm mark (compaction, session
-        reset/end/rebind, model recalibration) is a reclamation or a fresh
-        start, so the over-threshold no-op dedup key must not survive it —
-        otherwise an identical lockout after a full compaction (rearm back
-        at 0) would be silent (#101889).
+        Every path that zeroes the rearm mark (compaction, session reset/end/rebind, model recalibration)
+        is a reclamation or fresh start, so the over-threshold no-op dedup key and LazySweep rent must
+        not survive it (#101889).
         """
         self._proactive_prune_rearm_tokens = self._proactive_prune_cold_credit = 0
+        self._reset_lazysweep_state()
         self._last_reclaim_block_warn = None
 
     def _billed_basis_over_threshold(self, current_tokens: int | None) -> bool:

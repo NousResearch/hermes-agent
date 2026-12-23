@@ -2,11 +2,8 @@ import { mergeUsage, randomUuid } from '@hermes/shared'
 import { useStore } from '@nanostores/react'
 import { useCallback, useEffect, useRef } from 'react'
 
-import {
-  extendRefreshPageToOverlap,
-  graftRefreshedTailOntoBackfill,
-  olderPageReader
-} from '@/app/chat/transcript-backfill'
+import { graftRefreshedTailOntoBackfill, olderPageReader } from '@/app/chat/transcript-backfill'
+import { extendRefreshPageToOverlap } from '@/app/chat/transcript-backfill-overlap'
 import { defaultNewSessionTarget, prepareDefaultNewSession } from '@/app/session/new-session-route'
 import { revealTreePane } from '@/components/pane-shell/tree/store'
 import { setWorkspaceScope } from '@/components/pane-shell/workspace-scope'

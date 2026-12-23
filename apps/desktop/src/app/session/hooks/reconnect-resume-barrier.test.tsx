@@ -638,7 +638,7 @@ it('preserves concurrent view updates and keeps the in-flight journal unread whe
 })
 
 it('retains painted history across replay gaps larger than five REST pages', async () => {
-  const { extendRefreshPageToOverlap } = await import('@/app/chat/transcript-backfill')
+  const { extendRefreshPageToOverlap } = await import('@/app/chat/transcript-backfill-overlap')
   const row = (id: number): ChatMessage => ({
     id: `${id}-assistant`,
     parts: [{ type: 'text', text: `row ${id}` }],
@@ -735,7 +735,7 @@ it('keeps a replay gap idle when error or idle session.info ends the turn during
 })
 
 it('propagates older-page overlap read failures during replay-gap recovery instead of dropping painted history', async () => {
-  const { extendRefreshPageToOverlap } = await import('@/app/chat/transcript-backfill')
+  const { extendRefreshPageToOverlap } = await import('@/app/chat/transcript-backfill-overlap')
   const painted: ChatMessage[] = [{ id: '1-user', parts: [{ type: 'text', text: 'first' }], role: 'user', rowId: 1 }]
   const newest: ChatMessage[] = [{ id: '200-assistant', parts: [{ type: 'text', text: 'latest' }], role: 'assistant', rowId: 200 }]
 

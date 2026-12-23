@@ -1,10 +1,7 @@
 import { useEffect } from 'react'
 
-import {
-  extendRefreshPageToOverlap,
-  graftRefreshedTailOntoBackfill,
-  olderPageReader
-} from '@/app/chat/transcript-backfill'
+import { graftRefreshedTailOntoBackfill, olderPageReader } from '@/app/chat/transcript-backfill'
+import { extendRefreshPageToOverlap } from '@/app/chat/transcript-backfill-overlap'
 import {
   fetchStoredTranscriptAcrossBackends,
   getLatestSessionMessages,

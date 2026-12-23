@@ -1,6 +1,7 @@
 import { expect, it } from 'vitest'
 
-import { extendRefreshPageToOverlap, graftRefreshedTailOntoBackfill } from '@/app/chat/transcript-backfill'
+import { graftRefreshedTailOntoBackfill } from '@/app/chat/transcript-backfill'
+import { extendRefreshPageToOverlap } from '@/app/chat/transcript-backfill-overlap'
 import { type ChatMessage, chatMessageText, toChatMessages } from '@/lib/chat-messages'
 import type { SessionMessage } from '@/types/hermes'
 

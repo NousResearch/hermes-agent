@@ -37,8 +37,6 @@ import type { SessionMessage, SessionMessagesResponse } from '@/types/hermes'
 
 import { durableRowIds, joinBoundaryToolResults } from './transcript-backfill-overlap'
 
-export { extendRefreshPageToOverlap, type OverlapExtendOptions } from './transcript-backfill-overlap'
-
 /**
  * Compaction projection can stamp the session's opening USER row
  * `display_kind: hidden` (#96875): the durable store holds the greeting but

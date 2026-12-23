@@ -7,13 +7,13 @@ import { $transcriptTailBySessionId, recordTranscriptTail, transcriptTailState }
 import {
   _resetTranscriptBackfillForTests,
   backfillOlderTranscriptPage,
-  extendRefreshPageToOverlap,
   graftRefreshedTailOntoBackfill,
   mergeNewerTranscriptPage,
   mergeOlderTranscriptPage,
   transcriptBackfillAvailable,
   unhideOpeningUserRows
 } from './transcript-backfill'
+import { extendRefreshPageToOverlap } from './transcript-backfill-overlap'
 
 vi.mock('@/hermes', () => ({
   getOlderSessionMessages: vi.fn(),

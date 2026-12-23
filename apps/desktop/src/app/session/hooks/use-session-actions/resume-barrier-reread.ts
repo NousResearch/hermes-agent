@@ -1,9 +1,8 @@
+import { graftRefreshedTailOntoBackfill, olderPageReader } from '@/app/chat/transcript-backfill'
 import {
   extendRefreshPageToOverlap,
-  graftRefreshedTailOntoBackfill,
-  olderPageReader,
   type OverlapExtendOptions
-} from '@/app/chat/transcript-backfill'
+} from '@/app/chat/transcript-backfill-overlap'
 import { getLatestSessionMessages, type ProfileScope } from '@/hermes'
 import { type ChatMessage, toChatMessages } from '@/lib/chat-messages'
 import {

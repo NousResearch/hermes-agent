@@ -463,7 +463,7 @@ async def _discover_all(new_servers: dict[str, dict]) -> None:
     N-process spawn burst (RAM/CPU spike, EMFILE risk) on every backend boot.
     """
     stdio_specs = [
-        (cfg["command"], cfg.get("args", []))
+        (cfg["command"], _config._configured_args(cfg))
         for cfg in new_servers.values()
         if isinstance(cfg, dict) and cfg.get("command")
     ]

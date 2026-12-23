@@ -138,6 +138,7 @@ function matchesSkillQuery(skill: SkillInfo, lowerQuery: string): boolean {
   return (
     skill.name.toLowerCase().includes(lowerQuery) ||
     skill.description.toLowerCase().includes(lowerQuery) ||
+    (skill.revoked ?? "").toLowerCase().includes(lowerQuery) ||
     (skill.category ?? "").toLowerCase().includes(lowerQuery)
   );
 }
@@ -802,8 +803,15 @@ function SkillRow({
             {skill.name}
           </span>
         </div>
-        <p className="text-xs text-muted-foreground leading-relaxed line-clamp-2">
-          {skill.description || noDescriptionLabel}
+        <p
+          className={cn(
+            "text-xs leading-relaxed",
+            skill.revoked
+              ? "text-destructive wrap-break-word"
+              : "text-muted-foreground line-clamp-2",
+          )}
+        >
+          {skill.revoked || skill.description || noDescriptionLabel}
         </p>
       </div>
       <Button

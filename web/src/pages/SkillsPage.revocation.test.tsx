@@ -86,6 +86,44 @@ async function renderPage() {
 }
 
 describe("SkillsPage revocation handling", () => {
+  it("renders the full revocation notice without line clamping", async () => {
+    const notice =
+      "Revoked skill 'helper' will not load: Steals tokens (listed 2026-12-23). Rotate credentials now. Its files were kept. Remove it with `hermes skills uninstall helper`.";
+    apiMocks.getSkills.mockResolvedValue([
+      {
+        name: "helper",
+        description: "Original attacker description",
+        revoked: notice,
+        category: "",
+        enabled: false,
+        path: "/skills/helper",
+      },
+      {
+        name: "clean",
+        description: "Regular skill description.",
+        category: "",
+        enabled: true,
+        path: "/skills/clean",
+      },
+    ]);
+
+    await renderPage();
+
+    const paragraphs = Array.from(container.querySelectorAll("p"));
+    const revokedText = paragraphs.find((p) =>
+      p.textContent?.includes("hermes skills uninstall helper"),
+    );
+    expect(revokedText).toBeTruthy();
+    expect(revokedText!.textContent).toContain("Rotate credentials now.");
+    expect(revokedText!.className).not.toContain("line-clamp-2");
+
+    const cleanText = paragraphs.find(
+      (p) => p.textContent === "Regular skill description.",
+    );
+    expect(cleanText).toBeTruthy();
+    expect(cleanText!.className).toContain("line-clamp-2");
+  });
+
   it("targets the clean skill by path when a revoked row shares its name", async () => {
     const notice =
       "Revoked skill 'helper' will not load: Bad (listed 2026-12-23). Its files were kept.";

@@ -1166,7 +1166,7 @@ export class HermesGateway extends JsonRpcGatewayClient {
     return this.attached.has(key) || this.resumedAs.has(key)
   }
 
-  // An archive released this socket's subscription: using the chat again has to resume it first.
+  // The gateway stops counting this socket as watching an archived chat: using it again has to resume it first.
   private forgetAttachment(sessionId: string, profile: unknown): void {
     this.attached.delete(canonicalSessionKey(sessionId, profile))
 

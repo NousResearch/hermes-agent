@@ -1,3 +1,5 @@
+import { $bargeInEnabled } from '@/store/voice-prefs'
+
 import { resampleLinear } from './live-pcm'
 
 /**
@@ -159,7 +161,8 @@ export function cutMicFrames(
       const uncancelledRms = uncancelledFrame === undefined ? 0 : rms(uncancelledFrame)
       const uncancelled = uncancelledFrame !== undefined && route.pick(rms(cancelledFrame), uncancelledRms, playing)
       const talking = uncancelled && uncancelledRms >= SPEECH_RMS
-      loudRun = talking && playing ? loudRun + 1 : 0
+      // The preference gates local playback interruption, not mic delivery or echo learning.
+      loudRun = talking && playing && $bargeInEnabled.get() ? loudRun + 1 : 0
 
       io.onFrame(uncancelled ? uncancelledFrame : cancelledFrame, {
         talkOver: loudRun === SPEECH_FRAMES,

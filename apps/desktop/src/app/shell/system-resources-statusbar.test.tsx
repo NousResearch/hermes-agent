@@ -133,13 +133,14 @@ describe('system-resources statusbar polling', () => {
 
     // Aggregate-only chip: mean(1, 40) = 21%, physical 9/192 GiB.
     await waitFor(() => expect(result.current.label).toBe('Σ GPU 21% · VRAM 9.0/192.0 GiB'))
-    expect(result.current.title).toContain('arithmetic mean')
+    // The rail tooltip is gone: the facts live in the popover's info bubble.
+    expect(result.current.title).toBeUndefined()
 
     const panel = render(<>{result.current.menuContent}</>)
 
     expect(panel.getByRole('region', { name: 'GPU 0 · NVIDIA RTX PRO 6000 A' })).toBeTruthy()
     expect(panel.getByRole('region', { name: 'GPU 1 · NVIDIA RTX PRO 6000 B' })).toBeTruthy()
-    expect(panel.getByText('Σ All GPUs')).toBeTruthy()
+    expect(panel.getByText('GPU ∑')).toBeTruthy()
     expect(within(panel.getByRole('region', { name: 'GPU 1 · NVIDIA RTX PRO 6000 B' })).getByText('40%')).toBeTruthy()
     unmount()
   })

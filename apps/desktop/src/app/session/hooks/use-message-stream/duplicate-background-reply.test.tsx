@@ -148,7 +148,7 @@ it.each(notices)('keeps both answers visible across a live %s, replay and refres
   await waitFor(checkAnswers)
 })
 
-it('deduplicates an unbound live background card against a mid-turn REST refresh and warm-resume message.start replay', async () => {
+it('deduplicates an unbound live background card against a mid-turn REST refresh and a same-turn message.start replay', async () => {
   const h = renderMessageStream(SID)
   const baseRows: SessionMessage[] = [
     { id: 10, role: 'user', content: 'Start build', timestamp: 10 },
@@ -186,8 +186,15 @@ it('deduplicates an unbound live background card against a mid-turn REST refresh
   expect(merged.filter(m => m.role === 'system')).toHaveLength(1)
   expect(merged.find(m => m.role === 'system')?.rowId).toBe(12)
 
-  // Warm resume / reconnect (streamTurnId null) replaying message.start onto hydrated history keeps 1 card.
-  h.states.set(SID, { ...h.state(), messages: refreshed, streamTurnId: null })
+  // A reconnect (streamTurnId null) replays the turn's message.start once its
+  // streaming reply already follows the card: the shared turn id keeps one card.
+  h.states.set(SID, {
+    ...h.state(),
+    messages: h.state().messages.concat(
+      toChatMessages([{ id: 13, role: 'assistant', content: 'Checks done.', timestamp: 13 }])
+    ),
+    streamTurnId: null
+  })
   await act(() =>
     h.handleEvent({
       type: 'message.start',
@@ -201,4 +208,64 @@ it('deduplicates an unbound live background card against a mid-turn REST refresh
     })
   )
   expect(h.state().messages.filter(m => m.role === 'system')).toHaveLength(1)
+})
+
+it('renders a card for each distinct delegation that shares a goal and summary', async () => {
+  const h = renderMessageStream(SID)
+  const payload = {
+    display_kind: 'async_delegation_complete' as const,
+    display_text: 'Subagent Task Completed: Fix parser',
+    text: 'Background task finished: parser fixed.'
+  }
+  const send = (turnId: string) =>
+    act(() => h.handleEvent({ type: 'message.start', payload: { turn_id: turnId, ...payload }, session_id: SID }))
+  const cards = () => h.state().messages.filter(message => message.role === 'system')
+
+  // The first delegation's card is committed, then its turn ends with nothing to say.
+  await send('turn-1')
+  await act(() =>
+    h.handleEvent({
+      type: 'message.complete',
+      payload: { text: '', persisted_turn: { row_ids: [1], user_row_id: 1, complete: true } },
+      session_id: SID
+    })
+  )
+  expect(cards().map(message => message.rowId)).toEqual([1])
+
+  // A second delegation with identical wording is a new completion, not a replay.
+  await send('turn-2')
+  expect(cards().map(message => message.rowId)).toEqual([1, undefined])
+
+  // Replaying the second turn's message.start (same turn_id) adds no third card.
+  await send('turn-2')
+  expect(cards().map(message => message.rowId)).toEqual([1, undefined])
+})
+
+it('keeps a second unbound live card when a stored row already represents the first', () => {
+  const baseline = toChatMessages([
+    { id: 10, role: 'user', content: 'Start build', timestamp: 10 },
+    { id: 11, role: 'assistant', content: 'Running.', timestamp: 11 }
+  ])
+  const row = {
+    role: 'user' as const,
+    content: '[IMPORTANT: checks finished]',
+    display_kind: 'process_complete' as const,
+    display_metadata: { display_text: 'Checks finished' }
+  }
+  const stored = toChatMessages([{ ...row, id: 12, timestamp: 12 }])[0]
+  const live = toChatMessages([{ ...row, message_uid: 'wake', timestamp: 13 }])[0]
+  const liveA = { ...live, id: 'live-a' }
+  const liveB = { ...live, id: 'live-b' }
+
+  const merged = overlayConcurrentMessageChanges(
+    [...baseline, stored, liveA, liveB],
+    baseline,
+    [...baseline, liveA, liveB]
+  )
+
+  // One stored row cannot stand for both live cards — the second keeps its own.
+  expect(merged.filter(message => message.role === 'system').map(message => message.id)).toEqual([
+    stored.id,
+    'live-b'
+  ])
 })

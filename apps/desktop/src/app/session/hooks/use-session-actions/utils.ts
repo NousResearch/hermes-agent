@@ -1403,6 +1403,7 @@ export function overlayConcurrentMessageChanges(
   }
 
   const committedNewRow = (message: ChatMessage) => !baselineById.has(message.id) && !isLiveTailRow(message)
+  const claimedBackgroundCards = new Set<string>()
 
   const representedOnPage = (current: ChatMessage): boolean =>
     // The page can still carry the row's older streaming copy by id when it
@@ -1415,7 +1416,7 @@ export function overlayConcurrentMessageChanges(
     // The receipt bound a prompt or background card while REST was in flight,
     // or REST committed the stored background card before message.complete bound rowId.
     (isTurnPrompt(current) && representedByStoredRow(current)) ||
-    isRepresentedByStoredBackgroundCard(overlaid, committedNewRow, current)
+    isRepresentedByStoredBackgroundCard(overlaid, committedNewRow, current, claimedBackgroundCards)
   for (const current of withoutStoredPluginCards(nextMessages, currentMessages)) {
     const baseline = baselineById.get(current.id)
     const changedSinceBaseline = !baseline || !chatMessagesEquivalent(baseline, current)

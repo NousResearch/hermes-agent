@@ -5,7 +5,6 @@ import { burstVibeHearts } from '@/components/chat/vibe-hearts'
 import { translateNow } from '@/i18n'
 import {
   type ChatMessage,
-  chatMessageText,
   type GatewayEventPayload,
   markQueuedPromptStarted,
   toChatMessages
@@ -167,19 +166,13 @@ function startMessages(messages: ChatMessage[], { payload, occurredAt }: Gateway
       }
     ])
     const card = notice[0]
-    const tail = messages[messages.length - 1]
 
-    // Replayed message.start after warm resume/reconnect (when streamTurnId is null and
-    // history already hydrated the stored card) must not append a duplicate card.
-    if (
-      card &&
-      tail &&
-      (tail.id === card.id ||
-        (tail.role === 'system' &&
-          tail.asyncResultKind === card.asyncResultKind &&
-          chatMessageText(tail) === chatMessageText(card) &&
-          (tail.asyncResult ?? '') === (card.asyncResult ?? '')))
-    ) {
+    // A card's id is its turn's identity (`history-synthetic-system-uid-<turn_id>`),
+    // so a replayed message.start for the same turn must not append a second card
+    // — even when a streaming reply now follows the card. Matching on content
+    // instead would also drop a different turn's card when two delegations share
+    // a goal and summary, hiding its completion.
+    if (card && messages.some(message => message.id === card.id)) {
       return messages
     }
 

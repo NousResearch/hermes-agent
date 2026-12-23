@@ -254,7 +254,7 @@ def _resolve_short_name(name: str, sources, console: Console, attempt: Optional[
     is refused, with its full identifier. ``attempt`` (an install's metric
     record) gets ``failure_class`` ``ambiguous`` / ``not_found`` when it returns ""."""
     attempt = attempt if attempt is not None else {}
-    from tools.skills_hub_search import short_name_refusal, unified_search
+    from tools.skills_hub_search import short_name_refusal, unsearched_short_name_refusal, unified_search
     c = console or _console
     c.print(f"[dim]Resolving '{name}'...[/]")
     results = unified_search(name, sources, source_filter="all", limit=20)
@@ -289,7 +289,10 @@ def _resolve_short_name(name: str, sources, console: Console, attempt: Optional[
         c.print()
         attempt["failure_class"] = "not_found"
         return ""
-    _print_error(c, f"No skill named '{name}' found in any source.")
+    if notice := unsearched_short_name_refusal(name, sources):
+        _print_error(c, notice)
+    else:
+        _print_error(c, f"No skill named '{name}' found in any source.")
     attempt["failure_class"] = "not_found"
     return ""
 
@@ -555,7 +558,11 @@ def browse_skills(page: int = 1, page_size: int = 20, source: str = "all") -> di
 
 def do_inspect(identifier: str, console: Optional[Console] = None) -> None:
     """Preview a skill's SKILL.md content without installing."""
+    from tools.skills_hub_search import source_refusal_notice
     c = _literal_console(console)
+    if refusal := source_refusal_notice(identifier):
+        _print_error(c, refusal)
+        return
     identifier, meta, bundle, _src = _resolve_identifier(identifier, _sources(), c)
     if not identifier:
         return
@@ -914,6 +921,11 @@ def do_install(identifier: str, category: str = "", force: bool = False,
     from contextlib import ExitStack
 
     from hermes_cli.observability.shared_metrics.install_origin import install_origin
+    from tools.skills_hub_search import source_refusal_notice
+
+    if refusal := source_refusal_notice(identifier, source_id or ""):
+        _print_error(_literal_console(console), refusal)
+        return False
     from tools.skills_hub import HubLockFile
     from tools.skills_hub_install import hub_install_lock
 
@@ -1181,6 +1193,9 @@ def do_check(name: Optional[str] = None, console: Optional[Console] = None) -> N
     c.print(table)
     update_count = sum(1 for entry in results if entry.get("status") == "update_available")
     c.print(f"[dim]{update_count} update(s) available across {len(results)} checked skill(s)[/]\n")
+    for entry in results:
+        if entry.get("status") == "source_unsearched":
+            c.print(f"[yellow]Not checked:[/] {entry.get('name', '')} — {entry.get('reason', '')}")
     orphaned = [entry.get("name", "") for entry in results if entry.get("status") == "orphaned"]
     if orphaned:
         c.print(f"[yellow]Orphaned:[/] {', '.join(orphaned)} — lock-file entries whose local "
@@ -1218,9 +1233,14 @@ def do_update(name: Optional[str] = None, console: Optional[Console] = None,
     from tools.skills_hub_install import check_for_skill_updates
     c = console or _console
     lock = HubLockFile()
-    updates = [entry for entry in check_for_skill_updates(name=name) if entry.get("status") == "update_available"]
+    checked = check_for_skill_updates(name=name)
+    for entry in checked:
+        if entry.get("status") == "source_unsearched":
+            c.print(f"[yellow]Not updated:[/] {entry.get('name', '')} — {entry.get('reason', '')}")
+    updates = [entry for entry in checked if entry.get("status") == "update_available"]
     if not updates:
-        c.print("[dim]No updates available.[/]\n")
+        if not any(entry.get("status") == "source_unsearched" for entry in checked):
+            c.print("[dim]No updates available.[/]\n")
         return
 
     skipped_local: list[str] = []
@@ -1642,8 +1662,6 @@ def do_snapshot_import(input_path: str, force: bool = False,
     """Re-install skills from a snapshot file. Returns False when the file is unreadable or any
     entry failed to install (e.g. refused by the scan gate), else None — as ``do_update`` does."""
     from tools.skills_hub import TapsManager
-    from tools.skills_hub_clawhub import ClawHubSource
-    from tools.skills_hub_search import is_short_name
     c = console or _console
     inp = Path(input_path)
     if not inp.exists():
@@ -1675,9 +1693,9 @@ def do_snapshot_import(input_path: str, force: bool = False,
             c.print(f"[yellow]Skipping entry with no identifier: {entry.get('name', '?')}[/]")
             continue
         c.print(f"[bold]--- {entry.get('name', identifier)} ---[/]")
-        # An older ClawHub row holds a bare slug, which no search finds; its recorded source serves it.
-        from_clawhub = str(entry.get("source")).strip().lower() == ClawHubSource.SOURCE_ID
-        source_id = ClawHubSource.SOURCE_ID if from_clawhub and is_short_name(identifier) else None
+        raw_source = str(entry.get("source", "")).strip()
+        from tools.skills_hub_search import unsearched_registry  # health: allow PLC0415 -- hub imports search lazily
+        source_id = raw_source if unsearched_registry(raw_source) else None
         if do_install(identifier, category=entry.get("category", ""), force=force, console=c,
                       source_id=source_id) is False:
             failed.append(entry.get("name", identifier))

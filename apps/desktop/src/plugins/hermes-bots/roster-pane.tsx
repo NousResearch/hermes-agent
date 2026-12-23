@@ -32,6 +32,10 @@ import {
   annotateBotSource,
   botRosterKey,
   botSourceStatus,
+  ROSTER_POLL_VISIBLE_MS,
+  ROSTER_SESSION_CHANGE_DEBOUNCE_MS,
+  ROSTER_SESSION_CHANGE_GAP_MS,
+  rosterWindowIsViewed,
   sourceByConnection,
   useRoster
 } from './data'
@@ -234,7 +238,56 @@ function useReconcileRosterOwner(
 export function BotsPane() {
   const { t } = useI18n()
   const b = useBots()
-  const { data, error, isLoading, refetch } = useRoster()
+  const paneVisible = useValue($botsPaneVisible)
+  const [windowViewed, setWindowViewed] = useState(rosterWindowIsViewed)
+  useEffect(() => {
+    const sync = () => setWindowViewed(rosterWindowIsViewed())
+
+    window.addEventListener('focus', sync)
+    window.addEventListener('blur', sync)
+    document.addEventListener('visibilitychange', sync)
+    sync()
+
+    return () => {
+      window.removeEventListener('focus', sync)
+      window.removeEventListener('blur', sync)
+      document.removeEventListener('visibilitychange', sync)
+    }
+  }, [])
+  const { data, error, isLoading, refetch } = useRoster({
+    pollMs: paneVisible && windowViewed ? ROSTER_POLL_VISIBLE_MS : false
+  })
+  useEffect(() => {
+    if (!paneVisible || !windowViewed || typeof host.onEvent !== 'function') {
+      return
+    }
+
+    let lastAt = 0
+    let timer: null | ReturnType<typeof setTimeout> = null
+    const off = host.onEvent('sessions.changed', () => {
+      if (timer !== null) {
+        return
+      }
+
+      const since = Date.now() - lastAt
+      const delay =
+        since >= ROSTER_SESSION_CHANGE_GAP_MS ? ROSTER_SESSION_CHANGE_DEBOUNCE_MS : ROSTER_SESSION_CHANGE_GAP_MS - since
+
+      timer = setTimeout(() => {
+        timer = null
+        lastAt = Date.now()
+        void refetch()
+      }, delay)
+    })
+
+    return () => {
+      off?.()
+
+      if (timer !== null) {
+        clearTimeout(timer)
+      }
+    }
+  }, [paneVisible, refetch, windowViewed])
   const gatewayState = useValue(host.state.gateway)
   const gatewayUp = gatewayState === 'open'
 

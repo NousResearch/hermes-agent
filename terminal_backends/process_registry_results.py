@@ -234,6 +234,16 @@ def continued_result(receipt, session, task_id, session_key) -> bool:
     ))
 
 
+def exit_fields(session) -> dict:
+    """The receipt-bearing exit fields of a finished session (shared with completion events)."""
+    return {
+        "exit_code": session.exit_code,
+        "completion_reason": session.completion_reason,
+        "termination_source": session.termination_source,
+        "exited_at": session.exited_at or None,
+    }
+
+
 def session_from_result_record(record: dict):
     """Build a finished ``ProcessSession`` snapshot from a receipt record.
 

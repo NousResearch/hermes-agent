@@ -129,16 +129,137 @@ def _archive_answer(archive: str) -> str | None:
     return answer
 
 
-def _clip_to_context_budget(text: str) -> str:
+def _clip_to_context_budget(text: str, *, context_length: Optional[int] = None) -> str:
     """Clip oversized context head+tail; conclusions and summaries sit at the end."""
-    if len(text) <= _MAX_CONTEXT_CHARS:
+    if context_length is not None:
+        from agent.context_budget import resolve_dynamic_budget
+        max_chars = resolve_dynamic_budget("cron_context", context_length=context_length)
+    else:
+        max_chars = _MAX_CONTEXT_CHARS
+    if len(text) <= max_chars:
         return text
-    keep = _MAX_CONTEXT_CHARS // 2
+    keep = max_chars // 2
     omitted = len(text) - 2 * keep
     return f"{text[:keep]}\n\n[... {omitted} chars omitted ...]\n\n{text[-keep:]}"
 
 
-def _inject_context_from(job: dict, prompt: str) -> tuple[str, bool]:
+def _spill_cron_script_output(script_output: str, job_id: str) -> Optional[str]:
+    """Write force-redacted pre-run script stdout to ``<HERMES_HOME>/cache/spillover`` safely."""
+    try:
+        import hashlib
+        import os
+        import secrets
+        from pathlib import Path
+        from agent.redact import redact_sensitive_text
+        from hermes_constants import get_hermes_home
+        from terminal_backends.credential_files import to_agent_visible_cache_path
+        from utils.spill_safety import ensure_spill_dir, open_exclusive
+
+        # Fail closed: force-redact before touching disk; if redaction raises, do not spill raw text.
+        redacted = redact_sensitive_text(script_output, force=True)
+        spill_dir = Path(get_hermes_home()) / "cache" / "spillover"
+        # Non-private once force-redacted so shared cache/spillover stays readable inside
+        # bind-mounted Docker/remote container backends.
+        ensure_spill_dir(spill_dir, private=False)
+        safe_id = re.sub(r"[^a-zA-Z0-9_-]", "_", job_id or "unknown")[:32] or "unknown"
+        digest = hashlib.sha256(redacted.encode("utf-8", errors="replace")).hexdigest()[:16]
+        filename = f"cron_script_{safe_id}_{digest}.txt"
+        spill_path = spill_dir / filename
+        payload = redacted if redacted.endswith("\n") else redacted + "\n"
+        tmp_path = spill_dir / f".{filename}.{secrets.token_hex(6)}.tmp"
+        try:
+            with open_exclusive(tmp_path, private=False, overwrite=False) as fh:
+                fh.write(payload)
+            os.replace(tmp_path, spill_path)
+        except OSError:
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
+            raise
+        return to_agent_visible_cache_path(str(spill_path), host_spill=True)
+    except Exception as exc:
+        logger.warning(
+            "Cron job '%s': failed to spill oversized script output: %s",
+            job_id,
+            exc,
+            exc_info=True,
+        )
+        return None
+
+
+def _bound_script_output(
+    script_output: str,
+    job_id: str,
+    *,
+    context_length: Optional[int] = None,
+) -> str:
+    """Bound pre-run script stdout to ``cron_script`` budget with head+tail + spill notice."""
+    from agent.context_budget import resolve_dynamic_budget
+    budget = resolve_dynamic_budget("cron_script", context_length=context_length)
+    if len(script_output) <= budget:
+        return script_output
+
+    total = len(script_output)
+    saved_path = _spill_cron_script_output(script_output, job_id)
+
+    def _format_notice(shown_chars: int, omitted_chars: int, next_line: int) -> str:
+        notice_lines = [
+            f"[cron script output truncated — showing {shown_chars:,} of {total:,} chars "
+            f"({omitted_chars:,} chars omitted)]",
+        ]
+        if saved_path:
+            notice_lines.append(f"Full script output saved to: {saved_path}")
+            notice_lines.append(
+                f'To inspect the omitted middle: read_file(path="{saved_path}", offset={next_line}, limit=200)'
+            )
+        else:
+            notice_lines.append("Full script output could not be saved to disk.")
+        return "\n".join(notice_lines)
+
+    # Reserve worst-case notice + separator length BEFORE slicing so len(result) <= budget
+    # holds unconditionally for all inputs (including budget+1 single-line and tiny budgets).
+    max_next_line = script_output.count("\n") + 2
+    worst_notice = _format_notice(total, total, max_next_line)
+    content_budget = budget - len(worst_notice) - 4
+    if content_budget <= 0:
+        notice = _format_notice(0, total, 1)
+        return notice[: max(0, budget)]
+
+    head_budget = int(content_budget * 0.75)
+    tail_budget = content_budget - head_budget
+    if head_budget == 0 and tail_budget > 0:
+        head_budget, tail_budget = tail_budget, 0
+    head = script_output[:head_budget] if head_budget > 0 else ""
+    tail = script_output[-tail_budget:] if tail_budget > 0 else ""
+    if head:
+        nl = head.rfind("\n")
+        if nl > head_budget * 0.5:
+            head = head[:nl]
+    if tail:
+        nl = tail.find("\n")
+        if 0 <= nl < tail_budget * 0.5:
+            tail = tail[nl + 1:]
+
+    omitted = max(0, total - len(head) - len(tail))
+    notice = _format_notice(len(head) + len(tail), omitted, head.count("\n") + 2)
+    if head and tail:
+        result = f"{head}\n\n{notice}\n\n{tail}"
+    elif head:
+        result = f"{head}\n\n{notice}"
+    elif tail:
+        result = f"{notice}\n\n{tail}"
+    else:
+        result = notice
+    return result[: max(0, budget)] if len(result) > budget else result
+
+
+def _inject_context_from(
+    job: dict,
+    prompt: str,
+    *,
+    context_length: Optional[int] = None,
+) -> tuple[str, bool]:
     """Prepend the latest output of each ``context_from`` job; returns ``(prompt, injected)``."""
     context_from = job.get("context_from")
     if not context_from:
@@ -186,7 +307,7 @@ def _inject_context_from(job: dict, prompt: str) -> tuple[str, bool]:
                 break
             if not latest_output:
                 continue  # silent skip — no archive with a usable answer
-            latest_output = _clip_to_context_budget(latest_output)
+            latest_output = _clip_to_context_budget(latest_output, context_length=context_length)
             if is_self:
                 from cron.delivery_outcome import previous_output_delivery_note
                 intro = f"{_SELF_CONTEXT_INTRO} {previous_output_delivery_note(job)}".rstrip()
@@ -313,7 +434,7 @@ def _run_time_line(job: Optional[dict] = None) -> str:
 
 def _build_job_prompt(
     job: dict, prerun_script: Optional[tuple] = None, extra_prompt: Optional[str] = None,
-    runtime_data_prompt: Optional[str] = None,
+    runtime_data_prompt: Optional[str] = None, *, context_length: Optional[int] = None,
 ) -> Optional[str]:
     """Build the effective prompt for a cron job, optionally loading skills first.
     ``prerun_script``: cached ``(success, stdout)`` from a script the caller already ran (wake-gate
@@ -346,9 +467,12 @@ def _build_job_prompt(
         if success and not script_output:
             return None  # no output → nothing to report, skip the AI call
         if success:
+            bounded_output = _bound_script_output(
+                script_output, str(job.get("id") or "unknown"), context_length=context_length,
+            )
             heading, intro, body = (
                 "Script Output", "The following data was collected by a pre-run script. "
-                                 "Use it as context for your analysis.", script_output)
+                                 "Use it as context for your analysis.", bounded_output)
         else:
             # The model is told to report this and its reply is delivered to chat, so the captured
             # stderr (a traceback carrying the script's own command line, credentials included)
@@ -362,7 +486,7 @@ def _build_job_prompt(
         prompt = _prepend_context_block(prompt, heading, intro, body)
         has_injected_data = True
 
-    prompt, _ctx_injected = _inject_context_from(job, prompt)
+    prompt, _ctx_injected = _inject_context_from(job, prompt, context_length=context_length)
     has_injected_data = has_injected_data or _ctx_injected
 
     # Durable per-job notepad; empty renders as "" so unused → byte-identical prompt.
@@ -480,6 +604,36 @@ def _block_and_pause_job(
     )
     alert = f"⚠ Cron job '{job_name}' was auto-paused\n\n{reason}"
     return False, doc, alert, reason
+
+
+def _resolve_job_context_length(job: dict) -> Optional[int]:
+    """Best-effort pure-local context-length lookup for a cron job's prompt assembly.
+
+    Checks an explicit ``job["context_length"]`` first, then resolves the job's model
+    (``job["model"]`` -> ``cron.model`` -> ``model.default``) and ``model.context_length``
+    from config via ``resolve_model_context_length_fast``. Never blocks on network I/O
+    and returns ``None`` when unknown so legacy defaults stay intact.
+    """
+    raw_ctx = job.get("context_length") if isinstance(job, dict) else None
+    if not isinstance(raw_ctx, bool) and isinstance(raw_ctx, int) and raw_ctx > 0:
+        return raw_ctx
+    try:
+        from agent.context_budget import resolve_model_context_length_fast
+        from hermes_cli.config import load_config_readonly
+
+        cfg = load_config_readonly() or {}
+        model = job.get("model") if isinstance(job, dict) else None
+        if not model and isinstance(cfg, dict):
+            cron_cfg = cfg.get("cron")
+            if isinstance(cron_cfg, dict):
+                model = cron_cfg.get("model")
+        return resolve_model_context_length_fast(
+            model if isinstance(model, str) else None,
+            config=cfg if isinstance(cfg, dict) else None,
+        )
+    except Exception:
+        logger.debug("Cron job context_length resolution failed", exc_info=True)
+        return None
 
 
 # Late-bound origin namespace (see module docstring). Imported LAST so this module is fully

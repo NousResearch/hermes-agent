@@ -16,6 +16,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Dict, Optional
 
+from agent.context_budget import get_active_context_budget, resolve_dynamic_budget
 from terminal_backends.credential_files import to_agent_visible_cache_path
 from tools.results import _coerce_int, _coerce_positive_int
 
@@ -28,7 +29,12 @@ DEFAULT_PREVIEW_TAIL = 500
 DEFAULT_ENABLED = True
 
 
-def get_spill_config() -> dict[str, Any]:
+def get_spill_config(
+    *,
+    context_length: Optional[int] = None,
+    used_tokens: Optional[int] = None,
+    max_output_tokens: int = 0,
+) -> dict[str, Any]:
     """Return resolved hook output-spill config. Never raises."""
     section: dict[str, Any] = {}
     try:
@@ -41,9 +47,31 @@ def get_spill_config() -> dict[str, Any]:
         section = {}
     enabled_raw = section.get("enabled", DEFAULT_ENABLED)
     directory = section.get("directory")
+    raw_max_chars = section.get("max_chars")
+    explicit_max = _coerce_positive_int(raw_max_chars, 0) if raw_max_chars is not None else 0
+    if explicit_max > 0:
+        max_chars = explicit_max
+    else:
+        if context_length is None:
+            active = get_active_context_budget()
+            if active is not None:
+                context_length = active.context_length
+                if used_tokens is None:
+                    used_tokens = active.used_tokens
+                if max_output_tokens == 0:
+                    max_output_tokens = active.max_output_tokens
+        if context_length is not None:
+            max_chars = resolve_dynamic_budget(
+                "hook_context",
+                context_length=context_length,
+                used_tokens=used_tokens,
+                max_output_tokens=max_output_tokens,
+            )
+        else:
+            max_chars = DEFAULT_MAX_CHARS
     return {
         "enabled": bool(enabled_raw) if enabled_raw is not None else DEFAULT_ENABLED,
-        "max_chars": _coerce_positive_int(section.get("max_chars"), DEFAULT_MAX_CHARS),
+        "max_chars": max_chars,
         # head/tail allow zero (empty tail), max_chars must be positive.
         "preview_head": _coerce_int(section.get("preview_head"), DEFAULT_PREVIEW_HEAD, 0),
         "preview_tail": _coerce_int(section.get("preview_tail"), DEFAULT_PREVIEW_TAIL, 0),
@@ -63,7 +91,14 @@ def _resolve_spill_dir(directory_override: Optional[str], session_id: Optional[s
 
 
 def spill_if_oversized(
-    text: str, *, session_id: Optional[str] = None, source: str = "hook", config: Optional[dict[str, Any]] = None,
+    text: str,
+    *,
+    session_id: Optional[str] = None,
+    source: str = "hook",
+    config: Optional[dict[str, Any]] = None,
+    context_length: Optional[int] = None,
+    used_tokens: Optional[int] = None,
+    max_output_tokens: int = 0,
 ) -> str:
     """Spill ``text`` to disk if it exceeds the configured cap.
 
@@ -78,7 +113,15 @@ def spill_if_oversized(
             text = str(text)
         except Exception:
             return ""
-    cfg = config if config is not None else get_spill_config()
+    cfg = (
+        config
+        if config is not None
+        else get_spill_config(
+            context_length=context_length,
+            used_tokens=used_tokens,
+            max_output_tokens=max_output_tokens,
+        )
+    )
     if not cfg.get("enabled", True):
         return text
     if len(text) <= int(cfg.get("max_chars") or DEFAULT_MAX_CHARS):

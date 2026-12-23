@@ -11,6 +11,7 @@ import binascii
 import errno
 import json
 import logging
+import math
 import os
 import re
 import stat
@@ -20,6 +21,9 @@ from contextlib import ExitStack
 from pathlib import Path, PurePath, PurePosixPath
 from typing import Any, Optional
 
+from agent.context_budget import get_active_context_budget, resolve_dynamic_budget
+from hermes_cli import config as _hermes_config
+from hermes_cli import config_effective as _hermes_config_effective
 from agent.file_safety import get_nt_namespace_error, get_read_block_error, is_blocked_device_path
 from tools.results import GUARDRAIL_REFUSAL_KEY
 from tools.user_device.routes import current_machine_shell
@@ -59,17 +63,62 @@ _EXPECTED_WRITE_ERRNOS = {errno.EACCES, errno.EPERM, errno.EROFS}
 # ~25-35K tokens across typical tokenisers. Configurable: file_read_max_chars.
 _DEFAULT_MAX_READ_CHARS = 100_000
 _ARCHIVE_GUTTER_CHARS = 16  # '<n>|' line-number gutter plus newline, generously
-def _get_max_read_chars() -> int:
-    """Return ``file_read_max_chars`` from config.yaml (default on missing/invalid). No module
-    cache: ``load_config_readonly`` is already mtime+path cached, and a process-lifetime slot
-    would pin the launch profile's value under the multiplexed gateway."""
+def _explicit_file_read_max_chars() -> Optional[int]:
+    """Return an explicit ``file_read_max_chars`` user pin, or None when using the default.
+
+    Reads the unmerged effective user/managed config so ``DEFAULT_CONFIG["file_read_max_chars"]``
+    (100,000) does not mask dynamic context-budget scaling, while still honoring explicit user
+    pins (including 100,000) and tests that patch ``load_config_readonly`` to a custom value.
+    """
+    def _valid_int(val: Any) -> Optional[int]:
+        if not isinstance(val, bool) and isinstance(val, (int, float)) and math.isfinite(val) and val > 0:
+            return int(val)
+        return None
+
     try:
-        from hermes_cli.config import load_config_readonly
-        val = load_config_readonly().get("file_read_max_chars")
+        eff = _valid_int(_hermes_config_effective.load_user_config_effective(backup=False).get("file_read_max_chars"))
+        if eff is not None:
+            return eff
     except Exception:
-        val = None
-    valid = isinstance(val, (int, float)) and val > 0
-    return int(val) if valid else _DEFAULT_MAX_READ_CHARS
+        logger.debug("Failed to load effective config for file_read_max_chars", exc_info=True)
+    try:
+        merged = _valid_int(_hermes_config.load_config_readonly().get("file_read_max_chars"))
+        if merged is not None and merged != _DEFAULT_MAX_READ_CHARS:
+            return merged
+    except Exception:
+        logger.debug("Failed to load merged config for file_read_max_chars", exc_info=True)
+    return None
+
+
+def _get_max_read_chars(
+    context_length: Optional[int] = None,
+    *,
+    used_tokens: Optional[int] = None,
+    max_output_tokens: int = 0,
+) -> int:
+    """Return ``file_read_max_chars`` from config.yaml, else scale with ``context_length``
+    (or the active turn's context budget) via ``agent.context_budget.resolve_dynamic_budget``.
+    No module cache: ``load_config_readonly`` is already mtime+path cached, and a
+    process-lifetime slot would pin the launch profile's value under the multiplexed gateway."""
+    pinned = _explicit_file_read_max_chars()
+    if pinned is not None:
+        return pinned
+    if context_length is None:
+        active = get_active_context_budget()
+        if active is not None:
+            context_length = active.context_length
+            if used_tokens is None:
+                used_tokens = active.used_tokens
+            if max_output_tokens == 0:
+                max_output_tokens = active.max_output_tokens
+    if context_length is not None:
+        return resolve_dynamic_budget(
+            "file_read",
+            context_length=context_length,
+            used_tokens=used_tokens,
+            max_output_tokens=max_output_tokens,
+        )
+    return _DEFAULT_MAX_READ_CHARS
 
 
 def _truncate_to_char_budget(content: str, max_chars: int) -> tuple[str, int, bool]:

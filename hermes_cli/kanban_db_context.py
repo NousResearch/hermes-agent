@@ -64,11 +64,28 @@ def _ctx_stamp(ts: int, now: int) -> str:
     return f"{disp}, {age}" if age else disp
 
 
-def _ctx_metadata_line(metadata: Any) -> Optional[str]:
+def _resolve_ctx_limits(context_length: Optional[int]) -> tuple[int, int, int]:
+    """Resolve ``(body_limit, field_limit, comment_limit)`` for worker context rendering."""
+    if context_length is None:
+        from agent.context_budget import get_active_context_budget
+        active = get_active_context_budget()
+        if active is not None:
+            context_length = active.context_length
+    if context_length is None:
+        return (_CTX_MAX_BODY_BYTES, _CTX_MAX_FIELD_BYTES, _CTX_MAX_COMMENT_BYTES)
+    from agent.context_budget import resolve_dynamic_budget
+    return (
+        resolve_dynamic_budget("kanban_body", context_length=context_length),
+        resolve_dynamic_budget("kanban_field", context_length=context_length),
+        resolve_dynamic_budget("kanban_comment", context_length=context_length),
+    )
+
+
+def _ctx_metadata_line(metadata: Any, limit: int = _CTX_MAX_FIELD_BYTES) -> Optional[str]:
     if not metadata:
         return None
     try:
-        return f"_metadata_: `{_ctx_cap(json.dumps(metadata, ensure_ascii=False, sort_keys=True))}`"
+        return f"_metadata_: `{_ctx_cap(json.dumps(metadata, ensure_ascii=False, sort_keys=True), limit)}`"
     except Exception:
         return None
 
@@ -84,7 +101,7 @@ def _ctx_tail(items: list, cap: int, noun: str) -> tuple[list, Optional[str]]:
     )
 
 
-def _ctx_header(lines: list[str], task: Task) -> None:
+def _ctx_header(lines: list[str], task: Task, *, body_limit: int = _CTX_MAX_BODY_BYTES) -> None:
     lines.append(f"# Kanban task {task.id}: {task.title}")
     lines.append("")
     lines.append(f"Assignee: {task.assignee or '(unassigned)'}")
@@ -105,7 +122,7 @@ def _ctx_header(lines: list[str], task: Task) -> None:
     lines.append("")
     if task.body and task.body.strip():
         lines.append("## Body")
-        lines.append(_ctx_cap(task.body, _CTX_MAX_BODY_BYTES))
+        lines.append(_ctx_cap(task.body, body_limit))
         lines.append("")
 
 
@@ -127,7 +144,14 @@ def _ctx_attachments(lines: list[str], attachments: list[Attachment]) -> None:
     lines.append("")
 
 
-def _ctx_prior_attempts(lines: list[str], conn: sqlite3.Connection, task_id: str, now: int) -> None:
+def _ctx_prior_attempts(
+    lines: list[str],
+    conn: sqlite3.Connection,
+    task_id: str,
+    now: int,
+    *,
+    field_limit: int = _CTX_MAX_FIELD_BYTES,
+) -> None:
     """Closed runs on this task (the active run is this worker), newest
     ``_CTX_MAX_PRIOR_ATTEMPTS`` in full, older ones as a one-line marker."""
     all_prior = [r for r in _kb.list_runs(conn, task_id) if r.ended_at is not None]
@@ -145,16 +169,23 @@ def _ctx_prior_attempts(lines: list[str], conn: sqlite3.Connection, task_id: str
             f"### Attempt {first_shown_idx + offset} — {outcome} ({profile}, {_ctx_stamp(run.started_at, now)})"
         )
         if run.summary and run.summary.strip():
-            lines.append(_ctx_cap(run.summary))
+            lines.append(_ctx_cap(run.summary, field_limit))
         if run.error and run.error.strip():
-            lines.append(f"_error_: {_ctx_cap(run.error)}")
-        meta_line = _ctx_metadata_line(run.metadata)
+            lines.append(f"_error_: {_ctx_cap(run.error, field_limit)}")
+        meta_line = _ctx_metadata_line(run.metadata, field_limit)
         if meta_line:
             lines.append(meta_line)
         lines.append("")
 
 
-def _ctx_parent_results(lines: list[str], conn: sqlite3.Connection, task_id: str, now: int) -> None:
+def _ctx_parent_results(
+    lines: list[str],
+    conn: sqlite3.Connection,
+    task_id: str,
+    now: int,
+    *,
+    field_limit: int = _CTX_MAX_FIELD_BYTES,
+) -> None:
     """Done-parent handoffs: newest ``completed`` run's summary+metadata,
     falling back to ``task.result`` for pre-runs-table data. Stamped with a
     relative age so the worker re-verifies stale upstream results."""
@@ -183,12 +214,12 @@ def _ctx_parent_results(lines: list[str], conn: sqlite3.Connection, task_id: str
         age = _relative_age(done_ts, now)
         lines.append(f"### {pid}" + (f" (completed {age})" if age else ""))
         if run is not None and run.summary and run.summary.strip():
-            lines.append(_ctx_cap(run.summary))
+            lines.append(_ctx_cap(run.summary, field_limit))
         elif pt.result:
-            lines.append(_ctx_cap(pt.result))
+            lines.append(_ctx_cap(pt.result, field_limit))
         else:
             lines.append("(no result recorded)")
-        meta_line = _ctx_metadata_line(run.metadata) if run is not None else None
+        meta_line = _ctx_metadata_line(run.metadata, field_limit) if run is not None else None
         if meta_line:
             lines.append(meta_line)
         lines.append("")
@@ -217,7 +248,13 @@ def _ctx_role_history(lines: list[str], conn: sqlite3.Connection, task: Task, no
     lines.append("")
 
 
-def _ctx_comments(lines: list[str], comments: list[Comment], now: int) -> None:
+def _ctx_comments(
+    lines: list[str],
+    comments: list[Comment],
+    now: int,
+    *,
+    comment_limit: int = _CTX_MAX_COMMENT_BYTES,
+) -> None:
     """Newest ``_CTX_MAX_COMMENTS`` comments. The explicit "comment from
     worker" framing stops an operator-controlled HERMES_PROFILE like
     "hermes-system" being read as a system directive above an
@@ -235,5 +272,27 @@ def _ctx_comments(lines: list[str], comments: list[Comment], now: int) -> None:
         # author-forgery surface was already closed in #22435. See #22452.
         safe_author = (c.author or "").replace("`", "")
         lines.append(f"comment from worker `{safe_author}` at {_ctx_stamp(c.created_at, now)}:")
-        lines.append(_ctx_cap(c.body, _CTX_MAX_COMMENT_BYTES))
+        lines.append(_ctx_cap(c.body, comment_limit))
         lines.append("")
+
+
+def build_worker_context(
+    conn: sqlite3.Connection,
+    task_id: str,
+    context_length: Optional[int] = None,
+) -> str:
+    """Render worker context for *task_id*, optionally scaling body/field/comment limits
+    from ``context_length`` via ``agent.context_budget.resolve_dynamic_budget``."""
+    task = _kb.get_task(conn, task_id)
+    if not task:
+        raise ValueError(f"unknown task {task_id}")
+    body_limit, field_limit, comment_limit = _resolve_ctx_limits(context_length)
+    now = int(time.time())
+    lines: list[str] = []
+    _ctx_header(lines, task, body_limit=body_limit)
+    _ctx_attachments(lines, _kb.list_attachments(conn, task_id))
+    _ctx_prior_attempts(lines, conn, task_id, now, field_limit=field_limit)
+    _ctx_parent_results(lines, conn, task_id, now, field_limit=field_limit)
+    _ctx_role_history(lines, conn, task, now)
+    _ctx_comments(lines, _kb.list_comments(conn, task_id), now, comment_limit=comment_limit)
+    return "\n".join(lines).rstrip() + "\n"

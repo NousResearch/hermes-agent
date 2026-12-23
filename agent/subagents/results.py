@@ -269,19 +269,75 @@ def _parent_summary_char_budget(parent_agent, n_summaries: int) -> Optional[int]
     try:
         compressor = getattr(parent_agent, "context_compressor", None)
         context_length = getattr(compressor, "context_length", None)
-        if not isinstance(context_length, int) or context_length <= 0:
+        if isinstance(context_length, bool) or not isinstance(context_length, int) or context_length <= 0:
             return None
         used_tokens = _parent_prompt_size_tokens(parent_agent)
         if used_tokens is None:
             return None  # no usage yet and nothing to estimate from: static ceiling only, never "zero context"
-        headroom_tokens = context_length - int(used_tokens) - int(getattr(compressor, "max_tokens", 0) or 0)
+        from agent.context_budget import CHARS_PER_TOKEN, room_left_tokens
+        max_output_tokens = int(getattr(compressor, "max_tokens", 0) or 0)
+        headroom_tokens = room_left_tokens(
+            context_length, used_tokens, max_output_tokens, reserve_fraction=0.0,
+        )
         if headroom_tokens <= 0:
             return _MIN_SUMMARY_CHARS  # parent already over budget: floor only
         per_summary_tokens = int(headroom_tokens * _SUMMARY_HEADROOM_FRACTION) // max(1, n_summaries)
-        return max(_MIN_SUMMARY_CHARS, per_summary_tokens * 4)
+        return max(_MIN_SUMMARY_CHARS, per_summary_tokens * CHARS_PER_TOKEN)
     except Exception:
         logger.debug("Summary budget computation failed", exc_info=True)
         return None
+
+
+def _explicit_summary_ceiling() -> Optional[int]:
+    """Return an explicit ``delegation.max_summary_chars`` pin, or None when using the default.
+
+    Reads the unmerged effective user/managed config so the merged ``24000`` default in
+    ``config_defaults.py`` does not masquerade as an explicit user pin, while still honoring
+    explicit user pins (including ``24000`` or ``0``) and unit-test monkeypatches of
+    ``delegate_tool_config._load_config``.
+    """
+    try:
+        from hermes_cli.config_effective import load_user_config_effective
+
+        eff_cfg = load_user_config_effective(backup=False)
+        eff_deleg = eff_cfg.get("delegation") if isinstance(eff_cfg, dict) else None
+        if isinstance(eff_deleg, dict) and eff_deleg.get("max_summary_chars") is not None:
+            try:
+                return int(eff_deleg["max_summary_chars"])
+            except (TypeError, ValueError):
+                return DEFAULT_MAX_SUMMARY_CHARS
+    except Exception:
+        logger.debug("Failed to load effective delegation config for summary ceiling", exc_info=True)
+    try:
+        raw_cfg = delegate_tool_config._load_config() or {}
+    except Exception:
+        logger.debug("Failed to load delegation config for summary ceiling", exc_info=True)
+        raw_cfg = {}
+    if isinstance(raw_cfg, dict) and raw_cfg.get("max_summary_chars") is not None:
+        try:
+            val = int(raw_cfg["max_summary_chars"])
+        except (TypeError, ValueError):
+            return DEFAULT_MAX_SUMMARY_CHARS
+        if val != DEFAULT_MAX_SUMMARY_CHARS:
+            return val
+    return None
+
+
+def _resolve_summary_ceiling(parent_agent) -> int:
+    """Resolve the per-summary ceiling: explicit config pin wins, else scale with parent window."""
+    pinned = _explicit_summary_ceiling()
+    if pinned is not None:
+        return pinned
+    compressor = getattr(parent_agent, "context_compressor", None)
+    context_length = getattr(compressor, "context_length", None)
+    if not isinstance(context_length, bool) and isinstance(context_length, int) and context_length > 0:
+        from agent.context_budget import resolve_dynamic_budget
+        return resolve_dynamic_budget(
+            "subagent_summary",
+            context_length=context_length,
+            count=1,
+        )
+    return DEFAULT_MAX_SUMMARY_CHARS
 
 def _shared_summary_cap(lengths: list[int], share: int, ceiling: int) -> int:
     """Largest common cap fitting the old batch allowance, before footers (share <= ceiling)."""
@@ -302,10 +358,7 @@ def _apply_summary_budget(results: list[dict[str, Any]], parent_agent) -> None:
     summaries = [r for r in results if isinstance(r, dict) and isinstance(r.get("summary"), str) and r["summary"]]
     if not summaries:
         return
-    try:
-        static_ceiling = int(delegate_tool_config._load_config().get("max_summary_chars", DEFAULT_MAX_SUMMARY_CHARS))
-    except (TypeError, ValueError):
-        static_ceiling = DEFAULT_MAX_SUMMARY_CHARS
+    static_ceiling = _resolve_summary_ceiling(parent_agent)
     candidates = [c for c in (static_ceiling, _parent_summary_char_budget(parent_agent, len(summaries))) if c and c > 0]
     if not candidates:
         return  # both disabled / unknown → leave summaries untouched

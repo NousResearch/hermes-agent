@@ -19,6 +19,26 @@ export type PreviewDriveGuest = HTMLElement & {
   sendInputEvent?: (event: PreviewInputEvent) => void
 }
 
+/** The guest's id once it has one. Electron refuses to name a guest before it is
+ *  attached and `dom-ready`, and an agent's first call can arrive before that. */
+function guestContentsId(guest: PreviewDriveGuest, getId: () => number): Promise<number> | number {
+  try {
+    return getId.call(guest)
+  } catch {
+    return new Promise((resolve, reject) => {
+      const onReady = () => {
+        try {
+          resolve(getId.call(guest))
+        } catch (error) {
+          reject(error)
+        }
+      }
+
+      guest.addEventListener('dom-ready', onReady, { once: true })
+    })
+  }
+}
+
 /** A script can await a frame even when its page is hidden. Wake only for that
  * round trip, never for the guest's lifetime or for a detached cosmetic loop. */
 export async function withPreviewGuestActivity<T>(
@@ -43,7 +63,8 @@ export async function withPreviewGuestActivity<T>(
   }
 
   const cancelled = Promise.withResolvers<never>()
-  const acquisition = begin(guest.getWebContentsId())
+  const contentsId = guestContentsId(guest, guest.getWebContentsId)
+  const acquisition = typeof contentsId === 'number' ? begin(contentsId) : contentsId.then(begin)
   let token: number | undefined
   let started = false
   let released: Promise<void> | undefined

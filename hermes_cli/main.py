@@ -2802,12 +2802,8 @@ def _try_termux_fast_cli_launch() -> bool:
         _print_version_info(check_updates=True)
         return True
 
-    first = _first_positional_argv()
-    has_oneshot = any(
-        arg == "-z" or arg == "--oneshot" or arg.startswith("--oneshot=")
-        for arg in argv
-    )
-    if not has_oneshot and first not in {None, "chat"}:
+    # Any other command owns its options: a plugin command may declare its own ``-z``.
+    if _first_positional_argv() not in {None, "chat"}:
         return False
 
     parser = _light_chat_parser()

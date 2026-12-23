@@ -362,6 +362,10 @@ class HostRuntime:
         return self.channel.call("session_event", {"plugin": plugin, "load": load, "plugin_id": plugin_id,
                                                    "session_id": session_id, "event": event, "payload": payload})
 
+    def interrupted(self) -> bool:
+        """``hermes_sdk.providers.interrupted``: the interrupt of the Hermes thread this request serves."""
+        return serving_request() is not None and self.channel.call("interrupted", {}) is True
+
     def spawn(self, coro: Any, *, name: Optional[str] = None) -> Any:
         if not inspect.iscoroutine(coro):
             raise TypeError("spawn_task() requires a coroutine object")
@@ -983,6 +987,8 @@ def main() -> int:
     runtime = HostRuntime(reader, writer)
     from hermes_cli import plugin_events
     plugin_events._session_event_forwarder = runtime.session_event
+    from hermes_sdk import providers as sdk_providers
+    sdk_providers._remote_interrupt = runtime.interrupted
     runtime.channel.start()
     runtime.stopped.wait()
     runtime.channel.close("host shutdown")

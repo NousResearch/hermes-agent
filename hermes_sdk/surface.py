@@ -4,6 +4,8 @@ from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from typing import Literal, TypeAlias
 
+from .services import Services
+
 __all__ = [
     "ApprovalChoice",
     "ApprovalDecision",
@@ -72,8 +74,8 @@ Presenter: TypeAlias = Callable[
 ]
 """Show a human the redacted request and return the answer, optionally asynchronously."""
 
-PromptContent: TypeAlias = str | Callable[[PromptSession], str]
-"""Static text or a synchronous renderer of session-specific text."""
+PromptContent: TypeAlias = str | Callable[[PromptSession], str] | Callable[[PromptSession, Services], str]
+"""Static text or a synchronous renderer of session-specific text, optionally taking `services` too."""
 
 Resolver: TypeAlias = Callable[[str], Mapping[str, str | None] | None]
 """A synchronous lookup for one session ID. Return None to contribute no variables."""

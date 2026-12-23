@@ -527,7 +527,9 @@ describe('extendRefreshPageToOverlap', () => {
     expect(readOlderPage).toHaveBeenCalledTimes(3)
     // Walking the drift page reached the painted rows instead of stopping at it.
     expect(extended.slice(0, 2).map(message => message.rowId)).toEqual([1, 2])
-    expect(new Set(extended.map(message => message.rowId))).toEqual(new Set([1, 2, 50, 51, 52, 100, 101]))
+    // Re-fetched rows keep a single copy and durable ids stay in row order.
+    expect(extended.map(message => message.rowId)).toEqual([1, 2, 50, 51, 52, 100, 101])
+    expect(new Set(extended.map(message => message.rowId)).size).toBe(extended.length)
     expect(extended.slice(-2).map(message => message.rowId)).toEqual([100, 101])
   })
 

@@ -1,5 +1,7 @@
 import { ambientOwnerConnectionId, type ProfileScope } from '@/api/client'
 
+import { captureSettleWatermark } from '../use-session-actions/settled-turns'
+
 /**
  * Single-flight guard for `session.resume`, keyed by backend connection + STORED id.
  *
@@ -33,8 +35,17 @@ interface SessionResumeFlight {
   promise: Promise<unknown>
   /** A pending lightweight answer remains eligible for retries, never for history. */
   predecessor?: SessionResumeFlight
+  /** Monotonic settle watermark captured when this flight started. */
+  settleWatermark: number
   /** False while a queued follow-up still waits for the flight before it. */
   started: boolean
+}
+
+/** A flight's promise carries the watermark every caller sharing its answer must use. */
+export type ResumeFlightPromise<T> = Promise<T> & { readonly settleWatermark: number }
+
+function withSettleWatermark<T>(promise: Promise<T>, settleWatermark: number): ResumeFlightPromise<T> {
+  return Object.assign(promise, { settleWatermark })
 }
 
 const _inFlightResumeByStoredSessionId = new Map<string, SessionResumeFlight>()
@@ -107,8 +118,9 @@ export function singleFlightSessionResume<T>(
   storedSessionId: string,
   run: () => Promise<T>,
   options?: { fresh?: boolean; requiresMessages?: boolean; scope?: ProfileScope }
-): Promise<T> {
+): ResumeFlightPromise<T> {
   const flightKey = JSON.stringify([flightConnectionId(options?.scope), storedSessionId])
+  const settleWatermark = captureSettleWatermark()
   // A `fresh` caller (stall re-attach or a manual Retry) must not wait out a
   // request that may have stopped answering, but on a slow-but-working
   // gateway that request is still the best bet: discarding its valid answer
@@ -131,13 +143,13 @@ export function singleFlightSessionResume<T>(
   const prior = retryAnswer<T>(replaced, options?.requiresMessages)
 
   if (prior && !replaced?.started) {
-    return prior
+    return withSettleWatermark(prior, replaced?.settleWatermark ?? settleWatermark)
   }
 
   const existing = options?.fresh ? undefined : _inFlightResumeByStoredSessionId.get(flightKey)
 
   if (existing && (!options?.requiresMessages || existing.includesMessages)) {
-    return existing.promise as Promise<T>
+    return withSettleWatermark(existing.promise as Promise<T>, existing.settleWatermark)
   }
 
   // Promise.resolve().then(run) tolerates run() being synchronous, returning a
@@ -188,12 +200,13 @@ export function singleFlightSessionResume<T>(
     includesMessages: options?.requiresMessages === true,
     predecessor: existing,
     promise,
+    settleWatermark,
     started: !existing
   }
 
   _inFlightResumeByStoredSessionId.set(flightKey, flight)
 
-  return promise
+  return withSettleWatermark(promise, settleWatermark)
 }
 
 /**

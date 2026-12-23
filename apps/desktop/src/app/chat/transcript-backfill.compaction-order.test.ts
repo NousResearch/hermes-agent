@@ -83,3 +83,15 @@ it('keeps reading past the page that starts at the request until it reaches the 
 
   expect(texts(graftRefreshedTailOntoBackfill(page, held))).toEqual(['first', 'first answer', 'long', 'long answer'])
 })
+
+it('keeps the page that places an unsaved request when older paging ends before reaching the screen', async () => {
+  const carrier = toChatMessages([row(30, 'user', 'long', { display_metadata: '{"submission_id":"send-long"}' })])
+  const newest = toChatMessages([row(31, 'assistant', 'long answer')])
+  const pages: (ChatMessage[] | null)[] = [carrier, null]
+
+  const page = await extendRefreshPageToOverlap(newest, window.slice(0, 4), async () => pages.shift() ?? null)
+
+  // A null page ends the walk: keep the collected page that places `send-long`
+  // instead of dropping it for the bare refreshed tail.
+  expect(texts(page)).toEqual(['long', 'long answer'])
+})

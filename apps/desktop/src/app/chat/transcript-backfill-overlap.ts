@@ -153,9 +153,24 @@ interface OverlapWalkState {
 
 function collectOlderPages(state: OverlapWalkState, refreshedTail: ChatMessage[]): ChatMessage[] {
   return state.olderPages.reduce<ChatMessage[]>((held, olderPage) => {
-    const joined = joinBoundaryToolResults(olderPage, held)
+    // Offset paging can refetch rows the walk already holds after new rows land.
+    // Keep unpersisted rows (no durable id) and let held keep its copy of a row.
+    const heldRowIds = durableRowIds(held)
+    const page = olderPage.filter(message => message.rowId === undefined || !heldRowIds.has(message.rowId))
+    const joined = joinBoundaryToolResults(page, held)
+    const merged = [...joined.existing, ...joined.newerPage]
 
-    return [...joined.existing, ...joined.newerPage]
+    if (page.length === olderPage.length) {
+      return merged
+    }
+
+    // Re-fetched rows can arrive newer than rows read on the prior page, so a
+    // plain prepend would order rows backwards. Durable ids increase with time:
+    // restore that order without moving unpersisted (live) rows.
+    const durable = merged.filter(message => message.rowId !== undefined).sort((a, b) => a.rowId! - b.rowId!)
+    let next = 0
+
+    return merged.map(message => (message.rowId === undefined ? message : durable[next++]))
   }, refreshedTail)
 }
 
@@ -290,11 +305,11 @@ export async function extendRefreshPageToOverlap(
       }
 
       // A refresh failure must retain today's newest-page behavior.
-      return keepCollectedPage(state, refreshedTail)
+      break
     }
 
     if (older === null) {
-      return keepCollectedPage(state, refreshedTail)
+      break
     }
 
     // A page whose raw rows all hydrated to hidden (e.g. heartbeat / NO_REPLY)

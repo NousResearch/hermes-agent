@@ -669,7 +669,7 @@ it('retains painted history across replay gaps larger than five REST pages', asy
 })
 
 it('keeps a replay gap idle when error or idle session.info ends the turn during REST', async () => {
-  const { noteTurnSettled, settledRunning, turnSettledSince, turnSettledSinceAnyView } = await import(
+  const { captureSettleWatermark, noteTurnSettled, settledRunning, turnSettledSince, turnSettledSinceAnyView } = await import(
     './use-session-actions/settled-turns'
   )
   const { renderMessageStream } = await import('./use-message-stream/test-harness')
@@ -677,17 +677,17 @@ it('keeps a replay gap idle when error or idle session.info ends the turn during
   // Preserves prior paintedAt when an off-screen settle (error / idle session.info) lands later.
   // Preserves prior paintedAt AND active fence even after 64+ unrelated background idle settles.
   noteTurnSettled('rt-fence', true, 1000)
-  const resumeStartedAtMs = Date.now()
-  expect(turnSettledSinceAnyView('rt-fence', resumeStartedAtMs)).toBe(false)
+  const resumeWatermark = captureSettleWatermark()
+  expect(turnSettledSinceAnyView('rt-fence', resumeWatermark)).toBe(false)
   // An off-screen settle (error / idle session.info) still counts for a resume
   // whose viewer is not bound yet.
   noteTurnSettled('rt-fence', false)
   for (let i = 0; i < 70; i += 1) {
     noteTurnSettled(`bg-session-${i}`, false)
   }
-  expect(turnSettledSinceAnyView('rt-fence', resumeStartedAtMs)).toBe(true)
+  expect(turnSettledSinceAnyView('rt-fence', resumeWatermark)).toBe(true)
   expect(turnSettledSince('rt-fence', 1000)).toBe(true)
-  const completedDuringResume = () => turnSettledSinceAnyView('rt-fence', resumeStartedAtMs)
+  const completedDuringResume = () => turnSettledSinceAnyView('rt-fence', resumeWatermark)
   expect(settledRunning(completedDuringResume, false, true)).toBe(false)
   expect(settledRunning(completedDuringResume, true, true)).toBe(true)
 

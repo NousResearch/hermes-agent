@@ -66,7 +66,7 @@ import {
   graftTranscriptPage,
   rereadPageAfterResumeBarrier
 } from '../../session/hooks/use-session-actions/resume-barrier-reread'
-import { settledRunning, turnSettledSinceAnyView } from '../../session/hooks/use-session-actions/settled-turns'
+import { captureSettleWatermark, settledRunning, turnSettledSinceAnyView } from '../../session/hooks/use-session-actions/settled-turns'
 import {
   busyChangedDuringResume,
   chatMessageArraysEquivalent,
@@ -762,9 +762,11 @@ export function useSessionTileDelegate({
 
         const statesAtResumeStart = new Map(sessionStateByRuntimeIdRef.current)
         // The gateway attaches the tile's viewer before its awaited reads, so a
-        // settle can land while this RPC is in flight. Track from before the
-        // request so a stale `running: true` answer cannot resurrect a finished chat.
-        const resumeStartedAtMs = Date.now()
+        // settle can land while this RPC is in flight. Every caller sharing the
+        // flight compares against the flight's own start watermark, not its
+        // later join time, so a stale `running: true` answer cannot resurrect a
+        // finished chat.
+        let settleWatermark = captureSettleWatermark()
 
         // #94724 no-owner recovery: dispatching the resume through the same
         // fail-closed gate as the window's RPC dispatcher keeps an unknown
@@ -776,7 +778,7 @@ export function useSessionTileDelegate({
           () => {
             assertSessionOwnerResolved(owner, { method: 'session.resume', sessionId: storedSessionId })
 
-            return singleFlightSessionResume(
+            const resumeFlight = singleFlightSessionResume(
               storedSessionId,
               () =>
                 requestForSessionProfile<SessionResumeResult>(owner, requestGateway, 'session.resume', {
@@ -787,6 +789,9 @@ export function useSessionTileDelegate({
                 }),
               { fresh: options?.fresh, requiresMessages: authoritativeSnapshot, scope: owner }
             )
+            settleWatermark = resumeFlight.settleWatermark
+
+            return resumeFlight
           },
           async () => {
             const stored =
@@ -835,7 +840,7 @@ export function useSessionTileDelegate({
           throw new Error('resume returned no session id')
         }
 
-        const completed = () => turnSettledSinceAnyView(runtimeId, resumeStartedAtMs)
+        const completed = () => turnSettledSinceAnyView(runtimeId, settleWatermark)
         const stillOwnsTile = () => {
           const current = boundTileRuntimeId(runtimeIdByStoredSessionIdRef, sessionStateByRuntimeIdRef, storedSessionId)
 

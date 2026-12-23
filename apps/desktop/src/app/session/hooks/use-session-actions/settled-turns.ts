@@ -15,8 +15,10 @@ const settledAt = new Map<string, number>()
 // Settles of every session, on screen or not. A resume attaches its viewer
 // before its awaited reads, so a `message.complete` / idle `session.info` can
 // land while the view is still unbound; the start-of-RPC watermark below must
-// see those too.
-const settledAnywhereAt = new Map<string, number>()
+// see those too. `seq` is monotonic so same-millisecond settles and backward
+// clock jumps cannot hide a completion from an in-flight resume.
+const settledAnywhereAt = new Map<string, { at: number; seq: number }>()
+let settleSeq = 0
 const MAX_TRACKED_SESSIONS = 64
 // A resume only asks about the seconds its RPC was in flight, so older entries
 // can go — but never a recent one: unrelated background settles must not evict
@@ -33,12 +35,13 @@ function recordSettledAt(runtimeSessionId: string, at: number): void {
 }
 
 function recordSettledAnywhere(runtimeSessionId: string, at: number): void {
+  settleSeq += 1
   settledAnywhereAt.delete(runtimeSessionId)
-  settledAnywhereAt.set(runtimeSessionId, at)
+  settledAnywhereAt.set(runtimeSessionId, { at, seq: settleSeq })
 
   if (settledAnywhereAt.size > MAX_TRACKED_SESSIONS) {
-    for (const [key, settledAtMs] of settledAnywhereAt) {
-      if (at - settledAtMs > SETTLE_RETENTION_MS) {
+    for (const [key, settled] of settledAnywhereAt) {
+      if (at - settled.at > SETTLE_RETENTION_MS) {
         settledAnywhereAt.delete(key)
       }
     }
@@ -59,6 +62,13 @@ export function noteTurnSettled(runtimeSessionId: string, onView: boolean, at = 
 export function _resetSettledTurnsForTests(): void {
   settledAt.clear()
   settledAnywhereAt.clear()
+  settleSeq = 0
+}
+
+/** Monotonic watermark for a resume: only settles recorded after this count
+ *  belong to the resume's in-flight window. */
+export function captureSettleWatermark(): number {
+  return settleSeq
 }
 
 /** Whether a turn of this runtime session settled on screen at or after `sinceMs`. */
@@ -67,12 +77,13 @@ export function turnSettledSince(runtimeSessionId: string, sinceMs: number): boo
 }
 
 /**
- * Whether any view — bound or not — settled a turn of this runtime session at
- * or after `sinceMs`. Callers capture `Date.now()` before starting the resume
- * RPC so a settle that lands while the resume is in flight is not lost.
+ * Whether any view — bound or not — settled a turn of this runtime session
+ * after `sinceWatermark`. Callers capture `captureSettleWatermark()` before
+ * starting the resume RPC so a settle that lands while the resume is in
+ * flight is not lost.
  */
-export function turnSettledSinceAnyView(runtimeSessionId: string, sinceMs: number): boolean {
-  return (settledAnywhereAt.get(runtimeSessionId) ?? -Infinity) >= sinceMs
+export function turnSettledSinceAnyView(runtimeSessionId: string, sinceWatermark: number): boolean {
+  return (settledAnywhereAt.get(runtimeSessionId)?.seq ?? 0) > sinceWatermark
 }
 
 /** Resolve running state after a resume: if a turn settled since the RPC started,

@@ -1,3 +1,4 @@
+// health: allow FILE_LINES -- #174420: replay-gap resume/recovery lives in this shared session-actions hook; splitting resumeSession's phases out is separate work
 import { mergeUsage, randomUuid } from '@hermes/shared'
 import { useStore } from '@nanostores/react'
 import { useCallback, useEffect, useRef } from 'react'
@@ -1060,6 +1061,7 @@ export function useSessionActions({
     )
   }, [activeSessionIdRef, navigate, runtimeIdByStoredSessionIdRef, selectedStoredSessionId, sessionStateByRuntimeIdRef])
 
+  // health: allow FUNC_LINES -- #174420: replay-gap resume phases live beside the existing resumeSession flow; extracting them is separate work
   const resumeSession = useCallback(
     async (
       storedSessionId: string,
@@ -1860,12 +1862,12 @@ export function useSessionActions({
         let resumeRuntimeBaselineMessages: ChatMessage[] = []
         const resumeStartedAt = Date.now() / 1000
         // A resume binds the runtime before its awaited reads, so a settle can
-        // land while this RPC is in flight. Track from before the request so a
-        // stale `running: true` answer cannot resurrect a finished chat.
-        const resumeStartedAtMs = Date.now()
+        // land while this RPC is in flight. Every caller sharing the flight
+        // compares against the flight's own start watermark, not its later join
+        // time, so a stale `running: true` answer cannot resurrect a finished chat.
         const statesAtResumeStart = new Map(sessionStateByRuntimeIdRef.current)
 
-        const resumePromise = singleFlightSessionResume(
+        const flightPromise = singleFlightSessionResume(
           storedSessionId,
           () =>
             requestForSession<SessionResumeResult>(
@@ -1873,7 +1875,9 @@ export function useSessionActions({
               primaryResumeParams(storedSessionId, watchWindow, sessionProfile)
             ),
           { fresh: options?.fresh, requiresMessages: options?.authoritativeSnapshot, scope: sessionOwner }
-        ).then(resumed => {
+        )
+        const settleWatermark = flightPromise.settleWatermark
+        const resumePromise = flightPromise.then(resumed => {
           resumeRuntimeBaselineMessages = sessionStateByRuntimeIdRef.current.get(resumed.session_id)?.messages ?? resumeRuntimeBaselineMessages
 
           return resumed
@@ -1936,7 +1940,7 @@ export function useSessionActions({
           }
         }
         const resumed = await resumePromise
-        const completed = () => turnSettledSinceAnyView(resumed.session_id, resumeStartedAtMs)
+        const completed = () => turnSettledSinceAnyView(resumed.session_id, settleWatermark)
         const reread = await rereadPageAfterResumeBarrier(resumed, prefetchedPage, storedSessionId, sessionRestScope, {
           authoritativeSnapshot: options?.authoritativeSnapshot,
           previousMessages: viewMessagesWithPending, retries: options?.authoritativeSnapshot ? 2 : 0,

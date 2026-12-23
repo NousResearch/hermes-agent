@@ -1,6 +1,7 @@
 """Regression tests for lazy Windows Git Bash session initialization in LocalEnvironment."""
 
 import shutil
+from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import patch
 
 import pytest
@@ -127,18 +128,25 @@ def test_hung_login_bash_falls_back_on_first_command(tmp_path, monkeypatch):
         env.cleanup()
 
 
-def test_short_command_deadlines_do_not_retry_hung_login_bash_forever(tmp_path, monkeypatch):
-    """Commands whose own deadline is shorter than the startup limit still reach the fallback."""
-    logins = _hang_login_bash(monkeypatch)
-    monkeypatch.setattr(LocalEnvironment, "_snapshot_timeout", 4)
+def test_startup_is_not_charged_to_a_short_command_timeout(tmp_path, monkeypatch):
+    """A first command, and one waiting behind it, still run when startup outlasts their timeout."""
+    orig_run = LocalEnvironment._run_bash
+    logins = []
+
+    def slow_login(self, cmd, *, login=False, **kwargs):
+        if login:
+            logins.append(cmd)
+            cmd = f"sleep 9; {cmd}"
+        return orig_run(self, cmd, login=False, **kwargs)
+
+    monkeypatch.setattr(LocalEnvironment, "_run_bash", slow_login)
     env = LocalEnvironment(cwd=str(tmp_path), timeout=60)
     try:
-        early = env.execute("echo early", timeout=2)
-        assert early["returncode"] == 124 and env._session_initialized is False
-        env.execute("true", timeout=2)
-        assert env._session_initialized is True and env._prefer_nonlogin is True
-        res = env.execute("echo recovered")
-        assert res["returncode"] == 0 and "recovered" in res["output"], res
-        assert len(logins) == 2
+        with ThreadPoolExecutor(2) as pool:
+            results = list(pool.map(lambda text: env.execute(f"echo {text}", timeout=8), ("one", "two")))
+        for text, res in zip(("one", "two"), results, strict=True):
+            assert res["returncode"] == 0 and text in res["output"], res
+        assert env._snapshot_ready is True
+        assert len(logins) == 1
     finally:
         env.cleanup()

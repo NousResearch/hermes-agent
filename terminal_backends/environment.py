@@ -302,8 +302,6 @@ class BaseEnvironment(LongLivedProcessMixin, ABC):
         # True when login bash is unusable (e.g. broken Git-for-Windows startup)
         # so execute() must fall back to non-login ``bash -c``, not ``bash -l``.
         self._prefer_nonlogin = False
-        # Seconds of login startup already lost to timeouts, across deferred retries.
-        self._login_startup_timed_out_s = 0
 
     # --- Abstract methods ---
     def _run_bash(
@@ -417,30 +415,25 @@ class BaseEnvironment(LongLivedProcessMixin, ABC):
         On success ``_snapshot_ready`` is set so commands source the snapshot instead of running
         under ``bash -l``. On failure, fall back to ``bash -l`` per command — unless a non-login
         probe shows login bash itself is dead, in which case prefer ``bash -c``."""
-        self._init_session_impl(move_session=True, timeout=None)
+        self._init_session_impl(move_session=True)
 
-    def _init_session_impl(self, *, move_session: bool = True, timeout: int | None = None):
+    def _init_session_impl(self, *, move_session: bool = True):
         """Internal implementation for ``init_session`` keeping ``init_session(self)`` compatible
         with zero-arg subclass overrides (such as ``PluginEnvironment.init_session``).
 
         ``move_session=False`` keeps deferred startup from mutating ``self.cwd`` before
         ``execute()`` decides whether a deleted directory fails (126) or falls back.
-        An interrupt, or a caller deadline shorter than ``_snapshot_timeout``, records
-        ``_init_session_transient_result`` so deferred startup can retry on the next command.
-        Once timeouts add up to ``_snapshot_timeout`` the login shell counts as hung and takes
-        the non-login probe like any other failure; retrying it would time out every command."""
+        Only an interrupt records ``_init_session_transient_result`` so deferred startup can
+        retry on the next command. A login shell that outlasts ``_snapshot_timeout`` is hung and
+        takes the non-login probe like any other failure; retrying it would hang every command."""
         self._init_session_transient_result = None
-        eff_timeout = min(self._snapshot_timeout, timeout) if timeout is not None else self._snapshot_timeout
         bootstrap = _snapshot_bootstrap_script(
             excluded_names=self._snapshot_excluded_passthrough_names(), **self._secret_dump_args(),
             **self._snapshot_script_kwargs(self.cwd))
         try:
-            proc = self._run_bash(bootstrap, login=True, timeout=eff_timeout)
-            result = self._wait_for_process(proc, timeout=eff_timeout)
-            if result.get("hermes_timed_out"):
-                self._login_startup_timed_out_s += eff_timeout
-            if result.get("hermes_interrupted") or (
-                    result.get("hermes_timed_out") and self._login_startup_timed_out_s < self._snapshot_timeout):
+            proc = self._run_bash(bootstrap, login=True, timeout=self._snapshot_timeout)
+            result = self._wait_for_process(proc, timeout=self._snapshot_timeout)
+            if result.get("hermes_interrupted"):
                 self._snapshot_ready = False
                 self._init_session_transient_result = result
                 return
@@ -710,9 +703,9 @@ class BaseEnvironment(LongLivedProcessMixin, ABC):
         """Hook before each command. Remote backends (SSH, Modal, Daytona)
         trigger their FileSyncManager here; bind-mount backends and Local don't."""
 
-    def _before_execute_for_timeout(self, timeout: int) -> dict | None:
-        """Timeout-aware wrapper around ``_before_execute``. Returns an early result dict
-        if deferred startup was interrupted or timed out so ``execute`` skips spawning."""
+    def _prepare_to_execute(self) -> dict | None:
+        """Run ``_before_execute``. Returns an early result dict if deferred startup was
+        interrupted so ``execute`` skips spawning."""
         self._before_execute()
         return None
 
@@ -762,10 +755,12 @@ class BaseEnvironment(LongLivedProcessMixin, ABC):
         instead (exit 126), because a file op's relative path would silently resolve against the
         ancestor and read or write a different file.
         """
-        effective_timeout = timeout or self.timeout
-        early = self._before_execute_for_timeout(effective_timeout)
+        # Deferred shell startup has its own limit (``_snapshot_timeout``): charged to the command,
+        # a short ``timeout`` would expire before the command ever ran.
+        early = self._prepare_to_execute()
         if early is not None:
             return early
+        effective_timeout = timeout or self.timeout
 
         exec_command, sudo_stdin = self._prepare_command(command)
         # Guard against the `A && B &` subshell-wait trap by default; callers

@@ -1580,54 +1580,42 @@ class LocalEnvironment(HostEnvShell):
             self.init_session()
 
     def init_session(self):
-        self._init_session_impl(move_session=True, timeout=None)
+        self._init_session_impl(move_session=True)
 
-    def _init_session_impl(self, *, move_session: bool = True, timeout: int | None = None):
-        super()._init_session_impl(move_session=move_session, timeout=timeout)
+    def _init_session_impl(self, *, move_session: bool = True):
+        super()._init_session_impl(move_session=move_session)
         if getattr(self, "_init_session_transient_result", None) is None:
             self._session_initialized = True
 
-    def _acquire_session_init_lock(self, lock: threading.Lock, deadline: float | None) -> dict | None:
-        """Acquire *lock* while honoring interrupts and *deadline*; None means acquired."""
-        while True:
-            if is_interrupted():
-                return {"output": "[Command interrupted]", "returncode": 130, "hermes_interrupted": True}
-            wait = 0.05
-            if deadline is not None:
-                rem = deadline - time.monotonic()
-                if rem <= 0:
-                    return {
-                        "output": "[Command timed out waiting for session startup]",
-                        "returncode": 124,
-                        "hermes_timed_out": True,
-                    }
-                wait = min(wait, rem)
-            if lock.acquire(timeout=wait):
+    def _acquire_session_init_lock(self, lock: threading.Lock) -> dict | None:
+        """Acquire *lock* while honoring interrupts; None means acquired. No deadline of its own:
+        the holder is bounded by ``_snapshot_timeout`` plus the non-login probe."""
+        while not is_interrupted():
+            if lock.acquire(timeout=0.05):
                 return None
+        return {"output": "[Command interrupted]", "returncode": 130, "hermes_interrupted": True}
 
-    def _run_deferred_init(self, timeout: int | None) -> dict | None:
+    def _run_deferred_init(self) -> dict | None:
         ctx = getattr(self, "_init_context", None)
         if ctx is not None:
-            ctx.run(self._init_session_impl, move_session=False, timeout=timeout)
+            ctx.run(self._init_session_impl, move_session=False)
         else:
-            self._init_session_impl(move_session=False, timeout=timeout)
+            self._init_session_impl(move_session=False)
         return getattr(self, "_init_session_transient_result", None)
 
-    def _before_execute_for_timeout(self, timeout: int) -> dict | None:
+    def _prepare_to_execute(self) -> dict | None:
         if getattr(self, "_session_initialized", True) or self._snapshot_ready:
             self._session_initialized = True
             return None
         lock = getattr(self, "_session_init_lock", None)
         if lock is None:
-            return self._run_deferred_init(timeout)
-        deadline = time.monotonic() + timeout if timeout > 0 else None
-        early = self._acquire_session_init_lock(lock, deadline)
+            return self._run_deferred_init()
+        early = self._acquire_session_init_lock(lock)
         if early is not None:
             return early
         try:
             if not self._session_initialized and not self._snapshot_ready:
-                rem = max(1, int(deadline - time.monotonic() + 0.999)) if deadline is not None else timeout
-                return self._run_deferred_init(rem)
+                return self._run_deferred_init()
             self._session_initialized = True
             return None
         finally:

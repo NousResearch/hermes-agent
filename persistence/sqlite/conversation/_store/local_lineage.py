@@ -9,16 +9,22 @@ import itertools
 
 
 def validate_local_lineage(conn, receipt):
+    """The current target of the stored local *receipt* after checking its lineage. A receipt that is not an
+    object, or lacks or mistypes a field this reads, is ``storage_unavailable`` like any other unreadable one."""
     from persistence.sqlite.conversation._store.compression import _CHAIN_STEP_SQL
     from persistence.authority.bindings import local_session_id
-    if ('legacy_session_id' not in receipt and
-            receipt['session_id'] != local_session_id(receipt['profile_id'], receipt['principal_id'], receipt['request_id'])):
-        raise AuthorityRefusal('storage_unavailable')
     from persistence.sqlite.conversation._store.local_migration import legacy_lineage_root
-    root = legacy_lineage_root(conn, receipt)
-    lineage = receipt.get('lineage', [root])
-    if (not isinstance(lineage, list) or not lineage or len(set(lineage)) != len(lineage)
-            or lineage[0] != root or lineage[-1] != receipt['entry']['session_id']):
+    try:
+        if ('legacy_session_id' not in receipt and
+                receipt['session_id'] != local_session_id(receipt['profile_id'], receipt['principal_id'], receipt['request_id'])):
+            raise AuthorityRefusal('storage_unavailable')
+        root = legacy_lineage_root(conn, receipt)
+        lineage = receipt.get('lineage', [root])
+        entry_session_id = receipt['entry']['session_id']
+    except (AttributeError, KeyError, TypeError) as exc:
+        raise AuthorityRefusal('storage_unavailable') from exc
+    if (not isinstance(lineage, list) or not lineage or not all(isinstance(sid, str) for sid in lineage)
+            or len(set(lineage)) != len(lineage) or lineage[0] != root or lineage[-1] != entry_session_id):
         raise AuthorityRefusal('storage_unavailable')
     for parent_id, child_id in itertools.pairwise(lineage):
         parent = conn.execute('SELECT end_reason FROM sessions WHERE id=?', (parent_id,)).fetchone()

@@ -288,8 +288,26 @@ def _parent_summary_char_budget(parent_agent, n_summaries: int) -> Optional[int]
         return None
 
 
-def _resolve_summary_ceiling(parent_agent) -> int:
-    """Resolve the per-summary ceiling: explicit config pin wins, else scale with parent window."""
+def _explicit_summary_ceiling() -> Optional[int]:
+    """Return an explicit ``delegation.max_summary_chars`` pin, or None when using the default.
+
+    Reads the unmerged effective user/managed config so the merged ``24000`` default in
+    ``config_defaults.py`` does not masquerade as an explicit user pin, while still honoring
+    explicit user pins (including ``24000`` or ``0``) and unit-test monkeypatches of
+    ``delegate_tool_config._load_config``.
+    """
+    try:
+        from hermes_cli.config_effective import load_user_config_effective
+
+        eff_cfg = load_user_config_effective(backup=False)
+        eff_deleg = eff_cfg.get("delegation") if isinstance(eff_cfg, dict) else None
+        if isinstance(eff_deleg, dict) and eff_deleg.get("max_summary_chars") is not None:
+            try:
+                return int(eff_deleg["max_summary_chars"])
+            except (TypeError, ValueError):
+                return DEFAULT_MAX_SUMMARY_CHARS
+    except Exception:
+        logger.debug("Failed to load effective delegation config for summary ceiling", exc_info=True)
     try:
         raw_cfg = delegate_tool_config._load_config() or {}
     except Exception:
@@ -297,9 +315,19 @@ def _resolve_summary_ceiling(parent_agent) -> int:
         raw_cfg = {}
     if isinstance(raw_cfg, dict) and raw_cfg.get("max_summary_chars") is not None:
         try:
-            return int(raw_cfg["max_summary_chars"])
+            val = int(raw_cfg["max_summary_chars"])
         except (TypeError, ValueError):
             return DEFAULT_MAX_SUMMARY_CHARS
+        if val != DEFAULT_MAX_SUMMARY_CHARS:
+            return val
+    return None
+
+
+def _resolve_summary_ceiling(parent_agent) -> int:
+    """Resolve the per-summary ceiling: explicit config pin wins, else scale with parent window."""
+    pinned = _explicit_summary_ceiling()
+    if pinned is not None:
+        return pinned
     compressor = getattr(parent_agent, "context_compressor", None)
     context_length = getattr(compressor, "context_length", None)
     if not isinstance(context_length, bool) and isinstance(context_length, int) and context_length > 0:

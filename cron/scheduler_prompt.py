@@ -606,6 +606,36 @@ def _block_and_pause_job(
     return False, doc, alert, reason
 
 
+def _resolve_job_context_length(job: dict) -> Optional[int]:
+    """Best-effort pure-local context-length lookup for a cron job's prompt assembly.
+
+    Checks an explicit ``job["context_length"]`` first, then resolves the job's model
+    (``job["model"]`` -> ``cron.model`` -> ``model.default``) and ``model.context_length``
+    from config via ``resolve_model_context_length_fast``. Never blocks on network I/O
+    and returns ``None`` when unknown so legacy defaults stay intact.
+    """
+    raw_ctx = job.get("context_length") if isinstance(job, dict) else None
+    if not isinstance(raw_ctx, bool) and isinstance(raw_ctx, int) and raw_ctx > 0:
+        return raw_ctx
+    try:
+        from agent.context_budget import resolve_model_context_length_fast
+        from hermes_cli.config import load_config_readonly
+
+        cfg = load_config_readonly() or {}
+        model = job.get("model") if isinstance(job, dict) else None
+        if not model and isinstance(cfg, dict):
+            cron_cfg = cfg.get("cron")
+            if isinstance(cron_cfg, dict):
+                model = cron_cfg.get("model")
+        return resolve_model_context_length_fast(
+            model if isinstance(model, str) else None,
+            config=cfg if isinstance(cfg, dict) else None,
+        )
+    except Exception:
+        logger.debug("Cron job context_length resolution failed", exc_info=True)
+        return None
+
+
 # Late-bound origin namespace (see module docstring). Imported LAST so this module is fully
 # populated before ``scheduler`` re-exports from it.
 from cron import scheduler as _sched

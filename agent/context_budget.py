@@ -20,7 +20,9 @@ from __future__ import annotations
 
 import logging
 import math
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
+from contextvars import ContextVar, Token
 from dataclasses import dataclass
 from typing import Any, Optional
 
@@ -324,14 +326,182 @@ def resolve_dynamic_budget(
     return _clamp(min(window_budget, room_budget), floor_chars, ceiling_chars)
 
 
+@dataclass(frozen=True)
+class ActiveContextBudget:
+    """Active turn's context window and headroom bound into a ContextVar."""
+
+    context_length: int
+    used_tokens: Optional[int] = None
+    max_output_tokens: int = 0
+
+
+_ACTIVE_CONTEXT_BUDGET: ContextVar[Optional[ActiveContextBudget]] = ContextVar(
+    "hermes_active_context_budget",
+    default=None,
+)
+
+
+def get_active_context_budget() -> Optional[ActiveContextBudget]:
+    """Return the active turn's context budget if bound, else None."""
+    return _ACTIVE_CONTEXT_BUDGET.get()
+
+
+def set_active_context_budget(
+    context_length: Optional[int],
+    used_tokens: Optional[int] = None,
+    max_output_tokens: int = 0,
+) -> Token[Optional[ActiveContextBudget]]:
+    """Bind an active context budget for the current execution context."""
+    ctx = _positive_int(context_length)
+    if ctx is None:
+        return _ACTIVE_CONTEXT_BUDGET.set(None)
+    used: Optional[int] = None
+    if (
+        used_tokens is not None
+        and not isinstance(used_tokens, bool)
+        and isinstance(used_tokens, (int, float))
+        and math.isfinite(used_tokens)
+    ):
+        used = max(0, int(used_tokens))
+    out = (
+        max(0, int(max_output_tokens))
+        if not isinstance(max_output_tokens, bool)
+        and isinstance(max_output_tokens, (int, float))
+        and math.isfinite(max_output_tokens)
+        else 0
+    )
+    return _ACTIVE_CONTEXT_BUDGET.set(
+        ActiveContextBudget(context_length=ctx, used_tokens=used, max_output_tokens=out)
+    )
+
+
+def reset_active_context_budget(token: Token[Optional[ActiveContextBudget]]) -> None:
+    """Restore the previous active context budget."""
+    _ACTIVE_CONTEXT_BUDGET.reset(token)
+
+
+@contextmanager
+def active_context_budget(
+    context_length: Optional[int],
+    used_tokens: Optional[int] = None,
+    max_output_tokens: int = 0,
+) -> Iterator[Optional[ActiveContextBudget]]:
+    """Context manager binding an active context budget for the duration of a block."""
+    token = set_active_context_budget(
+        context_length, used_tokens=used_tokens, max_output_tokens=max_output_tokens
+    )
+    try:
+        yield _ACTIVE_CONTEXT_BUDGET.get()
+    finally:
+        _ACTIVE_CONTEXT_BUDGET.reset(token)
+
+
+def extract_agent_context_budget(agent: Any) -> Optional[ActiveContextBudget]:
+    """Extract an ``ActiveContextBudget`` from an ``AIAgent``-like object, or None if unknown."""
+    if agent is None:
+        return None
+    compressor = getattr(agent, "context_compressor", None)
+    ctx = _positive_int(getattr(compressor, "context_length", None))
+    if ctx is None:
+        return None
+    used: Optional[int] = None
+    raw_size = getattr(agent, "_last_prompt_size_tokens", None)
+    if not isinstance(raw_size, bool) and isinstance(raw_size, (int, float)) and math.isfinite(raw_size) and raw_size > 0:
+        used = int(raw_size)
+    else:
+        last_usage = getattr(agent, "_last_turn_usage", None)
+        if isinstance(last_usage, Mapping):
+            pt = last_usage.get("prompt_tokens")
+            if not isinstance(pt, bool) and isinstance(pt, (int, float)) and math.isfinite(pt) and pt > 0:
+                used = int(pt)
+    raw_max_out = getattr(compressor, "max_tokens", 0)
+    max_out = (
+        max(0, int(raw_max_out))
+        if not isinstance(raw_max_out, bool)
+        and isinstance(raw_max_out, (int, float))
+        and math.isfinite(raw_max_out)
+        else 0
+    )
+    return ActiveContextBudget(context_length=ctx, used_tokens=used, max_output_tokens=max_out)
+
+
+@contextmanager
+def bind_agent_context_budget(agent: Any) -> Iterator[Optional[ActiveContextBudget]]:
+    """Bind *agent*'s context budget into the active ContextVar for the duration of a turn."""
+    budget = extract_agent_context_budget(agent)
+    if budget is None:
+        yield _ACTIVE_CONTEXT_BUDGET.get()
+        return
+    token = _ACTIVE_CONTEXT_BUDGET.set(budget)
+    try:
+        yield budget
+    finally:
+        _ACTIVE_CONTEXT_BUDGET.reset(token)
+
+
+def resolve_model_context_length_fast(
+    model: Optional[str] = None,
+    *,
+    config: Optional[Mapping[str, Any]] = None,
+) -> Optional[int]:
+    """Pure-local, zero-network context-length lookup for a model and/or config mapping.
+
+    Returns ``None`` when neither config nor hardcoded model metadata knows the
+    window (letting callers fall back to backward-compatible defaults).
+    """
+    eff_model = model.strip() if isinstance(model, str) else ""
+    if isinstance(config, Mapping):
+        model_cfg = config.get("model")
+        if isinstance(model_cfg, Mapping):
+            explicit = _positive_int(model_cfg.get("context_length"))
+            if explicit is not None:
+                return explicit
+            if not eff_model:
+                for key in ("default", "model", "name"):
+                    cand = model_cfg.get(key)
+                    if isinstance(cand, str) and cand.strip():
+                        eff_model = cand.strip()
+                        break
+        elif isinstance(model_cfg, str) and not eff_model:
+            eff_model = model_cfg.strip()
+    if not eff_model:
+        return None
+    try:
+        from agent.model_metadata import (
+            DEFAULT_CONTEXT_LENGTHS,
+            _config_override_context_length,
+            _longest_key_match,
+            _strip_provider_prefix,
+        )
+
+        override = _positive_int(_config_override_context_length(eff_model, "", "", None))
+        if override is not None:
+            return override
+        cleaned = _strip_provider_prefix(eff_model).lower()
+        hit = _longest_key_match(DEFAULT_CONTEXT_LENGTHS, cleaned)
+        if hit is not None:
+            return _positive_int(hit[1])
+    except Exception:
+        logger.debug("Fast model context length lookup failed for %r", eff_model, exc_info=True)
+    return None
+
+
 __all__ = [
     "CHARS_PER_TOKEN",
     "DEFAULT_RESERVE_FRACTION",
     "SURFACE_SPECS",
+    "ActiveContextBudget",
     "PrefixBudgets",
     "SurfaceSpec",
+    "active_context_budget",
+    "bind_agent_context_budget",
+    "extract_agent_context_budget",
+    "get_active_context_budget",
     "load_context_budget_overrides",
+    "reset_active_context_budget",
     "resolve_dynamic_budget",
+    "resolve_model_context_length_fast",
     "resolve_prefix_budgets",
     "room_left_tokens",
+    "set_active_context_budget",
 ]

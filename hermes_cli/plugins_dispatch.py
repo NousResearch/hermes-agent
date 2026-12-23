@@ -804,13 +804,29 @@ class PluginDispatchMixin:
         return tuple(self._hooks.get(hook_name, ()))
 
     def render_system_prompt_sections(
-        self, session_info: Mapping[str, Any]
+        self,
+        session_info: Mapping[str, Any],
+        *,
+        context_length: Optional[int] = None,
     ) -> list[RenderedPluginSystemPromptSection]:
-        """Render all registered sections deterministically and fail open."""
+        """Render all registered sections deterministically and fail open.
+
+        When ``context_length`` is supplied, scales per-section and aggregate caps
+        via Regime A (``agent.context_budget.resolve_prefix_budgets``); when omitted,
+        preserves the legacy 4,000 / 8,000 char caps.
+        """
         from agent.safe_worker_policy import safe_worker_enabled
 
         if safe_worker_enabled():
             return []
+        if context_length is not None:
+            from agent.context_budget import resolve_prefix_budgets
+            prefix_budgets = resolve_prefix_budgets(context_length)
+            max_section_chars: Optional[int] = prefix_budgets.plugin_section_chars
+            max_total_chars = prefix_budgets.plugin_sections_total_chars
+        else:
+            max_section_chars = None
+            max_total_chars = MAX_SYSTEM_PROMPT_SECTIONS_TOTAL_CHARS
         frozen_info = types.MappingProxyType(dict(session_info))
         rendered: list[RenderedPluginSystemPromptSection] = []
         total_chars = len(PLUGIN_SECTIONS_START) + len(PLUGIN_SECTIONS_END) + 2
@@ -820,17 +836,19 @@ class PluginDispatchMixin:
                     "Plugin system prompt section %s exceeded the section-count "
                     "budget (%d) and was skipped", section.id, MAX_SYSTEM_PROMPT_SECTIONS)
                 continue
-            text = self._render_prompt_section_text(section, frozen_info)
+            text = self._render_prompt_section_text(
+                section, frozen_info, max_section_chars=max_section_chars,
+            )
             if text is None:
                 continue
             rendered_chars = len(format_system_prompt_section(section.id, text))
             if rendered:
                 rendered_chars += 2  # canonical ``\n\n`` separator
-            if total_chars + rendered_chars > MAX_SYSTEM_PROMPT_SECTIONS_TOTAL_CHARS:
+            if total_chars + rendered_chars > max_total_chars:
                 logger.warning(
                     "Plugin system prompt section %s (%s) exceeded the aggregate "
                     "session budget (%d chars) and was skipped", section.id, section.plugin,
-                    MAX_SYSTEM_PROMPT_SECTIONS_TOTAL_CHARS)
+                    max_total_chars)
                 continue
             rendered.append(
                 RenderedPluginSystemPromptSection(
@@ -843,7 +861,10 @@ class PluginDispatchMixin:
 
     @staticmethod
     def _render_prompt_section_text(
-        section: PluginSystemPromptSection, frozen_info: Mapping[str, Any]
+        section: PluginSystemPromptSection,
+        frozen_info: Mapping[str, Any],
+        *,
+        max_section_chars: Optional[int] = None,
     ) -> Optional[str]:
         """Evaluate one section; return its stripped text or None (with a warning) when skipped."""
         def _skip(detail: str, *args: Any) -> None:
@@ -864,8 +885,14 @@ class PluginDispatchMixin:
         if PLUGIN_SECTIONS_START in text or PLUGIN_SECTIONS_END in text:
             _skip("contained a reserved persistence marker and was skipped")
             return None
-        if len(text) > section.max_chars:
-            _skip("exceeded max_chars (%d > %d) and was skipped", len(text), section.max_chars)
+        if max_section_chars is None:
+            effective_max = section.max_chars
+        elif section.max_chars == DEFAULT_SYSTEM_PROMPT_SECTION_MAX_CHARS:
+            effective_max = max_section_chars
+        else:
+            effective_max = min(section.max_chars, max_section_chars)
+        if len(text) > effective_max:
+            _skip("exceeded max_chars (%d > %d) and was skipped", len(text), effective_max)
             return None
         return text
 

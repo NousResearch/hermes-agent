@@ -40,7 +40,9 @@ def build_kanban_policy(connection, params, config):
                                  (task.id, task.current_run_id)).fetchone()
             if bound and json.loads(bound[0])['request_id'] != 'kanban:' + json.dumps([board, task.id, task.current_run_id], separators=(',', ':')):
                 raise AuthorityRefusal('stale_kanban_claim')
-            context = kb.build_worker_context(conn, task.id)
+            from agent.context_budget import resolve_model_context_length_fast
+            ctx_len = resolve_model_context_length_fast(task.model_override, config=config)
+            context = kb.build_worker_context(conn, task.id, context_length=ctx_len)
             skills = list(task.skills or ())
             if kb._retry_status_for_run(conn, task.id, task.current_run_id) == 'review':
                 # Same rule as the dispatcher's review lane: the reviewer always loads sdlc-review.

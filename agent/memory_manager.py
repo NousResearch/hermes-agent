@@ -216,6 +216,8 @@ class MemoryManager:
         self._providers: list[MemoryProvider] = []
         self._tool_to_provider: dict[str, MemoryProvider] = {}
         self._external_prefetch_spill_config: Optional[dict[str, Any]] = None
+        self._external_prefetch_spill_explicit_max: bool = False
+        self._external_prefetch_spill_opted_in: bool = False
         self._has_external: bool = False
         timeout = external_prefetch_timeout
         timeout = _EXTERNAL_PREFETCH_TIMEOUT_S if timeout is None else float(timeout)
@@ -307,9 +309,20 @@ class MemoryManager:
 
             # Recall is provider-ranked: keep it whole unless this profile opts in.
             # Snapshot both gates at registration, never re-read them mid-conversation.
-            memory = load_config().get("memory", {})
+            cfg = load_config() or {}
+            memory = cfg.get("memory", {})
+            hooks_cfg = cfg.get("hooks") if isinstance(cfg, dict) else None
+            output_spill_cfg = hooks_cfg.get("output_spill") if isinstance(hooks_cfg, dict) else None
+            raw_max = output_spill_cfg.get("max_chars") if isinstance(output_spill_cfg, dict) else None
+            self._external_prefetch_spill_explicit_max = (
+                raw_max is not None and not isinstance(raw_max, bool)
+                and isinstance(raw_max, (int, float)) and raw_max > 0
+            )
+            self._external_prefetch_spill_opted_in = (
+                isinstance(memory, dict) and memory.get("prefetch_spill_enabled", False) is True
+            )
             spill_config = get_spill_config()
-            if not (isinstance(memory, dict) and memory.get("prefetch_spill_enabled", False) is True):
+            if not self._external_prefetch_spill_opted_in:
                 # Off by default, but keep a ceiling so a runaway provider can't overflow the context.
                 spill_config["max_chars"] = max(spill_config["max_chars"] * 10, 100_000)
             self._external_prefetch_spill_config = spill_config
@@ -421,9 +434,23 @@ class MemoryManager:
         if result and result.strip():
             # Opt-in spill limits recall replayed with the user turn's api_content;
             # the registration snapshot leaves provider-ranked results intact by default.
+            spill_cfg = self._external_prefetch_spill_config
+            if spill_cfg is not None and not self._external_prefetch_spill_explicit_max:
+                from agent.context_budget import get_active_context_budget, resolve_dynamic_budget
+                active = get_active_context_budget()
+                if active is not None:
+                    scaled = resolve_dynamic_budget(
+                        "hook_context",
+                        context_length=active.context_length,
+                        used_tokens=active.used_tokens,
+                        max_output_tokens=active.max_output_tokens,
+                    )
+                    if not self._external_prefetch_spill_opted_in:
+                        scaled = max(scaled * 10, 100_000)
+                    spill_cfg = {**spill_cfg, "max_chars": scaled}
             result = spill_if_oversized(
                 result, session_id=session_id, source=f"{provider.name} memory prefetch",
-                config=self._external_prefetch_spill_config,
+                config=spill_cfg,
             )
         return result
 

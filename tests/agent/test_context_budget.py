@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import concurrent.futures
 import inspect
+import json
 import os
 import re
 from pathlib import Path
@@ -405,3 +406,207 @@ class TestReviewRegressions:
         with patch("hermes_cli.config.load_config_readonly", return_value={"file_read_max_chars": bad}):
             assert file_tool._get_max_read_chars() == file_tool._DEFAULT_MAX_READ_CHARS
             assert file_tool._get_max_read_chars(32_000) < 30_000
+
+
+class TestProductionWiring:
+    def test_subagent_summary_default_config_scales_unmocked_and_explicit_pin_wins(self, tmp_path, monkeypatch):
+        """Real unmerged default config must not pin 1M parents to 24K, while explicit user pins win."""
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+        parent_1m = SimpleNamespace(
+            context_compressor=SimpleNamespace(context_length=1_000_000, max_tokens=8_000),
+            _last_turn_usage={"prompt_tokens": 20_000},
+        )
+        # Confirm merged default config actually carries 24000 (the bug trigger).
+        assert subagent_results.delegate_tool_config._load_config().get("max_summary_chars") == 24_000
+
+        # Without user pin in config.yaml, 1M parent allows >24K summary (no _load_config mock!).
+        batch = [{"task_index": 0, "summary": "S" * 60_000, "status": "completed"}]
+        subagent_results._apply_summary_budget(batch, parent_1m)
+        assert "summary_truncated" not in batch[0]
+        assert len(batch[0]["summary"]) == 60_000
+
+        # Explicit user pin in config.yaml (even to 24000) IS honored.
+        (tmp_path / "config.yaml").write_text("delegation:\n  max_summary_chars: 24000\n", encoding="utf-8")
+        batch_pinned = [{"task_index": 0, "summary": "S" * 60_000, "status": "completed"}]
+        subagent_results._apply_summary_budget(batch_pinned, parent_1m)
+        assert batch_pinned[0]["summary_truncated"] is True
+
+    def test_read_file_tool_end_to_end_scales_with_active_context_budget(self, tmp_path, monkeypatch):
+        """read_file_tool automatically scales with active ContextVar with no new tool param."""
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+        big_file = tmp_path / "big.txt"
+        # ~140K chars across 1,400 lines (well within default 2,000-line limit).
+        big_file.write_text("\n".join(f"line-{i:04d}-" + ("x" * 90) for i in range(1_400)), encoding="utf-8")
+
+        with cb.active_context_budget(32_000):
+            res_32k = json.loads(file_tool.read_file_tool(str(big_file), task_id="ctx-32k"))
+        assert res_32k["truncated"] is True
+        assert len(res_32k["content"]) <= 23_040
+
+        with cb.active_context_budget(1_000_000):
+            res_1m = json.loads(file_tool.read_file_tool(str(big_file), task_id="ctx-1m"))
+        assert res_1m["truncated"] is False
+        assert len(res_1m["content"]) > 100_000
+
+        # Outside any active context, legacy 100K default still applies.
+        res_default = json.loads(file_tool.read_file_tool(str(big_file), task_id="ctx-def"))
+        assert res_default["truncated"] is True
+        assert len(res_default["content"]) <= file_tool._DEFAULT_MAX_READ_CHARS
+
+    def test_hook_output_spill_and_memory_manager_under_active_context(self, tmp_path, monkeypatch):
+        """get_spill_config, spill_if_oversized, and MemoryManager prefetch scale under active context."""
+        from agent.memory_manager import MemoryManager
+        from agent.memory_provider import MemoryProvider
+
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+        (tmp_path / "config.yaml").write_text("memory:\n  prefetch_spill_enabled: true\n", encoding="utf-8")
+
+        payload = "M" * 20_000
+        with cb.active_context_budget(32_000):
+            assert hos.get_spill_config()["max_chars"] < hos.DEFAULT_MAX_CHARS
+            assert "output truncated" in hos.spill_if_oversized(payload, session_id="s-32k")
+
+        with cb.active_context_budget(1_000_000):
+            assert hos.get_spill_config()["max_chars"] > 20_000
+            assert hos.spill_if_oversized(payload, session_id="s-1m") == payload
+
+        with cb.active_context_budget(200_000, used_tokens=156_000):
+            tight = hos.get_spill_config()["max_chars"]
+        with cb.active_context_budget(200_000):
+            fresh = hos.get_spill_config()["max_chars"]
+        assert tight < fresh
+
+        class _FakeExternalProvider(MemoryProvider):
+            @property
+            def name(self) -> str:
+                return "fake-ext"
+
+            def is_available(self) -> bool:
+                return True
+
+            def initialize(self, session_id: str, **kwargs) -> None:
+                pass
+
+            def get_tool_schemas(self) -> list[dict]:
+                return []
+
+            def prefetch(self, query: str, *, session_id: str = "") -> str:
+                return payload
+
+        mgr = MemoryManager()
+        mgr.add_provider(_FakeExternalProvider())
+        with cb.active_context_budget(32_000):
+            out_32k = mgr.prefetch_all("recall", session_id="s-mm-32k")
+        with cb.active_context_budget(1_000_000):
+            out_1m = mgr.prefetch_all("recall", session_id="s-mm-1m")
+        assert "output truncated" in out_32k
+        assert out_1m == payload
+
+    def test_kanban_build_worker_context_scales_under_active_context_and_fast_lookup(self, tmp_path, monkeypatch):
+        """build_worker_context picks up active ContextVar (kanban_tools path) and fast model lookup works."""
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+        kb.init_db()
+        conn = kb_connect.connect()
+        try:
+            task_id = kb.create_task(
+                conn,
+                title="Active context kanban test",
+                body="K" * 20_000,
+                assignee="khan",
+                workspace_kind="dir",
+                workspace_path=str(tmp_path),
+            )
+            ctx_unbound = kb.build_worker_context(conn, task_id)
+            with cb.active_context_budget(32_000):
+                ctx_32k = kb.build_worker_context(conn, task_id)
+            with cb.active_context_budget(1_000_000):
+                ctx_1m = kb.build_worker_context(conn, task_id)
+
+            assert "[truncated," in ctx_unbound
+            assert "[truncated," in ctx_32k
+            assert len(ctx_32k) < len(ctx_unbound) < len(ctx_1m)
+            assert "K" * 20_000 in ctx_1m
+        finally:
+            conn.close()
+
+        assert cb.resolve_model_context_length_fast(config={"model": {"context_length": 32_000}}) == 32_000
+        assert cb.resolve_model_context_length_fast("gpt-4o") == 128_000
+
+    def test_cron_prepare_job_prompt_wires_resolved_context_length(self, tmp_path, monkeypatch):
+        """cron.scheduler._prepare_job_prompt resolves model context length and passes it to _build_job_prompt."""
+        from cron import scheduler as cron_scheduler
+
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+        big_script_out = "HEAD\n" + ("R" * 50_000) + "\nTAIL"
+
+        # 32K job via config model.context_length clips the 50K script output.
+        (tmp_path / "config.yaml").write_text("model:\n  context_length: 32000\n", encoding="utf-8")
+        job = {"id": "c32k", "name": "job-32k", "prompt": "Check.", "script": "run.py"}
+        early_32k, prompt_32k = cron_scheduler._prepare_job_prompt(
+            job, "c32k", "job-32k", None, None,
+            prepared={
+                "monitor_ok": False,
+                "monitor_context": None,
+                "prerun_script": (True, big_script_out),
+                "to_commit": None,
+            },
+        )
+        assert early_32k is None and prompt_32k is not None
+        assert "cron script output truncated" in prompt_32k
+
+        # 1M job via explicit model.context_length keeps the 50K script output intact.
+        (tmp_path / "config.yaml").write_text("model:\n  context_length: 1000000\n", encoding="utf-8")
+        early_1m, prompt_1m = cron_scheduler._prepare_job_prompt(
+            job, "c1m", "job-1m", None, None,
+            prepared={
+                "monitor_ok": False,
+                "monitor_context": None,
+                "prerun_script": (True, big_script_out),
+                "to_commit": None,
+            },
+        )
+        assert early_1m is None and prompt_1m is not None
+        assert "cron script output truncated" not in prompt_1m
+        assert big_script_out in prompt_1m
+
+    def test_regime_a_plugin_prompt_sections_and_system_prompt_wiring(self, tmp_path, monkeypatch):
+        """render_system_prompt_sections scales via Regime A when context_length is given, else keeps 4K/8K."""
+        from agent.system_prompt import _frozen_plugin_prompt_sections, _restore_plugin_prompt_sections
+        from hermes_cli.plugins import (
+            PluginContext,
+            PluginManager,
+            PluginManifest,
+            format_system_prompt_sections,
+        )
+
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+        manager = PluginManager()
+        ctx = PluginContext(PluginManifest(name="big-plugin", key="big-plugin", source="user"), manager)
+        big_text = "P" * 10_000
+        ctx.register_system_prompt_section("big.section", big_text)
+
+        # Legacy call (context_length=None) keeps exact 4,000-char cap -> skipped.
+        assert manager.render_system_prompt_sections({"session_id": "s0"}) == []
+
+        # With 1M context_length, Regime A allows up to 32,000 chars -> rendered.
+        rendered_1m = manager.render_system_prompt_sections({"session_id": "s1"}, context_length=1_000_000)
+        assert len(rendered_1m) == 1
+        assert rendered_1m[0].content == big_text
+
+        # agent/system_prompt.py passes context_length and restores scaled sections from persisted prompt.
+        agent_1m = SimpleNamespace(
+            session_id="s1",
+            model="claude-opus-4-6",
+            provider="anthropic",
+            platform="cli",
+            context_compressor=SimpleNamespace(context_length=1_000_000),
+        )
+        with patch("hermes_cli.plugins.render_system_prompt_sections", side_effect=manager.render_system_prompt_sections):
+            frozen = _frozen_plugin_prompt_sections(agent_1m)
+        assert len(frozen) == 1
+        assert frozen[0].content == big_text
+
+        persisted = format_system_prompt_sections(list(frozen)) + "\n\nConversation started: 2026-01-01"
+        restored = _restore_plugin_prompt_sections(persisted, context_length=1_000_000)
+        assert len(restored) == 1
+        assert restored[0].content == big_text

@@ -16,7 +16,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Dict, Optional
 
-from agent.context_budget import resolve_dynamic_budget
+from agent.context_budget import get_active_context_budget, resolve_dynamic_budget
 from terminal_backends.credential_files import to_agent_visible_cache_path
 from tools.results import _coerce_int, _coerce_positive_int
 
@@ -51,15 +51,24 @@ def get_spill_config(
     explicit_max = _coerce_positive_int(raw_max_chars, 0) if raw_max_chars is not None else 0
     if explicit_max > 0:
         max_chars = explicit_max
-    elif context_length is not None:
-        max_chars = resolve_dynamic_budget(
-            "hook_context",
-            context_length=context_length,
-            used_tokens=used_tokens,
-            max_output_tokens=max_output_tokens,
-        )
     else:
-        max_chars = DEFAULT_MAX_CHARS
+        if context_length is None:
+            active = get_active_context_budget()
+            if active is not None:
+                context_length = active.context_length
+                if used_tokens is None:
+                    used_tokens = active.used_tokens
+                if max_output_tokens == 0:
+                    max_output_tokens = active.max_output_tokens
+        if context_length is not None:
+            max_chars = resolve_dynamic_budget(
+                "hook_context",
+                context_length=context_length,
+                used_tokens=used_tokens,
+                max_output_tokens=max_output_tokens,
+            )
+        else:
+            max_chars = DEFAULT_MAX_CHARS
     return {
         "enabled": bool(enabled_raw) if enabled_raw is not None else DEFAULT_ENABLED,
         "max_chars": max_chars,

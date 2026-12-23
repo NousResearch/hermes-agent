@@ -1272,8 +1272,14 @@ def _cmd_runs(args: argparse.Namespace) -> int:
 
 
 def _cmd_context(args: argparse.Namespace) -> int:
+    from agent.context_budget import resolve_model_context_length_fast
+    from hermes_cli.config import load_config_readonly
     with kbc.connect_closing() as conn:
-        text = kb.build_worker_context(conn, args.task_id)
+        task = kb.get_task(conn, args.task_id)
+        ctx_len = resolve_model_context_length_fast(
+            task.model_override if task else None, config=load_config_readonly(),
+        )
+        text = kb.build_worker_context(conn, args.task_id, context_length=ctx_len)
     print(text)
     return 0
 

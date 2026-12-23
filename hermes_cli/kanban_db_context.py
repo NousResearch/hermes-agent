@@ -67,6 +67,11 @@ def _ctx_stamp(ts: int, now: int) -> str:
 def _resolve_ctx_limits(context_length: Optional[int]) -> tuple[int, int, int]:
     """Resolve ``(body_limit, field_limit, comment_limit)`` for worker context rendering."""
     if context_length is None:
+        from agent.context_budget import get_active_context_budget
+        active = get_active_context_budget()
+        if active is not None:
+            context_length = active.context_length
+    if context_length is None:
         return (_CTX_MAX_BODY_BYTES, _CTX_MAX_FIELD_BYTES, _CTX_MAX_COMMENT_BYTES)
     from agent.context_budget import resolve_dynamic_budget
     return (

@@ -1110,10 +1110,16 @@ def _collect_pre_llm_call_context(
         try:
             # Spill oversized per-hook context to disk so a runaway plugin can't inflate every subsequent
             # turn's prompt. Ported from openai/codex PR #21069 ("Spill large hook outputs from context").
+            from agent.context_budget import extract_agent_context_budget
             from agent.hook_output_spill import (
                 get_spill_config as _spill_cfg, spill_if_oversized as _spill_if_oversized
             )
-            _spill_config_cached = _spill_cfg()
+            _budget = extract_agent_context_budget(agent)
+            _spill_config_cached = _spill_cfg(
+                context_length=_budget.context_length if _budget else None,
+                used_tokens=_budget.used_tokens if _budget else None,
+                max_output_tokens=_budget.max_output_tokens if _budget else 0,
+            )
         except Exception:
             _spill_if_oversized = None  # type: ignore[assignment]
             _spill_config_cached = None

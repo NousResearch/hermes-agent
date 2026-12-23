@@ -34,7 +34,7 @@ from utils import is_truthy_value
 
 logger = logging.getLogger(__name__)
 _PLUGIN_SECTION_FRAME_RE = re.compile(
-    r"^## Plugin Context: (?P<id>[a-z0-9][a-z0-9._-]{0,127})\n<!-- hermes-plugin-section-chars:(?P<chars>[0-9]{1,4}) -->\n\n",
+    r"^## Plugin Context: (?P<id>[a-z0-9][a-z0-9._-]{0,127})\n<!-- hermes-plugin-section-chars:(?P<chars>[0-9]{1,6}) -->\n\n",
     re.MULTILINE,
 )
 _GATE_WORDS = {**dict.fromkeys(("true", "always", "yes", "on"), True), **dict.fromkeys(("false", "never", "no", "off"), False)}
@@ -117,6 +117,13 @@ def _active_profile_name(agent: Any, ambient) -> str:
         return "default"
 
 
+def _agent_context_length(agent: Any) -> Optional[int]:
+    ctx_len = getattr(getattr(agent, "context_compressor", None), "context_length", None)
+    if isinstance(ctx_len, bool) or not isinstance(ctx_len, int) or ctx_len <= 0:
+        return None
+    return ctx_len
+
+
 def _frozen_plugin_prompt_sections(agent: Any) -> tuple:
     """Render plugin sections once per session and freeze them on the agent.
     A restored ``_cached_system_prompt`` is parsed instead of re-running plugin
@@ -124,13 +131,16 @@ def _frozen_plugin_prompt_sections(agent: Any) -> tuple:
     (stashed by ``invalidate_system_prompt``) instead of silently vanishing."""
     if hasattr(agent, "_plugin_system_prompt_sections_snapshot"):
         return agent._plugin_system_prompt_sections_snapshot
+    ctx_len = _agent_context_length(agent)
     stored_prompt = getattr(agent, "_cached_system_prompt", None)
     if isinstance(stored_prompt, str) and stored_prompt:
-        rendered = _restore_plugin_prompt_sections(stored_prompt)
+        rendered = _restore_plugin_prompt_sections(stored_prompt, context_length=ctx_len)
     else:
         try:
             from hermes_cli.plugins import render_system_prompt_sections
-            rendered = tuple(render_system_prompt_sections(_plugin_session_info(agent)))
+            rendered = tuple(
+                render_system_prompt_sections(_plugin_session_info(agent), context_length=ctx_len)
+            )
         except Exception as exc:
             rendered = getattr(agent, "_plugin_system_prompt_sections_previous", None)
             if rendered:
@@ -142,7 +152,7 @@ def _frozen_plugin_prompt_sections(agent: Any) -> tuple:
     return rendered
 
 
-def _restore_plugin_prompt_sections(prompt: str) -> tuple:
+def _restore_plugin_prompt_sections(prompt: str, *, context_length: Optional[int] = None) -> tuple:
     """Recover frozen section bytes from the persisted full prompt.  Only the
     exact canonical container emitted by core is accepted — user/project text
     may resemble a frame."""
@@ -150,6 +160,12 @@ def _restore_plugin_prompt_sections(prompt: str) -> tuple:
         MAX_SYSTEM_PROMPT_SECTION_CHARS, PLUGIN_SECTIONS_END, PLUGIN_SECTIONS_START,
         RenderedPluginSystemPromptSection, format_system_prompt_sections,
     )
+    max_section_chars = MAX_SYSTEM_PROMPT_SECTION_CHARS
+    if context_length is not None:
+        from agent.context_budget import resolve_prefix_budgets
+        max_section_chars = max(
+            max_section_chars, resolve_prefix_budgets(context_length).plugin_section_chars
+        )
     start = prompt.rfind(PLUGIN_SECTIONS_START)
     end = prompt.find(PLUGIN_SECTIONS_END, start + len(PLUGIN_SECTIONS_START)) if start >= 0 else -1
     if end < 0:
@@ -162,7 +178,7 @@ def _restore_plugin_prompt_sections(prompt: str) -> tuple:
     for match in _PLUGIN_SECTION_FRAME_RE.finditer(framed):
         content_len = int(match.group("chars"))
         content = framed[match.end() : match.end() + content_len]
-        if content_len > MAX_SYSTEM_PROMPT_SECTION_CHARS or len(content) != content_len:
+        if content_len > max_section_chars or len(content) != content_len:
             continue
         restored.append(RenderedPluginSystemPromptSection(id=match.group("id"), content=content,
                                                           position="after_memory", plugin="persisted-prompt"))
@@ -171,7 +187,9 @@ def _restore_plugin_prompt_sections(prompt: str) -> tuple:
 
 def restore_plugin_prompt_sections(agent: Any, prompt: str) -> None:
     """Seed a resumed agent's frozen snapshot from persisted prompt bytes."""
-    agent._plugin_system_prompt_sections_snapshot = _restore_plugin_prompt_sections(prompt)
+    agent._plugin_system_prompt_sections_snapshot = _restore_plugin_prompt_sections(
+        prompt, context_length=_agent_context_length(agent),
+    )
 
 
 def _plugin_section_blocks(sections: tuple, position: str) -> list[str]:

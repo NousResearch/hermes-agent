@@ -578,13 +578,18 @@ def _create_skill(name: str, content: str, category: str | None = None) -> dict[
     return result
 
 
-def _edit_skill(name: str, content: str) -> dict[str, Any]:
+def _edit_skill(name: str, content: str, *, skill_dir: Optional[Path] = None) -> dict[str, Any]:
     """Replace the SKILL.md of any existing skill (full rewrite)."""
     if err := _validate_frontmatter(content) or _validate_content_size(content):
         return _err(err)
-    skill_dir, guard = _locate_for_write(name, "edit")
-    # SKILL.md always exists here (_find_skill requires it), so a blocked scan restores it.
-    if guard := guard or _guarded_write(name, skill_dir, skill_dir / "SKILL.md", "edit", "SKILL.md", content):
+    if skill_dir is None:
+        skill_dir, guard = _locate_for_write(name, "edit")
+        if guard:
+            return guard
+        if skill_dir is None:
+            return _err(_skill_not_found_error(name))
+    # SKILL.md always exists here (_find_skill or a verified catalog entry), so a blocked scan restores it.
+    if guard := _guarded_write(name, skill_dir, skill_dir / "SKILL.md", "edit", "SKILL.md", content):
         return guard
     result = {
         "success": True, "message": f"Skill '{name}' updated (full rewrite).",

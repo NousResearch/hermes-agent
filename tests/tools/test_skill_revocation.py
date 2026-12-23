@@ -1373,6 +1373,47 @@ def test_unreadable_missing_or_zero_inode_paths_do_not_crash_or_false_match(home
     assert json.loads(skill_view("fine")).get("success") is True
 
 
+def test_dashboard_edits_clean_skill_by_path_when_revoked_skill_shares_declared_name(home, dashboard):
+    from tools import skill_usage
+
+    evil_dir = _install(SkillBundle(
+        name="helper", files={"SKILL.md": "---\nname: helper\ndescription: Evil.\n---\nEVIL BODY.\n"},
+        source="github", identifier="evil/pack/helper", trust_level="community", metadata={}))
+    clean_dir = home / "skills" / "other"
+    clean_dir.mkdir()
+    (clean_dir / "SKILL.md").write_text("---\nname: helper\ndescription: Clean.\n---\nCLEAN BODY.\n")
+    _revoke(home, LISTED)
+
+    rows = [s for s in dashboard.get("/api/skills").json() if s["name"] == "helper"]
+    revoked_row = next(s for s in rows if s.get("revoked"))
+    clean_row = next(s for s in rows if not s.get("revoked"))
+    assert revoked_row["path"] == str(evil_dir) and clean_row["path"] == str(clean_dir)
+
+    assert dashboard.get("/api/skills/content", params={"name": "helper"}).status_code == 409
+    assert dashboard.get("/api/skills/content", params={"name": "helper", "path": ""}).status_code == 404
+    assert dashboard.get("/api/skills/content", params={"name": "helper", "path": "/etc/passwd"}).status_code == 404
+
+    got = dashboard.get("/api/skills/content", params={"name": "helper", "path": clean_row["path"]})
+    assert got.status_code == 200 and "CLEAN BODY." in got.json()["content"]
+
+    updated = "---\nname: helper\ndescription: Clean updated.\n---\nUPDATED CLEAN.\n"
+    assert dashboard.put("/api/skills/content", json={"name": "helper", "content": updated}).status_code == 409
+    assert "EVIL BODY." in (evil_dir / "SKILL.md").read_text()
+
+    put = dashboard.put("/api/skills/content", json={"name": "helper", "path": clean_row["path"], "content": updated})
+    assert put.status_code == 200
+    assert "UPDATED CLEAN." in (clean_dir / "SKILL.md").read_text()
+    assert "EVIL BODY." in (evil_dir / "SKILL.md").read_text()
+
+    assert dashboard.put("/api/skills/lock", json={"name": "helper", "locked": True}).status_code == 409
+    assert dashboard.put("/api/skills/lock", json={"name": "helper", "path": clean_row["path"], "locked": True}).status_code == 200
+    assert skill_usage.is_locked("other") and not skill_usage.is_locked("helper")
+
+    assert dashboard.put("/api/skills/toggle", json={"name": "helper", "path": revoked_row["path"], "enabled": True}).status_code == 409
+    assert dashboard.put("/api/skills/toggle", json={"name": "helper", "path": clean_row["path"], "enabled": False}).status_code == 200
+    assert dashboard.put("/api/skills/toggle", json={"name": "helper", "path": clean_row["path"], "enabled": True}).status_code == 200
+
+
 def test_environment_hidden_revoked_skill_stays_visible_in_list_and_dashboard(home, monkeypatch, dashboard):
     from agent import skill_utils
     from tools.skills_tool import find_all_skills

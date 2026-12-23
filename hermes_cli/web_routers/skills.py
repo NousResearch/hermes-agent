@@ -386,16 +386,17 @@ async def scan_skill_hub(identifier: str = "", profile: Optional[str] = None):
 
 @router.get("/api/skills")
 async def get_skills(profile: Optional[str] = None):
-    from tools.skills_tool import find_all_skills
     from hermes_cli.skills_config import get_disabled_skills
     from tools.skill_usage import (
-        _external_skill_names, _read_bundled_names, _read_hub_installed_names, activity_count, load_usage)
+        _external_skill_names, _read_bundled_names, _read_hub_installed_names, activity_count, load_usage,
+        locked_skill_names)
+    from tools.skills_tool import _skill_catalog
 
     def _run():
         with _profile_scope(profile):
             config = load_config()
             disabled = get_disabled_skills(config)
-            skills = find_all_skills(skip_disabled=True)
+            catalog = [entry for entry in _skill_catalog(skip_disabled=True) if entry.get("load_name")]
             usage = load_usage()
             # Set-based provenance (same classification as skill_usage.provenance,
             # without a per-skill manifest read): hub > bundled > external > agent.
@@ -407,17 +408,29 @@ async def get_skills(profile: Optional[str] = None):
             bundled_names = _read_bundled_names()
             hub_names = _read_hub_installed_names()
             external_names = _external_skill_names() - bundled_names - hub_names
-            locked_dirs, dir_by_name = _locked_index()
-        for s in skills:
-            s["locked"] = dir_by_name.get(s["name"], s["name"]) in locked_dirs
-            s["enabled"] = s["name"] not in disabled and "revoked" not in s
-            s["description"] = s.get("revoked", s["description"])
-            s["usage"] = activity_count(usage.get(s["name"], {}))
-            s["provenance"] = (
-                "hub" if s["name"] in hub_names
-                else "bundled" if s["name"] in bundled_names
-                else "external" if s["name"] in external_names
-                else "agent")
+            locked_dirs = set(locked_skill_names())
+        skills = []
+        for entry in catalog:
+            name = entry["load_name"]
+            skill_dir = entry["path"].parent
+            revoked = entry.get("revoked") or ""
+            row = {
+                "name": name,
+                "description": revoked or entry["description"],
+                "category": entry["category"],
+                "path": str(skill_dir),
+                "locked": skill_dir.name in locked_dirs,
+                "enabled": name not in disabled and not revoked,
+                "usage": activity_count(usage.get(name, {})),
+                "provenance": (
+                    "hub" if name in hub_names
+                    else "bundled" if name in bundled_names
+                    else "external" if name in external_names
+                    else "agent"),
+            }
+            if revoked:
+                row["revoked"] = revoked
+            skills.append(row)
         from hermes_cli.skill_catalog.http import _lookup
         from hermes_cli.skill_catalog.installed import extend_installed_rows
         # Provider work never holds the process-wide skills/profile lock. A managed row first runs
@@ -428,18 +441,44 @@ async def get_skills(profile: Optional[str] = None):
     return await run_in_threadpool(_run)
 
 
-def _locked_index() -> tuple[set, dict]:
-    """(locked directory names, load name -> directory name) for the ``locked`` row flag.
-    Locks are keyed by the skill's DIRECTORY (what the write guards resolve to) while rows
-    carry the load name. A corrupt sidecar reads as unlocked here (``locked_skill_names`` is
-    best-effort); the write guards decide enforcement."""
-    from tools.skill_usage import locked_skill_names
-    locked = set(locked_skill_names())
-    if not locked:
-        return set(), {}
+def _catalog_entries() -> list[dict]:
     from tools.skills_tool import _skill_catalog
-    return locked, {e["load_name"]: e["path"].parent.name
-                    for e in _skill_catalog(skip_disabled=True) if e.get("load_name")}
+
+    return [entry for entry in _skill_catalog(skip_disabled=True) if entry.get("load_name")]
+
+
+def _find_catalog_entry(path: str, *, allow_project: bool = False) -> Optional[dict]:
+    from agent.skill_utils import TIER_PROJECT
+
+    for entry in _catalog_entries():
+        if (allow_project or entry.get("tier") != TIER_PROJECT) and str(entry["path"].parent) == path:
+            return entry
+    return None
+
+
+def _reject_ambiguous_skill(name: str) -> None:
+    if sum(1 for entry in _catalog_entries() if entry["load_name"] == name) > 1:
+        raise HTTPException(
+            status_code=409,
+            detail=f"Multiple skills share the name '{name}'; specify 'path' to select one.")
+
+
+def _resolve_managed_skill(name: str, path: Optional[str]):
+    """Resolve the skill folder for read, edit, or lock requests.
+
+    When *path* is given (the ``path`` returned by ``GET /api/skills``), match that exact
+    catalog entry outside trusted project dirs so a revoked skill sharing a declared name cannot
+    intercept edits meant for another folder. Without *path*, refuse ambiguous ``load_name`` ties
+    with 409 before falling back to ``_find_skill`` for older callers.
+    """
+    from tools.skill_manager_tool import _find_skill
+
+    if path is not None:
+        entry = _find_catalog_entry(path)
+        return entry["path"].parent if entry is not None else None
+    _reject_ambiguous_skill(name)
+    found = _find_skill(name)
+    return found["path"] if found else None
 
 
 @router.put("/api/skills/lock")
@@ -447,14 +486,13 @@ async def lock_skill(body: SkillLock, profile: Optional[str] = None):
     """Lock/unlock a skill against AGENT edits (same record as ``hermes curator lock``).
     The user's own edits (this dashboard's editor, their editor) stay allowed."""
     from tools import skill_usage
-    from tools.skill_manager_tool import _find_skill
 
     def _run():
         with config_write_scope(body.profile or profile):
-            existing = _find_skill(body.name)
-            if existing is None:
+            skill_dir = _resolve_managed_skill(body.name, body.path)
+            if skill_dir is None:
                 raise HTTPException(status_code=404, detail=f"Skill '{body.name}' not found.")
-            key = existing["path"].name
+            key = skill_dir.name
             if not skill_usage.set_locked(key, body.locked):
                 verb = "lock" if body.locked else "unlock"
                 raise HTTPException(
@@ -472,15 +510,26 @@ async def toggle_skill(body: SkillToggle, profile: Optional[str] = None):
 
     def _run():
         with config_write_scope(body.profile or profile):
-            named = [s.get("revoked", "") for s in find_all_skills(skip_disabled=True) if s["name"] == body.name]
-            if body.enabled and named and all(named):  # not when a skill that is not revoked shares the name
-                raise HTTPException(status_code=409, detail=named[0])
+            target_name = body.name
+            if body.path is not None:
+                entry = _find_catalog_entry(body.path, allow_project=True)
+                if entry is None:
+                    raise HTTPException(status_code=404, detail=f"Skill '{body.name}' not found.")
+                if entry.get("revoked"):
+                    if body.enabled:
+                        raise HTTPException(status_code=409, detail=entry["revoked"])
+                    return {"ok": True, "name": body.name, "enabled": False}
+                target_name = entry["load_name"]
+            else:
+                named = [s.get("revoked", "") for s in find_all_skills(skip_disabled=True) if s["name"] == body.name]
+                if body.enabled and named and all(named):  # not when a skill that is not revoked shares the name
+                    raise HTTPException(status_code=409, detail=named[0])
             config = load_config()
             disabled = get_disabled_skills(config)
             if body.enabled:
-                disabled.discard(body.name)
+                disabled.discard(target_name)
             else:
-                disabled.add(body.name)
+                disabled.add(target_name)
             save_disabled_skills(config, disabled)
         return {"ok": True, "name": body.name, "enabled": body.enabled}
 
@@ -488,15 +537,13 @@ async def toggle_skill(body: SkillToggle, profile: Optional[str] = None):
 
 
 @router.get("/api/skills/content")
-async def get_skill_content(name: str, profile: Optional[str] = None):
+async def get_skill_content(name: str, profile: Optional[str] = None, path: Optional[str] = None):
     """Raw SKILL.md text for the dashboard editor."""
-    from tools.skill_manager_tool import _find_skill
-
     def _read():
-        found = _find_skill(name)
-        if not found:
+        skill_dir = _resolve_managed_skill(name, path)
+        if skill_dir is None:
             raise HTTPException(status_code=404, detail=f"Skill '{name}' not found.")
-        skill_md = found["path"] / "SKILL.md"
+        skill_md = skill_dir / "SKILL.md"
         if not skill_md.exists():
             raise HTTPException(status_code=404, detail=f"Skill '{name}' has no SKILL.md.")
         try:
@@ -528,7 +575,16 @@ async def update_skill_content(body: SkillContentUpdate, profile: Optional[str] 
     """Replace the SKILL.md of an existing skill (full rewrite) from the editor."""
     from tools.skill_manager_tool import _edit_skill
 
-    result = await scoped_to_thread(body.profile or profile, lambda: _edit_skill(body.name, body.content))
+    def _write():
+        if body.path is not None:
+            target = _resolve_managed_skill(body.name, body.path)
+            if target is None:
+                raise HTTPException(status_code=404, detail=f"Skill '{body.name}' not found.")
+            return _edit_skill(body.name, body.content, skill_dir=target)
+        _reject_ambiguous_skill(body.name)
+        return _edit_skill(body.name, body.content)
+
+    result = await scoped_to_thread(body.profile or profile, _write)
     if not result.get("success"):
         err = result.get("error", "Failed to update skill.")
         status = 404 if "not found" in str(err).lower() else 400

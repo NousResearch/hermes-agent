@@ -556,28 +556,32 @@ class ProactivePruneMixin:
         # spare, each of its results still gets an excerpt rather than a one-line stub (kvnloo on #156097).
         pending_round = cc._pending_tool_round(result)
 
-        def _protected_region_tokens() -> int:
-            return sum(cc._estimate_msg_budget_tokens(result[i]) for i in range(start, len(result)))
-
+        if demote_end <= prune_boundary:
+            return 0
+        # Repricing the tail after each visit is quadratic. Only replaced rows change its total.
+        region_tokens = sum(cc._estimate_msg_budget_tokens(result[i]) for i in range(start, len(result)))
+        if region_tokens <= soft_ceiling:
+            return 0
         demoted = 0
 
         def _shrink_at(i: int) -> None:
-            nonlocal demoted
+            nonlocal demoted, region_tokens
             if i in spared:
                 return
             # An unread row keeps a head/tail excerpt: a one-line stub for output the model never saw
             # invites the same blind answer or re-run this PR exists to stop (#137105, kvnloo on #156097).
             demote = self._demote_unread_at if i in pending_round else self._demote_tool_result_at
-            demoted += demote(result, i, call_id_to_tool, min_prune_chars)
+            original = result[i]
+            if demote(result, i, call_id_to_tool, min_prune_chars):
+                demoted += 1
+                region_tokens += cc._estimate_msg_budget_tokens(result[i]) - cc._estimate_msg_budget_tokens(original)
 
-        if demote_end <= prune_boundary or _protected_region_tokens() <= soft_ceiling:
-            return 0
         for i in range(start, demote_end):
             _shrink_at(i)
-            if _protected_region_tokens() <= soft_ceiling:
+            if region_tokens <= soft_ceiling:
                 break
         # If the recent floor is still dominated by huge tool bodies, demote all but the newest.
-        if _protected_region_tokens() > soft_ceiling:
+        if region_tokens > soft_ceiling:
             last_tool_idx = next((i for i in range(len(result) - 1, -1, -1) if result[i].get("role") == "tool"), None)
             for i in (i for i in range(start, len(result)) if i != last_tool_idx):
                 _shrink_at(i)
@@ -586,14 +590,14 @@ class ProactivePruneMixin:
             # model can page it; any other row takes the plain one-line stub (#137105).
             if (
                 last_tool_idx is not None and last_tool_idx not in spared and last_tool_idx >= prune_boundary
-                and _protected_region_tokens() > soft_ceiling
+                and region_tokens > soft_ceiling
             ):
                 _shrink_at(last_tool_idx)
         if demoted and not self.quiet_mode:
             logger.info(
                 "Pre-compression pressure demotion: reclaimed protected-tail tool output (%d change(s); "
                 "protected region now ~%s tokens, soft ceiling %s)",
-                demoted, f"{_protected_region_tokens():,}", f"{soft_ceiling:,}",
+                demoted, f"{region_tokens:,}", f"{soft_ceiling:,}",
             )
         return demoted
 

@@ -716,9 +716,11 @@ all refuse to change it, in every kind of session; your own edits still work. Se
 
 ## Skills Hub
 
-Browse, search, install, and manage skills from online registries, `skills.sh`, direct well-known skill endpoints, and official optional skills.
+Browse, search, install, and manage skills from online registries, direct well-known skill endpoints, and official optional skills.
 
-Unfiltered searches (CLI, TUI, and the dashboard) are answered from a cached centralized index that covers the external registries. That index is rebuilt periodically, so when it has no match for your query Hermes also asks `skills.sh`, ClawHub, LobeHub and well-known endpoints directly — a skill published minutes ago still shows up. That extra pass gets at most 8 seconds of the search budget, so a slow registry cannot turn a miss into a long wait. Custom GitHub taps are not part of that fallback (search them with `--source github`, or via the index once it catches up), and provider filters such as `--source nvidia` do not trigger it (those registries carry no provider data).
+Unfiltered searches (CLI, TUI, and the dashboard) are answered from a cached centralized index that covers the external registries. That index is rebuilt periodically, so when it has no match for your query Hermes also asks LobeHub and well-known endpoints directly — a skill published minutes ago still shows up. That extra pass gets at most 8 seconds of the search budget, so a slow registry cannot turn a miss into a long wait. Custom GitHub taps are not part of that fallback (search them with `--source github`, or via the index once it catches up), and provider filters such as `--source nvidia` do not trigger it (those registries carry no provider data).
+
+Hermes never searches or browses `skills.sh` or ClawHub, because neither registry vets the skills it lists, and `--source skills-sh` or `--source clawhub` prints a short notice instead of results. You can still install a skill from either one by its full identifier (`skills-sh/<owner>/<repo>/<skill>` or `clawhub/<slug>`), with the usual security scan, and `check`, `update` and `audit` keep working for skills you already installed. A short name, as in `hermes skills install my-skill`, never installs from either one. If the index still lists such a skill, Hermes shows the full identifier to use instead.
 
 ### Common commands
 
@@ -726,7 +728,7 @@ Unfiltered searches (CLI, TUI, and the dashboard) are answered from a cached cen
 hermes skills browse                              # Browse all hub skills (official first)
 hermes skills browse --source official            # Browse only official optional skills
 hermes skills search kubernetes                   # Search all sources
-hermes skills search react --source skills-sh     # Search the skills.sh directory
+hermes skills search airbnb --source browse-sh    # Search one source
 hermes skills search https://mintlify.com/docs --source well-known
 hermes skills inspect openai/skills/k8s           # Preview before installing
 hermes skills install openai/skills/k8s           # Install with security scan
@@ -754,11 +756,12 @@ hermes skills tap add myorg/skills-repo           # Add a custom GitHub source
 | Source | Example | Notes |
 |--------|---------|-------|
 | `official` | `official/security/1password` | Optional skills shipped with Hermes. |
-| `skills-sh` | `skills-sh/vercel-labs/agent-skills/vercel-react-best-practices` | Searchable via `hermes skills search <query> --source skills-sh`. Hermes resolves alias-style skills when the skills.sh slug differs from the repo folder. |
+| `skills-sh` | `skills-sh/vercel-labs/agent-skills/vercel-react-best-practices` | Not searched; install by full identifier. Hermes resolves alias-style skills when the skills.sh slug differs from the repo folder. |
 | `well-known` | `well-known:https://mintlify.com/docs/.well-known/skills/mintlify` | Skills served directly from `/.well-known/skills/index.json` on a website. Search using the site or docs URL. |
 | `url` | `https://sharethis.chat/SKILL.md` | Direct HTTP(S) URL to `SKILL.md` plus explicitly referenced support files. Name resolution: frontmatter → URL slug → interactive prompt → `--name` flag. |
 | `github` | `openai/skills/k8s` | Direct GitHub repo/path installs and custom taps. |
-| `clawhub`, `lobehub`, `browse-sh` | Source-specific identifiers | Community or marketplace integrations. |
+| `clawhub` | `clawhub/<slug>` | Not searched; install by full identifier. |
+| `lobehub`, `browse-sh` | Source-specific identifiers | Community or marketplace integrations. |
 
 ### Integrated hubs and registries
 
@@ -779,7 +782,7 @@ hermes skills install official/security/1password
 
 #### 2. skills.sh (`skills-sh`)
 
-This is Vercel's public skills directory. Hermes can search it directly, inspect skill detail pages, resolve alias-style slugs, and install from the underlying source repo.
+This is Vercel's public skills directory. Hermes does not search it. Given a full `skills-sh/...` identifier, it can inspect skill detail pages, resolve alias-style slugs, and install from the underlying source repo.
 
 - Directory: [skills.sh](https://skills.sh/)
 - CLI/tooling repo: [vercel-labs/skills](https://github.com/vercel-labs/skills)
@@ -787,7 +790,6 @@ This is Vercel's public skills directory. Hermes can search it directly, inspect
 - Example:
 
 ```bash
-hermes skills search react --source skills-sh
 hermes skills inspect skills-sh/vercel-labs/json-render/json-render-react
 hermes skills install skills-sh/vercel-labs/json-render/json-render-react --force
 ```
@@ -847,7 +849,7 @@ categorization, no Hermes-side changes required.
 
 #### 5. ClawHub (`clawhub`)
 
-A third-party skills marketplace integrated as a community source.
+A third-party skills marketplace. Hermes does not search it. Install a skill by its full identifier, `clawhub/<slug>`, or `clawhub/@<owner>/<slug>` when several publishers use the same slug.
 
 - Site: [clawhub.ai](https://clawhub.ai/)
 - Hermes source id: `clawhub`
@@ -1141,7 +1143,7 @@ All the same commands work with `/skills`:
 
 ```text
 /skills browse
-/skills search react --source skills-sh
+/skills search airbnb --source browse-sh
 /skills search https://mintlify.com/docs --source well-known
 /skills inspect skills-sh/vercel-labs/json-render/json-render-react
 /skills install openai/skills/skill-creator --force

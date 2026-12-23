@@ -3756,7 +3756,7 @@ tips:
   t064: "hermes sessions browse maak 'n interaktiewe sessiekieser met soekfunksie oop."
   t065: "hermes sessions stats wys sessietellings per platform en die databasisgrootte."
   t066: "hermes sessions prune --older-than 30 ruim ou sessies op."
-  t067: "hermes skills search react --source skills-sh deursoek die openbare skills.sh-gids."
+  t067: "hermes skills search airbnb --source browse-sh deursoek die openbare browse.sh-gids."
   t068: "hermes skills check kyk of geïnstalleerde hub-vaardighede stroomop-opdaterings het."
   t069: "hermes skills tap add myorg/skills-repo voeg 'n eie GitHub-vaardigheidsbron by."
   t070: "hermes skills snapshot export setup.json voer jou vaardigheidskonfigurasie uit vir rugsteun of deel."

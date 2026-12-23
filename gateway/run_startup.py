@@ -517,7 +517,7 @@ class GatewayStartupMixin:
         # No early return on an empty claim: the boot sweep may have ADOPTED flood-refused rows that are
         # not due yet, and those still need their timer armed below.
         try:
-            from gateway.delivery_ledger import RECOVERED_MARKER, mark_failed
+            from gateway.delivery_ledger import RECOVERED_MARKER, mark_refused
         except Exception:
             logger.debug("delivery ledger import failed", exc_info=True)
             return 0
@@ -559,7 +559,7 @@ class GatewayStartupMixin:
                     await self._release_runtime_claim_quiet(
                         row["obligation_id"], "failed to refund unsent relay obligation %s", error=error)
                 else:
-                    await asyncio.to_thread(mark_failed, row["obligation_id"], error)
+                    await asyncio.to_thread(mark_refused, row["obligation_id"], result, error)
         # Whatever is still waiting on a flood penalty or a retry backoff (adopted at boot, skipped as not
         # yet due, refused again just now) gets a timer, so no rejected reply waits for the next restart.
         with _log_suppressed(logging.DEBUG, "arming flood redelivery timers failed", exc_info=True):

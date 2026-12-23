@@ -7,6 +7,7 @@ import pytest
 from hermes_cli.plugin_host_wire import PluginHostError, error_payload, raise_remote
 from hermes_cli.plugin_rpc import PluginClientRequestError
 from hermes_sdk.services import HttpError, OAuthError
+from hermes_sdk.terminal import EnvironmentConnectionError
 
 
 def _roundtrip(exc: BaseException):
@@ -68,3 +69,16 @@ def test_a_hermes_error_keeps_its_class_and_reason(cls):
         with pytest.raises(cls) as info:
             _roundtrip(raised("no", reason="refused"))
         assert type(info.value) is cls and (str(info.value), info.value.reason) == ("no", "refused")
+
+
+@pytest.mark.parametrize("cls", [EnvironmentConnectionError, type("BoxMissing", (EnvironmentConnectionError,), {})])
+def test_a_connection_error_keeps_its_reason_and_retry_hint(cls):
+    with pytest.raises(EnvironmentConnectionError) as info:
+        _roundtrip(cls("box is down", retry_hint="Install box, then retry."))
+    assert (info.value.reason, info.value.retry_hint) == ("box is down", "Install box, then retry.")
+
+
+def test_a_plugins_own_connection_error_is_not_mistaken_for_the_core_one():
+    with pytest.raises(PluginHostError) as info:
+        _roundtrip(type("EnvironmentConnectionError", (Exception,), {})("down"))
+    assert info.value.type_name == "EnvironmentConnectionError"

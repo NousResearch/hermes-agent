@@ -33,16 +33,14 @@ router = APIRouter(route_class=CatalogRoute)
 
 _config_profile_scope = late("_config_profile_scope", "hermes_cli.web_server_profiles")
 load_config = late("load_config", "hermes_cli.config")
-# Labels per hub source id (matches `hermes skills search` provenance); keep in
+# Labels per searched hub source id (matches `hermes skills search` provenance); keep in
 # sync with create_source_router()'s source list.
 _SKILL_HUB_SOURCE_LABELS = {
     "official": "Official catalog",
     "hermes-index": "Hermes Index",
-    "skills-sh": "skills.sh",
     "well-known": "Well-Known",
     "url": "Direct URL",
     "github": "GitHub",
-    "clawhub": "ClawHub",
     "lobehub": "LobeHub",
     "browse-sh": "browse.sh",
 }
@@ -59,17 +57,11 @@ def _hub_sources(profile: Optional[str]):
 def _resolve_hub_skill(ident: str, profile: Optional[str]):
     """``(meta, bundle, source)`` for a hub identifier, resolved under ``profile``'s scope."""
     from hermes_cli.skills_hub import _resolve_source_meta_and_bundle
-    from tools.skills_hub_search import create_source_router
+    from tools.skills_hub_search import create_source_router, lookup_sources
 
     with _config_profile_scope(profile):
-        sources = create_source_router()
+        sources = lookup_sources(create_source_router(), ident)
         return _resolve_source_meta_and_bundle(ident, sources)
-
-
-# Sources subsumed by an available hermes-index (progressive per-source fan-out
-# skips them: ~70 GitHub calls per keystroke saved). Keep in sync with
-# parallel_search_sources' _api_source_ids.
-_API_SOURCE_IDS = frozenset({"github", "skills-sh", "clawhub", "lobehub", "well-known"})
 
 
 def _flag(obj, attr: str) -> bool:
@@ -178,7 +170,9 @@ async def list_skills_hub_sources(profile: Optional[str] = None):
     ``profile``), so the Browse-hub tab has something before a search runs."""
 
     def _run():
-        sources = _hub_sources(profile)
+        from tools.skills_hub_search import API_SOURCE_IDS, searched_sources
+
+        sources = searched_sources(_hub_sources(profile))
         out = []
         index_available = False
         featured = []
@@ -199,9 +193,10 @@ async def list_skills_hub_sources(profile: Optional[str] = None):
                     except Exception:
                         featured = []
             out.append(entry)
-        # Which sources are worth searching individually (see _API_SOURCE_IDS).
+        # Which sources are worth searching individually: an available index already
+        # covers API_SOURCE_IDS (~70 GitHub calls per keystroke saved).
         for entry in out:
-            entry["searchable"] = not (index_available and entry["id"] in _API_SOURCE_IDS)
+            entry["searchable"] = not (index_available and entry["id"] in API_SOURCE_IDS)
         return {
             "sources": out, "index_available": index_available, "featured": featured,
             "installed": _installed_hub_identifiers(profile)}
@@ -213,7 +208,12 @@ async def list_skills_hub_sources(profile: Optional[str] = None):
 @hub_router.get("/api/skills/hub/search")
 async def search_skills_hub(
     q: str = "", source: str = "all", limit: int = 20, profile: Optional[str] = None):
-    """Search the skill hub across all configured sources (network-bound)."""
+    """Search the skill hub across all configured sources (network-bound); 400 for a registry
+    Hermes does not search."""
+    from tools.skills_hub_search import unsearched_source_notice
+
+    if notice := unsearched_source_notice(source or "all"):
+        raise HTTPException(status_code=400, detail=notice)
     query = (q or "").strip()
     if not query:
         return {"results": [], "source_counts": {}, "timed_out": [], "installed": {}}

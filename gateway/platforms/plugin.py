@@ -1,20 +1,26 @@
 """Bind plugin transports, buttons and routes to the gateway's routing, delivery and access policies."""
 
+import contextlib
+import dataclasses
 import functools
 import hashlib
 import itertools
+import logging
 import re
 import types
-from collections.abc import Awaitable, Callable, Coroutine, Mapping
+from collections.abc import Awaitable, Callable, Coroutine, Iterable, Mapping
 from dataclasses import dataclass
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, Protocol
 
+from agent.i18n import t
 from approval.clarify_gateway import get_pending
 from gateway.config import Platform, PlatformConfig
+from gateway.dead_targets import refused_for_good
 from gateway.platform_adapter import (
-    AdapterFactory, ApprovalCard, Authorized, ButtonPress, ClarifyCard, Dispatch, EditTransport, Inbound, Media,
-    Outbound, PlatformAdapter, PolicyEnv, ProcessingTransport, Receipt, ReportFailure, ReportStatus, RouteRequest,
-    RouteResponse, TypingTransport, VoiceTransport,
+    AdapterFactory, ApprovalCard, Authorized, ButtonPress, ClarifyCard, DeleteTransport, Dispatch, EditTransport,
+    Inbound, IntakeAllowed, Media, Outbound, PlatformAdapter, PolicyEnv, ProcessingTransport, Receipt, ReportFailure,
+    ReportStatus, ResumeTransport, RouteRequest, RouteResponse, TypingTransport, VoiceTransport,
 )
 from gateway.platforms._shared import get_scoped_secret
 from gateway.platforms.access_policy_mixin import OwnAccessPolicyMixin
@@ -23,12 +29,16 @@ from gateway.platforms.base import (
 )
 from gateway.platforms.event import MessageEvent, MessageType, ProcessingOutcome
 from gateway.platforms.helpers import authorization_ready
-from gateway.session_context import get_session_env
+from gateway.platforms.plugin_send import send_opus, sender_facts
+from hermes_cli.plugin_host_wire import restore
+from hermes_scope import current_scope, current_state
 from hermes_sdk.tools import declaration
 
 if TYPE_CHECKING:
     from aiohttp import web
     from aiohttp.typedefs import Handler, Middleware
+
+logger = logging.getLogger(__name__)
 
 
 def _is_plain(value: object) -> bool:
@@ -47,12 +57,34 @@ def _public_metadata(metadata: Mapping[str, object] | None) -> Mapping[str, obje
     return types.MappingProxyType(facts) if facts else None
 
 
+def _owner_scope() -> Callable[[], contextlib.AbstractContextManager[object]]:
+    """The profile scope bound now, for callbacks a client library runs on a thread or task of its own, where
+    another profile's scope or none is bound. Entering it reads no file and never waits, so messages keep
+    their order."""
+    state = current_state()
+
+    def enter() -> contextlib.AbstractContextManager[object]:
+        if state.scope is None or state.home is None or state.secrets is None:
+            # The launch profile's adapter: with nothing bound, the process's own values are already its own.
+            from tui_gateway.launch_profile_policy import launch_profile_scope_if_multiplexed
+            return contextlib.nullcontext() if current_scope() is None else launch_profile_scope_if_multiplexed()
+        from agent.runtime_scope import owns_bound_scope
+        if owns_bound_scope(state.home):
+            return contextlib.nullcontext()
+        from gateway.run import _profile_runtime_scope
+        return _profile_runtime_scope(Path(state.home), dict(state.secrets.mapping),
+                                      prepared_terminal_scope=state.terminal)
+
+    return enter
+
+
 def send_result(receipt: Receipt) -> SendResult:
     """``receipt`` for core's delivery paths. A failure that is or may be visible carries the markers each of
     them checks before it sends again: ``partial_overflow`` (the retry loop, the delivery router and cron's
     standalone lane), ``delivery_uncertain`` (the stream consumer) and ``ambiguous`` (prompts, media and an
     edit that may have replaced the whole message). ``delivered_prefix`` is the text the chat shows for
-    certain, so the stream consumer sends only what follows it."""
+    certain, so the stream consumer sends only what follows it. ``permanent`` tells every one of them, and the
+    delivery ledger, not to send it later. ``resume_token`` is for ``PluginAdapter`` itself."""
     ids = [str(item) for item in receipt.delivered_ids]
     # Core edits ``message_id`` as the newest part of a split message and keeps the others beside it.
     message_id = receipt.message_id or (ids[-1] if ids else None)
@@ -71,10 +103,16 @@ def send_result(receipt: Receipt) -> SendResult:
         raw["delivery_uncertain"] = True
     if receipt.uncertain:
         raw["ambiguous"] = True
+    if not success and receipt.permanent:
+        raw["permanent"] = True
+        raw.setdefault("delivery_uncertain", False)  # a refusal, even when its error text mentions a timeout
+    elif not success and visible and receipt.resume_token:
+        raw["resume_token"] = receipt.resume_token
     return SendResult(
         success=success, message_id=message_id, error=None if success else receipt.error or "The message was not sent",
-        retryable=not success and not visible and (receipt.retry_after is not None or receipt.never_sent),
-        retry_after=receipt.retry_after, raw_response=raw or None,
+        retryable=not success and not visible and not receipt.permanent and (
+            receipt.retry_after is not None or receipt.never_sent),
+        retry_after=None if receipt.permanent else receipt.retry_after, raw_response=raw or None,
         continuation_message_ids=tuple(item for item in ids if item != message_id), link_fallback=receipt.link_fallback)
 
 
@@ -82,6 +120,7 @@ class PluginAdapter(BasePlatformAdapter):
     """The gateway's side of a plugin transport. Hermes builds it; plugins implement `PlatformAdapter`."""
 
     _token: str | None = None  # the declared account's digest, never the credential itself
+    opus_voice = False  # ``PlatformTraits.opus_voice``: voice notes are converted before the transport gets them
 
     def __init__(self, config: PlatformConfig, platform: Platform, transport: PlatformAdapter,
                  policy_env: PolicyEnv = PolicyEnv()) -> None:
@@ -89,7 +128,7 @@ class PluginAdapter(BasePlatformAdapter):
         self.transport = transport
         self.policy_env = policy_env
         self._connection: object | None = None
-        self._callbacks: tuple[Dispatch, ReportFailure, ReportStatus, Authorized] | None = None
+        self._callbacks: tuple[Dispatch, ReportFailure, ReportStatus, Authorized, IntakeAllowed] | None = None
 
     async def connect(self, *, is_reconnect: bool = False) -> bool:
         """Connect the transport and mark the platform connected."""
@@ -112,11 +151,13 @@ class PluginAdapter(BasePlatformAdapter):
 
     async def _connect_transport(self, is_reconnect: bool) -> bool:
         connection = self._connection = object()
+        owner_scope = _owner_scope()
 
         async def dispatch(message: Inbound) -> None:
             if self._connection is not connection:
                 raise RuntimeError("This platform connection has closed")
-            await self.receive(message)
+            with owner_scope():
+                await self.receive(message)
 
         async def report_failure(reason: str, *, retryable: bool) -> None:
             if self._connection is not connection:
@@ -137,12 +178,18 @@ class PluginAdapter(BasePlatformAdapter):
 
         async def authorized(user_id: str, chat_type: str = "dm", chat_id: str | None = None) -> bool:
             await authorization_ready(self)
-            return self._connection is connection and self._is_sender_authorized(user_id, chat_type, chat_id) is True
+            with owner_scope():
+                return (self._connection is connection
+                        and self._is_sender_authorized(user_id, chat_type, chat_id) is True)
+
+        async def intake_allowed(user_id: str, chat_type: str = "dm", chat_id: str | None = None) -> bool:
+            with owner_scope():
+                return self._connection is connection and self._admits(user_id, chat_type, chat_id or "")
 
         # A hosted transport reaches these through weak references; they live until the next connect.
-        self._callbacks = (dispatch, report_failure, report_status, authorized)
+        self._callbacks = (dispatch, report_failure, report_status, authorized, intake_allowed)
         accepted = declaration(self.transport.connect).parameters
-        optional = {fn.__name__: fn for fn in (report_status, authorized) if fn.__name__ in accepted}
+        optional = {fn.__name__: fn for fn in (report_status, authorized, intake_allowed) if fn.__name__ in accepted}
         connected = False
         try:
             connected = await self.transport.connect(
@@ -164,6 +211,10 @@ class PluginAdapter(BasePlatformAdapter):
         finally:
             self._release_platform_lock()
             self._mark_disconnected()
+
+    def _admits(self, user_id: str, chat_type: str, chat_id: str) -> bool:
+        """Whether the platform's own policy lets a message in. The gateway's allowlists run after it."""
+        return True
 
     async def receive(self, message: Inbound) -> None:
         """Route one inbound message into the gateway."""
@@ -190,17 +241,35 @@ class PluginAdapter(BasePlatformAdapter):
 
     async def _deliver(self, chat_id: str, text: str | None, reply_to: str | None,
                        metadata: Mapping[str, object] | None,
-                       payload: Media | ApprovalCard | ClarifyCard | None = None) -> SendResult:
+                       payload: Media | ApprovalCard | ClarifyCard | None = None, *,
+                       plain_text: bool = False) -> SendResult:
         thread = metadata.get("thread_id") if metadata else None
-        return send_result(await self.transport.send(Outbound(
+        message = Outbound(
             chat_id, text or "", reply_to, str(thread) if thread is not None else None, payload,
-            _public_metadata(metadata), get_session_env("HERMES_SESSION_PLATFORM") or None,
-            bool(metadata and metadata.get("_interim_send")),
-        )))
+            _public_metadata(metadata), interim=bool(metadata and metadata.get("_interim_send")),
+            plain_text=plain_text, **sender_facts())
+        if isinstance(payload, Media) and self.opus_voice:
+            return send_result(await send_opus(
+                payload, lambda media: self.transport.send(dataclasses.replace(message, payload=media))))
+        return send_result(await self.transport.send(message))
+
+    def _can_resume(self, result: SendResult) -> bool:
+        return False
 
     def _send_retry_is_final(self, result: SendResult) -> bool:
-        """A send that may be visible is never repeated, whatever its error text looks like."""
-        return self._is_partial_delivery(result) or super()._send_retry_is_final(result)
+        """A send that may be visible is never repeated, whatever its error text looks like, and neither is one
+        the platform refused for good."""
+        if refused_for_good(result):
+            return True
+        return (self._is_partial_delivery(result) and not self._can_resume(result)) or super()._send_retry_is_final(result)
+
+    async def _send_plain_fallback(self, chat_id: str, content: str, *, reply_to: str | None,
+                                   metadata: Any) -> SendResult:
+        # A transport that splits long text gets all of it; any other gets what fits beside the notice.
+        body = content if self.splits_long_messages else content[:3500]
+        text = self.warning_text(t("gateway.notify.plain_fallback_prefix", content=body), body,
+                                 chat_id=chat_id, metadata=metadata)
+        return await self._deliver(chat_id, text, reply_to, metadata, plain_text=True)
 
     async def send(self, chat_id: str, content: str, reply_to: str | None = None,
                    metadata: Mapping[str, object] | None = None) -> SendResult:
@@ -269,14 +338,14 @@ class CardAdapter(PluginAdapter):
 
 
 class EditAdapter(PluginAdapter):
-    """Edits and deletes through a transport that implements ``EditTransport``."""
+    """Edits through a transport that implements ``EditTransport``."""
 
     REQUIRES_EDIT_FINALIZE = True  # ``final`` reaches the transport even when the last edit changes no text
 
     def __init__(self, config: PlatformConfig, platform: Platform, transport: PlatformAdapter,
                  policy_env: PolicyEnv = PolicyEnv()) -> None:
         if not isinstance(transport, EditTransport):
-            raise TypeError("Expected a transport with edit and delete")
+            raise TypeError("Expected a transport with edit")
         super().__init__(config, platform, transport, policy_env)
         self.editor = transport
 
@@ -288,8 +357,70 @@ class EditAdapter(PluginAdapter):
             result.message_id = message_id
         return result
 
+
+class DeleteAdapter(PluginAdapter):
+    """Deletes through a transport that implements ``DeleteTransport``."""
+
+    def __init__(self, config: PlatformConfig, platform: Platform, transport: PlatformAdapter,
+                 policy_env: PolicyEnv = PolicyEnv()) -> None:
+        if not isinstance(transport, DeleteTransport):
+            raise TypeError("Expected a transport with delete")
+        super().__init__(config, platform, transport, policy_env)
+        self.remover = transport
+
     async def delete_message(self, chat_id: str, message_id: str) -> bool:
-        return await self.editor.delete(chat_id, message_id) is True
+        return await self.remover.delete(chat_id, message_id) is True
+
+
+_RESUME_WAIT_SECS = 1.0
+
+
+class ResumeAdapter(PluginAdapter):
+    """Finishes a partly sent message through a transport that implements ``ResumeTransport``. Core's retry loop
+    decides when: a send it may repeat carries a ``retry_after``, and it resumes one that is partly visible."""
+
+    def __init__(self, config: PlatformConfig, platform: Platform, transport: PlatformAdapter,
+                 policy_env: PolicyEnv = PolicyEnv()) -> None:
+        if not isinstance(transport, ResumeTransport):
+            raise TypeError("Expected a transport with resume")
+        super().__init__(config, platform, transport, policy_env)
+        self.resumer = transport
+
+    async def _deliver(self, *args: Any, **kwargs: Any) -> SendResult:
+        return self._resumable(await super()._deliver(*args, **kwargs))
+
+    def _can_resume(self, result: SendResult) -> bool:
+        return isinstance(result.raw_response, dict) and bool(result.raw_response.get("resume_token"))
+
+    def _resumable(self, result: SendResult) -> SendResult:
+        if self._can_resume(result) and result.retry_after is None:
+            result.retry_after = _RESUME_WAIT_SECS
+        return result
+
+    async def _resume_partial_send(self, chat_id: str, result: SendResult, *, reply_to: str | None,
+                                   metadata: Any) -> SendResult | None:
+        if not self._can_resume(result):
+            return None
+        raw = result.raw_response
+        try:
+            receipt = restore(await self.resumer.resume(chat_id, raw["resume_token"], reply_to=reply_to),
+                              Receipt | None)
+            if receipt is not None and not isinstance(receipt, Receipt):
+                raise TypeError("resume must return a Receipt or None")
+        except Exception:  # health: allow BLE001 -- plugin code; the caller still has to settle the partial delivery
+            logger.warning("[%s] resume failed; keeping the partial delivery", self.name, exc_info=True)
+            return None
+        if receipt is None:
+            return None
+        # A receipt covers its own attempt, and what the earlier ones put on screen is still there. The visible
+        # start is known only while every part of it is: a part without its text ends that.
+        ids = (*raw.get("delivered_message_ids", ()), result.message_id, *receipt.delivered_ids, receipt.message_id)
+        prefix = raw.get("delivered_prefix")
+        if prefix and (receipt.delivered_text or receipt.delivered_ids or receipt.message_id):
+            prefix = prefix + receipt.delivered_text if receipt.delivered_text else None
+        return self._resumable(send_result(dataclasses.replace(
+            receipt, delivered_ids=tuple(dict.fromkeys(str(item) for item in ids if item)), delivered_text=prefix,
+            uncertain=receipt.uncertain or (not receipt.success and bool(raw.get("ambiguous"))))))
 
 
 class TypingAdapter(PluginAdapter):
@@ -379,12 +510,18 @@ class AccessPolicyAdapter(OwnAccessPolicyMixin, PluginAdapter):
             return self._entry_matches(_entries(_env(self.policy_env.group_allow_from)), chat_id)
         return super()._is_group_allowed(chat_id, sender_id)
 
+    def _entry_matches(self, entries: Iterable[str], target: str) -> bool:
+        if self.policy_env.wildcard and "*" in entries:
+            return True
+        if self.policy_env.case_insensitive:
+            return target.casefold() in {entry.casefold() for entry in entries}
+        return super()._entry_matches(entries, target)
+
+    def _admits(self, user_id: str, chat_type: str, chat_id: str) -> bool:
+        return self._is_dm_intake_allowed(user_id) if chat_type == "dm" else self._is_group_allowed(chat_id, user_id)
+
     async def receive(self, message: Inbound) -> None:
-        if message.chat_type == "dm":
-            admitted = self._is_dm_intake_allowed(message.user_id)
-        else:
-            admitted = self._is_group_allowed(message.chat_id, message.user_id)
-        if admitted:
+        if self._admits(message.user_id, message.chat_type, message.acl_chat_id or message.chat_id):
             await super().receive(message)
 
 
@@ -431,9 +568,10 @@ class VoiceAdapter(PluginAdapter):
 
 @functools.cache
 def adapter_class(cards: bool, access_policy: bool, streaming_voice: bool, edits: bool = False, typing: bool = False,
-                  processing: bool = False) -> type[PluginAdapter]:
+                  processing: bool = False, deletes: bool = False, resumes: bool = False) -> type[PluginAdapter]:
     chosen = ((AccessPolicyAdapter, access_policy), (VoiceAdapter, streaming_voice), (CardAdapter, cards),
-              (EditAdapter, edits), (TypingAdapter, typing), (ProcessingAdapter, processing))
+              (ResumeAdapter, resumes), (EditAdapter, edits), (DeleteAdapter, deletes), (TypingAdapter, typing),
+              (ProcessingAdapter, processing))
     bases = tuple(cls for cls, enabled in chosen if enabled) or (PluginAdapter,)
     if len(bases) == 1:
         return bases[0]
@@ -456,7 +594,8 @@ def build_adapter(factory: AdapterFactory, config: PlatformConfig) -> PluginAdap
     transport = factory.create(config)
     cls = adapter_class(factory.cards, factory.access_policy, factory.streaming_voice,
                         isinstance(transport, EditTransport), isinstance(transport, TypingTransport),
-                        isinstance(transport, ProcessingTransport))
+                        isinstance(transport, ProcessingTransport), isinstance(transport, DeleteTransport),
+                        isinstance(transport, ResumeTransport))
     adapter = cls(config, Platform(factory.name), transport, factory.policy_env)
     for name, value in factory.traits.items():
         setattr(adapter, name, value)

@@ -60,10 +60,32 @@ function readerMoved(scroller: Element, toward: 'down' | 'up'): boolean {
   )
 }
 
+const mountedInlineEditors = new Set<Element>()
+
+/** Track a mounted inline edit composer so `hasInlineEditor` avoids scanning the
+ *  entire transcript DOM with `querySelector` on every scroll/resize frame. */
+export function registerInlineEditor(element: Element): () => void {
+  mountedInlineEditors.add(element)
+
+  return () => {
+    mountedInlineEditors.delete(element)
+  }
+}
+
 // Edit intent is broadcast on pointerdown and can outlive an abandoned click.
 // Only a mounted editor in this viewport owns its session restore.
 export function hasInlineEditor(scroller: Element): boolean {
-  return scroller.querySelector('[data-slot="aui_edit-composer-root"]') !== null
+  if (mountedInlineEditors.size === 0) {
+    return false
+  }
+
+  for (const editor of mountedInlineEditors) {
+    if (scroller.contains(editor)) {
+      return true
+    }
+  }
+
+  return false
 }
 
 /**

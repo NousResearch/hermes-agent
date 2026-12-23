@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ThreadScrollState } from '@/store/thread-scroll'
 
 import type { ReaderHold } from './use-reader-hold'
-import { useThreadResizePin } from './use-thread-resize-pin'
+import { hasInlineEditor, registerInlineEditor, useThreadResizePin } from './use-thread-resize-pin'
 
 class TestResizeObserver {
   static all: TestResizeObserver[] = []
@@ -301,5 +301,29 @@ describe('work fold reader ownership', () => {
     delete el.dataset.editing
     el.dispatchEvent(new WheelEvent('wheel', { deltaY: 30 }))
     expect(reader()).toBeNull()
+  })
+
+  it('tracks mounted inline editors without calling querySelector when none are open', () => {
+    const scroller = window.document.createElement('div')
+    const sibling = window.document.createElement('div')
+    const editor = window.document.createElement('div')
+    scroller.appendChild(editor)
+    window.document.body.append(scroller, sibling)
+
+    const querySpy = vi.spyOn(scroller, 'querySelector')
+    expect(hasInlineEditor(scroller)).toBe(false)
+    expect(querySpy).not.toHaveBeenCalled()
+
+    const unregister = registerInlineEditor(editor)
+    expect(hasInlineEditor(scroller)).toBe(true)
+    expect(hasInlineEditor(sibling)).toBe(false)
+    expect(querySpy).not.toHaveBeenCalled()
+
+    unregister()
+    expect(hasInlineEditor(scroller)).toBe(false)
+    expect(querySpy).not.toHaveBeenCalled()
+
+    scroller.remove()
+    sibling.remove()
   })
 })

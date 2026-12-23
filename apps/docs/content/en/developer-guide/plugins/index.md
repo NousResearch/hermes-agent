@@ -330,7 +330,7 @@ from the last commit that shipped the layer.
 Session storage sits behind a storage interface: typed contracts in `persistence/` and one entry point, `persistence_assembly`. The `SessionDB` class and the `hermes_state_*` modules are removed. For outside plugins, `hermes_state` and `hermes_state_registry` stay as temporary compatibility modules under the [deprecation policy](#deprecation-policy) above. They forward the names in the table below to the storage interface and hold no SQL or database connection of their own.
 
 - The first use of a name from either module warns once per process, naming the replacement and the removal release.
-- The modules are supported through v0.24, v0.25 and v0.26 and removed no earlier than v0.27.0.
+- The modules are supported through v1.0, v1.1 and v1.2 and removed no earlier than v1.3.0.
 - Names not in the table are not carried: the old class's mixins and the SQLite backend's own helpers have no public replacement, and `hermes plugins validate` reports an import of one.
 
 | `hermes_state` name | Replacement |
@@ -403,7 +403,7 @@ The same refactor moved a few turn helpers into `session_rules.turns` and folded
 | `hermes_state_common.TITLE_SOURCE_DERIVED`, `TITLE_SOURCE_LLM` | the values stored in `sessions.title_source` |
 | `hermes_state_wal` (the whole module, e.g. `apply_wal_with_fallback`) | `sqlite_support` |
 
-They follow the `hermes_state` window: supported through v0.26 and removed no earlier than v0.27.0. A plugin should import from `session_rules.turns` and `sqlite_support` now.
+They follow the `hermes_state` window: supported through v1.2 and removed no earlier than v1.3.0. A plugin should import from `session_rules.turns` and `sqlite_support` now.
 
 #### Moved modules kept for pinned catalog plugins
 
@@ -471,7 +471,7 @@ Some names moved out of a module that stays. Pinned catalog plugins import them 
 | `get_tool_definitions` | `model_tools` | `tools.schemas` |
 | `handle_function_call` | `model_tools` | `tools.calls` |
 
-These modules are internal under both names: neither is on the published plugin API, and a name inside one can change in any release. The old module and name spellings follow the same window: supported through v0.26 and removed no earlier than v0.27.0. No other moved name is carried.
+These modules are internal under both names: neither is on the published plugin API, and a name inside one can change in any release. The old module and name spellings follow the same window: supported through v1.2 and removed no earlier than v1.3.0. No other moved name is carried.
 
 #### Core PRs that break a pinned catalog plugin
 
@@ -1557,7 +1557,7 @@ skill_view("my-workflow")              # → built-in version (unchanged)
 
 **Key properties:**
 - Plugin skills are **read-only** — they don't enter `~/.hermes/skills/` and can't be edited via `skill_manage`.
-- Plugin skills are **not** listed in the system prompt's `<available_skills>` index — they're opt-in explicit loads.
+- Plugin skills are listed by `skills_list` and in the system prompt's `<available_skills>` index while the plugin is enabled. The `platforms`, `environments` and `requires_apps` fields in a `SKILL.md` hide it there when they don't match. A skill hidden by `environments` or `requires_apps` still loads with an explicit `skill_view`. The [conditions under `metadata.hermes`](../creating-skills.md#conditional-skill-activation), such as `requires_tools`, hide a skill from the system prompt only. Hermes reads these fields, and the `description` if you don't pass one, when the plugin loads.
 - Bare skill names are unaffected — the namespace prevents collisions with built-in skills.
 - When the agent loads a plugin skill, a bundle context banner is prepended listing sibling skills from the same plugin.
 
@@ -2131,16 +2131,16 @@ A block applies only when a callback returns it. A callback that raises, or runs
 
 #### Oversized-context spill
 
-Per-hook context is capped at `10,000` characters by default. Anything above the cap is written to `$HERMES_HOME/hook_outputs/<session_id>/<uuid>.txt` and replaced with a head/tail preview plus the saved path. The model can read the full content via `read_file` or `terminal` if it genuinely needs it. This keeps a runaway plugin from inflating every subsequent turn's prompt and blowing out the prompt cache prefix. Tune in `config.yaml`:
+Hook context reaches the model whole up to the size of one tool result: `100,000` characters, less on models with a small context window. Anything above that is written to `$HERMES_HOME/cache/spillover/<uuid>.txt` and replaced with a head/tail preview plus the saved path, which the model can open with `read_file`. The file is kept for as long as a message names it. Hook context is resent on every later turn, so keep it short, or set a lower `max_chars`. Tune in `config.yaml`:
 
 ```yaml
 hooks:
   output_spill:
     enabled: true          # default: true
-    max_chars: 10000       # default; set higher to opt out of spilling
+    max_chars: 10000       # default: the tool-result limit (100000, less on small windows)
     preview_head: 500      # chars shown at the top of the preview
     preview_tail: 500      # chars shown at the bottom of the preview
-    # directory: null      # default: $HERMES_HOME/hook_outputs
+    # directory: null      # default: $HERMES_HOME/cache/spillover; your own directory is never cleaned up
 ```
 
 #### How injection works
@@ -2973,7 +2973,7 @@ These are documented with the feature they belong to:
 
 | Method | What it does | Details |
 |--------|--------------|---------|
-| `ctx.register_system_prompt_section(id, content, *, position="after_memory", max_chars=...)` | Adds bounded text (or a callable rendering it) to each new session's system prompt, frozen for the session so the prompt cache stays valid | [Cache-safe system prompt sections](../../user-guide/features/hooks.md#cache-safe-system-prompt-sections) |
+| `ctx.register_system_prompt_section(id, content, *, position="after_memory", max_chars=...)` | Adds text (or a callable rendering it) to each new session's system prompt, frozen for the session so the prompt cache stays valid | [Cache-safe system prompt sections](../../user-guide/features/hooks.md#cache-safe-system-prompt-sections) |
 | `ctx.register_approval_transport(name, present_fn)` | Adds a human approval channel that `security.approval.transport` can select | [Approval transports](../../user-guide/features/plugins.md#approval-transports) |
 | `ctx.post_message(text)` / `await ctx.apost_message(text)` | Posts a live, editable message into the calling session | [Posting a live message](../../user-guide/features/plugins.md#posting-a-live-message) |
 | `ctx.post_card(card, *, session_key=None, origin=None)` / `await ctx.apost_card(...)` | Posts a card into a conversation without a model turn (needs the `conversation.cards` capability) | [Posting a card](../../user-guide/features/plugins.md#posting-a-card) |

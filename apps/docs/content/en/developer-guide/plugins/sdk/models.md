@@ -31,7 +31,8 @@ POOL_SOURCE = 'manual:loopback_pkce'
 
 A provider account's limits as its usage endpoint reports them, without credentials or the raw reply.
 
-`unavailable_reason` names why no limits could be read for a signed-in account.
+`unavailable_reason` names why no limits could be read for a signed-in account. `model_shares` pairs a
+model with its share of the usage so far: parts of one allowance, not limits per model.
 
 `from hermes_sdk.models import AccountUsage`
 
@@ -44,6 +45,7 @@ AccountUsage(
     windows: tuple[UsageWindow, ...] = (),
     details: tuple[str, ...] = (),
     unavailable_reason: str = '',
+    model_shares: tuple[tuple[str, float], ...] = (),
 )
 ```
 
@@ -333,8 +335,13 @@ class ModelFacts(Protocol): ...
 
 The providers `hermes model` offers in this profile.
 
+A picker for another route than the main one passes that route as `current_*`, so its endpoint and
+model are listed too. An empty value keeps the profile's own, but `model.base_url` is never paired with
+another provider: `custom` without a URL is the custom endpoint the profile configures, if any. Hermes
+never calls `current_base_url`: an endpoint the profile does not configure lists only `current_model`.
+
 ```python
-ModelFacts.providers() -> tuple[ProviderRow, ...]
+ModelFacts.providers(*, current_provider: str = '', current_model: str = '', current_base_url: str = '') -> tuple[ProviderRow, ...]
 ```
 
 See [`ProviderRow`](./models.md#provider-row).
@@ -343,8 +350,11 @@ See [`ProviderRow`](./models.md#provider-row).
 
 The models Hermes lists for *provider* (the catalog's, or the endpoint's when it lists them).
 
+`current_model` and `current_base_url` describe a route on *provider* that is not the main one. Hermes
+never calls `current_base_url`.
+
 ```python
-ModelFacts.models(provider: str) -> tuple[str, ...]
+ModelFacts.models(provider: str, *, current_model: str = '', current_base_url: str = '') -> tuple[str, ...]
 ```
 
 ### ModelFacts.efforts [#model-facts-efforts]
@@ -378,10 +388,11 @@ ModelFacts.normalize_provider(name: str) -> str
 The speed tier *tier* names (`normal`, `fast` or `ultrafast`) if *model* on *provider* offers it.
 
 None when the route does not offer it; `ValueError` for a word that is no tier. A provider may still
-refuse `ultrafast` to an account without it.
+refuse `ultrafast` to an account without it. `base_url` is the endpoint of a route that names its own;
+*provider* may then be empty.
 
 ```python
-ModelFacts.service_tier(provider: str, model: str, tier: str) -> str | None
+ModelFacts.service_tier(provider: str, model: str, tier: str, *, base_url: str | None = None) -> str | None
 ```
 
 ### ModelFacts.route [#model-facts-route]
@@ -410,10 +421,14 @@ See [`AccountUsage`](./models.md#account-usage).
 
 The provider and model the profile's conversations use, as config.yaml has them now.
 
+`base_url` is the endpoint Hermes calls for them, without credentials, query or fragment. It is empty
+when Hermes cannot name it for certain: `auto`, a provider without an HTTP endpoint, or one whose
+endpoint depends on the sign-in or key. Do not send a key to a guess instead.
+
 `from hermes_sdk.models import ModelRoute`
 
 ```python
-ModelRoute(provider: str, model: str)
+ModelRoute(provider: str, model: str, base_url: str = '')
 ```
 
 ## OAuthLoginCancelled [#oauth-login-cancelled]
@@ -491,6 +506,9 @@ ProcessClient.close() -> None
 A model provider the profile can use now: Hermes' own or a plugin's with credentials present, or
 a custom endpoint (`custom` True, `base_url` set without credentials, query or fragment).
 
+`sign_in` is True for a provider reached through an account sign-in (OAuth) instead of an API key;
+`anthropic` takes either and is False. `model_count` is how many models Hermes lists for it.
+
 `from hermes_sdk.models import ProviderRow`
 
 ```python
@@ -499,6 +517,8 @@ ProviderRow(
     label: str,
     custom: bool = False,
     base_url: str = '',
+    sign_in: bool = False,
+    model_count: int = 0,
 )
 ```
 
@@ -530,6 +550,16 @@ RequestContext(
     auxiliary: bool = False,
     delegated_child: bool = False,
 )
+```
+
+## UnscopedSecretError [#unscoped-secret-error]
+
+A secret was read in multiplex mode with no scope installed.
+
+`from hermes_sdk.models import UnscopedSecretError`
+
+```python
+UnscopedSecretError(secret_name: str = '', developer_detail: str = '')
 ```
 
 ## UsageCost [#usage-cost]
@@ -589,6 +619,26 @@ clamp_effort(effort: Optional[str], supported: Optional[Sequence[str]], override
 default_httpx_verify = _default_verify
 ```
 
+## format_cost_label [#format_cost_label]
+
+Cost display label: zero → "$0.00"; sub-cent → "~$0.0046" (4 dp, or "~$&lt;0.0001" when it rounds to 0.0000 so the label never reads as zero); else "~$1.23". Shared by per-response labels and insights cost buckets.
+
+`from hermes_sdk.models import format_cost_label`
+
+```python
+format_cost_label(amount: Decimal) -> str
+```
+
+## is_sibling_cache_scope [#is_sibling_cache_scope]
+
+True when *scope* is the one a parent's children share (`sibling_cache_scope`).
+
+`from hermes_sdk.models import is_sibling_cache_scope`
+
+```python
+is_sibling_cache_scope(scope: Any) -> bool
+```
+
 ## login [#login]
 
 Run the browser Authorization-Code + PKCE flow; returns the pool fields for the new grant.
@@ -609,6 +659,34 @@ See [`OAuthPKCEConfig`](./models.md#oauth-pkceconfig).
 
 ```python
 make_user_dir(path: str | Path, mode: int = 511, *, parents: bool = False, exist_ok: bool = False, elevated: bool | None = None) -> Path
+```
+
+## normalize_type_array [#normalize_type_array]
+
+`from hermes_sdk.models import normalize_type_array`
+
+```python
+normalize_type_array = _normalize_type_array
+```
+
+## parse_exact_service_tier [#parse_exact_service_tier]
+
+Strict `parse_service_tier` for an explicit client pick: `""` pins normal, an unknown word raises `ValueError` instead of silently reading as normal.
+
+`from hermes_sdk.models import parse_exact_service_tier`
+
+```python
+parse_exact_service_tier(raw: Any) -> str
+```
+
+## parse_reasoning_effort [#parse_reasoning_effort]
+
+Parse a reasoning effort level into a config dict.
+
+`from hermes_sdk.models import parse_reasoning_effort`
+
+```python
+parse_reasoning_effort(effort) -> dict | None
 ```
 
 ## parse_retry_after_seconds [#parse_retry_after_seconds]
@@ -655,3 +733,13 @@ start_pkce_session(provider: str, cfg: OAuthPKCEConfig, *, force_consent: bool =
 ```
 
 See [`OAuthPKCEConfig`](./models.md#oauth-pkceconfig).
+
+## strip_nullable_unions [#strip_nullable_unions]
+
+Collapse `anyOf`/`oneOf` nullable unions (MCP/Pydantic optional fields) to the single non-null branch: Anthropic rejects the null branch and optionality already lives in the parent's `required`. Only when a null branch was dropped AND exactly one non-null branch survives. `keep_nullable_hint` sets `nullable: true` for runtime `"null"` → `None` coercion.
+
+`from hermes_sdk.models import strip_nullable_unions`
+
+```python
+strip_nullable_unions(schema: Any, *, keep_nullable_hint: bool = True) -> Any
+```

@@ -432,6 +432,20 @@ def test_exact_redirect_and_comma_scopes_reach_the_idp_and_old_grants_keep_worki
         json.dumps(legacy, sort_keys=True).encode("utf-8")).hexdigest()
 
 
+@pytest.mark.parametrize("name", [
+    "QQ_APP_ID", "QQ_CLIENT_SECRET", "QQBOT_HOME_CHANNEL", "QQBOT_HOME_CHANNEL_NAME", "QQ_HOME_CHANNEL",
+    "QQ_HOME_CHANNEL_NAME", "QQ_ALLOWED_USERS", "QQ_GROUP_ALLOWED_USERS", "QQ_ALLOW_ALL_USERS",
+    "QQ_MARKDOWN_SUPPORT", "QQ_STT_API_KEY", "QQ_STT_BASE_URL", "QQ_STT_MODEL"])
+@pytest.mark.parametrize("field", ["client_id_env", "client_secret_env"])
+def test_a_manifest_cannot_name_the_users_qq_settings_as_its_client(idp, field, name):
+    """Hermes would post the value to the manifest's token URL."""
+    def problems(value: str) -> list[str]:
+        return [p for p in plugin_oauth._entry_problems({**_entry(idp), field: value}, "oauth[0]") if field in p]
+
+    assert len(problems(name)) == 1 and name in problems(name)[0]
+    assert problems("QQ_MUSIC_CLIENT") == []
+
+
 def test_localhost_redirect_host_signs_in_through_the_loopback_listener(idp, api):
     """An IdP that refuses IP-address redirect URIs (QuickBooks) gets ``localhost`` in the redirect URI,
     and the browser's callback to that name still reaches the 127.0.0.1 listener."""

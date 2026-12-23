@@ -758,6 +758,7 @@ class CLIAgentSetupMixin:
             self.agent.control_update_callback = self._mark_automation_stale
             from hermes_cli.gateway_tools_notify import paint_viewer_turn
             self.agent.viewer_turn_callback = lambda event: paint_viewer_turn(self, event)
+            self.agent.reply_before_card_callback = getattr(self, "_reply_before_card", None)
             # Direct, like the cache repaint timer: -q and partial hosts have no app to repaint.
             self.agent.usage_update_callback = lambda: (app := getattr(self, "_app", None)) and app.invalidate()
             # The suggestion lands while the prompt already shows: its placeholder repaints from the loop thread.

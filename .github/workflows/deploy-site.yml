@@ -15,6 +15,8 @@ on:
       # Catalog entry/removal merges must republish /docs/api/plugin-catalog.json —
       # installed clients fetch it for live catalog refresh.
       - 'plugin-catalog/**'
+      # Same for the revoked skills list (/docs/api/revoked-skills.json).
+      - 'hermes_cli/data/revoked-skills.json'
       - '.github/workflows/deploy-site.yml'
   workflow_dispatch:
     inputs:

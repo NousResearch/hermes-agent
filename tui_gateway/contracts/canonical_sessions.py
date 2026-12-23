@@ -7,7 +7,7 @@ from typing import Literal
 from pydantic import Field, RootModel
 
 from .base import JsonValue, Params, Result
-from .common import CanonicalClientIdentity, ProfileParams, TranscriptMessage, VoiceAside
+from .common import ApprovalJob, CanonicalClientIdentity, ProfileParams, TranscriptMessage, VoiceAside
 from .connectors_operation import ConnectionRequestPayload
 from .sessions import OpenRequestEntry, TodoState
 from .canonical import (AdmissionStatus, CanonicalClientLabel, CanonicalSessionRef, PromptResponseResult,
@@ -131,7 +131,11 @@ class CanonicalPendingPrompt(Result):
     choices: list[str]
     command: str | None = None
     description: str | None = None
+    # Which approval card (``ApprovalKind``); absent = command. Not ``kind``: that names the prompt type.
+    approval_kind: Literal['command', 'access', 'network', 'schedule', 'schedule_edit'] | None = None
     edit: dict[str, JsonValue] | None = None
+    # A batched schedule card's jobs ({index, name, summary}); ``include`` on the answer names those kept.
+    jobs: list[ApprovalJob] | None = None
     question: str | None = None
     multi_select: bool | None = None
     # Local viewer turns: the seconds the gateway waits before it gives up on this prompt.
@@ -393,6 +397,9 @@ class CanonicalCorrectionResult(RootModel):
 class CanonicalApprovalParams(CanonicalControlParams):
     prompt_id: str
     choice: str
+    # Only for a prompt that lists ``jobs``, and then required on an allow: without it the allow is
+    # refused (invalid_params), never read as every job.
+    include: list[int] | None = None
 
 
 class CanonicalEventsParams(CanonicalSessionParams):

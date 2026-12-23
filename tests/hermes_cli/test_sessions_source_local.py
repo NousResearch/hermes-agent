@@ -111,3 +111,24 @@ def test_export_and_archive_by_source_cover_the_rows_the_list_shows(tmp_path, mo
     run("archive", "--source", "cli", "--yes")
     with open_persistence(profile_scope()) as db:
         assert {sid for sid in rows if db.sessions.get(sid).archived} == {"plain-cli", "gateway-cli"}
+
+
+def test_console_export_by_source_covers_and_guards_gateway_rows(tmp_path, monkeypatch):
+    from hermes_cli.console_engine import HermesConsoleEngine
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    with open_persistence(profile_scope()) as db:
+        seed_session(db, "gateway-cli", "local")
+        seed_messages(db, "gateway-cli", {"role": "user", "content": "one"}, {"role": "user", "content": "two"})
+        raw_holder(db)._execute_write(
+            lambda conn: conn.execute("UPDATE sessions SET created_source='cli' WHERE id='gateway-cli'"))
+
+    backup = tmp_path / "backup.jsonl"
+    result = HermesConsoleEngine().execute(f"sessions export {backup} --source cli", confirmed=True)
+    assert result.status == "ok"
+    assert [json.loads(line)["id"] for line in backup.read_text(encoding="utf-8").splitlines()] == ["gateway-cli"]
+
+    # The per-session budget must judge the same rows the export writes.
+    monkeypatch.setattr("hermes_cli.session_export.resolved_max_export_messages", lambda: 1)
+    refused = HermesConsoleEngine().execute(f"sessions export {backup} --source cli", confirmed=True)
+    assert refused.status == "error" and "gateway-cli" in refused.output

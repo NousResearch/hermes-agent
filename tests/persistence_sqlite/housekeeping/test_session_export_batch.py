@@ -47,4 +47,5 @@ def test_export_all_batches_message_reads_without_changing_export_rows(tmp_path,
         assert list(exported) == expected
         # The export dict carries a derived `timings` block on top of the session + messages.
         assert all("timings" in to_legacy_export_dict(row) for row in exported)
-        assert read_calls <= 2
+        # Schema probe, sessions, one message batch: constant, where a read per session would add three.
+        assert read_calls <= 3

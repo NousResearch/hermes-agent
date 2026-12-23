@@ -482,7 +482,7 @@ class SessionMaintenance(Protocol):
         ...
 
     def export_all(self, source: Optional[str] = None, include_compacted: bool = False, include_inactive: bool = False) -> tuple[SessionExport, ...]:
-        """Every session (of ``source`` when given) with its messages, ordered by recency, ``started_at`` and id descending, at most 100000. Rows carry ``last_active`` and the stored ``tool_names``; no usage flush."""
+        """Every session (of ``source`` when given, matched as by the prune filters) with its messages, ordered by recency, ``started_at`` and id descending, at most 100000. Rows carry ``last_active`` and the stored ``tool_names``; no usage flush."""
         ...
 
     def assert_export_safe(self, session_id: SessionId, max_messages: int) -> int:

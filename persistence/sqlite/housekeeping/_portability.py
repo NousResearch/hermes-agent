@@ -23,6 +23,7 @@ from persistence.housekeeping.maintenance import (
     SessionExportRow, SessionLineageExport,
 )
 from session_rules.session_ids import new_session_id
+from session_rules.surfaces import SURFACE_GROUPS
 from utils import safe_json_loads
 
 from .._backend import SQLiteStore, translated
@@ -438,6 +439,23 @@ def _attach_import_parents(conn, parent_updates: list[tuple]) -> int:
     return detached
 
 
+def _source_selection(store: SQLiteStore, source: Optional[str]):
+    """``source`` as ``_source_match_clause`` arguments: a surface name also selects the rows the peer
+    refresh relabelled ``local``, as the listings do, so ``--source cli`` exports, archives and prunes
+    what ``sessions list --source cli`` shows. A reader on a store from before ``created_source`` has
+    no such rows and matches the label alone."""
+    if not source:
+        return None
+    group = SURFACE_GROUPS.get(source)
+    if not group:
+        return [source], None
+    with translated():
+        columns = store.holder()._read_all("PRAGMA table_info(sessions)")
+    if not any(row[1] == "created_source" for row in columns):
+        return [source], None
+    return sorted(group | {"local"}), sorted(group)
+
+
 class SessionPortability:
     """Export, import and foreign-import verbs; mixed into the SQLite SessionMaintenance, which sets ``_store``."""
 
@@ -477,9 +495,10 @@ class SessionPortability:
                                     message_count=len(messages), messages=messages)
 
     @classmethod
-    def _export_all(cls, holder, source: Optional[str] = None, include_compacted: bool = False,
+    def _export_all(cls, holder, selection: Optional[tuple], include_compacted: bool = False,
                     include_inactive: bool = False) -> tuple[SessionExport, ...]:
-        sessions = search_sessions(holder, source=source, limit=100000)
+        labels, created_sources = selection or (None, None)
+        sessions = search_sessions(holder, source=labels, local_created_sources=created_sources, limit=100000)
         if include_compacted:
             return tuple(cls._with_messages(holder, session, True, include_inactive) for session in sessions)
         messages_by_session = {session["id"]: [] for session in sessions}
@@ -504,7 +523,8 @@ class SessionPortability:
     def export_all(self, source: Optional[str] = None, include_compacted: bool = False,
                    include_inactive: bool = False) -> tuple[SessionExport, ...]:
         with translated():
-            return self._export_all(self._store.holder(), source, include_compacted, include_inactive)
+            return self._export_all(self._store.holder(), _source_selection(self._store, source),
+                                    include_compacted, include_inactive)
 
     def import_sessions(self, sessions: Sequence[Mapping[str, Any]]) -> ImportResult:
         if not isinstance(sessions, (list, tuple)):

@@ -30,7 +30,6 @@ from persistence.housekeeping.maintenance import (
     PruneCandidate, PruneCriteria, PruneReclaimEstimate, PruneResult, SessionChangeWindow, SessionFingerprint, TreeServeFacts,
     session_fingerprints,
 )
-from session_rules.surfaces import SURFACE_GROUPS
 
 from .._backend import SQLiteStore, register_repository, translated
 from .._schema_ddl import SESSIONS_LIST_REVISION_KEY, SESSIONS_LIST_REVISION_TRIGGERS
@@ -40,7 +39,7 @@ from ..conversation._store.sessions import _cwd_prefix_clause, _set_lineage_colu
 from ..conversation._store.sql_common import _CONTINUATION_EDGE_SQL, _not_pinned_sql, _source_match_clause
 from ..conversation._store.write_guards import _guarded_ids, _write_guards_reject
 from ..gateway._routes import _sql_session_last_active
-from ._portability import SessionPortability
+from ._portability import SessionPortability, _source_selection
 from ._retirement import prune_retired_tombstones
 from ._settled_results import compact_settled_results, settled_results_due
 
@@ -218,23 +217,6 @@ def _cwd_prefix_filter(value: str) -> tuple[list[str], list]:
 def _source_filter(value) -> tuple[list[str], list]:
     clause, params = _source_match_clause(*value)
     return [clause], params
-
-
-def _source_selection(store: SQLiteStore, source: Optional[str]):
-    """``source`` as ``_source_match_clause`` arguments: a surface name also selects the rows the peer
-    refresh relabelled ``local``, as the listings do, so ``--source cli`` exports, archives and prunes
-    what ``sessions list --source cli`` shows. A reader on a store from before ``created_source`` has
-    no such rows and matches the label alone."""
-    if not source:
-        return None
-    group = SURFACE_GROUPS.get(source)
-    if not group:
-        return [source], None
-    with translated():
-        columns = store.holder()._read_all("PRAGMA table_info(sessions)")
-    if not any(row[1] == "created_source" for row in columns):
-        return [source], None
-    return sorted(group | {"local"}), sorted(group)
 
 
 def _one(clause: str, conv=None):

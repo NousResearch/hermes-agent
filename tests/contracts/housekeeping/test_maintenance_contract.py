@@ -338,6 +338,7 @@ def test_prune_source_filter_matches_a_local_row_by_its_creating_surface(backend
     # CONTRACT: a surface name selects its relabelled rows, ``gui`` and ``desktop`` name one surface.
     assert selected("cli") == {"s-src-cli"}
     assert selected("gui") == selected("desktop") == {"s-src-desktop"}
+    assert {str(export.session.id) for export in store_a.maintenance.export_all("cli")} == {"s-src-cli"}
     assert store_a.maintenance.prune_sessions(
         None, "cli", criteria=everything, media_root=MEDIA_ROOT).deleted_ids == (SessionId("s-src-cli"),)
 

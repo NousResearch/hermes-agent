@@ -508,7 +508,7 @@ class InMemoryMaintenance:
         return SessionLineageExport(segments=segments, lineage_session_ids=tuple(segment.session.id for segment in segments), message_count=len(messages), messages=messages)
 
     def export_all(self, source: Optional[str] = None, include_compacted: bool = False, include_inactive: bool = False) -> tuple[SessionExport, ...]:
-        rows = [row for row in self._rows().values() if not source or row["source"] == source]
+        rows = [row for row in self._rows().values() if not source or _source_match(self._record(row), source)]
         ranked = sorted(((self._recency(row), row) for row in rows), key=lambda pair: (pair[0], pair[1]["started_at"], pair[1]["session_id"]), reverse=True)[:100000]
         return tuple(
             SessionExport(session=_export_row(self._record(row), last_active=last_active), messages=self._messages(SessionId(row["session_id"]), include_compacted, include_inactive))

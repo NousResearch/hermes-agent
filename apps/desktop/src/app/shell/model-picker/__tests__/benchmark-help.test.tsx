@@ -167,9 +167,7 @@ describe('the About task rankings help popover', () => {
     Object.defineProperty(window, 'innerWidth', { configurable: true, value: 400 })
     Object.defineProperty(window, 'innerHeight', { configurable: true, value: 300 })
     vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
-      return this.classList.contains('mp-help-panel')
-        ? rect(300, 120, 350, 250)
-        : rect(16, 16, 394, 294)
+      return this.classList.contains('mp-help-panel') ? rect(300, 120, 350, 250) : rect(16, 16, 394, 294)
     })
 
     const { trigger } = renderHelp()

@@ -2722,6 +2722,54 @@ def _try_fast_tickets_launch() -> bool:
             break
 
     rest = argv[i:]
+    if rest[:2] == ["gateway", "attach"]:
+        # fast_attach_launch: skip PM bootstrap and full CLI parser on Desktop SSH attach calls.
+        start = False
+        recover = False
+        use_json = False
+        timeout = 30.0
+        j = 2
+        while j < len(rest):
+            flag = rest[j]
+            if flag == "--start":
+                start = True
+                j += 1
+            elif flag == "--recover":
+                recover = True
+                j += 1
+            elif flag == "--json":
+                use_json = True
+                j += 1
+            elif flag == "--timeout" and j + 1 < len(rest):
+                try:
+                    timeout = float(rest[j + 1])
+                except ValueError:
+                    return False
+                j += 2
+            elif flag.startswith("--timeout="):
+                try:
+                    timeout = float(flag.split("=", 1)[1])
+                except ValueError:
+                    return False
+                j += 1
+            else:
+                return False
+        try:
+            from hermes_cli.main_container import container_exec_info
+
+            if container_exec_info():
+                return False
+        except Exception:
+            return False
+        if profile:
+            from hermes_cli.profiles import apply_cli_profile
+
+            apply_cli_profile(profile)
+        from hermes_cli.gateway_runtime_cli import cmd_gateway_attach
+
+        cmd_gateway_attach(argparse.Namespace(start=start, recover=recover, json=use_json, timeout=timeout))
+        return True
+
     if rest[:2] != ["gateway", "tickets"]:
         return False
 

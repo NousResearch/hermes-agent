@@ -29,7 +29,7 @@ from tools.skill_provenance import is_background_review
 from tools.builtin.files.operations import ShellFileOperations
 from tools.builtin.files.models import (
     DEFAULT_READ_LIMIT, cell_read_fields, count_conflict_blocks, directory_listing,
-    normalize_read_pagination, normalize_search_pagination, settle_tail, tail_offset,
+    normalize_read_pagination, normalize_search_pagination,
     tail_request, tail_start)
 from tools.builtin.files import state as file_state
 from hermes_platform.host import facts
@@ -674,6 +674,25 @@ def _denied_or_directory_listing(resolved, task_id: str) -> str | None:
     return None
 
 
+def _read_page(file_ops, resolved, path, task_id, offset, limit, tail):
+    """Resolve a tail before dedup; defer an ordinary page until we know it isn't cached."""
+    host = _file_ops_uses_host_paths(file_ops)
+    source = resolved if host else path
+    before = _file_metadata(resolved) if host else None
+    result = None
+    if tail is not None:
+        offset, result = file_ops.read_tail(source, tail, limit)
+    key = (resolved, offset, limit)
+    data, cached, served = _dedup_lookup(task_id, key)
+    # A review fork shares its parent's task ID but needs its own read (#95976).
+    if (served and cached is not None and before == cached and not is_background_review()
+            and (tail is None or _file_metadata(resolved) == before)):
+        return offset, None, before, data, key
+    if result is None:
+        result = file_ops.read_file(source, offset, limit)
+    return offset, result, before, data, key
+
+
 def read_file_tool(path: str, offset: int = 1, limit: int = DEFAULT_READ_LIMIT, task_id: str = "default") -> str:
     """Read a file with pagination and line numbers.
 
@@ -740,23 +759,10 @@ def read_file_tool(path: str, offset: int = 1, limit: int = DEFAULT_READ_LIMIT, 
         if cached_not_found is not None:
             return cached_not_found
         file_ops = _get_file_ops(task_id)
-        read_path = resolved_str if _file_ops_uses_host_paths(file_ops) else path
-        offset = tail_offset(file_ops, read_path, tail, offset)
-
-        # Dedup: identical (path, offset, limit) on an unchanged file returns a
-        # lightweight stub instead of re-sending the content.
-        dedup_key = (resolved_str, offset, limit)
-        task_data, cached_version, content_served_in_generation = _dedup_lookup(task_id, dedup_key)
-        # Same rule as skill_view: the review fork shares the parent's task_id and its
-        # read-before-write guard needs a real read, which the stub path never records (#95976).
-        version_before = _file_metadata(resolved_str) if _file_ops_uses_host_paths(file_ops) else None
-        if (cached_version is not None and not is_background_review()
-                and version_before == cached_version and content_served_in_generation):
+        offset, result, version_before, task_data, dedup_key = _read_page(
+            file_ops, resolved_str, path, task_id, offset, limit, tail)
+        if result is None:
             return _dedup_stub_or_block(task_data, dedup_key, path)
-
-        offset, result = settle_tail(file_ops, read_path, tail, offset, limit,
-                                     file_ops.read_file(read_path, offset, limit))
-        dedup_key = (resolved_str, offset, limit)
         result_dict = result.to_dict()
 
         # Failed reads cannot establish whole-file knowledge.

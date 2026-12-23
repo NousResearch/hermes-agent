@@ -787,7 +787,7 @@ def _archive_named_rows(
     compacted transcript, then clone them so they stay live and searchable once each.
     """
     from persistence.sqlite.conversation._store.coverage import (
-        _carried_tail_ids, _carried_tail_slots, _resolve_carried_row_ids, _tail_originals,
+        _carried_tail_ids, _carried_tail_slots, _edited_tail_slots, _resolve_carried_row_ids, _tail_originals,
     )
     active_ids = [int(row["id"]) for row in conn.execute(_ACTIVE_IDS_SQL, (session_id,)).fetchall()]
     covered_set = set(covered)
@@ -799,6 +799,7 @@ def _archive_named_rows(
     carried_unseen, weak_claims = _carried_tail_ids(holder, conn, unseen, compacted_messages)
     clone_ids = [row_id for row_id in unseen if row_id not in carried_unseen]
     tail_below = tail_count - _carried_tail_slots(carried_unseen, len(compacted_messages), tail_count)
+    tail_below -= _edited_tail_slots(conn, clone_ids, compacted_messages, tail_count, carried_unseen)
     rewind_ids = list(carried_ids)
     if tail_below > 0:
         rewind_ids += _tail_originals(covered_active, tail_below, merged_away)

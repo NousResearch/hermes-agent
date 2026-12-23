@@ -15,7 +15,7 @@ from typing import Any
 from agent.message_metadata import MERGED_TURN_PREFIX
 from gateway.message_timestamps import strip_leading_message_timestamps
 from session_rules.timestamps import strip_leading_timestamp_prefixes
-from session_rules.turns import HOOK_WAKE_PREFIX, is_runtime_user_text
+from session_rules.turns import HOOK_WAKE_PREFIX, MERGED_TURN_SPANS, extract_human_user_text, is_runtime_user_text
 from tools.todo_tool import TODO_INJECTION_FOOTER, TODO_INJECTION_HEADER
 
 _SYNTHETIC_USER_PREFIXES = (
@@ -50,6 +50,8 @@ def has_scaffolding_flag(message: dict) -> bool:
 
 def is_user_role_scaffolding(message: dict) -> bool:
     """A runtime row in the user role, by flag or opening text (nudges, task-list snapshots, single background-process completion and watch-match notices)."""
+    if (MERGED_TURN_SPANS in message or MERGED_TURN_PREFIX in message) and extract_human_user_text(message).strip():
+        return False
     if has_scaffolding_flag(message):
         return True
     raw_text = _message_text(message)

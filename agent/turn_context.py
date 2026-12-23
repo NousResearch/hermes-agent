@@ -884,11 +884,16 @@ def _stage_turn_user_message(
     # flush writes the dict's uid, so mint it now (a staged dict keeps the uid it already carries).
     # A background notice turn names its wire turn id instead: the persisted row and the
     # ``message.start`` Desktop replays share one identity, so a hydrate-then-replay paints one card.
-    if (isinstance(persist_user_message_uid, str) and persist_user_message_uid
-            and message_uid_or_none(user_msg) is None):
+    supplied_turn_uid = (
+        isinstance(persist_user_message_uid, str) and bool(persist_user_message_uid)
+        and message_uid_or_none(user_msg) is None)
+    if supplied_turn_uid:
         user_msg["message_uid"] = persist_user_message_uid
+    # A supplied uid still names this turn's own new prompt row, so the turn owns it: reserving the id keeps a
+    # retry after a lost turn-start acknowledgement from inserting the prompt a second time.
     agent._issued_turn_user_uid = (
-        (agent.session_id, stamp_message_uid(user_msg)) if message_uid_or_none(user_msg) is None else None)
+        (agent.session_id, stamp_message_uid(user_msg))
+        if supplied_turn_uid or message_uid_or_none(user_msg) is None else None)
     # This turn's identity: every current-turn lookup (re-anchor, export, persist override) selects by it.
     agent._current_turn_message_uid, agent._current_turn_staged = message_uid_or_none(user_msg), user_msg
     agent._current_turn_uids = {agent._current_turn_message_uid}  # staged once per turn, right after the reset

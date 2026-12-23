@@ -2,6 +2,7 @@ import { mergeUsage, randomUuid } from '@hermes/shared'
 import { useStore } from '@nanostores/react'
 import { useCallback, useEffect, useRef } from 'react'
 
+import { clearColdResumePreview, createColdResumePreview } from '@/app/chat/session-view'
 import {
   extendRefreshPageToOverlap,
   graftRefreshedTailOntoBackfill,
@@ -1111,13 +1112,8 @@ export function useSessionActions({
 
       const resumeStartMessages = resumedSameSelectedSession ? $messages.get() : []
 
-      // Paint the click before the profile-resolve / gateway-swap awaits below,
-      // so there's zero dead air: highlight the row instantly (the sidebar reads
-      // $selectedStoredSessionId) and drop the previous session's transcript so
-      // the thread shows this session's proven warm transcript or its loader
-      // instead of the old session lingering until resume lands. Setting the
-      // ref here is also what use-route-resume's self-heal assumes ("set
-      // synchronously at resume entry").
+      // Select before awaiting profile/gateway so the sidebar and thread don't keep showing the old chat.
+      // use-route-resume's self-heal relies on setting the ref synchronously at resume entry.
       setFreshDraftReady(false)
       clearResumeToasts(options)
       resetViewSync()
@@ -1138,6 +1134,7 @@ export function useSessionActions({
       }
 
       clearResumeLatches(storedSessionId)
+      clearColdResumePreview()
 
       const takeWarmCache = () => takeWarmSessionCache(
         storedSessionId, runtimeIdByStoredSessionIdRef.current, sessionStateByRuntimeIdRef.current,
@@ -1816,6 +1813,7 @@ export function useSessionActions({
       const stored = findListedSession(storedSessionId)?.session ?? storedForProfile
 
       applyStoredSessionPreviewRuntimeInfo(stored, storedSessionId, { sameSession: resumedSameSelectedSession })
+      const modelPreview = createColdResumePreview(storedSessionId, isCurrentResume)
 
       if (stored) {
         applyStoredUsage(stored)
@@ -1848,10 +1846,7 @@ export function useSessionActions({
         let prefetchedTranscriptMessages: ChatMessage[] | null = null
         let prefetchedPage: GraftedTranscriptPage | null = null
 
-        // REST transcript prefetch and the gateway resume RPC are independent
-        // — run them concurrently so a big session's wall time is
-        // max(prefetch, resume) instead of their sum. The prefetch paints the
-        // transcript as soon as it lands; the RPC binds the runtime id.
+        // REST paints history and the resume reply paints the labels independently; binding waits for both.
         // Watch windows skip the prefetch — lazy resume attaches the live mirror.
         const prefetchPromise = coldTranscriptPrefetch(storedSessionId, hoistedColdPrefetch, sessionRestScope, { authoritativeSnapshot: options?.authoritativeSnapshot, watchWindow })
 
@@ -1870,6 +1865,8 @@ export function useSessionActions({
         ).then(resumed => {
           resumeRuntimeBaselineMessages =
             sessionStateByRuntimeIdRef.current.get(resumed.session_id)?.messages ?? resumeRuntimeBaselineMessages
+
+          modelPreview.paint(resumed)
 
           return resumed
         })
@@ -2359,6 +2356,7 @@ export function useSessionActions({
 
         notifyResumeFailed(err, copy.resumeFailed, storedSessionId, options)
       } finally {
+        modelPreview.release()
         displayRead.release()
 
         if (isCurrentResume()) {

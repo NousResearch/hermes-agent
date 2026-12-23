@@ -1,12 +1,14 @@
-import { computed, type ReadableAtom } from 'nanostores'
+import { atom, computed, type ReadableAtom } from 'nanostores'
 import { createContext, useContext } from 'react'
 
 import type { ClientSessionState } from '@/app/types'
 import type { ChatMessage } from '@/lib/chat-messages'
+import { $activeGatewayProfile } from '@/store/profile'
 import {
   $activeSessionId,
   $awaitingResponse,
   $busy,
+  $connection,
   $currentCwd,
   $currentFastMode,
   $currentModel,
@@ -19,6 +21,7 @@ import {
   $turnStartedAt
 } from '@/store/session'
 import { $sessionStates } from '@/store/session-states'
+import type { SessionResumeResult } from '@/types/hermes'
 
 import { lastVisibleMessageIsUser } from './thread-loading'
 
@@ -78,6 +81,85 @@ const $primaryState = computed([$activeSessionId, $sessionStates], (runtimeId, s
   runtimeId ? states[runtimeId] : undefined
 )
 
+type ColdResumeModelInfo = Pick<
+  NonNullable<SessionResumeResult['info']>,
+  'model' | 'provider' | 'reasoning_effort' | 'reasoning_effort_wire' | 'revision'
+>
+interface ColdResumePreview {
+  owner: symbol
+  runtimeId: string
+  storedId: string
+  info: ColdResumeModelInfo
+}
+
+// Presentation only: a resume acknowledgement can name the model while history is still loading.
+const $coldResumePreview = atom<ColdResumePreview | null>(null)
+// Window chrome also republishes the descriptor; only changes to the backend identity matter.
+const $coldResumeBackend = computed($connection, connection =>
+  connection ? JSON.stringify([connection.connectionId, connection.baseUrl, connection.profile]) : null
+)
+const $coldResumeOwner = computed([$coldResumeBackend, $activeGatewayProfile], () => Symbol())
+
+export function clearColdResumePreview(): void {
+  $coldResumePreview.set(null)
+}
+
+export function createColdResumePreview(storedId: string, isCurrent: () => boolean) {
+  const owner = $coldResumeOwner.get()
+  let ownPreview: ColdResumePreview | null = null
+
+  return {
+    paint({ info, resumed, session_id }: SessionResumeResult): void {
+      if (
+        !isCurrent() ||
+        !info?.model ||
+        typeof info.reasoning_effort !== 'string' ||
+        (info.stored_session_id ?? resumed) !== storedId
+      ) {
+        return
+      }
+
+      const { model, provider, reasoning_effort, reasoning_effort_wire, revision } = info
+
+      ownPreview = {
+        owner,
+        runtimeId: session_id,
+        storedId,
+        info: { model, provider, reasoning_effort, reasoning_effort_wire, revision }
+      }
+      $coldResumePreview.set(ownPreview)
+    },
+
+    release(): void {
+      if (ownPreview && $coldResumePreview.get() === ownPreview) {
+        clearColdResumePreview()
+      }
+    }
+  }
+}
+
+const $primaryResumePreview = computed(
+  [$coldResumePreview, $selectedStoredSessionId, $coldResumeOwner, $sessionStates],
+  (preview, stored, owner, states) => {
+    if (!preview || preview.storedId !== stored || preview.owner !== owner) {
+      return undefined
+    }
+
+    const live = states[preview.runtimeId]
+    return live?.revision !== undefined && (preview.info.revision ?? -1) < live.revision ? undefined : preview.info
+  }
+)
+
+function primaryModelField(
+  runtime: (state: ClientSessionState) => string,
+  $draft: ReadableAtom<string>,
+  key: 'model' | 'provider' | 'reasoning_effort' | 'reasoning_effort_wire'
+): ReadableAtom<string> {
+  return computed([$primaryState, $primaryResumePreview, $draft], (state, preview, draft) =>
+    state ? runtime(state) : (preview?.[key] ?? draft)
+  )
+}
+
 /**
  * Read one field from the active session's slice, falling back to the global
  * draft atom while no runtime exists yet. Once a session HAS a slice, that
@@ -116,8 +198,9 @@ export const reasoningEffortPending = (state: ClientSessionState): boolean =>
  * draft's '' there would render as the profile default. A true new chat (no
  * stored id) is the composer's own pick and is never pending.
  */
-const $primaryReasoningEffortPending = computed([$primaryState, $selectedStoredSessionId], (state, selected) =>
-  state ? reasoningEffortPending(state) : Boolean(selected)
+const $primaryReasoningEffortPending = computed(
+  [$primaryState, $selectedStoredSessionId, $primaryResumePreview],
+  (state, selected, preview) => (state ? reasoningEffortPending(state) : Boolean(selected && !preview))
 )
 
 export const PRIMARY_SESSION_VIEW: SessionView = {
@@ -130,11 +213,15 @@ export const PRIMARY_SESSION_VIEW: SessionView = {
   $lastVisibleIsUser: computed($primaryMessages, lastVisibleMessageIsUser),
   $messages: $primaryMessages,
   $messagesEmpty: computed($primaryMessages, messages => messages.length === 0),
-  $model: primaryField<string>(state => state.model, $currentModel),
-  $provider: primaryField<string>(state => state.provider, $currentProvider),
-  $reasoningEffort: primaryField<string>(state => state.reasoningEffort, $currentReasoningEffort),
+  $model: primaryModelField(state => state.model, $currentModel, 'model'),
+  $provider: primaryModelField(state => state.provider, $currentProvider, 'provider'),
+  $reasoningEffort: primaryModelField(state => state.reasoningEffort, $currentReasoningEffort, 'reasoning_effort'),
   $reasoningEffortPending: $primaryReasoningEffortPending,
-  $reasoningEffortWire: primaryField<string>(state => state.reasoningEffortWire ?? '', $currentReasoningEffortWire),
+  $reasoningEffortWire: primaryModelField(
+    state => state.reasoningEffortWire ?? '',
+    $currentReasoningEffortWire,
+    'reasoning_effort_wire'
+  ),
   $runtimeId: $activeSessionId,
   $storedId: $selectedStoredSessionId,
   $transcriptStoredId: computed($primaryState, state => state?.storedSessionId ?? null),

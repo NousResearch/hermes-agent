@@ -2,6 +2,7 @@ import { useStore } from '@nanostores/react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 
 import {
+  deleteMcpServer,
   type HermesGateway,
   type McpTestResult,
   type ProfileScope,
@@ -348,21 +349,25 @@ export function useMcpServers({ gateway, pluginServers, profile }: UseMcpServers
     setSaving(true)
 
     try {
-      const next = { ...servers }
-      delete next[serverName]
+      const epoch = profileEpoch.current
+      await deleteMcpServer(serverName, profile ?? undefined)
 
-      if (!(await persist(next))) {
+      if (profileEpoch.current !== epoch) {
         return false
       }
 
-      mirror(next, doc => {
+      const withoutServer = (doc: McpServers) => {
         const patched = { ...doc }
         delete patched[serverName]
 
         return patched
-      })
+      }
 
+      setConfig(current => (current ? { ...current, mcp_servers: withoutServer(getServers(current)) } : current))
+      mirror(withoutServer(servers), withoutServer)
       draft.setCursor(0)
+      void refetchConfigQuery()
+      void silentReload()
 
       return true
     } catch (err) {

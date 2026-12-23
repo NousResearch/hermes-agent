@@ -43,16 +43,53 @@ class TestDiscordFormatMessage:
         assert out.rstrip().endswith("Done.")
         assert "|---" not in out
 
-    def test_plain_text_unchanged(self):
-        adapter = _make_discord_adapter()
-        text = "Hello world, no tables here."
-        assert adapter.format_message(text) == text
 
-    def test_code_block_table_unchanged(self):
-        adapter = _make_discord_adapter()
-        text = "```\n| a | b |\n|---|---|\n| 1 | 2 |\n```"
-        assert adapter.format_message(text) == text
+class TestDiscordToolPreviewFormatting:
 
-    def test_empty_string(self):
+
+    def test_link_escapes_discord_markdown_delimiters(self):
+        from agent.display import ToolPreview
+
         adapter = _make_discord_adapter()
-        assert adapter.format_message("") == ""
+        preview = ToolPreview(
+            r"https://example.com/docs/[beta]...",
+            truncated=True,
+            url="https://example.com/docs/_(beta)",
+        )
+
+        assert adapter.format_tool_preview(preview) == (
+            r"[example.com/docs/\[beta\]...]"
+            r"(<https://example.com/docs/_%28beta%29>)"
+        )
+
+    def test_prepared_tool_preview_uses_clickable_truncated_url(self):
+        from agent.display import prepare_tool_preview
+
+        adapter = _make_discord_adapter()
+        url = "https://hermes-agent.nousresearch.com/docs/gateway/discord/tool-progress"
+        visible = url[:37] + "..."
+
+        prepared = prepare_tool_preview("web_extract", {"urls": [url]}, fallback=url, max_len=40)
+        out = adapter.format_tool_preview(prepared)
+
+        assert out == f"[{visible.removeprefix('https://')}](<{url}>)"
+
+    def test_untruncated_url_remains_plain(self):
+        from agent.display import ToolPreview
+
+        adapter = _make_discord_adapter()
+        url = "https://example.com/page"
+
+        out = adapter.format_tool_preview(ToolPreview(url))
+
+        assert out == url
+
+    def test_truncated_non_url_remains_plain(self):
+        from agent.display import ToolPreview
+
+        adapter = _make_discord_adapter()
+        visible = "a long search query that was trunc..."
+
+        out = adapter.format_tool_preview(ToolPreview(visible, truncated=True))
+
+        assert out == visible

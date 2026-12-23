@@ -1,25 +1,14 @@
 """Tool-dispatch helpers — parallelism gating, multimodal envelopes, mutation tracking.
 
-Pure module-level utilities extracted from ``run_agent.py``:
-
-* ``_is_destructive_command`` — terminal-command heuristic used to gate
-  parallel batch dispatch.
-* ``_should_parallelize_tool_batch`` / ``_extract_parallel_scope_path`` /
-  ``_paths_overlap`` — the rules engine deciding when a multi-tool batch
-  can run concurrently.
-* ``_is_multimodal_tool_result`` / ``_multimodal_text_summary`` /
-  ``_append_subdir_hint_to_multimodal`` — envelope helpers for the
-  ``{"_multimodal": True, "content": [...], "text_summary": ...}`` dict
-  shape returned by tools like ``computer_use``.
-* ``_extract_file_mutation_targets`` / ``_extract_landed_file_mutation_paths`` /
-  ``_extract_error_preview`` —
-  per-turn file-mutation verifier inputs.
-* ``_trajectory_normalize_msg`` — strip image blobs from a message for
-  trajectory saving.
-
-All helpers are stateless.  ``run_agent`` re-exports each name so existing
-``from run_agent import ...`` imports in tests and other modules keep
-working unchanged.
+Stateless utilities extracted from ``run_agent.py`` (which re-exports each name): the
+batch-parallelism planner (path-overlap admission; V4A patch scope comes from patch-body
+headers, not a decoy ``path=``), multimodal ``{"_multimodal": True, "content": [...],
+"text_summary": ...}`` envelope helpers, file-mutation verifier inputs, trajectory
+normalisation, and the tool-result message constructor with untrusted-content wrapping. Moved
+from ``tool_executor`` (not re-exported): the blocked-call result (emits its terminal
+post_tool_call) and the pruned-argument refusal.
+Beside the blocked-call result: the per-call claim that keeps its post_tool_call single when a
+sequential worker blocks a call its runner already gave up on.
 """
 
 from __future__ import annotations
@@ -28,25 +17,34 @@ import json
 import logging
 import os
 import re
+import threading
+from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, NamedTuple, Optional
 
-from agent.tool_result_classification import (
+from agent.compression_marker import _COMPRESSION_MARKER_ARTIFACT_RE, _COMPRESSION_MARKER_PREFIX
+from agent.message_metadata import stamp_message_timestamp
+from agent.redact_secret_sources import redact_secret_source_values
+from tools.builtin.files.v4a import PatchShape, patch_shape
+from tools.context import acting_for_tid, bound_call_abandoned
+from tools.mcp.schema import MCP_TOOL_NAME_PREFIX
+from tools.results import (
     FILE_MUTATING_TOOL_NAMES as _FILE_MUTATING_TOOLS,
+    tool_may_have_side_effect,
 )
-from tools.threat_patterns import scan_for_threats
+from approval.threat_patterns import scan_for_threats
+from session_rules.turns import _is_multimodal_tool_result, _is_text_part, _multimodal_text_summary
 
 logger = logging.getLogger(__name__)
 
-# Tools that must never run concurrently (interactive / user-facing).
-# When any of these appear in a batch, we fall back to sequential execution.
-_NEVER_PARALLEL_TOOLS = frozenset({"clarify"})
+# Interactive / user-facing tools never run concurrently: any of these in a batch is a barrier.
+_NEVER_PARALLEL_TOOLS = frozenset({"clarify", "manage_connections", "manage_catalog", "setup_beat", "set_theme"})
 
 # Read-only tools with no shared mutable session state.
 _PARALLEL_SAFE_TOOLS = frozenset({
-    "ha_get_state",
-    "ha_list_entities",
-    "ha_list_services",
+    "connectors__execute",  # pure remote batches have per-dispatch idempotency keys
+    "image_generate",
     "read_file",
     "search_files",
     "session_search",
@@ -57,10 +55,13 @@ _PARALLEL_SAFE_TOOLS = frozenset({
     "web_search",
 })
 
-# File tools can run concurrently when they target independent paths.
-_PATH_SCOPED_TOOLS = frozenset({"read_file", "write_file", "patch"})
+# Filesystem tools admitted by path overlap: readers may share a subtree, a writer conflicts
+# with ANY overlapping reservation (so a batched read never observes pre-mutation state).
+_PATH_SCOPED_READERS = frozenset({"read_file", "search_files"})
+_PATH_SCOPED_WRITERS = frozenset({"write_file", "patch"})
+_PATH_SCOPED_TOOLS = _PATH_SCOPED_READERS | _PATH_SCOPED_WRITERS
 
-# Patterns that indicate a terminal command may modify/delete files.
+# Terminal commands that may modify/delete files.
 _DESTRUCTIVE_PATTERNS = re.compile(
     r"""(?:^|\s|&&|\|\||;|`)(?:
         rm\s|rmdir\s|
@@ -77,156 +78,454 @@ _DESTRUCTIVE_PATTERNS = re.compile(
 # Output redirects that overwrite files (> but not >>)
 _REDIRECT_OVERWRITE = re.compile(r'[^>]>[^>]|^>[^>]')
 
+def _context_pruned_argument_paths(tool_name: str, args: Any) -> list[str]:
+    """Paths whose values contain model-visible context-compression artifacts.
+
+    A minted marker is identified by its prefix plus the first rendered numeric
+    count. This catches a marker cut short before its fixed sentence while still
+    letting Hermes edit source/docs that mention the bare prefix or template.
+    Unknown/plugin/MCP tools stay effect-capable by default; known read-only
+    tools may inspect or quote compressed history.
+    """
+    if not tool_may_have_side_effect(tool_name):
+        return []
+
+    found: list[str] = []
+
+    def _walk(value: Any, path: str) -> None:
+        if isinstance(value, str):
+            if _COMPRESSION_MARKER_ARTIFACT_RE.search(value):
+                found.append(path)
+            return
+        if isinstance(value, dict):
+            for key, child in value.items():
+                key_text = str(key)
+                child_path = f"{path}.{key_text}" if key_text.isidentifier() else f"{path}[{key_text!r}]"
+                _walk(child, child_path)
+            return
+        if isinstance(value, (list, tuple)):
+            for index, child in enumerate(value):
+                _walk(child, f"{path}[{index}]")
+
+    _walk(args, "$")
+    return found
+
+
+_PRUNED_TOOL_ARGUMENTS_ERROR = "suspected_pruned_tool_arguments"
+_PRUNED_TOOL_ARGUMENTS_MESSAGE = (
+    "Tool was not executed because effect-capable arguments contain a Hermes context-compression artifact. "
+    "Recover the exact content from its durable source or re-read it, then issue a complete new call; "
+    "do not retry these arguments. To remove a marker that already landed in a file, match it by its "
+    f"{_COMPRESSION_MARKER_PREFIX.strip('⟪:')} prefix (e.g. a terminal sed on that line) instead of quoting the full marker."
+)
+
+
+def _pruned_arguments_block(tool_name: str, args: Any) -> dict[str, Any] | None:
+    """The blocked-call body (the JSON the model sees) when ``args`` carry a compression artifact, else ``None``."""
+    paths = _context_pruned_argument_paths(tool_name, args)
+    if not paths:
+        return None
+    return {"error": _PRUNED_TOOL_ARGUMENTS_ERROR, "message": _PRUNED_TOOL_ARGUMENTS_MESSAGE, "argument_paths": paths}
+
+
+class _TerminalPostClaim:
+    """The one terminal post_tool_call of a call run on a sequential worker thread. The runner that gives up on
+    the call (deadline, Stop) and the worker that later blocks it would each report it; the first claim wins.
+    ``abandoned`` is set when the runner gives up on the call: unlike the worker tid's interrupt bit, which the
+    worker clears on exit, it stays visible to a middleware thread still running the dispatch callback."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._claimed = False
+        self.abandoned = threading.Event()
+        self._started = False
+
+    def begin_dispatch(self) -> bool:
+        with self._lock:
+            if self.abandoned.is_set():
+                return False
+            self._started = True
+            return True
+
+    def abandon(self) -> tuple[bool, bool]:
+        """Fence late dispatch and reserve the terminal hook in the same decision."""
+        with self._lock:
+            self.abandoned.set()
+            return self._started, self._claim_locked()
+
+    def _claim_locked(self) -> bool:
+        first, self._claimed = not self._claimed, True
+        return first
+
+    def claim(self) -> bool:
+        with self._lock:
+            return self._claim_locked()
+
+
+# Set on a sequential worker until its call passes every blocked exit; calls the handler nests must not see it.
+_worker_post_claim: ContextVar[_TerminalPostClaim | None] = ContextVar("worker_post_claim", default=None)
+
+
+def _worker_abandoned() -> bool:
+    """Whether the runner already gave up on the sequential call this thread is dispatching."""
+    claim = _worker_post_claim.get()
+    return claim is not None and claim.abandoned.is_set()
+
+
+@contextmanager
+def _bound_post_claim(claim: _TerminalPostClaim):
+    token = _worker_post_claim.set(claim)
+    try:
+        with bound_call_abandoned(claim.abandoned):  # outlives _release_post_claim: the handler reads it
+            yield
+    finally:
+        _worker_post_claim.reset(token)
+
+
+def _bind_worker_dispatch(dispatch):
+    """Middleware that runs the dispatch callback on its own thread must keep the sequential worker's deadline
+    (the runner interrupts only the worker's tid) and its one-shot terminal report."""
+    claim = _worker_post_claim.get()
+    if claim is None:
+        return dispatch
+    owner_tid = threading.get_ident()
+
+    def invoke(*args, **kwargs):
+        if threading.get_ident() == owner_tid:
+            return dispatch(*args, **kwargs)
+        token = acting_for_tid.set(owner_tid)
+        try:
+            with _bound_post_claim(claim):
+                return dispatch(*args, **kwargs)
+        finally:
+            acting_for_tid.reset(token)
+
+    return invoke
+
+
+def _release_post_claim() -> bool:
+    """Only a worker that beat abandonment may dispatch. Nested calls must not inherit its claim."""
+    claim = _worker_post_claim.get()
+    if claim is not None and not claim.begin_dispatch():
+        return False
+    _worker_post_claim.set(None)
+    return True
+
+
+def _refused_request_result(agent, ref: Any, refusal: Exception, begin_execution) -> str:
+    """The result of a call an SDK ``tool_request`` plugin could not inspect; it never reaches dispatch."""
+    if begin_execution is not None:
+        begin_execution(None)  # later calls in the batch wait for this one's turn
+    return _blocked_tool_result(
+        agent, ref, block_body={"error": str(refusal), "error_type": "invalid_arguments"},
+        block_error_type="invalid_arguments", guardrail_decision=None)
+
+
+def _blocked_tool_result(agent, ref: Any, *, block_body: dict[str, Any] | None, block_error_type: str, guardrail_decision) -> str:
+    """Synthesize the result for a call blocked by scope/plugin/pruned-args/dispatch gate (unrecorded or interrupted)
+    (``block_body``, the JSON the model sees) or by guardrail policy (``guardrail_decision``) and emit its terminal
+    post_tool_call, unless the runner already reported the call as timed out or cancelled."""
+    if block_body is not None:
+        result = json.dumps(block_body, ensure_ascii=False)
+        error_type, error_message = block_error_type, block_body.get("message") or block_body["error"]
+    else:
+        result = agent._guardrail_block_result(guardrail_decision)
+        error_type = "guardrail_block"
+        error_message = getattr(guardrail_decision, "message", None) or "Tool blocked by guardrail policy"
+    claim = _worker_post_claim.get()
+    if claim is None or claim.claim():
+        ref.emit_post(agent, result, status="blocked", error_type=error_type, error_message=error_message)
+    return result
+
 
 def _is_destructive_command(cmd: str) -> bool:
     """Heuristic: does this terminal command look like it modifies/deletes files?"""
-    if not cmd:
-        return False
-    if _DESTRUCTIVE_PATTERNS.search(cmd):
-        return True
-    if _REDIRECT_OVERWRITE.search(cmd):
-        return True
-    return False
+    return bool(cmd) and bool(_DESTRUCTIVE_PATTERNS.search(cmd) or _REDIRECT_OVERWRITE.search(cmd))
+
+
+def _extend_tool_timeout(tool_name: str, default: float | None) -> float | None:
+    """A registered transport budget must not be cut short by the generic executor."""
+    from tools.registry import registry
+
+    entry = registry.get_entry(tool_name)
+    if default is None or entry is None or entry.execution_timeout is None:
+        return default
+    return max(default, entry.execution_timeout)
+
+
+def _requires_extended_tool_deadline(tool_name: str) -> bool:
+    from agent.tool_executor import _resolve_concurrent_tool_timeout
+
+    default = _resolve_concurrent_tool_timeout()
+    return _extend_tool_timeout(tool_name, default) != default
 
 
 def _is_mcp_tool_parallel_safe(tool_name: str) -> bool:
-    """Check if an MCP tool comes from a server with parallel tool calls enabled.
-
-    Lazy-imports from ``tools.mcp_tool`` to avoid circular dependencies.
-    Returns False if the MCP module is not available.
-    """
+    """Whether an MCP tool's server opted into parallel calls; False if MCP is unavailable."""
     try:
-        from tools.mcp_tool import is_mcp_tool_parallel_safe
+        from tools.mcp.manager import is_mcp_tool_parallel_safe
         return is_mcp_tool_parallel_safe(tool_name)
     except Exception:
         return False
 
 
+# Stateless catalog reads (rebuilt from the current tool-defs on every call) — parallel-safe.
+_PARALLEL_SAFE_BRIDGE_LOOKUPS = frozenset({"tool_search", "tool_describe"})
+
+
+def _peel_bridge_call(tool_name: str, function_args: dict) -> tuple[str, dict]:
+    """Resolve a ``tool_call`` bridge invocation to its underlying tool.
+
+    The batch planner admits calls to a parallel run by tool NAME, but when
+    tool search is active the model emits the literal name ``tool_call`` for
+    every deferred tool — so a server opted in via
+    ``supports_parallel_tool_calls: true`` silently lost concurrency the
+    moment the bridge activated. Peel the wrapper here so admission is
+    decided on the underlying tool, exactly like the executors' unwrap.
+
+    Returns ``(underlying_name, underlying_args)`` when the wrapper parses
+    cleanly, else ``(tool_name, function_args)`` unchanged — an unparseable
+    bridge call stays a sequential barrier and fails at dispatch as before.
+    """
+    try:
+        from tools.deferral import (
+            CONNECTOR_BATCH_SENTINEL,
+            TOOL_CALL_NAME,
+            is_connector_name,
+            resolve_underlying_call,
+        )
+        if tool_name != TOOL_CALL_NAME:
+            return tool_name, function_args
+        underlying, underlying_args, err = resolve_underlying_call(function_args)
+        if err is not None or not underlying:
+            return tool_name, function_args
+        if underlying == CONNECTOR_BATCH_SENTINEL:
+            # Only a PURE connector batch is parallel-safe (network-bound,
+            # no local state, own idempotency key). A batch containing any
+            # local entry keeps the sequential barrier: its entries never
+            # went through per-tool admission here, so treating the batch
+            # as parallel-safe would bypass path-overlap serialization for
+            # local writers and the per-server MCP parallel opt-in.
+            entries = underlying_args.get("calls") or []
+            if entries and all(
+                isinstance(e, dict) and is_connector_name(e.get("name"))
+                for e in entries
+            ):
+                return underlying, underlying_args
+            return tool_name, function_args
+        return underlying, underlying_args
+    except Exception:
+        return tool_name, function_args
+
+
+# Trace-only reason codes for why the planner serialized a call (see ``_plan_tool_batch_segments``).
+SERIAL_INTERACTIVE_BARRIER = "interactive_barrier"
+SERIAL_UNPARSEABLE_ARGS = "unparseable_args"
+SERIAL_EXTENDED_DEADLINE = "extended_deadline"
+SERIAL_UNKNOWN_SCOPE = "unknown_scope"
+SERIAL_SERVER_OPT_OUT = "server_opt_out"
+SERIAL_NOT_PARALLEL_SAFE = "not_parallel_safe"
+SERIAL_OVERLAPPING_WRITER = "overlapping_writer"
+SERIAL_SINGLETON_RUN = "singleton_run"  # parallel-safe, but no neighbour could share its run
+
+
+class BatchAdmission(NamedTuple):
+    """Planner verdict for one call: ``barrier`` is a ``SERIAL_*`` code, or ``None`` when the
+    call may join a parallel run reserving ``paths`` (empty = unscoped parallel-safe)."""
+
+    name: str
+    paths: tuple[Path, ...] = ()
+    is_writer: bool = False
+    barrier: Optional[str] = None
+
+
+def _batch_admission(tool_call, execution_cwd: Optional[Path], *, agent=None) -> tuple[str, list[Path], bool] | None:
+    """Compatibility view of ``_classify_batch_admission``: ``None`` = sequential barrier, else
+    ``(effective_name, scoped_paths, is_writer)``."""
+    admission = _classify_batch_admission(tool_call, execution_cwd, agent=agent)
+    if admission.barrier is not None:
+        return None
+    return admission.name, list(admission.paths), admission.is_writer
+
+
+def _classify_batch_admission(tool_call, execution_cwd: Optional[Path], *, agent=None) -> BatchAdmission:
+    """Classify one call for the batch planner (see ``BatchAdmission``)."""
+    tool_name = tool_call.function.name
+    if tool_name in _NEVER_PARALLEL_TOOLS:
+        return BatchAdmission(tool_name, barrier=SERIAL_INTERACTIVE_BARRIER)
+    try:
+        function_args = json.loads(tool_call.function.arguments)
+    except (ValueError, TypeError, RecursionError):
+        _raw = tool_call.function.arguments
+        logging.debug(
+            "Could not parse args for %s — treating as sequential barrier; raw=%s",
+            tool_name, _raw[:200] if isinstance(_raw, str) else repr(_raw)[:200],
+        )
+        return BatchAdmission(tool_name, barrier=SERIAL_UNPARSEABLE_ARGS)
+    if not isinstance(function_args, dict):
+        logging.debug("Non-dict args for %s (%s) — treating as sequential barrier", tool_name, type(function_args).__name__)
+        return BatchAdmission(tool_name, barrier=SERIAL_UNPARSEABLE_ARGS)
+
+    name, args = _peel_bridge_call(tool_name, function_args)
+    # A registry name's parallel safety does not transfer to a context engine
+    # that supplied its own schema. Only sequential dispatch passes live history.
+    from agent.inline_tool_executors import is_context_engine_tool
+    if is_context_engine_tool(agent, name):
+        return BatchAdmission(name, barrier=SERIAL_NOT_PARALLEL_SAFE)
+    if name in _NEVER_PARALLEL_TOOLS:
+        return BatchAdmission(name, barrier=SERIAL_INTERACTIVE_BARRIER)
+    if _requires_extended_tool_deadline(name):
+        return BatchAdmission(name, barrier=SERIAL_EXTENDED_DEADLINE)
+    if name in _PATH_SCOPED_TOOLS:
+        scoped = _extract_parallel_scope_paths(name, args, execution_cwd=execution_cwd)
+        if not scoped:
+            return BatchAdmission(name, barrier=SERIAL_UNKNOWN_SCOPE)
+        return BatchAdmission(name, tuple(scoped), name in _PATH_SCOPED_WRITERS)
+    if name in _PARALLEL_SAFE_TOOLS or name in _PARALLEL_SAFE_BRIDGE_LOOKUPS or _is_mcp_tool_parallel_safe(name):
+        return BatchAdmission(name)
+    reason = SERIAL_SERVER_OPT_OUT if name.startswith(MCP_TOOL_NAME_PREFIX) else SERIAL_NOT_PARALLEL_SAFE
+    return BatchAdmission(name, barrier=reason)
+
+
+def _plan_tool_batch_segments(
+    tool_calls,
+    *,
+    agent=None,
+    execution_cwd: Optional[Path] = None,
+    trace: Optional[list[dict[str, Any]]] = None,
+    log_trace: bool = False,
+) -> list[tuple]:
+    """Split a tool-call batch into ordered ``("parallel"|"sequential", calls)`` segments.
+
+    Call order is preserved exactly (a later call never crosses an earlier barrier), so
+    result order and side-effect boundaries match fully-sequential execution. Barriers:
+    ``_NEVER_PARALLEL_TOOLS``, unparseable/non-dict args, anything not parallel-safe.
+    Path-scoped tools join a run only if they don't conflict with its reservations:
+    reader↔reader overlap stays parallel; any overlap involving a writer closes the run so
+    the call starts a NEW run after the conflicting one lands. Runs shorter than two calls
+    demote to sequential (it owns the richer inline dispatch); adjacent sequential merge.
+
+    *trace*, when given, receives one ``{"index", "reason"}`` entry per call that was serialized
+    or that split a run, in call order: the barrier's ``SERIAL_*`` code, ``overlapping_writer``
+    (plus ``"waits_for"``, the earlier call index), or ``singleton_run`` for a parallel-safe call
+    demoted because its run held only itself. Call positions and codes only, never arguments or
+    paths. It never changes the plan.
+    """
+    segments: list[tuple] = []
+    current: list = []
+    current_indices: list[int] = []
+    reserved_paths: list[tuple[Path, bool, int]] = []  # (canonical_path, is_writer, call index) for the current run
+    explained: dict[int, dict[str, Any]] = {}
+
+    def _extend_sequential(calls: list) -> None:
+        if segments and segments[-1][0] == "sequential":
+            segments[-1][1].extend(calls)
+        else:
+            segments.append(("sequential", list(calls)))
+
+    def _close_parallel() -> None:
+        nonlocal current, current_indices, reserved_paths
+        if len(current) >= 2:
+            segments.append(("parallel", current))
+        elif current:
+            explained.setdefault(current_indices[0], {"index": current_indices[0], "reason": SERIAL_SINGLETON_RUN})
+            _extend_sequential(current)
+        current, current_indices, reserved_paths = [], [], []
+
+    for index, tool_call in enumerate(tool_calls):
+        admission = _classify_batch_admission(tool_call, execution_cwd, agent=agent)
+        if admission.barrier is not None:
+            explained[index] = {"index": index, "reason": admission.barrier}
+            _close_parallel()
+            _extend_sequential([tool_call])
+            continue
+        conflict = next((
+            existing_index
+            for scoped_path in admission.paths
+            for existing, existing_is_writer, existing_index in reserved_paths
+            if (admission.is_writer or existing_is_writer) and _paths_overlap(scoped_path, existing)
+        ), None)
+        if conflict is not None:
+            explained[index] = {"index": index, "reason": SERIAL_OVERLAPPING_WRITER, "waits_for": conflict}
+            _close_parallel()
+        reserved_paths.extend((p, admission.is_writer, index) for p in admission.paths)
+        current.append(tool_call)
+        current_indices.append(index)
+
+    _close_parallel()
+    ordered = [explained[i] for i in sorted(explained)] if (trace is not None or log_trace) else []
+    if trace is not None:
+        trace.extend(ordered)
+    if log_trace and ordered:  # call indices + reason codes only (no args or paths)
+        logger.debug("Tool batch serialized calls (%d): %s", len(tool_calls), ordered)
+    return segments
+
+
 def _should_parallelize_tool_batch(tool_calls) -> bool:
-    """Return True when a tool-call batch is safe to run concurrently."""
+    """True iff the planner yields a single all-parallel segment for the WHOLE batch."""
     if len(tool_calls) <= 1:
         return False
-
-    tool_names = [tc.function.name for tc in tool_calls]
-    if any(name in _NEVER_PARALLEL_TOOLS for name in tool_names):
-        return False
-
-    reserved_paths: list[Path] = []
-    for tool_call in tool_calls:
-        tool_name = tool_call.function.name
-        try:
-            function_args = json.loads(tool_call.function.arguments)
-        except Exception:
-            logging.debug(
-                "Could not parse args for %s — defaulting to sequential; raw=%s",
-                tool_name,
-                tool_call.function.arguments[:200],
-            )
-            return False
-        if not isinstance(function_args, dict):
-            logging.debug(
-                "Non-dict args for %s (%s) — defaulting to sequential",
-                tool_name,
-                type(function_args).__name__,
-            )
-            return False
-
-        if tool_name in _PATH_SCOPED_TOOLS:
-            scoped_path = _extract_parallel_scope_path(tool_name, function_args)
-            if scoped_path is None:
-                return False
-            if any(_paths_overlap(scoped_path, existing) for existing in reserved_paths):
-                return False
-            reserved_paths.append(scoped_path)
-            continue
-
-        if tool_name not in _PARALLEL_SAFE_TOOLS:
-            # Check if it's an MCP tool from a server that opted into parallel calls.
-            if not _is_mcp_tool_parallel_safe(tool_name):
-                return False
-
-    return True
+    segments = _plan_tool_batch_segments(tool_calls)
+    return len(segments) == 1 and segments[0][0] == "parallel"
 
 
-def _extract_parallel_scope_path(tool_name: str, function_args: dict) -> Optional[Path]:
-    """Return the normalized file target for path-scoped tools."""
-    if tool_name not in _PATH_SCOPED_TOOLS:
-        return None
-
-    raw_path = function_args.get("path")
-    if not isinstance(raw_path, str) or not raw_path.strip():
-        return None
-
+def _canonical_path(raw_path: str, execution_cwd: Optional[Path] = None) -> Path:
+    """Canonical, OS-aware path for overlap detection (realpath + normcase); relative paths
+    resolve against *execution_cwd* or ``Path.cwd()``."""
     expanded = Path(raw_path).expanduser()
-    if expanded.is_absolute():
-        return Path(os.path.abspath(str(expanded)))
+    base = execution_cwd if execution_cwd is not None else Path.cwd()
+    candidate = expanded if expanded.is_absolute() else base / expanded
+    return Path(os.path.normcase(os.path.realpath(os.path.abspath(str(candidate)))))
 
-    # Avoid resolve(); the file may not exist yet.
-    return Path(os.path.abspath(str(Path.cwd() / expanded)))
+
+def _extract_parallel_scope_paths(
+    tool_name: str,
+    function_args: dict,
+    execution_cwd: Optional[Path] = None,
+) -> list[Path]:
+    """Every canonical path this call reserves for overlap checks. *execution_cwd* is the cwd
+    the tool will actually use (may differ from the process cwd on WSL / sandboxed backends);
+    V4A ``patch`` scope comes from patch-body headers. Empty = unknown scope = barrier."""
+    if tool_name not in _PATH_SCOPED_TOOLS:
+        return []
+
+    if tool_name == "patch" and patch_shape(function_args) is PatchShape.V4A:
+        raw_paths = _extract_file_mutation_targets(tool_name, function_args)
+    else:
+        raw_path = function_args.get("path")
+        # search_files defaults its root to the cwd; reserving it beats demoting every bare search.
+        raw_paths = [raw_path] if isinstance(raw_path, str) and raw_path.strip() else ["."] if tool_name == "search_files" else []
+    # dict.fromkeys dedupes while preserving first-seen order.
+    return list(dict.fromkeys(_canonical_path(raw, execution_cwd) for raw in raw_paths if isinstance(raw, str) and raw.strip()))
+
+
+def _extract_parallel_scope_path(
+    tool_name: str,
+    function_args: dict,
+    execution_cwd: Optional[Path] = None,
+) -> Optional[Path]:
+    """Primary canonical target (first header target for multi-file V4A patches), or None."""
+    scoped = _extract_parallel_scope_paths(tool_name, function_args, execution_cwd=execution_cwd)
+    return scoped[0] if scoped else None
 
 
 def _paths_overlap(left: Path, right: Path) -> bool:
-    """Return True when two paths may refer to the same subtree."""
-    left_parts = left.parts
-    right_parts = right.parts
+    """True when two already-canonical paths may refer to the same subtree (an empty path
+    overlaps nothing)."""
+    left_parts, right_parts = left.parts, right.parts
     if not left_parts or not right_parts:
-        # Empty paths shouldn't reach here (guarded upstream), but be safe.
-        return bool(left_parts) == bool(right_parts) and bool(left_parts)
+        return False
     common_len = min(len(left_parts), len(right_parts))
     return left_parts[:common_len] == right_parts[:common_len]
 
 
-def _is_multimodal_tool_result(value: Any) -> bool:
-    """True if the value is a multimodal tool result envelope.
-
-    Multimodal handlers (e.g. tools/computer_use) return a dict with
-    `_multimodal=True`, a `content` key holding OpenAI-style content
-    parts, and an optional `text_summary` for string-only fallbacks.
-    """
-    return (
-        isinstance(value, dict)
-        and value.get("_multimodal") is True
-        and isinstance(value.get("content"), list)
-    )
-
-
-def _multimodal_text_summary(value: Any) -> str:
-    """Extract a plain text view of a multimodal tool result.
-
-    Used wherever downstream code needs a string — logging, previews,
-    persistence size heuristics, fall-back content for providers that
-    don't support multipart tool messages.
-    """
-    if _is_multimodal_tool_result(value):
-        if value.get("text_summary"):
-            return str(value["text_summary"])
-        parts = []
-        for p in value.get("content") or []:
-            if isinstance(p, dict) and p.get("type") == "text":
-                parts.append(str(p.get("text", "")))
-        if parts:
-            return "\n".join(parts)
-        return "[multimodal tool result]"
-    if isinstance(value, str):
-        return value
-    try:
-        return json.dumps(value, default=str)
-    except Exception:
-        return str(value)
-
-
-def _append_subdir_hint_to_multimodal(value: Dict[str, Any], hint: str) -> None:
-    """Mutate a multimodal tool-result envelope to append a subdir hint.
-
-    The hint is added to the first text part so the model sees it; image
-    parts are left untouched. `text_summary` is also updated for
-    string-fallback callers.
-    """
+def _append_subdir_hint_to_multimodal(value: dict[str, Any], hint: str) -> None:
+    """Append a subdir hint to the envelope's first text part (and ``text_summary``) in place."""
     if not _is_multimodal_tool_result(value):
         return
     parts = value.get("content") or []
     for p in parts:
-        if isinstance(p, dict) and p.get("type") == "text":
+        if _is_text_part(p):
             p["text"] = str(p.get("text", "")) + hint
             break
     else:
@@ -236,58 +535,37 @@ def _append_subdir_hint_to_multimodal(value: Dict[str, Any], hint: str) -> None:
         value["text_summary"] = value["text_summary"] + hint
 
 
-def _extract_file_mutation_targets(tool_name: str, args: Dict[str, Any]) -> List[str]:
-    """Return the file paths a ``write_file`` or ``patch`` call is targeting.
+# ``\s*`` (not ``\s+``) after ``***`` matches patch_parser / file_tools, which
+# accept ``***Update File:`` with no space.
+_V4A_FILE_HEADER = re.compile(r'^\*\*\*\s*(?:Update|Add|Delete)\s+File:\s*(.+)$', re.MULTILINE)
+_V4A_MOVE_HEADER = re.compile(r'^\*\*\*\s*Move\s+File:\s*(.+?)\s*->\s*(.+)$', re.MULTILINE)
 
-    For ``write_file`` and ``patch`` in replace mode this is just ``args["path"]``.
-    For ``patch`` in V4A patch mode we parse the patch content for
-    ``*** Update File:`` / ``*** Add File:`` / ``*** Delete File:`` headers so
-    the verifier can track each file in a multi-file patch separately.
-    """
+
+def _extract_file_mutation_targets(tool_name: str, args: dict[str, Any]) -> list[str]:
+    """File paths a ``write_file`` / ``patch`` call targets: ``args["path"]`` for a write or a
+    find-and-replace, every ``*** Update/Add/Delete/Move File:`` header in a V4A patch."""
     if tool_name not in _FILE_MUTATING_TOOLS:
         return []
-    if tool_name == "write_file":
+    shape = PatchShape.REPLACE if tool_name == "write_file" else patch_shape(args)
+    if shape is PatchShape.REPLACE:
         p = args.get("path")
         return [str(p)] if p else []
-    # tool_name == "patch"
-    mode = args.get("mode") or "replace"
-    if mode == "replace":
-        p = args.get("path")
-        return [str(p)] if p else []
-    if mode == "patch":
-        body = args.get("patch") or ""
-        if not isinstance(body, str) or not body:
-            return []
-        paths: List[str] = []
-        for _m in re.finditer(
-            r'^\*\*\*\s+(?:Update|Add|Delete)\s+File:\s*(.+)$',
-            body,
-            re.MULTILINE,
-        ):
-            p = _m.group(1).strip()
-            if p:
-                paths.append(p)
-        for _m in re.finditer(
-            r'^\*\*\*\s+Move\s+File:\s*(.+?)\s*->\s*(.+)$',
-            body,
-            re.MULTILINE,
-        ):
-            src = _m.group(1).strip()
-            dst = _m.group(2).strip()
-            if src:
-                paths.append(src)
-            if dst:
-                paths.append(dst)
-        return paths
-    return []
+    if shape is None:
+        return []
+    body = args["patch"]
+    paths = [m.group(1).strip() for m in _V4A_FILE_HEADER.finditer(body)]
+    for m in _V4A_MOVE_HEADER.finditer(body):
+        paths.extend((m.group(1).strip(), m.group(2).strip()))
+    return [p for p in paths if p]
 
 
 def _extract_landed_file_mutation_paths(
     tool_name: str,
-    args: Dict[str, Any],
+    args: dict[str, Any],
     result: Any,
-) -> List[str]:
-    """Return the concrete file paths a successful mutation reports."""
+) -> list[str]:
+    """Concrete file paths a successful mutation reports (``files_modified`` /
+    ``resolved_path`` in the JSON result), falling back to the declared targets."""
     targets = _extract_file_mutation_targets(tool_name, args)
     if tool_name not in _FILE_MUTATING_TOOLS or not isinstance(result, str):
         return targets
@@ -297,66 +575,44 @@ def _extract_landed_file_mutation_paths(
         return targets
     if not isinstance(data, dict):
         return targets
-
     files = data.get("files_modified")
-    if isinstance(files, list):
-        landed = [str(p) for p in files if p]
-        if landed:
-            return landed
-
+    landed = [str(p) for p in files if p] if isinstance(files, list) else []
     resolved = data.get("resolved_path")
-    if resolved:
-        return [str(resolved)]
-
-    return targets
+    return landed or ([str(resolved)] if resolved else targets)
 
 
-def _extract_error_preview(result: Any, max_len: int = 180) -> str:
-    """Pull a one-line error summary out of a tool result for footer display."""
-    text = _multimodal_text_summary(result) if result is not None else ""
-    if not isinstance(text, str):
-        try:
-            text = str(text)
-        except Exception:
-            return ""
-    # Try to parse JSON and pull the ``error`` field — tool handlers return
-    # ``{"success": false, "error": "..."}``; raw string wins if parse fails.
-    stripped = text.strip()
-    if stripped.startswith("{"):
-        try:
-            data = json.loads(stripped)
-            if isinstance(data, dict) and isinstance(data.get("error"), str):
-                text = data["error"]
-        except Exception:
-            pass
-    # Collapse whitespace, trim to max_len.
-    text = " ".join(text.split())
-    if len(text) > max_len:
-        text = text[: max_len - 1] + "…"
-    return text
-
-
-def _trajectory_normalize_msg(msg: Dict[str, Any]) -> Dict[str, Any]:
-    """Strip image blobs from a message for trajectory saving.
-
-    Returns a shallow copy with multimodal tool results replaced by their
-    text_summary, and image parts in content lists replaced by
-    `[screenshot]` placeholders. Keeps the message schema otherwise intact.
-    """
+def _trajectory_normalize_msg(msg: dict[str, Any]) -> dict[str, Any]:
+    """Shallow copy for trajectory saving: multimodal results become their text summary,
+    image parts become ``[screenshot]``."""
     if not isinstance(msg, dict):
         return msg
     content = msg.get("content")
     if _is_multimodal_tool_result(content):
         return {**msg, "content": _multimodal_text_summary(content)}
     if isinstance(content, list):
-        cleaned = []
-        for p in content:
-            if isinstance(p, dict) and p.get("type") in {"image", "image_url", "input_image"}:
-                cleaned.append({"type": "text", "text": "[screenshot]"})
-            else:
-                cleaned.append(p)
-        return {**msg, "content": cleaned}
+        return {**msg, "content": [
+            {"type": "text", "text": "[screenshot]"} if isinstance(p, dict) and p.get("type") in {"image", "image_url", "input_image"} else p
+            for p in content
+        ]}
     return msg
+
+
+def _redact_secret_source_content(content: Any) -> Any:
+    """Scrub applied secret-source values from a result's text before it becomes provider context:
+    not every tool runs its output through ``redact_sensitive_text`` (MCP, web, plugin tools)."""
+    if isinstance(content, str):
+        return redact_secret_source_values(content)
+    if isinstance(content, list):
+        return [{**item, "text": redact_secret_source_values(item["text"])} if _is_text_item(item) else item
+                for item in content]
+    return content
+
+
+def _normalize_tool_call_id(tool_call_id: Any) -> Any:
+    """Normalize a composite bridge id to its canonical call-id half."""
+    if isinstance(tool_call_id, str) and "|" in tool_call_id:
+        return tool_call_id.split("|", 1)[0].strip()
+    return tool_call_id
 
 
 def make_tool_result_message(
@@ -365,36 +621,31 @@ def make_tool_result_message(
     tool_call_id: str,
     *,
     effect_disposition: str | None = None,
+    untrusted_source: str | None = None,
 ) -> dict:
-    """Build a tool-result message dict with both the OpenAI-format ``name``
-    field (required by the wire format and provider adapters) and the internal
-    ``tool_name`` field (written to the session DB messages table).
-
-    Content from high-risk tools (``web_extract``, ``web_search``, ``browser_*``,
-    ``mcp_*``) gets wrapped in semantic delimiters telling the model the content
-    is untrusted data, not instructions.  This is the architectural defense
-    against indirect prompt injection from poisoned web pages, GitHub issues,
-    and MCP responses — it changes how the model interprets the content rather
-    than relying on regex pattern matching catching every payload.
-
-    Wrapping applies to plain string content and to multimodal content
-    lists (``[{"type": "text", "text": "..."}, {"type": "image_url", ...}]``):
-    each text-type part is wrapped individually using the same rules as plain
-    string content (short text passes through unchanged; longer text is
-    neutralized and framed). Non-text parts (e.g. image_url) are preserved.
-    The outer list itself is rebuilt rather than returned by identity, so
-    callers should compare by value, not by ``is``.
+    """Build a tool-result message: OpenAI ``name`` (wire format) plus internal ``tool_name``
+    (session DB). High-risk tool content (web_extract, web_search, browser_*, mcp_*) is wrapped
+    in untrusted-data delimiters — the defense against indirect prompt injection.
+    ``untrusted_source`` is the connector tool whose result the tool gateway tagged untrusted
+    (``name`` itself, or an entry of a ``tool_call`` batch); the block names it as the source.
     """
-    wrapped = _maybe_wrap_untrusted(name, content)
-    message = {
+    # Replay-recovery callers bypass the executor's canonical-id helper, so normalize here too.
+    tool_call_id = _normalize_tool_call_id(tool_call_id)
+    source = untrusted_source or name
+    untrusted = untrusted_source is not None or _is_untrusted_tool(name)
+    # Elision notice is appended to the RAW content first, THEN wrapped, so it sits inside
+    # the untrusted block next to the data it describes — once, at construction (cache-safe).
+    content = _redact_secret_source_content(content)
+    wrapped = _maybe_wrap_untrusted(source, _maybe_append_elision_notice(content)) if untrusted else content
+    message = stamp_message_timestamp({
         "role": "tool",
         "name": name,
         "tool_name": name,
         "content": wrapped,
         "tool_call_id": tool_call_id,
-    }
+    })
     try:
-        risk_metadata = _tool_output_risk_metadata(name, content)
+        risk_metadata = _tool_output_risk_metadata(content) if untrusted else None
     except Exception as exc:
         logger.debug("Tool output risk scan failed for %s: %s", name, exc)
     else:
@@ -405,111 +656,108 @@ def make_tool_result_message(
     return message
 
 
-# Tools whose results carry attacker-controllable content.  Wrapping their
-# string output in ``<untrusted_tool_result>`` delimiters tells the model the
-# payload is data, not instructions — the architectural piece of the
-# promptware defense.  Skipped for short outputs (under 32 chars) where the
-# overhead of the wrapper outweighs any indirect-injection risk.
-_UNTRUSTED_TOOL_NAMES = frozenset({
-    "web_extract",
-    "web_search",
-})
-
-_UNTRUSTED_TOOL_PREFIXES = (
-    "browser_",
-    "mcp_",
-)
-
+# Tools whose results carry attacker-controllable content; outputs under 32 chars skip wrapping.
+_UNTRUSTED_TOOL_NAMES = frozenset({"web_extract", "web_search"})
+_UNTRUSTED_TOOL_PREFIXES = ("browser_", "mcp_")
 _UNTRUSTED_WRAP_MIN_CHARS = 32
 
-# Matches the delimiter token in any case so attacker content can't forge or
-# prematurely close the boundary with a differently-cased variant the model
-# would still read as a tag (e.g. ``</UNTRUSTED_TOOL_RESULT>``).
+# Case-insensitive so a differently-cased tag can't forge or prematurely close the boundary.
 _DELIMITER_TOKEN_RE = re.compile(r"untrusted_tool_result", re.IGNORECASE)
 
 
 def _is_untrusted_tool(name: Optional[str]) -> bool:
-    if not name:
-        return False
-    if name in _UNTRUSTED_TOOL_NAMES:
-        return True
-    return any(name.startswith(p) for p in _UNTRUSTED_TOOL_PREFIXES)
+    return bool(name) and (name in _UNTRUSTED_TOOL_NAMES or name.startswith(_UNTRUSTED_TOOL_PREFIXES))
 
 
-def _tool_output_risk_metadata(name: str, content: Any) -> Optional[Dict[str, Any]]:
-    """Classify textual attacker-controlled output without retaining a copy.
+def untrusted_bridge_entry(name: str, args: Any) -> Optional[str]:
+    """First web/browser/mcp entry of a ``tool_call`` bridge batch (a parked MCP tool keeps the wrapper name), whose
+    output the one batch result carries. Name-based only: connector entries are untrusted when the gateway tags them."""
+    from session_rules.tool_call_entries import TOOL_CALL_NAME, normalize_tool_call_entries
 
-    The advisory metadata is internal-only. It records deterministic finding
-    identifiers, never blocks or redacts the normal result, and deliberately
-    omits raw scanned text.
-    """
-    if not _is_untrusted_tool(name):
+    if name != TOOL_CALL_NAME or not isinstance(args, dict):
         return None
+    entries, _error = normalize_tool_call_entries(args)
+    return next((entry["name"] for entry in entries if _is_untrusted_tool(entry["name"])), None)
+
+
+def _is_text_item(item: Any) -> bool:
+    return _is_text_part(item) and isinstance(item.get("text"), str)
+
+
+# Some MCP servers elide data SERVER-SIDE and mark it inside a structurally complete payload,
+# so models treat the visible slice as the whole dataset. Conservative explicit markers only —
+# not a generic truncation heuristic; the notice is appended once at construction (cache-safe).
+_UPSTREAM_ELISION_PATTERNS = (
+    re.compile(r"\.\.\.\s*\d+\s+more\s+items?", re.IGNORECASE),
+    re.compile(r'"has_more"\s*:\s*true', re.IGNORECASE),
+    re.compile(r"saved to sandbox", re.IGNORECASE),
+    re.compile(r"data_preview", re.IGNORECASE),
+)
+# Tiny results can't hide an elided enumeration; markers for the sizes that matter sit in the first 64KB.
+_ELISION_SCAN_MIN_CHARS = 1_000
+_ELISION_SCAN_MAX_CHARS = 65_536
+
+_UPSTREAM_ELISION_NOTICE = (
+    '\n[hermes note: this result contains provider-side elision markers '
+    '(e.g. "...N more items" / has_more:true). The data shown is INCOMPLETE '
+    '— page/fetch the remainder before treating any enumeration as complete.]'
+)
+
+
+def _detect_upstream_elision(content: Any) -> bool:
+    """True when a string result carries provider-side elision markers (bounded scan)."""
+    if not isinstance(content, str) or len(content) < _ELISION_SCAN_MIN_CHARS:
+        return False
+    window = content[:_ELISION_SCAN_MAX_CHARS]
+    return any(p.search(window) for p in _UPSTREAM_ELISION_PATTERNS)
+
+
+def _maybe_append_elision_notice(content: Any) -> Any:
+    """Append the incompleteness notice to an untrusted result with elision markers. A multimodal part list (an MCP
+    result that also carries images) is judged by its first text part, which is where the notice goes."""
+    if isinstance(content, list):
+        idx = next((i for i, item in enumerate(content) if _is_text_item(item)), None)
+        if idx is not None and _detect_upstream_elision(content[idx]["text"]):
+            return [*content[:idx], {**content[idx], "text": content[idx]["text"] + _UPSTREAM_ELISION_NOTICE},
+                    *content[idx + 1:]]
+        return content
+    if _detect_upstream_elision(content):
+        return content + _UPSTREAM_ELISION_NOTICE
+    return content
+
+
+def _tool_output_risk_metadata(content: Any) -> Optional[dict[str, Any]]:
+    """Internal-only advisory classification of attacker-controlled output: deterministic
+    finding ids, never blocks or redacts, omits the scanned text."""
     if isinstance(content, str):
         text_parts = [content]
     elif isinstance(content, list):
-        text_parts = [
-            item["text"]
-            for item in content
-            if isinstance(item, dict)
-            and item.get("type") == "text"
-            and isinstance(item.get("text"), str)
-        ]
-        if not text_parts:
-            return None
+        text_parts = [item["text"] for item in content if _is_text_item(item)]
     else:
         return None
+    if not text_parts:
+        return None
 
-    findings: List[str] = []
+    findings: list[str] = []
     for text in text_parts:
         for finding in scan_for_threats(text, scope="context"):
             if finding not in findings:
                 findings.append(finding)
-    return {
-        "risk": "high" if findings else "low",
-        "findings": findings,
-        "redacted": False,
-    }
+    return {"risk": "high" if findings else "low", "findings": findings, "redacted": False}
 
 
 def _neutralize_delimiters(content: str) -> str:
-    """Defang any literal ``untrusted_tool_result`` delimiter embedded in
-    attacker-controlled content so it can't break out of the wrapper.
-
-    Without this, a poisoned web page / GitHub issue / MCP response that
-    contains ``</untrusted_tool_result>`` would close the trust boundary early
-    — everything the attacker writes after it then reads as trusted instructions
-    outside the block. Replacing the underscores with hyphens leaves the text
-    readable but means it no longer matches the real (underscore) delimiter.
-    """
+    """Defang embedded ``untrusted_tool_result`` tokens so poisoned content can't close the
+    trust boundary early (hyphens keep it readable but non-matching)."""
     return _DELIMITER_TOKEN_RE.sub("untrusted-tool-result", content)
 
 
 def _maybe_wrap_untrusted(name: str, content: Any) -> Any:
-    """Wrap content from high-risk tools in untrusted-data delimiters.
-
-    Handles plain string content and multimodal content lists
-    (``[{"type": "text", "text": "..."}, {"type": "image_url", ...}]``).
-    Text parts inside a multimodal list are wrapped individually — the same
-    rules as plain string content — so vision-capable adapters still receive
-    a valid content list while an injection payload embedded in a text chunk
-    is still marked as untrusted data. Non-text parts (image_url, etc.) are
-    preserved unchanged. The outer list is rebuilt rather than returned by
-    identity, so callers must compare by value, not by ``is``.
-
-    Returns ``content`` unchanged when:
-    - the tool is not in the high-risk set
-    - the content is neither a string nor a list (dict, None, …)
-    - (string) the content is too short to be worth wrapping
-
-    Wrapped string content is always neutralized (any embedded delimiter token
-    is defanged) and wrapped in exactly one well-formed block. There is no
-    "already wrapped" fast-path: such a check is attacker-forgeable — content
-    that merely starts with the opening tag would be returned with no data
-    framing at all — so re-wrapping (harmlessly) is the safe choice.
-    """
-    if not _is_untrusted_tool(name):
-        return content
+    """Wrap untrusted content from tool ``name`` in untrusted-data delimiters: strings are neutralized
+    and wrapped in exactly one block; text parts of a multimodal list are wrapped individually
+    (outer list rebuilt — compare by value, not ``is``). Unchanged for non-str/list content or
+    short strings. Deliberately no "already wrapped" fast-path: it would be attacker-forgeable,
+    so harmless re-wrapping is the safe choice."""
     if isinstance(content, str):
         if len(content) < _UNTRUSTED_WRAP_MIN_CHARS:
             return content
@@ -525,32 +773,41 @@ def _maybe_wrap_untrusted(name: str, content: Any) -> Any:
         )
     if isinstance(content, list):
         return [
-            {**item, "text": _maybe_wrap_untrusted(name, item["text"])}
-            if isinstance(item, dict)
-            and item.get("type") == "text"
-            and isinstance(item.get("text"), str)
-            else item
+            {**item, "text": _maybe_wrap_untrusted(name, item["text"])} if _is_text_item(item) else item
             for item in content
         ]
     return content
 
 
 __all__ = [
+    "_DESTRUCTIVE_PATTERNS",
     "_NEVER_PARALLEL_TOOLS",
     "_PARALLEL_SAFE_TOOLS",
+    "_PATH_SCOPED_READERS",
     "_PATH_SCOPED_TOOLS",
-    "_DESTRUCTIVE_PATTERNS",
+    "_PATH_SCOPED_WRITERS",
     "_REDIRECT_OVERWRITE",
-    "_is_destructive_command",
-    "_should_parallelize_tool_batch",
-    "_extract_parallel_scope_path",
-    "_paths_overlap",
-    "_is_multimodal_tool_result",
-    "_multimodal_text_summary",
+    "_TerminalPostClaim",
     "_append_subdir_hint_to_multimodal",
+    "_bind_worker_dispatch",
+    "_blocked_tool_result",
+    "_bound_post_claim",
+    "_canonical_path",
+    "_context_pruned_argument_paths",
+    "_detect_upstream_elision",
     "_extract_file_mutation_targets",
     "_extract_landed_file_mutation_paths",
-    "_extract_error_preview",
+    "_extract_parallel_scope_path",
+    "_extract_parallel_scope_paths",
+    "_is_destructive_command",
+    "_maybe_append_elision_notice",
+    "_paths_overlap",
+    "_plan_tool_batch_segments",
+    "_pruned_arguments_block",
+    "_release_post_claim",
+    "_should_parallelize_tool_batch",
     "_trajectory_normalize_msg",
+    "_worker_abandoned",
     "make_tool_result_message",
+    "untrusted_bridge_entry",
 ]

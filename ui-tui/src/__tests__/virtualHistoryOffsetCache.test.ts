@@ -1,15 +1,17 @@
 import { PassThrough } from 'stream'
 
 import { Box, renderSync, ScrollBox, type ScrollBoxHandle, Text } from '@hermes/ink'
-import React, { useLayoutEffect, useRef } from 'react'
-import { describe, expect, it } from 'vitest'
+import React, { act, useLayoutEffect, useRef } from 'react'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { useVirtualHistory, virtualHistorySnapshotKey } from '../hooks/useVirtualHistory.js'
+import { MAX_HISTORY } from '../config/limits.js'
+import { pruneVirtualHeightCache, useVirtualHistory, virtualHistorySnapshotKey } from '../hooks/useVirtualHistory.js'
 
 interface Item {
   height: number
   heightAfterResize?: number
   key: string
+  text?: string
 }
 
 interface Exposed {
@@ -29,7 +31,11 @@ const makeStreams = () => {
   Object.assign(stderr, { isTTY: false })
   stdout.on('data', () => {})
 
-  return { stderr, stdin, stdout }
+  return {
+    stderr: stderr as unknown as NodeJS.WriteStream,
+    stdin: stdin as unknown as NodeJS.ReadStream,
+    stdout: stdout as unknown as NodeJS.WriteStream
+  }
 }
 
 const mountedSpan = (items: readonly Item[], virtualHistory: ReturnType<typeof useVirtualHistory>) => {
@@ -61,12 +67,16 @@ function Harness({
   columns = 80,
   expose,
   height = 10,
+  generation = 0,
+  initialHeights,
   items,
   maxMounted = 16
 }: {
   columns?: number
   expose: React.MutableRefObject<Exposed | null>
   height?: number
+  generation?: number
+  initialHeights?: ReadonlyMap<string, number>
   items: readonly Item[]
   maxMounted?: number
 }) {
@@ -75,6 +85,8 @@ function Harness({
   const virtualHistory = useVirtualHistory(scrollRef, items, columns, {
     coldStartCount: 16,
     estimateHeight: index => itemHeightForColumns(items[index], columns),
+    generation,
+    initialHeights,
     maxMounted,
     overscan: 2
   })
@@ -98,7 +110,7 @@ function Harness({
             key: item.key,
             ref: virtualHistory.measureRef(item.key)
           },
-          React.createElement(Text, null, item.key)
+          React.createElement(Text, null, item.text ?? item.key)
         )
       ),
       virtualHistory.bottomSpacer > 0 ? React.createElement(Box, { height: virtualHistory.bottomSpacer }) : null
@@ -107,6 +119,21 @@ function Harness({
 }
 
 describe('useVirtualHistory offset cache reuse', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  it('prunes stable-session external height caches to active history keys', () => {
+    const cache = new Map([
+      ['outgoing', 9],
+      ['active', 3]
+    ])
+
+    pruneVirtualHeightCache(cache, [{ key: 'active' }])
+
+    expect([...cache]).toEqual([['active', 3]])
+  })
+
   it('includes viewport height in the external-store snapshot key', () => {
     const base = {
       getPendingDelta: () => 0,
@@ -134,9 +161,9 @@ describe('useVirtualHistory offset cache reuse', () => {
 
     const instance = renderSync(React.createElement(Harness, { expose, height: 4, items, maxMounted: 80 }), {
       patchConsole: false,
-      stderr: streams.stderr as NodeJS.WriteStream,
-      stdin: streams.stdin as NodeJS.ReadStream,
-      stdout: streams.stdout as NodeJS.WriteStream
+      stderr: streams.stderr,
+      stdin: streams.stdin,
+      stdout: streams.stdout
     })
 
     try {
@@ -165,9 +192,9 @@ describe('useVirtualHistory offset cache reuse', () => {
       React.createElement(Harness, { columns: 40, expose, height: 10, items, maxMounted: 80 }),
       {
         patchConsole: false,
-        stderr: streams.stderr as NodeJS.WriteStream,
-        stdin: streams.stdin as NodeJS.ReadStream,
-        stdout: streams.stdout as NodeJS.WriteStream
+        stderr: streams.stderr,
+        stdin: streams.stdin,
+        stdout: streams.stdout
       }
     )
 
@@ -194,9 +221,9 @@ describe('useVirtualHistory offset cache reuse', () => {
       React.createElement(Harness, { columns: 70, expose, height: 18, items, maxMounted: 80 }),
       {
         patchConsole: false,
-        stderr: streams.stderr as NodeJS.WriteStream,
-        stdin: streams.stdin as NodeJS.ReadStream,
-        stdout: streams.stdout as NodeJS.WriteStream
+        stderr: streams.stderr,
+        stdin: streams.stdin,
+        stdout: streams.stdout
       }
     )
 
@@ -227,9 +254,9 @@ describe('useVirtualHistory offset cache reuse', () => {
 
     const instance = renderSync(React.createElement(Harness, { expose, items: tall }), {
       patchConsole: false,
-      stderr: streams.stderr as NodeJS.WriteStream,
-      stdin: streams.stdin as NodeJS.ReadStream,
-      stdout: streams.stdout as NodeJS.WriteStream
+      stderr: streams.stderr,
+      stdin: streams.stdin,
+      stdout: streams.stdout
     })
 
     try {
@@ -247,17 +274,404 @@ describe('useVirtualHistory offset cache reuse', () => {
     }
   })
 
+  it('adjusts the committed viewport without consuming pending scroll intent', async () => {
+    const items = Array.from({ length: 20 }, (_, index) => ({ height: 2, key: `item-${index}` }))
+    const expose = { current: null as Exposed | null }
+    const streams = makeStreams()
+
+    const instance = renderSync(React.createElement(Harness, { expose, items }), {
+      patchConsole: false,
+      stderr: streams.stderr,
+      stdin: streams.stdin,
+      stdout: streams.stdout
+    })
+
+    try {
+      await delay(20)
+      const scroll = expose.current!.scroll!
+
+      scroll.scrollTo(3)
+      scroll.scrollBy(2)
+      scroll.adjustScrollTop(4)
+
+      expect(scroll.getScrollTop()).toBe(7)
+      expect(scroll.getPendingDelta()).toBe(2)
+      expect(scroll.isSticky()).toBe(false)
+    } finally {
+      instance.unmount()
+      instance.cleanup()
+    }
+  })
+
+  it('keeps the tail clamp open while a manual non-sticky tail grows', async () => {
+    const before = Array.from({ length: 20 }, (_, index) => ({ height: 2, key: `item-${index}` }))
+    const after = before.map((item, index) => (index === before.length - 1 ? { ...item, height: 8 } : item))
+    const expose = { current: null as Exposed | null }
+    const streams = makeStreams()
+    const initialHeights = new Map(before.map(item => [item.key, item.height]))
+
+    const instance = renderSync(React.createElement(Harness, { expose, initialHeights, items: before }), {
+      patchConsole: false,
+      stderr: streams.stderr,
+      stdin: streams.stdin,
+      stdout: streams.stdout
+    })
+
+    try {
+      await delay(20)
+      const scroll = expose.current!.scroll!
+      const setClampBounds = vi.spyOn(scroll, 'setClampBounds')
+
+      scroll.scrollTo(28)
+      await delay(20)
+      instance.rerender(React.createElement(Harness, { expose, initialHeights, items: after }))
+      await delay(60)
+
+      expect(scroll.isSticky()).toBe(false)
+      expect(setClampBounds.mock.calls.some(([, max]) => max === Number.POSITIVE_INFINITY)).toBe(true)
+
+      scroll.scrollTo(36)
+      await delay(20)
+      expect(scroll.getScrollTop()).toBe(36)
+    } finally {
+      instance.unmount()
+      instance.cleanup()
+    }
+  })
+
+  it('quarantines invalid measured heights before cache and compensation', async () => {
+    const items = Array.from({ length: 20 }, (_, index) => ({ height: 2, key: `item-${index}` }))
+    const expose = { current: null as Exposed | null }
+    const streams = makeStreams()
+    const initialHeights = new Map(items.map(item => [item.key, item.height]))
+
+    const instance = renderSync(React.createElement(Harness, { expose, initialHeights, items }), {
+      patchConsole: false,
+      stderr: streams.stderr,
+      stdin: streams.stdin,
+      stdout: streams.stdout
+    })
+
+    try {
+      await delay(20)
+      const scroll = expose.current!.scroll!
+
+      scroll.scrollTo(5)
+      await delay(20)
+      const adjustScrollTop = vi.spyOn(scroll, 'adjustScrollTop')
+      const ref = expose.current!.virtualHistory.measureRef('item-1')
+
+      for (const height of [Number.NaN, Number.POSITIVE_INFINITY, -1, 1_000_000_000]) {
+        ref({ yogaNode: { getComputedHeight: () => height } })
+        ref(null)
+      }
+
+      expect(adjustScrollTop).not.toHaveBeenCalled()
+      expect(expose.current!.virtualHistory.offsets[items.length]).toBe(40)
+      expect(Number.isFinite(scroll.getScrollTop())).toBe(true)
+    } finally {
+      instance.unmount()
+      instance.cleanup()
+    }
+  })
+
+  it('preserves the visual anchor when a measured row above the viewport changes height', async () => {
+    const before = Array.from({ length: 20 }, (_, index) => ({ height: 2, key: `item-${index}` }))
+    const after = before.map((item, index) => (index === 0 ? { ...item, height: 5 } : item))
+    const expose = { current: null as Exposed | null }
+    const streams = makeStreams()
+    const initialHeights = new Map(before.map(item => [item.key, item.height]))
+
+    const instance = renderSync(React.createElement(Harness, { expose, initialHeights, items: before }), {
+      patchConsole: false,
+      stderr: streams.stderr,
+      stdin: streams.stdin,
+      stdout: streams.stdout
+    })
+
+    try {
+      await delay(20)
+      expose.current!.scroll!.scrollTo(3)
+      await delay(20)
+
+      instance.rerender(React.createElement(Harness, { expose, initialHeights, items: after }))
+      await delay(40)
+
+      expect(expose.current!.scroll!.getScrollTop()).toBe(6)
+    } finally {
+      instance.unmount()
+      instance.cleanup()
+    }
+  })
+
+  it('keeps a compensated near-tail viewport manual', async () => {
+    const before = Array.from({ length: 20 }, (_, index) => ({ height: 2, key: `item-${index}` }))
+    const after = before.map((item, index) => (index === 13 ? { ...item, height: 5 } : item))
+    const expose = { current: null as Exposed | null }
+    const streams = makeStreams()
+    const initialHeights = new Map(before.map(item => [item.key, item.height]))
+
+    const instance = renderSync(React.createElement(Harness, { expose, initialHeights, items: before }), {
+      patchConsole: false,
+      stderr: streams.stderr,
+      stdin: streams.stdin,
+      stdout: streams.stdout
+    })
+
+    try {
+      await delay(20)
+      const scroll = expose.current!.scroll!
+
+      scroll.scrollTo(29)
+      await delay(20)
+      instance.rerender(React.createElement(Harness, { expose, initialHeights, items: after }))
+
+      expect(scroll.getScrollTop()).toBe(32)
+      expect(scroll.isSticky()).toBe(false)
+    } finally {
+      instance.unmount()
+      instance.cleanup()
+    }
+  })
+
+  it('ignores stale unmount measurement from the previous width layout', async () => {
+    const items = Array.from({ length: 20 }, (_, index) => ({
+      height: 4,
+      heightAfterResize: index === 0 ? 5 : 2,
+      key: `item-${index}`
+    }))
+
+    const expose = { current: null as Exposed | null }
+    const streams = makeStreams()
+    const initialHeights = new Map(items.map(item => [item.key, item.height]))
+
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+
+    const instance = await act(async () =>
+      renderSync(React.createElement(Harness, { columns: 40, expose, initialHeights, items }), {
+        patchConsole: false,
+        stderr: streams.stderr,
+        stdin: streams.stdin,
+        stdout: streams.stdout
+      })
+    )
+
+    try {
+      const scroll = expose.current!.scroll!
+
+      // The stale-width control also needs an outgoing row, not an unmounted
+      // tail-only fixture that would pass without exercising the guard.
+      await act(async () => {
+        scroll.scrollTo(0)
+      })
+      expect(expose.current!.virtualHistory.start).toBe(0)
+      const adjustScrollTop = vi.spyOn(scroll, 'adjustScrollTop')
+
+      await act(async () => {
+        scroll.scrollTo(5)
+        instance.rerender(React.createElement(Harness, { columns: 80, expose, initialHeights, items }))
+      })
+
+      expect(adjustScrollTop).not.toHaveBeenCalled()
+      expect(scroll.getScrollTop()).toBe(5)
+      expect(scroll.isSticky()).toBe(false)
+      expect(expose.current!.virtualHistory.start).toBeGreaterThan(0)
+      expect(expose.current!.virtualHistory.offsets[1]).toBe(2)
+      expect(expose.current!.virtualHistory.offsets[items.length]).toBe(40)
+    } finally {
+      await act(async () => {
+        instance.unmount()
+        instance.cleanup()
+      })
+    }
+  })
+
+  it('does not let outgoing transcript refs compensate a new layout generation', async () => {
+    const outgoing = Array.from({ length: 20 }, (_, index) => ({ height: 2, key: `old-${index}` }))
+    const incoming = Array.from({ length: 20 }, (_, index) => ({ height: 2, key: `new-${index}` }))
+    const expose = { current: null as Exposed | null }
+    const streams = makeStreams()
+    const initialHeights = new Map(outgoing.map(item => [item.key, item.height]))
+
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+
+    const instance = await act(async () =>
+      renderSync(React.createElement(Harness, { expose, initialHeights, items: outgoing }), {
+        patchConsole: false,
+        stderr: streams.stderr,
+        stdin: streams.stdin,
+        stdout: streams.stdout
+      })
+    )
+
+    try {
+      const scroll = expose.current!.scroll!
+
+      // The negative assertion below passes vacuously if no outgoing row ever
+      // mounted. Drain React's work and require a mounted range first, so the
+      // rerender genuinely has outgoing refs it must refuse to compensate.
+      await act(async () => {
+        scroll.scrollTo(0)
+      })
+      expect(expose.current!.virtualHistory.start).toBe(0)
+      expect(expose.current!.virtualHistory.offsets[1]).toBe(2)
+      await act(async () => {
+        scroll.scrollTo(5)
+      })
+      const adjustScrollTop = vi.spyOn(scroll, 'adjustScrollTop')
+
+      const replacementCache = new Map<string, number>([
+        ...outgoing.map(item => [item.key, item.key === 'old-1' ? 1 : item.height] as const),
+        ...incoming.map(item => [item.key, item.height] as const)
+      ])
+
+      await act(async () => {
+        instance.rerender(
+          React.createElement(Harness, {
+            expose,
+            generation: 1,
+            initialHeights: replacementCache,
+            items: incoming
+          })
+        )
+      })
+
+      expect(adjustScrollTop).not.toHaveBeenCalled()
+      expect(scroll.getScrollTop()).toBe(5)
+      expect(expose.current!.virtualHistory.offsets[incoming.length]).toBe(40)
+    } finally {
+      await act(async () => {
+        instance.unmount()
+        instance.cleanup()
+      })
+    }
+  })
+
+  it('corrects and compensates a same-layout row measured at unmount', async () => {
+    const items = Array.from({ length: 20 }, (_, index) => ({ height: 2, key: `item-${index}` }))
+    const expose = { current: null as Exposed | null }
+    const streams = makeStreams()
+    const initialHeights = new Map(items.map(item => [item.key, item.height]))
+
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+
+    const instance = await act(async () =>
+      renderSync(React.createElement(Harness, { expose, initialHeights, items }), {
+        patchConsole: false,
+        stderr: streams.stderr,
+        stdin: streams.stdin,
+        stdout: streams.stdout
+      })
+    )
+
+    try {
+      const scroll = expose.current!.scroll!
+
+      // Scrolling from the tail grows a deferred range. Drain React's work,
+      // not a wall-clock delay: item-0 must mount before it can unmount.
+      await act(async () => {
+        scroll.scrollTo(0)
+      })
+      expect(expose.current!.virtualHistory.start).toBe(0)
+      expect(expose.current!.virtualHistory.offsets[1]).toBe(2)
+      const adjustScrollTop = vi.spyOn(scroll, 'adjustScrollTop')
+      const staleHeights = new Map(initialHeights)
+
+      staleHeights.set(items[0]!.key, 1)
+      await act(async () => {
+        // Keep the scroll and cache replacement in one commit so the outgoing
+        // row, rather than a mounted-row layout effect, owns the correction.
+        scroll.scrollTo(5)
+        instance.rerender(React.createElement(Harness, { expose, initialHeights: staleHeights, items }))
+      })
+
+      expect(adjustScrollTop).toHaveBeenCalledOnce()
+      expect(adjustScrollTop).toHaveBeenCalledWith(1)
+      expect(scroll.getScrollTop()).toBe(6)
+      expect(scroll.isSticky()).toBe(false)
+      expect(expose.current!.virtualHistory.start).toBeGreaterThan(0)
+      expect(expose.current!.virtualHistory.offsets[1]).toBe(2)
+    } finally {
+      await act(async () => {
+        instance.unmount()
+        instance.cleanup()
+      })
+    }
+  })
+
+  it('does not compensate for measured height changes in or below the viewport', async () => {
+    const before = Array.from({ length: 20 }, (_, index) => ({ height: 2, key: `item-${index}` }))
+    const visibleChanged = before.map((item, index) => (index === 1 ? { ...item, height: 5 } : item))
+    const belowChanged = visibleChanged.map((item, index) => (index === 8 ? { ...item, height: 5 } : item))
+    const expose = { current: null as Exposed | null }
+    const streams = makeStreams()
+    const initialHeights = new Map(before.map(item => [item.key, item.height]))
+
+    const instance = renderSync(React.createElement(Harness, { expose, initialHeights, items: before }), {
+      patchConsole: false,
+      stderr: streams.stderr,
+      stdin: streams.stdin,
+      stdout: streams.stdout
+    })
+
+    try {
+      await delay(20)
+      expose.current!.scroll!.scrollTo(3)
+      await delay(20)
+
+      instance.rerender(React.createElement(Harness, { expose, initialHeights, items: visibleChanged }))
+      await delay(40)
+      expect(expose.current!.scroll!.getScrollTop()).toBe(3)
+
+      instance.rerender(React.createElement(Harness, { expose, initialHeights, items: belowChanged }))
+      await delay(40)
+      expect(expose.current!.scroll!.getScrollTop()).toBe(3)
+    } finally {
+      instance.unmount()
+      instance.cleanup()
+    }
+  })
+
+  it('does not compensate measured heights while sticky at the live tail', async () => {
+    const before = Array.from({ length: 20 }, (_, index) => ({ height: 2, key: `item-${index}` }))
+    const after = before.map((item, index) => (index === 14 ? { ...item, height: 5 } : item))
+    const expose = { current: null as Exposed | null }
+    const streams = makeStreams()
+    const initialHeights = new Map(before.map(item => [item.key, item.height]))
+
+    const instance = renderSync(React.createElement(Harness, { expose, initialHeights, items: before }), {
+      patchConsole: false,
+      stderr: streams.stderr,
+      stdin: streams.stdin,
+      stdout: streams.stdout
+    })
+
+    try {
+      await delay(20)
+      const adjustScrollTop = vi.spyOn(expose.current!.scroll!, 'adjustScrollTop')
+
+      instance.rerender(React.createElement(Harness, { expose, initialHeights, items: after }))
+      await delay(40)
+
+      expect(adjustScrollTop).not.toHaveBeenCalled()
+      expect(expose.current!.scroll!.isSticky()).toBe(true)
+    } finally {
+      instance.unmount()
+      instance.cleanup()
+    }
+  })
+
   it('ignores stale reused offset-array entries after the item count shrinks', async () => {
     const beforeShrink = Array.from({ length: 1400 }, (_, index) => ({ height: 1, key: `old${index}` }))
-    const afterShrink = Array.from({ length: 800 }, (_, index) => ({ height: 7, key: `new${index}` }))
+    const afterShrink = Array.from({ length: MAX_HISTORY }, (_, index) => ({ height: 7, key: `new${index}` }))
     const expose = { current: null as Exposed | null }
     const streams = makeStreams()
 
     const instance = renderSync(React.createElement(Harness, { expose, items: beforeShrink }), {
       patchConsole: false,
-      stderr: streams.stderr as NodeJS.WriteStream,
-      stdin: streams.stdin as NodeJS.ReadStream,
-      stdout: streams.stdout as NodeJS.WriteStream
+      stderr: streams.stderr,
+      stdin: streams.stdin,
+      stdout: streams.stdout
     })
 
     try {

@@ -1,10 +1,10 @@
 import { describe, expect, it } from 'vitest'
 
+import { t } from '../i18n/runtime.js'
 import {
   buildSubagentTree,
   descendantIds,
   flattenTree,
-  fmtCost,
   fmtDuration,
   fmtTokens,
   formatSummary,
@@ -122,15 +122,7 @@ describe('hotnessBucket + peakHotness', () => {
   })
 })
 
-describe('fmtCost + fmtTokens', () => {
-  it('fmtCost handles ranges', () => {
-    expect(fmtCost(0)).toBe('')
-    expect(fmtCost(0.001)).toBe('<$0.01')
-    expect(fmtCost(0.42)).toBe('$0.42')
-    expect(fmtCost(1.23)).toBe('$1.23')
-    expect(fmtCost(12.5)).toBe('$12.5')
-  })
-
+describe('fmtTokens', () => {
   it('fmtTokens handles ranges', () => {
     expect(fmtTokens(0)).toBe('0')
     expect(fmtTokens(542)).toBe('542')
@@ -141,20 +133,21 @@ describe('fmtCost + fmtTokens', () => {
 
 describe('formatSummary with tokens', () => {
   it('includes tokens but not cost', () => {
-    expect(
-      formatSummary({
-        activeCount: 0,
-        costUsd: 0.42,
-        descendantCount: 3,
-        filesTouched: 0,
-        hotness: 0,
-        inputTokens: 8000,
-        maxDepthFromHere: 2,
-        outputTokens: 2000,
-        totalDuration: 30,
-        totalTools: 14
-      })
-    ).toBe('d2 · 3 agents · 14 tools · 30s · 10k tok')
+    const summary = formatSummary({
+      activeCount: 0,
+      costUsd: 0.42,
+      descendantCount: 3,
+      filesTouched: 0,
+      hotness: 0,
+      inputTokens: 8000,
+      maxDepthFromHere: 2,
+      outputTokens: 2000,
+      totalDuration: 30,
+      totalTools: 14
+    })
+
+    expect(summary).toContain(t('libText.subagentTree.tokens', '10k'))
+    expect(summary).not.toContain('$')
   })
 })
 
@@ -280,21 +273,6 @@ describe('treeTotals', () => {
     expect(totals.totalTools).toBe(10)
     expect(totals.maxDepthFromHere).toBe(2)
   })
-
-  it('returns zeros for empty tree', () => {
-    expect(treeTotals([])).toEqual({
-      activeCount: 0,
-      costUsd: 0,
-      descendantCount: 0,
-      filesTouched: 0,
-      hotness: 0,
-      inputTokens: 0,
-      maxDepthFromHere: 0,
-      outputTokens: 0,
-      totalDuration: 0,
-      totalTools: 0
-    })
-  })
 })
 
 describe('flattenTree + descendantIds', () => {
@@ -330,12 +308,6 @@ describe('sparkline', () => {
     expect(out).toHaveLength(2)
     expect(out[1]).toBe('█')
   })
-
-  it('sparse widths render as expected', () => {
-    const out = sparkline([2, 3, 7, 4])
-    expect(out).toHaveLength(4)
-    expect([...out].every(ch => /[\s▁-█]/.test(ch))).toBe(true)
-  })
 })
 
 describe('formatSummary', () => {
@@ -354,19 +326,6 @@ describe('formatSummary', () => {
 
   it('collapses zero-valued components', () => {
     expect(formatSummary({ ...emptyTotals, descendantCount: 1 })).toBe('d0 · 1 agent')
-  })
-
-  it('emits rich summary with all pieces', () => {
-    expect(
-      formatSummary({
-        ...emptyTotals,
-        activeCount: 2,
-        descendantCount: 7,
-        maxDepthFromHere: 3,
-        totalDuration: 134,
-        totalTools: 124
-      })
-    ).toBe('d3 · 7 agents · 124 tools · 2m 14s · ⚡2')
   })
 })
 

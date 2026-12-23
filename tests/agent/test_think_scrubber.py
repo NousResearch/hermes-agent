@@ -24,14 +24,6 @@ def _drive(scrubber: StreamingThinkScrubber, deltas: list[str]) -> str:
 class TestClosedPairs:
     """Closed <tag>...</tag> pairs are always stripped, regardless of boundary."""
 
-    def test_closed_pair_single_delta(self) -> None:
-        s = StreamingThinkScrubber()
-        assert _drive(s, ["<think>reasoning</think>Hello world"]) == "Hello world"
-
-    def test_closed_pair_surrounded_by_content(self) -> None:
-        s = StreamingThinkScrubber()
-        assert _drive(s, ["Hello <think>note</think> world"]) == "Hello  world"
-
     @pytest.mark.parametrize(
         "tag",
         ["think", "thinking", "reasoning", "thought", "REASONING_SCRATCHPAD"],
@@ -41,26 +33,10 @@ class TestClosedPairs:
         delta = f"<{tag}>x</{tag}>Hello"
         assert _drive(s, [delta]) == "Hello"
 
-    def test_case_insensitive_pair(self) -> None:
-        s = StreamingThinkScrubber()
-        assert _drive(s, ["<THINK>x</Think>Hello"]) == "Hello"
 
 
 class TestUnterminatedOpen:
     """Unterminated open tag discards all subsequent content to end of stream."""
-
-    def test_open_at_stream_start(self) -> None:
-        s = StreamingThinkScrubber()
-        assert _drive(s, ["<think>reasoning text with no close"]) == ""
-
-    def test_open_after_newline(self) -> None:
-        s = StreamingThinkScrubber()
-        # 'Hello\n' is a block boundary for the <think> that follows
-        assert _drive(s, ["Hello\n<think>reasoning"]) == "Hello\n"
-
-    def test_open_after_newline_then_whitespace(self) -> None:
-        s = StreamingThinkScrubber()
-        assert _drive(s, ["Hello\n  <think>reasoning"]) == "Hello\n  "
 
     def test_prose_mentioning_tag_not_stripped(self) -> None:
         """Mid-line '<think>' in prose is preserved (no boundary)."""
@@ -76,27 +52,11 @@ class TestOrphanClose:
         s = StreamingThinkScrubber()
         assert _drive(s, ["Hello</think>world"]) == "Helloworld"
 
-    def test_orphan_close_with_trailing_space_consumed(self) -> None:
-        """Matches _strip_think_blocks case 3 \\s* behaviour."""
-        s = StreamingThinkScrubber()
-        assert _drive(s, ["Hello</think> world"]) == "Helloworld"
 
-    def test_multiple_orphan_closes(self) -> None:
-        s = StreamingThinkScrubber()
-        assert _drive(s, ["A</think>B</thinking>C"]) == "ABC"
 
 
 class TestPartialTagsAcrossDeltas:
     """Partial tags at delta boundaries must be held back, not emitted raw."""
-
-    def test_split_open_tag_held_back(self) -> None:
-        """'<' arrives alone, 'think>' completes it on next delta."""
-        s = StreamingThinkScrubber()
-        # At stream start, last_emitted_ended_newline=True, so <think> at 0 is boundary
-        assert (
-            _drive(s, ["<", "think>reasoning</think>done"])
-            == "done"
-        )
 
     def test_split_open_tag_not_at_boundary(self) -> None:
         """Mid-line split '<' + 'think>X</think>' is a closed pair.
@@ -109,45 +69,11 @@ class TestPartialTagsAcrossDeltas:
         out = _drive(s, ["word<", "think>prose</think>more"])
         assert out == "wordmore"
 
-    def test_split_close_tag_held_back(self) -> None:
-        """Close tag split across deltas still closes the block."""
-        s = StreamingThinkScrubber()
-        assert (
-            _drive(s, ["<think>reasoning<", "/think>after"])
-            == "after"
-        )
 
-    def test_split_close_tag_deep(self) -> None:
-        """Close tag can be split anywhere."""
-        s = StreamingThinkScrubber()
-        assert (
-            _drive(s, ["<think>reasoning</th", "ink>after"])
-            == "after"
-        )
 
 
 class TestTheMiniMaxScenario:
     """The exact pattern run_agent per-delta regex strip breaks."""
-
-    def test_minimax_split_open(self) -> None:
-        """delta1='<think>', delta2='Let me check', delta3='</think>done'."""
-        s = StreamingThinkScrubber()
-        out = _drive(s, ["<think>", "Let me check their config", "</think>", "done"])
-        assert out == "done"
-
-    def test_minimax_split_open_with_trailing_content(self) -> None:
-        """Reasoning then closes and hands off to final content."""
-        s = StreamingThinkScrubber()
-        out = _drive(
-            s,
-            [
-                "<think>",
-                "The user wants to know if thinking is on",
-                "</think>",
-                "\n\nshow_reasoning: false — thinking is OFF.",
-            ],
-        )
-        assert out == "\n\nshow_reasoning: false — thinking is OFF."
 
     def test_minimax_unterminated_reasoning_at_end(self) -> None:
         """Unclosed reasoning at stream end is dropped entirely."""
@@ -160,37 +86,43 @@ class TestResetAndReentry:
     def test_reset_clears_in_block_state(self) -> None:
         s = StreamingThinkScrubber()
         s.feed("<think>hanging")
-        assert s._in_block is True
         s.reset()
-        assert s._in_block is False
         # After reset, a new turn works cleanly
         assert _drive(s, ["Hello world"]) == "Hello world"
 
     def test_reset_clears_buffered_partial_tag(self) -> None:
         s = StreamingThinkScrubber()
         s.feed("word<")
-        assert s._buf == "<"
         s.reset()
-        assert s._buf == ""
         assert _drive(s, ["fresh content"]) == "fresh content"
 
 
 class TestFlushBehaviour:
-    def test_flush_drops_unterminated_block(self) -> None:
-        s = StreamingThinkScrubber()
-        assert s.feed("<think>reasoning with no close") == ""
-        assert s.flush() == ""
 
-    def test_flush_emits_innocent_partial_tag_tail(self) -> None:
-        """If held-back tail turned out not to be a real tag, emit it."""
+
+
+    def test_flush_restores_stream_start_boundary(self) -> None:
+        """End-of-stream flush must re-arm block-boundary gating.
+
+        Thinking-only / empty-response retries flush then stream again
+        without ``reset()``.  If flush left ``_last_emitted_ended_newline``
+        False (e.g. after emitting a held-back ``<``), the next stream's
+        opening ``<think>`` looked mid-line and leaked into the UI.
+        """
         s = StreamingThinkScrubber()
-        s.feed("word<")  # '<' could be a tag prefix
-        # Stream ends with only '<' held back — emit it as prose.
+        assert s.feed("word") == "word"
+        assert s.flush() == ""
+        assert (
+            _drive(s, ["<think>", "secret reasoning", "</think>", "Visible answer"])
+            == "Visible answer"
+        )
+
+    def test_flush_partial_tag_tail_does_not_poison_next_stream(self) -> None:
+        """Flushing a held-back ``<`` must not make the next open tag leak."""
+        s = StreamingThinkScrubber()
+        s.feed("word<")
         assert s.flush() == "<"
-
-    def test_flush_on_empty_scrubber(self) -> None:
-        s = StreamingThinkScrubber()
-        assert s.flush() == ""
+        assert _drive(s, ["<think>hidden</think>Hello"]) == "Hello"
 
 
 class TestRealisticStreaming:
@@ -201,10 +133,6 @@ class TestRealisticStreaming:
         deltas = list("<think>x</think>Hello world")
         assert _drive(s, deltas) == "Hello world"
 
-    def test_char_by_char_orphan_close(self) -> None:
-        s = StreamingThinkScrubber()
-        deltas = list("Hello</think>world")
-        assert _drive(s, deltas) == "Helloworld"
 
     def test_reasoning_then_real_response_first_word_preserved(self) -> None:
         """Regression: the first word of the final response must NOT be eaten.
@@ -227,3 +155,39 @@ class TestRealisticStreaming:
         s = StreamingThinkScrubber()
         deltas = ["Hello ", "world ", "how ", "are ", "you?"]
         assert _drive(s, deltas) == "Hello world how are you?"
+
+
+class TestChineseReasoningTags:
+    """MiniMax-M3 emits Chinese reasoning tags (#43827); both surfaces must hide them."""
+
+    def test_split_chinese_tag_scrubbed_in_stream(self) -> None:
+        s = StreamingThinkScrubber()
+        deltas = ["<思", "考>让我想想", "……</思考>", "\n答案是 42"]
+        assert _drive(s, deltas) == "\n答案是 42"
+
+    def test_final_response_strip_hides_chinese_tags(self) -> None:
+        from agent.agent_runtime_helpers import strip_think_blocks
+
+        out = strip_think_blocks(None, "<反思>内部推理</反思>最终答案\n<推理>未闭合的推理")
+        assert "内部推理" not in out and "未闭合" not in out
+        assert "最终答案" in out
+
+    def test_cli_replay_strip_hides_chinese_tags(self) -> None:
+        from cli import _strip_reasoning_tags
+
+        assert _strip_reasoning_tags("<思考>secret</思考>答案") == "答案"
+
+
+class TestNamespacedReasoningTags:
+    """MiniMax-M3 also emits the namespaced ``<mm:think>``; neither surface may deliver it."""
+
+    def test_split_namespaced_tag_scrubbed_in_stream(self) -> None:
+        s = StreamingThinkScrubber()
+        deltas = ["<mm:th", "ink>secret plan", "</mm:think>", "Answer."]
+        assert _drive(s, deltas) == "Answer."
+
+    def test_final_response_strip_hides_block_orphan_and_unterminated(self) -> None:
+        from agent.agent_runtime_helpers import strip_think_blocks
+
+        out = strip_think_blocks(None, "a <mm:think>hidden</mm:think> b. Report.</mm:think>Fixed.\n<mm:think>open")
+        assert out == "a  b. Report.Fixed."

@@ -1,0 +1,27 @@
+name: gmi-music
+title: GMI Cloud music
+repo: https://github.com/zkasuran/hermes-gmi-media
+subdir: gmi-music
+sha: 48b9e181aa337cddd9584261eaefc5d1128bdb7c
+description: "Songs from lyrics and a style prompt with the MiniMax music models on GMI Cloud, as three tools: gmicloud_music_compose (make a song, saved as MP3 or WAV with a MEDIA line to deliver it), gmicloud_music_status (collect a song that is still being made) and gmicloud_music_models (live list and price). A music submit takes 30 to 60 seconds on GMI's side; if it times out the plugin looks once at your recent GMI jobs and collects the same job instead of paying twice. Disclosure — sends your lyrics, style text and GMI_API_KEY (read per request through Hermes secret scope) to console.gmicloud.ai; every song spends GMI credits with no Hermes approval prompt (both models list 0.15 USD per song of up to 5 minutes, read live). The audio is downloaded over HTTPS from the URL GMI returns and written under HERMES_HOME/cache/generated/audio. No telemetry, shell commands, background processes, self-updates or extra Python dependencies."
+maintainer: zkasuran
+tier: community
+category: tools
+requires_hermes: ">=0.21.6"
+docs_url: https://github.com/zkasuran/hermes-gmi-media/tree/48b9e181aa337cddd9584261eaefc5d1128bdb7c/gmi-music#readme
+version: "0.2.0"
+readme: true
+platforms: []
+known_issues:
+  - "Live-tested with minimax-music-3.0 and mp3 only (one 47 second song in 65 seconds). minimax-music-2.5, wav and pcm are covered by offline tests against the real schemas."
+  - "No editing, extending, stems or voice cloning. There is no Hermes Desktop card: the result is a file and a MEDIA line."
+  - "Shares one client module with gmi-image, gmi-video and gmi-speech from the same repository; each plugin carries its own byte-identical copy."
+capabilities:
+  provides_tools:
+    - gmicloud_music_compose
+    - gmicloud_music_status
+    - gmicloud_music_models
+  provides_hooks: []
+  provides_middleware: []
+  requires_env:
+    - GMI_API_KEY

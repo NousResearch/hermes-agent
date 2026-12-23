@@ -395,7 +395,8 @@ def _skill_manage_batch(operations, default_name: str | None = None, task_id: st
                 try:
                     parsed = json.loads(_smt._skill_manage_from(
                         {**op, "name": names[i], "operations": None},
-                        task_id=task_id, session_id=session_id, _pending=pending))
+                        task_id=task_id, session_id=session_id, _pending=pending,
+                        _folders={claim[2] for claim in claims.values()}))
                 except Exception as exc:  # e.g. a file name the filesystem refuses
                     logger.exception("skill_manage batch operation raised; undoing the batch")
                     parsed = {"success": False, "error": f"{type(exc).__name__}: {exc}"}

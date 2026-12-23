@@ -721,7 +721,8 @@ import {
   type ConsumedRelaunch,
   consumePendingRelaunch,
   registerUpdateRelaunch,
-  type RelaunchRegistration
+  type RelaunchRegistration,
+  reportFailedMacUpdate
 } from './updater/relaunch'
 import { startUpdateRelaunchWaiter } from './updater/relaunch-waiter'
 import { preflightStateDb } from './updater/state-db-preflight'
@@ -3332,7 +3333,7 @@ async function createPackagedUpdateStrategy(): Promise<UpdaterStrategy | null> {
     if (electronUpdaterMod) {
       return electronUpdaterMod.createElectronUpdaterStrategy(
         {
-          channel: resolveUpdaterChannelFromStamp(), light: isLightVariant(),
+          channel: resolveUpdaterChannelFromStamp(), light: isLightVariant(), relaunchApp: app,
           feedBaseUrl: resolveDesktopFeedBaseUrl(), appVersion: app.getVersion(),
           log: rememberLog, emitProgress: emitUpdateProgress,
           beforeInstall: teardownBundledBackend, onInstallFailure: restoreBundledBackend
@@ -16704,15 +16705,13 @@ app.whenReady().then(async () => {
     rememberLog(nvidiaEglRecovery.startupMessage)
   }
 
-  // Post-update relaunch detection (App Installer arm): when the previous
-  // version wrote the one-shot pending-relaunch marker before quitting into
-  // an OS package swap, consume it here — the renderer toasts "Hermes
-  // updated to vX.Y.Z" once its bridge is up. Same-version markers (update
-  // never landed) are deleted silently.
+  // Check the OS package swap once, even when this launch only connects to a remote gateway.
   const relaunchInfo: ConsumedRelaunch = consumePendingRelaunch(app, app.getVersion())
   crashRecovery.beginRun()
 
-  if (relaunchInfo.wasUpdateRelaunch) {
+  if (IS_MAC && relaunchInfo.failedTarget) {
+    void reportFailedMacUpdate(app.getVersion(), relaunchInfo.failedTarget, dialog, sendOpenUpdatesRequested, rememberLog)
+  } else if (relaunchInfo.wasUpdateRelaunch) {
     rememberLog(`[updates] post-update relaunch detected (from ${relaunchInfo.fromVersion})`)
   }
 

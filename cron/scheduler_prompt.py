@@ -129,16 +129,95 @@ def _archive_answer(archive: str) -> str | None:
     return answer
 
 
-def _clip_to_context_budget(text: str) -> str:
+def _clip_to_context_budget(text: str, *, context_length: Optional[int] = None) -> str:
     """Clip oversized context head+tail; conclusions and summaries sit at the end."""
-    if len(text) <= _MAX_CONTEXT_CHARS:
+    if context_length is not None:
+        from agent.context_budget import resolve_dynamic_budget
+        max_chars = resolve_dynamic_budget("cron_context", context_length=context_length)
+    else:
+        max_chars = _MAX_CONTEXT_CHARS
+    if len(text) <= max_chars:
         return text
-    keep = _MAX_CONTEXT_CHARS // 2
+    keep = max_chars // 2
     omitted = len(text) - 2 * keep
     return f"{text[:keep]}\n\n[... {omitted} chars omitted ...]\n\n{text[-keep:]}"
 
 
-def _inject_context_from(job: dict, prompt: str) -> tuple[str, bool]:
+def _spill_cron_script_output(script_output: str, job_id: str) -> Optional[str]:
+    """Write full pre-run script stdout to ``<HERMES_HOME>/cache/spillover`` safely."""
+    try:
+        import hashlib
+        from pathlib import Path
+        from hermes_constants import get_hermes_home
+        from terminal_backends.credential_files import to_agent_visible_cache_path
+        from utils.spill_safety import ensure_spill_dir, write_text_exclusive
+
+        spill_dir = Path(get_hermes_home()) / "cache" / "spillover"
+        ensure_spill_dir(spill_dir, private=True)
+        safe_id = re.sub(r"[^a-zA-Z0-9_-]", "_", job_id or "unknown")[:32] or "unknown"
+        digest = hashlib.sha256(script_output.encode("utf-8", errors="replace")).hexdigest()[:16]
+        spill_path = spill_dir / f"cron_script_{safe_id}_{digest}.txt"
+        payload = script_output if script_output.endswith("\n") else script_output + "\n"
+        write_text_exclusive(spill_path, payload, private=True, overwrite=True)
+        return to_agent_visible_cache_path(str(spill_path), host_spill=True)
+    except Exception as exc:
+        logger.warning(
+            "Cron job '%s': failed to spill oversized script output: %s",
+            job_id,
+            exc,
+            exc_info=True,
+        )
+        return None
+
+
+def _bound_script_output(
+    script_output: str,
+    job_id: str,
+    *,
+    context_length: Optional[int] = None,
+) -> str:
+    """Bound pre-run script stdout to ``cron_script`` budget with head+tail + spill notice."""
+    from agent.context_budget import resolve_dynamic_budget
+    budget = resolve_dynamic_budget("cron_script", context_length=context_length)
+    if len(script_output) <= budget:
+        return script_output
+
+    total = len(script_output)
+    head_budget = int(budget * 0.75)
+    tail_budget = max(1, budget - head_budget)
+    head = script_output[:head_budget]
+    tail = script_output[-tail_budget:]
+    nl = head.rfind("\n")
+    if nl > head_budget * 0.5:
+        head = head[:nl]
+    nl = tail.find("\n")
+    if 0 <= nl < tail_budget * 0.5:
+        tail = tail[nl + 1:]
+
+    saved_path = _spill_cron_script_output(script_output, job_id)
+    omitted = max(0, total - len(head) - len(tail))
+    notice_lines = [
+        f"[cron script output truncated — showing {len(head) + len(tail):,} of {total:,} chars "
+        f"({omitted:,} chars omitted)]",
+    ]
+    if saved_path:
+        next_line = head.count("\n") + 2
+        notice_lines.append(f"Full script output saved to: {saved_path}")
+        notice_lines.append(
+            f'To inspect the omitted middle: read_file(path="{saved_path}", offset={next_line}, limit=200)'
+        )
+    else:
+        notice_lines.append("Full script output could not be saved to disk.")
+    notice = "\n".join(notice_lines)
+    return f"{head}\n\n{notice}\n\n{tail}"
+
+
+def _inject_context_from(
+    job: dict,
+    prompt: str,
+    *,
+    context_length: Optional[int] = None,
+) -> tuple[str, bool]:
     """Prepend the latest output of each ``context_from`` job; returns ``(prompt, injected)``."""
     context_from = job.get("context_from")
     if not context_from:
@@ -186,7 +265,7 @@ def _inject_context_from(job: dict, prompt: str) -> tuple[str, bool]:
                 break
             if not latest_output:
                 continue  # silent skip — no archive with a usable answer
-            latest_output = _clip_to_context_budget(latest_output)
+            latest_output = _clip_to_context_budget(latest_output, context_length=context_length)
             if is_self:
                 from cron.delivery_outcome import previous_output_delivery_note
                 intro = f"{_SELF_CONTEXT_INTRO} {previous_output_delivery_note(job)}".rstrip()
@@ -313,7 +392,7 @@ def _run_time_line(job: Optional[dict] = None) -> str:
 
 def _build_job_prompt(
     job: dict, prerun_script: Optional[tuple] = None, extra_prompt: Optional[str] = None,
-    runtime_data_prompt: Optional[str] = None,
+    runtime_data_prompt: Optional[str] = None, *, context_length: Optional[int] = None,
 ) -> Optional[str]:
     """Build the effective prompt for a cron job, optionally loading skills first.
     ``prerun_script``: cached ``(success, stdout)`` from a script the caller already ran (wake-gate
@@ -346,9 +425,12 @@ def _build_job_prompt(
         if success and not script_output:
             return None  # no output → nothing to report, skip the AI call
         if success:
+            bounded_output = _bound_script_output(
+                script_output, str(job.get("id") or "unknown"), context_length=context_length,
+            )
             heading, intro, body = (
                 "Script Output", "The following data was collected by a pre-run script. "
-                                 "Use it as context for your analysis.", script_output)
+                                 "Use it as context for your analysis.", bounded_output)
         else:
             # The model is told to report this and its reply is delivered to chat, so the captured
             # stderr (a traceback carrying the script's own command line, credentials included)
@@ -362,7 +444,7 @@ def _build_job_prompt(
         prompt = _prepend_context_block(prompt, heading, intro, body)
         has_injected_data = True
 
-    prompt, _ctx_injected = _inject_context_from(job, prompt)
+    prompt, _ctx_injected = _inject_context_from(job, prompt, context_length=context_length)
     has_injected_data = has_injected_data or _ctx_injected
 
     # Durable per-job notepad; empty renders as "" so unused → byte-identical prompt.

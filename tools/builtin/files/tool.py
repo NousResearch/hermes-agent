@@ -20,6 +20,7 @@ from contextlib import ExitStack
 from pathlib import Path, PurePath, PurePosixPath
 from typing import Any, Optional
 
+from agent.context_budget import resolve_dynamic_budget
 from agent.file_safety import get_nt_namespace_error, get_read_block_error, is_blocked_device_path
 from tools.results import GUARDRAIL_REFUSAL_KEY
 from tools.user_device.routes import current_machine_shell
@@ -59,8 +60,9 @@ _EXPECTED_WRITE_ERRNOS = {errno.EACCES, errno.EPERM, errno.EROFS}
 # ~25-35K tokens across typical tokenisers. Configurable: file_read_max_chars.
 _DEFAULT_MAX_READ_CHARS = 100_000
 _ARCHIVE_GUTTER_CHARS = 16  # '<n>|' line-number gutter plus newline, generously
-def _get_max_read_chars() -> int:
-    """Return ``file_read_max_chars`` from config.yaml (default on missing/invalid). No module
+def _get_max_read_chars(context_length: Optional[int] = None) -> int:
+    """Return ``file_read_max_chars`` from config.yaml, else scale with ``context_length``
+    via ``agent.context_budget.resolve_dynamic_budget`` (or default when omitted). No module
     cache: ``load_config_readonly`` is already mtime+path cached, and a process-lifetime slot
     would pin the launch profile's value under the multiplexed gateway."""
     try:
@@ -68,8 +70,12 @@ def _get_max_read_chars() -> int:
         val = load_config_readonly().get("file_read_max_chars")
     except Exception:
         val = None
-    valid = isinstance(val, (int, float)) and val > 0
-    return int(val) if valid else _DEFAULT_MAX_READ_CHARS
+    valid = not isinstance(val, bool) and isinstance(val, (int, float)) and val > 0
+    if valid:
+        return int(val)
+    if context_length is not None:
+        return resolve_dynamic_budget("file_read", context_length=context_length)
+    return _DEFAULT_MAX_READ_CHARS
 
 
 def _truncate_to_char_budget(content: str, max_chars: int) -> tuple[str, int, bool]:

@@ -13,7 +13,7 @@ from typing import Any
 
 from persistence.conversation.sessions import PREVIEW_MAX_CHARS
 from process_identity import persistent_record_pidns_checkable, pid_namespace_id
-from session_rules.turns import SKILL_EXCERPT_JOINT, describe_skill_invocation
+from session_rules.turns import SKILL_EXCERPT_JOINT, _without_replay_frame, describe_skill_invocation
 
 
 # Persisted title provenance: automatic display labels are not user-selected identities.
@@ -31,9 +31,46 @@ def escape_like(text: str) -> str:
     return text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
 
+def key_prefix_range(prefix: str) -> tuple[str, str]:
+    """Exact literal prefix bounds for the BINARY key index, which LIKE cannot seek.
+
+    Empty prefixes and a trailing U+10FFFF have no successor bound; skip surrogates
+    because SQLite text parameters must encode as UTF-8.
+    """
+    if not prefix:
+        raise ValueError("key prefix must be non-empty")
+    successor = ord(prefix[-1]) + 1
+    if successor > 0x10FFFF:
+        raise ValueError("key prefix has no successor")
+    if successor == 0xD800:
+        successor = 0xE000
+    return prefix, prefix[:-1] + chr(successor)
+
+
+def key_prefix_ranges_casefold(prefix: str, limit: int = 16) -> list[tuple[str, str]]:
+    """Bound a leading segment's ASCII-case variants, a superset of LIKE matches.
+
+    Inspect at most 64 characters and stop before exceeding ``limit``; no boundable
+    segment means plain LIKE (``[]``). Shorter bounds remain a superset of matches.
+    """
+    variants = [""]
+    bounded = []
+    for char in prefix[:64]:
+        # LIKE stops at NUL and folds U+FFFE/U+FFFF to U+FFFD in its UTF-8 reader.
+        if char == "\0" or "\ufffd" <= char <= "\uffff":
+            break
+        choices = (char.lower(), char.upper()) if char.isascii() and char.isalpha() else (char,)
+        if len(variants) * len(choices) > limit:
+            break
+        variants = [variant + choice for variant in variants for choice in choices]
+        if char != "\U0010ffff":
+            bounded = variants
+    return [key_prefix_range(variant) for variant in bounded]
+
+
 def _shape_preview(raw: Any) -> str:
     """Turn a ``_preview_raw`` column into the short preview callers show."""
-    text = str(raw or "").strip()
+    text = _without_replay_frame(str(raw or "")).strip()
     if not text:
         return ""
     text = text.replace("\n", " ").replace("\r", " ")
@@ -177,7 +214,7 @@ def _read_lock_holder_record(handle):
         handle.seek(0)
         raw = handle.read(4096)
         record = json.loads(raw.decode("utf-8", "replace")) if raw else None
-    except (OSError, ValueError, UnicodeDecodeError):
+    except (OSError, ValueError, UnicodeDecodeError, RecursionError):  # RecursionError: deep nesting on 3.11
         return None
     return record if isinstance(record, dict) else None
 
@@ -216,7 +253,7 @@ def _lock_holder_provably_dead(record) -> bool:
     is False: FAIL CLOSED and defer.  Unstamped records keep probing: see ``process_identity``."""
     try:
         pid = int(record["pid"])
-    except (KeyError, TypeError, ValueError):
+    except (KeyError, TypeError, ValueError, OverflowError):  # OverflowError: a JSON float that parsed as inf
         return False
     if pid <= 0:
         return False
@@ -226,10 +263,10 @@ def _lock_holder_provably_dead(record) -> bool:
         os.kill(pid, 0)
     except ProcessLookupError:
         return True
-    except OSError:
-        return False  # PermissionError et al.: PID exists (or unknowable) — closed
+    except (OSError, OverflowError):  # PermissionError: PID exists; OverflowError: malformed record — closed
+        return False
     recorded_ticks = record.get("start_ticks")
-    if recorded_ticks is None:
+    if type(recorded_ticks) is not int:  # unstamped or malformed: a mismatch would prove nothing
         return False
     current_ticks = _proc_start_ticks(pid)
     return current_ticks is not None and current_ticks != recorded_ticks  # different start time: PID recycled
@@ -304,7 +341,7 @@ def _describe_lock_holder(record) -> str:
     if not isinstance(record, dict) or "pid" not in record:
         return "unknown (no holder record; pre-fix writer or non-Hermes)"
     age = ""
-    with contextlib.suppress(TypeError, ValueError):
+    with contextlib.suppress(TypeError, ValueError, OverflowError):  # OverflowError: an int past float range
         if record.get("acquired_at") is not None:
             age = f", acquired {time.time() - float(record['acquired_at']):.0f}s ago"
     return f"pid {record.get('pid')}{age}"

@@ -68,6 +68,8 @@ export const zhOnboarding: TranslationOverrides['onboarding'] = {
   reopenVerification: '重新打开验证页面',
   copy: '复制',
   defaultModel: '默认模型',
+  defaultReadyDesc: '你可以现在更改默认模型，也可以随时在输入框中修改。',
+  defaultUnchangedDesc: '你的默认模型未被更改。新模型已在模型选择器中就绪。',
   freeTier: '免费层',
   pro: 'Pro',
   free: '免费',

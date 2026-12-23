@@ -107,7 +107,7 @@ def calibrate_from_usage(agent: Any, messages: list[dict[str, Any]], prompt_toke
     ``prompt_tokens - (anchor + text-only delta)`` is then the provider's price for the images the
     delta introduced. Returns the new learned cost, or None when this response teaches nothing
     (no anchor, no new images, implausible residual)."""
-    from agent.usage_anchor import anchored_context_tokens
+    from agent.usage_anchor import anchored_context_tokens, unpriced_delta
 
     anchor = getattr(agent, "_usage_anchor", None)
     try:
@@ -116,10 +116,7 @@ def calibrate_from_usage(agent: Any, messages: list[dict[str, Any]], prompt_toke
         return None
     if real <= 0 or not isinstance(anchor, dict) or not isinstance(messages, list):
         return None
-    base_count = int(anchor.get("base_count") or 0)
-    delta = messages[base_count:]
-    if delta and isinstance(delta[0], dict) and delta[0].get("role") == "assistant":
-        delta = delta[1:]
+    delta = unpriced_delta(messages, anchor)
     n_images = count_images(delta)
     if n_images <= 0:
         return None

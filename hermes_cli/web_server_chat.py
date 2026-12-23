@@ -242,7 +242,8 @@ def _ws_auth_reason(ws: WebSocket, *, allow_internal: bool = False,
     from hermes_cli.web_server import _SESSION_TOKEN, app
     from hermes_cli.web_server_boundary import _PLUGIN_WS_PROTOCOL
     from hermes_cli.browser_credential import generation_of
-    from hermes_cli.web_session_sockets import OWN_TICKET_SOCKETS, authenticate_plugin_ws, track
+    from hermes_cli.web_session_sockets import (
+        OWN_TICKET_SOCKETS, authenticate_plugin_ws, gate_admitted_plugin_ws, track)
     auth_required = bool(getattr(app.state, "auth_required", False))
     # The Webapp's own rules (socket tickets on the loopback gate, the server's credential only where
     # its spawned clients dial) apply on its listener; the standalone dashboard and serve keep main's.
@@ -262,6 +263,10 @@ def _ws_auth_reason(ws: WebSocket, *, allow_internal: bool = False,
         ws._hermes_auth_identity = dict(plugin_principal)
         ws._hermes_ws_subprotocol = _PLUGIN_WS_PROTOCOL
         return None, "plugin-ticket"
+    gate_principal = gate_admitted_plugin_ws(ws)
+    if gate_principal is not None:
+        ws._hermes_auth_identity = dict(gate_principal)
+        return None, "plugin-gate"
     grant = redeem_audio_ws(ws)
     if grant is not None:
         ws._hermes_auth_identity = {"user_id": grant["subject"], "provider": "local"}
@@ -322,7 +327,8 @@ def _ws_auth_reason(ws: WebSocket, *, allow_internal: bool = False,
             from hermes_cli.dashboard_auth.middleware import verify_bearer
 
             try:
-                session = verify_bearer(_ws_request_view(ws, app), token)
+                request = _ws_request_view(ws, app)
+                session = verify_bearer(request, token)
             except ProviderError as exc:
                 # All providers unreachable (IDP outage) — reject without
                 # crashing the upgrade; the REST bearer leg answers 503, and
@@ -330,6 +336,8 @@ def _ws_auth_reason(ws: WebSocket, *, allow_internal: bool = False,
                 _reject(f"session token verify unavailable: {exc}")
                 return "token_unavailable", "token"
             if session is not None:
+                if login := getattr(request.state, "webapp_sign_in", None):
+                    track(ws, login)
                 _stamp_identity({
                     "user_id": getattr(session, "user_id", None),
                     "provider": getattr(session, "provider", None),

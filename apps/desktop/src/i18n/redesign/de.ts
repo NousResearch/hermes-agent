@@ -892,6 +892,21 @@ export const deRedesign: RedesignOverlay = {
       reloadFailed: 'Server gespeichert, aber das Neuladen der MCP-Tools schlug fehl — sie laden im nächsten Chat'
     },
     tool: {
+      cronRow: {
+        running: 'Richtet eine Routine ein',
+        leftOutUnnamed: 'Routine ausgelassen',
+        done: {
+          create: name => `„${name}“ eingerichtet`,
+          remove: name => `„${name}“ gelöscht`
+        },
+        unnamed: {
+          create: 'Routine eingerichtet',
+          update: 'Routine aktualisiert',
+          remove: 'Routine gelöscht',
+          pause: 'Routine pausiert',
+          resume: 'Routine fortgesetzt'
+        }
+      },
       titles: {
         cronjob: {
           done: 'Routine',
@@ -945,7 +960,8 @@ export const deRedesign: RedesignOverlay = {
     cwdStagedMessage: 'Starten Sie das Desktop-Backend neu, um cwd-Änderungen auf diesen aktiven Chat anzuwenden.',
     sessionExported: 'Chat exportiert',
     sessionExportFailed: 'Chat konnte nicht exportiert werden',
-    sessionOpenFailed: 'Dieser Chat konnte nicht geöffnet werden'
+    sessionOpenFailed: 'Dieser Chat konnte nicht geöffnet werden',
+    sessionReconnectFailed: 'Dieser Chat konnte nicht neu verbunden werden'
   },
   tips: {
     items: {

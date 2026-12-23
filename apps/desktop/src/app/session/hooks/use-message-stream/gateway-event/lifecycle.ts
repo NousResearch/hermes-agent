@@ -26,6 +26,7 @@ import {
 } from '@/store/live-sync'
 import { $activeGatewayProfile, normalizeProfileKey } from '@/store/profile'
 import { clearAllPrompts, clearApprovalRequest } from '@/store/prompts'
+import { handleProviderAuthChanged, hydrateProviderAuthHealth } from '@/store/provider-auth-health'
 import { markRuntimeGone } from '@/store/runtime-gone'
 import { getSessionOwnerHint, knownSessionOwner, ownerLookupSessionRows, requestSessionResume } from '@/store/session'
 import type { SessionOwnerScope } from '@/store/session-request-router'
@@ -57,6 +58,11 @@ function onGatewayReady(
       ? normalizeProfileKey(event.profile)
       : null
   const launchIsActive = activeSource && (!launchProfile || launchProfile === activeProfile)
+
+  if (activeSource || connectionId) {
+    const hydrateProfile = launchProfile && launchProfile !== 'default' ? launchProfile : undefined
+    void hydrateProviderAuthHealth(hydrateProfile, connectionId)
+  }
 
   // Seed the active skin into the desktop theme registry without applying,
   // so a fresh connect never overrides the user's persisted desktop theme.
@@ -175,6 +181,11 @@ function onSkinChanged(event: GatewayEvent, payload: unknown, fromActiveSource: 
   }
 }
 
+const DIRECT_LIFECYCLE_EVENTS: Partial<Record<GatewayEventName, (ctx: GatewayEventContext) => void>> = {
+  'provider.auth.changed': ({ event }) => handleProviderAuthChanged(event.payload, event.connectionId ?? null),
+  'skin.changed': ({ event, fromActiveSource, payload }) => onSkinChanged(event, payload, fromActiveSource)
+}
+
 /** Change-watcher broadcasts (server._broadcast_watched_changes): the backend's on-disk signature
  *  moved. Most route to the live-sync ticks the former pollers now subscribe to. */
 const CHANGE_NOTICES: Partial<Record<GatewayEventName, (ctx: GatewayEventContext) => void>> = {
@@ -190,6 +201,18 @@ const CHANGE_NOTICES: Partial<Record<GatewayEventName, (ctx: GatewayEventContext
 }
 
 /** gateway.ready / setup.ready / skin.changed / change-watcher broadcasts / session.reclaimed. */
+function healReclaimedRuntime(runtimeId: string): void {
+  // Healing synchronously unbinds tiles, so capture the reader first.
+  const held = $sessionTiles.get().some(tile => tile.runtimeId === runtimeId)
+  markRuntimeGone(runtimeId)
+
+  if (held) {
+    return
+  }
+
+  dropSessionState(runtimeId)
+}
+
 export function handleLifecycleEvent(ctx: GatewayEventContext): boolean {
   const { deps, event, payload, fromActiveSource } = ctx
 
@@ -197,6 +220,14 @@ export function handleLifecycleEvent(ctx: GatewayEventContext): boolean {
     const active = fromActiveSource()
     const connId = event.connectionId?.trim() || (active ? activeGatewayConnectionId() : null)
     onGatewayReady((event as GatewayEvent<'gateway.ready'>).payload, event, active, connId)
+
+    return true
+  }
+
+  const onDirect = DIRECT_LIFECYCLE_EVENTS[event.type]
+
+  if (onDirect) {
+    onDirect(ctx)
 
     return true
   }
@@ -211,12 +242,6 @@ export function handleLifecycleEvent(ctx: GatewayEventContext): boolean {
     if (fromActiveSource()) {
       notifySetupReady()
     }
-
-    return true
-  }
-
-  if (event.type === 'skin.changed') {
-    onSkinChanged(event, payload, fromActiveSource)
 
     return true
   }
@@ -280,10 +305,9 @@ export function handleLifecycleEvent(ctx: GatewayEventContext): boolean {
     const reclaimedStoredId = String((payload as { stored_session_id?: string } | undefined)?.stored_session_id ?? '')
 
     if (reclaimedRuntimeId) {
-      // Heal while the cached stored-id mapping is still intact, then drop.
-      markRuntimeGone(reclaimedRuntimeId)
+      // Heal while the cached stored-id mapping is still intact, then drop if unheld.
+      healReclaimedRuntime(reclaimedRuntimeId)
       invalidateContextBreakdown(reclaimedStoredId || reclaimedRuntimeId)
-      dropSessionState(reclaimedRuntimeId)
       // A prompt keyed to the dead runtime must not outlive it. The runtime id
       // rotates on every resume (cold/lazy/eager all mint a fresh sid), so the
       // new runtime's turn-end clears can never remove an entry keyed to THIS

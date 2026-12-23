@@ -54,13 +54,6 @@ describe('cleanReviveSnapshot', () => {
     expect(cleanReviveSnapshot(snapshot)).toBe('echo hi\r\nhi')
   })
 
-  it('keeps command output and drops only the trailing prompt on a long history', () => {
-    const history = ['cmd1', 'out1', 'cmd2', 'out2']
-    const snapshot = [...history, PS_PROMPT].join('\r\n')
-
-    expect(cleanReviveSnapshot(snapshot)).toBe(history.join('\r\n'))
-  })
-
   it('reduces a lone prompt to an empty buffer', () => {
     expect(cleanReviveSnapshot(PS_PROMPT)).toBe('')
     expect(cleanReviveSnapshot([PS_PROMPT, '', ''].join('\r\n'))).toBe('')

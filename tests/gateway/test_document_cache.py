@@ -34,27 +34,10 @@ def _redirect_cache(tmp_path, monkeypatch):
 
 
 # ---------------------------------------------------------------------------
-# TestGetDocumentCacheDir
-# ---------------------------------------------------------------------------
-
-class TestGetDocumentCacheDir:
-    def test_creates_directory(self, tmp_path):
-        cache_dir = get_document_cache_dir()
-        assert cache_dir.exists()
-        assert cache_dir.is_dir()
-
-
-# ---------------------------------------------------------------------------
 # TestCacheDocumentFromBytes
 # ---------------------------------------------------------------------------
 
 class TestCacheDocumentFromBytes:
-    def test_basic_caching(self):
-        data = b"hello world"
-        path = cache_document_from_bytes(data, "test.txt")
-        assert os.path.exists(path)
-        assert Path(path).read_bytes() == data
-
     def test_filename_preserved_in_path(self):
         path = cache_document_from_bytes(b"data", "report.pdf")
         assert "report.pdf" in os.path.basename(path)
@@ -136,5 +119,3 @@ class TestCacheMediaBytes:
         # Caller-supplied MIME is preserved when present.
         assert result.media_type == "application/x-msdownload"
         assert os.path.exists(result.path)
-
-

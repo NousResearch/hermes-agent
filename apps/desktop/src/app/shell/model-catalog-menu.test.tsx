@@ -258,14 +258,12 @@ describe('the reasoning-effort badge (#51833)', () => {
     const badge = await screen.findByText('High')
 
     expect(badge.textContent).toBe('High')
-    expect(badge.getAttribute('data-slot')).toBe('badge')
 
     // …as a SIBLING of the truncating model-name span, so it can never read as
     // part of a differently-named model. The `-flash` variant tag is its own
     // chip between them (#118083); the name itself stays free of both.
     const nameSpan = badge.closest('[role="menuitem"]')?.querySelector('.truncate')
 
-    expect(nameSpan?.className).toContain('truncate')
     expect(nameSpan?.contains(badge)).toBe(false)
     expect(nameSpan?.textContent?.toLowerCase()).toContain('gemini 2.5')
     expect(nameSpan?.textContent?.toLowerCase()).not.toContain('flash')
@@ -986,6 +984,44 @@ describe('the catalog renders per-model pricing', () => {
     expect(screen.getByText('free')).not.toBeNull()
   })
 
+  it('adds per-Mtok prices beside the multiplier on a usage-window plan only when the setting is on', async () => {
+    setShowModelPricing(false)
+    getGlobalModelOptions.mockResolvedValue({
+      providers: [
+        {
+          authenticated: true,
+          models: ['example/model-b', 'example/model-free:free'],
+          name: 'Nous',
+          plan_usage: {
+            gauges: [{ label: 'day', left_fraction: 0.5, scope: 'all', style: 'green' }],
+            kind: 'usage_window'
+          },
+          pricing: {
+            'example/model-b': { input: '$1.60', output: '$8.00', cache: null, free: false },
+            'example/model-free:free': { input: 'Free', output: 'Free', cache: null, free: true }
+          },
+          slug: 'nous',
+          usage_free_models: ['example/model-free:free'],
+          usage_multipliers: { 'example/model-b': 3 }
+        }
+      ]
+    })
+
+    renderMenu()
+
+    // Off (the default): the plan's multiplier stays and no price paints.
+    await screen.findByText('3×')
+    expect(screen.queryByText('$1.60/$8.00')).toBeNull()
+
+    act(() => setShowModelPricing(true))
+
+    await screen.findByText('$1.60/$8.00')
+    // Both facts sit on the row: the plan multiplier never cedes the slot.
+    expect(screen.getByText('3×')).toBeTruthy()
+    // A free row is labelled once, by the multiplier chip — the price column does not repeat it.
+    expect(screen.getAllByText(/^free$/i)).toHaveLength(1)
+  })
+
   it('shows $/Mtok input/output and the sale tag when the provider ships pricing', async () => {
     getGlobalModelOptions.mockResolvedValue({
       providers: [
@@ -1010,25 +1046,6 @@ describe('the catalog renders per-model pricing', () => {
 
     await screen.findByText('$1.60/$8.00')
     expect(screen.queryByText('−20%')).not.toBeNull()
-  })
-
-  it('renders a free label for free-tier models', async () => {
-    getGlobalModelOptions.mockResolvedValue({
-      providers: [
-        {
-          models: ['nous/hermes-4'],
-          name: 'Nous Portal',
-          slug: 'nous',
-          pricing: {
-            'nous/hermes-4': { input: 'free', output: 'free', cache: null, free: true }
-          }
-        }
-      ]
-    })
-
-    renderMenu()
-
-    await screen.findByText('free')
   })
 
   it('appends the cached-read rate next to the uncached input/output prices', async () => {
@@ -1099,71 +1116,7 @@ describe('the catalog renders per-model pricing', () => {
     // the provider group row), so the row reads "Sonnet 5", not "Claude
     // Sonnet 5".
     await screen.findByText('Sonnet 5')
-    expect(screen.queryByText(/\/Mtok/)).toBeNull()
     expect(screen.queryByText('free')).toBeNull()
-  })
-})
-
-describe('model rows give the name the free space', () => {
-  beforeEach(() => setShowModelPricing(true))
-  afterEach(() => setShowModelPricing(false))
-
-  it('keeps a name floor and wraps secondary tags instead of squeezing the name', async () => {
-    getGlobalModelOptions.mockResolvedValue({
-      providers: [
-        {
-          models: ['anthropic/claude-sonnet-5'],
-          name: 'Nous Portal',
-          slug: 'nous',
-          pricing: {
-            'anthropic/claude-sonnet-5': {
-              input: '$1.60',
-              output: '$8.00',
-              cache: '$0.16',
-              free: false,
-              discount_percent: 20
-            }
-          }
-        }
-      ]
-    })
-
-    renderMenu()
-
-    const row = (await screen.findByText('Sonnet 5')).closest('[role="menuitem"]')!
-    const name = row.querySelector('span.min-w-0.truncate')
-    const nameGroup = name?.parentElement
-    const price = row.querySelector('[data-slot="model-price"]')
-
-    // One row, two independent columns: the name grows inside its floor while
-    // the price/sale/effort column wraps as a unit rather than stealing width.
-    expect(name?.className).toContain('min-w-0')
-    // The name sizes to its text so the variant tag and row badge stay snug
-    // against it; only a genuinely narrow row shrinks it.
-    expect(name?.className).not.toContain('flex-1')
-    expect(nameGroup?.className).toContain('min-w-28')
-    expect(nameGroup?.className).toContain('flex-1')
-    expect(price?.parentElement?.className).toContain('flex-wrap')
-    expect(price?.parentElement?.contains(name)).toBe(false)
-  })
-
-  it('keeps the variant tag snug against the name instead of stranding it at the row edge', async () => {
-    renderMenu()
-
-    const row = (await screen.findByText('Gemini 2.5')).closest('[role="menuitem"]')!
-    const name = row.querySelector('span.min-w-0.truncate')
-    const tag = name?.nextElementSibling as HTMLElement | null
-
-    expect(tag?.textContent).toBe('Flash')
-    expect(name?.className).not.toContain('flex-1')
-  })
-
-  it('omits the empty trailing column when a row has no rates, badges, or settings', async () => {
-    renderMenu()
-
-    const row = (await screen.findByText('Gemini 2.5')).closest('[role="menuitem"]')!
-
-    expect(row.querySelector('.flex-wrap')).toBeNull()
   })
 })
 

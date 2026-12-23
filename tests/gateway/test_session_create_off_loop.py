@@ -80,23 +80,21 @@ async def test_a_starved_read_pool_does_not_park_the_loop_under_session_create(h
 
 
 @pytest.mark.asyncio
-async def test_session_create_stages_and_resolves_its_title_off_the_loop(home, monkeypatch):
-    from gateway import session_local, session_local_title
+async def test_session_create_stages_off_the_loop_and_registers_the_new_session(home, monkeypatch):
+    """A titled create resolves its title through ``resolve_settled_title`` on the owner loop (that
+    resolution can publish a bound session, so it stays there), then stages the new session in a
+    worker. It is still created, published and registered on the owner."""
+    from gateway import session_local
     store, runner, authority, owner = _owner(home)
     runner._peek_session_state = lambda key: None
     loop_thread = threading.get_ident()
-    seen = {'resolve_titled_session': [], 'stage_local_session': []}
-    real_resolve, real_stage = session_local_title.resolve_titled_session, session_local.stage_local_session
-
-    def resolve(*args, **kwargs):
-        seen['resolve_titled_session'].append(threading.get_ident())
-        return real_resolve(*args, **kwargs)
+    staged = []
+    real_stage = session_local.stage_local_session
 
     def stage(*args, **kwargs):
-        seen['stage_local_session'].append(threading.get_ident())
+        staged.append(threading.get_ident())
         return real_stage(*args, **kwargs)
 
-    monkeypatch.setattr(session_local_title, 'resolve_titled_session', resolve)
     monkeypatch.setattr(session_local, 'stage_local_session', stage)
     try:
         response = await owner.dispatch(
@@ -106,12 +104,10 @@ async def test_session_create_stages_and_resolves_its_title_off_the_loop(home, m
         store.close_all_db_handles()
     assert 'result' in response, response
     sid = response['result']['session_id']
-    for name, idents in seen.items():
-        assert idents, f'{name} was not called by session.create'
-        assert loop_thread not in idents, f'{name} ran on the event loop thread'
-    # Only the reads moved: the session is still created, published and registered on the owner.
-    assert sid in authority.sessions
+    assert staged, 'session.create never staged the new session'
+    assert loop_thread not in staged, 'stage_local_session ran on the event loop thread'
     assert authority.persistence.sessions.get(sid) is not None
+    assert authority.sessions.get(sid) is not None, 'the new session was not registered on the owner'
 
 
 def _cold(authority, sid):

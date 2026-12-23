@@ -4,23 +4,30 @@ Only the execution copy changes. Each receipt retains its input, fingerprint and
 until the store claims the exact prefix together. Independent executions (commands, hosted tasks,
 API requests, etc.) and changes of sender or reply destination are FIFO boundaries.
 """
+import asyncio
 from copy import deepcopy
 
+from gateway import session_queue_hold
 from gateway.config import Platform
 from gateway.session_completion_notes import _NOTED_PRODUCERS, _producer
 from gateway.session_operator import check_local_input, is_viewer_input
+from gateway.session_viewer_close import watched
 from persistence.core.errors import AuthorityRefusal
 from session_rules.automation import automation_descriptor
 
 
 def _viewer_key(row):
     payload = row['payload']
+    display = payload.get('display_v1') or {}
+    # A quote reply owns its display metadata: batching it as a follower would drop the
+    # reply_to, and batching a follower onto it would misattribute the quoted message.
     if (not is_viewer_input(row) or payload.get('finite') or payload.get('unattended')
             or payload.get('hermes_launched') or 'kanban_card_v1' in payload
-            or payload['text'].lstrip().startswith('/') or payload.get('display_v1', {}).get('kind')):
+            or payload['text'].lstrip().startswith('/') or display.get('kind')
+            or display.get('reply_to')):
         return None
     cli = payload.get('cli_turn_v1', {})
-    if 'model_override' in cli:
+    if 'model_override' in cli or cli.get('observe_computer'):
         return None
     return (row['principal_id'], payload.get('local_operator_v1'), payload.get('surface_v1'),
             cli.get('turn_author'), cli.get('clarify_batch'))
@@ -48,7 +55,7 @@ def _kind(live, row):
             return None
         # A transcript-only note has no turn to batch. Keep its own identity and never
         # let an unrelated process exit turn a watch notice into an unattended wake.
-        if (live.source.platform == Platform.LOCAL and not live.subscribers
+        if (live.source.platform == Platform.LOCAL and not watched(live)
                 and not (descriptor.get('resumes_parent') or descriptor.get('wakes_parent'))):
             return None
         return 'result', (row['principal_id'], descriptor.get('turn_author'),
@@ -81,14 +88,14 @@ async def ready_batch(authority, ref, live, pending):
     size = 0
     for row in queued:
         kind = _kind(live, row)
-        if not kind or row['request_id'] in live.held_requests:
+        if not kind or session_queue_hold.is_held(live, row['request_id']):
             break
         name, key = kind
         if name not in keys and keys:
             # A native reply needs its own delivery envelope. Closing a chat also
             # makes results notes; a disconnected viewer alone does not.
             from gateway.session_completion_notes import _closed_by_user
-            if live.source.platform != Platform.LOCAL or (not live.subscribers and _closed_by_user(authority, ref.session_id)):
+            if live.source.platform != Platform.LOCAL or (not watched(live) and _closed_by_user(authority, ref.session_id)):
                 break
         if keys.setdefault(name, key) != key:
             break
@@ -118,6 +125,15 @@ def _join(rows, *, api=False):
     return '\n\n'.join(parts)
 
 
+def claimed_goal_reply(row) -> tuple[tuple[int, str], ...]:
+    """Keep a singleton's receipt too. A missing batch projection is never human evidence."""
+    if 'goal_reply' in row:
+        return row['goal_reply']
+    if row.get('batch_ids') or 'seq' not in row:
+        return ()
+    return ((row['seq'], row['payload']['text']),)
+
+
 def compile_claim(claim, batch):
     if not claim or not batch:
         return claim
@@ -139,6 +155,10 @@ def compile_claim(claim, batch):
             merged['display_text'] = f"{len(merged['identities'])} background results"
         if any(d.get('notification_category') != 'diagnostic' for d in descriptors):
             merged.pop('notification_category', None)
+        from session_rules.display_kinds import NOTICE_PRODUCERS, identity_producer
+        if not all(d.get('presentation', 'notice' if identity_producer(d['identity']) in NOTICE_PRODUCERS
+                         else 'user') == 'notice' for d in descriptors):
+            merged['presentation'] = 'user'  # one person's words in the batch: it paints as theirs
         for flag in ('resumes_parent', 'wakes_parent'):
             if any(d.get(flag) for d in descriptors):
                 merged[flag] = True
@@ -146,6 +166,7 @@ def compile_claim(claim, batch):
         if any(d.get('resumes_parent') and not d.get('wakes_parent') for d in descriptors):
             merged.pop('wakes_parent', None)
     return dict(claim, payload=payload, batch_ids=tuple(r['admission_id'] for r in batch[1:]),
+                goal_reply=tuple((r['seq'], r['payload']['text']) for r in prompts),
                 submission_ids=[r['request_id'] for r in prompts if is_viewer_input(r)])
 
 
@@ -159,10 +180,42 @@ async def unknown_group(store, ref, admission_id, generation):
     return [r for r in members if r.owner_epoch == requested.owner_epoch]
 
 
+def _refresh_resumes(authority, store, ref, rows):
+    """Rebuild only the execution copy, before combining it with unrelated viewer input."""
+    from pathlib import Path
+    from gateway.run import _profile_runtime_scope
+    from gateway.session_ancillary import physical_target
+    from hermes_cli.goal_command import refresh_resume
+    from hermes_cli.goals import GoalManager
+
+    with _profile_runtime_scope(Path(authority.profile_id), hydrate_secrets=False):
+        mgr = GoalManager(store.lineage.tip(physical_target(authority, ref)))
+        for row in rows:
+            payload = row['payload']
+            cli = payload.get('cli_turn_v1', {})
+            if not (token := cli.pop('goal_resume', None)):
+                continue
+            original = payload['text']
+            resolved = refresh_resume(mgr, original, token, media=bool(payload.get('attachments_v1')))
+            if resolved is None:
+                return row['admission_id']
+            payload['text'] = resolved
+            if (api := cli.get('api_text')) and api.startswith(original):
+                cli['api_text'] = resolved + api[len(original):]
+    return compile_claim(rows[0], rows if len(rows) > 1 else [])
+
+
 async def claim_ready(authority, store, ref, live, prepared, batch):
     """Claim precisely the validated snapshot, or ask the pump to retry."""
     from gateway.session_authority import admission_row
     from gateway.session_runtime_workers import tracked_write
+    resumes = prepared and any(r['payload'].get('cli_turn_v1', {}).get('goal_resume') for r in batch or [prepared])
+    if resumes:
+        prepared = await asyncio.to_thread(_refresh_resumes, authority, store, ref, deepcopy(batch or [prepared]))
+        if isinstance(prepared, str):
+            # This may be a follower. Settle just its receipt, then revalidate the FIFO.
+            await authority._refuse_head(ref, prepared, 'stale_goal_resume')
+            return False
     live.rescan = False  # a _schedule from here on may not be visible to this claim's read
     # The row these checks validated, never whichever is first when the write runs: a
     # cancellation commits from a worker thread and can advance the FIFO at any point.
@@ -177,15 +230,17 @@ async def claim_ready(authority, store, ref, live, prepared, batch):
             except AuthorityRefusal:
                 await authority._return_claim(store, claimed)
                 raise
-            if claimed.request_id in live.held_requests or any(
-                    r['request_id'] in live.held_requests for r in batch):
+            if session_queue_hold.is_held(live, claimed.request_id) or any(
+                    session_queue_hold.is_held(live, r['request_id']) for r in batch):
                 await authority._return_claim(store, claimed)
                 # The Stop's hold may have published this row as started: show it queued (held).
                 authority._publish_pending(ref)
                 return 'held'
         row = admission_row(claimed) if claimed else claimed
+        if row and resumes and not batch:
+            row['payload'] = prepared['payload']
         if row and batch:
-            row.update(payload=prepared['payload'], batch_ids=followers,
+            row.update(payload=prepared['payload'], batch_ids=followers, goal_reply=prepared['goal_reply'],
                        batch_rows=[admission_row(member) for member in claimed.batch],
                        submission_ids=prepared['submission_ids'])
         return authority._stamp_claim(ref, live, row)

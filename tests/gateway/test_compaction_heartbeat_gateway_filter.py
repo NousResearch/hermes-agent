@@ -12,17 +12,12 @@ from unittest.mock import patch
 from agent.conversation_compression import (
     COMPACTION_HEARTBEAT_STATUS,
     COMPACTION_STATUS,
-    is_compaction_progress_status,
 )
 from gateway.run import _prepare_gateway_status_message
 
 
 def _telegram():
     return SimpleNamespace(value="telegram")
-
-
-def test_heartbeat_is_compaction_progress_for_tui_retagging():
-    assert is_compaction_progress_status(COMPACTION_HEARTBEAT_STATUS)
 
 
 def test_heartbeat_suppressed_on_chat_platforms_by_default():

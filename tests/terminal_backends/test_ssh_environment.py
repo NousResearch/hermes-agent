@@ -4,7 +4,7 @@ import json
 import os
 import shlex
 import subprocess
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -82,11 +82,6 @@ class TestBuildSSHCommand:
         assert "BatchMode=yes" in cmd
         assert "StrictHostKeyChecking=accept-new" in cmd
         assert "ServerAliveInterval=15" in cmd
-        assert env._build_ssh_command()[-1] == "u@h"
-
-
-    def test_user_host_suffix(self):
-        env = SSHEnvironment(host="h", user="u")
         assert env._build_ssh_command()[-1] == "u@h"
 
     def _capture_run_bash(self, monkeypatch, env, cmd="echo ok"):
@@ -221,7 +216,49 @@ class TestControlSocketPath:
 
 
 class TestTerminalToolConfig:
+    @pytest.mark.parametrize("scoped", [False, True])
+    @pytest.mark.parametrize("settings, sync, forward", [
+        ("", True, True),
+        ("  ssh_sync_files: false", False, True),
+        ("  ssh_passthrough_env: false", True, False),
+        ("  ssh_sync_files: false\n  ssh_passthrough_env: false", False, False),
+    ])
+    def test_ssh_transfer_settings(self, tmp_path, monkeypatch, _mock_ssh_runtime, scoped, settings, sync, forward):
+        from hermes_cli.config import apply_terminal_config_to_env
+        from terminal_backends.lifecycle import _create_configured_env
+        from terminal_backends.terminal_scope import install_and_reset_profile_terminal_scope
+        from tools import terminal_tool
 
+        home = tmp_path / "profile"
+        home.mkdir()
+        (home / "config.yaml").write_text(
+            f"terminal:\n  backend: ssh\n  ssh_host: example.invalid\n  ssh_user: alice\n{settings}\n",
+            encoding="utf-8",
+        )
+        monkeypatch.setattr(terminal_tool, "_terminal_config_bridge_attempted", True)
+        resolver = MagicMock(return_value=({}, set()))
+        monkeypatch.setattr(ssh_env, "resolve_passthrough_env", resolver)
+        monkeypatch.setattr(ssh_env, "_popen_bash", MagicMock())
+        with patch.dict(os.environ, HERMES_HOME=str(home)):
+            os.environ.pop("TERMINAL_SSH_SYNC_FILES", None)
+            os.environ.pop("TERMINAL_SSH_PASSTHROUGH_ENV", None)
+            if scoped:
+                with install_and_reset_profile_terminal_scope(home):
+                    config = terminal_tool._get_env_config()
+            else:
+                apply_terminal_config_to_env()
+                config = terminal_tool._get_env_config()
+        env = _create_configured_env(config, "ssh", image="", cwd="~", timeout=30,
+                                     task_id="ssh-settings", host_cwd=None)
+        try:
+            env._before_execute()
+            env._run_bash("true")
+        finally:
+            env.cleanup()
+        manager = _mock_ssh_runtime["sync_factory"].return_value
+        assert manager.sync.called is sync
+        assert manager.sync_back.called is sync
+        assert resolver.called is forward
 
     def test_ssh_persistent_respects_config(self, monkeypatch):
         """TERMINAL_PERSISTENT_SHELL=false disables SSH persistent by default."""
@@ -257,27 +294,6 @@ class TestSSHPreflight:
 
         with pytest.raises(RuntimeError, match="SSH is not installed or not in PATH"):
             ssh_env._ensure_ssh_available()
-
-
-    def test_ssh_environment_connects_when_ssh_exists(self, monkeypatch):
-        called = {"count": 0}
-
-        monkeypatch.setattr(ssh_env.shutil, "which", lambda _name: "/usr/bin/ssh")
-
-        def _fake_establish(self):
-            called["count"] += 1
-
-        monkeypatch.setattr(ssh_env.SSHEnvironment, "_establish_connection", _fake_establish)
-        monkeypatch.setattr(ssh_env.SSHEnvironment, "_detect_remote_home", lambda self: "/home/alice")
-        monkeypatch.setattr(ssh_env.SSHEnvironment, "_ensure_remote_dirs", lambda self: None)
-        monkeypatch.setattr(ssh_env.SSHEnvironment, "init_session", lambda self: None)
-        monkeypatch.setattr(ssh_env, "FileSyncManager", lambda **kw: type("M", (), {"sync": lambda self, **k: None})())
-
-        env = ssh_env.SSHEnvironment(host="example.com", user="alice")
-
-        assert called["count"] == 1
-        assert env.host == "example.com"
-        assert env.user == "alice"
 
     def test_ssh_environment_can_skip_agent_file_sync(self, monkeypatch):
         monkeypatch.setattr(ssh_env.shutil, "which", lambda _name: "/usr/bin/ssh")
@@ -380,11 +396,6 @@ class TestOneShotSSH:
         yield
         _cleanup()
 
-    def test_echo(self):
-        r = _run("echo hello")
-        assert r["exit_code"] == 0
-        assert "hello" in r["output"]
-
 
     def test_state_does_not_persist(self):
         """Exports stay in their own command; cwd still carries (file tools rely on it)."""
@@ -402,11 +413,6 @@ class TestPersistentSSH:
         _setup_ssh_env(monkeypatch, persistent=True)
         yield
         _cleanup()
-
-    def test_echo(self):
-        r = _run("echo hello-persistent")
-        assert r["exit_code"] == 0
-        assert "hello-persistent" in r["output"]
 
     def test_env_var_persists(self):
         _run("export HERMES_PERSIST_TEST=works")

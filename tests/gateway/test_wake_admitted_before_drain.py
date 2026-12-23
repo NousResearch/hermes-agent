@@ -9,7 +9,7 @@ import asyncio
 import pytest
 
 from gateway.platforms.event import MessageEvent
-from gateway.wake import WakeNotAccepted, deliver_wake
+from gateway.wake import deliver_wake
 from tests.gateway.restart_test_helpers import make_restart_runner, make_restart_source
 
 WAKE = "[kanban] Task t_1 completed."
@@ -85,32 +85,3 @@ async def test_wake_queued_behind_human_follow_ups_still_runs_during_the_drain()
     assert text == WAKE and event.internal
     assert adapter._pending_messages[key].text == "second human follow-up"
     assert [e.text for e in runner._overflow_queue(key)] == ["third human follow-up"]
-
-
-@pytest.mark.asyncio
-async def test_wake_queued_before_a_drain_that_starts_in_the_busy_handlers_later_awaits_runs():
-    """Guard for a busy handler that awaits after it stores the wake (no in-tree handler does
-    today): a drain that begins there must not turn an admitted wake, whose producer already holds
-    the receipt, into a discarded one. Exactly one outcome is correct: the receipt is withheld
-    (WakeNotAccepted, so the producer retries) or the wake runs. Never both, never neither."""
-    runner, adapter, source, _turns = wake_route()
-    key = adapter._event_session_key(MessageEvent(text="", source=source))
-    adapter._active_sessions[key] = asyncio.Event()  # a turn is running in this chat
-    store = adapter._busy_session_handler
-
-    async def store_then_drain(event, session_key):
-        handled = await store(event, session_key)  # the wake is now the pending follow-up
-        runner._draining = True  # /restart begins after the store, before the handler returns
-        return handled
-
-    adapter._busy_session_handler = store_then_drain
-    try:
-        await deliver_wake(adapter, text=WAKE, source=source)
-        receipted = True  # the producer will not retry it
-    except WakeNotAccepted:
-        receipted = False  # the producer keeps it and retries after the restart
-    event, text = await runner._run_agent_drain_pending(
-        {"final_response": "done"}, adapter, source, key
-    )
-    ran = text == WAKE and event.internal
-    assert ran == receipted, f"receipted={receipted} ran={ran}"

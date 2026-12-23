@@ -43,7 +43,7 @@ import {
 import { HighlightMatches } from '@/components/ui/highlight-matches'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Tip, TipHintLabel } from '@/components/ui/tooltip'
-import { hasPersistentUsage, usePickerUsage } from '@/components/use-picker-usage'
+import { hasPersistentUsage, useAccountUsageCatchUp, usePickerUsage } from '@/components/use-picker-usage'
 import type { HermesGateway } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { contextBudgetLabel } from '@/lib/context-variant'
@@ -381,6 +381,8 @@ export function ModelCatalogMenu({
     refetchOnMount: query => nousRefetchOnMount(query.state.data),
     refetchInterval: query => nousPricingPoll(query.state.data, query.state.dataUpdateCount)
   })
+
+  useAccountUsageCatchUp(modelOptions.data?.providers, modelOptions.refetch)
 
   const loading = modelOptions.isPending && !modelOptions.data
 
@@ -1050,7 +1052,7 @@ function rowSpeedSetting(
  *  model, plus the hover-revealed options submenu. Shared by the Favorites
  *  section and the provider groups, so the two can never paint a model
  *  differently. */
-// health: allow CC -- usage-window plans: the multiplier/Free chip replaces the price on window rows; this row was over target on main
+// health: allow CC -- usage-window plans: the multiplier/Free chip rides beside the optional price on window rows; this row was over target on main
 function ModelFamilyRow({
   controller,
   current,
@@ -1090,7 +1092,8 @@ function ModelFamilyRow({
   // fronts the base, so fall back to it when only the fast variant is unpriced.
   const pricing = provider.pricing?.[family.id] ?? (family.fastId ? provider.pricing?.[family.fastId] : undefined)
 
-  // Window plans: no price (the plan covers it); the gateway's multiplier or Free instead.
+  // Window plans: the plan covers token cost, so the multiplier or Free chip always shows; the
+  // $/Mtok column joins it only when the pricing setting is on.
   const windowPlan = provider.plan_usage?.kind === 'usage_window'
   const chip = usageChip(provider, family.id)
 
@@ -1134,9 +1137,14 @@ function ModelFamilyRow({
   ].filter((setting): setting is string => Boolean(setting))
 
   // `ModelPrice` paints nothing for a payload with no rates: treat that as an
-  // absent fact so the right-hand column does not reserve an empty gap.
+  // absent fact so the right-hand column does not reserve an empty gap. A free
+  // model on a window plan is already labelled by the multiplier chip, so the
+  // price column never repeats that word.
   const priceShown =
-    showPricing && Boolean(pricing) && !windowPlan && Boolean(pricing?.free || pricing?.input || pricing?.output)
+    showPricing &&
+    Boolean(pricing) &&
+    Boolean(pricing?.free || pricing?.input || pricing?.output) &&
+    !(windowPlan && pricing?.free)
 
   // The row's right-hand column exists only when it has something to say:
   // otherwise its `gap-2` would leave a spacer between the name and the

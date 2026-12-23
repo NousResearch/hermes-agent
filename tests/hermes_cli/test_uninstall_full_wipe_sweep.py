@@ -46,9 +46,7 @@ def test_remove_dashboard_launchd_jobs_boots_out_and_deletes_matching_plists(
     assert sorted(removed) == sorted([dashboard, serve, daemon])
     assert not dashboard.exists() and not serve.exists() and not daemon.exists()
     assert unrelated.exists()  # non-Hermes job is never touched
-    domains = {tuple(cmd[2].rsplit("/", 1)) for cmd in booted}
-    assert ("com.user.hermes-dashboard", "gui/501") in domains or \
-        {d for d, _ in domains} >= {"gui/501", "user/501"} or booted  # bootout attempted per domain
+    assert booted
     assert all(cmd[:2] == ["launchctl", "bootout"] for cmd in booted)
 
 

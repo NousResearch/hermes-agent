@@ -1,11 +1,8 @@
 import { useStore } from '@nanostores/react'
 import { type MutableRefObject, useCallback, useEffect, useRef } from 'react'
 
-import {
-  extendRefreshPageToOverlap,
-  graftRefreshedTailOntoBackfill,
-  olderPageReader
-} from '@/app/chat/transcript-backfill'
+import { graftRefreshedTailOntoBackfill, olderPageReader } from '@/app/chat/transcript-backfill'
+import { extendRefreshPageToOverlap } from '@/app/chat/transcript-backfill-overlap'
 import {
   isSessionRecentlyInterrupted,
   recentInterruptRemainingMs
@@ -22,7 +19,7 @@ import {
 } from '@/lib/chat-messages'
 import { createClientSessionState } from '@/lib/chat-runtime'
 import { sessionListFingerprint, sessionMessagesSignature } from '@/lib/session-signatures'
-import { latestSessionTodos, latestSessionTodoSnapshot } from '@/lib/todos'
+import { latestSessionTodos } from '@/lib/todos'
 import { pendingSessionReplay } from '@/store/gateway'
 import { sharedPrimaryRoute } from '@/store/gateway-shared-route'
 import {
@@ -74,7 +71,7 @@ import { noteLiveSessionSource } from '@/store/session-unread'
 import {
   clearActiveSessionTodos,
   clearSessionTodos,
-  restoreSessionTodosFromSnapshot,
+  restoreSessionTodosFromHistory,
   setSessionTodos,
   todosForHydration
 } from '@/store/todos'
@@ -627,12 +624,11 @@ export async function hydrateStoredSessionTranscript({
         storedSessionId
       )
       tailRefresh.commit(messagesAtRequest, graftedMessages)
-      const snapshot = latestSessionTodoSnapshot(messages)
 
-      if (snapshot) {
-        // Deferred Desktop resume sends no todo_state on its initial ACK.
-        // The persisted tool result is the first authoritative snapshot.
-        restoreSessionTodosFromSnapshot(runtimeSessionId, snapshot, false)
+      // Deferred resume can supply its first confirmed result here. Never
+      // apply it again as an unversioned update that bypasses revision checks.
+      if (restoreSessionTodosFromHistory(runtimeSessionId, messages)) {
+        return
       }
 
       const latestTodos = latestSessionTodos(messages)
@@ -640,10 +636,7 @@ export async function hydrateStoredSessionTranscript({
 
       if (latestTodos?.length === 0) {
         // An explicit empty result retires the list; missing paged history does not.
-        // A valid older snapshot must not mask a newer legacy clear without a revision.
-        if (!snapshot || snapshot.todos.length > 0) {
-          clearSessionTodos(runtimeSessionId)
-        }
+        clearSessionTodos(runtimeSessionId)
       } else if (restored) {
         setSessionTodos(runtimeSessionId, restored)
       } else {
@@ -904,6 +897,24 @@ export function resetTypingActivityTracking(): void {
   lastRendererInputAt = 0
 }
 
+/** Whether a live-status row says something the renderer mirror does not. An idle row this
+ *  window holds no state for carries nothing: no state already reads as idle. The snapshot lists
+ *  every session the gateway holds (thousands of idle cron rows on a big state.db), and publishing
+ *  a state per idle row re-spread the whole map and re-ran every status computed each time, which
+ *  froze the renderer a few seconds after launch (#173708). */
+function snapshotDiffers(
+  existing: ClientSessionState | undefined,
+  storedSessionId: string,
+  busy: boolean,
+  needsInput: boolean
+): boolean {
+  if (!existing) {
+    return busy || needsInput
+  }
+
+  return existing.storedSessionId !== storedSessionId || existing.busy !== busy || existing.needsInput !== needsInput
+}
+
 /** Restore sidebar liveness after a renderer/backend reconnect. Stream events
  * normally own these states, but events emitted while Desktop was disconnected
  * cannot be replayed. `session.active_list` is the authoritative in-memory
@@ -962,12 +973,7 @@ export function rehydrateLiveSessionStatuses(
     // Avoid re-arming the watchdog on every poll. Publish only when the
     // authoritative live snapshot differs from the renderer mirror; normal
     // gateway events continue to own subsequent transitions.
-    if (
-      !existing ||
-      existing.storedSessionId !== storedSessionId ||
-      existing.busy !== busy ||
-      existing.needsInput !== needsInput
-    ) {
+    if (snapshotDiffers(existing, storedSessionId, busy, needsInput)) {
       publishSessionState(runtimeSessionId, {
         ...(existing ?? createClientSessionState(storedSessionId)),
         busy,
@@ -1129,32 +1135,56 @@ export function windowIsActivelyViewed({
 }
 
 function visiblePoll(intervalMs: number, tick: () => void): () => void {
-  const run = () => {
-    // On macOS an unfocused or app-hidden BrowserWindow commonly remains
-    // `visibilityState === "visible"`. Visibility alone therefore kept every
-    // safety-net gateway poll alive while the user was in another app. These
-    // are stale-data backstops, not the live event path, so pause them until
-    // the window is actually being viewed and catch up immediately on focus.
-    if (windowIsActivelyViewed({ focused: document.hasFocus(), visibilityState: document.visibilityState })) {
-      tick()
+  // Returning to the window fires both `visibilitychange` and `focus`, and a
+  // burst of app switches can fire many more while each poll did its own work
+  // immediately — every return re-read sessions, cron, the transcript and the
+  // messaging lists even when the previous pass was 200ms ago. Interval ticks
+  // always run; only an event-triggered pass waits out this floor.
+  const focusCooldownMs = Math.min(intervalMs, 5_000)
+  let lastRunAt = -Infinity
+
+  const viewed = () =>
+    windowIsActivelyViewed({ focused: document.hasFocus(), visibilityState: document.visibilityState })
+
+  const runOnInterval = () => {
+    if (!viewed()) {
+      return
     }
+
+    lastRunAt = Date.now()
+    tick()
   }
 
-  let intervalId = window.setInterval(run, batteryPollInterval(intervalMs, $onBattery.get()))
+  const runOnReturn = () => {
+    if (!viewed()) {
+      return
+    }
+
+    const now = Date.now()
+
+    if (now - lastRunAt < focusCooldownMs) {
+      return
+    }
+
+    lastRunAt = now
+    tick()
+  }
+
+  let intervalId = window.setInterval(runOnInterval, batteryPollInterval(intervalMs, $onBattery.get()))
 
   const unsubscribeBattery = $onBattery.listen(onBattery => {
     window.clearInterval(intervalId)
-    intervalId = window.setInterval(run, batteryPollInterval(intervalMs, onBattery))
+    intervalId = window.setInterval(runOnInterval, batteryPollInterval(intervalMs, onBattery))
   })
 
-  document.addEventListener('visibilitychange', run)
-  window.addEventListener('focus', run)
+  document.addEventListener('visibilitychange', runOnReturn)
+  window.addEventListener('focus', runOnReturn)
 
   return () => {
     unsubscribeBattery()
     window.clearInterval(intervalId)
-    document.removeEventListener('visibilitychange', run)
-    window.removeEventListener('focus', run)
+    document.removeEventListener('visibilitychange', runOnReturn)
+    window.removeEventListener('focus', runOnReturn)
   }
 }
 

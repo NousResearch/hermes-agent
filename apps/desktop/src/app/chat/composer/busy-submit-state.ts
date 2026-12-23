@@ -9,6 +9,8 @@ export interface BusySubmitInputs {
   busyInputMode: BusyInputMode | null
   compacting: boolean
   hasComposerPayload: boolean
+  /** A pending quote reply for this composer: the redirect wire carries no reply metadata. */
+  hasReplyTarget: boolean
   hasSteerHandler: boolean
   isSteerableText: boolean
 }
@@ -33,19 +35,21 @@ export function deriveBusySubmitState({
   busyInputMode,
   compacting,
   hasComposerPayload,
+  hasReplyTarget,
   hasSteerHandler,
   isSteerableText
 }: BusySubmitInputs): BusySubmitState {
-  const canSubmit =
-    (busy || hasComposerPayload) &&
-    !(busy && isSteerableText && attachmentCount === 0 && !compacting && !blockingPrompt && busyInputMode === null)
+  // Also while the busy policy is unread: the submit engine holds that press until it is.
+  const canSubmit = busy || hasComposerPayload
 
   // Steer only makes sense mid-turn, text-only (the gateway can't carry images
   // into a tool result) and never for a slash command (those execute inline).
   // A blocking prompt (approval/sudo/secret) also rules it out: the tool batch
   // is parked on the user, so a steer can't reach the model — text queues.
   // Compaction does not: the gateway holds the correction until it finishes.
-  const canSteer = busy && !blockingPrompt && hasSteerHandler && attachmentCount === 0 && isSteerableText
+  // A quote reply cannot either: the redirect carries no reply target, so it queues as the next turn.
+  const canSteer =
+    busy && !blockingPrompt && !hasReplyTarget && hasSteerHandler && attachmentCount === 0 && isSteerableText
 
   if (busy && interruptAttachment(busyInputMode, attachmentCount, blockingPrompt, compacting)) {
     return { busyAction: 'interrupt', canSteer, canSubmit }

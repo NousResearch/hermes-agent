@@ -13,6 +13,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Optional
 
+from terminal_backends.credential_files import to_agent_visible_cache_path
 from tools.user_device.routes import current_machine_shell
 
 logger = logging.getLogger("tools.terminal_tool")
@@ -207,6 +208,9 @@ def _redact_spill_file(path, total_chars, command) -> list[tuple[str, Any]]:
         with _quiet("spill unlink"):
             Path(path).unlink()
         return []
+    if not to_agent_visible_cache_path(path, host_spill=True):
+        return [("output_total_chars", total_chars), ("truncation_note",
+                "Output exceeded the capture window (head+tail shown). Full output unavailable in this sandbox.")]
     note = ("Output exceeded the capture window (head+tail shown). "
             f"Full output ({total_chars:,} chars) saved to {path} — search it with "
             "search_files or page it with read_file instead of re-running the command.")
@@ -239,7 +243,7 @@ def finalize_foreground_result(
     # for every later command). Prefer the result's own cwd; env.cwd is shared
     # mutable compat state kept as fallback for third-party providers.
     observed_cwd = None
-    if (result or {}).get("cwd_observed"):
+    if (result or {}).get("cwd_observed") and (result or {}).get("cwd_accepted", True):
         observed_cwd = (result or {}).get("cwd") or getattr(env, "cwd", None)
     if not workdir and observed_cwd:
         shell = current_machine_shell.get()

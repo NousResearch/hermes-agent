@@ -1,0 +1,24 @@
+name: skynet-prompt
+title: Skynet Prompt
+repo: https://github.com/Skynet-Club/skynet-prompt
+sha: 3006d69a1beecf464ab2d1ac128e96dd31d57b4f
+subdir: hermes-plugin
+description: "Sourced prompt-engineering picker for the Hermes Desktop composer: 99 prompts in 9 scenes (Goal, Depth, Breadth, Constraints, Evidence, Check, Reader, Execution, Time), each with Chinese and English text and an author/source link; Tab toggles the whole panel between 中文 and English. Open with `；；` / `;;` at the end of the draft, Ctrl+Alt+P, or the command palette; Enter inserts the Chinese text verbatim at the caret. 75 verbatim quotes, 17 paraphrases, 7 unverified attributions kept with their evidence class. Desktop-only plugin. Disclosure — While enabled, reads the focused draft locally every 350 ms and removes a trailing ;; or ；； plus adjacent trailing whitespace to open the picker. Handles keyboard navigation while open. Inserts Chinese text even in English view, without sending it. Review before submitting; some templates describe consequential actions. No network, shell, credential or filesystem access."
+maintainer: Skynet-Club
+tier: community
+category: desktop
+requires_hermes: ">=1.0.0"
+version: "1.0.0"
+docs_url: https://github.com/Skynet-Club/skynet-prompt/tree/3006d69a1beecf464ab2d1ac128e96dd31d57b4f/hermes-plugin
+readme: true
+platforms: []
+screenshots:
+  - https://raw.githubusercontent.com/Skynet-Club/skynet-prompt/3006d69a1beecf464ab2d1ac128e96dd31d57b4f/hermes-plugin/assets/screenshot.png
+known_issues:
+  - Requires Hermes Desktop; after install, enable the plugin in Settings → Plugins (a package's desktop half is opt-in).
+  - Inserted text is always the zh field verbatim, even while the panel shows English.
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

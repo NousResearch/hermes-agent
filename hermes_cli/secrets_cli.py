@@ -47,7 +47,7 @@ def _load_bw():
 
 
 def __getattr__(name: str):
-    """PEP 562 lazy ``bw`` attribute (tests monkeypatch ``secrets_cli.bw``); an eager binding
+    """PEP 562 lazy ``bw`` and ``Console`` attributes (tests monkeypatch ``secrets_cli.bw``); an eager binding
     would re-import ``cryptography`` at import time.
 
     Existing callers (and upstream tests) monkeypatch attributes on ``hermes_cli.secrets_cli.bw`` directly.
@@ -57,6 +57,9 @@ def __getattr__(name: str):
     """
     if name == "bw":
         return _load_bw()
+    if name == "Console":  # rich is lazy too; callers still reach it through this module
+        from rich.console import Console
+        return Console
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 

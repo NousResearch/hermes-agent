@@ -104,7 +104,13 @@ export function useMcpProbes({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pluginServers, servers])
 
+  const hasServers = Object.keys(servers).length > 0 || pluginServers.length > 0
+
   useEffect(() => {
+    if (!hasServers) {
+      return
+    }
+
     const epoch = profileEpoch.current
 
     void loadMcpUsage(scopeProfileKey, profile ?? appProfile ?? null).then(value => {
@@ -112,7 +118,7 @@ export function useMcpProbes({
         setToolCalls30d(value)
       }
     })
-  }, [scopeProfileKey, profile, appProfile, profileEpoch])
+  }, [hasServers, scopeProfileKey, profile, appProfile, profileEpoch])
 
   const costFor = (serverName: string, server: McpServerEntry): ServerCost =>
     serverCost(server, probes[serverName], serverName, toolCalls30d)

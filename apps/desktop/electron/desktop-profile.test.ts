@@ -3,7 +3,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
-import { test } from 'vitest'
+import { test, vi } from 'vitest'
 
 import {
   createDesktopProfilePreferences,
@@ -225,3 +225,30 @@ test.each([null, 'local'])(
     }
   }
 )
+
+test('createDesktopProfilePreferences caches unchanged file reads and reloads on change', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-dp-cache-'))
+  const target = path.join(root, 'active-profile.json')
+
+  try {
+    fs.writeFileSync(target, JSON.stringify({ profile: 'alpha' }), 'utf8')
+    const prefs = createDesktopProfilePreferences(target)
+    const spy = vi.spyOn(fs, 'readFileSync')
+
+    assert.equal(prefs.readActive(), 'alpha')
+    assert.equal(prefs.readActive(), 'alpha')
+    assert.equal(prefs.getDefault(), null)
+    assert.equal(spy.mock.calls.length, 1)
+
+    prefs.remember('beta')
+    assert.equal(prefs.readActive(), 'beta')
+    assert.equal(spy.mock.calls.length, 2)
+
+    fs.writeFileSync(target, JSON.stringify({ profile: 'gamma-updated' }), 'utf8')
+    assert.equal(prefs.readActive(), 'gamma-updated')
+    assert.equal(spy.mock.calls.length, 3)
+    spy.mockRestore()
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})

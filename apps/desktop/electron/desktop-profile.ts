@@ -139,12 +139,35 @@ export function createDesktopProfilePreferences(
     validateRoute?: (route: DesktopProfileRoute) => void
   } = {}
 ) {
+  let cached: { sig: string; value: Record<string, unknown> } | null = null
+
+  function statSignature(): string | null {
+    try {
+      const st = fs.statSync(configPath, { bigint: true })
+
+      return `${st.dev}:${st.ino}:${st.size}:${st.mtimeNs}:${st.ctimeNs}`
+    } catch {
+      return null
+    }
+  }
+
   function read(strict = false): Record<string, unknown> {
     try {
-      const value = JSON.parse(fs.readFileSync(configPath, 'utf8'))
+      const sig = statSignature()
 
-      return value && typeof value === 'object' && !Array.isArray(value) ? value : {}
+      if (sig !== null && cached?.sig === sig) {
+        return cached.value
+      }
+
+      const value = JSON.parse(fs.readFileSync(configPath, 'utf8'))
+      const parsed = value && typeof value === 'object' && !Array.isArray(value) ? value : {}
+
+      cached = sig !== null ? { sig, value: parsed } : null
+
+      return parsed
     } catch (error) {
+      cached = null
+
       if (strict && (error as NodeJS.ErrnoException).code !== 'ENOENT') {
         throw error
       }
@@ -158,6 +181,7 @@ export function createDesktopProfilePreferences(
     const temporaryPath = `${configPath}.tmp`
     fs.writeFileSync(temporaryPath, JSON.stringify(value, null, 2), 'utf8')
     fs.renameSync(temporaryPath, configPath)
+    cached = null
   }
 
   function getDefault(): DesktopProfileRoute | null {

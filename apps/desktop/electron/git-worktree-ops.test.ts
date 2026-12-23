@@ -170,6 +170,46 @@ test('listBranches: empty on a non-repo path', async () => {
   }
 })
 
+test('addWorktree: only Desktop worktrees are excluded from the main checkout', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-exclude-'))
+  const git = (...args) => execFileSync('git', args, { cwd: dir }).toString().trim()
+
+  try {
+    await ensureGitRepo('git', dir)
+    const exclude = path.join(dir, '.git', 'info', 'exclude')
+    fs.mkdirSync(path.dirname(exclude), { recursive: true })
+    fs.writeFileSync(exclude, '/local.log')
+    fs.writeFileSync(path.join(dir, 'local.log'), 'keep ignored')
+
+    await addWorktree(dir, { name: 'demo' }, 'git')
+    assert.equal(git('status', '--porcelain'), '')
+
+    git('branch', 'cool/feature')
+    await addWorktree(dir, { existingBranch: 'cool/feature' }, 'git')
+    assert.equal(git('status', '--porcelain'), '')
+
+    fs.writeFileSync(path.join(dir, '.worktrees', 'notes'), 'keep visible')
+    assert.equal(git('status', '--porcelain', '-uall'), '?? .worktrees/notes')
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('addWorktree: respects an existing ignore rule', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-ignored-'))
+
+  try {
+    await ensureGitRepo('git', dir)
+    const exclude = path.join(dir, '.git', 'info', 'exclude')
+    fs.mkdirSync(path.dirname(exclude), { recursive: true })
+    fs.writeFileSync(exclude, '/.worktrees/\n')
+    await addWorktree(dir, { name: 'demo' }, 'git')
+    assert.equal(fs.readFileSync(exclude, 'utf8'), '/.worktrees/\n')
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 test('addWorktree: existingBranch checks the branch out without a new branch', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-convert-'))
   const git = (...args) => execFileSync('git', args, { cwd: dir }).toString().trim()

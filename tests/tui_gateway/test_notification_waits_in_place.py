@@ -1,0 +1,146 @@
+"""A notification its owner cannot take yet waits in the shared queue without costing the other pollers (#174469).
+
+Every live session's poller drains one process-wide queue. Each used to take a foreign event, open its profile store
+to judge it, put it back and retry 100 ms later. Real poller threads and real profile stores run here.
+"""
+
+from __future__ import annotations
+
+import collections
+import threading
+
+import pytest
+
+from persistence.conversation.messages import NewMessage
+from persistence.conversation.sessions import NewSession
+from persistence_assembly import close_all_stores, open_persistence, profile_scope
+from terminal_backends.process_registry import process_registry
+from tests.waiting import wait_until
+from tui_gateway import notification_park, server
+
+
+@pytest.fixture
+def pollers(monkeypatch, tmp_path):
+    """``start(sid, key, profile)`` runs a live session's real poller; ``work`` counts what the pollers do."""
+    work, turns, started = collections.Counter(), [], {}
+    session_db, put = server._session_db, process_registry.completion_queue.put
+
+    def counted_db(session):
+        work["store opens"] += 1
+        return session_db(session)
+
+    def counted_put(evt, *args, **kwargs):
+        work["requeues"] += 1
+        return put(evt, *args, **kwargs)
+
+    def submit(_rid, sid, session, text, **_kwargs):
+        turns.append((sid, str(text)))
+        session["running"] = False
+        return True
+
+    monkeypatch.setattr(server, "_sessions", {})
+    monkeypatch.setattr(server, "_session_db", counted_db)
+    monkeypatch.setattr(process_registry.completion_queue, "put", counted_put)
+    monkeypatch.setattr(server, "_run_prompt_submit", submit)
+    monkeypatch.setattr(server, "_emit", lambda *_a, **_k: None)
+    monkeypatch.setattr(notification_park, "RECHECK_SECONDS", 3600.0, raising=False)
+    for name in ("_maybe_fire_tui_loop_tick", "_maybe_fire_tui_heartbeat_tick", "_notif_poll_kanban"):
+        monkeypatch.setattr(server, name, lambda *_a, **_k: None)
+    monkeypatch.setattr("agent.subagents.background.maybe_sweep_orphaned_completions",
+                        lambda _queue: work.update([threading.current_thread().name]))
+
+    def start(sid, key, profile, **extra):
+        session = {"profile_home": str(tmp_path / profile), "session_key": key, "agent": None, "history": [],
+                   "history_lock": threading.RLock(), "running": False, "transport": None, **extra}
+        with server._sessions_lock:
+            server._sessions[sid] = session
+        stop = server._start_notification_poller(sid, session)
+        started[sid] = (stop, next(t for s, t in server._notification_pollers if s is stop))
+        return session
+
+    def stop(*sids):
+        for sid in sids:
+            started[sid][0].set()
+        for sid in sids:
+            started[sid][1].join(10)
+            assert not started.pop(sid)[1].is_alive()
+
+    def passes(count):
+        """Wait until every running poller went round its loop ``count`` more times."""
+        goal = {thread.name: work[thread.name] + count for _stop, thread in started.values()}
+        wait_until(lambda: all(work[name] >= n for name, n in goal.items()), timeout=30, what="poller passes")
+
+    yield start, stop, passes, work, turns, started
+    stop(*started)
+    while not process_registry.completion_queue.empty():
+        process_registry.completion_queue.get_nowait()
+    close_all_stores()
+
+
+@pytest.mark.parametrize("then", ["owner goes idle", "owner closes and is resumed", "owner closes beside a second tab",
+                                  "every poller stops"])
+def test_a_waiting_notification_costs_nothing_and_reaches_its_owner_once_in_order(pollers, tmp_path, then):
+    start, stop, passes, work, turns, started = pollers
+    for profile in ("mine", "other-1", "other-2"):
+        (tmp_path / profile).mkdir()
+        with open_persistence(profile_scope(home=tmp_path / profile)) as db:
+            if profile != "mine":
+                db.sessions.create(NewSession(session_id=profile, source="tui", model="m"))
+                continue
+            db.sessions.create(NewSession(session_id="parent", source="tui", model="m"))
+            db.sessions.end("parent", "compression")
+            db.sessions.create(NewSession(session_id="tip", source="tui", model="m", parent_session_id="parent"))
+            db.messages.append("tip", NewMessage(role="user", content="later"))
+    # The work started before compression, so only the owner's own store links its key to the live continuation.
+    events = [{"type": "completion", "session_id": f"proc_wait_{i}", "session_key": "parent", "task_id": "parent",
+               "owner_task_id": "parent", "command": "make", "exit_code": 0, "output": f"RESULT[{i}]"}
+              for i in range(3)]
+    for profile in ("other-1", "other-2"):
+        start(profile, profile, profile)
+    if then in ("owner goes idle", "owner closes beside a second tab"):
+        start("stale-parent-tab", "parent", "mine")  # the live continuation must still win over it
+    owner = start("owner", "tip", "mine", running=True)
+    for evt in events:
+        process_registry.completion_queue.put(evt)
+
+    queue = process_registry.completion_queue
+    wait_until(lambda: len(owner.get("_notification_emitted", ())) == len(events) == queue.qsize(), timeout=30,
+               what="the busy owner to show the events and leave them queued")
+    passes(2)  # every poller has judged them
+    work["store opens"] = work["requeues"] = 0
+    passes(2)
+    assert (work["store opens"], work["requeues"], turns) == (0, 0, [])
+
+    receiver = "owner"
+    if then == "owner goes idle":
+        owner["running"] = False
+    elif then == "owner closes and is resumed":
+        owner["_finalized"] = True
+        stop("owner")
+        assert notification_park.parked() == events
+        passes(2)
+        work["store opens"] = 0
+        passes(2)
+        assert work["store opens"] == 0  # nor do parked ones
+        with server._sessions_lock:
+            del server._sessions["owner"]
+        receiver = "resumed"
+        start(receiver, "tip", "mine")
+    elif then == "owner closes beside a second tab":
+        receiver = "stale-parent-tab"  # it had passed these over while the continuation was live
+        owner["_finalized"] = True
+        stop("owner")
+    else:
+        stop(*list(started))
+        assert list(process_registry.completion_queue.queue) == events
+        start("other-1", "other-1", "other-1")
+        start("owner", "tip", "mine")
+
+    delivered = lambda: "".join(text for _sid, text in turns)
+    wait_until(lambda: all(evt["output"] in delivered() for evt in events), what="the owner's turn")
+    passes(2)
+    assert {sid for sid, _text in turns} == {receiver}
+    text = delivered()
+    assert [text.count(evt["output"]) for evt in events] == [1, 1, 1]
+    assert sorted(events, key=lambda evt: text.index(evt["output"])) == events
+    assert process_registry.completion_queue.empty() and notification_park.parked() == []

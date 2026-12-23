@@ -26,11 +26,18 @@ _MAX_FLOOD_WAITS = 2
 TURN_REPLACED = object()
 
 
-def _flood_wait(result: Any) -> Optional[float]:
-    """Seconds a flood-refused edit asked to wait, or ``None`` for any other failure."""
-    if not is_flood_error(getattr(result, "error", None)):
+def _flood_wait(adapter: Any, result: Any) -> Optional[float]:
+    """Seconds a flood-refused edit asked to wait, or ``None`` for any other failure. A plugin adapter's typed
+    verdict (refused for good, or partly shown with a token to resume from) beats its error text."""
+    raw = getattr(result, "raw_response", None)
+    if isinstance(raw, dict) and raw.get("permanent"):
         return None
     retry_after = getattr(result, "retry_after", None)
+    can_resume = getattr(adapter, "_can_resume", None)
+    if isinstance(retry_after, (int, float)) and callable(can_resume) and can_resume(result) is True:
+        return max(float(retry_after), 0.0)
+    if not is_flood_error(getattr(result, "error", None)):
+        return None
     if isinstance(retry_after, (int, float)) and retry_after > 0:
         return float(retry_after)
     return flood_wait_seconds(getattr(result, "error", None))
@@ -106,7 +113,7 @@ async def edit_preview_to_final(adapter: Any, chat_id: str, message_id: str, con
     for _ in range(_MAX_FLOOD_WAITS):
         if getattr(result, "success", True):
             return result
-        wait = _flood_wait(result)
+        wait = _flood_wait(adapter, result)
         if wait is None or wait > _SEND_RETRY_INLINE_WAIT_CAP_SECS:
             return result
         logger.info("Streamed preview %s: final edit flood-refused, retrying in %.0fs", message_id, wait)

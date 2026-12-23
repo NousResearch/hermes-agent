@@ -495,6 +495,9 @@ class StreamFallbackMixin:
 
     def _is_flood_error(self, result) -> bool:
         """Check if a SendResult failure is due to flood control / rate limiting."""
+        raw = getattr(result, "raw_response", None)
+        if isinstance(raw, dict) and raw.get("permanent"):
+            return False  # the adapter's own verdict beats its error text
         err_lower = (getattr(result, "error", "") or "").lower()
         return "flood" in err_lower or "retry after" in err_lower or "rate" in err_lower
 

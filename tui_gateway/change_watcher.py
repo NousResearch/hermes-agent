@@ -1037,10 +1037,15 @@ def _update_probe_backoff(event: str, base_interval: float, elapsed: float, *, c
 # responsiveness on single/small installs.
 _MULTI_PROFILE_THRESHOLD = 8
 _MULTI_PROFILE_FLOOR_S = 2.0
+_LARGE_FLEET_THRESHOLD = 20
+_LARGE_FLEET_FLOOR_S = 5.0
 
 
 def _multi_profile_floor(interval: float) -> float:
-    return max(interval, _MULTI_PROFILE_FLOOR_S) if len(_served_profile_homes) > _MULTI_PROFILE_THRESHOLD else interval
+    count = len(_served_profile_homes)
+    if count > _LARGE_FLEET_THRESHOLD:
+        return max(interval, _LARGE_FLEET_FLOOR_S)
+    return max(interval, _MULTI_PROFILE_FLOOR_S) if count > _MULTI_PROFILE_THRESHOLD else interval
 
 
 def _due_watch_interval(event: str, interval: float) -> float:

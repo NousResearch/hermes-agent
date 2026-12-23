@@ -182,6 +182,8 @@ class HostedRoomRuntime:
         self._status_lock, self._current_tasks = threading.Lock(), {}
         self._room_schedule_cursor, self._cycles = 0, 0
         self._idle_tick = False
+        self._idle_rooms: dict[tuple[str, int], int] = {}
+        self._force_rescan = False
 
     # ------------------------------------------------------------------ lifecycle
     def start(self) -> None:
@@ -217,6 +219,7 @@ class HostedRoomRuntime:
             # Rooms still owning a worker slot are revisited once that thread exits, closing
             # the terminal-publication/route-repair race without busy-looping idle rooms.
             self._rooms_needing_reschedule.update(self._room_threads)
+            self._force_rescan = True
         self._wake.set()
 
     def status(self) -> dict[str, Any]:
@@ -776,6 +779,34 @@ class HostedRoomRuntime:
                     room_thread.join(self.active_poll_interval_seconds)
             self._release_idle_leases()
 
+    def _room_latest_seq(self, binding: HostedRoomBinding) -> int | None:
+        try:
+            room = self.store.hosted_rooms.room_state(
+                placement=self.placement, room_id=binding.room_id)
+            seq = room.get("latest_seq")
+            return int(seq) if isinstance(seq, int) else None
+        except Exception:
+            return None
+
+    def _room_has_nonterminal_tasks(self, binding: HostedRoomBinding) -> bool:
+        return any(
+            self._tasks(binding, status)
+            for status in ("stopping", "running", "queued", "indeterminate")
+        )
+
+    def _room_needs_work(self, binding: HostedRoomBinding, *, force: bool) -> bool:
+        if force or binding.room_id in self._ambiguous_rooms or binding.room_id in self._blocked_rooms:
+            return True
+        key = (binding.room_id, binding.authority_epoch)
+        with self._status_lock:
+            idle_seq = self._idle_rooms.get(key)
+        if idle_seq is None:
+            return True
+        if self._room_has_nonterminal_tasks(binding):
+            return True
+        current_seq = self._room_latest_seq(binding)
+        return current_seq is None or current_seq != idle_seq
+
     def _run_cycle(self) -> None:
         with self._status_lock:
             supervisor = self._thread
@@ -796,9 +827,20 @@ class HostedRoomRuntime:
         if not bindings:
             self._idle_tick = True
             return
-        start = self._room_schedule_cursor % len(bindings)
-        self._room_schedule_cursor = (start + 1) % len(bindings)
-        for binding in bindings[start:] + bindings[:start]:
+        with self._status_lock:
+            force = self._force_rescan
+            self._force_rescan = False
+        pending = tuple(
+            binding for binding in bindings
+            if binding.room_id not in active_rooms and self._room_needs_work(binding, force=force)
+        )
+        if not pending:
+            if not active_rooms:
+                self._idle_tick = True
+            return
+        start = self._room_schedule_cursor % len(pending)
+        self._room_schedule_cursor = (start + 1) % len(pending)
+        for binding in pending[start:] + pending[:start]:
             if self._stop.is_set() or available <= 0:
                 return
             if binding.room_id in active_rooms:
@@ -821,6 +863,9 @@ class HostedRoomRuntime:
             if isinstance(exc, (RoomUnavailableError, StaleLeaseError)):
                 self._drop_lease(binding.room_id)
                 self._set_blocked(binding.room_id, False)
+                with self._status_lock:
+                    self._idle_rooms = {
+                        k: v for k, v in self._idle_rooms.items() if k[0] != binding.room_id}
             self._record_error(f"room {binding.room_id}: {exc}")
         finally:
             with self._status_lock:
@@ -832,6 +877,8 @@ class HostedRoomRuntime:
                 self.wakeup()
 
     def _process_room(self, binding: HostedRoomBinding) -> None:
+        with self._status_lock:
+            self._idle_rooms.pop((binding.room_id, binding.authority_epoch), None)
         # A persisted Stop must recover before historical publication/checkpoint
         # work. Otherwise a slow preparation can indefinitely delay cancellation.
         if self._tasks(binding, "stopping"):
@@ -871,6 +918,13 @@ class HostedRoomRuntime:
             current = state.get_task(self.store, task["identity"], placement=self.placement)
             if current["status"] not in TERMINAL_STATUSES:
                 return
+        if (not self._room_has_nonterminal_tasks(binding)
+                and binding.room_id not in self._ambiguous_rooms
+                and binding.room_id not in self._blocked_rooms):
+            seq = self._room_latest_seq(binding)
+            if seq is not None:
+                with self._status_lock:
+                    self._idle_rooms[(binding.room_id, binding.authority_epoch)] = seq
 
     def _defer_unavailable_route(self, task: Mapping[str, Any]) -> float:
         key = (task["identity"].room_id, _member_id(task))

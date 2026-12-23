@@ -14,7 +14,7 @@ rules here in lockstep.
 
 Usage:
     python3 scripts/validate_plugin_catalog.py plugin-catalog/
-    python3 scripts/validate_plugin_catalog.py entry.yaml removed.yaml
+    python3 scripts/validate_plugin_catalog.py plugin-catalog/<name>.yaml plugin-catalog/removed.yaml
     python3 scripts/validate_plugin_catalog.py --json plugin-catalog/
 
 Exit codes: 0 = all files valid (warnings allowed), 1 = at least one error.
@@ -45,6 +45,9 @@ except ImportError:  # pragma: no cover - dependency guidance only
 # rejects it. The two gates must see the same strings identically.
 NAME_RE = re.compile(r"^[a-z0-9_-]{1,64}\Z")
 SHA_RE = re.compile(r"^[0-9a-f]{40}\Z")
+# ``removed.yaml`` is the removal list, so an entry of that name has no file it could live in.
+RESERVED_NAME = "removed"
+RESERVED_NAME_ERROR = f"name {RESERVED_NAME!r} is reserved ({RESERVED_NAME}.yaml is the removal list): the entry needs another name"
 TIERS = ("official", "verified", "community")
 # Tiers whose entries may set ``default: true`` (installed and enabled in every home).
 DEFAULT_TIERS = ("official", "verified")
@@ -80,6 +83,7 @@ KNOWN_KEYS = {
     "default",
     "known_issues",
     "attested_binaries",
+    "reviewed_scan_findings",
 }
 # Cosmetic labels attached to the pin. ``version`` is never parsed; ``image`` and ``screenshots``
 # may only point at GitHub so the Desktop catalog browser and the docs site never fetch from
@@ -260,6 +264,7 @@ def validate_entry(data: object) -> tuple[list[str], list[str]]:
     # build-provenance attestation (README rule 17). The CI gate verifies the
     # attestation; here we only shape-check the paths.
     _check_attested_binaries(data.get("attested_binaries"), errors)
+    _check_reviewed_scan_findings(data.get("reviewed_scan_findings"), errors)
     _check_default(data, errors)
 
     return errors, warnings
@@ -298,6 +303,52 @@ def _check_attested_binaries(attested: object, errors: list[str]) -> None:
             )
 
 
+# The scanner's finding key: its ``pattern_id``, the reported path and each reviewed line, all exact
+# (never a pattern); the pin fixes the file's bytes, so its line numbers are stable.
+_PATTERN_ID_RE = re.compile(r"[a-z0-9_]{1,64}")
+_REVIEWED_FILE_RE = re.compile(r"[A-Za-z0-9._@+-]+(?:/[A-Za-z0-9._@+-]+)*")
+_REVIEWED_KEYS = {"pattern_id", "file", "lines", "reason"}
+
+
+def _reviewed_item_error(item: object) -> str | None:
+    if not isinstance(item, dict) or set(item) != _REVIEWED_KEYS:
+        return f"must be a mapping with exactly {sorted(_REVIEWED_KEYS)}"
+    if not isinstance(item["pattern_id"], str) or not _PATTERN_ID_RE.fullmatch(item["pattern_id"]):
+        return f"pattern_id {item['pattern_id']!r} must be a scanner pattern id ([a-z0-9_]{{1,64}})"
+    path = item["file"]
+    if (not isinstance(path, str) or not _REVIEWED_FILE_RE.fullmatch(path)
+            or any(seg in (".", "..") for seg in path.split("/"))):
+        return (f"file {path!r} must be the exact path the scanner reports, relative to the plugin "
+                "directory (no wildcards, no '.' or '..' segments)")
+    lines = item["lines"]
+    if (not isinstance(lines, list) or not lines
+            or not all(type(n) is int and n > 0 for n in lines) or len(set(lines)) != len(lines)):
+        return (f"lines {lines!r} must be a non-empty list of distinct 1-based line numbers: the exact "
+                "lines the maintainer reviewed in this file at this sha")
+    if not _is_nonempty_str(item["reason"]) or "\n" in item["reason"]:
+        return "reason must be a non-empty one-line string"
+    return None
+
+
+def _check_reviewed_scan_findings(reviewed: object, errors: list[str]) -> None:
+    """Shape-check the maintainer-set ``reviewed_scan_findings`` list (README rule 7)."""
+    if reviewed is None:
+        return
+    if not isinstance(reviewed, list):
+        errors.append("reviewed_scan_findings must be a list")
+        return
+    seen: set[tuple] = set()
+    for index, item in enumerate(reviewed):
+        problem = _reviewed_item_error(item)
+        if problem:
+            errors.append(f"reviewed_scan_findings[{index}]: {problem}")
+            continue
+        key = (item["pattern_id"], item["file"])
+        if key in seen:
+            errors.append(f"reviewed_scan_findings[{index}]: {key[0]} in {key[1]} is listed twice")
+        seen.add(key)
+
+
 def validate_removed(data: object) -> tuple[list[str], list[str]]:
     """Validate the removed.yaml document. Returns (errors, warnings)."""
     errors: list[str] = []
@@ -308,7 +359,7 @@ def validate_removed(data: object) -> tuple[list[str], list[str]]:
 
     removed = data.get("removed")
     if removed is None:
-        errors.append("missing required key: removed")
+        errors.append(RESERVED_NAME_ERROR if data.get("name") == RESERVED_NAME else "missing required key: removed")
         return errors, warnings
     if not isinstance(removed, list):
         errors.append("removed must be a list")
@@ -327,6 +378,16 @@ def validate_removed(data: object) -> tuple[list[str], list[str]]:
     return errors, warnings
 
 
+def _check_file_name(path: Path, data: object, errors: list[str]) -> None:
+    """The file is ``<name>.yaml`` (README rule 21), so file and entry are one name and, in one directory,
+    no two entries can share it. A missing or malformed name has its own error."""
+    name = data.get("name") if isinstance(data, dict) else None
+    if name == RESERVED_NAME:
+        errors.append(RESERVED_NAME_ERROR)
+    elif isinstance(name, str) and NAME_RE.match(name) and path.stem != name:
+        errors.append(f"file name {path.name!r} must match the entry's name: rename it to '{name}.yaml'")
+
+
 def validate_file(path: Path) -> tuple[list[str], list[str]]:
     """Validate one YAML file (dispatching on filename). Returns (errors, warnings)."""
     if path.suffix != ".yaml":
@@ -343,7 +404,9 @@ def validate_file(path: Path) -> tuple[list[str], list[str]]:
 
     if path.name == "removed.yaml":
         return validate_removed(data)
-    return validate_entry(data)
+    errors, warnings = validate_entry(data)
+    _check_file_name(path, data, errors)
+    return errors, warnings
 
 
 def collect_paths(args: list[str]) -> list[Path]:

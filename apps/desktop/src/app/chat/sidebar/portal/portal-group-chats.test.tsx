@@ -7,7 +7,7 @@ import { useGatewayGroupRooms } from '@/plugins/hermes-bots/canonical-group-regi
 import { $botMeta, $lastRoster } from '@/plugins/hermes-bots/data'
 import { $groupChats } from '@/plugins/hermes-bots/group-chat'
 import { openGroupChat } from '@/plugins/hermes-bots/group-chat-view'
-import type * as BotsI18n from '@/plugins/hermes-bots/i18n'
+import * as BotsI18n from '@/plugins/hermes-bots/i18n'
 import { wipeSessionListsForGatewaySwitch } from '@/store/gateway-switch'
 import { $activeGatewayProfile } from '@/store/profile'
 import { $seenGroupRooms } from '@/store/seen-group-rooms'
@@ -19,10 +19,18 @@ function GroupChats() {
   return <PortalGroupChats matches={useGroupChatMatches('')} />
 }
 
-vi.mock('@/plugins/hermes-bots/canonical-group-registry', async original => ({
-  ...await original<typeof GroupRegistry>(),
-  useGatewayGroupRooms: vi.fn(() => [])
-}))
+// What the room read could not reach: null for a one-profile read, else the unread profiles.
+const coverage = vi.hoisted(() => ({ unread: null as null | string[] }))
+
+vi.mock('@/plugins/hermes-bots/canonical-group-registry', async original => {
+  const rooms = vi.fn((): GroupRegistry.GatewayGroupRoom[] => [])
+
+  return {
+    ...await original<typeof GroupRegistry>(),
+    useGatewayGroupRoomRead: () => ({ rooms: rooms(), unreadProfiles: coverage.unread }),
+    useGatewayGroupRooms: rooms
+  }
+})
 vi.mock('@/plugins/hermes-bots/group-chat-view', () => ({ openGroupChat: vi.fn() }))
 
 const dialog = vi.hoisted(() => ({ props: null as null | { onClose: () => void; onCreated: (key: string, origin: 'key') => void } }))
@@ -131,6 +139,40 @@ describe('rooms seen under an agent that was active earlier', () => {
   afterEach(() => {
     $activeGatewayProfile.set('default')
     $connection.set(null)
+    coverage.unread = null
+  })
+
+  it("drop another agent's room once a host-wide read stops listing it (HADESK-777)", () => {
+    $connection.set({ connectionId: 'local' } as never)
+    coverage.unread = []
+    const view = show('default', [roomOf('writer', 'r9', 'Desk notes'), roomOf('default', 'r1', 'Launch crew')])
+    expect(listed()).toBe('Launch crew@default, Desk notes@writer')
+
+    // Disbanded from another window: the next host-wide read leaves it out.
+    show('default', [roomOf('default', 'r1', 'Launch crew')], view)
+    expect(listed()).toBe('Launch crew@default')
+  })
+
+  it("keep another agent's room while a host-wide read could not reach that agent", () => {
+    $connection.set({ connectionId: 'local' } as never)
+    coverage.unread = []
+    const view = show('default', [roomOf('writer', 'r9', 'Desk notes'), roomOf('default', 'r1', 'Launch crew')])
+
+    // writer's store failed this time: its rooms are unread, not gone.
+    coverage.unread = ['writer']
+    show('default', [roomOf('default', 'r1', 'Launch crew')], view)
+    expect(listed()).toBe('Launch crew@default, Desk notes@writer')
+  })
+
+  it("keep the active agent's rooms while a host-wide read could not reach that agent", () => {
+    $connection.set({ connectionId: 'local' } as never)
+    coverage.unread = []
+    const view = show('default', [roomOf('writer', 'r9', 'Desk notes'), roomOf('default', 'r1', 'Launch crew')])
+
+    // The active agent's store failed this time: its rooms are unread, not gone.
+    coverage.unread = ['default']
+    show('default', [roomOf('writer', 'r9', 'Desk notes')], view)
+    expect(listed()).toBe('Launch crew@default, Desk notes@writer')
   })
 
   it('stay listed when another agent becomes the active one', () => {
@@ -216,4 +258,63 @@ describe('rooms seen under an agent that was active earlier', () => {
     show('ops', [], view)
     expect(listed()).toBe('none')
   })
+})
+
+it('marks canonical group timestamps in the hover-swapped meta slot beside the action button', () => {
+  const updatedAt = Date.now() - 29 * 86400 * 1000
+  vi.mocked(useGatewayGroupRooms).mockReturnValue([
+    {
+      binding: { connectionId: 'local', profile: 'default', roomId: 'r-age', roomName: 'Hermes, developer' },
+      key: 'canonical:local:default:r-age',
+      members: [],
+      name: 'Hermes, developer',
+      room: { room_id: 'r-age', name: 'Hermes, developer', members: [] },
+      updatedAt
+    }
+  ])
+
+  const { container } = render(
+    <RootTooltipProvider>
+      <GroupChats />
+    </RootTooltipProvider>
+  )
+  const item = container.querySelector<HTMLElement>('.portal-session-item[data-actions]')
+  const row = item?.querySelector<HTMLElement>("[data-slot='canonical-group-row']")
+  const meta = item?.querySelector<HTMLElement>("[data-slot='canonical-group-meta']")
+  const action = item?.querySelector<HTMLElement>('.portal-row-action')
+
+  expect(row).toBeTruthy()
+  expect(meta?.textContent).toContain('29d')
+  expect(action).toBeTruthy()
+})
+
+it('swaps a Desktop group chat’s member count for the row ellipsis in the same slot', () => {
+  vi.mocked(useGatewayGroupRooms).mockReturnValue([])
+  $lastRoster.set(['one', 'two'].map(name => ({ connectionId: 'local', name })))
+  $groupChats.set({
+    'Hermes, Testing': {
+      engine: 'desktop',
+      log: [],
+      members: [
+        { connectionId: 'local', name: 'one', sourceScoped: true },
+        { connectionId: 'local', name: 'two', sourceScoped: true }
+      ],
+      roomId: 'pair',
+      watermarks: {}
+    }
+  })
+
+  const { container } = render(
+    <RootTooltipProvider>
+      <GroupChats />
+    </RootTooltipProvider>
+  )
+  const item = container.querySelector<HTMLElement>('.portal-session-item[data-actions]')
+  const meta = item?.querySelector<HTMLElement>("[data-slot='group-chat-meta']")
+  const action = item?.querySelector<HTMLElement>('.portal-row-action')
+
+  // The count rides the slot the sidebar fades out on hover, keyboard focus or an open menu; its hook,
+  // not a bare text node, is what the swap rule can reach (portal-sidebar.css).
+  expect(meta?.textContent?.trim()).toBe(BotsI18n.botsText().group.memberCount(2))
+  expect(action).toBeTruthy()
 })

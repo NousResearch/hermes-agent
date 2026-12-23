@@ -2,6 +2,7 @@ import { $apiRequestScope, resolveOwnerNow } from '@/api/client'
 import { getHermesConfigRecord, getProfileSoul, getSkills, getToolsets } from '@/hermes'
 import { queryClient } from '@/lib/query-client'
 import { $activeConnectionId } from '@/store/connections'
+import { $defaultProfileRoute } from '@/store/default-profile'
 import { $fleetRoster } from '@/store/fleet-roster'
 import { $profiles } from '@/store/profile'
 import { $portalShell } from '@/store/shell-variant'
@@ -15,7 +16,6 @@ import {
   agentSettingsKey,
   type AgentSettingsOwner,
   getAgentMessaging,
-  getAgentRecentSessions,
   getAgentRoutines
 } from './data'
 import { $lastViewedAgent, agentMachine } from './landing'
@@ -30,10 +30,6 @@ export const agentOverviewQueries = {
   messaging: (owner: AgentSettingsOwner) => ({
     queryKey: [...agentSettingsKey(owner), 'messaging'],
     queryFn: () => getAgentMessaging(owner)
-  }),
-  recent: (owner: AgentSettingsOwner) => ({
-    queryKey: [...agentSettingsKey(owner), 'recent', 5],
-    queryFn: () => getAgentRecentSessions(owner)
   }),
   soul: (owner: AgentSettingsOwner) => ({
     queryKey: [...agentSettingsKey(owner), 'soul'],
@@ -60,13 +56,20 @@ function landingOwner(): AgentSettingsOwner | null {
     return agentRouteOwner(last.connectionId, last.profile)
   }
 
+  const machine = $apiRequestScope.get().connectionId ?? $fleetRoster.get()?.primaryConnectionId ?? null
+  const defaultRoute = $defaultProfileRoute.get()
+
+  if (defaultRoute) {
+    return agentMachine(defaultRoute.connectionId) === agentMachine(machine)
+      ? agentRouteOwner(agentMachine(defaultRoute.connectionId), defaultRoute.profile)
+      : null
+  }
+
   const profile = $profiles.get().find(item => item.is_default)?.name
 
   if (!profile) {
     return null
   }
-
-  const machine = $apiRequestScope.get().connectionId ?? $fleetRoster.get()?.primaryConnectionId ?? null
 
   return agentRouteOwner(machine, profile)
 }

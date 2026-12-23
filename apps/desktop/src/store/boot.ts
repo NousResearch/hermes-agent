@@ -5,6 +5,8 @@ import { translateNow } from '@/i18n'
 import { bootReadyCopy, bootStepCopy } from '@/lib/boot-copy'
 import { WEBAPP_LAUNCH_REQUIRED } from '@/lib/browser-launch-session'
 
+import { decodeSshGatewayAttachIpcMessage } from '../../../shared/src/ssh-gateway-attach-errors'
+
 export interface DesktopBootState extends DesktopBootProgress {
   visible: boolean
 }
@@ -21,6 +23,47 @@ const INITIAL_BOOT_STATE: DesktopBootState = {
 }
 
 export const $desktopBoot = atom<DesktopBootState>(INITIAL_BOOT_STATE)
+
+// Boot stage timings go to the local desktop.log only, so a slow boot shows
+// whether the client or the server owned the gap (#162846).
+let bootLogAttemptStart = Date.now()
+let bootLogPhaseStart = bootLogAttemptStart
+let bootLogSessionsLogged = false
+
+function logBootTiming(label: string) {
+  const now = Date.now()
+
+  // Diagnostics only: a failing log bridge must never change boot.
+  try {
+    window.hermesDesktop?.logLine?.(`[boot] ${label} +${now - bootLogPhaseStart}ms (${now - bootLogAttemptStart}ms)`)
+  } catch {
+    // ignore
+  }
+
+  bootLogPhaseStart = now
+}
+
+$desktopBoot.listen((next, previous) => {
+  if (next.phase === previous.phase) {
+    return
+  }
+
+  // A retry, or a boot that starts again after ready, is a new attempt.
+  if (next.phase === 'renderer.boot.retry' || previous.phase === 'renderer.ready') {
+    bootLogAttemptStart = Date.now()
+    bootLogSessionsLogged = false
+  }
+
+  logBootTiming(next.phase)
+})
+
+/** Log once per boot attempt when the first session list load settles. */
+export function markDesktopBootSessionsLoaded() {
+  if (!bootLogSessionsLogged) {
+    bootLogSessionsLogged = true
+    logBootTiming('sessions.first-load')
+  }
+}
 
 /** A Webapp tab whose sign-in ended: the sign-in view covers it until it signs in again. */
 export const $webappSignedOut = computed($desktopBoot, boot => Boolean(boot.error?.includes(WEBAPP_LAUNCH_REQUIRED)))
@@ -41,11 +84,14 @@ export function applyDesktopBootProgress(progress: DesktopBootProgress) {
   // Don't let a late progress event (error: null) clobber a previously-set
   // boot failure — failDesktopBoot is terminal for this boot cycle.
   const error = progress.error ?? (current.running ? null : current.error)
+  // The kind belongs to the error it came with.
+  const errorKind = progress.errorKind !== undefined ? progress.errorKind : error === current.error ? current.errorKind : null
 
   $desktopBoot.set({
     ...current,
     ...progress,
     error,
+    errorKind,
     progress: mergedProgress,
     visible: progress.running || mergedProgress < 100 || Boolean(error)
   })
@@ -111,11 +157,20 @@ export function completeDesktopBoot(message = bootReadyCopy()) {
   })
 }
 
-export function failDesktopBoot(message: string) {
+/**
+ * Latch the boot failure. An SSH gateway attach failure keeps its kind (passed in, tagged on an
+ * IPC rejection's message, or already set by main for this same error) so the startup screen
+ * shows the gateway's own reason; any other error clears a kind left from an earlier failure.
+ */
+export function failDesktopBoot(rawMessage: string, errorKind?: null | string) {
   const current = $desktopBoot.get()
+  const tagged = decodeSshGatewayAttachIpcMessage(rawMessage)
+  const message = tagged?.message ?? rawMessage
+  const kind = errorKind ?? tagged?.kind ?? (message === current.error ? current.errorKind : null) ?? null
   $desktopBoot.set({
     ...current,
     error: message,
+    errorKind: kind,
     message: translateNow('boot.desktopBootFailedWithMessage', message),
     phase: 'renderer.error',
     progress: clampProgress(current.progress),

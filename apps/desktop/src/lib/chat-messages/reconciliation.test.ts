@@ -590,3 +590,101 @@ it('does not keep earlier streamed snapshots of a reply alive', async () => {
   expect(first?.deref()).toBeUndefined()
   expect(view[1].parts[0]).toMatchObject({ text })
 })
+
+it('carries a local full tool result only into the turn that produced it, never a newer turn reusing its call id', () => {
+  const preview = { content_bytes: 9000, content_chars: 9000, content_truncated: true }
+
+  // An empty narration hydrates a tool-only bubble with no rowId (paired by its
+  // user turn); a narrated turn is a durable assistant row (paired by rowId).
+  const turn = (first: number, prompt: string, narration: string, output: string, extra: object = {}) => [
+    { content: prompt, id: first, role: 'user', timestamp: first },
+    {
+      content: narration,
+      id: first + 1,
+      role: 'assistant',
+      timestamp: first + 1,
+      tool_calls: [{ function: { arguments: '{"command":"ls"}', name: 'terminal' }, id: 'call_0', type: 'function' }]
+    },
+    {
+      content: JSON.stringify({ exit_code: 0, output }),
+      id: first + 2,
+      role: 'tool',
+      timestamp: first + 2,
+      tool_call_id: 'call_0',
+      tool_name: 'terminal',
+      ...extra
+    }
+  ]
+
+  const toolResult = (message: ChatMessage | undefined) =>
+    message?.parts.find(part => part.type === 'tool-call') as
+      | { result?: { output?: string }; resultTruncated?: boolean }
+      | undefined
+
+  const assistants = (messages: ChatMessage[]) => messages.filter(message => message.role === 'assistant')
+
+  for (const narration of ['', 'Listing files.']) {
+    const hydrated = () => toChatMessages(turn(1, 'first', narration, 'FIRST_FULL') as never)
+
+    const live = () =>
+      hydrated().map(message =>
+        message.role === 'assistant' ? { ...message, id: 'live-assistant', rowId: undefined } : message
+      )
+
+    const optimistic = () =>
+      live().map(message =>
+        message.role === 'user' ? { ...message, id: 'optimistic-user', rowId: undefined } : message
+      )
+
+    for (const local of [hydrated, live, optimistic]) {
+      const sameTurn = toChatMessages(turn(1, 'first', narration, 'FIRST_PREVIEW', preview) as never)
+      const kept = assistants(reconcileLocalAssistantTimeline(sameTurn, local()))
+      expect(toolResult(kept[0])?.result?.output).toBe('FIRST_FULL')
+
+      const newerTurn = toChatMessages([
+        ...turn(1, 'first', narration, 'FIRST_PREVIEW', preview),
+        ...turn(4, 'second', narration, 'SECOND_PREVIEW', preview)
+      ] as never)
+
+      const merged = assistants(reconcileLocalAssistantTimeline(newerTurn, local()))
+      expect(toolResult(merged[1])?.result?.output).toBe('SECOND_PREVIEW')
+      expect(toolResult(merged[1])?.resultTruncated).toBe(true)
+    }
+
+    // A refresh that lands before a repeated prompt's turn is stored pairs the
+    // earlier stored turn with the live one through the reused call id; the
+    // optimistic prompt matches the earlier prompt's text, but that stored row
+    // is already the hydrated local turn's.
+    const repeated = [
+      ...toChatMessages(turn(1, 'again', narration, 'FIRST_PREVIEW', preview) as never),
+      ...toChatMessages(turn(4, 'again', narration, 'SECOND_FULL') as never).map(message =>
+        message.role === 'user'
+          ? { ...message, id: 'optimistic-user', rowId: undefined }
+          : { ...message, id: 'live-assistant', rowId: undefined }
+      )
+    ]
+
+    const stale = toChatMessages(turn(1, 'again', narration, 'FIRST_PREVIEW', preview) as never)
+    const earlier = assistants(reconcileLocalAssistantTimeline(stale, repeated))
+    expect(toolResult(earlier[0])?.result?.output).toBe('FIRST_PREVIEW')
+    expect(toolResult(earlier[0])?.resultTruncated).toBe(true)
+
+    // The other way round: the local view holds only the optimistic first turn
+    // and the refresh brings two identical prompts. Neither stored prompt is
+    // held locally, so the text alone can't say which turn is the local one.
+    const onlyFirst = toChatMessages(turn(1, 'again', narration, 'FIRST_FULL') as never).map(message =>
+      message.role === 'user'
+        ? { ...message, id: 'optimistic-user', rowId: undefined }
+        : { ...message, id: 'live-assistant', rowId: undefined }
+    )
+
+    const both = toChatMessages([
+      ...turn(1, 'again', narration, 'FIRST_PREVIEW', preview),
+      ...turn(4, 'again', narration, 'SECOND_PREVIEW', preview)
+    ] as never)
+
+    const refreshed = assistants(reconcileLocalAssistantTimeline(both, onlyFirst))
+    expect(toolResult(refreshed[1])?.result?.output).toBe('SECOND_PREVIEW')
+    expect(toolResult(refreshed[1])?.resultTruncated).toBe(true)
+  }
+})

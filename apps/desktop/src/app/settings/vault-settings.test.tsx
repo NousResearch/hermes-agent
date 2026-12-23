@@ -1,3 +1,4 @@
+import { JsonRpcGatewayError } from '@hermes/shared'
 import { QueryClientProvider } from '@tanstack/react-query'
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
@@ -40,6 +41,7 @@ const renderVault = (route = '/settings?tab=vault') =>
 
 const LOGIN_ITEM = {
   id: 'vault_abc123',
+  revision: 3,
   kind: 'login',
   label: 'GitHub work',
   origin: 'https://github.com',
@@ -169,6 +171,183 @@ describe('VaultSettings', () => {
     await waitFor(() => expect(requestGateway).toHaveBeenCalledWith('vault.remove', { id: 'vault_abc123' }))
   })
 
+  it('edits a login with vault.update; a blank password keeps the saved one', async () => {
+    requestGateway.mockImplementation(async (method: string) =>
+      method === 'vault.list' ? { items: [LOGIN_ITEM] } : method === 'vault.update' ? { id: LOGIN_ITEM.id } : {}
+    )
+    renderVault()
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit saved item' }))
+    await waitFor(() => expect(screen.getByText('Edit saved item', { selector: 'h2' })).toBeTruthy())
+    expect((screen.getByLabelText('Label') as HTMLInputElement).value).toBe('GitHub work')
+    expect((screen.getByLabelText('Site origin') as HTMLInputElement).value).toBe('https://github.com')
+    expect((screen.getByLabelText('Identifier') as HTMLInputElement).value).toBe('me@example.com')
+    // Secrets are never read back: the password starts blank and blank means "keep".
+    expect((screen.getByLabelText('Password') as HTMLInputElement).value).toBe('')
+
+    fireEvent.change(screen.getByLabelText('Label'), { target: { value: 'GitHub personal' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save changes' }))
+
+    await waitFor(() =>
+      expect(requestGateway).toHaveBeenCalledWith('vault.update', {
+        id: 'vault_abc123',
+        expected_revision: LOGIN_ITEM.revision,
+        label: 'GitHub personal',
+        origin: 'https://github.com',
+        secret: { identifier_type: 'email', identifier: 'me@example.com' }
+      })
+    )
+    await waitFor(() => expect(screen.queryByText('Edit saved item', { selector: 'h2' })).toBeNull())
+    expect(requestGateway).not.toHaveBeenCalledWith('vault.add', expect.anything())
+  })
+
+  it.each([undefined, null, 0])('sends a revision only when the gateway supplied one (%s)', async revision => {
+    const { revision: _revision, ...legacy } = LOGIN_ITEM
+    const item = revision === undefined ? legacy : { ...legacy, revision }
+    requestGateway.mockImplementation(async (method: string) =>
+      method === 'vault.list' ? { items: [item] } : method === 'vault.update' ? { id: item.id } : {}
+    )
+    renderVault()
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit saved item' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Save changes' }))
+
+    await waitFor(() => expect(screen.queryByText('Edit saved item', { selector: 'h2' })).toBeNull())
+    const payload = requestGateway.mock.calls.find(([method]) => method === 'vault.update')?.[1]
+    if (revision == null) {
+      expect(payload).not.toHaveProperty('expected_revision')
+    } else {
+      expect(payload).toHaveProperty('expected_revision', 0)
+    }
+  })
+
+  it('sends a new password only when one is typed', async () => {
+    requestGateway.mockImplementation(async (method: string) =>
+      method === 'vault.list' ? { items: [LOGIN_ITEM] } : method === 'vault.update' ? { id: LOGIN_ITEM.id } : {}
+    )
+    renderVault()
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit saved item' }))
+    fireEvent.change(await screen.findByLabelText('Password'), { target: { value: 'n3w-pw' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save changes' }))
+
+    await waitFor(() =>
+      expect(requestGateway).toHaveBeenCalledWith(
+        'vault.update',
+        expect.objectContaining({
+          secret: { identifier_type: 'email', identifier: 'me@example.com', password: 'n3w-pw' }
+        })
+      )
+    )
+  })
+
+  it('keeps the original revision on a refused edit and refreshes the list', async () => {
+    let lists = 0
+    requestGateway.mockImplementation(async (method: string) => {
+      if (method === 'vault.list') {
+        return { items: [{ ...LOGIN_ITEM, revision: LOGIN_ITEM.revision + lists++ }] }
+      }
+
+      if (method === 'vault.update') {
+        throw new JsonRpcGatewayError('Item changed', { code: 5195 })
+      }
+
+      return {}
+    })
+    renderVault()
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit saved item' }))
+    fireEvent.change(await screen.findByLabelText('Label'), { target: { value: 'Renamed' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save changes' }))
+
+    expect(await screen.findByText('This item changed. Close and reopen it to edit the latest version.')).toBeTruthy()
+    await waitFor(() => expect(lists).toBe(2))
+    expect((screen.getByLabelText('Label') as HTMLInputElement).value).toBe('Renamed')
+    fireEvent.click(screen.getByRole('button', { name: 'Save changes' }))
+    await waitFor(() => {
+      const updates = requestGateway.mock.calls.filter(([method]) => method === 'vault.update')
+      expect(updates.map(([, params]) => params.expected_revision)).toEqual([LOGIN_ITEM.revision, LOGIN_ITEM.revision])
+    })
+  })
+
+  it('explains an older backend without vault.update and keeps the dialog and the item', async () => {
+    requestGateway.mockImplementation(async (method: string) => {
+      if (method === 'vault.list') {
+        return { items: [LOGIN_ITEM] }
+      }
+
+      if (method === 'vault.update') {
+        throw new JsonRpcGatewayError('unknown method: vault.update', { code: -32601 })
+      }
+
+      return {}
+    })
+    renderVault()
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit saved item' }))
+    fireEvent.change(await screen.findByLabelText('Label'), { target: { value: 'Renamed' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save changes' }))
+
+    await waitFor(() =>
+      expect(
+        screen.getByText(
+          'This Hermes version can’t edit saved items yet. Update Hermes, or delete this item and add it again.'
+        )
+      ).toBeTruthy()
+    )
+    // Nothing was rewritten behind the user's back: the dialog keeps their draft and no fallback ran.
+    expect((screen.getByLabelText('Label') as HTMLInputElement).value).toBe('Renamed')
+    expect(requestGateway).not.toHaveBeenCalledWith('vault.remove', expect.anything())
+    expect(requestGateway).not.toHaveBeenCalledWith('vault.add', expect.anything())
+  })
+
+  // The user cancels an Edit whose save is still in flight and starts a new Add draft; the old save's
+  // late answer must neither close that draft nor write its error into it.
+  const cancelEditThenStartNewDraft = async () => {
+    let settle: { reject: (err: Error) => void; resolve: (value: unknown) => void } | null = null
+    requestGateway.mockImplementation((method: string) => {
+      if (method === 'vault.list') {
+        return Promise.resolve({ items: [LOGIN_ITEM] })
+      }
+
+      if (method === 'vault.update') {
+        return new Promise((resolve, reject) => {
+          settle = { reject, resolve }
+        })
+      }
+
+      return Promise.resolve({})
+    })
+    renderVault()
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit saved item' }))
+    fireEvent.change(await screen.findByLabelText('Label'), { target: { value: 'Renamed' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save changes' }))
+    await waitFor(() => expect(settle).not.toBeNull())
+
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    await waitFor(() => expect(screen.queryByText('Edit saved item', { selector: 'h2' })).toBeNull())
+    fireEvent.click(screen.getByRole('button', { name: 'Add' }))
+    fireEvent.change(await screen.findByLabelText('Label'), { target: { value: 'New draft' } })
+
+    return settle!
+  }
+
+  it('a cancelled edit that saves late leaves the next draft open', async () => {
+    const settle = await cancelEditThenStartNewDraft()
+
+    await act(async () => settle.resolve({ id: LOGIN_ITEM.id }))
+    await waitFor(() => expect(requestGateway.mock.calls.filter(([m]) => m === 'vault.list').length).toBeGreaterThan(1))
+    expect((screen.getByLabelText('Label') as HTMLInputElement).value).toBe('New draft')
+  })
+
+  it('a cancelled edit that fails late writes no error into the next draft', async () => {
+    const settle = await cancelEditThenStartNewDraft()
+
+    await act(async () => settle.reject(new Error('stale update failed')))
+    await act(async () => {})
+    expect(screen.queryByText('stale update failed', { selector: 'p.text-destructive' })).toBeNull()
+    expect((screen.getByLabelText('Label') as HTMLInputElement).value).toBe('New draft')
+  })
+
   it('unlocks a password manager from Settings; the master password leaves only via vault.unlock', async () => {
     const sources = [
       {
@@ -191,8 +370,10 @@ describe('VaultSettings', () => {
 
     requestGateway.mockImplementation(async (method: string) => {
       if (method === 'vault.list') {
-        // An external item has no delete affordance; its manager is shown as a source badge instead.
-        return { items: [{ ...LOGIN_ITEM, id: 'op:xyz', label: 'GitHub via 1Password', backend: 'onepassword' }] }
+        // A locked manager lists nothing; an external item has no delete affordance once it shows.
+        const items = [{ ...LOGIN_ITEM, id: 'op:xyz', label: 'GitHub via 1Password', backend: 'onepassword' }]
+
+        return { items: sources[0].unlocked ? items : [] }
       }
 
       if (method === 'vault.sources') {
@@ -209,8 +390,7 @@ describe('VaultSettings', () => {
     })
     renderVault()
 
-    await waitFor(() => expect(screen.getByText('GitHub via 1Password')).toBeTruthy())
-    expect(screen.queryByRole('button', { name: 'Remove saved item' })).toBeNull()
+    await waitFor(() => expect(screen.getByRole('switch', { name: '1Password' })).toBeTruthy())
     // A manager that isn't installed has nothing to switch (detection is automatic); the installed one can be unlocked.
     expect(screen.queryByRole('switch', { name: 'Bitwarden' })).toBeNull()
     expect(screen.getByRole('switch', { name: '1Password' })).toBeTruthy()
@@ -228,6 +408,10 @@ describe('VaultSettings', () => {
     await waitFor(() => expect(screen.getByText('Unlocked')).toBeTruthy())
     expect(screen.queryByPlaceholderText('Master password')).toBeNull()
     expect(screen.getByRole('button', { name: 'Lock' })).toBeTruthy()
+    expect(screen.getByText(/until you select Lock or Hermes stops running.*1Password sessions can expire sooner/)).toBeTruthy()
+    await waitFor(() => expect(screen.getByText('GitHub via 1Password')).toBeTruthy())
+    expect(screen.queryByRole('button', { name: 'Remove saved item' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Edit saved item' })).toBeNull()
   })
 
   it('refreshes password-manager detection when the page is reopened', async () => {
@@ -294,5 +478,70 @@ describe('VaultSettings', () => {
 
     await waitFor(() => expect(screen.getByRole('switch', { name: '1Password' })).toBeTruthy())
     expect(requestGateway.mock.calls.filter(([method]) => method === 'vault.sources')).toHaveLength(2)
+  })
+
+  it('shows a manager locked elsewhere without reopening the page', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+
+    try {
+      let unlocked = true
+      requestGateway.mockImplementation(async (method: string) => {
+        if (method === 'vault.sources') {
+          return {
+            sources: [
+              { name: 'bitwarden', display_name: 'Bitwarden', enabled: true, needs_unlock: true, unlocked, installed: true }
+            ]
+          }
+        }
+
+        // Refetching the list after the lock fails: the rows it showed must not linger.
+        if (!unlocked) {
+          throw new Error('vault.list failed')
+        }
+
+        return { items: [{ ...LOGIN_ITEM, id: 'bw:1', label: 'From Bitwarden', backend: 'bitwarden' }] }
+      })
+      renderVault()
+      await screen.findByText('Unlocked')
+      await screen.findByText('From Bitwarden')
+
+      unlocked = false
+      await act(() => vi.advanceTimersByTimeAsync(31_000))
+
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Unlock' })).toBeTruthy())
+      // Its logins leave the list too: the vault no longer reads them.
+      await waitFor(() => expect(screen.queryByText('From Bitwarden')).toBeNull())
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+  it('keeps browser-profile and plugin logins while a password manager is locked', async () => {
+    requestGateway.mockImplementation(async (method: string) => {
+      if (method === 'vault.sources') {
+        return {
+          sources: [
+            {
+              name: 'bitwarden',
+              display_name: 'Bitwarden',
+              enabled: true,
+              needs_unlock: true,
+              unlocked: false,
+              installed: true
+            }
+          ]
+        }
+      }
+
+      return {
+        items: [
+          { ...LOGIN_ITEM, id: 'bw:1', label: 'From Bitwarden', backend: 'bitwarden' },
+          { ...LOGIN_ITEM, id: 'chrome:1', label: 'From Chrome', backend: 'chrome' }
+        ]
+      }
+    })
+    renderVault()
+
+    await screen.findByText('From Chrome')
+    expect(screen.queryByText('From Bitwarden')).toBeNull()
   })
 })

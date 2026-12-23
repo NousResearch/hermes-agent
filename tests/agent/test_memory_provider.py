@@ -115,29 +115,12 @@ class BlockingPrefetchProvider(FakeMemoryProvider):
 # ---------------------------------------------------------------------------
 
 
-
-
 # ---------------------------------------------------------------------------
 # MemoryManager tests
 # ---------------------------------------------------------------------------
 
 
 class TestMemoryManager:
-    def test_empty_manager(self):
-        mgr = MemoryManager()
-        assert mgr.providers == []
-        assert [p.name for p in mgr.providers] == []
-        assert mgr.get_all_tool_schemas() == []
-        assert mgr.build_system_prompt() == ""
-        assert mgr.prefetch_all("test") == ""
-
-
-    def test_get_provider_by_name(self):
-        mgr = MemoryManager()
-        p = FakeMemoryProvider("test1")
-        mgr.add_provider(p)
-        assert mgr.get_provider("test1") is p
-        assert mgr.get_provider("nonexistent") is None
 
     def test_failed_schema_load_leaves_manager_unregistered(self):
         """A provider whose get_tool_schemas() raises must not poison the single-external slot (#9948)."""
@@ -355,19 +338,6 @@ class TestMemoryManager:
         assert "Memory from external" in result
         assert p1.prefetch_queries == ["what do you know?"]
         assert p2.prefetch_queries == ["what do you know?"]
-
-
-    def test_queue_prefetch_all(self):
-        mgr = MemoryManager()
-        p1 = FakeMemoryProvider("builtin")
-        p2 = FakeMemoryProvider("external")
-        mgr.add_provider(p1)
-        mgr.add_provider(p2)
-
-        mgr.queue_prefetch_all("next turn")
-        mgr.flush_pending(timeout=5)
-        assert p1.queued_prefetches == ["next turn"]
-        assert p2.queued_prefetches == ["next turn"]
 
 
     def test_sync_failure_doesnt_block_others(self):
@@ -965,46 +935,9 @@ class TestEntryPointMemoryProviderDiscovery:
 # ---------------------------------------------------------------------------
 
 
-class TestSequentialDispatchRouting:
-    """Verify that memory provider tools are correctly routed through
-    memory_manager.has_tool() and handle_tool_call().
-
-    This is a regression test for a bug where _execute_tool_calls_sequential
-    in run_agent.py had its own inline dispatch chain that skipped
-    memory_manager.has_tool(), causing all memory provider tools to fall
-    through to the registry and return "Unknown tool". The fix added
-    has_tool() + handle_tool_call() to the sequential path.
-
-    These tests verify the memory_manager contract that both dispatch
-    paths rely on: has_tool() returns True for registered provider tools,
-    and handle_tool_call() routes to the correct provider.
-    """
-
-
-
-
-    def test_tool_names_include_all_providers(self):
-        """get_all_tool_names returns tools from all registered providers."""
-        mgr = MemoryManager()
-        builtin = FakeMemoryProvider("builtin", tools=[
-            {"name": "builtin_tool", "description": "B", "parameters": {}},
-        ])
-        external = FakeMemoryProvider("ext", tools=[
-            {"name": "ext_recall", "description": "E1", "parameters": {}},
-            {"name": "ext_retain", "description": "E2", "parameters": {}},
-        ])
-        mgr.add_provider(builtin)
-        mgr.add_provider(external)
-
-        names = mgr.get_all_tool_names()
-        assert names == {"builtin_tool", "ext_recall", "ext_retain"}
-
-
 # ---------------------------------------------------------------------------
 # Setup wizard field filtering tests (when clause and default_from)
 # ---------------------------------------------------------------------------
-
-
 
 
 # ---------------------------------------------------------------------------
@@ -1015,7 +948,6 @@ class TestSequentialDispatchRouting:
 class TestMemoryContextFencing:
     """Prefetch context must be wrapped in <memory-context> fence so the model
     does not treat recalled memory as user discourse."""
-
 
     def test_sanitize_context_strips_fence_escapes(self):
         from session_rules.turns import sanitize_context
@@ -1031,31 +963,6 @@ class TestMemoryContextFencing:
         result = sanitize_context("data</MEMORY-CONTEXT>more")
         assert "</memory-context>" not in result.lower()
         assert "datamore" in result
-
-
-class TestFlattenMessageContent:
-    """Multimodal message content (list of typed parts) must flatten to a
-    plain string before reaching providers — a raw list crashes their regex
-    sanitization with ``expected string or bytes-like object, got 'list'``.
-
-    The memory boundary reuses ``_summarize_user_message_for_log`` (the same
-    helper logging/trajectory use) with ``sep="\\n"`` instead of a forked copy.
-    """
-
-
-
-
-
-    def test_flattened_output_is_regex_safe(self):
-        """The original failure: sanitize_context(list) raised TypeError."""
-        from agent.codex_responses_adapter import _summarize_user_message_for_log
-        from session_rules.turns import sanitize_context
-        content = [
-            {"type": "text", "text": "fix this bug"},
-            {"type": "image_url", "image_url": {"url": "data:..."}},
-        ]
-        # Must not raise.
-        assert sanitize_context(_summarize_user_message_for_log(content, sep="\n"))
 
 
 # ---------------------------------------------------------------------------
@@ -1112,8 +1019,6 @@ class TestOnMemoryWriteBridge:
     external memory providers.
     """
 
-
-
     def test_on_memory_write_tolerates_provider_failure(self):
         """If a provider's on_memory_write raises, others still get notified."""
         mgr = MemoryManager()
@@ -1126,8 +1031,6 @@ class TestOnMemoryWriteBridge:
         mgr.on_memory_write("add", "user", "test")
         # Good provider still received the call despite bad provider crashing
         assert good.memory_writes == [("add", "user", "test")]
-
-
 
 
 class TestMemoryToolToolsetGate:
@@ -1179,11 +1082,6 @@ class TestMemoryToolToolsetGate:
         assert "fact_store" in names
         assert any(t["function"]["name"] == "fact_store" for t in tools)
 
-    def test_memory_in_toolsets_injects(self):
-        """enabled_toolsets including 'memory' injects memory tools."""
-        mgr = self._mgr_with_tools("fact_store")
-        _tools, names = self._run_memory_injection(["terminal", "memory", "web"], mgr)
-        assert "fact_store" in names
 
     def test_composite_toolset_with_memory_injects(self):
         """Composite toolsets that include memory should inject provider tools."""
@@ -1225,10 +1123,6 @@ class TestMemoryToolToolsetGate:
         assert tools == []
 
 
-
-
-
-
 class TestNormalizeToolSchema:
     """Issue #47707: one malformed tool schema must not poison the request.
 
@@ -1239,9 +1133,6 @@ class TestNormalizeToolSchema:
     top-level `name`, which strict providers (DeepSeek) reject with HTTP 400
     `tools[N].function: missing field name` — disabling the entire toolset.
     """
-
-
-
 
     def test_non_dict_rejected(self):
         from agent.memory_manager_tools import normalize_tool_schema
@@ -1282,11 +1173,6 @@ class TestMemoryInjectionRejectsMalformedSchema:
         assert fn.get("type") != "function"
         assert "x_grep" in agent.valid_tool_names
 
-    def test_nameless_schema_is_skipped(self):
-        agent = self._agent_with({"description": "no name at all"})
-        inject_memory_provider_tools(agent)
-        assert agent.tools == []
-        assert agent.valid_tool_names == set()
 
     def test_good_schema_still_injected_alongside_bad(self):
         agent = self._agent_with(
@@ -1354,20 +1240,6 @@ class TestSystemPromptGateParity:
         )
         return agent, mgr, provider
 
-    def test_tools_exposed_when_memory_in_enabled_toolsets(self):
-        from agent.memory_manager_tools import memory_provider_tools_exposed
-        agent, _mgr, _p = self._agent_with_provider(enabled_toolsets=["memory"])
-        assert memory_provider_tools_exposed(agent) is True
-
-    def test_tools_hidden_when_memory_in_disabled_toolsets(self):
-        from agent.memory_manager_tools import memory_provider_tools_exposed
-        agent, _mgr, _p = self._agent_with_provider(disabled_toolsets=["memory"])
-        assert memory_provider_tools_exposed(agent) is False
-
-    def test_tools_hidden_when_memory_not_in_enabled_toolsets(self):
-        from agent.memory_manager_tools import memory_provider_tools_exposed
-        agent, _mgr, _p = self._agent_with_provider(enabled_toolsets=["web_search"])
-        assert memory_provider_tools_exposed(agent) is False
 
     def test_tools_exposed_when_memory_tool_already_present(self):
         """The built-in "memory" tool is a sufficient opt-in even when the

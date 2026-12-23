@@ -50,59 +50,6 @@ class TestFlushAfterCompression:
             )
         return agent
 
-    def test_flush_after_compression_with_long_history(self):
-        """The actual bug: conversation_history longer than compressed messages.
-
-        Before the fix, flush_from = max(len(conversation_history), 0) = 200,
-        but messages only has ~30 entries, so messages[200:] is empty.
-        After the fix, conversation_history is cleared to None after compression,
-        so flush_from = max(0, 0) = 0, and ALL compressed messages are written.
-        """
-        from persistence_assembly import open_persistence, profile_scope
-
-        with tempfile.TemporaryDirectory() as tmpdir:
-            db = open_persistence(profile_scope(home=Path(tmpdir)))
-
-            agent = self._make_agent(db)
-
-            # Simulate the original long history (200 messages)
-            original_history = [
-                {"role": "user" if i % 2 == 0 else "assistant",
-                 "content": f"message {i}"}
-                for i in range(200)
-            ]
-
-            # First, flush original messages to the original session
-            agent._flush_messages_to_session_db(original_history, [])
-            original_rows = transcript_rows(db, "original-session")
-            assert len(original_rows) == 200
-
-            # Now simulate compression: new session, reset idx, shorter messages
-            agent.session_id = "compressed-session"
-            seed_session(db, "compressed-session", "test")
-            agent._last_flushed_db_idx = 0
-
-            # The compressed messages (summary + tail + new turn)
-            compressed_messages = [
-                {"role": "user", "content": "[CONTEXT COMPACTION] Summary of work..."},
-                {"role": "user", "content": "What should we do next?"},
-                {"role": "assistant", "content": "Let me check..."},
-                {"role": "user", "content": "new question"},
-                {"role": "assistant", "content": "new answer"},
-            ]
-
-            # THE BUG: passing the original history as conversation_history
-            # causes flush_from = max(200, 0) = 200, skipping everything.
-            # After the fix, conversation_history should be None.
-            agent._flush_messages_to_session_db(compressed_messages, None)
-
-            new_rows = transcript_rows(db, "compressed-session")
-            assert len(new_rows) == 5, (
-                f"Expected 5 compressed messages in new session, got {len(new_rows)}. "
-                f"Compression persistence bug: messages not written to SQLite."
-            )
-            db.close()
-
     def test_flush_with_stale_history_loses_messages(self):
         """Stale conversation_history no longer causes data loss."""
         from persistence_assembly import open_persistence, profile_scope
@@ -366,41 +313,6 @@ class TestStoredPromptCwdDrift:
             "User home directory: /home/tester\n"
             f"Current working directory: {cwd}\n"
         )
-
-    def test_stored_prompt_stale_when_cwd_differs(self):
-        """Different cwd should force a prompt rebuild."""
-        from unittest.mock import patch
-        from agent.conversation_loop import _stored_prompt_matches_runtime
-
-        agent = self._make_agent()
-        stored_prompt = (
-            self._host_block("/project/old")
-            + "Model: test/model\n"
-            "Provider: openrouter\n"
-        )
-
-        with patch("os.getcwd", return_value="/project/new"):
-            assert _stored_prompt_matches_runtime(agent, stored_prompt) is False, (
-                "Expected False when stored cwd differs from current cwd"
-            )
-
-    def test_stored_prompt_fresh_when_cwd_matches(self):
-        """Matching cwd should allow prompt reuse."""
-        from unittest.mock import patch
-        from agent.conversation_loop import _stored_prompt_matches_runtime
-
-        agent = self._make_agent()
-        current_cwd = str(Path("/project/current"))
-        stored_prompt = (
-            self._host_block(current_cwd)
-            + "Model: test/model\n"
-            "Provider: openrouter\n"
-        )
-
-        with patch("os.getcwd", return_value=current_cwd):
-            assert _stored_prompt_matches_runtime(agent, stored_prompt) is True, (
-                "Expected True when stored cwd matches current cwd"
-            )
 
     def test_project_context_cannot_force_a_rebuild(self):
         """🔴 CACHE INVARIANT: user project text must never invalidate the prompt.

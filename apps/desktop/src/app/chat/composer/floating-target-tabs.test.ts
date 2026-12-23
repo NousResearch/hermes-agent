@@ -80,12 +80,12 @@ describe('session tab keyboard focus ownership', () => {
     first.editor.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 'Tab' }))
     second.tab.focus()
     expect(document.activeElement).toBe(second.tab)
-    expect(getActiveComposer()).toBe('tile:second')
+    expect(getActiveComposer('focus')).toBe('tile:second')
 
     second.tab.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 'Tab', shiftKey: true }))
     first.tab.focus()
     expect(document.activeElement).toBe(first.tab)
-    expect(getActiveComposer()).toBe('main')
+    expect(getActiveComposer('focus')).toBe('main')
   })
 
   it('ignores immediate tiny pointermove bounce-back caused by a layout shift, while allowing clicks and deliberate moves', () => {
@@ -113,21 +113,21 @@ describe('session tab keyboard focus ownership', () => {
 
     // Initial hover into left, then glide right into right pane.
     left.transcript.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, buttons: 0, clientX: 60, clientY: 100 }))
-    expect(getActiveComposer()).toBe('main')
+    expect(getActiveComposer('focus')).toBe('main')
 
     right.transcript.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, buttons: 0, clientX: 120, clientY: 100 }))
-    expect(getActiveComposer()).toBe('tile:right')
+    expect(getActiveComposer('focus')).toBe('tile:right')
 
     // Simulate a layout shift moving `left` back under the pointer: a 2px tremor must NOT ping-pong back to `left`.
     left.transcript.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, buttons: 0, clientX: 118, clientY: 100 }))
-    expect(getActiveComposer()).toBe('tile:right')
+    expect(getActiveComposer('focus')).toBe('tile:right')
 
     // Deliberate travel (>= 24px) into `left` switches immediately.
     left.transcript.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, buttons: 0, clientX: 80, clientY: 100 }))
-    expect(getActiveComposer()).toBe('main')
+    expect(getActiveComposer('focus')).toBe('main')
 
     // A click (`pointerdown`) always switches immediately regardless of distance.
     right.transcript.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, buttons: 1, clientX: 82, clientY: 100 }))
-    expect(getActiveComposer()).toBe('tile:right')
+    expect(getActiveComposer('focus')).toBe('tile:right')
   })
 })

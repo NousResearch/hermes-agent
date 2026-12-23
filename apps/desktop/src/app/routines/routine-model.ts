@@ -1,4 +1,4 @@
-import type { CronJob, SessionInfo } from '@/hermes'
+import type { CronJob, CronRunRow, SessionInfo } from '@/hermes'
 
 import { parseCronDeliveryTargets } from '../cron/cron-job-model'
 import { jobDeliveryFailed, jobLastRunFailed, jobState, jobTitle, nextRunOverdueMs } from '../cron/job-state'
@@ -237,6 +237,51 @@ export function runLimit(job: Pick<CronJob, 'repeat'> | null | undefined): null 
   return typeof times === 'number' && times > 0 ? times : null
 }
 
+// ── Results worth announcing ─────────────────────────────────────────────────────────────────────
+
+export interface RoutineResult {
+  job: CronJob
+  /** This exact run: a newer run of any routine is news again, the same run is not. */
+  revision: string
+}
+
+/**
+ * The newest routine run that produced a result: its latest execution finished, the run was not
+ * silent, and its result did not fail to reach its destination (the Routines attention dot already
+ * covers that). A silent tick ([SILENT], monitor `no_change`, empty/gated script) is bookkeeping
+ * only. Runs recorded before `last_run_silent` existed cannot be judged and are left out.
+ */
+export function latestRoutineResult(jobs: readonly CronJob[]): null | RoutineResult {
+  let newest: null | { job: CronJob; runAt: number } = null
+
+  for (const job of jobs) {
+    const execution = job.latest_execution
+
+    if (!execution || execution.status !== 'completed' || job.last_run_silent !== false) {
+      continue
+    }
+
+    if (execution.delivery_outcome === 'failed' || job.last_status === 'delivery_failed') {
+      continue
+    }
+
+    const runAt = Date.parse(job.last_run_at ?? '') || 0
+
+    if (!newest || runAt > newest.runAt || (runAt === newest.runAt && compareRoutines(job, newest.job) < 0)) {
+      newest = { job, runAt }
+    }
+  }
+
+  if (!newest) {
+    return null
+  }
+
+  return {
+    job: newest.job,
+    revision: `${newest.job.profile ?? ''}\u0000${newest.job.id}\u0000${newest.job.latest_execution?.id ?? ''}`
+  }
+}
+
 // ── Runs ──────────────────────────────────────────────────────────────────────────────────────────
 
 export type RunChip = 'delivery' | 'failed' | 'missed' | 'running' | 'stopped' | 'succeeded'
@@ -251,13 +296,32 @@ const EXECUTION_CHIP: Record<string, RunChip> = {
 
 /**
  * A run's outcome chip, only where the backend says so: a run the scheduler still owns is running; a
- * title the backend wrote for the row carries that verdict, for the newest run and every older one
- * alike; otherwise the job's newest ledger attempt names its own execution's verdict. Any other run
- * carries none (never a guessed "Succeeded").
+ * matched terminal outcome belongs to that row, even after a newer attempt. Older backends can
+ * still supply a status title or a matching latest execution; never guess an outcome otherwise.
  */
-export function runChip(run: SessionInfo, job: Pick<CronJob, 'latest_execution'>): null | RunChip {
+export function runChip(run: CronRunRow, job: Pick<CronJob, 'latest_execution'>): null | RunChip {
   if (run.source === 'cron' && run.ended_at == null && run.scheduler_owned) {
     return 'running'
+  }
+
+  const latest = job.latest_execution
+  const sameExecution = latest && run.cron_execution_id && run.cron_execution_id === latest.id ? latest : null
+  const outcome = run.execution_outcome
+
+  if (outcome) {
+    // Delivery can settle after the run. The job may have refreshed before the history query;
+    // do not turn a confirmed delivery failure back into success while either snapshot catches up.
+    const delivery = outcome.delivery_outcome
+    if (
+      outcome.status === 'completed' &&
+      (!delivery || delivery === 'queued') &&
+      sameExecution?.status === 'completed' &&
+      sameExecution.delivery_outcome === 'failed'
+    ) {
+      return 'delivery'
+    }
+
+    return executionChip(outcome)
   }
 
   const output = outputRunStatus(run)
@@ -266,12 +330,10 @@ export function runChip(run: SessionInfo, job: Pick<CronJob, 'latest_execution'>
     return output.chip
   }
 
-  const execution = job.latest_execution
+  return sameExecution ? executionChip(sameExecution) : null
+}
 
-  if (!execution || !run.cron_execution_id || run.cron_execution_id !== execution.id) {
-    return null
-  }
-
+function executionChip(execution: { delivery_outcome?: null | string; status: string }): null | RunChip {
   if (execution.status === 'completed') {
     return execution.delivery_outcome === 'failed' ? 'delivery' : 'succeeded'
   }

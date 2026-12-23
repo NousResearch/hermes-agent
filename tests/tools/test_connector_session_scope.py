@@ -38,7 +38,7 @@ def test_connector_scope_controls_schema_discovery_and_execution(monkeypatch, en
             remote.append("describe")
             return {"schemas": {"GMAIL_SEND_EMAIL": {"description": "Send mail", "input_schema": {}}}}
 
-        def execute(self, planned):
+        def execute(self, planned, *, before_send=None, traces=None):
             remote.append("execute")
             return [{"data": "sent", "error": None} for _ in planned]
 

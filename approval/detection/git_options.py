@@ -15,22 +15,49 @@ import re
 # re-split exponentially on a failed match; words are possessive for the same reason.
 # An option missing from that list still takes a separate value when another option follows it
 # (`--opt val --flag`), unless that value is a gated verb or the option is a known value-less one.
-# Every word ending in a `git` word (`-c git`, `alias.x=git`) starts its own search over the same rest
-# of the command, so no option word may end in one: the run stops there instead of rescanning what
-# that search covers, which keeps an uncapped run linear (`git -c git -c ... x`).
+# A word ending in a `git` word is an ordinary option or value (`--git-dir=/repo/.git`, `-C ~/git`), so the
+# run reads it like any other; but that inner `git` also starts its own search over the same rest of the
+# command. Each search therefore reads at most _GIT_TAIL_WORDS such words and stops at the next one,
+# which a later search covers: an uncapped run stays linear (`git -c git -c ... x`) while a rule anchored
+# at the command position (`git --git-dir=/repo/.git push origin main`) still finds the subcommand.
+# Two cover `-C ~/git --git-dir=<repo>/.git`; each one more makes every inner `git` read another option.
 # A `$(...)` may nest (`-C $(realpath $(pwd))`), up to _GIT_SUBST_DEPTH levels; each level is an atomic
 # run of non-paren characters or one deeper group, so an unclosed `$(` fails in a single pass.
 _GIT_SUBST_DEPTH = 4
+_GIT_TAIL_WORDS = 2
 _GIT_PARENS = r'\([^()\n]*\)'
 for _ in range(_GIT_SUBST_DEPTH - 1):
     _GIT_PARENS = r'\((?>[^()\n]|' + _GIT_PARENS + r')*+\)'
-_GIT_WORD = r'''(?:"[^"]*"|'[^']*'|\$''' + _GIT_PARENS + r'''|`[^`\n]*`|[^\s;|&"'])++(?<!\bgit)'''
+_GIT_ANY_WORD = r'''(?:"[^"]*"|'[^']*'|\$''' + _GIT_PARENS + r'''|`[^`\n]*`|[^\s;|&"'])++'''
+_GIT_WORD = _GIT_ANY_WORD + r'(?<!\bgit)'
 _GIT_NO_VALUE = (r'(?:--no-pager|--paginate|--bare|--no-replace-objects|--no-lazy-fetch|--no-optional-locks'
                  r'|--no-advice|--(?:literal|glob|noglob|icase)-pathspecs|--(?:html|man|info)-path|--version|--help|-[pPvh])')
-_GIT = (r'\bgit(?>\s+(?:(?:-c|--git-dir|--work-tree|--namespace|--exec-path|--super-prefix|--config-env'
-        rf'|--attr-source)\s+{_GIT_WORD}|(?!{_GIT_NO_VALUE}\s)(?:--[^\s=;|&"\'`$]++|-[^\s;|&"\'`$-])\s+'
-        rf'(?!-|(?:push|reset|clean|branch)\s){_GIT_WORD}(?=\s+-)|-(?:{_GIT_WORD}|(?=\s))))*\s+')
+# The global options git reads a separate value for (`git -C <dir>`); each also takes `--opt=<value>`.
+GIT_GLOBAL_OPTIONS_WITH_VALUE = ("-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path",
+                                 "--super-prefix", "--config-env", "--attr-source")
+
+
+def _git_option(word: str) -> str:
+    """One global option and its value, each value read as *word*."""
+    # Case-insensitive matching folds `-C` into `-c`.
+    valued = "|".join(o for o in GIT_GLOBAL_OPTIONS_WITH_VALUE if o != "-C")
+    return (rf'\s+(?:(?:{valued})\s+{word}|(?!{_GIT_NO_VALUE}\s)(?:--[^\s=;|&"\'`$]++|-[^\s;|&"\'`$-])\s+'
+            rf'(?!-|(?:push|reset|clean|branch)\s){word}(?=\s+-)|-(?:{word}|(?=\s)))')
+
+
+def _git_with_tail(tail_words: int) -> str:
+    """`git` and its global options, reading at most *tail_words* words that end in a `git` word."""
+    return (rf'\bgit(?>{_GIT_OPTION})*'
+            rf'(?:(?>{_git_option(_GIT_ANY_WORD)})(?<=\bgit)(?>{_GIT_OPTION})*){{0,{tail_words}}}\s+')
+
+
+_GIT_OPTION = _git_option(_GIT_WORD)
+_GIT = _git_with_tail(_GIT_TAIL_WORDS)
 _GIT_PUSH = rf'{_GIT}push\b'
+# A rule anchored at the command position starts no search at an inner `git` word, so nothing else
+# reads past the cap for it; it starts only at a command position, so a higher cap costs a few words
+# per start (`git -C a/git -C b/git -C c/git push origin main`).
+_GIT_ANCHORED_PUSH = rf'{_git_with_tail(32)}push\b'
 # The push's own arguments, bounded to ONE command segment: a later command's flag is never the
 # push's (`git push -q origin main && grep -f patterns.txt log` is not a force push). A quoted
 # string is one atom, so a quoted `;`/`&`/`|` (`-o 'ci;skip'`) does not end the segment, and a
@@ -38,8 +65,13 @@ _GIT_PUSH = rf'{_GIT}push\b'
 # Every alternative starts on a different character (or lookaround), so a failed match scans a
 # run once instead of re-splitting it exponentially (`>&>&>&...`, `'a' 'a' 'a' ...`). The scan
 # stops at a nested push, whose own search covers the rest, so `git push git push ...` is linear.
+# That nested push is read without the tail of words ending in `git`: a tail start inside the push's
+# own arguments (`git push x.git --force -o y.git ... push`) is no push git would run, and stopping
+# there would hide the force flag after it. The last such word of any tail start is itself a plain
+# start before its `push`, so the scan still stops within the same run and stays linear.
+_GIT_PUSH_STOP = rf'\bgit(?>{_GIT_OPTION})*\s+push\b'
 _GIT_PUSH_ARGS = (r'''(?:(?>'[^']*'|"(?:[^"\\]|\\[\s\S])*")|'(?![^']*')|"(?![^"]*")'''
-                  r'''|\\[\s\S]|(?!''' + _GIT_PUSH + r''')[^;&|\n'"\\]|(?<=[<>])&|(?<![<>])&(?=>)|(?<=>)\|)*''')
+                  r'''|\\[\s\S]|(?!''' + _GIT_PUSH_STOP + r''')[^;&|\n'"\\]|(?<=[<>])&|(?<![<>])&(?=>)|(?<=>)\|)*''')
 
 
 def _join_escaped_word_chars(command: str) -> str:

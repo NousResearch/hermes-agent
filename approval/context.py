@@ -8,8 +8,16 @@ gate in :mod:`approval.gate`.
 import contextvars
 import logging
 import os
+import re
+from typing import Any
+
 from agent.i18n import t
-from hermes_cli.config import cfg_get
+from agent.turn_lineage import launched_by_hermes_turn
+from gateway.session_context import bound_turn_origin
+from gateway.session_finite import finite_turn_required, hermes_launched_turn
+from hermes_cli.config import cfg_get, get_config_path
+from hermes_cli.config_backend import get_config_backend
+from hermes_cli.config_read_errors import FailedConfigRead
 from utils import env_var_enabled, is_truthy_value
 
 logger = logging.getLogger("approval.gate")
@@ -28,6 +36,7 @@ _approval_tool_call_id: contextvars.ContextVar[str] = _ctx("approval_tool_call_i
 # hooks so observer plugins attach marks to the REAL session scope — otherwise they fall back to a synthetic "default"
 # session whose scope never closes, so close-time exporters never ship them.
 _approval_session_id: contextvars.ContextVar[str] = _ctx("approval_session_id")
+_approval_tool_name: contextvars.ContextVar[str] = _ctx("approval_tool_name")
 # Interactive-CLI flag. Concurrent ACP sessions share a ThreadPoolExecutor, so mutating
 # os.environ["HERMES_INTERACTIVE"] races: one session's `finally` restore can clobber another's set mid-run, dropping
 # it onto the non-interactive auto-approve path so a dangerous command runs without the approval callback firing
@@ -67,6 +76,8 @@ def _fire_approval_hook(hook_name: str, **kwargs) -> None:
         kwargs.setdefault("tool_call_id", _approval_tool_call_id.get())
         if _approval_session_id.get():
             kwargs.setdefault("session_id", _approval_session_id.get())
+        if _approval_tool_name.get():
+            kwargs.setdefault("tool_name", _approval_tool_name.get())
         invoke_hook(hook_name, **kwargs)
     except Exception as exc:
         # invoke_hook() swallows per-callback errors; this is the dispatch layer itself failing.
@@ -84,15 +95,22 @@ def gateway_approval_surface() -> str:
 _LOCAL_INTERACTIVE_SOURCES = frozenset({"cli", "tui", "gui", "acp"})
 
 
-def is_local_interactive_session() -> bool:
+# ``is_local_interactive_session``'s default: judge the policy bound to this turn. Any other value,
+# ``None`` included, is the policy to judge, so a caller's "no policy" never falls back to a bound one.
+BOUND_POLICY = object()
+
+
+def is_local_interactive_session(policy: Any = BOUND_POLICY) -> bool:
     """True for a classic CLI, TUI, Desktop or ACP session's turn, read from the launch policy the gateway
     froze at ``session.create`` (never a per-turn client flag). Kanban, cron and forwarded routes keep
-    their own sources and stay out."""
-    try:
-        from gateway.session_policy import active_policy
-    except ImportError:  # install without the gateway package: no local session can be running
-        return False
-    policy = active_policy()
+    their own sources and stay out. *policy*: judge that session's policy (``None``: none) instead of
+    the bound one, for a caller running before the turn binds it."""
+    if policy is BOUND_POLICY:
+        try:
+            from gateway.session_policy import active_policy
+        except ImportError:  # install without the gateway package: no local session can be running
+            return False
+        policy = active_policy()
     return policy is not None and policy.source in _LOCAL_INTERACTIVE_SOURCES
 
 
@@ -113,6 +131,31 @@ def is_viewer_turn_with_approver() -> bool:
         return any("session:approve" in member.capabilities for member in live.subscribers.values())
 
 
+def is_api_turn_without_approver() -> bool:
+    """True while an api_server turn runs on the session authority with nobody to answer its approval.
+    The TurnRunner registers a notifier for every such turn, but only a durable ``/v1/runs`` admission,
+    a ``/v1/runs`` or streaming chat observer matching the executing admission (``observe_api_controls``),
+    or a viewer holding ``session:approve`` can resolve the prompt; a non-streaming completion has none (#166970)."""
+    try:
+        from gateway.session_api_turn import api_execution  # health: allow PLC0415 -- gateway is optional here
+    except ImportError:  # install without the gateway package: no API turn is executing
+        return False
+    exec_ctx = api_execution.get() or {}
+    if exec_ctx.get("durable_approvals"):
+        return False
+    live = exec_ctx.get("live")
+    if live is None:
+        return False
+    with live.event_stream.lock:
+        cur_admission = (getattr(live.event_stream, "execution", None) or {}).get("admission_id")
+        has_observer = any(
+            getattr(obs, "_api_admission_id", None) in (None, cur_admission)
+            for obs in live.event_stream.observers
+        )
+        return not has_observer and not any(
+            "session:approve" in member.capabilities for member in live.subscribers.values())
+
+
 def set_current_session_key(session_key: str) -> contextvars.Token[str]:
     """Bind the active approval session key to the current context."""
     return _approval_session_key.set(session_key or "")
@@ -123,18 +166,21 @@ def reset_current_session_key(token: contextvars.Token[str]) -> None:
     _approval_session_key.reset(token)
 
 
-_Tokens = tuple[contextvars.Token[str], contextvars.Token[str], contextvars.Token[str]]
+_Tokens = tuple[contextvars.Token[str], contextvars.Token[str], contextvars.Token[str], contextvars.Token[str]]
 
 
-def set_current_observability_context(*, turn_id: str = "", tool_call_id: str = "", session_id: str = "") -> _Tokens:
-    """Bind active tool correlation IDs to approval hooks."""
+def set_current_observability_context(
+    *, turn_id: str = "", tool_call_id: str = "", session_id: str = "", tool_name: str = "",
+) -> _Tokens:
+    """Bind the active tool call's name and correlation IDs to approval hooks."""
     return (_approval_turn_id.set(turn_id or ""), _approval_tool_call_id.set(tool_call_id or ""),
-            _approval_session_id.set(session_id or ""))
+            _approval_session_id.set(session_id or ""), _approval_tool_name.set(tool_name or ""))
 
 
 def reset_current_observability_context(tokens: _Tokens) -> None:
     """Restore prior approval hook correlation IDs."""
-    turn_token, tool_token, session_token = tokens
+    turn_token, tool_token, session_token, name_token = tokens
+    _approval_tool_name.reset(name_token)
     _approval_session_id.reset(session_token)
     _approval_tool_call_id.reset(tool_token)
     _approval_turn_id.reset(turn_token)
@@ -170,6 +216,15 @@ def prompt_authority(requester_id: str | None = None, requester_name: str | None
             "requester_name": str(_session_env("HERMES_SESSION_ACTOR_NAME") if requester_name is None else requester_name),
             "chat_type": str(_session_env("HERMES_SESSION_CHAT_TYPE") if chat_type is None else chat_type),
             "approvers": ["*"] if approvers is None else approvers}
+
+
+def exec_prompt_authority() -> dict:
+    """:func:`prompt_authority` for a dangerous-command approval raised now, with the exec-only
+    ``approvals.approvers_only`` policy pinned in, so a later config reload never changes who answers."""
+    authority = prompt_authority()
+    if _get_approval_config().get("approvers_only") is True:
+        authority["approvers_only"] = True
+    return authority
 
 
 def _get_session_platform() -> str:
@@ -208,6 +263,27 @@ def _is_unattended_platform_approval_context() -> bool:
 _NOTIFIER_BLIND_APPROVAL_PLATFORMS = frozenset({"webhook", "msgraph_webhook"})
 
 
+# ``MessageEvent.turn_origin`` values: turns Hermes starts by itself, with no person's input and
+# nobody known to be waiting (#60056): a Kanban card's terminal event waking its subscriber, a
+# background process's notification, an async delegation's result. A prompt in that chat may have
+# no one to answer it, so the turn resolves from ``approvals.unattended_mode`` like a webhook turn.
+# All three, or an unattended turn launders a refused write through a background process or a
+# delegation whose result turn would run it. A person's steer joining the turn clears its origin.
+_UNATTENDED_TURN_STARTERS = {"kanban_wake": "a Kanban notification",
+                             "process_notification": "a background process notification",
+                             "delegation_result": "a background delegation's result"}
+
+
+def _unattended_turn_starter() -> str | None:
+    """What started the running gateway turn when Hermes started it by itself, else None."""
+    return _UNATTENDED_TURN_STARTERS.get(bound_turn_origin())
+
+
+def _is_unattended_turn_approval_context() -> bool:
+    """True inside a gateway turn Hermes started by itself (a Kanban wake, a process or delegation result)."""
+    return _unattended_turn_starter() is not None
+
+
 def _is_single_query_approval_context() -> bool:
     """True for a single-query (-q) session: ``hermes chat -q`` exports
     ``HERMES_INTERACTIVE=1`` (so sudo password prompts work) but nobody is waiting
@@ -224,6 +300,16 @@ def _is_single_query_approval_context() -> bool:
         if finite_turn_required() is True:
             return True
     return is_truthy_value(_session_env("HERMES_SINGLE_QUERY_SESSION"))
+
+
+def _is_hermes_launched_single_query() -> bool:
+    """True when a Hermes turn, not a person, started this single-query run: its ``hermes chat -q`` ran
+    under the terminal tool (a Kanban wake's command, a background process, a delegate) or it is a
+    Kanban worker. A gateway-admitted turn reads the admission (``hermes_launched``, which the CLI sends
+    from :mod:`agent.turn_lineage`); an in-process ``-q`` reads that lineage directly."""
+    if finite_turn_required() is not None:
+        return hermes_launched_turn()
+    return launched_by_hermes_turn()
 
 
 def _no_user_can_answer() -> bool:
@@ -295,13 +381,46 @@ def _normalize_approval_mode(mode) -> str:
 
 def _get_approval_config() -> dict:
     """Read the approvals config block: the LIVE config-cache sub-dict
-    (load_config_readonly contract) — callers must not mutate it or any nested structure."""
+    (load_config_readonly contract) — callers must not mutate it or any nested structure.
+    A :class:`FailedConfigRead` (same contents) when this read cannot vouch for ``approvals.deny``
+    (:func:`_deny_rules_unverifiable`) or failed outright: the deny floor blocks on it, and every
+    reader gets its answer from this one read (#165098)."""
     try:
         from hermes_cli.config import load_config_readonly
-        return load_config_readonly().get("approvals", {}) or {}
+        config = load_config_readonly()
+        approvals = config.get("approvals", {}) or {}
+        if _deny_rules_unverifiable(config):
+            return FailedConfigRead(approvals, error=RuntimeError("approvals.deny rules could not be read"))
+        return approvals
     except Exception as e:
-        logger.warning("Failed to load approval config: %s", e)
-        return {}
+        logger.warning("Failed to load approval config: %s", e, exc_info=True)
+        return FailedConfigRead(error=e)
+
+
+# A ``deny`` (``approvals.deny``) or ``tools`` (``approvals.tools``) mapping key in the usual YAML spellings
+# (block, flow, quoted), comments included: a parse failure leaves only the raw text, and a false hit costs a
+# block until the file is fixed. Escaped double-quoted keys (``"d\x65ny"``) and an explicit ``? deny`` key
+# followed by a comment are missed.
+_DENY_KEY_RE = re.compile(r"""(?<![\w-])["']?(?:deny|tools)["']?\s*:""")
+
+
+def _deny_rules_unverifiable(config) -> bool:
+    """True when *config* (one loader result) cannot vouch for the operator's ``approvals.deny`` /
+    ``approvals.tools`` rules: the loader served defaults for a config.yaml it could not read or parse (no
+    last-known-good) whose text may declare rules. Those rules are documented as never bypassable,
+    so a lost list must not read as an empty one. A file that cannot declare rules stays usable;
+    one that cannot be read at all (EACCES, EIO), or a non-file backend, cannot be ruled out."""
+    if not (isinstance(config, FailedConfigRead) and config.fallback == "defaults"):
+        return False
+    if not get_config_backend().supports_file_tooling():
+        return True  # a non-file user layer leaves no text to inspect
+    try:
+        text = get_config_path().read_text(encoding="utf-8-sig", errors="replace")  # config-reader: ok — only raw text survives a failed parse
+    except OSError:
+        return True
+    # NULs: UTF-16/32 (Windows PowerShell 5.1 ``>`` / ``Out-File`` writes UTF-16) or binary bytes, which the
+    # loader cannot decode either and whose text hides a ``deny`` key from the regex.
+    return "\x00" in text or _DENY_KEY_RE.search(text) is not None
 
 
 def _get_approval_mode() -> str:

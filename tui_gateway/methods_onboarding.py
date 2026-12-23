@@ -247,8 +247,11 @@ def _(rid, params: dict) -> dict:
                     # The record exists before the agent is built, so the build folds the onboarding toolset in.
                     start(db, stored, facts, persistence=persistence)
                 else:
-                    facts = Facts.from_stored(load(db, stored, persistence=persistence)["facts"])
-                run_id = load(db, stored, persistence=persistence).get("run_id") or ""
+                    existing = load(db, stored, persistence=persistence)
+                    if existing is None:
+                        raise RuntimeError(f"onboarding record missing for session {stored}")
+                    facts = Facts.from_stored(existing["facts"])
+                run_id = (load(db, stored, persistence=persistence) or {}).get("run_id") or ""
                 # One open run at a time. The kept run is open before the others end, so the install
                 # flag never closes in between; finishing it closes the flag.
                 replaced = [sid for sid in open_ids if sid != stored]

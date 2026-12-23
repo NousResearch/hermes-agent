@@ -564,6 +564,21 @@ export function desktopCatalogAdvertises(command: string, sessionId?: null | str
   )
 }
 
+/** Whether *command* may be a user quick alias the gateway resolves itself (`/rv` -> `/review`): the
+ *  submitting session's LOADED catalog lists it, but not as a registry command or alias. Desktop only
+ *  sees the typed name, so an attached invocation of one asks the gateway (`slash.exec attachments`),
+ *  which refuses the files before running anything unless the alias lands on /review or /refine. */
+export function desktopCatalogUserCommand(command: string, sessionId?: null | string): boolean {
+  const catalog = submittingCatalog(sessionId)
+  const normalized = normalizeCommand(command)
+
+  return (
+    catalog !== undefined &&
+    lookupSlashName(catalog.commands, normalized) === undefined &&
+    lookupSlashName(catalog.canon, normalized) !== undefined
+  )
+}
+
 /** The live catalog's notice for a retired command name (`/set_home` -> "`/set-home` is now
  *  `/sethome`."), or null. Without a catalog the backend's slash.exec answers it instead. */
 /** The rename notice for a retired *command*, read from the submitting session's catalog when
@@ -771,6 +786,44 @@ export function isSideTaskSlashCommand(text: string): boolean {
   const surface = resolveDesktopCommand(text)?.surface
 
   return surface?.kind === 'action' && SIDE_TASK_ACTIONS.has(surface.action)
+}
+
+const typedAction = (text: string): DesktopActionId | null => {
+  const trimmed = text.trim()
+  const surface = trimmed.startsWith('/') ? resolveDesktopCommand(trimmed)?.surface : undefined
+
+  return surface?.kind === 'action' ? surface.action : null
+}
+
+/**
+ * The prompt of a typed `/queue <prompt>` (or `/q`), null for anything else. With attachments it is
+ * the queue action on that prompt: the attachments ride the composer queue with it.
+ */
+export function queueSlashPrompt(text: string): null | string {
+  return typedAction(text) === 'queue' ? text.trim().replace(/^\S+\s*/, '') || null : null
+}
+
+/** An exec (including a skill or plugin) declares whether it sends a prompt only at dispatch. */
+export function rejectsSlashAttachments(text: string): boolean {
+  if (!text.trimStart().startsWith('/')) {
+    return false
+  }
+  const surface = resolveDesktopCommand(text.trim())?.surface
+
+  if (!surface || surface.kind === 'exec') {
+    return false
+  }
+  if (surface.kind !== 'action') {
+    return true
+  }
+  if (surface.action === 'retry') {
+    return false
+  }
+
+  return (
+    !(SIDE_TASK_ACTIONS.has(surface.action) || surface.action === 'steer' || surface.action === 'queue') ||
+    !text.trim().replace(/^\S+\s*/, '')
+  )
 }
 
 function isKnownHermesSlashCommand(command: string): boolean {

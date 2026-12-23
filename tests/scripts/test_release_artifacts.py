@@ -8,11 +8,11 @@ import shutil
 import subprocess
 import sys
 import zipfile
-import xml.etree.ElementTree as ET
 from pathlib import Path
 
 import hermes_yaml
 import pytest
+from defusedxml import ElementTree as SafeET
 
 from scripts.bundles.release_artifacts import materialize, record, stamp_matches
 from tests.scripts.test_release_r2 import r2_server as r2_server  # noqa: PLC0414 -- the self-alias is load-bearing: it suppresses F811 for the pytest fixture parameter shadowing this import
@@ -75,7 +75,7 @@ def test_windows_executable_version_is_read_from_msix_not_clobbered_unpacked_dir
     tag, commit = 'canary.20261120T173138Z-v0.23.3', 'a' * 40
     root = tmp_path / 'release'
     root.mkdir()
-    package = root / 'HermesBundled-0.23.3+canary.20261120T173138Z-win-x64.msix'
+    package = root / 'HermesBundled-0.23.3_canary.20261120T173138Z-win-x64.msix'
     manifest = (
         '<Package xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10">'
         '<Identity Name="NousResearch.HermesBundledCanary" Publisher="CN=Test" '
@@ -120,6 +120,48 @@ def test_windows_executable_version_is_read_from_msix_not_clobbered_unpacked_dir
         archive.writestr('app/resources/install-stamp.json', json.dumps(stamp))
     with pytest.raises(ValueError, match='Expected exactly one'):
         record('windows', 'x64', root, tag, commit, out, executable_version_probe=probe)
+
+    # A canary MSIX carrying '+' in its filename must be rejected so '+' never reaches R2/CDN77.
+    plus_root = tmp_path / 'plus-canary'
+    plus_root.mkdir()
+    plus_pkg = plus_root / 'HermesBundled-0.23.3+canary.20261120T173138Z-win-x64.msix'
+    with zipfile.ZipFile(plus_pkg, 'w') as archive:
+        archive.writestr('AppxManifest.xml', manifest)
+        archive.writestr('app/resources/install-stamp.json', json.dumps(stamp))
+        archive.writestr('app/Hermes Agent Canary.exe', b'bundled-canary-exe-bytes')
+    with pytest.raises(ValueError, match='filename differs from release tag'):
+        record('windows', 'x64', plus_root, tag, commit, plus_root / 'meta.json', executable_version_probe=probe)
+
+
+@pytest.mark.parametrize('filename', [
+    'HermesBundled-0.23.3_commit.20261120T173138Z-win-x64.msix',
+    'HermesBundled-0.23.3+commit.20261120T173138Z-win-x64.msix',
+])
+def test_commit_claim_windows_record_accepts_underscore_and_legacy_plus_filenames(tmp_path, filename):
+    """Controller-side commit-claim recording must accept both post-change '_' and pre-change '+' payloads."""
+    tag, commit = 'commit.20261120T173138Z-v0.23.3', 'b' * 40
+    root = tmp_path / 'release'
+    root.mkdir()
+    package = root / filename
+    manifest = (
+        '<Package xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10">'
+        '<Identity Name="NousResearch.HermesBundledCommitbbbbbbb" Publisher="CN=Test" '
+        'Version="26.1120.17.3138" ProcessorArchitecture="x64"/>'
+        '<Applications><Application Id="HermesBundledCommitbbbbbbb" '
+        'Executable="app\\Hermes Agent.exe"/></Applications></Package>'
+    )
+    stamp = {
+        'tag': tag, 'commit': commit, 'baseVersion': '0.23.3+commit.20261120T173138Z',
+        'source': 'commit-build',
+    }
+    with zipfile.ZipFile(package, 'w') as archive:
+        archive.writestr('AppxManifest.xml', manifest)
+        archive.writestr('app/resources/install-stamp.json', json.dumps(stamp))
+        archive.writestr('app/Hermes Agent.exe', b'commit-exe-bytes')
+    out = root / 'metadata-windows-x64.json'
+    record('windows', 'x64', root, tag, commit, out, executable_version_probe=lambda _p: '26.1120.17.3138')
+    metadata = json.loads(out.read_text(encoding='utf-8-sig'))
+    assert metadata['version'] == '26.1120.17.3138'
 
 
 def test_windows_executable_is_found_under_its_percent_encoded_msix_part_name(tmp_path):
@@ -342,7 +384,7 @@ def test_candidate_publication_and_store_selection(tmp_path, monkeypatch, r2_ser
             assert not local.exists(), item['path']
         else:
             assert local.read_bytes() == r2_server.store[f"releases/tag/{manifest['archive']}/{item['path']}"][0]
-    descriptor = ET.fromstring(r2_server.store['releases/win32/stable/stable.appinstaller'][0])
+    descriptor = SafeET.fromstring(r2_server.store['releases/win32/stable/stable.appinstaller'][0])
     assert descriptor.attrib == {
         'Uri': base + '/releases/win32/stable/stable.appinstaller',
         'Version': WINDOWS_VERSION,
@@ -493,7 +535,7 @@ def test_standalone_promote_still_promotes_a_canary_candidate(tmp_path, monkeypa
 def candidate_workflow_step(tmp_path, r2_server, staged_candidate):
     """Run real workflow shell/CLIs; replace only service endpoints and tool setup."""
     manifest, fetched, base = staged_candidate
-    jobs = hermes_yaml.safe_load((ROOT / '.github/workflows/desktop-bundled-release.yml').read_text(encoding='utf-8-sig'))['jobs']
+    jobs = hermes_yaml.safe_load((ROOT / '.github/workflows/desktop-release-publish.yml').read_text(encoding='utf-8-sig'))['jobs']
     stable_jobs = hermes_yaml.safe_load(
         (ROOT / '.github/workflows/stable-release.yml').read_text(encoding='utf-8-sig'))['jobs']
     render = next(step for step in stable_jobs['complete']['steps']
@@ -644,3 +686,42 @@ def test_candidate_smoke_admission_fails_before_publication(tmp_path, monkeypatc
             assert not any(method == 'PUT' for method, _, _ in r2_server.requests)
             assert (dict(r2_server.store), body_file.read_bytes()) == before
     r2_server.store[key] = (raw, '"original"')
+
+
+def test_publish_head_verifies_unused_packages_and_rejects_size_mismatch(
+    tmp_path, r2_server, https_origin, staged_candidate
+):
+    """publish materializes only bundles/metadata/APT it inspects or uploads, and HEAD-checks the rest."""
+    manifest, _, base = staged_candidate
+    archive = manifest['archive']
+    publish_root = tmp_path / 'publish'
+    https_origin.requests.clear()
+    r2_server.requests.clear()
+    artifacts.publish(manifest, publish_root, base)
+
+    # Unused package bodies (dmg, zip, Store bundle, raw msix, standalone deb) are never written to disk,
+    # while bundles/metadata/APT are materialized and every unused package is still HEAD-checked on origin.
+    assert (publish_root / 'Product-win.msixbundle').is_file()
+    assert (publish_root / 'arm64-stable-mac.yml').is_file()
+    assert (publish_root / 'apt/pool/package.deb').is_file()
+    for item in manifest['files']:
+        rel = item['path']
+        if rel.endswith(('.dmg', '.zip', '.msix')) or rel.startswith(('Store-', 'deb/')):
+            assert not (publish_root / rel).exists(), rel
+            assert f'/releases/tag/{archive}/{rel}' in https_origin.requests
+
+    # A size mismatch or missing object on a HEAD-checked package still fails closed before any PUT.
+    zip_key = next(
+        f"releases/tag/{archive}/{item['path']}"
+        for item in manifest['files']
+        if item['path'].endswith('.zip')
+    )
+    original = r2_server.store[zip_key]
+    r2_server.store[zip_key] = (b'short', '"corrupt"')
+    r2_server.requests.clear()
+    try:
+        with pytest.raises(ValueError, match='Channel read-back differs'):
+            artifacts.publish(manifest, tmp_path / 'publish-bad', base)
+        assert not [path for method, path, _ in r2_server.requests if method == 'PUT']
+    finally:
+        r2_server.store[zip_key] = original

@@ -87,8 +87,12 @@ def _reuse_guard_harness(
             # missing label as "<no value>".
             Result.stdout = "existing-container-id\trunning\t<no value>\n"
         elif len(cmd) > 1 and cmd[1] == "inspect":
-            # Two probes share `inspect`: image identity (must match for reuse) and network mode.
-            Result.stdout = f"{existing_image}\n" if ".Config.Image" in cmd[3] else f"{existing_mode}\n"
+            # Three probes share `inspect`: mounts (cwd binds checked before reuse), image identity
+            # (must match for reuse) and network mode.
+            if "{{json .Mounts}}" in cmd:
+                Result.stdout = "[]\n"
+            else:
+                Result.stdout = f"{existing_image}\n" if ".Config.Image" in cmd[3] else f"{existing_mode}\n"
         elif len(cmd) > 2 and cmd[1:3] == ["image", "inspect"]:
             Result.returncode = 1  # never in the local store: the replacement must go through `pull`
         elif len(cmd) > 1 and cmd[1] == "pull":

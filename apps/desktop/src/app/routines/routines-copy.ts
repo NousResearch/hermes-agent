@@ -1,4 +1,5 @@
-import { isBundledLocale, useI18n } from '@/i18n'
+import { useI18n } from '@/i18n'
+import { redesignCopy } from '@/i18n/redesign-copy'
 import type { BundledLocale } from '@/i18n/types'
 
 /** The redesigned Routines page's own words (Figma "Routines final rev" 1081:29252). The redesign
@@ -55,7 +56,6 @@ export interface RoutinesCopy {
   sendResultsTo: string
   keptInRuns: string
   scriptRoutine: string
-  advanced: string
   model: string
   modelDefault: string
   runLimit: string
@@ -146,6 +146,13 @@ export interface RoutinesCopy {
   firstRun: (when: string) => string
   runsOnce: (when: string) => string
   createInChat: string
+  /** Create a new routine already paused, in its one create request. */
+  savePaused: string
+  savePausedHint: string
+  pauseUnconfirmed: string
+  pausedTargetChanged: string
+  /** The created toast's line for a routine saved paused. */
+  savedPaused: string
   saveRoutine: string
   agentRoutinesHint: string
   openRoutines: string
@@ -203,7 +210,6 @@ const en: RoutinesCopy = {
   sendResultsTo: 'Send results to',
   keptInRuns: 'Kept in Runs only',
   scriptRoutine: 'Runs a script on its own, without the agent.',
-  advanced: 'Advanced',
   model: 'Model',
   modelDefault: 'Default model',
   runLimit: 'Run limit',
@@ -292,6 +298,11 @@ const en: RoutinesCopy = {
   firstRun: when => `First run: ${when}`,
   runsOnce: when => `Runs once: ${when}`,
   createInChat: 'Create in chat',
+  savePaused: 'Save paused',
+  savePausedHint: 'Create it without arming it, then check it before it runs',
+  pauseUnconfirmed: 'Could not confirm the paused save. Check Routines before making changes.',
+  pausedTargetChanged: 'Switch back to the original machine to retry this save.',
+  savedPaused: 'Paused until you resume it',
   saveRoutine: 'Save & update routine',
   agentRoutinesHint: 'Routines are created and changed on the Routines page.',
   openRoutines: 'Open Routines'
@@ -347,7 +358,6 @@ const fr: RoutinesCopy = {
   sendResultsTo: 'Envoyer les résultats à',
   keptInRuns: 'Conservés dans les exécutions uniquement',
   scriptRoutine: 'Exécute un script seul, sans l’agent.',
-  advanced: 'Avancé',
   model: 'Modèle',
   modelDefault: 'Modèle par défaut',
   runLimit: 'Limite d’exécutions',
@@ -436,6 +446,11 @@ const fr: RoutinesCopy = {
   firstRun: when => `Première exécution : ${when}`,
   runsOnce: when => `Une seule exécution : ${when}`,
   createInChat: 'Créer dans une discussion',
+  savePaused: 'Enregistrer en pause',
+  savePausedHint: 'La créer sans l’activer, pour la vérifier avant qu’elle ne s’exécute',
+  pauseUnconfirmed: 'Enregistrement en pause non confirmé. Vérifiez les routines avant toute modification.',
+  pausedTargetChanged: 'Revenez à la machine d’origine pour réessayer.',
+  savedPaused: 'En pause jusqu’à ce que vous la repreniez',
   saveRoutine: 'Enregistrer la routine',
   agentRoutinesHint: 'Les routines se créent et se modifient sur la page Routines.',
   openRoutines: 'Ouvrir Routines'
@@ -491,7 +506,6 @@ const de: RoutinesCopy = {
   sendResultsTo: 'Ergebnisse senden an',
   keptInRuns: 'Nur in den Läufen gespeichert',
   scriptRoutine: 'Führt ein Skript allein aus, ohne den Agenten.',
-  advanced: 'Erweitert',
   model: 'Modell',
   modelDefault: 'Standardmodell',
   runLimit: 'Laufgrenze',
@@ -580,6 +594,11 @@ const de: RoutinesCopy = {
   firstRun: when => `Erster Lauf: ${when}`,
   runsOnce: when => `Läuft einmal: ${when}`,
   createInChat: 'Im Chat erstellen',
+  savePaused: 'Pausiert speichern',
+  savePausedHint: 'Erstellen, ohne sie zu aktivieren, und vor dem ersten Lauf prüfen',
+  pauseUnconfirmed: 'Speichern als pausiert nicht bestätigt. Prüfe vor Änderungen die Routinen.',
+  pausedTargetChanged: 'Wechsle zum ursprünglichen Rechner zurück, um es erneut zu versuchen.',
+  savedPaused: 'Pausiert, bis du sie fortsetzt',
   saveRoutine: 'Routine speichern',
   agentRoutinesHint: 'Routinen werden auf der Seite Routinen erstellt und geändert.',
   openRoutines: 'Routinen öffnen'
@@ -635,7 +654,6 @@ const es: RoutinesCopy = {
   sendResultsTo: 'Enviar resultados a',
   keptInRuns: 'Solo se guardan en Ejecuciones',
   scriptRoutine: 'Ejecuta un script por su cuenta, sin el agente.',
-  advanced: 'Avanzado',
   model: 'Modelo',
   modelDefault: 'Modelo predeterminado',
   runLimit: 'Límite de ejecuciones',
@@ -724,6 +742,11 @@ const es: RoutinesCopy = {
   firstRun: when => `Primera ejecución: ${when}`,
   runsOnce: when => `Se ejecuta una vez: ${when}`,
   createInChat: 'Crear en un chat',
+  savePaused: 'Guardar en pausa',
+  savePausedHint: 'Crearla sin activarla y revisarla antes de que se ejecute',
+  pauseUnconfirmed: 'No se pudo confirmar el guardado en pausa. Revisa las rutinas antes de hacer cambios.',
+  pausedTargetChanged: 'Vuelve al equipo original para volver a intentarlo.',
+  savedPaused: 'En pausa hasta que la reanudes',
   saveRoutine: 'Guardar rutina',
   agentRoutinesHint: 'Las rutinas se crean y se cambian en la página Rutinas.',
   openRoutines: 'Abrir Rutinas'
@@ -779,7 +802,6 @@ const ja: RoutinesCopy = {
   sendResultsTo: '結果の送信先',
   keptInRuns: '実行履歴にのみ保存',
   scriptRoutine: 'エージェントを使わずにスクリプトだけを実行します。',
-  advanced: '詳細',
   model: 'モデル',
   modelDefault: 'デフォルトのモデル',
   runLimit: '実行回数の上限',
@@ -868,6 +890,11 @@ const ja: RoutinesCopy = {
   firstRun: when => `初回の実行: ${when}`,
   runsOnce: when => `1回だけ実行: ${when}`,
   createInChat: 'チャットで作成',
+  savePaused: '一時停止で保存',
+  savePausedHint: '有効にせずに作成し、実行前に確認します',
+  pauseUnconfirmed: '一時停止での保存を確認できませんでした。変更する前にルーティンを確認してください。',
+  pausedTargetChanged: '元のマシンに戻って保存を再試行してください。',
+  savedPaused: '再開するまで一時停止中',
   saveRoutine: 'ルーティンを保存',
   agentRoutinesHint: 'ルーティンの作成と変更はルーティンページで行います。',
   openRoutines: 'ルーティンを開く'
@@ -923,7 +950,6 @@ const zh: RoutinesCopy = {
   sendResultsTo: '结果发送至',
   keptInRuns: '仅保存在运行记录中',
   scriptRoutine: '单独运行一个脚本，不调用智能体。',
-  advanced: '高级',
   model: '模型',
   modelDefault: '默认模型',
   runLimit: '运行次数上限',
@@ -1012,6 +1038,11 @@ const zh: RoutinesCopy = {
   firstRun: when => `首次运行：${when}`,
   runsOnce: when => `仅运行一次：${when}`,
   createInChat: '在对话中创建',
+  savePaused: '保存为已暂停',
+  savePausedHint: '先创建但不启用，运行前可先检查',
+  pauseUnconfirmed: '无法确认是否已暂停保存。修改前请先检查例行任务。',
+  pausedTargetChanged: '请切换回原来的机器再重试保存。',
+  savedPaused: '已暂停，恢复后才会运行',
   saveRoutine: '保存例行任务',
   agentRoutinesHint: '例行任务在“例行任务”页面创建和修改。',
   openRoutines: '打开例行任务'
@@ -1067,7 +1098,6 @@ const zhHant: RoutinesCopy = {
   sendResultsTo: '結果傳送至',
   keptInRuns: '僅保存在執行紀錄中',
   scriptRoutine: '單獨執行一個腳本，不呼叫智慧體。',
-  advanced: '進階',
   model: '模型',
   modelDefault: '預設模型',
   runLimit: '執行次數上限',
@@ -1156,6 +1186,11 @@ const zhHant: RoutinesCopy = {
   firstRun: when => `首次執行：${when}`,
   runsOnce: when => `只執行一次：${when}`,
   createInChat: '在對話中建立',
+  savePaused: '儲存為已暫停',
+  savePausedHint: '先建立但不啟用，執行前可先檢查',
+  pauseUnconfirmed: '無法確認是否已暫停儲存。修改前請先檢查例行任務。',
+  pausedTargetChanged: '請切換回原來的機器再重試儲存。',
+  savedPaused: '已暫停，恢復後才會執行',
   saveRoutine: '儲存例行任務',
   agentRoutinesHint: '例行任務在「例行任務」頁面建立和修改。',
   openRoutines: '開啟例行任務'
@@ -1227,7 +1262,6 @@ const ru: RoutinesCopy = {
   sendResultsTo: 'Куда отправлять результаты',
   keptInRuns: 'Только в истории запусков',
   scriptRoutine: 'Выполняет скрипт сам по себе, без агента.',
-  advanced: 'Дополнительно',
   model: 'Модель',
   modelDefault: 'Модель по умолчанию',
   runLimit: 'Лимит запусков',
@@ -1317,6 +1351,11 @@ const ru: RoutinesCopy = {
   firstRun: when => `Первый запуск: ${when}`,
   runsOnce: when => `Один запуск: ${when}`,
   createInChat: 'Создать в чате',
+  savePaused: 'Сохранить на паузе',
+  savePausedHint: 'Создать, не включая, и проверить перед первым запуском',
+  pauseUnconfirmed: 'Не удалось подтвердить сохранение на паузе. Проверьте задачи перед изменением.',
+  pausedTargetChanged: 'Чтобы повторить сохранение, вернитесь на исходную машину.',
+  savedPaused: 'На паузе, пока вы её не возобновите',
   saveRoutine: 'Сохранить задачу',
   agentRoutinesHint: 'Регулярные задачи создаются и меняются на странице «Регулярные задачи».',
   openRoutines: 'Открыть регулярные задачи'
@@ -1372,7 +1411,6 @@ const ar: RoutinesCopy = {
   sendResultsTo: 'إرسال النتائج إلى',
   keptInRuns: 'تُحفظ في سجل التشغيل فقط',
   scriptRoutine: 'تشغّل نصًا برمجيًا وحده، دون الوكيل.',
-  advanced: 'متقدم',
   model: 'النموذج',
   modelDefault: 'النموذج الافتراضي',
   runLimit: 'حد التشغيل',
@@ -1461,6 +1499,11 @@ const ar: RoutinesCopy = {
   firstRun: when => `أول تشغيل: ${when}`,
   runsOnce: when => `تشغيل مرة واحدة: ${when}`,
   createInChat: 'الإنشاء في محادثة',
+  savePaused: 'حفظ متوقفًا مؤقتًا',
+  savePausedHint: 'أنشئها دون تفعيلها، وراجعها قبل أن تعمل',
+  pauseUnconfirmed: 'تعذّر تأكيد الحفظ في وضع الإيقاف المؤقت. راجع المهام الروتينية قبل إجراء تغييرات.',
+  pausedTargetChanged: 'عُد إلى الجهاز الأصلي لإعادة محاولة الحفظ.',
+  savedPaused: 'متوقفة مؤقتًا حتى تستأنفها',
   saveRoutine: 'حفظ المهمة الروتينية',
   agentRoutinesHint: 'تُنشأ المهام الروتينية وتُعدَّل في صفحة المهام الروتينية.',
   openRoutines: 'فتح المهام الروتينية'
@@ -1468,9 +1511,7 @@ const ar: RoutinesCopy = {
 
 const COPY: Record<BundledLocale, RoutinesCopy> = { en, fr, de, es, ja, zh, 'zh-hant': zhHant, ru, ar }
 
-export function routinesCopy(locale: string): RoutinesCopy {
-  return COPY[isBundledLocale(locale) ? locale : 'en']
-}
+export const routinesCopy = redesignCopy('routines', COPY)
 
 export function useRoutinesCopy(): RoutinesCopy {
   return routinesCopy(useI18n().locale)

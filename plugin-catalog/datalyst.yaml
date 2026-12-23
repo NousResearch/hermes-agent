@@ -1,7 +1,7 @@
 name: datalyst
 title: Datalyst
 repo: https://github.com/cYoren/datalyst
-sha: be3c33c91a06cb7927ae48a987fb2cbcad52171f
+sha: 842d1cf05b21e1910c514336de1a7474fc2ea23a
 subdir: agent-plugin
 version: "1.0.0"
 description: "Track symptoms, sleep and mood, find patterns, and run personal n-of-1 experiments — log by talking, from Hermes. Agent Plugins v1 package (plugin.json + mcp.json + skills/), configuration only: it connects Hermes to Datalyst's hosted MCP server (Streamable HTTP at https://www.datalyst.one/api/mcp) with the user's own Datalyst API key sent as an Authorization header (DATALYST_API_KEY). Disclosure: hosted-only connector with no local code; tool calls go to datalyst.one and read/write the user's own health-tracking data (trackers, check-ins, experiments) under the key's scopes. Datalyst is not a medical device and does not provide medical advice; insights are informational only. Study recruitment, consent and withdrawal are human-only in the app and have no MCP tools. The package marks the server trust untrusted, so write-capable calls ask before running. The tool set is served by the remote server at runtime and is not covered by the pinned sha."
@@ -10,7 +10,7 @@ tier: community
 category: tools
 docs_url: https://www.datalyst.one/docs/agent-api
 requires_hermes: ">=0.21.6"
-image: https://raw.githubusercontent.com/cYoren/datalyst/be3c33c91a06cb7927ae48a987fb2cbcad52171f/public/icon-512.png
+image: https://raw.githubusercontent.com/cYoren/datalyst/842d1cf05b21e1910c514336de1a7474fc2ea23a/public/icon-512.png
 readme: false
 platforms: []
 capabilities:

@@ -1020,6 +1020,42 @@ describe('revalidateEditPlan (#133716)', () => {
   })
 })
 
+describe('a later turn a delivered result started (#173933)', () => {
+  // A declared notice hydrates as a system row; an empty body still marks the turn it started.
+  const noticeTurn = [
+    row('n1', 'system', 'Card finished', { asyncResult: '', asyncResultKind: 'log', rowId: 13 }),
+    row('b1', 'assistant', 'notice reply', { rowId: 14 })
+  ]
+
+  const transcript = [
+    row('u1', 'user', 'old prompt', { rowId: 11 }),
+    row('a1', 'assistant', 'old reply', { rowId: 12 }),
+    ...noticeTurn
+  ]
+
+  const edit = { role: 'user', sourceId: 'u1', parentId: null, content: [{ type: 'text', text: 'edited' }] } as never
+
+  it('confirms before a regenerate or edit archives it, and never counts it as a prompt of the user', async () => {
+    const decline = vi.fn(async () => false)
+
+    expect(await planConfirmedReload(transcript, 'a1', decline)).toBeNull()
+    expect(await planConfirmedEdit(transcript, edit, decline)).toBeNull()
+    expect(decline).toHaveBeenCalledTimes(2)
+
+    // It landed while the edit's confirm was open: the answer did not cover it.
+    const planned = transcript.slice(0, 2)
+    const plan = { ...planEdit(planned, edit)!, confirmDeepTruncate: true }
+
+    expect(revalidateEditPlan(plan, planned, transcript, edit)).toBeNull()
+
+    // The backend addresses prompts by the user rows alone, and a tail regenerate still asks nothing.
+    const followUp = [...transcript, row('u2', 'user', 'next', { rowId: 15 }), row('a2', 'assistant', 'reply')]
+
+    expect(await planConfirmedReload(followUp, 'a2', decline)).toMatchObject({ truncateOrdinal: 1 })
+    expect(decline).toHaveBeenCalledTimes(2)
+  })
+})
+
 describe('failed-turn notice retry payload', () => {
   beforeEach(() => $connection.set(null))
   afterEach(() => {

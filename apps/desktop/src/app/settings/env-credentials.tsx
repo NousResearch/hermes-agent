@@ -1,10 +1,13 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useStore } from '@nanostores/react'
+import { QueryClientContext } from '@tanstack/react-query'
+import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 
 import { deleteEnvVar, getEnvVars, revealEnvVar, setEnvVar } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { type IconComponent } from '@/lib/icons'
 import { queryClient } from '@/lib/query-client'
 import { confirm } from '@/store/confirm'
+import { $activeConnectionId } from '@/store/connections'
 import { notify, notifyError } from '@/store/notifications'
 import type { EnvVarInfo } from '@/types/hermes'
 
@@ -53,10 +56,26 @@ export function useEnvCredentials(
   { onCredentialsChanged }: UseEnvCredentialsOptions = {}
 ): UseEnvCredentials {
   const profile = useSettingsRequestScope(requestedProfile)
+  const activeConnectionId = useStore($activeConnectionId)
+  const cacheClient = useContext(QueryClientContext)
+  const cacheKey = useMemo(
+    () =>
+      [
+        'env-vars-redacted',
+        (activeConnectionId ?? '').trim(),
+        profile == null ? '' : typeof profile === 'string' ? profile : `${profile.connectionId ?? ''}::${profile.profile ?? ''}`
+      ] as const,
+    [activeConnectionId, profile]
+  )
   const { t } = useI18n()
   const credentials = t.settings.credentials
   const toolsets = t.settings.toolsets
-  const [vars, setVars] = useState<Record<string, EnvVarInfo> | null>(null)
+  // Seed only redacted metadata (is_set / redacted_value) so revisiting
+  // Providers or Tools & Keys paints immediately while revalidating below.
+  // Plaintext `revealed` and `edits` are never cached.
+  const [vars, setVars] = useState<Record<string, EnvVarInfo> | null>(
+    () => cacheClient?.getQueryData<Record<string, EnvVarInfo>>(cacheKey) ?? null
+  )
   const [edits, setEdits] = useState<Record<string, string>>({})
   const [revealed, setRevealed] = useState<Record<string, string>>({})
   const [saving, setSaving] = useState<string | null>(null)
@@ -93,7 +112,7 @@ export function useEnvCredentials(
     // changed left its Save button live — writing the value into the profile
     // now being targeted instead of the one it was typed for.
     setScopeToken(token)
-    setVars(null)
+    setVars(cacheClient?.getQueryData<Record<string, EnvVarInfo>>(cacheKey) ?? null)
     setEdits({})
     setRevealed({})
     setDrafts(new Set())
@@ -103,6 +122,7 @@ export function useEnvCredentials(
         const next = await getEnvVars(profile)
 
         if (!cancelled) {
+          cacheClient?.setQueryData(cacheKey, next)
           setVars(next)
         }
       } catch (err) {
@@ -115,16 +135,26 @@ export function useEnvCredentials(
       token.closed = true
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps -- reload per target profile; copy is stable
-  }, [profile])
+  }, [cacheClient, cacheKey, profile])
 
   function patchVar(key: string, patch: Partial<Pick<EnvVarInfo, 'is_set' | 'redacted_value'>>) {
-    setVars(c => (c ? { ...c, [key]: { ...c[key], ...patch } } : c))
+    setVars(c => {
+      if (!c) {
+        return c
+      }
+
+      const next = { ...c, [key]: { ...c[key], ...patch } }
+      cacheClient?.setQueryData(cacheKey, next)
+
+      return next
+    })
   }
 
   // Settings search caches its own GET /api/env; custom keys enter and leave it on every write.
   function invalidateEnvConsumers(requested: { closed: boolean }) {
     void queryClient.invalidateQueries({ queryKey: ['model-options'] })
     void queryClient.invalidateQueries({ queryKey: ['desktop-settings-search-env-vars'] })
+    void cacheClient?.invalidateQueries({ queryKey: ['env-vars-redacted'] })
     // Env-backed account cards read their `logged_in` from the OAuth provider list. Re-read it
     // here so Keys → Accounts never shows the state from before the key was saved. A failed
     // refresh must never turn a successful write into an error toast. A write that landed after

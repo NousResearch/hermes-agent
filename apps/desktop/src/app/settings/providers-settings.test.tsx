@@ -917,4 +917,36 @@ describe('ProvidersSettings', () => {
     expect(note.kind).toBe('success')
     expect(note.title).toBe('Account removed')
   })
+
+  it('paints cached env metadata and OAuth providers on remount without flashing a skeleton', async () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    getEnvVars.mockResolvedValue({ OPENAI_API_KEY: { category: 'provider', is_set: true, redacted_value: 'sk-***' } })
+    listOAuthProviders.mockResolvedValue({ providers: [] })
+
+    const first = render(
+      <MemoryRouter>
+        <QueryClientProvider client={client}>
+          <ProvidersSettings onClose={vi.fn()} onViewChange={vi.fn()} view="accounts" />
+        </QueryClientProvider>
+      </MemoryRouter>
+    )
+    await waitFor(() => expect(getEnvVars).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(listOAuthProviders).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(first.container.querySelector('[data-slot="skeleton"]')).toBeNull())
+    first.unmount()
+
+    getEnvVars.mockReturnValueOnce(new Promise(() => {}))
+    listOAuthProviders.mockReturnValueOnce(new Promise(() => {}))
+    const second = render(
+      <MemoryRouter>
+        <QueryClientProvider client={client}>
+          <ProvidersSettings onClose={vi.fn()} onViewChange={vi.fn()} view="accounts" />
+        </QueryClientProvider>
+      </MemoryRouter>
+    )
+    expect(second.container.querySelector('[data-slot="skeleton"]')).toBeNull()
+    await waitFor(() => expect(getEnvVars).toHaveBeenCalledTimes(2))
+    await waitFor(() => expect(listOAuthProviders).toHaveBeenCalledTimes(2))
+    client.clear()
+  })
 })

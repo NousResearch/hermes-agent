@@ -9,7 +9,7 @@ import { $resumeExhaustedSessionId, setGatewayState } from '@/store/session'
 
 import { useChatConnectionStatus } from '../connection-status'
 
-import { ComposerConnectionNotice } from './connection-notice'
+import { ComposerConnectionNotice, ComposerStartingNotice } from './connection-notice'
 import { useComposerConnection } from './hooks/use-composer-connection'
 import { refusesExternalSubmit } from './hooks/use-composer-submit'
 
@@ -186,5 +186,58 @@ describe('refusesExternalSubmit', () => {
 
   it('still lets a planned restart queue the external submit', () => {
     expect(refusesExternalSubmit(true, false, 'restarting')).toBe(false)
+  })
+})
+
+describe('ComposerStartingNotice', () => {
+  it('stays hidden until slow start and then shows immediately when a draft hides the placeholder', async () => {
+    vi.useFakeTimers()
+    $desktopBoot.set({ ...$desktopBoot.get(), error: null, running: true })
+
+    const view = render(
+      <I18nProvider configClient={null} initialLocale="en">
+        <ComposerStartingNotice visible={false} />
+      </I18nProvider>
+    )
+
+    expect(screen.queryByRole('status')).toBeNull()
+    await act(() => vi.advanceTimersByTimeAsync(1_000))
+    // No draft yet: placeholder owns the starting copy.
+    expect(screen.queryByRole('status')).toBeNull()
+
+    // User starts typing once slow-start has already elapsed: notice appears without restarting the delay.
+    view.rerender(
+      <I18nProvider configClient={null} initialLocale="en">
+        <ComposerStartingNotice visible={true} />
+      </I18nProvider>
+    )
+    const status = screen.getByRole('status')
+    expect(status.textContent).toContain('Starting Hermes...')
+    expect(status.getAttribute('data-state')).toBe('reconnecting')
+    expect(screen.queryByRole('button')).toBeNull()
+
+    // Clears once boot finishes.
+    act(() => completeDesktopBoot())
+    expect(screen.queryByRole('status')).toBeNull()
+  })
+
+  it('stays hidden during a fast start and clears on boot error', async () => {
+    vi.useFakeTimers()
+    $desktopBoot.set({ ...$desktopBoot.get(), error: null, running: true })
+
+    render(
+      <I18nProvider configClient={null} initialLocale="en">
+        <ComposerStartingNotice visible={true} />
+      </I18nProvider>
+    )
+
+    await act(() => vi.advanceTimersByTimeAsync(500))
+    expect(screen.queryByRole('status')).toBeNull()
+
+    await act(() => vi.advanceTimersByTimeAsync(500))
+    expect(screen.getByRole('status').textContent).toContain('Starting Hermes...')
+
+    act(() => $desktopBoot.set({ ...$desktopBoot.get(), error: 'failed', running: false }))
+    expect(screen.queryByRole('status')).toBeNull()
   })
 })

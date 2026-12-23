@@ -68,7 +68,7 @@ import {
   type QueueEditState,
   slashArgStage
 } from './composer-utils'
-import { ComposerConnectionNotice } from './connection-notice'
+import { ComposerConnectionNotice, ComposerStartingNotice } from './connection-notice'
 import { ContextMenu } from './context-menu'
 import { COMPOSER_AREAS } from './contrib'
 import { ComposerControls } from './controls'
@@ -249,6 +249,7 @@ function ComposerAboveStrip({
           reconnecting={connection.reconnecting}
         />
       )}
+      <ComposerStartingNotice visible={!connection?.banner && hasComposerPayload && disabled} />
       <SendTargetHint />
       <ActionBadges sessionId={statusSessionId} />
       <PreparedImageRecovery

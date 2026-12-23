@@ -818,7 +818,11 @@ class PluginLoaderMixin:
             # Reuse a deferred platform's already-imported package so its body doesn't run twice.
             # See #78050.
             module = self._predeclared_modules.pop(plugin_key, None)
-            if module is None and manifest.source in {"user", "project", "bundled"}:
+            # "external" is a directory source like user/project/bundled: it names a plugin
+            # directory under a ``plugins.extra_paths`` root, so it must be imported from that
+            # directory. Falling through to the entry-point path would look for a pip-installed
+            # distribution and fail with "Entry point 'x' not found".
+            if module is None and manifest.source in {"user", "project", "bundled", "external"}:
                 if self._is_manifest_only_language_pack(manifest):
                     return True  # pure pack: locales/ is the whole plugin, no register() to run
                 module = self._load_directory_module(manifest, module_name=module_name)

@@ -80,6 +80,12 @@ plugins:
   # unattended through the same scan and consent checks as `hermes plugins update`; updates that
   # need your consent are skipped and reported. To turn this off (`hermes plugins auto-update off`):
   # auto_apply: false
+  # Extra plugin roots outside this profile's Hermes home, so several profiles can share one
+  # plugin checkout. Each entry is a collection dir (`<name>/plugin.yaml`) or a single checkout
+  # whose root carries plugin.yaml/plugin.yml/plugin.json. Discovery only: code still runs for
+  # keys listed in `enabled`. `remove` / `update` do not manage plugins reached this way.
+  # extra_paths:
+  #   - ~/shared/hermes-plugins
 
 # =============================================================================
 # Model Configuration

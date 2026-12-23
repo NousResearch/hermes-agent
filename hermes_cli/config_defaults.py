@@ -1,3 +1,4 @@
+# health: allow FILE_LINES -- adds one config.yaml key (plugins.extra_paths); DEFAULT_CONFIG is the documented registry for config.yaml options (hermes_cli/AGENTS.md), so the key has to be registered here.
 """Default configuration data for Hermes Agent: DEFAULT_CONFIG and OPTIONAL_ENV_VARS.
 
 Pure-data leaf module — must not import from hermes_cli.config. Comments are the user-facing
@@ -1645,6 +1646,10 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "plugins": {
         # Deadline (seconds) for one plugin Git clone, fetch or checkout (capped at 1h).
         "clone_timeout_seconds": 300,
+        # Extra plugin roots outside this profile's Hermes home, so several profiles can share one
+        # plugin checkout. Each entry is a collection dir or a single checkout with a root manifest.
+        # Discovery only: code still runs solely for keys listed in `enabled`.
+        "extra_paths": [],
         # Wall-clock cap (seconds) for one in-process Python plugin hook callback; shell hooks keep
         # their own per-entry `timeout`. 0 = no cap (sync call on agent thread). Max 600.
         "hook_callback_timeout": 30,

@@ -12,6 +12,7 @@ import os
 import posixpath
 import re
 import socket
+import threading
 from contextlib import suppress
 from functools import lru_cache
 from pathlib import Path
@@ -598,6 +599,12 @@ def is_project_env_basename(name: str) -> bool:
     return name.casefold() in _BLOCKED_PROJECT_ENV_BASENAMES
 
 
+# Concurrent realpath walks on Linux can spend more time handing off the
+# GIL between metadata calls than resolving paths. Coordinate validation
+# only, not file I/O. Bound the wait in case a filesystem stalls.
+_read_validation_lock = threading.RLock()
+
+
 def get_read_block_error(path: str) -> Optional[str]:
     """Return an error message when a read targets a denied Hermes path.
 
@@ -611,6 +618,16 @@ def get_read_block_error(path: str) -> Optional[str]:
     ``TERMINAL_CWD``) MUST pass an absolute path: ``resolve()`` here anchors at
     the process cwd, so a relative ``"auth.json"`` would miss the denylist.
     """
+    if os_family() != "linux" or not _read_validation_lock.acquire(timeout=0.12):
+        return _validate_read_path(path)
+    try:
+        return _validate_read_path(path)
+    finally:
+        _read_validation_lock.release()
+
+
+def _validate_read_path(path: str) -> Optional[str]:
+    """Run the full policy for every call, including after a lock timeout."""
     # NT/device-namespace check runs on the RAW string, before resolve():
     # on Windows, resolving \??\UNC\host\share (or \\?\UNC\, GLOBALROOT)
     # already triggers outbound SMB auth — the NTLM leak happens before any

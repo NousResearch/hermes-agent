@@ -94,6 +94,39 @@ describe('transcript tail cache', () => {
     expect(loadTranscriptTail('sess-54')).not.toBeNull()
   })
 
+  it('skips rewriting unchanged tails and unchanged index entries while preserving LRU bumps', () => {
+    const setSpy = vi.spyOn(window.localStorage, 'setItem')
+    const tail = [msg('m1', 100), msg('m2', 100)]
+
+    saveTranscriptTail('sess-a', tail)
+    expect(setSpy).toHaveBeenCalledTimes(2) // entry + index
+    setSpy.mockClear()
+
+    // Immediate duplicate save (e.g. cold resume settle right after REST prefetch):
+    // neither the entry nor the index is rewritten.
+    saveTranscriptTail('sess-a', [msg('m1', 100), msg('m2', 100)])
+    expect(setSpy).not.toHaveBeenCalled()
+
+    // Saving a different session pushes sess-a back in LRU order.
+    saveTranscriptTail('sess-b', [msg('b1')])
+    setSpy.mockClear()
+
+    // Saving sess-a again with identical messages (e.g. 304 warm reopen) skips
+    // rewriting the payload key while bumping sess-a to the end of the index.
+    saveTranscriptTail('sess-a', tail)
+    expect(setSpy).toHaveBeenCalledTimes(1)
+    expect(setSpy.mock.calls[0]?.[0]).toBe('hermes.transcript-tail.v2-index')
+    expect(JSON.parse(setSpy.mock.calls[0]?.[1] ?? '[]')).toEqual(['sess-b', 'sess-a'])
+    setSpy.mockClear()
+
+    // Changing message content rewrites the entry.
+    saveTranscriptTail('sess-a', [msg('m1', 100), msg('m2', 100), msg('m3', 50)])
+    expect(setSpy.mock.calls.some(([key]) => key === 'hermes.transcript-tail.v2:sess-a')).toBe(true)
+    expect(loadTranscriptTail('sess-a')?.map(m => m.id)).toEqual(['m1', 'm2', 'm3'])
+
+    setSpy.mockRestore()
+  })
+
   it('repairs a poisoned persisted tail carrying a duplicate toolCallId (#87857)', () => {
     // A tail written by an older build can hold one message with two tool-call
     // parts sharing an id. This path paints DIRECTLY into the view and the same

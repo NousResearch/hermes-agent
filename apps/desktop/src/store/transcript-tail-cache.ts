@@ -149,7 +149,13 @@ function writeIndex(store: Storage, ids: string[]): void {
 }
 
 function touchIndex(store: Storage, suffix: string): void {
-  const ids = readIndex(store).filter(id => id !== suffix)
+  const existing = readIndex(store)
+
+  if (existing.length <= MAX_ENTRIES && existing[existing.length - 1] === suffix) {
+    return
+  }
+
+  const ids = existing.filter(id => id !== suffix)
   ids.push(suffix)
 
   while (ids.length > MAX_ENTRIES) {
@@ -167,15 +173,22 @@ function touchIndex(store: Storage, suffix: string): void {
   writeIndex(store, ids)
 }
 
+const MESSAGES_PREFIX = '{"messages":'
+const SAVED_AT_MARKER = ',"savedAt":'
+// Overhead of `{"messages":` + `,"savedAt":<ms>}` (up to 16 digits for timestamp).
+const ENVELOPE_OVERHEAD = MESSAGES_PREFIX.length + SAVED_AT_MARKER.length + 17
+
 /** Keep fitting tails on the single-serialization path; search only oversized
- *  tails so retaining more history doesn't multiply normal save work. */
-function serializeLargestTail(messages: ChatMessage[], savedAt: number): string | null {
+ *  tails so retaining more history doesn't multiply normal save work. Returns
+ *  the serialized `messages` array so unchanged saves skip `setItem`. */
+function serializeLargestTailMessages(messages: ChatMessage[]): string | null {
   const bounded = messages.slice(-TAIL_MESSAGES)
+  const budget = MAX_ENTRY_LENGTH - ENVELOPE_OVERHEAD
 
   try {
-    const full = JSON.stringify({ messages: bounded, savedAt } satisfies CacheEntry)
+    const full = JSON.stringify(bounded)
 
-    if (full.length <= MAX_ENTRY_LENGTH) {
+    if (full.length <= budget) {
       return full
     }
 
@@ -185,9 +198,9 @@ function serializeLargestTail(messages: ChatMessage[], savedAt: number): string 
 
     while (low <= high) {
       const count = Math.floor((low + high) / 2)
-      const serialized = JSON.stringify({ messages: bounded.slice(-count), savedAt } satisfies CacheEntry)
+      const serialized = JSON.stringify(bounded.slice(-count))
 
-      if (serialized.length <= MAX_ENTRY_LENGTH) {
+      if (serialized.length <= budget) {
         best = serialized
         low = count + 1
       } else {
@@ -198,6 +211,25 @@ function serializeLargestTail(messages: ChatMessage[], savedAt: number): string 
     return best
   } catch {
     return null // Non-serializable live parts must not break session resume.
+  }
+}
+
+const SAVED_AT_TAIL_RE = /^\d+\}$/
+
+function sameStoredMessages(store: Storage, key: string, messagesJson: string): boolean {
+  try {
+    const existing = store.getItem(key)
+    const markerOffset = MESSAGES_PREFIX.length + messagesJson.length
+
+    return (
+      existing !== null &&
+      existing.startsWith(MESSAGES_PREFIX) &&
+      existing.startsWith(messagesJson, MESSAGES_PREFIX.length) &&
+      existing.startsWith(SAVED_AT_MARKER, markerOffset) &&
+      SAVED_AT_TAIL_RE.test(existing.slice(markerOffset + SAVED_AT_MARKER.length))
+    )
+  } catch {
+    return false
   }
 }
 
@@ -216,22 +248,33 @@ export function saveTranscriptTail(
     return
   }
 
-  const serialized = serializeLargestTail(messages, Date.now())
+  const messagesJson = serializeLargestTailMessages(messages)
 
-  if (!serialized) {
+  if (!messagesJson) {
     return
   }
 
   const suffix = entrySuffix(id, scope)
+  const key = PREFIX + suffix
+
+  // Skip rewriting an identical tail (e.g. duplicate save on cold resume or a
+  // 304 warm reopen); still bump LRU recency when it is no longer newest.
+  if (sameStoredMessages(store, key, messagesJson)) {
+    touchIndex(store, suffix)
+
+    return
+  }
+
+  const serialized = `${MESSAGES_PREFIX}${messagesJson}${SAVED_AT_MARKER}${Date.now()}}`
 
   try {
-    store.setItem(PREFIX + suffix, serialized)
+    store.setItem(key, serialized)
     touchIndex(store, suffix)
   } catch {
     // Quota exceeded — evict everything and retry once (small cache >> stale cache).
     try {
       clearTranscriptTails()
-      store.setItem(PREFIX + suffix, serialized)
+      store.setItem(key, serialized)
       touchIndex(store, suffix)
     } catch {
       // Storage genuinely unavailable; instant paint just won't happen.

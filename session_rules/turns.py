@@ -16,7 +16,9 @@ from typing import Any, Optional
 from uuid import uuid4
 
 from persistence.conversation.messages import CONTENT_JSON_PREFIX, CONTENT_REFUSED_DISPLAY_KIND
-from session_rules.display_kinds import MACHINERY_DISPLAY_KINDS
+from session_rules.display_kinds import (
+    MACHINERY_DISPLAY_KINDS, NOTICE_PRESENTATION, PRESENTATION_KEY, USER_PRESENTATION,
+)
 from session_rules.recovery import (
     PROVISIONAL_FINISH_REASONS, is_projected_orphan, project_partial_batches, project_store_read_batches,
 )
@@ -27,6 +29,7 @@ from session_rules.timestamps import strip_leading_timestamp_prefixes
 from session_rules.tool_result_order import (
     drop_stray_tool_results, order_tool_results_by_call, prune_unanswered_tool_calls,
 )
+from session_rules.user_provenance import EXTRA_RUNTIME_USER_PREFIXES, project_human_user_text
 
 logger = logging.getLogger(__name__)
 
@@ -577,9 +580,6 @@ def _has_compressed_summary_metadata(message: Any) -> bool:
     return isinstance(message, dict) and bool(message.get(COMPRESSED_SUMMARY_METADATA_KEY))
 
 
-_SYNTHETIC_USER_DISPLAY_KINDS = MACHINERY_DISPLAY_KINDS | {"hidden"}
-
-
 def is_runtime_user_text(content: Any) -> bool:
     """Return True if *content* (optionally prefixed with gateway timestamps) is runtime scaffolding text."""
     text = strip_leading_timestamp_prefixes(_content_text_for_contains(content).lstrip()).strip()
@@ -593,17 +593,28 @@ def is_runtime_user_text(content: Any) -> bool:
         _LENGTH_CONTINUATION_OUTPUT_LIMIT,
     } or text.startswith((
         _BACKGROUND_PROCESS_NOTIFICATION_PREFIX, HOOK_WAKE_PREFIX, TODO_INJECTION_HEADER + "\n",
-        _LENGTH_CONTINUATION_DROPPED_TOOLS_PREFIX,
+        _LENGTH_CONTINUATION_DROPPED_TOOLS_PREFIX, *EXTRA_RUNTIME_USER_PREFIXES,
     ))
 
 
+def extract_human_user_text(message: Mapping[str, Any]) -> str:
+    """Read-only projection of genuine human text from a user row, dropping merged runtime notices."""
+    return project_human_user_text(message, content_to_text=_content_text_for_contains, is_runtime_text=is_runtime_user_text)
+
+
 def _is_synthetic_compression_user_turn(message: Any) -> bool:
-    """Recognize internal user-role rows by display_kind or content marker (the store drops metadata)."""
+    """Recognize internal user-role rows by producer provenance or runtime content marker."""
     if not isinstance(message, dict) or message.get("role") != "user":
         return False
-    if _is_context_summary_message(message) or message.get("display_kind") in _SYNTHETIC_USER_DISPLAY_KINDS:
+    if _is_context_summary_message(message):
         return True
-    return is_runtime_user_text(message.get("content"))
+    meta = message.get("display_metadata")
+    presentation = meta.get(PRESENTATION_KEY) if isinstance(meta, dict) else None
+    if presentation == NOTICE_PRESENTATION:
+        return True
+    if message.get("display_kind") in MACHINERY_DISPLAY_KINDS and presentation != USER_PRESENTATION:
+        return True
+    return bool(_content_text_for_contains(message.get("content")).strip()) and not extract_human_user_text(message).strip()
 
 
 def _is_context_summary_message(message: Any) -> bool:
@@ -673,6 +684,8 @@ def _strip_context_summary_handoff_message(message: dict[str, Any]) -> Optional[
     def _unwrapped(new_content: Any) -> dict[str, Any]:
         unwrapped = {**message, "content": new_content}
         unwrapped.pop(COMPRESSED_SUMMARY_METADATA_KEY, None)
+        if unwrapped.get("display_kind") == "hidden":
+            unwrapped.pop("display_kind", None)
         return unwrapped
 
     if isinstance(content, str):

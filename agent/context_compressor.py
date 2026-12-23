@@ -821,15 +821,18 @@ def _build_verbatim_user_section(turns: list[dict[str, Any]]) -> str:
     """Compacted region's REAL user messages verbatim, newest-first under a char budget (straddler truncated); "" if none."""
     collected, quoted, used = [], set(), 0
     for msg in reversed(turns):
-        if msg.get("role") != "user" or _turns._is_synthetic_compression_user_turn(msg):
+        if msg.get("role") != "user":
             continue
-        content = _typed_user_text(_content_text_for_contains(msg.get("content")))
+        row = _turns._strip_context_summary_handoff_message(msg) if _turns._is_context_summary_message(msg) else msg
+        if row is None or _turns._is_synthetic_compression_user_turn(row):
+            continue
+        content = _typed_user_text(_turns.extract_human_user_text(row))
         if _synthetic_user_row(content):
             continue
         remaining = _LEAN_USER_MESSAGES_BUDGET_CHARS - used
         if remaining <= 0:
             break
-        text = _voice_transcripts.user_row_content(msg, content, quoted_lines=quoted, budget=min(_LEAN_USER_MESSAGE_MAX_CHARS, remaining)).strip()
+        text = _voice_transcripts.user_row_content(row, content, quoted_lines=quoted, budget=min(_LEAN_USER_MESSAGE_MAX_CHARS, remaining)).strip()
         if len(text) > remaining and remaining <= ELISION_MARKER_MAX_LEN:
             break  # no room for marker + content: a marker-only quote would overshoot the budget
         text = elide(text, min(_LEAN_USER_MESSAGE_MAX_CHARS, remaining))
@@ -3133,7 +3136,7 @@ class ContextCompressor(
                     _collect_paths_from_jsonish(parsed, relevant_files)
         for msg in turns_to_summarize:
             role = msg.get("role", "unknown")
-            content = msg.get("content")
+            content = _turns.extract_human_user_text(msg) if role == "user" else msg.get("content")
             text = _compact_fallback_turn(_voice_transcripts.user_row_content(msg, _typed_user_text(content)) if role == "user" and isinstance(content, str) else content)
             _collect_path_mentions(text, relevant_files)
             synthetic_user = role == "user" and self._is_synthetic_compression_user_turn(msg)
@@ -3805,7 +3808,7 @@ Write only the summary body. Do not include any preamble or prefix."""
             # display_kind notices are operational traffic, not user intent.
             if msg.get("role") != "user" or cls._is_synthetic_compression_user_turn(msg) or msg.get("display_kind"):
                 continue
-            text = _redact_compaction_text(_typed_user_text(_content_text_for_contains(msg.get("content"))).strip())
+            text = _redact_compaction_text(_typed_user_text(_turns.extract_human_user_text(msg)).strip())
             if not text:
                 continue
             text = " ".join(text.split())
@@ -3832,13 +3835,16 @@ Write only the summary body. Do not include any preamble or prefix."""
         for msg in reversed(messages):
             if msg.get("role") != "user" or not _is_real_user_message(msg):
                 continue
-            text = _redact_compaction_text(_typed_user_text(_content_text_for_contains(msg.get("content"))).strip())
+            human_text = _turns.extract_human_user_text(msg)
+            if _turns.strip_leading_timestamp_prefixes(human_text.lstrip()).lstrip().startswith("[ASYNC DELEGATION"):
+                continue
+            text = _redact_compaction_text(_typed_user_text(human_text).strip())
             if not text:
                 continue
             if len(text) > _ACTIVE_TASK_MAX_CHARS:
                 # Past the cap, drop a gateway reply quote first so elision cannot keep the quote
                 # and cut the request.
-                text = _redact_compaction_text(_authored_request_text(msg.get("content"))) or text
+                text = _redact_compaction_text(_authored_request_text(human_text)) or text
             text = re.sub(r"\s+", " ", text)
             # Elide AFTER repr: repr would escape the marker's "Hermes's" and hide a copy from the
             # guard. Authored text within the cap stays whole; a longer request split out of an

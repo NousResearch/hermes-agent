@@ -1119,7 +1119,9 @@ def _collect_pre_llm_call_context(
             from agent.hook_output_spill import (
                 get_spill_config as _spill_cfg, spill_if_oversized as _spill_if_oversized
             )
-            _spill_config_cached = _spill_cfg()
+            from tools.results import budget_for_context_window
+            _window = getattr(getattr(agent, "context_compressor", None), "context_length", None)
+            _spill_config_cached = _spill_cfg(budget_for_context_window(_window).default_result_size)
         except Exception:
             _spill_if_oversized = None  # type: ignore[assignment]
             _spill_config_cached = None
@@ -1139,7 +1141,7 @@ def _collect_pre_llm_call_context(
             if _spill_if_oversized is not None:
                 try:
                     _piece = _spill_if_oversized(
-                        _piece, session_id=agent.session_id, source="plugin hook",
+                        _piece, session_id=agent.session_id, source="plugin hook output",
                         config=_spill_config_cached,
                     )
                 except Exception as _spill_exc:

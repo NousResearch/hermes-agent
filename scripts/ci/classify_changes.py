@@ -193,6 +193,8 @@ _SDK_DOC_SOURCES = frozenset({
     "providers/base.py",
     "providers/model.py",
     "tools/computer_use/backend.py",
+    "tools/environments/base.py",
+    "tools/environments/path_utils.py",
 })
 # CI configuration outside .github/: workflows run their commands as just recipes
 # through this wrapper, so a change here can break any lane, as a workflow edit can.

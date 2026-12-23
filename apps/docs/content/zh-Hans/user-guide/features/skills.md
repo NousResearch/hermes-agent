@@ -379,7 +379,9 @@ agent 可以通过 `skill_manage` 工具创建、更新和删除自己的 skills
 
 ## Skills Hub
 
-从在线注册表、`skills.sh`、直接的知名 skill 端点以及官方可选 skills 中浏览、搜索、安装和管理 skills。
+从在线注册表、直接的知名 skill 端点以及官方可选 skills 中浏览、搜索、安装和管理 skills。
+
+Hermes 不会搜索或浏览 `skills.sh` 或 ClawHub，因为这两个注册表都不审核其收录的 skills。`--source skills-sh` 或 `--source clawhub` 只会显示一条提示，不返回结果。你仍可使用完整标识符（`skills-sh/<owner>/<repo>/<skill>` 或 `clawhub/<slug>`）安装其中的 skill，并照常进行安全扫描；已安装的 skills 仍可使用 `check`、`update` 和 `audit`。`hermes skills install my-skill` 这类短名称不会从这两个注册表安装 skill；如果索引中仍列有此类 skill，Hermes 会显示应使用的完整标识符。
 
 ### 常用命令
 
@@ -387,7 +389,7 @@ agent 可以通过 `skill_manage` 工具创建、更新和删除自己的 skills
 hermes skills browse                              # Browse all hub skills (official first)
 hermes skills browse --source official            # Browse only official optional skills
 hermes skills search kubernetes                   # Search all sources
-hermes skills search react --source skills-sh     # Search the skills.sh directory
+hermes skills search airbnb --source browse-sh    # Search one source
 hermes skills search https://mintlify.com/docs --source well-known
 hermes skills inspect openai/skills/k8s           # Preview before installing
 hermes skills install openai/skills/k8s           # Install with security scan
@@ -415,11 +417,12 @@ hermes skills tap add myorg/skills-repo           # Add a custom GitHub source
 | 来源 | 示例 | 说明 |
 |--------|---------|-------|
 | `official` | `official/security/1password` | Hermes 随附的可选 skills。 |
-| `skills-sh` | `skills-sh/vercel-labs/agent-skills/vercel-react-best-practices` | 可通过 `hermes skills search <query> --source skills-sh` 搜索。当 skills.sh slug 与仓库文件夹不同时，Hermes 会解析别名式 skills。 |
+| `skills-sh` | `skills-sh/vercel-labs/agent-skills/vercel-react-best-practices` | 不可搜索；请使用完整标识符安装。当 skills.sh slug 与仓库文件夹不同时，Hermes 会解析别名式 skills。 |
 | `well-known` | `well-known:https://mintlify.com/docs/.well-known/skills/mintlify` | 直接从网站的 `/.well-known/skills/index.json` 提供的 skills。使用站点或文档 URL 搜索。 |
 | `url` | `https://sharethis.chat/SKILL.md` | 指向 `SKILL.md` 及其明确引用的支持文件的直接 HTTP(S) URL。名称解析顺序：frontmatter → URL slug → 交互式提示 → `--name` 标志。 |
 | `github` | `openai/skills/k8s` | 直接从 GitHub 仓库/路径安装以及基于 GitHub 的自定义 tap。 |
-| `clawhub`、`lobehub`、`browse-sh` | 来源特定标识符 | 社区或市场集成。 |
+| `clawhub` | `clawhub/<slug>` | 不可搜索；请使用完整标识符安装。 |
+| `lobehub`、`browse-sh` | 来源特定标识符 | 社区或市场集成。 |
 
 ### 集成的 hub 和注册表
 
@@ -440,7 +443,7 @@ hermes skills install official/security/1password
 
 #### 2. skills.sh（`skills-sh`）
 
-这是 Vercel 的公共 skills 目录。Hermes 可以直接搜索它、查看 skill 详情页、解析别名式 slug，并从底层源仓库安装。
+这是 Vercel 的公共 skills 目录。Hermes 不搜索该目录。提供完整的 `skills-sh/...` 标识符时，Hermes 可以查看 skill 详情页、解析别名式 slug，并从底层源仓库安装。
 
 - 目录：[skills.sh](https://skills.sh/)
 - CLI/工具仓库：[vercel-labs/skills](https://github.com/vercel-labs/skills)
@@ -448,7 +451,6 @@ hermes skills install official/security/1password
 - 示例：
 
 ```bash
-hermes skills search react --source skills-sh
 hermes skills inspect skills-sh/vercel-labs/json-render/json-render-react
 hermes skills install skills-sh/vercel-labs/json-render/json-render-react --force
 ```
@@ -488,7 +490,7 @@ hermes skills tap add myorg/skills-repo
 
 #### 5. ClawHub（`clawhub`）
 
-作为社区来源集成的第三方 skills 市场。
+第三方 skills 市场。Hermes 不搜索该市场。请使用完整标识符 `clawhub/<slug>` 安装；如果多个发布者使用相同的 slug，请使用 `clawhub/@<owner>/<slug>`。
 
 - 站点：[clawhub.ai](https://clawhub.ai/)
 - Hermes 来源 id：`clawhub`
@@ -771,7 +773,7 @@ hermes skills repair-official 1password --restore
 
 ```text
 /skills browse
-/skills search react --source skills-sh
+/skills search airbnb --source browse-sh
 /skills search https://mintlify.com/docs --source well-known
 /skills inspect skills-sh/vercel-labs/json-render/json-render-react
 /skills install openai/skills/skill-creator --force

@@ -172,6 +172,47 @@ TerminalEnvironmentProvider.create_environment(*, cwd: str, timeout: int, task_i
 
 See [`TerminalEnvironment`](./terminal.md#terminal-environment).
 
+## DEFAULT_SANDBOX_IMAGE [#default-sandbox-image]
+
+The image container backends use unless the user pins one.
+
+`from hermes_sdk.terminal import DEFAULT_SANDBOX_IMAGE`
+
+```python
+DEFAULT_SANDBOX_IMAGE: str
+```
+
+## SCRATCH_DIR_MARKER_ENV [#scratch-dir-marker-env]
+
+The variable naming the scratch directory Hermes gives commands.
+
+`from hermes_sdk.terminal import SCRATCH_DIR_MARKER_ENV`
+
+```python
+SCRATCH_DIR_MARKER_ENV: str
+```
+
+## SCRATCH_TMP_ENV_VARS [#scratch-tmp-env-vars]
+
+The temporary-directory variables Hermes points at that scratch directory.
+
+`from hermes_sdk.terminal import SCRATCH_TMP_ENV_VARS`
+
+```python
+SCRATCH_TMP_ENV_VARS: tuple[str, ...]
+```
+
+## EnvironmentConnectionError [#environment-connection-error]
+
+The backend cannot be reached. Raised from `create_environment`, the agent gets `reason` and
+`retry_hint` as a degraded result and the next command creates the environment again.
+
+`from hermes_sdk.terminal import EnvironmentConnectionError`
+
+```python
+EnvironmentConnectionError(reason: str, *, retry_hint: str = '')
+```
+
 ## HostLaunch [#host-launch]
 
 Launch metadata only. A prefix must preserve inherited descriptors when handoff is active.
@@ -189,7 +230,9 @@ Wrap host processes without taking ownership of the shell or its secret channel.
 `from hermes_sdk.terminal import HostSandbox`
 
 ```python
-class HostSandbox(ShellPolicy, abc.ABC): ...
+class HostSandbox(ShellPolicy, abc.ABC):
+    supports_background: bool = True
+    background_refusal: str = 'This sandbox ends with each command, so it cannot run background processes.'
 ```
 
 See [`ShellPolicy`](./terminal.md#shell-policy).
@@ -348,6 +391,63 @@ ScriptBackend.open(*, cwd: str, timeout: int, scratch: str, persistent: bool = T
 
 See [`TerminalEnvironment`](./terminal.md#terminal-environment).
 
+## ShellBackend [#shell-backend]
+
+Run Bash in a sandbox reached through a local command, such as a container's `exec`.
+
+`from hermes_sdk.terminal import ShellBackend`
+
+```python
+class ShellBackend(ShellPolicy, abc.ABC):
+    passwordless_sudo_probe: bool = False
+```
+
+See [`ShellPolicy`](./terminal.md#shell-policy).
+
+### ShellBackend.prepare [#shell-backend-prepare]
+
+Transform the command body, which runs after restoring shell state.
+
+```python
+ShellBackend.prepare(command: str, cwd: str) -> str
+```
+
+### ShellBackend.accept_cwd [#shell-backend-accept-cwd]
+
+Whether an observed directory may become the next command's default.
+
+```python
+ShellBackend.accept_cwd(cwd: str) -> bool
+```
+
+### ShellBackend.close [#shell-backend-close]
+
+Release backend resources. Safe to repeat on finalization.
+
+```python
+ShellBackend.close() -> None
+```
+
+### ShellBackend.exec_prefix [#shell-backend-exec-prefix]
+
+Local argv that runs its remainder in the sandbox, or `None` while the sandbox is not running. `interactive` keeps stdin open. Ignore `user` if the backend cannot switch accounts.
+
+Required in subclasses.
+
+```python
+ShellBackend.exec_prefix(*, user: str | None = None, interactive: bool = True) -> tuple[str, ...] | None
+```
+
+### ShellBackend.open [#shell-backend-open]
+
+`scratch` is a writable directory inside the sandbox. Works in both plugin isolation modes: Hermes runs the shell and asks this backend for the argv.
+
+```python
+ShellBackend.open(*, cwd: str, timeout: int, scratch: str, persistent: bool = True) -> TerminalEnvironment
+```
+
+See [`TerminalEnvironment`](./terminal.md#terminal-environment).
+
 ## ShellPolicy [#shell-policy]
 
 Sandbox rules applied inside one environment, including the initial shell.
@@ -439,6 +539,16 @@ Release the environment's resources.
 
 ```python
 TerminalEnvironment.cleanup() -> None
+```
+
+## sanitize_task_id_for_path [#sanitize_task_id_for_path]
+
+The directory name core's backends use for a task's sandbox. A rewritten ID carries a digest to stay distinct.
+
+`from hermes_sdk.terminal import sanitize_task_id_for_path`
+
+```python
+sanitize_task_id_for_path(task_id: str) -> str
 ```
 
 ## transform_output [#transform_output]

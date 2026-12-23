@@ -1085,6 +1085,22 @@ class TestCellStdoutSpill(unittest.TestCase):
             self.assertEqual(_sanitize_cell_spill(kernel, str(big)), "")
             self.assertFalse(big.exists())
 
+    def test_subprocess_output_over_the_caps_is_announced_and_never_splits_a_secret(self):
+        """A subprocess writes to the raw fds, past the runner's own capture."""
+        def cell(stream, size):
+            return (f"import subprocess, sys; _ = subprocess.run([sys.executable, '-c', "
+                    f"\"import sys; sys.{stream}.write('START' + 'x' * {size} + 'END')\"])")
+        with _kernel_config():
+            err = _run(cell("stderr", 50_000))
+            out = _run(cell("stdout", 200_000))
+            self.assertIn("START", err["output"])
+            self.assertNotIn("END", err["output"])  # a kept tail could start inside a secret
+            self.assertIn("40,008 bytes omitted out of 50,008 total", err["output"])
+            self.assertTrue(out["output"].startswith("START") and out["output"].endswith("END"))
+            self.assertEqual(out["stdout_bytes_total"], 200_008)
+            self.assertEqual(Path(out["stdout_spill_path"]).read_text(encoding="utf-8"),
+                             "START" + "x" * 200_000 + "END")
+
     def test_cell_result_failclosed_keeps_partial_host_spill(self):
         """When the cell spill cannot be republished, the result must not leave a
         spill path the warning disclaims: the host spill of the clipped head is

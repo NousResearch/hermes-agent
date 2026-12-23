@@ -1,6 +1,6 @@
 name: inventory-reminder
 repo: https://github.com/ether-btc/inventory-reminder
-sha: 5ec38797d3d0641d34853c3d971cbee9dc8a7311
+sha: 787c7ac8d346863d85c19cc32c0e028b9e29d32b
 subdir: ""
 description: >-
   Live, evidence-backed inventory of the host an agent is running on: repos (cloned vs

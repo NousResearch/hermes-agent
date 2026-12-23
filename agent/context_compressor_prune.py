@@ -120,11 +120,18 @@ def excerpt_running_turn(rows: list[dict[str, Any]], engine: Any) -> None:
 
 
 # Opens each text the agent loop itself appends after a finished tool result (AGENTS.md hints from
-# ``subdirectory_hints``, loop warnings and repeat notices from ``tool_guardrails``).
+# ``subdirectory_hints``, loop warnings and repeat notices from ``tool_guardrails``, and the notices
+# ``plugin_live_notes`` puts on the next result: late LSP verdicts, plugin go-live, MCP reconcile).
 _LOOP_APPENDED_OPENERS = tuple(
     f"\n\n[{label}: " for label in (
         "Subdirectory context discovered", "Tool loop warning", "Tool loop hard stop", "Tool loop steer", "hermes note",
     )
+) + (
+    "\n\n[SYSTEM NOTICE — iteration budget checkpoint] ",
+    "\n\n[SYSTEM NOTICE — run time budget nearly exhausted] ",
+    "\n\nLSP diagnostics introduced by your earlier edit of ",
+    "\n\n[System note: plugin ",
+    "\n\n<system-reminder>\nMCP servers reconciled",
 )
 
 
@@ -133,19 +140,24 @@ def _is_native_refusal(tool_name: str, body: Any) -> bool:
     text cannot take it: terminal's guards leave ``output`` empty, the write guards return only ``error``."""
     if not isinstance(body, dict) or not isinstance(error := body.get("error"), str):
         return False
+    if error.startswith("BLOCKED"):
+        if set(body) == {"error"}:  # policy, plugin, or write guard
+            return True
+        if set(body) == {"status", "operation", "tool", "readback", "error"}:
+            return body["status"] == "blocked" and body["tool"] == tool_name
     if tool_name == "terminal":
         return body.get("output") == "" and (
             body.get("executed") is False
             or (body.get("exit_code") in (-1, 1) and body.get("status") in ("blocked", "pending_approval"))
         )
-    return tool_name in ("write_file", "patch") and set(body) == {"error"} and error.startswith("BLOCKED")
+    return False
 
 
 def without_loop_text(tool_name: str, content: str) -> str:
-    """A built-in tool's refusal without the hint or warning the agent loop appended after its JSON; any
+    """A built-in tool's refusal without the hint, warning or notice the agent loop appended after its JSON; any
     other content unchanged. With that text the refusal no longer parses, so the stub said "ran" or
     "wrote to" for a call the user denied."""
-    if tool_name not in ("terminal", "write_file", "patch") or not content.startswith("{") or "\n\n[" not in content:
+    if tool_name not in ("terminal", "write_file", "patch") or not content.startswith("{") or "\n\n" not in content:
         return content
     try:
         body, end = json.JSONDecoder().raw_decode(content)

@@ -1,14 +1,23 @@
 """A refused call keeps its "not run" line when the agent loop appended a hint or warning after its JSON."""
 
 import json
+from concurrent.futures import Future
 
 import pytest
 
 from agent.context_compressor import ContextCompressor, _summarize_tool_result
+from agent.conversation_loop import RUN_BUDGET_WRAPUP_NOTICE
+from agent.turn_iteration_prep import ITERATION_BUDGET_WARNING_TEMPLATE
+from agent.lsp import deferred
+from agent.lsp.check import _queue_late_verdict
+from agent.lsp.edit_check import CheckResult
+from agent.plugin_live_notes import append_notices
 from agent.subdirectory_hints import SubdirectoryHintTracker
 from agent.tool_guardrails import (
     _IDENTICAL_CALL_NOTICE, ToolGuardrailDecision, append_tool_result_note, append_toolguard_guidance,
 )
+from hermes_cli.plugins_activation_live import live_notice
+from tools.mcp.schema import format_mcp_reconcile_notice
 from tools.registry import tool_error
 from tools.terminal_tool import _error_json
 
@@ -16,6 +25,9 @@ DENIED = "BLOCKED: The user has NOT consented to this action. Do NOT retry."
 CMD, FILE = {"command": "synthetic-op sub/a"}, {"path": "sub/a.txt", "content": "x\ny"}
 REFUSALS = {
     "terminal-denied": ("terminal", CMD, _error_json(DENIED, status="blocked")),
+    "policy-denied": ("terminal", CMD, tool_error("BLOCKED: tool policy")),
+    "restart": ("patch", FILE, json.dumps({"status": "blocked", "operation": "example", "tool": "patch",
+                                         "readback": "unknown", "error": "BLOCKED: not submitted again"})),
     "terminal-pending": ("terminal", CMD, _error_json("", status="pending_approval", command="synthetic-op sub/a")),
     "terminal-not-executed": ("terminal", CMD, _error_json("no such workdir", exit_code=126, status="error", executed=False)),
     "write-denied": ("write_file", FILE, tool_error(DENIED)),
@@ -41,8 +53,29 @@ def _repeat(body, tmp_path):
     return append_tool_result_note(body, _IDENTICAL_CALL_NOTICE.format(ordinal="3rd", tool_name="terminal"))
 
 
+def _notice(text):
+    def append(body, tmp_path):
+        append_notices(row := {"content": body}, text(tmp_path) if callable(text) else text)
+        return row["content"]
+    return append
+
+
+def _late_lsp(tmp_path):
+    error = {"range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 1}},
+             "severity": 1, "message": "synthetic"}
+    (future := Future()).set_result(CheckResult([error], None))
+    _queue_late_verdict("refusal-owner", str(tmp_path / "a.py"), future, ())
+    (_path, text), = deferred.pop_notes("refusal-owner")
+    return text
+
+
 # The product's own producers, so a reworded marker fails here instead of silently bringing the false line back.
 APPENDERS = {"hint": _hint, "warning": _guard("warn"), "hard-stop": _guard("halt"), "repeat": _repeat,
+             "iteration": _notice(ITERATION_BUDGET_WARNING_TEMPLATE.format(used=3, maximum=4)),
+             "wall": _notice(RUN_BUDGET_WRAPUP_NOTICE),
+             "late-lsp": _notice(_late_lsp),
+             "plugin-live": _notice(live_notice({"name": "demo", "live_now": {"skills": [{"name": "demo:demo"}]}})),
+             "mcp-reconcile": _notice(format_mcp_reconcile_notice(added=["demo"], tool_count=2)),
              "warning-then-hint": lambda body, tmp_path: _hint(_guard("warn")(body, tmp_path), tmp_path)}
 
 
@@ -80,6 +113,8 @@ UNTRUSTED = {
     "unknown-trailer": ("terminal", CMD, REFUSED + "\n\nSee [Tool loop warning: x]", "ran `"),
     "prose-before-json": ("terminal", CMD, "log: " + REFUSED + HINT, "ran `"),
     "json-not-first-object": ("terminal", CMD, "[" + REFUSED + "]" + HINT, "ran `"),
+    "lsp-after-success": ("terminal", CMD, json.dumps({"output": REFUSED, "exit_code": 0, "error": None})
+                          + "\n\nLSP diagnostics introduced by your earlier edit of a.py", "ran `"),
     "write-succeeded": ("write_file", FILE, json.dumps({"bytes_written": 3}) + HINT, "wrote to"),
     "write-warned": ("write_file", FILE, json.dumps({"bytes_written": 3, "error": DENIED}) + HINT, "wrote to"),
 }

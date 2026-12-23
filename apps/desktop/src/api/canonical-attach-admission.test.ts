@@ -145,8 +145,8 @@ test('a segment id is sent as the owner id its resume returned, once per socket'
   }
 })
 
-// Archiving releases every subscription the chat had (gateway/session_viewer_close.py release_viewers).
-// Its id is no longer attached here, so using the reopened chat resumes it on this socket first.
+// The gateway parks every subscription an archived chat had (gateway/session_viewer_close.py park_viewers)
+// until it is resumed. Its id is no longer attached here, so using the reopened chat resumes it on this socket first.
 test('an archived chat is resumed again before its next request', async () => {
   const image = { content_base64: 'aGk=', filename: 'shot.png' }
   const { server, frames, sent, state } = await fakeOwner('image.attach_bytes', staged, 'local-owner')

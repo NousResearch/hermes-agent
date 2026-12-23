@@ -251,7 +251,7 @@ async def test_close_pending_across_a_restart_still_decides(tmp_path, monkeypatc
 @pytest.mark.parametrize('kind', ['process', 'failed_delegation', 'kanban'])
 @pytest.mark.parametrize('path', ['patch', 'archive', 'sidebar'])
 @pytest.mark.usefixtures('authority_cwd_in_tmp')
-async def test_archiving_a_chat_releases_its_attached_viewer(tmp_path, monkeypatch, kind, path):
+async def test_archived_chat_is_not_watched_by_the_window_left_on_it(tmp_path, monkeypatch, kind, path):
     """Archiving in Desktop sends no detach, so the window's subscriber outlived the archive and every
     background result still ran a billed turn. Whichever way the archive commits, a result that finishes
     after it, or was queued before it with a prompt behind it, is a note. Resuming the chat
@@ -259,6 +259,7 @@ async def test_archiving_a_chat_releases_its_attached_viewer(tmp_path, monkeypat
     from dataclasses import replace
     from types import SimpleNamespace
     from gateway.session_controls import AuthorityConnection
+    from gateway.session_viewer_close import watched
     from tests.gateway.test_unviewed_completion_notes import _human
     runner, authority, ref, _actor = await _local(tmp_path, monkeypatch)
     window = AuthorityConnection(authority, SimpleNamespace(write=lambda frame: True), {
@@ -296,14 +297,19 @@ async def test_archiving_a_chat_releases_its_attached_viewer(tmp_path, monkeypat
         await _wake(runner, ref, live, target, kind, 'r_reopened')
         await authority._drain(ref)
         assert len(seen) == 2 and 'r_reopened' in seen[1][0]
-        viewing = dict(live.subscribers)
         await archive()
-        assert viewing and not live.subscribers
+        assert live.subscribers and not watched(live), 'the window keeps its events'
         await archive(False)
-        assert live.subscribers == viewing, 'unarchived: the window still attached views it again'
+        assert watched(live), 'unarchived: the window still attached is watching again'
         await archive()
+
+        async def result_lands_while_closing(*_args):
+            await _wake(runner, ref, live, target, kind, 'r_closing')
+            await authority._drain(ref)
+        monkeypatch.setattr(window, '_stop_orphaned_oneshot', result_lands_while_closing)
         await window.close()
-        assert not live.subscribers and not live.released, 'a closed window pins nothing'
+        assert len(seen) == 2 and len(_notes(authority, target, 'r_closing')) == 1
+        assert not live.subscribers
     finally:
         await window.close()
         close_stores_under(authority.persistence.scope.profile_dir)

@@ -149,7 +149,7 @@ class LiveSession:
     retire_timer: object = None
     # Last-viewer detaches between losing their subscriber and recording the close (``detach``).
     detaching: int = 0
-    released: dict = field(default_factory=dict)  # viewers an archive let go (session_viewer_close.release_viewers)
+    parked: set = field(default_factory=set)  # subscriptions an archive parked (session_viewer_close.park_viewers)
     viewer_revision: int = 0  # an attach invalidates startup's prepared close, even after a live handoff
     # Set while a plugin's turn waits for the session's background work (run_plugin_injection
     # ``admission_turn_scope``): a person's input queued behind it sets it and ends that wait.
@@ -507,8 +507,8 @@ class SessionAuthority:
 
     def _join_viewer(self, actor, ref, live, replay_from, handle, pending, history, target, restored=()):
         """``attach``'s join, on the loop under the stream lock: in-memory state only."""
-        from gateway.session_viewer_close import cancel_orphan_close, readmit_viewer
-        readmit_viewer(self, ref.session_id, actor)
+        from gateway.session_viewer_close import cancel_orphan_close, unpark_viewers
+        unpark_viewers(self, ref.session_id, actor)
         subscription = next((key for key, member in live.subscribers.items()
                              if member == actor), None) or uuid.uuid4().hex
         live.subscribers[subscription] = actor
@@ -535,9 +535,9 @@ class SessionAuthority:
         """The fanout dropped this peer's backlog: its subscription is over even though the
         socket still answers RPCs. A later resume re-attaches it with a fresh snapshot."""
         live = self.sessions[session_id]
-        for viewers in (live.subscribers, live.released):
-            for subscription in [k for k, m in viewers.items() if self.events.get(m.transport_id) is transport]:
-                del viewers[subscription]
+        for subscription, member in list(live.subscribers.items()):
+            if self.events.get(member.transport_id) is transport:
+                del live.subscribers[subscription]
         from gateway.session_presence import detached
         detached(self, transport, session_id)
 

@@ -85,7 +85,7 @@ def may_settle(authority, actor, session_id, events) -> bool:
     except AuthorityRefusal:
         return False
     live = authority.sessions.get(session_id)
-    return live is not None and actor in (*live.subscribers.values(), *live.released.values())
+    return live is not None and actor in live.subscribers.values()
 
 
 def _is_decline(frame) -> bool:

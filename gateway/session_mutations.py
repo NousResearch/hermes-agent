@@ -316,7 +316,7 @@ async def write_mutation(authority, ref, params, editor_servers, *, principal_id
     (``refreeze_editor_mcp``): fenced prepare, the receipt commit, then its runtime projections.
     The caller authorized the change and holds the session's locks; this takes neither. *history* is the
     history-control write the receipt transaction runs (a cold-history claim or an import's binding).
-    *owner*: ``_owner_ref``'s answer, the live session whose viewers an archive releases."""
+    *owner*: ``_owner_ref``'s answer, the live session whose viewers an archive parks."""
     from persistence.authority.admissions import GateRefusal
     from persistence.authority.runtime import LocalSnapshot, MutationOutcome, PreparedMutation, parse_mutation
     operation = params['operation']
@@ -415,12 +415,12 @@ async def write_mutation(authority, ref, params, editor_servers, *, principal_id
                     await finish_compress_engine(authority, prepared, result if applied else None)
         if applied and operation in {'archive', 'sidebar'} and 'archived' in params['payload']:
             # First, with no await since the commit: no result may find the archived chat still viewed. An
-            # exact retry releases nobody, since the user may have reopened the chat meanwhile.
-            from gateway.session_viewer_close import readmit_viewer, release_viewers
+            # exact retry parks nobody, since the user may have reopened the chat meanwhile.
+            from gateway.session_viewer_close import park_viewers, unpark_viewers
             if params['payload']['archived']:
-                release_viewers(authority, (owner or ref).session_id, announce=owner not in (None, ref))
+                park_viewers(authority, (owner or ref).session_id, announce=owner not in (None, ref))
             else:
-                readmit_viewer(authority, (owner or ref).session_id)
+                unpark_viewers(authority, (owner or ref).session_id)
         try:
             await _project_result(authority, ref, live, params, result, editor_servers, applied=applied)
         finally:

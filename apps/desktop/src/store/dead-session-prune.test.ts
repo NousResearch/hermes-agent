@@ -117,6 +117,27 @@ describe('__runDeadSessionPrunePass', () => {
     expect(getSessionMock).not.toHaveBeenCalled()
   })
 
+  it('keeps what the active profile owns when the gateway launched on another profile', async () => {
+    $activeGatewayProfile.set('work')
+    $sessions.set([row('unrelated')])
+    $pinnedSessionIds.set(['work-chat'])
+    stashSessionDraft('work-chat', 'half a thought', [])
+    // An unscoped lookup reads the launch profile, not the active one.
+    getSessionMock.mockImplementation(async (id, profileName) => {
+      if (profileName === 'work') {
+        return row(id, { profile: 'work' })
+      }
+
+      throw notFound()
+    })
+
+    await __runDeadSessionPrunePass()
+
+    expect($pinnedSessionIds.get()).toEqual(['work-chat'])
+    expect(takeSessionDraft('work-chat').text).toBe('half a thought')
+    clearSessionDraft('work-chat')
+  })
+
   it('defers on non-404 probe failures instead of dropping, and retries later', async () => {
     $sessions.set([row('unrelated')])
     $pinnedSessionIds.set(['flaky-pin'])

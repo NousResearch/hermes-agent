@@ -91,7 +91,8 @@ def _read_lineage_page(
         fetched = _display_set(holder, sql, session_ids) if display else holder._read_all(sql, session_ids)
         first_ids, sort_positions = {}, {}
         deduped = _dedupe_display_generations(
-            holder, fetched, drop_removed=display, first_ids=first_ids, sort_positions=sort_positions,
+            holder, fetched, drop_removed=display, drop_model_only=display,
+            first_ids=first_ids, sort_positions=sort_positions,
         )
         selected, has_more = slice_lineage_rows(
             deduped, first_ids, sort_positions,

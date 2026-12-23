@@ -56,6 +56,18 @@ async def shell_exec(connection, ref, params):
     return await asyncio.to_thread(_run, command, policy.cwd)
 
 
+def _clip_tail_marked(text: str, limit: int) -> str:
+    if len(text) <= limit:
+        return text
+    total = len(text)
+    probe = f"[truncated: {total} leading chars omitted]\n"
+    keep = max(0, limit - len(probe))
+    if keep <= 0:
+        return f"[truncated: {total} chars]"[:limit]
+    omitted = total - keep
+    return f"[truncated: {omitted} leading chars omitted]\n{text[-keep:]}"
+
+
 def _run(command, cwd):
     from agent.redact import redact_sensitive_text
     from hermes_cli._subprocess_compat import windows_hide_flags
@@ -74,6 +86,6 @@ def _run(command, cwd):
     except OSError:
         raise AuthorityRefusal('command_failed') from None
     # Redact before tailing so a credential crossing the slice boundary cannot survive as fragments.
-    stdout = redact_sensitive_text(result.stdout or '', force=True, redact_url_credentials=True)[-4000:]
-    stderr = redact_sensitive_text(result.stderr or '', force=True, redact_url_credentials=True)[-2000:]
+    stdout = _clip_tail_marked(redact_sensitive_text(result.stdout or '', force=True, redact_url_credentials=True), 4000)
+    stderr = _clip_tail_marked(redact_sensitive_text(result.stderr or '', force=True, redact_url_credentials=True), 2000)
     return {'stdout': stdout, 'stderr': stderr, 'code': result.returncode}

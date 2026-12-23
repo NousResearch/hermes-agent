@@ -364,12 +364,12 @@ def _fetch_messages(
 
 
 def _list_pins(token: str, channel_id: str, **_kwargs: Any) -> str:
-    """Pinned messages (content truncated for overview)."""
+    """Pinned messages in a channel (full message content, matching fetch_messages)."""
     _validate_snowflake(channel_id, "channel_id")
     messages = _discord_request("GET", f"/channels/{channel_id}/pins", token)
     return _listing("pinned_messages", [
         {
-            "id": msg["id"], "content": msg.get("content", "")[:200],
+            "id": msg["id"], "content": msg.get("content", ""),
             "author": msg.get("author", {}).get("username"), "timestamp": msg.get("timestamp")}
         for msg in messages])
 

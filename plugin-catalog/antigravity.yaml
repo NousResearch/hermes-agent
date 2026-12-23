@@ -1,0 +1,27 @@
+name: antigravity
+repo: https://github.com/zeyxx/hermes-antigravity
+sha: f76dc05e717eb9fc47e4334cf1eba957a4ee0d28
+description: >-
+  Disclosure — drives Google's official Antigravity CLI (`agy acp`) over Hermes's native ACP
+  client: each turn spawns one official CLI process that contacts Google under the operator's
+  own Antigravity sign-in and subscription, and it may read workspace files under its own
+  permissions. Registers model provider `antigravity-acp` (alias `agy-acp`); requires Hermes
+  >=0.22.6 and a separately installed, signed-in `agy`. The plugin stores, reads and refreshes
+  no credentials, makes no network or OAuth calls itself, and has no telemetry; Hermes tool
+  calls are bridged as prompt text under Hermes approvals and native `agy` permission requests
+  are cancelled. Upstream-aligned v3.0.2 has no real-time streaming or token-usage reporting.
+maintainer: zeyxx
+tier: community
+category: models
+requires_hermes: ">=0.22.6"
+docs_url: https://github.com/zeyxx/hermes-antigravity#readme
+version: "3.0.2"
+readme: true
+platforms:
+  - linux
+  - windows
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

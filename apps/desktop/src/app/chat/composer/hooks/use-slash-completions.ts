@@ -164,6 +164,11 @@ export function useSlashCompletions(options: {
             : $sessions.get()
         ).slice(0, SESSION_INLINE_LIMIT)
 
+        // Nothing matches: close the menu rather than hold it open on "Browse all".
+        if (needle && !matches.length) {
+          return { items: [], query }
+        }
+
         const items: CompletionEntry[] = matches.map(session => ({
           text: `/resume ${session.id}`,
           display: sessionTitle(session),

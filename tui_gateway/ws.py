@@ -98,7 +98,7 @@ _WS_LOG_PAYLOAD_PREVIEW = 240
 # per-connection task so the read loop keeps answering gateway.ping while a handler blocks (a lock held
 # by a long compaction, a GIL-heavy turn): the client's heartbeat deadline measures the transport, not
 # handler latency (#108325). A full queue parks the reader — the old serial behaviour.
-_WS_DISPATCH_QUEUE_MAX = 256
+_WS_DISPATCH_QUEUE_MAX = 512
 # The rule: a handler that only projects state (commits nothing, changes no runtime or session state)
 # runs beside the serial lane instead of in it. These handlers already run concurrently across
 # sockets (Desktop, Ink and a phone on one owner) and take their own locks off the loop, so two of
@@ -115,9 +115,11 @@ _WS_DISPATCH_QUEUE_MAX = 256
 # repaint "active" over the pause push, so it keeps arrival order with the control writes.
 # display_and_projects_concurrent_read: keep read-only display.status and projects.list
 # off the serial lane so they never stall behind session.resume or slow turns.
+# ws_shared_socket_read_capacity: profiles.list runs off the serial lane and read admission
+# accommodates a 100-profile shared socket burst without parking the reader or blocking gateway.ping.
 _WS_CONCURRENT_READ_METHODS = frozenset({
     "session.context_breakdown", "session.transcript", "session.account_usage",
-    "groups.list", "groups.list_all", "display.status", "projects.list",
+    "groups.list", "groups.list_all", "display.status", "projects.list", "profiles.list",
 })
 # Desktop's post-create burst. These qualify only on the session authority, whose handlers were read
 # as pure projections (gateway/session_ancillary.py, session_config.py, session_discovery.py,
@@ -132,11 +134,10 @@ _WS_OWNER_READ_METHODS = frozenset({
     "model.options",
 })
 # Running reads per socket (each holds at most one worker thread). Waiting ones sit on a semaphore.
-_WS_CONCURRENT_READ_LIMIT = 2
+_WS_CONCURRENT_READ_LIMIT = 6
 # Reads admitted beyond the running ones; one more parks the reader (as the serial lane did). Sized so
-# Desktop's whole post-create burst plus its per-session polls fits: a parked reader would leave the
-# ``prompt.submit`` behind that burst unread, which is the wait this lane exists to remove.
-_WS_WAITING_READ_LIMIT = 16
+# Desktop's 100-profile shared-socket connect/focus burst fits without parking the reader or blocking ping.
+_WS_WAITING_READ_LIMIT = 256
 # The verbs a person reaches for WHILE a turn runs: Stop, and a mid-thinking correction plus its
 # queue edits. They must never wait behind a slow handler on the same socket — a `shell.exec` that
 # runs a real command, a cold `session.resume`, a model-list refresh. Parked, the client's request

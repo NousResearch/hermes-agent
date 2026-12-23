@@ -145,7 +145,7 @@ _GROUPS_LIST_ALL_GEN = 0
 _GROUPS_LIST_ALL_CACHE: dict[tuple[Any, ...], tuple[float, list[dict[str, Any]], list[str]]] = {}
 _PROFILE_ROOMS_STAMP_CACHE: dict[tuple[str, str, bool], tuple[tuple[Any, ...], list[dict[str, Any]]]] = {}
 _PROFILES_LIST_LOCK = threading.Lock()
-_PROFILES_LIST_TTL_S = 3.0
+_PROFILES_LIST_TTL_S = 5.0
 _PROFILES_LIST_CACHE: dict[tuple[Any, ...], tuple[float, dict[str, Any]]] = {}
 
 
@@ -603,7 +603,7 @@ def _profiles_uncached(authority, actor, home, include_sessions, siblings=()):
     import hermes_yaml as yaml
     from gateway.session_authorities import served_profile_name
     name = served_profile_name(home)
-    profile = _profile_info(name, home, is_default=name == 'default')
+    profile = _profile_info(name, home, is_default=name == 'default', lazy_skill_count=True)
     row = {'name': name, 'path': str(home), 'is_default': profile.is_default,
            'model': profile.model, 'provider': profile.provider,
            'description': profile.description or '', 'display_name': profile.display_name or '',

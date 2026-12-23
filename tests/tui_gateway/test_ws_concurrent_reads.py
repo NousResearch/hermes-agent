@@ -164,14 +164,16 @@ async def test_hang_up_drops_reads_that_never_started(rig):
     sock, gates, log = rig
     gates["session.context_breakdown"] = release = asyncio.Event()
     task = asyncio.create_task(ws_mod.handle_ws(sock))
-    for n in range(6):
+    limit = ws_mod._WS_CONCURRENT_READ_LIMIT
+    total = limit + 4
+    for n in range(total):
         sock.inbound.put_nowait(rpc(n))
-    assert await settle(lambda: sock.received == 6 and sum(e.startswith("start:") for e in log) == 2)
+    assert await settle(lambda: sock.received == total and sum(e.startswith("start:") for e in log) == limit)
     sock.inbound.put_nowait(None)
     assert not await settle(lambda: "teardown" in log, timeout=2.0), "teardown ran under a started read"
     release.set()
     await asyncio.wait_for(task, 10)
-    assert sorted(e for e in log if e.startswith("start:")) == ["start:0", "start:1"]
+    assert sorted(e for e in log if e.startswith("start:")) == [f"start:{n}" for n in range(limit)]
     assert log[-1] == "teardown"
 
 
@@ -316,5 +318,42 @@ async def test_a_write_before_the_submit_keeps_its_place(rig, owner, lanes):
         release.set()
     assert await settle(lambda: "done:submit" in log and "done:read" in log), log
     assert log.index("done:write") < log.index("start:read") and log.index("done:write") < log.index("start:submit")
+    sock.inbound.put_nowait(None)
+    await asyncio.wait_for(task, 30)
+
+
+@pytest.mark.asyncio
+async def test_profiles_list_runs_beside_serial_lane(rig):
+    """A cold ``profiles.list`` on a 100-profile fleet must not hold later serial writes/controls."""
+    sock, gates, log = rig
+    gates["profiles.list"] = release = asyncio.Event()
+    task = asyncio.create_task(ws_mod.handle_ws(sock))
+    sock.inbound.put_nowait(rpc("roster", "profiles.list"))
+    sock.inbound.put_nowait(rpc("after", "session.mutate"))
+    try:
+        assert await settle(lambda: "done:after" in log), log
+        assert "done:roster" not in log
+    finally:
+        release.set()
+    assert await settle(lambda: "done:roster" in log), log
+    sock.inbound.put_nowait(None)
+    await asyncio.wait_for(task, 30)
+
+
+@pytest.mark.asyncio
+async def test_shared_socket_burst_never_blocks_gateway_ping(rig):
+    """A 100-profile burst of 60 concurrent reads must stay inside ``read_admission`` so the
+    reader continues answering ``gateway.ping`` immediately instead of stalling the socket."""
+    sock, gates, log = rig
+    gates["profiles.list"] = release = asyncio.Event()
+    task = asyncio.create_task(ws_mod.handle_ws(sock))
+    for n in range(60):
+        sock.inbound.put_nowait(rpc(f"r{n}", "profiles.list"))
+    sock.inbound.put_nowait(rpc("ping-1", "gateway.ping"))
+    try:
+        assert await settle(lambda: any(f.get("id") == "ping-1" for f in sock.sent), timeout=5.0), log
+    finally:
+        release.set()
+    assert await settle(lambda: sum(e.startswith("done:r") for e in log) == 60, timeout=10.0), log
     sock.inbound.put_nowait(None)
     await asyncio.wait_for(task, 30)

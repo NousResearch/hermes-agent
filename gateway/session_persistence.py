@@ -664,8 +664,13 @@ class SessionPersistenceMixin(SessionStoreHost):
         held = self._unparsed_routes
         for key, data in list(held.items()):
             if key not in self._entries:
-                if data["origin"].get("platform") not in Platform._value2member_map_:
-                    continue  # still unregistered: no registry lookup per call
+                # ``Platform()`` (not a ``_value2member_map_`` probe): a registered plugin platform is only
+                # materialised there on its first ``Platform(name)`` call, so a plugin nobody has constructed
+                # yet would stay held and every wake would read ``not_found``.
+                try:
+                    Platform(data["origin"].get("platform"))
+                except (ValueError, TypeError):
+                    continue  # still unregistered
                 entry = self._routing_entry_from_json(key, json.dumps(data))
                 if entry is None:
                     continue

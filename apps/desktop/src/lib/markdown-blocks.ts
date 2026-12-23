@@ -115,9 +115,10 @@ function lexIncrementally(text: string): null | string[] {
     settledLength += block.length
   }
 
-  // Defensive reconstruction check — the splitter's join(blocks) === text
-  // property is what makes offsets exact. If it ever doesn't hold, full lex.
-  if (settledLength > entry.text.length || !text.startsWith(entry.text.slice(0, settledLength), 0)) {
+  // Defensive bounds check — line 78 already proved `text.startsWith(entry.text)`,
+  // so any prefix of `entry.text` up to `settledLength` matches `text` without
+  // slicing and re-scanning the entire settled prefix.
+  if (settledLength > entry.text.length) {
     return null
   }
 

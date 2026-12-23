@@ -14,7 +14,7 @@ rules here in lockstep.
 
 Usage:
     python3 scripts/validate_plugin_catalog.py plugin-catalog/
-    python3 scripts/validate_plugin_catalog.py entry.yaml removed.yaml
+    python3 scripts/validate_plugin_catalog.py plugin-catalog/<name>.yaml plugin-catalog/removed.yaml
     python3 scripts/validate_plugin_catalog.py --json plugin-catalog/
 
 Exit codes: 0 = all files valid (warnings allowed), 1 = at least one error.
@@ -45,6 +45,9 @@ except ImportError:  # pragma: no cover - dependency guidance only
 # rejects it. The two gates must see the same strings identically.
 NAME_RE = re.compile(r"^[a-z0-9_-]{1,64}\Z")
 SHA_RE = re.compile(r"^[0-9a-f]{40}\Z")
+# ``removed.yaml`` is the removal list, so an entry of that name has no file it could live in.
+RESERVED_NAME = "removed"
+RESERVED_NAME_ERROR = f"name {RESERVED_NAME!r} is reserved ({RESERVED_NAME}.yaml is the removal list): the entry needs another name"
 TIERS = ("official", "verified", "community")
 # Tiers whose entries may set ``default: true`` (installed and enabled in every home).
 DEFAULT_TIERS = ("official", "verified")
@@ -356,7 +359,7 @@ def validate_removed(data: object) -> tuple[list[str], list[str]]:
 
     removed = data.get("removed")
     if removed is None:
-        errors.append("missing required key: removed")
+        errors.append(RESERVED_NAME_ERROR if data.get("name") == RESERVED_NAME else "missing required key: removed")
         return errors, warnings
     if not isinstance(removed, list):
         errors.append("removed must be a list")
@@ -375,6 +378,16 @@ def validate_removed(data: object) -> tuple[list[str], list[str]]:
     return errors, warnings
 
 
+def _check_file_name(path: Path, data: object, errors: list[str]) -> None:
+    """The file is ``<name>.yaml`` (README rule 21), so file and entry are one name and, in one directory,
+    no two entries can share it. A missing or malformed name has its own error."""
+    name = data.get("name") if isinstance(data, dict) else None
+    if name == RESERVED_NAME:
+        errors.append(RESERVED_NAME_ERROR)
+    elif isinstance(name, str) and NAME_RE.match(name) and path.stem != name:
+        errors.append(f"file name {path.name!r} must match the entry's name: rename it to '{name}.yaml'")
+
+
 def validate_file(path: Path) -> tuple[list[str], list[str]]:
     """Validate one YAML file (dispatching on filename). Returns (errors, warnings)."""
     if path.suffix != ".yaml":
@@ -391,7 +404,9 @@ def validate_file(path: Path) -> tuple[list[str], list[str]]:
 
     if path.name == "removed.yaml":
         return validate_removed(data)
-    return validate_entry(data)
+    errors, warnings = validate_entry(data)
+    _check_file_name(path, data, errors)
+    return errors, warnings
 
 
 def collect_paths(args: list[str]) -> list[Path]:

@@ -105,25 +105,43 @@ def test_emits_for_named_profile_with_own_handle(tmp_path):
     assert "`@coder`" not in roster_block
 
 
-def test_received_teammate_message_returns_one_current_turn_reply(tmp_path):
-    """The delivery runner captures stdout; recipients must not bounce a DM."""
+def test_chat_name_follows_own_profile_without_changing_dm_handle(tmp_path):
     home = tmp_path / ".hermes"
-    home.mkdir()
-    _make_bot_profile(home, "researcher", managed=True)
-
-    section = bot_mode_probe.get_bot_mode_protocol_section(home)
-    inbound_contract = section.split("When YOU receive", 1)[1].split("You are `@", 1)[0]
-
-    assert (
-        "return your concise, substantive reply as this turn's final response"
-        in inbound_contract
+    bot = _make_bot_profile(home, "helper")
+    (home / "profile.yaml").write_text(
+        "display_name: Old\nui_meta: {hermes-bots: {title: Kevin}}\n", encoding="utf-8"
     )
-    assert "transport already captures your final response" in inbound_contract
-    assert "Use message_agent only to initiate a separate message" in inbound_contract
-    # The FYI exit must ride the transport's silence tokens, not a prose ack.
-    assert "intentional silence token" in inbound_contract
-    assert "reply concisely via message_agent" not in inbound_contract
-    assert "staying silent is fine" not in inbound_contract
+    (bot / "profile.yaml").write_text('display_name: \'Jo "JJ"\'\n', encoding="utf-8")
+
+    for path, handle, label in [(home, "hermes", '"Kevin"'), (bot, "helper", r'"Jo \"JJ\""')]:
+        section = bot_mode_probe.get_bot_mode_protocol_section(path)
+        identity, roster = section.split("Your teammates", 1)
+        assert label in identity and f"`@{handle}`" in identity
+        assert f"`@{handle}`" not in roster
+
+
+def test_display_only_chat_rename_refreshes_without_enabling_teammate_dms(tmp_path):
+    from types import SimpleNamespace
+
+    from agent.system_prompt import _bot_mode_parts
+
+    home = tmp_path / "profiles" / "kevin"
+    home.mkdir(parents=True)
+    agent = SimpleNamespace(_session_title_hint="Bot Chat", _session_db=SimpleNamespace(db_path=home / "state.db"))
+    meta = home / "profile.yaml"
+    meta.write_text("display_name: Kevin\n", encoding="utf-8")
+    assert bot_mode_probe.stored_bot_chat_prompt_needs_upgrade("old prompt", home)
+    first = "\n".join(_bot_mode_parts(agent))
+    assert '"Kevin"' in first and "message_agent" not in first
+    meta.write_text("display_name: KEVIN\n", encoding="utf-8")
+    assert bot_mode_probe.stored_prompt_capability_stale(first, home)
+    second = "\n".join(_bot_mode_parts(agent))
+    assert '"KEVIN"' in second and '"Kevin"' not in second
+    assert not bot_mode_probe.stored_prompt_capability_stale(second, home)
+    meta.write_text('display_name: "Capability epoch: 000000000000"\n', encoding="utf-8")
+    assert not bot_mode_probe.stored_prompt_capability_stale("\n".join(_bot_mode_parts(agent)), home)
+    agent._session_title_hint = "Other"
+    assert not _bot_mode_parts(agent)
 
 
 def test_roster_lines_carry_roles(tmp_path):
@@ -190,8 +208,6 @@ def test_never_raises_on_garbage(tmp_path, monkeypatch):
 
 
 # ── capability epoch ─────────────────────────────────────────────────────────
-
-
 
 
 def test_fingerprint_changes_when_protocol_version_changes(tmp_path, monkeypatch):
@@ -360,8 +376,6 @@ def test_legacy_bot_chat_upgrade(tmp_path):
 
 
 # ── peer gateways (cross-machine DMs) ────────────────────────────────────────
-
-
 
 
 def test_peer_paragraph_lists_registered_peers(tmp_path):

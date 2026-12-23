@@ -26,6 +26,7 @@ import time
 import threading
 import atexit
 from dataclasses import dataclass
+from types import SimpleNamespace
 from typing import Optional, Dict, Any, List
 
 logger = logging.getLogger(__name__)
@@ -38,8 +39,11 @@ def _redact_terminal_error_text(value: Any) -> str:
     return redact_sensitive_text("" if value is None else str(value), force=True)
 
 
+from agent.deadline import run_bounded_sync
 from agent.delegation_context import is_delegated_child_context
+from tools.context import acting_for_tid
 from tools.registry import tool_error
+from tools.user_device.routes import machine_shell_chain
 from terminal_backends.lifecycle import (
     _call_in_flight, _cleanup_inactive_envs, _create_configured_env,
     _evict_environment_for_task, cleanup_all_environments, drain_teardown_workers, ensure_task_env,
@@ -50,6 +54,7 @@ from terminal_backends.config import (
     _in_sandbox_home, coerce_ssh_remote_cwd, home_profile_name, profile_container_key,
     translate_mounted_host_path,
 )
+from terminal_backends.docker_mount_guard import is_within_host_dir
 from terminal_backends.backends import (
     _REQUIREMENT_CHECKERS, _VERCEL_SANDBOX_DEFAULT_CWD, _check_plugin_requirements,
     _record_unavailable_reason, bound_env_type, task_env_type, terminal_backend_unavailable_reason,
@@ -293,7 +298,8 @@ def session_cwd_key(task_id: Optional[str]) -> str:
     if task_id and bound_env_type(resolve_task_overrides(task_id)):
         # A task bound to another machine (``device``: the user's computer) keeps its own record: the
         # session key is the agent machine's, and a ``cd`` there must never move this machine's cwd.
-        return task_id
+        chain = machine_shell_chain(task_id)
+        return chain[0] if chain else task_id
     session_key = get_current_session_key(default="")
     if is_delegated_child_context() or is_truthy_value(get_session_env("HERMES_CRON_SESSION", "")):
         return task_id or session_key
@@ -352,6 +358,10 @@ def _sanitize_cwd_for_live_env(env: Any, new_cwd: str) -> Optional[str]:
     new_cwd = coerce_ssh_remote_cwd(new_cwd, env_type)
     if not env_type or not _is_container_backend(env_type):
         return new_cwd
+    if _under_refused_host_cwd(new_cwd, env):
+        # The Docker backend declined to bind this host dir: nothing under it is visible in the
+        # container, and /srv-style paths miss the host-prefix heuristic below.
+        return None
     host_mount = getattr(env, "host_cwd", None)
     mounted = host_mount if isinstance(host_mount, str) and host_mount else None
     # Mount equality before the prefix heuristic. /mnt and /srv are absolute,
@@ -411,7 +421,9 @@ def register_task_env_overrides(task_id: str, overrides: dict[str, Any]):
 
 def clear_task_env_overrides(task_id: str):
     """Drop a task's overrides, cwd record and container alias (rollout cleanup)."""
-    _task_env_overrides.pop(_qualify_task_key(task_id), None)
+    overrides = _task_env_overrides.pop(_qualify_task_key(task_id), {})
+    for key in overrides.get("ssh_child_cwds", ()):
+        clear_session_cwd(key)
     clear_session_cwd(task_id)
     with _container_alias_lock:
         _container_aliases.pop(task_id, None)
@@ -441,6 +453,8 @@ def _shell_state_chain(task_id: Optional[str]) -> tuple[str, ...]:
     """*task_id* plus its aliased ancestors, root excluded: a delegated child reads and
     writes its own shell snapshot, seeded from the nearest ancestor's (the root's is the
     environment's own). Empty for a task with no alias (#84536)."""
+    if bound := machine_shell_chain(task_id):
+        return bound
     chain: list[str] = []
     key = task_id
     with _container_alias_lock:
@@ -722,20 +736,58 @@ def _select_image(env_type: str, overrides: dict[str, Any], config: dict[str, An
     return overrides.get(key) or config[key]
 
 
-def _lookup_active_env(effective_task_id: str, task_id: Optional[str]):
-    """Return the cached env for the collapsed id, else for the raw task_id, else None.
+def _task_backends(env_type: str, overrides: dict[str, Any]) -> frozenset[str]:
+    """Backends a cached env may run on for a call planned on *env_type*: that one, plus an
+    ``env_type`` the task registered for itself (an RL/benchmark rollout's own sandbox)."""
+    declared = overrides.get("env_type")
+    return frozenset({env_type, declared} if isinstance(declared, str) and declared else {env_type})
+
+
+def _planned_backends(task_id: Optional[str]) -> frozenset[str]:
+    """:func:`_task_backends` for *task_id* under the terminal policy bound for this call."""
+    overrides = resolve_task_overrides(task_id)
+    return _task_backends(task_env_type(_get_env_config(), overrides), overrides)
+
+
+def _cached_env_on_backend(key: Optional[str], backends: frozenset[str]) -> Any:
+    """The env cached under *key* when it runs on one of *backends*, else None. Caller holds
+    ``_env_lock``.
+
+    The cache key comes from the session/profile context while the backend comes from the
+    terminal policy bound for the call, so an env created under one policy can sit under the key
+    another policy resolves to (a local env under a key an ssh-configured profile also maps to).
+    Such an env is never handed out: the caller creates the planned backend's env and stores it
+    under the key. The displaced env is not torn down here, as a caller already holding it may
+    still be running in it; it is cleaned up when its last reference goes
+    (``BaseEnvironment.__del__``). An env without a ``str`` ``env_type`` tag (a ``__slots__``
+    plugin provider) cannot be compared and is reused as before.
+    """
+    env = _active_environments.get(key) if key else None
+    tag = getattr(env, "env_type", None)
+    if key and isinstance(tag, str) and tag not in backends:
+        logger.info("Not reusing the %s environment cached under %s: this call resolves to %s",
+                    tag, key[:16], "/".join(sorted(backends)))
+        return None
+    return env
+
+
+def _lookup_active_env(effective_task_id: str, task_id: Optional[str], backends: frozenset[str]):
+    """Return the cached env on one of *backends* for the collapsed id, else for the raw task_id,
+    else None.
 
     Caller holds ``_env_lock``. Per-session surfaces (ACP/gateway/dashboard)
     with a CWD-only override collapse to ``"default"`` for container sharing,
     yet an env may already be cached under the originating task_id; honor it
     instead of spawning a duplicate. Refreshes ``_last_activity`` on a hit. A hosted scope reads
-    only its sandbox key and is refused anything but its own sandbox there.
+    only its sandbox key and is refused anything but its own sandbox there. An env on another
+    backend is passed over (:func:`_cached_env_on_backend`).
     """
     from terminal_backends.hosted_scope import admit_env, hosted_scope
     for key in (effective_task_id, task_id) if hosted_scope() is None else (effective_task_id,):
-        if key and key in _active_environments:
+        env = _cached_env_on_backend(key, backends)
+        if key and env is not None:
             _last_activity[key] = time.time()
-            return admit_env(_active_environments[key])
+            return admit_env(env)
     return None
 
 
@@ -973,6 +1025,8 @@ def _get_env_config() -> dict[str, Any]:
         "ssh_user": _tenv("TERMINAL_SSH_USER", ""),
         "ssh_port": _parse_env_var("TERMINAL_SSH_PORT", "22"),
         "ssh_key": _tenv("TERMINAL_SSH_KEY", ""),
+        "ssh_sync_files": _tenv_bool("TERMINAL_SSH_SYNC_FILES", "true"),
+        "ssh_passthrough_env": _tenv_bool("TERMINAL_SSH_PASSTHROUGH_ENV", "true"),
         # Exported env carries across commands (cwd always does). SSH follows
         # terminal.persistent_shell; local has its own knob. Both default on.
         "ssh_persistent": _tenv_bool(
@@ -1082,6 +1136,13 @@ def _resolve_notification_flag_conflict(*, notify_on_complete: bool, watch_patte
     return watch_patterns, ""
 
 
+def _under_refused_host_cwd(path: str, env) -> bool:
+    """True when *path* is, or is under, the host cwd the Docker backend declined to bind (both sides
+    resolved, so a symlink alias or ``..`` into it counts and a ``..`` out of it does not)."""
+    refused = getattr(env, "refused_host_cwd", None) if env is not None else None
+    return isinstance(path, str) and isinstance(refused, str) and is_within_host_dir(path, refused)
+
+
 def _rewrite_via_env_mount(path: str, env) -> str | None:
     """Container path for *path* when *env* bind-mounted that host directory."""
     if env is None or not path:
@@ -1151,6 +1212,15 @@ def _resolve_command_cwd(
     if workdir:
         return coerce_ssh_remote_cwd(_container_visible_cwd(workdir, env_type, env), env_type)
     recorded = get_session_cwd(session_key)
+    if env_type and _is_container_backend(env_type) and _under_refused_host_cwd(default_cwd, env):
+        # A plan default at or under the unmounted host dir: use the container's own /workspace,
+        # the same cwd the Docker backend starts in for it.
+        default_cwd = "/workspace"
+    if recorded and env_type and _is_container_backend(env_type) and _under_refused_host_cwd(recorded, env):
+        # A refused host cwd can reach env.cwd only when the container itself reports that spelling.
+        if recorded == getattr(env, "cwd", None):
+            return recorded
+        return _container_visible_default(default_cwd, env_type, env)
     if recorded and env_type and _is_container_backend(env_type) and _is_unusable_container_cwd(
         recorded, mounted_host=mounted_host
     ) and not _in_sandbox_home(recorded, env):
@@ -1281,6 +1351,8 @@ class _ExecPlan:
     cwd: str
     host_cwd: Optional[str]
     effective_timeout: int
+    # Backends a cached env under ``effective_task_id`` may run on (:func:`_task_backends`).
+    backends: frozenset[str]
     # Set when a foreground call asked for more than FOREGROUND_MAX_TIMEOUT and was promoted to a
     # tracked background process instead of being refused (the requested seconds, for the note).
     promoted_from_foreground_timeout: Optional[int] = None
@@ -1292,8 +1364,8 @@ class _ExecPlan:
 _PROMOTED_NOTE = (
     "Requested foreground timeout {requested}s exceeds the {cap}s cap, so this command was started as a "
     "tracked background process with notify_on_complete=true instead of being refused. Do NOT re-run it. "
-    "Its completion (exit code + output tail) arrives as a notification; poll with "
-    "process_manage(action=\"poll\", session_id=...) if you need it sooner."
+    "Its completion (exit code + output tail) arrives as a notification; if you need it sooner, block on it "
+    "with process_manage(action=\"wait\", session_id=..., timeout=120) instead of polling."
 )
 
 
@@ -1384,14 +1456,16 @@ def _plan_execution(
     return _ExecPlan(
         config=config, env_type=env_type, effective_task_id=effective_task_id,
         image=image, cwd=cwd, host_cwd=host_cwd, effective_timeout=timeout or config["timeout"],
+        backends=frozenset({env_type}) if _host_local else _task_backends(env_type, overrides),
         promoted_from_foreground_timeout=promoted, auto_background_command=auto_bg,
     )
 
 
-_PROMOTED_NOTE_POLL_ONLY = (
+_PROMOTED_NOTE_WAIT_ONLY = (
     "Requested foreground timeout {requested}s exceeds the {cap}s cap, so this command was started as a "
     "tracked background process instead of being refused. Do NOT re-run it. This session cannot receive "
-    "completion notifications, so poll it with process_manage(action=\"poll\", session_id=...) until it exits."
+    "completion notifications: block on it with process_manage(action=\"wait\", session_id=..., timeout=120), "
+    "repeating the wait while it runs, and never spin on action=\"poll\"."
 )
 
 
@@ -1405,9 +1479,34 @@ def _with_promoted_note(result_json: str, requested_timeout: int) -> str:
         return result_json
     if not isinstance(data, dict) or data.get("error"):
         return result_json
-    template = _PROMOTED_NOTE if data.get("notify_on_complete") else _PROMOTED_NOTE_POLL_ONLY
+    template = _PROMOTED_NOTE if data.get("notify_on_complete") else _PROMOTED_NOTE_WAIT_ONLY
     data["promoted_from_foreground"] = template.format(requested=requested_timeout, cap=FOREGROUND_MAX_TIMEOUT)
     return json.dumps(data, ensure_ascii=False)
+
+
+def _env_before_consent(plan: _ExecPlan, task_id: Optional[str]) -> Any:
+    """The guards' env: local now; a live sandbox from ONE lookup (no is-live/eviction race); else None, made after consent."""
+    if plan.env_type == "local":
+        return _acquire_env(plan, task_id)
+    with _env_lock:
+        return _lookup_active_env(plan.effective_task_id, task_id, plan.backends)
+
+
+def _bounded_pre_exec_block(command: str, *, env: Any, plan: _ExecPlan, workdir: Optional[str], session_key: str) -> None:
+    """:func:`_pre_exec_block` under the command's deadline (its psutil probe has wedged for an hour, #111922); no verdict
+    fails CLOSED. ``env=None`` (a sandbox not started yet) is guarded through a cwd-only stand-in; /stop still reaches it."""
+    env = SimpleNamespace(cwd=plan.cwd, host_cwd=plan.host_cwd) if env is None else env
+    timeout = max(plan.effective_timeout, _PRE_EXEC_GUARD_MIN_TIMEOUT_S)
+    token = acting_for_tid.set(threading.current_thread().ident)
+    try:
+        bounded = run_bounded_sync(lambda: _pre_exec_block(command, env=env, env_type=plan.env_type, cwd=plan.cwd,
+                                                           workdir=workdir, session_key=session_key),
+                                   timeout, label="terminal.pre-exec-guard")
+    finally:
+        acting_for_tid.reset(token)
+    if bounded.timed_out:
+        raise _Rejected(_error_json(f"Terminal pre-execution guard did not finish within {timeout}s (process-identity "
+                                    "probe wedged); the command was not run. Retry the call.", status="error"))
 
 
 def _acquire_env(plan: _ExecPlan, task_id: Optional[str]) -> Any:
@@ -1422,7 +1521,7 @@ def _acquire_env(plan: _ExecPlan, task_id: Optional[str]) -> Any:
     env_type, eff = plan.env_type, plan.effective_task_id
 
     with _env_lock:
-        env: Any = _lookup_active_env(eff, task_id)
+        env: Any = _lookup_active_env(eff, task_id, plan.backends)
     if env is not None:
         return env
 
@@ -1431,7 +1530,7 @@ def _acquire_env(plan: _ExecPlan, task_id: Optional[str]) -> Any:
 
     with task_lock:
         with _env_lock:
-            env = _lookup_active_env(eff, task_id)
+            env = _lookup_active_env(eff, task_id, plan.backends)
         if env is not None:
             return env
 
@@ -1440,6 +1539,7 @@ def _acquire_env(plan: _ExecPlan, task_id: Optional[str]) -> Any:
             new_env = _create_configured_env(
                 plan.config, env_type, image=plan.image, cwd=plan.cwd,
                 timeout=plan.effective_timeout, task_id=eff, host_cwd=plan.host_cwd,
+                overrides=resolve_task_overrides(task_id),
             )
         except ImportError as e:
             raise _Rejected(_error_json(
@@ -1550,7 +1650,9 @@ def _refuse_missing_local_workdir(workdir: str, env: Any) -> None:
         raise _Rejected(_error_json(
             f"workdir {workdir} does not exist or is not accessible; the command did not run. "
             "Create it first or pass an existing directory.",
-            exit_code=126, status="error",
+            # ``executed: False`` is the structured "refused before execution" marker the
+            # compaction stub keys on; exit 126 alone reads as a command that ran and failed.
+            exit_code=126, status="error", executed=False,
         ))
 
 
@@ -1660,7 +1762,7 @@ def terminal_tool(
             # From here on this IS a background=true call for the stripped command: every guard
             # below (lifecycle, workdir, self-repo, dangerous-command approval) sees what runs.
             command, background = auto_bg, True
-        env = _acquire_env(plan, task_id)
+        env = _env_before_consent(plan, task_id)
         # _lookup_active_env stamps whichever of the two keys holds the env.
         from terminal_backends.environment import shell_state_scope
         with _call_in_flight(plan.effective_task_id, task_id), shell_state_scope(_shell_state_chain(task_id)):
@@ -1670,41 +1772,13 @@ def terminal_tool(
             # no session is bound.
             session_key = get_current_session_key(default="") or (task_id or "")
             cwd_key = session_cwd_key(task_id)
-
-            # The supervised-gateway identity probe ends in a kernel process query
-            # (psutil create_time) that has wedged for the better part of an hour on
-            # macOS; ``env.execute`` is already behind ``run_bounded_sync`` but this
-            # chain ran ahead of it, so the tool call never returned and the cron
-            # slot stayed occupied (#111922). Share the command's own deadline. A
-            # guard that never rendered a verdict fails CLOSED: these checks apply
-            # unconditionally (``force`` cannot bypass them), so the command is
-            # refused with a retryable error instead of running unguarded.
-            from agent.deadline import run_bounded_sync
-            from tools.context import acting_for_tid
-
-            # The guard chain runs on the deadline worker; keep it answerable to /stop
-            # aimed at this tool thread (a remote-backend script read polls is_interrupted()).
-            guard_timeout = max(plan.effective_timeout, _PRE_EXEC_GUARD_MIN_TIMEOUT_S)
-            _acting_token = acting_for_tid.set(threading.current_thread().ident)
-            try:
-                bounded_guard = run_bounded_sync(
-                    lambda: _pre_exec_block(
-                        command, env=env, env_type=env_type, cwd=cwd, workdir=workdir, session_key=cwd_key,
-                    ),
-                    guard_timeout,
-                    label="terminal.pre-exec-guard",
-                )
-            finally:
-                acting_for_tid.reset(_acting_token)
-            if bounded_guard.timed_out:
-                raise _Rejected(_error_json(
-                    f"Terminal pre-execution guard did not finish within {guard_timeout}s "
-                    "(process-identity probe wedged); the command was not run. Retry the call.",
-                    status="error",
-                ))
+            _bounded_pre_exec_block(command, env=env, plan=plan, workdir=workdir, session_key=cwd_key)
             # Pre-exec security checks (floors + dangerous command detection);
             # force: the caller already vetted the command; the floor still runs.
             verdict = _run_approval_guards(command, env_type, plan.config, force=force)
+            if env is None:  # the stand-in had no backend to read a script the command names from; read it now
+                env = _acquire_env(plan, task_id)
+                _bounded_pre_exec_block(command, env=env, plan=plan, workdir=workdir, session_key=cwd_key)
 
             pty_disabled = pty and _command_requires_pipe_stdin(command)
             if plan.promoted_from_foreground_timeout is not None:

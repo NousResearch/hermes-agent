@@ -12,10 +12,12 @@ import queue
 import threading
 import time
 from agent.i18n import t
+from agent.prepared_compaction import hand_over, release_for_agent
 from agent.session_activity import format_iteration_progress
 from contextlib import nullcontext, suppress
 from contextvars import copy_context
 from gateway.config import Platform
+from gateway.run_compression_hold import compression_active_for_decision, note_turn_hold_observed
 from gateway.media_repair import repair_explicit_computer_use_media_paths
 from gateway.platforms.base import BasePlatformAdapter
 from gateway.platforms.event import MessageEvent
@@ -124,8 +126,9 @@ class GatewayTurnHygieneMixin:
             configured_model, configured_provider, configured_base_url = hs.model, hs.provider, hs.base_url
 
             with suppress(Exception):
-                hs.model, _hyg_runtime = self._resolve_session_agent_runtime(
-                    source=source, session_key=session_key,
+                # Off the event loop: the auth-store lock and config/pool reads would stall every session.
+                hs.model, _hyg_runtime = await asyncio.to_thread(
+                    self._resolve_session_agent_runtime, source=source, session_key=session_key,
                     user_config=hs.data if isinstance(hs.data, dict) else None,
                 )
                 hs.provider = _hyg_runtime.get("provider") or hs.provider
@@ -219,14 +222,13 @@ class GatewayTurnHygieneMixin:
                     )
                     _needs_compress = False
 
-        if _needs_compress and await self._session_has_compression_in_flight(session_key):
-            # A prior compression still holds the durable lock (e.g. a shielded worker left by /stop):
-            # another attempt would wait up to 600s behind a commit the fence will refuse.
-            logger.info(
-                "Session hygiene: skipping compression for %s; "
-                "another compression is already in flight", session_entry.session_id,
-            )
-            _needs_compress = False
+        if _needs_compress:
+            # Only a clear lock permits another attempt: a prior worker can outlive /stop.
+            active = await compression_active_for_decision(self, session_key)
+            if active is not False:
+                reason = "another compression is already in flight" if active else "compression check timed out"
+                logger.info("Session hygiene: skipping compression for %s; %s", session_entry.session_id, reason)
+                _needs_compress = False
 
         if _needs_compress:
             logger.info(
@@ -365,6 +367,13 @@ class GatewayTurnHygieneMixin:
         _hyg_keep_admission = bool(getattr(fence, "commit_watermark_fenced", False)) and not fence.is_cancelled
         if _hyg_keep_admission:
             self._hmwa_hygiene_defer_cleanup(attempt, "session hygiene turn-hold")
+            # Charge the attempt only for the time this turn waited while it held the lock (from its
+            # acquisition, not from the worker launch), so the next fresh turn waits just the rest.
+            _hyg_holder = getattr(attempt.agent, "_active_compression_lock_holder", None)
+            _hyg_since = getattr(attempt.agent, "_active_compression_lock_acquired_at", None)
+            if isinstance(_hyg_since, (int, float)) and not isinstance(_hyg_since, bool):
+                _hyg_since = max(_hyg_since, attempt.wait_started)
+            note_turn_hold_observed(self, session_key, _hyg_holder, _hyg_since, time.monotonic())
             # NO retry-after here (it would also block the agent-side preflight compressor); spacing
             # comes from the durable compression lock. The done-callback records the flat retry-after
             # ONLY if the worker ends without committing anything.
@@ -732,6 +741,10 @@ class GatewayTurnHygieneMixin:
                 # A plugin engine rebinds the SessionDB the agent bound it with, which the agent's close() closes.
                 _bind_hyg_state(context_engine_session_db(_hyg_agent, _hyg_session_db), session_entry.session_id,
                                 **context_engine_persistence(_bind_hyg_state, _hyg_session_db))
+            # The cached live agent is evicted below: hand its prepared summary (compression.prepare_ahead)
+            # to this compaction instead of paying for a second one and discarding the first.
+            from gateway.run import _cached_agent_for_hygiene
+            hand_over(_cached_agent_for_hygiene(self, session_key), _hyg_agent)
             # Never finalize on close() — that would end the live gateway session row.
             _hyg_agent._end_session_on_close = False
             _hyg_agent._print_fn = lambda *a, **kw: None
@@ -779,6 +792,8 @@ class GatewayTurnHygieneMixin:
             # Evict the cached agent so the next turn rebuilds its system prompt.
             self._evict_cached_agent(session_key)
             if not attempt.cleanup_deferred:
+                # A prepared summary this compaction took over but never used ends as the evicted agent's would.
+                release_for_agent(_hyg_agent)
                 await self._cleanup_agent_resources_off_loop(_hyg_agent, context="session hygiene")
 
     async def _hmwa_run_session_hygiene(
@@ -803,8 +818,8 @@ class GatewayTurnHygieneMixin:
 
         attempt = self._HygieneAttempt(agent=None, meta=self._event_thread_metadata(event, source), history=history)
         try:
-            _hyg_model, _hyg_runtime = self._resolve_session_agent_runtime(
-                source=source, session_key=session_key,
+            _hyg_model, _hyg_runtime = await asyncio.to_thread(
+                self._resolve_session_agent_runtime, source=source, session_key=session_key,
                 user_config=hs.data if isinstance(hs.data, dict) else None,
             )
             if str(_hyg_runtime.get("api_mode") or "").lower() == "codex_app_server":

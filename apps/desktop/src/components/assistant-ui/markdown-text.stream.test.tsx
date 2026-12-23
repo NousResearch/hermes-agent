@@ -6,29 +6,6 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 // Streaming render path contracts: what runs at urgent priority per flush, and
 // that the streamed DOM is the DOM a fresh render of the same text produces.
 
-const { codeToHtml } = vi.hoisted(() => ({
-  codeToHtml: vi.fn((code: string) => {
-    const escaped = String(code).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
-
-    return `<pre class="shiki"><code>${escaped}</code></pre>`
-  })
-}))
-
-// jsdom cannot run shiki's wasm engine; a deterministic highlighter keeps the
-// settled DOM comparable and makes "highlighted" observable.
-vi.mock('shiki', () => ({
-  bundledLanguages: { python: 'python-loader', text: 'text-loader', ts: 'ts-loader' },
-  getSingletonHighlighter: vi.fn(async () => ({
-    codeToHtml: (code: string) => codeToHtml(code),
-    getLoadedLanguages: () => ['text', 'ts', 'python'],
-    loadLanguage: vi.fn(async () => undefined)
-  }))
-}))
-
-vi.mock('shiki/engine/oniguruma', () => ({
-  createOnigurumaEngine: vi.fn(() => ({}) as never)
-}))
-
 vi.mock('@/lib/markdown-preprocess', async importActual => {
   const actual = await importActual<typeof MarkdownPreprocess>()
 
@@ -138,8 +115,8 @@ async function freshHtml(text: string, isRunning: boolean): Promise<string> {
 }
 
 beforeAll(async () => {
-  // Land the lazily imported code plugin (and the shiki chunk) once, so every
-  // render below sees the same plugin table.
+  // Land the lazily imported highlighter chunk once, so every render below
+  // sees it already loaded.
   ;(globalThis as ActGlobal).IS_REACT_ACT_ENVIRONMENT = false
   await freshHtml(CORPUS, false)
 })

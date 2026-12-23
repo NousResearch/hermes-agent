@@ -97,7 +97,8 @@ export function agentSettingsPage(params: URLSearchParams): AgentPageRoute {
 function sectionRoute(params: URLSearchParams, section: AgentSettingsSection): AgentPageRoute {
   const tab = params.get('tab') ?? ''
   const deepLink = ['page', 'field', 'aux'].some(key => params.get(key))
-  const legacyAgentTab = tab.startsWith('agent:')
+  // `tab=keys` is the full Tools editor's legacy link, never the Tools collection sheet.
+  const legacyAgentTab = tab.startsWith('agent:') || tab === 'keys'
   const choice = CHOICE_SECTIONS[section]
 
   // The sheets' "More settings" escape hatch: the same section link with `full=1` (or `view=full`)
@@ -112,7 +113,7 @@ function sectionRoute(params: URLSearchParams, section: AgentSettingsSection): A
 
   const collection = COLLECTION_SECTIONS[section]
 
-  if (collection && !deepLink) {
+  if (collection && !deepLink && !legacyAgentTab) {
     return { kind: 'collection', collection }
   }
 
@@ -176,14 +177,13 @@ function agentSettingsLegacyHref(owner: AgentRouteOwner, section: AgentSettingsS
   return `${SETTINGS_ROUTE}?${query}`
 }
 
-/** One installed add-on's own settings page (`?tab=plugins&plugin=<key>`), pinned to this agent. */
+/** One installed add-on's own settings page (`?tab=plugins&agent=<key>`), pinned to this agent. */
 export function agentPluginSettingsHref(owner: AgentRouteOwner, plugin: string): string {
   const query = new URLSearchParams({
+    agent: plugin,
     agentProfile: owner.profile,
-    plugin,
     tab: 'plugins'
   })
-
   if (owner.connectionId) {
     query.set('connection', owner.connectionId)
   }

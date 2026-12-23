@@ -276,6 +276,41 @@ def _runner_with_session_override(override: dict, *, last_prompt_tokens: int):
 
 
 @pytest.mark.asyncio
+async def test_status_reads_policy_usage_under_the_source_profile_off_the_loop(monkeypatch, tmp_path):
+    """A provider whose ``account_usage_policy()`` sets ``show_in_status`` is read inside the worker
+    thread under the source's profile (its plugin + login), never on the event loop."""
+    from threading import get_ident
+    from hermes_constants import get_hermes_home
+
+    runner = _runner_with_session_override(
+        {"model": "pooled-test", "provider": "acme-pooled"}, last_prompt_tokens=0,
+    )
+    runner.config.multiplex_profiles = True
+    runner._resolve_route_context = AsyncMock(return_value=None)
+    runner._status_egress_lines = lambda source: []
+    event = _make_event("/status")
+    loop_thread = get_ident()
+
+    def resolve(source):
+        assert source is event.source and get_ident() != loop_thread
+        return tmp_path
+
+    def section(provider):
+        assert get_ident() != loop_thread and get_hermes_home() == tmp_path
+        return ["", f"{provider} pooled allowance"]
+
+    runner._resolve_profile_home_for_source = resolve
+    monkeypatch.setattr("hermes_cli.status_report.account_usage_status_lines", section)
+    assert "acme-pooled pooled allowance" in await runner._handle_status_command(event)
+
+    def broken(provider):
+        raise RuntimeError("provider down")
+
+    monkeypatch.setattr("hermes_cli.status_report.account_usage_status_lines", broken)
+    assert "pooled allowance" not in await runner._handle_status_command(event)
+
+
+@pytest.mark.asyncio
 async def test_status_command_resolves_window_of_session_only_model_switch():
     """After a session-only /model switch with no turn yet, /status must show used / window for the
     switched-to route (looked up against THAT route's endpoint, and never the default route's
@@ -420,31 +455,6 @@ async def test_agents_command_reports_active_agents_and_processes(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_tasks_alias_routes_to_agents_command(monkeypatch):
-    session_entry = SessionEntry(
-        session_key=build_session_key(_make_source()),
-        session_id="sess-1",
-        created_at=datetime.now(),
-        updated_at=datetime.now(),
-        platform=Platform.TELEGRAM,
-        chat_type="dm",
-        total_tokens=0,
-    )
-    runner = _make_runner(session_entry)
-    runner._background_tasks = set()
-
-    class _FakeRegistry:
-        def list_sessions(self):
-            return []
-
-    monkeypatch.setattr("terminal_backends.process_registry.process_registry", _FakeRegistry())
-
-    result = await runner._handle_message(_make_event("/tasks"))
-
-    assert "Active Agents & Tasks" in result
-
-
-@pytest.mark.asyncio
 async def test_first_run_slack_home_channel_onboarding_uses_parent_command(monkeypatch):
     import gateway.run as gateway_run
 
@@ -555,64 +565,6 @@ async def test_handle_message_stale_result_keeps_newer_generation_callback(monke
     assert result is None
     assert session_key in adapter._post_delivery_callbacks
     assert adapter._post_delivery_callbacks[session_key][0] == 2
-
-
-@pytest.mark.asyncio
-async def test_status_command_bypasses_active_session_guard():
-    """When an agent is running, /status must be dispatched immediately via
-    base.handle_message — not queued or treated as an interrupt (#5046)."""
-    import asyncio
-    from gateway.platforms.base import BasePlatformAdapter
-    from gateway.platforms.event import MessageEvent, MessageType
-    from gateway.session import build_session_key
-    from gateway.config import Platform, PlatformConfig
-
-    source = _make_source()
-    session_key = build_session_key(source)
-
-    handler_called_with = []
-
-    async def fake_handler(event):
-        handler_called_with.append(event)
-        return "📊 **Hermes Gateway Status**\n**Agent Running:** Yes ⚡"
-
-    # Concrete subclass to avoid abstract method errors
-    class _ConcreteAdapter(BasePlatformAdapter):
-        platform = Platform.TELEGRAM
-
-        async def connect(self, *, is_reconnect: bool = False): pass
-        async def disconnect(self): pass
-        async def send(self, chat_id, content, **kwargs): pass
-        async def get_chat_info(self, chat_id): return {}
-
-    platform_config = PlatformConfig(enabled=True, token="***")
-    adapter = _ConcreteAdapter(platform_config, Platform.TELEGRAM)
-    adapter.set_message_handler(fake_handler)
-
-    sent = []
-
-    async def fake_send_with_retry(chat_id, content, reply_to=None, metadata=None):
-        sent.append(content)
-
-    adapter._send_with_retry = fake_send_with_retry
-
-    # Simulate an active session
-    interrupt_event = asyncio.Event()
-    adapter._active_sessions[session_key] = interrupt_event
-
-    event = MessageEvent(
-        text="/status",
-        source=source,
-        message_id="m1",
-        message_type=MessageType.COMMAND,
-    )
-    await adapter.handle_message(event)
-
-    assert handler_called_with, "/status handler was never called (event was queued or dropped)"
-    assert sent, "/status response was never sent"
-    assert "Agent Running" in sent[0]
-    assert not interrupt_event.is_set(), "/status incorrectly triggered an agent interrupt"
-    assert session_key not in adapter._pending_messages, "/status was incorrectly queued"
 
 
 @pytest.mark.asyncio

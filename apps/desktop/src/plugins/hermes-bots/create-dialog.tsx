@@ -897,7 +897,8 @@ export function CreateAgentDialog({ open, onClose, onConfigureModel, roster }: C
         // Shared (not copied) auth keeps ONE OAuth/token pool with the default
         // profile, so refreshes can't invalidate each other. A named clone source (for a
         // fresh profile: a named launch profile) with its own auth.json has its logins copied
-        // instead (single-use OAuth still read from the default profile). Older gateways
+        // instead (single-use OAuth read from the default profile unless the copy's
+        // saved logins (auth.json) kept another credential for that provider). Older gateways
         // ignore the param and copy.
         share_auth: shareAuth,
         soul: composeSoul({

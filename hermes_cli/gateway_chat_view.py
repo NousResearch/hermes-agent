@@ -6,7 +6,7 @@ import sys
 import uuid
 
 from agent.turn_lineage import launched_by_hermes_turn
-from hermes_cli.gateway_client import GatewayClientError
+from hermes_cli.gateway_client import GatewayClientError, cli_reply_surface
 
 logger = logging.getLogger(__name__)
 
@@ -89,6 +89,25 @@ def lost_admission(snapshot, admission_id):
     return lost
 
 
+
+def approval_answer(prompt, answer):
+    """`/approve <id> <choice> [1,3]`. A batched schedule card (one that lists ``jobs``) is answered
+    with the jobs kept: the listed subset, else every job it showed. The gateway refuses an allow of
+    a job list that names none."""
+    choice, _, picked = answer.strip().partition(" ")
+    jobs = [job["index"] for job in prompt.get("jobs") or ()]
+    if not jobs or choice == "deny":
+        return {"choice": choice}
+    if not picked.strip():
+        return {"choice": choice, "include": jobs}
+    try:
+        include = [int(part) for part in picked.replace(" ", "").split(",") if part]
+    except ValueError:
+        raise GatewayClientError(f"Pick jobs by number, e.g. /approve {prompt['prompt_id']} {choice} 1,3") from None
+    if not include or set(include) - set(jobs):
+        raise GatewayClientError(f"This card lists jobs {', '.join(map(str, jobs))}")
+    return {"choice": choice, "include": include}
+
 class GatewayChatView:
     def __init__(self, client, snapshot, *, quiet=False, emitter=None, usage_file=None, resumed=False,
                  program_resume=False, resume_flags=()):
@@ -109,6 +128,7 @@ class GatewayChatView:
         self.finite = False
         self.unattended = False  # `-z`: the classic one-shot auto-approves; `-q` stays single-query
         self.resume_footer = False  # `chat -q` without -Q: main's "Resume this session with:" block
+        self.unsaved: str | None = None  # ``unsaved`` cause of any message.complete this run
         self.launch_api_key = None  # `--api-key` of this terminal's launch; never durable (/new reuses it)
         self.finite_admission = None
         self._finite_events = []
@@ -143,10 +163,16 @@ class GatewayChatView:
 
     def show_prompt(self, prompt):
         print(f"\n{prompt.get('description') or prompt.get('question') or 'Approval required'}", file=sys.stderr)
-        if prompt.get("command"):
+        # A schedule card's ``command`` is the gate's synthetic ``<cronjob_manage> (...)`` label: the
+        # description above already is the job.
+        if prompt.get("command") and prompt.get("approval_kind") not in ("schedule", "schedule_edit"):
             print(prompt["command"], file=sys.stderr)
+        for job in prompt.get("jobs") or ():
+            print(f"  {job['index']}. {job.get('summary') or job.get('name')}", file=sys.stderr)
         command = "/approve" if prompt["kind"] == "approval" else "/answer"
-        print(f"{command} {prompt['prompt_id']} <{'|'.join(prompt.get('choices', [])) or 'answer'}>", file=sys.stderr)
+        subset = " [1,3 to keep only those jobs]" if prompt.get("jobs") else ""
+        print(f"{command} {prompt['prompt_id']} <{'|'.join(prompt.get('choices', [])) or 'answer'}>{subset}",
+              file=sys.stderr)
 
     async def render(self):
         while True:
@@ -231,12 +257,15 @@ class GatewayChatView:
         verdict = settled(receipt) if self.session_id == sid and admission not in self.completions else False
         if verdict:
             outcome = {"interrupted": "cancelled"}.get(receipt.get("outcome"), receipt.get("outcome"))
-            result = receipt.get("result") or {}
-            # A full disk ended it: the warning its completion frame carried rides in the result.
-            warned = {"warning": result["storage_warning"], "failure_reason": "disk_full"} \
-                if result.get("storage_warning") else {}
+            result = receipt.get("result")
+            if not isinstance(result, dict):
+                result = {}
+            # Settlement can supply a more specific warning without losing the finalizer's unsaved stamp.
+            marks = {k: result[k] for k in ("unsaved", "warning") if isinstance(result.get(k), str) and result[k]}
+            if result.get("storage_warning"):
+                marks.update(warning=result["storage_warning"], failure_reason="disk_full")
             self._complete(admission, {"outcome": outcome, "_receipt": receipt,
-                                       "text": result.get("final_response") or "", **warned})
+                                       "text": result.get("final_response") or "", **marks})
             self.changed.set()
         elif verdict is None and self.finite:  # unreadable: fails as before (interactive: the next gap retries)
             self._fail(GatewayClientError("session_replay_gap"))
@@ -272,6 +301,8 @@ class GatewayChatView:
             handler(admission, payload)
 
     def _session_info(self, admission, payload):
+        if payload.get("model"):
+            self.model = str(payload["model"]).split("/")[-1]
         self.pending = payload.get("pending", self.pending)
         self.generation = payload.get("execution_generation", self.generation)
 
@@ -340,8 +371,11 @@ class GatewayChatView:
         # A turn the owner's restart/stop interrupted names that cause (#134889 F1), and a reply a full
         # disk left unsaved says so; other message.complete warnings stay Ink/Desktop-only as before.
         warning = payload.get("warning")
+        cause = payload.get("unsaved")
+        if isinstance(cause, str) and cause:
+            self.unsaved = cause  # sticky: a lost reply never comes back
         said = payload.get("status") == "interrupted" or payload.get("failure_reason") == "disk_full"
-        if said and isinstance(warning, str) and warning.strip():
+        if (said or cause) and isinstance(warning, str) and warning.strip():
             print(warning.strip(), file=sys.stderr, flush=True)
         self.completions[admission] = payload
 
@@ -360,7 +394,7 @@ class GatewayChatView:
         sid, gaps = self.session_id, self.gaps
         receipt = await self.client.rpc("prompt.submit", session_id=self.session_id,
                                         input_id=uuid.uuid4().hex, text=text,
-                                        **({"finite": True} if self.finite else {}),
+                                        **({"finite": True} if self.finite else cli_reply_surface(self.client)),
                                         **({"unattended": True} if self.finite and self.unattended else {}),
                                         **({"hermes_launched": True} if self.finite and launched_by_hermes_turn() else {}))
         if (receipt or {}).get("voice_stopped") is True:
@@ -396,7 +430,7 @@ class GatewayChatView:
                 raise GatewayClientError("No matching pending control; resume to refresh")
             await self.client.rpc(expected + ".respond", session_id=self.session_id,
                 execution_generation=prompt["execution_generation"], prompt_id=prompt_id,
-                **({"choice": answer} if expected == "approval" else {"answer": answer}))
+                **(approval_answer(prompt, answer) if expected == "approval" else {"answer": answer}))
             return True
         if command == "/discard":
             snapshot = await self.client.rpc("session.resume", session_id=self.session_id)
@@ -511,7 +545,8 @@ class GatewayChatView:
         the in-process CLI does (``_confirm_expensive_model_switch``: switch anyway once, or cancel)
         on this composer. Only an explicit yes applies; anything else keeps the current model."""
         from agent.i18n import t
-        from hermes_cli.gateway_mutations import confirm_choice, confirmation_title
+        from approval.slash_confirm import typed_choice
+        from hermes_cli.gateway_mutations import confirmation_title
         choices = [("once", t("cli.model.choice_switch_anyway"), t("cli.model.desc_switch_anyway")),
                    ("cancel", t("cli.model.choice_cancel"), t("cli.model.desc_keep_current_model"))]
         print(f"\n!!! {confirmation_title(refusal)} !!!\n{refusal['confirm_message']}\n")
@@ -521,7 +556,7 @@ class GatewayChatView:
             raw = await self._read_line(self._composer, t("cli.model.confirm_choice_prompt"))
         except (KeyboardInterrupt, EOFError):
             raw = ""
-        if not self.failure and confirm_choice(raw, choices) == "once":
+        if not self.failure and typed_choice(raw, [choice[0] for choice in choices]) == "once":
             return True
         print(t("cli.model.switch_cancelled"))
         return False
@@ -572,7 +607,10 @@ class GatewayChatView:
         `-z` (unattended) printed only the reply: no id line."""
         if not self.unattended:
             print(f"\nsession_id: {self.session_id}", file=sys.stderr, flush=True)
-        if self.resume_footer:
+        if self.resume_footer and self.unsaved:
+            from storage_user_copy import unsaved_exit_notice
+            print(f"\n{unsaved_exit_notice(self.unsaved)}", flush=True)
+        elif self.resume_footer:
             print(resume_footer(self.session_id), flush=True)
 
     @staticmethod
@@ -693,7 +731,9 @@ class GatewayChatView:
                         self._program_resume.keep()
                         return 0
                     except GatewayClientError as exc:
-                        print(f"Error: {exc}", file=sys.stderr)
+                        from storage_user_copy import disk_full_notice, says_disk_full
+                        lost = "Your message was not sent."
+                        print(f"Error: {disk_full_notice(lost) if says_disk_full(exc) else exc}", file=sys.stderr)
                 raise self.failure
         finally:
             renderer.cancel()

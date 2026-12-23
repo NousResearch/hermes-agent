@@ -1,3 +1,5 @@
+import { LOCAL_CONNECTION_ID } from '@hermes/shared'
+
 import { getApiRequestConnection, hermesApi, sessionFileOwnerScope } from '@/api/client'
 import type {
   HermesConnection,
@@ -19,7 +21,8 @@ import { $connection } from '@/store/session'
 import { $workspaceChangeTick } from '@/store/workspace-events'
 
 export interface DesktopFsRemotePicker {
-  selectPaths: (options?: HermesSelectPathsOptions) => Promise<string[]>
+  /** `scope` names whose filesystem to browse (listing and New folder); absent = the window's. */
+  selectPaths: (options?: HermesSelectPathsOptions, scope?: DesktopFsSessionScope) => Promise<string[]>
 }
 
 let remotePicker: DesktopFsRemotePicker | null = null
@@ -56,6 +59,28 @@ export function isDesktopFsRemoteMode() {
   return $connection.get()?.mode === 'remote' || !hostHas('nativeHostFiles')
 }
 
+/** Whether a request for `scope` goes to a gateway rather than this computer's disk: the window
+ *  is remote, or the scope names another machine (a local window's remote agent, HADESK-814). */
+function routesToGateway(scope?: DesktopFsSessionScope): boolean {
+  const connectionId = scope?.owner?.connectionId?.trim()
+
+  return isDesktopFsRemoteMode() || Boolean(connectionId && connectionId !== LOCAL_CONNECTION_ID)
+}
+
+/** Whether "Open containing folder" can work for a session's workspace: only
+ *  when that session's backend is this computer. A row tagged with a Connections
+ *  gateway other than `local` runs there; an untagged row runs on the window's
+ *  primary, remote or not (the rule the sidebar menus already apply). In a
+ *  Webapp tab `local` is the gateway serving the page, not this computer. */
+export function shouldOfferLocalReveal(
+  connectionId: null | string | undefined,
+  primaryRemote = isDesktopFsRemoteMode()
+): boolean {
+  const tagged = String(connectionId || '').trim()
+
+  return tagged ? tagged === LOCAL_CONNECTION_ID && hostHas('nativeHostFiles') : !primaryRemote
+}
+
 // Active profile for FS/git REST calls. Without it the Electron api bridge
 // hits the primary (local) backend even when the user switched to a remote profile.
 export function desktopFsProfile(): string | undefined {
@@ -85,6 +110,22 @@ function fsRoute(scope?: DesktopFsSessionScope): FsRoute {
   return owner ? { owner, sessionId } : { owner: { profile: desktopFsProfile() } }
 }
 
+/** The connection/profile a session's file requests go to right now. Capture it when work starts so a
+ *  later action on that work (open the export, show it in a folder) stays on the same host after the
+ *  user switches gateway or profile. */
+export function desktopFsSessionOwner(scope?: DesktopFsSessionScope): { connectionId?: string; profile?: string } {
+  return { ...fsRoute(scope).owner }
+}
+
+/** Whether a file request (read or write) uses this machine's disk: only when the window's primary is
+ *  local AND the owner route is too. A session owned by another registry connection keeps its files
+ *  there, so its requests go through that connection even from a local-primary window. */
+function readsThisMachine(route: FsRoute): boolean {
+  const connectionId = route.owner.connectionId
+
+  return !isDesktopFsRemoteMode() && (!connectionId || connectionId === LOCAL_CONNECTION_ID)
+}
+
 /** Canonical key for the exact filesystem backend + profile that a read, write,
  *  or rename request actually targets. Used to coordinate concurrent spot-editor
  *  saves and renames on the same host/profile while keeping genuinely distinct
@@ -94,7 +135,8 @@ export function desktopFsRequestRouteKey(options?: {
   sessionScope?: DesktopFsSessionScope
 }): string {
   const connection = $connection.get()
-  const mode = options?.operationScope?.mode ?? (isDesktopFsRemoteMode() ? 'remote' : 'local')
+  const sessionRoute = fsRoute(options?.sessionScope)
+  const mode = options?.operationScope?.mode ?? (readsThisMachine(sessionRoute) ? 'local' : 'remote')
 
   if (mode === 'local') {
     return 'local'
@@ -102,7 +144,7 @@ export function desktopFsRequestRouteKey(options?: {
 
   const routeOwner = options?.operationScope
     ? { connectionId: options.operationScope.connectionId, profile: options.operationScope.profile }
-    : fsRoute(options?.sessionScope).owner
+    : sessionRoute.owner
   const effectiveProfile = (routeOwner.profile ?? '').trim() || 'default'
   const effectiveConnectionId =
     routeOwner.connectionId?.trim() || getApiRequestConnection()?.trim() || connection?.connectionId?.trim() || ''
@@ -135,8 +177,34 @@ function bridge() {
   return desktop
 }
 
-function remoteFsApi<T>(path: string, body?: Record<string, unknown>, owner = fsRoute().owner): Promise<T> {
-  return hermesApi<T>(body ? { ...owner, body, method: 'POST', path } : { ...owner, path })
+function remoteFsApi<T>(
+  path: string,
+  body?: Record<string, unknown>,
+  owner = fsRoute().owner,
+  options?: { timeoutMs: number }
+): Promise<T> {
+  return hermesApi<T>(body ? { ...owner, ...options, body, method: 'POST', path } : { ...owner, ...options, path })
+}
+
+/** A file route that only the gateway serves (no Electron twin), sent to the gateway owning the
+ *  file's session: the local gateway for a local window. GET carries `path` and `session_id` as
+ *  query params; POST adds `session_id` to the body. */
+export function desktopFsGatewayApi<T>(
+  endpoint: string,
+  filePath: string,
+  scope?: DesktopFsSessionScope,
+  body?: Record<string, unknown>,
+  options?: { timeoutMs: number }
+): Promise<T> {
+  const route = fsRoute(scope)
+
+  if (body) {
+    const session = route.sessionId ? { session_id: route.sessionId } : {}
+
+    return remoteFsApi<T>(`/api/fs/${endpoint}`, { ...body, path: filePath, ...session }, route.owner, options)
+  }
+
+  return remoteFsApi<T>(fsPath(endpoint, filePath, route.sessionId), undefined, route.owner, options)
 }
 
 /** True when a bridge read returned the main process's structured "file is not
@@ -167,22 +235,26 @@ export class DesktopFileMissingError extends Error {
   }
 }
 
-export async function readDesktopDir(path: string): Promise<HermesReadDirResult> {
-  if (!isDesktopFsRemoteMode()) {
+export async function readDesktopDir(path: string, scope?: DesktopFsSessionScope): Promise<HermesReadDirResult> {
+  if (!routesToGateway(scope)) {
     return bridge().readDir(path)
   }
 
-  return remoteFsApi<HermesReadDirResult>(fsPath('list', path))
+  return remoteFsApi<HermesReadDirResult>(fsPath('list', path), undefined, fsRoute(scope).owner)
 }
 
 export async function readDesktopFileText(
   path: string,
-  scope?: DesktopFsSessionScope
+  scope?: DesktopFsSessionScope,
+  options?: boolean | { automatic?: boolean; full?: boolean; workspaceRoot?: string }
 ): Promise<HermesReadFileTextResult> {
-  const remoteOwner = Boolean(scope?.owner?.connectionId && scope.owner.connectionId !== 'local')
+  const route = fsRoute(scope)
+  const fullHtml = options === true
+  const full = fullHtml || Boolean(typeof options === 'object' && options?.full)
 
-  if (!isDesktopFsRemoteMode() && !remoteOwner) {
-    const result = await bridge().readFileText(path)
+  if (readsThisMachine(route)) {
+    const flags = typeof options === 'object' ? options : full ? { full: true } : undefined
+    const result = flags ? await bridge().readFileText(path, flags) : await bridge().readFileText(path)
 
     if (isReadFileErrorResult(result)) {
       throwForReadErrorResult(result)
@@ -191,9 +263,10 @@ export async function readDesktopFileText(
     return result
   }
 
-  const route = fsRoute(scope)
+  const baseUrl = fsPath('read-text', path, route.sessionId)
+  const url = fullHtml ? `${baseUrl}&full_html=true` : full ? `${baseUrl}&full=1` : baseUrl
 
-  return remoteFsApi<HermesReadFileTextResult>(fsPath('read-text', path, route.sessionId), undefined, route.owner)
+  return remoteFsApi<HermesReadFileTextResult>(url, undefined, route.owner)
 }
 
 // Save UTF-8 text back to a file. Local writes go through the hardened Electron
@@ -207,16 +280,15 @@ export async function writeDesktopFileText(
   scope?: DesktopFsSessionScope
 ): Promise<{ path: string }> {
   const desktop = bridge()
+  const route = fsRoute(scope)
 
-  if (!isDesktopFsRemoteMode()) {
+  if (readsThisMachine(route)) {
     if (!desktop.writeTextFile) {
       throw new Error('Saving is not available')
     }
 
     return desktop.writeTextFile(path, content)
   }
-
-  const route = fsRoute(scope)
 
   const result = await remoteFsApi<{ ok?: boolean; path?: string }>(
     '/api/fs/write-text',
@@ -229,14 +301,16 @@ export async function writeDesktopFileText(
 
 // Create a folder on the connected backend (POST /api/files/mkdir). Remote-only:
 // in local mode the picker is the native dialog, which creates folders itself.
-export async function createRemoteDir(path: string): Promise<string> {
-  const result = await remoteFsApi<{ path?: string }>('/api/files/mkdir', { path })
+export async function createRemoteDir(path: string, scope?: DesktopFsSessionScope): Promise<string> {
+  const result = await remoteFsApi<{ path?: string }>('/api/files/mkdir', { path }, fsRoute(scope).owner)
 
   return result.path || path
 }
 
 export async function readDesktopFileDataUrl(path: string, scope?: DesktopFsSessionScope): Promise<string> {
-  if (!isDesktopFsRemoteMode()) {
+  const route = fsRoute(scope)
+
+  if (readsThisMachine(route)) {
     const result = await bridge().readFileDataUrl(path)
 
     if (isReadFileErrorResult(result)) {
@@ -245,8 +319,6 @@ export async function readDesktopFileDataUrl(path: string, scope?: DesktopFsSess
 
     return result
   }
-
-  const route = fsRoute(scope)
 
   const result = await remoteFsApi<string | { dataUrl?: string }>(
     fsPath('read-data-url', path, route.sessionId),
@@ -294,12 +366,12 @@ export async function desktopGitRoot(path: string): Promise<string | null> {
   return (await remoteFsApi<{ root: string | null }>(fsPath('git-root', path))).root
 }
 
-export async function desktopDefaultCwd(): Promise<{ branch: string; cwd: string } | null> {
-  if (!isDesktopFsRemoteMode()) {
+export async function desktopDefaultCwd(scope?: DesktopFsSessionScope): Promise<{ branch: string; cwd: string } | null> {
+  if (!routesToGateway(scope)) {
     return null
   }
 
-  return remoteFsApi<{ branch: string; cwd: string }>('/api/fs/default-cwd')
+  return remoteFsApi<{ branch: string; cwd: string }>('/api/fs/default-cwd', undefined, fsRoute(scope).owner)
 }
 
 // Reveal a path in the OS file manager (Finder / Explorer / Files). Local only.
@@ -446,12 +518,17 @@ export async function desktopFileDiff(repoRoot: string, filePath: string): Promi
   return git?.fileDiff ? git.fileDiff(repoRoot, filePath) : ''
 }
 
-export async function selectDesktopPaths(options?: HermesSelectPathsOptions): Promise<string[]> {
+/** `scope` names whose folders a directory pick browses; another machine's owner gets the
+ *  in-app picker over that machine's gateway even in a local window (HADESK-814). */
+export async function selectDesktopPaths(
+  options?: HermesSelectPathsOptions,
+  scope?: DesktopFsSessionScope
+): Promise<string[]> {
   const desktop = bridge()
   const profile = desktopFsProfile()
   const localOptions = profile ? { ...options, profile } : options
 
-  if (!isDesktopFsRemoteMode()) {
+  if (!routesToGateway(scope)) {
     return desktop.selectPaths(localOptions)
   }
 
@@ -459,5 +536,11 @@ export async function selectDesktopPaths(options?: HermesSelectPathsOptions): Pr
     return desktop.selectPaths(localOptions)
   }
 
-  return remotePicker ? remotePicker.selectPaths({ ...options, multiple: false }) : []
+  if (!remotePicker) {
+    return []
+  }
+
+  const remoteOptions = { ...options, multiple: false }
+
+  return scope ? remotePicker.selectPaths(remoteOptions, scope) : remotePicker.selectPaths(remoteOptions)
 }

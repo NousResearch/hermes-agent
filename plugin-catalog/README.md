@@ -10,7 +10,7 @@ Curated, Nous-approved Hermes plugins. Each YAML file in this directory
 Presence in this directory **is** the trust signal. The rules that keep it
 meaningful:
 
-<!-- admission-rules:start (mirrored in website/docs/developer-guide/plugins/catalog-submission.md; tests/website/test_catalog_rules_mirror.py keeps them identical) -->
+<!-- admission-rules:start (mirrored in apps/docs/content/en/developer-guide/plugins/catalog-submission.md; tests/docs_site/test_catalog_rules_mirror.py keeps them identical) -->
 1. **Human-merged gate.** Entries are added *only* via a PR to the
    `hermes-agent` repository, reviewed and merged by a maintainer. There is
    no self-serve registry, no automated ingestion.
@@ -115,8 +115,9 @@ meaningful:
    `config_schema` secrets are read with `agent.secret_scope.get_secret(NAME)`,
    which honours the active agent (a bare `os.environ` read can pick up another
    agent's key under multiplexing). A subscription sign-in (Codex / ChatGPT
-   today) is used only through `credentialed_provider_request` with
-   `requires_auth`, so Hermes attaches the token and the plugin never holds it. An
+   or Nous Portal) is used only through `credentialed_provider_request` with
+   `requires_auth`: Hermes attaches the token itself, never hands the plugin its
+   auth objects, and redacts that token from what the response echoes back. An
    OAuth client for a third-party API (the user's own Google Cloud client, for
    example) is declared under `oauth:` in `plugin.yaml`, signed in with
    `hermes auth add <plugin>:<id>` and used through the same helper; Hermes
@@ -209,6 +210,12 @@ meaningful:
    such as USDC, payments (x402 and similar), multi-coin wallets, exchanges and
    markets, price tickers, safety and scam checks, and broadly adopted assets
    such as Bitcoin, Ethereum and Solana.
+21. **The file is named after the entry.** An entry lives in
+   `plugin-catalog/<name>.yaml`, where `<name>` is exactly its `name:` field, not
+   the repository's name when the two differ. The structural check
+   (`scripts/validate_plugin_catalog.py`) fails any other file name and prints
+   the expected one. `removed.yaml` is not an entry and keeps its name, so
+   `removed` is reserved and cannot name an entry.
 <!-- admission-rules:end -->
 
 The step-by-step submission guide, with the same rules and what reviewers check,

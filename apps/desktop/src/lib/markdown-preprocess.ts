@@ -5,12 +5,10 @@ import { clampHtmlNestingDepth } from '@/lib/markdown-html-depth'
 import { isLocalFilesystemImageTarget, mediaImageMarkdownHref, mediaKind, mediaMarkdownHref } from '@/lib/media'
 import { previewMarkdownHref } from '@/lib/preview-targets'
 import { stripPreviewTargets } from '@/lib/preview-targets'
+import { REASONING_TAGS } from '@/lib/reasoning-blocks'
 import { linkifySessionRefs } from '@/lib/session-refs'
 import { DIRECTIVE_WITH_BODY_RE } from '@/lib/transcript-directives'
 
-// Same tag set as agent/think_scrubber.py THINK_TAG_NAMES, plus desktop-only
-// `scratchpad`/`analysis`.
-const REASONING_TAGS = 'think|thinking|reasoning|thought|reasoning_scratchpad|scratchpad|analysis'
 // A run of adjacent closed blocks is one match, so the seam check below sees the
 // prose on either side of the whole run rather than the previous block's `>`.
 const REASONING_BLOCK_RE = new RegExp(`(?:<(${REASONING_TAGS})>[\\s\\S]*?<\\/\\1>\\s*)+`, 'gi')
@@ -583,7 +581,7 @@ function stripReasoningBlocks(text: string): string {
   return closed.replace(OPEN_REASONING_BLOCK_RE, '$1').replace(PARTIAL_OPEN_REASONING_TAG_RE, '$1')
 }
 
-interface MarkdownSegment {
+export interface MarkdownSegment {
   code: boolean
   // A closed fence whose closer is the very next line.
   empty: boolean
@@ -597,7 +595,7 @@ interface MarkdownSegment {
 // fences of a ````-fenced markdown example, is code, not a boundary: treating it
 // as one ran the prose rewrites over the rest of the listing (`arr[0]` lost its
 // index, `$5` gained a backslash) and dropped the closing fences.
-function splitFencedCode(text: string): MarkdownSegment[] {
+export function splitFencedCode(text: string): MarkdownSegment[] {
   const segments: MarkdownSegment[] = []
   let cursor = 0
   let fence: null | { marker: string; openerEnd: number; start: number } = null

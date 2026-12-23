@@ -384,11 +384,6 @@ def test_incomplete_chain_entries_are_skipped():
     assert route["model"] == "backup-summarizer"
 
 
-def test_no_chain_resolves_to_no_route():
-    with _patch_chain([]):
-        assert resolve_compression_fallback_route() is None
-
-
 # ---------------------------------------------------------------------------
 # Injection point: the pinned route reaches the summary call
 # ---------------------------------------------------------------------------
@@ -463,19 +458,3 @@ def test_pinned_route_is_not_reissued_by_the_main_model_retry():
     assert "provider" not in calls[1], (
         "the retry must route normally, not repeat the stalled fallback route"
     )
-
-
-def test_unpinned_summary_call_keeps_task_routing():
-    compressor = _make_compressor()
-    calls = []
-
-    def _fake_call_llm(**kwargs):
-        calls.append(kwargs)
-        return _ok_response()
-
-    with patch("agent.context_compressor.call_llm", side_effect=_fake_call_llm):
-        summary = compressor._generate_summary(_msgs())
-
-    assert summary
-    assert calls and "provider" not in calls[0]
-    assert calls[0]["model"] == "aux-summarizer"

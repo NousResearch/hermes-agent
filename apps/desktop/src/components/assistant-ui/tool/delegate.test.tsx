@@ -1,16 +1,19 @@
-import { cleanup, render } from '@testing-library/react'
+import { cleanup, fireEvent, render } from '@testing-library/react'
 import { atom } from 'nanostores'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { type SessionView, SessionViewProvider } from '@/app/chat/session-view'
 import { I18nProvider } from '@/i18n/context'
 import type { ChatMessage } from '@/lib/chat-messages'
-import { $activeSessionId } from '@/store/session'
-import { $subagentsBySession, clearSessionSubagents, upsertSubagent } from '@/store/subagents'
+import { clearSessionSubagents, upsertSubagent } from '@/store/subagents'
+import * as windowsStore from '@/store/windows'
 
 import { DelegateTool } from './delegate'
 
-const SESSION = 'sess-delegate-test'
+const SESSION = 'session-delegate-task-test'
+const TWO_TASKS = {
+  tasks: [{ goal: "Tomorrow's events" }, { goal: 'Inbox reminders' }]
+}
 
 function view(): SessionView {
   return {
@@ -34,15 +37,11 @@ function view(): SessionView {
   } satisfies SessionView
 }
 
-function renderCard() {
+function renderCard(args: unknown = TWO_TASKS, result?: unknown) {
   return render(
     <I18nProvider configClient={null} initialLocale="en">
       <SessionViewProvider value={view()}>
-        <DelegateTool
-          args={{ tasks: [{ goal: 'Inspect the delegate card' }] }}
-          result={undefined}
-          toolCallId="call-1"
-        />
+        <DelegateTool args={args} result={result} toolCallId="call-1" />
       </SessionViewProvider>
     </I18nProvider>
   )
@@ -51,76 +50,85 @@ function renderCard() {
 afterEach(() => {
   cleanup()
   clearSessionSubagents(SESSION)
-  $subagentsBySession.set({})
-  $activeSessionId.set(null)
+  vi.restoreAllMocks()
 })
 
-describe('delegate card fade', () => {
-  // Scaffold opacity opens a stacking context. The activity ticker is a
-  // transformed reel clipped to one line; when the mark sat on the wrapper
-  // around both, the reel's clip degraded and every old activity line painted
-  // through the current one (#105579). The mark belongs on the goal row; the
-  // ticker stays outside it.
-  it('does not put the activity ticker inside a scaffold fade', () => {
-    $activeSessionId.set(SESSION)
-    upsertSubagent(
-      SESSION,
-      {
-        goal: 'Inspect the delegate card',
-        status: 'running',
-        subagent_id: 'delegate-tool:call-1:0',
-        task_index: 0,
-        text: 'Thinking about the card'
-      },
-      true,
-      'subagent.thinking'
-    )
-    upsertSubagent(
-      SESSION,
-      {
-        subagent_id: 'delegate-tool:call-1:0',
-        task_index: 0,
-        tool_name: 'terminal',
-        tool_preview: 'git status'
-      },
-      false,
-      'subagent.tool'
-    )
+describe('delegate tasks', () => {
+  it('lists the user’s goals with their status in words, never a tool name or child id', () => {
+    const { container, getByText, getAllByText } = renderCard()
 
-    const { container } = renderCard()
-    const ticker = container.querySelector('[data-tool-ticker]')
-    const marked = container.querySelector('[data-conversation-scaffold]')
-
-    expect(ticker).not.toBeNull()
-    expect(marked).not.toBeNull()
-    expect(ticker?.closest('[data-conversation-scaffold]')).toBeNull()
-    // The card wrapper itself carries no mark — the fade is per surface, never
-    // on a container (styles.css invariant).
-    expect(container.querySelector('[data-delegate-card]')?.hasAttribute('data-conversation-scaffold')).toBe(false)
+    expect(getByText("Tomorrow's events")).toBeTruthy()
+    expect(getByText('Inbox reminders')).toBeTruthy()
+    expect(getAllByText('Checking')).toHaveLength(2)
+    expect(container.textContent).not.toContain('delegate-tool:call-1:0')
+    expect(container.querySelectorAll('[data-slot="aui_work-task"]')).toHaveLength(2)
+    // Each status is its own live region, so one task finishing does not re-read the list.
+    expect(container.querySelectorAll('[role="status"][aria-live="polite"]')).toHaveLength(2)
   })
 
-  it('constrains the delegate card, row grid, and live ticker to a single column track', () => {
-    $activeSessionId.set(SESSION)
-    upsertSubagent(
-      SESSION,
-      {
-        goal: 'Inspect the delegate card',
-        status: 'running',
-        subagent_id: 'delegate-tool:call-1:0',
-        task_index: 0,
-        text: 'Running checks'
-      },
-      true,
-      'subagent.thinking'
+  it('keeps every row in place as tasks settle, changing only its status word', () => {
+    const { container, getAllByText } = renderCard(TWO_TASKS, {
+      results: [
+        { duration_seconds: 56, status: 'ok', summary: 'Checked calendar connection' },
+        { duration_seconds: 4, status: 'ok', summary: 'Checked inbox connection' }
+      ]
+    })
+
+    expect(getAllByText('Complete')).toHaveLength(2)
+    expect(container.querySelectorAll('[data-slot="aui_work-task"]')).toHaveLength(2)
+  })
+
+  it('shows a failed task as Failed in text, not colour alone', () => {
+    const { getByText } = renderCard({ tasks: [{ goal: 'Sync notes' }] }, {
+      results: [{ status: 'error', summary: 'Permission denied' }]
+    })
+
+    expect(getByText('Failed')).toBeTruthy()
+  })
+
+  it('expands a task to only its own activity, with the child’s own duration', () => {
+    const { container, getByRole } = renderCard(TWO_TASKS, {
+      results: [
+        { duration_seconds: 56, status: 'ok', summary: 'Checked calendar connection' },
+        { duration_seconds: 4, status: 'ok', summary: 'Checked inbox connection' }
+      ]
+    })
+
+    expect(container.querySelector('[data-slot="aui_work-task-activity"]')).toBeNull()
+    fireEvent.click(getByRole('button', { name: /Tomorrow's events/ }))
+
+    const activity = container.querySelector('[data-slot="aui_work-task-activity"]')
+
+    expect(activity?.textContent).toBe('Checked calendar connection · 56s')
+    expect(container.textContent).not.toContain('Checked inbox connection')
+    expect(getByRole('button', { name: /Tomorrow's events/ }).getAttribute('aria-expanded')).toBe('true')
+  })
+
+  it('shows a parked background dispatch as Dispatched, never Checking', () => {
+    const { getByText, queryByText } = renderCard(
+      { tasks: [{ goal: 'Check files' }] },
+      { status: 'dispatched', tasks: [{ goal: 'Check files' }] }
     )
 
-    const { container } = renderCard()
-    const card = container.querySelector('[data-delegate-card]')
-    const row = card?.firstElementChild
-    const ticker = container.querySelector('[data-tool-ticker]')
+    expect(getByText('Dispatched')).toBeTruthy()
+    expect(queryByText('Checking')).toBeNull()
+  })
 
-    expect(card?.classList.contains('grid-cols-1')).toBe(true)
-    expect(row?.classList.contains('grid-cols-1')).toBe(true)
-    expect(ticker?.classList.contains('min-w-0')).toBe(true)
+  it('opens a child session in a watch window when the child reports a session id', () => {
+    const openSpy = vi.spyOn(windowsStore, 'openSessionInNewWindow').mockResolvedValue()
+    upsertSubagent(
+      SESSION,
+      { child_session_id: 'child-sess-42', delegation_id: 'batch-watch', goal: 'Inspect logs', subagent_id: 'worker-42', task_index: 0 },
+      true,
+      'subagent.start'
+    )
+
+    const { getByRole } = renderCard(
+      { tasks: [{ goal: 'Inspect logs' }] },
+      { delegation_id: 'batch-watch', results: [{ status: 'ok', summary: '' }] }
+    )
+
+    fireEvent.click(getByRole('button', { name: 'Open Inspect logs in new window' }))
+    expect(openSpy).toHaveBeenCalledWith('child-sess-42', { parentSessionId: null, watch: true })
   })
 })

@@ -5,6 +5,7 @@ import { ConfirmHost } from '@/components/confirm-host'
 import type { DesktopConnectionsRegistry } from '@/global'
 import { en } from '@/i18n/en'
 import { _resetFleetRosterForTests, refreshFleetRoster } from '@/store/fleet-roster'
+import { $machineVersions } from '@/store/machine-versions'
 import { $notifications } from '@/store/notifications'
 import { $connection, setGatewayState } from '@/store/session'
 import { $shellChoice } from '@/store/shell-variant'
@@ -18,6 +19,28 @@ import {
   normalizeGatewayUrl,
   sshCompositeKey
 } from './connections-registry'
+import { machineVersionCopy } from './machine-version-copy'
+import { SettingsPageHeaderActionsHost, SettingsPageHeaderSlot } from './page-header-slot'
+
+// Each machine's own update check: Homelab is behind, This device is current.
+const fleetCheck = (_force: boolean, owner?: { connectionId: null | string }) =>
+  Promise.resolve({
+    behind: owner?.connectionId === 'homelab' ? -1 : 0,
+    can_apply: true,
+    current_version: owner?.connectionId === 'homelab' ? '1.0.2' : '1.0.3',
+    install_method: 'git',
+    message: null,
+    source_version: '1.0.3',
+    update_available: owner?.connectionId === 'homelab',
+    update_command: 'hermes update'
+  })
+
+const checkHermesUpdate = vi.fn(fleetCheck)
+
+vi.mock('@/api/system', async importOriginal => ({
+  ...(await importOriginal<object>()),
+  checkHermesUpdate: (force: boolean, owner?: { connectionId: null | string }) => checkHermesUpdate(force, owner)
+}))
 
 const list = vi.fn()
 const save = vi.fn()
@@ -47,6 +70,8 @@ const registry: DesktopConnectionsRegistry = {
 beforeEach(() => {
   // The classic page; the redesign's Manage menu is covered in its own block.
   $shellChoice.set(false)
+  $machineVersions.set({})
+  checkHermesUpdate.mockImplementation(fleetCheck)
   $connection.set({
     baseUrl: 'http://homelab.lan:9119',
     connectionId: 'homelab',
@@ -184,15 +209,6 @@ describe('ConnectionsRegistrySection', () => {
       _resetFleetRosterForTests()
     }
   })
-  it('keeps a connection name and its pills on one truncating line', async () => {
-    render(<ConnectionsRegistrySection />)
-
-    const label = await screen.findByText('Homelab')
-
-    expect(label.className).toBe('truncate')
-    expect(label.parentElement?.className).toBe('flex items-center gap-2')
-  })
-
   it('opens the add-connection editor and saves with a required label', async () => {
     render(<ConnectionsRegistrySection />)
 
@@ -313,6 +329,40 @@ describe('ConnectionsRegistrySection', () => {
 
     await waitFor(() => expect(save).toHaveBeenCalledTimes(1))
     expect(save.mock.calls[0][0]).toMatchObject({ id: 'build-host', remoteHermesPath: '' })
+  })
+
+  it('toggles Allow agent tools on an SSH connection and shows Agent tools on the saved row', async () => {
+    const sshRegistry: DesktopConnectionsRegistry = {
+      ...registry,
+      connections: [
+        registry.connections[0],
+        {
+          agentExec: true,
+          host: 'rtx.ts.net',
+          id: 'rtx',
+          kind: 'ssh',
+          label: 'RTX Box',
+          tokenPreview: null,
+          tokenSet: false,
+          user: 'dev'
+        }
+      ]
+    }
+
+    list.mockResolvedValueOnce(sshRegistry)
+    render(<ConnectionsRegistrySection />)
+
+    await screen.findByText('RTX Box')
+    expect(screen.getByText(/Agent tools/)).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Edit' }))
+    const toggle = screen.getByRole('switch', { name: 'Allow agent tools' })
+    expect(toggle.getAttribute('aria-checked')).toBe('true')
+    fireEvent.click(toggle)
+    fireEvent.click(screen.getByText('Save connection').closest('button')!)
+
+    await waitFor(() => expect(save).toHaveBeenCalledTimes(1))
+    expect(save.mock.calls[0][0]).toMatchObject({ agentExec: false, id: 'rtx' })
   })
 
   it('disables Local on create while the managed entry exists', async () => {
@@ -483,12 +533,14 @@ describe('ConnectionsRegistrySection', () => {
   })
 })
 
-// HADESK-57: "Update all" updates and restarts every listed machine, so it names them and waits for
-// a yes in both shells; a cancel sends nothing.
+// HADESK-57: "Update all" updates and restarts machines, so it names every one with what happens to
+// it and waits for a yes in both shells; a cancel sends nothing, and only the machines that are
+// behind are updated.
 describe.each([
   ['classic', false],
   ['redesign', true]
 ])('Update all in the %s shell', (_shell, redesign) => {
+  const confirmName = redesign ? 'Update 1 machine' : en.settings.connections.updateAll
   it('names every machine and dispatches nothing until confirmed', async () => {
     $shellChoice.set(redesign)
     const updateAll = vi.fn().mockResolvedValue({ ok: true, results: [] })
@@ -503,7 +555,9 @@ describe.each([
     fireEvent.click(await screen.findByRole('button', { name: en.settings.connections.updateAll }))
     let dialog = await screen.findByRole('dialog')
     expect(within(dialog).getByText('This device')).toBeTruthy()
+    expect(within(dialog).getByText('Up to date (v1.0.3)')).toBeTruthy()
     expect(within(dialog).getByText('Homelab')).toBeTruthy()
+    expect(within(dialog).getByText('v1.0.2 → v1.0.3')).toBeTruthy()
     fireEvent.click(within(dialog).getByRole('button', { name: en.common.cancel }))
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
     expect(updateAll).not.toHaveBeenCalled()
@@ -511,14 +565,82 @@ describe.each([
     fireEvent.click(screen.getByRole('button', { name: en.settings.connections.updateAll }))
     dialog = await screen.findByRole('dialog')
     expect(updateAll).not.toHaveBeenCalled()
-    fireEvent.click(within(dialog).getByRole('button', { name: en.settings.connections.updateAll }))
-    // Only the machines the dialog listed, each bound to the endpoint it named: a row another window
-    // adds meanwhile is not in the plan, and Electron refuses a listed id since pointed elsewhere.
+    fireEvent.click(within(dialog).getByRole('button', { name: confirmName }))
+    // Only the machines that are behind, each bound to the endpoint the dialog named: an up-to-date
+    // one is left alone, a row another window adds meanwhile is not in the plan, and Electron
+    // refuses a listed id since pointed elsewhere.
     await waitFor(() =>
       expect(updateAll).toHaveBeenCalledExactlyOnceWith({
-        onlyTargets: registry.connections.map(row => ({ id: row.id, target: connectionTargetKey(row) }))
+        onlyTargets: [{ id: 'homelab', target: connectionTargetKey(registry.connections[1]) }]
       })
     )
+  })
+
+  it('updates nothing, and says so, when every machine is up to date', async () => {
+    $shellChoice.set(redesign)
+    checkHermesUpdate.mockImplementation(() =>
+      Promise.resolve({
+        behind: 0,
+        can_apply: true,
+        current_version: '1.0.3',
+        install_method: 'git',
+        message: null,
+        source_version: '1.0.3',
+        update_available: false,
+        update_command: 'hermes update'
+      })
+    )
+    const updateAll = vi.fn().mockResolvedValue({ ok: true, results: [] })
+    Object.assign(window.hermesDesktop.connections!, { updateAll })
+    render(
+      <>
+        <ConnectionsRegistrySection />
+        <ConfirmHost />
+      </>
+    )
+
+    fireEvent.click(await screen.findByRole('button', { name: en.settings.connections.updateAll }))
+
+    await waitFor(() =>
+      expect($notifications.get()).toContainEqual(
+        // Each shell in its own words: the classic one has no "machine".
+        expect.objectContaining({
+          message: redesign ? 'Every machine is up to date.' : en.settings.connections.updateAllNothing
+        })
+      )
+    )
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(updateAll).not.toHaveBeenCalled()
+  })
+
+  it('never calls the fleet up to date when a machine could not be checked', async () => {
+    $shellChoice.set(redesign)
+    $notifications.set([])
+    checkHermesUpdate.mockImplementation((force, owner) =>
+      owner?.connectionId === 'homelab'
+        ? Promise.reject(new Error('ECONNREFUSED'))
+        : fleetCheck(force, owner)
+    )
+    const updateAll = vi.fn().mockResolvedValue({ ok: true, results: [] })
+    Object.assign(window.hermesDesktop.connections!, { updateAll })
+    render(
+      <>
+        <ConnectionsRegistrySection />
+        <ConfirmHost />
+      </>
+    )
+
+    fireEvent.click(await screen.findByRole('button', { name: en.settings.connections.updateAll }))
+
+    await waitFor(() =>
+      expect($notifications.get()).toContainEqual(
+        expect.objectContaining({ message: 'Couldn’t check, so it is left as is', title: 'Homelab' })
+      )
+    )
+    expect($notifications.get().map(note => note.message)).not.toContain(
+      redesign ? 'Every machine is up to date.' : en.settings.connections.updateAllNothing
+    )
+    expect(updateAll).not.toHaveBeenCalled()
   })
 
   it('says a machine pointed elsewhere after the dialog was not updated', async () => {
@@ -539,7 +661,7 @@ describe.each([
 
     fireEvent.click(await screen.findByRole('button', { name: en.settings.connections.updateAll }))
     const dialog = await screen.findByRole('dialog')
-    fireEvent.click(within(dialog).getByRole('button', { name: en.settings.connections.updateAll }))
+    fireEvent.click(within(dialog).getByRole('button', { name: confirmName }))
 
     await waitFor(() =>
       expect($notifications.get()).toContainEqual(
@@ -575,9 +697,14 @@ describe.each([
 })
 
 describe('ConnectionsRegistrySection in the redesign', () => {
-  it('keeps every per-connection action behind one Manage menu and adds from the list card', async () => {
+  it('keeps every per-connection action behind one ··· menu and adds a machine from the page header', async () => {
     $shellChoice.set(true)
-    render(<ConnectionsRegistrySection />)
+    render(
+      <SettingsPageHeaderActionsHost>
+        <SettingsPageHeaderSlot />
+        <ConnectionsRegistrySection />
+      </SettingsPageHeaderActionsHost>
+    )
 
     fireEvent.pointerDown(await screen.findByRole('button', { name: 'Manage: Homelab' }), { button: 0, ctrlKey: false })
     const menu = await screen.findByRole('menu')
@@ -618,11 +745,13 @@ describe('saved connection status in the redesign', () => {
     sources: sources.map(source => ({ ...source, kind: 'remote' as const, label: source.connectionId }))
   })
 
-  const badgeFor = (label: string) =>
+  // The row's one status, right-aligned in the action column — never a pill beside the name.
+  const statusIn = (label: string) =>
     screen
       .getByText(label)
-      .closest('[data-slot="connection-title"]')
-      ?.querySelector('[data-slot="connection-status"]')?.textContent ?? null
+      .closest('[data-slot="settings-row"]')
+      ?.querySelector<HTMLElement>('[data-slot="connection-status"]') ?? null
+  const statusTextFor = (label: string) => statusIn(label)?.textContent ?? null
 
   afterEach(() => {
     setGatewayState('idle')
@@ -644,8 +773,13 @@ describe('saved connection status in the redesign', () => {
 
     // The page asks the probe itself; the window's own connection never waits on it.
     await waitFor(() => expect(getAgentRoster).toHaveBeenCalled())
-    await waitFor(() => expect(badgeFor('This device')).toBe(en.shell.gatewayMenu.offline))
-    expect(badgeFor('Homelab')).toBe(en.shell.gatewayMenu.connected)
+    await waitFor(() => expect(statusTextFor('This device')).toBe(en.shell.gatewayMenu.offline))
+    expect(statusTextFor('Homelab')).toBe(en.shell.gatewayMenu.connected)
+
+    // The name keeps only its one "This window" tag.
+    const title = screen.getByText('Homelab').closest('[data-slot="connection-title"]') as HTMLElement
+    expect(within(title).getByText(machineVersionCopy('en').thisWindow)).toBeTruthy()
+    expect(within(title).queryByText(en.shell.gatewayMenu.connected)).toBeNull()
 
     // An unreachable connection's agent count is not known, so none is claimed.
     expect(screen.queryByText(/agents?$/)).toBeNull()
@@ -654,31 +788,20 @@ describe('saved connection status in the redesign', () => {
   it('shows no status until the probe knows one, and counts the agents of a reachable connection', async () => {
     $shellChoice.set(true)
     setGatewayState('open')
+    // The registry's primary reads in the metadata line, not as a pill beside the name.
+    list.mockResolvedValue({ ...registry, primary: 'homelab' })
     const probe = deferred<ReturnType<typeof roster>>()
     Object.assign(window.hermesDesktop!, { getAgentRoster: vi.fn(() => probe.promise) })
 
     render(<ConnectionsRegistrySection />)
     await screen.findByText('This device')
-    expect(badgeFor('This device')).toBeNull()
+    expect(statusTextFor('This device')).toBeNull()
 
     await act(async () => probe.resolve(roster([{ connectionId: 'local', reachable: true }], ['local', 'local'])))
 
-    expect(badgeFor('This device')).toBe(en.shell.gatewayMenu.connected)
-    expect(screen.getByText(/2 agents$/)).toBeTruthy()
-  })
-
-  it('leaves a connect-on-demand source without a guessed status', async () => {
-    $shellChoice.set(true)
-    Object.assign(window.hermesDesktop!, {
-      getAgentRoster: vi
-        .fn()
-        .mockResolvedValue(roster([{ connectionId: 'local', reachable: false, error: 'connect-on-demand' }]))
-    })
-
-    render(<ConnectionsRegistrySection />)
-    await screen.findByText('This device')
-    await waitFor(() => expect(window.hermesDesktop!.getAgentRoster).toHaveBeenCalled())
-    expect(badgeFor('This device')).toBeNull()
+    expect(statusTextFor('This device')).toBe(en.shell.gatewayMenu.connected)
+    expect(screen.getByText(/2 agents/)).toBeTruthy()
+    expect(screen.getByText(/· Primary$/)).toBeTruthy()
   })
 })
 

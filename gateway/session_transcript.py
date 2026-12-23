@@ -10,6 +10,7 @@ import logging
 import threading
 import time
 from agent.turn_context import extract_api_content_sidecar
+from gateway.session_routing_state import SessionStoreHost
 from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
 if TYPE_CHECKING:
@@ -93,7 +94,7 @@ def transcript_append_kwargs(session_id: str, message: dict[str, Any], *, fallba
     return kwargs
 
 
-class SessionTranscriptMixin:
+class SessionTranscriptMixin(SessionStoreHost):
     """SessionStore transcript I/O: SQLite append with a per-session retry queue,
     compression-reroute following, FTS corruption recovery, rewrite/rewind/load."""
 
@@ -107,10 +108,15 @@ class SessionTranscriptMixin:
     # no longer a transient blip and needs operator attention.
     _TRANSCRIPT_APPEND_FAILURE_ESCALATION_THRESHOLD = 3
 
-    def _compression_tip_for_session_id(self, session_id: Optional[str]) -> Optional[str]:
+    def _compression_tip_for_session_id(
+        self, session_id: Optional[str], *, session_key: Optional[str] = None,
+    ) -> Optional[str]:
         """Latest compression continuation for *session_id* (heals a mapping left pointing at a
         compressed parent by a restart or failed send)."""
-        store = self._persistence_for_session_id(session_id) if session_id else None
+        store = (
+            self._persistence_for_key(session_key)
+            if session_key else self._persistence_for_session_id(session_id)
+        ) if session_id else None
         if store is None:
             return session_id
         try:
@@ -142,16 +148,18 @@ class SessionTranscriptMixin:
         must fail closed."""
         if not session_key or not expected_session_id or not target_session_id:
             return None
+        self._ensure_loaded()
         with self._lock:
-            entry = self._entry_locked(session_key)
+            entry = self._entries.get(session_key)
             if entry is None:
                 return None
             if entry.session_id == target_session_id:
                 return entry
             if not self._heal_compression_tip_locked(entry, expected_session_id, target_session_id):
                 return None  # route moved (session_id != expected) or nothing to heal
-            self._save()  # bookkeeping, not user activity: leave ``updated_at`` alone
-            return entry
+            save = self._routing_save_locked(session_key)  # bookkeeping: ``updated_at`` stays
+        self._persist_routing_data(*save)
+        return entry
 
     def _get_transcript_drain_lock(self):
         """Return the lock that serializes pending-queue drain boundaries."""
@@ -262,12 +270,14 @@ class SessionTranscriptMixin:
 
     def _publish_transcript_reroute(self, session_id: str, child_id: str) -> None:
         """Repoint every route at the compression child and save (index authoritative again)."""
+        self._ensure_loaded()
         with self._lock:
-            for entry in self._entries.values():
-                if entry.session_id == session_id:
-                    entry.session_id = child_id
-            self._save()
-        (getattr(self, "_session_owner_hints", None) or {}).pop(child_id, None)
+            repointed = [key for key, entry in self._entries.items() if entry.session_id == session_id]
+            for key in repointed:
+                self._entries[key].session_id = child_id
+            save = self._routing_save_locked(*repointed)
+        self._persist_routing_data(*save)
+        self._session_owner_hints.pop(child_id, None)
 
     def _append_to_transcript_serialized(self, session_id: str, message: dict[str, Any]) -> None:
         """Append a message to a session's transcript (SQLite), draining the per-session retry
@@ -316,7 +326,7 @@ class SessionTranscriptMixin:
                         # Record the child's owner BEFORE writing to it (the reroute is published
                         # only after the write succeeds — load-bearing for backlog order).
                         if _owner_key:
-                            self._lazy("_session_owner_hints", dict)[child_id] = _owner_key
+                            self._session_owner_hints[child_id] = _owner_key
                         try:
                             self._append_transcript_message(child_id, msg)
                         except Exception as reroute_exc:
@@ -516,6 +526,14 @@ class SessionTranscriptMixin:
             logger.debug("has_platform_message_id lookup failed", exc_info=True)
             return False
 
+    def tool_attempt_counts(self, session_id: str, message_uid: str) -> dict[str, int]:
+        tip = self._compression_tip_for_session_id(self._follow_reroutes(session_id))
+        store = self._persistence_for_session_id(tip) if tip else None
+        if not tip or store is None:
+            # No store to ask is "could not read", never "nothing recorded".
+            raise TranscriptReadError(session_id)
+        return store.messages.tool_attempt_counts(tip, message_uid)
+
     def transcript_tail_role(self, session_id: str) -> Optional[str]:
         """Role of the newest live conversation row on the route ``load_transcript`` reads (``None``
         when empty, no DB, or the read fails — the boundary write would fail the same way)."""
@@ -558,15 +576,17 @@ class SessionTranscriptMixin:
                 # into the destructive replace on any DB error and can race a concurrent archive_and_compact
                 # — the same probe failure mode #80216's /retry fix (gateway/slash_commands.py) deliberately
                 # avoids.
+                from session_rules.recovery import without_projected_orphans
+                durable = without_projected_orphans(messages)
                 replaced = store.messages.replace_transcript(
-                    session_id, [NewMessage.from_live(message) for message in messages],
+                    session_id, [NewMessage.from_live(message) for message in durable],
                     ReplaceMode.PRESERVE_EXISTING_ARCHIVE if active_only else ReplaceMode.DESTRUCTIVE,
                     reject_active_turn_lease=reject_active_turn_lease)
             except Exception as e:
                 logger.debug("Failed to rewrite transcript in DB: %s", e)
                 return False
             # Each written row's identity goes back onto its message dict, as a stored insert stamps it.
-            for message, row in zip(messages, replaced.rows):
+            for message, row in zip(durable, replaced.rows):
                 message["message_uid"] = row.message_uid
                 if row.tool_call_uids:
                     message["_tool_call_uids"] = dict(row.tool_call_uids)
@@ -649,10 +669,13 @@ class SessionTranscriptMixin:
         row_id = store.messages.gateway_input_owner_row(current, owner)
         return None if row_id is None else (current, row_id)
 
-    def load_transcript(self, session_id: str) -> list[dict[str, Any]]:
+    def load_transcript(self, session_id: str, *, repair_alternation: bool = True) -> list[dict[str, Any]]:
         """Load all messages from a session's transcript (state.db is canonical). Reads follow the
         same routing writes use — the in-memory reroute map, then the durable compression tip —
-        otherwise the transcript "vanishes" while every message sits under the child."""
+        otherwise the transcript "vanishes" while every message sits under the child.
+
+        ``repair_alternation`` (default) heals a durable user;user wedge once for live replay. The restart
+        resume note passes False: that repair prunes the unanswered tool calls the note has to name."""
         if not self._persistence_for_session_id(session_id):
             return []
         session_id = self._follow_reroutes(session_id)
@@ -662,10 +685,9 @@ class SessionTranscriptMixin:
             session_id = store.lineage.tip(session_id) or session_id
         try:
             from persistence.conversation.messages import ConversationRequest
-            # repair_alternation: this feeds LIVE REPLAY; heal a durable user;user wedge once here.
             store = self._persistence_for_session_id(session_id)
             return [m.as_openai_message() for m in store.messages.read_conversation(
-                session_id, ConversationRequest(repair_alternation=True))]
+                session_id, ConversationRequest(repair_alternation=repair_alternation))]
         except Exception as e:
             # Empty history is valid data; a failed canonical read is not — live-replay callers
             # must fail closed, not start from [].

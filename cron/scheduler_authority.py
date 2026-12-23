@@ -10,6 +10,26 @@ class CronExecutionUnknown(RuntimeError):
     """The owner may have accepted this fire; never book it as failed or re-fire."""
 
 
+def job_executes_in_gateway(job: dict) -> bool:
+    """Whether *job*'s work runs inside the gateway process via ``run_canonical_job``.
+
+    Only script-only jobs (``no_agent=True``) execute inside an external worker process; every
+    other job submits its turn back to the gateway over RPC, so a gateway restart ends the fire
+    even when the observing worker owns its own transient systemd scope.
+    """
+    return not bool(job.get("no_agent"))
+
+
+def external_worker_is_restart_safe(job: dict, dispatch_mode: str) -> bool:
+    """True only when the worker owns its own scope AND executes *job* outside the gateway."""
+    return dispatch_mode == "scoped" and not job_executes_in_gateway(job)
+
+
+def external_worker_work_label(job: dict) -> str:
+    """Log description of where an external worker's job actually executes."""
+    return "gateway (a restart ends this fire)" if job_executes_in_gateway(job) else "worker"
+
+
 def journal_path(job_id, request_id):
     from hermes_constants import get_hermes_home
     key = hashlib.sha256(json.dumps([job_id, request_id]).encode()).hexdigest()
@@ -53,7 +73,15 @@ def _lift_pause(job_id, pause):
             pass
 
 
-def run_canonical_job(job, *, extra_prompt=None, cancel_event=None, execution_id=None):
+def run_canonical_job(job, *, extra_prompt=None, cancel_event=None, execution_id=None, pregate=None, booked=None):
+    """Admit and observe one agent fire.
+
+    ``pregate()`` -> ``(early_result, prepared)``: the firer's gates (cron/scheduler_pregate.py), run
+    only for a fresh identity and only once the owner receiving this submission affirms it consumes
+    forwarded output (in-process owner, or ``consumes_prepared`` on this connection's ``recover``).
+    An early result returns with nothing admitted; ``prepared`` rides the journal record, outside
+    params. ``booked``: the result a finished ledger identity already booked; such an identity is
+    only observed (its existing admission) and never submitted again."""
     from gateway.session_cron import owner_for_home, operation
     from hermes_cli.gateway_client import connect_gateway
     from hermes_constants import get_hermes_home
@@ -84,8 +112,19 @@ def run_canonical_job(job, *, extra_prompt=None, cancel_event=None, execution_id
         # write (file and directory) waits in a worker, and still completes before the next step.
         await asyncio.to_thread(write_journal)
 
+    def gate(prepared_now):
+        early, prepared = prepared_now
+        if early is None:
+            record['prepared'] = prepared
+        return early
+
     async def observe(call):
         nonlocal attempted
+        if booked is not None:
+            state = await call('recover', params)
+            if state['status'] == 'missing':
+                return tuple(record.get('refusal') or booked)
+            return await poll(call, {'session_id': state['session_id'], 'admission_id': state['admission_id']})
         attempted = True
         await save()
         try:
@@ -111,6 +150,9 @@ def run_canonical_job(job, *, extra_prompt=None, cancel_event=None, execution_id
                 raise
         record['receipt'] = receipt
         await save()
+        return await poll(call, receipt)
+
+    async def poll(call, receipt):
         delay, progress = .1, None
         while True:
             if cancel_event is not None and cancel_event.is_set():
@@ -135,7 +177,24 @@ def run_canonical_job(job, *, extra_prompt=None, cancel_event=None, execution_id
 
     async def remote():
         async with connect_gateway() as client:
-            return await observe(lambda op, data: client.rpc('cron.' + op, **data))
+            async def call(op, data):
+                return await client.rpc('cron.' + op, **data)
+            if pregate is not None and not attempted and booked is None:
+                # Negotiated on the connection that will receive the submission: an owner that does
+                # not affirm it reads forwarded output would run the gates again, so it gets none.
+                # A fresh nonce in a marker beside this journal; an owner that echoes it reads this journal.
+                marker, nonce = journal.with_suffix('.pregate'), uuid.uuid4().hex
+                marker.parent.mkdir(parents=True, exist_ok=True)
+                marker.write_text(nonce, encoding='utf-8')
+                try:
+                    probe = await call('recover', params)
+                finally:
+                    marker.unlink(missing_ok=True)
+                if probe.get('status') == 'missing' and probe.get('consumes_prepared') == nonce:
+                    early = gate(await asyncio.to_thread(pregate))
+                    if early is not None:
+                        return tuple(early)
+            return await observe(call)
 
     try:
         if owner is not None:
@@ -146,6 +205,10 @@ def run_canonical_job(job, *, extra_prompt=None, cancel_event=None, execution_id
                 current = None
             if current is loop:
                 raise RuntimeError('cron synchronous execution must run off the owner event loop')
+            if pregate is not None and not attempted and booked is None:
+                early = gate(pregate())  # this process's own owner reads forwarded output
+                if early is not None:
+                    return tuple(early)
             return asyncio.run_coroutine_threadsafe(
                 observe(lambda op, data: operation(authority, op, data)), loop).result()
         return asyncio.run(remote())

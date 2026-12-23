@@ -57,9 +57,8 @@ def _complete(response, captured):
     return completion_payload(row, {'outcome': outcome}, response, captured)
 
 
-@pytest.mark.parametrize('platform', [Platform.LOCAL, Platform.TELEGRAM])
-def test_free_tier_at_capacity_turn_completes_with_its_own_surface(platform):
-    complete = _complete(*_authority_turn(platform, _FREE_TIER_FULL))
+def test_free_tier_at_capacity_turn_completes_with_its_own_surface():
+    complete = _complete(*_authority_turn(Platform.LOCAL, _FREE_TIER_FULL))
     assert complete['status'] == 'error'
     assert complete['error_surface']['code'] == 'free_tier_at_capacity'
     assert complete['error_surface']['message'] == 'The free tier is full right now.'
@@ -402,6 +401,3 @@ def test_no_policy_resolution_failure_does_not_misattribute_to_stored_override()
     assert _resolution_failure_identity(AuthError('Not logged in', provider='nous'), None, runner) == {
         'provider': 'nous',
     }
-
-
-

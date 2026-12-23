@@ -4,6 +4,7 @@ import logging
 
 from gateway.session_persistence import authority_persistence
 from gateway.session_producer_lifecycle import drop_producer_turn
+from persistence.authority.admissions import SteerTransfers
 from persistence.core.errors import STORE_FAILURES, AuthorityRefusal
 from storage_errors import is_disk_full_error
 
@@ -17,7 +18,7 @@ def _mark_unknown(authority, row):
         epoch=authority.epoch, admission_id=row['admission_id'], generation=row['generation'], transfers=transfers)
 
 
-def _transfers(authority, live, row):
+def _transfers(authority, live, row) -> SteerTransfers | None:
     """The steers handed to this claim (``prompt.steer_queued``), read once its execution returned."""
     if live is None:
         return None
@@ -29,19 +30,34 @@ def _transfers(authority, live, row):
 async def recover_failed_settlement(authority, row):
     # A full disk or held SQLite writer may also block the recovery stamp. Retain this owner
     # and its captured result until the storage fence can commit; never manufacture a reply.
+    # A full disk does not clear on its own: double the wait per attempt up to the cap and say so
+    # once, so hours of outage cost neither a spinning retry loop nor a warning per attempt.
+    wait, warned = _FULL_DISK_RETRY_S, False
     while True:
         try:
             from gateway.session_runtime_workers import track_mutation
             writer = track_mutation(authority, asyncio.to_thread(_mark_unknown, authority, row))
             return await asyncio.shield(writer)
-        except (OSError, *STORE_FAILURES):
-            await asyncio.sleep(1)
+        except (OSError, *STORE_FAILURES) as exc:
+            if not is_disk_full_error(exc):
+                await asyncio.sleep(1)
+                continue
+            if not warned:
+                warned = True
+                logger.warning('Admission %s: the disk is full; the recovery stamp retries with backoff '
+                               'up to %.0fs until space is freed', row['admission_id'], _FULL_DISK_RETRY_MAX_S)
+            else:
+                logger.debug('Admission %s: the disk is still full; the recovery stamp retries in %.0fs',
+                             row['admission_id'], wait)
+            await asyncio.sleep(wait)
+            wait = _next_disk_full_wait(wait)
 
 
 def _local_viewer_streamed_final(response, captured_result):
     """Final reply text for a streamed local-viewer turn whose handler returned ``None`` to
     suppress messaging-adapter resend, matching tui_gateway's ``message.complete`` contract."""
-    if response is not None or captured_result.get('_notification_reply_muted'):
+    if (response is not None or captured_result.get('_notification_reply_muted')
+            or captured_result.get('silenced') is True):
         return None
     final = captured_result.get('final_response')
     if not isinstance(final, str) or not final:
@@ -61,6 +77,8 @@ def completion_payload(row, settled, response, captured):
     # Only the agent's reuse site sets this (never inferred from equal text): the
     # final repeats a reply the viewer already painted, so it settles in place.
     captured_result = (captured or {}).get('result') or {}
+    if captured_result.get('silenced') is True:
+        complete['text'] = complete['content'] = ''
     # A gateway-owned refusal brings its own descriptor (``session_cron.execute``); every other failed
     # turn gets the one the TUI path builds from the same result, so the viewer shows the right card.
     surface = captured_result.get('error_surface')
@@ -80,6 +98,8 @@ def completion_payload(row, settled, response, captured):
             complete['response_transformed'] = True
         if isinstance(captured_result.get('warning'), str) and captured_result['warning']:
             complete['warning'] = captured_result['warning']
+        if isinstance(captured_result.get('unsaved'), str):
+            complete['unsaved'] = captured_result['unsaved']
         if isinstance(captured_result.get('billing_block'), dict):
             complete['billing'] = captured_result['billing_block']
         if isinstance(captured_result.get('failure_reason'), str) and captured_result['failure_reason']:
@@ -99,7 +119,7 @@ def completion_payload(row, settled, response, captured):
         complete['usage'] = tui_usage(captured['session_usage'])
     if isinstance(captured_result.get('persisted_turn'), dict):
         complete['persisted_turn'] = {**captured_result['persisted_turn'],
-                                      'submission_id': row['request_id']}
+                                      'submission_id': (row.get('submission_ids') or [row['request_id']])[0]}
     return complete
 
 
@@ -187,28 +207,37 @@ def commit_and_publish(authority, live, ref, row, response, outcome, captured, s
     # ``live`` is the drain's own entry: a delete committing on the loop after this write may
     # already have dropped it from ``authority.sessions``.
     with live.event_stream.lock:
-        live.settling[admission_id] = row
+        live.settling.update((r['admission_id'], r) for r in (row, *row.get('batch_rows', ())))
     transfers = _transfers(authority, live, row)
     try:
         settlement['settled'], settlement['response'] = finish_result(
             authority_persistence(authority), epoch=authority.epoch, row=row, response=response, outcome=outcome,
             result=captured, prepared=prepared, transfers=transfers)
         with live.event_stream.lock:
-            live.settling.pop(admission_id, None)
-            live.shown.pop(admission_id, None)  # the committed row answers its readers from here on
+            for member in (admission_id, *row.get('batch_ids', ())):
+                live.settling.pop(member, None)
+                live.shown.pop(member, None)  # the committed rows answer readers from here on
             if not settlement.get('shown'):  # a full disk already ended the turn for its viewers
                 _publish_completion(authority, live, ref, row, settlement['settled'], settlement['response'], captured)
     finally:
         with live.event_stream.lock:
-            live.settling.pop(admission_id, None)
+            for member in (admission_id, *row.get('batch_ids', ())):
+                live.settling.pop(member, None)
 
 
 # Pauses between settlement attempts after a transient storage error (held writer past its
 # patience, full disk). Bounded: the attempts after the last one fall back to the unknown fence,
 # except on a full disk (``_settle_when_space_returns``).
 _SETTLE_RETRY_DELAYS_S = (0.5, 2.0)
-# The pace of the settlement retry while the disk stays full: how soon a freed disk lets the FIFO move on.
+# The wait before the first retry while the disk stays full, and the cap it doubles up to: how soon
+# a freed disk lets the FIFO move on, without spinning a core or flooding the log for hours.
 _FULL_DISK_RETRY_S = 2.0
+_FULL_DISK_RETRY_MAX_S = 30.0
+
+
+def _next_disk_full_wait(wait: float) -> float:
+    """The wait after another disk-full failure: double, never below the first wait, capped at 30 s."""
+    return min(max(wait * 2, _FULL_DISK_RETRY_S), _FULL_DISK_RETRY_MAX_S)
 
 
 def _attempt(authority, live, ref, row, response, outcome, captured, settlement):
@@ -271,7 +300,7 @@ async def _settle_when_space_returns(authority, live, ref, row, response, outcom
     the stored-to-be result until the commit lands, so it never waits on a frame that is not coming
     and its exit code still reads the result (``completed: False`` of a ``--max-turns`` stop)."""
     logger.warning('Admission %s: the disk is full; its reply is shown unsaved and settlement retries '
-                   'every %.0fs until space is freed', row['admission_id'], _FULL_DISK_RETRY_S)
+                   'with backoff up to %.0fs until space is freed', row['admission_id'], _FULL_DISK_RETRY_MAX_S)
     shown_outcome, stored = settlement['prepared']
     notice = full_disk_notice(authority, captured)
     # The receipt's result carries it too: a viewer that recovers the turn from its receipt prints
@@ -284,23 +313,23 @@ async def _settle_when_space_returns(authority, live, ref, row, response, outcom
         _publish_completion(authority, live, ref, row, {'outcome': shown_outcome}, response,
                             captured, unsaved=notice)
         settlement['shown'] = True
-        live.shown[row['admission_id']] = ({**row, 'status': 'terminal', 'outcome': shown_outcome}, shown)
+        for member in (row, *row.get('batch_rows', ())):
+            live.shown[member['admission_id']] = ({**member, 'status': 'terminal', 'outcome': shown_outcome}, shown)
     if authority.sessions.get(ref.session_id) is live:
         authority._publish_pending(ref)  # attached viewers stop listing it as running
     # Its viewers were shown this end: any storage error now (a held writer, the disk still full)
     # waits for the exact settlement, never the unknown fence, which would revoke that end.
-    last = None
+    wait = _FULL_DISK_RETRY_S
     while True:
-        await asyncio.sleep(_FULL_DISK_RETRY_S)
+        await asyncio.sleep(wait)
         try:
             return await _attempt(authority, live, ref, row, response, outcome, captured, settlement)
         except (OSError, *STORE_FAILURES) as exc:
             if 'settled' in settlement:
                 raise
-            if type(exc) is not last:
-                last = type(exc)
-                logger.warning('Settlement of admission %s still deferred by storage (%r); retrying every %.0fs',
-                               row['admission_id'], exc, _FULL_DISK_RETRY_S)
+            wait = _next_disk_full_wait(wait)
+            logger.debug('Settlement of admission %s still deferred by storage (%r); retrying in %.0fs',
+                         row['admission_id'], exc, wait)
 
 
 def publish_terminal(authority, ref, row, settled, response, captured, *, shown=False):
@@ -343,7 +372,8 @@ async def settle_and_deliver(authority, live, ref, row, response, outcome):
             logger.exception(
                 'Settlement or publication of admission %s failed', admission_id)
             with live.event_stream.lock:
-                live.shown.pop(admission_id, None)  # its recovery decides what readers see now
+                for member in (admission_id, *row.get('batch_ids', ())):
+                    live.shown.pop(member, None)  # recovery decides what readers see now
             if settled is None:
                 kept = authority.pending_results.setdefault(admission_id, {
                     'result': {'final_response': response, 'failed': outcome == 'failed'}, 'usage': {}})
@@ -392,6 +422,7 @@ async def settle_and_deliver(authority, live, ref, row, response, outcome):
             # a versioned viewer fence would discard them as late frames.
             with live.event_stream.lock:
                 live.event_stream.execution = {}
+                live.event_stream.settled_turn = live.event_stream.turn_segments if settled is not None and not discarded else None
                 live.event_stream.turn_segments = None
             authority.pending_stops.pop(ref.session_id, None)
             authority.pending_stop_causes.pop(ref.session_id, None)
@@ -413,6 +444,12 @@ async def settle_and_deliver(authority, live, ref, row, response, outcome):
         from gateway.session_ingress import deliver_settled, fire_post_delivery
         await deliver_settled(authority, admission_id)
         await fire_post_delivery(authority, admission_id)
+        for sibling in row.get('batch_ids', ()):
+            # Only the head sends the answer. Release every other adapter waiting for this turn.
+            authority.native_waiters.discard(sibling)
+            authority.take_admission_raw(sibling)
+            drop_producer_turn(authority, sibling)
+            await authority._resolve_settled_waiter(sibling, None)
         await authority._resolve_settled_waiter(admission_id, response)
         return True
     finally:
@@ -444,6 +481,7 @@ def release_media_after_delivery(authority, row):
     if queue is None:
         queue = authority._media_release_queue = []
     queue.append(row['admission_id'])
+    queue.extend(row.get('batch_ids', ()))
     task = getattr(authority, '_media_release_task', None)
     if task is None or task.done():
         from gateway.session_runtime_workers import track_mutation
@@ -453,3 +491,43 @@ def release_media_after_delivery(authority, row):
 async def _collect_queued_media(authority, queue):
     while queue:
         await asyncio.to_thread(_release_media, authority, queue.pop(0))
+
+
+async def run_claimed_admission(authority, ref, live, row, *, resume=None):
+    """Execute and settle one claimed admission; False when the drain must stop after it."""
+    from gateway.run_plugin_injection import admission_turn_scope
+    from gateway.session_managed_worker import ManagedExecutionUnknown, ManagedWorkerHandedOff
+    from gateway.session_runtime_workers import track_mutation
+    admission_id = row['admission_id']
+    try:
+        with admission_turn_scope(authority, ref, live, row):
+            response, outcome = await authority._execute_claimed(ref, live, row, resume=resume)
+        if outcome == 'settled_unknown':
+            authority.deferred_resets.pop(live.route, None)  # no settlement follows, as below
+            return True
+    except BaseException as exc:
+        # No settlement follows (a lost managed worker, a cancelled drain): the turn is never
+        # replayed, so its deferred reset is dropped (the next turn re-detects the overflow),
+        # never left to fire after a later settled turn with a stale entry.
+        authority.deferred_resets.pop(live.route, None)
+        if isinstance(exc, ManagedWorkerHandedOff):
+            raise  # The next owner will settle and deliver it.
+        from gateway.session_ingress import fire_post_delivery
+        await fire_post_delivery(authority, admission_id)  # cancelled mid-turn: as an adapter task's finally
+        if isinstance(exc, ManagedExecutionUnknown):
+            return False
+        raise
+    finally:
+        authority.take_admission_raw(admission_id)  # also a claim that failed before execute_admission
+    delivery = track_mutation(authority, settle_and_deliver(authority, live, ref, row, response, outcome))
+    try:
+        advance = await asyncio.shield(delivery)
+    except asyncio.CancelledError:
+        # Keep this FIFO's drain live until the committed reply has been handed off.
+        # Cleanup itself is separately tracked and must not delay the next turn.
+        try:
+            await asyncio.shield(delivery)
+        except Exception:  # health: allow BLE001 -- preserve the caller's cancellation
+            logger.exception('Delivery of admission %s failed after its drain was cancelled', row['admission_id'])
+        raise
+    return advance

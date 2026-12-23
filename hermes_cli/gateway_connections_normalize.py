@@ -274,6 +274,15 @@ def _cloud_machine_fields(entry: dict) -> dict:
     return {"cloudAccountId": account, "cloudMachineId": machine, **auto}
 
 
+def _cloud_self_fields(entry: dict) -> dict:
+    """Server-owned auto-label provenance stored atomically on the ``local`` row."""
+    account = js_str(entry.get("cloudSelfAccountId")).strip()
+    label = js_str(entry.get("cloudSelfLabel")).strip()
+    if not account or not label:
+        return {}
+    return {"cloudSelfAccountId": account, "cloudSelfLabel": label}
+
+
 def normalize_disconnected_cloud_machines(raw: Any) -> list[dict[str, str]]:
     """``normalizeDisconnectedCloudMachines``: ``(accountId, machineId)`` pairs the user explicitly
     disconnected so auto-discovery skips them until reconnected or signed out."""
@@ -296,6 +305,7 @@ def normalize_disconnected_cloud_machines(raw: Any) -> list[dict[str, str]]:
 
 
 _SSH_OWNERSHIP_ID_RE = re.compile(r"^[0-9a-f]{32}$")
+RESERVED_DEVICE_NAMES = frozenset({"agent", "user"})
 
 
 def normalize_ssh_owner_tokens(value: Any) -> Optional[dict]:
@@ -311,6 +321,8 @@ def _ssh_clean(clean: dict, entry: dict) -> Optional[str]:
     if not ssh:
         return "entry-missing-ssh-host"
     clean.update(_ssh_fields(ssh))
+    if entry.get("agentExec") is True:
+        clean["agentExec"] = True
     if "token" in entry:
         clean["token"] = entry["token"]
     owner_tokens = normalize_ssh_owner_tokens(entry.get("ownerTokens"))
@@ -367,7 +379,9 @@ class _Normalizer:
         self.ids.add(cid)
         clean = {"id": cid, "kind": kind, "label": label}
         reason = None
-        if kind in ("remote", "cloud"):
+        if kind == "local":
+            clean.update(_cloud_self_fields(entry))
+        elif kind in ("remote", "cloud"):
             reason = _remote_like_clean(clean, entry, kind)
         elif kind == "ssh":
             reason = _ssh_clean(clean, entry)
@@ -443,6 +457,10 @@ def _ssh_input(data: dict, cid: str, registry: dict) -> dict:
         if c["kind"] == "ssh" and c["id"] != cid and _ssh_key(c) == _ssh_key(fields):
             raise DuplicateConnection(f'A connection to this SSH host already exists ("{c["label"]}").', c["label"])
     entry = {"id": cid, "kind": "ssh", "label": data["_label"], **fields}
+    if data.get("agentExec") is True:
+        if cid in RESERVED_DEVICE_NAMES:
+            raise ConnectionStoreError(f'The machine id "{cid}" is reserved; pick another label.')
+        entry["agentExec"] = True
     if "token" in data:
         entry["token"] = data["token"]
     return entry
@@ -502,7 +520,7 @@ def merge_connection_input(data: dict, existing: Optional[dict]) -> dict:
         inherit(field)
     if data.get("kind") == "cloud" and ("url" not in data or _same_url(data["url"], existing.get("url"))):
         inherit("name")
-    for field in ("host", "keyPath", "remoteHermesPath", "remoteProfile", "headers"):
+    for field in ("host", "keyPath", "remoteHermesPath", "remoteProfile", "agentExec", "headers"):
         inherit(field)
     if "host" not in data or not js_string(data["host"]).strip():
         inherit("user")

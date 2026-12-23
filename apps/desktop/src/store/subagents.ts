@@ -58,6 +58,19 @@ export const $subagentsBySession = atom<Record<string, SubagentProgress[]>>({})
 // Clearing the session (or resetting the store) releases this history too.
 const retiredSubagents = new WeakMap<SubagentProgress[], Set<string>>()
 
+const listHeardAt = new WeakMap<SubagentProgress[], number>()
+
+/** Newest event time a session's subagent list speaks for, including children pruned from it. */
+export function subagentListHeardAt(items: SubagentProgress[]): number {
+  let at = listHeardAt.get(items) ?? 0
+
+  for (const item of items) {
+    at = Math.max(at, item.updatedAt || 0)
+  }
+
+  return at
+}
+
 function setSessionSubagents(sid: string, previous: SubagentProgress[], next: SubagentProgress[]) {
   const retired = retiredSubagents.get(previous) ?? new Set<string>()
 
@@ -69,6 +82,14 @@ function setSessionSubagents(sid: string, previous: SubagentProgress[], next: Su
 
   if (retired.size) {
     retiredSubagents.set(next, retired)
+  }
+
+  // Pruning finished children must not erase when we last heard from them, or an
+  // older roster read listing them would read as newer and resurrect their count.
+  const heardAt = subagentListHeardAt(previous)
+
+  if (heardAt > 0) {
+    listHeardAt.set(next, heardAt)
   }
 
   $subagentsBySession.set({ ...$subagentsBySession.get(), [sid]: next })

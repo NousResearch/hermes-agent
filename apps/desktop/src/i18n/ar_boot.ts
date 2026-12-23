@@ -365,6 +365,8 @@ export const arBoot = {
     reopenVerification: 'إعادة فتح صفحة التحقق',
     copy: 'نسخ',
     defaultModel: 'النموذج الافتراضي',
+    defaultReadyDesc: 'يمكنك تغيير النموذج الافتراضي الآن أو في أي وقت من محرر الرسائل.',
+    defaultUnchangedDesc: 'لم يتم تغيير النموذج الافتراضي. النماذج الجديدة جاهزة في منتقي النماذج.',
     freeTier: 'الطبقة المجانية',
     pro: 'مدفوع',
     free: 'مجاني',

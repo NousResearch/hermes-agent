@@ -23,6 +23,7 @@ from hermes_cli.cli_modal_mixin import (
     connection_primary_label,
     connection_render_layout,
 )
+from hermes_cli import prompt_suggestion
 from hermes_cli.commands_completion import SlashCommandAutoSuggest, cli_slash_completer
 from pathlib import Path
 from prompt_toolkit.filters import Condition
@@ -46,33 +47,20 @@ from prompt_toolkit.widgets import TextArea
 from typing import Optional
 
 from hermes_cli import cli_enter_burst as _enter_burst
+from hermes_cli.cli_approval_kinds import approval_card, approval_choice_label as _approval_choice_label
 from hermes_cli.cli_enter_burst import RAPID_INPUT_ENTER_WINDOW_S as _RAPID_INPUT_ENTER_WINDOW_S
 from hermes_cli.cli_footer_split import FooterSplit
 from hermes_cli.cli_modal_mixin import ClarifyLine
 from hermes_cli.cli_panel import _Panel
+from hermes_cli.cli_approval_panel import approval_digit, approval_enter, approval_panel_layout
 from hermes_cli.cli_tui.inline_commands import enter_inline_command
-from hermes_cli.cli_tui_wrap import _prefix_wrapped_rows, _wrap_rows
+from hermes_cli.cli_tui_wrap import _num_prefix, _prefix_wrapped_rows, _wrap_rows
 from hermes_cli.gateway_connection import stop_newest_wait
 
 # Rows below an overlay panel taken by spinner/tool-progress, status bar, input, separators and
 # prompt symbol (measured ~6 during live PTY approval prompts) — shared by every panel budget.
 _PANEL_RESERVED_BELOW = 6
 _TYPING_CHARS = string.digits + string.ascii_letters + "-_.:/ "
-
-# Approval-choice identifiers (protocol tokens, never translated) → catalog keys for their labels.
-_APPROVAL_CHOICE_KEYS = {
-    "once": "cli.tui.approval_once",
-    "session": "cli.tui.approval_session",
-    "always": "cli.tui.approval_always",
-    "deny": "cli.tui.approval_deny",
-    "view": "cli.tui.approval_view"}
-
-
-def _approval_choice_label(choice: str) -> str:
-    """Localized label for an approval choice id; unknown ids render verbatim."""
-    key = _APPROVAL_CHOICE_KEYS.get(choice)
-    return t(key) if key else choice
-
 
 def _agent_name() -> str:
     try:
@@ -87,13 +75,13 @@ def _tn(key: str, count: int, **kwargs) -> str:
     return t(f"{key}_one" if count == 1 else f"{key}_other", count=count, **kwargs)
 
 
-def _num_prefix(i: int) -> str:
-    """Quick-select key label: 1-9 for items 1-9, 0 for the 10th, blank beyond."""
-    return str(i + 1) if i < 9 else ("0" if i == 9 else " ")
-
-
 def _term_rows() -> int:
     return shutil.get_terminal_size((100, 24)).lines
+
+
+def _approval_panel_rows() -> int:
+    """Rows the approval panel may take; the callback reads the same budget to decide on scrollback."""
+    return max(0, _term_rows() - _PANEL_RESERVED_BELOW)
 
 
 
@@ -155,86 +143,31 @@ class CLITuiMixin:
         return panel.close()
 
     def _get_approval_display_fragments(self):
-        """Render the dangerous-command approval panel.
+        """Render the dangerous-command approval panel (layout: ``hermes_cli/cli_approval_panel.py``).
 
-        Layout priority: title + command + choices must always render, even in a short terminal
-        or with a long multi-paragraph description. The description sits at the bottom
-        and is truncated to the remaining row budget, so HSplit never clips approve/deny off-screen.
+        Title + command + choices always render, even in a short terminal; the description sits at
+        the bottom and is cut to the remaining row budget, so HSplit never clips approve/deny off-screen.
         """
-        from cli import _panel_box_width, _wrap_panel_text_keep_ws
         state = self._approval_state
         if not state:
             return []
-        wrap = _wrap_panel_text_keep_ws
-        command = state["command"]
-        description = state["description"]
-        choices = state["choices"]
+        layout = approval_panel_layout(state, _approval_panel_rows())
         selected = state.get("selected", 0)
-        show_full = state.get("show_full", False)
-        title = t("cli.tui.approval_title")
-
-        preview_lines = wrap(description, 60)
-        preview_lines.extend(wrap(command, 60))
-        for i, choice in enumerate(choices):
-            prefix = '❯ ' if i == selected else '  '
-            label = _approval_choice_label(choice)
-            preview_lines.extend(wrap(f"{prefix}{label}", 60, subsequent_indent="  "))
-        box_width = _panel_box_width(title, preview_lines)
-        inner_text_width = max(8, box_width - 2)
-
-        # Pre-wrap the mandatory content — command + choices must always render.
-        cmd_wrapped = wrap(command, inner_text_width)
-        if not show_full and "view" in choices and len(cmd_wrapped) > 4:
-            cmd_wrapped = cmd_wrapped[:3] + wrap(
-                t("cli.tui.approval_choose_full", label=t("cli.tui.approval_view")), inner_text_width)
-        choice_labels = [
-            f"{'❯' if i == selected else ' '} {_num_prefix(i)}. {_approval_choice_label(choice)}"
-            for i, choice in enumerate(choices)]
-        choice_wrapped = _wrap_rows(wrap, choice_labels, inner_text_width, "    ")
-
-        # Row budget so HSplit never clips the command or choices. Full chrome = top border +
-        # title + blank + blank-between-cmd/choices + bottom border (5); when that doesn't fit,
-        # drop the separator blanks (3) so every choice stays on-screen in compact terminals.
-        available = max(0, _term_rows() - _PANEL_RESERVED_BELOW)
-        use_compact_chrome = 5 + len(cmd_wrapped) + len(choice_wrapped) > available
-        chrome_rows = 3 if use_compact_chrome else 5
-
-        # A command too long to leave room for the choices (e.g. "view" on a multi-hundred-char
-        # command) is truncated so approve/deny still render; keep at least 1 command row.
-        max_cmd_rows = max(1, available - chrome_rows - len(choice_wrapped))
-        if len(cmd_wrapped) > max_cmd_rows:
-            keep = max(1, max_cmd_rows - 1) if max_cmd_rows > 1 else 1
-            cmd_wrapped = cmd_wrapped[:keep] + wrap(
-                t("cli.tui.approval_command_truncated"), inner_text_width)
-
-        # Remaining rows go to the description (minus the blank separator in full mode), capped
-        # at 10 so the panel stays compact even on huge terminals.
-        mandatory_no_desc = chrome_rows + len(cmd_wrapped) + len(choice_wrapped)
-        available_for_desc = available - mandatory_no_desc - (0 if use_compact_chrome else 1)
-        available_for_desc = max(0, min(available_for_desc, 10))
-        desc_wrapped = wrap(description, inner_text_width) if description else []
-        if available_for_desc < 1 or not desc_wrapped:
-            desc_wrapped = []
-        elif len(desc_wrapped) > available_for_desc:
-            desc_wrapped = desc_wrapped[:max(1, available_for_desc - 1)] + [t("cli.tui.approval_description_truncated")]
-
-        # Render title → command → choices → description; description last so any overflow
-        # clips the least-critical content, never the command or choices.
-        panel = _Panel('class:approval-border', box_width)
-        panel.row('class:approval-title', title)
-        if not use_compact_chrome:
+        # Title → command → choices → description; any overflow clips the least-critical content.
+        panel = _Panel('class:approval-border', layout.box_width)
+        panel.row('class:approval-title', layout.title)
+        if not layout.compact:
             panel.blank()
-        for wrapped in cmd_wrapped:
+        for wrapped in layout.body_rows:
             panel.row('class:approval-cmd', wrapped)
-        if not use_compact_chrome:
+        if not layout.compact:
             panel.blank()
-        for i, wrapped in choice_wrapped:
-            style = 'class:approval-selected' if i == selected else 'class:approval-choice'
-            panel.row(style, wrapped)
-        if desc_wrapped:
-            if not use_compact_chrome:
+        for i, wrapped in layout.choice_rows:
+            panel.row('class:approval-selected' if i == selected else 'class:approval-choice', wrapped)
+        if layout.description_rows:
+            if not layout.compact:
                 panel.blank()
-            for wrapped in desc_wrapped:
+            for wrapped in layout.description_rows:
                 panel.row('class:approval-desc', wrapped)
         return panel.close()
 
@@ -602,7 +535,7 @@ class CLITuiMixin:
             current = ("none" if isinstance(rc, dict) and rc.get("enabled") is False
                        else (rc or {}).get("effort", "medium") if isinstance(rc, dict) else "medium")
             choices = [t("cli.tui.picker_current_labeled", label=label) if value == current else label
-                       for value, label in _picker_reasoning_rows()]
+                       for value, label in _picker_reasoning_rows(result)]
             choices += [t("cli.shared.back"), t("cli.shared.cancel")]
             hint = t("cli.tui.picker_effort_hint")
         else:
@@ -815,6 +748,13 @@ class CLITuiMixin:
             _stash_hint = ""
         if _stash_hint:
             return _stash_hint
+        if prompt_suggestion.painted_suggestion(self):
+            from hermes_cli.cli_render import _cells
+            from hermes_cli.cli_status_bar_mixin import CLIStatusBarMixin
+            suggested = prompt_suggestion.placeholder(
+                self, CLIStatusBarMixin._get_tui_terminal_width() - _cells(self._get_tui_prompt_text()) - 1)
+            if suggested:
+                return suggested
         # Idle + empty composer: a task-oriented example chosen once per session
         # (self._composer_placeholder) so it stays stable while being read, not flickering.
         return getattr(self, "_composer_placeholder", "") or ""
@@ -1060,7 +1000,7 @@ class CLITuiMixin:
             buf.apply_completion(completion)
         elif buf.suggestion and buf.suggestion.text:
             buf.insert_text(buf.suggestion.text)
-        else:
+        elif not prompt_suggestion.accept(self, buf):
             buf.start_completion()
 
     def _tui_handle_double_escape(self, event):
@@ -1238,7 +1178,7 @@ class CLITuiMixin:
             max_idx = len(state.get("providers") or [])
         elif state.get("stage") == "reasoning":
             from hermes_cli.cli_model_switch_mixin import _picker_reasoning_rows
-            max_idx = len(_picker_reasoning_rows()) + 1  # + Back + Cancel
+            max_idx = len(_picker_reasoning_rows(state.get("switch_result"))) + 1  # + Back + Cancel
         else:
             # +1 for "← Back" and Cancel over the filtered visible rows.
             _fp = state.get("_filtered_pairs")
@@ -1297,12 +1237,7 @@ class CLITuiMixin:
         return handler
 
     def _tui_make_approval_number_handler(self, idx):
-        def handler(event):
-            if self._approval_state and idx < len(self._approval_state["choices"]):
-                self._approval_state["selected"] = idx
-                self._handle_approval_selection()
-                event.app.invalidate()
-        return handler
+        return lambda event: approval_digit(self, idx, event)  # keys: hermes_cli/cli_approval_panel.py
 
     def _tui_make_slash_confirm_number_handler(self, idx):
         def handler(event):
@@ -1445,13 +1380,13 @@ class CLITuiMixin:
     def _tui_submit_buffer(self, event, buf):
         """Submit the composer: inline commands, busy routing or ``_pending_input``."""
         from cli import _looks_like_slash_command
-        text = buf.text.strip()
+        from hermes_cli.cli_loops_mixin import SubmittedPrompt
+        text = SubmittedPrompt(buf.text.strip())
         has_images = bool(self._attached_images)
         if not (text or has_images):
             return
         if self._tui_enter_inline_command(event, text, has_images):
             return
-        # Snapshot and clear attached images; bundle text + images as a tuple when present.
         images = list(self._attached_images)
         self._attached_images.clear()
         event.app.invalidate()
@@ -1474,12 +1409,10 @@ class CLITuiMixin:
         return enter_inline_command(self, event, text, has_images)
 
     def _tui_enter_while_busy(self, text: str, images: list, payload, mode: str | None = None) -> None:
-        """Route a submission typed while the agent runs, per ``busy_input_mode``.
-
-        steer → agent.steer(text) mid-run (images can't ride along; a missing/rejecting steer() falls back
-        to queue). interrupt → agent.redirect() when supported, else the legacy interrupt queue. queue →
-        next turn: text-only on the gateway's session is a ``/queue`` FIFO admission (#134889 N5)."""
+        """Route busy input per ``busy_input_mode``: steer (provably undelivered falls back to queue;
+        consumed/unconfirmed never re-queue), interrupt (redirect or interrupt queue), or queue (#134889 N5)."""
         from cli import CLI_CONFIG, _ACCENT, _DIM, _RST, _cprint, _hermes_home
+        from hermes_cli.gateway_agent import CONSUMED_CORRECTIONS
         _effective_mode = mode or self.busy_input_mode
         redirected = False
         if _effective_mode == "steer":
@@ -1493,7 +1426,7 @@ class CLITuiMixin:
                 except Exception as exc:
                     _cprint(f"  {_DIM}{t('cli.tui.steer_failed_queued', error=exc)}{_RST}")
                     accepted = False
-                if accepted == "voice_stopped":  # TUI-26: consumed as a voice stop; nothing to queue
+                if accepted in CONSUMED_CORRECTIONS:  # consumed or outcome unknown; never re-queue
                     return
                 if accepted:
                     preview = text[:80] + ("..." if len(text) > 80 else "")
@@ -1517,7 +1450,7 @@ class CLITuiMixin:
                         redirected = self.agent.redirect(text)
                 except Exception:
                     redirected = False
-            if redirected == "voice_stopped":  # TUI-26: consumed as a voice stop; nothing to queue
+            if redirected in CONSUMED_CORRECTIONS:  # consumed or outcome unknown; never re-queue
                 return
             if redirected:
                 preview = text[:80] + ("..." if len(text) > 80 else "")
@@ -1564,9 +1497,9 @@ class CLITuiMixin:
             event.app.invalidate()
             return True
         if self._approval_state:
-            self._handle_approval_selection()
+            answered = approval_enter(self, event)  # False: a job suggestion gave way to the message typed
             event.app.invalidate()
-            return True
+            return answered
         if self._slash_confirm_state:
             # Typed choice wins over the highlighted one.
             text = buf.text.strip()
@@ -1812,7 +1745,8 @@ class CLITuiMixin:
         from hermes_cli.config_backend import config_version_or_none
         self._agent_running = False
         self._pending_input = queue.Queue()     # normal input (commands + new queries)
-        self._interrupt_queue = queue.Queue()   # messages typed while the agent is running
+        # Messages typed while the agent runs; the agent thread's end-of-turn wake puts a None (skip falsy items).
+        self._interrupt_queue = queue.Queue()
         # Seeded -q handoff: main() can't put directly into _pending_input (this reinit would
         # discard it), so the seeded first message rides in on an attribute and is enqueued here.
         _seed_msg = getattr(self, "_seeded_first_message", None)
@@ -1971,6 +1905,9 @@ class CLITuiMixin:
         )
         kb.add('escape', filter=_stash_panel_filter, eager=True)(self._tui_handle_stash_panel_close)
         kb.add('tab', eager=True)(self._tui_handle_tab)
+        # Right on the empty composer takes the painted next-prompt suggestion; otherwise it moves the caret.
+        kb.add('right', filter=Condition(lambda: prompt_suggestion.painted_suggestion(self) is not None))(
+            lambda event: prompt_suggestion.accept(self, event.current_buffer))
 
     def _tui_bind_overlay_navigation(self, kb) -> None:
         """Clarify / approval / slash-confirm / model picker / command palette navigation keys."""

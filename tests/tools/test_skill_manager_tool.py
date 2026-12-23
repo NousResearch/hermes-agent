@@ -566,6 +566,43 @@ class TestDeleteSkill:
         assert not (tmp_path / "devops").exists()
 
 
+    @pytest.mark.parametrize("whole", [True, False])
+    def test_completed_removal_survives_denied_parent_cleanup(self, tmp_path, whole):
+        with _skill_dir(tmp_path):
+            _create_skill("my-skill", VALID_SKILL_CONTENT, category="devops")
+            skill = tmp_path / "devops" / "my-skill"
+            if not whole:
+                _write_file("my-skill", "references/api.md", "test")
+            target = skill if whole else skill / "references" / "api.md"
+            with patch.object(Path, "rmdir", side_effect=PermissionError("parent cleanup denied")) as tidy:
+                result = _delete_skill("my-skill") if whole else _remove_file("my-skill", "references/api.md")
+            tidy.assert_called_once()
+            assert result["success"] and not target.exists() and target.parent.is_dir()
+
+    def test_cleanup_never_attempts_to_remove_a_nonempty_category(self, tmp_path):
+        with _skill_dir(tmp_path):
+            _create_skill("my-skill", VALID_SKILL_CONTENT, category="devops")
+            sibling = tmp_path / "devops" / "other"
+            sibling.mkdir()
+            with patch.object(Path, "rmdir") as remove:
+                assert _delete_skill("my-skill")["success"]
+            remove.assert_not_called()  # Windows can remove a junction even when its target has children
+            assert sibling.is_dir()
+
+    def test_interrupted_deletion_reports_partial_result(self, tmp_path):
+        with _skill_dir(tmp_path):
+            _create_skill("my-skill", VALID_SKILL_CONTENT)
+
+            def partial(path):
+                (path / "SKILL.md").unlink()
+                raise PermissionError("supporting file denied")
+
+            with patch("tools.skill_manager_tool.shutil.rmtree", side_effect=partial):
+                result = _delete_skill("my-skill")
+            assert not result["success"] and "before retrying" in result["error"]
+            assert (tmp_path / "my-skill").is_dir()
+            assert not (tmp_path / "my-skill" / "SKILL.md").exists()
+
     def test_delete_with_absorbed_into_equals_self_rejected(self, tmp_path):
         with _skill_dir(tmp_path):
             _create_skill("narrow", VALID_SKILL_CONTENT)
@@ -1727,7 +1764,8 @@ def test_profiles_sharing_a_symlinked_skill_serialize_on_one_lock(tmp_path):
 
 
 @pytest.mark.require_symlinks
-def test_failed_batch_restores_external_skill_md_symlink_target_bytes(tmp_path):
+@pytest.mark.parametrize("aliased", [False, True])
+def test_failed_batch_restores_external_skill_md_symlink_target_bytes(tmp_path, aliased):
     """A SKILL.md that is a symlink to a file outside the skill is written through by patch;
     rollback must put the external file's pre-edit bytes back, not just the link."""
     external = tmp_path / "external" / "SKILL.md"
@@ -1735,12 +1773,17 @@ def test_failed_batch_restores_external_skill_md_symlink_target_bytes(tmp_path):
     external.write_text(VALID_SKILL_CONTENT, encoding="utf-8")
     original = external.read_bytes()
     skills = tmp_path / "skills"
-    skill = skills / "jc-context"
+    skill = (skills / "custom" if aliased else skills) / "jc-context"
     skill.mkdir(parents=True)
     (skill / "SKILL.md").symlink_to(external)
 
+    operations = _failing_patch_batch()
+    if aliased:
+        operations[0]["name"] = "custom/jc-context"
+        operations.insert(0, {"name": "jc-context", "action": "write_file",
+                              "file_path": "references/new.md", "file_content": "new"})
     with _skill_dir(skills):
-        failed = json.loads(skill_manage(action="", name="", operations=_failing_patch_batch()))
+        failed = json.loads(skill_manage(action="", name="", operations=operations))
     assert failed["success"] is False
     assert "rolled back" in failed["error"], failed
     assert external.read_bytes() == original

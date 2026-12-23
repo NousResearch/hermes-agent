@@ -140,8 +140,7 @@ describe('GlyphSpinner', () => {
 
   it('sizes its clip window above the fallback braille ink', () => {
     // Braille is drawn by a system fallback face whose ink is ~1.33em tall; a
-    // 1em window cut the bottom row of dots off (see glyph-spinner.css and
-    // glyph-spinner-clipping.test.ts).
+    // 1em window cut the bottom row of dots off (see glyph-spinner.css).
     render(<GlyphSpinner spinner="braille" />)
 
     const viewport = screen.getByRole('status', { name: 'Loading' }).querySelector<HTMLElement>('.glyph-spinner')

@@ -30,6 +30,7 @@ from urllib.parse import quote, urljoin
 from agent.async_utils import (consume_detached_task_result as _consume_background_task_result)
 from agent.display import ToolPreview
 from agent.i18n import get_language, t
+from gateway.platforms.base import ea_t
 from agent.retry_utils import parse_retry_after_seconds
 
 logger = logging.getLogger(__name__)
@@ -107,7 +108,8 @@ _NATIVE_SLASH_COMMAND_SPECS: tuple = (
        # Choice labels are (key-or-literal, value); bare level names are identifiers, not prose.
        (("platform.discord.command.reasoning.choice_none", "none"), ("minimal", "minimal"), ("low", "low"),
         ("medium", "medium"), ("high", "high"), ("xhigh", "xhigh"), ("max", "max"),
-        ("platform.discord.command.reasoning.choice_ultra", "ultra"), ("platform.discord.command.reasoning.choice_reset", "reset"),
+        ("platform.discord.command.reasoning.choice_ultra", "ultra"),
+        ("platform.discord.command.reasoning.choice_reset", "reset"),
         ("platform.discord.command.reasoning.choice_show", "show"), ("platform.discord.command.reasoning.choice_hide", "hide"))),),
      "/reasoning {effort}", None),
     ("personality", "platform.discord.command.personality.description",
@@ -671,7 +673,8 @@ def _env_bool(name: str, default: bool = False) -> bool:
 from plugins.platforms.discord.adapter_media import DiscordMediaMixin, files_not_the_senders, replied_files_for_turn
 from plugins.platforms.discord.standalone_rest import (
     ERROR_BODY_LIMIT_BYTES as _DISCORD_STANDALONE_ERROR_BODY_LIMIT_BYTES, api_url as _rest_url,
-    multipart as _multipart, post_paced as _post_paced, read_bytes_limited as _standalone_read_response_bytes_limited)
+    attachment_warnings, forum_result, multipart as _multipart, post_paced as _post_paced,
+    read_bytes_limited as _standalone_read_response_bytes_limited)
 from plugins.platforms.discord.adapter_opus import load_opus_codec
 from plugins.platforms.discord.adapter_authorization import DiscordAuthorizationMixin, is_automated_message
 from plugins.platforms.discord.adapter_slash_auth import DiscordSlashAuthMixin
@@ -4961,13 +4964,12 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
                 logger.warning("[%s] %s failed: %s", self.name, fail_log, e)
             return SendResult(success=False, error=str(e))
 
-    # Payload lives in plain content: embeds can be invisible/detached on web/mobile. Properties, not
-    # class constants: the wording comes from the catalog for the language active at send time.
+    # Payload lives in plain content (embeds can be invisible on web/mobile). Properties: wording is read per send.
     @property
     def _EA_HEADER(self) -> str:
-        return (f"⚠️ **{t('gateway.exec_approval.header')}**\n\n"
-                f"{t('platform.discord.approval.question')}\n\n"
-                f"**{t('platform.discord.approval.requested_command_label')}**\n")
+        return (f"⚠️ **{ea_t('gateway.exec_approval.header')}**\n\n"
+                f"{ea_t('platform.discord.approval.question')}\n\n"
+                f"**{ea_t('platform.discord.approval.requested_command_label')}**\n")
 
     _EA_CODE_OPEN = "```bash\n"
     _EA_CODE_CLOSE = "\n```\n"
@@ -5013,7 +5015,7 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
             if mention_content:
                 content = f"{mention_content}\n{content}"
             embed = discord.Embed(
-                title=_truncate_discord_component_text(f"⚠️ {t('gateway.exec_approval.header')}", _DISCORD_EMBED_TITLE_LIMIT),
+                title=_truncate_discord_component_text(f"⚠️ {ea_t('gateway.exec_approval.header')}", _DISCORD_EMBED_TITLE_LIMIT),
                 color=discord.Color.orange(),
             )
             send_kwargs: dict[str, Any] = {"content": content, "embed": embed, "view": view}
@@ -6380,15 +6382,7 @@ async def _standalone_send(
                             headers=json_headers, json={"name": thread_name, "message": {"content": message}}, **_req_kw)
                     if err:  # paced: a 429 waits retry_after and retries instead of dropping the post
                         return err
-                thread_id_created = data.get("id")
-                starter_msg_id = (data.get("message") or {}).get("id", thread_id_created)
-                result = {
-                    "success": True, "platform": "discord", "chat_id": chat_id,
-                    "thread_id": thread_id_created, "message_id": starter_msg_id,
-                }
-                if warnings:
-                    result["warnings"] = warnings
-                return result
+                return forum_result(data, chat_id, len(valid_media), warnings)
             url = _rest_url(f"channels/{chat_id}/messages")
         async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=30), **_sess_kw) as session:
             if message.strip() or not media_files:
@@ -6423,6 +6417,7 @@ async def _standalone_send(
                         logger.error(warning)
                         warnings.append(warning)
                         continue
+                    warnings.extend(attachment_warnings(data, 1))
                     last_data = data
                 except Exception as e:
                     warning = send_error(f"Failed to send media {media_path}: {describe_proxy_error(e, _proxy) or e}")["error"]

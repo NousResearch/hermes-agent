@@ -60,6 +60,8 @@ def _compute_host_turn_frame(
         history = list(session.get("history", []))
         history_version = int(session.get("history_version", 0))
         attached_images = list(image_paths if image_paths is not None else session.get("attached_images", []))
+        # Staged audio/video ride the same frame (a queued prompt's image_paths already carries its clips).
+        attached_media = [] if image_paths is not None else list(session.get("attached_media") or [])
     return {
         "type": "turn.start", "sid": sid, "request_id": rid,
         "session_key": session.get("session_key") or sid, "text": text,
@@ -82,6 +84,7 @@ def _compute_host_turn_frame(
         "reasoning_config_override": session.get("create_reasoning_override"),
         "service_tier_override": session.get("create_service_tier_override"),
         "source": _session_source(session), "attached_images": attached_images,
+        "attached_media": attached_media,
         "auth_user_id": _session_auth_user_id(session),
         "queued_prompt_generation": queued_prompt_generation,
         # #101416: vouch that this process already holds the registry lease for this session, so
@@ -324,11 +327,13 @@ def _on_compute_host_turn_done(rid: str, sid: str, session: dict, frame: dict) -
 def _submit_prompt_to_compute_host(
     rid: str, sid: str, session: dict, text: Any, image_paths: list[str] | None = None,
     queued_prompt_generation: int | None = None, display_kind: str | None = None,
-    display_metadata: dict | None = None) -> dict:
+    display_metadata: dict | None = None, goal_reply=None) -> dict:
     cfg = _load_dashboard_process_isolation_config()
     frame = _compute_host_turn_frame(rid, sid, session, text, image_paths=image_paths,
                                      queued_prompt_generation=queued_prompt_generation,
                                      display_kind=display_kind, display_metadata=display_metadata)
+    if goal_reply is not None:
+        frame["goal_reply"] = goal_reply
     # Caller JSON-RPC ids may repeat across sockets and turns. Use an opaque
     # dispatch lifetime token, installed before a fast child can send activity.
     turn_id = frame["turn_id"] = frame["request_id"] = uuid.uuid4().hex
@@ -357,7 +362,10 @@ def _submit_prompt_to_compute_host(
     with session["history_lock"]:
         session["_compute_host_active"] = True
         if image_paths is None:
-            session["attached_images"] = []
+            # Only what this frame carried: a paste staged while it dispatched waits for the next turn.
+            for key in ("attached_images", "attached_media"):
+                sent = set(frame.get(key) or ())
+                session[key] = [p for p in session.get(key) or () if p not in sent]
     return _ok(rid, {"status": "streaming", "turn_isolation": True})
 
 

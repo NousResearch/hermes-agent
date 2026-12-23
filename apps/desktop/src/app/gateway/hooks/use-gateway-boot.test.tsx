@@ -57,7 +57,7 @@ import { deferred } from '../../../test/deferred'
 import { FakeWebSocket } from '../../../test/fake-gateway-socket'
 
 import { takeGatewaySurvivor } from './gateway-hmr-survivor'
-import { primaryRuntimeConnectionId, useGatewayBoot } from './use-gateway-boot'
+import { useGatewayBoot } from './use-gateway-boot'
 
 vi.mock(import('@/store/notifications'), async importOriginal => ({
   ...(await importOriginal()),
@@ -82,20 +82,6 @@ vi.mock(import('@/store/terminal-backend-warning'), () => ({
 let connectionApplied: null | (() => void) = null
 let powerResume: null | (() => void) = null
 let backendExit: null | ((payload?: unknown) => void) = null
-
-describe('primaryRuntimeConnectionId', () => {
-  it('uses the registry identity when the primary connection has one', () => {
-    expect(primaryRuntimeConnectionId({ connectionId: ' tower ', mode: 'remote' })).toBe('tower')
-  })
-
-  it('uses the stable local identity for an app-managed backend', () => {
-    expect(primaryRuntimeConnectionId({ mode: 'local' })).toBe('local')
-  })
-
-  it('returns null for an unknown remote identity so the caller falls back to live-connection scoping', () => {
-    expect(primaryRuntimeConnectionId({ mode: 'remote' })).toBeNull()
-  })
-})
 
 const primaryConn = {
   authMode: 'token' as 'oauth' | 'token',
@@ -801,43 +787,6 @@ describe('useGatewayBoot remote reconnect loop (real hook, fake socket)', () => 
     expect($desktopBoot.get().error).toBeNull()
   })
 
-  it('INITIAL boot against a dead VPS: getConnection hangs (waitForHermes) → app sits in the connecting combo, then fails', async () => {
-    // The report's actual path: a fresh launch pointed at an unreachable VPS.
-    // startHermes()'s remote branch awaits waitForHermes() for 45s before it
-    // throws, so the renderer's `await desktop.getConnection()` stays pending
-    // that whole window. During it: gatewayState is still 'idle' (connect was
-    // never reached) and boot.error is null → connecting=true → the fullscreen
-    // CONNECTING overlay, latched, blocking Settings.
-    let rejectConn: (e: Error) => void = () => undefined
-    const desktop = fakeDesktop()
-    desktop.getConnection = vi.fn(
-      () =>
-        new Promise((_resolve, reject) => {
-          rejectConn = reject
-        })
-    )
-    ;(window as { hermesDesktop?: unknown }).hermesDesktop = desktop
-
-    render(<Harness />)
-    await flushAsync()
-
-    // getConnection is still pending — the dead-VPS wait. No socket was ever
-    // created, gatewayState never left idle, boot.error is null.
-    expect(FakeWebSocket.instances).toHaveLength(0)
-    expect($gatewayState.get()).not.toBe('open')
-    expect($desktopBoot.get().error).toBeNull()
-    // ^ connecting === true here → fullscreen CONNECTING, no Settings.
-
-    // After ~45s waitForHermes gives up and getConnection rejects → boot()
-    // catch → failDesktopBoot → the BootFailureOverlay recovery surface.
-    await act(async () => {
-      rejectConn(new Error('Hermes backend did not become ready: timeout'))
-      await vi.advanceTimersByTimeAsync(0)
-    })
-
-    expect($desktopBoot.get().error).toBeTruthy()
-  })
-
   it('resets the old machine context before connecting an applied gateway', async () => {
     const beforeConnectionSwitch = vi.fn()
     render(<Harness beforeConnectionSwitch={beforeConnectionSwitch} />)
@@ -1196,8 +1145,8 @@ describe('useGatewayBoot remote reconnect loop (real hook, fake socket)', () => 
     let switchRefresh = 0
 
     const refreshSessions = vi.fn(async (shouldPublish?: () => boolean) => {
-      // Initial boot remains a compatible zero-argument caller.
-      if (!shouldPublish) {
+      // Boot passes its own attempt guard; only a Settings switch counts here.
+      if (!shouldPublish || !$gatewaySwitching.get()) {
         return
       }
 
@@ -1287,7 +1236,7 @@ describe('useGatewayBoot remote reconnect loop (real hook, fake socket)', () => 
     ;(window as { hermesDesktop?: unknown }).hermesDesktop = desktop
 
     const refreshHermesConfig = async (_force = false, shouldPublish?: () => boolean) => {
-      if (!shouldPublish) {
+      if (!shouldPublish || !$gatewaySwitching.get()) {
         return
       }
 
@@ -1383,6 +1332,19 @@ describe('useGatewayBoot remote reconnect loop (real hook, fake socket)', () => 
     expect(isActivePrimary()).toBe(true)
   })
 
+  it.each(['default', 'writer'])('checks the resolved %s profile before restoring the chat', async profile => {
+    const desktop = fakeDesktop()
+    ;(window as { hermesDesktop?: unknown }).hermesDesktop = desktop
+    render(<Harness />)
+    await flushAsync()
+    setSelectedStoredSessionId('old-chat')
+    desktop.getConnection.mockResolvedValue({ ...primaryConn, profile: undefined } as unknown as typeof primaryConn)
+    desktop.profile.get.mockResolvedValue({ profile })
+    act(() => connectionApplied?.())
+    await flushAsync().then(flushAsync)
+    expect([$activeGatewayProfile.get(), $selectedStoredSessionId.get()]).toEqual([profile, profile === 'default' ? 'old-chat' : null])
+  })
+
   it('re-fetches the profile rail from the NEW backend after a connection apply (#85731)', async () => {
     // The reported repro: connected to backend A, the rail shows A's named
     // profiles; the user applies a different remote/Cloud connection (soft
@@ -1431,55 +1393,6 @@ describe('useGatewayBoot remote reconnect loop (real hook, fake socket)', () => 
     // Backend B's list replaced A's — the rail survives the switch instead of
     // painting the previous backend's (or an empty) universe.
     expect($profiles.get().map(profile => profile.name)).toEqual(['default', 'cloud-eric'])
-  })
-
-  it('a remote that drops post-boot keeps looping with NO boot.error (the dead-end CONNECTING combo)', async () => {
-    render(<Harness />)
-    await flushAsync()
-
-    // Initial boot connected.
-    expect($gatewayState.get()).toBe('open')
-    expect($desktopBoot.get().error).toBeNull()
-    expect(FakeWebSocket.instances).toHaveLength(1)
-
-    // The remote VPS goes away: drop the live socket, and make every reopen
-    // fail from here on.
-    FakeWebSocket.mode = 'fail'
-    act(() => FakeWebSocket.instances[0].drop())
-    await flushAsync()
-
-    // Burn a couple backoff cycles BEFORE the escalation threshold. Socket
-    // down, hook retrying, gatewayState non-open, boot.error still null so
-    // chat stays usable (no CONNECTING / no couldn't-start overlay).
-    await advanceBackoff()
-
-    expect($gatewayState.get()).not.toBe('open')
-    expect($desktopBoot.get().error).toBeNull()
-    // It is actively retrying, not idle — more sockets were minted.
-    expect(FakeWebSocket.instances.length).toBeGreaterThan(1)
-  })
-
-  it('FIX: after a prolonged drop the chat stays unlocked (toast, not boot.error)', async () => {
-    render(<Harness />)
-    await flushAsync()
-    expect($desktopBoot.get().error).toBeNull()
-
-    FakeWebSocket.mode = 'fail'
-    act(() => FakeWebSocket.instances[0].drop())
-    await flushAsync()
-
-    // Walk the backoff well past the historical 45s threshold and into the
-    // current multi-minute escalate window. Chat must stay unlocked either way.
-    for (let i = 0; i < 24; i += 1) {
-      await advanceBackoff()
-    }
-
-    // Transport blips must NOT take the full-screen "couldn't start" overlay —
-    // users were locked out of reading/drafting for the whole reconnect window.
-    expect($desktopBoot.get().error).toBeNull()
-    expect($gatewayState.get()).not.toBe('open')
-    // Still retrying.
-    expect(FakeWebSocket.instances.length).toBeGreaterThan(1)
   })
 
   it('#83134: a proxy that accepts then immediately closes every socket does not reset the backoff to attempt 0', async () => {

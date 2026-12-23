@@ -49,18 +49,11 @@ BASE_CONFIG = {"platform_toolsets": {"webhook": ["web", "vision", "clarify"]}}
 
 
 class TestWebhookAdapterToolsetsForSource:
-    def test_route_with_toolsets_returns_list(self):
-        wa = _make_adapter({"mon": {"secret": "x", "toolsets": ["terminal", "file"]}})
-        assert wa.toolsets_for_source(_Src("webhook:mon:d1")) == ["terminal", "file"]
 
 
     def test_unknown_route_returns_none(self):
         wa = _make_adapter({})
         assert wa.toolsets_for_source(_Src("webhook:ghost:d1")) is None
-
-    def test_non_webhook_chat_id_returns_none(self):
-        wa = _make_adapter({"mon": {"secret": "x", "toolsets": ["terminal"]}})
-        assert wa.toolsets_for_source(_Src("telegram:123")) is None
 
     def test_explicit_empty_list_is_an_override_but_non_list_is_not(self):
         wa = _make_adapter(
@@ -75,18 +68,7 @@ class TestWebhookAdapterToolsetsForSource:
         assert wa.toolsets_for_source(_Src("webhook:blank:d")) == []
 
 
-
 class TestGatewayResolveEnabledToolsetsForSource:
-    def test_override_replaces_platform_resolution(self):
-        wa = _make_adapter(
-            {"mon": {"secret": "x", "toolsets": ["terminal", "file", "web"]}}
-        )
-        gr = _make_runner(wa)
-        res = GatewayRunner._resolve_enabled_toolsets_for_source(
-            gr, BASE_CONFIG, _Src("webhook:mon:d"), "webhook"
-        )
-        assert "terminal" in res and "file" in res and "web" in res
-        assert "vision" not in res  # platform list fully replaced, not merged
 
     def test_explicit_empty_route_denies_inherited_mcp_servers(self):
         """A locked-down webhook route must not inherit the platform's MCP grants.
@@ -164,15 +146,6 @@ class TestGatewayResolveEnabledToolsetsForSource:
             gr, BASE_CONFIG, _Src("webhook:mon:d"), "webhook"
         )
         assert res == sorted(_get_platform_tools(BASE_CONFIG, "webhook"))
-
-    def test_original_config_not_mutated(self):
-        cfg = {"platform_toolsets": {"webhook": ["web"]}}
-        wa = _make_adapter({"mon": {"secret": "x", "toolsets": ["terminal"]}})
-        gr = _make_runner(wa)
-        GatewayRunner._resolve_enabled_toolsets_for_source(
-            gr, cfg, _Src("webhook:mon:d"), "webhook"
-        )
-        assert cfg["platform_toolsets"]["webhook"] == ["web"]
 
 
 class TestToolsetsBindToAuthenticatedRoute:

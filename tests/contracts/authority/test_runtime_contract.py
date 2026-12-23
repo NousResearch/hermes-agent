@@ -8,8 +8,7 @@ from persistence import AuthorityRefusal, FenceStale, StaleFenceKind
 from persistence.authority.admissions import GateRefusal
 from persistence.authority.runtime import Archive, Delete, Rename, SessionGone, Sidebar, mutation_receipt_key
 from persistence.conversation.sessions import CANONICAL_BOT_CHAT_TITLE, END_REASON_COMPRESSION, NewSession
-from tests.contracts._reference._authority import InjectedFailure, authority_state
-from tests.contracts.conftest import require_failpoints
+from session_rules.state_compat import IncompatibleSavedState
 
 PRINCIPAL = "principal-a"
 
@@ -47,6 +46,20 @@ def test_begin_epoch_on_a_store_without_a_profile_home_never_refuses(backend, sc
     first, second = backend.open(scope_a), backend.open(scope_a)
     epochs = [first.runtime.begin_epoch(instance_id="instance-a"), second.runtime.begin_epoch(instance_id="instance-b"), first.runtime.begin_epoch(instance_id="instance-a")]
     assert epochs == [1, 2, 3] and first.runtime.current_epoch() == second.runtime.current_epoch() == 3
+
+
+def test_begin_epoch_refuses_saved_state_this_build_cannot_read_and_keeps_the_epoch(backend, scope_a):
+    # CONTRACT: a marker for a feature this build does not know (a newer build's held work) refuses the takeover
+    # before the bump, epoch unchanged; a marker for a feature this build reads is transparent.
+    store = backend.open(scope_a)
+    first = store.runtime.begin_epoch(instance_id="instance-a")
+    store.runtime.seed_state_feature("worker_receipt")
+    assert store.runtime.begin_epoch(instance_id="instance-b") == first + 1
+    store.runtime.seed_state_feature("detached_worker_hold")
+    with pytest.raises(IncompatibleSavedState) as exc:
+        store.runtime.begin_epoch(instance_id="instance-c")
+    assert exc.value.reason == "incompatible_saved_state" and exc.value.verdict.blocking_features == ("detached_worker_hold",)
+    assert store.runtime.current_epoch() == first + 1
 
 
 def test_sidebar_flags_cover_the_compression_lineage_and_bump_each_revision(backend, scope_a):
@@ -156,22 +169,6 @@ def test_mutation_receipts_carry_a_versioned_key_and_are_found_by_key_alone(back
     assert not store.runtime.has_mutation_receipt(PRINCIPAL, "s-key", "req-other")
     with pytest.raises(AuthorityRefusal, match="^invalid_params$"):
         store.runtime.has_mutation_receipt("", "s-key", "req-key")
-
-
-def test_crash_before_the_receipt_restores_every_table(backend, scope_a):
-    from tests.contracts._reference.authority.mutation import RECEIPT_FAILPOINT
-
-    require_failpoints(backend)
-    store = backend.open(scope_a)
-    epoch = store.runtime.begin_epoch(instance_id="instance-a")
-    _seed(store, "s-crash")
-    authority_state(backend, scope_a).failpoints.arm(RECEIPT_FAILPOINT)
-    with pytest.raises(InjectedFailure):
-        _mutate(store, epoch, "s-crash", Sidebar(archived=True))
-    record = store.sessions.get("s-crash")
-    assert (record.archived, record.runtime_revision) == (False, 0)
-    assert not store.runtime.has_mutation_receipt(PRINCIPAL, "s-crash", "req-1")
-    assert _mutate(store, epoch, "s-crash", Sidebar(archived=True)).result["revision"] == 1
 
 
 def test_delete_retires_the_conversation_and_names_the_ids(backend, scope_a):

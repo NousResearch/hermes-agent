@@ -22,10 +22,21 @@
 //         choice — before falling back to the common concrete emulators.
 //       - Windows: Windows Terminal when installed, else a `cmd.exe` console.
 //
-// Everything here is pure so it can be unit-tested without Electron; the side
-// effects (writing the script, spawning) live in main.ts.
+// Launching needs only Node, not Electron.
+
+import { spawn } from 'node:child_process'
+import { once } from 'node:events'
 
 import { backendProfileArg } from './profile-id-guard'
+
+export async function launchExternalTerminal({ command, args }: { command: string; args: string[] }) {
+  const child = spawn(command, args, { detached: true, stdio: 'ignore' })
+  // Reject on spawn failure without waiting for the user's terminal to exit.
+  await once(child, 'spawn')
+  child.unref()
+
+  return child
+}
 
 // eslint-disable-next-line no-control-regex -- deliberately reject C0/C1 controls in launcher values
 const CONTROL_CHARACTERS = /[\u0000-\u001f\u007f-\u009f]/

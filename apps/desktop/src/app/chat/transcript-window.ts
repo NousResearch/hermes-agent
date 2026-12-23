@@ -77,9 +77,7 @@ export function alignToBranchGroup(messages: readonly ChatMessage[], start: numb
  * Walks newest-first accumulating weight until the budget is met, keeps at
  * least MIN messages, then aligns the cut off a branch-group boundary.
  */
-export function selectTranscriptWindow(messages: readonly ChatMessage[], pages = 1): TranscriptWindow {
-  const budget = TRANSCRIPT_WINDOW_BUDGET * Math.max(1, Math.floor(pages))
-
+function selectTranscriptWindowWithBudget(messages: readonly ChatMessage[], budget: number): TranscriptWindow {
   if (messages.length === 0) {
     return { messages: messages as ChatMessage[], windowed: false }
   }
@@ -107,6 +105,10 @@ export function selectTranscriptWindow(messages: readonly ChatMessage[], pages =
   return { messages: messages.slice(start), windowed: true }
 }
 
+export function selectTranscriptWindow(messages: readonly ChatMessage[], pages = 1): TranscriptWindow {
+  return selectTranscriptWindowWithBudget(messages, TRANSCRIPT_WINDOW_BUDGET * Math.max(1, Math.floor(pages)))
+}
+
 /**
  * How far past the budget a window may grow before the cut moves again.
  * Half a page: each re-cut trims about this much, so streaming causes one
@@ -117,6 +119,8 @@ export const TRANSCRIPT_WINDOW_SLACK = TRANSCRIPT_WINDOW_BUDGET / 2
 export interface TranscriptWindowState {
   /** Id of the window's first message; null while the transcript is uncut. */
   anchorId: null | string
+  /** Effective weight ceiling for this sticky cut (at least `TRANSCRIPT_WINDOW_BUDGET * pages`). */
+  budget?: number
   pages: number
   window: TranscriptWindow
 }
@@ -138,53 +142,152 @@ export interface TranscriptWindowState {
  * The anchor vanishing (session swap, compression rewrite) or a pages change
  * ("Show earlier") falls through to a fresh walk.
  */
-export function advanceTranscriptWindow(
-  prev: null | TranscriptWindowState,
-  messages: readonly ChatMessage[],
-  pages = 1
-): TranscriptWindowState {
-  const budget = TRANSCRIPT_WINDOW_BUDGET * Math.max(1, Math.floor(pages))
+function windowWeight(messages: readonly ChatMessage[], start: number): number {
+  let weight = 0
 
-  if (prev && prev.pages === pages && messages.length > 0) {
-    const start = prev.anchorId === null ? 0 : messages.findIndex(message => message.id === prev.anchorId)
+  for (let i = messages.length - 1; i >= start; i--) {
+    weight += messageStoreWeight(messages[i].parts)
+  }
 
-    if (start !== -1) {
-      let weight = 0
+  return weight
+}
 
-      for (let i = messages.length - 1; i >= start; i--) {
-        weight += messageStoreWeight(messages[i].parts)
-      }
+/** Step strictly earlier than `prevStart` by one bounded page of store weight, branch-aligned. */
+function expandWindowBefore(messages: readonly ChatMessage[], prevStart: number): TranscriptWindow {
+  let start = prevStart
+  let addedWeight = 0
 
-      if (weight <= budget + TRANSCRIPT_WINDOW_SLACK) {
-        // #133569: the cut sits at the store head, so the window IS the whole
-        // store and the store holds nothing older — `windowed` must say false
-        // (see the `TranscriptWindow` interface doc, lines 41-42). Reporting
-        // the stale anchor as windowed keeps "Show earlier" armed while gating
-        // OFF the REST backfill (`expandWindow` runs that branch only when
-        // !windowed), and hands retention an anchor that no longer marks a cut.
-        if (start === 0) {
-          // The anchor stays so the next flush keeps this cut instead of a fresh walk.
-          return {
-            anchorId: prev.anchorId,
-            pages,
-            window: { messages: messages as ChatMessage[], windowed: false }
-          }
-        }
+  for (let i = prevStart - 1; i >= 0; i--) {
+    addedWeight += messageStoreWeight(messages[i].parts)
+    start = i
 
-        return {
-          anchorId: prev.anchorId,
-          pages,
-          window: { messages: messages.slice(start), windowed: true }
-        }
-      }
+    if (addedWeight >= TRANSCRIPT_WINDOW_BUDGET) {
+      break
     }
   }
 
-  const window = selectTranscriptWindow(messages, pages)
+  start = alignToBranchGroup(messages, start)
 
-  return { anchorId: window.windowed ? window.messages[0].id : null, pages, window }
+  if (start <= 0) {
+    return { messages: messages as ChatMessage[], windowed: false }
+  }
+
+  return { messages: messages.slice(start), windowed: true }
 }
 
+interface PrevWindowHead {
+  firstId: string
+  pages: number
+  passThroughBudget?: number
+}
+
+function holdStickyWindow(
+  prev: Pick<TranscriptWindowState, 'anchorId'>,
+  messages: readonly ChatMessage[],
+  pages: number,
+  stickyBudget: number
+): null | TranscriptWindowState {
+  const start = prev.anchorId === null ? 0 : messages.findIndex(message => message.id === prev.anchorId)
+
+  if (start === -1 || windowWeight(messages, start) > stickyBudget + TRANSCRIPT_WINDOW_SLACK) {
+    return null
+  }
+
+  // #133569: the cut sits at the store head, so the window IS the whole store
+  // and `windowed` must say false (otherwise Show earlier gates off REST backfill).
+  if (start === 0) {
+    return {
+      anchorId: prev.anchorId,
+      budget: stickyBudget,
+      pages,
+      window: { messages: messages as ChatMessage[], windowed: false }
+    }
+  }
+
+  return {
+    anchorId: prev.anchorId,
+    budget: stickyBudget,
+    pages,
+    window: { messages: messages.slice(start), windowed: true }
+  }
+}
+
+// HADESK-883: an explicit Show earlier step (`pages > prevPages`) must strictly
+// reveal older rows whenever any precede the previous window — even if the
+// visible tail outweighed `baseBudget` (MIN_MESSAGES floor, branch alignment,
+// or REST backfill after a pass-through state dropped the strong memo).
+function ensureBackwardStep(
+  window: TranscriptWindow,
+  messages: readonly ChatMessage[],
+  pages: number,
+  head: null | PrevWindowHead | undefined
+): TranscriptWindow {
+  if (!head || pages <= head.pages || !window.windowed) {
+    return window
+  }
+
+  const prevStart = messages.findIndex(message => message.id === head.firstId)
+  const nextStart = messages.length - window.messages.length
+
+  return prevStart > 0 && nextStart >= prevStart ? expandWindowBefore(messages, prevStart) : window
+}
+
+// A pass-through expansion releases the source array, not the reader's budget.
+function resolveStickySource(
+  prev: null | TranscriptWindowState,
+  prevHead: null | PrevWindowHead | undefined,
+  messages: readonly ChatMessage[],
+  pageCount: number
+): null | Pick<TranscriptWindowState, 'anchorId' | 'budget' | 'pages'> {
+  if (prev) {
+    return prev
+  }
+
+  if (pageCount > 1 && prevHead?.passThroughBudget && prevHead.firstId === messages[0]?.id) {
+    return { anchorId: null, budget: prevHead.passThroughBudget, pages: prevHead.pages }
+  }
+
+  return null
+}
+
+export function advanceTranscriptWindow(
+  prev: null | TranscriptWindowState,
+  messages: readonly ChatMessage[],
+  pages = 1,
+  prevHead?: null | PrevWindowHead
+): TranscriptWindowState {
+  const pageCount = Math.max(1, Math.floor(pages))
+  const baseBudget = TRANSCRIPT_WINDOW_BUDGET * pageCount
+  const sticky = resolveStickySource(prev, prevHead, messages, pageCount)
+  const samePage = sticky?.pages === pages
+  const stickyBudget = samePage ? Math.max(baseBudget, sticky.budget ?? baseBudget) : baseBudget
+
+  if (samePage && messages.length > 0) {
+    const held = holdStickyWindow(sticky, messages, pages, stickyBudget)
+
+    if (held) {
+      return held
+    }
+  }
+
+  // Same-page streaming overflow on an expanded heavy transcript (`pages > 1`):
+  // trim ~one slack unit off the top against `stickyBudget` instead of snapping
+  // every expanded page back to the 30-message floor. Keep `pages === 1` on
+  // `baseBudget` so heavy turns roll off naturally as the 30-message floor moves.
+  const sameExpandedPage = samePage && pageCount > 1
+  const walked = selectTranscriptWindowWithBudget(messages, sameExpandedPage ? stickyBudget : baseBudget)
+  const head = prev?.window.messages.length ? { firstId: prev.window.messages[0].id, pages: prev.pages } : prevHead
+  const window = ensureBackwardStep(walked, messages, pages, head)
+  const cutStart = window.windowed ? messages.length - window.messages.length : 0
+  const budget =
+    pageCount <= 1
+      ? baseBudget
+      : sameExpandedPage
+        ? stickyBudget
+        : Math.max(baseBudget, windowWeight(messages, cutStart))
+
+  return { anchorId: window.windowed ? window.messages[0].id : null, budget, pages, window }
+}
 /** How many sessions keep a sticky window before the oldest is evicted. */
 export const MAX_SESSION_WINDOWS = 12
 
@@ -226,6 +329,23 @@ export interface SessionWindowMemo {
  * The map is bounded (oldest session evicted) and source arrays are weakly held,
  * so cold-session cleanup can release the full transcript independently.
  */
+// Primitive-only leading-row continuity per session memo map so pass-through
+// sessions can drop their strong `SessionWindowMemo` (allowing cold-session GC)
+// without losing the previous window's leading id across a subsequent REST
+// backfill (`pages: N -> N+1`).
+const headContinuityByMemos = new WeakMap<Map<string, SessionWindowMemo>, Map<string, PrevWindowHead>>()
+
+function continuityMap(memos: Map<string, SessionWindowMemo>): Map<string, PrevWindowHead> {
+  let map = headContinuityByMemos.get(memos)
+
+  if (!map) {
+    map = new Map()
+    headContinuityByMemos.set(memos, map)
+  }
+
+  return map
+}
+
 export function advanceSessionTranscriptWindow(
   memos: Map<string, SessionWindowMemo>,
   sessionKey: string,
@@ -240,7 +360,23 @@ export function advanceSessionTranscriptWindow(
     return memo.state
   }
 
-  const state = advanceTranscriptWindow(memo?.state ?? null, messages, pages)
+  const continuity = continuityMap(memos)
+  const state = advanceTranscriptWindow(memo?.state ?? null, messages, pages, continuity.get(sessionKey) ?? null)
+
+  if (state.window.messages.length > 0) {
+    continuity.set(sessionKey, {
+      firstId: state.window.messages[0].id,
+      pages,
+      passThroughBudget: !state.window.windowed && pages > 1 ? state.budget : undefined
+    })
+
+    if (continuity.size > MAX_SESSION_WINDOWS) {
+      const oldestHead = continuity.keys().next().value as string
+      continuity.delete(oldestHead)
+    }
+  } else {
+    continuity.delete(sessionKey)
+  }
 
   if (!state.window.windowed && state.anchorId === null) {
     // The pass-through state already returns `messages` itself. Keeping it in

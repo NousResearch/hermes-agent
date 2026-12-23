@@ -1,0 +1,23 @@
+name: talkies-stt
+repo: https://github.com/thebeline/hermes-talkies-stt
+sha: d64e7847581dacdc893191fb152c1b34ce155b07
+subdir: plugin
+title: Talkies STT
+description: "Live streaming dictation and file transcription through a self-hosted Talkies server (stt provider `talkies`): words appear in the Desktop and Webapp composers as you speak. An optional final pass through any OpenAI-compatible /v1/audio/transcriptions endpoint you choose (Speaches is one self-hosted option) transcribes long takes in segments while you record, refines the live preview as each segment returns, and replaces the live text at Stop, falling back to it on error or timeout; with the final pass enabled, file transcription tries that endpoint before Talkies. Disclosure — microphone audio streams over WebSocket to the Talkies URL you configure, and files go to its REST endpoint when the final pass is off or fails; with the final pass enabled, WAV segments of each take and whole recorded files and voice messages are also sent to the endpoint URL you configure. Credentials are bearer tokens named by environment variable (TALKIES_STT_TOKEN by default) and resolved through Hermes's secret scope, never stored in config or URLs. Local logs record timings and outcomes only, without transcript text or tokens. No telemetry, shell commands or tools. Live streaming requires plugins.isolation: in_process."
+maintainer: thebeline
+tier: community
+category: voice
+docs_url: https://github.com/thebeline/hermes-talkies-stt#readme
+version: "0.3.0"
+requires_hermes: ">=1.0.2"
+image: https://raw.githubusercontent.com/thebeline/hermes-talkies-stt/d64e7847581dacdc893191fb152c1b34ce155b07/docs/banner.png
+platforms: []
+known_issues:
+  - "Live streaming needs plugins.isolation: in_process; the isolated plugin host cannot proxy the stream session object. File transcription works in either mode."
+  - "Requires a Talkies v0.18.0 server you run, with a streaming ASR model enabled."
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env:
+    - TALKIES_STT_TOKEN

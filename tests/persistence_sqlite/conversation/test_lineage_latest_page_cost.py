@@ -15,12 +15,13 @@ import pytest
 from persistence.conversation.messages import TranscriptView
 from persistence.sqlite._holder import StoreHolder
 from persistence.sqlite.conversation._store.compression import publish_compression_child
-from persistence.sqlite.conversation._store import rare_rows, transcript_paging
+from persistence.sqlite.conversation._store import rare_rows, transcript_paging, usage
 from persistence.sqlite.conversation._store.timeline import get_session_timeline
 from persistence.sqlite.conversation._store.messages import append_messages_batch, deactivate_message
 from persistence.sqlite.conversation._store.sessions import create_session
 from persistence.sqlite.conversation._store.todo import get_latest_todo_result
 from persistence.sqlite.conversation._store.transcript_paging import get_messages_page
+from persistence.sqlite.conversation._store.usage import prompt_cache_generation
 
 SEGMENTS = 6
 TIP_ROWS = 40
@@ -142,6 +143,19 @@ def test_opening_a_chat_does_not_cost_more_as_its_tip_grows(tmp_path, read):
         finally:
             db.close()
     assert steps[1] < 1.5 * steps[0]
+
+
+def test_a_resume_counts_archived_rows_from_the_index(tmp_path):
+    """The count is one index entry per archived row; the message bodies (stored before ``compacted``) stay unread."""
+    db = _long_tip(tmp_path, 400)
+    try:
+        assert prompt_cache_generation(db, "tip") == 401
+        with db._read_ctx() as conn:
+            program = conn.execute("EXPLAIN " + usage._ARCHIVED_ROWS_SQL, ("tip",)).fetchall()
+        table = next(row["p1"] for row in program if row["opcode"] == "OpenRead")
+        assert not [row for row in program if row["opcode"] == "Column" and row["p1"] == table]
+    finally:
+        db.close()
 
 
 def test_an_upgraded_store_restores_the_plan_at_every_point_of_the_walk(tmp_path, monkeypatch):

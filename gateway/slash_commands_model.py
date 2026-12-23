@@ -598,7 +598,7 @@ class GatewayModelCommandsMixin:
             # "once" and "always" both proceed — selection guards have no persistent opt-out.
             return await self._commit_model_switch(result, ctx, source=ctx.source)
 
-        _p = self._typed_command_prefix_for(event.source.platform)
+        _p = self._typed_command_prefix_for(event.source)
         message = t("gateway.model.guard_confirm", title=warning.title, message=warning.message, prefix=_p)
         return True, await self._request_slash_confirm(
             event=event, command="model", title=warning.title, message=message, handler=_on_cost_confirm,
@@ -769,7 +769,7 @@ class GatewayModelCommandsMixin:
             source = event.source
             if source is None:
                 return
-            prefix = self._typed_command_prefix_for(source.platform)
+            prefix = self._typed_command_prefix_for(source)
             adapter = self._delivery_adapter_for(source)
             session_key = self._session_key_for_source(source)
             if suggestions and adapter is not None and getattr(type(adapter), "send_choice_picker", None) is not None:

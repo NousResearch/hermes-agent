@@ -99,6 +99,70 @@ def _typed_confirm(extra):
     return answer
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("prefix", ["!", "!team-"])
+async def test_slack_confirm_hints_follow_delivery_bot(prefix):
+    runner = _runner({})
+    event = _event(ADMIN, "/reset")
+    event.source.platform = Platform.SLACK
+    runner.adapters[Platform.SLACK] = MagicMock(typed_command_prefix="!main-")
+    bot = SimpleNamespace(typed_command_prefix=prefix, send_slash_confirm=AsyncMock(return_value=None))
+
+    def delivery_adapter(source):
+        assert source is event.source
+        return bot
+
+    runner._delivery_adapter_for = delivery_adapter
+    runner._read_user_config = lambda: {"approvals": {"destructive_slash_confirm": True}}
+    message = await runner._maybe_confirm_destructive_slash(
+        event=event, command="reset", title="Reset", detail="Reset session", execute=AsyncMock(),
+    )
+    assert isinstance(message, str)
+    for choice in ("approve", "always", "cancel"):
+        assert f"{prefix}{choice}" in message
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reply, expected", [
+    ("!team-always", "always"),
+    ("!team-cancel", "cancel"),
+    ("!main-always", None),
+    ("!team-yes", None),
+    ("!always", "always"),
+    ("!cancel", "cancel"),
+    ("/approve", "once"),
+])
+async def test_slack_pending_reply_uses_delivery_namespace(reply, expected):
+    from approval import slash_confirm
+
+    runner = _runner({})
+    runner.config.platforms[Platform.SLACK] = PlatformConfig(enabled=True, extra=_gate([ADMIN]))
+    runner.adapters[Platform.SLACK] = MagicMock(typed_command_prefix="!main-")
+
+    def delivery_adapter(source):
+        assert isinstance(source, SessionSource)
+        assert source.platform == Platform.SLACK
+        return SimpleNamespace(typed_command_prefix="!team-")
+
+    runner._delivery_adapter_for = delivery_adapter
+    event = _event(ADMIN, reply)
+    event.source.platform = Platform.SLACK
+    key = runner._session_key_for_source(event.source)
+    handler = AsyncMock(return_value="done")
+    slash_confirm.register(key, "1", "reset", handler, authority={
+        "requester_id": ADMIN, "requester_name": "Req", "chat_type": "dm", "approvers": ["*"]})
+    member = _event(MEMBER, reply)
+    member.source.platform = Platform.SLACK
+    await runner._hm_slash_confirm_reply(member, key)
+    handler.assert_not_awaited()
+    await runner._hm_slash_confirm_reply(event, key)
+    if expected is None:
+        handler.assert_not_awaited()
+        assert slash_confirm.get_pending(key)
+    else:
+        handler.assert_awaited_once_with(expected)
+
+
 def _telegram_button(extra):
     from plugins.platforms.telegram.adapter import TelegramAdapter
 

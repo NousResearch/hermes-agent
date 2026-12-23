@@ -66,12 +66,17 @@ export function KeepAlivePanes({ children }: { children: ReactNode }) {
 
   const place = useCallback<PlacePane>((id, placement) => {
     setPlacements(previous => {
+      const current = previous.get(id)
+
       // Restored background tabs are lazy until first activation.
-      if (!placement.visible && !previous.has(id)) {
+      if (!placement.visible && !current) {
         return previous
       }
 
-      return new Map(previous).set(id, placement)
+      // A started body that lands behind another tab still has no slot size.
+      const unshown = !placement.visible && current?.unshown
+
+      return new Map(previous).set(id, unshown ? { ...placement, unshown } : placement)
     })
 
     return () => {

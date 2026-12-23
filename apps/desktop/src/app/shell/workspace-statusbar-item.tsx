@@ -88,10 +88,10 @@ export function useWorkspaceStatusbarItem({
   const pickableProjects = useMemo(
     () =>
       projectTree
-        .filter(project => !project.isNoProject)
+        .filter(project => !project.isNoProject && (!project.inArchivedProject || project.id === activeProjectId))
         .map(project => ({ cwd: projectRootCwd(project), project }))
         .filter(entry => Boolean(entry.cwd)),
-    [projectTree]
+    [activeProjectId, projectTree]
   )
 
   const handleMenuOpenChange = useCallback((open: boolean) => {

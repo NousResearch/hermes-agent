@@ -67,6 +67,9 @@ export interface SidebarProjectTree {
   // claimed. It has no folder, so no repo/worktree structure — its one lane
   // exists only to carry the rows.
   isNoProject?: boolean
+  // An auto project whose folder belongs to an archived project: its chats stay reachable, but
+  // project pickers leave it out. Absent from older backends.
+  inArchivedProject?: boolean | null
   // An explicit project's declared folder paths. Absent on auto/Home nodes and from older backends.
   folders?: null | string[]
   // Set only on a project that exists on another gateway (`withGatewayProjectRows`), with the

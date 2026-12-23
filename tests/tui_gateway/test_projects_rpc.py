@@ -918,6 +918,29 @@ def test_projects_tree_leaves_messaging_sessions_to_their_own_section(monkeypatc
     assert [s["id"] for s in home["previewSessions"]] == ["local-chat"]
 
 
+@pytest.mark.parametrize("params", [{}, {"per_project_limit": 25}], ids=["overview", "paged"])
+def test_projects_tree_marks_the_folder_of_an_archived_project(monkeypatch, tmp_path, params):
+    """Archiving leaves the project's chats in an auto group for its folder. The group says so, so a
+    project picker can leave it out; a sibling folder no project declares is never marked."""
+    launch_home = _profile_dir(tmp_path, "launch")
+    _bind_profiles(monkeypatch, tmp_path, {"default": launch_home})
+    folders = {name: tmp_path / name for name in ("retired", "loose")}
+    for name, folder in folders.items():
+        folder.mkdir()
+        _create_session(launch_home, f"{name}-chat", folder)
+    pid = _create_project(launch_home, "Retired", folders["retired"])["id"]
+
+    def groups():
+        return {p["path"]: (p["isAuto"], bool(p.get("inArchivedProject"))) for p in _call("projects.tree", params)["projects"]}
+
+    loose = {str(folders["loose"]): (True, False)}
+    with _serving_launch_profile(launch_home):
+        _call("projects.archive", {"id": pid})
+        assert groups() == {str(folders["retired"]): (True, True), **loose}
+        _call("projects.archive", {"id": pid, "restore": True})
+        assert groups() == {str(folders["retired"]): (False, False), **loose}
+
+
 def test_project_tree_rows_name_every_lineage_segment():
     """A row names its segments in ``_lineage_ids`` whether or not it has a compression root: a compression tip
     carries its chain, a local conversation reset once carries both segments with no root, a plain row None."""

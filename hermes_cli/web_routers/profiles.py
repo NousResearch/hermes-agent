@@ -899,6 +899,9 @@ def _merge_profile_tree(
         if existing.get("isAuto") and not project.get("isAuto"):
             existing, project = project, existing
             merged[key] = existing
+        # Archived in one profile only: the folder is still in use in the other.
+        if not project.get("inArchivedProject"):
+            existing.pop("inArchivedProject", None)
 
         repos: dict[str, dict[str, Any]] = {r["id"]: r for r in existing.get("repos") or []}
         _merge_by_id(repos, project.get("repos") or [], "groups")

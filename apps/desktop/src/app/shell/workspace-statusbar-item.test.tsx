@@ -212,6 +212,32 @@ describe('useWorkspaceStatusbarItem', () => {
     expect(setActiveProject).toHaveBeenCalledWith('proj-10')
   })
 
+  it('leaves out the folder of an archived project, except for the chat that is in it', async () => {
+    $projectTree.set([
+      ...$projectTree.get(),
+      {
+        id: '/work/retired',
+        inArchivedProject: true,
+        isAuto: true,
+        label: 'retired',
+        path: '/work/retired',
+        repos: [],
+        sessionCount: 1
+      },
+      { id: '/work/loose', isAuto: true, label: 'loose', path: '/work/loose', repos: [], sessionCount: 1 }
+    ])
+    const { unmount } = render(<WorkspaceBarHarness currentCwd="/work/docs-site" portal />)
+
+    pressAndRelease(screen.getByRole('button', { name: 'Docs Site' }))
+    expect(await screen.findByRole('menuitem', { name: 'loose' })).toBeTruthy()
+    expect(screen.queryByRole('menuitem', { name: 'retired' })).toBeNull()
+
+    unmount()
+    render(<WorkspaceBarHarness currentCwd="/work/retired" portal />)
+    pressAndRelease(screen.getByRole('button', { name: 'retired' }))
+    expect(await screen.findByRole('menuitem', { current: true, name: 'retired' })).toBeTruthy()
+  })
+
   it('opens the directory picker without a stale defaultPath from a Home chat', async () => {
     const changeSessionCwd = vi.fn(async () => {})
     selectDesktopPaths.mockResolvedValueOnce(['/work/new-folder'])

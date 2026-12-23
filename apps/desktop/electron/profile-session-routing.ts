@@ -1849,6 +1849,11 @@ function mergeProfileProjectTrees(reads: ProfileRead[], previewLimit: number) {
         merged.set(key, existing)
       }
 
+      // Archived in one profile only: the folder is still in use in the other.
+      if (!project.inArchivedProject) {
+        delete existing.inArchivedProject
+      }
+
       mergeProjectInto(existing, project, previewLimit)
     }
   }

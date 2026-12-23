@@ -141,9 +141,12 @@ def _can_capture_pipestatus(command: str) -> bool:
     return "<<" not in command and not command.endswith("\\")
 
 
-def _cwd_marker_printf(marker: str) -> str:
+def _cwd_marker_printf(marker: str, *, fork_free: bool = False) -> str:
     """Emit the CWD marker on its own line (leading ``\\n`` guards against a
     command whose output lacks a trailing newline; ``_split_cwd_marker`` strips it)."""
+    if fork_free:  # ``cd -P .`` leaves ``pwd -P``'s answer in PWD without the substitution's fork
+        return ("builtin cd -P . 2>/dev/null && __hermes_pwd=$PWD || __hermes_pwd=$(pwd -P); "
+                + _marker_line_printf(marker, '"$__hermes_pwd"'))
     return _marker_line_printf(marker, '"$(pwd -P)"')
 
 
@@ -300,7 +303,7 @@ def _wrap_command_script(
     passthrough_names: Iterable[str], snapshot_ready: bool, cwd_marker: str,
     pipe_marker: str = "", persist_env: bool = True, seed_snaps: Iterable[str] = (),
     cwd_fallback_marker: str = "", secret_fd: str = "", secret_names: Iterable[str] = (),
-    secret_gen: str = "", secret_src: str = "", secret_restore: str = "") -> str:
+    secret_gen: str = "", secret_src: str = "", secret_restore: str = "", snap_tmp: str = "") -> str:
     """Per-command bash script: source snapshot, cd, run, re-dump env, emit CWD marker.
     ``persist_env=False`` skips the re-dump, so every command starts from the login-time
     snapshot and exports from one command never reach the next (the CWD marker still runs).
@@ -317,6 +320,8 @@ def _wrap_command_script(
     closed for the user's command, so nothing it starts (``server &``) holds the channel open.
     With *secret_src* the backend already opened the snapshot to source (its own, else the first
     ancestor's) and the script reads that open file, never a newer one published meanwhile.
+    *snap_tmp* (local Git Bash, where each fork costs 25-60 ms) is a quoted path the caller already
+    made unique, used instead of forking ``mktemp``; the CWD marker then forks nothing either.
     """
     escaped = command.replace("'", "'\\''")
     capture = bool(pipe_marker) and _can_capture_pipestatus(command)
@@ -346,13 +351,13 @@ def _wrap_command_script(
         dump = _export_dump_excluding_session_vars(
             _SNAP_TMP, passthrough_names, secret_fd=secret_fd, secret_names=secret_names, secret_gen=secret_gen)
         parts.append(
-            f"__hermes_snap_tmp=$(mktemp {snap_tmp_template}) && "
+            f"__hermes_snap_tmp={snap_tmp or f'$(mktemp {snap_tmp_template})'} && "
             f"{{ {dump} "
             f"&& mv -f {_SNAP_TMP} {quoted_snap}; }} "
             f"2>/dev/null || rm -f {_SNAP_TMP} 2>/dev/null || true")
     if capture:
         parts.append(_pipe_marker_printf(pipe_marker))
-    parts += [_cwd_marker_printf(cwd_marker), "exit $__hermes_ec"]
+    parts += [_cwd_marker_printf(cwd_marker, fork_free=bool(snap_tmp)), "exit $__hermes_ec"]
     return "\n".join(parts)
 
 

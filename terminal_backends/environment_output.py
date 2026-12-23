@@ -627,7 +627,8 @@ def _drain_fd_windows(proc, fd: int, output: _BoundedOutputCollector, decoder, s
     handle = ctypes.c_void_p(raw_handle)
     kernel32 = ctypes.windll.kernel32
     available = ctypes.c_ulong(0)
-    idle_after_exit = 0
+    exited_idle_since = None
+    pause = 0.002  # quick while output flows or the command is young, backing off to 100 ms
     while True:
         if stop is not None and stop.is_set():
             return
@@ -645,13 +646,16 @@ def _drain_fd_windows(proc, fd: int, output: _BoundedOutputCollector, decoder, s
             if not chunk:
                 return
             output.append(decoder.decode(chunk))
-            idle_after_exit = 0
+            exited_idle_since, pause = None, 0.002
             continue
         if proc.poll() is not None:
-            idle_after_exit += 1
-            if idle_after_exit >= 3:
+            now = time.monotonic()
+            if exited_idle_since is None:
+                exited_idle_since, pause = now, 0.002
+            elif now - exited_idle_since >= 0.3:
                 return
-        time.sleep(0.1)
+        time.sleep(pause)
+        pause = min(pause * 1.3, 0.1)
 
 
 def _start_drain_thread(

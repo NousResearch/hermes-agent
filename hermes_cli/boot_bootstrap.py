@@ -97,10 +97,11 @@ def current_install_identity(project_root: Path) -> str | None:
     """What code this install is: stamp commit for sealed trees, git HEAD
     for checkouts, None for broken trees (never bootstrap, never write)."""
     from hermes_cli.steward import read_install_stamp
+    from hermes_cli.version_info import scoped_head
 
     root = Path(project_root)
     if (root / ".git").exists():
-        return read_git_head(root)
+        return scoped_head(root, lambda: read_git_head(root))
     stamp = read_install_stamp(root)
     commit = stamp.get("commit")
     if isinstance(commit, str) and len(commit) >= 7:

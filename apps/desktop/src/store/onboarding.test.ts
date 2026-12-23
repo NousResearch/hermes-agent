@@ -953,6 +953,124 @@ describe('manual onboarding (Settings / Add provider on an already-configured in
     expect(onCompleted).toHaveBeenCalledTimes(1)
   })
 
+  it('preserves the existing default model and never calls /api/model/set when adding or re-authing a provider on a configured install', async () => {
+    const calls: { body?: unknown; path: string }[] = []
+
+    installApiMock(async ({ body, path }: { body?: unknown; path: string }) => {
+      calls.push({ body, path })
+
+      if (path === '/api/providers/oauth/openai-codex/submit') {
+        return { ok: true, status: 'approved' }
+      }
+
+      if (path.startsWith('/api/model/options')) {
+        return {
+          model: 'claude-opus-5-6',
+          provider: 'anthropic',
+          providers: [
+            { is_current: true, models: ['claude-opus-5-6'], name: 'Anthropic', slug: 'anthropic' },
+            { models: ['gpt-6.3-astra'], name: 'ChatGPT or Codex Subscription', slug: 'openai-codex' }
+          ]
+        }
+      }
+
+      throw new Error(`unexpected api path: ${path}`)
+    })
+
+    const requestGateway: OnboardingContext['requestGateway'] = async method =>
+      (method === 'setup.status' ? { provider_configured: true } : { ok: true }) as never
+
+    $desktopOnboarding.set(
+      baseState({
+        configured: true,
+        manual: true,
+        flow: {
+          status: 'awaiting_user',
+          provider: makeOAuthProvider('openai-codex', 'ChatGPT or Codex Subscription'),
+          start: {
+            auth_url: 'https://auth.openai.com/oauth',
+            expires_in: 600,
+            flow: 'pkce',
+            session_id: 'codex-session'
+          },
+          code: 'fresh-code'
+        },
+        requested: true
+      })
+    )
+
+    await submitOnboardingCode(onboardingContext(requestGateway))
+
+    const state = $desktopOnboarding.get()
+    expect(state.flow).toMatchObject({
+      status: 'confirming_model',
+      label: 'ChatGPT or Codex Subscription',
+      providerSlug: 'anthropic',
+      currentModel: 'claude-opus-5-6',
+      keepExistingDefault: true
+    })
+    expect(calls.some(c => c.path.startsWith('/api/model/recommended-default'))).toBe(false)
+    expect(calls.some(c => c.path === '/api/model/set')).toBe(false)
+
+    const onCompleted = vi.fn()
+    await confirmOnboardingModel({ requestGateway, onCompleted })
+    expect(calls.some(c => c.path === '/api/model/set')).toBe(false)
+    expect(onCompleted).toHaveBeenCalledTimes(1)
+  })
+
+  it('preserves a custom or pinned default model when re-logging into the same provider after token expiry', async () => {
+    const calls: { body?: unknown; path: string }[] = []
+
+    installApiMock(async ({ body, path }: { body?: unknown; path: string }) => {
+      calls.push({ body, path })
+
+      if (path === '/api/providers/oauth/openai-codex/submit') {
+        return { ok: true, status: 'approved' }
+      }
+
+      if (path.startsWith('/api/model/options')) {
+        return {
+          model: 'gpt-5.4-custom-pinned',
+          provider: 'openai-codex',
+          providers: [{ is_current: true, models: ['gpt-6.3-astra'], name: 'ChatGPT or Codex Subscription', slug: 'openai-codex' }]
+        }
+      }
+
+      throw new Error(`unexpected api path: ${path}`)
+    })
+
+    const requestGateway: OnboardingContext['requestGateway'] = async method =>
+      (method === 'setup.status' ? { provider_configured: true } : { ok: true }) as never
+
+    $desktopOnboarding.set(
+      baseState({
+        configured: false,
+        manual: false,
+        flow: {
+          status: 'awaiting_user',
+          provider: makeOAuthProvider('openai-codex', 'ChatGPT or Codex Subscription'),
+          start: {
+            auth_url: 'https://auth.openai.com/oauth',
+            expires_in: 600,
+            flow: 'pkce',
+            session_id: 'codex-reauth'
+          },
+          code: 'fresh-code'
+        },
+        requested: true
+      })
+    )
+
+    await submitOnboardingCode(onboardingContext(requestGateway))
+
+    expect($desktopOnboarding.get().flow).toMatchObject({
+      status: 'confirming_model',
+      providerSlug: 'openai-codex',
+      currentModel: 'gpt-5.4-custom-pinned',
+      keepExistingDefault: true
+    })
+    expect(calls.some(c => c.path === '/api/model/set')).toBe(false)
+  })
   it('Begin on a saved_model card writes nothing: `hermes model` already saved the pair (#161244)', async () => {
     const { recheckExternalSignin } = await import('./onboarding')
     const assigned: unknown[] = []

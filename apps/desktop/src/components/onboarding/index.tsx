@@ -254,7 +254,9 @@ export function DesktopOnboardingOverlay({
 
     const reduce = typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
 
-    if (reduce) {
+    // Manual provider modals (Settings / Add provider / Reconnect) close immediately
+    // like native dialogs instead of stalling on the first-run dissolve choreography.
+    if (reduce || onboarding.manual) {
       void confirmOnboardingModel(ctx)
 
       return
@@ -444,7 +446,7 @@ export function DesktopOnboardingOverlay({
           ) : showPicker ? (
             <Picker ctx={ctx} />
           ) : (
-            <FlowPanel ctx={ctx} flow={flow} leaving={leaving} onBegin={finalizeOnboarding} />
+            <FlowPanel ctx={ctx} flow={flow} leaving={leaving} manual={onboarding.manual} onBegin={finalizeOnboarding} />
           )
         ) : (
           <Preparing boot={boot} />

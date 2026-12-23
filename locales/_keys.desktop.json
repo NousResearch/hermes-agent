@@ -2807,6 +2807,8 @@
     "onboarding.copyAuthCode",
     "onboarding.couldNotSave",
     "onboarding.defaultModel",
+    "onboarding.defaultReadyDesc",
+    "onboarding.defaultUnchangedDesc",
     "onboarding.deviceCodeOpened",
     "onboarding.docs",
     "onboarding.errorDetails",

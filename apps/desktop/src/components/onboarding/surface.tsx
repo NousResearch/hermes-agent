@@ -29,7 +29,11 @@ export function OnboardingSurface({ bare, children, leaving, manual }: Onboardin
         <DialogContent
           aria-describedby={undefined}
           bodyClassName="gap-0 p-0"
-          className={cn('onboarding-v2 z-(--z-onboarding) w-[calc(100vw_-_2rem)] max-w-[40rem]', leaving && 'pointer-events-none opacity-0')}
+          className={cn(
+            'onboarding-v2 z-(--z-onboarding) w-[calc(100vw_-_2rem)]',
+            bare ? 'max-w-[28rem]' : 'max-w-[40rem]',
+            leaving && 'pointer-events-none opacity-0'
+          )}
           onCloseAutoFocus={event => {
             if (opener instanceof HTMLElement && opener.isConnected) {
               event.preventDefault()
@@ -58,8 +62,10 @@ export function OnboardingSurface({ bare, children, leaving, manual }: Onboardin
     >
       <div
         className={cn(
-          'onboarding-card relative w-full max-w-[45rem] transition-all duration-500 ease-out',
-          bare ? '' : 'overflow-hidden rounded-xl border border-(--stroke-nous) bg-(--ui-chat-bubble-background) shadow-nous',
+          'onboarding-card relative w-full transition-all duration-500 ease-out',
+          bare
+            ? 'max-w-[28rem] overflow-hidden rounded-2xl border border-(--ui-stroke-tertiary) bg-(--ui-chat-bubble-background) shadow-nous'
+            : 'max-w-[45rem] overflow-hidden rounded-xl border border-(--stroke-nous) bg-(--ui-chat-bubble-background) shadow-nous',
           leaving && !bare ? '-translate-y-1 scale-[0.985] opacity-0 blur-[2px]' : 'translate-y-0 scale-100 opacity-100 blur-0'
         )}
       >

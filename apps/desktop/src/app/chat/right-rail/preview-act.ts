@@ -29,9 +29,10 @@
 
 import { actEngineSource, type PreviewActAction, type PreviewActResult } from '@/lib/preview-act/act-in-page'
 import { watchInPage } from '@/lib/preview-act/watch-in-page'
-import { isOffscreenRequest } from '@/store/preview'
+import { isOffscreenRequest, isPinOutOfReach } from '@/store/preview'
 import type { PreviewOwner } from '@/store/preview-ownership'
 
+import { activePreviewTabFor } from './preview-active-tab'
 import {
   clearCharsBack,
   clickAt,
@@ -99,6 +100,10 @@ const NAVIGATED =
  *  navigation: nothing this action did could have moved the page. */
 const UNANSWERED =
   'The page did not answer in time, so no input was sent. Call elements to see whether it is still the same page.'
+
+/** The user left for another chat while this one was acting on a shared page. */
+const PIN_OUT_OF_REACH =
+  'Stopped: the user moved to another chat, and this page is pinned by a different one. Input already sent stays. Open a page of your own to go on.'
 
 /** A fingerprint of the overlay's source, so the guest page can tell that the
  *  code it is running has changed underneath it.
@@ -811,10 +816,32 @@ export async function actOnActivePreview(
     return { error: NOTHING_OPEN, success: false }
   }
 
-  const run: PreviewScriptRunner = (code, tripSignal) =>
-    runner(code, signal && tripSignal ? AbortSignal.any([signal, tripSignal]) : (signal ?? tripSignal))
+  const tabId = activePreviewTabFor(owner)?.id
 
-  const input = activePreviewInput(owner)
+  // Asked before every script and input event: the page was looked up once, and
+  // the user can switch chats while the action is still running on it.
+  const requireAccess = () => {
+    if (tabId && isPinOutOfReach(owner, tabId)) {
+      throw new Error(PIN_OUT_OF_REACH)
+    }
+  }
+
+  const run: PreviewScriptRunner = (code, tripSignal) => {
+    requireAccess()
+
+    return runner(code, signal && tripSignal ? AbortSignal.any([signal, tripSignal]) : (signal ?? tripSignal))
+  }
+
+  const page = activePreviewInput(owner)
+
+  const input: PreviewInputHandle | null = page && {
+    focus: page.focus,
+    page,
+    send: event => {
+      requireAccess()
+      page.send(event)
+    }
+  }
 
   // Focusing the page takes the keyboard from the composer. A page pinned into
   // the chat on screen is visible there, so a chat that is not in front must
@@ -828,10 +855,6 @@ export async function actOnActivePreview(
 
   const perform = () => actWithChannels(action as PreviewActAction, run, input, takeFocus, signal)
 
-  if (!runner.withActivity) {
-    return perform()
-  }
-
   // The first script's deadline has not started while wake acquisition waits.
   // Bound that wait too, without imposing a deadline on long typing actions.
   const acquisition = new AbortController()
@@ -839,6 +862,10 @@ export async function actOnActivePreview(
   const activitySignal = signal ? AbortSignal.any([signal, acquisition.signal]) : acquisition.signal
 
   try {
+    if (!runner.withActivity) {
+      return await perform()
+    }
+
     return await runner.withActivity(() => {
       clearTimeout(timeout)
 

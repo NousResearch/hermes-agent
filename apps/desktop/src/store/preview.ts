@@ -515,6 +515,19 @@ export function isOffscreenRequest(owner?: PreviewOwner): boolean {
   return agentReach(sessionId, runtimeId).offscreen
 }
 
+/** `tabId` is a page another chat pinned and `owner` a chat tab that is not in
+ *  front, so it may not act on it. Asked again during an action, since the user
+ *  can switch chats half way through one. A page that is gone is not this. */
+export function isPinOutOfReach(owner: PreviewOwner | undefined, tabId: string): boolean {
+  const who = owner === undefined ? null : ownerIdentity(owner)
+
+  return (
+    Boolean(who?.ownOnly) &&
+    !previewTabIdsVisibleTo(who).includes(tabId) &&
+    previewTabIdsVisibleTo({ ...who!, ownOnly: false }).includes(tabId)
+  )
+}
+
 /** The tab `owner`'s session last had in front while it is NOT the focused
  *  one. Null for the focused session: what is on screen says that. */
 export function offscreenFrontTabId(owner: PreviewOwner): RightRailTabId | null {

@@ -85,6 +85,7 @@ def test_codex_user_interrupt_is_reported_and_cleared():
     agent._codex_session.run_turn.return_value = turn
     agent._interrupt_requested = True
     agent._interrupt_message = "new correction"
+    agent._tool_interrupt_reason = "explicit stop requested"
 
     def clear_interrupt():
         agent._interrupt_requested = False
@@ -101,8 +102,37 @@ def test_codex_user_interrupt_is_reported_and_cleared():
 
     assert result["interrupted"] is True
     assert result["interrupt_message"] == "new correction"
+    assert result["turn_exit_reason"] == "interrupted_by_user"
+    assert result["tool_interrupt_reason"] == "explicit stop requested"
     agent.clear_interrupt.assert_called_once_with()
     assert agent._interrupt_requested is False
+
+
+def test_codex_system_stop_keeps_its_attribution():
+    agent = _make_agent(session_db=None)
+    turn = _make_turn()
+    turn.interrupted = True
+    turn.final_text = ""
+    agent._codex_session.run_turn.return_value = turn
+    agent._interrupt_requested = True
+    agent._tool_interrupt_reason = "gateway shutdown"
+
+    def clear_interrupt():
+        agent._interrupt_requested = False
+        agent._tool_interrupt_reason = None
+
+    agent.clear_interrupt.side_effect = clear_interrupt
+    result = run_codex_app_server_turn(
+        agent,
+        user_message="hello",
+        original_user_message="hello",
+        messages=[{"role": "user", "content": "hello"}],
+        effective_task_id="task-1",
+    )
+
+    assert result["interrupted"] is True
+    assert result["turn_exit_reason"] == "interrupted_by_system(gateway_shutdown)"
+    assert result["tool_interrupt_reason"] == "gateway shutdown"
 
 def test_codex_turn_persists_each_message_exactly_once():
     """The user turn (flushed at turn start) must not be duplicated; the
@@ -160,6 +190,67 @@ def test_codex_turn_persists_each_message_exactly_once():
         # session_search can now see the codex conversation.
         hits = {hit.session_id for hit in db.search.search_messages("CODEX_ASSISTANT")}
         assert sid in hits
+    finally:
+        import shutil
+
+        if db is not None:
+            db.close()
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_codex_system_stop_reason_is_persisted_for_reopen_parity():
+    """A reasoned system-stop line surfaced by the codex path must be stored as the closing
+    interrupted assistant row, not only returned to the gateway while agent_persisted skips
+    the gateway's own DB write (ADR-002)."""
+    tmp = tempfile.mkdtemp(prefix="codex_stop_persist_")
+    db = None
+    try:
+        db = open_persistence(profile_scope(home=Path(tmp)))
+        sid = "sess-codex-system-stop"
+        seed_session(db, sid, "telegram", model="codex")
+
+        agent = AIAgent(
+            api_key="test-key",
+            base_url="https://openrouter.ai/api/v1",
+            quiet_mode=True,
+            skip_context_files=True,
+            skip_memory=True,
+            persistence=db,
+            session_id=sid,
+        )
+        agent._session_db_created = True
+        agent._codex_session = MagicMock()
+        turn = _make_turn()
+        turn.interrupted = True
+        turn.final_text = ""
+        turn.projected_messages = []
+        agent._codex_session.run_turn.return_value = turn
+        agent._interrupt_requested = True
+        agent._tool_interrupt_reason = "gateway shutdown"
+
+        messages = [{"role": "user", "content": "USER_TURN"}]
+        agent._flush_messages_to_session_db(messages)
+        result = run_codex_app_server_turn(
+            agent,
+            user_message="USER_TURN",
+            original_user_message="USER_TURN",
+            messages=messages,
+            effective_task_id="task-1",
+        )
+
+        expected = "Operation interrupted: system stop (gateway shutdown)."
+        assert result["interrupted"] is True
+        assert result["final_response"] == expected
+        assert result["turn_exit_reason"] == "interrupted_by_system(gateway_shutdown)"
+        assert result["agent_persisted"] is True
+
+        rows = transcript_rows(db, sid, TranscriptRead(view=TranscriptView.ALL))
+        assert [r["content"] for r in rows].count(expected) == 1
+        closing = rows[-1]
+        assert closing["role"] == "assistant"
+        assert closing["content"] == expected
+        assert closing["finish_reason"] == "interrupted"
+        assert closing["display_metadata"] == {"interrupted": True}
     finally:
         import shutil
 

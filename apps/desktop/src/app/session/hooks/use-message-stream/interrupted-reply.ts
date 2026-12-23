@@ -9,6 +9,10 @@ import {
   renderMediaTags
 } from '@/lib/chat-messages'
 import { generatedImageEchoSources, stripGeneratedImageEchoes } from '@/lib/generated-images'
+import {
+  isReasonlessInterruptText,
+  isUserStopInterruptText
+} from '@/lib/chat-messages/interrupt-reason'
 
 import { bindReceiptUserRows, isRowId } from './receipt-user-rows'
 
@@ -26,7 +30,11 @@ const flat = (text: string) => text.replace(/\s+/g, ' ').trim()
 export function extendInterruptedReply(messages: ChatMessage[], rawText: string, occurredAt: number): ChatMessage[] {
   const text = renderMediaTags(rawText).trim()
 
-  if (!text) {
+  if (
+    !text ||
+    isReasonlessInterruptText(rawText) ||
+    isUserStopInterruptText(rawText)
+  ) {
     return messages
   }
 
@@ -65,7 +73,8 @@ export function extendInterruptedReply(messages: ChatMessage[], rawText: string,
       parts: [{ ...assistantTextPart(text, occurredAt), completedAt: occurredAt }],
       timestamp: occurredAt,
       completedAt: occurredAt,
-      pending: false
+      pending: false,
+      interrupted: true
     }
   ]
 }

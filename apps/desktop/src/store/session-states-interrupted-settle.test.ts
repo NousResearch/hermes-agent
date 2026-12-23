@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ClientSessionState } from '@/app/types'
 import { createClientSessionState } from '@/lib/chat-runtime'
 import { errorCardOffers } from '@/lib/error-surface'
+import { INTERRUPT_UNKNOWN_REASON } from '@/lib/chat-messages/interrupt-reason'
 import { requestGatewayForAgent } from '@/store/gateway'
 
 import { $activeSessionId, $selectedStoredSessionId, $unreadFinishedSessionIds } from './session'
@@ -71,12 +72,14 @@ describe('settling a deliberately interrupted live turn', () => {
     // delete stamping the doomed runtime — marking interrupted=true while the
     // turn is still settling. When the backend then confirms the turn ended,
     // that confirmation must not repaint the deliberate interruption as a
-    // retryable connection failure (#131205).
+    // retryable connection failure (#131205). It MUST still show a non-retryable
+    // stop notice so the chat is not blank.
     publishSessionState('rt-stop', liveTurn({ storedSessionId: 's-stop', messages: [] }))
     noteSessionEvent('rt-stop')
     publishSessionState('rt-stop', {
       ...$sessionStates.get()['rt-stop']!,
       interrupted: true,
+      interruptedByUser: true,
       needsInput: false
     })
     releaseBackend = setLiveTurnBackend({ request: vi.fn(async () => ({ sessions: [] })) as never })
@@ -87,7 +90,29 @@ describe('settling a deliberately interrupted live turn', () => {
     expect(settled?.interrupted).toBe(true)
     expect(settled?.busy).toBe(false)
     expect(settled?.turnLive).toBe(false)
-    expect(card('rt-stop')).toBeUndefined()
+    const notice = card('rt-stop')
+    expect(notice).toBeDefined()
+    expect(notice?.error).toBe('Operation interrupted: stopped by user.')
+    expect(notice?.errorSurface?.code).toBe('interrupted')
+    expect(errorCardOffers(notice?.errorSurface, 'retry')).toBe(false)
+  })
+
+  it('uses the unknown fallback when an interrupted settle has no user-stop cause', async () => {
+    $activeSessionId.set('rt-system')
+    publishSessionState('rt-system', liveTurn({ storedSessionId: 's-system', messages: [] }))
+    noteSessionEvent('rt-system')
+    publishSessionState('rt-system', {
+      ...$sessionStates.get()['rt-system']!,
+      interrupted: true,
+      needsInput: false
+    })
+    releaseBackend = setLiveTurnBackend({ request: vi.fn(async () => ({ sessions: [] })) as never })
+
+    await vi.advanceTimersByTimeAsync(SILENCE_MS)
+
+    const notice = card('rt-system')
+    expect(notice?.error).toBe(INTERRUPT_UNKNOWN_REASON)
+    expect(notice?.errorSurface?.code).toBe('interrupted')
   })
 
   it('still offers the retry card when an uninterrupted turn ends with no reply', async () => {

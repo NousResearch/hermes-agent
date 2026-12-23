@@ -434,6 +434,7 @@ export function seedSubmitTurn(
     // mutateStream/completeAssistantMessage drop every delta of this turn
     // (what made drained-after-interrupt sends go silent).
     interrupted: false,
+    interruptedByUser: false,
     // Arm the turn clock at Enter, not at the backend's message.start —
     // the round trip (submit RPC → gateway accept → WS event) can take
     // seconds under load. message.start keeps this seed (?? Date.now()),

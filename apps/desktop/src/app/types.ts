@@ -186,6 +186,8 @@ export interface ClientSessionState {
   adoptedRunningTurn: boolean
   pendingBranchGroup: string | null
   interrupted: boolean
+  /** The interrupt came from this window's deliberate user Stop/delete, not a system stop. */
+  interruptedByUser?: boolean
   /** True after message.interim finalized a bubble in the still-running turn. */
   interimBoundaryPending: boolean
   /** Stream bubble a running=false heartbeat settled before its turn's

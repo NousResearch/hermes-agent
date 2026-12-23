@@ -294,8 +294,9 @@ def close_interrupted_tool_sequence(messages: list, final_response: Any = None, 
     alternation violation strict providers (Gemini, Claude) answer by hallucinating a
     continuation. Mutates in place; True if a closing turn was appended.
 
-    Only the placeholder closes silently: with no real text (or just the bare interrupt
-    placeholder) the row is hidden from the user — ``api_content`` carries the LLM-visible
+    A runtime interrupt status line closes silently: with no real text, the bare interrupt
+    placeholder, the wait-for-model sentinel, or a synthetic ``Operation interrupted: …`` site
+    line, the row is hidden from the user — ``api_content`` carries the LLM-visible
     text (substituted at API-build time by ``substitute_api_content``), ``content=""`` +
     ``display_kind="hidden"`` keep it out of rendered transcripts, matching the
     ``_INTERRUPTED_PLACEHOLDER`` shape in ``turn_api_call.py``. A caller-supplied banner
@@ -310,10 +311,18 @@ def close_interrupted_tool_sequence(messages: list, final_response: Any = None, 
     if not isinstance(last, dict) or last.get("role") != "tool":
         return False
     text = final_response if isinstance(final_response, str) else ""
+    from agent.interrupt_control import (
+        is_bare_interrupt_text, is_reasoned_interrupt_text, is_synthetic_interrupt_text,
+    )
     from agent.message_metadata import append_message
 
     stripped = text.strip()
-    if not stripped or stripped == _INTERRUPTED_PLACEHOLDER:
+    hidden_interrupt = (
+        is_bare_interrupt_text(stripped)
+        or stripped == _INTERRUPTED_PLACEHOLDER
+        or (is_synthetic_interrupt_text(stripped) and not is_reasoned_interrupt_text(stripped))
+    )
+    if hidden_interrupt:
         row = hidden_interrupt_placeholder_row()
     else:
         row = {"role": "assistant", "content": stripped}
@@ -321,6 +330,44 @@ def close_interrupted_tool_sequence(messages: list, final_response: Any = None, 
         row["finish_reason"] = "interrupted"
         row["display_metadata"] = {"interrupted": True}
     append_message(messages, row)
+    return True
+
+
+def close_interrupted_turn_tail(messages: list, final_response: Any = None) -> bool:
+    """Persist the closing assistant row for an interrupted turn (ADR-002).
+
+    A tool-result tail still closes through :func:`close_interrupted_tool_sequence` (hidden
+    marker when there is no visible text). When the tail is not a tool row, any surfaced stop
+    text (e.g. a system stop during the first model call) is appended as the closing assistant
+    row with the interrupted display metadata — or reuses a matching assistant tail instead of
+    duplicating it. Returns whether a new row was appended.
+    """
+    if close_interrupted_tool_sequence(messages, final_response, stopped=True):
+        return True
+    from agent.interrupt_control import is_bare_interrupt_text
+    from agent.message_metadata import append_message
+    from session_rules.turns import flatten_message_text
+
+    text = final_response.strip() if isinstance(final_response, str) else ""
+    if not text or is_bare_interrupt_text(text):
+        return False
+    tail = messages[-1] if messages else None
+    if (
+        isinstance(tail, dict) and tail.get("role") == "assistant"
+        and flatten_message_text(tail.get("content")).strip() == text
+    ):
+        tail.setdefault("finish_reason", "interrupted")
+        tail["display_metadata"] = {**(tail.get("display_metadata") or {}), "interrupted": True}
+        # The live row may already be in the DB: reopening its display metadata must not
+        # be skipped by the persisted marker (same rule as the other metadata rewrites here).
+        from agent.context_compressor import _DB_PERSISTED_MARKER
+
+        tail.pop(_DB_PERSISTED_MARKER, None)
+        return False
+    append_message(messages, {
+        "role": "assistant", "content": text, "finish_reason": "interrupted",
+        "display_metadata": {"interrupted": True},
+    })
     return True
 
 

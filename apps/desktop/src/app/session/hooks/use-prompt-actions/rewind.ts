@@ -953,6 +953,7 @@ export function applyReloadOptimistic(state: ClientSessionState, plan: ReloadPla
     awaitingResponse: true,
     busy: true,
     interrupted: false,
+    interruptedByUser: false,
     messages,
     pendingBranchGroup: plan.submissionId ? null : plan.branchGroupId,
     sawAssistantPayload: false,
@@ -1198,6 +1199,7 @@ export function applyRewindOptimistic(
     awaitingResponse: true,
     busy: true,
     interrupted: false,
+    interruptedByUser: false,
     messages: editedMessage
       ? [...state.messages.slice(0, sourceIndex), editedMessage]
       : state.messages.slice(0, sourceIndex + 1),

@@ -740,9 +740,12 @@ def _spawn(goal, context, tasks, max_iterations, role, background, output_schema
             "delegate_task: ignoring caller-supplied max_iterations=%s; using delegation.max_iterations=%s from config",
             max_iterations, default_max_iter,
         )
-    max_children = _get_max_concurrent_children()
+    # The lane width, length cap and queue spend ceiling all come from the ONE ``cfg`` read above: a config edit
+    # during the call yields one snapshot's decision, never a mix of two.
+    max_children = delegate_tool_config._get_max_concurrent_children(cfg)
+    cost_cap = delegate_tool_config._get_max_cost_usd_per_call(cfg)
     task_list, err = _normalize_task_list(
-        goal, context, tasks, output_schema, top_role, max_children, delegate_tool_config._get_max_tasks_per_call())
+        goal, context, tasks, output_schema, top_role, max_children, delegate_tool_config._get_max_tasks_per_call(cfg))
     if task_list is None or err:
         return tool_error(err or "No tasks to delegate.")
     task_schemas, err = _coerce_task_schemas(task_list, output_schema)
@@ -817,7 +820,7 @@ def _spawn(goal, context, tasks, max_iterations, role, background, output_schema
         task_list, children, parent_agent, creds, context, top_role, max_children,
         live_deleg_id, live_writers, live_paths, *origin, overall_start,
         live_home=_live_home, refused=refused, admission=admission,
-        waves=WaveGate.for_call(task_list, children, max_children, delegate_tool_config._get_max_cost_usd_per_call(),
+        waves=WaveGate.for_call(task_list, children, max_children, cost_cap,
                                 is_truthy_value(fail_fast, default=False)),
     )
     return _run_batch(batch, background)

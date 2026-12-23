@@ -58,10 +58,10 @@ def _get_subagent_approval_callback():
         return _subagent_auto_approve
     return _subagent_auto_deny
 
-def _knob(key: str, parse, default, invalid_msg: str):
-    """delegation.<key>, else the default. A config value that fails ``parse`` logs ``invalid_msg`` (``%r`` = the
-    value) and yields the default."""
-    val = _load_config().get(key)
+def _knob(key: str, parse, default, invalid_msg: str, cfg: Optional[dict] = None):
+    """delegation.<key> from ``cfg`` (one already-read section; None reads it now), else the default. A config
+    value that fails ``parse`` logs ``invalid_msg`` (``%r`` = the value) and yields the default."""
+    val = (_load_config() if cfg is None else cfg).get(key)
     if val is None:
         return default
     try:
@@ -99,8 +99,8 @@ def _get_prefix_stagger_seconds() -> float:
     )
 
 
-def _get_max_concurrent_children() -> int:
-    """delegation.max_concurrent_children, default 10.
+def _get_max_concurrent_children(cfg: Optional[dict] = None) -> int:
+    """delegation.max_concurrent_children, default 10 (``cfg``: see ``_knob``).
 
     Floor of 1 is the only bound enforced; there is no ceiling.
     """
@@ -108,6 +108,7 @@ def _get_max_concurrent_children() -> int:
         "max_concurrent_children", lambda v: max(1, int(v)),
         _DEFAULT_MAX_CONCURRENT_CHILDREN,
         f"delegation.max_concurrent_children=%r is not a valid integer; using default {_DEFAULT_MAX_CONCURRENT_CHILDREN}",
+        cfg,
     )
     if result > 10:
         _warn_once(
@@ -116,22 +117,26 @@ def _get_max_concurrent_children() -> int:
         )
     return result
 
-def _get_max_tasks_per_call() -> int:
+def _get_max_tasks_per_call(cfg: Optional[dict] = None) -> int:
     """delegation.max_tasks_per_call: the longest ``tasks`` list one call may carry. Unset or 0 (the default) keeps it
     equal to max_concurrent_children, so a longer list is refused; a larger value queues the rest, run at most
-    max_concurrent_children at a time (agent/subagents/waves.py). Never below max_concurrent_children."""
-    max_children = _get_max_concurrent_children()
-    return max(max_children, _knob(
+    max_concurrent_children at a time (agent/subagents/waves.py). Never below max_concurrent_children. Both knobs
+    come from one read of the section (``cfg``, else read once here), so an edit cannot split them."""
+    cfg = _load_config() if cfg is None else cfg
+    return max(_get_max_concurrent_children(cfg), _knob(
         "max_tasks_per_call", lambda v: max(0, int(v)), 0,
         "delegation.max_tasks_per_call=%r is not a valid integer; a call may list max_concurrent_children tasks",
+        cfg,
     ))
 
-def _get_max_cost_usd_per_call() -> Optional[float]:
+def _get_max_cost_usd_per_call(cfg: Optional[dict] = None) -> Optional[float]:
     """delegation.max_cost_usd_per_call: once one call's finished children have spent this much (their estimated
-    cost), its children still waiting for a slot are not started. Unset or <= 0 (the default) = no ceiling."""
+    cost), its children still waiting for a slot are not started. Unset or <= 0 (the default) = no ceiling.
+    (``cfg``: see ``_knob``.)"""
     cap = _knob(
         "max_cost_usd_per_call", float, 0.0,
         "delegation.max_cost_usd_per_call=%r is not a number; no spend ceiling applies",
+        cfg,
     )
     return cap if cap > 0 else None
 

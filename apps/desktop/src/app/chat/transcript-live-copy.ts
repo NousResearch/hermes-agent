@@ -84,6 +84,20 @@ export function pageHoldsLiveRow(freshRows: ChatMessage[], previous: ChatMessage
     }
   }
 
+  // Providers can reuse call ids across turns. The page's one copy is the newest turn's.
+  const laterTurnHasCalls = (live: ChatMessage, calls: string[]): boolean => {
+    const nextPrompt = previous.findIndex((row, index) => row.role === 'user' && index > previous.indexOf(live))
+
+    return (
+      nextPrompt >= 0 &&
+      previous.slice(nextPrompt).some(row => {
+        const held = new Set(toolCallIdsOf(row))
+
+        return calls.every(id => held.has(id))
+      })
+    )
+  }
+
   return live => {
     if (live.role !== 'assistant') {
       return false
@@ -92,6 +106,10 @@ export function pageHoldsLiveRow(freshRows: ChatMessage[], previous: ChatMessage
     const liveToolCalls = toolCallIdsOf(live)
 
     if (liveToolCalls.length > 0) {
+      if (laterTurnHasCalls(live, liveToolCalls)) {
+        return false
+      }
+
       return freshRows.some(row => rowHoldsLiveToolBubble(row, live, liveToolCalls))
     }
 

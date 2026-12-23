@@ -76,3 +76,23 @@ export function acknowledgedTranscriptBoundary(next: ChatMessage[], previous: Ch
 
   return { localIndex: -1, storedIndex: -1 }
 }
+
+/** Whether the store has moved past a live reply it once held, so its absence from the page is not loss. */
+export function storeMovedPast(message: ChatMessage, storedRowIds: Set<number>, lastStoredRowId: number): boolean {
+  // A completion receipt proved persistence: compaction can re-insert the
+  // reply under a newer id. #117867
+  if (message.durableComplete === true && message.rowId !== undefined && message.rowId <= lastStoredRowId) {
+    return true
+  }
+
+  // A turn that compressed mid-flight earns only a partial receipt, which
+  // cannot vouch for the whole bubble. Once the store has moved past every
+  // row it names and holds none of them, a later compaction rewrote the turn.
+  const receiptRowIds = message.persistedTurn?.row_ids ?? []
+
+  return (
+    message.pending !== true &&
+    receiptRowIds.length > 0 &&
+    receiptRowIds.every(rowId => rowId <= lastStoredRowId && !storedRowIds.has(rowId))
+  )
+}

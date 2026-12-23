@@ -1,3 +1,4 @@
+import { settledCopies } from '@/app/chat/transcript-settled-turns'
 import { resolveSessionRpcOwner } from '@/app/contrib/wiring-routing'
 import { textWithoutReferenceLines } from '@/components/assistant-ui/reference-kinds'
 import { getSession } from '@/hermes'
@@ -92,6 +93,7 @@ import {
 import {
   acknowledgedTranscriptBoundary,
   conflictingTranscriptIdentity,
+  storeMovedPast,
   transcriptRowIds
 } from './pending-turn-identity'
 import { withoutStoredPluginCards } from './plugin-card-overlay'
@@ -656,6 +658,7 @@ export function preserveLocalPendingTurnMessages(
   )
 
   const contentRefusedCounterparts = refusedPromptCounterparts(nextMessages)
+  const alreadyDrawn = settledCopies(previousMessages, nextMessages)
   const hasCommittedNextUser = nextMessages.some(isCommittedPrompt)
 
   const preserved: ChatMessage[] = []
@@ -680,6 +683,11 @@ export function preserveLocalPendingTurnMessages(
 
     const ordinal = previousRoleCounts.get(message.role) ?? 0
     previousRoleCounts.set(message.role, ordinal + 1)
+
+    // Its own finished turn is on the page, under whatever stored ids: nothing is pending (#162028).
+    if (alreadyDrawn.has(message)) {
+      continue
+    }
 
     const isOptimisticUser = message.role === 'user' && message.id.startsWith('user-')
 
@@ -723,28 +731,7 @@ export function preserveLocalPendingTurnMessages(
       continue
     }
 
-    // Same for a reply whose completion receipt proved persistence: compaction
-    // can re-insert it under a newer id, so absence here is not loss. #117867
-    if (
-      isPendingAssistant &&
-      message.durableComplete === true &&
-      message.rowId !== undefined &&
-      message.rowId <= lastStoredRowId
-    ) {
-      continue
-    }
-
-    // A turn that compressed mid-flight earns only a partial receipt, which
-    // cannot vouch for the whole bubble. Once the store has moved past every
-    // row it names and holds none of them, a later compaction rewrote the turn.
-    const receiptRowIds = message.persistedTurn?.row_ids ?? []
-
-    if (
-      isPendingAssistant &&
-      message.pending !== true &&
-      receiptRowIds.length > 0 &&
-      receiptRowIds.every(rowId => rowId <= lastStoredRowId && !storedRowIds.has(rowId))
-    ) {
+    if (isPendingAssistant && storeMovedPast(message, storedRowIds, lastStoredRowId)) {
       continue
     }
 

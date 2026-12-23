@@ -25,7 +25,7 @@ import type { PersistedTurn } from '@hermes/shared'
 
 import { isRowId, isTurnUserBubble, receiptUserRowIds } from '@/app/session/hooks/use-message-stream/receipt-user-rows'
 import { transcriptRowIds } from '@/app/session/hooks/use-session-actions/pending-turn-identity'
-import { type ChatMessage, isLocalSystemNotice } from '@/lib/chat-messages'
+import { type ChatMessage, chatMessageText, isLocalSystemNotice } from '@/lib/chat-messages'
 
 /** Index of the turn's prompt in the window, by the receipt's own identity. */
 function receiptPromptIndex(window: ChatMessage[], receipt: PersistedTurn, before: number): number {
@@ -197,7 +197,7 @@ export function dropReceiptTurnsThePageHolds(window: ChatMessage[], page: ChatMe
     return { window, noticeAnchors }
   }
 
-  const dropped = new Set<number>()
+  const dropped = settledReplyCopies(window, page)
   const replyRows = pageReplyRows(page)
 
   window.forEach((message, index) => {
@@ -229,6 +229,183 @@ const toolCallIds = (messages: ChatMessage[]): Set<string> =>
       message.parts.flatMap(part => (part.type === 'tool-call' && part.toolCallId ? [part.toolCallId] : []))
     )
   )
+
+/** History folds narrated tool steps and the final answer into a single
+ * bubble. Compare the complete run under one known prompt, across folds. */
+export function storesLiveReply(rows: ChatMessage[], live: ChatMessage[]): boolean {
+  const text = live.map(chatMessageText).join('').trim()
+  if (!text || text !== rows.map(chatMessageText).join('').trim()) {
+    return false
+  }
+  const stored = toolCallIds(rows)
+  return [...toolCallIds(live)].every(id => stored.has(id))
+}
+
+/** Without a completion receipt, use the prompt row as the identity. Retire
+ * the whole run only when the page carries its answer and every tool. */
+function settledReplyCopies(window: ChatMessage[], page: ChatMessage[]): Set<number> {
+  const dropped = new Set<number>()
+  const turns = new Map<number, ChatMessage[]>()
+  let current: ChatMessage[] | undefined
+
+  for (const row of page) {
+    if (row.role === 'assistant') {
+      current?.push(row)
+    } else {
+      current = undefined
+      if (row.role === 'user' && row.rowId !== undefined) {
+        current = []
+        turns.set(row.rowId, current)
+      }
+    }
+  }
+
+  window.forEach((prompt, index) => {
+    if (prompt.role !== 'user' || prompt.rowId === undefined) {
+      return
+    }
+
+    const rows = turns.get(prompt.rowId)
+    if (!rows?.length) {
+      return
+    }
+
+    let end = index + 1
+    while (window[end]?.role === 'assistant') {
+      end++
+    }
+    const live = window.slice(index + 1, end)
+    if (
+      live.at(-1)?.interim ||
+      live.some(
+        row =>
+          row.pending || row.error || row.hidden || row.interrupted || row.persistedTurn || transcriptRowIds(row).length
+      )
+    ) {
+      return
+    }
+
+    if (storesLiveReply(rows, live)) {
+      live.forEach((_, offset) => dropped.add(index + 1 + offset))
+    }
+  })
+
+  return dropped
+}
+
+/** Preserve the stream's order and its pre-boundary tools, but prefer a
+ * result the page has received since the live card was drawn. */
+export function withStoredToolResults(live: ChatMessage, stored: ChatMessage): ChatMessage {
+  const completed = new Map(
+    stored.parts.flatMap(part =>
+      part.type === 'tool-call' && part.toolCallId && part.result !== undefined
+        ? [[part.toolCallId, part] as const]
+        : []
+    )
+  )
+
+  if (!completed.size) {
+    return live
+  }
+
+  const parts = live.parts.map(part => {
+    if (part.type !== 'tool-call' || !part.toolCallId) {
+      return part
+    }
+
+    const fresh = completed.get(part.toolCallId)
+
+    if (!fresh || (part.result !== undefined && !part.resultTruncated)) {
+      return part
+    }
+
+    // The first row can be just a result. Its placeholder arguments and
+    // inferred status must never replace the call the window actually saw.
+    return {
+      ...part,
+      completedAt: fresh.completedAt ?? part.completedAt,
+      isError: part.isError || fresh.isError,
+      result: fresh.result,
+      storedResultToolName: fresh.storedResultToolName ?? fresh.toolName,
+      toolResultMetadata: fresh.toolResultMetadata,
+      resultRowId: fresh.resultRowId,
+      resultTruncated: fresh.resultTruncated,
+      resultBytes: fresh.resultBytes,
+      resultChars: fresh.resultChars
+    }
+  })
+
+  return { ...live, parts }
+}
+
+/**
+ * A page starting mid-turn can fold the same answer under a different tool row.
+ * Keep the complete bubble in the page's slot. Its renderer id also retires an
+ * unbound live copy before dropping the next prompt strands it at the tail.
+ * A shared answer row proves identity. Without one, require matching tool
+ * calls and the same reply, never prose alone.
+ */
+export function restoreBoundaryReply(window: ChatMessage[], page: ChatMessage[]): ChatMessage[] {
+  const head = page[0]
+
+  if (head?.role !== 'assistant') {
+    return page
+  }
+
+  const calls = toolCallIds([head])
+  const reply = chatMessageText(head).trim()
+  const targets = pageReplyRows([head])
+
+  // Providers can reuse the same call id in every turn. Without a shared
+  // reply row, only the bubble just before the same next prompt can match.
+  const next = page.find(row => row.role === 'user')?.rowId
+  const boundary = next === undefined ? -1 : window.findIndex(row => row.role === 'user' && row.rowId === next)
+  const whole = window.findLast((message, index) => {
+    if (message.role !== 'assistant' || message.pending || message.interim || message.error) {
+      return false
+    }
+
+    const held = toolCallIds([message])
+
+    if (!held.size || ![...calls].every(call => held.has(call))) {
+      return false
+    }
+
+    // A tool-only fold before the page's first prompt has no stored id.
+    if (!reply) {
+      return head.rowId === undefined && calls.size > 0 && index === boundary - 1
+    }
+
+    if (chatMessageText(message).trim() !== reply) {
+      return false
+    }
+
+    const rows = transcriptRowIds(message)
+
+    return rows.length
+      ? rows.some(id => targets.has(id))
+      : calls.size > 0 && (index === boundary - 1 || message.persistedTurn?.row_ids.some(id => targets.has(id)))
+  })
+
+  if (!whole) {
+    return page
+  }
+
+  if (!reply) {
+    return [withStoredToolResults(whole, head), ...page.slice(1)]
+  }
+
+  if (whole.rowId !== undefined && whole.rowId === head.rowId && toolCallIds([whole]).size === calls.size) {
+    return page
+  }
+
+  // A receipt can be incomplete or absent. Give an unbound reply its actual
+  // stored text row, never the last tool result in an incomplete receipt.
+  const rowId = whole.rowId ?? [...targets].at(-1)
+  const restored = withStoredToolResults(whole, head)
+
+  return [{ ...restored, ...head, id: whole.id, rowId, parts: restored.parts }, ...page.slice(1)]
+}
 
 /** The window and page with the page's partial copies of boundary-cut turns swapped for the live rows. */
 export interface BoundaryCutSwap {

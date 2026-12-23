@@ -368,6 +368,11 @@ export const SETTINGS_MANIFEST = {
       'embeds',
       'linkPreviews'
     ),
+    visibleScrollbars: {
+      subpage: 'window-layout',
+      keywords: ['scrollbars', 'scroll bars', 'persistent', 'visibility', 'accessibility'],
+      copy: (_t, _portal, locale) => advancedRowCopy('scrollbars', locale)
+    },
     // Redesign-only rows: the portal draws them, so classic never offers a hit that would scroll to nothing.
     readingWidth: {
       subpage: 'window-layout',

@@ -61,6 +61,18 @@ it('only a current snapshot can lift an unverified hold, including a return to s
   expect(getQueuedPrompts('other')[0].detachedHold).toBeUndefined()
 })
 
+it('marks only the cards the owner queued itself, including one saved before cards carried the mark', () => {
+  const wake = { admission_id: 'wake', status: 'queued', user: '[Background process proc_1 heartbeat]' }
+
+  reconcilePendingSubmissions('chat', [wake])
+  reconcilePendingSubmissions('chat', [
+    { ...wake, automation: true },
+    { admission_id: 'mine', status: 'queued', user: 'my follow-up', automation: false }
+  ])
+
+  expect(getQueuedPrompts('chat').map(entry => entry.automatic)).toEqual([true, false])
+})
+
 it('carries the queued-row controls the owner lists onto the card, and none when it lists none (RT-35)', () => {
   reconcilePendingSubmissions('chat', [
     { admission_id: 'served', status: 'queued', user: 'edit me', controls: ['steer', 'replace'] },

@@ -3,7 +3,12 @@ import { type BillingBlock, mergeUsage } from '@hermes/shared'
 import { noteTurnSettled } from '@/app/session/hooks/use-session-actions/settled-turns'
 import { burstVibeHearts } from '@/components/chat/vibe-hearts'
 import { translateNow } from '@/i18n'
-import { type GatewayEventPayload, markQueuedPromptStarted } from '@/lib/chat-messages'
+import {
+  type ChatMessage,
+  type GatewayEventPayload,
+  markQueuedPromptStarted,
+  toChatMessages
+} from '@/lib/chat-messages'
 import { coerceGatewayText, coerceThinkingText } from '@/lib/chat-runtime'
 import { playCompletionSound } from '@/lib/completion-sound'
 import { parseErrorSurface } from '@/lib/error-surface'
@@ -147,6 +152,41 @@ function chatOf(ctx: GatewayEventContext, runtimeId: string): string {
   return ctx.deps.sessionStateByRuntimeIdRef.current.get(runtimeId)?.storedSessionId || runtimeId
 }
 
+/** Background turns have no optimistic prompt. Render their history card before the first tool. */
+function startMessages(messages: ChatMessage[], { payload, occurredAt }: GatewayEventContext) {
+  if (payload?.display_kind === 'process_complete' || payload?.display_kind === 'async_delegation_complete') {
+    const notice = toChatMessages([
+      {
+        role: 'user',
+        message_uid: payload.turn_id,
+        timestamp: occurredAt,
+        content: payload.text ?? '',
+        display_kind: payload.display_kind,
+        display_metadata: payload.display_text ? { display_text: payload.display_text } : undefined
+      }
+    ])
+    const card = notice[0]
+
+    // A card's id is its turn's identity (`history-synthetic-system-uid-<turn_id>`),
+    // so a replay of the same turn must not append a second card. A card hydrated
+    // from stored history carries `row-<id>` as its renderer id instead, so match
+    // the durable `message_uid` (`turn_id`) too. Matching on words would also drop
+    // a different turn's card when two delegations share a goal and summary,
+    // hiding its content.
+    if (
+      card &&
+      messages.some(
+        message => message.id === card.id || (Boolean(card.messageUid) && message.messageUid === card.messageUid)
+      )
+    ) {
+      return messages
+    }
+
+    return messages.concat(notice)
+  }
+  return continueStoppedReply(markQueuedPromptStarted(messages), payload)
+}
+
 /** message.start: arm the session for a new turn, unless it re-sends the current one. */
 function handleMessageStart(ctx: GatewayEventContext): boolean {
   const { deps, payload, sessionId, isActiveEvent } = ctx
@@ -215,10 +255,7 @@ function handleMessageStart(ctx: GatewayEventContext): boolean {
       return state
     }
 
-    // A projected queued prompt drawn before this start is this turn's
-    // prompt from here on, even while its row is still on screen. A stopped
-    // reply with nothing visible after it is the reply this turn goes on with.
-    const messages = continueStoppedReply(markQueuedPromptStarted(state.messages), payload)
+    const messages = startMessages(state.messages, ctx)
     const admissionId = state.turnStartedAt === null && !ctx.event.replayed ? executionAdmission(ctx.event) : null
 
     return {

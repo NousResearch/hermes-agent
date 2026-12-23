@@ -2214,12 +2214,14 @@ export interface UserDeviceDescriptor {
   computer_use?: boolean
   app_version?: string
   off_profiles?: string[]
+  on_profiles?: string[] | null
   connection_id?: string
 }
-/** The Desktop's "Execution on this computer" setting is Off: only the install id, never the machine's facts (hostname, user, home, OS), so a backend learns "turned off" and nothing about the computer. It withdraws the device from a session that already had it (its calls get the turned-off error, its tools and prompt stay) and never gives it to one that did not. ``device: null`` still means Off for a connection that declared before. */
+/** The Desktop's "Execution on this computer" setting is Off: only the install and optional connection ids, never the machine's facts (hostname, user, home, OS). It withdraws the device from a session that already had it (its calls get the turned-off error, its tools and prompt stay) and never gives it to one that did not. ``device: null`` still means Off for a connection that declared before. */
 export interface UserDeviceOff {
   device_id: string
   mode: 'off'
+  connection_id?: string
 }
 export interface ClientCapabilitiesResult {
   server_requests: string[]
@@ -2231,6 +2233,7 @@ export interface ClientCapabilitiesResult {
   device_bridge?: boolean
   device_bridge_profiles?: boolean
   device_bridge_connections?: boolean
+  device_bridge_allowlist?: boolean
 }
 export interface ClientActivityParams {
   sessions: string[]
@@ -5670,7 +5673,7 @@ export interface WorkerScopeParams {
   birth: number
   secret: string
 }
-/** The adopted execution plus what this owner supports: ``dispatch_receipts`` means an occupied-ID ``delegation.dispatch`` refusal is recorded as a replayable receipt (``refusal_receipt``). */
+/** The adopted execution plus what this owner supports: ``dispatch_receipts`` means an occupied-ID ``delegation.dispatch`` refusal is recorded as a replayable receipt (``refusal_receipt``); ``publish_excluded_tail_ids`` means ``compression.publish`` accepts ``excluded_tail_ids``; ``compaction_prompt`` means ``compression.archive`` accepts ``system_prompt`` and commits it with the transcript. An owner predating any of them omits it. */
 export interface WorkerAdoption {
   execution_id: string
   session_id: string
@@ -5680,6 +5683,8 @@ export interface WorkerAdoption {
   status: string
   last_sequence: number
   dispatch_receipts: boolean
+  publish_excluded_tail_ids?: boolean
+  compaction_prompt?: boolean
   [key: string]: unknown
 }
 export interface WorkerPersistParams {
@@ -5950,6 +5955,7 @@ export interface CanonicalCorrectionAck {
   execution_generation: number
   authority_epoch: number
   delivered?: false | null
+  submission_id?: string | null
 }
 /** A bare stop phrase typed while the session's voice chat is on: the chat ended, nothing was admitted (TUI-26). */
 export interface CanonicalVoiceStopped {

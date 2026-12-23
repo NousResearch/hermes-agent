@@ -140,6 +140,9 @@ it('does not append an old plain turn after a paginated tail extends past the ca
   const preceding = [...older, ...prefix]
   const olderPage = page(preceding, true)
   olderPage.pagination!.offset = newest.length
+  // A short page against the real 120-row limit is the end of history: the
+  // reader asks once and stops.
+  olderPage.pagination!.limit = 120
   vi.mocked(getOlderSessionMessages).mockResolvedValueOnce(olderPage)
   const messages = await heldReentry(page(newest, true))
   expect(getOlderSessionMessages).toHaveBeenCalledExactlyOnceWith(STORED, expect.anything(), newest.length)

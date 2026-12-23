@@ -18,8 +18,12 @@ if TYPE_CHECKING:
 
     from agent.bounded_response import read_streaming_error_body
     from agent.credential_pool.logins import ExternalLogin, ExternalLogins, LoginState
+    from agent.fast_mode import parse_exact_service_tier
+    from agent.prompt_cache_scope import is_sibling_cache_scope
     from agent.reasoning_effort import clamp_effort
     from agent.retry_utils import parse_retry_after_seconds
+    from agent.secret_scope import UnscopedSecretError
+    from agent.usage_pricing import format_cost_label
     from hermes_cli.auth import default_httpx_verify
     from hermes_cli.auth_constants import AuthError
     from hermes_cli.auth_oauth_pkce_plugin import (
@@ -30,6 +34,7 @@ if TYPE_CHECKING:
         login,
         start_pkce_session,
     )
+    from hermes_constants import parse_reasoning_effort
     from hermes_dir_acl import make_user_dir
     from providers.model import (
         AcpOptions,
@@ -42,6 +47,7 @@ if TYPE_CHECKING:
         ModelProvider,
         ProcessClient,
     )
+    from tools.schema_sanitizer import normalize_type_array, strip_nullable_unions
 
 __all__ = [
     "DEFAULT_OAUTH_TIMEOUT_SECONDS",
@@ -69,16 +75,23 @@ __all__ = [
     "ProviderRow",
     "ReasoningEffort",
     "RequestContext",
+    "UnscopedSecretError",
     "UsageCost",
     "UsageWindow",
     "clamp_effort",
     "default_httpx_verify",
+    "format_cost_label",
+    "is_sibling_cache_scope",
     "login",
     "make_user_dir",
+    "normalize_type_array",
+    "parse_exact_service_tier",
+    "parse_reasoning_effort",
     "parse_retry_after_seconds",
     "provider_http_client",
     "read_streaming_error_body",
     "start_pkce_session",
+    "strip_nullable_unions",
 ]
 
 ReasoningEffort = Literal["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent"]
@@ -89,20 +102,32 @@ the ones a model takes; `clamp_effort` maps a level onto the ones an endpoint ac
 @dataclass(frozen=True, slots=True)
 class ProviderRow:
     """A model provider the profile can use now: Hermes' own or a plugin's with credentials present, or
-    a custom endpoint (`custom` True, `base_url` set without credentials, query or fragment)."""
+    a custom endpoint (`custom` True, `base_url` set without credentials, query or fragment).
+
+    `sign_in` is True for a provider reached through an account sign-in (OAuth) instead of an API key;
+    `anthropic` takes either and is False. `model_count` is how many models Hermes lists for it.
+    """
 
     id: str
     label: str
     custom: bool = False
     base_url: str = ""
+    sign_in: bool = False
+    model_count: int = 0
 
 
 @dataclass(frozen=True, slots=True)
 class ModelRoute:
-    """The provider and model the profile's conversations use, as config.yaml has them now."""
+    """The provider and model the profile's conversations use, as config.yaml has them now.
+
+    `base_url` is the endpoint Hermes calls for them, without credentials, query or fragment. It is empty
+    when Hermes cannot name it for certain: `auto`, a provider without an HTTP endpoint, or one whose
+    endpoint depends on the sign-in or key. Do not send a key to a guess instead.
+    """
 
     provider: str
     model: str
+    base_url: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -121,7 +146,8 @@ class UsageWindow:
 class AccountUsage:
     """A provider account's limits as its usage endpoint reports them, without credentials or the raw reply.
 
-    `unavailable_reason` names why no limits could be read for a signed-in account.
+    `unavailable_reason` names why no limits could be read for a signed-in account. `model_shares` pairs a
+    model with its share of the usage so far: parts of one allowance, not limits per model.
     """
 
     provider: str
@@ -131,6 +157,7 @@ class AccountUsage:
     windows: tuple[UsageWindow, ...] = ()
     details: tuple[str, ...] = ()
     unavailable_reason: str = ""
+    model_shares: tuple[tuple[str, float], ...] = ()
 
 
 class CostBreakdown(TypedDict, total=False):
@@ -200,12 +227,24 @@ class ModelFacts(Protocol):
     Every answer is read now and never includes a credential.
     """
 
-    def providers(self) -> tuple[ProviderRow, ...]:
-        """The providers `hermes model` offers in this profile."""
+    def providers(
+        self, *, current_provider: str = "", current_model: str = "", current_base_url: str = "",
+    ) -> tuple[ProviderRow, ...]:
+        """The providers `hermes model` offers in this profile.
+
+        A picker for another route than the main one passes that route as `current_*`, so its endpoint and
+        model are listed too. An empty value keeps the profile's own, but `model.base_url` is never paired with
+        another provider: `custom` without a URL is the custom endpoint the profile configures, if any. Hermes
+        never calls `current_base_url`: an endpoint the profile does not configure lists only `current_model`.
+        """
         ...
 
-    def models(self, provider: str) -> tuple[str, ...]:
-        """The models Hermes lists for *provider* (the catalog's, or the endpoint's when it lists them)."""
+    def models(self, provider: str, *, current_model: str = "", current_base_url: str = "") -> tuple[str, ...]:
+        """The models Hermes lists for *provider* (the catalog's, or the endpoint's when it lists them).
+
+        `current_model` and `current_base_url` describe a route on *provider* that is not the main one. Hermes
+        never calls `current_base_url`.
+        """
         ...
 
     def efforts(self, provider: str, model: str) -> tuple[str, ...]:
@@ -223,11 +262,12 @@ class ModelFacts(Protocol):
         """
         ...
 
-    def service_tier(self, provider: str, model: str, tier: str) -> str | None:
+    def service_tier(self, provider: str, model: str, tier: str, *, base_url: str | None = None) -> str | None:
         """The speed tier *tier* names (`normal`, `fast` or `ultrafast`) if *model* on *provider* offers it.
 
         None when the route does not offer it; `ValueError` for a word that is no tier. A provider may still
-        refuse `ultrafast` to an account without it.
+        refuse `ultrafast` to an account without it. `base_url` is the endpoint of a route that names its own;
+        *provider* may then be empty.
         """
         ...
 
@@ -282,13 +322,20 @@ def _exports() -> dict[str, str]:
         "OAuthLoginCancelled": pkce,
         "OAuthPKCEConfig": pkce,
         "ProcessClient": "providers.model",
+        "UnscopedSecretError": "agent.secret_scope",
         "clamp_effort": "agent.reasoning_effort",
         "default_httpx_verify": "hermes_cli.auth",
+        "format_cost_label": "agent.usage_pricing",
+        "is_sibling_cache_scope": "agent.prompt_cache_scope",
         "login": pkce,
         "make_user_dir": "hermes_dir_acl",
+        "normalize_type_array": "tools.schema_sanitizer",
+        "parse_exact_service_tier": "agent.fast_mode",
+        "parse_reasoning_effort": "hermes_constants",
         "parse_retry_after_seconds": "agent.retry_utils",
         "read_streaming_error_body": "agent.bounded_response",
         "start_pkce_session": pkce,
+        "strip_nullable_unions": "tools.schema_sanitizer",
     }
 
 

@@ -291,6 +291,23 @@ def _maybe_mounted(name: str) -> bool:
 
 
 _OVERFLOW_UID = Path("/proc/sys/kernel/overflowuid")
+_OVERFLOW_GID = Path("/proc/sys/kernel/overflowgid")
+
+
+def _mapped(entry: os.stat_result) -> bool:
+    """Whether this mount and user namespace are proved to map the entry's owner and group.
+
+    Linux refuses to unlink or rename an entry with an unmapped ID (EOVERFLOW), whoever owns the
+    directory, and shows such an ID as the overflow ID. An entry that really belongs to that ID
+    looks the same, so it is not proved either.
+    """
+    if sys.platform == "darwin":  # No ID-mapped mounts and no user namespaces.
+        return True
+    try:
+        return (entry.st_uid != int(_OVERFLOW_UID.read_bytes())
+                and entry.st_gid != int(_OVERFLOW_GID.read_bytes()))
+    except (OSError, ValueError):
+        return False
 
 
 def _owns(user: int, *owners: int) -> bool:
@@ -310,7 +327,7 @@ def _owns(user: int, *owners: int) -> bool:
 
 
 def _posix_unlinkable(entry: os.stat_result, path: Path, pending: int | None) -> bool:
-    """unlink(2) needs the directory, not the entry: write and search, the sticky rule, no mount.
+    """unlink(2) needs the directory: write and search, the sticky rule; a mapped entry, no mount.
 
     The kernel answers for the effective user (mode, ACL, privilege, read-only filesystem). A mode
     ``pending`` for the directory in this transaction must grant it too; it cannot grant it alone,
@@ -319,6 +336,8 @@ def _posix_unlinkable(entry: os.stat_result, path: Path, pending: int | None) ->
     parent = path.parent
     holder = parent.stat()
     if (getattr(entry, "st_flags", 0) | getattr(holder, "st_flags", 0)) & _NO_UNLINK:
+        return False
+    if not _mapped(entry):
         return False
     user = os.geteuid()
     # Only ownership counts: a capability may not apply to this inode, so one is never consulted.

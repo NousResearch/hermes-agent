@@ -195,7 +195,7 @@ def test_posix_sticky_owner_of_entry_or_directory(tmp_path, monkeypatch, entry_u
     monkeypatch.setattr(home_module.os, "supports_effective_ids", {home_module.os.access})
     holder = SimpleNamespace(st_mode=stat.S_IFDIR | 0o1777, st_uid=directory_uid)
     path = SimpleNamespace(parent=SimpleNamespace(stat=lambda: holder), name="entry")
-    assert home_module._posix_unlinkable(SimpleNamespace(st_uid=entry_uid), path, None) is expected
+    assert home_module._posix_unlinkable(SimpleNamespace(st_uid=entry_uid, st_gid=7), path, None) is expected
 
 
 def proc(tmp_path, monkeypatch, *, mounts: bytes | None):
@@ -245,10 +245,36 @@ def test_overflow_owner_is_never_owned(tmp_path, monkeypatch, overflow, expected
     monkeypatch.setattr(home_module.os, "access", lambda *a, **k: True)
     monkeypatch.setattr(home_module.os, "supports_effective_ids", {home_module.os.access})
     uids = {"entry": 7, "folder": 7, owned: 54321}
-    for mode, answer in ((0o1777, expected), (0o777, True)):  # Without the sticky bit no owner is asked.
+    # Without the sticky bit no owner is asked, but the entry's own IDs must be proved mapped.
+    plain = expected or (owned == "folder" and overflow == b"54321\n")
+    for mode, answer in ((0o1777, expected), (0o777, plain)):
         holder = SimpleNamespace(st_mode=stat.S_IFDIR | mode, st_uid=uids["folder"])
         path = SimpleNamespace(parent=SimpleNamespace(stat=lambda holder=holder: holder), name="entry")
-        assert home_module._posix_unlinkable(SimpleNamespace(st_uid=uids["entry"]), path, None) is answer
+        entry = SimpleNamespace(st_uid=uids["entry"], st_gid=7)
+        assert home_module._posix_unlinkable(entry, path, None) is answer
+
+
+# GW-01-UNLINK-IDMAP: Linux refuses to remove an entry whose owner or group the mount does not map,
+# in any directory the user owns.
+@pytest.mark.skipif(WINDOWS, reason="POSIX ownership")
+@pytest.mark.parametrize("mode", (0o755, 0o1777))
+@pytest.mark.parametrize(("uid", "gid", "group", "expected"), [
+    (54321, 7, b"65534\n", True), (65534, 7, b"65534\n", False), (54321, 65534, b"65534\n", False),
+    (65534, 65534, b"65534\n", False), (54321, 7, b"?", False), (54321, 7, None, False),
+])
+def test_an_unmapped_owner_or_group_is_no_proof(tmp_path, monkeypatch, mode, uid, gid, group, expected):
+    monkeypatch.setattr(home_module.sys, "platform", "linux")
+    for name, attribute, value in (("uid", "_OVERFLOW_UID", b"65534\n"), ("gid", "_OVERFLOW_GID", group)):
+        if value is not None:
+            (tmp_path / name).write_bytes(value)
+        monkeypatch.setattr(home_module, attribute, tmp_path / name)
+    proc(tmp_path, monkeypatch, mounts=ROOT_MOUNT)
+    monkeypatch.setattr(home_module.os, "geteuid", lambda: 54321)
+    monkeypatch.setattr(home_module.os, "access", lambda *a, **k: True)
+    monkeypatch.setattr(home_module.os, "supports_effective_ids", {home_module.os.access})
+    holder = SimpleNamespace(st_mode=stat.S_IFDIR | mode, st_uid=54321)
+    path = SimpleNamespace(parent=SimpleNamespace(stat=lambda: holder), name="entry")
+    assert home_module._posix_unlinkable(SimpleNamespace(st_uid=uid, st_gid=gid), path, None) is expected
 
 
 # GW-01-UNLINK-MOUNT: the mount table decides; an unreadable or malformed one is no proof.

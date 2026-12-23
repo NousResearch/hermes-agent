@@ -3686,6 +3686,11 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     viewDocs: string
     installTo: string
     retryAfterRun: string
+    chooseCloudAgents: string
+    runLocally: string
+    fullDesktopDownload: string
+    remoteAccessOff: string
+    changeCloudAccount: string
     setupChoiceTitle: string
     setupChoiceDesc: string
     setupChoiceDescLocal: string

@@ -1416,12 +1416,8 @@ def context_compression_timed_out(agent: Any) -> bool:
     return getattr(agent, "_last_compression_timed_out", None) is True
 
 
-def _automatic_compression_gate_blocks(
-    agent: Any, bypass_cooldown: bool, *, include_cooldown: bool = True,
-) -> Optional[str]:
-    """Refresh durable guards, then evaluate the automatic breaker gate; return its block reason or None. The gate and
-    the reason both get ``ignore_cooldown`` when ``bypass_cooldown`` and they accept it (older engines get the no-arg
-    call), so a bypassed cooldown is never the reason. When blocked, the transient-block signal is published."""
+def _automatic_compression_gate_blocks(agent: Any, bypass_cooldown: bool, *, include_cooldown: bool = True) -> Optional[str]:
+    """Publish and return the block reason, if any. Bypassing cooldown never bypasses unread rows."""
     if vars(agent).get("_compaction_put_off") is True:
         agent._compression_blocked_transient = UNREAD_ROWS_BLOCK
         return UNREAD_ROWS_BLOCK

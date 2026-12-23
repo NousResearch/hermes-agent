@@ -543,6 +543,12 @@ class ContextFileSource(Result):
     est_tokens: int
     loaded: bool
     status: str
+    #: Short sha256 of the text the session loaded (never the text itself); "" when nothing was read.
+    digest: str = ""
+    #: ``startup`` (built into the system prompt) | ``subdirectory`` (pulled in on first touch).
+    scope: str = ""
+    #: Why the file was considered, e.g. ``AGENTS.md chain, git root to cwd``.
+    reason: str = ""
 
 
 class PromptCacheWindow(Result):

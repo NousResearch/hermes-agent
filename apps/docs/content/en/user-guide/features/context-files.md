@@ -163,6 +163,32 @@ The following project context files have been loaded and should be followed:
 
 Notice that SOUL content is inserted directly, without extra wrapper text.
 
+### Checking what loaded: `/context`
+
+`/context` ends with a **Context files** list. Each row is a file Hermes considered, with a status mark, a
+token estimate and, for files that loaded, a short `sha256:` digest of the text the session actually
+received (never the text itself). Startup files come from the record taken when the system prompt was
+built. Nested files show up once a tool call first touches their directory, along with the tool that
+triggered them. The list is checked against disk every time you run `/context`:
+
+| Mark | Meaning |
+|---|---|
+| `✓` | Loaded, and the file on disk still matches what loaded |
+| `◑ … changed on disk since` / `deleted on disk since` | Loaded, but the file was edited or removed afterwards; the session keeps the copy it loaded |
+| `◑ … now empty on disk` / `can't be read on disk now` | Loaded, but the file was emptied, or can no longer be read (permissions, invalid UTF-8) |
+| `○ … appeared after this session's prompt was built` | Created after loading; not in this session |
+| `✗ … blocked by the prompt-injection scan` | Rejected; the session got a `[BLOCKED …]` marker instead |
+| `○ … shadowed` / `same content already loaded` | Skipped because a higher-priority file or the same text already loaded |
+| `? … what it loaded is unknown` | A resumed session reusing its stored prompt: this process never recorded that build, so the row shows today's disk, not proof of what loaded |
+
+Limitations: the record lives in memory and only covers the current process, so a resumed prompt is
+reported as unknown rather than reconstructed. `/new`, `/resume` and `/branch` on the same agent start a
+fresh record. Nested files are different: when a resumed or branched chat's earlier tool results already
+contain a nested file, and the file on disk still matches that text, it's listed as `carried in this chat's
+transcript` and isn't sent again. A branch that copied only the visible messages gets nested files again
+when it next touches their directory. Token counts are estimates. When a file shows `◑`, the session
+keeps working from the copy it loaded, so start a new session to pick up the edit.
+
 ## Security: Prompt Injection Protection
 
 All context files are scanned for potential prompt injection before being included. The scanner checks for:

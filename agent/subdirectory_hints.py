@@ -33,8 +33,36 @@ _MAX_ANCESTOR_WALK = 5  # ancestor levels walked per path — bounds deep-path s
 _EXCLUDED_DIR_NAMES = SEARCH_PRUNE_DIR_NAMES
 
 
+_HINT_MARKER = "[Subdirectory context discovered: "
+
+
 def _digest(content: str) -> str:
     return hashlib.sha256(content.encode("utf-8")).hexdigest()
+
+
+def _rendered_hint(content: str, filename: str, rel_path: str) -> str:
+    """The text a hint file puts in a tool result after its marker: scanned, then head+tail capped."""
+    return _truncate_content(_scan_context_content(content, filename), filename, max_chars=_MAX_HINT_CHARS,
+                             read_path=rel_path, queue_warning=False)
+
+
+def _tool_texts(content: Any) -> list[str]:
+    """A tool row's text: the string itself, or the text parts of a multimodal list."""
+    if isinstance(content, str):
+        return [content]
+    if isinstance(content, list):
+        return [p["text"] for p in content if isinstance(p, dict) and isinstance(p.get("text"), str)]
+    return []
+
+
+def _hint_blocks(text: str) -> list[tuple[str, str]]:
+    """``(rel_path, rendered text)`` of each hint block appended to a tool result (``check_tool_call`` output)."""
+    blocks = []
+    for chunk in text.split("\n\n" + _HINT_MARKER)[1:]:
+        rel_path, sep, body = chunk.partition("]\n")
+        if sep and rel_path and "\n" not in rel_path:
+            blocks.append((rel_path, body))
+    return blocks
 
 
 def _containment_root(anchor: Path, directory: Path) -> Path:
@@ -161,9 +189,13 @@ class SubdirectoryHintTracker:
             # Hosted: the working dir names the agent's sandbox. Nothing is resolved or read here.
             self.enabled, self.working_dir, self._home_is_working_dir = False, Path(working_dir or "/"), True
             self._loaded_dirs, self._loaded_digests = {self.working_dir}, set()
+            self.loaded_sources: list[dict[str, Any]] = []
             return
         self.enabled = enabled
         self.working_dir = Path(working_dir or os.getcwd()).resolve()
+        # What /context reports for files loaded on first touch: path, digest, trigger; never content.
+        # Kept across ``rebind_working_dir``: the hints already injected stay in the transcript.
+        self.loaded_sources: list[dict[str, Any]] = []
         # $HOME is not a project (#76902): the packaged Desktop app with no default project
         # dir configured resolves its cwd (and TERMINAL_CWD) to home, and the containment
         # check is then vacuously true for the whole home subtree — every AGENTS.md /
@@ -171,6 +203,9 @@ class SubdirectoryHintTracker:
         # runs only inside a real project workspace; a home cwd only resumes when the
         # session adopts a real project (see ``rebind_working_dir``).
         self._home_is_working_dir = _is_home_like_working_dir(self.working_dir)
+        self._seed()
+
+    def _seed(self) -> None:
         # The working dir is pre-marked loaded (startup context handles it).
         self._loaded_dirs: set[Path] = {self.working_dir}
         # Content digests already injected: the same file reached through
@@ -180,6 +215,60 @@ class SubdirectoryHintTracker:
         found = _first_hint_file(self.working_dir)
         if found and found[1]:
             self._loaded_digests.add(_digest(found[1]))
+
+    def reset_session(self) -> None:
+        """A new chat on the same agent (``/new``, ``/resume``, ``/branch``): the old chat's hints re-arm and
+        /context stops listing them; any its transcript still carries are adopted at its first turn
+        (``adopt_transcript``)."""
+        from tools.context import host_feature_enabled
+        self.loaded_sources = []
+        if host_feature_enabled("subdirectory_hints"):
+            self._seed()
+
+    def adopt_transcript(self, messages: Any) -> None:
+        """A transcript this agent did not build (a fresh agent for a resumed or branched session) can already
+        carry nested hints in its tool rows: mark each as loaded so it is not injected twice and /context lists it.
+        A block is adopted only when the file on disk still renders to exactly that text, so a hint marker quoted
+        by some other tool output, or a file edited since, never suppresses a load."""
+        if not self.enabled or self._home_is_working_dir:
+            return
+        known = {src["path"] for src in self.loaded_sources}
+        rows = (m.get("content") for m in messages or () if isinstance(m, dict) and m.get("role") == "tool")
+        for rel_path, text in (b for row in rows for t in _tool_texts(row) for b in _hint_blocks(t)):
+            hint_path = self.working_dir / rel_path
+            if str(hint_path) in known or (adopted := self._adopt_block(hint_path, rel_path, text)) is None:
+                continue
+            known.add(str(hint_path))
+            self.loaded_sources.append(adopted)
+
+    def _adopt_block(self, hint_path: Path, rel_path: str, text: str) -> Optional[dict[str, Any]]:
+        """The /context entry for a carried block whose file still renders to *text*, else None."""
+        # Tool output can quote a marker for an ordinary file. Only a rule
+        # filename can claim its directory, even when that file's text matches.
+        if hint_path.name not in _HINT_FILENAMES:
+            return None
+        directory = hint_path.parent
+        if not self._within_working_dir(directory):
+            return None
+        target = _resolved_hint_target(hint_path, _containment_root(self.working_dir, directory))
+        try:
+            content = (_read_text_with_timeout(target) or "").strip() if target is not None else ""
+        except (OSError, UnicodeDecodeError, ValueError):
+            return None
+        if not content or _rendered_hint(content, hint_path.name, rel_path) != text:
+            return None
+        self._loaded_dirs.add(directory)
+        self._loaded_digests.add(_digest(content))
+        status = ("blocked" if text.startswith("[BLOCKED:")
+                  else "truncated" if len(content) > _MAX_HINT_CHARS else "loaded")
+        from agent.context_file_sources import content_digest
+        from agent.model_metadata import estimate_tokens_rough
+        return {
+            "label": rel_path, "path": str(hint_path), "chars": len(content),
+            "est_tokens": estimate_tokens_rough(content), "loaded": status != "blocked", "status": status,
+            "digest": content_digest(content), "scope": "subdirectory",
+            "reason": f"carried in this chat's transcript from {self._display_path(directory)}/",
+        }
 
     def rebind_working_dir(self, working_dir: str) -> None:
         """Re-anchor hint discovery to *working_dir* (a session workspace adoption)."""
@@ -199,11 +288,7 @@ class SubdirectoryHintTracker:
         self._home_is_working_dir = False
         # Fresh anchor, fresh bookkeeping: the new project's directories get their
         # own first-visit hints (startup never loaded context files for it).
-        self._loaded_dirs = {self.working_dir}
-        self._loaded_digests = set()
-        found = _first_hint_file(self.working_dir)
-        if found and found[1]:
-            self._loaded_digests.add(_digest(found[1]))
+        self._seed()
 
     def check_tool_call(self, tool_name: str, tool_args: dict[str, Any]) -> Optional[str]:
         """Return formatted hint text for newly visited directories, or None."""
@@ -214,7 +299,8 @@ class SubdirectoryHintTracker:
             return None  # hosted: the paths name the agent's sandbox; nothing is resolved here
         if self._home_is_working_dir:
             return None
-        all_hints = [h for d in self._extract_directories(tool_name, tool_args) if (h := self._load_hints_for_directory(d))]
+        all_hints = [h for d in self._extract_directories(tool_name, tool_args)
+                     if (h := self._load_hints_for_directory(d, tool_name))]
         return "\n\n" + "\n\n".join(all_hints) if all_hints else None
 
     def _extract_directories(self, tool_name: str, args: dict[str, Any]) -> list:
@@ -299,8 +385,19 @@ class SubdirectoryHintTracker:
             return True  # outside the tree — already rejected upstream
         return any(part in _EXCLUDED_DIR_NAMES for part in rel_parts)
 
-    def _load_hints_for_directory(self, directory: Path) -> Optional[str]:
-        """Load the first hint file in *directory*; formatted text or None."""
+    def _record(self, hint_path: Path, content: str, status: str, trigger: str) -> None:
+        from agent.context_file_sources import content_digest
+        from agent.model_metadata import estimate_tokens_rough
+        rel_dir = self._display_path(hint_path.parent)
+        self.loaded_sources.append({
+            "label": self._display_path(hint_path), "path": str(hint_path), "chars": len(content),
+            "est_tokens": estimate_tokens_rough(content), "loaded": status in ("loaded", "truncated"),
+            "status": status, "digest": content_digest(content), "scope": "subdirectory",
+            "reason": f"loaded on first {trigger or 'tool call'} in {rel_dir}/",
+        })
+
+    def _load_hints_for_directory(self, directory: Path, trigger: str = "") -> Optional[str]:
+        """Load the first hint file in *directory*; formatted text or None. *trigger* names the tool call."""
         self._loaded_dirs.add(directory)
         if self._home_is_working_dir or not self._within_working_dir(directory):
             logger.debug("Skipping hint files in %s — outside working_dir %s", directory, self.working_dir)
@@ -321,16 +418,18 @@ class SubdirectoryHintTracker:
                 digest = _digest(content)
                 if digest in self._loaded_digests:
                     logger.debug("Skipping duplicate hint content at %s (digest %s)", hint_path, digest[:12])
+                    self._record(hint_path, content, "duplicate", trigger)
                     return None
                 self._loaded_digests.add(digest)
-                # Same security scan as startup context loading.
-                content = _scan_context_content(content, filename)
+                # Same security scan as startup context loading; a rejected file is recorded as not loaded.
+                scanned = _scan_context_content(content, filename)
+                status = ("blocked" if scanned != content.removeprefix("\ufeff")
+                          else "truncated" if len(content) > _MAX_HINT_CHARS else "loaded")
+                self._record(hint_path, content, status, trigger)
                 rel_path = self._display_path(hint_path)
-                content = _truncate_content(
-                    content, filename, max_chars=_MAX_HINT_CHARS, read_path=rel_path, queue_warning=False,
-                )
+                content = _rendered_hint(content, filename, rel_path)
                 logger.debug("Loaded subdirectory hints from %s: %s", directory, [rel_path])
-                return f"[Subdirectory context discovered: {rel_path}]\n{content}"  # first match wins per directory
+                return f"{_HINT_MARKER}{rel_path}]\n{content}"  # first match wins per directory
             except Exception as exc:
                 logger.debug("Could not read %s: %s", hint_path, exc)
         return None

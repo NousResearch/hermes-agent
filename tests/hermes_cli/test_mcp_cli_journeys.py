@@ -164,6 +164,22 @@ def test_cli_add_stdio_command_error_paths_and_redaction(
     assert redact_mcp_header_display("Authorization", "Bearer top-secret") == "***"
 
 
+def test_cli_add_success_message_directs_open_sessions_to_reload_mcp(
+    hermes_home, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#175273: already-open sessions reuse their build-time toolset selection until
+    `/reload mcp`; `hermes mcp add` must not claim open sessions reconcile automatically."""
+    monkeypatch.setattr("builtins.input", lambda _prompt="": "y")
+
+    with RunningFakeHttpMcpServer() as srv:
+        cmd_mcp_add(_ns(name="demo", url=srv.url, auth="none"))
+        out = capsys.readouterr().out
+
+    assert "Saved 'demo'" in out
+    assert "New sessions pick this up automatically; run /reload mcp in open sessions." in out
+    assert "Open sessions reconcile" not in out
+
+
 def test_chat_picker_reads_gateway_tools_without_starting_another_server(hermes_home, monkeypatch, tmp_path):
     marker = tmp_path / "started"
     server = tmp_path / "single_instance.py"

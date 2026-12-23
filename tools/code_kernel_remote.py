@@ -441,19 +441,20 @@ def _run_attached_cell(kernel: RemoteKernel, key: tuple, code: str, *, env, task
         _REGISTRY.discard(key, kernel, lost=(lost_why or "failed") if (lost_why or reused) else "")
         raise
     finally:
+        in_flight = in_flight_fields(tool_call_log)
         stop_event.set()
         rpc_thread.join(timeout=5)
-    in_flight = in_flight_fields(tool_call_log)
     kernel_info: dict[str, Any] = {"reused": reused, "remote": True}
     result: dict[str, Any] = {
         "status": "error", "stdout": cell_payload.get("stdout", ""), "stderr": cell_payload.get("stderr", ""),
         "traceback": cell_payload.get("traceback", ""), "tool_calls_made": tool_call_counter[0], "kernel": kernel_info,
         "tool_errors": tool_errors_since(tool_call_log),
     }
+    if cell_status not in ("ok", "exit"):
+        result["in_flight"] = in_flight or in_flight_fields(tool_call_log)
     if cell_status in ("timeout", "protocol-error", "no-result"):
         # No safe way to interrupt one cell in place (same contract as local): kill, report, respawn.
         _REGISTRY.discard(key, kernel)
-        result["in_flight"] = in_flight
         if cell_status == "timeout":
             result["status"] = "timeout"
         kernel_info.update(ended=True, state_lost=True, note=(

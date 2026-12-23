@@ -12,6 +12,7 @@ import {
   type ReactNode,
   useCallback,
   useEffect,
+  useMemo,
   useRef,
   useState
 } from 'react'
@@ -93,6 +94,8 @@ import { type OutsideDrop, ReorderableList, shellOwnsPress, useSortableBindings 
 import { buildSessionPinActionItem, SessionActionsMenu, SessionContextMenu } from './session-actions-menu'
 import { resolveSessionRowClick } from './session-row-gesture'
 import { SessionRowSlot } from './session-row-slots'
+import type { SidebarSessionView } from './session-view'
+import { clearHover, setHover } from './sidebar-actions'
 import { sessionRowKey } from './simplified-session-identity'
 import { WINDOW_ROWS_AT, WindowedRows } from './windowed-rows'
 
@@ -252,6 +255,9 @@ function SessionFoldBar({
 }
 
 interface SimplifiedSessionListProps {
+  section?: string
+  detail?: (row: SessionInfo, section?: string) => ReactNode
+  renderAction?: SidebarSessionView['renderAction']
   /** Per-chat worktree branch tags (HADESK-531); absent unless the project spans 2+ lanes. */
   branchTags?: PortalWorktreeTags
   cap?: SessionListCap
@@ -696,17 +702,20 @@ function unpinOnlyItems(labels: { pin: string; unpin: string }, onPin: (() => vo
 function SessionRowActionsButton({
   actions,
   ambiguous,
-  menu,
   pinned,
+  renderAction: Action,
+  section,
   title
 }: {
   actions: RowActionProps
   ambiguous: boolean
-  menu: ReturnType<typeof useRowMenuPlacement>
   pinned: boolean
+  renderAction?: SidebarSessionView['renderAction']
+  section?: string
   title: string
 }) {
   const { t } = useI18n()
+  const menu = useRowMenuPlacement()
 
   if (ambiguous && !pinned) {
     return null
@@ -726,7 +735,7 @@ function SessionRowActionsButton({
     </TooltipTrigger>
   )
 
-  return (
+  const more = (
     <Tooltip>
       {ambiguous ? (
         <ActionsMenu
@@ -744,6 +753,20 @@ function SessionRowActionsButton({
       )}
       <TooltipContent>{t.sidebar.row.sessionActions}</TooltipContent>
     </Tooltip>
+  )
+
+  return (
+    <>
+      {Action && section && !ambiguous && actions.onArchive && (
+        <Action
+          archive={actions.onArchive}
+          className="portal-row-action portal-row-extra"
+          section={section}
+          title={title}
+        />
+      )}
+      {more}
+    </>
   )
 }
 
@@ -784,6 +807,37 @@ function rowShowsActions(ambiguous: boolean, pinned: boolean, hasPinMenu: boolea
   return !ambiguous || (pinned && hasPinMenu)
 }
 
+function useSessionRowAnchor() {
+  const rowRef = useRef<HTMLDivElement | null>(null)
+  // The row element can be replaced while this row stays mounted (a twin drops its context-menu
+  // wrapper), so the release follows the element, not the component.
+  const attachRow = useCallback((rowEl: HTMLDivElement | null) => {
+    rowRef.current = rowEl
+
+    return () => {
+      rowRef.current = null
+
+      if (rowEl) {
+        releaseSubagentPopoverAnchor(rowEl)
+        clearHover(rowEl)
+      }
+    }
+  }, [])
+
+  const enter = (ambiguous: boolean, archive: () => void) => {
+    if (rowRef.current) {
+      // Hovering an unsafe twin must not archive the selected chat instead.
+      setHover(rowRef.current, ambiguous ? () => undefined : archive)
+    }
+  }
+  const leave = () => {
+    if (rowRef.current) {
+      clearHover(rowRef.current)
+    }
+  }
+  return { attachRow, enter, leave, rowRef }
+}
+
 function StoredSessionRow({
   row,
   selected,
@@ -799,7 +853,7 @@ function StoredSessionRow({
   const { t } = useI18n()
   const branchCopy = usePortalBranchCopy()
   const navigate = useStableNavigate()
-  const rowRef = useRef<HTMLDivElement | null>(null)
+  const { attachRow, enter, leave, rowRef } = useSessionRowAnchor()
   const liveBranchMessage = useStoreSelector($messages, messages =>
     branchParent && selected && !row.first_branch_message ? firstNewUserMessageText(row, messages) : null
   )
@@ -824,20 +878,6 @@ function StoredSessionRow({
   const spokenName = sessionRowAccessibleName(row, title, branchParent, branchTag, stateLabel, t, branchCopy)
   const rowAccessibleName = archived.spoken(spokenName)
 
-  // The row element can be replaced while this row stays mounted (a twin drops its context-menu
-  // wrapper), so the release follows the element, not the component.
-  const attachRow = useCallback((rowEl: HTMLDivElement | null) => {
-    rowRef.current = rowEl
-
-    return () => {
-      rowRef.current = null
-
-      if (rowEl) {
-        releaseSubagentPopoverAnchor(rowEl)
-      }
-    }
-  }, [])
-
   const pinned = props.pinnedIds.has(sessionRowKey(row))
   const ambiguous = props.ambiguousIds.has(row.id)
   // Carried into a pane a chat opens there (split · stack · link), as it does from classic. A row
@@ -846,7 +886,6 @@ function StoredSessionRow({
   // `ProvisionalSessionRow` instead: it has no stored chat to drag, pin or label until the first
   // send promotes it, so its menus offer Delete alone.
   const carryable = !ambiguous && Boolean(row.id)
-  const menu = useRowMenuPlacement()
 
   const pin = storedRowPinActions(props.pinPending?.(row), via => {
     recordIaAction(PIN_METRIC[surface], via)
@@ -1015,8 +1054,9 @@ function StoredSessionRow({
         onTransitionStart={onTransitionStart}
         pinned={pinned}
         row={row}
-        showAgent={props.showAgent}
+        showAgent={!props.detail && props.showAgent}
       />
+      {props.detail?.(row, props.section)}
     </div>
   )
 
@@ -1029,6 +1069,8 @@ function StoredSessionRow({
       data-dragging={sortable?.dragging || undefined}
       data-search-context-parent={searchContextParent ? 'true' : undefined}
       data-session-key={sessionRowKey(row)}
+      onMouseEnter={() => enter(ambiguous, actions.onArchive)}
+      onMouseLeave={leave}
       ref={sortable?.ref}
       style={sortable?.style}
     >
@@ -1036,8 +1078,9 @@ function StoredSessionRow({
       <SessionRowActionsButton
         actions={actions}
         ambiguous={ambiguous}
-        menu={menu}
         pinned={pinned}
+        renderAction={props.renderAction}
+        section={props.section}
         title={title}
       />
     </div>
@@ -1279,33 +1322,40 @@ export function SimplifiedSessionList({
     keys: []
   })
 
-  const allClusters = groupPortalBranches(sessions, {
-    contextSessions: props.contextSessions,
-    preserveOrder: Boolean(props.showAgent || props.searching),
-    searching: Boolean(props.searching)
-  })
+  const sharedSection = Boolean(props.section || props.showAgent)
+  const allClusters = useMemo(
+    () =>
+      groupPortalBranches(sessions, {
+        contextSessions: props.contextSessions,
+        preserveOrder: sharedSection || Boolean(props.searching),
+        searching: Boolean(props.searching)
+      }),
+    [sessions, props.contextSessions, props.searching, sharedSection]
+  )
 
   // A search lists pinned matches first, then the rest. They are a partition of their own: a row
   // moves only among its partition, so no drag or Alt+arrow can land somewhere the pinned-first
   // order undoes. (A resting agent list holds no pinned chats — the Pinned section owns them — so
   // its first partition is empty and every row can still be dragged onto Pinned.)
   const partitionClusters = (clusters: PortalBranchCluster[]) =>
-    props.showAgent
+    sharedSection
       ? [clusters]
       : [
           clusters.filter(cluster => isPinned(cluster.parent)),
           clusters.filter(cluster => !isPinned(cluster.parent))
         ]
 
-  const orderedClusters = partitionClusters(allClusters).flat()
+  const orderedClusters = sharedSection ? allClusters : partitionClusters(allClusters).flat()
 
   // A search lists every match; otherwise the cap keeps the selected chats and chats with a live
   // turn unconditionally, and bounds extra unread rows (backend or client dot) so unread bursts
   // never swallow sibling agents.
   const foldAt = cap && !cap.showAll && !props.searching ? cap.limit + (cap.extra ?? 0) : null
-  const opened = orderedClusters
-    .filter(cluster => !isProvisionalCluster(cluster) && clusterRows(cluster).some(isRowSelected))
-    .map(cluster => sessionRowKey(cluster.parent))
+  const opened = cap
+    ? orderedClusters
+        .filter(cluster => !isProvisionalCluster(cluster) && clusterRows(cluster).some(isRowSelected))
+        .map(cluster => sessionRowKey(cluster.parent))
+    : []
 
   if (foldAt !== null) {
     const indexOf = storedClusterIndices(orderedClusters)

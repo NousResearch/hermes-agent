@@ -17,6 +17,8 @@ import { resetSidebarMessagingStateForTests } from '@/store/sidebar-messaging'
 import { stubMenuDomApis } from '@/test/jsdom'
 import { makeSessionInfo } from '@/test/session-info'
 
+import { SessionViewContext, type SidebarSessionView } from '../session-view'
+
 import { PortalActiveFilterBar, PortalFilterMenu, resetPortalSidebarFilters } from './portal-filter-menu'
 import { filterPortalSessions, sortPortalSessions } from './portal-session-filter'
 
@@ -134,6 +136,26 @@ describe('PortalFilterMenu & PortalActiveFilterBar (HADESK-247)', () => {
 
     $sessions.set([makeSessionInfo({ actual_cost_usd: 0.25, id: 'paid' })])
     expect(await screen.findByRole('menuitemradio', { name: en.sidebar.filter.cost })).toBeTruthy()
+  })
+
+  it('summarizes the contributed filter against the live roster alongside native filters', () => {
+    const view: SidebarSessionView = {
+      includeOwner: () => true,
+      filterLabel: ({ agents }) => agents[0].gateway,
+      render: () => null
+    }
+    const bar = (gateway: string) => (
+      <SessionViewContext.Provider
+        value={{ agents: [{ gateway, label: 'A', profile: 'a', connectionId: 'remote' }], view }}
+      >
+        <PortalActiveFilterBar />
+      </SessionViewContext.Provider>
+    )
+    setSidebarShowArchived(true)
+    const { rerender } = render(bar('Home'))
+    expect(screen.getByTitle(`Home · ${en.sidebar.filter.archived}`)).toBeTruthy()
+    rerender(bar('Office'))
+    expect(screen.getByTitle(`Office · ${en.sidebar.filter.archived}`)).toBeTruthy()
   })
 
   it('keeps reset reachable from the active bar even when set externally', () => {

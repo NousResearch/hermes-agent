@@ -48,8 +48,8 @@ interface RewindReceipt {
   target_message?: { content?: unknown; id?: unknown; timestamp?: unknown } | null
 }
 
-interface SlashOutput {
-  render: (text: string) => void
+export interface SlashOutput {
+  render: (text: string, options?: { steer: SessionRedirectResponse }) => void
   sessionId: string
   storedSessionId: null | string
 }
@@ -423,15 +423,13 @@ export function sessionCommandHandlers<C extends { arg: string }>(env: SessionCo
         )
       }
 
-      let accepted = false
+      let result: SessionRedirectResponse
 
       try {
         const params = env.prepareSlashMessage
           ? await env.prepareSlashMessage(text, out.sessionId, out.storedSessionId, requestGateway)
           : { session_id: out.sessionId, text }
-        const result = await requestGateway<SessionRedirectResponse>('session.steer', params)
-
-        accepted = result?.status === 'queued'
+        result = await requestGateway<SessionRedirectResponse>('session.steer', params)
       } catch (err) {
         // A failed upload or a lost receipt is not a refused steer: the words may already be in the
         // live turn, so they are never queued as a second copy. The command and its files go back
@@ -441,14 +439,14 @@ export function sessionCommandHandlers<C extends { arg: string }>(env: SessionCo
         return out.render(errorText(err))
       }
 
-      if (accepted) {
+      if (result?.status === 'queued') {
         env.onMessageAccepted?.()
         // The notice marks where the steer arrived: seal the live reply above it so the
         // output the model writes after reading the steer streams below, not above it.
         flushStreamDeltas(out.sessionId)
         updateSessionState(out.sessionId, state => sealLiveStream(state, { keepRunningTools: true }))
 
-        return out.render(copy().steerQueued(previewOf(text)))
+        return out.render(copy().steerQueued(previewOf(text)), { steer: result })
       }
 
       // The owner answered that it did not take the steer: the turn ended before it landed

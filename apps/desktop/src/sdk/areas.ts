@@ -13,6 +13,19 @@ export const TITLEBAR_AREAS = { center: 'titleBar.center', left: 'titleBar.left'
  *  main composer and every tile's answer for their own session, so a banner can tell whose
  *  chat it sits above. */
 export { type ComposerSessionInfo, useComposerSession } from '@/app/chat/composer/scope'
+export {
+  SIDEBAR_SESSIONS_AREA,
+  type SidebarAgent,
+  type SidebarRowDetail,
+  type SidebarSession,
+  type SidebarSessionView
+} from '@/app/chat/sidebar/session-view'
+export {
+  SIDEBAR_ARCHIVE_AREA,
+  SIDEBAR_NEW_CHAT_AREA,
+  type SidebarArchiveContribution,
+  type SidebarNewChatContribution
+} from '@/app/chat/sidebar/sidebar-actions'
 /** Per-card labels on Kanban tiles: register a `KANBAN_CARD_AREAS.badges`
  *  data contribution whose `decorate({ id, status, tenant, assignee },
  *  { tenants })` returns `{ label, tone?, tooltip? }` (or a few, or `null`). Core paints

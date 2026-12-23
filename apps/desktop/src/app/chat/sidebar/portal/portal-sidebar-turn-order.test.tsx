@@ -1,5 +1,6 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, cleanup, render } from '@testing-library/react'
+import { atom } from 'nanostores'
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
@@ -8,6 +9,7 @@ import { Harness, type HarnessHandle } from '@/app/session/hooks/use-prompt-acti
 import { StableNavigateProvider } from '@/app/stable-navigate'
 import { SidebarProvider } from '@/components/ui/sidebar'
 import { RootTooltipProvider } from '@/components/ui/tooltip'
+import { registry } from '@/contrib/registry'
 import { getSession, type SessionInfo } from '@/hermes'
 import { createClientSessionState } from '@/lib/chat-runtime'
 import { $portalAgentChatOrder, setAgentChatOrder } from '@/store/agent-sidebar-preferences'
@@ -35,6 +37,8 @@ import { deleteRuntimeSessionOwner, recordRuntimeSessionEventScope } from '@/sto
 import { $sessionStates } from '@/store/session-states'
 import { setPortalPreferred } from '@/store/shell-variant'
 import { makeSessionInfo } from '@/test/session-info'
+
+import type { SidebarSessionView } from '../session-view'
 
 import { PortalSidebar } from './portal-sidebar'
 
@@ -135,9 +139,17 @@ function refresh(changes: string[]) {
   )
 }
 
-it('keeps Updated stable after every individual delta and across batches, then raises a finished chat', async () => {
+it.for([false, true])('keeps Updated stable across deltas until a chat finishes (grouped=%s)', async (grouped, { onTestFinished }) => {
+  if (grouped) {
+    const data = atom<SidebarSessionView>({
+      group: () => 'all',
+      render: ({ sections }) => <section data-list="all">{sections.get('all')?.rows}</section>
+    })
+    onTestFinished(registry.register({ area: 'sidebar.sessions', data, id: 'all' }))
+  }
   const { container, titles } = mount()
   expect(titles()).toEqual(ids)
+  expect(Boolean(container.querySelector('[data-list="all"]'))).toBe(grouped)
   const changes = ['fifth', 'fourth', 'first']
   const requests = changes.map(() => Promise.withResolvers<SessionInfo>())
 

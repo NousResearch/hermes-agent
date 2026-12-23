@@ -31,6 +31,7 @@ from tools.builtin.files.models import (
     DEFAULT_READ_LIMIT, cell_read_fields, count_conflict_blocks, directory_listing,
     normalize_read_pagination, normalize_search_pagination,
     tail_request, tail_start)
+from tools.builtin.files.remote_listing import remote_directory_listing
 from tools.builtin.files import state as file_state
 from hermes_platform.host import facts
 from agent.redact import _is_secret_file_arg, redact_sensitive_text
@@ -499,6 +500,8 @@ def _read_extracted_document(path: str, _resolved, offset: int, limit: int, task
     byte_path = str(_resolved) if _file_ops_uses_host_paths(file_ops) else path
     try:
         binary = file_ops.read_file_bytes(byte_path, max_bytes=MAX_DOCUMENT_BYTES)
+        if binary._not_regular and (listing := _remote_directory_listing(path, task_id)):
+            return listing
         if binary.error or binary.base64_content is None:
             raise ExtractionError(binary.error or "Document bytes unavailable")
         document_bytes = base64.b64decode(binary.base64_content, validate=True)
@@ -674,6 +677,32 @@ def _denied_or_directory_listing(resolved, task_id: str) -> str | None:
     return None
 
 
+def _remote_directory_listing(path: str, task_id: str) -> str | None:
+    """``_denied_or_directory_listing``'s listing for a folder on a backend with its own files, else None.
+    Asked only after a read found no regular file, so an ordinary remote read costs nothing extra."""
+    file_ops = _get_file_ops(task_id)
+    if _file_ops_uses_host_paths(file_ops):
+        return None
+    cell = is_programmatic_read()
+    listing = remote_directory_listing(file_ops, path, structured=cell,
+                                       max_chars=None if cell else _get_max_read_chars())
+    return None if listing is None else json.dumps(listing, ensure_ascii=False)
+
+
+def _unread_reply(result, result_dict: dict, path: str, resolved_str: str, task_id: str) -> str | None:
+    """The whole answer when the read produced no text page: a remote folder's listing, a failure or a
+    binary file. None for an ordinary page. A failed read cannot establish whole-file knowledge."""
+    if result._not_regular and (listing := _remote_directory_listing(path, task_id)):
+        return listing
+    err = result_dict.get("error") or ""
+    if isinstance(err, str) and err.startswith("File not found:"):
+        result_dict.update(expired_archive_fields(path))
+        _record_not_found("read", resolved_str, task_id, json.dumps(result_dict, ensure_ascii=False))
+    if err or result_dict.get("is_binary"):
+        return json.dumps(result_dict, ensure_ascii=False)
+    return None
+
+
 def _read_page(file_ops, resolved, path, task_id, offset, limit, tail):
     """Resolve a tail before dedup; defer an ordinary page until we know it isn't cached."""
     host = _file_ops_uses_host_paths(file_ops)
@@ -691,26 +720,6 @@ def _read_page(file_ops, resolved, path, task_id, offset, limit, tail):
     if result is None:
         result = file_ops.read_file(source, offset, limit)
     return offset, result, before, data, key
-
-
-def _remote_directory_or_error_json(
-    file_ops, path: str, resolved_str: str, read_path: str, task_id: str, result, result_dict: dict
-) -> str | None:
-    """Handle a remote directory listing, not-found archive/cache, or binary/error short-circuit."""
-    if getattr(result, "_is_directory", False) and hasattr(file_ops, "list_directory"):
-        cell = is_programmatic_read()
-        listing = file_ops.list_directory(
-            read_path, structured=cell, max_chars=None if cell else _get_max_read_chars()
-        )
-        if listing is not None:
-            return json.dumps(listing, ensure_ascii=False)
-    err = result_dict.get("error") or ""
-    if isinstance(err, str) and err.startswith("File not found:"):
-        result_dict.update(expired_archive_fields(path))
-        _record_not_found("read", resolved_str, task_id, json.dumps(result_dict, ensure_ascii=False))
-    if err or result_dict.get("is_binary"):
-        return json.dumps(result_dict, ensure_ascii=False)
-    return None
 
 
 def read_file_tool(path: str, offset: int = 1, limit: int = DEFAULT_READ_LIMIT, task_id: str = "default") -> str:
@@ -771,7 +780,7 @@ def read_file_tool(path: str, offset: int = 1, limit: int = DEFAULT_READ_LIMIT, 
         # The extension is a claim, so this message names only the extension;
         # the content-sniffing path names the actual magic-byte type.
         if has_binary_extension(str(_resolved)):
-            return tool_error(
+            return _remote_directory_listing(path, task_id) or tool_error(
                 f"Cannot read binary file '{path}' ({_resolved.suffix.lower()}). "
                 "Use vision_analyze for images, or terminal to inspect binary files.")
 
@@ -786,10 +795,7 @@ def read_file_tool(path: str, offset: int = 1, limit: int = DEFAULT_READ_LIMIT, 
             return _dedup_stub_or_block(task_data, dedup_key, path)
         result_dict = result.to_dict()
 
-        # Failed reads cannot establish whole-file knowledge; remote directories list directly.
-        early = _remote_directory_or_error_json(
-            file_ops, path, resolved_str, path, task_id, result, result_dict
-        )
+        early = _unread_reply(result, result_dict, path, resolved_str, task_id)
         if early is not None:
             return early
 

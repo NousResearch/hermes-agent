@@ -40,8 +40,8 @@ class ReadResult:
     _content_sha256: Optional[str] = None
     # read_file_raw refused the file for exceeding its size cap: it exists, but no content came back.
     _too_large: bool = False
-    # Shell probe detected a directory so read_file_tool can list it without changing ReadResult.to_dict().
-    _is_directory: bool = False
+    # The path exists but is no regular file: it may be a folder read_file_tool can list instead.
+    _not_regular: bool = False
 
     def to_dict(self) -> dict:
         return {k: v for k, v in self.__dict__.items() if not k.startswith("_") and v is not None and v != []}
@@ -515,12 +515,16 @@ def cell_read_fields(content: str, programmatic: bool, *, offset: int, limit: in
     return fields
 
 
+def entry_kind(mode: int) -> str:
+    return next((name for test, name in _KINDS if test(mode)), "other")
+
+
 def _dir_entry(entry: os.DirEntry) -> dict | None:
     try:
         st = entry.stat(follow_symlinks=False)
     except FileNotFoundError:  # removed between scandir and stat
         return None
-    kind = next((name for test, name in _KINDS if test(st.st_mode)), "other")
+    kind = entry_kind(st.st_mode)
     # Every kind carries its lstat size, as ``ls -la`` shows it: a "-" for a directory sent the
     # model back to ``stat`` in the live eval when it was asked for every entry's size.
     item = {"name": entry.name, "type": kind, "size": st.st_size,
@@ -644,7 +648,7 @@ def settle_tail(file_ops, path: str, lines: int | None, offset: int, limit: int,
     """``(offset, result)`` for a tail read whose file changed between the count and the read
     (rotated or appended): the page's own ``total_lines`` names the right start, re-read once there,
     so a nonempty log never comes back as an empty or stale tail."""
-    if lines is None or result.error or getattr(result, "_is_directory", False):
+    if lines is None or result.error:
         return offset, result
     settled = tail_start(result.total_lines, lines, offset)
     if settled == offset:

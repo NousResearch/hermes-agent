@@ -599,57 +599,30 @@ def test_read_file_on_fifo_errors_without_blocking(tmp_path, monkeypatch):
 
 
 @pytest.mark.platforms("posix")
-def test_remote_read_file_lists_directories_and_still_blocks_fifos(tmp_path, monkeypatch):
-    """Non-host backends (device='user', SSH, containers) must list directories just like local read_file,
-    without breaking regular reads or blocking on FIFOs / dangling symlinks."""
+def test_a_remote_folder_reads_exactly_like_a_local_one(tmp_path, monkeypatch):
+    """Docker, SSH and device backends answer read_file on a folder with the host's own listing, through
+    the real shell and this OS's own ``stat``. What is neither file nor folder is still refused unopened."""
     _bind_local(monkeypatch, tmp_path)
-    # Force the real ShellFileOperations path (non-host) while executing real shell commands in tmp_path.
+    folder = tmp_path / "work dir"
+    (folder / "zeta sub").mkdir(parents=True)
+    for name in ("alpha.txt", "-rf", ".hidden", "sp ace", "new\nline", "it's", "*", "$HOME"):
+        (folder / name).write_text("hello\n", encoding="utf-8")
+    (folder / "link").symlink_to("zeta sub")
+    (folder / "dangling").symlink_to("../no/such")
+    os.mkfifo(folder / "pipe")
+    (tmp_path / "empty").mkdir()
+    (tmp_path / "bundle.docx").mkdir()
+    (tmp_path / "Tool.app").mkdir()
+    denied = tmp_path / ".hermes" / "mcp-tokens"
+    denied.mkdir(parents=True)
+    folders = [folder, tmp_path / "empty", tmp_path / "bundle.docx", tmp_path / "Tool.app", denied]
+
+    local = [_j(read_file_tool(str(p), task_id="tremotedir")) for p in folders]
     monkeypatch.setattr("tools.builtin.files.tool._file_ops_uses_host_paths", lambda _ops: False)
-    from tools.builtin.files.tool import _get_file_ops
-    ops = _get_file_ops("tremotedir")
-    monkeypatch.setattr(ops, "_native_read_enabled", lambda: False)
+    monkeypatch.setattr(ShellFileOperations, "_native_read_enabled", lambda _self: False)
+    remote = [_j(read_file_tool(str(p), task_id="tremotedir")) for p in folders]
 
-    target = tmp_path / "sample_dir"
-    target.mkdir()
-    (target / "zeta_sub").mkdir()
-    (target / "alpha.txt").write_text("hello remote\n", encoding="utf-8")
-    (target / "link_alpha").symlink_to("alpha.txt")
-    (target / "dangling_link").symlink_to("does_not_exist")
-
-    # Directory read returns the same listing schema as local read_file: dirs first, symlink targets, total_entries.
-    res = _j(read_file_tool(str(target), task_id="tremotedir"))
-    assert res.get("error") is None, res
-    assert res.get("is_directory") is True
-    assert res.get("total_entries") == 4
-    content = res.get("content", "")
-    assert "zeta_sub/" in content
-    assert "alpha.txt" in content
-    assert "link_alpha -> alpha.txt" in content
-    assert "dangling_link -> does_not_exist" in content
-    assert content.index("zeta_sub/") < content.index("alpha.txt")
-
-    # Regular file read still works and does NOT leak an internal is_directory key into to_dict().
-    file_res = _j(read_file_tool(str(target / "alpha.txt"), task_id="tremotedir"))
-    assert file_res.get("error") is None
-    assert "hello remote" in file_res.get("content", "")
-    assert "is_directory" not in file_res
-
-    # Negative controls: FIFOs and dangling symlinks still return the non-regular error without blocking.
-    fifo = tmp_path / "remote_pipe"
-    os.mkfifo(fifo)
-    fifo_res = _j(read_file_tool(str(fifo), task_id="tremotedir"))
-    assert "not a regular file" in (fifo_res.get("error") or "")
-
-    dangling_res = _j(read_file_tool(str(target / "dangling_link"), task_id="tremotedir"))
-    assert "not a regular file" in (dangling_res.get("error") or "")
-
-    # Programmatic (structured=True) listing includes structured entries dicts matching local read_file.
-    structured = ops.list_directory(str(target), structured=True)
-    assert structured is not None and structured.get("is_directory") is True
-    assert {e["name"] for e in structured["entries"]} == {"zeta_sub", "alpha.txt", "link_alpha", "dangling_link"}
-
-    # Fallback when remote python3/python is unavailable still lists via ls -la.
-    monkeypatch.setattr(ops, "_exec_python_snippet", lambda *a, **kw: type("R", (), {"exit_code": 127, "stdout": "python3: not found"})())
-    fallback = ops.list_directory(str(target), structured=False)
-    assert fallback is not None and fallback.get("is_directory") is True
-    assert "alpha.txt" in fallback.get("content", "")
+    assert remote == local
+    assert local[0]["total_entries"] == 12 and "Access denied" in local[-1]["error"]
+    for special in ("pipe", "dangling"):
+        assert "not a regular file" in _j(read_file_tool(str(folder / special), task_id="tremotedir"))["error"]

@@ -116,6 +116,12 @@ class WorktreeUnavailable(RuntimeError):
     """A continued child's own worktree cannot be given back; the continue is refused, never run elsewhere."""
 
 
+def _restored_marker(path: str) -> Optional[Path]:
+    """Names the last run a tree given back here holds; in the checkout's own git dir, so it goes with the tree."""
+    res = _run_git(["rev-parse", "--absolute-git-dir"], cwd=path)
+    return Path(res.stdout.strip()) / "hermes-restored" if res.returncode == 0 else None
+
+
 def reattach_subagent_worktree(recorded: dict[str, Any]) -> dict[str, str]:
     """The isolation worktree a stopped child worked in, for its next run -> creation-side info.
 
@@ -137,14 +143,31 @@ def reattach_subagent_worktree(recorded: dict[str, Any]) -> dict[str, str]:
         res = _run_git(list(args), cwd=cwd)
         return res.stdout.strip() if res.returncode == 0 else ""
 
+    last_run = str(recorded.get("archive_sha") or "clean")
+
+    def given_back() -> bool:
+        """This run's tree was made again for a continue that was then refused before it started."""
+        try:
+            return (marker := _restored_marker(path)) is not None and marker.read_text(encoding="utf-8") == last_run
+        except OSError:
+            return False
+
+    def mark_given_back() -> None:
+        try:
+            if (marker := _restored_marker(path)) is not None:
+                marker.write_text(last_run, encoding="utf-8")
+        except OSError as exc:
+            logger.debug("subagent worktree: could not mark %s as restored: %s", path, exc)
+
     if os.path.lexists(path) and not (os.path.isdir(path) and not os.listdir(path)):
         common = ("rev-parse", "--path-format=absolute", "--git-common-dir")
         # A removed checkout that reappeared might be a different owner's tree, or a partial restore. Processes in
         # the child's own tree (a preview server it started, a language server) do not matter, nor does a branch
         # it switched to there: nothing is removed.
-        ours = (not recorded.get("pruned") and os.path.isdir(path) and bool(branch)
+        ours = (os.path.isdir(path) and bool(branch)
                 and os.path.realpath(resolve_repo_root(path) or "") == os.path.realpath(path)
                 and bool(out(path, *common)) and out(path, *common) == out(repo_root, *common)
+                and (not recorded.get("pruned") or given_back())
                 and _worktree_lock_is_live(repo_root, path) != "live")
         if not ours:
             raise WorktreeUnavailable(f"its worktree path {path} is occupied by something else. "
@@ -164,6 +187,7 @@ def reattach_subagent_worktree(recorded: dict[str, Any]) -> dict[str, str]:
             restore_archive(repo_root, ref, path, require_branch=branch, require_sha=sha)
         except (ArchiveError, OSError, subprocess.SubprocessError) as exc:
             raise WorktreeUnavailable(f"its worktree could not be restored from {ref}: {exc}. {advice}") from exc
+        mark_given_back()
         return info
     # Measured clean, whether its own finish or a later sweep removed it: nothing to lose, so make it again.
     no_work = recorded.get("commits") == 0 and not any(
@@ -174,6 +198,7 @@ def reattach_subagent_worktree(recorded: dict[str, Any]) -> dict[str, str]:
     fresh = create_subagent_worktree(repo_root, os.path.basename(path).removeprefix("subagent-"))
     if fresh is None:
         raise WorktreeUnavailable(f"its worktree {path} could not be created again. {advice}")
+    mark_given_back()
     return fresh
 
 

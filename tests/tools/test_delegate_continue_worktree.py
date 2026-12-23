@@ -153,3 +153,19 @@ def test_a_kept_worktree_with_a_running_preview_server_is_continued(work, repo, 
             for proc in preview:
                 proc.communicate(b"\n")
     assert seen[1].splitlines()[0] == "n" and os.path.realpath(seen[1].splitlines()[-1]) == tree
+
+
+@pytest.mark.parametrize("work", ["true", f"{_COMMITTED} && {_DIRTY}"], ids=["no_work", "both"])
+def test_a_continue_refused_after_its_worktree_was_restored_can_be_retried(work, repo, bound_session_key, monkeypatch):
+    from agent.subagents import background
+    build, seen = _model(f"{work}; {_STATE}", f"{_STATE}; pwd")
+    parent, register = _parent(), background._register_dispatch
+    refused = {"status": "rejected", "reason": background.ADMISSION_FAILED, "error": background.ADMISSION_ERROR}
+    with patch("run_agent.AIAgent", side_effect=build):
+        sid = _spawn(parent, "A")
+        monkeypatch.setattr(background, "_register_dispatch", lambda *a, **k: (0, refused))
+        assert background.ADMISSION_ERROR in _continue(parent, sid)["error"]
+        monkeypatch.setattr(background, "_register_dispatch", register)
+        assert "error" not in (out := _continue(parent, sid)), out
+    state, pwd = seen[1].rsplit("\n", 1)
+    assert (state, os.path.realpath(pwd)) == (seen[0], _own_tree(repo, sid)), seen

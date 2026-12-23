@@ -281,7 +281,7 @@ def test_cron_attachment_changed_before_pinning_is_reported_not_sent(workspace, 
 
     errors, uploaded = _cron_live_send(lambda: None)
     assert uploaded == []
-    assert any("changed after validation" in e for e in errors)
+    assert any("changed after validation" in error for _path, _voice, error in errors)
 
 
 @pytest.mark.asyncio

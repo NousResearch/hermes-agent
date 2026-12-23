@@ -10,6 +10,7 @@ from __future__ import annotations
 import logging
 import re
 from typing import Any
+from agent.control_marker_sanitize import neutralize_memory_entry
 from session_rules.turns import sanitize_context
 from session_rules.voice_transcripts import VOICE_TRANSCRIPT_METADATA_KEY
 
@@ -202,7 +203,7 @@ def build_memory_context_block(raw_context: str) -> str:
     if sanitized != raw_context:
         # Stays keyed on sanitization alone: a deduped bullet is routine, not a provider fault.
         logger.warning("memory provider returned pre-wrapped context; stripped")
-    clean = _drop_repeated_recall_lines(sanitized)
+    clean = neutralize_memory_entry(_drop_repeated_recall_lines(sanitized))
     return (
         "<memory-context>\n"
         "[System note: The following is recalled memory context, "

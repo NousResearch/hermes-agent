@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Any, Dict, List, NamedTuple, Optional
 
 from agent.compression_marker import _COMPRESSION_MARKER_ARTIFACT_RE, _COMPRESSION_MARKER_PREFIX
+from agent.control_marker_sanitize import neutralize_tool_result_content
 from agent.message_metadata import stamp_message_timestamp
 from agent.redact_secret_sources import redact_secret_source_values
 from tools.builtin.files.v4a import PatchShape, patch_shape
@@ -635,6 +636,7 @@ def make_tool_result_message(
     # Elision notice is appended to the RAW content first, THEN wrapped, so it sits inside
     # the untrusted block next to the data it describes — once, at construction (cache-safe).
     content = _redact_secret_source_content(content)
+    content = neutralize_tool_result_content(content)
     wrapped = _maybe_wrap_untrusted(source, _maybe_append_elision_notice(content)) if untrusted else content
     message = stamp_message_timestamp({
         "role": "tool",

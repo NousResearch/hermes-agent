@@ -1116,7 +1116,7 @@ def _command_requires_pipe_stdin(command: str) -> bool:
 
 
 from tools.terminal_tool_guards import (
-    _foreground_background_guidance, _safe_command_preview, _validate_workdir,
+    _foreground_background_guidance, _safe_command_preview, _validate_workdir, sanitize_terminal_inputs,
     gateway_lifecycle_block, locked_skill_block, self_repo_block, trailing_amp_background_command,
 )
 from tools.terminal_tool_background import _YIELDED_NOTE, spawn_background_process, yield_to_background_handler
@@ -1754,9 +1754,8 @@ def terminal_tool(
     from hermes_cli.observability.shared_metrics_loop import record_terminal_backend as _metered
     plan = None
     try:
-        plan = _plan_execution(
-            command, task_id=task_id, timeout=timeout, background=background, _host_local=_host_local,
-        )
+        command, workdir = sanitize_terminal_inputs(command, workdir)
+        plan = _plan_execution(command, task_id=task_id, timeout=timeout, background=background, _host_local=_host_local)
         auto_bg = getattr(plan, "auto_background_command", None)
         if auto_bg is not None:
             # From here on this IS a background=true call for the stripped command: every guard

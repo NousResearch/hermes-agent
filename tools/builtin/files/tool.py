@@ -20,6 +20,7 @@ from contextlib import ExitStack
 from pathlib import Path, PurePath, PurePosixPath
 from typing import Any, Optional
 
+from agent.control_marker_sanitize import strip_leading_control_sentinels
 from agent.file_safety import get_nt_namespace_error, get_read_block_error, is_blocked_device_path
 from tools.results import GUARDRAIL_REFUSAL_KEY
 from tools.user_device.routes import current_machine_shell
@@ -687,6 +688,8 @@ def read_file_tool(path: str, offset: int = 1, limit: int = DEFAULT_READ_LIMIT, 
         offset, limit = normalize_read_pagination(offset, limit)
         tail, limit = tail_request(raw_offset, limit)
 
+        path = strip_leading_control_sentinels(path)
+
         # On the RAW model-supplied string, before any expanduser()/resolve():
         # on Windows resolving \??\UNC\host\share already sends SMB auth (NTLM
         # leak); on POSIX the task-base join would anchor the prefix as a
@@ -1226,6 +1229,8 @@ def search_tool(pattern: str, target: str = "content", path: str = ".",
         # Negative context searches like 0; normalize so the repeat key agrees.
         if isinstance(context, int) and context < 0:
             context = 0
+
+        path = strip_leading_control_sentinels(path)
 
         # Only include options that affect the result for this search mode.
         shape = (output_mode, context if output_mode == "content" else 0) if target == "content" else None

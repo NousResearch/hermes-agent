@@ -11,6 +11,7 @@ import math
 import time
 from typing import Any, Dict, List, Optional
 
+from agent.control_marker_sanitize import neutralize_tool_result_content
 from agent.tool_dispatch_helpers import make_tool_result_message
 from tools.results import tool_may_have_side_effect
 from session_rules.recovery import DANGLING_NOTICES
@@ -122,6 +123,31 @@ def sanitize_replay_history(agent_history: list[dict[str, Any]]) -> list[dict[st
     return strip_dangling_tool_call_tail(strip_interrupted_tool_tails(agent_history))
 
 
+def neutralize_replayed_tool_control_markers(
+    agent_history: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Neutralize raw LLM control markers in replayed ``role: "tool"`` messages (#174230).
+
+    Live tool results are already neutralized at construction (idempotent no-op here,
+    keeping the cached prefix byte-identical); this pass protects resumed sessions
+    loaded from pre-fix ``state.db`` rows without mutating the caller's list or dicts.
+    """
+    if not agent_history:
+        return agent_history
+    changed = False
+    cleaned: list[dict[str, Any]] = []
+    for msg in agent_history:
+        if isinstance(msg, dict) and msg.get("role") == "tool":
+            raw_content = msg.get("content")
+            safe_content = neutralize_tool_result_content(raw_content)
+            if safe_content != raw_content:
+                cleaned.append({**msg, "content": safe_content})
+                changed = True
+                continue
+        cleaned.append(msg)
+    return cleaned if changed else agent_history
+
+
 def canonicalize_replay_history(
     agent_history: list[dict[str, Any]], *, now: Optional[float] = None
 ) -> list[dict[str, Any]]:
@@ -139,7 +165,8 @@ def canonicalize_replay_history(
         now = time.time()
     cleaned = strip_interrupted_tool_tails(agent_history)
     cleaned = strip_dangling_tool_call_tail(cleaned)
-    return strip_stale_dangerous_confirmations(cleaned, now=now)
+    cleaned = strip_stale_dangerous_confirmations(cleaned, now=now)
+    return neutralize_replayed_tool_control_markers(cleaned)
 
 
 # --- Stale dangerous-confirmation text expiry ---

@@ -62,6 +62,7 @@ const {
   prewarmVoiceLive,
   engineStatusFor,
   refreshVoiceLiveStatus,
+  refreshVoiceLiveStatuses,
   selectedVoiceChatMode,
   setVoiceChatMode,
   signInForLiveEngine,
@@ -438,5 +439,26 @@ describe('signInForLiveEngine', () => {
     $desktopOnboarding.set({ ...$desktopOnboarding.get(), requested: false })
     expect(clearGrants).toHaveBeenCalledTimes(1)
     await drainFetches()
+  })
+})
+
+describe('refreshVoiceLiveStatuses', () => {
+  it('shares one fetch when a retained owner matches the resolved ambient owner', async () => {
+    const prevScope = $apiRequestScope.get()
+    $apiRequestScope.set({ connectionId: route.connectionId, profile: route.profile })
+    const release = retainVoiceLiveOwner({ connectionId: route.connectionId, profile: route.profile })
+    fetches.length = 0
+
+    try {
+      const pending = refreshVoiceLiveStatuses()
+      expect(fetches).toHaveLength(1)
+      fetches[0].resolve(status('grok-live'))
+      await pending
+      expect(voiceLiveStatusFor({ connectionId: route.connectionId, profile: route.profile })?.mode).toBe('grok-live')
+      expect($voiceLiveStatus.get()?.mode).toBe('grok-live')
+    } finally {
+      release()
+      $apiRequestScope.set(prevScope)
+    }
   })
 })

@@ -1750,8 +1750,9 @@ class SessionAuthority:
                         # An automation turn nobody is waiting on settles interrupted (GW-10); only a
                         # person's lost turn keeps the FIFO paused for them to resolve.
                         from gateway.session_unattended_unknown import unknown_refusal_cleared
+                        live.rescan = False  # a Discard from here on may postdate the re-read below
                         cleared, rechecked = await unknown_refusal_cleared(self, ref, rechecked)
-                        if cleared:
+                        if cleared or live.rescan:
                             continue
                     if exc.reason in ('admission_conflict', 'stale_hosted_task'):
                         # Refuse only after the same head conflicts twice: never a successor a
@@ -1893,6 +1894,10 @@ class SessionAuthority:
                 retire_or_offer_at_idle(self, ref, live)
                 return
             if not await self._run_claimed(ref, live, row):
+                # The lost turn shows ``unknown`` before this drain ends (its worker is still closing): a
+                # Discard or input meanwhile only set ``rescan``. Still unknown pauses at the next claim.
+                if live.rescan:
+                    continue
                 return
 
     async def _run_claimed(self, ref, live, row, *, resume=None):

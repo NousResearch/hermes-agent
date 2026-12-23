@@ -1,9 +1,16 @@
-// Renderer entry. The whole app (every store that reads localStorage when its
-// module evaluates) enters through the dynamic import below, so nothing can
-// read a shared preference before this machine's store hydrated it (#145213),
-// in the production chunk graph and in dev's unbundled ESM alike. Keep this
-// file's static imports free of app modules.
+// Separate entry so `bootRenderer` runs and injects any saved user theme
+// BEFORE `./main` (and every transitive CSS/React import) evaluates. That
+// prevents a flash of the wrong palette before first paint.
+
 import { showBootFailure } from './lib/boot-failure'
 import { bootRenderer } from './lib/ui-preferences/boot'
 
-void bootRenderer(() => import('./main')).catch(showBootFailure)
+void bootRenderer(async () => {
+  if (typeof window !== 'undefined' && !window.hermesDesktop) {
+    // Browser-hosted Webapp builds install the loopback host bridge before stores/App evaluate;
+    // native Electron already supplies window.hermesDesktop from preload and never needs it.
+    await import('./lib/browser-desktop-bridge-install')
+  }
+
+  return import('./main')
+}).catch(showBootFailure)

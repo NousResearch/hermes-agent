@@ -1085,9 +1085,23 @@ def _migrate_to_59(config: dict[str, Any], results: dict[str, Any], quiet: bool)
     if live.get("model") != "gpt-live-1":
         return
     del live["model"]
-    _record(results, quiet, "removed voice.gpt_live.model=gpt-live-1 (now gpt-live-1.1)",
-            "  ✓ GPT-Live now uses gpt-live-1.1 (voice.gpt_live.model was the old default gpt-live-1, "
-            "which OpenAI deprecated). Set voice.gpt_live.model: gpt-live-1 to pin the old model.")
+    _record(results, quiet, "removed voice.gpt_live.model=gpt-live-1 (now per credential)",
+            "  ✓ GPT-Live left the deprecated gpt-live-1 (the old default): it now uses gpt-live-1.2 on "
+            "Nous credits and gpt-live-1.1 on an OpenAI key. Set voice.gpt_live.model: gpt-live-1 to pin the "
+            "old model.")
+
+
+def _migrate_to_61(config: dict[str, Any], results: dict[str, Any], quiet: bool) -> None:
+    # 60 → 61: voice.gpt_live.model defaults to unset (gpt-live-1.2 on Nous credits, gpt-live-1.1 on
+    # an OpenAI key). A saved "gpt-live-1.1" is the old default full-config saves wrote, so it is
+    # dropped and the call follows the credential's default; any other pick is the user's.
+    live = _dict_at(_dict_at(config, "voice"), "gpt_live")
+    if live.get("model") != "gpt-live-1.1":
+        return
+    del live["model"]
+    _record(results, quiet, "removed voice.gpt_live.model=gpt-live-1.1 (now per credential)",
+            "  ✓ GPT-Live on Nous credits now uses gpt-live-1.2 (an OpenAI key keeps gpt-live-1.1). "
+            "Set voice.gpt_live.model: gpt-live-1.1 to pin the older model everywhere.")
 
 
 _LSP_DEFAULTS = (
@@ -1269,6 +1283,8 @@ MIGRATIONS: tuple[tuple[int, Callable[[dict[str, Any], dict[str, Any], bool], No
     # Older writers persisted both defaults. Reset once, including deliberate old opt-ins:
     # manual installation alone still launches binaries already on disk.
     (60, functools.partial(_rewrite_stale_defaults, section="lsp", rows=_LSP_DEFAULTS)),
+    # 60 → 61: a saved GPT-Live default model follows the credential's default (see _migrate_to_61).
+    (61, _migrate_to_61),
 )
 
 #: Steps triggered by a legacy key or identifier (a renamed or retired key, a removed plugin or

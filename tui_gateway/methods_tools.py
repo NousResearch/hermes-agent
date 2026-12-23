@@ -809,6 +809,8 @@ def _cmd_goal(rid, params, session, name, arg):
             return _exec_out(rid, result.output)
         payload = {"type": "send", "notice": result.output, "message": result.prompt}
         if not result.kickoff:
+            from hermes_cli.goal_command import resume_token
+            payload["goal_resume"] = resume_token(mgr.state, result.prompt)
             payload["notice"] += "\nContinuing now — taking the next step."
             payload["display"] = f"/goal {arg.strip() or 'resume'}"
         return _ok(rid, payload)
@@ -1644,6 +1646,12 @@ def _(rid, params: dict) -> dict:
 
 # ─── Plugins ─────────────────────────────────────────────────────────────────
 def _plugin_rows() -> list[dict]:
+    # One catalog read for the listing's same-source lookups (pinned repo-link installs).
+    with _tools_mod("hermes_cli.plugins_cmd_catalog").same_source_snapshot():
+        return _plugin_rows_in_snapshot()
+
+
+def _plugin_rows_in_snapshot() -> list[dict]:
     pc = _tools_mod("hermes_cli.plugins_cmd")
     cat = _tools_mod("hermes_cli.plugins_cmd_catalog")
     enabled, disabled = pc._get_enabled_set(), pc._get_disabled_set()

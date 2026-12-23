@@ -16,6 +16,7 @@ import shlex
 from typing import Any, Literal, Optional, Union
 
 from agent.i18n import t
+from approval import preapproved
 from agent.prepared_compaction import hand_over
 from agent.session_activity import compaction_persists_session_activity
 from agent.turn_context import extract_api_content_sidecar
@@ -728,7 +729,10 @@ class GatewaySessionCommandsMixin:
             planned = CarrierRewind(session_id, plan.target_row_id, tuple(plan.expected_active_ids),
                                     plan.expected_target_content)
         else:
-            planned = ActiveReplace(session_id, tuple(dict(m) for m in truncated), tuple(pinned))
+            from session_rules.recovery import without_projected_orphans
+            planned = ActiveReplace(
+                session_id, tuple(dict(m) for m in without_projected_orphans(truncated)), tuple(pinned),
+            )
 
         def committed():
             self.session_store._clear_dirty_transcript(session_id)
@@ -1491,8 +1495,9 @@ class GatewaySessionCommandsMixin:
             # Copy conversation history to the new session in bounded-chunk transactions (see #23254): one
             # txn per row was the removed write-amplification pattern, and a history can be hundreds of
             # rows.
+            from session_rules.recovery import without_projected_orphans
             await store.aio.messages.append_batch(
-                new_session_id, [_branch_message(msg) for msg in history], chunk_rows=500)
+                new_session_id, [_branch_message(msg) for msg in without_projected_orphans(history)], chunk_rows=500)
         with contextlib.suppress(Exception):
             await store.aio.sessions.set_title(new_session_id, branch_title)
         if not in_place:
@@ -1509,7 +1514,11 @@ class GatewaySessionCommandsMixin:
                 return str(refused)
         if not new_entry:
             return t("gateway.branch.switch_failed")
+        # A branch continues this conversation, so a preapproved-only chat stays one (in place or in the
+        # new thread); the boundary clear below would otherwise drop it with the rest of the session state.
+        carried = preapproved.held(session_key)
         self._clear_session_boundary_security_state(dest_key)
+        preapproved.resume(dest_key, carried)
         self._evict_cached_agent(dest_key)
         if in_place:
             from agent.shell_hooks import cancel_session

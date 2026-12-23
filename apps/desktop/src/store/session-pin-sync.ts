@@ -144,10 +144,19 @@ interface PinOwnerTarget {
 }
 
 export interface CapturedPinEdits {
+  /** The pin-sync generation the request started in; a switch makes it stale. */
+  generation: number
   intents: PinIntents
   matches: (edit: PinIntent) => boolean
+  /** Whether the edited row belonged to the pin scope the request started in. */
+  owned: boolean
+  /** The gateway storage scope the journal snapshot was read from. */
+  scope: string
   superseded: () => boolean
 }
+
+/** The pre-request snapshot a late acknowledgement may drop pin journal entries against. */
+export type CapturedPinSync = Pick<CapturedPinEdits, 'generation' | 'intents' | 'matches' | 'owned' | 'scope'>
 
 function effectiveSidebarOwner(row: SessionInfo): PinOwnerTarget {
   const connectionId = trimmed(row.connection_id) || null
@@ -189,11 +198,12 @@ function matchesPinOwner(edit: PinIntent, owner: PinOwnerTarget): boolean {
 export function capturePinEdits(row: SessionInfo): CapturedPinEdits {
   const generation = scopeGeneration
   const owned = ownedByPinScope(row)
+  const scope = activeGatewayScopeSuffix()
   const owner = effectiveSidebarOwner(row)
   const matches = (edit: PinIntent) => matchesPinOwner(edit, owner)
   const ids = [sessionPinId(row), row.id, ...(row._lineage_ids ?? [])]
   const toggles = ids.map(localPinToggleCount)
-  const intents = readPinIntents()
+  const intents = readPinIntents(scope)
 
   function superseded(): boolean {
     if (generation !== scopeGeneration || owned !== ownedByPinScope(row)) {
@@ -217,7 +227,7 @@ export function capturePinEdits(row: SessionInfo): CapturedPinEdits {
     })
   }
 
-  return { intents, matches, superseded }
+  return { generation, intents, matches, owned, scope, superseded }
 }
 
 // pin ids awaiting their row so we can resolve the owning profile before PATCH.
@@ -958,15 +968,51 @@ export function resetSessionPinMirror(): void {
  * unpinning a pin whose session is gone, so the reconcile listener (fired
  * synchronously by `unpinSession`) doesn't re-PATCH the dead id — which would
  * produce exactly the 404 the prune exists to remove.
+ *
+ * `captured` bounds the journal clear to the edit observed before the request:
+ * the journal is shared across profiles, so a same-lineage-root edit made for
+ * another profile, or a newer revision written while the request was out, is
+ * not this deletion's to drop.
  */
-export function forgetPinSyncState(id: string): void {
+export function forgetPinSyncState(id: string, captured?: CapturedPinSync): void {
+  if (!captured) {
+    mirrored.delete(id)
+    pending.delete(id)
+    unverified.delete(id)
+    inflight.delete(id)
+    updatePinIntent(id, null)
+    unconfirmed.delete(id)
+    // Dropped here, quietly: the prune's own removal that follows is no unpin to send.
+    dropPinnedSession(id)
+
+    return
+  }
+
+  const edit = readPinIntents(captured.scope)[id]
+  const unchanged = Boolean(edit && captured.intents[id]?.rev === edit.rev && captured.matches(edit))
+
+  // The live bookkeeping now describes another gateway, or the deleted row was never the pin
+  // scope's. Settle only the captured gateway's own journal; B's pin set and guards stay.
+  if (captured.generation !== scopeGeneration || !captured.owned) {
+    if (edit && unchanged) {
+      updatePinIntent(id, null, { onlyRev: edit.rev, scope: captured.scope })
+    }
+
+    return
+  }
+
+  // Another profile's edit, or a newer one written while the request was out, owns this id's
+  // bookkeeping too: leaving it alone keeps its pending PATCH and pin in place.
+  if (edit && !unchanged) {
+    return
+  }
+
   mirrored.delete(id)
   pending.delete(id)
   unverified.delete(id)
   inflight.delete(id)
-  updatePinIntent(id, null)
+  updatePinIntent(id, null, edit ? { onlyRev: edit.rev, scope: captured.scope } : { scope: captured.scope })
   unconfirmed.delete(id)
-  // Dropped here, quietly: the prune's own removal that follows is no unpin to send.
   dropPinnedSession(id)
 }
 

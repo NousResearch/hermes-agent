@@ -7,7 +7,7 @@ import logging
 from typing import Any, Collection, Optional, Sequence
 
 from persistence import MessageId, SessionId
-from persistence.conversation.search import SearchContext, SearchHit, SearchIndexRebuildStatus, SearchSort
+from persistence.conversation.search import SearchContext, SearchHit, SearchIndexRebuildStatus, SearchSort, SenderScope
 
 from .._backend import SQLiteStore, register_repository
 from .._schema import retry_deferred_fts_recovery
@@ -71,6 +71,7 @@ class SQLiteSessionSearch:
         limit: int = 20, offset: int = 0, sort: SearchSort = SearchSort.RELEVANCE, include_inactive: bool = False,
         fields: Optional[Collection[str]] = None, after_ts: Optional[int] = None, before_ts: Optional[int] = None,
         session_ids: Optional[Sequence[str]] = None, compacted_in_session: Optional[str] = None,
+        sender_scope: Optional[SenderScope] = None,
     ) -> tuple[SearchHit, ...]:
         holder = self._store.holder()
         with refusals(holder):
@@ -78,7 +79,8 @@ class SQLiteSessionSearch:
                 query, source_filter=_optional_list(source_filter), exclude_sources=_optional_list(exclude_sources),
                 role_filter=_optional_list(role_filter), limit=limit, offset=offset, sort=_SORT[sort],
                 include_inactive=include_inactive, fields=fields, after_ts=after_ts, before_ts=before_ts,
-                session_ids=_optional_list(session_ids), compacted_in_session=compacted_in_session)
+                session_ids=_optional_list(session_ids), compacted_in_session=compacted_in_session,
+                sender_scope=sender_scope)
         return tuple(_hit(match) for match in matches)
 
     def any_term_query(self, query: str) -> Optional[str]:

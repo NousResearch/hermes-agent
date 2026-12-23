@@ -9,6 +9,7 @@ or a temp file (local). Cohesive pieces live in sibling modules (``base_output``
 
 import contextvars
 import hashlib
+import inspect
 import logging
 import os
 import shlex
@@ -205,6 +206,11 @@ def env_uses_host_filesystem(env: object) -> bool:
 # ---------------------------------------------------------------------------
 # BaseEnvironment
 # ---------------------------------------------------------------------------
+
+
+def _accepts_cwd_fallback(wrap_command: Callable[..., str]) -> bool:
+    params = inspect.signature(wrap_command).parameters
+    return "cwd_fallback" in params or any(p.kind is p.VAR_KEYWORD for p in params.values())
 
 
 class BaseEnvironment(LongLivedProcessMixin, ABC):
@@ -750,7 +756,10 @@ class BaseEnvironment(LongLivedProcessMixin, ABC):
 
         if self._shell_policy is not None:
             exec_command = self._shell_policy.prepare(exec_command, effective_cwd)
-        wrapped = self._wrap_command(exec_command, effective_cwd, cwd_fallback=allow_cwd_fallback)
+        # Terminal plugins override _wrap_command(command, cwd) from before cwd_fallback existed.
+        # They still run; they only lose the walk up from a deleted directory.
+        wrap_kwargs = {"cwd_fallback": allow_cwd_fallback} if _accepts_cwd_fallback(self._wrap_command) else {}
+        wrapped = self._wrap_command(exec_command, effective_cwd, **wrap_kwargs)
 
         # Login shell if the snapshot failed (so the user's profile still
         # loads), unless login itself is broken — then non-login is the only path.

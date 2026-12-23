@@ -39,6 +39,7 @@ import {
   saveThreadScrollPosition,
   shouldReapplyFrozenThreadScrollOffset,
   THREAD_SCROLL_BOTTOM,
+  threadScrollEndTolerance,
   type ThreadScrollState,
   threadScrollStateFromMetrics,
   threadScrollStorageKey,
@@ -64,7 +65,7 @@ import { type ReaderHold, useReaderHold } from './use-reader-hold'
 import { useScrollbackRelease } from './use-scrollback-release'
 import { useStickyPromptClip } from './use-sticky-prompt-clip'
 import { useThreadBottomFollow } from './use-thread-bottom-follow'
-import { useThreadResizePin } from './use-thread-resize-pin'
+import { hasInlineEditor, useThreadResizePin } from './use-thread-resize-pin'
 import { useTimelineReveal } from './use-timeline-reveal'
 import { useNewerPagePin, useTranscriptEdgePaging } from './use-transcript-edge-paging'
 import { useWheelScrollHoverRest } from './use-wheel-scroll-hover-rest'
@@ -1123,12 +1124,29 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
     : 'pt-[calc(var(--titlebar-height)-0.5rem)]'
 
   const scrollSessionId = useThreadSessionScrollId(sessionId)
+  const requestFromComposer = useCallback((source?: 'submit') => {
+    if (source !== 'submit') {
+      requestToLatest()
+      return
+    }
+
+    // A local send resumes a brief look back. Never treat new output, a
+    // background run, a restored position or a trip into history as a send.
+    const el = scrollRef.current
+    if (
+      paneVisible && !isHistorical && el && hold.readerScroll &&
+      shouldSnapOnRunStart(el.scrollHeight - el.clientHeight - el.scrollTop) &&
+      !hasTranscriptTextSelection(el) && !hasInlineEditor(el)
+    ) {
+      startJump('instant')
+    }
+  }, [hold, isHistorical, paneVisible, requestToLatest, scrollRef, startJump])
   useThreadBottomFollow({
     contentRef,
     isAtBottom,
     isHistorical,
     paneVisible,
-    requestToLatest,
+    requestToLatest: requestFromComposer,
     scrollRef,
     scrollSessionId,
     scrollToBottomUnlessSelecting
@@ -1276,7 +1294,7 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
 
     /** Apply the restore target; returns the top it applied, or null when the hold kept it back. */
     const applyTarget = (node: HTMLElement, metrics?: { clientHeight: number; scrollHeight: number }) => {
-      if (hold.active && target.kind === 'bottom') {
+      if ((hold.active && target.kind === 'bottom') || hasInlineEditor(node)) {
         return null
       }
       const box = metrics ?? { clientHeight: node.clientHeight, scrollHeight: node.scrollHeight }
@@ -1347,7 +1365,7 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
 
       stableFrames = height === lastHeight && !clamped ? stableFrames + 1 : 0
       lastHeight = height
-      applyTarget(node, { clientHeight, scrollHeight: height })
+      const appliedTop = applyTarget(node, { clientHeight, scrollHeight: height })
 
       // A running bottom target never reaches a stable height: every streamed
       // token grows scrollHeight. Waiting for stability kept the paint mask
@@ -1368,7 +1386,10 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
         if (target.kind === 'bottom') {
           // Hand back to use-stick-to-bottom locked, so late async growth
           // (images, highlight) keeps following the bottom.
-          void scrollToBottomUnlessSelecting('instant')
+          // Don't re-arm the library behind an editor that blocked the restore.
+          if (appliedTop !== null) {
+            void scrollToBottomUnlessSelecting('instant')
+          }
           loadSettledRef.current = true
         } else if (clamped) {
           // Content hasn't finished arriving (the backfill transition is still
@@ -1428,7 +1449,7 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
         const appliedTop = applyTarget(el, next)
         liveScrollStateRef.current = threadScrollStateFromMetrics(
           { ...next, scrollTop: appliedTop ?? el.scrollTop },
-          hold.active ? 1 : undefined,
+          hold.active ? threadScrollEndTolerance() : undefined,
           target
         )
       }
@@ -1457,7 +1478,7 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
       // Input wins even at a clamped top, where no scroll event fires.
       stopScroll()
       loadSettledRef.current = true
-      liveScrollStateRef.current = threadScrollStateFromMetrics(el, hold.active ? 1 : undefined)
+      liveScrollStateRef.current = threadScrollStateFromMetrics(el, hold.active ? threadScrollEndTolerance() : undefined)
       restoreFromBottomRef.current = el.scrollHeight - el.scrollTop
     }
 

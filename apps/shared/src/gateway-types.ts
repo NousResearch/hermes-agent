@@ -57,6 +57,8 @@ export interface CanonicalApprovalPrompt extends CanonicalSharedPrompt {
   command?: string
   description?: string
   smart_denied?: boolean
+  /** Which policy asked and what the chat's and profile's saved choices already cover. */
+  why?: string
 }
 
 export interface CanonicalClarifyPrompt extends CanonicalSharedPrompt {

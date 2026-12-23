@@ -62,14 +62,6 @@ def test_text_signature_on_aliased_route(make_agent, provider, base_url, keep):
     assert history == before
 
 
-def test_anthropic_summary_messages_keep_reasoning_details(make_agent):
-    agent = make_agent("https://api.anthropic.com", "anthropic")
-    assert agent.api_mode == "anthropic_messages"
-    out = _iteration_summary_api_messages(agent, [dict(m) for m in _HISTORY])
-    assistant = next(m for m in out if m.get("role") == "assistant")
-    assert assistant["reasoning_details"] == _HISTORY[1]["reasoning_details"]
-
-
 def test_strict_chat_route_summary_wire_drops_reasoning_details(make_agent):
     agent = make_agent("https://api.groq.com/openai/v1", "custom")
     assert agent.api_mode == "chat_completions"

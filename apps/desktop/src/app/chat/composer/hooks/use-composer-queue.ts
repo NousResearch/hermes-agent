@@ -659,6 +659,7 @@ export function useComposerQueue({
                 : {}),
               ...(sent.displayText ? { displayText: sent.displayText } : {}),
               ...(sent.displayKind ? { displayKind: sent.displayKind } : {}),
+              ...(sent.goalResume ? { goalResume: sent.goalResume } : {}),
               ...(entry.replyTo ? { replyTo: entry.replyTo } : {}),
               fromQueue: true,
               submission_id: sent.submissionId,

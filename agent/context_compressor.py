@@ -38,7 +38,9 @@ from agent.context_compressor_window import CompactionWindowMixin, summary_tail_
 from agent.context_compressor_prune import (
     ProactivePruneMixin, delegate_stub, fallback_tool_action, search_stub, stub_arguments, terminal_stub, tool_output_text,
 )
-from agent.context_compressor_summary import SummaryDispatchMixin
+from agent.context_compressor_summary import (
+    SummaryDispatchMixin, format_tool_result_for_summary, render_tool_call_for_summary, render_tool_calls_for_summary,
+)
 from agent.context_compressor_sampling import SummaryInputSamplingMixin
 from agent.context_compressor_prompt_rules import EPISTEMIC_STANCE_RULE, UNVERIFIED_HYPOTHESES_SECTION, _today_for_prompt
 from agent.context_compressor_typed_input import TYPED_TURNS_POINTER, typed_summary_messages
@@ -58,7 +60,7 @@ from agent.model_metadata import (
 from agent.replayed_reasoning import codex_reasoning_replay_tokens, strip_opaque_replay_items
 from agent.context_default_record import last_defaulted_context_length
 from agent.redact import redact_derived_text, redact_sensitive_text
-from session_rules import turns as _turns
+from session_rules import turns as _turns, voice_transcripts as _voice_transcripts
 from session_rules.checkpoints import newest_checkpoint_carrier, without_checkpoints
 from session_rules.turns import carry_summary_into_replay_sidecars, drop_stale_api_content
 from persistence.core.errors import PersistenceError
@@ -814,8 +816,7 @@ def _typed_user_text(content: str) -> str:
 
 def _build_verbatim_user_section(turns: list[dict[str, Any]]) -> str:
     """Compacted region's REAL user messages verbatim, newest-first under a char budget (straddler truncated); "" if none."""
-    collected: list[str] = []
-    used = 0
+    collected, quoted, used = [], set(), 0
     for msg in reversed(turns):
         if msg.get("role") != "user" or is_compression_continuation_marker(msg):
             continue
@@ -825,10 +826,11 @@ def _build_verbatim_user_section(turns: list[dict[str, Any]]) -> str:
         remaining = _LEAN_USER_MESSAGES_BUDGET_CHARS - used
         if remaining <= 0:
             break
-        text = content.strip()
+        text = _voice_transcripts.user_row_content(msg, content, quoted_lines=quoted, budget=min(_LEAN_USER_MESSAGE_MAX_CHARS, remaining)).strip()
         if len(text) > remaining and remaining <= ELISION_MARKER_MAX_LEN:
             break  # no room for marker + content: a marker-only quote would overshoot the budget
         text = elide(text, min(_LEAN_USER_MESSAGE_MAX_CHARS, remaining))
+        quoted.update(text.splitlines())  # only lines that survived the cap count as quoted
         collected.append("> " + text.replace("\n", "\n> "))
         used += len(text)
     if not collected:
@@ -3098,22 +3100,17 @@ class ContextCompressor(
         args = _redact_compaction_text(arguments or "")
         return args[:self._TOOL_ARGS_HEAD] + "..." if len(args) > self._TOOL_ARGS_MAX else args
 
-    def _render_tool_call_for_summary(self, tc: Any) -> str:
-        """``  name(args)`` line for the summarizer; object-shaped calls render as ``name(...)``."""
-        if not isinstance(tc, dict):
-            fn = getattr(tc, "function", None)
-            return f"  {getattr(fn, 'name', '?') if fn else '?'}(...)"
-        fn = tc.get("function", {})
-        return f"  {fn.get('name', '?')}({self._render_tool_args_for_summary(fn.get('arguments', ''))})"
+    def _render_tool_call_for_summary(self, tc: Any, index: Optional[int] = None) -> str:
+        return render_tool_call_for_summary(tc, self._render_tool_args_for_summary, index)
 
     def _serialize_records_for_summary(self, turns: list[dict[str, Any]]) -> list[str]:
-        """Serialize turns into a list of labeled, redacted records for the summarizer."""
+        """Serialize turns into labeled, redacted records with ``#N`` tool-call/result pairing."""
         # Lazy import: agent_runtime_helpers pulls heavy transitive imports.
         from agent.agent_runtime_helpers import strip_think_blocks
-        parts = []
+        parts, call_index, call_count = [], {}, 0
         for msg in turns:
             role = msg.get("role", "unknown")
-            content = msg.get("content")
+            content = _voice_transcripts.user_row_content(msg)
             if isinstance(content, list):
                 content = "\n".join(_summary_part_text(part) for part in content if isinstance(part, (dict, str)))
             content = _redact_compaction_text(content or "")
@@ -3124,10 +3121,13 @@ class ContextCompressor(
             if len(content) > self._CONTENT_MAX:
                 content = elide_middle(content, self._CONTENT_HEAD, self._CONTENT_TAIL)
             if role == "tool":
-                parts.append(f"[TOOL RESULT {msg.get('tool_call_id', '')}]: {content}")
+                parts.append(format_tool_result_for_summary(msg, call_index, content))
                 continue
             if role == "assistant" and msg.get("tool_calls", []):
-                content += "\n[Tool calls:\n" + "\n".join(map(self._render_tool_call_for_summary, msg["tool_calls"])) + "\n]"
+                block, call_count = render_tool_calls_for_summary(
+                    msg["tool_calls"], self._render_tool_call_for_summary, call_index, call_count,
+                )
+                content += block
             parts.append(f"[{role.upper()}]: {content}")
         return parts
 
@@ -3162,7 +3162,7 @@ class ContextCompressor(
         for msg in turns_to_summarize:
             role = msg.get("role", "unknown")
             content = msg.get("content")
-            text = _compact_fallback_turn(_typed_user_text(content) if role == "user" and isinstance(content, str) else content)
+            text = _compact_fallback_turn(_voice_transcripts.user_row_content(msg, _typed_user_text(content)) if role == "user" and isinstance(content, str) else content)
             _collect_path_mentions(text, relevant_files)
             synthetic_user = role == "user" and self._is_synthetic_compression_user_turn(msg)
             tool_names = [_extract_tool_call_name_and_args(tc)[0] for tc in (msg.get("tool_calls") or [])] if role == "assistant" else []

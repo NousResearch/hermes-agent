@@ -291,14 +291,17 @@ def _deliver_pending_steer_at_tool_tail(agent: Any, messages: Any) -> bool:
     the turn finalizer's hand-back. Never inserts mid-list: rows before the tail belong to an
     earlier turn or were already sent and flushed append-only, so an insert would make the
     live request differ from every replay of state.db and break the prompt cache."""
-    if not (messages and isinstance(messages[-1], dict) and messages[-1].get("role") == "tool"):
+    from session_rules.recovery import trailing_tool_run_has_receipt
+    if not trailing_tool_run_has_receipt(messages):
         return False
     steer_text = agent._drain_pending_steer()
     if not steer_text:
         return False
+    from agent.interrupt_control import notify_steer_drained
     from agent.voice_turn_route import spoken_steer_row
     messages.append(spoken_steer_row(agent, steer_text))
     logger.debug("Pre-API-call steer drain: appended user row after the tool-result tail")
+    notify_steer_drained(agent, steer_text, "before_request")
     return True
 
 
@@ -384,7 +387,15 @@ def begin_iteration(
             original_user_message = (
                 f"{original_user_message}\n\n" f"User correction during the turn: {_redirect_text}"
             )
-        agent._persist_session(messages, conversation_history)
+        from agent.interrupt_control import (
+            detach_undispatched_steer_rows,
+            reattach_undispatched_steer_rows,
+        )
+        _detached_steers = detach_undispatched_steer_rows(agent, messages)
+        try:
+            agent._persist_session(messages, conversation_history)
+        finally:
+            reattach_undispatched_steer_rows(messages, _detached_steers)
 
     # Reset per-turn checkpoint dedup so each iteration can take one snapshot.
     agent._checkpoint_mgr.new_turn()

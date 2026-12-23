@@ -16782,6 +16782,10 @@ app.whenReady().then(async () => {
   void minimizeToTray.start()
   mainProcessLagWatchdog.start()
   f12Blocked = readPersistedDisableF12()
+  // Migrate legacy active_profile before the first profile read so forgetMissingLocalProfiles,
+  // primaryProfileKey, and preload's hermes:feature-flags all see the same profile on first boot
+  // after upgrade (idempotent with the guard inside startHermes).
+  migrateActiveProfileIfMissing()
   // Before the first profile read: a remembered local profile this HERMES_HOME
   // no longer has would fail every boot with `Profile '<name>' does not exist`.
   desktopProfilePreferences.forgetMissingLocalProfiles({

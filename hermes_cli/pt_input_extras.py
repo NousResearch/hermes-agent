@@ -273,7 +273,12 @@ def _modify_other_keys_aliases(ANSI_SEQUENCES: dict, Keys) -> dict[str, object]:
     alt_backspace = (Keys.Escape, Keys.ControlH)  # backward-kill-word, matching Ink TUI + Desktop
     _install_paired(2, {9: Keys.BackTab, 127: Keys.ControlH, 32: " "})
     _install_paired(3, {13: (Keys.Escape, Keys.ControlM), 127: alt_backspace, 32: (Keys.Escape, " ")})
-    _install_paired(5, {9: Keys.ControlI, 127: alt_backspace})  # Ctrl+Tab degrades to Tab
+    # WezTerm reports Backspace as BS (8), not DEL (127), whenever Ctrl is held: ESC[27;5;8~.
+    ctrl_backspace = {8: alt_backspace, 127: alt_backspace}
+    _install_paired(5, {9: Keys.ControlI, **ctrl_backspace})  # Ctrl+Tab degrades to Tab
+    _install_paired(6, ctrl_backspace)  # with Shift, Alt, or both
+    _install_paired(7, ctrl_backspace)
+    _install_paired(8, ctrl_backspace)
     _install_paired(1, {9: Keys.ControlI, 13: Keys.ControlM, 32: " ", 127: Keys.ControlH})
 
     # Lock twins for the legacy CSI-letter / CSI-tilde forms kitty keeps using under the

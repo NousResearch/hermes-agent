@@ -60,6 +60,8 @@ def _provider_model_key(agent: Any) -> tuple[str, str]:
 class VisionMessagePrepMixin:
     """Vision probes + image-part fallbacks for outgoing messages (see module docstring)."""
 
+    _anthropic_image_fallback_cache: dict[str, str]
+
     # Per-agent route-scoped cache of shrunk inline image data URLs (populated on 413/400 recovery).
     _shrunk_image_cache: Optional[Any] = None
 
@@ -109,7 +111,24 @@ class VisionMessagePrepMixin:
         is_data_url = vision_source.startswith("data:")
         cleanup_path: Optional[Path] = None
         if is_data_url:
-            vision_source, cleanup_path = self._materialize_data_url_for_vision(vision_source)
+            try:
+                vision_source, cleanup_path = self._materialize_data_url_for_vision(vision_source)
+            except (OSError, ValueError):
+                # Keep the note: describing the image later would change a message already sent and break
+                # prompt caching. Even strerror can contain private paths.
+                note = f"[The {role_label} attached an image. Image analysis failed locally: could not prepare the inline image.]"
+                self._anthropic_image_fallback_cache[cache_key] = note
+                return note
+            if not vision_source:
+                # Only the size guard returns an empty source. It counts base64; people see file size (3/4).
+                limit_mib = VisionMessagePrepMixin._MAX_DATA_URL_BASE64_BYTES * 3 // 4 // 1024 ** 2
+                note = (
+                    f"[The {role_label} attached an image, but it is over the {limit_mib} MiB limit for describing "
+                    "inline images, so it was not described. It was not rejected as corrupt; if its contents "
+                    "matter, ask for a smaller copy.]"
+                )
+                self._anthropic_image_fallback_cache[cache_key] = note
+                return note
 
         try:
             from tools.vision_tools import vision_analyze_tool

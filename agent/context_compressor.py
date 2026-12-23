@@ -36,6 +36,7 @@ from agent.context_compressor_refill import RAPID_REFILL_REASON, RefillWatch
 from agent.context_compressor_prellm import PreLlmSkipMixin
 from agent.context_compressor_window import CompactionWindowMixin, summary_tail_offset, summary_view
 from agent.context_compressor_prune import (
+    _failure_suffix, _json_dict, _payload_failure_suffix, _result_dict, _result_failure_suffix,
     ProactivePruneMixin, delegate_stub, fallback_tool_action, search_stub, stub_arguments, terminal_stub, tool_output_text,
 )
 from agent.context_compressor_summary import (
@@ -1654,28 +1655,6 @@ def _sum_skills_list(name, args, content, content_len, line_count):
     return f"[skills_list]{scope}{listed}{_result_failure_suffix(content)} ({content_len:,} chars)"
 
 
-def _failure_suffix(reason: Any, label: str = "FAILED") -> str:
-    """`` FAILED: <reason>`` on one line, or `` FAILED`` when the payload carries no message."""
-    preview = " ".join(str(reason).split())[:80] if reason else ""
-    return f" {label}: {preview}" if preview else f" {label}"
-
-
-def _result_failure_suffix(content: str) -> str:
-    """`` FAILED: <error>`` for any tool payload with a top-level ``error`` / ``success: false``, else ``""``.
-    Without the outcome in the stub a failed call compresses into the same line as a success and the
-    post-compaction agent reports the success or chases the stub text as the error (#112710,
-    #131244). Bounded to one line so the stub stays a stub."""
-    return _payload_failure_suffix(_json_dict(content))
-
-
-def _payload_failure_suffix(payload: dict) -> str:
-    """``_result_failure_suffix`` for an already-parsed payload."""
-    error = payload.get("error")
-    if not error and payload.get("success") is not False:
-        return ""
-    return _failure_suffix(error)
-
-
 def _sum_cronjob_manage(name, args, content, content_len, line_count):
     """``[cronjob] <action>``, plus the outcome of the run it triggered.
 
@@ -1768,22 +1747,13 @@ _TOOL_RESULT_SUMMARIZERS = {
 }
 
 
-def _json_dict(text: Any) -> dict:
-    """Parse ``text`` as a JSON object; ``{}`` for empty, invalid, or non-object input."""
-    try:
-        parsed = json.loads(text) if text else {}
-    except (json.JSONDecodeError, TypeError):
-        return {}
-    return parsed if isinstance(parsed, dict) else {}
-
-
 def _summarize_refused_tool_result(tool_name: str, args: dict, content: str) -> str | None:
     """Summary for a call an approval or write guard refused (``BLOCKED: ...`` / ``status``
     ``blocked``/``pending_approval``), else None. The per-tool summarizers describe the call as done
     ("ran ...", "wrote to ..."), which would turn a user's denial into a record of the action and
     drop the "do not retry" instruction. Strictly below _PRUNE_MIN_CHARS, like the clarify summary,
     so later prune passes keep it."""
-    payload = _json_dict(content)
+    payload = _result_dict(content)
     status = payload.get("status")
     error = payload.get("error") if isinstance(payload.get("error"), str) else ""
     if not error and content.lstrip().startswith("BLOCKED"):

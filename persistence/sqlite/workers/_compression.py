@@ -227,7 +227,7 @@ def archive_on_connection(holder, conn, session_id: str, compacted_messages: lis
         unresolved_held=unresolved_held, held_for_cas=held_for_cas)
 
 
-def publish_on_connection(holder, conn, *, parent_session_id: str, child_session_id: str, source: str, messages: list[dict[str, Any]], model: str | None=None, model_config: dict[str, Any] | None=None, system_prompt: str | None=None, cwd: str | None=None, profile_name: str | None=None, compression_lock_holder: str | None=None, require_compression_lease: bool=True, require_lease_refresh: bool=False, lease_ttl_seconds: float=300.0, watermark: Optional[int]=None, watermark_ceiling: Optional[int]=None):
+def publish_on_connection(holder, conn, *, parent_session_id: str, child_session_id: str, source: str, messages: list[dict[str, Any]], model: str | None=None, model_config: dict[str, Any] | None=None, system_prompt: str | None=None, cwd: str | None=None, profile_name: str | None=None, compression_lock_holder: str | None=None, require_compression_lease: bool=True, require_lease_refresh: bool=False, lease_ttl_seconds: float=300.0, watermark: Optional[int]=None, watermark_ceiling: Optional[int]=None, excluded_tail_ids: Optional[list[int]]=None, excluded_tail_uids: Optional[list[str]]=None):
     # The owner's rotation body (lease, closure, child row, timestamps, tail clone, local target,
     # auto-archive lift, goal/loop/heartbeat carry) on this receipt's connection, so the worker
     # publication and the owner's manual compress cannot drift.
@@ -237,7 +237,8 @@ def publish_on_connection(holder, conn, *, parent_session_id: str, child_session
         model_config=model_config, system_prompt=system_prompt, cwd=cwd, profile_name=profile_name,
         compression_lock_holder=compression_lock_holder, require_compression_lease=require_compression_lease,
         require_lease_refresh=require_lease_refresh, lease_ttl_seconds=lease_ttl_seconds,
-        watermark=watermark, watermark_ceiling=watermark_ceiling)
+        watermark=watermark, watermark_ceiling=watermark_ceiling, excluded_tail_ids=excluded_tail_ids,
+        excluded_tail_uids=excluded_tail_uids)
     # A worker's agent skips its own carry (agent/compression_automation.py): the rotation moves it.
     _migrate_rotation_automation(holder, conn, parent_session_id, child_session_id)
 
@@ -337,10 +338,19 @@ def _migrate_rotation_automation(holder, conn, parent, child):
 def worker_publish(holder, conn, sid, payload):
     _fields(payload, ('child_session_id', 'source', 'messages', 'model', 'model_config', 'system_prompt',
                       'cwd', 'profile_name', 'compression_lock_holder', 'require_compression_lease',
-                      'require_lease_refresh', 'lease_ttl_seconds', 'watermark', 'watermark_ceiling'))
+                      'require_lease_refresh', 'lease_ttl_seconds', 'watermark', 'watermark_ceiling'),
+            optional=('excluded_tail_ids', 'excluded_tail_uids'))
     child = _text(payload['child_session_id'])
     _text(payload['compression_lock_holder'])
     _watermarks(payload)
+    excluded_tail_ids = payload.get('excluded_tail_ids')
+    if excluded_tail_ids is not None and (not isinstance(excluded_tail_ids, list)
+                                          or any(type(i) is not int or not (1 <= i <= 0x7FFFFFFFFFFFFFFF) for i in excluded_tail_ids)):
+        raise AuthorityRefusal('invalid_params')
+    excluded_tail_uids = payload.get('excluded_tail_uids')
+    if excluded_tail_uids is not None and (not isinstance(excluded_tail_uids, list)
+                                           or any(not isinstance(u, str) or not u for u in excluded_tail_uids)):
+        raise AuthorityRefusal('invalid_params')
     if payload['require_compression_lease'] is not True or type(payload['require_lease_refresh']) is not bool:
         raise AuthorityRefusal('invalid_params')
     if not 0.1 <= _number(payload['lease_ttl_seconds']) <= 3600:
@@ -386,6 +396,8 @@ def worker_publish(holder, conn, sid, payload):
         lease_ttl_seconds=payload['lease_ttl_seconds'],
         watermark=payload['watermark'],
         watermark_ceiling=payload['watermark_ceiling'],
+        excluded_tail_ids=excluded_tail_ids,
+        excluded_tail_uids=excluded_tail_uids,
     )
     conn.execute('UPDATE sessions SET runtime_generation=? WHERE id=?', (worker['generation'], child))
     conn.execute('UPDATE worker_executions SET session_id=? WHERE execution_id=?', (child, worker['execution_id']))

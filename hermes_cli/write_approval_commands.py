@@ -77,11 +77,14 @@ def _approve(subsystem: str, rest: list[str], memory_store) -> str:
         targets = [rec]
 
     applied, failed, overwritten, patched, removed = 0, [], [], [], []
+    warnings = []
     for rec in targets:
         ok, msg, result = _apply_one(subsystem, rec, memory_store)
         if ok:
             wa.discard_pending(subsystem, rec["id"])
             applied += 1
+            if result.get("cron_warning"):
+                warnings.append(f"{rec['id']}: {result['cron_warning']}")
             overwritten.extend(f"  {rec['id']}: {text}" for text in _changed_entries(result, "replaced"))
             patched.extend(f"  {rec['id']}: {text}" for text in _changed_entries(result, "patched"))
             removed.extend(f"  {rec['id']}: {text}" for text in _changed_entries(result, "removed"))
@@ -89,6 +92,7 @@ def _approve(subsystem: str, rest: list[str], memory_store) -> str:
             failed.append(f"{rec['id']}: {msg}")
 
     out = [f"Approved {applied} {subsystem} write(s)."]
+    out.extend(warnings)
     if overwritten:
         # A memory 'replace' overwrites the WHOLE matched entry (#117952); the approver
         # is the last person who can notice a clause went missing, so show what was lost.

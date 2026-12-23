@@ -293,6 +293,38 @@ def test_publication_refuses_a_route_that_left_the_parent_and_commits_nothing(ba
     assert store.bindings.receipt(local).current_target == CHILD
 
 
+def test_publication_excluded_tail_ids_round_trip_and_validation(backend, scope_a):
+    """CONTRACT: worker compression.publish accepts valid excluded_tail_ids and refuses malformed lists."""
+    store, epoch = _setup(backend, scope_a)
+    _lease(store)
+    _seed_rows(store, "before-wm")
+    wm = int(store.messages.active_watermark(SESSION).last_active)
+    foreign_1 = int(store.messages.append(SESSION, NewMessage(role="user", content="foreign-1", timestamp=STAMP)))
+    own_row = int(store.messages.append(SESSION, NewMessage(role="user", content="own-flushed", timestamp=STAMP)))
+    foreign_2 = int(store.messages.append(SESSION, NewMessage(role="user", content="foreign-2", timestamp=STAMP)))
+    for bad in ([0], [-1], [1 << 63], [True], ["1"], "not-a-list"):
+        with refused("invalid_params"):
+            store.worker_executions.persist_operation(
+                **ident(epoch, sequence=1), operation="compression.publish",
+                payload={**_publication(watermark=wm).payload(), "excluded_tail_ids": bad},
+            )
+    for bad_uid in ([""], [123], "not-a-list"):
+        with refused("invalid_params"):
+            store.worker_executions.persist_operation(
+                **ident(epoch, sequence=1), operation="compression.publish",
+                payload={**_publication(watermark=wm).payload(), "excluded_tail_uids": bad_uid},
+            )
+    pub = _publication(
+        messages=(_row("summary"), _row("own-flushed")),
+        watermark=wm, excluded_tail_ids=(own_row,),
+    )
+    first = _publish(store, epoch, 0, 1, pub)
+    assert _publish(store, epoch, 0, 1, pub) == first
+    contents = [r.content for r in store.messages.read_conversation(CHILD)]
+    assert contents == ["summary", "own-flushed", "foreign-1", "foreign-2"]
+    assert foreign_1 != own_row != foreign_2
+
+
 # ── append_compression_transcript ─────────────────────────────────────────────
 
 

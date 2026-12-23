@@ -538,6 +538,7 @@ def _rollback_ledger_entry(args, entry_id: str) -> int:
     print(f"  when:   {entry.get('ts', '?')}")
     touched = {i.get("path") for i in (entry.get("before") or []) + (entry.get("after") or [])}
     print(f"  files:  {len(touched)}")
+    print("This replaces or removes the affected files, including later edits to them.")
     if not getattr(args, "yes", False) and not _confirm(
         "Restore this mutation's before-state? [y/N] "):
         return 1

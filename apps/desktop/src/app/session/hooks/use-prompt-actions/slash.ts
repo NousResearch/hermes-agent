@@ -30,7 +30,7 @@ import { applyReasoningSlashResult, reasoningSlashParams } from '@/lib/reasoning
 import { setSessionYolo } from '@/lib/yolo-session'
 import { openCommandPalettePage } from '@/store/command-palette'
 import { markCompressDeferred } from '@/store/compaction'
-import { type ComposerAttachment, setComposerDraft } from '@/store/composer'
+import type { ComposerAttachment } from '@/store/composer'
 import { beginProfilePick } from '@/store/default-profile'
 import { noteCommittedDraftOwner } from '@/store/draft-url-sync'
 import { activeGatewayConnectionId } from '@/store/gateway'
@@ -282,7 +282,7 @@ function invocationFiles(options: SlashCommandOptions | undefined, syncAttachmen
   // One invocation's attachment bookkeeping, shared with alias re-entry through this
   // closure. `consumed`: a kickoff submit/queue or a side RPC took them. `rejected`: a
   // kickoff submit refused, so the caller's rejected-send restore owns them.
-  // `returnText`: an unsent side command's own words (see SessionCommandEnv.returnUnsent).
+  // `returnText`: words handed back to the draft (see SessionCommandEnv.returnUnsent).
   const attachmentState: { consumed: boolean; prefill: boolean; rejected: boolean; returnText?: string } = {
     consumed: !invocationAttachments,
     prefill: false,
@@ -643,7 +643,7 @@ export function useSlashCommand(deps: SlashCommandDeps) {
           // the composer for editing instead of submitting it immediately.
           if (dispatch.type === 'prefill') {
             if (message) {
-              setComposerDraft(message)
+              returnUnsent(message)
             }
 
             // Nothing was sent: the attachments go back to the caller beside the draft.
@@ -855,7 +855,6 @@ export function useSlashCommand(deps: SlashCommandDeps) {
       // new branch in a dispatch ladder.
       const actionHandlers: Record<DesktopActionId, (ctx: SlashActionCtx) => Promise<void>> = {
         ...sessionCommandHandlers<SlashActionCtx>({
-          activeSessionIdRef,
           busyRef,
           attachments: invocationAttachments,
           destination,
@@ -1722,8 +1721,7 @@ export function useSlashCommand(deps: SlashCommandDeps) {
           // messages) — so without this restore, any payload after a degenerate
           // slash (`/ text`, `/` + newline) is lost forever. Hand it back.
           if (typedCommand.replace(/^\/+/, '').trim()) {
-            setComposerDraft(typedCommand)
-            attachmentState.prefill = true
+            returnUnsent(typedCommand)
           }
 
           const sessionId = await ensureSessionId(sessionHint)

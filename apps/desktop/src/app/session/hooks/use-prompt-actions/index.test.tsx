@@ -9,7 +9,7 @@ import { en } from '@/i18n/en'
 import { textPart } from '@/lib/chat-messages'
 import { createClientSessionState } from '@/lib/chat-runtime'
 import { $compactingSessions, setSessionCompacting } from '@/store/compaction'
-import { $composerAttachments, $composerDraft, type ComposerAttachment, setComposerDraft } from '@/store/composer'
+import { $composerAttachments, type ComposerAttachment } from '@/store/composer'
 import { $queuedPromptsBySession, getQueuedPrompts, reconcileOwnerQueueHold } from '@/store/composer-queue'
 import { $confirmRequest, settleConfirm } from '@/store/confirm'
 import { requestGatewayForAgent } from '@/store/gateway'
@@ -2049,25 +2049,6 @@ describe('usePromptActions slash.exec dispatch payloads', () => {
       .join('\n')
 
     expect(renderedText).not.toContain('empty slash command')
-  })
-
-  it('restores a degenerate slash payload to the composer instead of losing it', async () => {
-    setComposerDraft('')
-
-    const requestGateway = vi.fn(async () => ({}) as never)
-
-    let handle: HarnessHandle | null = null
-    await actRender(
-      <Harness onReady={h => (handle = h)} refreshSessions={async () => undefined} requestGateway={requestGateway} />
-    )
-
-    // `/ text` parses to an empty command name on every surface (CLI parity).
-    // The composer draft was already cleared on submit and slash input never
-    // enters the Up-arrow history ring, so the payload must be handed back.
-    await handle!.submitText('/ pasted context that must not vanish')
-
-    expect($composerDraft.get()).toBe('/ pasted context that must not vanish')
-    expect(requestGateway).not.toHaveBeenCalledWith('slash.exec', expect.anything())
   })
 })
 

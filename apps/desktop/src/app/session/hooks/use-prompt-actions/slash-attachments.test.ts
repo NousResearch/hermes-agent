@@ -178,14 +178,26 @@ it('returns only the attachments (not the command) after an output-only exec', a
   expect(h.calls.filter(([method]) => method === 'slash.exec')).toHaveLength(1)
 })
 
-it('hands a prefill directive the attachments back silently beside the draft', async () => {
+it('hands a prefill directive its message and the attachments back silently', async () => {
   const unconsumed = vi.fn()
   const notify = vi.spyOn(notifications, 'notify')
   const h = harness(() => ({ type: 'prefill', message: 'the backed-up message' }))
 
   expect(await h.run('/undo', { attachments: [IMAGE], onAttachmentsUnconsumed: unconsumed })).toBe(true)
-  expect(unconsumed).toHaveBeenCalledWith([IMAGE], { prefill: true })
+  expect(unconsumed).toHaveBeenCalledWith([IMAGE], { prefill: true, text: 'the backed-up message' })
   expect(notify).not.toHaveBeenCalledWith(expect.objectContaining({ kind: 'warning' }))
+})
+
+// `/ text` parses to an empty command name on every surface (CLI parity). The composer was already
+// cleared on submit and slash input never enters the Up-arrow history, so the payload must come back.
+it('hands a degenerate slash payload back instead of losing it', async () => {
+  const unconsumed = vi.fn()
+  const h = harness(() => undefined)
+
+  await h.run('/ pasted context that must not vanish', { onAttachmentsUnconsumed: unconsumed })
+
+  expect(unconsumed).toHaveBeenCalledWith([], { prefill: true, text: '/ pasted context that must not vanish' })
+  expect(h.calls.filter(([method]) => method === 'slash.exec')).toEqual([])
 })
 
 it('follows an alias with the same attachments', async () => {

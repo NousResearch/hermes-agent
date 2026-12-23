@@ -3,10 +3,11 @@ import { cleanup } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { CanonicalDesktopProtocol } from '@/api/canonical-protocol'
+import { returnSlashFiles } from '@/app/chat/composer/hooks/return-slash-files'
 import { en } from '@/i18n/en'
 import { textPart } from '@/lib/chat-messages'
 import { createClientSessionState } from '@/lib/chat-runtime'
-import { $composerDraft, setComposerDraft } from '@/store/composer'
+import { createComposerAttachmentScope } from '@/store/composer'
 import { $queuedPromptsBySession } from '@/store/composer-queue'
 import { $connection } from '@/store/session'
 import { dropSessionState, publishSessionState } from '@/store/session-states'
@@ -81,6 +82,21 @@ const renderedText = (handle: HarnessHandle) =>
     .messages.flatMap(message => message.parts.map(part => ('text' in part ? String(part.text) : '')))
     .join('\n')
 
+/** The composer a command is typed in, wired through the same give-back callback ChatBar passes. */
+function composerWith(typed = '') {
+  let draft = typed
+
+  const onAttachmentsUnconsumed = returnSlashFiles(
+    createComposerAttachmentScope(),
+    () => 'typed-in',
+    () => 'typed-in',
+    en.desktop,
+    { get: () => draft, set: next => void (draft = next) }
+  )
+
+  return { options: { onAttachmentsUnconsumed }, text: () => draft }
+}
+
 const queuedTexts = () =>
   Object.values($queuedPromptsBySession.get())
     .flat()
@@ -101,7 +117,6 @@ beforeEach(() => {
   clearSingleFlightSessionResumeState()
   window.localStorage.removeItem('hermes.desktop.composerQueue.v1')
   $queuedPromptsBySession.set({})
-  setComposerDraft('')
 })
 
 afterEach(() => {
@@ -125,8 +140,9 @@ describe('/undo on a canonical session', () => {
       }
     })
 
+    const composer = composerWith()
     const handle = await mount(requestGateway)
-    await handle.submitText('/undo')
+    await handle.submitText('/undo', composer.options)
 
     expect(requestGateway.mock.calls.filter(([name]) => name === 'session.rewind').map(([, params]) => params)).toEqual(
       [
@@ -135,8 +151,29 @@ describe('/undo on a canonical session', () => {
       ]
     )
     expect(callsOf(requestGateway, 'slash.exec')).toEqual([])
-    expect($composerDraft.get()).toBe('second question')
+    expect(composer.text()).toBe('second question')
     expect(renderedText(handle)).toContain(copy.undidOther('2'))
+  })
+
+  it('returns the text to the split pane it was typed in, even when another chat is in the foreground', async () => {
+    const requestGateway = gateway(method => {
+      if (method === 'session.resume') {
+        return SNAPSHOT
+      }
+
+      if (method === 'session.rewind') {
+        return { rewound_count: 2, target_message: { content: 'second question' } }
+      }
+    })
+
+    const composer = composerWith()
+    const handle = await mount(requestGateway)
+    await handle.submitText('/undo', { ...composer.options, sessionId: 'runtime-pane', storedSessionId: 'stored-pane' })
+
+    expect(callsOf(requestGateway, 'session.rewind')).toEqual([
+      { session_id: 'runtime-pane', target_message_id: 14, derived_target: true }
+    ])
+    expect(composer.text()).toBe('second question')
   })
 
   it('/undo N targets the Nth newest user turn, skipping compaction carriers', async () => {
@@ -180,14 +217,14 @@ describe('/undo on a canonical session', () => {
     })
 
     publishSessionState(RUNTIME_SESSION_ID, { ...createClientSessionState(RUNTIME_SESSION_ID), busy: true })
-    setComposerDraft('half-typed follow-up')
+    const composer = composerWith('half-typed follow-up')
     const handle = await mount(requestGateway)
-    await handle.submitText('/undo')
+    await handle.submitText('/undo', composer.options)
 
     expect(renderedText(handle)).toContain('Stop the current reply first')
     expect(renderedText(handle)).toContain('then run /undo')
     expect(renderedText(handle)).not.toContain('error: session_busy')
-    expect($composerDraft.get()).toBe('half-typed follow-up')
+    expect(composer.text()).toBe('half-typed follow-up')
     expect(callsOf(requestGateway, 'session.interrupt')).toEqual([])
     expect(callsOf(requestGateway, 'prompt.submit')).toEqual([])
     expect(queuedTexts()).toEqual([])
@@ -447,13 +484,15 @@ describe('a repeat after a lost rewind reply on a canonical session', () => {
       />
     )
 
-    await handle!.submitText('/undo')
+    const composer = composerWith()
+    await handle!.submitText('/undo', composer.options)
     expect(renderedText(handle!)).toContain('Hermes gateway connection lost')
+    expect(composer.text()).toBe('')
 
-    await handle!.submitText('/undo')
+    await handle!.submitText('/undo', composer.options)
 
     expect(owner.active()).toEqual(['first question', 'first answer', 'second question', 'second answer'])
-    expect($composerDraft.get()).toBe('third question')
+    expect(composer.text()).toBe('third question')
     expect(renderedText(handle!)).toContain(copy.undidOther('2'))
     // The view drops the rewound rows the owner named, not the turn this repeat's snapshot pointed at.
     expect(renderedText(handle!)).toContain('second answer')
@@ -492,11 +531,12 @@ describe('a repeat after a lost rewind reply on a canonical session', () => {
     const owner = lostRewindReply()
     const handle = await mount(owner.requestGateway)
 
-    await handle.submitText('/undo 2')
-    await handle.submitText('/undo 2')
+    const composer = composerWith()
+    await handle.submitText('/undo 2', composer.options)
+    await handle.submitText('/undo 2', composer.options)
 
     expect(owner.active()).toEqual(['first question', 'first answer'])
-    expect($composerDraft.get()).toBe('second question')
+    expect(composer.text()).toBe('second question')
     expect(renderedText(handle)).toContain(copy.undidOther('4'))
   })
 

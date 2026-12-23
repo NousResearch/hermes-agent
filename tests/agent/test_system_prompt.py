@@ -232,6 +232,24 @@ def _prompt_parts(agent):
         return build_system_prompt_parts(agent)
 
 
+@pytest.mark.parametrize(
+    ("tools", "index", "expect_skill"),
+    [
+        ([], "", False),
+        (["skills_list"], "- hermes-agent: Hermes help", False),
+        (["skill_view"], "- other: Another skill", False),
+        (["skill_view"], "- hermes-agent: Hermes help", True),
+    ],
+)
+def test_hermes_help_checks_installed_version_with_or_without_skills(tools, index, expect_skill):
+    with patch("agent.prompt_builder.build_skills_system_prompt", return_value=index):
+        stable = _stable_prompt(_make_agent(valid_tool_names=tools))
+
+    assert "https://hermes-agent.nousresearch.com/docs" in stable
+    assert "check the installed version's command help or source" in stable
+    assert ("skill_view(name='hermes-agent')" in stable) is expect_skill
+
+
 class TestSteerChannelNote:
     """#82877: a cron agent is never reachable by a real steer, so teaching it the trusted marker only
     hands the model a format it can self-emit and then obey; interactive sessions keep the note."""

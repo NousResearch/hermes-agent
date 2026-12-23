@@ -55,6 +55,12 @@ def test_a_failed_scan_is_retried_and_a_good_one_kept(tmp_path, scans, monkeypat
 
         patched.setattr(plugin_declarations, "_site_versions", fail)
         assert plugin_declarations._read_site_packages_distributions(tmp_path) is None
+    with monkeypatch.context() as patched:  # importlib.metadata hides this one: alpha comes back without a name
+        def denied(self, *_args, **_kwargs):
+            raise PermissionError(13, "Permission denied", str(self))
+
+        patched.setattr(Path, "read_text", denied)
+        assert plugin_declarations._read_site_packages_distributions(tmp_path) == {}
     for _ in range(2):
         assert plugin_declarations._read_site_packages_distributions(tmp_path) == {"alpha": frozenset({"1.0.0"})}
-    assert len(scans) == 1
+    assert len(scans) == 2

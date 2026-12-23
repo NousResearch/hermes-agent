@@ -560,27 +560,43 @@ def _read_site_packages_distributions(site_dir: Path) -> dict[str, frozenset[str
             return None
         search_paths = site_import_paths(site_dir) if site_import_paths is not None else [str(site_dir)]
         return dict(_scan_site_distributions(tuple(_search_path_stamp(entry) for entry in search_paths)))
+    except _IncompleteScan as scan:
+        return scan.found
     except (OSError, UnicodeDecodeError, zipfile.BadZipFile):
         return None
+
+
+class _IncompleteScan(Exception):
+    """A distribution came back without a name or version. ``importlib.metadata`` hides a ``PermissionError`` that
+    way, and regaining access moves no stamp, so *found* answers this call only."""
+
+    def __init__(self, found: dict[str, frozenset[str]]) -> None:
+        super().__init__()
+        self.found = found
 
 
 @lru_cache(maxsize=32)
 def _scan_site_distributions(stamp: tuple[tuple, ...]) -> dict[str, frozenset[str]]:
     """The uncached scan behind ``_read_site_packages_distributions``, keyed on its search-path stamp. A read
-    failure raises, so only a complete scan is kept."""
+    failure or an incomplete scan raises, so only a complete scan is kept."""
     from packaging.utils import canonicalize_name
     from packaging.version import InvalidVersion, Version
 
     found: dict[str, set[str]] = {}
+    complete = True
     for raw_name, raw_version in _site_versions([entry[0] for entry in stamp]):
         if not raw_name or not raw_version:
+            complete = False
             continue
         try:
             Version(raw_version)
         except InvalidVersion:
             continue
         found.setdefault(canonicalize_name(raw_name), set()).add(raw_version)
-    return {name: frozenset(vers) for name, vers in found.items()}
+    result = {name: frozenset(vers) for name, vers in found.items()}
+    if not complete:
+        raise _IncompleteScan(result)
+    return result
 
 
 def _intersect_closure_with_site(

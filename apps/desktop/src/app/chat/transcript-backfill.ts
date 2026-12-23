@@ -24,13 +24,7 @@ import {
 } from '@/app/chat/transcript-receipt-turns'
 import { transcriptRowIds } from '@/app/session/hooks/use-session-actions/pending-turn-identity'
 import { getOlderSessionMessages, getSessionMessages, type ProfileScope } from '@/hermes'
-import {
-  type ChatMessage,
-  chatMessageText,
-  heldSubmissionIds,
-  isLocalSystemNotice,
-  toChatMessages
-} from '@/lib/chat-messages'
+import { type ChatMessage, chatMessageText, heldSubmissionIds, toChatMessages } from '@/lib/chat-messages'
 import {
   recordTranscriptBackfillPage,
   tailStateFromPage,
@@ -102,7 +96,9 @@ export function transcriptBackfillAvailable(
  */
 function retiredOptimisticUserIndices(existing: ChatMessage[], olderPage: ChatMessage[]): Set<number> {
   const storedSubmissions = new Set(
-    olderPage.flatMap(message => (message.role === 'user' ? heldSubmissionIds(message).map(id => `user-${id}`) : []))
+    olderPage.flatMap(message =>
+      message.role === 'user' ? heldSubmissionIds(message).map(id => `user-${id}`) : []
+    )
   )
   const retired = new Set<number>()
 
@@ -480,7 +476,7 @@ function withoutLiveTurnsThePageStores(trailing: ChatMessage[], page: ChatMessag
   const stored = new Set(page.flatMap(message => heldSubmissionIds(message).map(id => `user-${id}`)))
   const start = trailing.findIndex(message => message.role === 'user' && stored.has(message.id))
 
-  return start < 0 ? trailing : [...trailing.slice(0, start), ...trailing.slice(start).filter(isLocalSystemNotice)]
+  return start < 0 ? trailing : trailing.slice(0, start)
 }
 
 /** Without a named final row, partial/live bubbles may still hold an uncommitted suffix. */
@@ -813,7 +809,7 @@ export async function extendRefreshPageToOverlap(
   // The shortest read that overlaps the window; kept when no older page holds the send either.
   let overlap = shared && !cutsReplyItReplaces(refreshedTail, previous) ? refreshedTail : undefined
 
-  if (overlap && (refreshedTail[0].role === 'user' || holdsSend(refreshedTail))) {
+  if (overlap && holdsSend(refreshedTail)) {
     return overlap
   }
 

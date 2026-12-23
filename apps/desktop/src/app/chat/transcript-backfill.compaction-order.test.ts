@@ -30,19 +30,46 @@ const window = [
   })
 ]
 
+const texts = (messages: ChatMessage[]) => messages.map(message => chatMessageText(message).trim())
+
 it.each([
   { carrier: 'names its send', metadata: '{"submission_id":"send-long"}', leftover: [] },
   { carrier: 'stored before carriers named sends', metadata: undefined, leftover: ['long', 'early step'] }
 ])('keeps a request a compaction re-saved above every later turn ($carrier)', async ({ metadata, leftover }) => {
   // Compaction folded `long` into its summary: a newer row id at the request's old place, a page back.
-  const older = toChatMessages([...history, row(30, 'user', 'long', { display_metadata: metadata })])
+  const carrier = row(30, 'user', 'long', { display_metadata: metadata })
   const newest = toChatMessages([row(21, 'assistant', 'long answer'), ...later])
-  const page = await extendRefreshPageToOverlap(newest, window, async () => older)
+  const whole = [...toChatMessages([...history, carrier]), ...newest]
 
-  for (const refreshed of [page, [...older.slice(2), ...newest]]) {
-    const texts = graftRefreshedTailOntoBackfill(refreshed, window).map(message => chatMessageText(message).trim())
-    const request = refreshed.some(message => message.rowId === 30) ? ['long'] : []
+  const page = await extendRefreshPageToOverlap(newest, window, async () => whole.slice(0, 3))
+  const request = metadata ? ['long'] : []
+  const expected = ['first', 'first answer', ...request, 'long answer', ...leftover, 'later', 'later answer']
 
-    expect(texts).toEqual(['first', 'first answer', ...request, 'long answer', ...leftover, 'later', 'later answer'])
-  }
+  expect(texts(graftRefreshedTailOntoBackfill(page, window))).toEqual(expected)
+
+  // A page that holds the carrier places it, and a later page that no longer reaches it keeps it there.
+  const settled = graftRefreshedTailOntoBackfill(whole.slice(2), window)
+  const placed = ['first', 'first answer', 'long', 'long answer', ...leftover, 'later', 'later answer']
+
+  expect(texts(settled)).toEqual(placed)
+  expect(
+    texts(graftRefreshedTailOntoBackfill([...newest, ...toChatMessages([row(50, 'user', 'next')])], settled))
+  ).toEqual([...placed, 'next'])
+})
+
+it('reads back to an unsaved request when a new segment renumbered every row', async () => {
+  const older = toChatMessages([
+    row(15, 'user', 'first'),
+    row(16, 'assistant', 'first answer'),
+    row(30, 'user', 'long', { display_metadata: '{"submission_id":"send-long"}' })
+  ])
+
+  const newest = toChatMessages([row(21, 'assistant', 'long answer')])
+
+  expect(texts(await extendRefreshPageToOverlap(newest, window.slice(0, 4), async () => older))).toEqual([
+    'first',
+    'first answer',
+    'long',
+    'long answer'
+  ])
 })

@@ -1257,7 +1257,7 @@ _ACTIONS: dict[str, _ActionSpec] = {
         backend, args, fence, session_id, expected_target=getattr(getattr(backend, "notebook", None), "target", None))),
     "program": _ActionSpec(_do_program),
     "capture": _ActionSpec(_do_capture),
-    "wait": _ActionSpec(lambda backend, action, args, **_: _text_response(backend.wait(float(args.get("seconds", 1.0))))),
+    "wait": _ActionSpec(lambda backend, action, args, **_: backend.wait(float(args.get("seconds", 1.0)))),
     "list_apps": _ActionSpec(partial(_do_listing, key="apps")),
     "list_windows": _ActionSpec(partial(_do_listing, key="windows")),
 }

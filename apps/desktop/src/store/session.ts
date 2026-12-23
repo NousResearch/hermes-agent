@@ -40,6 +40,11 @@ export interface ComposerModelSelection {
   source: ComposerModelSource
 }
 
+export interface ComposerReasoningEffortSelection {
+  effort: string
+  source: ComposerModelSource
+}
+
 const WORKSPACE_CWD_KEY = 'hermes.desktop.workspace-cwd'
 
 // The composer's model/effort/fast is sticky UI state, NOT the profile default
@@ -52,6 +57,7 @@ const COMPOSER_MODEL_KEY = 'hermes.desktop.composer.model'
 const COMPOSER_PROVIDER_KEY = 'hermes.desktop.composer.provider'
 const COMPOSER_MODEL_SOURCE_KEY = 'hermes.desktop.composer.model-source'
 const COMPOSER_EFFORT_KEY = 'hermes.desktop.composer.reasoning-effort'
+const COMPOSER_EFFORT_SOURCE_KEY = 'hermes.desktop.composer.reasoning-effort-source'
 const COMPOSER_FAST_KEY = 'hermes.desktop.composer.fast'
 const COMPOSER_SERVICE_TIER_KEY = 'hermes.desktop.composer.service-tier'
 
@@ -1431,7 +1437,7 @@ export function getSessionOwnerHint(
 export const $resumeExhaustedSessionId = atom<string | null>(null)
 export const $currentModel = atom(storedComposerString(COMPOSER_MODEL_KEY) ?? '')
 export const $currentProvider = atom(storedComposerString(COMPOSER_PROVIDER_KEY) ?? '')
-export const $currentReasoningEffort = atom(storedString(COMPOSER_EFFORT_KEY) ?? '')
+export const $currentReasoningEffort = atom(storedComposerString(COMPOSER_EFFORT_KEY) ?? '')
 export const $currentServiceTier = atom(storedString(COMPOSER_SERVICE_TIER_KEY) ?? '')
 export const $currentFastMode = atom(storedBoolean(COMPOSER_FAST_KEY, false))
 // Effective approval-bypass state mirrored from the gateway (session.info).
@@ -1498,6 +1504,9 @@ function rescopeComposerSelection(nextScope: string | null): void {
   $currentModel.set(storedComposerString(COMPOSER_MODEL_KEY) ?? '')
   $currentProvider.set(storedComposerString(COMPOSER_PROVIDER_KEY) ?? '')
   $currentModelSource.set(getCurrentModelSource())
+  $currentReasoningEffort.set(storedComposerString(COMPOSER_EFFORT_KEY) ?? '')
+  $currentReasoningEffortWire.set('')
+  $defaultReasoningEffort.set('')
 }
 
 /** Publish an exact registry route before active-profile effects can persist a
@@ -1785,6 +1794,12 @@ export const restoreComposerModelSelection = (): void => {
 
   setCurrentModelTransient(selection.model)
   setCurrentProviderTransient(selection.provider)
+
+  const effortSelection = getComposerReasoningEffortSelection()
+  const nextEffort =
+    effortSelection.source === 'manual' ? effortSelection.effort : $defaultReasoningEffort.get() || effortSelection.effort
+
+  setCurrentReasoningEffortTransient(nextEffort)
 }
 
 /** A saved pick that turned out not to apply hands new chats back to the Settings default, rather than
@@ -1837,9 +1852,81 @@ export const markComposerSelectionManual = (): void => {
   setCurrentModelSource('manual')
 }
 
+export const getCurrentReasoningEffortSource = (): ComposerModelSource =>
+  parseComposerModelSource(storedComposerString(COMPOSER_EFFORT_SOURCE_KEY))
+
+export const getComposerReasoningEffortSelection = (
+  scope = composerSelectionScope
+): ComposerReasoningEffortSelection => ({
+  effort: storedComposerString(COMPOSER_EFFORT_KEY, scope) ?? '',
+  source: parseComposerModelSource(storedComposerString(COMPOSER_EFFORT_SOURCE_KEY, scope))
+})
+
+export const setCurrentReasoningEffortSource = (source: ComposerModelSource): void => {
+  const key = composerSelectionKey(COMPOSER_EFFORT_SOURCE_KEY)
+
+  if (key !== null) {
+    persistString(key, source || null)
+  }
+}
+
+export const setCurrentReasoningEffortTransient = (next: Updater<string>): void => {
+  const previous = $currentReasoningEffort.get()
+  updateAtom($currentReasoningEffort, next)
+
+  if ($currentReasoningEffort.get() !== previous) {
+    $currentReasoningEffortWire.set('')
+  }
+}
+
+export const seedDefaultReasoningEffort = (next: string): void => {
+  setCurrentReasoningEffortTransient(next)
+  const effort = $currentReasoningEffort.get()
+  const key = composerSelectionKey(COMPOSER_EFFORT_KEY)
+
+  if (key !== null) {
+    persistString(key, effort || null)
+  }
+
+  setCurrentReasoningEffortSource(effort ? 'default' : '')
+}
+
+export const applySavedReasoningEffort = (effort: string, targetScope?: null | string): void => {
+  const scope = targetScope === undefined ? composerSelectionScope : targetScope
+
+  if (scope === null) {
+    return
+  }
+
+  if (scope === composerSelectionScope) {
+    setDefaultReasoningEffort(effort)
+
+    if (!$activeSessionId.get()) {
+      seedDefaultReasoningEffort(effort)
+    } else {
+      setCurrentReasoningEffortSource('default')
+    }
+  } else {
+    persistString(`${COMPOSER_EFFORT_KEY}${scope}`, effort || null)
+    persistString(`${COMPOSER_EFFORT_SOURCE_KEY}${scope}`, effort ? 'default' : null)
+  }
+}
+
 export const setCurrentReasoningEffort = (next: Updater<string>) => {
   updateAtom($currentReasoningEffort, next)
-  persistString(COMPOSER_EFFORT_KEY, $currentReasoningEffort.get() || null)
+  const effort = $currentReasoningEffort.get()
+  const key = composerSelectionKey(COMPOSER_EFFORT_KEY)
+
+  if (key !== null) {
+    persistString(key, effort || null)
+  }
+
+  const sourceKey = composerSelectionKey(COMPOSER_EFFORT_SOURCE_KEY)
+
+  if (sourceKey !== null) {
+    persistString(sourceKey, effort ? 'manual' : null)
+  }
+
   // The wire level is only meaningful for the effort the gateway computed it
   // for; an optimistic pick clears it until the next session.info re-stamps.
   $currentReasoningEffortWire.set('')

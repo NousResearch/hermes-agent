@@ -10,6 +10,7 @@ import {
   $currentServiceTier,
   setCurrentFastMode,
   setCurrentReasoningEffort,
+  setCurrentReasoningEffortTransient,
   setCurrentServiceTier
 } from './session'
 import { $sessionStates, sessionTileDelegate } from './session-states'
@@ -83,7 +84,11 @@ function rollbackPresetDimension(
 ): void {
   if (scope.primary && $activeSessionId.get() === scope.oldOwner) {
     if (dimension === 'effort' && $currentReasoningEffort.get() === attempted.effort) {
-      setCurrentReasoningEffort(confirmed.effort ?? '')
+      if (scope.sessionId) {
+        setCurrentReasoningEffortTransient(confirmed.effort ?? '')
+      } else {
+        setCurrentReasoningEffort(confirmed.effort ?? '')
+      }
     } else if (dimension === 'speed' && $currentServiceTier.get() === attempted.tier) {
       setCurrentFastMode(confirmed.fast ?? false)
       setCurrentServiceTier(confirmed.serviceTier ?? '')

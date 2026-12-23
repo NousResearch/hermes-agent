@@ -26,7 +26,7 @@ import {
   setCurrentCwdTransient,
   setCurrentFastMode,
   setCurrentPersonality,
-  setCurrentReasoningEffort,
+  setCurrentReasoningEffortTransient,
   setCurrentReasoningEffortWire,
   setCurrentServiceTier,
   setCurrentUsage,
@@ -316,7 +316,7 @@ function reconcileSessionInfoPreferences(
   }
 
   if (typeof payload?.reasoning_effort === 'string') {
-    setCurrentReasoningEffort(payload.reasoning_effort)
+    setCurrentReasoningEffortTransient(payload.reasoning_effort)
   }
 
   if (typeof payload?.reasoning_effort_wire === 'string') {
@@ -384,7 +384,7 @@ function applyCommittedModelUpdate(
   })
 
   if (isActiveEvent && nextEffort !== undefined) {
-    setCurrentReasoningEffort(nextEffort)
+    setCurrentReasoningEffortTransient(nextEffort)
   }
 
   if (!confirmCommittedCatalog(ctx, record, revision, knownState) && routeChanged) {

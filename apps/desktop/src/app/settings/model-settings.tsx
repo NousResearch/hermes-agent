@@ -44,10 +44,13 @@ import {
 import { composerServiceTier } from '@/lib/model-status-label'
 import { offeredEfforts } from '@/lib/reasoning-effort'
 import { cn } from '@/lib/utils'
+import { $activeConnectionId } from '@/store/connections'
 import { $customModels, withCustomModels } from '@/store/custom-models'
+import { activeGatewayConnectionId } from '@/store/gateway'
 import { setMainModelAssignment } from '@/store/model-assignment'
 import { notify, notifyError, readableError } from '@/store/notifications'
 import { startManualLocalEndpoint, startManualOnboarding, startManualProviderOAuth } from '@/store/onboarding'
+import { applySavedReasoningEffort, composerScopeForOwner } from '@/store/session'
 import { usePortalShell } from '@/store/shell-variant'
 import type { HermesConfigRecord } from '@/types/hermes'
 
@@ -803,6 +806,30 @@ function AuxiliaryModelsSection({
   )
 }
 
+function resolveReasoningEffortScope(
+  target: { connectionId?: string; profile?: string } | null | string | undefined,
+  fallbackScope: { connectionId?: string; profile: string } | null | string | undefined
+): null | string {
+  const activeConnectionId = activeGatewayConnectionId() || $activeConnectionId.get()
+
+  if (target && typeof target === 'object') {
+    const connectionId = target.connectionId?.trim() || activeConnectionId
+    const profile =
+      target.profile?.trim() ||
+      (typeof fallbackScope === 'string' ? fallbackScope.trim() : fallbackScope?.profile?.trim())
+
+    return connectionId && profile ? composerScopeForOwner(connectionId, profile) : null
+  }
+
+  if (typeof target === 'string') {
+    const profile = target.trim()
+
+    return activeConnectionId && profile ? composerScopeForOwner(activeConnectionId, profile) : null
+  }
+
+  return null
+}
+
 export function ModelSettings({
   onMainModelChanged,
   scopeProfile: requestedProfile,
@@ -1233,13 +1260,22 @@ export function ModelSettings({
       setConfig(next)
 
       try {
-        await saveHermesConfig(setNested({}, key, value), writeScope ?? scopeProfile)
+        const target = writeScope ?? scopeProfile
+        await saveHermesConfig(setNested({}, key, value), target)
+
+        if (key === 'agent.reasoning_effort' && typeof value === 'string') {
+          if (editsActiveAgent) {
+            applySavedReasoningEffort(value)
+          } else {
+            applySavedReasoningEffort(value, resolveReasoningEffortScope(target, scopeProfile))
+          }
+        }
       } catch (err) {
         setConfig(prev)
         notifyError(err, m.defaultsFailed)
       }
     },
-    [config, m.defaultsFailed, scopeProfile, setConfig, writeScope]
+    [config, editsActiveAgent, m.defaultsFailed, scopeProfile, setConfig, writeScope]
   )
 
   // Paste an API key for the selected `api_key` provider, persist it, then

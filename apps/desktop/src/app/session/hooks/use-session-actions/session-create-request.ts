@@ -13,10 +13,10 @@ import {
 import {
   $currentCwdExplicit,
   $currentFastMode,
-  $currentReasoningEffort,
   $currentServiceTier,
   composerScopeForOwner,
   getComposerModelSelection,
+  getComposerReasoningEffortSelection,
   getComposerSelectionScope
 } from '@/store/session'
 import type { SessionCreateResponse } from '@/types/hermes'
@@ -145,11 +145,11 @@ export async function createGatewaySession(
   return create(params)
 }
 
-// Snapshot the destination owner's saved composer pick before Send awaits
+// Resolve the destination owner's composer storage scope before Send awaits
 // gateway activation (or when a multiplexed profile rides the primary socket).
-function composerPickForCreate(capturedRoute: AgentProfileRoute | null) {
+function composerScopeForCreate(capturedRoute: AgentProfileRoute | null): string | undefined {
   if (!capturedRoute) {
-    return getComposerModelSelection()
+    return undefined
   }
 
   const targetProfile = normalizeProfileKey(capturedRoute.profile)
@@ -160,7 +160,7 @@ function composerPickForCreate(capturedRoute: AgentProfileRoute | null) {
     targetProfile === normalizeProfileKey($activeGatewayProfile.get()) &&
     (activeScope === '' || activeScope === targetScope)
 
-  return getComposerModelSelection(activeMatchesTarget ? undefined : targetScope)
+  return activeMatchesTarget ? undefined : targetScope
 }
 
 // `session.create` params from the current profile + sticky-UI model/effort/fast,
@@ -172,9 +172,10 @@ function composerPickForCreate(capturedRoute: AgentProfileRoute | null) {
 // mode one backend serves every profile, so an omitted profile silently lands the
 // chat on the launch (default) profile — the "rubberbands back to default" bug.
 // A no-op for single-profile/local-pooled users (a backend resolves its own launch
-// profile to None). Effort/fast still ride as per-session overrides. Model and
-// provider only ride when the composer source is 'manual' — a default-sourced
-// value is a mirror of Settings → Model and must not pin the new chat.
+// profile to None). Fast rides as a per-session override. Model/provider and
+// reasoning effort each ride only when their composer source is 'manual' — a
+// default-sourced value is a mirror of Settings → Model and must not pin the new
+// chat.
 export async function desktopSessionCreateParams(
   cwd: string,
   capturedRoute = resolveNewChatOwnerRoute(),
@@ -189,12 +190,15 @@ export async function desktopSessionCreateParams(
   // Settings → Model while a session is live leaves $currentModel painted with
   // the live agent (applySavedMainModel) and only flips the source to 'default'.
   // Shipping that stale value as an override pins every new chat to the old
-  // model. Omit model/provider unless the source is 'manual'.
-  const picked = composerPickForCreate(capturedRoute)
+  // model. Omit model/provider and reasoning effort unless their source is
+  // 'manual'.
+  const pickScope = composerScopeForCreate(capturedRoute)
+  const picked = getComposerModelSelection(pickScope)
+  const pickedEffort = getComposerReasoningEffortSelection(pickScope)
   const isManualSelection = picked.source === 'manual'
 
   const selection = {
-    effort: $currentReasoningEffort.get().trim(),
+    effort: pickedEffort.source === 'manual' ? pickedEffort.effort.trim() : '',
     fast: $currentFastMode.get(),
     serviceTier: $currentServiceTier.get().trim(),
     model: isManualSelection ? picked.model.trim() : '',

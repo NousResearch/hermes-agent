@@ -39,7 +39,7 @@ import {
   setCurrentModelTransient,
   setCurrentProvider,
   setCurrentProviderTransient,
-  setCurrentReasoningEffort,
+  setCurrentReasoningEffortTransient,
   setCurrentReasoningEffortWire,
   setCurrentServiceTier
 } from '@/store/session'
@@ -188,7 +188,7 @@ function applyRollbackPolicyGlobals(policy: AuthoritativePolicySnapshot | undefi
   }
 
   if (policy.reasoningEffort !== undefined) {
-    setCurrentReasoningEffort(policy.reasoningEffort)
+    setCurrentReasoningEffortTransient(policy.reasoningEffort)
   }
 
   if (policy.reasoningEffortWire !== undefined) {

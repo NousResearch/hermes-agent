@@ -546,7 +546,7 @@ def prepare_api_execution(authority, ref, payload):
             'relay_metadata': data.get('relay_metadata') if data else None,
             'resume_unanswered': bool(data and data.get('resume_unanswered')),
             'durable_approvals': bool(data and data.get('durable_approvals')),
-            'live': authority.sessions[ref.session_id]}
+            'session_id': ref.session_id, 'live': authority.sessions[ref.session_id]}
 
 
 def _api_observers(authority, session_id):
@@ -663,7 +663,8 @@ def prepare_api_runtime(model, runtime_kwargs):
         requested_model=options.get('requested_model'), requested_provider=options.get('requested_provider'),
         route=route, session_model=options.get('session_model'),
         confirmed_runtime_lock=bool(options.get('confirmed_runtime_lock')),
-        gateway_session_key=None, session_id=None)
+        # The session id lets a pinned session model run on the route stored with it, not the global provider.
+        gateway_session_key=None, session_id=current.get('session_id'))
     if options.get('confirmed_runtime_lock'):
         # The lock's provider as the catalog resolved it (a named ``providers:`` entry -> ``custom``):
         # the settled turn is checked against this, not the request's alias (#148601).

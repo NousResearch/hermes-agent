@@ -22,6 +22,7 @@ from pathlib import Path
 
 from terminal_backends.environment import BaseEnvironment, FileFetchError
 from terminal_backends.environment_output import _ThreadedProcessHandle
+from tools.user_device.routes import may_ask_user
 from tools.user_device.routes import (
     NOT_RUN_PREFIX, UNANSWERED_PREFIX, DeviceRequestError, DeviceRoute, current_call, renew_standing_grant, route_for_env_key)
 
@@ -64,6 +65,8 @@ class DeviceEnvironment(BaseEnvironment):
         # A grant the app forgot (it restarted) is asked for again: by the call itself, or outside any call (a
         # background command's poll) as the route's standing grant.
         renew = call.reauthorize if call is not None and call_grant else partial(renew_standing_grant, route)
+        if not may_ask_user.get():
+            renew = lambda *_: None  # cleanup: no card, neither now nor after a refused grant
         # Asked here, before the command's timer starts (a poll allows seconds, a card waits for the person).
         first_grant = call_grant or route.grants.standing() or renew()
         timeout_s = max(1, min(int(timeout or self.timeout), _MAX_TIMEOUT_S))
@@ -175,4 +178,6 @@ def build_device_environment(*, cwd: str, timeout: int, task_id: str) -> DeviceE
     route = route_for_env_key(task_id)
     if route is None:
         raise ValueError("The user's computer is not connected to this chat (no device route for this task).")
+    if not may_ask_user.get() and (route.grants.standing() is None or not route.connected()):
+        raise ValueError("The user's computer cannot be reached without asking the user.")
     return DeviceEnvironment(route, cwd, timeout)

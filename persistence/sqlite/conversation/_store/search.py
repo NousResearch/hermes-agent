@@ -20,7 +20,7 @@ from persistence.sqlite._schema_ddl import (
     FTS_STALE_KEY, FTS_TOOL_CONTENT_PREFIX_CHARS, FTS_TRIGRAM_EXCLUDED_SOURCES, fts_trigram_session_sql,
 )
 from persistence.sqlite.conversation._store.messages import _decode_content, _row_to_message_dict, get_messages_around
-from persistence.sqlite.conversation._store.uid_projection import SUPERSEDED_ORIGINAL_SQL, search_representative_sql, search_timestamp_sql
+from persistence.sqlite.conversation._store.uid_projection import RECALL_VISIBLE_SQL, SUPERSEDED_ORIGINAL_SQL, search_representative_sql, search_timestamp_sql
 from persistence.sqlite.conversation._store.sessions import list_sessions_rich
 from persistence.sqlite.conversation._store.sql_common import (
     MAX_FTS5_QUERY_CHARS, _in_one_read, escape_like as _escape_like, sender_scope_sql,
@@ -353,13 +353,13 @@ def get_anchored_view(
     bookend_start_rows: list[Any] = []
     bookend_end_rows: list[Any] = []
     if bookend > 0:
-        visible = " AND (active = 1 OR compacted = 1)" if exclude_rewound else ""
+        visible = f" AND {RECALL_VISIBLE_SQL}" if exclude_rewound else ""
         role_clause = "" if keep_roles is None else f" AND role IN ({','.join('?' for _ in keep_roles)})"
         role_params = [] if keep_roles is None else list(keep_roles)
         with holder._read_ctx() as conn:
             def _bookend(op: str, boundary_id: int, order: str):
                 return conn.execute(
-                    f"SELECT * FROM messages "
+                    f"SELECT m.* FROM messages m "
                     f"WHERE session_id = ? AND id {op} ?{role_clause}{visible} "
                     f"AND length(content) > 0 "
                     f"ORDER BY id {order} LIMIT ?",

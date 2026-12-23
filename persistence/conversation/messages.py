@@ -1342,9 +1342,13 @@ class MessageRepository(Protocol):
         """Count the rows a resume would load (the lineage display set, or with ``tip_only`` the tip's active rows) up to ``max_messages + 1`` and raise ``ResumeTooLarge`` above the limit. ``max_messages`` 0 returns 0 without counting; a negative limit is a ``ValueError``."""
         ...
 
+    def nearest_recall_id(self, session_id: SessionId, anchor: MessageId) -> Optional[MessageId]:
+        """First recallable id after the missing anchor, otherwise the last recallable id."""
+        ...
+
     def read_around(self, session_id: SessionId, anchor: MessageId, *, window: int = 5,
                     exclude_rewound: bool = False) -> AnchoredWindow:
-        """Up to ``window`` rows either side of ``anchor`` (all visibilities by default). When requested, exclude rewound rows before counting but allow a superseded original as the anchor for compaction recovery. Missing or excluded anchors give empty windows."""
+        """Up to ``window`` rows either side of ``anchor`` (all visibilities by default). When requested, exclude undone rows before counting but keep originals with a later surviving copy. Missing or excluded anchors give empty windows."""
         ...
 
     def read_anchored_view(self, session_id: SessionId, anchor: MessageId, *, window: int = 5, bookend: int = 3, keep_roles: Optional[tuple[str, ...]] = ("user", "assistant"),

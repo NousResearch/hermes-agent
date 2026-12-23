@@ -269,6 +269,16 @@ class MessageReadsMixin(MessageBase):
                     raise ResumeTooLarge(count, max_messages, scope="in its tip segment" if tip_only else "across its lineage")
         return count
 
+    def nearest_recall_id(self, session_id: SessionId, anchor: MessageId) -> Optional[MessageId]:
+        transcript = self._transcript(self._backend.scope, session_id)
+        ids = [MessageId(r.id) for r in self._recall_rows(transcript.rows)] if transcript else []
+        return next((i for i in ids if i > anchor), ids[-1] if ids else None)
+
+    @staticmethod
+    def _recall_rows(rows):
+        surviving = {r.message.message_uid: r.id for r in rows if r.visibility is not RowVisibility.REWOUND and r.message.message_uid}
+        return [r for r in rows if r.visibility is not RowVisibility.REWOUND or surviving.get(r.message.message_uid, -1) > r.id]
+
     def read_around(self, session_id: SessionId, anchor: MessageId, *, window: int = 5,
                     exclude_rewound: bool = False) -> AnchoredWindow:
         scope = self._backend.scope
@@ -276,8 +286,7 @@ class MessageReadsMixin(MessageBase):
         transcript = self._transcript(scope, session_id)
         rows = transcript.rows if transcript else []
         if exclude_rewound:
-            rows = [r for r in rows if r.visibility is not RowVisibility.REWOUND
-                    or (r.id == int(anchor) and transcript is not None and transcript.superseded(r))]
+            rows = self._recall_rows(rows)
         if not any(r.id == int(anchor) for r in rows):
             return AnchoredWindow(window=(), before=0, after=0)
         before_rows = [r for r in rows if r.id <= int(anchor)][-(window + 1):]
@@ -298,8 +307,9 @@ class MessageReadsMixin(MessageBase):
         if bookend > 0:
             transcript = self._transcript(scope, session_id)
             rows = transcript.rows if transcript else []
-            eligible = [r for r in rows if (not exclude_rewound or r.visibility is not RowVisibility.REWOUND)
-                        and (keep_roles is None or r.message.role in keep_roles) and _text_length(r.message.content) > 0]
+            if exclude_rewound:
+                rows = self._recall_rows(rows)
+            eligible = [r for r in rows if (keep_roles is None or r.message.role in keep_roles) and _text_length(r.message.content) > 0]
             first_id, last_id = int(primitive.window[0].id), int(primitive.window[-1].id)
             start = tuple(r.as_record() for r in [r for r in eligible if r.id < first_id][:bookend])
             end = tuple(r.as_record() for r in [r for r in eligible if r.id > last_id][-bookend:])

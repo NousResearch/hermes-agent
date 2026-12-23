@@ -25,7 +25,7 @@ from agent.message_metadata import DATA_USE
 from agent.redact import redact_derived_text
 from hermes_time import safe_strftime
 from persistence import MessageId, RowVisibility
-from persistence.conversation.messages import MessageRecord, MessageStorageState, TranscriptRead, TranscriptRow, TranscriptView
+from persistence.conversation.messages import MessageRecord, MessageStorageState, TranscriptRow
 from persistence.conversation.search import SearchHit, SearchSort, SenderScope
 from persistence.conversation.sessions import BOUNDARY_END_REASONS, PREVIEW_MAX_CHARS, RecentBrowseQuery, SessionRecord
 from tools.connectors.data_use import record_data_use
@@ -1040,16 +1040,8 @@ def _snap_to_nearest(persistence, session_id: str, anchor: int, window: int, cur
     Message ids are global and increasing, so a guessed id between two of this session's ids (models
     pick one to reach the middle of a truncated read) still names a position: scroll there instead of
     failing and inviting another guess. The snapped row passes the same live-context guard."""
-    def _nearest():
-        cursor = MessageId(anchor)
-        while rows := persistence.messages.read_transcript(session_id, TranscriptRead(view=TranscriptView.ALL, after_id=cursor, limit=8)):
-            for row in rows:
-                if row.visibility is not RowVisibility.REWOUND:
-                    return row.id
-            cursor = rows[-1].id
-        tail = persistence.messages.read_transcript(session_id, TranscriptRead(view=TranscriptView.DISPLAY, latest=True, limit=1))
-        return tail[0].id if tail else None
-    nearest = _quiet(_nearest, None, "nearest-anchor lookup failed for %s", session_id)
+    nearest = _quiet(lambda: persistence.messages.nearest_recall_id(session_id, MessageId(anchor)), None,
+                     "nearest-anchor lookup failed for %s", session_id)
     if not nearest or (current_session_id and _anchor_in_live_context(
             persistence, _get_message_storage_state(persistence, nearest), session_id, current_session_id)):
         return None

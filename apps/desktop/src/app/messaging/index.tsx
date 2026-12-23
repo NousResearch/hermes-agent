@@ -1,8 +1,9 @@
 import './messaging.css'
 
 import { useStore } from '@nanostores/react'
+import { QueryClientContext } from '@tanstack/react-query'
 import type * as React from 'react'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router'
 
 import { PageLoader } from '@/components/page-loader'
@@ -272,6 +273,38 @@ function AgentChannelRow({ platform, pending, onEdit }: AgentChannelRowProps) {
   )
 }
 
+interface CachedMessagingPlatforms {
+  available: MessagingCatalogPlatform[]
+  platforms: MessagingPlatformInfo[]
+}
+
+const messagingPlatformsSlot = (activeConnectionId: null | string | undefined, scopeProfile: unknown): string => {
+  if (scopeProfile == null) {
+    return `${(activeConnectionId ?? '').trim()}::`
+  }
+
+  const scope =
+    typeof scopeProfile === 'string'
+      ? scopeProfile
+      : `${(scopeProfile as { connectionId?: string; profile?: string }).connectionId ?? ''}::${(scopeProfile as { profile?: string }).profile ?? ''}`
+
+  return `${(activeConnectionId ?? '').trim()}::${scope}`
+}
+
+const readCachedPlatforms = (
+  cacheClient: { getQueryData: <T>(key: readonly unknown[]) => T | undefined } | undefined,
+  key: readonly unknown[]
+): CachedMessagingPlatforms => {
+  const cached = cacheClient?.getQueryData<CachedMessagingPlatforms>(key)
+
+  return { available: cached?.available ?? [], platforms: cached?.platforms ?? [] }
+}
+
+const hasCachedPlatforms = (
+  cacheClient: { getQueryData: <T>(key: readonly unknown[]) => T | undefined } | undefined,
+  key: readonly unknown[]
+): MessagingPlatformInfo[] | null => cacheClient?.getQueryData<CachedMessagingPlatforms>(key)?.platforms ?? null
+
 export function MessagingView({ embedded = false, setStatusbarItemGroup: _setStatusbarItemGroup, ...props }: MessagingViewProps) {
   const { t } = useI18n()
   const frame = usePageFrameCopy()
@@ -287,9 +320,12 @@ export function MessagingView({ embedded = false, setStatusbarItemGroup: _setSta
   // gateway too: an agent page's pinned machine + profile owner, else the "Applies to" profile.
   const restartScope = scopeProfile
   const scopeDetails = useScopeConfirmDetails()
-  const [platforms, setPlatforms] = useState<MessagingPlatformInfo[] | null>(null)
+  const cacheClient = useContext(QueryClientContext)
+  const platformsCacheSlot = messagingPlatformsSlot(useStore($activeConnectionId), scopeProfile)
+  const platformsCacheKey = useMemo(() => ['messaging-platforms', platformsCacheSlot] as const, [platformsCacheSlot])
+  const [platforms, setPlatforms] = useState<MessagingPlatformInfo[] | null>(() => hasCachedPlatforms(cacheClient, platformsCacheKey))
   // Catalog platforms this profile has not installed: picking one installs it, then its card takes over.
-  const [available, setAvailable] = useState<MessagingCatalogPlatform[]>([])
+  const [available, setAvailable] = useState<MessagingCatalogPlatform[]>(() => readCachedPlatforms(cacheClient, platformsCacheKey).available)
   // A catalog row stays listed only while this page's install of it runs: the plugin lands on disk (and the
   // platforms.changed refresh drops the row) before the install call returns with the card to open. A row
   // installed elsewhere (background default install, another terminal) leaves with the refreshed list.
@@ -335,8 +371,10 @@ export function MessagingView({ embedded = false, setStatusbarItemGroup: _setSta
   // Telegram token included) under B until B's own response lands (#96542).
   // A response whose scope is no longer the rendered one is dropped.
   const scopeRef = useRef(scopeProfile)
+  const slotRef = useRef(platformsCacheSlot)
 
   scopeRef.current = scopeProfile
+  slotRef.current = platformsCacheSlot
 
   const refreshPlatforms = useCallback(
     async (silent = false) => {
@@ -345,6 +383,8 @@ export function MessagingView({ embedded = false, setStatusbarItemGroup: _setSta
       }
 
       const capturedScope = scopeProfile
+      const capturedSlot = platformsCacheSlot
+      const capturedCacheKey = platformsCacheKey
       const capturedScopeKey = resolveSidebarMessagingScopeKey(capturedScope)
 
       try {
@@ -359,7 +399,11 @@ export function MessagingView({ embedded = false, setStatusbarItemGroup: _setSta
           result.platforms.some(platform => platform.enabled && messagingSessionSource(platform.id) !== null)
         )
 
-        if (scopeRef.current === capturedScope) {
+        if (scopeRef.current === capturedScope && slotRef.current === capturedSlot) {
+          cacheClient?.setQueryData(capturedCacheKey, {
+            available: result.available ?? [],
+            platforms: result.platforms
+          })
           setPlatforms(result.platforms)
           setAvailable(result.available ?? [])
         }
@@ -373,7 +417,7 @@ export function MessagingView({ embedded = false, setStatusbarItemGroup: _setSta
         }
       }
     },
-    [m, scopeProfile]
+    [cacheClient, m, platformsCacheKey, platformsCacheSlot, scopeProfile]
   )
 
   // Latest-callback ref: the deferred post-restart refresh must not capture a
@@ -421,12 +465,12 @@ export function MessagingView({ embedded = false, setStatusbarItemGroup: _setSta
   // scope for the ~1s until the fetch lands (#96542). Setting state during
   // render makes React throw the stale frame away before it reaches the
   // screen.
-  const [prevScope, setPrevScope] = useState(scopeProfile)
+  const [prevScopeKey, setPrevScopeKey] = useState(platformsCacheSlot)
 
-  if (prevScope !== scopeProfile) {
-    setPrevScope(scopeProfile)
-    setPlatforms(null)
-    setAvailable([])
+  if (prevScopeKey !== platformsCacheSlot) {
+    setPrevScopeKey(platformsCacheSlot)
+    setPlatforms(hasCachedPlatforms(cacheClient, platformsCacheKey))
+    setAvailable(readCachedPlatforms(cacheClient, platformsCacheKey).available)
     setKeptCatalog(null)
     setPairing({ approved: [], pending: [] })
     setEdits({})

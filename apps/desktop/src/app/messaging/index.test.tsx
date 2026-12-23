@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter, Route, Routes, useLocation, useNavigate } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -977,5 +978,38 @@ describe('MessagingView catalog platforms', () => {
     expect(await screen.findByText(/security\.allow_lazy_installs/)).toBeTruthy()
     expect(screen.getByText('hermes plugins install qqbot')).toBeTruthy()
     expect(screen.queryByRole('button', { name: /^Install$/ })).toBeNull()
+  })
+
+  it('paints cached platforms on remount without flashing a skeleton while revalidating', async () => {
+    $shellChoice.set(true)
+    $settingsScopeOverride.set(null)
+    $changeEventsAvailable.set(true)
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    getMessagingPlatforms.mockResolvedValue({ available: [], platforms: [platform({ id: 'telegram', name: 'Telegram' })] })
+
+    const first = render(
+      <MemoryRouter initialEntries={['/messaging']}>
+        <QueryClientProvider client={client}>
+          <MessagingView />
+        </QueryClientProvider>
+      </MemoryRouter>
+    )
+    expect((await first.findAllByText('Telegram')).length).toBeGreaterThan(0)
+    expect(first.container.querySelector('[data-slot="skeleton"]')).toBeNull()
+    first.unmount()
+
+    getMessagingPlatforms.mockClear()
+    getMessagingPlatforms.mockReturnValue(new Promise(() => {}))
+    const second = render(
+      <MemoryRouter initialEntries={['/messaging']}>
+        <QueryClientProvider client={client}>
+          <MessagingView />
+        </QueryClientProvider>
+      </MemoryRouter>
+    )
+    expect(second.container.querySelector('[data-slot="skeleton"]')).toBeNull()
+    expect(second.getAllByText('Telegram').length).toBeGreaterThan(0)
+    await waitFor(() => expect(getMessagingPlatforms).toHaveBeenCalled())
+    client.clear()
   })
 })

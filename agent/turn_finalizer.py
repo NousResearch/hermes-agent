@@ -12,11 +12,13 @@ import time
 from contextlib import suppress
 from typing import Any, Callable, List, Optional, Tuple
 
+from agent import run_budget
 from agent.codex_responses_adapter import _summarize_user_message_for_log
 from agent.delegation_context import is_dispatcher_owned_worker_context
 from agent.interrupt_control import interrupted_during_api_call_reason
 from agent.turn_failure_copy import exit_reason_failure, stamp_failure
 from agent.context_compressor import _DB_PERSISTED_MARKER
+from session_rules.recovery import trailing_tool_run_has_receipt
 from session_rules.turns import flatten_message_text
 from agent.message_metadata import append_message, stamp_message_timestamp
 from agent.message_sanitization import _sanitize_surrogates
@@ -161,36 +163,41 @@ def _resolve_budget_fallback(
                 # Reuses the candidate the user already saw sealed as an interim (#130396).
                 agent._reused_response_text = final_response
             preserved_verification_fallback = True
+        elif run_budget.run_budget_expired(agent):
+            _turn_exit_reason = "run_budget_exhausted"
+            final_response = (
+                f"The configured run time budget ({agent.run_budget_seconds:g}s) expired. "
+                "Hermes stopped before requesting an iteration summary."
+            )
         else:
-            from agent.run_budget import run_budget_expired
-            if run_budget_expired(agent):
-                _turn_exit_reason = "run_budget_exhausted"
-                final_response = (
-                    f"The configured run time budget ({agent.run_budget_seconds:g}s) expired. "
-                    "Hermes stopped before requesting an iteration summary."
+            # _handle_max_iterations makes one extra toolless request for a summary.
+            agent._emit_diagnostic_status(
+                f"⚠️ Iteration budget exhausted ({api_call_count}/{agent.max_iterations}) "
+                "— asking model to summarise"
+            )
+            if not agent.quiet_mode:
+                agent._safe_print(
+                    f"\n⚠️  Iteration budget exhausted ({api_call_count}/{agent.max_iterations}) "
+                    "— requesting summary...", diagnostic=True,
                 )
-            else:
-                # _handle_max_iterations makes one extra toolless request for a summary.
-                agent._emit_diagnostic_status(
-                    f"⚠️ Iteration budget exhausted ({api_call_count}/{agent.max_iterations}) "
-                    "— asking model to summarise"
-                )
-                if not agent.quiet_mode:
-                    agent._safe_print(
-                        f"\n⚠️  Iteration budget exhausted ({api_call_count}/{agent.max_iterations}) "
-                        "— requesting summary...", diagnostic=True,
-                    )
-                _summary_start = time.time()
-                try:
-                    final_response = agent._handle_max_iterations(messages, api_call_count)
-                except InterruptedError:
-                    # The turn ends interrupted, so the pending interrupt message is returned
-                    # for requeue instead of being cleared behind a fallback summary. A redirect
-                    # also ends it: the budget is spent, so there is no loop to restart into.
-                    from agent.conversation_loop import INTERRUPT_WAITING_FOR_MODEL_PREFIX
-                    interrupted = True
-                    _turn_exit_reason = interrupted_during_api_call_reason(agent)
-                    final_response = f"{INTERRUPT_WAITING_FOR_MODEL_PREFIX}{time.time() - _summary_start:.1f}s elapsed)."
+            _summary_start = time.time()
+            _pre_summary_len = len(messages)
+            try:
+                from agent.interrupt_control import note_model_dispatch, note_model_response
+                # The summary request carries ``messages`` (including any staged steer) directly through
+                # ``_interruptible_api_call`` without ``perform_api_call``: close staging before dispatch.
+                note_model_dispatch(agent)
+                final_response = agent._handle_max_iterations(messages, api_call_count)
+                if len(messages) > _pre_summary_len and messages[-1].get("role") == "assistant":
+                    note_model_response(agent)
+            except InterruptedError:
+                # The turn ends interrupted, so the pending interrupt message is returned
+                # for requeue instead of being cleared behind a fallback summary. A redirect
+                # also ends it: the budget is spent, so there is no loop to restart into.
+                from agent.conversation_loop import INTERRUPT_WAITING_FOR_MODEL_PREFIX
+                interrupted = True
+                _turn_exit_reason = interrupted_during_api_call_reason(agent)
+                final_response = f"{INTERRUPT_WAITING_FOR_MODEL_PREFIX}{time.time() - _summary_start:.1f}s elapsed)."
 
     # A kanban worker must record a terminal outcome whether or not a fallback path
     # was eligible, so the dispatcher learns the worker could not complete. Only the
@@ -422,28 +429,6 @@ def _log_turn_exit(agent, messages, final_response, api_call_count, _turn_exit_r
         )
     else:
         logger.info(_diag_msg, *_diag_args)
-
-
-def _append_file_mutation_footer(agent, final_response, logger):
-    """Append the verifier advisory when ``write_file`` / ``patch`` calls failed and were
-    never superseded by a successful write to the same path (surfaces over-claiming)."""
-    try:
-        # File-mutation verifier footer. This catches the specific case — reported by Ben Eng
-        # (#15524-adjacent) — where a model issues a batch of parallel patches, half of them fail with
-        # "Could not find old_string", and the model summarises the turn claiming every file was edited. The
-        # user then has to manually run ``git status`` to catch the lie. With this footer the truth is
-        # surfaced on every turn, so over-claiming is structurally impossible past the model. Gate: only
-        # applied when a real text response exists for this turn and the user didn't interrupt.
-        # Empty/interrupted turns already have other surface text that shouldn't be augmented.
-        _failed = getattr(agent, "_turn_failed_file_mutations", None) or {}
-        if _failed and agent._file_mutation_verifier_enabled():
-            _failed = agent._file_mutations_still_failed(_failed)
-            footer = agent._format_file_mutation_failure_footer(_failed)
-            if footer:
-                final_response = final_response.rstrip() + "\n\n" + footer
-    except Exception as _ver_err:
-        logger.debug("file-mutation verifier footer failed: %s", _ver_err)
-    return final_response
 
 
 def render_exit_explanation(agent, turn_exit_reason) -> str:
@@ -703,6 +688,14 @@ def _settle_leftover_steer(agent, result) -> bool:
     return user_stop
 
 
+def _restore_unsubmitted_corrections(agent, messages, interrupted) -> None:
+    # Any turn exit (interrupt, budget, preflight break, or normal finish) that lands after a steer
+    # or redirect drain but before a model request carries it must return the correction unread so
+    # the owner's settlement runs it once and it never stays orphaned in the transcript.
+    from agent.interrupt_control import take_back_undispatched_steers
+    take_back_undispatched_steers(agent, messages)
+
+
 def finalize_turn(
     agent, *, final_response, api_call_count, interrupted, failed, messages, conversation_history,
     effective_task_id, turn_id, user_message, original_user_message, _should_review_memory,
@@ -727,6 +720,8 @@ def finalize_turn(
     if _turn_exit_reason == "run_budget_exhausted":
         failed = True
 
+    _restore_unsubmitted_corrections(agent, messages, interrupted)
+
     # A non-interrupted turn that fell out of the loop after a tool result, with no
     # follow-up assistant text, is the Desktop/TUI "silent stop" (#55316, #54756): the
     # composer returns to ready (or keeps spinning) while the durable transcript ends
@@ -741,9 +736,7 @@ def finalize_turn(
         and not interrupted
         # A known storage failure keeps its cause and warning; a synthetic tail result must not relabel it.
         and _turn_exit_reason != "session_persistence_failed"
-        and messages
-        and isinstance(messages[-1], dict)
-        and messages[-1].get("role") == "tool"
+        and trailing_tool_run_has_receipt(messages)
         and not (getattr(agent, "_current_streamed_assistant_text", "") or "").strip()
     ):
         _turn_exit_reason = "pending_tool_result"
@@ -828,6 +821,8 @@ def finalize_turn(
         # A closing save that fails for another reason (a full disk after a lock) must show that cause's steps.
         explained = _turn_exit_reason == "session_persistence_failed" and bool(final_response)
         cause = agent._last_persistence_error_cause if explained else None
+        from agent.turn_usage import flush_pending_moa_usage
+        flush_pending_moa_usage(agent)
         saved = agent._persist_session(messages, conversation_history)
         if explained and saved is False and agent._last_persistence_error_cause != cause:
             # The tail close already stored the old cause's text; a reopened chat must match the reply.
@@ -844,8 +839,6 @@ def finalize_turn(
     _log_turn_exit(agent, messages, final_response, api_call_count, _turn_exit_reason, interrupted, logger)
 
     # Response transforms apply only to real, uninterrupted responses.
-    if final_response and not interrupted:
-        final_response = _append_file_mutation_footer(agent, final_response, logger)
     if not interrupted:
         final_response = _explain_abnormal_exit(
             agent, final_response, _turn_exit_reason, preserved_verification_fallback, logger,

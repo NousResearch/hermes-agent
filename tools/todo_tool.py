@@ -294,9 +294,11 @@ TODO_SCHEMA = {
     }
 }
 
-# Pre-rename names that replay as the Todo tool. tools.calls._LEGACY_TOOL_ALIASES derives its todo
-# entries from this, so the alias map and the transcript/TUI predicates below cannot drift.
-TODO_LEGACY_ALIASES = ("todo",)
+# Pre-rename names that replay as the Todo tool, derived from the canonical alias map in
+# session_rules.tool_call_entries so dispatch, replay, and transcript/TUI predicates cannot drift.
+from session_rules.tool_call_entries import LEGACY_TOOL_ALIASES as _LEGACY_TOOL_ALIASES
+
+TODO_LEGACY_ALIASES = tuple(k for k, v in _LEGACY_TOOL_ALIASES.items() if v == TODO_SCHEMA["name"])
 TODO_TOOL_NAMES = frozenset((TODO_SCHEMA["name"], *TODO_LEGACY_ALIASES))
 
 
@@ -323,7 +325,7 @@ def is_todo_tool_call(tool_call: Any) -> bool:
     # unicode-escaped name slips past, which json.dumps never writes for ASCII.
     if isinstance(raw_args, str) and "todo" not in raw_args:
         return False
-    from tools.tool_search_catalog import TOOL_CALL_NAME
+    from session_rules.tool_call_entries import TOOL_CALL_NAME
 
     if name != TOOL_CALL_NAME:
         return False
@@ -333,7 +335,7 @@ def is_todo_tool_call(tool_call: Any) -> bool:
         return False
     if not isinstance(args, dict):
         return False
-    from tools.deferral import normalize_tool_call_entries
+    from session_rules.tool_call_entries import normalize_tool_call_entries
 
     entries, error = normalize_tool_call_entries(args)
     return not error and len(entries) == 1 and is_todo_tool_name(entries[0]["name"])

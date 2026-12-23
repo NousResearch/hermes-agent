@@ -504,7 +504,7 @@ def test_a_row_rewrite_keeps_a_reaction_another_writer_added(tmp_path, vetoed):
     row = {"role": "user", "content": [{"type": "text", "text": "secret plan"}, image]}
     [row["_row_id"]] = seed_messages(db, "s", {"role": "user", "content": "secret plan"})
     db.messages.set_reaction("s", row["_row_id"], "👍", author="user")
-    agent = types.SimpleNamespace(_session_db=db, persistence=db, session_id="s", _session_persist_lock=threading.Lock(),
+    agent = types.SimpleNamespace(_session_db=db, _current_turn_message_uid=None, persistence=db, session_id="s", _session_persist_lock=threading.Lock(),
                                   _persist_user_message_override=None, _last_compaction_in_place=False)
     _append_multimodal_context(agent, row, "", "PLUGIN NOTE", preflight_compressed=False)
     if vetoed:
@@ -548,7 +548,7 @@ def test_a_vetoed_turn_drops_its_typed_ask_stamp():
 
     row = {"role": "user", "content": [{"type": "text", "text": "secret plan"}],
            "display_metadata": {TYPED_ASK: "secret plan"}}
-    _withhold_blocked_prompt(SimpleNamespace(_session_db=None), row, row["content"])
+    _withhold_blocked_prompt(SimpleNamespace(_session_db=None, _current_turn_message_uid=None), row, row["content"])
 
     assert TYPED_ASK not in row["display_metadata"]
     assert "secret plan" not in _previous_user_message_text([row, {"role": "assistant", "content": "x"}])

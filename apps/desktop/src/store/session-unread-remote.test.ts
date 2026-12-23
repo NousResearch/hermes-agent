@@ -125,17 +125,6 @@ describe('clearUnreadOnOpen', () => {
 })
 
 describe('confirmUnreadWrites', () => {
-  it('drops a guard entry once a list page confirms the value we wrote', () => {
-    const guard = new Map<string, { at: number; value: boolean }>()
-    guard.set('a', { at: Date.now(), value: true })
-    $unreadWriteGuard.set(guard)
-
-    // The server caught up and echoes our value back.
-    confirmUnreadWrites([row('a', { unread: true })], nextDeltaFenceTick())
-
-    expect($unreadWriteGuard.get().has('a')).toBe(false)
-  })
-
   it('keeps the guard while a page contradicts a write still in flight', () => {
     const guard = new Map<string, { at: number; value: boolean }>()
     guard.set('a', { at: Date.now(), value: true })

@@ -372,9 +372,9 @@ def test_interrupt_while_the_slow_call_runs_keeps_the_fast_result(tmp_path):
     tool_rows = _live_tool_rows(messages)
     assert [cid for cid, _ in tool_rows] == ["call_A", "call_B"]
     assert tool_rows[1] == ("call_B", "RESULT-B")
-    assert "cancelled" in tool_rows[0][1].lower()
+    assert "already running, so its effects are unknown" in tool_rows[0][1]
     stored = dict(_fresh_tool_rows(tmp_path, "interrupt-b"))
-    assert stored["call_B"] == "RESULT-B" and "cancelled" in stored["call_A"].lower()
+    assert stored == dict(tool_rows)
     assert len(_fresh_tool_rows(tmp_path, "interrupt-b")) == 2
 
 
@@ -396,9 +396,9 @@ def test_a_replaced_turn_owner_refuses_the_early_write_and_every_later_one(tmp_p
         batch.finish()
 
     assert _fresh_tool_rows(tmp_path, "stale-owner") == []
-    # A's write never ran; B's refused row stays live and unwritten, as a refused in-order row does.
-    assert _live_tool_rows(messages) == [("call_B", "RESULT-B")]
-    assert not messages[-1].get(_DB_PERSISTED_MARKER)
+    # Both calls finished, but the displaced owner cannot publish either result.
+    assert _live_tool_rows(messages) == [("call_A", "RESULT-A"), ("call_B", "RESULT-B")]
+    assert not any(m.get(_DB_PERSISTED_MARKER) for m in messages if m.get("role") == "tool")
     agent.tool_complete_callback.assert_not_called()
 
 
@@ -585,8 +585,8 @@ def test_a_transiently_refused_write_is_saved_once_by_the_turn_end_save(tmp_path
 
     assert refusals == [refused] and agent._incremental_persistence_failed is True
     # Every row the batch produced is live in call order, so the turn-end save can retry the refused one.
-    assert _live_tool_rows(messages) == (
-        [("call_B", "RESULT-B")] if refused == "call_B" else [("call_A", "RESULT-A"), ("call_B", "RESULT-B")])
+    assert _live_tool_rows(messages) == [("call_A", "RESULT-A"), ("call_B", "RESULT-B")]
+    assert _fresh_tool_rows(tmp_path, "transient") == ([] if refused == "call_B" else [("call_B", "RESULT-B")])
     assert agent._persist_session(messages) is True
     stored = _fresh_tool_rows(tmp_path, "transient")
     assert sorted(stored) == sorted(_live_tool_rows(messages))  # the refused row exactly once

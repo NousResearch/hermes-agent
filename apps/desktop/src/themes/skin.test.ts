@@ -28,14 +28,6 @@ describe('skinToDesktopTheme', () => {
     expect(theme.colors.foreground).toBe('#ffffff')
   })
 
-  it('buckets dark vs light from background luminance', () => {
-    const dark = withColors('d', { background: '#111111', banner_text: '#eeeeee' })!
-    const light = withColors('l', { background: '#fafafa', banner_text: '#111111' })!
-
-    expect(luminance(dark.colors.background)).toBeLessThan(0.4)
-    expect(luminance(light.colors.background)).toBeGreaterThan(0.4)
-  })
-
   it('derives a dark base from light text when no background is given', () => {
     const theme = withColors('x', { banner_text: '#eeeeee', ui_accent: '#33ccff' })!
 

@@ -61,6 +61,8 @@ def settle_names(choices: list[Choice], taken: list[str], clashes: set[str], *,
         current, must_ask = choice, choice.profile.name in clashes
         while must_ask or (problem := name_problem(current, [*settled, current, *choices[len(settled) + 1:]], taken)):
             if not ask:
+                problem = name_problem(current, [*settled, current, *choices[index + 1:]], taken) or (
+                    f"The cloud machine already has an agent called {choice.profile.name}.")
                 raise transfer.TransferError(
                     f"{choice.profile.label}: {problem} Pass --only {choice.profile.name}=<new name>.")
             if not must_ask:

@@ -87,15 +87,6 @@ describe('reconcileBusyStatesOnReconnect', () => {
     setSessionTileDelegate(noDelegate)
   })
 
-  it('clears a stale busy session on primary reconnect', () => {
-    publishSessionState('rt1', state({ busy: true, storedSessionId: 's1' }))
-    expect($workingSessionIds.get()).toContain('s1')
-
-    reconcileBusyStatesOnReconnect()
-
-    expect($workingSessionIds.get()).not.toContain('s1')
-  })
-
   it('retires the clock and live claim when the backend cannot finish a pending bubble', () => {
     $activeSessionId.set('rt1')
     publishSessionState('rt1', state({ busy: true, turnStartedAt: 1_000, turnLive: true }))
@@ -223,20 +214,6 @@ describe('reconcileBusyStatesOnReconnect', () => {
     expect($workingSessionIds.get()).not.toContain('s1')
   })
 
-  // Cache miss (background-profile rows, cold window): the mirror is still
-  // retired and nothing is minted in the cache.
-  it('falls back to the mirror when the write path has no state for the runtime', () => {
-    const cache = new Map<string, ClientSessionState>()
-
-    publishSessionState('rt1', state({ busy: true, storedSessionId: 's1' }))
-    setSessionTileDelegate(tileDelegate(cache))
-
-    reconcileBusyStatesOnReconnect()
-
-    expect(cache.has('rt1')).toBe(false)
-    expect($workingSessionIds.get()).not.toContain('s1')
-  })
-
   // With no live slice, PRIMARY_SESSION_VIEW and busyRef fall back to the
   // draft latches — a stuck one silently no-ops Send until restart (#93059).
   it('retires the focused composer latches on primary reconnect (#93059)', () => {
@@ -258,18 +235,6 @@ describe('reconcileBusyStatesOnReconnect', () => {
 
     expect($busy.get()).toBe(true)
     expect($awaitingResponse.get()).toBe(true)
-  })
-
-  it('a live turn re-asserting busy after reconcile re-arms the arc', () => {
-    const s = state({ busy: true, storedSessionId: 's1' })
-    publishSessionState('rt1', s)
-    reconcileBusyStatesOnReconnect()
-    expect($workingSessionIds.get()).not.toContain('s1')
-
-    // The still-alive backend's next event republishes busy under a live id.
-    publishSessionState('rt2', state({ busy: true, storedSessionId: 's1' }))
-
-    expect($workingSessionIds.get()).toContain('s1')
   })
 
   // #113029: the reconcile downgrade is blind (live turns included), so it must

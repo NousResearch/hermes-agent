@@ -154,6 +154,8 @@ async def context_breakdown(connection, ref, params) -> dict:
     from persistence.core.errors import AuthorityRefusal
     if set(params) - {'session_id', 'profile'} or not isinstance(ref.session_id, str) or not ref.session_id:
         raise AuthorityRefusal('invalid_params')
+    from gateway.session_local_migration import local_segment_owner
+    ref = local_segment_owner(connection.authority, connection.actor, ref)
     authorize(connection, ref, params, 'session:read')
     authority = connection.authority
     live = authority.sessions.get(ref.session_id)

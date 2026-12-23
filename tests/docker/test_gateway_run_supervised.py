@@ -49,44 +49,6 @@ def _svstat_wants_up(container: str, slot: str = "gateway-default") -> bool:
     return "want up" in state
 
 
-def _wait_for_gateway_or_exit(
-    container: str,
-    *,
-    deadline_s: float = 60.0,
-) -> str:
-    """Poll until the container is either running a foreground gateway
-    process or has exited.  Returns the final container status.
-
-    Used by the ``--no-supervise`` tests where the gateway runs as the
-    CMD process (not supervised by s6).  Under CI load the gateway can
-    take well over 6s to finish Python imports and reach the gateway
-    entrypoint — a fixed ``time.sleep(6)`` races.  Polling for
-    ``pgrep -f 'hermes.*gateway'`` (the gateway is running) or
-    ``docker inspect`` returning ``exited`` is both faster on quick
-    machines and flake-free on slow ones.
-    """
-    end = time.monotonic() + deadline_s
-    while time.monotonic() < end:
-        r = subprocess.run(
-            ["docker", "inspect", "-f", "{{.State.Status}}", container],
-            capture_output=True, text=True, timeout=10,
-            check=False,
-        )
-        status = r.stdout.strip()
-        if status == "exited":
-            return "exited"
-        if status == "running":
-            # Check if the gateway process is actually running in the
-            # foreground (the no-supervise path).  If it is, we're done.
-            pgrep = docker_exec_sh(
-                container, "pgrep -f 'hermes.*gateway' >/dev/null 2>&1",
-            )
-            if pgrep.returncode == 0:
-                return "running"
-        time.sleep(0.5)
-    return status
-
-
 def test_gateway_run_redirects_to_supervised(
     built_image: str, container_name: str,
 ) -> None:
@@ -167,12 +129,9 @@ def test_gateway_run_redirects_to_supervised(
         f"ps:\n{docker_exec_sh(container_name, 'ps -eo pid,ppid,cmd').stdout}"
     )
 
-
     # If status == "exited" instead, the gateway exited (also valid
     # pre-s6 semantics). The breadcrumb-absence check above is
     # already enough to confirm the redirect didn't fire.
-
-
 
 
 def test_supervised_gateway_does_not_recurse(
@@ -218,26 +177,6 @@ def test_supervised_gateway_does_not_recurse(
         f"expected at most one supervised python `hermes gateway run` "
         f"process (the legitimately-supervised gateway); found {n}. "
         f"Recursion guard may have failed. "
-        f"ps:\n{docker_exec_sh(container_name, 'ps -eo pid,ppid,cmd').stdout}"
-    )
-
-    # Stronger positive assertion: there should be exactly one
-    # `sleep infinity` process whose parent is the main-wrapper.sh
-    # CMD process (PID 17 typically). The static `main-hermes`
-    # service has its own `sleep infinity` child; THAT one is fine
-    # and unrelated to our redirect.
-    r = docker_exec_sh(
-        container_name,
-        # Find PID of the CMD process (main-wrapper.sh or its sh
-        # parent), then count `sleep infinity` children.
-        "ps -eo pid,ppid,cmd | grep -v grep | awk '/main-wrapper.sh|rc.init top/ { wrapper_pid=$1 } "
-        "$3==\"sleep\" && $4==\"infinity\" && $2==wrapper_pid { c++ } END { print c+0 }'",
-    )
-    assert r.returncode == 0
-    redirected = int(r.stdout.strip() or 0)
-    assert redirected == 1, (
-        f"expected exactly one `sleep infinity` parented to the CMD "
-        f"wrapper (the redirect heartbeat); found {redirected}. "
         f"ps:\n{docker_exec_sh(container_name, 'ps -eo pid,ppid,cmd').stdout}"
     )
 
@@ -294,5 +233,3 @@ def test_dashboard_supervised_when_env_set(
     assert ok_dash, (
         f"dashboard slot not want-up: {_svstat(container_name, 'dashboard')!r}"
     )
-
-

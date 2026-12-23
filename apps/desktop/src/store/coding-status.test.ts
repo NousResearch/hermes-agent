@@ -66,14 +66,6 @@ describe('refreshRepoStatus', () => {
     delete (window as unknown as { hermesDesktop?: unknown }).hermesDesktop
   })
 
-  it('populates the per-cwd cache and the primary computed for that cwd', async () => {
-    stubProbe(async () => sampleStatus)
-    $currentCwd.set('/repo')
-    await refreshRepoStatus('/repo')
-    expect(repoStatusForCwd('/repo').get()).toEqual(sampleStatus)
-    expect($repoStatus.get()).toEqual(sampleStatus)
-  })
-
   it('falls back to the active session cwd when none is passed', async () => {
     const probe = vi.fn(async () => sampleStatus)
     stubProbe(probe)

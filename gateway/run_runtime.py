@@ -524,6 +524,9 @@ async def _retire_profile_authority(authority, timeout=None, *, hand_off=False):
         logger.error('Profile %s hosted rooms did not stop; ownership retained', authority.profile_id)
     if not (workers_stopped and rooms_stopped):
         return False
+    # Lost-turn notices are sent beside recovery: let them finish (bounded) while the adapters are up.
+    from gateway.session_unattended_unknown import drain_lost_turn_notices
+    await drain_lost_turn_notices(authority)
     # Idle drains and receipt watchers wait on admissions this profile will no longer run.
     rest = _authority_tasks(authority)
     for task in rest:
@@ -920,6 +923,10 @@ async def settle_gateway_runtime(runner, budget=None, reason=None):
         except TimeoutError:
             logger.warning('Profile %s still has live writers at shutdown; its admissions stay for recovery',
                            getattr(authority, 'profile_id', '?'))
+    # Lost-turn notices go out before the adapters are torn down, within what the budget has left.
+    from gateway.session_unattended_unknown import NOTICE_SHUTDOWN_GRACE_S, drain_lost_turn_notices
+    grace = max(0.0, min(NOTICE_SHUTDOWN_GRACE_S, deadline - asyncio.get_running_loop().time()))
+    await asyncio.gather(*(drain_lost_turn_notices(authority, grace) for authority in authorities))
     # Work settled above. ACP has no per-session destroy,
     # so the stop is the end of every ACP session nobody is viewing (#118216).
     for authority in _authorities(runner):

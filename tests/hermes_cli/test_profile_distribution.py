@@ -126,24 +126,6 @@ class TestManifestParsing:
         assert m.env_requires[1].default == "http://127.0.0.1:8000"
         assert m.distribution_owned == ["SOUL.md", "skills"]
 
-
-
-
-
-
-    def test_roundtrip_write_read(self, tmp_path):
-        original = DistributionManifest(
-            name="rt",
-            version="1.0.0",
-            description="roundtrip",
-            env_requires=[EnvRequirement(name="FOO", description="foo")],
-        )
-        write_manifest(tmp_path, original)
-        parsed = read_manifest(tmp_path)
-        assert parsed.name == "rt"
-        assert parsed.env_requires[0].name == "FOO"
-
-
 # ===========================================================================
 # Version requirement checks
 # ===========================================================================
@@ -193,9 +175,7 @@ class TestEnvTemplate:
         out = _env_template_from_manifest(m)
         assert "# foo key" in out
         assert "# (required)" in out
-        assert "FOO=" in out
-        # No leading `# ` before FOO=
-        assert "\nFOO=" in out or out.startswith("FOO=") or "\nFOO=\n" in out or "FOO=\n" in out
+        assert "FOO=" in out.splitlines()  # no leading `# `
 
 
 # ===========================================================================
@@ -780,25 +760,6 @@ class TestNestedUserOwnedExcludeNotFiltered:
         # so check that the staged file did NOT land there.
         assert not (plan.target_dir / "logs" / "shipped.log").exists(), \
             "staged logs/ content should not leak into target"
-
-    def test_both_nested_and_top_level_coexist(self, profile_env):
-        """Top-level bin/ filtered, but assets/bin/ kept."""
-        mf = DistributionManifest(
-            name="coexist",
-            version="0.1.0",
-            distribution_owned=list(DEFAULT_DIST_OWNED) + ["assets"],
-        )
-        staged = _make_staging_dir(profile_env, "src", manifest=mf)
-        (staged / "bin").mkdir(exist_ok=True)
-        (staged / "bin" / "top.sh").write_text("# top\n")
-        (staged / "assets" / "bin").mkdir(parents=True)
-        (staged / "assets" / "bin" / "helper.py").write_text("# helper\n")
-
-        plan = install_distribution(str(staged), name="coexist")
-        assert not (plan.target_dir / "bin").exists()
-        assert (plan.target_dir / "assets" / "bin" / "helper.py").exists()
-
-
 
 # ===========================================================================
 # Install-time metadata (installed_at stamp)

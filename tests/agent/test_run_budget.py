@@ -12,7 +12,7 @@ Covers:
    - no budget => completely unchanged behavior.
 
 2. One-time-ness of the 80% wrap-up notice injection in
-   ``agent.conversation_loop._maybe_inject_run_budget_wrapup``:
+   ``agent.run_budget.maybe_inject_run_budget_wrapup``:
    - fires once (latched), not repeatedly;
    - never fires when no budget is set or before the 80% threshold;
    - appended to the newest tool message (cache-safe /steer channel), no
@@ -224,7 +224,7 @@ def test_local_stream_stale_timeout_obeys_run_budget(monkeypatch, tmp_path):
 def test_interruptible_backoff_stops_at_run_deadline(monkeypatch):
     """Provider backoff is cut at the same deadline while keeping the normal interrupt path."""
     from types import SimpleNamespace
-    from agent import turn_recovery
+    from agent import turn_interrupt_exit
 
     class Clock:
         now = 100.0
@@ -236,15 +236,15 @@ def test_interruptible_backoff_stops_at_run_deadline(monkeypatch):
             self.now += seconds
 
     clock = Clock()
-    monkeypatch.setattr(turn_recovery.time, "time", clock.time)
-    monkeypatch.setattr(turn_recovery.time, "sleep", clock.sleep)
+    monkeypatch.setattr(turn_interrupt_exit.time, "time", clock.time)
+    monkeypatch.setattr(turn_interrupt_exit.time, "sleep", clock.sleep)
     agent = SimpleNamespace(
         run_budget_seconds=3.0,
         _run_budget_started_at=100.0,
         _interrupt_requested=False,
         _adopt_nous_key_before_expiry=lambda: None,
     )
-    result = turn_recovery.interruptible_backoff_sleep(
+    result = turn_interrupt_exit.interruptible_backoff_sleep(
         agent, 120.0, None, messages=[], conversation_history=[], api_call_count=1,
         abort_message="", interrupt_text="", activity_label="test",
     )
@@ -265,9 +265,10 @@ def test_expired_budget_prevents_another_provider_attempt(monkeypatch):
 
 
 def test_stream_monitor_cuts_off_at_absolute_run_deadline(monkeypatch):
-    from threading import Event
+    from threading import Event, Lock
     from types import SimpleNamespace
-    from agent import chat_completion_stream_monitor, run_budget
+    from unittest.mock import Mock
+    from agent import run_budget
     from agent.chat_completion_helpers import _StreamingCall
 
     call = object.__new__(_StreamingCall)
@@ -276,13 +277,23 @@ def test_stream_monitor_cuts_off_at_absolute_run_deadline(monkeypatch):
     call.api_kwargs = {"model": "test"}
     call.last_chunk_time = {"t": time.time()}  # activity is fresh; stale logic must not fire
     call._stream_stale_timeout = 300.0
-    killed = []
-    call._kill_for_run_budget = lambda: killed.append(True)
+    call._run_budget_expired = False
+    call._request_cancelled = {"value": False}
+    call._attempt_stream_response = object()
+    call.stream_attempt_lock = Lock()
+    call.stream_attempt_state = {"current": 1, "cancelled": set()}
+    call.clients = Mock()
+    call.worker = None
+    call._shutdown_stale_attempt_socket = Mock()
     monkeypatch.setattr(run_budget, "run_budget_expired", lambda _agent: True)
 
-    chat_completion_stream_monitor.StreamingWaitMonitor._monitor_loop(call)
+    call._monitor_loop()
 
-    assert killed == [True]
+    assert call._run_budget_expired
+    assert call._request_cancelled["value"]
+    assert call.stream_attempt_state["cancelled"] == {1}
+    call.clients.close_once.assert_called_once_with("run_budget_exhausted")
+    call._shutdown_stale_attempt_socket.assert_called_once_with(call._attempt_stream_response)
 
 
 def test_bedrock_stream_cuts_off_at_absolute_deadline_while_events_continue(monkeypatch):
@@ -371,27 +382,27 @@ def _tool_messages():
     ]
 
 def test_wrapup_not_injected_when_unset():
-    from agent.conversation_loop import _maybe_inject_run_budget_wrapup
+    from agent.run_budget import maybe_inject_run_budget_wrapup
     agent = _StubAgent(budget=None, started=time.time() - 10_000)
     messages = _tool_messages()
-    assert _maybe_inject_run_budget_wrapup(agent, messages) is False
+    assert maybe_inject_run_budget_wrapup(agent, messages) is False
     assert messages == _tool_messages()
 
 def test_wrapup_not_injected_before_threshold():
-    from agent.conversation_loop import _maybe_inject_run_budget_wrapup
+    from agent.run_budget import maybe_inject_run_budget_wrapup
     agent = _StubAgent(budget=900, started=time.time() - 100)  # 11% elapsed
     messages = _tool_messages()
-    assert _maybe_inject_run_budget_wrapup(agent, messages) is False
+    assert maybe_inject_run_budget_wrapup(agent, messages) is False
     assert agent._run_budget_wrapup_injected is False
 
 def test_wrapup_injected_once_after_threshold():
-    from agent.conversation_loop import (
+    from agent.run_budget import (
         RUN_BUDGET_WRAPUP_NOTICE,
-        _maybe_inject_run_budget_wrapup,
+        maybe_inject_run_budget_wrapup,
     )
     agent = _StubAgent(budget=900, started=time.time() - 800)  # 89% elapsed
     messages = _tool_messages()
-    assert _maybe_inject_run_budget_wrapup(agent, messages) is True
+    assert maybe_inject_run_budget_wrapup(agent, messages) is True
     assert agent._run_budget_wrapup_injected is True
     # Appended to the NEWEST tool message; earlier messages untouched.
     assert RUN_BUDGET_WRAPUP_NOTICE in messages[-1]["content"]
@@ -404,56 +415,56 @@ def test_wrapup_injected_once_after_threshold():
 
     # Second call: latched, no re-injection.
     snapshot = [dict(m) for m in messages]
-    assert _maybe_inject_run_budget_wrapup(agent, messages) is False
+    assert maybe_inject_run_budget_wrapup(agent, messages) is False
     assert messages == snapshot
     assert messages[-1]["content"].count(RUN_BUDGET_WRAPUP_NOTICE) == 1
 
 def test_wrapup_retries_when_no_tool_message_yet():
     """First iteration (no tool results) can't inject; the latch stays open
     so the next iteration with a tool result delivers the notice."""
-    from agent.conversation_loop import (
+    from agent.run_budget import (
         RUN_BUDGET_WRAPUP_NOTICE,
-        _maybe_inject_run_budget_wrapup,
+        maybe_inject_run_budget_wrapup,
     )
     agent = _StubAgent(budget=900, started=time.time() - 800)
     messages = [{"role": "user", "content": "do the task"}]
-    assert _maybe_inject_run_budget_wrapup(agent, messages) is False
+    assert maybe_inject_run_budget_wrapup(agent, messages) is False
     assert agent._run_budget_wrapup_injected is False
 
     messages += [
         {"role": "assistant", "content": "", "tool_calls": [{"id": "t1"}]},
         {"role": "tool", "tool_call_id": "t1", "content": "result"},
     ]
-    assert _maybe_inject_run_budget_wrapup(agent, messages) is True
+    assert maybe_inject_run_budget_wrapup(agent, messages) is True
     assert RUN_BUDGET_WRAPUP_NOTICE in messages[-1]["content"]
 
 def test_wrapup_not_injected_without_turn_clock():
-    from agent.conversation_loop import _maybe_inject_run_budget_wrapup
+    from agent.run_budget import maybe_inject_run_budget_wrapup
     agent = _StubAgent(budget=900, started=None)
     messages = _tool_messages()
-    assert _maybe_inject_run_budget_wrapup(agent, messages) is False
+    assert maybe_inject_run_budget_wrapup(agent, messages) is False
 
 def test_wrapup_skips_already_persisted_tool_row():
     """An already-flushed tool row is append-only; mutating it would diverge the
     replayed transcript from the live wire bytes and break the prompt cache (same
     contract as _maybe_inject_iteration_budget_warning)."""
     from agent.context_compressor import _DB_PERSISTED_MARKER
-    from agent.conversation_loop import _maybe_inject_run_budget_wrapup
+    from agent.run_budget import maybe_inject_run_budget_wrapup
 
     agent = _StubAgent(budget=900, started=time.time() - 800)
     messages = _tool_messages()
     messages[-1][_DB_PERSISTED_MARKER] = True
     snapshot = [dict(m) for m in messages]
 
-    assert _maybe_inject_run_budget_wrapup(agent, messages) is False
+    assert maybe_inject_run_budget_wrapup(agent, messages) is False
     assert agent._run_budget_wrapup_injected is False
     assert messages == snapshot
 
 def test_wrapup_multimodal_tool_content():
     """Content-blocks tool results get a text block appended, not clobbered."""
-    from agent.conversation_loop import (
+    from agent.run_budget import (
         RUN_BUDGET_WRAPUP_NOTICE,
-        _maybe_inject_run_budget_wrapup,
+        maybe_inject_run_budget_wrapup,
     )
     agent = _StubAgent(budget=900, started=time.time() - 800)
     messages = [
@@ -462,7 +473,7 @@ def test_wrapup_multimodal_tool_content():
         {"role": "tool", "tool_call_id": "t1",
          "content": [{"type": "text", "text": "block"}]},
     ]
-    assert _maybe_inject_run_budget_wrapup(agent, messages) is True
+    assert maybe_inject_run_budget_wrapup(agent, messages) is True
     blocks = messages[-1]["content"]
     assert blocks[0] == {"type": "text", "text": "block"}
     assert blocks[-1] == {"type": "text", "text": RUN_BUDGET_WRAPUP_NOTICE}
@@ -476,7 +487,7 @@ def test_wrapup_lands_in_the_persisted_row_via_pre_flush_hook(monkeypatch, tmp_p
     from agent.tool_executor import _flush_session_db_after_tool_progress
     from persistence_assembly import open_persistence, profile_scope
     from tests.fixtures.storage_read import transcript_rows
-    from agent.conversation_loop import RUN_BUDGET_WRAPUP_NOTICE
+    from agent.run_budget import RUN_BUDGET_WRAPUP_NOTICE
 
     session_db = open_persistence(profile_scope(home=tmp_path))
     try:

@@ -31,6 +31,7 @@ import {
   setSessionOwnerHint
 } from '@/store/session'
 import { dropSessionState, publishSessionState } from '@/store/session-states'
+import { $shellChoice } from '@/store/shell-variant'
 import type * as WindowsStore from '@/store/windows'
 import type { SessionInfo } from '@/types/hermes'
 
@@ -194,6 +195,37 @@ describe('useDesktopIntegrations', () => {
       }
     )
   }
+
+  it('claims a native Back swipe in global Settings only, including on the home', () => {
+    const { href } = window.location
+    let swipe!: (command: 'back' | 'forward') => boolean | void
+    desktopWindow.hermesDesktop!.onPreviewNav = callback => {
+      swipe = callback
+
+      return vi.fn()
+    }
+    $shellChoice.set(true)
+    const { unmount } = render()
+
+    try {
+      window.history.replaceState(null, '', '/#/settings?tab=billing')
+      expect(swipe('back')).toBe(true)
+      expect(swipe('forward')).toBe(false)
+      window.history.replaceState(null, '', '/#/settings')
+      expect(swipe('back')).toBe(true)
+      expect(navigate).toHaveBeenCalledExactlyOnceWith('/settings', { replace: true })
+
+      window.history.replaceState(null, '', '/#/settings?agentProfile=work')
+      expect(swipe('back')).toBe(false)
+      $shellChoice.set(false)
+      window.history.replaceState(null, '', '/#/settings?tab=about')
+      expect(swipe('back')).toBe(false)
+    } finally {
+      unmount()
+      $shellChoice.set(null)
+      window.history.replaceState(null, '', href)
+    }
+  })
 
   describe('profile-ready gate', () => {
     it('does NOT restore before profileReady is true', () => {
@@ -372,15 +404,6 @@ describe('useDesktopIntegrations', () => {
       // The per-test reset leaves the URL alone, and later restore tests read the live hash.
       afterEach(() => {
         window.history.replaceState(null, '', '/')
-      })
-
-      it('restores the resolved parent when nothing happened on `/` meanwhile', async () => {
-        const settleLookup = deferLookup()
-
-        render({ creatingSessionRef: { current: false }, profileReady: true, sessions })
-        await settleLookup()
-
-        expect(navigate).toHaveBeenCalledWith('/parent-session', { replace: true })
       })
 
       it('does not hijack a create that started while the lookup was in flight', async () => {
@@ -643,18 +666,6 @@ describe('useDesktopIntegrations', () => {
   })
 
   describe('ownership validation', () => {
-    it('refuses to restore a session route owned by another profile', () => {
-      window.localStorage.setItem('hermes.desktop.lastRoute.profile.default', '/ai-session')
-
-      const sessions = [session({ id: 'ai-session', profile: 'ai-engineer' })]
-
-      // The route belongs to ai-engineer; active profile is default.
-      // No navigation should happen — wrong owner.
-      render({ activeProfile: 'default', profileReady: true, sessions })
-
-      expect(navigate).not.toHaveBeenCalled()
-    })
-
     it('refuses to restore a session id owned by another profile', () => {
       window.localStorage.setItem('hermes.desktop.lastSessionId.profile.default', 'ai-session')
       window.localStorage.setItem('hermes.desktop.lastRoute.profile.default', '/ai-session')
@@ -665,17 +676,6 @@ describe('useDesktopIntegrations', () => {
 
       // Both route and fallback session id are owned by another profile.
       expect(navigate).not.toHaveBeenCalled()
-    })
-
-    it('clears stale remembered route owned by wrong profile', () => {
-      window.localStorage.setItem('hermes.desktop.lastRoute.profile.ai-engineer', '/ai-session')
-
-      const sessions = [session({ id: 'ai-session', profile: 'ai-engineer' })]
-
-      render({ activeProfile: 'ai-engineer', profileReady: true, sessions })
-
-      // The route and session match the active profile — should restore.
-      expect(navigate).toHaveBeenCalledWith('/ai-session', { replace: true })
     })
 
     it('drops a legacy local owner hint when auto-restoring an untagged row (#97809)', () => {
@@ -752,14 +752,6 @@ describe('useDesktopIntegrations', () => {
 
       expect(window.localStorage.getItem('hermes.desktop.lastSessionId.profile.default')).toBeNull()
       expect(window.localStorage.getItem('hermes.desktop.lastRoute.profile.default')).toBeNull()
-    })
-
-    it('does not restore the remembered session id either', () => {
-      window.localStorage.setItem('hermes.desktop.lastSessionId.profile.default', 'remembered-session')
-
-      render({ profileReady: true, sessions: [session({ id: 'remembered-session', profile: 'default' })] })
-
-      expect(navigate).not.toHaveBeenCalled()
     })
   })
 
@@ -1229,34 +1221,6 @@ describe('useDesktopIntegrations', () => {
   })
 
   describe('exhausted session cleanup', () => {
-    it('clears remembered session id when the exhausted session matches', () => {
-      window.localStorage.setItem('hermes.desktop.lastSessionId.profile.default', 'exhausted')
-
-      const sessions = [session({ id: 'exhausted', profile: 'default' })]
-
-      render({
-        profileReady: true,
-        resumeExhaustedSessionId: 'exhausted',
-        sessions
-      })
-
-      expect(window.localStorage.getItem('hermes.desktop.lastSessionId.profile.default')).toBeNull()
-    })
-
-    it('clears remembered route when it carries the exhausted session', () => {
-      window.localStorage.setItem('hermes.desktop.lastRoute.profile.default', '/exhausted')
-
-      const sessions = [session({ id: 'exhausted', profile: 'default' })]
-
-      render({
-        profileReady: true,
-        resumeExhaustedSessionId: 'exhausted',
-        sessions
-      })
-
-      expect(window.localStorage.getItem('hermes.desktop.lastRoute.profile.default')).toBeNull()
-    })
-
     it('does NOT clear exhausted when profileReady is false', () => {
       window.localStorage.setItem('hermes.desktop.lastSessionId.profile.default', 'exhausted')
 

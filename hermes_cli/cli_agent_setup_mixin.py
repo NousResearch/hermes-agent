@@ -484,11 +484,12 @@ class CLIAgentSetupMixin:
         startup, TTY). Runs the same flow as ``hermes model`` so onboarding has a single
         source of truth. True when a provider was configured."""
         from cli import _cprint, logger
+        from hermes_cli.cli_typeahead import ask_startup_question
         _cprint("")
         _cprint(t("cli.startup.first_run_no_provider"))
         _cprint(f"  {t('cli.startup.first_run_pick_provider')}")
         try:
-            answer = input(f"  {t('cli.startup.first_run_prompt')} ").strip().lower()
+            answer = ask_startup_question(f"  {t('cli.startup.first_run_prompt')} ").strip().lower()
         except (KeyboardInterrupt, EOFError):
             print()
             answer = "n"
@@ -772,6 +773,13 @@ class CLIAgentSetupMixin:
             # subagent/background completion notice never splits the reply mid-paragraph.
             self.agent._print_fn = self._agent_status_print
             self.agent._finite = single_query_mode  # -q/-Q: a finite gateway admission (headless clarify)
+            # Only the interactive client knows that -t was typed. A profile default,
+            # a resumed chat or a finite query is not permission for a startup image.
+            self.agent._observe_computer = (
+                getattr(self, "_typed_toolsets", None) == ["computer_use"]
+                and not single_query_mode and not getattr(self, "_resumed", False)
+                and sys.stdin.isatty() and sys.stdout.isatty()
+            )
             from hermes_cli.gateway_tools import bind
             bind(self.agent)  # main's dock / status bar / /stop read this session's gateway processes
             # Hydrate credits notices at session OPEN (parity with the TUI) so a depletion

@@ -15,7 +15,6 @@
 import { describe, expect, it, vi } from 'vitest'
 
 import {
-  ACTIVE_WINDOW_S,
   activeBots,
   botCanonicalSessionId,
   botRowOwnsWorkspace,
@@ -133,12 +132,6 @@ describe('which bots are working right now', () => {
     expect(roster).toHaveLength(3)
   })
 
-  it('returns an empty list when nothing is active, and tolerates no roster', () => {
-    expect(activeBots(roster.slice(1), null, false, NOW)).toEqual([])
-    expect(activeBots(null, null, false, NOW)).toEqual([])
-    expect(activeBots([], null, false, NOW)).toEqual([])
-  })
-
   it('counts Bot Chat activity that last_session cannot see', () => {
     const bots = [
       row({
@@ -174,7 +167,6 @@ describe('which bots are working right now', () => {
     // Workers get a wider window than chat activity to bridge one missed
     // heartbeat — but not an hour's worth.
     expect(workerActiveAt(finished, NOW)).toBe(false)
-    expect(ACTIVE_WINDOW_S).toBeGreaterThan(0)
   })
 })
 

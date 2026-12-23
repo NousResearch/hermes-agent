@@ -89,6 +89,63 @@ def test_steered_turn_receipt_names_every_user_row_in_order(tmp_path):
     assert 'user_row_ids' not in _persisted_turn(agent, [], {'final_response': 'steered reply', 'messages': messages}, 0)
 
 
+def _reply_receipt(tmp_path, row, reply):
+    from gateway.run_turn_runner import _persisted_turn
+
+    db = storage_handle(tmp_path)
+    seed_session(db, 's', 'test')
+    agent = _flushing_agent(db, 's')
+    messages = [{'role': 'user', 'content': 'b'}, row]
+    agent._persist_user_message_idx = 0
+    agent._flush_messages_to_session_db(messages, [])
+    stored = conversation(db, 's', ConversationRequest(include_row_ids=True))[-1]
+    receipt = _persisted_turn(agent, [], {'final_response': reply, 'messages': messages}, 0)
+    assert receipt is not None
+    return receipt, stored['_row_id']
+
+
+@pytest.mark.parametrize('path, redact_phone', [('codex', True), ('codex', False), ('chat', True), ('newline', True)])
+def test_receipt_matches_stored_reply(tmp_path, monkeypatch, path, redact_phone):
+    from agent.chat_completion_helpers import build_assistant_message
+    from agent.codex_runtime import _redact_projected_assistant_row
+
+    monkeypatch.setattr('hermes_cli.config.load_config_readonly',
+                        lambda: {'security': {'redact_phone_numbers': redact_phone}})
+    phone = '+1' + '2025550100'
+    reply = 'call ' + phone + ' with ' + 'sk-' + 'abcdef123456' + '\n'
+    if path == 'codex':
+        row = {'role': 'assistant', 'content': reply}
+        _redact_projected_assistant_row(row)
+        assert (phone not in row['content']) == redact_phone
+        assert row['content'].endswith('\n')
+    else:
+        reply = 'plain reply\n' if path == 'newline' else '<think>draft</think>  ' + reply
+        writer = SimpleNamespace(verbose_logging=False, reasoning_callback=None, _extract_reasoning=lambda msg: None,
+                                 _strip_think_blocks=lambda text: AIAgent._strip_think_blocks(None, text))
+        row = build_assistant_message(writer, SimpleNamespace(content=reply), 'stop')
+        assert 'draft' not in row['content'] and not row['content'].endswith('\n')
+    assert 'abcdef123456' not in row['content'] and row['content'] != reply
+    receipt, row_id = _reply_receipt(tmp_path, row, reply)
+    assert receipt['final_assistant_row_id'] == row_id
+    assert receipt['complete'] is True
+
+
+@pytest.mark.parametrize('stored, broken_helper', [
+    ('different answer', None), ('reply ', None), ('<think>other</think>reply', None),
+    ('reply', 'agent.agent_runtime_helpers.strip_think_blocks'),
+    ('reply', 'agent.redact_phone_policy.redact_assistant_reply'),
+])
+def test_receipt_rejects_unverified_body(tmp_path, monkeypatch, stored, broken_helper):
+    def fail(*args):
+        raise RuntimeError
+
+    if broken_helper:
+        monkeypatch.setattr(broken_helper, fail)
+    receipt, _ = _reply_receipt(tmp_path, {'role': 'assistant', 'content': stored}, 'reply\n')
+    assert 'final_assistant_row_id' not in receipt
+    assert receipt['complete'] is False
+
+
 @pytest.mark.asyncio
 async def test_authority_completion_publishes_the_turn_receipt(tmp_path, monkeypatch):
     from gateway import session_finite

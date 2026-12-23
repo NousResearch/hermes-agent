@@ -8,11 +8,12 @@ the terminal's key rules, are ``tools.user_device.binding``.
 """
 from __future__ import annotations
 
+import contextlib
 import contextvars
 import threading
 import time
 from dataclasses import dataclass
-from typing import Any, Callable, Optional, Protocol
+from typing import Any, Callable, Iterator, Optional, Protocol
 
 
 @dataclass(frozen=True)
@@ -155,6 +156,19 @@ class CallGrant:
 
 
 current_call: contextvars.ContextVar[Optional[CallGrant]] = contextvars.ContextVar("user_device_call", default=None)
+
+#: False while a closing chat cleans up: device work then runs on a grant already held, or not at all.
+may_ask_user: contextvars.ContextVar[bool] = contextvars.ContextVar("user_device_may_ask", default=True)
+
+
+@contextlib.contextmanager
+def without_asking_user() -> Iterator[None]:
+    token = may_ask_user.set(False)
+    try:
+        yield
+    finally:
+        may_ask_user.reset(token)
+
 
 _registry_lock = threading.Lock()
 _env_routes: dict[str, DeviceRoute] = {}

@@ -29,6 +29,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Callable
 
+from tools.user_device.routes import without_asking_user
 from terminal_backends.environment import FileFetchError
 from tools.computer_use.cua_backend import CuaDriverBackend
 from tools.computer_use.cua_backend_session import (
@@ -223,10 +224,11 @@ class DeviceCuaBackend(CuaDriverBackend):
 
     def stop(self) -> None:
         self.notebook.close()
-        if self._session._started:
-            self._best_effort("end_session failed (continuing teardown)",
-                              self._session.call_tool, "end_session", {"session": self._session_id})
-        self._session.stop()
+        with without_asking_user():  # a closing chat must not wait on a consent card
+            if self._session._started:
+                self._best_effort("end_session failed (continuing teardown)",
+                                  self._session.call_tool, "end_session", {"session": self._session_id})
+            self._session.stop()
 
     def is_available(self) -> bool:
         return True

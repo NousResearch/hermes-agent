@@ -142,7 +142,7 @@ import {
   createPrimaryRecoveryHandler,
   createWakeRecovery,
   joinInFlightPrimaryReconnect,
-  type LivenessProbeOutcome,
+  probeForFollowThrough,
   type ReconnectAttemptSource,
   revalidateGatewayDescriptor,
   userWakeOpts,
@@ -1414,39 +1414,6 @@ export function useGatewayBoot({
     })
     const offPrimaryRecovery = registerPrimaryGatewayRecovery(gateway, primaryRecovery)
 
-    // Whether a restart follow-through still owes the re-dial after its probe of an open socket.
-    const followThroughOwesRedial = (
-      outcome: LivenessProbeOutcome,
-      probed: { activationEpoch: number; profile: string }
-    ): boolean => {
-      if (outcome.status === 'alive' || outcome.status === 'deferred') {
-        return false
-      }
-
-      if (outcome.status === 'dead' && wakeRecovery.consumeForceClose(outcome.token)) {
-        ownCloseReason = 'manual'
-        gateway.close('manual reconnect: liveness force-close')
-
-        return true
-      }
-
-      if (!wakeRecovery.isRouteCurrent(outcome.token) || gatewayOpen()) {
-        return false
-      }
-
-      // A stale verdict whose route moved, or with a socket open again, returned above. One
-      // whose window now shows another profile, or selected this one again meanwhile, is left to
-      // the close handler's backoff. One whose socket went down under the probe while this route
-      // is still shown needs the connection back whatever closed it: re-dial, as for a dead
-      // socket a wake already closed.
-      return (
-        outcome.status === 'dead' ||
-        (isActivePrimary() &&
-          gatewayActivationEpoch() === probed.activationEpoch &&
-          normalizeProfileKey($activeGatewayProfile.get()) === probed.profile)
-      )
-    }
-
     const offGatewayReconnect = registerGatewayReconnect(async (options?: GatewayReconnectOptions) => {
       if (cancelled || !bootCompleted || $gatewaySwitching.get()) {
         return
@@ -1514,12 +1481,16 @@ export function useGatewayBoot({
       }
 
       if (gatewayOpen()) {
-        const probed = {
-          activationEpoch: gatewayActivationEpoch(),
-          profile: normalizeProfileKey($activeGatewayProfile.get())
+        const outcome = await probeForFollowThrough(wakeRecovery, primaryRecovery)
+
+        if (outcome.status !== 'dead') {
+          return
         }
 
-        if (!followThroughOwesRedial(await wakeRecovery.probeLiveness(), probed)) {
+        if (wakeRecovery.consumeForceClose(outcome.token)) {
+          ownCloseReason = 'manual'
+          gateway.close('manual reconnect: liveness force-close')
+        } else if (!wakeRecovery.isRouteCurrent(outcome.token) || gatewayOpen()) {
           return
         }
       }

@@ -163,6 +163,24 @@ export async function joinInFlightPrimaryReconnect(
   return options.isCurrent() ? 'redial' : 'done'
 }
 
+/**
+ * The probe of a restart follow-through. A socket that goes down under the unanswered ping gives a `stale`
+ * verdict: `recoverPrimary` then makes the close handler's re-dial now, so the caller's wait covers it. It
+ * returns at once when a socket is open again or a switch owns the connection.
+ */
+export async function probeForFollowThrough(
+  wakeRecovery: Pick<WakeRecoveryCoordinator, 'probeLiveness'>,
+  recoverPrimary: () => Promise<unknown>
+): Promise<LivenessProbeOutcome> {
+  const outcome = await wakeRecovery.probeLiveness()
+
+  if (outcome.status === 'stale') {
+    await recoverPrimary()
+  }
+
+  return outcome
+}
+
 function tokensMatch(a: LivenessProbeToken, b: LivenessProbeToken): boolean {
   return a.socketGeneration === b.socketGeneration && a.routeEpoch === b.routeEpoch
 }

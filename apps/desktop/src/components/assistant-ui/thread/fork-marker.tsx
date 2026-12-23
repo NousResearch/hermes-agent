@@ -72,24 +72,57 @@ function resolveIndexByRowId(
     return 0
   }
 
-  let sawInherited = false
+  let lastInheritedIndex = -1
+  let firstPostForkIndex = -1
 
   for (let groupIndex = 0; groupIndex < groups.length; groupIndex += 1) {
     const rowId = groupDurableRowId(groups[groupIndex], messageRowIds)
 
-    if (typeof rowId === 'number' && Number.isFinite(rowId)) {
-      if (rowId > forkAfterRowId) {
-        return groupIndex
-      }
+    if (typeof rowId !== 'number' || !Number.isFinite(rowId)) {
+      continue
+    }
 
-      sawInherited = true
-    } else if (sawInherited) {
-      // An unpersisted optimistic prompt following inherited persisted rows marks the fork start.
-      return groupIndex
+    if (rowId <= forkAfterRowId) {
+      lastInheritedIndex = groupIndex
+    } else if (firstPostForkIndex === -1) {
+      firstPostForkIndex = groupIndex
     }
   }
 
-  return sawInherited ? groups.length : null
+  if (lastInheritedIndex >= 0) {
+    // Everything up through `lastInheritedIndex` is inherited (ignoring synthetic/unpersisted
+    // rows with no durable rowId that sit inside inherited history). If an unpersisted
+    // optimistic user turn follows `lastInheritedIndex`, place the divider before it.
+    if (firstPostForkIndex > lastInheritedIndex) {
+      for (let idx = lastInheritedIndex + 1; idx < firstPostForkIndex; idx += 1) {
+        if (groups[idx].kind === 'turn') {
+          return idx
+        }
+      }
+
+      return firstPostForkIndex
+    }
+
+    return lastInheritedIndex + 1
+  }
+
+  return firstPostForkIndex >= 0 ? 0 : null
+}
+
+/** Never splice a branch divider between two consecutive standalone (non-user / tool-call) groups. */
+function snapOutOfStandaloneRun(groups: readonly MessageGroup[], index: number): number {
+  let cursor = index
+
+  while (
+    cursor > 0 &&
+    cursor < groups.length &&
+    groups[cursor - 1].kind === 'standalone' &&
+    groups[cursor].kind === 'standalone'
+  ) {
+    cursor += 1
+  }
+
+  return cursor
 }
 
 /**
@@ -100,6 +133,7 @@ function resolveIndexByRowId(
  *   folded `role='tool'` rows never skew boundary placement.
  * - Falls back to projected `forkMessageCount` for optimistic pre-reload branches, then
  *   `startedAt` timestamps for legacy pre-marker rows.
+ * - Never splices mid-run between consecutive standalone assistant/tool-call groups.
  */
 export function resolveBranchForkIndex(
   groups: readonly MessageGroup[],
@@ -115,7 +149,7 @@ export function resolveBranchForkIndex(
     const byRowId = resolveIndexByRowId(groups, messageRowIds, forkInfo.forkAfterRowId)
 
     if (byRowId !== null) {
-      return byRowId
+      return snapOutOfStandaloneRun(groups, byRowId)
     }
   }
 
@@ -129,7 +163,7 @@ export function resolveBranchForkIndex(
       const firstIndex = group.kind === 'turn' ? group.indices[0] : group.index
 
       if (firstIndex >= forkInfo.forkMessageCount) {
-        return groupIndex
+        return snapOutOfStandaloneRun(groups, groupIndex)
       }
     }
 
@@ -149,7 +183,7 @@ export function resolveBranchForkIndex(
       }
 
       if (ts >= forkInfo.startedAt - 0.001) {
-        return groupIndex
+        return snapOutOfStandaloneRun(groups, groupIndex)
       }
 
       sawInheritedTimestamp = true

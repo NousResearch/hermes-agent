@@ -131,6 +131,46 @@ describe('resolveBranchForkIndex', () => {
     ).toBe(0)
     expect(resolveBranchForkIndex([], [], { forkAfterRowId: null, forkMessageCount: null, startedAt: 200 })).toBe(0)
   })
+
+  it('never splices between consecutive standalone assistant/tool-call groups or on synthetic unpersisted rows inside inherited history', () => {
+    const standaloneThenTurn = buildGroups('0:t1:assistant:1\n1:s1:system:1\n2:t2:assistant:1\n3:u1:user:1\n4:a1:assistant:1')
+
+    // Synthetic system notice at index 1 (rowId undefined) between inherited rows 10 and 12 must NOT hijack the divider.
+    expect(
+      resolveBranchForkIndex(
+        standaloneThenTurn,
+        [100, 105, 110, 210, 220],
+        { forkAfterRowId: 12, forkMessageCount: null, startedAt: 200 },
+        [10, undefined, 12, 13, 14]
+      )
+    ).toBe(3)
+
+    // Even if forkAfterRowId sits mid-run between standalone tool calls (10 <= 11 < 12), snap past the run to the next turn.
+    expect(
+      resolveBranchForkIndex(
+        standaloneThenTurn,
+        [100, 105, 110, 210, 220],
+        { forkAfterRowId: 11, forkMessageCount: null, startedAt: 200 },
+        [10, undefined, 12, 13, 14]
+      )
+    ).toBe(3)
+
+    // Fallback paths (forkMessageCount / startedAt) also never split a run of standalone tool-call groups.
+    expect(
+      resolveBranchForkIndex(
+        standaloneThenTurn,
+        [100, 205, 210, 220, 230],
+        { forkAfterRowId: null, forkMessageCount: 2, startedAt: 200 }
+      )
+    ).toBe(3)
+    expect(
+      resolveBranchForkIndex(
+        standaloneThenTurn,
+        [100, 205, 210, 220, 230],
+        { forkAfterRowId: null, forkMessageCount: null, startedAt: 200 }
+      )
+    ).toBe(3)
+  })
 })
 
 describe('BranchForkMarker inside Portal ThreadMessageList (HADESK-472)', () => {

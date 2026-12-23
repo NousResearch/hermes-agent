@@ -11,6 +11,7 @@ export const zhPromptCache: PromptCacheCopy = {
   unknownTitle: "此路由未说明提示缓存的有效时长 — 打开查看最近一次未命中",
   missHeading: "最近一次缓存未命中",
   missNone: "此对话尚无缓存未命中。",
+  missReplyUnreported: "最近一次回复未报告缓存读取。",
   missUnreported: "此提供商不报告缓存读取，因此无法看到未命中。",
   missCounts: (expected, surprises) =>
     `预期重建 ${expected} 次 · 意外未命中 ${surprises} 次`,

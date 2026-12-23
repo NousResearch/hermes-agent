@@ -13,6 +13,7 @@ export const jaPromptCache: PromptCacheCopy = {
     "このルートはプロンプトキャッシュの有効期間を示しません — 開くと直近のミスを確認できます",
   missHeading: "直近のキャッシュミス",
   missNone: "このチャットではまだキャッシュミスはありません。",
+  missReplyUnreported: "直近の応答はキャッシュ読み取りを報告しませんでした。",
   missUnreported:
     "このプロバイダーはキャッシュ読み取りを報告しないため、ミスを確認できません。",
   missCounts: (expected, surprises) =>

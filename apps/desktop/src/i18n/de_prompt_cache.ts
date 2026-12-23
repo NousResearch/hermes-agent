@@ -13,6 +13,7 @@ export const dePromptCache: PromptCacheCopy = {
     "Diese Route nennt keine Laufzeit für ihren Prompt-Cache — öffnen für den letzten Fehltreffer",
   missHeading: "Letzter Cache-Fehltreffer",
   missNone: "In diesem Chat noch kein Cache-Fehltreffer.",
+  missReplyUnreported: "Die letzte Antwort meldete keine Cache-Lesevorgänge.",
   missUnreported:
     "Dieser Anbieter meldet keine Cache-Lesevorgänge, daher ist ein Fehltreffer nicht erkennbar.",
   missCounts: (expected, surprises) =>

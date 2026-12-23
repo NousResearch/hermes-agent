@@ -144,9 +144,24 @@ def _detached_fork(agent: Any) -> bool:
     return bool(getattr(agent, "_persist_disabled", False))
 
 
+def _follow_rotation(agent: Any, ledger: MissLedger) -> None:
+    """Rotating compaction moves the same agent to a continuation id without a session reset: register the
+    pinned ledger under the new id too, so an agent rebuilt for the continuation keeps the history. Never
+    replaces a ledger the new id already has."""
+    key = None if _detached_fork(agent) else _session_key(agent)
+    if key is None:
+        return
+    with _BY_SESSION_LOCK:
+        if key not in _BY_SESSION:
+            _BY_SESSION[key] = ledger
+            while len(_BY_SESSION) > _BY_SESSION_CAP:
+                _BY_SESSION.popitem(last=False)
+
+
 def _ledger(agent: Any) -> MissLedger:
     ledger = getattr(agent, _ATTR, None)
     if isinstance(ledger, MissLedger):
+        _follow_rotation(agent, ledger)
         return ledger
     key = None if _detached_fork(agent) else _session_key(agent)
     with _BY_SESSION_LOCK:
@@ -161,6 +176,27 @@ def _ledger(agent: Any) -> MissLedger:
             _BY_SESSION.move_to_end(key)
     setattr(agent, _ATTR, ledger)
     return ledger
+
+
+def reset_miss_ledger(agent: Any) -> None:
+    """A session switch on a reused agent (``/new``, ``/resume``, ``/branch``): unpin the old chat's ledger.
+    The new id's ledger is picked up (or allocated) on its first request; a resumed chat finds its own again.
+    Rotating compaction does not come through here: it keeps the pinned ledger (:func:`_follow_rotation`)."""
+    with _BY_SESSION_LOCK:
+        if hasattr(agent, _ATTR):
+            delattr(agent, _ATTR)
+
+
+def bind_child_root(child: Any, parent: Any) -> None:
+    """At spawn, bind a subagent to the root chat ledger it works for, so a late reply from a background child
+    folds into that chat even after the parent agent switched sessions. Never raises."""
+    try:
+        root = getattr(parent, "_prompt_cache_miss_root", None)
+        if not isinstance(root, MissLedger):
+            root = _ledger(parent)
+        setattr(child, "_prompt_cache_miss_root", root)
+    except Exception:
+        logger.debug("prompt-cache miss: child not bound to its root chat", exc_info=True)
 
 
 def _scope(agent: Any) -> str:
@@ -242,6 +278,7 @@ def observe_request(agent: Any, api_kwargs: Any) -> Optional[tuple]:
         from agent.prompt_cache_lifecycle.divergence import request_pieces
 
         now = time.time()
+        abandon_request(agent)
         clock_reason, expired = _clock_facts(agent, now)
         pieces = request_pieces(api_kwargs)
         _ledger(agent).in_flight = RequestFacts(
@@ -261,7 +298,9 @@ def _cause(previous: RequestFacts, current: RequestFacts) -> tuple[str, str, str
     from agent.prompt_cache_lifecycle.divergence import diverged_at
 
     point = diverged_at(previous.pieces, current.pieces)
-    if current.clock_reason in _EXPECTED_REASONS:
+    # The clock keeps an invalidated reason until a reply touches the cache: only the first request sent
+    # under it is the rebuild Hermes caused; later cold replies under the same reason are judged on their own.
+    if current.clock_reason in _EXPECTED_REASONS and current.clock_reason != previous.clock_reason:
         return "expected", _EXPECTED_REASONS[current.clock_reason], point
     # The clock may hold no proof on this route; Hermes' own witnesses of a rewrite still count.
     if current.session_id != previous.session_id:
@@ -306,7 +345,9 @@ def classify(ledger: MissLedger, current: RequestFacts, *, read: int, write: Opt
     # What the next request can read: with no write counter only the read is known, so an earlier, larger
     # baseline stands (a cold reply after a warm one must not reset it, or the next cold one reads "first"),
     # bounded by this request's own prompt when the provider proved its size.
-    ledger.answered, ledger.answered_cached = current, read + write if write is not None else max(read, cached)
+    # A cold reply reporting a zero write (or a zero total) proves nothing smaller: the baseline stands.
+    next_cached = read + write if write is not None else max(read, cached)
+    ledger.answered, ledger.answered_cached = current, next_cached or cached
     if previous is None or cached <= 0:
         ledger.observed = "first"
         return None
@@ -329,17 +370,30 @@ def classify(ledger: MissLedger, current: RequestFacts, *, read: int, write: Opt
 
 
 def _fold_child(agent: Any, report: MissReport) -> None:
-    root = _root_parent(agent)
-    if root is None:
-        return
-    parent = _ledger(root)
-    tally = parent.children = parent.children or ChildTally()
-    if report.kind == "expected":
-        tally.expected += 1
-    else:
-        tally.surprises += 1
-        tally.written_tokens += report.write_tokens or 0
-    tally.last = report
+    parent = getattr(agent, "_prompt_cache_miss_root", None)  # bound at spawn (:func:`bind_child_root`)
+    if not isinstance(parent, MissLedger):
+        root = _root_parent(agent)
+        if root is None:
+            return
+        parent = _ledger(root)
+    # Sibling subagents reply on their own threads: update a copy and publish it whole under the lock.
+    with _BY_SESSION_LOCK:
+        tally = replace(parent.children) if parent.children is not None else ChildTally()
+        if report.kind == "expected":
+            tally.expected += 1
+        else:
+            tally.surprises += 1
+            tally.written_tokens += report.write_tokens or 0
+        tally.last = report
+        parent.children = tally
+
+
+def abandon_request(agent: Any) -> None:
+    """Drop the facts of a request that never reached the wire (a new attempt starts, or execution middleware
+    answered without sending), so a later reply is never judged on them. Never raises."""
+    ledger = getattr(agent, _ATTR, None)
+    if isinstance(ledger, MissLedger):
+        ledger.in_flight = None
 
 
 def observe_response(agent: Any, usage: Any, *, upstream: Optional[str] = None) -> None:
@@ -368,7 +422,9 @@ def miss_payload(agent: Any) -> Optional[dict[str, Any]]:
     if agent is None:
         return None
     ledger = getattr(agent, _ATTR, None)
-    if not isinstance(ledger, MissLedger):
+    if isinstance(ledger, MissLedger):
+        _follow_rotation(agent, ledger)
+    else:
         key = None if _detached_fork(agent) else _session_key(agent)
         with _BY_SESSION_LOCK:
             ledger = _BY_SESSION.get(key) if key else None
@@ -389,15 +445,24 @@ def render_miss_line(payload: Any) -> Optional[str]:
     return " ".join(lines)
 
 
+def _counts_key(surprises: int, unknown: int) -> str:
+    if unknown and unknown >= surprises:  # no surprise reported its write: there is no reported total
+        return "gateway.context.cache_miss_counts_writes_not_reported"
+    return "gateway.context.cache_miss_counts_writes_unknown" if unknown else "gateway.context.cache_miss_counts"
+
+
 def _render_own(payload: dict, t: Any) -> str:
-    if payload.get("observed") == "unreported":
+    expected, surprises = int(payload.get("expected") or 0), int(payload.get("surprises") or 0)
+    last = payload.get("last")
+    unreported = payload.get("observed") == "unreported"
+    if unreported and not expected + surprises and not isinstance(last, dict):
         return t("gateway.context.cache_miss_unreported")
     unknown = int(payload.get("writes_unknown") or 0)
-    counts = t("gateway.context.cache_miss_counts_writes_unknown" if unknown else "gateway.context.cache_miss_counts",
-               expected=int(payload.get("expected") or 0), surprises=int(payload.get("surprises") or 0),
+    counts = t(_counts_key(surprises, unknown), expected=expected, surprises=surprises,
                written=f"{int(payload.get('written_tokens') or 0):,}", unknown=unknown,
                recached=f"{int(payload.get('recached_tokens') or 0):,}")
-    last = payload.get("last")
+    if unreported:  # this reply named no cache counter; the history it cannot add to stands
+        counts = f"{counts} {t('gateway.context.cache_miss_reply_unreported')}"
     if not isinstance(last, dict):
         return f"{t('gateway.context.cache_miss_none')} {counts}"
     cause = t(f"gateway.context.cache_miss_cause.{last.get('cause')}")
@@ -412,6 +477,8 @@ __all__ = [
     "MissLedger",
     "MissReport",
     "RequestFacts",
+    "abandon_request",
+    "bind_child_root",
     "classify",
     "miss_payload",
     "observe_request",
@@ -420,4 +487,5 @@ __all__ = [
     "request_cache_key",
     "request_effort",
     "request_thinking",
+    "reset_miss_ledger",
 ]

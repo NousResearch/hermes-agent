@@ -13,6 +13,7 @@ export const frPromptCache: PromptCacheCopy = {
     "Cette route n'indique pas la durée de son cache du prompt — ouvrir pour le dernier échec",
   missHeading: "Dernier échec de cache",
   missNone: "Aucun échec de cache dans ce chat pour l'instant.",
+  missReplyUnreported: "La dernière réponse n'a pas signalé de lectures de cache.",
   missUnreported:
     "Ce fournisseur ne signale pas les lectures de cache : un échec ne peut pas être vu.",
   missCounts: (expected, surprises) =>

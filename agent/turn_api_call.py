@@ -72,6 +72,15 @@ def _should_stream(agent: Any) -> bool:
     return True
 
 
+def _observe_sent_request(agent: Any, api_kwargs: Any) -> None:
+    """The request as it goes to the wire, after execution middleware and transport preflight. The prompt is
+    hashed once: the local miss explanation always observes it, telemetry reuses its pieces behind its gate."""
+    from agent.prompt_cache_lifecycle.miss import observe_request as observe_cache_miss_request
+    from hermes_cli.observability.shared_metrics_efficiency import observe_request_prefix
+
+    observe_request_prefix(agent, api_kwargs, pieces=observe_cache_miss_request(agent, api_kwargs))
+
+
 def perform_api_call(
     agent: Any, *, api_kwargs: Any, _original_api_kwargs: Any, _llm_middleware_trace: Any,
     _moa_prepared_request: Any, _retry: Any, thinking_spinner: Any, retry_count: Any,
@@ -104,6 +113,7 @@ def perform_api_call(
                 next_api_kwargs, allow_stream=False, drop_replay_item_ids=drops_replay_item_ids(agent.base_url),
                 sanitize_harmony_tokens=agent._is_codex_backend(),
             )
+        _observe_sent_request(agent, next_api_kwargs)
         if _use_streaming:
             return agent._interruptible_streaming_api_call(
                 next_api_kwargs, on_first_delta=_stop_spinner

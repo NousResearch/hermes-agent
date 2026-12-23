@@ -478,9 +478,11 @@ gateway:
     cache_miss_last: "Letzter Cache-Fehltreffer um {at}: {cause} ({confidence})."
     cache_miss_counts: "Fehltreffer: {expected} erwartet, {surprises} unerwartet ({written} Tokens geschrieben laut Anbieter; ~{recached} geschätzt neu gecacht)."
     cache_miss_counts_writes_unknown: "Fehltreffer: {expected} erwartet, {surprises} unerwartet ({written} Tokens geschrieben laut Anbieter; {unknown} davon ohne gemeldete Schreibmenge; ~{recached} geschätzt neu gecacht)."
+    cache_miss_counts_writes_not_reported: "Fehltreffer: {expected} erwartet, {surprises} unerwartet (Schreibmenge nicht gemeldet; ~{recached} geschätzt neu gecacht)."
     cache_miss_children: "Fehltreffer von Subagenten: {expected} erwartet, {surprises} unerwartet."
     cache_miss_none: "Noch kein Cache-Fehltreffer."
     cache_miss_unreported: "Cache-Fehltreffer: unbekannt (dieser Anbieter meldet keine Cache-Lesevorgänge)."
+    cache_miss_reply_unreported: "Die letzte Antwort meldete keine Cache-Lesevorgänge."
     cache_miss_cause:
       compaction: "Komprimierung"
       route_change: "Modell- oder Routenwechsel"

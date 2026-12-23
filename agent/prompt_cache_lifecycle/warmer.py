@@ -1180,9 +1180,11 @@ def reset_prompt_cache_session(agent: Any) -> None:
     latches no longer apply (its turn counter restarts, so a kept budget would be mistaken for the new
     chat's), and an adaptive ``auto`` tier starts on 5m again. Compaction keeps the session, the miss and
     the tier with it."""
+    from agent.prompt_cache_lifecycle.miss import reset_miss_ledger
     from agent.prompt_cache_lifecycle.tier import reset_cache_tier
 
     reset_cache_tier(agent)
+    reset_miss_ledger(agent)  # the miss history follows its chat, never the reused agent
     warmer = getattr(agent, "_prompt_cache_warmer", None)
     if warmer is not None:
         warmer.cancel("session reset")

@@ -28,6 +28,8 @@ export interface PromptCacheCopy {
   unknownTitle: string;
   missHeading: string;
   missNone: string;
+  /** The latest reply named no cache counter, while earlier misses stay counted. */
+  missReplyUnreported: string;
   missUnreported: string;
   missCounts: (expected: number, surprises: number) => string;
   /** The last miss's provider-reported read and write. */

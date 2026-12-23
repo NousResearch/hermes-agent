@@ -11,6 +11,7 @@ export const zhHantPromptCache: PromptCacheCopy = {
   unknownTitle: "此路由未說明提示快取的有效時長 — 開啟以查看最近一次未命中",
   missHeading: "最近一次快取未命中",
   missNone: "此對話尚無快取未命中。",
+  missReplyUnreported: "最近一次回覆未回報快取讀取。",
   missUnreported: "此供應商不回報快取讀取，因此無法看到未命中。",
   missCounts: (expected, surprises) =>
     `預期重建 ${expected} 次 · 意外未命中 ${surprises} 次`,

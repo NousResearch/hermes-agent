@@ -13,6 +13,7 @@ export const arPromptCache: PromptCacheCopy = {
     "هذا المسار لا يذكر مدة بقاء ذاكرة الموجّه المؤقتة — افتح لرؤية آخر إخفاق",
   missHeading: "آخر إخفاق في الذاكرة المؤقتة",
   missNone: "لا يوجد إخفاق في الذاكرة المؤقتة في هذه المحادثة بعد.",
+  missReplyUnreported: "لم يبلّغ الرد الأخير عن قراءات الذاكرة المؤقتة.",
   missUnreported:
     "هذا المزوّد لا يبلّغ عن قراءات الذاكرة المؤقتة، لذا لا يمكن رؤية الإخفاق.",
   missCounts: (expected, surprises) =>

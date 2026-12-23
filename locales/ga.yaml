@@ -478,9 +478,11 @@ gateway:
     cache_miss_last: "An teip taisce is déanaí ag {at}: {cause} ({confidence})."
     cache_miss_counts: "Teipeanna: {expected} ag súil leo, {surprises} gan choinne ({written} comhartha scríofa, mar a tuairiscíodh; ~{recached} athtaiscthe de réir meastacháin)."
     cache_miss_counts_writes_unknown: "Teipeanna: {expected} ag súil leo, {surprises} gan choinne ({written} comhartha scríofa, mar a tuairiscíodh; níor thuairiscigh {unknown} acu scríobh; ~{recached} athtaiscthe de réir meastacháin)."
+    cache_miss_counts_writes_not_reported: "Teipeanna: {expected} ag súil leo, {surprises} gan choinne (níor tuairiscíodh scríobh; ~{recached} athtaiscthe de réir meastacháin)."
     cache_miss_children: "Teipeanna fo-ghníomhairí: {expected} ag súil leo, {surprises} gan choinne."
     cache_miss_none: "Níl aon teip taisce fós."
     cache_miss_unreported: "Teipeanna taisce: anaithnid (ní thuairiscíonn an soláthraí seo léamha taisce)."
+    cache_miss_reply_unreported: "Níor thuairiscigh an freagra is déanaí léamha taisce."
     cache_miss_cause:
       compaction: "comhdhlúthú"
       route_change: "athrú samhla nó bealaigh"

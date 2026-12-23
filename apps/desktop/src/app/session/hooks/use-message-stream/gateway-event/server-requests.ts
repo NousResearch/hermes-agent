@@ -25,6 +25,7 @@ import { type AppearanceValues, applyAppearance, THEME_MODES } from '@/store/app
 import { type ClarifyRequest, normalizeQuestions, setClarifyRequest } from '@/store/clarify'
 import type { ScopedServerRequest } from '@/store/gateway'
 import { dispatchNativeNotification } from '@/store/native-notifications'
+import { previewTabIdsVisibleTo } from '@/store/preview'
 import type { PreviewOwner } from '@/store/preview-ownership'
 import { normalizeProfileKey } from '@/store/profile'
 import {
@@ -36,7 +37,9 @@ import {
 } from '@/store/prompts'
 import { rememberServerRequest } from '@/store/server-requests'
 import { $selectedStoredSessionId, $sessions, lineageAliases, sessionMatchesStoredId } from '@/store/session'
+import { $focusedSessionIsTile } from '@/store/session-focus'
 import {
+  $focusedRuntimeId,
   $sessionStates,
   $sessionTiles,
   previewScopeForRuntime,
@@ -83,14 +86,23 @@ const loadPreviewVault = () => import('@/app/chat/right-rail/preview-vault')
  *  yet has no stored id — the runtime's own pending tabs — never the focused
  *  session's tabs. Only an unscoped request (no id) falls through to the
  *  focused session (undefined). */
-const previewOwnerFor = (sessionId: string): PreviewOwner | undefined =>
+const previewOwnerFor = (sessionId: string, ownOnly = false) =>
   sessionId
     ? {
+        ...(ownOnly && { ownOnly }),
         profile: previewScopeForRuntime(sessionId),
         runtimeId: sessionId,
         sessionId: storedSessionIdForRuntimeId(sessionId)
       }
     : undefined
+
+/** Whose tabs a read may use. A chat tab in the background reads its own page,
+ *  the one its actions land on, and a pinned page only while it has none. */
+const previewReaderFor = (sessionId: string, isActiveSession: boolean): PreviewOwner | undefined => {
+  const own = isActiveSession ? undefined : previewOwnerFor(sessionId, true)
+
+  return own && previewTabIdsVisibleTo(own).length > 0 ? own : previewOwnerFor(sessionId)
+}
 
 const num = (v: unknown): number | undefined => (typeof v === 'number' ? v : undefined)
 
@@ -168,6 +180,30 @@ export function requestNamesActiveSession({
     )
 }
 
+function requestNames(deps: ServerRequestContext['deps'], sessionId: string, activeSessionId: null | string): boolean {
+  return requestNamesActiveSession({
+    activeSessionId,
+    sessionId,
+    storedIdForRuntimeId: runtimeId =>
+      deps.sessionStateByRuntimeIdRef.current.get(runtimeId)?.storedSessionId ?? undefined
+  })
+}
+
+/** The primary chat, or the chat tab the user has in front. A tab is never the
+ *  primary, so the primary id alone refuses the very chat being typed in
+ *  (#133421, #154823). `primary` defaults to the live one, for checks repeated
+ *  after a wait. */
+function sessionIsActive(
+  deps: ServerRequestContext['deps'],
+  sessionId: string,
+  primary: null | string = deps.activeSessionIdRef.current
+): boolean {
+  return (
+    requestNames(deps, sessionId, primary) ||
+    ($focusedSessionIsTile.get() && requestNames(deps, sessionId, $focusedRuntimeId.get()))
+  )
+}
+
 /** This window hosts the session: it is the primary view or an open session tile. */
 export function windowHostsSession(
   sessionId: string,
@@ -197,8 +233,8 @@ export function windowHostsSession(
  * for that runtime, so a stale entry still maps within its own conversation.
  * No shown conversation — nothing claimed, as before.
  *
- * Scoped to window.read only. Browser actions require a hosted session and
- * tour still requires the active session, so a tolerated claim there would turn
+ * Scoped to window.read only. preview.act needs a hosted session and tour the
+ * active one, so a tolerated claim there would turn
  * another window's silence into a false refusal that wins the multi-window
  * race — and a tour refusal latches session["tour_bridge"] = "answered",
  * converting every later tour action in the session into a full 45s wait.
@@ -445,14 +481,14 @@ const terminalRead: Handler = ({ request }) => {
   answerValue(request, readActiveTerminal({ count: num(request.params.count), start: num(request.params.start) }))
 }
 
-const previewRead: Handler = ({ request, sessionId }) => {
+const previewRead: Handler = ({ isActiveSession, request, sessionId }) => {
   // read_preview tool: the active preview tab's page text is async. Empty = nothing open.
   // The window that passes the session gate may be the chat window while the
   // live webview lives in the popped-out Browser renderer — forward there
   // first; a null (no pop-out answered) falls back to the legacy local read.
   // A local read sees only the tabs the requesting session can see.
   const opts = { count: num(request.params.count), start: num(request.params.start) }
-  const owner = previewOwnerFor(sessionId)
+  const owner = previewReaderFor(sessionId, isActiveSession)
 
   // A browser host has no pop-out and no readable surface to forward to, so
   // asking would only wait out the pop-out timeout before the same answer.
@@ -467,9 +503,12 @@ const previewRead: Handler = ({ request, sessionId }) => {
 }
 
 const previewAct: Handler = ({ deps, isActiveSession, request, sessionId }) => {
-  // Every open session in this window may drive its own page, including a
-  // background tile. Window hosting grants permission, never another session's
-  // page or the focused conversation as an unscoped fallback.
+  // drive_preview tool: click/type/scroll/press inside the guest page. Every
+  // chat open in this window drives its OWN page, in front or not, so a task
+  // goes on while the user is in another tab. What a background tab never gets
+  // is another chat's pinned page, which may be the one the user is working in
+  // (desktop AGENTS.md: offer, don't hijack), or a saved login (vault, below).
+  // Window ownership is settled by WINDOW_OWNED_REQUESTS before this runs.
   const p = request.params
 
   if (str(p.action) === 'vault') {
@@ -479,16 +518,7 @@ const previewAct: Handler = ({ deps, isActiveSession, request, sessionId }) => {
     const expression = str(vault.expression)
     const signal = trackPreviewTyping(request.id)
 
-    const isSessionActive = () => {
-      const storedIdForRuntimeId = (runtimeId: string) =>
-        deps.sessionStateByRuntimeIdRef.current.get(runtimeId)?.storedSessionId ?? undefined
-
-      return requestNamesActiveSession({
-        activeSessionId: deps.activeSessionIdRef.current,
-        sessionId,
-        storedIdForRuntimeId
-      })
-    }
+    const isSessionActive = () => sessionIsActive(deps, sessionId)
 
     const watch = sessionId
       ? setInterval(() => {
@@ -582,18 +612,15 @@ const previewAct: Handler = ({ deps, isActiveSession, request, sessionId }) => {
     return
   }
 
-  if (!isActiveSession) {
-    answerValue(request, {
-      error: 'The in-app browser requires an open session in this window.',
-      success: false
-    })
+  if (!sessionId) {
+    answerValue(request, { error: 'The in-app browser only takes actions from an open chat.', success: false })
 
     return
   }
 
   // The agent drives ITS session's page: with a tile focused, the primary's
   // agent must not reach into the tile's tabs (#73890).
-  const owner = previewOwnerFor(sessionId)
+  const owner = previewOwnerFor(sessionId, !isActiveSession)
 
   // The keystroke loop has to be able to stop when this request is withdrawn
   // (tool timeout or turn interrupt). The local interrupted flag can flip
@@ -706,13 +733,7 @@ const tour: Handler = ({ deps, isActiveSession, request, sessionId }) => {
 
   // The built-in tour waits for local-model data before it opens, and the user
   // may switch chats meanwhile: ask again, against the live active id.
-  const stillActive = () =>
-    requestNamesActiveSession({
-      activeSessionId: deps.activeSessionIdRef.current,
-      sessionId,
-      storedIdForRuntimeId: runtimeId =>
-        deps.sessionStateByRuntimeIdRef.current.get(runtimeId)?.storedSessionId ?? undefined
-    })
+  const stillActive = () => sessionIsActive(deps, sessionId)
 
   // start with no steps is the app's own tour: one call, the app owns the stops.
   // The backend validated `preset`; absent means full.
@@ -823,7 +844,7 @@ const setupBeat: Handler = ctx => {
  *  act (`windowShowsSession`, `request.decline()`); a window without the
  *  plugin's handler answers `ok: false` at once rather than leaving the tool
  *  waiting out its deadline. */
-const pluginRequest: Handler = ({ isActiveSession, request, sessionId }) => {
+const pluginRequest: Handler = ({ deps, request, sessionId }) => {
   const p = request.params
   const pluginId = str(p.plugin)
   const name = str(p.name)
@@ -845,7 +866,7 @@ const pluginRequest: Handler = ({ isActiveSession, request, sessionId }) => {
 
   const windowShowsSession =
     inWindowScope &&
-    (isActiveSession ||
+    (requestNames(deps, sessionId, deps.activeSessionIdRef.current) ||
       $sessionTiles
         .get()
         .some(tile => tile.runtimeId === sessionId && normalizeProfileKey(tile.ownerProfile ?? profile) === profile))
@@ -921,13 +942,6 @@ export function handleServerRequest(
   const storedIdForRuntimeId = (runtimeId: string) =>
     deps.sessionStateByRuntimeIdRef.current.get(runtimeId)?.storedSessionId ?? undefined
 
-  // Only browser actions opt into all open session tabs. Other methods keep
-  // their existing active-session policy; the requested page owner is unchanged.
-  const namesActiveSession = (primarySessionId: null | string) =>
-    request.method === 'preview.act'
-      ? Boolean(sessionId) && windowHostsSession(sessionId, primarySessionId, storedIdForRuntimeId)
-      : requestNamesActiveSession({ activeSessionId: primarySessionId, sessionId, storedIdForRuntimeId })
-
   if (WINDOW_OWNED_REQUESTS.has(request.method)) {
     // Route window.read through the tolerant claim (see windowReadClaimsSession);
     // every other window-owned request keeps the strict host check.
@@ -967,7 +981,7 @@ export function handleServerRequest(
             storedIdForRuntimeId
           }) === 'run'
         ) {
-          handler({ deps, request, sessionId, isActiveSession: namesActiveSession(deps.activeSessionIdRef.current) })
+          handler({ deps, request, sessionId, isActiveSession: sessionIsActive(deps, sessionId) })
         } else {
           declineNotShown(request)
         }
@@ -981,7 +995,7 @@ export function handleServerRequest(
     deps,
     request,
     sessionId,
-    isActiveSession: namesActiveSession(activeSessionId)
+    isActiveSession: sessionIsActive(deps, sessionId, activeSessionId)
   })
 
   return true

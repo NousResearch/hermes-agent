@@ -41,7 +41,14 @@ import {
   setPendingRuntime
 } from './preview-ownership'
 import { normalizeProfileKey } from './profile'
-import { $activeSessionId, $connection, $sessions, getSessionOwnerHint, sessionMatchesStoredId } from './session'
+import {
+  $activeSessionId,
+  $connection,
+  $selectedStoredSessionId,
+  $sessions,
+  getSessionOwnerHint,
+  sessionMatchesStoredId
+} from './session'
 import { $focusedSessionIsTile, $focusedStoredSessionId } from './session-focus'
 import { $portalShell } from './shell-variant'
 import { canOpenBrowserWindow, isBrowserWindow, openBrowserInNewWindow, windowBrowserTabId } from './windows'
@@ -473,6 +480,14 @@ function rememberActiveTab(sessionId: null | string, tabId: RightRailTabId | nul
   if (key && tabId) {
     activeTabBySession.set(key, tabId)
   }
+}
+
+/** The tab `owner`'s session last had in front while it is NOT the focused
+ *  one. Null for the focused session: what is on screen says that. */
+export function offscreenFrontTabId(owner: PreviewOwner): RightRailTabId | null {
+  const key = currentSessionId(ownerIdentity(owner).sessionId)
+
+  return key && key !== currentSessionId($focusedStoredSessionId.get()) ? (activeTabBySession.get(key) ?? null) : null
 }
 
 /** Rekey a rotated conversation's tabs onto its new stored id. Every profile
@@ -1452,13 +1467,20 @@ export function openPreview(
   // stamped with a rotated-away id would be orphaned by the next relaunch.
   const owner = currentSessionId(requestedOwner)
   const current = $previewTabs.get()
+  const focusedOwner = currentSessionId($focusedStoredSessionId.get())
 
   // Reuse never crosses runtimes: with no stored id yet, the runtime decides
   // which ownerless tabs are this opener's (its own pending ones, or the
-  // draft's when it is the draft on screen).
+  // draft's when it is the draft on screen). A chat tab in the background
+  // leaves other chats' pinned pages alone: it could not act on them anyway.
+  const ownOnly =
+    owner === null
+      ? runtimeId !== $activeSessionId.get()
+      : owner !== focusedOwner && owner !== currentSessionId($selectedStoredSessionId.get())
+
   const visible = bucketTabsFor(
     current,
-    ownerIdentity({ profile, runtimeId: owner === null ? runtimeId : null, sessionId: owner }),
+    ownerIdentity({ ownOnly, profile, runtimeId: owner === null ? runtimeId : null, sessionId: owner }),
     viewKey,
     viewKey
   )
@@ -1473,7 +1495,6 @@ export function openPreview(
   const id =
     existing?.id ?? (target.kind === 'url' ? mintBrowserTabId() : unusedTabId(previewTabId(target, owner), current))
 
-  const focusedOwner = currentSessionId($focusedStoredSessionId.get())
   const tabConnectionId = resolveOpenPreviewConnectionId(
     owner,
     focusedOwner,

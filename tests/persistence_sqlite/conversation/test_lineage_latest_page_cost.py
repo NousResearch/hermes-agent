@@ -68,8 +68,8 @@ def _vm_steps(db: StoreHolder, read) -> int:
     borrow = db._read_ctx
 
     @contextmanager
-    def counted_read(*, reopen: bool = True):
-        with borrow(reopen=reopen) as conn:
+    def counted_read(**how):
+        with borrow(**how) as conn:
             conn.set_progress_handler(tick, 1)
             try:
                 yield conn

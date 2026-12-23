@@ -11,10 +11,14 @@ from __future__ import annotations
 import json
 import logging
 import re
+from pathlib import Path
 from hermes_time import now as _hermes_now
 from typing import Optional
 
+from agent.hook_output_spill import spill_injected
 from cron.scheduler_failure_copy import script_failure_summary
+from terminal_backends.terminal_scope import terminal_env
+from tools.results import DEFAULT_RESULT_SIZE_CHARS
 
 # Log-record parity with the origin module.
 logger = logging.getLogger("cron.scheduler")
@@ -53,7 +57,7 @@ def _job_skill_names(job: dict) -> list[str]:
     return [str(name).strip() for name in skills if str(name).strip()]
 
 
-_MAX_CONTEXT_CHARS = 8000
+_MIN_CONTEXT_CHARS = 8000  # what each source keeps when a job reads from many
 
 _SELF_CONTEXT_INTRO = (
     "The following is this job's most recent non-silent output from a previous run. Use it "
@@ -129,13 +133,18 @@ def _archive_answer(archive: str) -> str | None:
     return answer
 
 
-def _clip_to_context_budget(text: str) -> str:
-    """Clip oversized context head+tail; conclusions and summaries sit at the end."""
-    if len(text) <= _MAX_CONTEXT_CHARS:
+def _clip_to_context_budget(text: str, output_file: Path, limit: int) -> str:
+    """Clip oversized context head+tail; conclusions and summaries sit at the end. The marker names the
+    run document that already holds the whole text; a sandboxed agent, which has no ``cron/output``
+    mount, gets the shared preview and a copy it can open."""
+    if len(text) <= limit:
         return text
-    keep = _MAX_CONTEXT_CHARS // 2
+    if (terminal_env("TERMINAL_ENV") or "local").strip().lower() != "local":
+        return spill_injected(text, source="job output", limit=limit)
+    keep = limit // 2
     omitted = len(text) - 2 * keep
-    return f"{text[:keep]}\n\n[... {omitted} chars omitted ...]\n\n{text[-keep:]}"
+    return (f"{text[:keep]}\n\n[... {omitted} chars omitted; the full output is in {output_file} (open it with "
+            f"read_file) ...]\n\n{text[-keep:]}")
 
 
 def _inject_context_from(job: dict, prompt: str) -> tuple[str, bool]:
@@ -148,6 +157,8 @@ def _inject_context_from(job: dict, prompt: str) -> tuple[str, bool]:
     if isinstance(context_from, str):
         context_from = [context_from]
     injected = False
+    # All sources together stay near one tool result, however many the job reads from.
+    limit = max(_MIN_CONTEXT_CHARS, DEFAULT_RESULT_SIZE_CHARS // max(1, len(context_from)))
     for source_job_id in context_from:
         # "self" = the job's own id: continuity across runs without touching session history.
         if isinstance(source_job_id, str) and source_job_id.strip().lower() == "self":
@@ -186,7 +197,7 @@ def _inject_context_from(job: dict, prompt: str) -> tuple[str, bool]:
                 break
             if not latest_output:
                 continue  # silent skip — no archive with a usable answer
-            latest_output = _clip_to_context_budget(latest_output)
+            latest_output = _clip_to_context_budget(latest_output, output_file, limit)
             if is_self:
                 from cron.delivery_outcome import previous_output_delivery_note
                 intro = f"{_SELF_CONTEXT_INTRO} {previous_output_delivery_note(job)}".rstrip()
@@ -348,7 +359,8 @@ def _build_job_prompt(
         if success:
             heading, intro, body = (
                 "Script Output", "The following data was collected by a pre-run script. "
-                                 "Use it as context for your analysis.", script_output)
+                                 "Use it as context for your analysis.",
+                spill_injected(script_output, source="script output"))
         else:
             # The model is told to report this and its reply is delivered to chat, so the captured
             # stderr (a traceback carrying the script's own command line, credentials included)

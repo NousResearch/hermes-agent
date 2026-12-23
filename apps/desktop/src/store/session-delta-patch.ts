@@ -46,7 +46,70 @@ import { $archivedSessions } from '@/store/sidebar-archive'
 const NON_SIDEBAR_LOCAL_SOURCES = new Set(['acp', 'kanban', 'oneshot', 'subagent', 'tool'])
 const NON_PROJECT_LOCAL_SOURCES = new Set(['kanban', 'oneshot', 'subagent', 'tool'])
 const MAX_DELTA_FENCE_KEYS = 2048
+const MAX_HIDDEN_SUBAGENT_KEYS = 512
+const HIDDEN_SUBAGENT_TTL_MS = 120_000
 const deltaWriteEpochBySession = new Map<string, number>()
+// Bounded short-TTL cache of session IDs recently confirmed to be hidden
+// subagent workers (source === 'subagent', not visible in the sidebar, not
+// inside a project). Prevents repeat sessions.changed bursts from 20 active
+// subagents from firing 20 serial GET /api/sessions/:id reads on every tick.
+// Invalidated on bootGeneration change, deletion, or whenever a visible
+// subagent row is observed.
+const knownHiddenSubagentDeltas = new Map<string, { bootGeneration: number; expiresAt: number }>()
+
+/** Clear cached hidden-subagent delta skip entries (e.g. when config toggles show_subagents). */
+export function clearHiddenSubagentDeltaCache(): void {
+  knownHiddenSubagentDeltas.clear()
+}
+
+function ownerHasVisibleSubagent(owner: { connectionId: null | string; profile: string }): boolean {
+  return $sessions
+    .get()
+    .some(entry => normalizeSessionSource(entry.source ?? '') === 'subagent' && rowMatchesOwner(entry, owner))
+}
+
+function isKnownHiddenSubagentDelta(
+  owner: { connectionId: null | string; profile: string },
+  sessionId: string,
+  bootGeneration: number
+): boolean {
+  const key = deltaFenceKey(owner, sessionId)
+  const entry = knownHiddenSubagentDeltas.get(key)
+
+  if (!entry) {
+    return false
+  }
+
+  if (entry.bootGeneration !== bootGeneration || entry.expiresAt <= Date.now()) {
+    knownHiddenSubagentDeltas.delete(key)
+
+    return false
+  }
+
+  if (ownerHasVisibleSubagent(owner)) {
+    return false
+  }
+
+  return true
+}
+
+function rememberHiddenSubagentDelta(
+  owner: { connectionId: null | string; profile: string },
+  sessionId: string,
+  bootGeneration: number
+): void {
+  const key = deltaFenceKey(owner, sessionId)
+  knownHiddenSubagentDeltas.delete(key)
+  knownHiddenSubagentDeltas.set(key, { bootGeneration, expiresAt: Date.now() + HIDDEN_SUBAGENT_TTL_MS })
+
+  if (knownHiddenSubagentDeltas.size > MAX_HIDDEN_SUBAGENT_KEYS) {
+    const oldest = knownHiddenSubagentDeltas.keys().next().value
+
+    if (oldest !== undefined) {
+      knownHiddenSubagentDeltas.delete(oldest)
+    }
+  }
+}
 
 function deltaFenceKey(owner: { connectionId: null | string; profile: string }, sessionId: string): string {
   return `${changeNoticeOwnerKey(owner.connectionId, owner.profile)}\u0000${sessionId}`
@@ -610,6 +673,27 @@ function emptyDeltaPatchResult(
   }
 }
 
+function resolveSubagentDeltaVisibility(
+  owner: { connectionId: null | string; profile: string },
+  sessionId: string,
+  fetched: SessionInfo & { show_subagents?: boolean },
+  existing: unknown,
+  bootGeneration: number
+): boolean {
+  // Honor an explicit boolean from the backend (false wins over any leftover cached row);
+  // only fall back to scanning $sessions on older backends that omit show_subagents.
+  const visible =
+    typeof fetched.show_subagents === 'boolean' ? fetched.show_subagents : ownerHasVisibleSubagent(owner)
+
+  if (visible) {
+    knownHiddenSubagentDeltas.clear()
+  } else if (!existing && !fetched.project_id && (fetched.show_subagents === false || Boolean(fetched.is_internal_child))) {
+    rememberHiddenSubagentDelta(owner, sessionId, bootGeneration)
+  }
+
+  return visible
+}
+
 async function applySingleSessionDelta(
   owner: { connectionId: null | string; profile: string },
   sessionId: string,
@@ -627,6 +711,11 @@ async function applySingleSessionDelta(
     const tombstoneSnapshot = captureSessionTombstoneGenerations()
     const membershipEpoch = captureMembershipWriteEpoch()
     const existing = findExistingRow(owner, sessionId)
+
+    if (!existing && isKnownHiddenSubagentDelta(owner, sessionId, bootGeneration)) {
+      return emptyDeltaPatchResult()
+    }
+
     let fetched: SessionInfo
 
     try {
@@ -663,13 +752,8 @@ async function applySingleSessionDelta(
       show_subagents?: boolean
     }
     const source = normalizeSessionSource(fetched.source ?? '')
-    // Honor an explicit boolean from the backend (false wins over any leftover cached row);
-    // only fall back to scanning $sessions on older backends that omit show_subagents.
     const subagentVisibleInSidebar =
-      source === 'subagent' &&
-      (typeof raw.show_subagents === 'boolean'
-        ? raw.show_subagents
-        : $sessions.get().some(entry => normalizeSessionSource(entry.source ?? '') === 'subagent' && rowMatchesOwner(entry, owner)))
+      source === 'subagent' && resolveSubagentDeltaVisibility(owner, sessionId, raw, existing, bootGeneration)
     const isNonSidebarSource = Boolean(source && NON_SIDEBAR_LOCAL_SOURCES.has(source) && !subagentVisibleInSidebar)
     // compression lineage rotation — never trigger a full sidebar reload for them.
     if (
@@ -723,6 +807,7 @@ export async function applySessionsChangeDelta(
         return emptyDeltaPatchResult()
       }
 
+      knownHiddenSubagentDeltas.delete(deltaFenceKey(owner, deletedId))
       advanceDeltaWriteFence(owner, deletedId)
       const removed = removeSessionEverywhere(owner, deletedId, true)
       touchedArchived ||= removed.removedArchived

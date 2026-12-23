@@ -17,7 +17,7 @@ vi.mock('@/hermes', async importOriginal => {
     getSession: (...args: [string, object?]) => getSessionMock(...args)
   }
 })
-import { applySessionsChangeDelta } from './session-delta-patch'
+import { applySessionsChangeDelta, clearHiddenSubagentDeltaCache } from './session-delta-patch'
 
 function makeSession(overrides: Partial<SessionInfo> & { id: string }): SessionInfo {
   return {
@@ -44,6 +44,7 @@ describe('applySessionsChangeDelta subagent delegation', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     getSessionMock.mockReset()
+    clearHiddenSubagentDeltaCache()
     setSessions([])
     setMessagingSessions([])
     setCronSessions([])
@@ -184,5 +185,48 @@ describe('applySessionsChangeDelta subagent delegation', () => {
       touchedArchived: false
     })
     expect($sessions.get().map(r => r.id)).toEqual(['sub-on', 'stale-sub'])
+  })
+
+  it('skips repeat getSession fetches for recently observed hidden internal subagents until cleared or deleted', async () => {
+    getSessionMock.mockResolvedValueOnce({
+      ...makeSession({
+        id: 'sub-burst-1',
+        is_internal_child: true,
+        last_active: 3000,
+        parent_session_id: 'p1',
+        source: 'subagent'
+      }),
+      show_subagents: false
+    })
+    const batch = [
+      {
+        connectionId: null,
+        deletedIds: new Set<string>(),
+        fullRefresh: false,
+        profile: 'default',
+        sessionIds: new Set(['sub-burst-1']),
+        treeChanged: false
+      }
+    ]
+
+    await applySessionsChangeDelta(batch, 'local')
+    expect(getSessionMock).toHaveBeenCalledTimes(1)
+
+    // Repeat delta for the same hidden subagent within TTL must not re-fetch GET /api/sessions/:id.
+    const second = await applySessionsChangeDelta(batch, 'local')
+    expect(getSessionMock).toHaveBeenCalledTimes(1)
+    expect(second.fallbackToFullRefresh).toBe(false)
+
+    // Deletion or explicit cache clear evicts the entry.
+    await applySessionsChangeDelta(
+      [{ ...batch[0], deletedIds: new Set(['sub-burst-1']), sessionIds: new Set() }],
+      'local'
+    )
+    getSessionMock.mockResolvedValueOnce({
+      ...makeSession({ id: 'sub-burst-1', is_internal_child: true, parent_session_id: 'p1', source: 'subagent' }),
+      show_subagents: false
+    })
+    await applySessionsChangeDelta(batch, 'local')
+    expect(getSessionMock).toHaveBeenCalledTimes(2)
   })
 })

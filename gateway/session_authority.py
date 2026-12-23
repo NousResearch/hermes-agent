@@ -1538,6 +1538,11 @@ class SessionAuthority:
             observed = publish_api_event(self, session_id, event_type, payload)
             return bool(delivered or observed)
 
+    def executing_wire_turn_id(self, session_id, generation):
+        """The wire ``turn_id`` of *session_id*'s claim *generation* minted (see ``SessionEvents``)."""
+        live = self.sessions.get(session_id)
+        return live.event_stream.turn_wire_id(generation) if live is not None else None
+
     def register_approval(self, session_id, generation, route, data, *, timeout_s=None):
         from gateway.session_prompt_restore import open_approval
         open_approval(self, session_id, generation, route, data, timeout_s=timeout_s)
@@ -1575,12 +1580,16 @@ class SessionAuthority:
             store = authority_persistence(self)
             # Read in a worker (once per turn, on every drain): the claim below only takes the head this
             # read validated (``head=``), so input or a cancel committed meanwhile is re-read, not lost.
-            pending = [admission_row(row) for row in await store.aio.admissions.list(session_id=ref.session_id)]
+            records = await store.aio.admissions.list(session_id=ref.session_id)
+            pending = [admission_row(row) for row in records]
             if any(row['status'] == 'unknown' for row in pending):
                 raise AuthorityRefusal('unknown_execution')
             first = session_queue_hold.next_queued(pending)
             if await session_queue_hold.drain_holds_head(self, ref, live, first):
                 return 'held', first
+            from gateway.session_automation import withdraw_read_completions
+            if await withdraw_read_completions(self, records):
+                return False, first
             from gateway.config import Platform
             if live.source.platform == Platform.LOCAL:
                 # A reasoning command or a model pick made while the previous turn ran lands here, at the

@@ -1636,6 +1636,7 @@ export const jaOverrides = {
           lastUsedNamed: (profile: string) => `最後に使用（${profile}）`,
           notInstalled: '未インストール',
           noProfile: '未起動',
+          noAccess: 'アクセス権なし',
           failedLoad: 'このマシンのブラウザを一覧表示できませんでした',
           browsingAs: (target: string) => `${target} としてブラウジング`
         },

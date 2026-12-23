@@ -2670,6 +2670,7 @@ export const deOverrides = {
           lastUsedNamed: (profile: string) => `Zuletzt verwendet (${profile})`,
           notInstalled: 'Nicht installiert',
           noProfile: 'Nie geöffnet',
+          noAccess: 'Kein Zugriff',
           failedLoad: 'Die Browser auf diesem Rechner konnten nicht aufgelistet werden',
           browsingAs: (target: string) => `Browst als ${target}`
         },

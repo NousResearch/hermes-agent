@@ -31,7 +31,7 @@ import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Iterator, Optional
 
 logger = logging.getLogger(__name__)
 
@@ -433,18 +433,17 @@ def _browser_running_on(user_data_dir: str) -> bool:
     return _pid_naming_dir(user_data_dir) is not None
 
 
-def remove_unused_profile(user_data_dir: str) -> bool:
-    """Delete shared profile ``user_data_dir`` unless a Chromium runs on it (here or in another environment);
-    True when deleted. Under the profile's lock: no launch or attach can start on it meanwhile."""
+@contextlib.contextmanager
+def unused_profile(user_data_dir: str) -> Iterator[bool]:
+    """Whether no Chromium runs on shared profile ``user_data_dir`` (here or in another environment). While True,
+    its lock is held: no launch or attach can start on it. Never waits, so a caller may hold another profile's lock."""
     from browser import launcher_holders as holders
     state = _shared_state_dir(user_data_dir)
     if state is None:
-        return False
+        yield False
+        return
     with holders.records_lock(state, blocking=False) as locked:
-        if not locked or _foreign_holder(user_data_dir) is not None or _browser_running_on(user_data_dir):
-            return False
-        shutil.rmtree(user_data_dir, ignore_errors=True)
-    return not os.path.lexists(user_data_dir)
+        yield locked and _foreign_holder(user_data_dir) is None and not _browser_running_on(user_data_dir)
 
 
 def _devtools_endpoint_live(port: int, path: str) -> bool:

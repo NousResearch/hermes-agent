@@ -382,8 +382,7 @@ def real_profile_blocker() -> RealProfileBlocker | None:
         browser = None
     if browser is None:
         return "no_default_browser"
-    src = real_profile_data_dir(browser)
-    return None if src and os.path.isdir(src) else "no_profile"
+    return None if _readable_dir(real_profile_data_dir(browser)) else "no_profile"
 
 
 # --- Which browser does real-profile browsing drive? ------------------------------------
@@ -409,14 +408,27 @@ def _real_profile_browser_override() -> str | None:
     return value.strip().lower() if isinstance(value, str) and value.strip() else None
 
 
-def real_profile_choice() -> tuple[str | None, str | None]:
-    """The user's ``(browser, profile)`` settings, each None when it follows the system / last-used one."""
+# The user's ``(browser, profile)`` settings, each None when it follows the system / last-used one. One launch
+# reads them once and passes the pair on: a setting saved meanwhile must not split the copy from the browser.
+RealProfileChoice = tuple[str | None, str | None]
+
+
+def real_profile_choice() -> RealProfileChoice:
     return _real_profile_browser_override(), _real_profile_pin()
 
 
+def _readable_dir(path: str | None) -> bool:
+    """``path`` is a directory this account can list (one left by an elevated browser run may not be)."""
+    try:
+        os.listdir(path or "")
+    except OSError:
+        return False
+    return True
+
+
 def resolve_real_profile_browser(system: str | None = None, *,
-                                 choice: str | None = None) -> tuple[str | None, str | None]:
-    """``(browser_key, error)`` for real-profile browsing.
+                                 choice: RealProfileChoice | None = None) -> tuple[str | None, str | None]:
+    """``(browser_key, error)`` for real-profile browsing, from ``choice`` (default: the saved settings).
 
     An explicit ``browser.real_profile_browser`` pin wins over the OS default so a Hermes
     profile can drive Brave while the machine defaults to Chrome (and two profiles on one
@@ -427,7 +439,7 @@ def resolve_real_profile_browser(system: str | None = None, *,
     wrong-principal bug the pin exists to prevent. Unset: the OS default, whose own
     non-Chromium / pre-release-channel outcomes the caller reports.
     """
-    override = choice or _real_profile_browser_override()
+    override = _real_profile_browser_override() if choice is None else choice[0]
     if override is None:
         return detect_default_chromium(system), None
     if override not in _BROWSER_BY_KEY:
@@ -461,7 +473,7 @@ def list_profiles_in_data_dir(src: str | None) -> list[dict]:
     copied, launched, or written. Missing/unreadable ``Local State`` still yields the dirs
     that exist on disk, so the picker degrades to bare directory names instead of empty.
     """
-    if not src or not os.path.isdir(src):
+    if not src or not _readable_dir(src):
         return []
     try:
         with open(os.path.join(src, "Local State"), encoding="utf-8-sig", errors="replace") as fh:
@@ -491,7 +503,8 @@ def list_real_profile_candidates(system: str | None = None) -> dict:
 
     Returns ``{"supported", "detected_default", "resolved_browser", "resolved_profile",
     "error", "browsers": [...]}`` where each browser row carries ``key``/``label``, whether it
-    is ``installed`` (binary present) and ``has_profile`` (user-data-dir present), the
+    is ``installed`` (binary present) and ``has_profile`` (user-data-dir present and readable; an
+    unreadable one is ``access_denied``), the
     ``data_dir``, and its ``profiles`` (see ``list_profiles_in_data_dir``). ``resolved_*``
     are what a launch RIGHT NOW would use, so the UI can name the identity instead of saying
     "your default browser". ``supported`` is False on a platform where real-profile browsing
@@ -514,12 +527,14 @@ def list_real_profile_candidates(system: str | None = None) -> dict:
     browsers = []
     for b in _BROWSERS:
         data_dir = real_profile_data_dir(b.key, system)
-        has_profile = bool(data_dir and os.path.isdir(data_dir))
+        exists = bool(data_dir and os.path.isdir(data_dir))
+        has_profile = exists and _readable_dir(data_dir)
         browsers.append({
             "key": b.key,
             "label": b.label,
             "installed": chromium_executable(b.key, system) is not None,
             "has_profile": has_profile,
+            "access_denied": exists and not has_profile,
             "is_system_default": b.key == detected,
             "data_dir": data_dir or "",
             "profiles": list_profiles_in_data_dir(data_dir) if has_profile else []})
@@ -760,11 +775,14 @@ def _real_profile_pin() -> str | None:
     return pin.strip() if isinstance(pin, str) and pin.strip() else None
 
 
-def _resolve_source_profile(src: str, pin: str | None = None) -> tuple[str | None, str | None]:
-    """``(profile_dir_name, error)``: ``pin`` (default: the configured one) if set, else last_used. A pin
+def _resolve_source_profile(src: str, choice: RealProfileChoice | None = None) -> tuple[str | None, str | None]:
+    """``(profile_dir_name, error)``: the pin of ``choice`` (default: the saved settings), else last_used. A pin
     missing under ``src``, or that is not a plain directory name, FAILS CLOSED — falling back would silently
     browse as the wrong identity (wrong-principal)."""
-    pin = pin or _real_profile_pin()
+    if os.path.isdir(src) and not _readable_dir(src):
+        return None, (f"the browser's profile directory {src!r} cannot be read by this account. Fix its "
+                      "permissions, or pick a different browser.")
+    pin = _real_profile_pin() if choice is None else choice[1]
     if pin:
         if pin not in (".", "..") and not set(pin) & set("/\\") and os.path.isdir(os.path.join(src, pin)):
             return pin, None
@@ -940,7 +958,7 @@ def _reuse_snapshot(browser: str, dst: str) -> tuple[str, None]:
 
 
 def snapshot_real_profile(browser: str, src: str | None = None,
-                          pin: str | None = None) -> tuple[str | None, str | None]:
+                          choice: RealProfileChoice | None = None) -> tuple[str | None, str | None]:
     """Snapshot ``browser``'s real ACTIVE profile into the hermes copy dir; returns ``(dst, err)``.
     Copies ``Local State`` plus the active profile's auth files into the copy's ``Default``. The
     completion marker is written only after full success, so a torn first copy (disk full, Ctrl+C)
@@ -952,11 +970,11 @@ def snapshot_real_profile(browser: str, src: str | None = None,
         return None, (
             f"profile directory for '{browser}' was not found ({src!r}). "
             "Launch that browser at least once, or turn browser.use_real_profile off.")
-    pin = pin or _real_profile_pin()  # read once: the source and the copy dir must name the same profile
-    source_profile, resolve_err = _resolve_source_profile(src, pin)
+    choice = real_profile_choice() if choice is None else choice
+    source_profile, resolve_err = _resolve_source_profile(src, choice)
     if resolve_err or not source_profile:
         return None, resolve_err
-    dst = real_profile_copy_dir(browser, pin)
+    dst = real_profile_copy_dir(browser, choice[1])
     marker = os.path.join(dst, _SNAPSHOT_DONE_MARKER)
     # Only a copy that previously COMPLETED counts as populated; a half-written tree is
     # rebuilt — otherwise a torn first copy poisons freshness forever.
@@ -1000,10 +1018,31 @@ def snapshot_real_profile(browser: str, src: str | None = None,
     return dst, None
 
 
+def matching_real_profile_snapshot(browser: str, source_profile: str, exclude: str) -> str | None:
+    """Another completed copy of ``browser``'s ``source_profile``: setting or clearing a pin renames the copy
+    dir, and one made before pinned copies had their own dir is named after the browser alone."""
+    for path in stale_real_profile_snapshots(exclude):
+        if (os.path.basename(path).partition("@")[0] == browser
+                and _snapshot_source(os.path.join(path, _SNAPSHOT_DONE_MARKER)) == source_profile):
+            return path
+    return None
+
+
+def delete_real_profile_snapshot(path: str) -> None:
+    """Delete a copy, its done marker first: one that is only partly deleted must never pass for complete.
+    Raises OSError, with nothing else touched, when the marker can't be removed."""
+    with contextlib.suppress(FileNotFoundError):
+        os.unlink(os.path.join(path, _SNAPSHOT_DONE_MARKER))
+    shutil.rmtree(path, ignore_errors=True)
+
+
 def cleanup_real_profile_snapshots() -> None:
     """Delete the whole real-profile snapshot store when consent is OFF (idempotent)."""
     root = str(get_hermes_home() / "browser-profile")
     if os.path.isdir(root):
+        for path in stale_real_profile_snapshots(""):
+            with contextlib.suppress(OSError):
+                delete_real_profile_snapshot(path)
         shutil.rmtree(root, ignore_errors=True)
         logger.info("real-profile: removed snapshot store %s (consent off)", root)
 

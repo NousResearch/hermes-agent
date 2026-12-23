@@ -2675,6 +2675,7 @@ export const frOverrides = {
           lastUsedNamed: (profile: string) => `Dernier utilisé (${profile})`,
           notInstalled: 'Non installé',
           noProfile: 'Jamais ouvert',
+          noAccess: 'Accès refusé',
           failedLoad: 'Impossible de lister les navigateurs de cette machine',
           browsingAs: (target: string) => `Navigue en tant que ${target}`
         },

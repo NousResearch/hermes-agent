@@ -1895,6 +1895,7 @@ export const zhHantSettings = {
           lastUsedNamed: (profile: string) => `上次使用（${profile}）`,
           notInstalled: '未安裝',
           noProfile: '從未開啟',
+          noAccess: '無存取權限',
           failedLoad: '無法列出這台電腦上的瀏覽器',
           browsingAs: (target: string) => `以 ${target} 身分瀏覽`
         },

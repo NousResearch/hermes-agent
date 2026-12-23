@@ -38,7 +38,7 @@ _SESSION = textwrap.dedent("""\
         with open(log, "a") as f:
             f.write(f"{event} {os.getpid()}\\n")
 
-    def snapshot(browser, _src=None, pin=None):
+    def snapshot(browser, _src=None, choice=None):
         note("enter")
         deadline = time.monotonic() + 2.0  # wait for a rival's copy to start, if it can
         while open(log).read().count("enter") < 2 and time.monotonic() < deadline:

@@ -609,7 +609,7 @@ def test_list_refreshes_when_pin_changed_and_browser_is_running(tmp_path, monkey
     def fake_stop_browser(key):
         state["running"] = False  # terminate_real_profile_browser's effect
 
-    def fake_launch(browser_name, pin=None):
+    def fake_launch(browser_name, choice):
         # A real relaunch re-snapshots from the now-pinned 'Profile 2' (bob) and re-stamps the marker.
         import shutil
         shutil.rmtree(copy_dir, ignore_errors=True)
@@ -633,3 +633,49 @@ def test_list_refreshes_when_pin_changed_and_browser_is_running(tmp_path, monkey
     origins = {m.origin for m in items}
     assert origins == {"https://bob.example"}, (
         f"profile switch with a running browser listed the stale profile's logins: {origins}")
+
+
+def _backend_on(store: Path, live_root: Path, cdp):
+    from agent.vault_backends.browser import BrowserProfileLoginBackend
+    return (patch("hermes_cli.browser_connect.detect_default_chromium", return_value="chrome"),
+            patch("hermes_cli.browser_connect.get_hermes_home", return_value=store.parent),
+            patch("hermes_cli.browser_connect.real_profile_data_dir", return_value=str(live_root)),
+            patch("browser.session_real_profile.real_profile_cdp", side_effect=cdp)), BrowserProfileLoginBackend
+
+
+def test_list_uses_a_matching_copy_under_its_old_name_when_no_browser_can_start(tmp_path, monkeypatch):
+    live_root, store = tmp_path / "chrome-data", tmp_path / "home" / "browser-profile"
+    (live_root / "Profile 2").mkdir(parents=True)
+    _write_snapshot(store / "chrome", source="Profile 2", origin="https://bob.example/login", username="bob")
+    monkeypatch.setattr("hermes_cli.browser_connect._real_profile_pin", lambda: "Profile 2")
+    patches, backend = _backend_on(store, live_root, lambda: (None, "locked"))
+    with patches[0], patches[1], patches[2], patches[3]:
+        assert {m.origin for m in backend().list_items()} == {"https://bob.example"}
+        monkeypatch.setattr("hermes_cli.browser_connect._snapshot_source", lambda _m: "Default")
+        assert backend().list_items() == []
+
+
+def test_list_reads_again_when_the_copy_is_deleted_under_it(tmp_path, monkeypatch):
+    from hermes_cli.browser_connect import delete_real_profile_snapshot
+    import browser.real_profile_logins as logins
+    live_root, store = tmp_path / "chrome-data", tmp_path / "home" / "browser-profile"
+    (live_root / "Default").mkdir(parents=True)
+    copy = store / "chrome"
+    _write_snapshot(copy, source="Default", origin="https://alice.example/login", username="alice")
+    monkeypatch.setattr("hermes_cli.browser_connect._real_profile_pin", lambda: None)
+    real_read, reads = logins.read_login_metadata, []
+
+    def read(copy_dir):
+        reads.append(copy_dir)
+        if len(reads) == 1:
+            delete_real_profile_snapshot(copy_dir)
+        return real_read(copy_dir)
+
+    def relaunch():
+        _write_snapshot(copy, source="Default", origin="https://alice.example/login", username="alice")
+        return "ws://x", None
+
+    monkeypatch.setattr(logins, "read_login_metadata", read)
+    patches, backend = _backend_on(store, live_root, relaunch)
+    with patches[0], patches[1], patches[2], patches[3]:
+        assert {m.origin for m in backend().list_items()} == {"https://alice.example"}

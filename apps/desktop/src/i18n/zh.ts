@@ -2262,6 +2262,7 @@ export const zhOverrides = {
           lastUsedNamed: (profile: string) => `最近使用（${profile}）`,
           notInstalled: '未安装',
           noProfile: '从未启动',
+          noAccess: '无访问权限',
           failedLoad: '无法列出这台电脑上的浏览器',
           browsingAs: (target: string) => `以 ${target} 身份浏览`
         },

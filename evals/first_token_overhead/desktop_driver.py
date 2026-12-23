@@ -226,12 +226,12 @@ def require_owned(tree, owned_root, what):
 
 
 def ensure_pty(tree, owned_root, pty_node=None):
-    """node-pty ships no Linux prebuild. If ``tree`` lacks its pty.node, copy the one at ``pty_node``
+    """node-pty before 1.2 ships no Linux prebuild. If ``tree`` has no pty.node, copy the one at ``pty_node``
     (``--pty-node``: same node-pty version, this host's arch), only into a tree under ``owned_root``."""
     tree = Path(tree).resolve()
     for m in glob.glob(str(tree / "node_modules/.pnpm/node-pty@*/node_modules/node-pty")):
         dst = Path(m) / "build/Release/pty.node"
-        if dst.exists():
+        if dst.exists() or glob.glob(f"{m}/prebuilds/linux-*/pty.node"):
             continue
         require_owned(tree, owned_root, "copy pty.node")
         if not pty_node or not Path(pty_node).is_file():

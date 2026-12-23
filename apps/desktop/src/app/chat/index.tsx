@@ -2,7 +2,7 @@ import { type AppendMessage, AssistantRuntimeProvider, type ThreadMessage } from
 import { useStore } from '@nanostores/react'
 import type { ReadableAtom } from 'nanostores'
 import type * as React from 'react'
-import { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useLocation } from 'react-router'
 
 import type { SubmitTextOptions } from '@/app/session/hooks/use-prompt-actions/utils'
@@ -180,7 +180,7 @@ function useMessagesWhileVisible($messages: ReadableAtom<ChatMessage[]>, enabled
 
   // nanostores types the listener value ReadonlyIfObject; the store publishes
   // a fresh array per flush, so the cast is safe and avoids a per-token clone.
-  useEffect(
+  useLayoutEffect(
     () => (visible && enabled ? $messages.subscribe(value => setMessages(value as ChatMessage[])) : undefined),
     [$messages, visible, enabled]
   )

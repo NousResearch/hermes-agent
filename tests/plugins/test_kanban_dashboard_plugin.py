@@ -8,6 +8,7 @@ REST surface without spinning up the whole dashboard.
 from __future__ import annotations
 
 import contextlib
+from contextlib import closing
 import importlib.util
 import json
 import os
@@ -112,6 +113,174 @@ def test_create_task_appears_on_board(client):
     assert ready["tasks"][0]["id"] == task_id
     assert "acme" in data["tenants"]
     assert "researcher" in data["assignees"]
+
+# ---------------------------------------------------------------------------
+# POST /tasks: worktree requests the dispatcher could never spawn
+# ---------------------------------------------------------------------------
+
+def test_create_worktree_task_without_path_or_board_default_is_422(client):
+    r = client.post(
+        "/api/plugins/kanban/tasks",
+        json={"title": "no anchor", "assignee": "coding", "workspace_kind": "worktree"},
+    )
+    assert r.status_code == 422, r.text
+    assert r.json()["detail"][0]["loc"] == ["body", "workspace_path"]
+
+
+def test_rejected_worktree_task_is_not_persisted(client):
+    client.post(
+        "/api/plugins/kanban/tasks",
+        json={"title": "no anchor", "workspace_kind": "worktree"},
+    )
+    with closing(kbc.connect()) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM tasks").fetchone()[0] == 0
+
+
+def test_create_worktree_task_with_relative_path_is_422(client):
+    r = client.post(
+        "/api/plugins/kanban/tasks",
+        json={"title": "relative", "workspace_kind": "worktree", "workspace_path": "relative/repo"},
+    )
+    assert r.status_code == 422, r.text
+    assert r.json()["detail"][0]["loc"] == ["body", "workspace_path"]
+
+
+def test_create_worktree_task_inherits_board_default_workdir(client, tmp_path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    kb.create_board("with-default", default_workdir=str(repo))
+    r = client.post(
+        "/api/plugins/kanban/tasks?board=with-default",
+        json={"title": "anchored", "workspace_kind": "worktree"},
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["task"]["workspace_path"] == str(repo.resolve())
+
+
+def test_create_worktree_task_checks_the_requested_boards_default_workdir(client, tmp_path):
+    kb.write_board_metadata("default", default_workdir=str(tmp_path))
+    kb.create_board("bare")
+    r = client.post(
+        "/api/plugins/kanban/tasks?board=bare",
+        json={"title": "wrong board's default must not count", "workspace_kind": "worktree"},
+    )
+    assert r.status_code == 422, r.text
+
+
+def test_create_worktree_task_with_blank_path_inherits_board_default_workdir(client, tmp_path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    kb.create_board("blank-default", default_workdir=str(repo))
+    r = client.post(
+        "/api/plugins/kanban/tasks?board=blank-default",
+        json={"title": "blank path", "workspace_kind": "worktree", "workspace_path": "   "},
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["task"]["workspace_path"] == str(repo.resolve())
+
+
+def test_create_dir_task_with_blank_path_inherits_board_default_workdir(client, tmp_path):
+    workdir = tmp_path / "workdir"
+    workdir.mkdir()
+    kb.create_board("dir-default", default_workdir=str(workdir))
+    r = client.post(
+        "/api/plugins/kanban/tasks?board=dir-default",
+        json={"title": "blank dir path", "workspace_kind": "dir", "workspace_path": "   "},
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["task"]["workspace_path"] == str(workdir)
+
+
+def test_create_worktree_task_with_blank_path_and_no_default_is_422(client):
+    r = client.post(
+        "/api/plugins/kanban/tasks",
+        json={"title": "blank path", "workspace_kind": "worktree", "workspace_path": "   "},
+    )
+    assert r.status_code == 422, r.text
+    assert r.json()["detail"][0]["loc"] == ["body", "workspace_path"]
+
+
+def test_idempotent_retry_returns_existing_task_after_board_default_removed(client, tmp_path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    kb.create_board("idem", default_workdir=str(repo))
+    body = {"title": "once", "workspace_kind": "worktree", "idempotency_key": "key-1"}
+    first = client.post("/api/plugins/kanban/tasks?board=idem", json=body)
+    assert first.status_code == 200, first.text
+    kb.write_board_metadata("idem", default_workdir="")
+    retry = client.post("/api/plugins/kanban/tasks?board=idem", json=body)
+    assert retry.status_code == 200, retry.text
+    assert retry.json()["task"]["id"] == first.json()["task"]["id"]
+
+
+def _create_keyed_task(client, key):
+    r = client.post("/api/plugins/kanban/tasks", json={"title": "once", "idempotency_key": key})
+    assert r.status_code == 200, r.text
+
+
+def test_idempotent_retry_with_empty_title_is_400(client):
+    _create_keyed_task(client, "k-title")
+    r = client.post("/api/plugins/kanban/tasks", json={"title": "  ", "idempotency_key": "k-title"})
+    assert r.status_code == 400, r.text
+
+
+def test_idempotent_retry_with_invalid_workspace_kind_is_400(client):
+    _create_keyed_task(client, "k-kind")
+    r = client.post("/api/plugins/kanban/tasks",
+                    json={"title": "once", "workspace_kind": "bogus", "idempotency_key": "k-kind"})
+    assert r.status_code == 400, r.text
+
+
+def test_idempotent_retry_with_invalid_reasoning_effort_is_400(client):
+    _create_keyed_task(client, "k-effort")
+    r = client.post("/api/plugins/kanban/tasks",
+                    json={"title": "once", "reasoning_effort": "bogus", "idempotency_key": "k-effort"})
+    assert r.status_code == 400, r.text
+
+
+def test_idempotent_retry_with_comma_joined_skill_is_400(client):
+    _create_keyed_task(client, "k-comma")
+    r = client.post("/api/plugins/kanban/tasks",
+                    json={"title": "once", "skills": ["a,b"], "idempotency_key": "k-comma"})
+    assert r.status_code == 400, r.text
+
+
+def test_idempotent_retry_with_toolset_name_skill_is_400(client):
+    _create_keyed_task(client, "k-toolset")
+    r = client.post("/api/plugins/kanban/tasks",
+                    json={"title": "once", "skills": ["terminal"], "idempotency_key": "k-toolset"})
+    assert r.status_code == 400, r.text
+
+
+def test_idempotent_retry_with_provider_override_without_model_is_400(client):
+    _create_keyed_task(client, "k-provider")
+    r = client.post("/api/plugins/kanban/tasks",
+                    json={"title": "once", "provider_override": "openrouter", "idempotency_key": "k-provider"})
+    assert r.status_code == 400, r.text
+
+
+def test_create_worktree_task_with_absolute_path_is_accepted(client, tmp_path):
+    r = client.post(
+        "/api/plugins/kanban/tasks",
+        json={"title": "explicit", "workspace_kind": "worktree", "workspace_path": str(tmp_path / "repo")},
+    )
+    assert r.status_code == 200, r.text
+
+
+def test_create_scratch_task_without_path_is_accepted(client):
+    r = client.post("/api/plugins/kanban/tasks", json={"title": "scratch"})
+    assert r.status_code == 200, r.text
+
+
+def test_create_task_value_error_unrelated_to_worktree_stays_400(client):
+    r = client.post(
+        "/api/plugins/kanban/tasks",
+        json={"title": "bad kind", "workspace_kind": "not-a-kind"},
+    )
+    assert r.status_code == 400, r.text
 
 def test_patch_board_sets_project_directory(client, tmp_path):
     """Board-level default_workdir must be editable after creation."""

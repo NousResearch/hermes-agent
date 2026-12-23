@@ -269,12 +269,16 @@ export function useIncrementalExternalStoreRuntime<T extends ThreadMessage>(
   // preserving while skipping the per-render call entirely.
   // A layout effect: the chat shell reads "has messages" from the store in this same commit and drops its loading
   // placeholder, so a passive hand-off painted one frame (longer on a busy thread) with neither placeholder nor rows.
-  // assistant-ui re-renders its own store from a queued task, which is the same gap again, so the empty -> rows step
-  // is flushed. Every later update (streaming above all) keeps the batched path.
+  // assistant-ui re-renders its own store from a queued task, which is the same gap again, so a transcript that starts
+  // on a different message (opened, switched, cleared) is flushed: the frame never shows the outgoing chat's rows.
+  // Streaming never moves the first message, so it keeps the batched path.
   useLayoutEffect(() => {
     const sync = () => runtime.setAdapter(store as ExternalStoreAdapter)
 
-    if (runtime.threads.getMainThreadRuntimeCore().messages.length === 0) {
+    const shown = runtime.threads.getMainThreadRuntimeCore().messages[0]?.id
+    const next = store.messageRepository ? store.messageRepository.messages[0]?.message.id : store.messages?.[0]?.id
+
+    if (shown !== next) {
       flushTapSync(sync)
     } else {
       sync()

@@ -751,7 +751,7 @@ function routeLineage(storedId: string, turns: [number, number][], options: Line
 }
 
 describe('opening a chat', () => {
-  it('hands the transcript to the thread in the commit that ends its loading state', async () => {
+  it('shows exactly the store transcript in the commit that opens, switches or clears a chat', () => {
     const $messages = atom<ChatMessage[]>([])
 
     const view = {
@@ -762,7 +762,7 @@ describe('opening a chat', () => {
     }
 
     const noop = vi.fn()
-    const Rows = () => <output>{useAuiState(state => state.thread.messages.length)}</output>
+    const Rows = () => <output>{useAuiState(state => state.thread.messages.map(item => item.id).join())}</output>
 
     const { container } = render(
       <SessionViewProvider value={view}>
@@ -780,8 +780,14 @@ describe('opening a chat', () => {
     )
 
     // No timers or queued tasks: whatever is missing here is missing from the frame the browser paints.
-    act(() => $messages.set([message(1), message(2)]))
+    const paint = (next: ChatMessage[]) => {
+      act(() => $messages.set(next))
 
-    expect(container.querySelector('output')?.textContent).toBe('2')
+      return container.querySelector('output')?.textContent
+    }
+
+    expect(paint([message(1), message(2)])).toBe('live-1,live-2')
+    expect(paint([message(3), message(4), message(5)])).toBe('live-3,live-4,live-5')
+    expect(paint([])).toBe('')
   })
 })

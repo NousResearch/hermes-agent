@@ -25,7 +25,7 @@ from agent.prompt_builder import (
     HERMES_AGENT_HELP_GUIDANCE, HERMES_AGENT_HELP_GUIDANCE_NO_SKILLS, KANBAN_GUIDANCE, CRON_PROACTIVE_GUIDANCE, CRON_PROACTIVE_GUIDANCE_GRANTED,
     PARALLEL_TOOL_CALL_GUIDANCE, PLATFORM_HINTS, SESSION_SEARCH_GUIDANCE,
     SKILLS_GUIDANCE, STEER_CHANNEL_NOTE, TASK_COMPLETION_GUIDANCE, TELEGRAM_RICH_MESSAGES_HINT,
-    TOOL_USE_ENFORCEMENT_GUIDANCE, TOOL_USE_ENFORCEMENT_MODELS, drain_truncation_warnings,
+    GPT_FOLLOW_THROUGH_GUIDANCE, GPT_FOLLOW_THROUGH_MODELS, TOOL_USE_ENFORCEMENT_GUIDANCE, TOOL_USE_ENFORCEMENT_MODELS, drain_truncation_warnings,
 )
 from agent import prompt_builder as _pb
 from agent.runtime_cwd import resolve_agent_cwd, resolve_context_cwd
@@ -682,8 +682,10 @@ def _guidance_parts(agent: Any) -> list[str]:
     # model-name substrings.  Execution guidance is an independent gate so
     # DeepSeek/Kimi/Qwen-class models get it even with enforcement off.
     if _model_gate(agent._tool_use_enforcement, agent.model, TOOL_USE_ENFORCEMENT_MODELS):
-        parts.append(TOOL_USE_ENFORCEMENT_GUIDANCE)
-        if any(g in (agent.model or "").lower() for g in ("gemini", "gemma")):
+        _model = (agent.model or "").lower()
+        follow_through = any(g in _model for g in GPT_FOLLOW_THROUGH_MODELS)
+        parts.append(GPT_FOLLOW_THROUGH_GUIDANCE if follow_through else TOOL_USE_ENFORCEMENT_GUIDANCE)
+        if any(g in _model for g in ("gemini", "gemma")):
             parts.append(GOOGLE_MODEL_OPERATIONAL_GUIDANCE)
     if _model_gate(getattr(agent, "_execution_guidance", "auto"), agent.model, EXECUTION_GUIDANCE_MODELS):
         from agent.prompt_builder import execution_guidance_text

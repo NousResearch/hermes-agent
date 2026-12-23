@@ -98,7 +98,7 @@
   "cli.gpt": {
     "prompt_tokens": {
       "context": 0,
-      "stable": 2644,
+      "stable": 2817,
       "volatile": 1243
     },
     "tool_tokens": 10565,

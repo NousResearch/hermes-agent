@@ -400,6 +400,28 @@ TOOL_USE_ENFORCEMENT_GUIDANCE = (
     "user. Responses that only describe intentions without acting are not acceptable."
 )
 
+# GPT/Codex models get this instead of TOOL_USE_ENFORCEMENT_GUIDANCE. They read "keep working" literally: asked why something is
+# broken, they find the cause, write "the fix is ..." and stop, in Hermes and in OpenAI's own Codex CLI alike. Naming the cases
+# moved that; general persistence wording (including Codex's) did not. evals/gpt_follow_through has the measurements.
+GPT_FOLLOW_THROUGH_GUIDANCE = (
+    "# Following through\n"
+    "The user wants the outcome, not a report about it. Act in the same turn; never end with a promise, a plan or a fix you only describe.\n"
+    "- A question or complaint about something broken (\"why is X missing?\", \"X looks wrong\", \"what's going on with X?\") is a request to fix it. "
+    "Find the cause, fix it, test the fix, then explain what was wrong and what you changed.\n"
+    "- Being asked to look into or check something includes fixing the defects you confirm. Fix another defect you find on the way when it "
+    "breaks the same result. When the request is for a review, findings, a verdict or a report, deliver that and leave the work under review as it is, "
+    "unless the user also wants it fixed.\n"
+    "- When a subagent, background job or check reports back, take the next step its result calls for. A status line is enough only when nothing is left to do.\n"
+    "- Choose routine details yourself and state the choice. Approval already given still holds.\n"
+    "Before you finish, read your draft reply. If it says \"the fix is\", \"next\", \"remaining\", \"I haven't changed\", \"I recommend\" or \"want me to\" about "
+    "work that is in scope, reversible and possible with your tools, do that work first.\n"
+    "Hand back when the work is done and checked, when a job you started must finish first, or when what is left needs the user: a real decision, "
+    "credentials, or approval for something destructive, costly, public or that they reserved. "
+    "When the user asks how something works, wants an opinion, or is planning with you, answer and change nothing."
+)
+
+GPT_FOLLOW_THROUGH_MODELS = ("gpt", "codex")
+
 # "muse" = Meta Muse Spark: on defaults it answers in prose with 0 tool calls and the turn closes on
 # finish_reason=stop (#96550).
 # "nemotron" is deliberately absent from this list and EXECUTION_GUIDANCE_MODELS. We ran Nemotron 3.5 Super VL 5 times

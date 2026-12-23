@@ -30,6 +30,7 @@ from agent.auxiliary_client import (
     call_llm,
     extract_content_or_reasoning,
 )
+from agent.auxiliary_unavailable import welcome_route_exhausted
 from agent.context_engine import ContextEngine, sanitize_memory_context
 from agent.context_compressor_durable import DurableStateMixin
 from agent.context_compressor_refill import RAPID_REFILL_REASON, RefillWatch
@@ -254,9 +255,6 @@ def _is_refusal_response(response: Any, content: str) -> bool:
 
 def _is_summary_access_or_quota_error(exc: Exception, verdict: Optional[ClassifiedError] = None) -> bool:
     """Return True for non-retryable summary auth, permission, or quota errors."""
-
-    # No active secret scope is a missing-credential failure of our own making;
-    # classify as credential so compress() preserves the session unchanged.
     try:
         # A credential read that failed closed because no profile secret scope was active (multiplexed
         # gateway, worker thread without the caller's ContextVars) is a missing-credential failure of our
@@ -3680,7 +3678,8 @@ Write only the summary body. Do not include any preamble or prefix."""
             return None
         verdict = classify_api_error(e)
         kind = _classify_summary_failure(e, verdict)
-        access_error = _is_summary_access_or_quota_error(e, verdict)
+        # On a spent free tier the next turn is refused too, so dropping history for it buys nothing.
+        access_error = _is_summary_access_or_quota_error(e, verdict) or welcome_route_exhausted(self)
         # Auth/permission/quota failures are not retryable: flag so compress() preserves the
         # session. A distinct summary_model still gets the one-shot main-model fallback.
         if access_error:

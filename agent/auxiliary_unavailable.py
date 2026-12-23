@@ -302,6 +302,23 @@ def clear_nous_credential_failure() -> None:
         _last_nous_detail = None
 
 
+def welcome_exhausted_message() -> Optional[str]:
+    """Why a guest's side call has no provider, or None: the cooldown outlives a sign-in, so it is not enough."""
+    from agent.nous_rate_guard import active_nous_cooldown
+    from hermes_cli.anon_auth import FREE_TIER_RATE_LIMIT_CARD, FREE_TRIAL_USED_COPY, is_guest_state
+    cooldown = active_nous_cooldown(anonymous=True)
+    if cooldown is None or not is_guest_state(_nous_auth_state()):
+        return None
+    return FREE_TRIAL_USED_COPY if cooldown.trial_used else FREE_TIER_RATE_LIMIT_CARD
+
+
+def welcome_route_exhausted(owner: Any) -> bool:
+    """True when *owner* (a client, a compressor) is on the free tier's host and its allowance is spent."""
+    from agent.nous_rate_guard import active_nous_cooldown
+    from hermes_cli.anon_auth import route_is_welcome_host
+    return route_is_welcome_host(getattr(owner, "base_url", None)) and active_nous_cooldown(anonymous=True) is not None
+
+
 def nous_credential_failure_detail() -> Optional[str]:
     """The latest recorded Nous credential failure, or None when the last resolution succeeded."""
     with _lock:

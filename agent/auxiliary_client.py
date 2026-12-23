@@ -143,7 +143,7 @@ from agent.auxiliary_health import (
 )
 from agent.auxiliary_unavailable import (
     AuxiliaryClientUnavailable, clear_nous_credential_failure, missing_provider_credentials_message,
-    nous_credential_failure_detail, record_nous_credential_failure)
+    nous_credential_failure_detail, record_nous_credential_failure, welcome_exhausted_message, welcome_route_exhausted)
 from hermes_constants import OPENROUTER_BASE_URL, hermes_home_key
 from utils import base_url_host_matches, base_url_hostname, base_url_origin, base_url_path, env_float, is_truthy_value, normalize_proxy_env_vars
 
@@ -5741,10 +5741,8 @@ def _get_cached_client(
 
     Async clients bind to the loop they were created on, so every async hit validates the cached
     loop is the current, open loop; stale entries are replaced in place (bounded, no cross-loop reuse).
-
     This keeps cache size bounded to one entry per unique provider config, preventing the fd-exhaustion that
-    previously occurred in long-running gateways where recycled worker threads created unbounded entries
-    (#10200).
+    previously occurred in long-running gateways where recycled threads created unbounded entries (#10200).
     """
     # A bare llama.cpp alias keys on the live local endpoint: a restarted server (new port/key)
     # must not be served the old client, and a stopped one resolves to nothing, not a cloud client.
@@ -5761,6 +5759,8 @@ def _get_cached_client(
         main_runtime=main_runtime, is_vision=is_vision, task=task, model=model,
     )
     with _client_cache_lock:
+        if welcome_route_exhausted(_client_cache.get(cache_key, (None,))[0]):
+            del _client_cache[cache_key]  # rebuild: a guest is refused below, an account signed in since is served
         if cache_key in _client_cache:
             cached_client, cached_default, cached_loop = _client_cache[cache_key]
             loop_ok = not async_mode or (
@@ -7145,7 +7145,7 @@ def _resolve_call_client(
                 fb_client, fb_model, fb_label = _try_configured_fallback_for_unavailable_client(
                     task, _explicit)
                 if fb_client is None:
-                    nous_detail = nous_credential_failure_detail() if _explicit == "nous" else None
+                    nous_detail = (nous_credential_failure_detail() or welcome_exhausted_message()) if _explicit == "nous" else None
                     raise AuxiliaryClientUnavailable(
                         nous_detail or missing_provider_credentials_message(_explicit))
                 client, final_model = fb_client, fb_model
@@ -7163,7 +7163,7 @@ def _resolve_call_client(
                     "auto", async_mode=async_mode, main_runtime=main_runtime, task=task)
                 effective_provider = _effective_provider_for_client(client, "auto")
     if client is None:
-        raise AuxiliaryClientUnavailable(f"No LLM provider configured for task={task} "
+        raise AuxiliaryClientUnavailable(welcome_exhausted_message() or f"No LLM provider configured for task={task} "
                                          f"provider={resolved_provider}. Run: hermes setup")
     return _ResolvedAuxRoute(client, final_model, resolved_provider, effective_provider)
 

@@ -275,7 +275,9 @@ def nous_rate_limit_guard(
             from hermes_cli import anon_auth
             _anonymous = anon_auth.is_anonymous_agent(agent)
             cooldown = active_nous_cooldown(anonymous=_anonymous)
-            if cooldown is not None:
+            # A side call can spend the trial mid-task; the server still serves that task's follow-ups.
+            follow_up = _anonymous and api_messages and api_messages[-1].get("role") == "tool"
+            if cooldown is not None and not (follow_up and cooldown.trial_used):
                 _nous_remaining = cooldown.reset_at - time.time()
                 reset = _fmt_nous_remaining(_nous_remaining)
                 if _anonymous and cooldown.trial_used:  # never refills: the sign-in card, no Retry

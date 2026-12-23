@@ -12,6 +12,7 @@ from agent.auxiliary_call_outcome import is_cancellation
 from agent.error_classifier import (
     POLICY_REFUSAL_REASONS, TRANSIENT_REASONS, ClassifiedError, FailoverReason, classify_api_error,
 )
+from agent.nous_rate_guard import is_long_welcome_rate_limit, record_nous_rate_limit
 
 _R = FailoverReason
 AUTH_ERROR, PAYMENT_ERROR, MODEL_INCOMPATIBLE = "auth error", "payment error", "model incompatible with route"
@@ -44,7 +45,8 @@ class Failure(NamedTuple):
 
 def classify_attempt(error: Exception, provider: Optional[str], client: Any = None, model: Any = None,
                      base_url: Optional[str] = "") -> ClassifiedError:
-    """``classify_api_error`` on the backend, model, endpoint and credential ``client`` was sent to."""
+    """``classify_api_error`` on the backend, model, endpoint and credential ``client`` was sent to. A spent
+    free-tier allowance is also recorded, so no later side call asks for it again."""
     slug = str(provider or "").strip().lower()
     import httpx  # late: this module sits on the bootstrap/conftest import chain, which has no httpx
 
@@ -52,10 +54,14 @@ def classify_attempt(error: Exception, provider: Optional[str], client: Any = No
     if is_cancellation(error):  # a cancelled task: no retry, no other provider
         return ClassifiedError(_R.unknown, provider=slug, retryable=False, message=str(error),
                                error_context={"interrupted": True})
-    return classify_api_error(
+    verdict = classify_api_error(
         error, provider="" if slug == "auto" else slug, model=model if isinstance(model, str) else "",
         base_url=str(url) if isinstance(url, (str, httpx.URL)) and str(url) else str(base_url or ""),
         api_key=key if isinstance(key, str) else None)
+    if is_long_welcome_rate_limit(verdict.error_context):
+        record_nous_rate_limit(headers=getattr(getattr(error, "response", None), "headers", None),
+                               error_context=verdict.error_context, anonymous=True)
+    return verdict
 
 
 def same_provider_retry(verdict: ClassifiedError) -> bool:

@@ -93,6 +93,7 @@ export function selectApprovalModeForOwner(
   }
 ): Promise<void> {
   const noticeId = `approval-mode:${approvalModeKey(owner)}`
+  dismissNotification(noticeId)
   const write = setApprovalModeForOwner(requestGateway, owner, mode)
   const writeRevision = approvalModeRevision(owner)
 
@@ -103,8 +104,6 @@ export function selectApprovalModeForOwner(
       }
 
       if (authoritative === mode) {
-        dismissNotification(noticeId)
-
         return
       }
 

@@ -380,10 +380,13 @@ class BlueBubblesAdapter(BasePlatformAdapter):
         """Once an advertised callback is registered, drop the one kept for this listener's own address:
         BlueBubbles posts to every row, so both would deliver each message."""
         own = f"{self._listener_url}?password={self._webhook_secret}"
-        for wh in registrations if self.client and own != self._webhook_register_url else ():
+        client = self.client
+        if client is None or own == self._webhook_register_url:
+            return
+        for wh in registrations:
             if wh.get("id") and wh.get("url") == own:
                 try:
-                    (await self.client.delete(self._api_url(f"/api/v1/webhook/{wh['id']}"))).raise_for_status()
+                    (await client.delete(self._api_url(f"/api/v1/webhook/{wh['id']}"))).raise_for_status()
                 except httpx.HTTPError as exc:
                     logger.warning("[bluebubbles] could not remove replaced webhook: %s", _safe_error(exc, self.server_url))
 

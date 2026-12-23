@@ -49,7 +49,10 @@ def test_complete_command_preserves_stdin_status_and_session(local_shell, paddin
     followup = env.execute("printf '%s' \"$LONG_COMMAND_STATE\"")
     assert followup["returncode"] == 0, followup
     assert followup["output"] == "preserved"
-    assert set(script_dir.iterdir()) == original_files
+    # Lazy Windows init_session() creates the session snapshot on first execute();
+    # verify no staged command wrapper scripts were left behind.
+    snap = Path(env._snapshot_path)
+    assert set(script_dir.iterdir()) - {snap} == original_files - {snap}
 
 
 @pytest.mark.platforms("windows")

@@ -27,6 +27,7 @@ from terminal_backends.local import (
     _kill_process_group_posix,
     _make_run_env,
     _msys_to_windows_path,
+    msys_drive_to_windows,
 )
 from tools import context as tool_interrupt
 from tools.builtin.files.models import ExecuteResult, SearchMatch, SearchResult, normalize_search_pagination
@@ -1177,8 +1178,6 @@ class Searcher:
             return paths
 
         if _IS_WINDOWS and self.shell.host_fs:
-            from terminal_backends.local import msys_drive_to_windows
-
             def _win_norm(p: str) -> str:
                 return os.path.normcase(os.path.normpath(msys_drive_to_windows(p)))
 
@@ -1546,8 +1545,6 @@ class Searcher:
                                           shell_prefix="set -o pipefail; ", row_mark=row_mark)
         parsed = _parse_search_output(result, output_mode, limit, offset, context, warning=warning)
         if line_cap and _IS_WINDOWS and self.shell.host_fs:
-            from terminal_backends.local import msys_drive_to_windows
-
             for m in parsed.matches:
                 m.path = msys_drive_to_windows(m.path)
             if parsed.files:

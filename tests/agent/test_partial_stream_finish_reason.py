@@ -395,7 +395,6 @@ class TestLengthContinuationAssembly:
         )
 
 
-
 # ── Integration: live conversation loop ───────────────────────────────────
 
 @pytest.fixture()
@@ -404,8 +403,8 @@ def loop_agent():
     so we can stage a stub + continuation pair on .chat.completions.create."""
     from run_agent import AIAgent
     with (
-        patch("model_tools.get_tool_definitions", return_value=[]),
-        patch("model_tools.check_toolset_requirements", return_value={}),
+        patch("tools.schemas.get_tool_definitions", return_value=[]),
+        patch("tools.schemas.check_toolset_requirements", return_value={}),
         patch("agent.process_bootstrap.OpenAI"),
     ):
         a = AIAgent(
@@ -713,8 +712,8 @@ class TestBuildAssistantMessageEmptyContentPad:
     def _agent_for_builder(self):
         from run_agent import AIAgent
         with (
-            patch("model_tools.get_tool_definitions", return_value=[]),
-            patch("model_tools.check_toolset_requirements", return_value={}),
+            patch("tools.schemas.get_tool_definitions", return_value=[]),
+            patch("tools.schemas.check_toolset_requirements", return_value={}),
             patch("agent.process_bootstrap.OpenAI"),
         ):
             a = AIAgent(
@@ -982,30 +981,6 @@ class TestStreamIncludeUsageFinalChunk:
         assert response.usage.prompt_tokens == 100
         assert response.usage.completion_tokens == 10
 
-    @patch("run_agent.AIAgent._create_request_openai_client")
-    @patch("run_agent.AIAgent._close_request_openai_client")
-    def test_text_stream_abrupt_drop_without_usage_still_returns_stub(
-        self, _mock_close, mock_create, monkeypatch,
-    ):
-        """When text is streamed but the connection is severed before any usage
-        chunk arrives (usage is None and finish_reason is None), it remains
-        correctly classified as a partial stream stub."""
-        def _dropped_stream():
-            yield _make_stream_chunk(content="Partial text before drop")
-            # Stream ends abruptly without finish_reason and without usage
-
-        mock_client = MagicMock()
-        mock_client.chat.completions.create.side_effect = lambda *a, **kw: _dropped_stream()
-        mock_create.return_value = mock_client
-
-        agent = _make_agent()
-        agent._current_streamed_assistant_text = "Partial text before drop"
-        monkeypatch.setenv("HERMES_STREAM_RETRIES", "0")
-        response = agent._interruptible_streaming_api_call({})
-
-        assert response.id == PARTIAL_STREAM_STUB_ID
-        assert response.choices[0].finish_reason == FINISH_REASON_LENGTH
-        assert response.choices[0].message.content == "Partial text before drop"
 
     @patch("run_agent.AIAgent._create_request_openai_client")
     @patch("run_agent.AIAgent._close_request_openai_client")

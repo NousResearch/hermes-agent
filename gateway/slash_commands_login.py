@@ -14,7 +14,7 @@ from uuid import uuid4
 
 from agent.i18n import t
 from gateway.run_agent_cache import _first_agent
-from gateway.slash_access import policy_for_runner_source
+from gateway.slash_access import is_private_chat, policy_for_runner_source
 from hermes_cli import anon_auth
 
 logger = logging.getLogger("gateway.run")
@@ -29,11 +29,7 @@ class _SignInAttempt:
     key: tuple
     source: Any
     cancelled: bool = False
-
-
-# These adapters use "dm" for a broadcast topic, a channel, or an agent peer. Sending a consent
-# link and sign-in code there would publish them rather than deliver them to one person.
-_LOGIN_BLOCKED_PLATFORMS = frozenset({"ntfy", "raft", "a2a"})
+    saving: bool = False   # past the final cancel check: the save is committed, a replacement waits
 
 
 def _publish_local_notice(runner, source, text: str) -> bool:
@@ -81,13 +77,8 @@ class GatewayLoginCommandsMixin:
 
     async def _handle_login_command(self, event) -> str:
         src = event.source
-        platform = str(getattr(src.platform, "value", src.platform)).lower()
-        paired_dm = (
-            getattr(src, "chat_type", None) in {"dm", "private"}
-            and bool(getattr(src, "chat_id", None))
-            and platform not in _LOGIN_BLOCKED_PLATFORMS
-        )
-        if not paired_dm:
+        # A sign-in link and code sent to a shared or broadcast chat would be published.
+        if not is_private_chat(src):
             return anon_auth.LOGIN_DM_ONLY
 
         policy = policy_for_runner_source(self, src)
@@ -102,18 +93,18 @@ class GatewayLoginCommandsMixin:
         # replacement command would wait behind the very attempt it needs to stop.
         with lock:
             live = attempts.get(_LOGIN_SINGLE)
-            if live is not None and live.key != key:
+            if live is not None and (live.key != key or live.saving):
                 return anon_auth.LOGIN_BUSY_ELSEWHERE
             if live is not None:
                 live.cancelled = True
 
         state = await self._run_login_blocking(anon_auth.current_nous_state)
-        if state and not anon_auth.is_guest_state(state):
+        if anon_auth.holds_signed_in_account(state):
             return anon_auth.UPGRADE_ALREADY_SIGNED_IN
 
         with lock:
             live = attempts.get(_LOGIN_SINGLE)
-            if live is not None and live.key != key:
+            if live is not None and (live.key != key or live.saving):
                 return anon_auth.LOGIN_BUSY_ELSEWHERE
             if live is not None:
                 live.cancelled = True
@@ -131,11 +122,18 @@ class GatewayLoginCommandsMixin:
             with lock:
                 return attempt.cancelled
 
-        gen = anon_auth.run_sign_in(
-            timeout_seconds=15.0,
-            cancelled=_cancelled,
-            cancel_wins_after_promotion=False,
-        )
+        @contextlib.contextmanager
+        def _persist_guard():
+            # The final cancel check claims the save under the registry lock, so a replacing /login
+            # either cancels first or is told a sign-in is finishing. The save itself runs outside
+            # the lock: the event loop takes that lock, and a save can wait on the auth store.
+            with lock:
+                if not attempt.cancelled:
+                    attempt.saving = True
+                may_persist = attempt.saving
+            yield may_persist
+
+        gen = anon_auth.run_sign_in(timeout_seconds=15.0, cancelled=_cancelled, persist_guard=_persist_guard)
         pushed_terminal = False
         try:
             while True:

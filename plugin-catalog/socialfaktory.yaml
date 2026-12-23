@@ -1,0 +1,20 @@
+name: socialfaktory
+title: SocialFaktory
+repo: https://github.com/socialfaktory/hermes-plugin
+sha: 46844fbfb08078bc1753711affb99a03c1f3fa18
+version: "1.0.0"
+description: "SocialFaktory's social media MCP server (Streamable HTTP at https://www.socialfaktory.com/mcp, OAuth 2.1 sign-in, no keys in config, 21 tools): write posts in a brand's voice, generate short video, schedule or publish on TikTok, Instagram, YouTube, X, LinkedIn, Facebook, Pinterest and Threads, and read the metrics back. Bundles the socialfaktory workflow skill (quote a video before making it, show a draft before sending it, explain a refusal instead of retrying). Agent Plugins v1 package (plugin.json + mcp.json + skills/), configuration only. Disclosure — every tool call, with its arguments, goes to SocialFaktory's hosted server and acts on the user's own SocialFaktory account; the tool set is served by that server at runtime and is not covered by the pinned sha. send_post, and create_posts with status scheduled, publish to the user's connected social accounts, and a scheduled post goes out later from SocialFaktory's servers with no further prompt. create_generation and generate_text spend credits already in the user's account. To upload a file the agent sends its bytes in one HTTPS PUT to an address create_upload returns, and check_reference has SocialFaktory fetch a video link the user shares. Sign-in is Hermes's own MCP OAuth, with tokens stored by Hermes; the consent screen sets the scopes (read, generate, publish), a brand pin, a monthly credit cap and an expiry. Needs a SocialFaktory account; scheduling, publishing and generating need a paid plan. The package marks the server untrusted, so Hermes asks before every tool call and refuses them in unattended runs."
+maintainer: SocialFaktory
+tier: community
+category: tools
+docs_url: https://www.socialfaktory.com/docs/mcp
+requires_hermes: ">=0.21.6"
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []
+known_issues:
+- "On Hermes v0.23.6, the `mcp_servers.socialfaktory` entry from the setup steps (written by `hermes mcp add socialfaktory` or by hand in config.yaml) replaces the package's ask-before-writing setting. Add `trust: untrusted` to that entry so write tools still ask first; the next Hermes release keeps it automatically."

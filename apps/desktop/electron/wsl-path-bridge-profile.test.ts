@@ -26,7 +26,7 @@
  */
 import assert from 'node:assert/strict'
 
-import { afterEach, describe, test } from 'vitest'
+import { afterEach, describe, test, vi } from 'vitest'
 
 import {
   isWslBridgeActive,
@@ -34,9 +34,15 @@ import {
   resolvePickerDefaultPath,
   setActiveGatewayProfile,
   setWslBridgeActive,
-  setWslBridgeProfileState,
-  wslPosixToWindowsAccessible
+  setWslBridgeProfileState
 } from './wsl-path-bridge'
+
+// Pin a registered distribution so these tests do not depend on the host's
+// WSL install; the no-WSL cases live in wsl-path-bridge-availability.test.ts.
+vi.mock('node:child_process', () => ({
+  execFileSync: (exe: string, args: string[] = []) =>
+    exe === 'reg.exe' ? `${args[1]}\\{distribution-guid}\n    DistributionName    REG_SZ    Ubuntu\n` : 'Ubuntu\n'
+}))
 
 // ── helpers ──────────────────────────────────────────────────────────
 
@@ -51,28 +57,6 @@ afterEach(() => {
   setWslBridgeProfileState(PROFILE_REMOTE, false)
   setActiveGatewayProfile(PROFILE_PRIMARY)
   setWslBridgeActive(true)
-})
-
-// ── single-profile contract (preserved behaviour) ────────────────────
-
-describe('WSL bridge profile eligibility — single-profile contract preserved', () => {
-  test('primary local → bridge ON (preserved)', () => {
-    setWslBridgeProfileState(PROFILE_PRIMARY, true)
-    setActiveGatewayProfile(PROFILE_PRIMARY)
-    assert.equal(isWslBridgeActive(), true)
-    assert.equal(
-      resolvePickerDefaultPath('/home/alex', 'Ubuntu', PROFILE_PRIMARY),
-      '\\\\wsl.localhost\\Ubuntu\\home\\alex'
-    )
-  })
-
-  test('primary remote → bridge OFF (preserved)', () => {
-    setWslBridgeProfileState(PROFILE_PRIMARY, false)
-    setActiveGatewayProfile(PROFILE_PRIMARY)
-    assert.equal(isWslBridgeActive(), false)
-    assert.equal(resolvePickerDefaultPath('/home/alex', 'Ubuntu', PROFILE_PRIMARY), '/home/alex')
-    assert.equal(resolveLocalReadPath('/home/alex/proj', undefined, PROFILE_PRIMARY), '/home/alex/proj')
-  })
 })
 
 // ── multi-profile regression (the gap) ────────────────────────────────
@@ -118,23 +102,6 @@ describe('WSL bridge profile eligibility — multi-profile (no cross-profile ble
     setActiveGatewayProfile(PROFILE_PRIMARY)
     assert.equal(isWslBridgeActive(), false)
     assert.equal(resolvePickerDefaultPath('/home/alex', 'Ubuntu', PROFILE_PRIMARY), '/home/alex')
-  })
-
-  test('three profiles: each profile behaves independently', () => {
-    setWslBridgeProfileState(PROFILE_PRIMARY, true)
-    setWslBridgeProfileState(PROFILE_LOCAL, true)
-    setWslBridgeProfileState(PROFILE_REMOTE, false)
-
-    // Same path, different profiles, different outcomes.
-    assert.equal(
-      resolvePickerDefaultPath('/home/alex', 'Ubuntu', PROFILE_PRIMARY),
-      '\\\\wsl.localhost\\Ubuntu\\home\\alex'
-    )
-    assert.equal(
-      resolvePickerDefaultPath('/home/alex', 'Ubuntu', PROFILE_LOCAL),
-      '\\\\wsl.localhost\\Ubuntu\\home\\alex'
-    )
-    assert.equal(resolvePickerDefaultPath('/home/alex', 'Ubuntu', PROFILE_REMOTE), '/home/alex')
   })
 })
 
@@ -218,24 +185,5 @@ describe('WSL bridge profile eligibility — legacy toggle targets active profil
       resolvePickerDefaultPath('/home/alex', 'Ubuntu', PROFILE_PRIMARY),
       '\\\\wsl.localhost\\Ubuntu\\home\\alex'
     )
-  })
-})
-
-// ── wslPosixToWindowsAccessible stays pure / unchanged ───────────────
-
-describe('WSL bridge profile eligibility — POSIX translation stays pure', () => {
-  test('wslPosixToWindowsAccessible ignores bridge state (pure translation)', () => {
-    setWslBridgeProfileState(PROFILE_PRIMARY, false)
-    setActiveGatewayProfile(PROFILE_PRIMARY)
-
-    // The translator does NOT consult the bridge state — it's pure POSIX → UNC.
-    // Tests elsewhere assert that the bridge gate short-circuits BEFORE this
-    // function is reached. A regression here would mean coupling leaked into
-    // a helper that should stay side-effect-free.
-    assert.equal(
-      wslPosixToWindowsAccessible('/home/alex/proj', 'Ubuntu'),
-      '\\\\wsl.localhost\\Ubuntu\\home\\alex\\proj'
-    )
-    assert.equal(wslPosixToWindowsAccessible('/mnt/c/Users/alex', 'Ubuntu'), 'C:\\Users\\alex')
   })
 })

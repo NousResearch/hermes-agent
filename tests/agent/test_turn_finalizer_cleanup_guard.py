@@ -89,8 +89,6 @@ class _StubAgent(StatusOutputMixin):
     def _handle_max_iterations(self, messages, n):
         return "PARTIAL SUMMARY FROM MODEL"
 
-    def _file_mutation_verifier_enabled(self):
-        return False
 
     def _turn_completion_explainer_enabled(self):
         return False
@@ -159,6 +157,15 @@ def test_single_cleanup_step_raises_does_not_skip_others(step):
         )
     ]
     assert len(result["cleanup_errors"]) == 1
+
+
+def test_a_ticketed_steer_stays_out_of_the_leftover_follow_up():
+    """A gateway transfer still buffered when the turn ends is not this turn's leftover steer: the
+    finalizer hands back only ticketless steers, so settlement returns the transfer to its queue."""
+    agent = _StubAgent(raise_in=())
+    agent._drain_leftover_steer = lambda: "typed /steer"
+    agent._drain_pending_steer = lambda: "typed /steer\nqueued prompt"
+    assert _run(agent)["pending_steer"] == "typed /steer"
 
 
 def test_clean_turn_has_no_cleanup_errors_key():

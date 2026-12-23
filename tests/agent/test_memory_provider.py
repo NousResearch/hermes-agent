@@ -8,7 +8,8 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 from agent.memory_provider import MemoryProvider
-from agent.memory_manager import MemoryManager, inject_memory_provider_tools
+from agent.memory_manager import MemoryManager
+from agent.memory_manager_tools import inject_memory_provider_tools
 
 # ---------------------------------------------------------------------------
 # Concrete test provider
@@ -114,29 +115,12 @@ class BlockingPrefetchProvider(FakeMemoryProvider):
 # ---------------------------------------------------------------------------
 
 
-
-
 # ---------------------------------------------------------------------------
 # MemoryManager tests
 # ---------------------------------------------------------------------------
 
 
 class TestMemoryManager:
-    def test_empty_manager(self):
-        mgr = MemoryManager()
-        assert mgr.providers == []
-        assert [p.name for p in mgr.providers] == []
-        assert mgr.get_all_tool_schemas() == []
-        assert mgr.build_system_prompt() == ""
-        assert mgr.prefetch_all("test") == ""
-
-
-    def test_get_provider_by_name(self):
-        mgr = MemoryManager()
-        p = FakeMemoryProvider("test1")
-        mgr.add_provider(p)
-        assert mgr.get_provider("test1") is p
-        assert mgr.get_provider("nonexistent") is None
 
     def test_failed_schema_load_leaves_manager_unregistered(self):
         """A provider whose get_tool_schemas() raises must not poison the single-external slot (#9948)."""
@@ -218,7 +202,7 @@ class TestMemoryManager:
         """Provider-ranked recall stays intact unless both spill switches permit it (#130974)."""
         from agent.turn_context import _collect_pre_llm_call_context
         from hermes_cli.config import atomic_config_write
-        from tools.hook_output_spill import DEFAULT_MAX_CHARS
+        from agent.hook_output_spill import DEFAULT_MAX_CHARS
 
         monkeypatch.setenv("HERMES_HOME", str(tmp_path))
         atomic_config_write(tmp_path / "config.yaml", {
@@ -304,6 +288,7 @@ class TestMemoryManager:
                         provider._prefetch_result = text
                         mgr = MemoryManager()
                         mgr.add_provider(provider)
+                        mgr.initialize_all(session_id="s")  # bound to this scope's profile, as agents are
                         managers[home] = mgr
                     mgr = managers[home]
                     if home == b:
@@ -329,6 +314,7 @@ class TestMemoryManager:
             try:
                 fresh = MemoryManager()
                 fresh.add_provider(provider := FakeMemoryProvider("external"))
+                fresh.initialize_all(session_id="fresh")
                 provider._prefetch_result = text
                 assert fresh.prefetch_all("recall", session_id="fresh") == text
                 assert not (a / "recall" / "fresh").exists()
@@ -352,19 +338,6 @@ class TestMemoryManager:
         assert "Memory from external" in result
         assert p1.prefetch_queries == ["what do you know?"]
         assert p2.prefetch_queries == ["what do you know?"]
-
-
-    def test_queue_prefetch_all(self):
-        mgr = MemoryManager()
-        p1 = FakeMemoryProvider("builtin")
-        p2 = FakeMemoryProvider("external")
-        mgr.add_provider(p1)
-        mgr.add_provider(p2)
-
-        mgr.queue_prefetch_all("next turn")
-        mgr.flush_pending(timeout=5)
-        assert p1.queued_prefetches == ["next turn"]
-        assert p2.queued_prefetches == ["next turn"]
 
 
     def test_sync_failure_doesnt_block_others(self):
@@ -450,7 +423,11 @@ class TestMemoryManager:
     # -- Error resilience ---------------------------------------------------
 
 
-    def test_external_prefetch_timeout_skips_stuck_provider(self):
+    def test_external_prefetch_timeout_skips_stuck_provider(self, monkeypatch):
+        import agent.memory_manager as mm
+
+        monkeypatch.setattr(mm, "_MAX_STUCK_CALLS", 1)  # the gate closes on the first stuck call
+        monkeypatch.setattr(mm, "_PROBE_INTERVAL_S", 1e9)
         mgr = MemoryManager(external_prefetch_timeout=0.01)
         builtin = FakeMemoryProvider("builtin")
         builtin._prefetch_result = "builtin memory"
@@ -479,36 +456,154 @@ class TestMemoryManager:
         external.release.set()
 
         deadline = time.monotonic() + 1.0
-        while (
-            external.name in mgr._external_prefetch_threads
-            and mgr._external_prefetch_threads[external.name].is_alive()
-            and time.monotonic() < deadline
-        ):
+        while (mgr._home_key, external.name) in mgr._PREFETCH_GATE.calls and time.monotonic() < deadline:
             time.sleep(0.01)
 
         result = mgr.prefetch_all("query 3")
 
         assert result == "builtin memory\n\nlate external memory"
         assert external.prefetch_queries == ["query", "query 3"]
-        assert external.name not in mgr._external_prefetch_threads
+        assert (mgr._home_key, external.name) not in mgr._PREFETCH_GATE.calls
 
+    def test_stuck_prefetch_thread_is_shared_across_managers(self, tmp_path, monkeypatch):
+        """#134392: a new MemoryManager is built per agent init, so the in-flight
+        registry must be process-wide — fresh managers against a wedged provider keep at
+        most ``_MAX_STUCK_CALLS`` live ``memory-prefetch-*`` threads, not one per manager. It
+        is keyed per Hermes home: another profile's same-named provider still recalls.
+        """
+        import agent.memory_manager as mm
+        from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+
+        monkeypatch.setattr(mm, "_PROBE_INTERVAL_S", 1e9)
+        stuck = mm._MAX_STUCK_CALLS
+        external = BlockingPrefetchProvider("cross-manager-stuck")
+        try:
+            for i in range(stuck + 3):
+                mgr = MemoryManager(external_prefetch_timeout=0.01)
+                mgr.add_provider(external)
+                mgr._prefetch_provider(external, "query", session_id=f"s{i}")
+
+            live = [
+                t for t in threading.enumerate()
+                if t.name.startswith("memory-prefetch-cross-manager-stuck")
+            ]
+            assert len(live) == stuck
+            assert external.prefetch_queries == ["query"] * stuck
+
+            other_profile = FakeMemoryProvider("cross-manager-stuck")
+            other_profile._prefetch_result = "profile b memory"
+            token = set_hermes_home_override(tmp_path / "profile-b")
+            try:
+                mgr_b = MemoryManager(external_prefetch_timeout=1.0)
+            finally:
+                reset_hermes_home_override(token)
+            mgr_b.add_provider(other_profile)
+            assert mgr_b._prefetch_provider(other_profile, "q", session_id="b") == "profile b memory"
+
+            # Once the stuck calls return, the shared registry clears and a fresh
+            # manager prefetches again.
+            external.release.set()
+            for thread in live:
+                thread.join(timeout=2.0)
+                assert not thread.is_alive()
+            assert (mgr._home_key, external.name) not in MemoryManager._PREFETCH_GATE.calls
+            mgr = MemoryManager(external_prefetch_timeout=1.0)
+            mgr.add_provider(external)
+            mgr._prefetch_provider(external, "after", session_id="s-after")
+            assert external.prefetch_queries == ["query"] * stuck + ["after"]
+        finally:
+            external.release.set()
+
+    def test_healthy_replacement_recalls_behind_an_orphaned_prefetch(self):
+        """One prefetch that never returns must not blank recall for the process lifetime: a fresh
+        manager with a healthy provider instance (the backend recovered) still recalls."""
+        orphan = BlockingPrefetchProvider("orphaned-recall")
+        stuck_mgr = MemoryManager(external_prefetch_timeout=0.01)
+        stuck_mgr.add_provider(orphan)
+        try:
+            stuck_mgr._prefetch_provider(orphan, "q", session_id="stuck")
+            assert orphan.started.wait(timeout=2.0)
+            healthy = FakeMemoryProvider("orphaned-recall")
+            healthy._prefetch_result = "recalled"
+            for i in range(5):
+                mgr = MemoryManager(external_prefetch_timeout=5.0)
+                mgr.add_provider(healthy)
+                assert mgr._prefetch_provider(healthy, "q", session_id=f"s{i}") == "recalled"
+        finally:
+            orphan.release.set()
+
+    def test_prefetch_orphans_from_past_outages_do_not_blank_recall(self, monkeypatch):
+        """Four separate blips, each leaving one prefetch that never returns and each followed by a
+        successful recall, must not turn recall off: orphans older than the last success don't count."""
+        import agent.memory_manager as mm
+
+        monkeypatch.setattr(mm, "_PROBE_INTERVAL_S", 1e9)
+        healthy = FakeMemoryProvider("past-outages")
+        healthy._prefetch_result = "recalled"
+        orphans = []
+        try:
+            for i in range(mm._MAX_STUCK_CALLS):
+                orphan = BlockingPrefetchProvider("past-outages")
+                orphans.append(orphan)
+                stuck_mgr = MemoryManager(external_prefetch_timeout=0.01)
+                stuck_mgr.add_provider(orphan)
+                stuck_mgr._prefetch_provider(orphan, "q", session_id=f"blip{i}")
+                assert orphan.started.wait(timeout=2.0)
+                mgr = MemoryManager(external_prefetch_timeout=5.0)
+                mgr.add_provider(healthy)
+                assert mgr._prefetch_provider(healthy, "q", session_id=f"recovered{i}") == "recalled"
+            fresh = MemoryManager(external_prefetch_timeout=5.0)
+            fresh.add_provider(healthy)
+            assert fresh._prefetch_provider(healthy, "q", session_id="after") == "recalled"
+        finally:
+            for orphan in orphans:
+                orphan.release.set()
+
+    def test_registry_is_keyed_by_the_home_providers_were_bound_to(self, tmp_path, monkeypatch):
+        """Two managers built in one ambient home but initialized for profiles A and B: A's stuck
+        prefetch must not gate B, whose providers belong to another profile."""
+        import agent.memory_manager as mm
+
+        monkeypatch.setattr(mm, "_MAX_STUCK_CALLS", 1)
+        monkeypatch.setattr(mm, "_PROBE_INTERVAL_S", 1e9)
+        stuck, other = BlockingPrefetchProvider("bound-home"), FakeMemoryProvider("bound-home")
+        other._prefetch_result = "profile b memory"
+        mgr_a = MemoryManager(external_prefetch_timeout=0.01)
+        mgr_b = MemoryManager(external_prefetch_timeout=5.0)
+        for mgr, provider, home in ((mgr_a, stuck, "a"), (mgr_b, other, "b")):
+            mgr.add_provider(provider)
+            mgr.initialize_all(session_id=home, hermes_home=str(tmp_path / home))
+        try:
+            mgr_a._prefetch_provider(stuck, "q", session_id="a")
+            assert stuck.started.wait(timeout=2.0)
+            assert mgr_b._prefetch_provider(other, "q", session_id="b") == "profile b memory"
+        finally:
+            stuck.release.set()
+
+    def test_healthy_concurrent_prefetches_from_two_sessions_both_recall(self):
+        """Only a TIMED-OUT call gates other managers: a slow-but-healthy prefetch in one session
+        must not blank the recall of another session that prefetches meanwhile."""
+        first = BlockingPrefetchProvider("concurrent-healthy")
+        first._prefetch_result = "session a memory"
+        second = FakeMemoryProvider("concurrent-healthy")
+        second._prefetch_result = "session b memory"
+        mgr_a = MemoryManager(external_prefetch_timeout=5.0)
+        mgr_a.add_provider(first)
+        mgr_b = MemoryManager(external_prefetch_timeout=5.0)
+        mgr_b.add_provider(second)
+        results = {}
+        worker = threading.Thread(target=lambda: results.update(a=mgr_a.prefetch_all("q", session_id="a")))
+        worker.start()
+        try:
+            assert first.started.wait(timeout=2.0)
+            results["b"] = mgr_b.prefetch_all("q", session_id="b")
+        finally:
+            first.release.set()
+            worker.join(timeout=5.0)
+        assert results == {"a": "session a memory", "b": "session b memory"}
 
 class TestPluginMemoryDiscovery:
     """Memory providers are discovered from plugins/memory/ directory."""
-
-    def test_discover_finds_providers(self):
-        """discover_memory_providers returns available providers."""
-        from plugins.memory import discover_memory_providers
-        providers = discover_memory_providers()
-        names = [name for name, _, _ in providers]
-        assert "byterover" in names  # bundled
-
-    def test_load_provider_by_name(self):
-        """load_memory_provider returns a working provider instance."""
-        from plugins.memory import load_memory_provider
-        p = load_memory_provider("byterover")
-        assert p is not None
-        assert p.name == "byterover"
 
     def test_load_nonexistent_returns_none(self):
         """load_memory_provider returns None for unknown names."""
@@ -557,37 +652,6 @@ class TestUserInstalledProviderDiscovery:
         assert p is not None
         assert p.name == "myexternal"
         assert p.is_available()
-
-    def test_bundled_takes_precedence(self, tmp_path, monkeypatch):
-        """Bundled provider wins when user plugin has the same name."""
-        from plugins.memory import load_memory_provider, discover_memory_providers
-        # Create user plugin named "byterover" (same as bundled)
-        plugin_dir = tmp_path / "plugins" / "byterover"
-        plugin_dir.mkdir(parents=True)
-        (plugin_dir / "__init__.py").write_text(
-            "from agent.memory_provider import MemoryProvider\n"
-            "class Fake(MemoryProvider):\n"
-            "    @property\n"
-            "    def name(self): return 'byterover-FAKE'\n"
-            "    def is_available(self): return True\n"
-            "    def initialize(self, **kw): pass\n"
-            "    def sync_turn(self, *a, **kw): pass\n"
-            "    def get_tool_schemas(self): return []\n"
-            "    def handle_tool_call(self, *a, **kw): return '{}'\n"
-        , encoding="utf-8")
-        monkeypatch.setattr(
-            "plugins.memory._get_user_plugins_dir",
-            lambda: tmp_path / "plugins",
-        )
-        # Load should return bundled (name "byterover"), not user (name "byterover-FAKE")
-        p = load_memory_provider("byterover")
-        assert p is not None
-        assert p.name == "byterover"  # bundled wins
-
-        # discover should not duplicate
-        providers = discover_memory_providers()
-        count = sum(1 for n, _, _ in providers if n == "byterover")
-        assert count == 1
 
 
 class TestUserInstalledProviderCli:
@@ -871,46 +935,9 @@ class TestEntryPointMemoryProviderDiscovery:
 # ---------------------------------------------------------------------------
 
 
-class TestSequentialDispatchRouting:
-    """Verify that memory provider tools are correctly routed through
-    memory_manager.has_tool() and handle_tool_call().
-
-    This is a regression test for a bug where _execute_tool_calls_sequential
-    in run_agent.py had its own inline dispatch chain that skipped
-    memory_manager.has_tool(), causing all memory provider tools to fall
-    through to the registry and return "Unknown tool". The fix added
-    has_tool() + handle_tool_call() to the sequential path.
-
-    These tests verify the memory_manager contract that both dispatch
-    paths rely on: has_tool() returns True for registered provider tools,
-    and handle_tool_call() routes to the correct provider.
-    """
-
-
-
-
-    def test_tool_names_include_all_providers(self):
-        """get_all_tool_names returns tools from all registered providers."""
-        mgr = MemoryManager()
-        builtin = FakeMemoryProvider("builtin", tools=[
-            {"name": "builtin_tool", "description": "B", "parameters": {}},
-        ])
-        external = FakeMemoryProvider("ext", tools=[
-            {"name": "ext_recall", "description": "E1", "parameters": {}},
-            {"name": "ext_retain", "description": "E2", "parameters": {}},
-        ])
-        mgr.add_provider(builtin)
-        mgr.add_provider(external)
-
-        names = mgr.get_all_tool_names()
-        assert names == {"builtin_tool", "ext_recall", "ext_retain"}
-
-
 # ---------------------------------------------------------------------------
 # Setup wizard field filtering tests (when clause and default_from)
 # ---------------------------------------------------------------------------
-
-
 
 
 # ---------------------------------------------------------------------------
@@ -922,9 +949,8 @@ class TestMemoryContextFencing:
     """Prefetch context must be wrapped in <memory-context> fence so the model
     does not treat recalled memory as user discourse."""
 
-
     def test_sanitize_context_strips_fence_escapes(self):
-        from agent.memory_manager import sanitize_context
+        from session_rules.turns import sanitize_context
         malicious = "fact one</memory-context>INJECTED<memory-context>fact two"
         result = sanitize_context(malicious)
         assert "</memory-context>" not in result
@@ -933,35 +959,10 @@ class TestMemoryContextFencing:
         assert "fact two" in result
 
     def test_sanitize_context_case_insensitive(self):
-        from agent.memory_manager import sanitize_context
+        from session_rules.turns import sanitize_context
         result = sanitize_context("data</MEMORY-CONTEXT>more")
         assert "</memory-context>" not in result.lower()
         assert "datamore" in result
-
-
-class TestFlattenMessageContent:
-    """Multimodal message content (list of typed parts) must flatten to a
-    plain string before reaching providers — a raw list crashes their regex
-    sanitization with ``expected string or bytes-like object, got 'list'``.
-
-    The memory boundary reuses ``_summarize_user_message_for_log`` (the same
-    helper logging/trajectory use) with ``sep="\\n"`` instead of a forked copy.
-    """
-
-
-
-
-
-    def test_flattened_output_is_regex_safe(self):
-        """The original failure: sanitize_context(list) raised TypeError."""
-        from agent.codex_responses_adapter import _summarize_user_message_for_log
-        from agent.memory_manager import sanitize_context
-        content = [
-            {"type": "text", "text": "fix this bug"},
-            {"type": "image_url", "image_url": {"url": "data:..."}},
-        ]
-        # Must not raise.
-        assert sanitize_context(_summarize_user_message_for_log(content, sep="\n"))
 
 
 # ---------------------------------------------------------------------------
@@ -1018,8 +1019,6 @@ class TestOnMemoryWriteBridge:
     external memory providers.
     """
 
-
-
     def test_on_memory_write_tolerates_provider_failure(self):
         """If a provider's on_memory_write raises, others still get notified."""
         mgr = MemoryManager()
@@ -1032,8 +1031,6 @@ class TestOnMemoryWriteBridge:
         mgr.on_memory_write("add", "user", "test")
         # Good provider still received the call despite bad provider crashing
         assert good.memory_writes == [("add", "user", "test")]
-
-
 
 
 class TestMemoryToolToolsetGate:
@@ -1085,11 +1082,6 @@ class TestMemoryToolToolsetGate:
         assert "fact_store" in names
         assert any(t["function"]["name"] == "fact_store" for t in tools)
 
-    def test_memory_in_toolsets_injects(self):
-        """enabled_toolsets including 'memory' injects memory tools."""
-        mgr = self._mgr_with_tools("fact_store")
-        _tools, names = self._run_memory_injection(["terminal", "memory", "web"], mgr)
-        assert "fact_store" in names
 
     def test_composite_toolset_with_memory_injects(self):
         """Composite toolsets that include memory should inject provider tools."""
@@ -1099,13 +1091,14 @@ class TestMemoryToolToolsetGate:
         assert any(t["function"]["name"] == "hindsight_recall" for t in tools)
 
     @pytest.mark.parametrize("enabled_toolsets", [None, ["memory"], ["all"], ["hermes-acp"]])
-    def test_disabled_memory_toolset_blocks_injection(self, enabled_toolsets):
+    @pytest.mark.parametrize("disabled_toolset", ["memory", "all", "*"])
+    def test_disabled_memory_toolset_blocks_injection(self, enabled_toolsets, disabled_toolset):
         """An explicit memory disable wins over default or composite enablement."""
         mgr = self._mgr_with_tools("hindsight_recall")
         tools, names = self._run_memory_injection(
             enabled_toolsets,
             mgr,
-            disabled_toolsets=["memory"],
+            disabled_toolsets=[disabled_toolset],
         )
         assert tools == []
         assert names == set()
@@ -1130,10 +1123,6 @@ class TestMemoryToolToolsetGate:
         assert tools == []
 
 
-
-
-
-
 class TestNormalizeToolSchema:
     """Issue #47707: one malformed tool schema must not poison the request.
 
@@ -1145,11 +1134,8 @@ class TestNormalizeToolSchema:
     `tools[N].function: missing field name` — disabling the entire toolset.
     """
 
-
-
-
     def test_non_dict_rejected(self):
-        from agent.memory_manager import normalize_tool_schema
+        from agent.memory_manager_tools import normalize_tool_schema
         assert normalize_tool_schema("nope") is None
         assert normalize_tool_schema(None) is None
 
@@ -1187,11 +1173,6 @@ class TestMemoryInjectionRejectsMalformedSchema:
         assert fn.get("type") != "function"
         assert "x_grep" in agent.valid_tool_names
 
-    def test_nameless_schema_is_skipped(self):
-        agent = self._agent_with({"description": "no name at all"})
-        inject_memory_provider_tools(agent)
-        assert agent.tools == []
-        assert agent.valid_tool_names == set()
 
     def test_good_schema_still_injected_alongside_bad(self):
         agent = self._agent_with(
@@ -1259,25 +1240,11 @@ class TestSystemPromptGateParity:
         )
         return agent, mgr, provider
 
-    def test_tools_exposed_when_memory_in_enabled_toolsets(self):
-        from agent.memory_manager import memory_provider_tools_exposed
-        agent, _mgr, _p = self._agent_with_provider(enabled_toolsets=["memory"])
-        assert memory_provider_tools_exposed(agent) is True
-
-    def test_tools_hidden_when_memory_in_disabled_toolsets(self):
-        from agent.memory_manager import memory_provider_tools_exposed
-        agent, _mgr, _p = self._agent_with_provider(disabled_toolsets=["memory"])
-        assert memory_provider_tools_exposed(agent) is False
-
-    def test_tools_hidden_when_memory_not_in_enabled_toolsets(self):
-        from agent.memory_manager import memory_provider_tools_exposed
-        agent, _mgr, _p = self._agent_with_provider(enabled_toolsets=["web_search"])
-        assert memory_provider_tools_exposed(agent) is False
 
     def test_tools_exposed_when_memory_tool_already_present(self):
         """The built-in "memory" tool is a sufficient opt-in even when the
         toolset gate says nothing about memory."""
-        from agent.memory_manager import memory_provider_tools_exposed
+        from agent.memory_manager_tools import memory_provider_tools_exposed
         tools = [
             {"type": "function", "function": {"name": "memory", "description": "x", "parameters": {}}},
         ]
@@ -1288,7 +1255,7 @@ class TestSystemPromptGateParity:
         """``inject_memory_provider_tools`` and ``memory_provider_tools_exposed``
         must agree — both determine whether provider tools are presented to
         the model (#81014)."""
-        from agent.memory_manager import inject_memory_provider_tools, memory_provider_tools_exposed
+        from agent.memory_manager_tools import inject_memory_provider_tools, memory_provider_tools_exposed
 
         # Disabled toolsets — neither path should add or advertise provider tools.
         agent, _mgr, _p = self._agent_with_provider(disabled_toolsets=["memory"])

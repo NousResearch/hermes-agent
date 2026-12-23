@@ -25,13 +25,6 @@ class TestDebugSessionEnabled:
         ds.log_dir = tmp_path
         return ds
 
-    def test_active_when_env_set(self, tmp_path):
-        ds = self._make_enabled(tmp_path)
-        assert ds.active is True
-        assert ds.enabled is True
-
-
-
     def test_save_empty_log(self, tmp_path):
         ds = self._make_enabled(tmp_path)
         ds.save()

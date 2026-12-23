@@ -38,6 +38,8 @@ $script:MarkerLastHeartbeat = $null
 $script:MarkerCustodian = $null     # the watcher process Start-MarkerCustodian started
 $script:MarkerOwner = $null         # @{ Pid; Ct } of that watcher once line 1 names it instead of us
 $script:MarkerReleaseWaited = $false   # the R6 wait ran (windows.ps1 re-stamps the result after it)
+$script:MarkerDelegate = $null         # @{ Pid; CtText } of the delegate Add-MarkerDelegate published last
+$script:MarkerExitedDelegate = $null   # that delegate once its publisher saw it exit (Complete-MarkerDelegate)
 $script:StartedAt = $null
 $script:MarkerRunPattern = '\A[A-Za-z0-9._-]{1,128}\z'
 
@@ -107,6 +109,24 @@ function Test-ProcessIdentityLive([int64]$ProcessId, $RecordedCt) {
 function Test-ProcessIdentityExact([int64]$ProcessId, $RecordedCt) {
     # 'match', never 'unknown': both creation times known and within 2 s.
     return (Get-ProcessIdentity $ProcessId $RecordedCt) -eq 'live'
+}
+
+function Open-ProcessPin([int64]$ProcessId, $RecordedCt) {
+    # Hold process $ProcessId by an open handle, checked against $RecordedCt
+    # through that handle. While a handle is open Windows cannot give the pid
+    # to a new process, so every later probe of it reads this process (running
+    # or exited), never one that reused the pid. State: pinned | gone (exited,
+    # or the pid already names another process) | unpinned (no handle: judge
+    # it by pid).
+    $p = Get-Process -Id $ProcessId -ErrorAction SilentlyContinue
+    if (-not $p) { return @{ State = 'gone'; Process = $null } }
+    try { [void]$p.Handle } catch { return @{ State = 'unpinned'; Process = $null } }
+    $ct = try { ConvertTo-UnixCt $p.StartTime } catch { Get-ProcessCreationCt $ProcessId }
+    if ($null -ne $ct -and $null -ne $RecordedCt -and [Math]::Abs($ct - [double]$RecordedCt) -gt $script:MarkerCtTolerance) {
+        $p.Dispose()
+        return @{ State = 'gone'; Process = $null }
+    }
+    return @{ State = 'pinned'; Process = $p }
 }
 
 # -- parsing ----------------------------------------------------------------

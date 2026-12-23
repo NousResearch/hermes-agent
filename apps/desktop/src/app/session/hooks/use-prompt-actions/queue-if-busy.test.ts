@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { act, cleanup, renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
@@ -48,6 +49,19 @@ it('forwards kickoff identity to queue admission and leaves idle targets alone',
   })
   expect(queueKickoffIfSessionBusy({ ...input, sessionId: 'idle-target', foregroundBusy: true })).toBe('idle')
   expect(enqueue).toHaveBeenCalledTimes(1)
+})
+
+it('keeps the resume reference with its own files until drain but drops it on a user rewrite', () => {
+  const file = { id: 'note', kind: 'file' as const, label: 'note', refText: '@file:note' }
+  const input = { id: 'resume', sessionId: 'runtime-a', text: 'expanded', goalResume: 'round', attachments: [file] }
+
+  expect(queueKickoffIfSessionBusy(input)).toBe('queued')
+  queue.enqueueQueuedPrompt('stored-a', { text: input.text, attachments: [] })
+  const drain = () => queue.compileQueuedDrainBatch(queue.getQueuedPrompts('stored-a'), input.id)
+  expect(drain()).toMatchObject({ attachments: [file], goalResume: 'round', transportText: input.text })
+  queue.updateQueuedPromptText('stored-a', input.id, 'my words')
+  expect(drain()?.goalResume).toBeUndefined()
+  expect(drain()?.transportText).toBe('my words\n\nexpanded')
 })
 
 it('keeps caller-provided and generated slash IDs when a busy target queues the expanded skill', async () => {

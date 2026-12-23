@@ -1,0 +1,22 @@
+name: mercury
+title: Mercury
+repo: https://github.com/NicholasZCode/hermes-mercury-theme-plugin
+sha: 7d2f875ee2b6bf1f2b6da7b930ba70dba3a8808c
+version: "0.1.0"
+description: "A Hermes Desktop theme with an interactive 3D sky-sphere starfield and 42-octave fractal deep field behind smoked-glass panels, Sora 200-400 typography (with a 12px spaced celestial wordmark), real-time lunar-phase ambience and statusbar moon pill, nine cosmic accents (defaulting to Nous Blue #0000f2 alongside Sky, Violet, Amber, Golden Yellow, Mint, Neon Green, Scarlet Red, and moonlight Quicksilver) with accent-tinted command-bar CTA and frosted user bubbles, a forward star-warp dive pulse on message send, and an Aperture shutter intro on new-chat creation. Works in both the redesigned Portal interface and the Classic interface, and ships an optional matching CLI/TUI skin in skins/mercury.yaml. Disclosure — theme plugin: while the Mercury theme is active it injects its own stylesheet that restyles native Desktop surfaces (sidebar, composer edge, user bubbles, welcome heading) keyed on app class names, so a Desktop update can break the styling, and mounts a full-window animated canvas backdrop plus a short intro overlay on new chats; it watches clicks on new-chat buttons and Ctrl/Cmd+N/T key presses only to play that intro (nothing is recorded); everything is removed on theme switch or disable. Preferences stay in plugin storage; the Sora font loads from Google Fonts; no other network requests, no credentials, no agent tools or hooks."
+maintainer: NicholasZCode
+tier: community
+category: desktop
+requires_hermes: ">=0.23.1"
+docs_url: https://github.com/NicholasZCode/hermes-mercury-theme-plugin#readme
+image: https://raw.githubusercontent.com/NicholasZCode/hermes-mercury-theme-plugin/7d2f875ee2b6bf1f2b6da7b930ba70dba3a8808c/media/catalog-cover.jpg
+screenshots:
+  - https://raw.githubusercontent.com/NicholasZCode/hermes-mercury-theme-plugin/7d2f875ee2b6bf1f2b6da7b930ba70dba3a8808c/media/mercury-new-chat.jpg
+  - https://raw.githubusercontent.com/NicholasZCode/hermes-mercury-theme-plugin/7d2f875ee2b6bf1f2b6da7b930ba70dba3a8808c/media/mercury-settings.jpg
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

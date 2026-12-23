@@ -30,6 +30,7 @@ from agent.shell_hooks.consent import (
 )
 from agent.shell_hooks.registry import (
     accept_for_launch,
+    arm_routed_home,
     re_register_config_hooks,
     record_consent_from_config,
     register_from_config,
@@ -50,6 +51,7 @@ __all__ = [
     "allowlist_entry_for",
     "allowlist_path",
     "allowlisted_pairs",
+    "arm_routed_home",
     "cancel_session",
     "iter_configured_hooks",
     "load_allowlist",

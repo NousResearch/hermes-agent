@@ -129,8 +129,13 @@ const tokenSet = (access: string) => ({
 
 const link = { accountId: 'u:o', machineId: 'm1' }
 const hand = {
-  id: 'hand', kind: 'remote', label: 'Hand', url: 'https://hand.example', authMode: 'oauth',
-  cloudAccountId: link.accountId, cloudMachineId: link.machineId
+  id: 'hand',
+  kind: 'remote',
+  label: 'Hand',
+  url: 'https://hand.example',
+  authMode: 'oauth',
+  cloudAccountId: link.accountId,
+  cloudMachineId: link.machineId
 }
 
 test.each(['linked', 'legacy', 'legacy replacement'])('ticket renewal preserves the selected login: %s', async mode => {
@@ -142,19 +147,26 @@ test.each(['linked', 'legacy', 'legacy replacement'])('ticket renewal preserves 
   const linked = mode === 'linked'
   cache.store(url, { ...tokenSet('before'), loginId: linked ? 'native:A' : undefined })
   const coordinator = createNativeAccessTokenCoordinator({
-    loadTokens: cache.load, clearTokens: cache.clear, storeTokens: cache.store,
-    commitRefresh: cache.commitRefresh, normalizeBaseUrl: u => u, tokenNeedsRefresh: () => true,
-    isRefreshAuthRejection: () => false, refreshTokens: async (_, old) => ({ ...tokenSet('rotated'), loginId: old.loginId })
+    loadTokens: cache.load,
+    clearTokens: cache.clear,
+    storeTokens: cache.store,
+    commitRefresh: cache.commitRefresh,
+    normalizeBaseUrl: u => u,
+    tokenNeedsRefresh: () => true,
+    isRefreshAuthRejection: () => false,
+    refreshTokens: async (_, old) => ({ ...tokenSet('rotated'), loginId: old.loginId })
   })
   const logins = new RemoteLogins(() => {}, cache)
   const first = logins.dial(url, 'test')
-  const issue = () => mintGatewayWsTicketWithRetries(url, {
-    ensureNativeAccessToken: coordinator.ensure, fetchJsonViaOauthSession: vi.fn(),
-    fetchJson: async (_, __, options) => {
-      assert.equal(options.bearer, 'rotated')
-      return { ticket: 'ticket' }
-    }
-  })
+  const issue = () =>
+    mintGatewayWsTicketWithRetries(url, {
+      ensureNativeAccessToken: coordinator.ensure,
+      fetchJsonViaOauthSession: vi.fn(),
+      fetchJson: async (_, __, options) => {
+        assert.equal(options.bearer, 'rotated')
+        return { ticket: 'ticket' }
+      }
+    })
   assert.equal(await logins.mint(url, issue), 'ticket')
   cache.forgetMemory()
   assert.equal(await logins.mint(url, async () => 'second'), 'second')
@@ -164,29 +176,47 @@ test.each(['linked', 'legacy', 'legacy replacement'])('ticket renewal preserves 
     assert.throws(() => logins.dial(url, 'test'))
   }
   const result = await logins.logout(url, {
-    clear: coordinator.clearTokens, cloud: () => false, post: async () => ({ revoked: true }),
-    clearCookies: async () => true, liveCookies: async () => false
+    clear: coordinator.clearTokens,
+    cloud: () => false,
+    post: async () => ({ revoked: true }),
+    clearCookies: async () => true,
+    liveCookies: async () => false
   })
   assert.equal(result.remoteConfirmed, linked)
-  assert.equal(loadNativeTokenSet(url, store.nativeTokenIo())?.accessToken, mode === 'legacy replacement' ? 'other' : undefined)
+  assert.equal(
+    loadNativeTokenSet(url, store.nativeTokenIo())?.accessToken,
+    mode === 'legacy replacement' ? 'other' : undefined
+  )
 })
 
-test.each(['replacement', 'replacement reloaded', 'rotation', 'contention', 'failed save', 'failed save then reload'])('cached sign-out: %s', async mode => {
-  const { dir, root, userData } = scratch()
-  const store = storeFor(root, userData)
-  const { url } = hand
-  writeJson(path.join(userData, 'connections.json'), { version: 2, connections: [hand] })
-  const desktop = createNativeTokenCache(store.nativeTokenIo(), u => u)
-  const coordinator = createNativeAccessTokenCoordinator({
-    loadTokens: desktop.load, clearTokens: desktop.clear, storeTokens: desktop.store,
-    commitRefresh: desktop.commitRefresh, normalizeBaseUrl: u => u, tokenNeedsRefresh: () => false,
-    isRefreshAuthRejection: () => false, refreshTokens: async (_, tokens) => tokens
-  })
-  const events: string[] = []
-  const logins = new RemoteLogins(event => events.push(event), desktop)
-  const id = () => new URL(logins.dial(url, 'test')).searchParams.get('desktop_login')
-  const disk = () => loadNativeTokenSet(url, store.nativeTokenIo())?.accessToken
-  const web = (name: string, hold = false) => promisify(execFile)(python, ['-c', `
+test.each(['replacement', 'replacement reloaded', 'rotation', 'contention', 'failed save', 'failed save then reload'])(
+  'cached sign-out: %s',
+  async mode => {
+    const { dir, root, userData } = scratch()
+    const store = storeFor(root, userData)
+    const { url } = hand
+    writeJson(path.join(userData, 'connections.json'), { version: 2, connections: [hand] })
+    const desktop = createNativeTokenCache(store.nativeTokenIo(), u => u)
+    const coordinator = createNativeAccessTokenCoordinator({
+      loadTokens: desktop.load,
+      clearTokens: desktop.clear,
+      storeTokens: desktop.store,
+      commitRefresh: desktop.commitRefresh,
+      normalizeBaseUrl: u => u,
+      tokenNeedsRefresh: () => false,
+      isRefreshAuthRejection: () => false,
+      refreshTokens: async (_, tokens) => tokens
+    })
+    const events: string[] = []
+    const logins = new RemoteLogins(event => events.push(event), desktop)
+    const id = () => new URL(logins.dial(url, 'test')).searchParams.get('desktop_login')
+    const disk = () => loadNativeTokenSet(url, store.nativeTokenIo())?.accessToken
+    const web = (name: string, hold = false) =>
+      promisify(execFile)(
+        python,
+        [
+          '-c',
+          `
 from hermes_cli import gateway_connections as store, gateway_connections_oauth as oauth
 from contextlib import contextmanager
 import os, pathlib, time
@@ -198,70 +228,85 @@ def locked(file):
         time.sleep(0.5)
         yield owns
 ${hold ? 'store._locked = locked' : ''}
-oauth._store_tokens('hand', '${url}', ${JSON.stringify({ ...tokenSet(name), loginId: `native:${name}` })})`], {
-    env: { HERMES_HOME: root, HOME: dir, PATH: process.env.PATH, PYTHONPATH: repo }
-  })
-  if (mode.startsWith('failed save')) {
-    id()
-    await web('older')
-    desktop.forgetMemory()
-    logins.signIn(url)
-    id()
-  }
-  const rename = fs.renameSync
-  const spy = vi.spyOn(fs, 'renameSync').mockImplementation((from, to) => {
-    if (mode.startsWith('failed save') && to === store.tokensFile) {
-      throw new Error('test rename failure')
-    }
-    rename(from, to)
-  })
-  try {
-    coordinator.storeTokens(url, parseTokenResponse({ access_token: 'A', refresh_token: 'rt-A', login_id: 'native:A' }))
-    logins.signIn(url)
-  } finally {
-    spy.mockRestore()
-  }
-  const first = id()
-  const writer = mode === 'contention' ? web('B', true) : null
-  if (writer) {
-    await vi.waitFor(() => assert.ok(fs.existsSync(path.join(dir, 'ready'))), { timeout: 4000 })
-  } else if (mode.startsWith('replacement')) {
-    await web('B')
-    if (mode === 'replacement reloaded') {
+oauth._store_tokens('hand', '${url}', ${JSON.stringify({ ...tokenSet(name), loginId: `native:${name}` })})`
+        ],
+        {
+          env: { HERMES_HOME: root, HOME: dir, PATH: process.env.PATH, PYTHONPATH: repo }
+        }
+      )
+    if (mode.startsWith('failed save')) {
+      id()
+      await web('older')
       desktop.forgetMemory()
-      assert.equal(desktop.load(url)?.loginId, 'native:B')
+      logins.signIn(url)
+      id()
     }
-  } else if (mode === 'rotation') {
-    desktop.store(url, { ...tokenSet('rotated'), loginId: 'native:A' })
-  }
-  if (mode === 'failed save then reload') {
+    const rename = fs.renameSync
+    const spy = vi.spyOn(fs, 'renameSync').mockImplementation((from, to) => {
+      if (mode.startsWith('failed save') && to === store.tokensFile) {
+        throw new Error('test rename failure')
+      }
+      rename(from, to)
+    })
+    try {
+      coordinator.storeTokens(
+        url,
+        parseTokenResponse({ access_token: 'A', refresh_token: 'rt-A', login_id: 'native:A' })
+      )
+      logins.signIn(url)
+    } finally {
+      spy.mockRestore()
+    }
+    const first = id()
+    const writer = mode === 'contention' ? web('B', true) : null
+    if (writer) {
+      await vi.waitFor(() => assert.ok(fs.existsSync(path.join(dir, 'ready'))), { timeout: 4000 })
+    } else if (mode.startsWith('replacement')) {
+      await web('B')
+      if (mode === 'replacement reloaded') {
+        desktop.forgetMemory()
+        assert.equal(desktop.load(url)?.loginId, 'native:B')
+      }
+    } else if (mode === 'rotation') {
+      desktop.store(url, { ...tokenSet('rotated'), loginId: 'native:A' })
+    }
+    if (mode === 'failed save then reload') {
+      desktop.forgetMemory()
+      assert.equal(desktop.load(url)?.accessToken, 'older')
+    }
+    const reply = Promise.withResolvers<{ revoked: boolean }>()
+    const post = vi.fn((_url: string, _body: unknown) => reply.promise)
+    const logout = () =>
+      logins.logout(url, {
+        clear: coordinator.clearTokens,
+        cloud: () => false,
+        post,
+        clearCookies: async () => true,
+        liveCookies: async () => false
+      })
+    const one = logout()
+    reply.resolve({ revoked: true })
+    await writer
+    const result = await one
+    const access = mode === 'rotation' ? 'rotated' : 'A'
+    assert.deepEqual(
+      post.mock.calls.map(call => call[1]),
+      [{ token: `rt-${access}`, access_token: access, login_id: 'native:A' }]
+    )
+    assert.deepEqual(events, [first])
+    assert.equal(result.remoteConfirmed, true)
+    const expected = mode.startsWith('failed save') ? 'older' : mode === 'rotation' ? undefined : 'B'
+    assert.equal(disk(), expected)
+    assert.equal(result.replaced, Boolean(expected))
+    assert.equal(result.connected, false)
     desktop.forgetMemory()
-    assert.equal(desktop.load(url)?.accessToken, 'older')
-  }
-  const reply = Promise.withResolvers<{ revoked: boolean }>()
-  const post = vi.fn((_url: string, _body: unknown) => reply.promise)
-  const logout = () => logins.logout(url, {
-    clear: coordinator.clearTokens, cloud: () => false, post,
-    clearCookies: async () => true, liveCookies: async () => false
-  })
-  const one = logout()
-  reply.resolve({ revoked: true })
-  await writer
-  const result = await one
-  const access = mode === 'rotation' ? 'rotated' : 'A'
-  assert.deepEqual(post.mock.calls.map(call => call[1]), [{ token: `rt-${access}`, access_token: access, login_id: 'native:A' }])
-  assert.deepEqual(events, [first])
-  assert.equal(result.remoteConfirmed, true)
-  const expected = mode.startsWith('failed save') ? 'older' : mode === 'rotation' ? undefined : 'B'
-  assert.equal(disk(), expected)
-  assert.equal(result.replaced, Boolean(expected))
-  assert.equal(result.connected, false)
-  desktop.forgetMemory()
-  assert.throws(id)
-  desktop.store(url, { ...tokenSet('fresh'), loginId: 'native:fresh' })
-  logins.signIn(url)
-  assert.notEqual(id(), first)
-}, 10000)
+    assert.throws(id)
+    desktop.store(url, { ...tokenSet('fresh'), loginId: 'native:fresh' })
+    logins.signIn(url)
+    assert.notEqual(id(), first)
+  },
+  10000
+)
 
 const machinePass = () =>
   parseAgentTokenResponse({ access_token: 'fixture', expires_in: 900 }, 'm1', Math.floor(Date.now() / 1000))
@@ -273,16 +318,17 @@ function refreshFixture() {
   const desktop = createNativeTokenCache(store.nativeTokenIo(), url => url)
   const web = createNativeTokenCache(store.nativeTokenIo(), url => url)
   desktop.store(hand.url, tokenSet('old'))
-  const refresh = (mint: () => Promise<ReturnType<typeof tokenSet>>) => createNativeAccessTokenCoordinator({
-    normalizeBaseUrl: url => url,
-    tokenNeedsRefresh: () => true,
-    isRefreshAuthRejection: () => true,
-    loadTokens: desktop.load,
-    storeTokens: desktop.store,
-    clearTokens: desktop.clear,
-    commitRefresh: desktop.commitRefresh,
-    refreshTokens: mint
-  }).ensure(hand.url)
+  const refresh = (mint: () => Promise<ReturnType<typeof tokenSet>>) =>
+    createNativeAccessTokenCoordinator({
+      normalizeBaseUrl: url => url,
+      tokenNeedsRefresh: () => true,
+      isRefreshAuthRejection: () => true,
+      loadTokens: desktop.load,
+      storeTokens: desktop.store,
+      clearTokens: desktop.clear,
+      commitRefresh: desktop.commitRefresh,
+      refreshTokens: mint
+    }).ensure(hand.url)
 
   return { desktop, web, store, refresh }
 }
@@ -301,7 +347,9 @@ test('a pending refresh cannot undo sign-out or clear a newer login on rejection
   await assert.rejects(replaced, NativeAuthChangedError)
   assert.equal(desktop.load(hand.url)?.accessToken, 'replacement')
 
-  const rejected = refresh(async () => { throw new Error('expired') })
+  const rejected = refresh(async () => {
+    throw new Error('expired')
+  })
   web.store(hand.url, tokenSet('new'))
   desktop.forgetMemory()
   await assert.rejects(rejected, NativeAuthChangedError)
@@ -356,13 +404,18 @@ test('an adopted row loses the gateway machine pass on account detach', async ()
   assert.equal(cache.load(other('legacy').url)?.accessToken, pass.accessToken)
 
   const env = { HERMES_HOME: root, HOME: dir, PATH: process.env.PATH, PYTHONPATH: repo }
-  await promisify(execFile)(python, [
-    '-c', 'from hermes_cli.cloud_agents.sync import detach_account; detach_account("u:o")'
-  ], { env })
+  await promisify(execFile)(
+    python,
+    ['-c', 'from hermes_cli.cloud_agents.sync import detach_account; detach_account("u:o")'],
+    { env }
+  )
   // The gateway also cleans the shared file when Desktop is not running.
   assert.deepEqual(Object.keys(readJson(store.tokensFile).tokens).sort(), ['oauth', 'portal'])
   const after = store.read()
-  assert.deepEqual(registryChanges(before, after), connections.map(c => ({ connectionId: c.id, reason: 'updated' })))
+  assert.deepEqual(
+    registryChanges(before, after),
+    connections.map(c => ({ connectionId: c.id, reason: 'updated' }))
+  )
   assert.equal(after.connections.find(c => c.id === 'hand')?.url, hand.url)
   assert.equal(cache.load(hand.url), null)
   assert.equal(cache.load(other('legacy').url), null)
@@ -431,7 +484,10 @@ test('re-reading a list rebuilt after corruption keeps the passes of rows it lef
   const valid = readJson(file)
 
   fs.writeFileSync(file, '{')
-  store.write({ ...registry, connections: registry.connections.map(c => (c.id === 'hand' ? { ...c, label: 'Renamed' } : c)) })
+  store.write({
+    ...registry,
+    connections: registry.connections.map(c => (c.id === 'hand' ? { ...c, label: 'Renamed' } : c))
+  })
   fs.copyFileSync(file, `${file}.copy`)
   fs.renameSync(`${file}.copy`, file)
   store.read()
@@ -465,39 +521,42 @@ test('a sign-out cleanup that fails is retried on the next read', () => {
   assert.deepEqual(Object.keys(readJson(store.tokensFile).tokens), [])
 })
 
-test.each(['cloudAccountId', 'cloudMachineId'] as const)('a changed %s retires its pass and rejects a late save', field => {
-  const { root, userData } = scratch()
-  const store = storeFor(root, userData)
-  const file = path.join(root, GATEWAY_CONNECTIONS_FILE)
-  writeJson(file, { version: 2, revision: 1, primary: 'local', connections: [hand] })
-  const io = store.nativeTokenIo()
-  const pass = { ...machinePass(), machinePassSource: link }
-  persistNativeTokenSet(hand.url, pass, io)
-  assert.equal(loadNativeTokenSet(hand.url, io)?.accessToken, pass.accessToken)
-  const delayed = storeFor(root, userData)
-  delayed.read()
-  const doc = readJson(file)
-  const row = doc.connections.find((c: typeof hand) => c.id === hand.id)
-  row[field] = 'replacement'
-  writeJson(file, { ...doc, revision: doc.revision + 1 })
+test.each(['cloudAccountId', 'cloudMachineId'] as const)(
+  'a changed %s retires its pass and rejects a late save',
+  field => {
+    const { root, userData } = scratch()
+    const store = storeFor(root, userData)
+    const file = path.join(root, GATEWAY_CONNECTIONS_FILE)
+    writeJson(file, { version: 2, revision: 1, primary: 'local', connections: [hand] })
+    const io = store.nativeTokenIo()
+    const pass = { ...machinePass(), machinePassSource: link }
+    persistNativeTokenSet(hand.url, pass, io)
+    assert.equal(loadNativeTokenSet(hand.url, io)?.accessToken, pass.accessToken)
+    const delayed = storeFor(root, userData)
+    delayed.read()
+    const doc = readJson(file)
+    const row = doc.connections.find((c: typeof hand) => c.id === hand.id)
+    row[field] = 'replacement'
+    writeJson(file, { ...doc, revision: doc.revision + 1 })
 
-  const restarted = storeFor(root, userData)
-  assert.equal(loadNativeTokenSet(hand.url, restarted.nativeTokenIo()), null)
-  store.read()
-  assert.equal(readJson(store.tokensFile).tokens.hand, undefined)
-  const cache = createNativeTokenCache(io, url => url)
-  assert.throws(() => cache.store(hand.url, pass), /Authentication changed/)
-  assert.equal(readJson(store.tokensFile).tokens.hand, undefined)
+    const restarted = storeFor(root, userData)
+    assert.equal(loadNativeTokenSet(hand.url, restarted.nativeTokenIo()), null)
+    store.read()
+    assert.equal(readJson(store.tokensFile).tokens.hand, undefined)
+    const cache = createNativeTokenCache(io, url => url)
+    assert.throws(() => cache.store(hand.url, pass), /Authentication changed/)
+    assert.equal(readJson(store.tokensFile).tokens.hand, undefined)
 
-  // Another Desktop can save a replacement before the first one notices the change.
-  const replacement = {
-    ...pass,
-    userId: row.cloudMachineId,
-    machinePassSource: { accountId: row.cloudAccountId, machineId: row.cloudMachineId }
+    // Another Desktop can save a replacement before the first one notices the change.
+    const replacement = {
+      ...pass,
+      userId: row.cloudMachineId,
+      machinePassSource: { accountId: row.cloudAccountId, machineId: row.cloudMachineId }
+    }
+    persistNativeTokenSet(hand.url, replacement, io)
+    assert.deepEqual(loadNativeTokenSet(hand.url, delayed.nativeTokenIo()), replacement)
   }
-  persistNativeTokenSet(hand.url, replacement, io)
-  assert.deepEqual(loadNativeTokenSet(hand.url, delayed.nativeTokenIo()), replacement)
-})
+)
 
 test('a registry update keeps an independent Portal pass but drops a legacy pass only on detach', () => {
   const { root, userData } = scratch()
@@ -598,9 +657,11 @@ test('a win32 write gives the registry and token temp files the owner-only DACL'
       ...registry,
       connections: [...registry.connections, { id: 'desk', kind: 'ssh', label: 'Desk', host: 'd' }]
     })
-    store.nativeTokenIo().writeStoreText(
-      JSON.stringify({ 'https://hand.example': { encoding: 'plain', value: JSON.stringify(tokenSet('win')) } })
-    )
+    store
+      .nativeTokenIo()
+      .writeStoreText(
+        JSON.stringify({ 'https://hand.example': { encoding: 'plain', value: JSON.stringify(tokenSet('win')) } })
+      )
   } finally {
     Object.defineProperty(process, 'platform', platform)
   }
@@ -669,8 +730,15 @@ test('a lock reclaimed during the win32 ACL call keeps the newer save', () => {
 
   assert.equal(stageError, undefined)
   assert.equal(otherSaved, true, 'the other writer committed while the ACL call was in flight')
-  assert.deepEqual(readJson(file).connections.map((row: { id: string }) => row.id), ['other'])
-  assert.deepEqual(fs.readdirSync(root).filter(name => name.endsWith('.tmp')), [], 'the staging file is dropped')
+  assert.deepEqual(
+    readJson(file).connections.map((row: { id: string }) => row.id),
+    ['other']
+  )
+  assert.deepEqual(
+    fs.readdirSync(root).filter(name => name.endsWith('.tmp')),
+    [],
+    'the staging file is dropped'
+  )
 })
 
 test('a v2 user keeps every connection, field, secret, quarantined entry and sign-in', () => {
@@ -1016,7 +1084,9 @@ for (const name of ['connections.json', 'native-oauth-tokens.json']) {
     store.read()
     fs.rmdirSync(file)
     writeJson(path.join(userData, 'connections.json'), { version: 2, connections: [hand] })
-    writeJson(path.join(userData, 'native-oauth-tokens.json'), { [hand.url]: sealed(JSON.stringify(tokenSet('legacy'))) })
+    writeJson(path.join(userData, 'native-oauth-tokens.json'), {
+      [hand.url]: sealed(JSON.stringify(tokenSet('legacy')))
+    })
 
     assert.ok(store.read().connections.some(row => row.id === hand.id))
     assert.equal(createNativeTokenCache(store.nativeTokenIo(), url => url).load(hand.url)?.accessToken, 'legacy')
@@ -1030,23 +1100,28 @@ test('Apply and its rollback preserve a Webapp addition observed during prefligh
   const ids = () => store.readStrict().connections.map(row => row.id)
   let applied: string[] = []
 
-  await assert.rejects(applyConnectionConfigAtomically({
-    previousRegistry,
-    nextRegistry: normalizeRegistry({ version: 2, connections: [hand] }),
-    previousConfig: {}, nextConfig: {}, writeConfig: () => {},
-    writeRegistry: store.write,
-    preflight: async () => {
-      const doc = readJson(store.file)
-      doc.connections.push({ id: 'web', kind: 'ssh', label: 'Web', host: 'w' })
-      writeJson(store.file, { ...doc, revision: doc.revision + 1 })
-      store.invalidate()
-      assert.deepEqual(ids(), ['local', 'web'])
-    },
-    apply: async () => {
-      applied = ids()
-      throw new Error('activation failed')
-    }
-  }), /activation failed/)
+  await assert.rejects(
+    applyConnectionConfigAtomically({
+      previousRegistry,
+      nextRegistry: normalizeRegistry({ version: 2, connections: [hand] }),
+      previousConfig: {},
+      nextConfig: {},
+      writeConfig: () => {},
+      writeRegistry: store.write,
+      preflight: async () => {
+        const doc = readJson(store.file)
+        doc.connections.push({ id: 'web', kind: 'ssh', label: 'Web', host: 'w' })
+        writeJson(store.file, { ...doc, revision: doc.revision + 1 })
+        store.invalidate()
+        assert.deepEqual(ids(), ['local', 'web'])
+      },
+      apply: async () => {
+        applied = ids()
+        throw new Error('activation failed')
+      }
+    }),
+    /activation failed/
+  )
   assert.deepEqual(applied, ['local', 'web', 'hand'])
   assert.deepEqual(ids(), ['local', 'web'])
 })
@@ -1060,19 +1135,29 @@ test('Apply rolls back both stores if token cleanup fails after registry replace
   let config = 'old'
   let activated = false
 
-  await assert.rejects(applyConnectionConfigAtomically({
-    previousRegistry,
-    nextRegistry: normalizeRegistry(null),
-    previousConfig: config,
-    nextConfig: 'new',
-    writeConfig: value => { config = value },
-    writeRegistry: store.write,
-    apply: async () => { activated = true }
-  }), /gateway connections store is unreadable/)
+  await assert.rejects(
+    applyConnectionConfigAtomically({
+      previousRegistry,
+      nextRegistry: normalizeRegistry(null),
+      previousConfig: config,
+      nextConfig: 'new',
+      writeConfig: value => {
+        config = value
+      },
+      writeRegistry: store.write,
+      apply: async () => {
+        activated = true
+      }
+    }),
+    /gateway connections store is unreadable/
+  )
 
   assert.equal(activated, false)
   assert.equal(config, 'old')
-  assert.deepEqual(readJson(store.file).connections.map((row: { id: string }) => row.id), ['local', 'hand'])
+  assert.deepEqual(
+    readJson(store.file).connections.map((row: { id: string }) => row.id),
+    ['local', 'hand']
+  )
 })
 
 test("reports another app's changes even when this app writes before noticing them, and never its own", () => {
@@ -1082,8 +1167,9 @@ test("reports another app's changes even when this app writes before noticing th
   const store = storeFor(root, userData)
   const web = storeFor(root, userData)
   const polls = new Map<unknown, () => void>()
-  const watchFile = vi.spyOn(fs, 'watchFile').mockImplementation(((file: string, _options: unknown, poll: () => void) =>
-    void polls.set(file, poll)) as never)
+  const watchFile = vi
+    .spyOn(fs, 'watchFile')
+    .mockImplementation(((file: string, _options: unknown, poll: () => void) => void polls.set(file, poll)) as never)
   const reported: string[][] = []
   const onRegistry = (changes: ReturnType<typeof registryChanges>) =>
     void reported.push(changes.map(change => `${change.reason} ${change.connectionId}`))

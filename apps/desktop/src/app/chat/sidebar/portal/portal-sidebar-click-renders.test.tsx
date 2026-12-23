@@ -158,7 +158,8 @@ describe('PortalSidebar session click', () => {
     const pending = Promise.withResolvers<never>()
     const request = vi.spyOn(api, 'hermesApi').mockReturnValue(pending.promise)
     const { container } = mount()
-    const mark = () => rowOf(container, SESSIONS[0].id)?.querySelector('[data-slot="session-status"]')?.getAttribute('data-state')
+    const mark = () =>
+      rowOf(container, SESSIONS[0].id)?.querySelector('[data-slot="session-status"]')?.getAttribute('data-state')
 
     try {
       fireEvent.keyDown(screen.getByRole('button', { name: 'Session actions: Chat 0' }), { key: 'Enter' })

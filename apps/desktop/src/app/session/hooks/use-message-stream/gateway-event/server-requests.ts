@@ -620,7 +620,16 @@ const previewAct: Handler = ({ deps, isActiveSession, request, sessionId }) => {
 
   // The agent drives ITS session's page: with a tile focused, the primary's
   // agent must not reach into the tile's tabs (#73890).
-  const owner = previewOwnerFor(sessionId, !isActiveSession)
+  // Whether it may use pinned pages too is asked at every lookup: the page can
+  // take a moment to come up, and the user may switch chats in the meantime.
+  const owner: PreviewOwner = {
+    profile: previewScopeForRuntime(sessionId),
+    runtimeId: sessionId,
+    sessionId: storedSessionIdForRuntimeId(sessionId),
+    get ownOnly() {
+      return sessionIsActive(deps, sessionId) ? undefined : true
+    }
+  }
 
   // The keystroke loop has to be able to stop when this request is withdrawn
   // (tool timeout or turn interrupt). The local interrupted flag can flip

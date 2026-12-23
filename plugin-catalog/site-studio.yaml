@@ -1,6 +1,6 @@
 name: site-studio
 repo: https://github.com/sneakyhipp0/hermes-site-studio
-sha: 0ac384d4d4368e4d8e589b0ada18f5b1c3140c63
+sha: 4853a6c4fa4f5d1c7f8879bf7cc9e14709de6d6b
 description: >-
   A Hermes Desktop page for building and running small-business websites: a live preview of a Next.js (or
   WordPress-over-SSH) site with a design agent beside it (Claude Code lead designer, Codex second opinion, optional
@@ -12,7 +12,8 @@ description: >-
   hourly up-checks, Vercel Web Analytics visitor numbers with a monthly client report, social posting to Facebook,
   Instagram and Google with a guided Meta setup, and a brand name search for domains and social usernames. Disclosure —
   runs node/npm/git and, on the user's press, gh, vercel, ssh and the Claude Code/Codex/OpenCode CLIs (Claude Code
-  limited to file edits in the site folder); keeps a dev server and preview proxy on 127.0.0.1 per open site; reads
+  edits files in the site folder and can run the site's typecheck script; Codex can run commands in its own sandbox;
+  none of these programs receives Hermes' keys unless the user turns on agent_api_keys); keeps a dev server and preview proxy on 127.0.0.1 per open site; reads
   the user's sites and live pages one at a time (never .php), and calls Google, GitHub, Vercel (also domain prices and,
   on the user's press, a domain purchase for the exact price shown), Cloudflare, Resend, Meta's Graph API, Google
   Trends' public feed and public profile pages on YouTube, TikTok, Pinterest, Bluesky and GitHub only for the features
@@ -26,14 +27,14 @@ tier: community
 category: desktop
 title: Site Studio
 docs_url: https://github.com/sneakyhipp0/hermes-site-studio#readme
-version: "1.3.3"
+version: "1.3.4"
 requires_hermes: ">=1.0.3"
 platforms: [windows]
 screenshots:
-  - https://raw.githubusercontent.com/sneakyhipp0/hermes-site-studio/0ac384d4d4368e4d8e589b0ada18f5b1c3140c63/docs/screenshots/site-editor.png
-  - https://raw.githubusercontent.com/sneakyhipp0/hermes-site-studio/0ac384d4d4368e4d8e589b0ada18f5b1c3140c63/docs/screenshots/site-health.png
-  - https://raw.githubusercontent.com/sneakyhipp0/hermes-site-studio/0ac384d4d4368e4d8e589b0ada18f5b1c3140c63/docs/screenshots/business-profile.png
-  - https://raw.githubusercontent.com/sneakyhipp0/hermes-site-studio/0ac384d4d4368e4d8e589b0ada18f5b1c3140c63/docs/screenshots/next-card.png
+  - https://raw.githubusercontent.com/sneakyhipp0/hermes-site-studio/4853a6c4fa4f5d1c7f8879bf7cc9e14709de6d6b/docs/screenshots/site-editor.png
+  - https://raw.githubusercontent.com/sneakyhipp0/hermes-site-studio/4853a6c4fa4f5d1c7f8879bf7cc9e14709de6d6b/docs/screenshots/site-health.png
+  - https://raw.githubusercontent.com/sneakyhipp0/hermes-site-studio/4853a6c4fa4f5d1c7f8879bf7cc9e14709de6d6b/docs/screenshots/business-profile.png
+  - https://raw.githubusercontent.com/sneakyhipp0/hermes-site-studio/4853a6c4fa4f5d1c7f8879bf7cc9e14709de6d6b/docs/screenshots/next-card.png
 capabilities:
   provides_tools: []
   provides_hooks: []

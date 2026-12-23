@@ -318,7 +318,7 @@ def _looks_like_table_header(stripped_line: str) -> bool:
 _LEGACY_MANAGED_HEADERS = ("[mcp_servers", "[plugins", "[permissions]", "[permissions.")
 
 
-def _strip_existing_managed_block(toml_text: str) -> str:
+def _strip_existing_managed_block(toml_text: str, hermes_servers: Optional[set[str]] = None) -> str:
     """Remove any prior managed section so re-runs idempotently replace it.
 
     The managed section spans MIGRATION_MARKER through MIGRATION_END_MARKER inclusive; user text
@@ -326,9 +326,13 @@ def _strip_existing_managed_block(toml_text: str) -> str:
     writers), swallow lines until a section that is not [mcp_servers.*]/[plugins.*]/[permissions]
     so prior-version configs still migrate. Discard an orphan end marker left by Codex's
     permissions picker without claiming the surrounding user settings.
+
+    ``codex mcp remove`` drops the end marker along with the first user table under it. With no end
+    marker, an ``[mcp_servers.<name>]`` table naming none of ``hermes_servers`` is therefore kept.
     """
     out: list[str] = []
-    in_managed = False
+    in_managed = keep_table = False
+    unterminated = hermes_servers is not None and MIGRATION_END_MARKER not in toml_text
     for line in toml_text.splitlines(keepends=True):
         bare = line.rstrip("\n")
         if bare == MIGRATION_MARKER:
@@ -343,6 +347,11 @@ def _strip_existing_managed_block(toml_text: str) -> str:
                 in_managed = False
                 continue
             stripped = line.lstrip()
+            if unterminated and _looks_like_table_header(stripped):
+                keep_table = bool(_unmanaged_mcp_server_names(line) - hermes_servers)
+            if keep_table:
+                out.append(line)
+                continue
             if not stripped.startswith("[") or stripped.startswith(_LEGACY_MANAGED_HEADERS):
                 continue
             in_managed = False  # legacy block: first non-managed section ends it
@@ -523,7 +532,7 @@ def migrate(
                 report.plugin_query_error += (
                     "; existing config.toml was unloadable — re-run `hermes codex-runtime migrate` "
                     "to migrate plugins")
-        without_managed = _strip_existing_managed_block(existing)
+        without_managed = _strip_existing_managed_block(existing, set(translated))
         if plugin_query_succeeded:
             without_managed = _strip_unmanaged_plugin_tables(without_managed)
         without_managed = _expand_inline_mcp_servers(without_managed)

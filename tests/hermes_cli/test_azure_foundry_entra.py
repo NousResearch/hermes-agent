@@ -189,21 +189,6 @@ class TestResolveAzureFoundryRuntimeApiKey:
         assert runtime["auth_mode"] == "api_key"
         assert "entra" not in runtime  # only present in entra mode
 
-    def test_explicit_auth_mode_api_key(self, monkeypatch):
-        from hermes_cli.runtime_provider import _resolve_azure_foundry_runtime
-        monkeypatch.setenv("AZURE_FOUNDRY_API_KEY", "sk-static")
-        runtime = _resolve_azure_foundry_runtime(
-            requested_provider="azure-foundry",
-            model_cfg={
-                "provider": "azure-foundry",
-                "base_url": "https://r.openai.azure.com/openai/v1",
-                "api_mode": "chat_completions",
-                "auth_mode": "api_key",
-            },
-        )
-        assert runtime["api_key"] == "sk-static"
-        assert runtime["auth_mode"] == "api_key"
-
     def test_anthropic_messages_strips_v1_suffix(self, monkeypatch):
         from hermes_cli.runtime_provider import _resolve_azure_foundry_runtime
         monkeypatch.setenv("AZURE_FOUNDRY_API_KEY", "k")

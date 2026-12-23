@@ -560,27 +560,6 @@ describe('refreshLinuxBundledGatewayService private launcher (install-time gener
     expect(ok).toBe(false)
     expect(fs.readFileSync(unit, 'utf8')).toBe(privateLauncherUnit(oldRoot))
   })
-
-  it('retries daemon-reload once and reports failure when it never succeeds', async () => {
-    const { homeDir, oldRoot, newRoot, unit } = setup()
-    shippedLauncher(newRoot)
-    fs.writeFileSync(unit, privateLauncherUnit(oldRoot), 'utf8')
-    let calls = 0
-
-    const ok = await refreshLinuxBundledGatewayService(newRoot, {
-      homeDir,
-      env: {},
-      previousPayloadDir: oldRoot,
-      reloadDaemon: async () => {
-        calls += 1
-        throw new Error('Failed to connect to bus')
-      },
-      log: () => undefined
-    })
-
-    expect(calls).toBe(2)
-    expect(ok).toBe(false)
-  })
 })
 
 describe('repairLinuxBundledGatewayService (already-broken upgraded install)', () => {

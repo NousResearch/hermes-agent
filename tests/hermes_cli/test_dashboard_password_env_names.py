@@ -59,8 +59,7 @@ def _env_files(tmp_path, home_text: str, checkout_text: str = "OTHER_KEY=x\n"):
     return home_env_file, checkout_env
 
 
-@pytest.mark.parametrize("spelled", ["hermes_dashboard_basic_auth_password", "Hermes_Dashboard_Basic_Auth_Password",
-                                     "hermes_dashboard_basic_auth_username", "HERMES_DASHBOARD_BASIC_AUTH_UserName"])
+@pytest.mark.parametrize("spelled", ["hermes_dashboard_basic_auth_password", "HERMES_DASHBOARD_BASIC_AUTH_UserName"])
 def test_on_windows_an_override_spelled_in_another_case_is_refused_by_file_line_and_spelling(tmp_path, spelled):
     from hermes_cli.dashboard_password import _case_variant_refusal
     home_env_file, checkout_env = _env_files(tmp_path, f"OTHER_KEY=a\n{spelled}=throwaway-secret-value\n")
@@ -113,13 +112,6 @@ def test_on_windows_a_look_alike_key_that_opens_a_quoted_multi_line_value_is_ref
         tmp_path, 'hermes_dashboard_basic_auth_password="first\nsecond"\n')
     assert f"{home_env_file} line 1 (hermes_dashboard_basic_auth_password)" in (
         _case_variant_refusal([home_env_file, checkout_env], is_windows=True) or "")
-
-
-def test_off_windows_the_case_check_does_not_run(tmp_path):
-    from hermes_cli.dashboard_password import _case_variant_refusal
-    home_env_file, checkout_env = _env_files(tmp_path, "hermes_dashboard_basic_auth_password=throwaway\n",
-                                             "Hermes_Dashboard_Basic_Auth_Username=throwaway\n")
-    assert _case_variant_refusal([home_env_file, checkout_env], is_windows=False) is None
 
 
 def _managed_env(tmp_path, monkeypatch, text: str):

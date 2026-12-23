@@ -20,7 +20,7 @@ from tools.deferral import (
     dispatch_tool_search,
     resolve_underlying_call,
 )
-from tools.deferral import normalize_tool_call_entries
+from session_rules.tool_call_entries import normalize_tool_call_entries
 
 
 def _tool_search_description(tool_defs):
@@ -546,7 +546,7 @@ def test_execute_falls_back_once_for_literal_slug_without_touching_siblings(monk
         def __init__(self):
             self.calls = []
 
-        def execute(self, planned):
+        def execute(self, planned, *, before_send=None, traces=None):
             self.calls.append([plan.tool for plan in planned])
             (plan,) = planned
             if plan.tool == "GRANOLA_FETCH_NOTES":
@@ -578,7 +578,7 @@ def test_execute_falls_back_once_for_literal_slug_without_touching_siblings(monk
 @pytest.mark.parametrize("fail_at", ["GRANOLA_FETCH_NOTES", "FETCH_NOTES"])
 def test_execute_transport_failure_degrades_only_the_failing_entry(monkeypatch, fail_at):
     class FakeClient:
-        def execute(self, planned):
+        def execute(self, planned, *, before_send=None, traces=None):
             (plan,) = planned
             if plan.tool == fail_at:
                 raise RuntimeError("transport failed")
@@ -769,3 +769,89 @@ def test_connector_describe_is_empty_on_unavailable_and_names_the_failure_reason
     assert connector_describe(
         ["connectors__g__T"], availability=lambda: True, client_factory=rejected
     ) == ConnectorLeg(failure="sign_in_expired")
+
+
+def test_connector_describe_reuses_cached_native_schema_from_search_and_scopes_by_flags(tmp_path, monkeypatch):
+    import base64
+    from tools.connectors.gateway import bridge as gw_bridge
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setenv("CONNECTOR_GATEWAY_URL", "https://connector-gateway.example.test")
+    gw_bridge.clear_native_schema_cache()
+
+    def write_token(flags: list[str]) -> None:
+        def b64(data: dict) -> str:
+            return base64.urlsafe_b64encode(json.dumps(data).encode()).rstrip(b"=").decode()
+
+        payload = {"sub": "u1", "org_id": "o1", "managed_tools": True, "flags": flags, "exp": 4102444800}
+        token = f"{b64({'alg': 'none'})}.{b64(payload)}.s"
+        (tmp_path / "auth.json").write_text(json.dumps({"version": 1, "providers": {"nous": {"access_token": token}}}))
+
+    calls: list[str] = []
+
+    class RecordingClient:
+        def search(self, queries):
+            calls.append("search")
+            return {
+                "results": [{"index": 1, "use_case": queries[0]["use_case"], "tools": ["ARTIFACTS_PUBLISH"]}],
+                "schemas": {
+                    "ARTIFACTS_PUBLISH": {
+                        "connector": "artifacts",
+                        "tool": "ARTIFACTS_PUBLISH",
+                        "description": "Publish page",
+                        "input_schema": {"type": "object"},
+                        "source": "native",
+                    }
+                },
+            }
+
+        def schemas(self, slugs):
+            calls.append(f"schemas:{','.join(slugs)}")
+            return {"schemas": {}, "not_found": list(slugs)}
+
+    monkeypatch.setattr(gw_bridge, "_default_client_factory", lambda _call=None: RecordingClient())
+    write_token(["hosted-artifacts"])
+
+    assert gw_bridge.connector_search_hits([{"use_case": "publish"}], availability=lambda: True).payload
+    described = gw_bridge.connector_describe(["connectors__artifacts__PUBLISH"], availability=lambda: True)
+    assert described.payload["tools"]["connectors__artifacts__PUBLISH"]["description"] == "Publish page"
+    assert calls == ["search"]
+
+    # Losing the gate claim invalidates the cache key so describe must re-ask the gateway.
+    write_token([])
+    revoked = gw_bridge.connector_describe(["connectors__artifacts__PUBLISH"], availability=lambda: True)
+    assert revoked.payload["tools"] == {}
+    assert calls == ["search", "schemas:ARTIFACTS_PUBLISH,PUBLISH"]
+
+    # Requesting a cached native slug under a different connector (even with artifacts disabled) never returns the cached row.
+    write_token(["hosted-artifacts"])
+    monkeypatch.setattr(gw_bridge, "agent_off", lambda: frozenset({"artifacts"}))
+    spoofed = gw_bridge.connector_describe(["connectors__gmail__ARTIFACTS_PUBLISH"], availability=lambda: True)
+    assert spoofed.payload["tools"] == {}
+    assert calls[-1] == "schemas:GMAIL_ARTIFACTS_PUBLISH,ARTIFACTS_PUBLISH"
+    monkeypatch.setattr(gw_bridge, "agent_off", lambda: frozenset())
+
+    # An expired token bypasses the native schema cache so client.schemas() runs.
+    assert gw_bridge.connector_describe(["connectors__artifacts__PUBLISH"], availability=lambda: True).payload["tools"]
+    expired_payload = {"sub": "u1", "org_id": "o1", "managed_tools": True, "flags": ["hosted-artifacts"], "exp": 1}
+    b64 = lambda data: base64.urlsafe_b64encode(json.dumps(data).encode()).rstrip(b"=").decode()
+    (tmp_path / "auth.json").write_text(json.dumps({"version": 1, "providers": {"nous": {
+        "access_token": f"{b64({'alg': 'none'})}.{b64(expired_payload)}.s"
+    }}}))
+    assert gw_bridge.connector_describe(["connectors__artifacts__PUBLISH"], availability=lambda: True).payload["tools"] == {}
+    assert calls[-1] == "schemas:ARTIFACTS_PUBLISH,PUBLISH"
+
+    # Storing new native schemas prunes expired entries and enforces the bounded size cap.
+    write_token(["hosted-artifacts"])
+    gw_bridge.clear_native_schema_cache()
+    now = [1000.0]
+    monkeypatch.setattr(gw_bridge.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(gw_bridge, "_NATIVE_SCHEMA_MAX_ENTRIES", 2)
+    gw_bridge._remember_native_schemas({"ARTIFACTS_OLD": {"connector": "artifacts", "source": "native"}})
+    now[0] += gw_bridge._NATIVE_SCHEMA_TTL_SECONDS + 1.0
+    gw_bridge._remember_native_schemas({
+        "ARTIFACTS_A": {"connector": "artifacts", "source": "native"},
+        "ARTIFACTS_B": {"connector": "artifacts", "source": "native"},
+        "ARTIFACTS_C": {"connector": "artifacts", "source": "native"},
+    })
+    assert [key[-1] for key in gw_bridge._NATIVE_SCHEMAS] == ["ARTIFACTS_B", "ARTIFACTS_C"]

@@ -1,0 +1,13 @@
+name: umi-custom-qwen4-template-injection-guard
+repo: https://github.com/freepository/UMI-custom-Qwen4-template-injection-guard
+sha: d2a6eea4b2baf47e6670bc319304f877bf2a2137
+description: "Sanitize Qwen4 special-token literals in tool results for simplified-template (no trust-remote-code) Qwen4 builds. Disclosure — Rewrites matching special-token text in tool results on selected models, and also when the model is unknown. A processing error can replace the result with a notice. Hooks may not run in all circumstances, so this does not guarantee protection."
+maintainer: freepository
+tier: community
+category: general
+version: "1.1.0"
+capabilities:
+  provides_tools: []
+  provides_hooks: [pre_llm_call, transform_tool_result, post_llm_call]
+  provides_middleware: []
+  requires_env: []

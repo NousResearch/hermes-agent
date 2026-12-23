@@ -16,6 +16,7 @@ import {
   $currentCwd,
   $currentModel,
   $currentProvider,
+  $messages,
   $selectedStoredSessionId,
   $sessions,
   applySessionTitle,
@@ -136,6 +137,14 @@ function maybeRebindPaneToRebuiltRuntime(ctx: GatewayEventContext): boolean {
   }
 
   const activeId = $activeSessionId.get()
+  // During reconnect the resume deliberately detaches the painted pane.
+  // A fresh runtime can announce metadata before its REST history arrives.
+  // Cache the event, but leave binding to resume: adopting it here would
+  // immediately sync an empty slice and re-enable Send on an unproven route.
+  if (!activeId && $messages.get().length) {
+    return false
+  }
+
   const oldState = activeId ? deps.sessionStateByRuntimeIdRef.current.get(activeId) : undefined
 
   // Only a dead old runtime may be adopted over: hijacking a streaming turn

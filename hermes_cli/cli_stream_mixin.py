@@ -80,7 +80,10 @@ class CLIStreamMixin:
         def show():
             if not text:
                 self._flush_reasoning_preview(force=True)
-            self._spinner_text = text or ""
+            # The end of a model call never blanks the reply's unfinished line: it stays on the
+            # spinner until that line prints (else a short reply flashed or never showed at all).
+            if text or getattr(self, "_spinner_text", "") != getattr(self, "_stream_preview", None):
+                self._spinner_text = text or ""
             self._tool_start_time = 0.0  # clear tool timer when switching to thinking
             self._invalidate()
         render_notification(show, platform="cli", diagnostic=isinstance(text, DiagnosticText),
@@ -552,6 +555,9 @@ class CLIStreamMixin:
         self._stream_buf += text
         while "\n" in self._stream_buf:
             line, self._stream_buf = self._stream_buf.split("\n", 1)
+            # The preview mirrored this line; drop it before anything prints (printing above the
+            # prompt repaints the spinner, so no separate invalidate).
+            blanked = self._drop_stream_preview()
             # Table rows are held and re-padded as a block once it ends (already-printed rows
             # can't be re-aligned), so a table appears in one batch when the block closes.
             if self._in_stream_table:
@@ -562,6 +568,9 @@ class CLIStreamMixin:
             elif looks_like_table_row(line):
                 self._stream_table_buf.append(line)
                 self._in_stream_table = True
+                # Nothing prints while a table buffers: repaint once if a preview was just blanked.
+                if blanked:
+                    self._invalidate(min_interval=0.0)  # ty: ignore[missing-attribute]
                 continue
             source = line
             if self.final_response_markdown == "strip":
@@ -570,22 +579,35 @@ class CLIStreamMixin:
 
         # Partial lines are emitted ONLY at real newlines, so a completed row is word-wrapped whole
         # (display.answer_wrap: word, see _emit_stream_line) or, with "terminal", left for the
-        # terminal to soft-wrap. For TTFT perception, mirror
-        # the tail of a long unfinished paragraph into the status-bar spinner.
-        if (
-            self._stream_buf
+        # terminal to soft-wrap. For TTFT perception, mirror the unfinished line's tail into the
+        # status-bar spinner. Repaints are bounded: a segment's first preview and a table's start
+        # (above) skip the 0.25 s throttle; every other preview update keeps it.
+        if not (
+            self._stream_buf.strip()
             and not self._in_stream_table
-            and not self._stream_buf.lstrip().startswith("|")
-            and len(self._stream_buf) >= 80):
-            preview = self._stream_buf[-int(_STREAM_PARTIAL_PREVIEW_LEN):]
-            cut = preview.find(" ")
-            if 0 < cut < len(preview) - 1:
-                preview = preview[cut + 1:]
-            try:
-                self._spinner_text = f"… {preview}"
-                self._invalidate()
-            except Exception:
-                pass
+            and not self._stream_buf.lstrip().startswith("|")):
+            return
+        preview = self._stream_buf[-int(_STREAM_PARTIAL_PREVIEW_LEN):]
+        # The window split a word only when neither side of its left edge is whitespace (any
+        # str.isspace() character: tab, U+3000 too); then drop up to the first such boundary.
+        cut = next((i for i, ch in enumerate(preview) if ch.isspace()), -1)
+        split_word = len(self._stream_buf) > len(preview) and not self._stream_buf[-len(preview) - 1].isspace()
+        if split_word and 0 < cut < len(preview) - 1:
+            preview = preview[cut + 1:]  # drop the word the window cut in half
+        first = not getattr(self, "_stream_preview_painted", False)
+        self._spinner_text = self._stream_preview = f"… {preview.lstrip()}"
+        self._stream_preview_painted = True
+        self._invalidate(min_interval=0.0 if first else 0.25)  # ty: ignore[missing-attribute]
+
+    def _drop_stream_preview(self) -> bool:
+        """Forget the partial-line preview, and blank the spinner only if it still shows that text.
+        No repaint: callers drop it right before printing, which repaints. True if it blanked."""
+        owned = getattr(self, "_stream_preview", None)
+        self._stream_preview = None
+        if owned and getattr(self, "_spinner_text", None) == owned:
+            self._spinner_text = ""
+            return True
+        return False
 
     def _flush_stream(self) -> None:
         """Emit any remaining partial line from the stream buffer and close the box."""
@@ -598,6 +620,7 @@ class CLIStreamMixin:
             self._emit_stream_text(self._stream_prefilt)
             self._stream_prefilt = ""
         self._close_reasoning_box()  # in case no content tokens arrived
+        self._drop_stream_preview()  # before the rest prints (that repaint clears it)
         # A trailing partial table row joins the table buffer so the whole block is re-aligned
         # together (else the final row prints under-padded).
         if (
@@ -623,6 +646,15 @@ class CLIStreamMixin:
         self._stream_box_live = False
         self._release_held_status_lines()
 
+    def _reply_before_card(self, unstreamed: str) -> None:
+        """A job card is about to open under this turn's reply: print the streamed reply's unfinished last
+        line and close its box (the settlement's own flush then has nothing left to print), or print the
+        *unstreamed* text's reply box (``display.streaming: false``)."""
+        self._flush_stream()
+        if unstreamed:
+            from hermes_cli.cli_chat_turn_mixin import print_reply_box
+            print_reply_box(self, unstreamed)
+
     def _reset_stream_state(self) -> None:
         """Reset streaming state before each agent invocation."""
         self._stream_buf = ""
@@ -640,6 +672,8 @@ class CLIStreamMixin:
         self._stream_table_buf = []
         self._in_stream_table = False
         self._stream_box_live = False
+        self._stream_preview = None  # the spinner text this segment's partial-line preview set
+        self._stream_preview_painted = False  # a segment's first preview skips the repaint throttle
         self._wrap_in_fence = None  # display.answer_wrap: the open ``` fence of this answer, if any
 
     def _slow_command_status(self, command: str) -> str:

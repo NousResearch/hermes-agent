@@ -35,7 +35,7 @@ import {
 import { MessageHoverTime } from '@/components/assistant-ui/thread/message-hover-time'
 import { MESSAGE_PARTS_COMPONENTS } from '@/components/assistant-ui/thread/message-parts'
 import { ReactionPicker } from '@/components/assistant-ui/thread/message-reactions'
-import { ResponseMessageIds } from '@/components/assistant-ui/thread/response-group'
+import { answersDeliveredResult, ResponseMessageIds } from '@/components/assistant-ui/thread/response-group'
 import { useResponseHover } from '@/components/assistant-ui/thread/response-hover'
 import { ResponseLoadingIndicator, TurnActivityIndicator } from '@/components/assistant-ui/thread/status'
 import { threadMessageIndex } from '@/components/assistant-ui/thread/thread-message-index'
@@ -45,6 +45,7 @@ import { useMessageReactions, useTapbackDoubleClick } from '@/components/assista
 import { AGENT_MESSAGE_RE } from '@/components/assistant-ui/thread/user-message'
 import { startReplyToMessage } from '@/components/assistant-ui/thread/user-reply-header'
 import { isApprovalActivity, isCurrentTurnMessage } from '@/components/assistant-ui/tool/approval-activity'
+import { CronUndoOnReply } from '@/components/assistant-ui/tool/cron-undo'
 import { ToolDrawerAutoRetract } from '@/components/assistant-ui/tool/tool-step'
 import { TooltipIconButton } from '@/components/assistant-ui/tooltip-icon-button'
 import { formatElapsed } from '@/components/chat/activity-timer'
@@ -374,6 +375,7 @@ const AssistantMessageBody: FC<AssistantMessageProps & { collapsedNotice?: null 
             <StoppedNotice />
             <AssistantStatusSlot />
             <AssistantPreviewEmbeds />
+            <ReplyCronUndo />
             <MessagePrimitive.Error>
               <ErrorCard onDismiss={onDismissError ? () => onDismissError(messageId) : undefined} />
             </MessagePrimitive.Error>
@@ -569,6 +571,13 @@ const AssistantPreviewEmbeds: FC = () => {
  * stack a wall of stale cards down the transcript. Sending the next message
  * retires it — the working tree it describes is already history by then.
  */
+/** Undo for each job this reply saved without a card, under its text: the tool rows fold away. */
+const ReplyCronUndo: FC = () => {
+  const parts = useAuiState(s => s.message.content)
+
+  return <CronUndoOnReply parts={parts} />
+}
+
 const SettledChangedFiles: FC = () => {
   const settledParts = useAuiState(s => {
     const isLastMessage = s.thread.messages[s.thread.messages.length - 1]?.id === s.message.id
@@ -576,7 +585,7 @@ const SettledChangedFiles: FC = () => {
     return s.message.status?.type === 'running' || !isLastMessage ? EMPTY_PARTS : s.message.parts
   })
 
-  return <ChangedFilesCard parts={settledParts} />
+  return settledParts.length ? <ChangedFilesCard parts={settledParts} /> : null
 }
 
 /**
@@ -808,9 +817,10 @@ const CompressConversationAction: FC<{ className: string; label: string }> = ({ 
 // only once the switch applied: a guarded target waits for the user's answer,
 // and keeping the current model re-runs nothing. Session-only on purpose: the
 // user's default stays put.
-const SwitchToModelAction: FC<{ className: string; suggestion: UsageLimitSuggestion }> = ({
+const SwitchToModelAction: FC<{ className: string; suggestion: UsageLimitSuggestion; suppressReload?: boolean }> = ({
   className,
-  suggestion
+  suggestion,
+  suppressReload = false
 }) => {
   const { t } = useI18n()
   const copy = t.assistant.thread
@@ -832,7 +842,7 @@ const SwitchToModelAction: FC<{ className: string; suggestion: UsageLimitSuggest
     setBusy(true)
 
     try {
-      if (await switchSessionModel(sessionId, suggestion.model, suggestion.provider)) {
+      if (await switchSessionModel(sessionId, suggestion.model, suggestion.provider) && !suppressReload) {
         aui.message().reload()
       }
     } catch (error) {
@@ -840,7 +850,7 @@ const SwitchToModelAction: FC<{ className: string; suggestion: UsageLimitSuggest
     } finally {
       setBusy(false)
     }
-  }, [aui, copy.errorSwitchModelFailed, sessionId, suggestion.model, suggestion.provider])
+  }, [aui, copy.errorSwitchModelFailed, sessionId, suggestion.model, suggestion.provider, suppressReload])
 
   return (
     <button className={className} disabled={busy} onClick={() => void switchAndRetry()} type="button">
@@ -854,7 +864,10 @@ const SwitchToModelAction: FC<{ className: string; suggestion: UsageLimitSuggest
 // setting on (the same call as Settings → Billing's switch), then re-runs the
 // turn. A refusal (remote spending not allowed yet, step-up) opens Billing, which
 // explains and fixes it.
-const UseCreditsAction: FC<{ className: string }> = ({ className }) => {
+const UseCreditsAction: FC<{ className: string; suppressReload?: boolean }> = ({
+  className,
+  suppressReload = false
+}) => {
   const { t } = useI18n()
   const copy = t.assistant.thread
   const aui = useAui()
@@ -869,7 +882,9 @@ const UseCreditsAction: FC<{ className: string }> = ({ className }) => {
       const result = await api.updateKeepGoingOnCredits(true)
 
       if (result.ok) {
-        aui.message().reload()
+        if (!suppressReload) {
+          aui.message().reload()
+        }
       } else {
         requestBillingSettings()
       }
@@ -878,7 +893,7 @@ const UseCreditsAction: FC<{ className: string }> = ({ className }) => {
     } finally {
       setBusy(false)
     }
-  }, [api, aui, copy.errorUseCreditsFailed])
+  }, [api, aui, copy.errorUseCreditsFailed, suppressReload])
 
   return (
     <button className={className} disabled={busy} onClick={() => void turnOnCredits()} type="button">
@@ -1193,14 +1208,19 @@ const ErrorDetailsBlock: FC<{ errorText: string; hidden: boolean; id: string; su
   )
 }
 
+/** False on a reply to a delivered result: its turn has no prompt of the user's to resend. */
+const useCanRerunTurn = () => useAuiState(s => !answersDeliveredResult(s.thread.messages, s.message.id))
+
 const ErrorCardActionRow: FC<{ surface?: ErrorSurface }> = ({ surface }) => {
   const inRouter = useInRouterContext()
   const remote = useOwnerRemote()
-  const actions = errorCardActions(surface)
+  const canRerun = useCanRerunTurn()
+  const actions = errorCardActions(surface, canRerun)
   // A remote disk has no folder on this machine to open: Retry is the action
   // left once the user frees space there, so it takes the primary slot.
   const folderActionHidden = remote && actions.primary === 'open_hermes_folder'
-  const primary = folderActionHidden ? (actions.secondary ?? 'retry') : actions.primary
+  const retryFallback = canRerun && !surface?.toolsMayHaveRun ? 'retry' : null
+  const primary = folderActionHidden ? (actions.secondary ?? retryFallback) : actions.primary
   const secondary = folderActionHidden ? undefined : actions.secondary
 
   return (
@@ -1275,9 +1295,17 @@ const ERROR_ACTION_RENDERERS: Record<ErrorActionId, (ctx: ErrorActionContext) =>
   switch_to_model: ({ className, surface }) => {
     const suggestion = surface?.usageLimit?.suggestions[0]
 
-    return suggestion ? <SwitchToModelAction className={className} suggestion={suggestion} /> : null
+    return suggestion ? (
+      <SwitchToModelAction
+        className={className}
+        suggestion={suggestion}
+        suppressReload={surface?.toolsMayHaveRun === true}
+      />
+    ) : null
   },
-  use_credits: ({ className }) => <UseCreditsAction className={className} />,
+  use_credits: ({ className, surface }) => (
+    <UseCreditsAction className={className} suppressReload={surface?.toolsMayHaveRun === true} />
+  ),
   upgrade_plan: ({ className, copy }) => textButton(className, requestBillingSettings, copy.errorUpgradePlan),
   open_billing: ({ className, copy, surface }) => (
     <OpenBillingAction className={className} label={copy.errorOpenBillingSettings} surface={surface} />
@@ -1509,7 +1537,10 @@ const AssistantActionBar: FC<MessageActionProps & { durationS?: number }> = ({
   // at all (an empty/tool-only reply has no quotable line).
   const canReply = !readOnly && Boolean(scope.sessionKey) && Boolean(replyExcerpt(getMessageText()))
   const replyRowId = useAuiState(state => state.message.metadata?.custom?.rowId as number | undefined)
-  const { reload: reloadMessage, disabled: reloadDisabled } = useActionBarReload()
+  const surface = useErrorSurface()
+  const { reload: reloadMessage, disabled: actionBarReloadDisabled } = useActionBarReload()
+  const canRerun = useCanRerunTurn()
+  const reloadDisabled = actionBarReloadDisabled || !canRerun || surface?.toolsMayHaveRun === true
   const touch = useStore($touchPointer)
 
   const startReply = () => {

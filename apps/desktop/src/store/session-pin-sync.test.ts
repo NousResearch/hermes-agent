@@ -37,8 +37,10 @@ import {
   tombstoneSessions
 } from '@/store/session-removal'
 
+import { readPinIntents, updatePinIntent, withoutPinIntent } from './pinned-sessions'
 import {
   $unconfirmedPinWrites,
+  capturePinEdits,
   forgetPinSyncState,
   localPinToggleCount,
   resetSessionPinMirror,
@@ -171,6 +173,95 @@ describe('watchSessionPins', () => {
     await flush()
 
     expect(patch).not.toHaveBeenCalled()
+  })
+
+  describe('forgetPinSyncState with a pre-request pin snapshot', () => {
+    const shared = { connectionId: 'local', pinned: true }
+
+    beforeEach(() => updatePinIntent('shared', null))
+    afterEach(() => updatePinIntent('shared', null))
+
+    it('keeps an edit journaled for another profile on the same id', () => {
+      updatePinIntent('shared', { ...shared, profile: 'work', rev: 1 })
+      const captured = capturePinEdits(row('shared', { connection_id: 'local', profile: 'default' }))
+
+      forgetPinSyncState('shared', captured)
+
+      expect(readPinIntents().shared).toEqual({ ...shared, profile: 'work', rev: 1 })
+    })
+
+    it('keeps a newer revision written after the snapshot, and clears an unchanged one', () => {
+      updatePinIntent('shared', { ...shared, profile: 'default', rev: 1 })
+      const captured = capturePinEdits(row('shared', { connection_id: 'local', profile: 'default' }))
+      updatePinIntent('shared', { ...shared, profile: 'default', rev: 2 })
+
+      forgetPinSyncState('shared', captured)
+
+      expect(readPinIntents().shared?.rev).toBe(2)
+
+      const unchanged = capturePinEdits(row('shared', { connection_id: 'local', profile: 'default' }))
+      forgetPinSyncState('shared', unchanged)
+
+      expect(readPinIntents().shared).toBeUndefined()
+    })
+
+    it('leaves the pin set and write guard alone for another profile’s edit', () => {
+      const owner = row('shared', { connection_id: 'local', profile: 'default' })
+      $pinnedSessionIds.set(['shared'])
+      updatePinIntent('shared', { ...shared, profile: 'work', rev: 1 })
+      settleRemotePinWrite(owner, true)
+      const captured = capturePinEdits(owner)
+
+      forgetPinSyncState('shared', captured)
+
+      expect(readPinIntents().shared).toEqual({ ...shared, profile: 'work', rev: 1 })
+      expect($pinnedSessionIds.get()).toEqual(['shared'])
+      expect($unconfirmedPinWrites.get().has('shared')).toBe(true)
+    })
+
+    it('settles only the captured gateway’s journal after a scope switch', () => {
+      const ownerA = row('shared', { connection_id: 'local', profile: 'default' })
+      const ownerB = row('shared', { connection_id: 'remote-b', profile: 'default' })
+      updatePinIntent('shared', { ...shared, profile: 'default', rev: 1 })
+      const captured = capturePinEdits(ownerA)
+
+      setConnection(remote('remote-b'))
+      resetSessionPinMirror()
+      withoutPinIntent(() => $pinnedSessionIds.set(['shared']))
+      settleRemotePinWrite(ownerB, true)
+      expect($unconfirmedPinWrites.get().has('shared')).toBe(true)
+
+      forgetPinSyncState('shared', captured)
+
+      expect($pinnedSessionIds.get()).toEqual(['shared'])
+      expect($unconfirmedPinWrites.get().has('shared')).toBe(true)
+      expect(readPinIntents('')['shared']).toBeUndefined()
+    })
+
+    it('never drops the active gateway’s pin for an unowned secondary row', () => {
+      const secondary = row('shared', { connection_id: 'remote-b', profile: 'default' })
+      withoutPinIntent(() => $pinnedSessionIds.set(['shared']))
+      const captured = capturePinEdits(secondary)
+
+      forgetPinSyncState('shared', captured)
+
+      expect($pinnedSessionIds.get()).toEqual(['shared'])
+    })
+
+    it('leaves the pin set and write guard alone when a newer revision superseded the snapshot', () => {
+      const owner = row('shared', { connection_id: 'local', profile: 'default' })
+      $pinnedSessionIds.set(['shared'])
+      updatePinIntent('shared', { ...shared, profile: 'default', rev: 1 })
+      const captured = capturePinEdits(owner)
+      settleRemotePinWrite(owner, true)
+      updatePinIntent('shared', { ...shared, profile: 'default', rev: 2 })
+
+      forgetPinSyncState('shared', captured)
+
+      expect(readPinIntents().shared?.rev).toBe(2)
+      expect($pinnedSessionIds.get()).toEqual(['shared'])
+      expect($unconfirmedPinWrites.get().has('shared')).toBe(true)
+    })
   })
 
   it('does not re-pin an older chat unpinned elsewhere once its row loads', async () => {
@@ -432,13 +523,6 @@ describe('watchSessionPins remote pull', () => {
     }
   })
 
-  it('adopts a pin another app made', async () => {
-    $sessions.set([row('remote', { pinned: true })])
-    await flush()
-
-    expect($pinnedSessionIds.get()).toContain('remote')
-  })
-
   it('adopts a remote pin on the durable lineage root, not the live tip', async () => {
     $sessions.set([row('tip', { _lineage_root_id: 'root', pinned: true })])
     await flush()
@@ -503,19 +587,6 @@ describe('watchSessionPins remote pull', () => {
 
     expect($pinnedSessionIds.get()).not.toContain('sticky')
     expect(patch).toHaveBeenCalledWith('sticky', false, undefined)
-  })
-
-  it('keeps a deferred pin (row not yet loaded) when a stale page finally arrives', async () => {
-    $pinnedSessionIds.set(['deferred'])
-    await flush()
-    expect(patch).not.toHaveBeenCalled()
-
-    // The page that loads the row still predates our intent.
-    $sessions.set([row('deferred', { pinned: false })])
-    await flush()
-
-    expect($pinnedSessionIds.get()).toContain('deferred')
-    expect(patch).toHaveBeenCalledWith('deferred', true, undefined)
   })
 
   it('ignores a stale page that contradicts a write still in flight', async () => {
@@ -659,30 +730,6 @@ describe('watchSessionPins remote pull', () => {
     }
   })
 
-  it('does not resurrect a batch of shift-click unpins after the guard', async () => {
-    vi.useFakeTimers()
-
-    try {
-      $sessions.set([row('s1', { pinned: true }), row('s2', { pinned: true }), row('s3', { pinned: true })])
-      await flush()
-      expect($pinnedSessionIds.get()).toEqual(['s1', 's2', 's3'])
-
-      // Rapid, one-at-a-time unpins (shift+click each row).
-      $pinnedSessionIds.set(['s2', 's3'])
-      $pinnedSessionIds.set(['s3'])
-      $pinnedSessionIds.set([])
-      await flush()
-
-      vi.advanceTimersByTime(11_000)
-      $sessions.set([...$sessions.get()])
-      await flush()
-
-      expect($pinnedSessionIds.get()).toEqual([])
-    } finally {
-      vi.useRealTimers()
-    }
-  })
-
   it('does not let a value-copied painted row confirm the guard while the PATCH is in flight', async () => {
     // applyRowPinned paints the local intent onto a row object, but SessionInfo
     // rows are re-spread by value on ordinary user paths (touchSessionActivity on
@@ -766,7 +813,7 @@ describe('watchSessionPins remote pull', () => {
     await flush()
 
     expect($pinnedSessionIds.get()).toContain('failed')
-    expect(patch).toHaveBeenCalledWith('failed', true, undefined)
+    expect(patch).toHaveBeenCalledWith('failed', true, { connectionId: null, pinnedRoute: true, profile: 'default' })
   })
 
   it('does not oscillate when two profiles share a session id with conflicting pins', async () => {

@@ -598,8 +598,119 @@ class TestRunningBrowserFollowsTheChoice:
         env.rp.real_profile_cdp()
         assert env.rp.superseded_copy_endpoints() == {"127.0.0.1:4001"}
 
+    def test_a_session_is_recorded_under_the_choice_its_browser_was_started_for(self, env, monkeypatch):
+        """A choice saved between the session's read and the launcher's: switching back must not reuse the session."""
+        from browser import session
+        env.choose(real_profile_pin="Default")
+        real_cdp = env.rp.real_profile_cdp
+
+        def saved_first():
+            env.choose(real_profile_pin="Profile 2")
+            return real_cdp()
+
+        monkeypatch.setattr(env.rp, "real_profile_cdp", saved_first)
+        info = session._create_local_session("t")
+        assert self._cookies(env) == "cookies-Profile 2"
+        assert info["real_profile_choice"] == (None, "Profile 2")
+
+        env.choose(real_profile_pin="Default")
+        assert session._choice_changed(info)
+
+    def test_settings_that_cannot_be_read_never_mean_the_default_profile(self, env, bc, monkeypatch):
+        env.choose(real_profile_pin="Profile 2")
+
+        def unreadable():
+            raise OSError("stat failed")
+
+        monkeypatch.setattr("browser.session_cloud.use_real_profile", lambda: True)
+        monkeypatch.setattr("browser.session_cloud.browser_section", unreadable)
+        cdp_url, err = env.rp.real_profile_cdp()
+        assert cdp_url is None and "could not be read" in err and not env.launches
+        info = bc.list_real_profile_candidates(system="Linux")
+        assert info["resolved_profile"] is None and "could not be read" in info["error"]
+
+    def test_a_failed_cleanup_does_not_leave_the_old_identity_on_record(self, env, bc, monkeypatch):
+        env.choose(real_profile_pin="Default")
+        env.rp.real_profile_cdp()
+
+        def denied(*_a):
+            raise OSError("denied")
+
+        monkeypatch.setattr(bc, "stale_real_profile_snapshots", denied)
+        env.choose(real_profile_pin="Profile 2")
+        cdp_url, err = env.rp.real_profile_cdp()
+        assert cdp_url and err is None and self._cookies(env) == "cookies-Profile 2"
+        assert env.rp.running_real_profile((None, "Profile 2")) == ("chrome", "Profile 2")
+        assert env.rp.running_real_profile((None, "Default")) is None
+
+    def test_the_record_speaks_for_no_other_browser(self, env, monkeypatch):
+        """A launch cut short after its browser came up leaves the previous browser's record behind."""
+        env.choose(real_profile_pin="Default")
+        first, _ = env.rp.real_profile_cdp()
+        assert env.rp.served_choice(first) == (None, "Default")
+        other = SimpleNamespace(cdp_url="ws://other", http_url="http://x", user_data_dir="elsewhere")
+        monkeypatch.setattr(env.launcher, "get_browser", lambda _key: other)
+        assert env.rp.running_real_profile((None, "Default")) is None
+        assert env.rp.served_choice("ws://other") is None
+
+    @pytest.mark.parametrize("released", [False, True])
+    def test_a_copy_whose_marker_cannot_be_read_is_left_untouched(self, env, bc, monkeypatch, released):
+        self._released_copy(env)
+        if not released:
+            (env.store / "chrome").rename(env.store / "chrome@Default")
+        copy = env.store / ("chrome" if released else "chrome@Default")
+
+        def sharing_violation(path, *args, **kw):
+            if Path(path) == copy / bc._SNAPSHOT_DONE_MARKER:
+                raise PermissionError("sharing violation")
+            return open(path, *args, **kw)
+
+        monkeypatch.setattr(bc, "open", sharing_violation, raising=False)
+        cdp_url, err = env.rp.real_profile_cdp()
+        assert cdp_url is None and "left untouched" in err
+        assert str(copy) not in bc.stale_real_profile_snapshots("chrome", "Default")
+        assert (copy / "Default" / "site-data").read_text() == "kept"
+
+    @pytest.mark.parametrize("local_state", [None, "not json"])
+    def test_a_default_profile_that_does_not_exist_is_never_named(self, env, bc, local_state):
+        shutil.rmtree(env.src / "Default")
+        (env.src / "Local State").unlink()
+        if local_state is not None:
+            (env.src / "Local State").write_text(local_state)
+        env.choose()
+        info = bc.list_real_profile_candidates(system="Linux")
+        assert info["resolved_profile"] is None and "Pick one" in info["error"]
+        row = next(r for r in info["browsers"] if r["key"] == "chrome")
+        assert [p["directory"] for p in row["profiles"]] == ["Profile 2"]
+        cdp_url, err = env.rp.real_profile_cdp()
+        assert cdp_url is None and "real_profile_pin is set to" not in err
+
+    def test_the_browser_standing_in_for_a_refused_profile_is_a_fresh_one(self, env, monkeypatch):
+        """``browser.user_data_dir`` may be signed in as somebody."""
+        from browser import session
+        env.choose(real_profile_pin="Profile 99", user_data_dir=str(env.store.parent / "signed-in"))
+        launched = []
+
+        def create(cache_key, *, fresh=False):
+            launched.append(fresh)
+            return session._session_record("h", "ws://fresh", {"local": True})
+
+        monkeypatch.setattr("browser.lightpanda.using_lightpanda_engine", lambda: False)
+        monkeypatch.setattr(session, "_create_chromium_session", create)
+        info = session._create_local_session("t")
+        assert launched == [True] and "Profile 99" in info["real_profile_unavailable"]
+
 
 class TestBrowserExecFallback:
+    def test_local_true_runs_nothing_when_the_only_stand_in_keeps_sign_ins(self, monkeypatch):
+        from tools import browser_use_cli as cli
+        monkeypatch.setattr(cli, "_real_profile_consented", lambda: True)
+        monkeypatch.setattr(cli, "_resolve_real_profile_cdp", lambda *_a, **_k: "profile refused")
+        monkeypatch.setattr(cli, "keeps_sign_ins", lambda _key: True)
+        monkeypatch.setattr(cli, "_resolve_backend_cdp", lambda *_a, **_k: pytest.fail("used the signed-in browser"))
+        err = cli._route_backend({}, "", "t", True)
+        assert "profile refused" in err and "Nothing was run" in err
+
     def test_a_new_choice_is_tried_after_the_last_one_fell_back(self, bc, monkeypatch):
         from tools import browser_use_cli as cli
         tried = []

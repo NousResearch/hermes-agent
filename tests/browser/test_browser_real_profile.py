@@ -178,6 +178,13 @@ _SLEEPER = [getattr(sys, "_base_executable", sys.executable), "-c", "import time
 class TestRealProfileCdpLaunch:
     """The launcher-based real-profile browser in browser_session_real_profile.real_profile_cdp."""
 
+    @pytest.fixture(autouse=True)
+    def _users_browser(self, tmp_path_factory, monkeypatch):
+        """Never the machine's own browser: a CI runner's Chrome may have no profile yet, which is refused."""
+        src = tmp_path_factory.mktemp("users-browser")
+        (src / "Default").mkdir()
+        monkeypatch.setattr("hermes_cli.browser_connect.real_profile_data_dir", lambda *_a, **_k: str(src))
+
     def test_non_chromium_default_fails_closed(self):
         with patch.object(bs_cloud, "use_real_profile", return_value=True), \
              patch("hermes_cli.browser_connect.detect_default_chromium", return_value=None):
@@ -1042,7 +1049,8 @@ class TestReviewRound3:
             key=rp.real_profile_key(), pid=os.getpid(), start_time=None,
             cdp_url="ws://127.0.0.1:9251/devtools/browser/rp", http_url="http://127.0.0.1:9251",
             user_data_dir=str(tmp_path), owned=False, ephemeral=False, home_key="h")
-        rp._running[rp.real_profile_key()] = ((None, None), ("chrome", "Default"))
+        rp._running[rp.real_profile_key()] = rp.ServedProfile(
+            "ws://127.0.0.1:9251/devtools/browser/rp", (None, None), ("chrome", "Default"))
         with patch.object(bs_cloud, "use_real_profile", return_value=True), \
              patch.object(browser_lightpanda, "using_lightpanda_engine", return_value=False), \
              patch("hermes_cli.browser_connect.detect_default_chromium", return_value="chrome"), \

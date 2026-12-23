@@ -701,3 +701,30 @@ def test_a_copy_without_its_done_marker_is_nobodys(tmp_path, monkeypatch):
         assert backend().list_items()
         (store / "chrome@Default" / ".hermes-snapshot-complete").unlink()
         assert backend().list_items() == []
+
+
+def test_list_never_returns_a_copy_replaced_while_it_is_checked(tmp_path, monkeypatch):
+    """An older Hermes puts another profile in the shared dir after the source check, before the version is taken."""
+    from agent.vault_backends.browser import BrowserProfileLoginBackend as Backend
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / ".hermes"))
+    copy_dir = tmp_path / ".hermes" / "browser-profile" / "chrome"
+    _seed_login_data(copy_dir, username="jane@example.com")
+    marker = copy_dir / ".hermes-snapshot-complete"
+    marker.write_text("Default")
+    real_version, replaced = Backend._copy_version, []
+
+    def replace_first(path):
+        if not replaced:
+            replaced.append(True)
+            (copy_dir / "Default" / "Login Data").unlink()
+            _seed_login_data(copy_dir, username="other@example.com")
+            marker.write_text("Profile 2")
+        return real_version(path)
+
+    monkeypatch.setattr(Backend, "_copy_version", staticmethod(replace_first))
+    with patch("hermes_cli.browser_connect.detect_default_chromium", return_value="chrome"), \
+         patch("hermes_cli.browser_connect.real_profile_data_dir", return_value=_live_root(tmp_path)), \
+         patch("browser.session_real_profile.real_profile_cdp", return_value=(None, "cannot start")), \
+         _set_consent(True):
+        items = Backend().list_items()
+    assert replaced and "other@example.com" not in str(items)

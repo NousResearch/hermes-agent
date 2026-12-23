@@ -40,4 +40,7 @@ export interface RealProfileCandidates {
   /** Fail-closed guidance (bad pin, non-Chromium default, …); null when fine. */
   error: null | string
   browsers: RealProfileBrowser[]
+  /** Set on a cached answer once a newer choice is being saved (never sent by the backend). Comparing the pins is
+   *  not enough: picking a profile and clearing it again restores them, not the identity they resolve to. */
+  superseded?: true
 }

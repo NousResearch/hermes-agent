@@ -26,6 +26,7 @@ export function currentCandidates(
 ): RealProfileCandidates | undefined {
   const matches =
     data &&
+    !data.superseded &&
     (data.pinned_browser ?? '') === readStringSetting(config, 'real_profile_browser').toLowerCase() &&
     (data.pinned_profile ?? '') === readStringSetting(config, 'real_profile_pin')
 

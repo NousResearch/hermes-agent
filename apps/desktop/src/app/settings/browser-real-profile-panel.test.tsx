@@ -421,6 +421,20 @@ describe('BrowserRealProfilePanel', () => {
     expect(toggle()).toHaveProperty('disabled', true)
   })
 
+  it('stops naming an identity once a newer choice is saved, even when no newer answer arrives', async () => {
+    mocks.loadedConfig = toggleOn
+    renderPanel(<BrowserRealProfilePanel />)
+    expect(await screen.findByText(/Browsing as/)).toBeTruthy()
+
+    mocks.candidates.mockRejectedValue(new Error('offline'))
+    await act(async () => {
+      fireEvent.click(screen.getByRole('switch', { name: 'Use My Real Browser Profile' }))
+    })
+    await waitFor(() => expect(mocks.candidates.mock.calls.length).toBeGreaterThan(1))
+    // The saved keys are the same as before; only the answer's age says it may name the wrong profile.
+    expect(screen.queryByText(/Browsing as/)).toBeNull()
+  })
+
   it('claims a sign-in sync only when one follows, and releases it before a failed save rolls back', async () => {
     const pick = async () => {
       fireEvent.click(await screen.findByRole('combobox', { name: pickerCopy.profileLabel }))

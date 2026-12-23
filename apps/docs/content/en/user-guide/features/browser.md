@@ -364,7 +364,12 @@ already in use, or clearing that pin, keeps the copy.
 
 A pin naming a profile directory that doesn't exist never silently falls back to
 the last-used profile: the agent gets a fresh browser without your logins and a
-message naming the bad pin.
+message naming the bad pin. The same happens when Hermes can't read your settings
+or can't tell which profile you last used: it says so instead of guessing.
+
+That fresh browser never uses `browser.user_data_dir`, which may be signed in. When
+a cloud browser is configured and the agent asked for your local one, Hermes runs
+nothing instead if the only other local browser keeps its own sign-ins.
 
 When you turn the toggle back off, Hermes deletes the snapshot store
 (`~/.hermes/browser-profile/`) on the next browser use, so the copied

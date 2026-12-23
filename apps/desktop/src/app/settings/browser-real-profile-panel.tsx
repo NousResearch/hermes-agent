@@ -1,3 +1,4 @@
+import { useQueryClient } from '@tanstack/react-query'
 import { useCallback, useState } from 'react'
 
 import type { PreviewSigninsResult } from '@/global'
@@ -8,6 +9,7 @@ import { claimPreviewSigninsSync, syncPreviewSignins } from '@/lib/preview-signi
 import { realProfileUnavailableText } from '@/lib/real-profile-unavailable'
 import { notify, notifyError } from '@/store/notifications'
 import type { HermesConfigRecord } from '@/types/hermes'
+import type { RealProfileCandidates } from '@/types/real-profile'
 
 import { hermesConfigCacheWriter, useHermesConfigRecord } from '../hooks/use-config-record'
 import { useHostScopedQuery, useHostSupport } from '../hooks/use-host-support'
@@ -40,8 +42,10 @@ export function readUseRealProfile(record: Record<string, unknown> | undefined):
 
 /** What the machine running Hermes can browse as, for `profile`. One cache slot per gateway and profile:
  *  each resolves to its own browser. */
+const CANDIDATES_KEY = 'browser-real-profile'
+
 export const useRealProfileCandidates = (profile?: ProfileScope, enabled = true) =>
-  useHostScopedQuery('browser-real-profile', profile, getBrowserRealProfile, {
+  useHostScopedQuery(CANDIDATES_KEY, profile, getBrowserRealProfile, {
     enabled,
     // The fix for a missing row happens outside Hermes (install or open that browser once).
     refetchOnWindowFocus: 'always',
@@ -116,7 +120,23 @@ export function BrowserRealProfilePanel({ profile, save }: BrowserRealProfilePan
     setBusy(false)
   }, [syncSignins])
 
-  const { data: candidates, error: candidatesError, refetch: refetchCandidates } = useRealProfileCandidates(profile)
+  const queryClient = useQueryClient()
+  const { data: candidates, error: candidatesError } = useRealProfileCandidates(profile)
+
+  /** From here on the cached answer is for an earlier choice, in every surface that shows it. It keeps listing what
+   *  is installed, so the pickers stay usable even when no newer answer ever arrives. */
+  const supersedeCandidates = useCallback(
+    () =>
+      queryClient.setQueriesData<RealProfileCandidates>({ queryKey: [CANDIDATES_KEY] }, data =>
+        data ? { ...data, superseded: true } : data
+      ),
+    [queryClient]
+  )
+
+  const refetchCandidates = useCallback(
+    () => queryClient.invalidateQueries({ queryKey: [CANDIDATES_KEY] }),
+    [queryClient]
+  )
 
   /** Persist `browser.*` keys, rolling the cache back on failure; then bring the in-app sign-ins in line. */
   const writeBrowserSettings = useCallback(
@@ -132,6 +152,7 @@ export function BrowserRealProfilePanel({ profile, save }: BrowserRealProfilePan
       const releaseClaim = syncs ? claimPreviewSigninsSync(on, writeScope) : undefined
 
       setBusy(true)
+      supersedeCandidates()
 
       try {
         if (save) {
@@ -149,6 +170,7 @@ export function BrowserRealProfilePanel({ profile, save }: BrowserRealProfilePan
           setConfig(config)
         }
 
+        void refetchCandidates()
         notifyError(err, copy.failedSave)
         setBusy(false)
 
@@ -159,7 +181,9 @@ export function BrowserRealProfilePanel({ profile, save }: BrowserRealProfilePan
         notify({ kind: 'info', title: toast.title, message: toast.message })
       }
 
-      // The resolved identity is computed server-side from these very keys.
+      // The resolved identity is computed server-side from these very keys. An answer that came in during the save
+      // was for the previous ones.
+      supersedeCandidates()
       void refetchCandidates()
 
       // After the save: the backend re-checks the keys it just wrote before exporting anything.
@@ -169,7 +193,7 @@ export function BrowserRealProfilePanel({ profile, save }: BrowserRealProfilePan
 
       setBusy(false)
     },
-    [config, copy, profile, refetchCandidates, save, setConfig, syncSignins, writeScope]
+    [config, copy, profile, refetchCandidates, save, setConfig, supersedeCandidates, syncSignins, writeScope]
   )
 
   const toggle = (on: boolean) =>

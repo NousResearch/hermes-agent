@@ -205,7 +205,15 @@ export function hasTranscriptTextSelection(scrollElement?: Element | null): bool
 
   const selection = document.getSelection()
 
-  if (!selection || selection.isCollapsed || selection.rangeCount === 0) {
+  // Check DOM range collapse before `selection.isCollapsed`: in Blink,
+  // `DOMSelection.isCollapsed` triggers a synchronous style/layout update on a
+  // dirty transcript even when the caret is collapsed in the composer.
+  if (
+    !selection ||
+    selection.rangeCount === 0 ||
+    (selection.rangeCount === 1 && selection.getRangeAt(0).collapsed) ||
+    selection.isCollapsed
+  ) {
     return false
   }
 

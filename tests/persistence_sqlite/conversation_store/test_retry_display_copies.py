@@ -1,12 +1,15 @@
 """``/retry`` after a compaction shows the re-asked question once: the archived copy (in place) or the parent's
 copy (rotation) of the exchange it replaced stays hidden in the full read and in every page. Real store, the
 admission's own rewrite; copies are told apart by ``message_uid``, so an equal message elsewhere stays."""
+import sys
+
 import pytest
 
 from persistence.authority.admissions import ActiveReplace
 from persistence.conversation.messages import TranscriptView
 from persistence.sqlite._holder import StoreHolder
 from persistence.sqlite.authority._admission_owner import _retry_rewrite
+from persistence.sqlite.conversation._store import removed_copies
 from persistence.sqlite.conversation._store.compression import publish_compression_child
 from persistence.sqlite.conversation._store.messages import (
     _display_rows_from_conn, append_message, append_messages_batch, archive_and_compact, get_active_message_ids,
@@ -153,3 +156,66 @@ def test_retry_keeps_an_equal_question_asked_in_the_same_second(tmp_path, copied
         assert _full(db, 'child') == _pages(db, 'child') == kept
         append_messages_batch(db, 'child', [_message('user', 'continue'), _message('assistant', 'new answer')])
         assert _full(db, 'child') == _pages(db, 'child') == [*kept, ('user', 'continue'), ('assistant', 'new answer')]
+
+
+def test_retry_keeps_a_new_equal_exchange_stored_before_the_carried_one(tmp_path):
+    """The child's own exchange precedes the parent's carried one, equal and on the same clock tick: the carried
+    uid keeps the parent's number, so taking it back hides both of its copies and never the child's own."""
+    with StoreHolder(tmp_path / 'state.db') as db:
+        exchange = [{'role': role, 'content': content, 'timestamp': 1780000000} for role, content in LAST]
+        create_session(db, 'parent', source='test')
+        append_messages_batch(db, 'parent', [{'role': 'user', 'content': 'origin', 'timestamp': 1779999990},
+                                             *(dict(row) for row in exchange)])
+        carried = get_messages_as_conversation(db, 'parent', include_row_ids=True)[1:]
+        publish_compression_child(db, parent_session_id='parent', child_session_id='child', source='test',
+                                  messages=[{'role': 'user', 'content': '[CONTEXT SUMMARY] earlier work'},
+                                            {'role': 'assistant', 'content': '[CONTEXT SUMMARY] noted'},
+                                            *(dict(row) for row in exchange), *carried],
+                                  require_compression_lease=False)
+        parent, child = ([row['message_uid'] for row in get_messages(db, sid)] for sid in ('parent', 'child'))
+        assert child[-2:] == parent[-2:] and not set(child[-4:-2]) & set(parent)  # child-only first, then carried
+
+        live = get_messages_as_conversation(db, 'child', include_row_ids=True)
+        rewrite = ActiveReplace('child', tuple(live[:-2]), tuple(get_active_message_ids(db, 'child')))
+        db._execute_write(lambda conn: _retry_rewrite(db, conn, rewrite))
+        assert _full(db, 'child') == _pages(db, 'child') == [('user', 'origin'), *LAST]
+        append_messages_batch(db, 'child', [_message('user', 'continue'), _message('assistant', 'new answer')])
+        assert _full(db, 'child') == _pages(db, 'child') == [
+            ('user', 'origin'), *LAST, ('user', 'continue'), ('assistant', 'new answer')]
+
+
+def test_numbering_equal_messages_does_not_restart_for_each_one(tmp_path):
+    """Four times the equal messages on one clock tick cost about four times the work, not sixteen (bytecode steps
+    of the numbering, not a clock), whether one segment holds them or a child carries them."""
+    def steps(count):
+        with StoreHolder(tmp_path / f'{count}.db') as db:
+            create_session(db, 'parent', source='test')
+            append_messages_batch(db, 'parent', [
+                {'role': role, 'content': content, 'timestamp': 1780000000} for _ in range(count) for role, content in LAST])
+            carried = get_messages_as_conversation(db, 'parent', include_row_ids=True)
+            publish_compression_child(db, parent_session_id='parent', child_session_id='child', source='test',
+                                      messages=[{'role': 'user', 'content': '[CONTEXT SUMMARY] earlier work'},
+                                                *carried[count:]], require_compression_lease=False)
+            live = get_messages_as_conversation(db, 'child', include_row_ids=True)
+            rewrite = ActiveReplace('child', tuple(live[:-2]), tuple(get_active_message_ids(db, 'child')))
+            db._execute_write(lambda conn: _retry_rewrite(db, conn, rewrite))
+            total = [0]
+
+            def trace(frame, event, arg):
+                if frame.f_code.co_filename != removed_copies.__file__:
+                    return None
+                frame.f_trace_opcodes = True
+                total[0] += event == 'opcode'
+                return trace
+
+            previous = sys.gettrace()
+            sys.settrace(trace)
+            try:
+                rows, *_ = get_messages_page(db, 'child', view=TranscriptView.DISPLAY, limit=4 * count, latest=True,
+                                             include_ancestors=True)
+            finally:
+                sys.settrace(previous)
+            assert _shown(rows) == LAST * (count - 1)
+            return total[0]
+    small = steps(40)
+    assert 0 < steps(160) < 8 * small

@@ -353,6 +353,31 @@ class TestRunConversationRecovery:
 
         assert result["final_response"] == "Done, I edited index.html\nReview the 5 changes."
 
+    @pytest.mark.parametrize("ends_in_error", [False, True])
+    def test_text_after_a_tool_call_does_not_resume_an_output_limit_cut(self, agent, ends_in_error):
+        """A cut answered by a tool call: the later text starts anew, so it keeps its separator on
+        both paths that join the reply (the closing answer, and the rows of a turn that fails)."""
+        self._setup_agent(agent)
+        rejected = Exception("HTTP 401: invalid api key")
+        rejected.status_code = 401
+        agent.client.chat.completions.create.side_effect = [
+            _mock_response(content="First part of the rep", finish_reason="length"),
+            _mock_response(content="ort", finish_reason="length"),
+            _mock_response(content="", finish_reason="tool_calls",
+                           tool_calls=[_mock_tool_call(name="web_search", arguments="{}", call_id="c1")]),
+            _mock_response(content="Here are the results.", finish_reason="length" if ends_in_error else "stop"),
+            *[rejected] * 5,
+        ]
+        with (
+            patch("tools.calls.handle_function_call", return_value="search result"),
+            patch.object(agent, "_persist_session"),
+            patch.object(agent, "_save_trajectory"),
+            patch.object(agent, "_cleanup_task_resources"),
+        ):
+            result = agent.run_conversation("hello")
+
+        assert "First part of the report\nHere are the results." in result["final_response"]
+
     def test_loose_seam_survives_a_continuation_that_ends_in_an_error(self, agent):
         """The failed turn rebuilds the delivered text from its rows: a loose seam keeps its separator there."""
         self._setup_agent(agent)

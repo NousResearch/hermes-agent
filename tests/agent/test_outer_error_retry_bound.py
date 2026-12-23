@@ -272,7 +272,11 @@ class TestOuterErrorRetryBound:
 
         with (
             patch("time.sleep"),
-            patch("agent.turn_loop_errors.handle_outer_loop_error", side_effect=AssertionError("outer handler must not fire")),
+            patch(
+                "agent.conversation_loop.handle_outer_loop_error",
+                autospec=True,
+                side_effect=AssertionError("outer handler must not fire"),
+            ),
             patch.object(loop_agent, "_persist_session"),
             patch.object(loop_agent, "_save_trajectory"),
             patch.object(loop_agent, "_cleanup_task_resources"),

@@ -1488,11 +1488,7 @@ def _openrouter_auto_detected(scoped_key_env: Callable[[str], str]) -> bool:
     try:
         # Auto-detect an OpenRouter credential in the pool (#42130); skip DEAD-only pools (#134398).
         from agent.credential_pool import STATUS_DEAD, load_pool as _load_pool
-        pool = _load_pool("openrouter")
-        entries_fn = getattr(pool, "entries", None)
-        if callable(entries_fn):
-            return any(getattr(e, "last_status", None) != STATUS_DEAD for e in (entries_fn() or ()))
-        return bool(pool.has_credentials())
+        return any(getattr(e, "last_status", None) != STATUS_DEAD for e in _load_pool("openrouter").entries())
     except Exception as e:
         logger.debug("Could not check OpenRouter credential pool: %s", e)
         return False

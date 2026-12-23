@@ -32,7 +32,9 @@ function stretches(messages: { id: string; role: string; content: unknown }[]): 
 }
 
 /** The section's folds taken together: which parts fold, whichever turn's line they sit under. */
-function fold(messages: { id: string; role: string; content: unknown }[]): null | Pick<TurnWorkFold, 'cutoffs' | 'lateAfter'> {
+function fold(
+  messages: { id: string; role: string; content: unknown }[]
+): null | Pick<TurnWorkFold, 'cutoffs' | 'lateAfter'> {
   const folds = stretches(messages)
 
   return folds.length
@@ -95,9 +97,11 @@ describe('a response fold across background deliveries', () => {
     })
 
     expect(
-      stretches([timed('a', [call('t1'), said('A')], 12), delegation('bg'), timed('b', [call('t2'), said('B')], 30)]).map(
-        f => [f.startId, f.durationS]
-      )
+      stretches([
+        timed('a', [call('t1'), said('A')], 12),
+        delegation('bg'),
+        timed('b', [call('t2'), said('B')], 30)
+      ]).map(f => [f.startId, f.durationS])
     ).toEqual([
       ['a', 12],
       ['b', 30]
@@ -119,15 +123,20 @@ describe('a response fold across background deliveries', () => {
 
     expect(live.map(f => f.ordinal)).toEqual(stored.map(f => f.ordinal))
     // Back-to-back deliveries open empty stretches; they do not shift the count either.
-    expect(stretches([reply('a', [call('t1'), said('A')]), delegation('bg1'), delegation('bg2'), woken]).map(f => f.ordinal)).toEqual(live.map(f => f.ordinal))
+    expect(
+      stretches([reply('a', [call('t1'), said('A')]), delegation('bg1'), delegation('bg2'), woken]).map(f => f.ordinal)
+    ).toEqual(live.map(f => f.ordinal))
   })
 
   it("folds late calls merged into the answer's bubble, per stretch", () => {
     // History appends a settled late call to the answer's bubble; the answer text stays out of the fold.
     expect(fold([reply('a', [said('FINAL'), call('late')])])?.lateAfter).toEqual({ a: 0 })
     expect(
-      fold([reply('a', [call('t1'), said('A'), call('late')]), delegation('bg'), reply('b', [said('B'), call('late2')])])
-        ?.lateAfter
+      fold([
+        reply('a', [call('t1'), said('A'), call('late')]),
+        delegation('bg'),
+        reply('b', [said('B'), call('late2')])
+      ])?.lateAfter
     ).toEqual({ a: 1, b: 0 })
   })
 

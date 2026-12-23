@@ -60,7 +60,9 @@ export function packageUpdateGateways(deps: PackageUpdateGatewaysDeps): PackageU
       onStderr: stderr => deps.log(`[updates] gateway ${verb} stderr: ${stderr.slice(0, 400)}`)
     })
 
-    deps.log(`[updates] gateway ${verb} for the package update: exit ${result.code} ${result.stdout.trim().slice(0, 2000)}`)
+    deps.log(
+      `[updates] gateway ${verb} for the package update: exit ${result.code} ${result.stdout.trim().slice(0, 2000)}`
+    )
 
     return result.code === 0 ? result.stdout : ''
   }
@@ -74,7 +76,11 @@ export function packageUpdateGateways(deps: PackageUpdateGatewaysDeps): PackageU
         return
       }
 
-      const stdout = await call('pause', ['--owner-pid', String(deps.ownerPid), '--wait-seconds', String(wait)], wait * 1000)
+      const stdout = await call(
+        'pause',
+        ['--owner-pid', String(deps.ownerPid), '--wait-seconds', String(wait)],
+        wait * 1000
+      )
       let released: unknown
       let refusal: unknown
 
@@ -95,7 +101,9 @@ export function packageUpdateGateways(deps: PackageUpdateGatewaysDeps): PackageU
       }
 
       if (released !== true) {
-        throw new Error('Hermes could not confirm its background work had stopped, so the update was not installed. Retry the update.')
+        throw new Error(
+          'Hermes could not confirm its background work had stopped, so the update was not installed. Retry the update.'
+        )
       }
     },
     restore: async () => {

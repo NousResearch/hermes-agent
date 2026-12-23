@@ -23,7 +23,9 @@ function openSetup(path: string) {
     value: {
       remoteOnlyBackend: true,
       applyConnectionConfig,
-      probeConnectionConfig: vi.fn().mockResolvedValue({ authMode: 'token', baseUrl: url, error: null, providers: [], reachable: true }),
+      probeConnectionConfig: vi
+        .fn()
+        .mockResolvedValue({ authMode: 'token', baseUrl: url, error: null, providers: [], reachable: true }),
       testConnectionConfig: vi.fn().mockResolvedValue({ baseUrl: url, ok: true }),
       cloud: {
         status: vi.fn().mockResolvedValue({ signedIn: true }),

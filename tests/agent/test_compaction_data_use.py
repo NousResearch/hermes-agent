@@ -13,6 +13,18 @@ def _conversation():
     return [*chatter[:4], *gmail, *chatter[4:]]
 
 
+def test_batch_summary_keeps_the_requirement_of_turns_before_a_micro_marker_past_the_window(fake_llm):
+    compressor = ContextCompressor(model="test", quiet_mode=True, config_context_length=100_000)
+    compressor._micro_compact_enabled = True
+    fake_llm.push_aux(Text("Read it."))
+    messages = compressor._micro_compact(_conversation()[4:10])
+    assert any(m.get("role") == "tool" for m in messages)  # the marker absorbed a later turn
+    fake_llm.push_aux(Text("## Goal\nGmail: payroll"))
+    result = compressor.compress(messages, current_tokens=999_999, force=True)
+    assert not any(m.get("role") == "tool" for m in result)
+    assert data_use_requirement(result) == {"no_training"}
+
+
 def test_batch_summary_keeps_the_requirement_of_the_turns_it_replaces(fake_llm):
     compressor = ContextCompressor(model="test", quiet_mode=True, protect_first_n=2, protect_last_n=2,
                                    abort_on_summary_failure=False, config_context_length=100_000)

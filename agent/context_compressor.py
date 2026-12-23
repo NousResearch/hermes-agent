@@ -4903,10 +4903,10 @@ Write only the summary body. Do not include any preamble or prefix."""
         summary_role, merge_into_tail, force_user_leading, first_tail_visible_idx = (
             self._summary_placement(compressed, tail_messages, compress_start)
         )
-        summarized = messages[compress_start:compress_end]  # their data_use carries onto the summary that replaces them
+        summarized = messages[compress_start:scan.tail_start]  # what the summary replaces (a handoff can sit past the window): it keeps their data_use
         if not merge_into_tail:
             # Anchor timestamp to the summarized span so background compaction does not bump MAX(messages.timestamp) to now (#166359).
-            summary_ts = max((float(ts) for m in summarized if isinstance(m, dict)
+            summary_ts = max((float(ts) for m in messages[compress_start:compress_end] if isinstance(m, dict)
                               and not isinstance(ts := m.get("timestamp"), bool) and isinstance(ts, (int, float)) and ts > 0), default=None)
             compressed.append({"role": summary_role, "content": summary + "\n\n" + _SUMMARY_END_MARKER,
                                COMPRESSED_SUMMARY_METADATA_KEY: True, COMPRESSED_SUMMARY_HAS_USER_TURN_KEY: bool(self._summary_has_user_turn),

@@ -1,0 +1,17 @@
+name: capsulate
+title: "Capsulate"
+repo: https://github.com/capsulatedev/hermes-capsulate
+sha: 2c56f7337c3ec0a20c8ad165e744f551b4bf820d
+description: "Terminal backend that runs Hermes's terminal, file and code tools in a Capsulate capsule (a KVM virtual machine with its own kernel) instead of on the Hermes machine. Select it with `hermes config set terminal.backend capsulate`. Disclosure: every command, its stdin and every file moved is an HTTPS call to the Capsulate API (https://api.capsulate.dev by default, or the configured base_url) and runs inside the remote machine; the plugin runs no shell on the Hermes machine. One stored credential, the Capsulate API key (CAPSULATE_API_KEY), read through Hermes's secret scope; settings come only from the plugin's own config, and CAPSULATE_* variables in the process environment are ignored. Approvals: the backend is classified as a container, so Hermes skips its dangerous-command approval prompts on it; commands the model writes (rm -rf and sudo included) run in the capsule without asking first. They cannot touch the Hermes machine, but they act on everything inside the capsule and on whatever it can reach with credentials you put there. With `persistent`, the plugin keeps each task's capsule id in its plugin state. Capsulate has a free plan with no card (one machine at a time, up to 60 minutes, one command up to 600 seconds); keeping a capsule between sessions needs a paid plan. Headless Linux by default. No telemetry, no self-update."
+maintainer: capsulatedev
+tier: community
+category: tools
+requires_hermes: ">=0.23.0"
+version: "0.1.1"
+docs_url: "https://github.com/capsulatedev/hermes-capsulate/blob/2c56f7337c3ec0a20c8ad165e744f551b4bf820d/README.md"
+platforms: [linux, macos, windows]
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: [CAPSULATE_API_KEY]

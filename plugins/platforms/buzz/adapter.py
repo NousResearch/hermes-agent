@@ -65,7 +65,7 @@ logger = logging.getLogger(__name__)
 from gateway.platforms.base import (
     BasePlatformAdapter, CachedMedia, SendResult, cache_media_bytes_async,
 )
-from gateway.platforms.helpers import cancel_task
+from gateway.platforms.helpers import cancel_task, authorization_ready
 from gateway.platforms.event import MessageEvent, MessageType
 from gateway.config import Platform
 from plugins.platforms.buzz.buzz_cursors import _SEEN_CAP, BuzzCursorMixin
@@ -1363,7 +1363,7 @@ class BuzzAdapter(BuzzCursorMixin, BasePlatformAdapter):
                 size = int(fields.get("size", ""))
                 parsed = urlsplit(url)
                 parsed_hostname = parsed.hostname
-                parsed.port  # access validates malformed/non-numeric ports
+                _ = parsed.port  # access validates malformed/non-numeric ports
             except (TypeError, ValueError):
                 rejected += 1
                 continue
@@ -1485,7 +1485,7 @@ class BuzzAdapter(BuzzCursorMixin, BasePlatformAdapter):
         # Attachment fetch spends credentials: only the gateway's explicit ``True`` permits it (else fail closed).
         # The message still dispatches so GatewayRunner can apply denial/pairing.
         chat_type = "dm" if is_dm else "group"
-        fetch_allowed = bool(attachment_metadata) and self._is_sender_authorized(pubkey, chat_type, channel_id) is True
+        fetch_allowed = bool(attachment_metadata) and await authorization_ready(self) and self._is_sender_authorized(pubkey, chat_type, channel_id) is True
         attachments = await self._cache_inbound_attachments(attachment_metadata) if fetch_allowed else []
         if rejected_attachments:
             dispatch_text = f"{dispatch_text}\n{self._attachment_rejection_note(rejected_attachments)}".strip()

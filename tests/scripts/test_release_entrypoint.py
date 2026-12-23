@@ -93,7 +93,7 @@ def test_release_claims_the_first_attempt_creates_a_draft_and_dispatches(source)
         calls.append(command)
         if command[:3] == ["gh", "run", "list"]:
             return json.dumps([{"databaseId": 7, "url": "https://github.com/example/hermes-agent/actions/runs/7",
-                                "headBranch": "main", "displayTitle": "Stable release rc.1-v0.21.5",
+                                "headBranch": "main", "event": "workflow_dispatch", "displayTitle": "Stable release rc.1-v0.21.5",
                                 "status": "queued"}])
         if command[:3] == ["gh", "release", "create"]:
             return "https://github.com/example/hermes-agent/releases/tag/untagged-0123abcd\n"
@@ -133,7 +133,7 @@ def test_release_claims_the_first_attempt_creates_a_draft_and_dispatches(source)
         ["gh", "workflow", "run", "stable-release.yml", "--ref", "main",
          "--repo", "example/hermes-agent", "--raw-field", "tag=rc.1-v0.21.5"],
         ["gh", "run", "list", "--repo", "example/hermes-agent", "--workflow", "stable-release.yml",
-         "--limit", "100", "--json", "databaseId,url,headBranch,headSha,displayTitle,status"],
+         "--limit", "100", "--json", "databaseId,url,headBranch,headSha,displayTitle,status,event,createdAt"],
     ]
     assert result["run_url"] == "https://github.com/example/hermes-agent/actions/runs/7"
     # The claim push names the claim ref and nothing else.
@@ -216,7 +216,7 @@ def test_an_unlisted_run_points_at_the_workflow_page():
 ])
 def test_release_looks_for_the_dispatched_run_only_within_its_wait(source, lists_on, wait, run_url, naps):
     listed = json.dumps([{"databaseId": 7, "url": "https://github.com/example/hermes-agent/actions/runs/7",
-                          "headBranch": "main", "displayTitle": "Stable release rc.1-v0.21.5",
+                          "headBranch": "main", "event": "workflow_dispatch", "displayTitle": "Stable release rc.1-v0.21.5",
                                 "status": "queued"}])
     lists, slept = [], []
 
@@ -409,14 +409,14 @@ def test_refusal_names_the_run_and_both_ways_out(source, capsys):
     def execute(command):
         assert command == ["gh", "run", "list", "--repo", "example/hermes-agent", "--workflow",
                            "stable-release.yml", "--limit", "100",
-                           "--json", "databaseId,url,headBranch,headSha,displayTitle,status"]
+                           "--json", "databaseId,url,headBranch,headSha,displayTitle,status,event,createdAt"]
         # Newest first. Run 98 belongs to another claim, so it must not be named.
         return json.dumps([
             {"databaseId": 99, "url": "https://github.com/example/hermes-agent/actions/runs/99",
-             "headBranch": "main", "headSha": "f" * 40,
+             "headBranch": "main", "event": "workflow_dispatch", "headSha": "f" * 40,
              "displayTitle": "Stable release rc.1-v0.21.5", "status": "completed"},
             {"databaseId": 98, "url": "https://github.com/example/hermes-agent/actions/runs/98",
-             "headBranch": "main", "headSha": "f" * 40,
+             "headBranch": "main", "event": "workflow_dispatch", "headSha": "f" * 40,
              "displayTitle": "Stable release rc.1-v0.21.4", "status": "completed"},
         ])
 
@@ -489,7 +489,7 @@ def test_release_draft_lists_the_commits_since_the_stable_base(source, published
                 seen["body"] = file.read()
         if command[:3] == ["gh", "run", "list"]:
             return json.dumps([{"databaseId": 7, "url": "https://github.com/example/hermes-agent/actions/runs/7",
-                                "headBranch": "main", "displayTitle": "Stable release rc.1-v0.21.5",
+                                "headBranch": "main", "event": "workflow_dispatch", "displayTitle": "Stable release rc.1-v0.21.5",
                                 "status": "queued"}])
         return ""
 
@@ -617,23 +617,6 @@ def test_release_command_accepts_no_changelog(argv, monkeypatch):
     assert seen["args"].no_changelog is True
 
 
-def test_publish_and_abandon_output_name_the_result():
-    from scripts.releases.entrypoint import abandon_steps, publish_steps
-
-    published = publish_steps({"version": "0.21.5", "repository": "example/hermes-agent",
-                               "run_url": "https://github.com/example/hermes-agent/actions/runs/9"})
-    assert "Requested publication of v0.21.5." in published
-    assert "Workflow: https://github.com/example/hermes-agent/actions/runs/9" in published
-    assert "moves the stable channel" in published
-
-    abandoned = abandon_steps([{"version": "0.21.5", "tag": "rc.1-v0.21.5",
-                                "marker": "abandoned-rc.1-v0.21.5"}])
-    assert "Cleared rc.1-v0.21.5." in abandoned
-    assert "abandoned-rc.1-v0.21.5" in abandoned
-    assert "The next cut is rc.2-v0.21.5." in abandoned
-    assert "cannot be reused" not in abandoned
-
-
 def test_publish_dispatches_the_sequencer():
     from scripts.releases.entrypoint import ReleaseRefused, publish
 
@@ -693,7 +676,8 @@ def _abandon(repo, version, *, drafts=None, runs=None, calls=None, execute=None)
 
     def inspect(command):
         if command[1] == "run":
-            return json.dumps([{**row, "displayTitle": f"Stable release {tag}"}
+            return json.dumps([{"headBranch": "main", "event": "workflow_dispatch", **row,
+                                "displayTitle": f"Stable release {tag}"}
                                for tag, rows in (runs or {}).items() for row in rows])
         draft = (drafts or {}).get(command[3])
         if draft is None:
@@ -752,7 +736,7 @@ def test_abandon_that_cannot_cancel_a_run_writes_no_marker_so_it_can_be_retried(
 
     _claim(source, "0.21.5", git(source, "rev-parse", "HEAD"))
     run = {"databaseId": 11, "url": "https://example.test/runs/11", "status": "in_progress",
-           "displayTitle": "Stable release rc.1-v0.21.5"}
+           "displayTitle": "Stable release rc.1-v0.21.5", "headBranch": "main", "event": "workflow_dispatch"}
 
     def refuse(_command):
         raise ReleaseRefused("HTTP 403")

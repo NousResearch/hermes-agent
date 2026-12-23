@@ -19,26 +19,6 @@ from batch_runner import (
 
 
 # ─────────────────────────────────────────────────────────────────────
-# Worker: discard leaves a tombstone row
-# ─────────────────────────────────────────────────────────────────────
-
-
-def _discarded_result():
-    return {
-        "success": True,
-        "trajectory": [{"role": "assistant", "content": "x"}],
-        "reasoning_stats": {"has_any_reasoning": False},
-        "tool_stats": {},
-        "metadata": {},
-        "completed": True,
-        "api_calls": 1,
-        "toolsets_used": [],
-    }
-
-
-
-
-# ─────────────────────────────────────────────────────────────────────
 # Content scan: tombstones count as completed
 # ─────────────────────────────────────────────────────────────────────
 

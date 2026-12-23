@@ -20,7 +20,7 @@ from contextvars import ContextVar
 from contextlib import ExitStack, contextmanager
 from datetime import datetime, timezone, UTC
 from pathlib import Path
-from typing import Any, Callable, Dict, Iterator, List, Optional
+from typing import Any, Callable, Dict, Generator, List, Optional
 from urllib.parse import urljoin
 
 import httpx
@@ -99,7 +99,7 @@ _skills_hub_http_client: ContextVar[Optional[Any]] = ContextVar(
 
 
 @contextmanager
-def skills_hub_http_session() -> Iterator[None]:
+def skills_hub_http_session() -> Generator[None, None, None]:
     """Reuse one SSRF-safe HTTP client for a single skills-hub resolution."""
     if _skills_hub_http_client.get() is not None:
         yield
@@ -207,7 +207,9 @@ def _ssrf_safe_http_get(url: str, *, timeout: float = _DEFAULT_HTTP_TIMEOUT,
                         params: Optional[dict[str, Any]] = None) -> httpx.Response:
     """Fetch one URL with connect-time SSRF validation and no automatic redirects."""
     with skills_hub_http_session():
-        return _skills_hub_http_client.get().get(url, timeout=timeout, headers=headers, params=params)
+        client = _skills_hub_http_client.get()
+        assert client is not None
+        return client.get(url, timeout=timeout, headers=headers, params=params)
 
 
 def _guarded_http_get(url: str, *, timeout: float = _DEFAULT_HTTP_TIMEOUT,
@@ -226,7 +228,7 @@ def _guarded_http_stream(
     *,
     params: Optional[dict[str, str]] = None,
     timeout: int = _DEFAULT_HTTP_TIMEOUT,
-) -> Iterator[Optional[httpx.Response]]:
+) -> Generator[Optional[httpx.Response], None, None]:
     """Stream one response with bounded, policy-checked redirects."""
     from utils.url_safety import SSRFConnectionBlocked, create_ssrf_safe_client
 
@@ -266,7 +268,7 @@ def _guarded_http_stream(
                 response = None
                 break
 
-            if response.status_code not in _REDIRECT_STATUS_CODES:
+            if response is None or response.status_code not in _REDIRECT_STATUS_CODES:
                 break
 
             location = response.headers.get("location")

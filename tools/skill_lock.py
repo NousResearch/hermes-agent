@@ -436,7 +436,10 @@ def _command_refusal(command: str, cwd: str, locked, record, depth: int = 0) -> 
         words = argv[1:] if argv[:1] == ["export"] else argv
         if words and all(_ASSIGNMENT.match(w) for w in words):  # `p=...` / `export p=...` persist
             for w in words:
-                name, value = _ASSIGNMENT.match(w).groups()
+                m = _ASSIGNMENT.match(w)
+                if m is None:
+                    continue
+                name, value = m.groups()
                 env[name] = _VAR.sub(lambda m: env.get(m.group(1) or m.group(2), m.group(0)), value)
             argv = []
         for target in targets:

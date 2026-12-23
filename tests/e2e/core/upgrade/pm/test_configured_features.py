@@ -28,7 +28,7 @@ from pathlib import Path
 
 import pytest
 
-from tests.e2e.core.mcp_plugins._helpers import HttpMcpServer
+from tests.e2e.core.mcp_plugins._helpers import HttpMcpServer, inbound
 from tests.e2e.core.upgrade import _helpers as H
 from tests.e2e.core.upgrade import _install_helpers as I
 from tests.e2e.core.upgrade.pm import _pm as P
@@ -50,13 +50,24 @@ MCP_NAME = "e2e-http"
 MANAGED = ("telegram", "discord", "mcp.client.streamable_http")
 
 
+def _mcp_handshake_count(server: HttpMcpServer) -> int:
+    """Count MCP handshake requests logged by *server* (v1 ``initialize`` or v2 ``server/discover``).
+
+    A logged request is not a completed handshake: ``_mcp_test`` takes that from the CLI's exit
+    status and ``Connected`` output, and uses this count only to show the request reached *server*."""
+    return sum(
+        1 for msg in inbound(server.log)
+        if isinstance(msg, dict) and msg.get("method") in ("initialize", "server/discover")
+    )
+
+
 def _mcp_test(sb: I.Sandbox, server: HttpMcpServer) -> str:
     """``hermes mcp test`` against the live server; returns a failure description or ''."""
-    before = server.log.read_text(encoding="utf-8").count('"initialize"') if server.log.exists() else 0
+    before = _mcp_handshake_count(server)
     cp = sb.cli("mcp", "test", MCP_NAME, timeout=180)
-    after = server.log.read_text(encoding="utf-8").count('"initialize"') if server.log.exists() else 0
+    after = _mcp_handshake_count(server)
     if cp.returncode != 0 or "Connected" not in cp.stdout or after <= before:
-        return f"`hermes mcp test {MCP_NAME}` did not connect (server saw {after - before} initialize)\n{I.describe(cp)}"
+        return f"`hermes mcp test {MCP_NAME}` did not connect (server saw {after - before} handshake requests)\n{I.describe(cp)}"
     return ""
 
 

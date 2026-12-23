@@ -2,8 +2,8 @@ import { mergeUsage, usageFromTick } from '@hermes/shared'
 
 import { finalizeInterruptedMessages } from '@/lib/chat-messages'
 import { normalizePersonalityValue } from '@/lib/chat-runtime'
-import { modelOptionsQueryKey } from '@/lib/model-options'
-import { reconcileApprovalModeForProfile } from '@/store/approval-mode'
+import { modelOptionsQueryKey, releaseCatalogPick } from '@/lib/model-options'
+import { reconcileApprovalModeForOwner } from '@/store/approval-mode'
 import { clearSettledClarifyRequest } from '@/store/clarify'
 import { reconcileSessionCompacting } from '@/store/compaction'
 import { refreshBackgroundProcesses } from '@/store/composer-status'
@@ -16,6 +16,7 @@ import {
   $currentCwd,
   $currentModel,
   $currentProvider,
+  $messages,
   $selectedStoredSessionId,
   $sessions,
   applySessionTitle,
@@ -42,6 +43,7 @@ import {
   noteHeldConfirmedPolicy,
   shouldHoldBackSessionInfoModel
 } from '../../model-pick-ledger'
+import { sessionInfoApprovalOwner } from '../../use-session-actions/runtime-owner'
 import {
   applySessionInfoStatePatch,
   hasSessionInfoStatePatch,
@@ -135,6 +137,14 @@ function maybeRebindPaneToRebuiltRuntime(ctx: GatewayEventContext): boolean {
   }
 
   const activeId = $activeSessionId.get()
+  // During reconnect the resume deliberately detaches the painted pane.
+  // A fresh runtime can announce metadata before its REST history arrives.
+  // Cache the event, but leave binding to resume: adopting it here would
+  // immediately sync an empty slice and re-enable Send on an unproven route.
+  if (!activeId && $messages.get().length) {
+    return false
+  }
+
   const oldState = activeId ? deps.sessionStateByRuntimeIdRef.current.get(activeId) : undefined
 
   // Only a dead old runtime may be adopted over: hijacking a streaming turn
@@ -162,7 +172,8 @@ function reconcileSessionInfoPendingSubmissions(ctx: GatewayEventContext): void 
     reconcilePendingSubmissions(
       storedId,
       (payload as Record<string, unknown>)?.pending_submissions,
-      pendingSnapshotFence(event.replay_epoch, event.seq)
+      pendingSnapshotFence(event.replay_epoch, event.seq),
+      (payload as Record<string, unknown>)?.queue_held
     )
   }
 }
@@ -376,9 +387,10 @@ function applyCommittedModelUpdate(
     setCurrentReasoningEffort(nextEffort)
   }
 
-  if (routeChanged) {
+  if (!confirmCommittedCatalog(ctx, record, revision, knownState) && routeChanged) {
     void deps.queryClient.invalidateQueries({
-      queryKey: modelOptionsQueryKey(event.profile || deps.activeGatewayProfile, sessionId)
+      exact: true,
+      queryKey: modelOptionsQueryKey(event.profile || deps.activeGatewayProfile, sessionId, event.connectionId)
     })
   }
 }
@@ -399,6 +411,11 @@ function recordRedundantModelCommit(
     provider: typeof record.provider === 'string' ? record.provider : (knownState?.provider ?? ''),
     revision
   })
+  // The owner projects model-only session.info before it publishes session.updated
+  // at the SAME revision. The slice already changed, but the catalog is still held.
+  if (record.model === knownState?.model && record.provider === knownState?.provider) {
+    confirmCommittedCatalog(ctx, record, revision, knownState)
+  }
 }
 
 /** Committed canonical `session.updated` frames (refused/confirm stay in deferred-pick). */
@@ -459,16 +476,85 @@ export function handleSessionUpdatedEvent(ctx: GatewayEventContext): boolean {
   return true
 }
 
-/** session.info / session.usage / session.title. */
+// Config belongs to one agent (connection, profile), and session.info also
+// arrives for background sessions. Only an active-session event from the
+// currently active gateway may reconcile, under the agent it names. Requiring
+// the renderer's source tag prevents an event queued before a profile swap
+// from being attributed to the newly active agent.
+function reconcileSessionInfoApprovalMode({
+  event,
+  fromActiveSource,
+  isActiveEvent,
+  payload,
+  sessionId
+}: GatewayEventContext): void {
+  if (isActiveEvent && typeof payload?.approval_mode === 'string' && event.profile && fromActiveSource()) {
+    reconcileApprovalModeForOwner(
+      sessionInfoApprovalOwner(sessionId, event.connectionId, event.profile),
+      payload.approval_mode
+    )
+  }
+}
+
+function confirmCommittedCatalog(
+  ctx: GatewayEventContext,
+  record: Record<string, unknown>,
+  revision: number,
+  knownState: ClientSessionState | undefined
+) {
+  // Canonical model commits have no status. A running-only heartbeat cannot
+  // attest to a route, and a deferred receipt is not the commit.
+  if (
+    (record.status !== undefined && record.status !== 'applied') ||
+    !Number.isSafeInteger(revision) ||
+    revision < (knownState?.revision ?? 0) ||
+    !record.provider ||
+    record.session_id !== ctx.sessionId
+  ) {
+    return false
+  }
+  return confirmQueuedCatalog(ctx)
+}
+
+function refreshSessionCatalog(ctx: GatewayEventContext, holdModel: boolean, invalidateModelOptions: boolean) {
+  const { deps: { queryClient, activeGatewayProfile }, explicitSid, sessionId, event } = ctx
+  // A turn-end report can name the queued target while model.options still
+  // serves the previous agent. Only a matching live report confirms it, even
+  // when the session slice already shows the new model and has no delta.
+  if (!holdModel && ctx.payload?.running === true && confirmQueuedCatalog(ctx)) {
+    return
+  }
+  if (invalidateModelOptions) {
+    void queryClient.invalidateQueries({
+      queryKey:
+        explicitSid && sessionId
+          ? modelOptionsQueryKey(event.profile || activeGatewayProfile, sessionId)
+          : ['model-options']
+    })
+  }
+}
+
+function confirmQueuedCatalog({ deps, event, explicitSid, payload, sessionId }: GatewayEventContext) {
+  if (!sessionId || explicitSid !== sessionId || !payload) {
+    return false
+  }
+  const queryKey = modelOptionsQueryKey(event.profile || deps.activeGatewayProfile, sessionId, event.connectionId)
+  const filters = { queryKey, exact: true }
+  const query = deps.queryClient.getQueryCache?.().find(filters)
+  if (!releaseCatalogPick(query, payload.model, payload.provider, payload.revision)) {
+    return false
+  }
+  void deps.queryClient.invalidateQueries(filters)
+  return true
+}
+
 export function handleSessionInfoEvent(ctx: GatewayEventContext): boolean {
   const { deps, event, payload, sessionId, explicitSid, isActiveEvent, occurredAt, fromActiveSource } = ctx
 
   const {
-    activeGatewayProfile,
     activeSessionIdRef,
     hydrateFromStoredSession,
     lastCwdInfoSessionRef,
-    queryClient,
     scheduleSessionsRefresh,
     sessionStateByRuntimeIdRef,
     updateSessionState
@@ -493,14 +579,7 @@ export function handleSessionInfoEvent(ctx: GatewayEventContext): boolean {
     const { hasStatePatch, holdModel, invalidateModelOptions, staleRevision, statePatch } =
       resolveSessionInfoModelPatch(ctx, knownState)
 
-    // Config is profile-scoped, but session.info also arrives for background
-    // sessions. Only an active-session event from the currently active
-    // gateway may reconcile the foreground cache. Requiring the renderer's
-    // source tag prevents an event queued before a profile swap from being
-    // attributed to the newly active profile.
-    if (isActiveEvent && typeof payload?.approval_mode === 'string' && event.profile && fromActiveSource()) {
-      reconcileApprovalModeForProfile(event.profile, payload.approval_mode)
-    }
+    reconcileSessionInfoApprovalMode(ctx)
 
     if (apply) {
       // Do not call setCurrentModel / setCurrentProvider here. Composer
@@ -807,14 +886,7 @@ export function handleSessionInfoEvent(ctx: GatewayEventContext): boolean {
       ctx.scheduleConfigRefresh()
     }
 
-    if (invalidateModelOptions) {
-      void queryClient.invalidateQueries({
-        queryKey:
-          explicitSid && sessionId
-            ? modelOptionsQueryKey(event.profile || activeGatewayProfile, sessionId)
-            : ['model-options']
-      })
-    }
+    refreshSessionCatalog(ctx, holdModel, invalidateModelOptions)
 
     return true
   }

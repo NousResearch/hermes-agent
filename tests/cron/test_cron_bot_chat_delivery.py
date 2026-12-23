@@ -45,9 +45,6 @@ def test_non_bot_chat_tokens_pass_through():
 # ── target resolution ────────────────────────────────────────────────────────
 
 
-
-
-
 def test_unknown_profile_resolves_to_none():
     with mock.patch("hermes_cli.profiles.profile_exists", return_value=False):
         assert _resolve_bot_chat_target({"id": "j1"}, "ghost") is None
@@ -154,6 +151,60 @@ def test_deliver_without_authority_is_parked_not_a_second_writer(tmp_path, monke
                         mock.Mock(side_effect=ValueError("profile authority is not ready")))
     err = _deliver_to_bot_chat({"id": "j1", "name": "n", "execution_id": "r1"}, "out", "")
     assert err is not None and "queued" in err and "not running" in err
+
+
+def test_busy_owner_refusal_defers_instead_of_failing(tmp_path, monkeypatch):
+    """A transient owner-state refusal (a live CLI holding the session, compression busy, a full
+    FIFO) admitted nothing under the id, so the payload parks in the durable defer lane a later
+    tick drains — it must not end in the failed lane (#141890)."""
+    import json
+
+    from hermes_cli.gateway_client import GatewayRPCError
+    from bots import live_delivery as mailbox
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setattr(mailbox, "find_canonical_live_owner", lambda home: {"session_id": "bot"})
+    monkeypatch.setattr(mailbox, "deliver_to_live_owner", mock.Mock(
+        side_effect=GatewayRPCError("runtime_coordination_required")))
+
+    job = {"id": "j1", "name": "n", "execution_id": "r1"}
+    err = _deliver_to_bot_chat(job, "the page", "")
+    assert err is not None and "queued" in err and "runtime_coordination_required" in err
+    receipt = job["_bot_chat_delivery_receipts"]["bot-chat:(own)"]
+    assert receipt["status"] == "queued"
+    pending = tmp_path / "cron" / "bot_chat_pending"
+    records = list(pending.glob("*.json"))
+    assert len(records) == 1
+    record = json.loads(records[0].read_text())
+    assert record["status"] == "queued" and record["content"] == "the page"
+    assert record["id"] == receipt["delivery_id"]
+
+
+def test_dial_failure_before_the_send_is_parked_but_a_later_one_is_not(tmp_path, monkeypatch):
+    """The authority vanishing between discovery and the dial (a gateway restart) is a definite
+    no-send: parked like an absent authority. A transport failure after the RPC went out may have
+    been admitted, so it keeps the unverified outcome and parks nothing."""
+    from hermes_cli.gateway_client import GatewayClientError
+    from bots import live_delivery as mailbox
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setattr(mailbox, "find_canonical_live_owner", lambda home: {"session_id": "bot"})
+    pending = tmp_path / "cron" / "bot_chat_pending"
+    monkeypatch.setattr(mailbox, "deliver_to_live_owner", mock.Mock(
+        side_effect=mailbox.PreDialError("profile authority is not ready")))
+    job = {"id": "j1", "name": "n", "execution_id": "r1"}
+    err = _deliver_to_bot_chat(job, "the page", "")
+    assert err is not None and "queued" in err, err
+    assert job["_bot_chat_delivery_receipts"]["bot-chat:(own)"]["status"] == "queued"
+    assert len(list(pending.glob("*.json"))) == 1
+
+    monkeypatch.setattr(mailbox, "deliver_to_live_owner", mock.Mock(
+        side_effect=GatewayClientError("connection closed")))
+    job = {"id": "j2", "name": "n", "execution_id": "r2"}
+    err = _deliver_to_bot_chat(job, "the page", "")
+    assert err is not None and "unverified" in err, err
+    assert "_bot_chat_delivery_receipts" not in job
+    assert len(list(pending.glob("*.json"))) == 1
 
 
 def test_failure_notice_to_a_profile_hiding_warnings_is_suppressed_not_sent(tmp_path, monkeypatch):

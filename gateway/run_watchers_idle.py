@@ -48,16 +48,19 @@ def has_buffered_input(runner: Any, key: str) -> bool:
     return bool(state is not None and state.conversation.queued_events)
 
 
-def any_buffered_input(runner: Any) -> bool:
+def any_buffered_input(runner: Any, *, admitted: frozenset | set = frozenset()) -> bool:
     """:func:`has_buffered_input` for every chat at once: a process stop now would drop that input. The
     base adapter's buffers are read here; an adapter with buffers of its own (Telegram's albums, photo
-    bursts and held updates) answers ``holds_unadmitted_input()`` for them."""
-    held = (*_BUFFERS, "_pending_text_batches", "_pending_text_batch_tasks", "_text_debounce")
+    bursts and held updates) answers ``holds_unadmitted_input()`` for them. Session-keyed input of an
+    ``admitted`` key (its turn already runs) is the caller's to judge by that turn, so it is skipped."""
+    held = ("_pending_text_batches", "_pending_text_batch_tasks", "_text_debounce")
     for adapter in _adapters(runner):
         own = getattr(adapter, "holds_unadmitted_input", None)
-        if any(getattr(adapter, name, None) for name in held) or (own is not None and own()):
+        keyed = any(key not in admitted for name in _BUFFERS for key in (getattr(adapter, name, None) or ()))
+        if keyed or any(getattr(adapter, name, None) for name in held) or (own is not None and own()):
             return True
-    return any(state.conversation.queued_events for state in list((runner.__dict__.get("_sessions") or {}).values()))
+    return any(state.conversation.queued_events for key, state in list((runner.__dict__.get("_sessions") or {}).items())
+               if key not in admitted)
 
 
 def idle_due(runner: Any, key: str, agent: Any, now: float) -> bool:

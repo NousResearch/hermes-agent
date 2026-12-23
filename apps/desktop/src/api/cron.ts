@@ -14,7 +14,10 @@ import {
   connectionScoped,
   getApiRequestConnection,
   hermesApi,
+  hermesApiAs,
   profileScoped,
+  type ResolvedOwner,
+  resolveOwnerNow,
   STARTUP_REQUEST_TIMEOUT_MS
 } from './client'
 
@@ -67,13 +70,32 @@ export function getCronJob(jobId: string): Promise<CronJob> {
   })
 }
 
-export async function getCronJobRuns(jobId: string, limit = 20, scope?: CronOwnerScope): Promise<SessionInfo[]> {
+/** Every job in one resolved owner's store, sent as is: an owner with no connection never borrows the window's. */
+export function getCronJobsAs(owner: ResolvedOwner): Promise<CronJob[]> {
+  return hermesApiAs<CronJob[]>(owner, { path: `/api/cron/jobs${ownerQuery(owner)}` })
+}
+
+/** One job, found by the same lookup its delete uses; rejects with `isCronJobGone` when nothing holds it. */
+export function getCronJobAs(jobId: string, owner: ResolvedOwner): Promise<CronJob> {
+  return hermesApiAs<CronJob>(owner, { path: `/api/cron/jobs/${encodeURIComponent(jobId)}${ownerQuery(owner)}` })
+}
+
+/** The backend's own "Job not found", never another 404 (an unknown profile, a missing route). */
+export const isCronJobGone = (error: unknown) =>
+  /\bjob not found\b/i.test(error instanceof Error ? error.message : String(error))
+
+/** A Run-history row: a run session, plus the verdict of its own matched scheduler execution. */
+export interface CronRunRow extends SessionInfo {
+  execution_outcome?: { delivery_outcome?: string; status: string }
+}
+
+export async function getCronJobRuns(jobId: string, limit = 20, scope?: CronOwnerScope): Promise<CronRunRow[]> {
   // Captured before awaiting: runs belong to the source the request is pinned
   // to, `local` included. An unpinned request rides the profile door, which can
   // resolve to a legacy per-profile remote override, so its runs stay untagged.
   const owner = scope?.connectionId?.trim() || getApiRequestConnection()
 
-  const { runs } = await hermesApi<{ runs: SessionInfo[] }>({
+  const { runs } = await hermesApi<{ runs: CronRunRow[] }>({
     ...cronScoped(scope),
     path: `/api/cron/jobs/${encodeURIComponent(jobId)}/runs?limit=${limit}${ownerQuery(scope, '&')}`
   })
@@ -122,6 +144,36 @@ export function createCronJob(body: CronJobCreatePayload, scope?: CronOwnerScope
   })
 }
 
+export interface PausedCronTarget {
+  install_id: string
+  profile: string
+}
+
+function pausedPath(draftId: string, scope: CronOwnerScope): string {
+  return `/api/cron/jobs/paused/${encodeURIComponent(draftId)}${ownerQuery(scope)}`
+}
+
+/** Read through the same route as creation: Electron translates a Desktop alias into its backend profile. */
+export function getPausedCronTarget(draftId: string, scope: CronOwnerScope): Promise<PausedCronTarget> {
+  return hermesApiAs<PausedCronTarget>(resolveOwnerNow(scope), { path: pausedPath(draftId, scope) })
+}
+
+/** Never fall back to ordinary creation: servers predating paused creation ignore unknown fields. */
+export function createPausedCronJob(
+  draftId: string,
+  body: CronJobCreatePayload,
+  scope: CronOwnerScope,
+  expected: PausedCronTarget
+): Promise<CronJob> {
+  const guard = new URLSearchParams({ expected_install: expected.install_id, expected_profile: expected.profile })
+
+  return hermesApiAs<CronJob>(resolveOwnerNow(scope), {
+    path: `${pausedPath(draftId, scope)}&${guard}`,
+    method: 'POST',
+    body: { ...body, paused: true }
+  })
+}
+
 export function updateCronJob(jobId: string, updates: CronJobUpdates, scope?: CronOwnerScope): Promise<CronJob> {
   return hermesApi<CronJob>({
     ...cronScoped(scope),
@@ -166,12 +218,20 @@ export function cancelCronJobRun(jobId: string, scope?: CronOwnerScope): Promise
   })
 }
 
-export function deleteCronJob(jobId: string, scope?: CronOwnerScope): Promise<{ ok: boolean }> {
-  return hermesApi<{ ok: boolean }>({
-    ...cronScoped(scope),
-    path: `/api/cron/jobs/${encodeURIComponent(jobId)}${ownerQuery(scope)}`,
-    method: 'DELETE'
-  })
+/** `undoSession`: the chat whose Undo removed the job; it is told at its next turn. `scope` is then that
+ *  chat's resolved owner, sent as is: an owner with no connection never borrows the window's. */
+export function deleteCronJob(jobId: string, scope?: CronOwnerScope, undoSession?: string): Promise<{ ok: boolean }> {
+  const query = ownerQuery(scope)
+  const undo = undoSession ? `${query ? '&' : '?'}undo_session=${encodeURIComponent(undoSession)}` : ''
+
+  const request = { path: `/api/cron/jobs/${encodeURIComponent(jobId)}${query}${undo}`, method: 'DELETE' }
+
+  return undoSession && scope
+    ? hermesApiAs<{ ok: boolean }>(
+        { connectionId: scope.connectionId ?? null, profile: scope.profile ?? null },
+        request
+      )
+    : hermesApi<{ ok: boolean }>({ ...cronScoped(scope), ...request })
 }
 
 // Automation Blueprints — parameterized cron templates the backend serves from

@@ -16,13 +16,14 @@ SQLite failures cross the repository boundary only as the contract's error famil
 from __future__ import annotations
 
 import dataclasses
+import logging
 import os
 import sqlite3
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Callable, Iterator, Mapping, Optional
+from typing import TYPE_CHECKING, Any, Callable, Generator, Mapping, Optional
 
 from persistence.sqlite._state.errors import (
     _DISK_IO_ERROR_MARKER, DeletedWalGenerationError, StateDbCorruptError, StateDbReplacedError, _is_no_more_rows,
@@ -34,12 +35,17 @@ from persistence import (
     StoreQuarantined, StoreReplaced, StoreUnavailable, TransientStoreError,
 )
 from storage_errors import is_disk_full_error, is_fts_scoped_corruption_error, is_sqlite_lock_error
+from storage_space import release_reserve
+from storage_user_copy import reserve_release_notice
 
 from . import _registry
 from ._holder import StoreHolder
 
+logger = logging.getLogger("hermes_state")
+
 if TYPE_CHECKING:
     from .admin import SQLiteProfileRepairAdmin, SQLiteStoreAdmin
+    from .conversation.sessions import SQLiteSessionRepository
 
 __all__ = [
     "CAPABILITY_ATTRIBUTES",
@@ -133,7 +139,7 @@ def _store_error(exc: sqlite3.Error) -> PersistenceError:
 
 
 @contextmanager
-def translated() -> Iterator[None]:
+def translated() -> Generator[None, None, None]:
     """Raise the store's failures as the contract's error family, chaining the original."""
     try:
         yield
@@ -144,7 +150,11 @@ def translated() -> Iterator[None]:
     except StateDbCorruptError as exc:
         raise StoreQuarantined(str(exc)) from exc
     except sqlite3.Error as exc:
-        raise _store_error(exc) from exc
+        error = _store_error(exc)
+        # Give back the emergency reserve so the writes after this one (and the log line) have room.
+        if isinstance(error, DiskFull) and release_reserve():
+            logger.warning("%s", reserve_release_notice())
+        raise error from exc
 
 
 # The SQLite backend's own pool for the awaitable form, shared by every backend in the process. Its size is the
@@ -164,7 +174,7 @@ def _store_executor() -> ThreadPoolExecutor:
 
 
 @contextmanager
-def _home_bound(home: Path) -> Iterator[None]:
+def _home_bound(home: Path) -> Generator[None, None, None]:
     """``home`` as the current Hermes home while a store opens, so the opening reads that profile's configuration
     (``database.*`` connection settings among it), as main's open under the served profile's scope does. A folder
     without a ``config.yaml`` has no settings of its own and is left unbound: reading the configuration under a
@@ -187,14 +197,17 @@ class SQLiteBackend:
     docstring."""
 
     def __init__(self, stores: Mapping[str, Path], *, read_only: bool = False,
-                 read_patience_s: Optional[float] = None, check_drift: bool = False) -> None:
+                 read_patience_s: Optional[float] = None, check_drift: bool = False,
+                 record_init_error: bool = True) -> None:
         """``stores`` maps each served ``hermes_home_key`` to its ``state.db`` path. ``read_patience_s`` is the lock
         wait each read-only holder opens its connection with; None keeps the holder's default. With ``check_drift`` a
-        read-only holder's open raises ``DeclarativeDrift`` for a store that lacks a declared table or column."""
+        read-only holder's open raises ``DeclarativeDrift`` for a store that lacks a declared table or column. With
+        ``record_init_error`` False a read-only holder's failed open is not recorded as the process's last init error."""
         self._stores = {key: Path(path) for key, path in stores.items()}
         self.read_only = read_only
         self._read_patience_s = read_patience_s
         self._check_drift = check_drift
+        self._record_init_error = record_init_error
         self.executor = _store_executor()
         self._lock = threading.Lock()
         self._holders: dict[str, StoreHolder] = {}
@@ -252,7 +265,8 @@ class SQLiteBackend:
                 return current
         with translated(), _home_bound(path.parent):
             fresh = (StoreHolder(path, read_only=True, read_patience_s=self._read_patience_s,
-                                 check_drift=self._check_drift) if self.read_only
+                                 check_drift=self._check_drift, record_init_error=self._record_init_error)
+                     if self.read_only
                      else _registry.acquire(path))
         with self._lock:
             current = self._holders.get(key)
@@ -316,10 +330,14 @@ class SQLiteBackend:
 class SQLiteStore:
     """One store handle bound to one profile: its repositories, capability facts and awaitable view ``aio``."""
 
+    if TYPE_CHECKING:
+        sessions: SQLiteSessionRepository
+
     def __init__(self, backend: SQLiteBackend, scope: ProfileScope, store_path: Path) -> None:
         self.scope = scope
         self.store_path = store_path
         self.read_only = backend.read_only
+        self.read_patience_s = backend._read_patience_s  # the lock wait a reader was opened with; None = default
         self.capabilities = backend.capabilities
         self.executor = backend.executor
         self._backend = backend

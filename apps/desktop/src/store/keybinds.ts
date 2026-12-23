@@ -13,7 +13,7 @@ import { canonicalizeCombo } from '@/lib/keybinds/combo'
 import { persistStore } from '@/lib/persist-store'
 import { arraysEqual, persistString, storedString, type WriteOptions } from '@/lib/storage'
 
-import { $portalPreferred } from './shell-variant'
+import { $portalPreferred, $portalShell } from './shell-variant'
 import { $profileRailAvailable } from './statusbar-strip'
 
 const STORAGE_KEY = 'hermes.desktop.keybinds'
@@ -134,6 +134,8 @@ declareKeybindAvailability('nav.back', $portalPreferred)
 declareKeybindAvailability('nav.forward', $portalPreferred)
 // "New agent" is the redesign's Agents-page button; classic has no such action, so ⌘N stays New chat.
 declareKeybindAvailability('agents.new', $portalPreferred)
+// The redesigned shell has no Command Center overlay; its chord would open nothing.
+declareKeybindAvailability('nav.commandCenter', computed([$portalShell], portal => !portal))
 
 /** Live combos for an action: explicit binding → stored override → default. */
 export function bindingsFor(id: string, bindings: KeybindBindings = $bindings.get()): string[] {

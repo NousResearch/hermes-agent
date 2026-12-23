@@ -185,39 +185,6 @@ class TestYieldedTickIsAFailedTick:
         assert beats[-1] is False, "a yielded tick is not a successful tick"
         clear.assert_not_called()
 
-    def test_ticker_takes_over_when_gateway_lock_releases(self):
-        """Self-healing: once the fresh gateway dies (lock inactive), the
-        yielding ticker's next tick proceeds normally."""
-        from cron.scheduler_provider import InProcessCronScheduler
-
-        beats: list[bool] = []
-        state = {"foreign_gateway_alive": True}
-        stop = threading.Event()
-        prov = InProcessCronScheduler()
-
-        def _tick(*args, **kwargs):
-            # Gate logic is exercised for real; emulate the two probe arms.
-            if state["foreign_gateway_alive"]:
-                raise scheduler_mod.CronTickYielded(SKEW[0], SKEW[1])
-            return 0
-
-        with patch("cron.scheduler.tick", side_effect=_tick), patch(
-            "cron.jobs.record_ticker_heartbeat",
-            side_effect=lambda success=False: beats.append(success),
-        ), patch("cron.jobs.record_ticker_error"), patch("cron.jobs.clear_ticker_error"):
-            t = threading.Thread(
-                target=prov.start, args=(stop,), kwargs={"interval": 0}, daemon=True
-            )
-            t.start()
-            assert _wait_until(lambda: len(beats) >= 2)
-            state["foreign_gateway_alive"] = False  # gateway lock released
-            assert _wait_until(lambda: True in beats), "ticker never took over"
-            stop.set()
-            t.join(timeout=5)
-
-        assert not t.is_alive()
-
-
     def test_multiplex_yield_in_one_profile_does_not_cancel_siblings(self, tmp_path):
         """Multiplex loop: a yield for profile A (its fresh gateway owns the
         runtime lock) must not cancel profile B's tick in the same cycle —

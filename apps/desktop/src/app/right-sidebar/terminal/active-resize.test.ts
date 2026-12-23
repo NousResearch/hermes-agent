@@ -1,36 +1,16 @@
+// @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { observeActiveTerminalResize } from './active-resize'
+import { installManualFrames } from './manual-frames.test-helper'
 
 afterEach(() => {
   vi.unstubAllGlobals()
 })
 
-function installRaf() {
-  let nextId = 1
-  const frames = new Map<number, FrameRequestCallback>()
-
-  vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => {
-    const id = nextId++
-    frames.set(id, callback)
-
-    return id
-  })
-  vi.stubGlobal('cancelAnimationFrame', (id: number) => frames.delete(id))
-
-  return {
-    flush() {
-      const pending = [...frames.entries()]
-      frames.clear()
-      pending.forEach(([, callback]) => callback(0))
-    },
-    pending: () => frames.size
-  }
-}
-
 describe('observeActiveTerminalResize', () => {
   it('fits once on activation and coalesces later resize bursts', () => {
-    const raf = installRaf()
+    const raf = installManualFrames()
     const resize = { current: null as ResizeObserverCallback | null }
     const disconnect = vi.fn()
 
@@ -72,7 +52,7 @@ describe('observeActiveTerminalResize', () => {
   })
 
   it('cancels activation without fitting when hidden before the first frame', () => {
-    const raf = installRaf()
+    const raf = installManualFrames()
 
     vi.stubGlobal(
       'ResizeObserver',
@@ -97,7 +77,7 @@ describe('observeActiveTerminalResize', () => {
   })
 
   it('absorbs a real browser-style initial resize delivered after activation', () => {
-    const raf = installRaf()
+    const raf = installManualFrames()
     const resize = { current: null as ResizeObserverCallback | null }
 
     vi.stubGlobal(
@@ -131,7 +111,7 @@ describe('observeActiveTerminalResize', () => {
   })
 
   it('reuses a first-mount fit without fitting again on activation', () => {
-    const raf = installRaf()
+    const raf = installManualFrames()
 
     vi.stubGlobal(
       'ResizeObserver',

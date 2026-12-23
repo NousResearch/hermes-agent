@@ -266,6 +266,7 @@ export function PreviewBrowserBar({
           copy={copy}
           devToolsOpen={devToolsOpen}
           nativeControls={nativeControls}
+          onClose={onClose}
           onOpenExternal={onOpenExternal}
           onPopIn={onPopIn}
           onPopOut={onPopOut}
@@ -348,6 +349,7 @@ function PortalBrowserTrailingControls({
   copy,
   devToolsOpen,
   nativeControls,
+  onClose,
   onOpenExternal,
   onPopIn,
   onPopOut,
@@ -362,6 +364,7 @@ function PortalBrowserTrailingControls({
   | 'consoleOpen'
   | 'devToolsOpen'
   | 'nativeControls'
+  | 'onClose'
   | 'onOpenExternal'
   | 'onPopIn'
   | 'onPopOut'
@@ -371,6 +374,8 @@ function PortalBrowserTrailingControls({
   | 'tabId'
   | 'url'
 > & { copy: ReturnType<typeof useI18n>['t']['preview']['web'] }) {
+  const { t } = useI18n()
+
   return (
     <>
       {nativeControls && tabId ? <PreviewVaultButton tabId={tabId} url={url} /> : null}
@@ -392,6 +397,9 @@ function PortalBrowserTrailingControls({
         onToggleDevTools={onToggleDevTools}
         url={url}
       />
+      {onClose && (
+        <PortalBarGlyph icon={<Codicon name="close" size="0.8125rem" />} label={t.common.close} onSelect={onClose} />
+      )}
     </>
   )
 }

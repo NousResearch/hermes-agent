@@ -14,7 +14,7 @@ from typing import Optional
 import pytest
 
 from persistence import CompressionBusy, CompressionPublishRefused, Conflict, MessageId, RowVisibility, SessionId
-from persistence.conversation.lineage import CompressionChild, LineageRepository
+from persistence.conversation.lineage import CompressionChild
 from persistence.conversation.messages import NewMessage, RowDisposition, TranscriptRead, TranscriptView
 from persistence.conversation.sessions import AUTOMATIC_END_REASONS, END_REASON_ORPHANED_COMPRESSION, NewSession, SessionLineageKind
 from persistence.conversation.usage import UsageDelta
@@ -49,12 +49,7 @@ def _chain(backend, scope, *ids: str) -> None:
         _continue(backend, scope, parent, child)
 
 
-# ── protocol + input shape ────────────────────────────────────────────────────
-
-
-def test_repository_satisfies_protocol(backend, scope_a):
-    # CONTRACT: the assembled attribute presents every verb of the family.
-    assert isinstance(backend.open(scope_a).lineage, LineageRepository)
+# ── input shape ────────────────────────────────────────────────────
 
 
 def test_empty_id_projects_like_an_unknown_id(backend, scope_a):

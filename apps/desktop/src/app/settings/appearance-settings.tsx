@@ -1,6 +1,6 @@
 import { useStore } from '@nanostores/react'
 import { useQuery } from '@tanstack/react-query'
-import { type ReactNode, useContext, useEffect, useState } from 'react'
+import { type ReactNode, useContext, useEffect, useMemo, useState } from 'react'
 
 import { useDebounced } from '@/app/hooks/use-debounced'
 import { LanguageSwitcher } from '@/components/language-switcher'
@@ -10,6 +10,7 @@ import { SegmentedControl } from '@/components/ui/segmented-control'
 import { Slider } from '@/components/ui/slider'
 import type { DesktopMarketplaceSearchItem } from '@/global'
 import { saveHermesConfig } from '@/hermes'
+import { useWheelHandoff } from '@/hooks/use-wheel-handoff'
 import { useI18n } from '@/i18n'
 import { triggerHaptic } from '@/lib/haptics'
 import { Check, Download, Loader2, Palette, Trash2 } from '@/lib/icons'
@@ -18,9 +19,13 @@ import { normalize } from '@/lib/text'
 import { cn } from '@/lib/utils'
 import { $backdrop, setBackdrop } from '@/store/backdrop'
 import { $chatTextScale, CHAT_TEXT_SCALE_PRESETS, setChatTextScale } from '@/store/chat-text-scale'
+import { $composerAutopredict, setComposerAutopredict } from '@/store/composer-autopredict'
 import { $composerPopoutGesturesEnabled, setComposerPopoutGesturesEnabled } from '@/store/composer-popout'
 import { $desktopMetricsGate } from '@/store/desktop-metrics'
+import { $edgeHoverReveal, setEdgeHoverReveal } from '@/store/edge-hover-reveal'
 import { $embedAllowed, $embedMode, clearEmbedAllowed, type EmbedMode, setEmbedMode } from '@/store/embed-consent'
+import { recordIaAction } from '@/store/ia-metrics'
+import { themeModePick } from '@/store/ia-metrics-contract'
 import { $modeShadowed } from '@/store/interface-mode'
 import { $introSplash, setIntroSplash } from '@/store/intro-splash'
 import { $fileBrowserOpen, setFileBrowserOpen } from '@/store/layout'
@@ -79,7 +84,8 @@ import { appearanceAdvancedCopy, type AppearanceAdvancedCopy, readingWidthLabels
 import { AppearanceExtraSlot } from './appearance-contrib'
 import { AppearanceOverview } from './appearance-overview'
 import { appearanceOverviewCopy } from './appearance-overview-copy'
-import type { AppearanceSubpageId } from './appearance-subpages'
+import { appearanceSearchEntries } from './appearance-search'
+import { APPEARANCE_SUBPAGES, type AppearanceSubpageId } from './appearance-subpages'
 import { ChatFontSetting } from './chat-font-setting'
 import { MODE_OPTIONS } from './constants'
 import { setNested } from './helpers'
@@ -91,7 +97,15 @@ import {
 import { MinimizeToTraySetting } from './minimize-to-tray-setting'
 import { PetSettings } from './pet-settings'
 import { ListRow, RowFootnoteAction, SectionHeading, SettingsContent, ToggleRow } from './primitives'
+import { SettingsCard, SettingsGroup, SettingsOverview } from './settings-card'
 import { NATIVE_CONTROL_OFFERED, SETTING_IDS, settingElementId } from './settings-manifest'
+import {
+  SettingsPageSearchField,
+  SettingsPageSearchResults,
+  type SettingsPageSearchState,
+  useSettingsPageSearch
+} from './settings-page-search'
+import { forHost, useSettingsPagesCopy } from './settings-pages-copy'
 import { SimplifiedAgentFeedback } from './simplified-agent-feedback'
 import { TerminalFontSetting } from './terminal-font-setting'
 import { useSettingDeepLink } from './use-setting-deep-link'
@@ -420,14 +434,19 @@ interface AppearanceSettingsProps {
 
 export function AppearanceSettings({ subpage }: AppearanceSettingsProps = {}) {
   const redesign = usePortalShell()
+  const { locale, t } = useI18n()
   const [showFeedback, setShowFeedback] = useState(false)
+  // One query spans every sub-page: a hit names the page it lives on, and
+  // clearing it drops the reader back on the page they were already viewing.
+  const entries = useMemo(() => appearanceSearchEntries(t, locale, redesign), [locale, redesign, t])
+  const search = useSettingsPageSearch(entries)
 
   return (
     <InterfaceModeFeedbackContext value={{ showFeedback: showFeedback && !redesign, setShowFeedback }}>
       {redesign && (subpage === undefined || subpage === 'general') ? (
-        <AppearanceOverview advanced={<AppearanceAdvancedSettings />} />
+        <AppearanceOverview advanced={<AppearanceAdvancedSettings />} search={search} />
       ) : (
-        <AppearanceSettingsDetail subpage={subpage} />
+        <AppearanceSettingsDetail search={search} subpage={subpage} />
       )}
     </InterfaceModeFeedbackContext>
   )
@@ -449,11 +468,12 @@ function AppearanceThemeSettings({
   // The default-theme badge belongs to the redesign's theme picker (856:2641); classic never drew it.
   const redesign = usePortalShell()
   const { themeName, defaultThemeName, mode, resolvedMode, availableThemes, setTheme, setMode } = useTheme()
-  const defaultLabel = appearanceOverviewCopy(locale).default
+  const defaultLabel = appearanceOverviewCopy(locale).defaultBadge
   const installs = useStore($marketplaceInstalls)
   const profiles = useStore($profiles)
   const activeProfileKey = normalizeProfileKey(useStore($activeGatewayProfile))
   const a = t.settings.appearance
+  const galleryWheelRef = useWheelHandoff<HTMLDivElement>(compact)
   // One box does double duty: filter installed themes live (below), and run a
   // name search against the VS Code Marketplace (the Cmd-K "Install theme…"
   // backend) for anything not already installed.
@@ -486,6 +506,10 @@ function AppearanceThemeSettings({
           onChange={id => {
             triggerHaptic('crisp')
             setMode(id)
+            const pick = themeModePick(id, mode)
+            if (pick) {
+              recordIaAction(pick)
+            }
           }}
           options={modeOptions}
           value={mode}
@@ -508,8 +532,10 @@ function AppearanceThemeSettings({
           )}
 
           {/* The dedicated theme page uses the page scroller rather
-              than clipping its gallery inside another scroll area. */}
-          <div className={cn('mt-3', compact && 'max-h-96 overflow-y-auto pr-1')}>
+              than clipping its gallery inside another scroll area. The
+              compact gallery's own scroller hands the wheel back to the page
+              at its first and last palette. */}
+          <div className={cn('mt-3', compact && 'max-h-96 overflow-y-auto pr-1')} ref={galleryWheelRef}>
             {filteredThemes.length === 0 ? (
               needle ? (
                 <p className="text-[length:var(--conversation-caption-font-size)] text-(--ui-text-tertiary)">
@@ -620,6 +646,7 @@ function UiScaleRow({ copy }: RowProps) {
     <ListRow
       action={
         <SegmentedControl
+          className="appearance-text-size-control"
           onChange={id => {
             triggerHaptic('selection')
             setZoomPercent(Number(id))
@@ -628,6 +655,7 @@ function UiScaleRow({ copy }: RowProps) {
           value={matchedScalePreset ?? ('' as UiScalePreset)}
         />
       }
+      className="appearance-text-size-row"
       description={copy?.[1] ?? a.uiScaleDesc(zoomPercent)}
       id={settingElementId(ids.uiScale)}
       title={copy?.[0] ?? a.uiScaleTitle}
@@ -819,13 +847,18 @@ function AppActionsRow() {
 
 /** Window-level rows that only mean something on this computer (note 832:2953). */
 function WindowDeviceRows() {
+  // Portal fixes its built-in zone strips and owns its band tools; classic is the only shell with these controls.
+  const portal = usePortalShell()
+
   return (
     <>
-      <TabStripRow />
-      <AppActionsRow />
-      <div id={settingElementId(ids.minimizeToTray)}>
-        <MinimizeToTraySetting />
-      </div>
+      {!portal && <TabStripRow />}
+      {!portal && <AppActionsRow />}
+      {Boolean(window.hermesDesktop?.minimizeToTray) && (
+        <div id={settingElementId(ids.minimizeToTray)}>
+          <MinimizeToTraySetting />
+        </div>
+      )}
       {/* Linux has neither half of this setting, so do not offer a dead lever. */}
       {TRANSLUCENCY_SUPPORTED && <WindowTranslucencySetting />}
     </>
@@ -845,6 +878,7 @@ function AppearanceWindowLayoutSettings() {
         <SessionDensityRow />
       )}
       <WindowDeviceRows />
+      <EdgeHoverRevealRow />
     </>
   )
 }
@@ -1133,9 +1167,12 @@ function LinkPreviewsRow({ copy }: RowProps) {
 }
 
 function AppearanceChatInteractionSettings() {
+  // The portal shell has no vibe hearts; the dead toggle stays classic-only.
+  const portal = usePortalShell()
+
   return (
     <>
-      <VibeHeartsRow />
+      {!portal && <VibeHeartsRow />}
       <ToolCallsRow />
       <HideCodeDiffsRow />
       <CollapseThinkingRow />
@@ -1267,6 +1304,38 @@ function ToursRow() {
   )
 }
 
+function EdgeHoverRevealRow() {
+  const { t } = useI18n()
+  const a = t.settings.appearance
+  const enabled = useStore($edgeHoverReveal)
+
+  return (
+    <ToggleRow
+      checked={enabled}
+      description={a.edgeHoverRevealDesc}
+      id={settingElementId(ids.edgeHoverReveal)}
+      label={a.edgeHoverRevealTitle}
+      onChange={setEdgeHoverReveal}
+    />
+  )
+}
+
+function ComposerAutopredictRow() {
+  const { t } = useI18n()
+  const a = t.settings.appearance
+  const enabled = useStore($composerAutopredict)
+
+  return (
+    <ToggleRow
+      checked={enabled}
+      description={a.composerAutopredictDesc}
+      id={settingElementId(ids.composerAutopredict)}
+      label={a.composerAutopredictTitle}
+      onChange={setComposerAutopredict}
+    />
+  )
+}
+
 function BackdropRow() {
   const { t } = useI18n()
   const a = t.settings.appearance
@@ -1318,6 +1387,7 @@ function AppearanceBehaviorSettings({ subpage }: AppearanceSettingsProps) {
       {show('window-layout') && <FileBrowserRow />}
       {show('window-layout') && <ComposerPopoutRow />}
       {show('general') && <ResumeLastSessionSetting />}
+      {show('chat-display') && <ComposerAutopredictRow />}
       {show('chat-display') && <ReactionsRow />}
       {show('general') && <TipsRow />}
       {show('general') && <ToursRow />}
@@ -1326,78 +1396,82 @@ function AppearanceBehaviorSettings({ subpage }: AppearanceSettingsProps) {
   )
 }
 
-interface AdvancedGroupProps {
-  title: string
-  children: ReactNode
-}
-
-function AdvancedGroup({ title, children }: AdvancedGroupProps) {
-  return (
-    <section className="global-settings-section">
-      <h3 className="appearance-advanced-group-title">{title}</h3>
-      <div>{children}</div>
-    </section>
-  )
-}
-
-/** Redesigned Appearance › Advanced (829:2712): Text, Chat and Layout as drawn, then the controls
- *  that only mean something on this computer (theme gallery, window chrome, pet — note 832:2953). */
+/** The redesigned Appearance page after Reading: Text, Chat, Layout and this device, each a
+ *  settings group over its own card. Rendered directly on the overview, never behind a disclosure. */
 export function AppearanceAdvancedSettings() {
   const { locale } = useI18n()
   const copy = appearanceAdvancedCopy(locale)
+  const pages = useSettingsPagesCopy()
   const [query, setQuery] = useState('')
+  // Portal-only surface, and the portal shell has no vibe hearts.
+  const portal = usePortalShell()
 
   useEffect(() => resetTranslucencyPeek, [])
+
   return (
-    <div className="appearance-advanced-groups">
-      <AdvancedGroup title={copy.groups.text}>
-        <UiScaleRow copy={copy.interfaceScale} />
-        <div id={settingElementId(ids.chatFont)}>
-          <ChatFontSetting />
-        </div>
-        <TextDirectionRow copy={copy.textDirection} />
-      </AdvancedGroup>
-      <AdvancedGroup title={copy.groups.chat}>
-        <ToolCallsRow copy={copy.toolCalls} />
-        <HideCodeDiffsRow copy={copy.hideCodeDiffs} />
-        <CollapseThinkingRow copy={copy.collapseThinking} />
-        <LinkPreviewsRow copy={copy.linkPreviews} />
-        <ReactionsRow copy={copy.reactions} />
-        <VibeHeartsRow copy={copy.vibeHearts} />
-        <BubbleRow copy={copy.bubble} />
-      </AdvancedGroup>
-      <AdvancedGroup title={copy.groups.layout}>
-        <SpacingRow />
-        <ReadingWidthRow />
-        <ThreadTimelineRow copy={copy.timeline} />
-        <ModelPricingRow copy={copy.pricing} />
-        <WelcomeScreenRow copy={copy.welcome} />
-      </AdvancedGroup>
-      <AdvancedGroup title={copy.groups.device}>
-        <AppearanceThemeSettings compact includeId={false} query={query} setQuery={setQuery} />
-        <div id={settingElementId(ids.terminalFont)}>
-          <TerminalFontSetting />
-        </div>
-        <InterfaceModeSettings includeShellToggle={false} />
-        <WindowDeviceRows />
-        <BackdropRow />
-        <FileBrowserRow />
-        <ComposerPopoutRow />
-        <ResumeLastSessionSetting />
-        {/* Tips and tours: the overview's one "Tips & guided tours" switch, with the tip reset. */}
-        <div id={settingElementId(ids.pet)}>
-          <PetSettings />
-        </div>
-      </AdvancedGroup>
+    <>
+      <SettingsGroup meta={forHost(pages.savedHere)} title={copy.groups.text}>
+        <SettingsCard>
+          <UiScaleRow copy={copy.interfaceScale} />
+          <div id={settingElementId(ids.chatFont)}>
+            <ChatFontSetting />
+          </div>
+          <TextDirectionRow copy={copy.textDirection} />
+        </SettingsCard>
+      </SettingsGroup>
+
+      <SettingsGroup meta={forHost(pages.savedHere)} title={copy.groups.chat}>
+        <SettingsCard>
+          <ToolCallsRow copy={copy.toolCalls} />
+          <HideCodeDiffsRow copy={copy.hideCodeDiffs} />
+          <CollapseThinkingRow copy={copy.collapseThinking} />
+          <LinkPreviewsRow copy={copy.linkPreviews} />
+          <ReactionsRow copy={copy.reactions} />
+          {!portal && <VibeHeartsRow copy={copy.vibeHearts} />}
+          <BubbleRow copy={copy.bubble} />
+        </SettingsCard>
+      </SettingsGroup>
+
+      <SettingsGroup meta={forHost(pages.savedHere)} title={copy.groups.layout}>
+        <SettingsCard>
+          <SpacingRow />
+          <ReadingWidthRow />
+          <ThreadTimelineRow copy={copy.timeline} />
+          <ModelPricingRow copy={copy.pricing} />
+          <WelcomeScreenRow copy={copy.welcome} />
+        </SettingsCard>
+      </SettingsGroup>
+
+      <SettingsGroup meta={forHost(pages.savedHere)} title={copy.groups.device}>
+        <SettingsCard>
+          <AppearanceThemeSettings compact includeId={false} query={query} setQuery={setQuery} />
+          <div id={settingElementId(ids.terminalFont)}>
+            <TerminalFontSetting />
+          </div>
+          <WindowDeviceRows />
+          <BackdropRow />
+          <FileBrowserRow />
+          <ComposerPopoutRow />
+          <ResumeLastSessionSetting />
+          <div className="global-settings-card-body pt-3" id={settingElementId(ids.pet)}>
+            <PetSettings />
+          </div>
+        </SettingsCard>
+      </SettingsGroup>
       <AppearanceExtraSlot />
-    </div>
+    </>
   )
 }
 
-function AppearanceSettingsDetail({ subpage }: AppearanceSettingsProps) {
+interface AppearanceSettingsDetailProps extends AppearanceSettingsProps {
+  search: SettingsPageSearchState
+}
+
+function AppearanceSettingsDetail({ search, subpage }: AppearanceSettingsDetailProps) {
   const { t, isSavingLocale } = useI18n()
   const { showFeedback } = useContext(InterfaceModeFeedbackContext)!
   const metricsGate = useStore($desktopMetricsGate)
+  const redesign = usePortalShell()
   const a = t.settings.appearance
 
   // A pointer held on the intensity slider when this overlay closes (Escape
@@ -1410,6 +1484,64 @@ function AppearanceSettingsDetail({ subpage }: AppearanceSettingsProps) {
   const show = (id: AppearanceSubpageId) => subpage === undefined || subpage === id
 
   useSettingDeepLink('config:appearance', page => page !== undefined && show(page as AppearanceSubpageId))
+
+  const bodyRows = (
+    <>
+      {show('general') && (
+        <>
+          <RedesignedInterfaceToggle />
+          {showFeedback && metricsGate === 'on' && <SimplifiedAgentFeedback />}
+        </>
+      )}
+
+      {show('general') && (
+        <ListRow
+          action={<LanguageSwitcher />}
+          description={isSavingLocale ? t.language.saving : t.language.description}
+          id={settingElementId(ids.language)}
+          title={t.language.label}
+        />
+      )}
+
+      {show('theme') && <AppearanceThemeSettings compact={subpage === undefined} query={query} setQuery={setQuery} />}
+      {show('typography') && <AppearanceTypographySettings />}
+      {show('window-layout') && <AppearanceWindowLayoutSettings />}
+      {show('chat-display') && <AppearanceChatPresentationSettings />}
+
+      {show('window-layout') && <BackdropRow />}
+      {show('chat-display') && <ThreadTimelineRow />}
+
+      <AppearanceBehaviorSettings subpage={subpage} />
+    </>
+  )
+
+  const petRow = show('pet') && (
+    <div
+      className={cn(subpage === undefined ? 'mt-6' : 'global-settings-card-body')}
+      id={settingElementId(ids.pet)}
+    >
+      <PetSettings />
+    </div>
+  )
+
+  if (redesign && subpage !== undefined) {
+    const page = APPEARANCE_SUBPAGES.find(entry => entry.id === subpage)
+
+    return (
+      <SettingsContent>
+        <AppearanceSearchScope placeholder={t.settings.search.appearancePlaceholder} search={search}>
+          <SettingsOverview>
+            <SettingsGroup title={page ? t.settings.subpages[page.labelKey] : a.title}>
+              <SettingsCard>
+                {bodyRows}
+                {petRow}
+              </SettingsCard>
+            </SettingsGroup>
+          </SettingsOverview>
+        </AppearanceSearchScope>
+      </SettingsContent>
+    )
+  }
 
   const content = (
     <>
@@ -1424,41 +1556,11 @@ function AppearanceSettingsDetail({ subpage }: AppearanceSettingsProps) {
         )}
 
         <div className={subpage === undefined ? 'mt-2' : undefined}>
-          {show('general') && (
-            <>
-              <RedesignedInterfaceToggle />
-              {showFeedback && metricsGate === 'on' && <SimplifiedAgentFeedback />}
-            </>
-          )}
-
-          {show('general') && (
-            <ListRow
-              action={<LanguageSwitcher />}
-              description={isSavingLocale ? t.language.saving : t.language.description}
-              id={settingElementId(ids.language)}
-              title={t.language.label}
-            />
-          )}
-
-          {show('theme') && (
-            <AppearanceThemeSettings compact={subpage === undefined} query={query} setQuery={setQuery} />
-          )}
-          {show('typography') && <AppearanceTypographySettings />}
-          {show('window-layout') && <AppearanceWindowLayoutSettings />}
-          {show('chat-display') && <AppearanceChatPresentationSettings />}
-
-          {show('window-layout') && <BackdropRow />}
-          {show('chat-display') && <ThreadTimelineRow />}
-
-          <AppearanceBehaviorSettings subpage={subpage} />
+          {bodyRows}
         </div>
       </div>
 
-      {show('pet') && (
-        <div className={subpage === undefined ? 'mt-6' : undefined} id={settingElementId(ids.pet)}>
-          <PetSettings />
-        </div>
-      )}
+      {petRow}
 
       {/* Plugin-provided appearance controls — the sanctioned seam for a
           plugin that used to inject nodes into this page. Top-level page only:
@@ -1468,5 +1570,34 @@ function AppearanceSettingsDetail({ subpage }: AppearanceSettingsProps) {
     </>
   )
 
-  return <SettingsContent>{content}</SettingsContent>
+  return (
+    <SettingsContent>
+      <AppearanceSearchScope placeholder={t.settings.search.appearancePlaceholder} search={search}>
+        {content}
+      </AppearanceSearchScope>
+    </SettingsContent>
+  )
+}
+
+/** The page-level search above the appearance rows: a live query swaps them for the
+ *  matching settings, grouped by the sub-page each one lives on. */
+function AppearanceSearchScope({
+  children,
+  placeholder,
+  search
+}: {
+  children: ReactNode
+  placeholder: string
+  search: SettingsPageSearchState
+}) {
+  return (
+    <>
+      <SettingsPageSearchField onChange={search.setQuery} placeholder={placeholder} value={search.query} />
+      {search.isSearching ? (
+        <SettingsPageSearchResults entries={search.results} onSelect={() => search.setQuery('')} query={search.query} />
+      ) : (
+        children
+      )}
+    </>
+  )
 }

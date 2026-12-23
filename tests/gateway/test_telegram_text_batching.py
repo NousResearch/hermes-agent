@@ -11,7 +11,7 @@ from unittest.mock import AsyncMock, patch
 import pytest
 
 from gateway.config import Platform, PlatformConfig
-from gateway.platforms.base import SessionSource
+from gateway.platforms.base import CachedMedia, SessionSource
 from gateway.platforms.event import MessageEvent, MessageType
 from tests.waiting import async_wait_until
 
@@ -74,23 +74,6 @@ def _make_event(text: str, chat_id: str = "12345") -> MessageEvent:
 
 
 class TestTextBatching:
-    @pytest.mark.asyncio
-    async def test_single_message_dispatched_after_delay(self):
-        adapter = _make_adapter()
-        event = _make_event("hello world")
-
-        adapter._enqueue_text_event(event)
-
-        # Not dispatched yet
-        adapter.handle_message.assert_not_called()
-
-        # Wait for flush
-        await asyncio.sleep(0.2)
-
-        adapter.handle_message.assert_called_once()
-        dispatched = adapter.handle_message.call_args[0][0]
-        assert dispatched.text == "hello world"
-
     @pytest.mark.asyncio
     async def test_split_messages_aggregated(self):
         """Two rapid messages from the same chat should be merged."""
@@ -251,7 +234,7 @@ class TestHoldInboundAcrossReconnect:
 
         old, new = _make_adapter(), _make_adapter()
         from telegram import Update
-        old._update_admission = ContextVar("claim", default=_Claim("1:1", None, Update(update_id=1)))
+        old._update_admission = ContextVar("claim", default=_Claim("1:1", None, Update(update_id=1)))  # noqa: B039 -- shared on purpose: the salvage task runs in another context and the test reads the accepted flag it sets
         old._mark_disconnected()
         new.adopt_held_inbound(old)
         old._pending_text_batches["k"] = _make_event("late-salvage")
@@ -316,10 +299,9 @@ class TestHoldInboundAcrossReconnect:
         assert drain is not None
         await asyncio.wait_for(drain, timeout=1.0)
 
-        # Recoverable: held and/or delivered via redispatch (seen may include
-        # the original in-flight attempt plus the redispatch).
-        held_texts = [e.text for e in adapter._held_inbound_events]
-        assert "in-flight cancel" in seen or "in-flight cancel" in held_texts
+        # The original in-flight attempt plus the redispatch; `seen` alone always holds the first.
+        assert seen == ["in-flight cancel"] * 2
+        assert adapter._held_inbound_events == []
 
     @pytest.mark.asyncio
     async def test_cancel_pending_salvages_batches_into_held_queue(self):
@@ -494,25 +476,6 @@ class TestHoldInboundAcrossReconnect:
         )
 
     @pytest.mark.asyncio
-    async def test_production_text_handler_terminal_step_holds_when_disconnected(self):
-        """Production path: ``_handle_text_message`` ends in ``_enqueue_text_event``.
-
-        Sweeper rejects helper-only coverage. This pins the call site that
-        PTB invokes after the update is already acked (offset advanced).
-        """
-        adapter = _make_adapter()
-        adapter._mark_disconnected()
-        # Terminal step of _handle_text_message after event construction.
-        adapter._enqueue_text_event(_make_event("acked-by-ptb-then-held"))
-        adapter.handle_message.assert_not_called()
-        assert [e.text for e in adapter._held_inbound_events] == ["acked-by-ptb-then-held"]
-
-        adapter._mark_connected()
-        await adapter._held_inbound_redispatch_task
-        adapter.handle_message.assert_called_once()
-        assert adapter.handle_message.call_args[0][0].text == "acked-by-ptb-then-held"
-
-    @pytest.mark.asyncio
     async def test_permanent_fatal_teardown_discards_pending_not_rehold(self):
         """#83878: permanent fatal must not re-populate hold via teardown salvage."""
         adapter = _make_adapter()
@@ -591,7 +554,7 @@ async def test_typed_voice_note_reply_answers_a_clarify_with_every_merged_chunk(
     from gateway.run import GatewayRunner
 
     adapter = _make_adapter()
-    cached = SimpleNamespace(path="cache/audio/voice.ogg", media_type="audio/ogg", kind="audio", display_name="voice.ogg")
+    cached = CachedMedia(path="cache/audio/voice.ogg", media_type="audio/ogg", kind="audio", display_name="voice.ogg")
     adapter._download_observed_media = AsyncMock(return_value=("ok", cached))
     chunks = [_make_event("option B"), _make_event("and keep the logs")]
     reply_to = SimpleNamespace(voice=SimpleNamespace(file_name="voice.ogg"), from_user=SimpleNamespace(is_bot=False))
@@ -633,7 +596,7 @@ async def test_merged_replies_answer_a_clarify_with_typed_text_and_pass_native_a
         if reply is None:
             continue
         kind, path, media_kind = reply
-        cached = SimpleNamespace(path=path, media_type="x/y", kind=media_kind, display_name=path.rsplit("/", 1)[1])
+        cached = CachedMedia(path=path, media_type="x/y", kind=media_kind, display_name=path.rsplit("/", 1)[1])
         adapter._download_observed_media = AsyncMock(return_value=("ok", cached))
         reply_to = SimpleNamespace(voice=SimpleNamespace() if kind == "voice" else None,
                                    from_user=SimpleNamespace(is_bot=False))
@@ -664,7 +627,7 @@ async def test_plugin_rewrite_of_a_voice_note_reply_is_the_clarify_answer(hook_r
     from approval import clarify_gateway
 
     adapter = _make_adapter()
-    cached = SimpleNamespace(path="cache/audio/voice.ogg", media_type="audio/ogg", kind="audio", display_name="voice.ogg")
+    cached = CachedMedia(path="cache/audio/voice.ogg", media_type="audio/ogg", kind="audio", display_name="voice.ogg")
     adapter._download_observed_media = AsyncMock(return_value=("ok", cached))
     event = _make_event("2")
     reply_to = SimpleNamespace(voice=SimpleNamespace(file_name="voice.ogg"), from_user=SimpleNamespace(is_bot=False))

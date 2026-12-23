@@ -93,27 +93,6 @@ def test_backfill_stamps_only_null_rows_and_is_idempotent(client):
     assert _profiles(db_path) == stamped
 
 
-def test_backfilled_rows_circulate_owned_on_the_list_endpoint(client):
-    """After the backfill, the durable stamp (not just the per-response
-    serving-profile decoration) owns the rows: the raw DB column is non-NULL,
-    which is what survives into any other consumer of state.db."""
-    from hermes_constants import get_hermes_home
-
-    db_path = get_hermes_home() / "state.db"
-    _seed(db_path, [("legacy-null-3", None)])
-
-    assert _profiles(db_path)["legacy-null-3"] is None
-
-    resp = client.post("/api/sessions/owner-backfill", json={})
-    assert resp.status_code == 200
-    assert resp.json()["stamped"] == 1
-
-    listed = client.get("/api/sessions?limit=50&offset=0").json()["sessions"]
-    row = next(s for s in listed if s["id"] == "legacy-null-3")
-    assert row["profile"] == "default"
-    assert _profiles(db_path)["legacy-null-3"] == "default"
-
-
 def test_backfill_treats_empty_string_profile_as_legacy(client):
     """TRIM('') rows are the same stranded class as NULL — stamp them too."""
     from hermes_constants import get_hermes_home

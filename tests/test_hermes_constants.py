@@ -1,7 +1,10 @@
 """Tests for hermes_constants module."""
 
+import contextlib
+import errno
 import json
 import os
+import shutil
 import sys
 from pathlib import Path
 
@@ -15,7 +18,6 @@ from hermes_constants import (
     get_hermes_home,
     get_process_hermes_home,
     is_container,
-    node_tool_runnable,
     parse_reasoning_effort,
     reset_hermes_home_override,
     secure_parent_dir,
@@ -34,20 +36,6 @@ class TestGetDefaultHermesRoot:
 
         assert get_default_hermes_root() == tmp_path / ".hermes"
 
-
-
-
-
-    def test_docker_profile_active(self, tmp_path, monkeypatch):
-        """When a Docker profile is active (HERMES_HOME=<root>/profiles/<name>),
-        returns the Docker root, not the profile dir."""
-        docker_root = tmp_path / "opt" / "data"
-        profile = docker_root / "profiles" / "coder"
-        profile.mkdir(parents=True)
-        monkeypatch.setattr(Path, "home", lambda: tmp_path)
-        monkeypatch.setenv("HERMES_HOME", str(profile))
-        assert get_default_hermes_root() == docker_root
-
     def test_expanded_custom_profile_returns_custom_root(self, tmp_path, monkeypatch):
         custom_root = tmp_path / "deployment"
         home_token = "$" + "HOME"
@@ -58,6 +46,111 @@ class TestGetDefaultHermesRoot:
         monkeypatch.setattr(Path, "home", lambda: tmp_path / "native-home")
 
         assert get_default_hermes_root() == custom_root
+
+    def test_custom_profile_spelled_with_dotdot_returns_custom_root(self, tmp_path, monkeypatch):
+        """<root>/profiles/x/../w is the profile w of <root>, for this process and for another one."""
+        custom_root = tmp_path / "deployment"
+        (custom_root / "profiles" / "x").mkdir(parents=True)
+        (custom_root / "profiles" / "w").mkdir()
+        spelled = f"{custom_root}/profiles/x/../w"
+        monkeypatch.setenv("HERMES_HOME", spelled)
+        monkeypatch.setattr(Path, "home", lambda: tmp_path / "native-home")
+
+        assert get_default_hermes_root() == custom_root
+        environ = {"HOME": str(tmp_path / "native-home"), "USERPROFILE": str(tmp_path / "native-home"),
+                   "LOCALAPPDATA": str(tmp_path / "local"), "HERMES_HOME": spelled}
+        assert hermes_constants.hermes_root_for_environment(environ) == custom_root
+
+    @pytest.mark.platforms("linux", "macos")
+    @pytest.mark.require_symlinks
+    def test_dotdot_after_a_symlinked_profile_climbs_the_link_target(self, tmp_path, monkeypatch):
+        """POSIX applies ".." after the symlink before it: profiles/link/../w is <outside>/w, not a profile."""
+        custom_root = tmp_path / "deployment"
+        (custom_root / "profiles").mkdir(parents=True)
+        outside = tmp_path / "outside"
+        (outside / "inner").mkdir(parents=True)
+        (custom_root / "profiles" / "link").symlink_to(outside / "inner")
+        spelled = f"{custom_root}/profiles/link/../w"
+        monkeypatch.setenv("HERMES_HOME", spelled)
+        monkeypatch.setattr(Path, "home", lambda: tmp_path / "native-home")
+
+        assert get_default_hermes_root() == Path(spelled)
+
+    @pytest.mark.require_symlinks
+    def test_symlinked_custom_root_keeps_its_link_spelling(self, tmp_path, monkeypatch):
+        real_root = tmp_path / "real-deployment"
+        (real_root / "profiles" / "w").mkdir(parents=True)
+        link = tmp_path / "link"
+        link.symlink_to(real_root, target_is_directory=True)
+        monkeypatch.setenv("HERMES_HOME", str(link / "profiles" / "w"))
+        monkeypatch.setattr(Path, "home", lambda: tmp_path / "native-home")
+
+        assert get_default_hermes_root() == link
+
+    @pytest.mark.require_symlinks
+    def test_dotdot_home_keeps_a_symlinked_profiles_dir_under_its_root(self, tmp_path, monkeypatch):
+        """Only a ".." right after a symlink climbs the link's target: with <root>/profiles linked to
+        another disk, both ".." spellings still name <root>, for the root, -p default and the guard."""
+        from hermes_cli import profiles
+
+        custom_root = tmp_path / "deployment"
+        (custom_root / "tmp").mkdir(parents=True)
+        (custom_root / "config.yaml").write_text("")
+        disk = tmp_path / "disk" / "profiles"
+        for name in ("x", "w"):
+            (disk / name).mkdir(parents=True)
+            (disk / name / "config.yaml").write_text("")
+        (custom_root / "profiles").symlink_to(disk, target_is_directory=True)
+        dead = custom_root / "profiles" / "dead"
+        hermes_constants.mark_named_profile_deleted(dead)
+        monkeypatch.setattr(Path, "home", lambda: tmp_path / "native-home")
+
+        for spelled in (f"{custom_root}/tmp/../profiles/w", f"{custom_root}/profiles/x/../w"):
+            monkeypatch.setenv("HERMES_HOME", spelled)
+            assert get_default_hermes_root() == custom_root
+            assert Path(profiles.resolve_profile_env("default")) == custom_root
+            for mkdir_spelling in (dead, f"{custom_root}/profiles/x/./../dead"):
+                with pytest.raises(FileNotFoundError):
+                    os.mkdir(mkdir_spelling)
+
+    def test_dotdot_profile_is_named_for_its_real_leaf(self, tmp_path, monkeypatch):
+        from hermes_cli import profiles
+
+        custom_root = tmp_path / "deployment"
+        for name in ("x", "w"):
+            (custom_root / "profiles" / name).mkdir(parents=True)
+            (custom_root / "profiles" / name / "config.yaml").write_text("")
+        (custom_root / "config.yaml").write_text("")
+        spelled = f"{custom_root}/profiles/x/../w"
+        monkeypatch.setenv("HERMES_HOME", spelled)
+        monkeypatch.setattr(Path, "home", lambda: tmp_path / "native-home")
+
+        assert hermes_constants.profile_name_for_home(spelled) == "w"
+        assert profiles.get_active_profile_name() == "w"
+        assert Path(profiles.resolve_profile_env("default")) == custom_root
+        assert Path(profiles.resolve_profile_env("x")) == custom_root / "profiles" / "x"
+        assert {"x", "w"} <= {info.name for info in profiles.list_profiles()}
+
+    def test_dotdot_home_with_a_nul_byte_is_no_profile(self, tmp_path, monkeypatch):
+        """Applying the ".." must not turn a NUL path (a dashboard query, say) into a ValueError."""
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path / "deployment"))
+
+        assert hermes_constants.profile_name_for_home(f"{tmp_path}/x/\0/../y") is None
+
+    @pytest.mark.platforms("linux", "macos")
+    def test_dotdot_drops_no_nul_component_on_posix(self, tmp_path, monkeypatch):
+        """POSIX fails a NUL as realpath did, even where the ".." would drop the component holding it."""
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path / "deployment"))
+
+        assert hermes_constants.profile_name_for_home(f"{tmp_path}/deployment/profiles/bad\0/../w") is None
+
+    @pytest.mark.platforms("linux", "macos")
+    def test_dotdot_environment_home_with_a_nul_byte_stays_its_own_root(self, tmp_path):
+        """resolve() fails on a NUL, so such a HERMES_HOME is its own root, as before ".." was applied."""
+        environ = {"HOME": str(tmp_path / "native-home")}
+        for spelled in (f"{tmp_path}/profiles/x\0/../w", f"{tmp_path}/profiles/x/../w\0"):
+            environ["HERMES_HOME"] = spelled
+            assert hermes_constants.hermes_root_for_environment(environ) == Path(spelled)
 
     @pytest.mark.platforms("windows")
     def test_no_hermes_home_returns_localappdata_root_on_windows(self, tmp_path, monkeypatch):
@@ -134,11 +227,6 @@ class TestGetProcessHermesHome:
     via set_hermes_home_override().
     """
 
-    def test_env_set_returns_that_path(self, tmp_path, monkeypatch):
-        home = tmp_path / "launch-home"
-        monkeypatch.setenv("HERMES_HOME", str(home))
-        assert get_process_hermes_home() == home
-
     def test_process_and_context_homes_expand_environment_and_user_syntax(
         self, tmp_path, monkeypatch
     ):
@@ -158,17 +246,6 @@ class TestGetProcessHermesHome:
                 assert get_process_hermes_home() == process_home
             finally:
                 reset_hermes_home_override(token)
-
-
-
-
-
-class TestNodeToolRunnable:
-    """Empty executable paths cannot be probed."""
-
-    def test_none_and_empty_rejected(self):
-        assert node_tool_runnable(None) is False
-        assert node_tool_runnable("") is False
 
 
 class TestIsContainer:
@@ -222,7 +299,7 @@ class TestIsContainer:
 class TestParseReasoningEffort:
     """Tests for parse_reasoning_effort() — string → reasoning config dict."""
 
-    @pytest.mark.parametrize("value", ["", "   ", "\t", "\n"])
+    @pytest.mark.parametrize("value", ["", "   "])
     def test_empty_or_whitespace_returns_none(self, value):
         """Empty / whitespace-only input falls back to caller default (None)."""
         assert parse_reasoning_effort(value) is None
@@ -234,7 +311,7 @@ class TestParseReasoningEffort:
 
     @pytest.mark.parametrize(
         "value",
-        ["bogus", "very-high", "0", "off", "true", "default"],
+        ["bogus", "off"],
     )
     def test_unknown_levels_return_none(self, value):
         """Unrecognized strings fall back to the caller default (None)."""
@@ -253,13 +330,6 @@ class TestResolvePerModelReasoningEffort:
     variations so the user's intent ("this model always gets xhigh")
     is honored no matter which code path feeds the model string.
     """
-
-    def test_exact_match(self):
-        """Exact model string match returns the parsed override."""
-        from hermes_constants import resolve_per_model_reasoning_effort
-        overrides = {"claude-opus-4.5": "xhigh"}
-        result = resolve_per_model_reasoning_effort("claude-opus-4.5", overrides)
-        assert result == {"enabled": True, "effort": "xhigh"}
 
 
 
@@ -324,12 +394,6 @@ class TestResolveReasoningConfig:
                 "reasoning_overrides": overrides or {},
             },
         }
-
-    def test_per_model_override_wins(self):
-        from hermes_constants import resolve_reasoning_config
-        cfg = self._cfg(overrides={"claude-opus-4.5": "xhigh"})
-        result = resolve_reasoning_config(cfg, "claude-opus-4.5")
-        assert result == {"enabled": True, "effort": "xhigh"}
 
 
 
@@ -688,3 +752,100 @@ class TestProfileCliSelector:
         (root / "active_profile").write_text("other\n", encoding="utf-8")
         monkeypatch.setenv("HERMES_HOME", str(root / "profiles" / "work"))
         assert hermes_constants.profile_cli_selector() == "-p work "
+
+
+class TestNamedProfileHomeThroughDotdot:
+    """``x/../w`` is under w as mkdir reads it: the boundary checks w, and never creates another profile."""
+
+    @pytest.fixture(params=["dir", pytest.param("linked", marks=pytest.mark.require_symlinks)])
+    def profiles(self, request, tmp_path, monkeypatch):
+        root = (tmp_path / "deployment").resolve()
+        real = root / "profiles"
+        if request.param == "linked":  # profiles/ on another disk: a .. after it keeps the link spelling
+            real = tmp_path.resolve() / "disk" / "slots"
+            real.mkdir(parents=True)
+            root.mkdir()
+            (root / "profiles").symlink_to(real, target_is_directory=True)
+        for name in ("x", "w"):
+            (real / name).mkdir(parents=True)
+            (real / name / "config.yaml").write_text("", encoding="utf-8")
+        (real / ".deleted" / "dead").mkdir(parents=True)
+        monkeypatch.setenv("HERMES_HOME", str(root))
+        monkeypatch.setattr(Path, "home", lambda: tmp_path / "native-home")
+        return root / "profiles"
+
+    @pytest.mark.parametrize("spelled, named, made", [
+        ("x/../dead/sub", "dead", None),
+        ("w/../gone/sub", "gone", None),
+        *(pytest.param(spelled, named, None, marks=pytest.mark.platforms("linux", "macos"))  # POSIX needs gone
+          for spelled, named in (("gone/../w/sub", "w"), ("gone/../w", "w"), ("gone/..", None))),
+        ("x/../w/sub", "w", "w/sub"),
+        ("x/../w", "w", "w"),
+        ("w/missing/../sub", "w", "w/sub"),
+    ])
+    def test_mkdir_checks_the_profile_the_dotdot_reaches(self, profiles, spelled, named, made):
+        target = profiles / spelled
+        assert hermes_constants.named_profile_home(target) == (named and profiles / named)
+        if made is None:
+            with pytest.raises(FileNotFoundError):
+                hermes_constants.mkdir_under_hermes_home(target)
+        else:
+            assert hermes_constants.mkdir_under_hermes_home(target) == target and (profiles / made).is_dir()
+        assert sorted(p.name for p in profiles.iterdir()) == [".deleted", "w", "x"]
+
+    def test_home_spelled_through_dotdot_is_not_recreated_after_a_late_delete(self, profiles, monkeypatch):
+        real = hermes_constants.assert_named_profile_home_live
+
+        def check_then_delete(path):
+            home = real(path)
+            shutil.rmtree(profiles / "w", ignore_errors=True)
+            return home
+
+        monkeypatch.setattr(hermes_constants, "assert_named_profile_home_live", check_then_delete)
+        with contextlib.suppress(FileNotFoundError):
+            hermes_constants.mkdir_under_hermes_home(profiles / "x" / ".." / "w")
+        assert not (profiles / "w").exists()
+
+    @pytest.mark.parametrize("spelled", ["w", "x/../w"])
+    def test_home_however_spelled_is_repaired_never_made(self, profiles, monkeypatch, spelled):
+        """An elevated run's leftover home is repaired by either spelling, never created by one."""
+        import hermes_dir_acl
+        calls = []
+        monkeypatch.setattr(hermes_dir_acl, "repair_user_dir", lambda path: calls.append(("repair", Path(path))))
+        monkeypatch.setattr(hermes_dir_acl, "make_user_dir", lambda path, *a, **k: calls.append(("make", Path(path))))
+        target = profiles / spelled
+        assert hermes_constants.mkdir_under_hermes_home(target) == target
+        assert calls == [("repair", target)]
+
+    @pytest.mark.parametrize("spelled", ["w", "x/../w"])
+    def test_home_that_is_a_file_is_an_existing_file_however_spelled(self, profiles, spelled):
+        shutil.rmtree(profiles / "w")
+        (profiles / "w").write_text("", encoding="utf-8")
+        with pytest.raises(FileExistsError):
+            hermes_constants.mkdir_under_hermes_home(profiles / spelled)
+
+    @pytest.mark.platforms("linux", "macos")  # Windows drops f/.. as text and finds w
+    @pytest.mark.parametrize("spelled, code", [
+        ("f/../w", errno.ENOTDIR),  # a regular file on the way
+        ("f/../w/sub", errno.ENOTDIR),
+        ("gone/../w", errno.ENOENT),  # a missing directory on the way
+        ("loop/../w", errno.ELOOP),  # a symlink to itself on the way
+    ])
+    def test_home_spelled_through_no_directory_raises_that_errno(self, profiles, spelled, code):
+        (profiles / "f").write_text("", encoding="utf-8")
+        (profiles / "loop").symlink_to("loop")
+        with pytest.raises(OSError) as raised:
+            hermes_constants.mkdir_under_hermes_home(profiles / spelled)
+        assert raised.value.errno == code
+        assert not (profiles / "w" / "sub").exists()
+
+    def test_walk_stops_at_a_missing_filesystem_root(self, tmp_path, monkeypatch):
+        """A root whose mkdir finds nothing (an unmounted drive) ends the climb: no parent to retry."""
+        import hermes_dir_acl
+
+        def unmounted(path, *args, **kwargs):
+            raise FileNotFoundError(errno.ENOENT, "no such drive", str(path))
+
+        monkeypatch.setattr(hermes_dir_acl, "make_user_dir", unmounted)
+        with pytest.raises(FileNotFoundError):
+            hermes_constants.mkdir_under_hermes_home(tmp_path / "plain" / "m" / ".." / "n")

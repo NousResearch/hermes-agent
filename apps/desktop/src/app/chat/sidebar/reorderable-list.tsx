@@ -1,4 +1,4 @@
-import type { useSensors } from '@dnd-kit/core'
+import type { CollisionDetection, useSensors } from '@dnd-kit/core'
 import { closestCenter, DndContext, type DragEndEvent, type DragMoveEvent, type DragStartEvent } from '@dnd-kit/core'
 import { arrayMove, SortableContext, useSortable, verticalListSortingStrategy } from '@dnd-kit/sortable'
 import { atom } from 'nanostores'
@@ -14,6 +14,97 @@ import { PROJECT_ROW_DROP_ATTR } from '../session-drag'
 // dnd-kit's auto-scroll from dragging the rail — or the window — sideways when
 // the pointer nears an edge, killing the horizontal "drag to valhalla".
 const reorderAutoScroll = { threshold: { x: 0, y: 0.2 } }
+
+// Small vertical overshoot past the first/last row keeps intentional edge
+// reorders from snapping back, while clamping to the scroll viewport keeps
+// off-screen rows scrolled behind headers or Pinned from matching.
+const VERTICAL_EDGE_SLACK_PX = 16
+
+function verticalScrollClip(node: HTMLElement | null): { bottom: number; top: number } {
+  let top = -Infinity
+  let bottom = Infinity
+
+  for (let el = node?.parentElement ?? null; el && el !== document.body; el = el.parentElement) {
+    const { overflowY } = getComputedStyle(el)
+
+    if (overflowY !== 'auto' && overflowY !== 'scroll') {
+      continue
+    }
+
+    const rect = el.getBoundingClientRect()
+
+    if (rect.height > 0) {
+      top = Math.max(top, rect.top)
+      bottom = Math.min(bottom, rect.bottom)
+    }
+  }
+
+  return { bottom, top }
+}
+
+function pointerCoordinatesFor(event: Event, delta: { x: number; y: number }): { x: number; y: number } | null {
+  if ('clientX' in event && 'clientY' in event) {
+    const { clientX, clientY } = event as MouseEvent
+
+    if (typeof clientX === 'number' && typeof clientY === 'number') {
+      return { x: clientX + delta.x, y: clientY + delta.y }
+    }
+  }
+
+  if ('touches' in event) {
+    const touch = (event as TouchEvent).touches?.[0] ?? (event as TouchEvent).changedTouches?.[0]
+
+    if (touch) {
+      return { x: touch.clientX + delta.x, y: touch.clientY + delta.y }
+    }
+  }
+
+  return null
+}
+
+// A sideways carry belongs to the workspace's session drag, not this sortable
+// list. closestCenter alone always finds a row, even several panes away.
+const withinListClosestCenter: CollisionDetection = args => {
+  const pointer = args.pointerCoordinates
+
+  if (pointer) {
+    let left = Infinity
+    let top = Infinity
+    let right = -Infinity
+    let bottom = -Infinity
+
+    // Keep closest-center sorting in the gaps between rows, but do not
+    // nominate an over target outside the list's visible sidebar region.
+    for (const rect of args.droppableRects.values()) {
+      left = Math.min(left, rect.left)
+      top = Math.min(top, rect.top)
+      right = Math.max(right, rect.right)
+      bottom = Math.max(bottom, rect.bottom)
+    }
+
+    if (left > right || top > bottom) {
+      return []
+    }
+
+    const sampleNode = args.droppableContainers.find(container => container.node.current)?.node.current ?? null
+    // Use the enclosing sidebar's horizontal span when present so drifting into
+    // sidebar padding or scrollbar gutters does not abort vertical reordering,
+    // while crossing into a workspace pane (LTR or RTL) cuts off immediately.
+    const sidebarRect = sampleNode?.closest<HTMLElement>('[data-slot="sidebar"]')?.getBoundingClientRect()
+    const minX = sidebarRect && sidebarRect.width > 0 ? sidebarRect.left : left
+    const maxX = sidebarRect && sidebarRect.width > 0 ? sidebarRect.right : right
+    const clip = verticalScrollClip(sampleNode)
+    const minY = Math.max(top - VERTICAL_EDGE_SLACK_PX, clip.top)
+    const maxY = Math.min(bottom + VERTICAL_EDGE_SLACK_PX, clip.bottom)
+
+    if (pointer.x < minX || pointer.x > maxX || pointer.y < minY || pointer.y > maxY) {
+      return []
+    }
+  }
+
+  // Keyboard drags do not have pointer coordinates.
+  return closestCenter(args)
+}
 
 // One self-contained, nesting-safe reorderable list. It owns its DndContext, so a
 // drag only ever collides with THIS list's own items — drop it at any depth (repos,
@@ -69,6 +160,14 @@ export function ReorderableList({
     releaseEscapeRef.current = null
   }
 
+  // dnd-kit rebuilds its sortable context, re-rendering every item, whenever `items` is a new
+  // array: callers build `ids` per render, so hand it the same one until the order changes.
+  const items = useRef(ids)
+
+  if (ids.length !== items.current.length || ids.some((id, index) => id !== items.current[index])) {
+    items.current = ids
+  }
+
   const mark = (target: HTMLElement | null) => {
     if (target !== over.current) {
       over.current?.removeAttribute(PROJECT_ROW_DROP_ATTR)
@@ -100,7 +199,7 @@ export function ReorderableList({
     }
   }
 
-  const handleDragMove = ({ active }: DragMoveEvent) => {
+  const handleDragMove = ({ activatorEvent, active, delta }: DragMoveEvent) => {
     const { initial, translated } = active.rect.current
     const target = initial && translated && outside?.accepts(String(active.id)) ? outside.target() : null
 
@@ -110,14 +209,14 @@ export function ReorderableList({
       return
     }
 
-    // Where the item is drawn: moved on Y only (useSortableBindings), but its x follows the pointer
-    // (dnd-kit's own transform tracks both axes). Hit-test the REAL horizontal position so carrying
-    // a chat sideways out of the sidebar — into a workspace pane to split it there — clears this
-    // list's outside target instead of still hovering Pinned, which would pin AND split one drop.
-    // Hit-tested, so a target scrolled out of its clip is not under the item where its box would be.
+    // Hit-test the pointer's real coordinates rather than the row midpoint
+    // (translated.left + width/2 lags behind the pointer when grabbed right of
+    // center, leaving Pinned hovered while the pointer is already in a chat pane's
+    // split band). Fall back to the translated midpoint for keyboard drags.
+    const pointer = pointerCoordinatesFor(activatorEvent, delta)
     const under = document.elementsFromPoint(
-      translated.left + translated.width / 2,
-      translated.top + translated.height / 2
+      pointer ? pointer.x : translated.left + translated.width / 2,
+      pointer ? pointer.y : translated.top + translated.height / 2
     )
 
     mark(under.includes(target) ? target : null)
@@ -158,7 +257,7 @@ export function ReorderableList({
   return (
     <DndContext
       autoScroll={reorderAutoScroll}
-      collisionDetection={closestCenter}
+      collisionDetection={withinListClosestCenter}
       onDragCancel={() => {
         mark(null)
         endPinDrag(pinDrag)
@@ -169,7 +268,7 @@ export function ReorderableList({
       onDragStart={handleDragStart}
       sensors={sensors}
     >
-      <SortableContext items={ids} strategy={verticalListSortingStrategy}>
+      <SortableContext items={items.current} strategy={verticalListSortingStrategy}>
         {children}
       </SortableContext>
     </DndContext>

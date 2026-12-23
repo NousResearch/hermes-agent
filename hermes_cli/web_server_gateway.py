@@ -2,6 +2,7 @@
 subprocess spawning, gateway restart plumbing, system platform display.
 """
 
+import importlib
 import logging
 import json
 import os
@@ -13,8 +14,26 @@ import time
 import urllib.request
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
-from hermes_cli._subprocess_compat import windows_detach_flags, windows_detach_flags_without_breakaway
+
+from gateway.action_handoff import track_restart
+from hermes_cli._subprocess_compat import (
+    windows_detach_flags,
+    windows_detach_flags_without_breakaway,
+)
 from hermes_cli.config import get_hermes_home
+from hermes_cli.urllib_security import open_credentialed_url
+
+
+def _noop_reap_in_background(_proc: subprocess.Popen) -> None:
+    """Pre-update fallback: detached child stays unreaped until this process exits/restarts."""
+
+
+# v0.23.6 processes cache hermes_cli._subprocess_compat at boot before reap_in_background existed.
+reap_in_background = getattr(
+    importlib.import_module("hermes_cli._subprocess_compat"),
+    "reap_in_background",
+    _noop_reap_in_background,
+)
 
 # Same logger the code used before extraction (record parity).
 _log = logging.getLogger("hermes_cli.web_server")
@@ -56,7 +75,8 @@ def _probe_gateway_health() -> tuple[bool, dict | None]:
             req = urllib.request.Request(path, method="GET")
             if api_key and path.endswith("/health/detailed"):
                 req.add_header("Authorization", f"Bearer {api_key}")
-            with urllib.request.urlopen(req, timeout=_GATEWAY_HEALTH_TIMEOUT) as resp:
+            # A redirect to another origin must not carry the bearer along.
+            with open_credentialed_url(req, timeout=_GATEWAY_HEALTH_TIMEOUT) as resp:
                 if resp.status == 200:
                     return True, _read_dashboard_json_response(resp)
         except Exception:
@@ -211,7 +231,7 @@ def _collect_profile_gateway_topology() -> dict[str, Any]:
         served = [str(p) for p in ((runtime or {}).get("served_profiles") or [])]
         if name == "default" and len(served) > 1:
             multiplex = True
-        if (runtime or {}).get("multiplex_standalone_reason"):
+        if runtime and runtime.get("multiplex_standalone_reason"):
             standalone_reason = str(runtime["multiplex_standalone_reason"])
         plats = (runtime or {}).get("platforms")
         owned: dict = {}
@@ -445,8 +465,9 @@ def _profile_action_environment(
         action_env["HERMES_HOME"] = str(target_home)
         apply_subprocess_home_env(action_env)
         if _is_gateway_action(subcommand):  # as host_gateway_child_env does: install can start one too
-            from terminal_backends.local import keep_deployment_stamps
+            from terminal_backends.local import keep_deployment_stamps, keep_launch_login_name
             keep_deployment_stamps(action_env)
+            keep_launch_login_name(action_env, target_home)
 
     action_env["HERMES_NONINTERACTIVE"] = "1"
     # A config.yaml allow_all_users grant bridged into os.environ must not outlive the config that
@@ -591,6 +612,11 @@ def _spawn_hermes_action(
     _ACTION_RESULTS.pop(name, None)
     _ACTION_COMMANDS[name] = tuple(subcommand)
     _ACTION_PROCS[name] = proc
+    # The handle stays here until /api/actions/<name>/status polls it, so CPython never reaps it: a
+    # finished action nobody asked about would sit as a zombie under the dashboard. poll() still
+    # reports the exit code the reaper collected.
+    if name != "gateway-restart" or not track_restart(proc, _ACTION_LOG_DIR, action_env.get("HERMES_HOME")):
+        reap_in_background(proc)
     _ACTION_LOG_STARTS[name] = (proc.pid, section_start)
     if action_id:
         _ACTION_IDS[name] = action_id

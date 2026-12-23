@@ -202,10 +202,13 @@ class StreamingTTSConsumer:
                 continue
             if self._handle is None and not await self._open_handle():
                 raise _HandleDeclined()
-            was_audible = self._handle.audible
-            await self._adapter.write_streaming_tts(self._handle, chunk)
+            handle = self._handle
+            if handle is None:
+                raise _HandleDeclined()
+            was_audible = handle.audible
+            await self._adapter.write_streaming_tts(handle, chunk)
             if not was_audible:
-                self._handle.audible = self._suppress_whole_file = True
+                handle.audible = self._suppress_whole_file = True
 
     async def _safe_abort(self, reason: str) -> None:
         """Abort the adapter stream, swallowing errors (idempotent)."""

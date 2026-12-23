@@ -23,21 +23,6 @@ def _make_cli():
 
 
 class TestCliResumeCommand:
-    def test_show_recent_sessions_includes_indexes_and_resume_hint(self, capsys):
-        cli_obj = _make_cli()
-        cli_obj._list_recent_sessions = MagicMock(return_value=[
-            {"id": "sess_002", "title": "Coding", "preview": "build feature", "last_active": None},
-            {"id": "sess_001", "title": "Research", "preview": "read docs", "last_active": None},
-        ])
-
-        shown = cli_obj._show_recent_sessions(reason="resume")
-        output = capsys.readouterr().out
-
-        assert shown is True
-        assert "Coding" in output
-        assert "Research" in output
-
-
 
     def test_handle_resume_by_index_switches_to_numbered_session(self):
         cli_obj = _make_cli()

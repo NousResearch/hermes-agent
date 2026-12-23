@@ -7,13 +7,14 @@ the transport and declared on the shared base) and the ``result`` the client ans
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import Annotated, Literal
 
 from pydantic import Field, model_validator
 
 from tools.tour_presets import TourPreset
 
 from .base import JsonValue, Params, Payload, Result, WireEnum
+from .common import ApprovalBoundary, ApprovalJob, RuleProposal
 from .registry import event, server_request
 
 
@@ -177,11 +178,31 @@ class ApprovalKind(WireEnum):
     command = "command"
     access = "access"
     network = "network"
+    schedule = "schedule"
+    schedule_edit = "schedule_edit"
 
 
 class ApprovalAccessLevel(WireEnum):
     read = "read"
     read_write = "read_write"
+
+
+class ApprovalEffectAction(WireEnum):
+    send = "send"
+    draft = "draft"
+    delete = "delete"
+
+
+class ApprovalEffect(Params):
+    """What a connector call will do, read from its own arguments (``tools/connectors/effects.py``):
+    who receives it, the signed-in account that acts (null until a call on that connector has
+    reported one), whether it can be undone (null when unknown), and what the card did not read."""
+
+    action: ApprovalEffectAction
+    recipients: list[str] = Field(default_factory=list)
+    account: str | None = None
+    reversible: bool | None = None
+    unreadable: list[str] = Field(default_factory=list)
 
 
 class ApprovalRequestParams(ServerRequestParams):
@@ -191,7 +212,12 @@ class ApprovalRequestParams(ServerRequestParams):
     ``access`` (``path``, and ``access`` read or read_write) and for a site with ``network``
     (``host``, and an optional display ``label``). ``risk`` is one short line shown under the
     folder or site. On those two kinds ``once`` allows until the sandbox is switched off and
-    ``always`` saves the rule; a ``deny`` answer may carry the user's ``reason``.
+    ``always`` saves the rule; a ``deny`` answer may carry the user's ``reason``. ``schedule`` is
+    the agent creating a scheduled job: ``description`` is the job as the user will see it,
+    ``once`` creates this job, ``session`` / ``always`` stop asking for later jobs. ``schedule_edit``
+    is the agent changing an existing job: ``description`` lists each change, only ``once`` / ``deny``.
+    A ``schedule`` card for several jobs lists them in ``jobs``; an allow answer may then carry
+    ``include`` (the 1-based indices to keep, absent = all).
 
     An ``access`` request without a ``path`` and a ``network`` request without a ``host`` are
     refused: the desktop answers with an error and shows no card. A card that outlives its turn
@@ -213,6 +239,19 @@ class ApprovalRequestParams(ServerRequestParams):
     host: str | None = None
     label: str | None = None
     risk: str | None = None
+    jobs: list[ApprovalJob] | None = None
+    # The terminal backend a command or script will run under (``local``, ``ssh``, ``docker``, a plugin
+    # backend's name...); ``device`` is the user's own computer, reached through the Desktop app, outside
+    # wherever the agent itself runs. Absent on folder/site cards and from older backends.
+    runs_on: str | None = None
+    # What Hermes knows about that boundary (approval/boundary.py): tool host vs the user's device,
+    # availability, mount scope and network policy, each labelled verified / configured / unknown.
+    boundary: ApprovalBoundary | None = None
+    # Command approvals: one line naming the policy that asked and what saved choices already cover.
+    why: str | None = None
+    # Command approvals: the rule an expired card may still save for next time (approval.save_rule).
+    rule_proposal: RuleProposal | None = None
+    effect: ApprovalEffect | None = None
     # The approval queue entry carries tool-specific context the card may render; the closed set
     # of keys is owned by approval/gate.py, so it stays open here.
     model_config = Params.model_config | {"extra": "allow"}
@@ -232,6 +271,7 @@ class ApprovalResult(Result):
     choice: ApprovalChoice
     all: bool | None = None
     reason: str | None = None
+    include: list[int] | None = None  # the batched schedule jobs to keep (1-based); absent = all
 
 
 server_request("approval", params=ApprovalRequestParams, result=ApprovalResult,
@@ -407,6 +447,113 @@ server_request("theme.apply", params=ThemeApplyRequestParams, result=ValueResult
                doc="Apply set_theme values in the window showing the session (JSON text answer).")
 server_request("theme.pick", params=ThemePickRequestParams, result=ThemePickResult,
                doc="Show an accent or layout picker card in the chat and wait for the pick.")
+
+
+class PluginRequestParams(ServerRequestParams):
+    """``ctx.request_client`` (``hermes_cli/plugin_rpc.py``): a plugin's Python half asking its own
+    desktop half. ``plugin`` is the sender's plugin id (the host routes on it, a plugin can only ask
+    its own half); ``payload`` is the plugin's own JSON."""
+
+    plugin: str
+    name: str
+    payload: JsonValue = None
+
+
+class PluginRequestResult(Result):
+    """``ok`` with the handler's ``value``, or ``ok: false`` with ``error`` (no handler registered,
+    or the handler threw)."""
+
+    ok: bool
+    value: JsonValue = None
+    error: str | None = None
+
+
+server_request("plugin.request", params=PluginRequestParams, result=PluginRequestResult,
+               doc="A plugin's Python half asks the desktop half of the same plugin (ctx.onRequest).")
+
+
+# ── the user's computer (device bridge) ───────────────────────────────────────────────────────
+# Sent ONLY to the connection that declared ``client.capabilities {device}``. Electron's main process
+# is the authority: it checks the setting and the grant on every exec. Errors: 4403 refused (setting
+# Off, missing/expired grant), 4404 another device (this window declines), 4500 could not run.
+
+
+class DeviceRequestParams(ServerRequestParams):
+    #: The ``UserDeviceDescriptor.device_id`` the backend means; any other install declines (4404).
+    device_id: str
+    #: The profile whose session this is (the agent the app judges the setting for). Absent from a
+    #: backend that cannot attribute it: the app then applies that machine's strictest setting.
+    profile: Annotated[str, Field(min_length=1, max_length=200)] | None = None
+
+
+class DeviceAuthorizeRequestParams(DeviceRequestParams):
+    """Ask before one tool call acts on the user's computer. ``mode: always`` answers at once with a
+    ``session`` grant; ``mode: ask`` shows a consent card (Allow once / Allow for this chat / Deny)."""
+
+    #: The model tool ("terminal", "write_file", "computer_use").
+    tool: Annotated[str, Field(max_length=64)]
+    #: One line naming the action ("Run a command", "Edit C:\\Users\\tek\\notes.txt").
+    summary: Annotated[str, Field(max_length=500)]
+    #: The full command / path / input the card shows in a scroll box, never truncated.
+    detail: Annotated[str, Field(max_length=1_000_000)] | None = None
+    tool_call_id: Annotated[str, Field(max_length=200)] | None = None
+
+
+class DeviceAuthorizeResult(Result):
+    """``grant`` to carry on each ``device.exec`` of this tool call, or ``denied``. A ``session`` grant
+    covers later calls in the same chat until it expires, the app restarts or the setting changes."""
+
+    grant: Annotated[str, Field(max_length=200)] | None = None
+    scope: Literal["once", "session"] | None = None
+    expires_in_s: int | None = None
+    denied: bool | None = None
+    reason: Annotated[str, Field(max_length=500)] | None = None
+
+
+class DeviceExecRequestParams(DeviceRequestParams):
+    """Run one shell script on the user's computer with the device's POSIX shell (``bash -c``; ``-l``
+    when ``login``), stdin from ``stdin``, combined stdout+stderr captured."""
+
+    exec_id: Annotated[str, Field(min_length=1, max_length=64)]
+    grant: Annotated[str, Field(max_length=200)]
+    command: str
+    login: bool = False
+    timeout_s: Annotated[int, Field(ge=1, le=86_400)] = 180
+    stdin: str | None = None
+    cwd: Annotated[str, Field(max_length=4096)] | None = None
+
+
+class DeviceExecResult(Result):
+    #: Combined stdout+stderr (UTF-8, lossy); the TAIL is kept past the app's cap and ``truncated`` set.
+    output: str
+    exit_code: int
+    truncated: bool = False
+
+
+class DeviceCancelRequestParams(DeviceRequestParams):
+    exec_id: Annotated[str, Field(min_length=1, max_length=64)]
+
+
+class DeviceCancelResult(Result):
+    cancelled: bool
+
+
+class DeviceReleaseRequestParams(DeviceRequestParams):
+    grant: Annotated[str, Field(max_length=200)]
+
+
+class DeviceReleaseResult(Result):
+    released: bool = True
+
+
+server_request("device.authorize", params=DeviceAuthorizeRequestParams, result=DeviceAuthorizeResult,
+               doc="Ask (or, with Always allow, grant at once) before a tool call acts on the user's computer.")
+server_request("device.exec", params=DeviceExecRequestParams, result=DeviceExecResult,
+               doc="Run one shell script on the user's computer under a grant device.authorize minted.")
+server_request("device.cancel", params=DeviceCancelRequestParams, result=DeviceCancelResult,
+               doc="Kill a running device.exec (its whole process tree).")
+server_request("device.release", params=DeviceReleaseRequestParams, result=DeviceReleaseResult,
+               doc="Drop a once-grant when its tool call ends.")
 
 
 # ── withdrawal ────────────────────────────────────────────────────────────────────────────────

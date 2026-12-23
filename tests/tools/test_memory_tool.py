@@ -187,7 +187,7 @@ def test_singleton_receipts_use_the_text_that_reloads(store):
     store.memory_char_limit = 6
     add = {"action": "add", "content": "tea\r\nhot"}
     overflow = store.apply_batch("memory", [add])
-    assert "(7 chars)" in overflow["error"] and "by 1 chars" in overflow["error"]
+    assert "7 chars but the whole store holds 6" in overflow["error"] and "no compaction" in overflow["error"]
     store.memory_char_limit = 7
     assert store.add("memory", "old")["success"]
     patch = {**add, "action": "patch", "old_text": "old"}

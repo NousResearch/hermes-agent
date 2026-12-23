@@ -90,6 +90,28 @@ def _make_capture(
     )
 
 
+@pytest.mark.parametrize("rows, extra", [(40, ""), (40, "x"), (41, "")])
+def test_screenshot_preview_recovers_only_when_clipped(tmp_path, monkeypatch, rows, extra):
+    from tools.computer_use import tool
+    from tools.computer_use.backend import CaptureResult, UIElement
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setattr(tool, "_should_route_through_aux_vision", lambda: False)
+    labels = ["A" * 60 + extra, "A" * 60] + [f"choice {i}" for i in range(3, rows + 1)]
+    elements = [UIElement(i, "Button", label, (1, i, 9, 9)) for i, label in enumerate(labels, 1)]
+    out = tool._capture_response(_make_capture(elements=elements))
+    assert out["text_summary"].count("[label cut]") == bool(extra)
+    if extra or rows > 40:
+        path = out["meta"]["elements_file"]
+        assert path in out["text_summary"]
+        with open(path, encoding="utf-8-sig") as f:
+            assert [e["label"] for e in json.load(f)["elements"]] == labels
+    else:
+        assert "elements_file" not in out["meta"]
+    ax = tool._capture_response(CaptureResult("ax", 100, 100, elements=elements))
+    assert "elements_file" not in json.loads(ax)
+
+
 def _stub_aux_analysis(text: str):
     """Return a fake vision_analyze_tool coroutine result (JSON envelope)."""
     return json.dumps({"success": True, "analysis": text})

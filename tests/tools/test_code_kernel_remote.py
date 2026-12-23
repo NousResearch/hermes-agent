@@ -184,10 +184,12 @@ class TestDeathDetection(RemoteKernelBase):
         env = ScriptedEnv([
             ("nohup", lambda c: {"output": "PID:77\n", "returncode": 0}),
             ("kill -0", lambda c: {"output": "ALIVE\n", "returncode": 0}),
+            ("cell_live_output", lambda c: {"output": "item 7 sent\n", "returncode": 0}),
             ("cat ", lambda c: {"output": "", "returncode": 0}),
         ])
         result = _run(env, timeout=2)
         self.assertEqual(result["status"], "timeout")
+        self.assertEqual(result["stdout"], "item 7 sent\n")
         self.assertTrue(result["kernel"]["state_lost"])
         self.assertEqual(len(_REMOTE_KERNELS), 0)
         # The kernel was actually killed on the remote.

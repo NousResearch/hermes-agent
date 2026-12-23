@@ -478,9 +478,11 @@ gateway:
     cache_miss_last: "Última falha de cache às {at}: {cause} ({confidence})."
     cache_miss_counts: "Falhas: {expected} esperadas, {surprises} inesperadas ({written} tokens gravados, conforme informado; ~{recached} recacheados, estimativa)."
     cache_miss_counts_writes_unknown: "Falhas: {expected} esperadas, {surprises} inesperadas ({written} tokens gravados, conforme informado; {unknown} delas não informaram gravações; ~{recached} recacheados, estimativa)."
+    cache_miss_counts_writes_not_reported: "Falhas: {expected} esperadas, {surprises} inesperadas (gravações não informadas; ~{recached} recacheados, estimativa)."
     cache_miss_children: "Falhas de subagentes: {expected} esperadas, {surprises} inesperadas."
     cache_miss_none: "Ainda sem falhas de cache."
     cache_miss_unreported: "Falhas de cache: desconhecido (este provedor não informa leituras de cache)."
+    cache_miss_reply_unreported: "A última resposta não informou leituras de cache."
     cache_miss_cause:
       compaction: "compactação"
       route_change: "troca de modelo ou rota"

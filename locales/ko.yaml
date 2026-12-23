@@ -478,9 +478,11 @@ gateway:
     cache_miss_last: "마지막 캐시 미스 ({at}): {cause} ({confidence})."
     cache_miss_counts: "미스: 예상 {expected}회, 예상 밖 {surprises}회 (보고된 쓰기 {written} 토큰, 추정 재캐시 약 {recached} 토큰)."
     cache_miss_counts_writes_unknown: "미스: 예상 {expected}회, 예상 밖 {surprises}회 (보고된 쓰기 {written} 토큰, 그중 {unknown}회는 쓰기를 보고하지 않음; 추정 재캐시 약 {recached} 토큰)."
+    cache_miss_counts_writes_not_reported: "미스: 예상 {expected}회, 예상 밖 {surprises}회 (쓰기 미보고; 추정 재캐시 약 {recached} 토큰)."
     cache_miss_children: "서브에이전트 미스: 예상 {expected}회, 예상 밖 {surprises}회."
     cache_miss_none: "아직 캐시 미스가 없습니다."
     cache_miss_unreported: "캐시 미스: 알 수 없음 (이 제공자는 캐시 읽기를 보고하지 않습니다)."
+    cache_miss_reply_unreported: "최근 응답은 캐시 읽기를 보고하지 않았습니다."
     cache_miss_cause:
       compaction: "압축"
       route_change: "모델 또는 경로 전환"

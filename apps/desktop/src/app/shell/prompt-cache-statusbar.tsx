@@ -102,7 +102,11 @@ function PromptCacheMissPanel({ copy, miss, state }: PanelProps) {
       <div className={MUTED}>{state}</div>
       <DropdownMenuSeparator />
       <DropdownMenuLabel>{copy.missHeading}</DropdownMenuLabel>
-      {unreported && <div className={MUTED}>{copy.missUnreported}</div>}
+      {unreported && (
+        <div className={MUTED}>
+          {counted || last ? copy.missReplyUnreported : copy.missUnreported}
+        </div>
+      )}
       {last ? (
         <>
           <div

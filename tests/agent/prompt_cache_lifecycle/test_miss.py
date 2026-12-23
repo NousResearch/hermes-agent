@@ -167,8 +167,8 @@ def test_reads_without_write_counters_keep_counting_each_cold_reply_and_show_wri
         reply(cached)
     state = miss_payload(agent)
     assert (state["observed"], state["surprises"], state["writes_unknown"]) == ("miss", 3, 3)
-    line = render_miss_line(state)
-    assert "3 of them did not report writes" in line, line
+    line = render_miss_line(state) or ""
+    assert "writes not reported" in line and "as reported" not in line, line  # no reported total at all
 
 
 def test_after_compaction_a_fully_cached_shorter_prompt_is_a_hit_and_repeated_cold_reads_stay_misses():
@@ -209,3 +209,174 @@ def test_a_background_review_fork_never_moves_its_chats_baseline_or_in_flight_re
     state = miss_payload(chat)
     assert (state["observed"], state["requests"], state["surprises"]) == ("hit", 2, 0)
     assert miss_payload(_agent(chat.session_id))["requests"] == 2  # a rebuilt chat agent sees only its own
+
+
+def _live_clock(agent):
+    """A valid, proven window recorded before any compaction (the compressor mark is 0)."""
+    now = time.time()
+    agent._prompt_cache_clock = CacheEvent(
+        route=_display_route(agent), destination=_display_route(agent), route_class="anthropic_spec",
+        requested_ttl="5m", sent_at=now - 10, read_tokens=9_000, write_tokens=0, tier="5m", confidence=PROVEN,
+        reason="anthropic_usage_split", coverage={"5m": now + 290}, guaranteed_until=now + 290,
+        estimated_until=now + 290, session_id=agent.session_id, generation=None)
+    agent._prompt_cache_clock_restored, agent._prompt_cache_compression_mark = True, 0
+
+
+def _chat_reply(agent, cached, *, total=10_000, write=None):
+    details = {"cached_tokens": cached}
+    if write is not None:
+        details["cache_write_tokens"] = write
+    observe_response(agent, normalize_usage({"prompt_tokens": total, "prompt_tokens_details": details},
+                                            provider="openrouter"))
+
+
+def test_one_compaction_explains_one_cold_reply_and_later_cold_replies_are_surprises():
+    """Reads reported, writes not: a cold reply touches no cache, so the clock keeps its "compacted" reason.
+    Only the first request after the rewrite is the expected rebuild."""
+    agent = _agent()
+    _live_clock(agent)
+    observe_request(agent, _request())
+    _chat_reply(agent, 9_000)
+    agent.context_compressor.compression_count = 1
+    for turn in range(2, 5):
+        observe_request(agent, _request(turns=turn))
+        _chat_reply(agent, 0)
+    state = miss_payload(agent)
+    assert (state["expected"], state["surprises"]) == (1, 2), state
+
+
+def test_explicit_zero_writes_keep_the_baseline_so_each_cold_reply_counts():
+    """A reported zero write (chat completions, Bedrock) on a cold reply must not erase the baseline."""
+    agent = _agent()
+    for turn, (cached, write) in enumerate(((9_000, 0), (0, 0), (0, 0)), start=1):
+        observe_request(agent, _request(turns=turn))
+        _chat_reply(agent, cached, write=write)
+    state = miss_payload(agent)
+    assert (state["observed"], state["surprises"], state["writes_unknown"]) == ("miss", 2, 0), state
+
+
+def test_a_rotated_session_keeps_its_history_for_a_rebuilt_agent():
+    agent = _agent()
+    _turn(agent, _request(), read=0, write=9_000)
+    _turn(agent, _request(effort="high", turns=2), read=0, write=9_500)
+    agent.session_id = "rotated-" + uuid.uuid4().hex  # rotating compaction: same agent, no session reset
+    agent.context_compressor.compression_count = 1
+    _turn(agent, _request(turns=3), read=0, write=4_000, prompt=4_000)
+    rebuilt = miss_payload(_agent(agent.session_id))
+    assert rebuilt is not None and (rebuilt["surprises"], rebuilt["expected"]) == (1, 1), rebuilt
+
+
+def test_a_session_switch_on_a_reused_agent_starts_the_new_chats_ledger_and_resume_restores_the_old():
+    from agent.prompt_cache_lifecycle.warmer import reset_prompt_cache_session
+
+    agent = _agent()
+    first = agent.session_id
+    _turn(agent, _request(), read=0, write=9_000)
+    _turn(agent, _request(effort="high", turns=2), read=0, write=9_500)
+    # A background child spawned while the first chat is current.
+    child = _agent()
+    child._delegate_depth, child._delegate_parent_ref = 1, (lambda: agent)
+    from agent.prompt_cache_lifecycle.miss import bind_child_root
+    bind_child_root(child, agent)
+    _turn(child, _request(), read=0, write=9_000)
+
+    agent.session_id = "new-" + uuid.uuid4().hex  # /new, /resume or /branch on the same agent
+    reset_prompt_cache_session(agent)
+    assert miss_payload(agent) is None
+    assert _turn(agent, _request(), read=0, write=9_000)["observed"] == "first"
+    assert miss_payload(_agent(agent.session_id))["requests"] == 1
+    # The late child reply still belongs to the chat it was spawned for.
+    _turn(child, _request(turns=2), read=0, write=9_500)
+    assert miss_payload(agent)["children"] is None
+    agent.session_id = first
+    reset_prompt_cache_session(agent)
+    state = miss_payload(agent)
+    assert (state["surprises"], state["children"]["surprises"]) == (1, 1), state
+
+
+def test_parallel_child_replies_never_lose_a_tally_update(monkeypatch):
+    import threading
+
+    from agent.prompt_cache_lifecycle import miss
+
+    root = _agent()
+    _turn(root, _request(), read=0, write=9_000)  # the root chat has a ledger to show
+    children = []
+    for _ in range(2):
+        child = _agent()
+        child._delegate_depth, child._delegate_parent_ref = 1, (lambda: root)
+        _turn(child, _request(), read=0, write=9_000)
+        observe_request(child, _request(turns=2))
+        children.append(child)
+    # Force both folds to read the root's tally before either publishes it.
+    barrier, original = threading.Barrier(2, timeout=0.5), miss.ChildTally
+
+    def slow_tally(*args, **kwargs):
+        try:
+            barrier.wait()
+        except threading.BrokenBarrierError:
+            pass
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(miss, "ChildTally", slow_tally)
+    usage = SimpleNamespace(cache_read_tokens=0, cache_write_tokens=100, prompt_tokens=10_000,
+                            cache_reported=True, cache_write_reported=True)
+    threads = [threading.Thread(target=observe_response, args=(child, usage)) for child in children]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    tally = miss_payload(root)["children"]
+    assert (tally["surprises"], tally["written_tokens"]) == (2, 200), tally
+
+
+def test_context_line_keeps_history_after_an_unreported_reply_and_never_calls_unknown_writes_reported():
+    agent = _agent()
+    reply = lambda details: observe_response(agent, normalize_usage(
+        {"prompt_tokens": 10_000, "prompt_tokens_details": details}, provider="openrouter"))
+    observe_request(agent, _request())
+    reply({"cached_tokens": 9_000})
+    observe_request(agent, _request(turns=2))
+    reply({"cached_tokens": 0})
+    line = render_miss_line(miss_payload(agent)) or ""
+    assert "as reported" not in line and "not reported" in line, line
+    observe_request(agent, _request(turns=3))
+    observe_response(agent, normalize_usage({"prompt_tokens": 10_000}, provider="openrouter"))
+    state = miss_payload(agent)
+    line = render_miss_line(state) or ""
+    assert state["observed"] == "unreported" and "1 unexpected" in line and "Last cache miss" in line, line
+    assert "does not report cache reads" not in line, line
+
+
+def test_the_miss_ledger_observes_the_request_execution_middleware_sent(monkeypatch):
+    """Execution middleware may rewrite the request; the ledger must judge the reply on what went out,
+    and a short-circuited attempt must not leave an earlier attempt's facts in flight."""
+    import agent.turn_api_call as turn_api_call
+    import hermes_cli.middleware as middleware
+
+    agent = _agent()
+    agent.api_mode, agent.platform = "chat_completions", "cli"
+    agent._has_pending_redirect = lambda: False
+    sent = []
+    agent._interruptible_streaming_api_call = lambda kwargs, on_first_delta=None: sent.append(kwargs) or "reply"
+    monkeypatch.setattr(turn_api_call, "_should_stream", lambda _agent: True)
+    monkeypatch.setattr(turn_api_call, "bind_turn_trace", lambda _agent: None)
+    monkeypatch.setattr(turn_api_call, "note_model_dispatch", lambda _agent: None)
+
+    def perform(request):
+        return turn_api_call.perform_api_call(
+            agent, api_kwargs=request, _original_api_kwargs=request, _llm_middleware_trace=[],
+            _moa_prepared_request=None, _retry=SimpleNamespace(), thinking_spinner=None, retry_count=0,
+            api_call_count=1, api_request_id="req", effective_task_id="task", turn_id="turn", interrupted=False)
+
+    raise_effort = lambda request, next_call, **_: next_call({**request, "output_config": {"effort": "high"}})
+    monkeypatch.setattr(middleware, "run_llm_execution_middleware", raise_effort)
+    perform(_request(effort="low"))
+    assert sent[-1]["output_config"]["effort"] == "high"
+    assert agent._prompt_cache_miss_ledger.in_flight.effort == "high"
+
+    monkeypatch.setattr(middleware, "run_llm_execution_middleware", lambda request, next_call, **_: "cached reply")
+    from agent.prompt_cache_lifecycle.miss import abandon_request
+    abandon_request(agent)  # what the request builder does before every attempt
+    perform(_request(effort="low", turns=2))
+    assert agent._prompt_cache_miss_ledger.in_flight is None

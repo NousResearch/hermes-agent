@@ -13,6 +13,7 @@ export const esPromptCache: PromptCacheCopy = {
     "Esta ruta no indica cuánto dura su caché del prompt; ábrelo para ver el último fallo",
   missHeading: "Último fallo de caché",
   missNone: "Aún no hay fallos de caché en este chat.",
+  missReplyUnreported: "La última respuesta no informó lecturas de caché.",
   missUnreported:
     "Este proveedor no informa lecturas de caché, así que un fallo no se puede ver.",
   missCounts: (expected, surprises) =>

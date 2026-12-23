@@ -6850,6 +6850,7 @@
     "shell.statusbar.promptCache.missLastTokens",
     "shell.statusbar.promptCache.missNone",
     "shell.statusbar.promptCache.missRecached",
+    "shell.statusbar.promptCache.missReplyUnreported",
     "shell.statusbar.promptCache.missUnreported",
     "shell.statusbar.promptCache.missWriteUnknown",
     "shell.statusbar.promptCache.missWritten",

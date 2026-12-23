@@ -478,9 +478,11 @@ gateway:
     cache_miss_last: "Останній промах кешу о {at}: {cause} ({confidence})."
     cache_miss_counts: "Промахи: очікуваних {expected}, неочікуваних {surprises} ({written} токенів записано за даними провайдера; ~{recached} перекешовано, оцінка)."
     cache_miss_counts_writes_unknown: "Промахи: очікуваних {expected}, неочікуваних {surprises} ({written} токенів записано за даними провайдера; для {unknown} з них запис не повідомлено; ~{recached} перекешовано, оцінка)."
+    cache_miss_counts_writes_not_reported: "Промахи: очікуваних {expected}, неочікуваних {surprises} (запис не повідомлено; ~{recached} перекешовано, оцінка)."
     cache_miss_children: "Промахи субагентів: очікуваних {expected}, неочікуваних {surprises}."
     cache_miss_none: "Промахів кешу ще немає."
     cache_miss_unreported: "Промахи кешу: невідомо (цей провайдер не повідомляє про читання кешу)."
+    cache_miss_reply_unreported: "Остання відповідь не повідомила про читання кешу."
     cache_miss_cause:
       compaction: "стиснення контексту"
       route_change: "зміна моделі або маршруту"

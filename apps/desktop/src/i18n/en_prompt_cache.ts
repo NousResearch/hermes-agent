@@ -13,6 +13,7 @@ export const enPromptCache: PromptCacheCopy = {
     "This route doesn't say how long its prompt cache lasts — open for the last cache miss",
   missHeading: "Last cache miss",
   missNone: "No cache miss in this chat yet.",
+  missReplyUnreported: "The latest reply didn't report cache reads.",
   missUnreported:
     "This provider doesn't report cache reads, so a miss can't be seen.",
   missCounts: (expected, surprises) =>

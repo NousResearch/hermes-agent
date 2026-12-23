@@ -13,6 +13,7 @@ export const ruPromptCache: PromptCacheCopy = {
     "Этот маршрут не сообщает, сколько живёт кэш промпта — откройте, чтобы увидеть последний промах",
   missHeading: "Последний промах кэша",
   missNone: "В этом чате промахов кэша пока нет.",
+  missReplyUnreported: "Последний ответ не сообщил о чтениях кэша.",
   missUnreported:
     "Этот провайдер не сообщает о чтениях кэша, поэтому промах не виден.",
   missCounts: (expected, surprises) =>

@@ -481,9 +481,11 @@ gateway:
     cache_miss_last: "Utolsó gyorsítótár-tévesztés {at}: {cause} ({confidence})."
     cache_miss_counts: "Kihagyások: {expected} várt, {surprises} váratlan ({written} token írva a szolgáltató szerint; ~{recached} becsülten újra gyorsítótárazva)."
     cache_miss_counts_writes_unknown: "Kihagyások: {expected} várt, {surprises} váratlan ({written} token írva a szolgáltató szerint; {unknown} esetben nem jelentett írást; ~{recached} becsülten újra gyorsítótárazva)."
+    cache_miss_counts_writes_not_reported: "Kihagyások: {expected} várt, {surprises} váratlan (írás nincs jelentve; ~{recached} becsülten újra gyorsítótárazva)."
     cache_miss_children: "Alügynökök kihagyásai: {expected} várt, {surprises} váratlan."
     cache_miss_none: "Még nem volt gyorsítótár-tévesztés."
     cache_miss_unreported: "Gyorsítótár-tévesztések: ismeretlen (ez a szolgáltató nem jelenti a gyorsítótár-olvasásokat)."
+    cache_miss_reply_unreported: "A legutóbbi válasz nem jelentett gyorsítótár-olvasást."
     cache_miss_cause:
       compaction: "tömörítés"
       route_change: "modell- vagy útvonalváltás"

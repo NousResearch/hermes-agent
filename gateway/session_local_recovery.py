@@ -475,6 +475,48 @@ def _merge_live_in_stored_order(display, live):
     return rows + pending
 
 
+def history_rows(store, target):
+    """Return bounded display rows and a truncation flag for history readers only.
+
+    Keep the previously returned active lineage outside the archive budget. Do
+    not use this display view as model context or as the working undo history.
+    """
+    from persistence.conversation.messages import ConversationRequest, ResumeTooLarge, TranscriptView
+    from storage_limits import resolved_max_resume_messages
+
+    def lineage(view):
+        return [row.as_openai_message() for row in store.messages.read_conversation(
+            target, ConversationRequest(view=view, include_lineage=True, include_row_ids=True))]
+
+    # A read-only adapter may only implement the original replay API. Never
+    # read an archive unless the adapter can enforce both the cap and the fence.
+    if not all(callable(getattr(store.messages, name, None))
+               for name in ('assert_resume_safe', 'active_message_ids')):
+        return lineage(TranscriptView.ACTIVE), False
+    try:
+        store.messages.assert_resume_safe(target, max_messages=resolved_max_resume_messages())
+    except ResumeTooLarge:  # over the resume cap ``display_rows`` keeps: the rows main returned, no archive
+        return lineage(TranscriptView.ACTIVE), False
+    # A lineage row the live read no longer holds that was live before the reads, or born during them, was
+    # retired in between (a rewind or compaction): read once more, as ``local_history`` re-reads after its prepare.
+    # With no live row before the reads, every such row counts as born: that rare state always reads twice.
+    before = set(store.messages.active_message_ids(target))
+    newest = max(before, default=0)
+    for _ in range(2):
+        shown, live = lineage(TranscriptView.DISPLAY), _live_rows(store, target)
+        live_ids = {row['_row_id'] for row in live}
+        if not any(row['_row_id'] not in live_ids and (row['_row_id'] in before or row['_row_id'] > newest)
+                   for row in shown):
+            break
+    truncated = False
+    if any(row['_row_id'] not in live_ids for row in shown):  # ancestors, or rows a compaction archived
+        # Rows main returned (the active lineage: the live rows when there is no ancestor) are never budgeted;
+        # the others fill what those leave of the resume byte budget.
+        returned = lineage(TranscriptView.ACTIVE) if len(store.lineage.resume_lineage_ids(target)) > 1 else live
+        shown, truncated = _fit_archive(returned, shown)
+    return _merge_live_in_stored_order(shown, live), truncated
+
+
 def local_history(authority, ref, prepared=None, *, target=None):
     """Display history of logical *ref*: every stored row the user saw, in display order.
 

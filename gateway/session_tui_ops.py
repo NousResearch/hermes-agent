@@ -135,38 +135,10 @@ async def session_history(connection, ref, params):
 
     def read():
         from gateway.session_controls import display_projection
-        from gateway.session_local_recovery import _fit_archive, _live_rows, _merge_live_in_stored_order
+        from gateway.session_local_recovery import history_rows
         from gateway.session_persistence import authority_persistence
-        from persistence.conversation.messages import ConversationRequest, ResumeTooLarge, TranscriptView
-        from storage_limits import resolved_max_resume_messages
-        store = authority_persistence(authority)
-
-        def lineage(view):
-            return [row.as_openai_message() for row in store.messages.read_conversation(
-                target, ConversationRequest(view=view, include_lineage=True, include_row_ids=True))]
-        try:
-            store.messages.assert_resume_safe(target, max_messages=resolved_max_resume_messages())
-        except ResumeTooLarge:  # over the resume cap ``display_rows`` keeps: the rows main returned, no archive
-            rows = display_projection(lineage(TranscriptView.ACTIVE), authority.profile_id)
-            return {'count': len(rows), 'messages': rows}
-        # A lineage row the live read no longer holds that was live before the reads, or born during them, was
-        # retired in between (a rewind or compaction): read once more, as ``local_history`` re-reads after its prepare.
-        # With no live row before the reads, every such row counts as born: that rare state always reads twice.
-        before = set(store.messages.active_message_ids(target))
-        newest = max(before, default=0)
-        for _ in range(2):
-            shown, live = lineage(TranscriptView.DISPLAY), _live_rows(store, target)
-            live_ids = {row['_row_id'] for row in live}
-            if not any(row['_row_id'] not in live_ids and (row['_row_id'] in before or row['_row_id'] > newest)
-                       for row in shown):
-                break
-        truncated = False
-        if any(row['_row_id'] not in live_ids for row in shown):  # ancestors, or rows a compaction archived
-            # Rows main returned (the active lineage: the live rows when there is no ancestor) are never budgeted;
-            # the others fill what those leave of the resume byte budget.
-            returned = lineage(TranscriptView.ACTIVE) if len(store.lineage.resume_lineage_ids(target)) > 1 else live
-            shown, truncated = _fit_archive(returned, shown)
-        messages = display_projection(_merge_live_in_stored_order(shown, live), authority.profile_id)
+        rows, truncated = history_rows(authority_persistence(authority), target)
+        messages = display_projection(rows, authority.profile_id)
         if truncated and messages:
             messages[0]['archived_truncated'] = True  # older archived rows were left out (the byte budget)
         return {'count': len(messages), 'messages': messages}

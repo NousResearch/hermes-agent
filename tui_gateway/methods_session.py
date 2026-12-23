@@ -1879,16 +1879,19 @@ def _(rid, params: dict, session: dict) -> dict:
 @_session_method("session.history")
 def _(rid, params: dict, session: dict) -> dict:
     history, row_session, fork_after_row_id = list(session.get("history", [])), _submit_row_target_key(session), None
+    truncated = False
     if row_session:
-        from persistence.conversation.messages import ConversationRequest
+        from gateway.session_local_recovery import history_rows
         with _session_db(session) as db, _persistence_for(db) as persistence:
             if persistence is not None:
                 with contextlib.suppress(Exception):
-                    history = [m.as_openai_message() for m in persistence.messages.read_conversation(
-                        row_session, ConversationRequest(include_lineage=True, include_row_ids=True))]
+                    history, truncated = history_rows(persistence, row_session)
                 with contextlib.suppress(Exception):
                     fork_after_row_id = (rec := persistence.sessions.get(row_session)) and rec.fork_after_row_id
-    payload = {"count": len(history), "messages": _history_to_messages(history, profile_home=session.get("profile_home"))}
+    messages = _history_to_messages(history, profile_home=session.get("profile_home"))
+    if truncated and messages:
+        messages[0]["archived_truncated"] = True
+    payload = {"count": len(messages), "messages": messages}
     return _ok(rid, {**payload, **({"fork_after_row_id": fork_after_row_id} if fork_after_row_id is not None else {})})
 
 @_session_method("session.undo", live=True)

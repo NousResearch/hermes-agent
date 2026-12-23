@@ -29,8 +29,11 @@ Nothing here reads or stores prompt text, and it runs whether or not telemetry i
 
 from __future__ import annotations
 
+import base64
+import contextlib
 import hashlib
 import logging
+import re
 import threading
 import time
 from collections import OrderedDict
@@ -40,6 +43,14 @@ from typing import Any, Optional
 from hermes_constants import get_hermes_home
 
 logger = logging.getLogger(__name__)
+
+
+@contextlib.contextmanager
+def _suppress_debug(message: str):
+    try:
+        yield
+    except Exception:
+        logger.debug(message, exc_info=True)
 
 #: A reply that reads less than this share of what the previous request had cached is a miss.
 MISS_READ_SHARE = 0.5
@@ -70,6 +81,7 @@ class RequestFacts:
     scope: str = "main"  # main | child: whose cache this request reads
     cache_key: str = ""  # digest of the cache key and the tier/retention the request asks for
     upstream: Optional[str] = None  # who served the reply, when the wire names it (set on the reply)
+    route: str = ""  # digest of the provider, base URL and model it was sent to: Hermes' own route-change witness
 
 
 @dataclass(frozen=True)
@@ -125,6 +137,7 @@ class MissLedger:
 
 
 _ATTR = "_prompt_cache_miss_ledger"
+_STAGED = "_prompt_cache_miss_staged"
 #: Ledgers by (profile home, session id), so an agent rebuilt for the same conversation (a compaction or
 #: model switch evicts the old one) keeps the history and can still see the miss its rewrite causes, while
 #: another profile's chat with the same session id never reads it.
@@ -156,6 +169,19 @@ def _follow_rotation(agent: Any, ledger: MissLedger) -> None:
             _BY_SESSION[key] = ledger
             while len(_BY_SESSION) > _BY_SESSION_CAP:
                 _BY_SESSION.popitem(last=False)
+
+
+def follow_session_rotation(agent: Any, old_session_id: str) -> None:
+    """The agent just moved to a compression continuation (rotating compaction, or adopting a continuation
+    another process published): register its chat's ledger under the new id at once, so an agent rebuilt for
+    the continuation before this one touches the ledger again keeps the history. Never raises."""
+    with _suppress_debug("prompt-cache miss: rotation not followed"):
+        ledger = getattr(agent, _ATTR, None)
+        if not isinstance(ledger, MissLedger) and not _detached_fork(agent) and old_session_id:
+            with _BY_SESSION_LOCK:
+                ledger = _BY_SESSION.get((str(get_hermes_home()), str(old_session_id)))
+        if isinstance(ledger, MissLedger):
+            _follow_rotation(agent, ledger)
 
 
 def _ledger(agent: Any) -> MissLedger:
@@ -256,6 +282,14 @@ def request_thinking(api_kwargs: dict[str, Any]) -> Optional[str]:
     return None
 
 
+def _route_digest(agent: Any) -> str:
+    """A content-free digest of the route a request goes to (provider, normalized base URL, model)."""
+    from agent.prompt_cache_clock import _route_key
+
+    key = _route_key(getattr(agent, "provider", None), getattr(agent, "base_url", None), getattr(agent, "model", None))
+    return hashlib.sha256(repr(key).encode("utf-8")).hexdigest()[:16] if any(key) else ""
+
+
 def _clock_facts(agent: Any, now: float) -> tuple[Optional[str], bool]:
     from agent.prompt_cache_clock import DECLARED, PROVEN, UNKNOWN, cache_certainly_cold, cache_window
 
@@ -267,10 +301,20 @@ def _clock_facts(agent: Any, now: float) -> tuple[Optional[str], bool]:
     return None, window.confidence in (PROVEN, DECLARED) and cache_certainly_cold(window, now=now)
 
 
-def observe_request(agent: Any, api_kwargs: Any) -> Optional[tuple]:
+def stage_request(agent: Any, api_kwargs: Any, pieces: Any = None) -> None:
+    """Before each attempt: drop the facts still in flight (a middleware short-circuit must not consume them)
+    and keep the piece digests another observer already took of the built request, so :func:`observe_request`
+    reuses them when that exact request goes out untouched. Never raises."""
+    abandon_request(agent)
+    with _suppress_debug("prompt-cache miss: request not staged"):
+        setattr(agent, _STAGED, (api_kwargs, pieces) if isinstance(pieces, tuple) else None)
+
+
+def observe_request(agent: Any, api_kwargs: Any, *, untouched: bool = False) -> Optional[tuple]:
     """Remember one primary request's cache facts until its reply comes back; returns the request's
-    content-free piece digests so another observer can reuse them instead of hashing the prompt again.
-    Never raises (None when the request could not be observed)."""
+    content-free piece digests. ``untouched``: nothing between the builder and the wire could have changed the
+    request, so the digests :func:`stage_request` kept for this same object are reused instead of hashing the
+    prompt again. Never raises (None when the request could not be observed)."""
     try:
         if not isinstance(api_kwargs, dict):
             return None
@@ -279,13 +323,16 @@ def observe_request(agent: Any, api_kwargs: Any) -> Optional[tuple]:
 
         now = time.time()
         abandon_request(agent)
+        staged = getattr(agent, _STAGED, None)
+        setattr(agent, _STAGED, None)
         clock_reason, expired = _clock_facts(agent, now)
-        pieces = request_pieces(api_kwargs)
+        reuse = untouched and isinstance(staged, tuple) and staged[0] is api_kwargs
+        pieces = staged[1] if reuse else request_pieces(api_kwargs)
         _ledger(agent).in_flight = RequestFacts(
             pieces=pieces, effort=request_effort(api_kwargs),
             thinking=request_thinking(api_kwargs), sent_at=now, clock_reason=clock_reason, clock_expired=expired,
             session_id=str(getattr(agent, "session_id", "") or ""), rewrites=_compression_count(agent),
-            scope=_scope(agent), cache_key=request_cache_key(api_kwargs))
+            scope=_scope(agent), cache_key=request_cache_key(api_kwargs), route=_route_digest(agent))
         return pieces
     except Exception:
         logger.debug("prompt-cache miss: request not observed", exc_info=True)
@@ -307,6 +354,9 @@ def _cause(previous: RequestFacts, current: RequestFacts) -> tuple[str, str, str
         return "expected", "new_session", point
     if current.rewrites != previous.rewrites:
         return "expected", "compaction", point
+    # A second route change while the clock still says route_changed has no new reason to show.
+    if current.route and previous.route and current.route != previous.route:
+        return "expected", "route_change", point
     if point == "model":
         return "expected", "route_change", point
     if upstream_switched(previous.upstream, current.upstream):
@@ -471,7 +521,175 @@ def _render_own(payload: dict, t: Any) -> str:
              at=time.strftime("%H:%M", time.localtime(float(last.get("at") or 0)))) + f" {counts}"
 
 
+# ── Managed workers ────────────────────────────────────────────────────────────
+# A managed session runs each turn in a fresh worker process. The owner holds the chat's ledger here (by
+# profile home and session id) and hands its content-free state to the next worker in the per-turn request;
+# the worker returns its updated state in its result frame. Nothing is persisted.
+#: The request and result field. The owner asks by sending it (an empty dict before the chat's first reply);
+#: a worker answers only when asked, so an owner that does not know the field never receives it.
+CARRY_FIELD = "prompt_cache_miss_v1"
+#: Piece digests carried for the comparison point; a longer request carries none (its next miss names no piece).
+CARRY_PIECES = 4096
+_KIND_CODES = {"model": "m", "tools": "t", "system": "s", "user": "u", "assistant": "a", "tool": "T", "other": "o"}
+_CODE_KINDS = {code: kind for kind, code in _KIND_CODES.items()}
+_NAME = r"[a-z0-9_:.-]{1,64}"
+_COUNTS = ("requests", "expected", "surprises", "recached_tokens", "written_tokens", "writes_unknown", "answered_cached")
+
+
+def _nat(value: Any) -> bool:
+    return type(value) is int and 0 <= value < 2 ** 53
+
+
+def _when(value: Any) -> bool:
+    return type(value) in (int, float) and 0 <= value < 1e11
+
+
+def _name(value: Any, *, optional: bool = True, size: int = 64) -> bool:
+    """A closed lowercase name (cause, reason, effort), or a printable ASCII id up to ``size`` (session id, upstream)."""
+    pattern = _NAME if size <= 64 else r"[ -~]{0,%d}" % size
+    return (optional and value is None) or (isinstance(value, str) and re.fullmatch(pattern, value) is not None)
+
+
+def _export_facts(facts: RequestFacts) -> dict[str, Any]:
+    pieces = facts.pieces if len(facts.pieces) <= CARRY_PIECES else ()
+    kinds = "".join(_KIND_CODES.get(kind, "o") for kind, _digest in pieces)
+    digests = base64.b64encode(b"".join(digest for _kind, digest in pieces)).decode("ascii")
+    out = {k: v for k, v in asdict(facts).items() if k != "pieces"}
+    return {**out, "kinds": kinds, "digests": digests}
+
+
+def _parse_facts(raw: Any) -> Optional[RequestFacts]:
+    keys = {f for f in RequestFacts.__dataclass_fields__ if f != "pieces"} | {"kinds", "digests"}
+    if not isinstance(raw, dict) or set(raw) != keys:
+        return None
+    kinds, digests = raw["kinds"], raw["digests"]
+    if not (isinstance(kinds, str) and isinstance(digests, str) and len(kinds) <= CARRY_PIECES
+            and set(kinds) <= set(_CODE_KINDS)):
+        return None
+    try:
+        blob = base64.b64decode(digests.encode("ascii"), validate=True)
+    except (ValueError, UnicodeEncodeError):
+        return None
+    if len(blob) != 16 * len(kinds):
+        return None
+    if not (_name(raw["effort"]) and _name(raw["thinking"]) and _name(raw["clock_reason"]) and _when(raw["sent_at"])
+            and type(raw["clock_expired"]) is bool and _nat(raw["rewrites"]) and raw["scope"] in ("main", "child")
+            and _name(raw["session_id"], optional=False, size=256) and _name(raw["upstream"], size=128)
+            and all(isinstance(raw[k], str) and re.fullmatch(r"[0-9a-f]{0,64}", raw[k]) for k in ("cache_key", "route"))):
+        return None
+    pieces = tuple((_CODE_KINDS[code], blob[16 * i:16 * i + 16]) for i, code in enumerate(kinds))
+    fields = {k: v for k, v in raw.items() if k not in ("kinds", "digests")}
+    return RequestFacts(pieces=pieces, **fields)
+
+
+def _parse_report(raw: Any) -> Optional[MissReport]:
+    if raw is None or not isinstance(raw, dict) or set(raw) != set(MissReport.__dataclass_fields__):
+        return None
+    if not (_when(raw["at"]) and raw["kind"] in ("expected", "surprise") and _name(raw["cause"], optional=False)
+            and raw["confidence"] in ("expected", "likely", "possible", "unknown") and _nat(raw["read_tokens"])
+            and (raw["write_tokens"] is None or _nat(raw["write_tokens"])) and _nat(raw["prompt_tokens"])
+            and _name(raw["diverged_at"], optional=False)):
+        return None
+    return MissReport(**raw)
+
+
+def _ledger_state(ledger: MissLedger) -> dict[str, Any]:
+    return {"scope": ledger.scope, "observed": ledger.observed, **{k: getattr(ledger, k) for k in _COUNTS},
+            "last": asdict(ledger.last) if ledger.last is not None else None,
+            "children": ledger.children.payload() if ledger.children is not None else None,
+            "answered": _export_facts(ledger.answered) if ledger.answered is not None else None}
+
+
+def parse_state(raw: Any) -> Optional[MissLedger]:
+    """A carried ledger state back into a :class:`MissLedger`, or None when it is not exactly that shape."""
+    keys = {"scope", "observed", "last", "children", "answered", *_COUNTS}
+    if not isinstance(raw, dict) or set(raw) != keys or raw["scope"] not in ("main", "child") \
+            or raw["observed"] not in (None, "hit", "miss", "first", "unreported") or not all(_nat(raw[k]) for k in _COUNTS):
+        return None
+    last = _parse_report(raw["last"])
+    answered = _parse_facts(raw["answered"]) if raw["answered"] is not None else None
+    if (raw["last"] is not None and last is None) or (raw["answered"] is not None and answered is None):
+        return None
+    children = None
+    if (tally := raw["children"]) is not None:
+        if not (isinstance(tally, dict) and set(tally) == {"expected", "surprises", "written_tokens", "last"}
+                and all(_nat(tally[k]) for k in ("expected", "surprises", "written_tokens"))):
+            return None
+        child_last = _parse_report(tally["last"])
+        if tally["last"] is not None and child_last is None:
+            return None
+        children = ChildTally(expected=tally["expected"], surprises=tally["surprises"],
+                              written_tokens=tally["written_tokens"], last=child_last)
+    return MissLedger(scope=raw["scope"], observed=raw["observed"], **{k: raw[k] for k in _COUNTS}, last=last,
+                      children=children, answered=answered)
+
+
+def export_state(agent: Any) -> Optional[dict[str, Any]]:
+    """Worker side: the chat ledger's content-free state for the result frame; None before any request."""
+    with _suppress_debug("prompt-cache miss: state not exported"):
+        ledger = getattr(agent, _ATTR, None)
+        if not isinstance(ledger, MissLedger):
+            key = None if _detached_fork(agent) else _session_key(agent)
+            with _BY_SESSION_LOCK:
+                ledger = _BY_SESSION.get(key) if key else None
+        return _ledger_state(ledger) if isinstance(ledger, MissLedger) and ledger.requests else None
+    return None
+
+
+def _register(home: str, session_ids: Any, ledger: MissLedger) -> None:
+    with _BY_SESSION_LOCK:
+        for session_id in dict.fromkeys(str(s) for s in session_ids if s):
+            _BY_SESSION[(home, session_id)] = ledger
+            _BY_SESSION.move_to_end((home, session_id))
+        while len(_BY_SESSION) > _BY_SESSION_CAP:
+            _BY_SESSION.popitem(last=False)
+
+
+def restore_state(session_id: str, raw: Any) -> bool:
+    """Worker side, before the turn builds its agent: the chat's ledger as the owner handed it. Never raises."""
+    with _suppress_debug("prompt-cache miss: state not restored"):
+        ledger = parse_state(raw) if raw else None
+        if ledger is not None and session_id:
+            _register(str(get_hermes_home()), (session_id,), ledger)
+            return True
+    return False
+
+
+def hold_state(home: str, session_ids: Any, raw: Any) -> bool:
+    """Owner side: keep a worker's returned state as the chat's ledger, under the turn's session id and the
+    continuation it ended on. Never raises; a malformed state is dropped."""
+    with _suppress_debug("prompt-cache miss: worker state not held"):
+        ledger = parse_state(raw)
+        if ledger is not None:
+            _register(str(home), session_ids, ledger)
+            return True
+    return False
+
+
+def _held(home: str, session_id: str) -> Optional[MissLedger]:
+    with _BY_SESSION_LOCK:
+        ledger = _BY_SESSION.get((str(home), str(session_id))) if session_id else None
+    return ledger if isinstance(ledger, MissLedger) else None
+
+
+def held_state(home: str, session_id: str) -> dict[str, Any]:
+    """Owner side: what the next worker restores (``{}`` asks for the state without handing any). Never raises."""
+    with _suppress_debug("prompt-cache miss: held state not read"):
+        if (ledger := _held(home, session_id)) is not None and ledger.requests:
+            return _ledger_state(ledger)
+    return {}
+
+
+def held_payload(home: str, session_id: str) -> Optional[dict[str, Any]]:
+    """Owner side: the ``prompt_cache_miss`` shape for a session no live agent holds (a managed session)."""
+    with _suppress_debug("prompt-cache miss: held payload not read"):
+        if (ledger := _held(home, session_id)) is not None:
+            return ledger.payload()
+    return None
+
+
 __all__ = [
+    "CARRY_FIELD",
     "UNEXPLAINED",
     "ChildTally",
     "MissLedger",
@@ -480,12 +698,20 @@ __all__ = [
     "abandon_request",
     "bind_child_root",
     "classify",
+    "export_state",
+    "follow_session_rotation",
+    "hold_state",
+    "held_payload",
+    "held_state",
     "miss_payload",
     "observe_request",
     "observe_response",
+    "parse_state",
     "render_miss_line",
     "request_cache_key",
     "request_effort",
     "request_thinking",
     "reset_miss_ledger",
+    "restore_state",
+    "stage_request",
 ]

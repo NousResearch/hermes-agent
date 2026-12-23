@@ -141,6 +141,18 @@ def safe_cache_miss(agent) -> dict | None:
     return None
 
 
+def held_cache_miss(authority, ref) -> dict | None:
+    """:func:`safe_cache_miss` for a session no agent holds: the ledger this owner holds for a managed
+    session's workers (under its id, else the compression tip its context lives in). Never raises."""
+    with contextlib.suppress(Exception):
+        from agent.prompt_cache_lifecycle.miss import held_payload
+        if (held := held_payload(authority.profile_id, ref.session_id)) is not None:
+            return held
+        from gateway.session_tui_reads import _context_id
+        return held_payload(authority.profile_id, _context_id(authority, ref))
+    return None
+
+
 def safe_warm_until(agent) -> float | None:
     """The live/cold indicator's end (``prompt_cache_warm_until``); None when unknown, never raises."""
     with contextlib.suppress(Exception):
@@ -420,6 +432,8 @@ def snapshot_usage(authority, ref, agent) -> dict | None:
     warm_until = safe_warm_until(agent) if agent is not None else stored_warm_until(authority, ref)
     if warm_until is not None:
         usage["cache_warm_until"] = warm_until
+    if agent is None and (miss := held_cache_miss(authority, ref)) is not None:
+        usage["cache_miss"] = miss
     return usage
 
 
@@ -475,4 +489,6 @@ async def stats(connection, ref, params):
         warm_until = await asyncio.to_thread(stored_warm_until, connection.authority, ref)
         if warm_until is not None:
             result["prompt_cache_warm_until"] = warm_until
+        if (miss := await asyncio.to_thread(held_cache_miss, connection.authority, ref)) is not None:
+            result["prompt_cache_miss"] = miss
     return result

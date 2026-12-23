@@ -46,7 +46,7 @@ from agent.model_metadata import CHARS_PER_TOKEN
 from session_rules.recovery import NO_EFFECT_TOOL_NAMES, tool_may_have_side_effect
 from agent.redaction.exact_stream import redact_exact_values
 from hermes_constants import hermes_home_key
-from session_rules.media import PRUNED_SUBDIR, SPILLOVER_SUBDIR, archive_refs_in_text
+from session_rules.media import PRUNED_SUBDIR, SPILLOVER_SUBDIR, archive_refs_in_text, spillover_names_in_text
 from tools.registry import _MAX_TOOL_ERROR_CHARS as _TOOL_ERROR_MAX_LEN, registry
 
 logger = logging.getLogger(__name__)
@@ -251,6 +251,7 @@ def truncate_head_tail(text: str, max_chars: int, *, label: str = "OUTPUT") -> s
 
 PERSISTED_OUTPUT_TAG = "<persisted-output>"
 PERSISTED_OUTPUT_CLOSING_TAG = "</persisted-output>"
+_LINK_HEAD_BYTES = 16_384
 STORAGE_DIR = os.path.join(tempfile.gettempdir(), "hermes-results")
 _ARCHIVE_SUBDIRS = (SPILLOVER_SUBDIR, PRUNED_SUBDIR)
 # Fallback spillover age only (unreadable config); the real default is the session
@@ -316,11 +317,29 @@ def expired_archive_fields(path: str) -> dict:
 
 def referenced_spillover_names(spill_dir) -> set | None:
     """Basenames under *spill_dir* (``cache/spillover`` or ``cache/pruned``) still referenced by any
-    message in the home's ``state.db``; ``None`` when the reference set is unknown (see
-    :func:`referenced_archive_refs`)."""
-    refs = referenced_archive_refs(spill_dir.parent.parent)
+    message in the home's ``state.db``, or for a spill by a prune original such a message names;
+    ``None`` when the reference set is unknown (see :func:`referenced_archive_refs`)."""
+    home = spill_dir.parent.parent
+    refs = referenced_archive_refs(home)
     prefix = f"cache/{spill_dir.name}/"
+    if refs and prefix == SPILLOVER_SUBDIR + "/":
+        try:
+            for ref in [ref for ref in refs if ref.startswith(PRUNED_SUBDIR + "/")]:
+                refs.update(prefix + name for name in spills_linked_from(home / ref))
+        except OSError:
+            return None  # an unreadable original may link any spill: keep them all
     return None if refs is None else {ref[len(prefix):] for ref in refs if ref.startswith(prefix)}
+
+
+def spills_linked_from(original) -> set:
+    """Spill basenames the prune original at *original* links to. The original of an oversized result is
+    only its preview and the path of the full file. That block is small, so a bounded head is read."""
+    try:
+        with open(original, "rb") as fh:
+            head = fh.read(_LINK_HEAD_BYTES).decode("utf-8", errors="replace")
+    except FileNotFoundError:
+        return set()
+    return spillover_names_in_text(head) if PERSISTED_OUTPUT_TAG in head else set()
 
 
 def referenced_archive_refs(home) -> set | None:

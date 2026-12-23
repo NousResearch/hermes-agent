@@ -108,6 +108,13 @@ _BROWSERS = (
         ("/usr/bin/microsoft-edge", "/usr/bin/microsoft-edge-stable",
          "/opt/microsoft/msedge/microsoft-edge", "/opt/microsoft/msedge/msedge"),
         "microsoft-edge", linux_exec=("microsoft-edge", "microsoft-edge-stable")),
+    # ego lite (Citro Labs): verified Windows install/profile/ProgId. macOS/Linux paths left empty
+    # until verified so lookups return None instead of guessing a wrong profile path.
+    _Browser(
+        "ego-lite", "", (), ("ego.exe", "ego"),
+        (("Citro Labs", "ego lite", "Application", "ego.exe"),),
+        ("Citro Labs", "ego lite", "User Data"),
+        (), (), ""),
 )
 _BROWSER_BY_KEY = {b.key: b for b in _BROWSERS}
 
@@ -125,7 +132,8 @@ _BROWSER_BY_KEY = {b.key: b for b in _BROWSERS}
 _WINDOWS_PROGID_MAP = (
     ("chromehtml", "chrome"), ("msedgehtm", "edge"),
     ("braveohtml", "brave-origin"),  # Brave Origin stable (brave-core install_static)
-    ("bravehtml", "brave"), ("chromiumhtm", "chromium"))
+    ("bravehtml", "brave"), ("chromiumhtm", "chromium"),
+    ("egolitehtm", "ego-lite"))
 
 # ``ChromeBHTML`` = Beta, ``ChromeDHTML`` = Dev, ``ChromeSSHTML`` = Canary (SxS);
 # ``MSEdge[BDC]HTML`` = Edge channels; Brave Origin Beta=BraveOBHTML, Dev=BraveODHTML,
@@ -189,10 +197,16 @@ def real_profile_data_dir(browser: str, system: str | None = None) -> str | None
     system = system or platform.system()
     home = os.path.expanduser("~")
     if system == "Darwin":
+        if not b.mac_support:
+            return None
         return posixpath.join(home, "Library", "Application Support", *b.mac_support)
     if system == "Windows":
+        if not b.win_profile:
+            return None
         local = os.environ.get("LOCALAPPDATA") or ntpath.join(home, "AppData", "Local")
         return ntpath.join(local, *b.win_profile)
+    if not b.linux_config:
+        return None
     config = os.environ.get("XDG_CONFIG_HOME") or posixpath.join(home, ".config")
     linux_parts = b.linux_config.split("/")
     candidates = [posixpath.join(config, *linux_parts)]
@@ -215,14 +229,18 @@ def chromium_executable(browser: str, system: str | None = None) -> str | None:
         return None
     system = system or platform.system()
     if system == "Darwin":
-        return _first_present((b.mac_app,))
+        return _first_present((b.mac_app,)) if b.mac_app else None
     if system == "Windows":
+        if not b.win_install:
+            return None
         bases = [
             os.environ.get("PROGRAMFILES", r"C:\Program Files"),
             os.environ.get("PROGRAMFILES(X86)", r"C:\Program Files (x86)"),
             os.environ.get("LOCALAPPDATA", str(Path.home() / "AppData" / "Local"))]
         return _first_present(os.path.join(base, *parts) for base in bases for parts in b.win_install)
     # Linux: PATH lookup first, then the known absolute install paths.
+    if not (b.linux_exec or b.linux_bins or b.linux_paths):
+        return None
     found = next(filter(None, map(shutil.which, b.linux_exec or b.linux_bins)), None)
     return found or _first_present(b.linux_paths)
 
@@ -347,6 +365,26 @@ def detect_default_chromium(system: str | None = None) -> str | None:
     return detect.get(system or platform.system(), _detect_default_linux)()
 
 
+def _configured_real_profile_browser() -> str:
+    """Configured ``browser.real_profile_browser`` value (lowercased), or ``""`` for OS default."""
+    try:
+        from hermes_cli.config_effective import load_user_config_effective
+        browser_cfg = (load_user_config_effective() or {}).get("browser")
+        raw = browser_cfg.get("real_profile_browser", "") if isinstance(browser_cfg, dict) else ""
+        return str(raw or "").strip().lower()
+    except Exception:
+        return ""
+
+
+def resolve_real_profile_browser(system: str | None = None) -> str | None:
+    """Browser key for ``browser.use_real_profile``: explicit config override when set (failing
+    closed to None if unknown so a typo never drives another profile), else OS default."""
+    configured = _configured_real_profile_browser()
+    if configured:
+        return configured if configured in _BROWSER_BY_KEY else None
+    return detect_default_chromium(system=system)
+
+
 # Detection shells out (xdg-settings, `defaults read`), and /api/status asks on every poll; the
 # default browser of a machine changes rarely, so one answer serves a few minutes. The profile dir
 # is stat'ed on every call: launching the browser once creates it, and that should show at once.
@@ -360,8 +398,11 @@ RealProfileBlocker = Literal["no_default_browser", "no_profile"]
 
 
 def _installed_default_chromium() -> str | None:
-    """The default browser's key when it is a supported stable Chromium whose binary is installed."""
+    """The real-profile browser's key when it is a supported stable Chromium whose binary is installed."""
     global _real_profile_available_cache
+    configured = _configured_real_profile_browser()
+    if configured:
+        return configured if configured in _BROWSER_BY_KEY and chromium_executable(configured) else None
     now = time.monotonic()
     if _real_profile_available_cache and now - _real_profile_available_cache[0] < _REAL_PROFILE_AVAILABLE_TTL_S:
         return _real_profile_available_cache[1]

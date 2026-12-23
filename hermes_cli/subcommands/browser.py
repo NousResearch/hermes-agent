@@ -22,7 +22,7 @@ def build_browser_parser(subparsers) -> None:
              "run only with the user's explicit OK; loses unsaved tabs)")
     browser_close.add_argument(
         "--browser",
-        help="Override detected default browser (chrome/edge/brave/brave-origin/chromium)")
+        help="Override detected default browser (chrome/edge/brave/brave-origin/chromium/ego-lite)")
 
     # Desktop-only plumbing (help hidden): Electron main reads the real-profile browser's cookies through it
     # to sign the in-app browser in (hermes_cli/browser_preview_signins.py).
@@ -31,7 +31,7 @@ def build_browser_parser(subparsers) -> None:
 
     def _dispatch_browser(_args):
         from hermes_cli.browser_connect import (
-            UNSUPPORTED_CHANNEL, close_browser_holding_profile, detect_default_chromium,
+            UNSUPPORTED_CHANNEL, close_browser_holding_profile, resolve_real_profile_browser,
             real_profile_data_dir)
 
         action = getattr(_args, "browser_action", None)
@@ -41,7 +41,7 @@ def build_browser_parser(subparsers) -> None:
         if action != "close-profile":
             browser_parser.print_help()
             return 2
-        browser = getattr(_args, "browser", None) or detect_default_chromium()
+        browser = getattr(_args, "browser", None) or resolve_real_profile_browser()
         if not browser or browser == UNSUPPORTED_CHANNEL:
             print("✗ No supported Chromium default browser detected.", file=sys.stderr)
             return 1

@@ -61,11 +61,12 @@ def _unsupported_reason(browser) -> Optional[str]:
     from hermes_cli.browser_connect import UNSUPPORTED_CHANNEL
     if browser is None:
         return (_RP + "your default browser is not a supported Chromium browser (Chrome, Edge, Brave, "
-                "Brave Origin, Chromium). Real-profile browsing requires a Chromium default; set one or turn the toggle off.")
+                "Brave Origin, Chromium, ego lite). Set browser.real_profile_browser, pick a Chromium default, "
+                "or turn the toggle off.")
     if browser == UNSUPPORTED_CHANNEL:
         return (_RP + "your default browser is a pre-release Chromium channel (Beta / Dev / Canary), which "
                 "real-profile browsing does not support. Set your default to a "
-                "stable Chrome / Edge / Brave / Brave Origin / Chromium, or turn the toggle off.")
+                "stable Chrome / Edge / Brave / Brave Origin / Chromium / ego lite, or set browser.real_profile_browser.")
     return None
 
 
@@ -228,8 +229,8 @@ def real_profile_cdp() -> tuple[Optional[str], Optional[str]]:
         running = get_browser(real_profile_key())
         if running is not None:
             return running.cdp_url, None
-        from hermes_cli.browser_connect import detect_default_chromium
-        browser_name = detect_default_chromium()
+        from hermes_cli.browser_connect import resolve_real_profile_browser
+        browser_name = resolve_real_profile_browser()
         unsupported = _unsupported_reason(browser_name)
         if unsupported:
             return None, unsupported

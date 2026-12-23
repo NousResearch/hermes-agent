@@ -43,6 +43,7 @@ vi.mock('@hermes/plugin-sdk', async importOriginal => {
 
 const { createPluginContext } = await import('@/contrib/plugin')
 const { default: plugin } = await import('./plugin')
+const { TITLE_SWEEP_QUIET_MS } = await import('./session-sweep')
 
 const flushSweep = async () => {
   await vi.advanceTimersByTimeAsync(0)
@@ -51,12 +52,13 @@ const flushSweep = async () => {
 
 afterEach(() => {
   gatewayState.set('closed')
+  window.localStorage.clear()
   vi.clearAllMocks()
   vi.useRealTimers()
 })
 
 describe('Bot Mode hidden-session reconciliation lifecycle', () => {
-  it('uses persisted REST on load/reconnect and stops with plugin disposal', async () => {
+  it('runs the one-time title sweep once per profile after 60 s quiet, skips reconnects, and stops with plugin disposal', async () => {
     vi.useFakeTimers()
     const disposers: Array<() => void> = []
 
@@ -64,23 +66,12 @@ describe('Bot Mode hidden-session reconciliation lifecycle', () => {
 
     gatewayState.set('open')
     await flushSweep()
-    gatewayState.set('closed')
-    gatewayState.set('open')
-    await flushSweep()
-    gatewayState.set('closed')
-    gatewayState.set('open')
-    await flushSweep()
+    // Does not run on immediate load before the quiet window elapses.
+    expect(listPersistedSessions).not.toHaveBeenCalled()
 
-    expect(listPersistedSessions).toHaveBeenCalledTimes(6)
-    expect(listPersistedSessions.mock.calls.map(([, options]) => options.profile)).toEqual([
-      'alpha',
-      'beta',
-      'alpha',
-      'beta',
-      'alpha',
-      'beta'
-    ])
-    expect(setPersistedSessionHidden).toHaveBeenCalledTimes(6)
+    await vi.advanceTimersByTimeAsync(TITLE_SWEEP_QUIET_MS)
+    expect(listPersistedSessions.mock.calls.map(([, options]) => options.profile)).toEqual(['alpha', 'beta'])
+    expect(setPersistedSessionHidden).toHaveBeenCalledTimes(2)
     expect(setPersistedSessionHidden.mock.calls.map(([, options]) => options)).toEqual(
       expect.arrayContaining([
         expect.objectContaining({ hidden: true, profile: 'alpha', sessionId: 'alpha-bot' }),
@@ -91,12 +82,18 @@ describe('Bot Mode hidden-session reconciliation lifecycle', () => {
       false
     )
 
+    // Subsequent reconnects do not re-list already-swept profiles.
+    gatewayState.set('closed')
+    gatewayState.set('open')
+    await vi.advanceTimersByTimeAsync(TITLE_SWEEP_QUIET_MS)
+    expect(listPersistedSessions).toHaveBeenCalledTimes(2)
+
     disposers.forEach(dispose => dispose())
     const readsAtDispose = listPersistedSessions.mock.calls.length
 
     gatewayState.set('closed')
     gatewayState.set('open')
-    await flushSweep()
+    await vi.advanceTimersByTimeAsync(TITLE_SWEEP_QUIET_MS)
 
     expect(listPersistedSessions).toHaveBeenCalledTimes(readsAtDispose)
   })

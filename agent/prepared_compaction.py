@@ -58,7 +58,7 @@ import time
 from dataclasses import dataclass, field, replace
 from typing import Any, Callable, Optional
 
-from agent.conversation_compression_deadline import CompressionClock
+from agent.conversation_compression_deadline import CompressionClock, request_exceeds_model_window
 from agent.model_metadata import estimate_messages_tokens_rough
 from agent.native_compaction import native_compaction_enabled
 from persistence.core.errors import PersistenceError
@@ -230,7 +230,6 @@ def defer_for_running_prepared(
     tail_cut_fn = getattr(compressor, "_user_leading_tail_cut", None)
     if callable(tail_cut_fn) and tail_cut_fn(working, start, pending.window.compress_end) != pending.window.compress_end:
         return False
-    from agent.conversation_compression_deadline import request_exceeds_model_window
 
     raw_max = getattr(agent, "max_tokens", None)
     cap_fn = getattr(agent, "_requested_output_cap_from_api_kwargs", None)
@@ -247,6 +246,23 @@ def defer_for_running_prepared(
         return False
     agent._deferred_prepared_pass = (session_id, pending)
     return True
+
+
+def consume_deferred_prepared_guard(agent: Any) -> bool:
+    """Consume the one-shot wire-fit obligation armed when THIS request deferred compression.
+    Even if the background pass finished before ``build_request_payload``, this request was
+    never compressed and still owes its full-wire fit check; clearing the marker ensures the
+    next iteration is never refused as busy after the pass ends."""
+    marker = getattr(agent, "_deferred_prepared_pass", None)
+    agent._deferred_prepared_pass = None
+    if not isinstance(marker, tuple) or len(marker) != 2:
+        return False
+    sid, pending = marker
+    return (
+        isinstance(sid, str)
+        and sid == getattr(agent, "session_id", None)
+        and isinstance(pending, _PendingPass)
+    )
 
 
 def is_deferred_prepared_active(agent: Any) -> bool:

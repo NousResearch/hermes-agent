@@ -137,6 +137,19 @@ class TestMigrate:
             assert text.count(MIGRATION_END_MARKER) == 1
             assert tomllib.loads(text)["approval_policy"] == "never"
 
+    def test_keeps_user_servers_after_codex_removes_the_closing_marker(self, tmp_path):
+        """`codex mcp remove` deletes the marker line above the user table it removes. The next
+        migration took every later `[mcp_servers.*]` table for its own and dropped it."""
+        target = tmp_path / "config.toml"
+        target.write_text(
+            f'{MIGRATION_MARKER}\n\n[mcp_servers.docs]\ncommand = "old"\n\n'
+            '[mcp_servers.keep_me]\ncommand = "true"\n[mcp_servers.keep_me.env]\nK = "v"\n')
+        for _ in range(2):
+            migrate({"mcp_servers": {"docs": {"command": "new"}}}, codex_home=tmp_path,
+                    discover_plugins=False, expose_hermes_tools=False)
+        assert tomllib.loads(target.read_text())["mcp_servers"] == {
+            "docs": {"command": "new"}, "keep_me": {"command": "true", "env": {"K": "v"}}}
+
     def test_recovers_config_after_permissions_picker_removes_opening_marker(self, tmp_path):
         target = tmp_path / "config.toml"
         target.write_text(

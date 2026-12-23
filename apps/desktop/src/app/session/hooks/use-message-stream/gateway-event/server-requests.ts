@@ -674,17 +674,24 @@ const previewAct: Handler = ({ deps, isActiveSession, request, sessionId }) => {
 
       const run = await loadPreviewEngine()
 
-      // The user may have closed the chat's tab during the wait. Same rule as
-      // on arrival: a window that no longer shows the chat leaves it alone.
-      if (!windowHostsSession(sessionId, deps.activeSessionIdRef.current, storedIdsOf(deps))) {
-        declineNotShown(request)
+      // The user may close the chat's tab during the wait, here or while the
+      // page wakes. Same rule as on arrival: a window that no longer shows the
+      // chat leaves it alone. Once started, an action finishes and answers.
+      let shown = true
 
-        return
+      const stillShown = () => {
+        shown = windowHostsSession(sessionId, deps.activeSessionIdRef.current, storedIdsOf(deps))
+
+        return shown
       }
 
-      const result = await run(action, signal, owner)
+      const result = stillShown() ? await run(action, signal, owner, stillShown) : null
 
-      answerValue(request, result)
+      if (shown) {
+        answerValue(request, result)
+      } else {
+        declineNotShown(request)
+      }
     } catch (error) {
       answerValue(request, { error: error instanceof Error ? error.message : String(error), success: false })
     } finally {

@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { registerPreviewNav } from '@/app/chat/right-rail/preview-nav'
 import { registerPreviewPageReader } from '@/app/chat/right-rail/preview-reader'
+import { registerPreviewScriptRunner } from '@/app/chat/right-rail/preview-script-runner'
 import { group } from '@/components/pane-shell/tree/model'
 import { $layoutTree, noteActiveTreeGroup } from '@/components/pane-shell/tree/store'
 import { createClientSessionState } from '@/lib/chat-runtime'
@@ -797,6 +798,31 @@ describe('preview requests act for the session that asked (#73890)', () => {
       await vi.waitFor(() => expect(decline.mock.calls.length + respond.mock.calls.length).toBe(1))
       expect(decline).toHaveBeenCalledTimes(1)
       expect(back).not.toHaveBeenCalled()
+    } finally {
+      unbind()
+    }
+  })
+
+  it('declines an action whose chat tab was closed while its page was waking', async () => {
+    openPreview({ kind: 'url', label: 'b', source: 'https://b.example', url: 'https://b.example' }, 'stored-b')
+    const run = vi.fn(async () => JSON.stringify({ elements: [], success: true }))
+
+    const unbind = registerPreviewScriptRunner(
+      $previewTabs.get()[0]!.id,
+      Object.assign(run, {
+        withActivity: async <T>(operation: () => Promise<T>) => {
+          $sessionTiles.set([])
+
+          return operation()
+        }
+      })
+    )
+
+    try {
+      const { decline, respond } = deliver('preview.act', { action: 'elements', session_id: 'rt-b' }, 'rt-a')
+      await vi.waitFor(() => expect(decline.mock.calls.length + respond.mock.calls.length).toBe(1))
+      expect(decline).toHaveBeenCalledTimes(1)
+      expect(run).not.toHaveBeenCalled()
     } finally {
       unbind()
     }

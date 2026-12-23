@@ -35,14 +35,19 @@ export interface RunningGatewayQuery {
   git: () => null | string
 }
 
-/** The home `hermes [--profile P]` runs, or null when only the CLI can say. */
-async function profileHome(hermesHome: string, profile: null | string): Promise<null | string> {
+/** The home `hermes [--profile P]` runs (canonical + raw child under `rootHome`), or null when only the CLI can say. */
+async function profileHome(
+  hermesHome: string,
+  rootHome: string,
+  profile: null | string
+): Promise<null | { home: string; rawDir: string }> {
   if (path.basename(path.dirname(hermesHome)) === 'profiles') {return null}
-  const name = profile || (await fs.readFile(path.join(hermesHome, 'active_profile'), 'utf8').catch(() => '')).trim() || 'default'
+  const name = profile || (await fs.readFile(path.join(rootHome, 'active_profile'), 'utf8').catch(() => '')).trim() || 'default'
 
   if (!PROFILE_NAME.test(name)) {return null}
+  const rawDir = name === 'default' ? rootHome : path.join(rootHome, 'profiles', name)
 
-  return reservedHome(name === 'default' ? hermesHome : path.join(hermesHome, 'profiles', name))
+  return { home: name === 'default' ? rootHome : await reservedHome(rawDir), rawDir }
 }
 
 /** A plugin runs some profile outside this host. Python alone matches such a marker to a linked home. */
@@ -82,27 +87,71 @@ async function isOwnerOnlyDir(dir: string): Promise<boolean> {
   return node.isDirectory() && node.uid === process.getuid?.() && (node.mode & 0o077) === 0
 }
 
+/** True when every ancestor from `/` down to `target`'s parent prevents other users from renaming
+ *  it between check and connect (stops early at an owner-only 0700 ancestor once above it is safe). */
+async function hasSafeAncestors(target: string): Promise<boolean> {
+  const uid = process.getuid?.()
+  const ancestors: string[] = []
+  let dir = path.dirname(target)
+
+  for (;;) {
+    ancestors.push(dir)
+    const parent = path.dirname(dir)
+
+    if (parent === dir) {break}
+    dir = parent
+  }
+
+  for (const ancestor of ancestors.reverse()) {
+    const node = await fs.lstat(ancestor)
+
+    if (!node.isDirectory()) {return false}
+
+    if (node.uid === uid && (node.mode & 0o077) === 0) {return true}
+
+    if ((node.mode & 0o1000) === 0 && (node.mode & 0o022) !== 0) {return false}
+  }
+
+  return true
+}
+
 /** The control socket that answers for `home`: its own, or that of the default agent whose gateway serves it. */
-async function controlSocketFor(home: string, rootHome: string): Promise<string> {
+async function controlSocketFor(home: string, rootHome: string, rawProfileDir: string): Promise<string> {
   const profilesDir = path.dirname(home)
   const root = path.basename(profilesDir) === 'profiles' && path.dirname(profilesDir) === rootHome ? rootHome : null
+  let usedPrivateRootFallback = false
 
   for (const candidate of root ? [home, root] : [home]) {
     if (await privateNode(candidate, 'home')) {
       // Never trust a socket inside a group-writable folder, and never skip past a standalone
-      // profile's own socket. Only when a non-default profile is group-writable (e.g. umask 0002)
-      // inside a strict 0700 Hermes root and holds no socket/pointer may we fall through to root.
-      if (candidate !== home || !root || await hasControlSocketEntry(home) || !await isOwnerOnlyDir(root)) {
+      // profile's own socket. Only when a non-symlink, non-default profile is group-writable
+      // (e.g. umask 0002) inside a strict 0700 Hermes root with swap-safe ancestors and holds
+      // no socket/pointer may we fall through to root.
+      if (
+        candidate !== home ||
+        !root ||
+        home !== rawProfileDir ||
+        await hasControlSocketEntry(home) ||
+        !await isOwnerOnlyDir(root) ||
+        !await hasSafeAncestors(root)
+      ) {
         break
       }
 
       await privateNode(profilesDir, 'home')
+      usedPrivateRootFallback = true
 
       continue
     }
 
     try {
-      return await resolveControlSocket(candidate)
+      const socketPath = await resolveControlSocket(candidate)
+
+      if (usedPrivateRootFallback && path.dirname(socketPath) !== root && !await hasSafeAncestors(path.dirname(socketPath))) {
+        throw new Error('unsafe gateway control socket ancestor')
+      }
+
+      return socketPath
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {throw error}
     }
@@ -154,15 +203,14 @@ export async function attachRunningLocalGateway(query: RunningGatewayQuery, log:
   if (process.platform === 'win32' || !query.installRoot) {return null}
 
   try {
-    const [home, rootHome] = await Promise.all([
-      profileHome(query.hermesHome, query.profile),
-      reservedHome(query.hermesHome)
-    ])
+    const rootHome = await reservedHome(query.hermesHome)
+    const resolved = await profileHome(query.hermesHome, rootHome, query.profile)
 
-    if (!home || await anyProfileRunsElsewhere(query.hermesHome)) {return null}
+    if (!resolved || await anyProfileRunsElsewhere(rootHome)) {return null}
+    const { home, rawDir } = resolved
 
     const [verdict, commit] = await Promise.all([
-      controlSocketFor(home, rootHome).then(socketPath => resolveProfile(socketPath, home)),
+      controlSocketFor(home, rootHome, rawDir).then(socketPath => resolveProfile(socketPath, home)),
       installedCommit(query.installRoot, query.git)
     ])
 

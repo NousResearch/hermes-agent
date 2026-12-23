@@ -22,6 +22,7 @@
  */
 
 import fs from 'node:fs'
+import path from 'node:path'
 
 export const WATCH_STORM_MAX_EVENTS = 1000
 export const WATCH_STORM_WINDOW_MS = 1000
@@ -247,5 +248,70 @@ export function guardedWatch(options: GuardedWatchOptions): GuardedWatch {
       }
     },
     mode: () => state
+  }
+}
+
+export interface WatchFileInParentDirOptions {
+  platform?: string
+  pollMs?: number
+}
+
+async function safeFileWatchSnapshot(filePath: string): Promise<string> {
+  try {
+    return await fileWatchSnapshot(filePath)
+  } catch {
+    return ''
+  }
+}
+
+function unrefInterval(fn: () => void, ms: number): ReturnType<typeof setInterval> {
+  const handle = setInterval(fn, ms)
+  handle.unref?.()
+
+  return handle
+}
+
+/** Watch a single file that may not exist yet or be replaced via atomic
+ *  temp+rename without incurring `fs.watchFile`'s libuv stat-poll wake-ups on
+ *  Linux/Windows. On Linux (`inotify`) and Windows (storm-broken `fs.watch`),
+ *  watches the parent directory and filters events to `basename(filePath)`.
+ *  On macOS (where `fs.watch` close blocks on FSEvents, #118974) or when the
+ *  parent directory cannot be watched, falls back to unref'd polling. */
+export function watchFileInParentDir(
+  filePath: string,
+  onChange: () => void,
+  options: WatchFileInParentDirOptions = {}
+): () => void {
+  const platform = options.platform ?? process.platform
+  const pollMs = options.pollMs ?? WATCH_STORM_POLL_MS
+  const dir = path.dirname(filePath)
+  const base = path.basename(filePath)
+
+  try {
+    const guarded = guardedWatch({
+      platform,
+      pollMs,
+      setInterval: unrefInterval,
+      watch: listener => {
+        const watcher = fs.watch(dir, { persistent: false }, listener)
+        watcher.on('error', () => undefined)
+
+        return watcher
+      },
+      onEvent: (_eventType, filename) => {
+        if (filename == null || filename.toString() === base) {
+          onChange()
+        }
+      },
+      snapshot: () => safeFileWatchSnapshot(filePath),
+      onPollChange: onChange
+    })
+
+    return () => guarded.close()
+  } catch {
+    const onStat = () => onChange()
+    fs.watchFile(filePath, { interval: pollMs, persistent: false }, onStat)
+
+    return () => fs.unwatchFile(filePath, onStat)
   }
 }

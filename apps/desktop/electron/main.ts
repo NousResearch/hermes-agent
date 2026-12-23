@@ -2131,11 +2131,16 @@ function rememberLog(chunk) {
 // When the loop resumes, retain the delayed timer's timing in desktop.log so a
 // Windows AppHang report can be correlated without changing tray semantics.
 const mainProcessLagWatchdog = createMainProcessLagWatchdog({
-  cadenceMs: 1_000,
+  cadenceMs: 5_000,
   thresholdMs: 2_000,
   now: Date.now,
   log: rememberLog,
-  setInterval,
+  setInterval: (fn, ms) => {
+    const handle = setInterval(fn, ms)
+    handle.unref?.()
+
+    return handle
+  },
   clearInterval
 })
 

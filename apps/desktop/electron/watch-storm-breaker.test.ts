@@ -21,6 +21,7 @@ import {
   WATCH_STORM_MAX_EVENTS,
   WATCH_STORM_POLL_MS,
   WATCH_STORM_WINDOW_MS,
+  watchFileInParentDir,
   type WatchListener
 } from './watch-storm-breaker'
 
@@ -472,5 +473,33 @@ describe('watch snapshots', () => {
     fs.mkdirSync(path.join(dir, 'plugin-a'))
 
     expect(await dirWatchSnapshot(dir)).not.toBe(before)
+  })
+
+  test('watchFileInParentDir catches creation and atomic temp+rename while ignoring sibling files', async () => {
+    const target = path.join(dir, 'prefs.json')
+    const staged = path.join(dir, 'prefs.json.tmp')
+    const sibling = path.join(dir, 'other.json')
+    const onChange = vi.fn()
+    const stop = watchFileInParentDir(target, onChange, { pollMs: 5000 })
+
+    try {
+      // Unrelated sibling file should not trigger onChange (when kernel provides filename).
+      fs.writeFileSync(sibling, 'ignore')
+      await new Promise(resolve => setTimeout(resolve, 100))
+      expect(onChange).not.toHaveBeenCalled()
+
+      // Creating target via atomic temp+rename triggers onChange promptly (well under 5000ms pollMs).
+      fs.writeFileSync(staged, '{"v":1}')
+      fs.renameSync(staged, target)
+      await vi.waitFor(() => expect(onChange).toHaveBeenCalled(), { timeout: 1500 })
+
+      // Replacing target via atomic temp+rename triggers again.
+      const afterCreate = onChange.mock.calls.length
+      fs.writeFileSync(staged, '{"v":2}')
+      fs.renameSync(staged, target)
+      await vi.waitFor(() => expect(onChange.mock.calls.length).toBeGreaterThan(afterCreate), { timeout: 1500 })
+    } finally {
+      stop()
+    }
   })
 })

@@ -16,12 +16,14 @@ from typing import Any, Optional
 from uuid import uuid4
 
 from persistence.conversation.messages import CONTENT_JSON_PREFIX, CONTENT_REFUSED_DISPLAY_KIND
+from session_rules.display_kinds import MACHINERY_DISPLAY_KINDS
 from session_rules.recovery import (
     PROVISIONAL_FINISH_REASONS, is_projected_orphan, project_partial_batches, project_store_read_batches,
 )
 from session_rules.replay_blocks import (
     ORDERED_REPLAY_SIDECARS, carry_into_codex_items, carry_into_ordered_sidecar, resync_ordered_sidecar,
 )
+from session_rules.timestamps import strip_leading_timestamp_prefixes
 from session_rules.tool_result_order import (
     drop_stray_tool_results, order_tool_results_by_call, prune_unanswered_tool_calls,
 )
@@ -575,13 +577,14 @@ def _has_compressed_summary_metadata(message: Any) -> bool:
     return isinstance(message, dict) and bool(message.get(COMPRESSED_SUMMARY_METADATA_KEY))
 
 
-def _is_synthetic_compression_user_turn(message: Any) -> bool:
-    """Recognize internal user-role rows by content marker (the store drops metadata)."""
-    if not isinstance(message, dict) or message.get("role") != "user":
+_SYNTHETIC_USER_DISPLAY_KINDS = MACHINERY_DISPLAY_KINDS | {"hidden"}
+
+
+def is_runtime_user_text(content: Any) -> bool:
+    """Return True if *content* (optionally prefixed with gateway timestamps) is runtime scaffolding text."""
+    text = strip_leading_timestamp_prefixes(_content_text_for_contains(content).lstrip()).strip()
+    if not text:
         return False
-    if _is_context_summary_message(message):
-        return True
-    text = _content_text_for_contains(message.get("content")).strip()
     return text in {
         COMPRESSION_CONTINUATION_USER_CONTENT, _LEGACY_COMPRESSION_CONTINUATION_USER_CONTENT,
         MAX_ITERATIONS_SUMMARY_REQUEST, _CODEX_INCOMPLETE_NUDGE, _CODEX_ACK_CONTINUATION_NUDGE,
@@ -592,6 +595,15 @@ def _is_synthetic_compression_user_turn(message: Any) -> bool:
         _BACKGROUND_PROCESS_NOTIFICATION_PREFIX, HOOK_WAKE_PREFIX, TODO_INJECTION_HEADER + "\n",
         _LENGTH_CONTINUATION_DROPPED_TOOLS_PREFIX,
     ))
+
+
+def _is_synthetic_compression_user_turn(message: Any) -> bool:
+    """Recognize internal user-role rows by display_kind or content marker (the store drops metadata)."""
+    if not isinstance(message, dict) or message.get("role") != "user":
+        return False
+    if _is_context_summary_message(message) or message.get("display_kind") in _SYNTHETIC_USER_DISPLAY_KINDS:
+        return True
+    return is_runtime_user_text(message.get("content"))
 
 
 def _is_context_summary_message(message: Any) -> bool:

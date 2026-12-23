@@ -29,7 +29,7 @@ import uuid
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from tools.code_execution_rpc import RpcLog, _execute_checked, _private_dirs_cmd, _remote_write, tool_errors_since
+from tools.code_execution_rpc import RpcLog, _execute_checked, _private_dirs_cmd, _remote_write, in_flight_fields, tool_errors_since
 from tools.code_kernel import RUNNER_CELL_SOURCE, KernelRegistry, lost_state_note, stale_modules_warning
 
 logger = logging.getLogger(__name__)
@@ -443,6 +443,7 @@ def _run_attached_cell(kernel: RemoteKernel, key: tuple, code: str, *, env, task
     finally:
         stop_event.set()
         rpc_thread.join(timeout=5)
+    in_flight = in_flight_fields(tool_call_log)
     kernel_info: dict[str, Any] = {"reused": reused, "remote": True}
     result: dict[str, Any] = {
         "status": "error", "stdout": cell_payload.get("stdout", ""), "stderr": cell_payload.get("stderr", ""),
@@ -452,6 +453,7 @@ def _run_attached_cell(kernel: RemoteKernel, key: tuple, code: str, *, env, task
     if cell_status in ("timeout", "protocol-error", "no-result"):
         # No safe way to interrupt one cell in place (same contract as local): kill, report, respawn.
         _REGISTRY.discard(key, kernel)
+        result["in_flight"] = in_flight
         if cell_status == "timeout":
             result["status"] = "timeout"
         kernel_info.update(ended=True, state_lost=True, note=(

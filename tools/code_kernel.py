@@ -40,7 +40,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple, TypedDict
 from agent import deadline as agent_deadline
 from agent.delegation_context import current_delegation_id, is_delegated_child_context
 from hermes_cli._subprocess_compat import agent_job_prefix
-from tools.code_execution_rpc import RpcLog, dispatch_sandbox_call
+from tools.code_execution_rpc import RpcLog, dispatch_sandbox_call, in_flight_fields, tool_errors_since
 from tools.context import prompt_callback_accessors
 from tools.results import truncation_notice
 from tools.code_output_advice import saved_output_advice
@@ -1086,6 +1086,7 @@ def _cell_result(kernel: SessionKernel, key: tuple, status: str, payload: dict[s
     if status in ("timeout", "interrupted"):
         # No safe way to interrupt one cell in place: kill the kernel, report the loss, respawn next call.
         _REGISTRY.discard(key, kernel)
+    in_flight = in_flight_fields(kernel.tool_call_log)  # read before the count, so a call is never in neither
     duration = round(time.monotonic() - exec_start, 2)
     kernel.execution_count = int(payload.get("execution_count", kernel.execution_count + 1))
     stderr_raw = kernel.stderr.drain()
@@ -1101,10 +1102,11 @@ def _cell_result(kernel: SessionKernel, key: tuple, status: str, payload: dict[s
     if lost_why:
         result["kernel"].update(state_lost=True, note=lost_state_note(lost_why))
     result.update(stdout_metadata)
-    from tools.code_execution_rpc import tool_errors_since
     tool_errors = tool_errors_since(kernel.tool_call_log, kernel.cell_log_start)
     if tool_errors:
         result["tool_errors"] = tool_errors
+    if status != "success":
+        result.update(in_flight)
     # Cell-side spill (runner clipped before replying): the runner writes raw stdout, so
     # _sanitize_cell_spill re-publishes it sanitized under cache/exec before the path is
     # advertised. When it fails the host-side spill of the clipped head (set above by

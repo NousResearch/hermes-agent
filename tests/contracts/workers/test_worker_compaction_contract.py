@@ -302,7 +302,7 @@ def test_publication_excluded_tail_ids_round_trip_and_validation(backend, scope_
     foreign_1 = int(store.messages.append(SESSION, NewMessage(role="user", content="foreign-1", timestamp=STAMP)))
     own_row = int(store.messages.append(SESSION, NewMessage(role="user", content="own-flushed", timestamp=STAMP)))
     foreign_2 = int(store.messages.append(SESSION, NewMessage(role="user", content="foreign-2", timestamp=STAMP)))
-    for bad in ([0], [-1], [True], ["1"], "not-a-list"):
+    for bad in ([0], [-1], [1 << 63], [True], ["1"], "not-a-list"):
         with refused("invalid_params"):
             store.worker_executions.persist_operation(
                 **ident(epoch, sequence=1), operation="compression.publish",

@@ -116,7 +116,7 @@ def _check_publication(step: Step, payload: dict[str, Any]) -> dict[str, Any]:
     _watermarks(payload)
     excluded_tail_ids = payload.get("excluded_tail_ids")
     if excluded_tail_ids is not None and (not isinstance(excluded_tail_ids, list)
-                                          or any(type(i) is not int or i <= 0 for i in excluded_tail_ids)):
+                                          or any(type(i) is not int or not (1 <= i <= 0x7FFFFFFFFFFFFFFF) for i in excluded_tail_ids)):
         refuse("invalid_params")
     if payload["require_compression_lease"] is not True or type(payload["require_lease_refresh"]) is not bool:
         refuse("invalid_params")

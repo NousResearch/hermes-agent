@@ -352,10 +352,17 @@ class InMemoryLineageRepository:
         if watermark is not None and parent_rows is not None:
             # The parent's concurrent tail is cloned after the handoff; the originals stay in the closed parent.
             excluded = frozenset(int(i) for i in excluded_tail_ids) if excluded_tail_ids else frozenset()
-            clone_rows(namespace, staged, [row for row in parent_rows.active()
-                                           if row.id > int(watermark)
-                                           and (watermark_ceiling is None or row.id <= int(watermark_ceiling))
-                                           and row.id not in excluded])
+            active_parent = parent_rows.active()
+            tail_rows = [row for row in active_parent
+                         if row.id > int(watermark)
+                         and (watermark_ceiling is None or row.id <= int(watermark_ceiling))
+                         and row.id not in excluded]
+            if tail_rows and watermark_ceiling is None:
+                from tests.contracts._reference.conversation.messages_compact import _carried_tail
+                carried, _ = _carried_tail(active_parent, tail_rows, handoff)
+                if carried:
+                    tail_rows = [row for row in tail_rows if row.id not in carried]
+            clone_rows(namespace, staged, tail_rows)
         stamps = tuple(row_stamp(row) for row in published)
         if refresh and compression_lock_holder:
             leases[parent_id] = (compression_lock_holder, expires)

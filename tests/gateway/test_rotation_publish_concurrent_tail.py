@@ -178,9 +178,12 @@ def test_post_admission_handoff_to_rotating_publish_preserves_all_foreign_append
         store.close()
 
 
-def test_unacknowledged_committed_flush_falls_back_to_ceiling_without_duplicating_own_row(tmp_path):
-    """If the pre-publish flush commits to parent then raises before stamping _row_id, fail closed to ceiling."""
+def test_unacknowledged_committed_flush_preserves_competing_appends_without_duplicating_own_row(tmp_path):
+    """If the pre-publish flush commits to parent then raises (or returns False) before stamping _row_id,
+    competing foreign user+assistant appends after the pre-flush ceiling still reach the child and own row
+    is not duplicated."""
     store = open_persistence(profile_scope(home=tmp_path / "hh"))
+    writer = open_persistence(profile_scope(home=tmp_path / "hh"))
     try:
         seed_session(store, SID, "telegram")
         seed_messages(store, SID, *[{"role": r, "content": f"h{i}"} for i, r in enumerate(["user", "assistant"] * 4)])
@@ -201,8 +204,10 @@ def test_unacknowledged_committed_flush_falls_back_to_ceiling_without_duplicatin
         agent._persist_user_message_idx = len(loaded) - 1
 
         def commit_then_raise(messages, conversation_history=None):
-            # Commit the row to SQLite without stamping _row_id on the live dict, then raise.
-            store.messages.append(SID, NewMessage.from_live({"role": "user", "content": "own-unacked-turn"}))
+            # Commit own row (carrying its reserved message_uid) without stamping _row_id, then competing user+assistant land.
+            store.messages.append(SID, NewMessage.from_live(messages[-1]))
+            writer.messages.append(SID, NewMessage.from_live({"role": "user", "content": "competing-new-user"}))
+            writer.messages.append(SID, NewMessage.from_live({"role": "assistant", "content": "competing-new-answer"}))
             raise RuntimeError("lost acknowledgement after commit")
 
         agent._flush_messages_to_session_db = commit_then_raise
@@ -212,13 +217,19 @@ def test_unacknowledged_committed_flush_falls_back_to_ceiling_without_duplicatin
         assert child != SID
         live = [m.get("content") for m in conversation(store, child)]
         assert live.count("own-unacked-turn") == 1, f"unacknowledged own flush duplicated; live={live}"
+        assert live.count("competing-new-user") == 1, f"competing user stranded; live={live}"
+        assert live.count("competing-new-answer") == 1, f"competing assistant stranded; live={live}"
     finally:
+        writer.close()
         store.close()
 
 
-def test_old_owner_without_capability_uses_legacy_ceiling_payload():
-    """Mixed-version skew: a worker whose owner did not advertise publish_excluded_tail_ids omits the field."""
+def test_old_owner_without_capability_uses_legacy_ceiling_payload_and_refuses_downgraded_replay(tmp_path):
+    """Mixed-version skew: a worker on an older owner omits excluded_tail_ids and refuses replaying a
+    journaled excluded_tail_ids publication after downgrade to an older owner."""
+    import json
     from agent.conversation_compression_archive import rotation_tail_terms
+    from agent.runtime_session_store import RuntimeSessionStore, WorkerPersistenceError
 
     terms = rotation_tail_terms(
         [{"role": "user", "_row_id": 12}], [],
@@ -226,3 +237,29 @@ def test_old_owner_without_capability_uses_legacy_ceiling_payload():
     )
     assert terms == {"watermark": 10, "watermark_ceiling": 11}
     assert "excluded_tail_ids" not in terms
+
+    # Journal a pending compression.publish with excluded_tail_ids, then reopen under an older owner.
+    scope = {"epoch": 1, "execution_id": "exec-1", "generation": 1, "session_id": "s-1"}
+    outbox_dir = tmp_path / "outbox"
+    outbox_dir.mkdir()
+    (outbox_dir / "pending.json").write_text(json.dumps({
+        "scope": scope,
+        "next_sequence": 2,
+        "pending": [{
+            "sequence": 1,
+            "operation": "compression.publish",
+            "payload": {"child_session_id": "s-2", "excluded_tail_ids": [12]},
+        }],
+    }))
+    rpc_calls = []
+
+    def fake_rpc(method, params):
+        rpc_calls.append((method, params))
+        return {}
+
+    try:
+        RuntimeSessionStore(fake_rpc, scope, outbox_dir, adopted={"dispatch_receipts": True})
+        raise AssertionError("expected unsupported_producer refusal on downgraded replay")
+    except WorkerPersistenceError as exc:
+        assert str(exc) == "unsupported_producer"
+        assert rpc_calls == [], f"must not send unsupported payload to old owner: {rpc_calls}"

@@ -59,6 +59,7 @@ from process_identity import holder_namespace_token
 from session_rules.session_ids import new_session_id as mint_session_id
 from agent.conversation_compression_watermark import held_archive_watermark, held_history_predates_commit
 from agent.conversation_compression_store import (
+    UNREAD_ROWS_BLOCK,
     _active_watermark, _capture_authoritative_cooldown_under_lease, _cover_unseen_rows, _held_rows, _parent_deliberately_ended,
     _read_conversation, _reopen_orphaned_parent, _rollback_durable_cooldown, _session_was_rotated_by_compression,
     _adopted_head, RetainedTail,
@@ -1421,6 +1422,9 @@ def _automatic_compression_gate_blocks(
     """Refresh durable guards, then evaluate the automatic breaker gate; return its block reason or None. The gate and
     the reason both get ``ignore_cooldown`` when ``bypass_cooldown`` and they accept it (older engines get the no-arg
     call), so a bypassed cooldown is never the reason. When blocked, the transient-block signal is published."""
+    if vars(agent).get("_compaction_put_off") is True:
+        agent._compression_blocked_transient = UNREAD_ROWS_BLOCK
+        return UNREAD_ROWS_BLOCK
     compressor = agent.context_compressor
     _refresh_persisted_compression_guards(compressor, include_cooldown=include_cooldown)
     blocked = getattr(type(compressor), "_automatic_compression_blocked", None)

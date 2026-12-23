@@ -7,12 +7,16 @@ interface handle when it has one. ``conversation_compression`` imports every nam
 from __future__ import annotations
 
 import copy
+import json
 import logging
 import time
+from collections import Counter
 from typing import Any, Optional
 
 # Log-record parity with the origin module.
 logger = logging.getLogger("agent.conversation_compression")
+
+UNREAD_ROWS_BLOCK = "unread_rows"  # why a turn with ``_compaction_put_off`` does not compact
 
 
 def _compressor_interface(compressor: Any) -> Any:
@@ -144,6 +148,60 @@ def _held_rows(agent: Any, lease: Any, messages: list, durable: Any) -> tuple[An
     return durable, sum(saved_sid == lease.sid and m.get("_row_id") == saved_row for m in durable)
 
 
+def _row_key(message: dict[str, Any]) -> str:
+    """What the commit matches a row without a name by (``retired_row_payload``), as a comparable value."""
+    from session_rules.turns import retired_row_payload
+
+    payload = retired_row_payload(message)
+    return json.dumps({**payload, "content": payload["content"] or None}, sort_keys=True, default=str)
+
+
+def _name_held_rows(messages: list, rows: dict[int, dict[str, Any]], saved_row: int) -> tuple[set[int], bool]:
+    """``(ids of ``rows`` the held list stands for, certain)``.
+
+    A dict names its row by id or ``message_uid``, and the rows folded into it the same way. One it cannot name
+    is matched by its loaded fields, as the commit does. Not ``certain`` when a dict stands for a row nothing
+    identifies, or when more rows look alike than the list holds: one of them may be another writer's."""
+    from agent.conversation_compression_archive import ABSORBED_ROW_IDS
+    from session_rules.turns import (
+        ABSORBED_MESSAGE_UIDS, MERGED_DURABLE_ROWS, OWN_ROW, RETIRED_DURABLE_ROWS, UNNAMED_DURABLE_ROWS, uid_list,
+    )
+
+    by_uid = {row["message_uid"]: row_id for row_id, row in rows.items() if row.get("message_uid")}
+    held, certain, loaded = {saved_row}, True, False
+    claims: Counter[str] = Counter()
+    for m in messages:
+        if not isinstance(m, dict) or m.get("_projected_orphan"):
+            continue
+        own = m["_row_id"] if m.get("_row_id") in rows else by_uid.get(m.get("message_uid"))
+        nameless = own is None and not (m.get("_row_id") or m.get("message_uid"))  # else its own row is gone
+        loaded = loaded or own not in (None, saved_row)
+        folded = {r for r in m.get(ABSORBED_ROW_IDS) or () if r in rows}
+        folded |= {by_uid[uid] for uid in uid_list(m.get(ABSORBED_MESSAGE_UIDS)) if uid in by_uid}
+        held |= folded if own is None else {own, *folded}
+        retired = [r for r in m.get(RETIRED_DURABLE_ROWS) or () if isinstance(r, dict)]
+        merged = int(m.get(MERGED_DURABLE_ROWS) or 1) - 1
+        dropped = [r for r in retired if not r.get(OWN_ROW)]
+        if merged > sum(rows[r].get("role") == "user" for r in folded) or int(m.get(UNNAMED_DURABLE_ROWS) or 0) > len(dropped):
+            certain = False
+        named = Counter(_row_key(rows[r]) for r in folded)
+        claims.update(Counter(map(_row_key, dropped)) - named)
+        if nameless:
+            claims[_row_key(next((r for r in retired if r.get(OWN_ROW)), m))] += 1
+    if not loaded:
+        return set(rows), True  # a client-managed history without row names: covered, as ever
+    alike: dict[str, list[int]] = {}
+    for row_id, row in rows.items():
+        alike.setdefault(_row_key(row), []).append(row_id)
+    for key, count in claims.items():
+        unnamed = [r for r in alike.get(key, ()) if r not in held]
+        if key not in alike or len(unnamed) > count:
+            certain = False
+        else:
+            held.update(unnamed)
+    return held, certain
+
+
 def _cover_unseen_rows(agent: Any, lease: Any, messages: list, in_place: bool) -> tuple[bool, bool]:
     """``(in_place, safe)`` for this pass: keep rows another writer added between this turn's history load and
     the early save of its input (a mirrored cron delivery), which the held list does not have.
@@ -151,55 +209,43 @@ def _cover_unseen_rows(agent: Any, lease: Any, messages: list, in_place: bool) -
     Such a row sits below the saved input, so no watermark separates the two: a rotated child gets one id range,
     and would drop the row or copy the input twice. The in-place commit takes the exact ids it covers and
     re-appends every other row, so this pass commits in place whatever the configured mode, and the next pass
-    is back to it. Held rows are named by row id or ``message_uid``; rows a repair folded into a held dict
-    follow that dict's own row. A finished exchange is not kept unread: a rotating pass adopts it as before.
-    ``safe`` is False when a row's owner cannot be told: compaction is put off."""
+    is back to it. A finished exchange is not kept unread: a rotating pass adopts it as before.
+    ``safe`` is False when a row's owner cannot be told: compaction is put off for the whole turn, because its
+    later passes run after the turn-start mark is gone. The next turn loads the row with its history."""
     saved_sid, saved_row = vars(agent).get("_input_saved_for_compaction") or (None, None)
     if saved_sid is None or saved_sid != lease.sid or lease.db is None:
         return in_place, True
-    from agent.conversation_compression_archive import ABSORBED_ROW_IDS
-    from session_rules.turns import MERGED_DURABLE_ROWS, UNNAMED_DURABLE_ROWS
     try:
         rows = (_read_conversation(lease.store, lease.sid, include_row_ids=True) if lease.store is not None
                 else lease.db.get_messages_as_conversation(lease.sid, include_row_ids=True))
     except Exception as exc:  # health: allow BLE001 -- unread rows are never archived; the caller releases the lease
         logger.warning("compression skipped: rows of session=%s could not be read (%s)", lease.sid, exc)
-        return in_place, False
-    uids: dict[int, Any] = {rid: m.get("message_uid") for m in rows if isinstance(rid := m.get("_row_id"), int)}
-    if saved_row not in uids:
+        return in_place, _put_compaction_off(agent)
+    ids = {rid: m for m in rows if isinstance(rid := m.get("_row_id"), int)}
+    if saved_row not in ids:
         return in_place, True  # an earlier in-place pass replaced it, and that commit already kept such rows
-    below = sorted(row_id for row_id in uids if row_id < saved_row)
-    held: set[int] = {saved_row}
-    folded: dict[int, int] = {}
-    by_uid = {uid: row_id for row_id, uid in uids.items() if uid}
-    for m in filter(lambda m: isinstance(m, dict), messages):
-        named = m.get("_row_id")
-        row_id = named if isinstance(named, int) and named in uids else by_uid.get(m.get("message_uid"))
-        if row_id is None:
-            continue
-        absorbed = m.get(ABSORBED_ROW_IDS) or ()
-        held.update((row_id, *absorbed))
-        folded[row_id] = max(0, int(m.get(MERGED_DURABLE_ROWS) or 1) - 1 + int(m.get(UNNAMED_DURABLE_ROWS) or 0)
-                             - len(absorbed))
-    newest = max((row_id for row_id in below if row_id in held), default=None)
-    if newest is None or newest == below[-1]:
-        return in_place, True  # nothing landed before the save, or a client-managed history without row names
-    for row_id, count in sorted(folded.items()):
-        behind = [r for r in below if r > row_id and r not in held][:count]
-        if len(behind) < count and row_id >= newest:
-            logger.info("compression deferred: session=%s has rows this turn may not have read", lease.sid)
-            return in_place, False
-        # Folded rows that are not behind their dict cannot be told from older unread ones: covered, as ever.
-        held.update(behind if len(behind) == count else [r for r in below if r < newest])
-    if below[-1] in held:
-        return in_place, True
+    known = {row_id: m for row_id, m in ids.items() if row_id <= saved_row}
+    held, certain = _name_held_rows(messages, known, saved_row)
+    below = sorted(row_id for row_id in known if row_id != saved_row)
+    if not below or below[-1] in held:
+        return in_place, True  # nothing landed right before the save
+    if not certain:
+        logger.info("compression deferred: session=%s has rows this turn may not have read", lease.sid)
+        return in_place, _put_compaction_off(agent)
     if not in_place:
-        roles = [m.get("role") for m in rows if m.get("_row_id") in uids and newest < m["_row_id"] < saved_row
-                 and m["_row_id"] not in held]
+        newest = max((row_id for row_id in below if row_id in held), default=0)
+        roles = [ids[row_id].get("role") for row_id in below if row_id > newest]
         if "user" in roles and "assistant" in roles[roles.index("user"):]:
             return False, True  # a turn another surface finished: ``_adopt_grown_durable_parent`` reads it in order
-    lease.covered_ids = sorted(row_id for row_id in uids if row_id in held)
+    lease.covered_ids = sorted(held)
     return True, True
+
+
+def _put_compaction_off(agent: Any) -> bool:
+    """No automatic compaction for the rest of this turn (``_bind_turn_identity`` lifts it). Always False."""
+    agent._compaction_put_off = True
+    agent._compression_blocked_transient = UNREAD_ROWS_BLOCK
+    return False
 
 
 def _active_watermark(store: Any, session_db: Any, session_id: str) -> int:

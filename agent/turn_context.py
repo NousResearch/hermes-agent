@@ -757,6 +757,7 @@ def _bind_turn_identity(
     agent._persist_user_message_idx = agent._current_turn_message_uid = agent._current_turn_staged = None
     agent._current_turn_uids = set()  # every message_uid issued this turn (staged row, flushed output rows)
     agent._input_saved_for_compaction = None  # (session_id, row_id) while turn-start compaction runs
+    agent._compaction_put_off = False  # set when a pass met rows this turn may not have read
     agent._request_context_row = None  # the wire-only context row of a turn no row proves (build_api_messages)
     begin_turn_token(agent)  # rows this turn appends carry it; only those count as its output
     agent._persist_user_message_override = persist_user_message

@@ -520,7 +520,10 @@ def test_fs_download_streams_file_without_data_url_cap(client, tmp_path, monkeyp
 
     assert response.status_code == 200
     assert response.content == b"123456"
-    assert response.headers["content-type"].startswith("application/pdf")
+    # Never the file's own type: iOS Safari renders a displayable one in the current tab,
+    # replacing the Webapp, although the response says attachment.
+    assert response.headers["content-type"] == "application/octet-stream"
+    assert response.headers["content-disposition"].startswith("attachment;")
     assert "report%20with%20spaces.pdf" in response.headers["content-disposition"]
 
 

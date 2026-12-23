@@ -1874,12 +1874,18 @@ async def _ticketed_remote_target(authority: file_tickets.FileAuthority, inspect
     return target, size
 
 
+# iOS Safari shows a PDF in the current tab even when the response says ``attachment``, which
+# replaces the Webapp with the file. A generic type makes it offer a download instead; the
+# filename keeps the extension the OS opens it by.
+_DOWNLOAD_MEDIA_TYPE = "application/octet-stream"
+
+
 def _remote_download_response(request: Optional[Request], backend, target: str, size: int) -> Response:
     """*target* streamed from the SSH workspace as an attachment; a HEAD reads none of it."""
     target_path = Path(target)
     filename = urllib.parse.quote(target_path.name)
     headers = {"Content-Disposition": f"attachment; filename*=UTF-8''{filename}"}
-    media_type = _fs_mime_type(target_path)
+    media_type = _DOWNLOAD_MEDIA_TYPE
     if request is not None and request.method == "HEAD":
         return Response(media_type=media_type, headers={**headers, "Content-Length": str(size)})
     return StreamingResponse(backend.stream_file(target), media_type=media_type, headers=headers)
@@ -1930,7 +1936,7 @@ async def _ticketed_fs_download(
     return OpenedFileResponse(
         path=str(authority.target),
         opener=lambda: _pin_ticket_file(authority, checked),
-        media_type=_fs_mime_type(authority.target),
+        media_type=_DOWNLOAD_MEDIA_TYPE,
         filename=authority.target.name,
         content_disposition_type="attachment",
     )
@@ -1957,7 +1963,7 @@ async def fs_download(
     await asyncio.to_thread(_refuse_live_database, target)
     return FileResponse(
         path=str(target),
-        media_type=_fs_mime_type(target),
+        media_type=_DOWNLOAD_MEDIA_TYPE,
         filename=target.name,
         content_disposition_type="attachment",
     )

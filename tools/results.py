@@ -431,14 +431,32 @@ def _write_to_spillover(content: str, filename: str, subdir: str = SPILLOVER_SUB
         spill_dir = get_hermes_home() / subdir
         spill_dir.mkdir(parents=True, exist_ok=True)
         path = spill_dir / filename
-        with open(path, "xb" if exclusive else "wb") as fh:  # exclusive: never overwrite another original
-            created = True
-            fh.write(data)
+        # Call IDs repeat across sessions. Claim each filename atomically, including
+        # the fallback: a prior transcript may still refer to either path.
+        while True:
+            try:
+                stream = open(path, "xb")
+            except FileExistsError:
+                if exclusive:
+                    raise
+                if path.stat().st_size == len(data) and path.read_bytes() == data:
+                    # Renew before cleanup: this turn has not recorded its reference yet.
+                    os.utime(path, None)
+                    _prune_spillover_once()
+                    return str(path)
+                if path.name != filename:
+                    raise
+                path = path.with_name(f"{path.stem}_{hashlib.sha256(data).hexdigest()[:16]}{path.suffix}")
+            else:
+                with stream as fh:
+                    created = True
+                    fh.write(data)
+                break
         persisted_size = os.stat(path).st_size
         # Size first (cheap), then the bytes: the content is already in memory.
         exact = persisted_size == len(data) and path.read_bytes() == data
     except OSError as exc:
-        if exclusive and created:
+        if created:
             try:
                 path.unlink()
             except OSError as cleanup_error:
@@ -1168,7 +1186,7 @@ def maybe_persist_tool_result(content: str, tool_name: str, tool_use_id: str, en
         visible = _sandbox_visible_spillover_path(host_path, env) if host_path else None
         if visible is not None:
             return _persisted(visible, f" [host: {host_path}]")
-        remote_path = f"{_resolve_storage_dir(env)}/{filename}"
+        remote_path = f"{_resolve_storage_dir(env)}/{os.path.basename(host_path or filename)}"
         try:
             if _write_to_sandbox(persisted_content, remote_path, env):
                 return _persisted(remote_path)

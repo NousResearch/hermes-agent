@@ -41,7 +41,7 @@ def plugin_settings_identity(provider: str) -> list[str]:
         settings = [found for key in _settings_keys(provider) if (found := _saved_settings(key))]
         if not settings:
             return []
-        canonical = json.dumps(_string_keys(settings), sort_keys=True, default=str)
+        canonical = _canonical(settings)
     except Exception as exc:  # health: allow BLE001 -- an unreadable setting only costs a refetch
         logger.debug("Plugin settings of provider %s are unreadable: %s", provider, type(exc).__name__)
         return ["plugin_settings=unreadable"]
@@ -83,8 +83,34 @@ def _saved_settings(key: str) -> dict[str, Any]:
     return {f"{key}:{place}": value for place, value in found.items() if value and isinstance(value, Mapping)}
 
 
-def _string_keys(value: Any) -> Any:
-    """*value* with string mapping keys: YAML also allows numbers and dates, which JSON cannot sort or write."""
+def _canonical(value: Any) -> str:
+    """*value* as text that is equal only for equal settings, whatever order mappings and sets iterate in.
+
+    YAML mapping keys keep their type (``1`` and ``"1"`` are two settings), which a JSON object would lose.
+    """
     if isinstance(value, Mapping):
-        return {str(key): _string_keys(item) for key, item in value.items()}
-    return [_string_keys(item) for item in value] if isinstance(value, (list, tuple)) else value
+        return "{" + ",".join(sorted(f"{_canonical(key)}:{_canonical(item)}" for key, item in value.items())) + "}"
+    if isinstance(value, (set, frozenset)):
+        return "<" + ",".join(sorted(map(_canonical, value))) + ">"
+    if isinstance(value, (list, tuple)):
+        return "[" + ",".join(map(_canonical, value)) + "]"
+    return json.dumps(value, default=repr)
+
+
+def drop_outdated_catalog_memo(provider: str, entry: Any, fingerprint: str) -> None:
+    """Clear *provider*'s own in-process model memo when its cached row *entry* has another fingerprint.
+
+    Without this the refetch gets the memoized old list back and saves it as current. Other providers
+    keep their memos, and so does this one when only the row's age expired.
+    """
+    if not isinstance(entry, dict) or entry.get("fp") == fingerprint:
+        return
+    from providers import get_provider_profile
+
+    invalidate = getattr(get_provider_profile(provider), "invalidate_catalog_cache", None)
+    if invalidate is None:
+        return
+    try:
+        invalidate()
+    except Exception as exc:  # health: allow BLE001 -- a plugin's failing hook must not stop the refetch
+        logger.debug("Provider %s could not clear its model memo: %s", provider, type(exc).__name__)

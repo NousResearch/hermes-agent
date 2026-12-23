@@ -1,0 +1,49 @@
+diff --git a/lib/install.js b/lib/install.js
+index 617dd866374c82f9d4daded0e615ae51d9d21d61..73bd043397f1eb921542605396d21bc720733c21 100644
+--- a/lib/install.js
++++ b/lib/install.js
+@@ -71,18 +71,8 @@
+-      return new Promise((resolve, reject) => {
+-        let extractions = 0;
+-        const countExtractions = (entry) => {
+-          extractions += 1;
+-          log.info('install', 'unpacking %s', entry.path);
+-        };
+-
+-        dataStream.pipe(extract(targetDir, countExtractions))
+-          .on('error', (e) => {
+-            reject(e);
+-          });
+-        dataStream.on('end', () => {
+-          resolve(`extracted file count: ${extractions}`);
+-        });
+-        dataStream.on('error', (e) => {
+-          reject(e);
+-        });
+-      });
++      let extractions = 0;
++      const countExtractions = (entry) => {
++        extractions += 1;
++        log.info('install', 'unpacking %s', entry.path);
++      };
++
++      return extract(targetDir, countExtractions, dataStream)
++        .then(() => `extracted file count: ${extractions}`);
+@@ -100,2 +90,3 @@
+-function extract(to, onentry) {
++function extract(to, onentry, input) {
+   return tar.extract({
++    input,
+@@ -129,3 +120,2 @@
+-  fs.createReadStream(from).pipe(extract(targetDir, countExtractions))
+-    .on('close', afterExtract)
+-    .on('error', afterExtract);
++  extract(targetDir, countExtractions, fs.createReadStream(from))
++    .then(() => afterExtract(), afterExtract);
+diff --git a/package.json b/package.json
+index 5e1d6fd584502575ea9dba49948b6850a2933e39..95a4c49d44f70a688bf0c3dc95734d07209e50a6 100644
+--- a/package.json
++++ b/package.json
+@@ -31 +31 @@
+-    "tar": "^6.1.11"
++    "tar": "^8.0.2"

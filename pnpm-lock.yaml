@@ -32,6 +32,11 @@ overrides:
   vitest: 4.1.12
   '@vitest/mocker': 4.1.12
 
+patchedDependencies:
+  '@mapbox/node-pre-gyp@1.0.11': 390f92c066cfab67ed5e9749db6dba4b4d662e92da0b8da7edd1e26b62c2a75e
+  node-gyp@10.3.1: cdc739580d68d46c9c4321d47ea6a6ad7e2622b42c74bc45cd7fecf7945ad38f
+  node-gyp@12.4.0: 72fa186f76e1c42f2cd7e140cbcf9b48ac35badd464d39062cbaadbf1610a131
+
 importers:
 
   .:
@@ -7494,7 +7499,7 @@ snapshots:
       debug: 4.4.3(supports-color@11.0.0)
       node-abi: 4.43.0
       node-api-version: 0.2.1
-      node-gyp: 12.4.0
+      node-gyp: 12.4.0(patch_hash=72fa186f76e1c42f2cd7e140cbcf9b48ac35badd464d39062cbaadbf1610a131)
       read-binary-file-arch: 1.0.6(supports-color@11.0.0)
     transitivePeerDependencies:
       - supports-color
@@ -7837,7 +7842,7 @@ snapshots:
     transitivePeerDependencies:
       - supports-color
 
-  '@mapbox/node-pre-gyp@1.0.11(encoding@0.1.13)(supports-color@11.0.0)':
+  '@mapbox/node-pre-gyp@1.0.11(patch_hash=390f92c066cfab67ed5e9749db6dba4b4d662e92da0b8da7edd1e26b62c2a75e)(encoding@0.1.13)(supports-color@11.0.0)':
     dependencies:
       detect-libc: 2.1.2
       https-proxy-agent: 5.0.1(supports-color@11.0.0)
@@ -10888,9 +10893,9 @@ snapshots:
 
   get-windows@9.3.0(encoding@0.1.13)(supports-color@11.0.0):
     optionalDependencies:
-      '@mapbox/node-pre-gyp': 1.0.11(encoding@0.1.13)(supports-color@11.0.0)
+      '@mapbox/node-pre-gyp': 1.0.11(patch_hash=390f92c066cfab67ed5e9749db6dba4b4d662e92da0b8da7edd1e26b62c2a75e)(encoding@0.1.13)(supports-color@11.0.0)
       node-addon-api: 8.9.2
-      node-gyp: 10.3.1(supports-color@11.0.0)
+      node-gyp: 10.3.1(patch_hash=cdc739580d68d46c9c4321d47ea6a6ad7e2622b42c74bc45cd7fecf7945ad38f)(supports-color@11.0.0)
     transitivePeerDependencies:
       - encoding
       - supports-color
@@ -12082,7 +12087,7 @@ snapshots:
       encoding: 0.1.13
     optional: true
 
-  node-gyp@10.3.1(supports-color@11.0.0):
+  node-gyp@10.3.1(patch_hash=cdc739580d68d46c9c4321d47ea6a6ad7e2622b42c74bc45cd7fecf7945ad38f)(supports-color@11.0.0):
     dependencies:
       env-paths: 2.2.1
       exponential-backoff: 3.1.3
@@ -12098,7 +12103,7 @@ snapshots:
       - supports-color
     optional: true
 
-  node-gyp@12.4.0:
+  node-gyp@12.4.0(patch_hash=72fa186f76e1c42f2cd7e140cbcf9b48ac35badd464d39062cbaadbf1610a131):
     dependencies:
       env-paths: 2.2.1
       exponential-backoff: 3.1.3

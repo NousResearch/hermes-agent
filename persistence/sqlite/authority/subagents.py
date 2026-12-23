@@ -22,7 +22,7 @@ from typing import Any, Callable, Literal, Optional, TypeVar, cast
 
 from hermes_cli.sqlite_safe_read import connect_tracked
 from persistence.sqlite._state.holders import read_only_db_uri
-from persistence import AuthorityRefusal, DelegationId, JsonValue, SessionId
+from persistence import AuthorityRefusal, CorruptStoreError, DelegationId, JsonValue, SessionId
 from persistence.authority.subagents import (
     AUTO_RESUME_CANCELLED, AUTO_RESUME_MAX_ATTEMPTS, GATEWAY_SHUTDOWN, SUBAGENT_EXPIRED_RETENTION_SECONDS, AutoRefusal,
     AutoResumeClaim, AutoStart, DelegationRoute, GaveUpCompletion, GiveUpOutcome, SubagentLimits, SubagentRecord,
@@ -62,8 +62,12 @@ KEEP_PROTECTED_ROUTES_SQL = (
 
 def _record(row) -> SubagentRecord:
     sid, state, pinned, cause, pid, started, raw, created, updated, expires = row
+    try:
+        document = json.loads(raw or "{}")
+    except json.JSONDecodeError as exc:
+        raise CorruptStoreError("Malformed JSON in resumable_subagents.record_json") from exc
     return SubagentRecord(subagent_id=sid, state=SubagentState(state), pinned=bool(pinned), stop_cause=cause,
-                          owner_pid=pid, owner_started_at=started, document=json.loads(raw or "{}"),
+                          owner_pid=pid, owner_started_at=started, document=document,
                           created_at=created, updated_at=updated, expires_at=expires)
 
 

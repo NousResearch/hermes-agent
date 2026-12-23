@@ -19,8 +19,10 @@ Reads each reply aloud once: across re-renders, transcript rewrites, windows and
 - **What to say next comes from what was heard, not from an offset.** A turn's text is rebuilt while it
   runs, and any rebuild moves the text under an offset.
 - **Only an observed end counts as heard.** A clip that was cut is not committed as played.
-- **One speaker per turn.** A window claims the turn in the ledger and renews the claim while it reads.
-  The claim expires so a dead window cannot block a turn; the cursor does not.
+- **One speaker per turn.** A pane claims the turn in the ledger and renews the claim while it reads.
+  It releases the claim when it stops showing the chat, and the main process releases it when the page
+  reloads, crashes or closes. The claim also expires, as a backstop; the cursor does not. A pane that
+  finds its claim taken cuts its clip.
 - **Identity never contains the session id**, which changes on a restart.
 - **Stop is durable.** A retired turn stays silent after a restart.
 - **Retries are bounded.** A clip that cannot be synthesized is committed as failed, logged, and passed.
@@ -28,10 +30,11 @@ Reads each reply aloud once: across re-renders, transcript rewrites, windows and
 A committed clip is not read again. A clip that was playing when the app died was not committed, so it is
 read again on the next start.
 
-A long sentence that a speaking turn repeats verbatim is read once: it cannot be told apart from text
-that a transcript rewrite moved.
+A long sentence that a speaking turn repeats verbatim from the same chat is read once: it cannot be told
+apart from text that a transcript rewrite moved. Text that only another chat played is skipped only as a
+run of long sentences.
 
 ## On disk
 
 `speech-ledger.jsonl` in the app's userData directory holds the text of the replies that were read, in
-plain text. A turn is dropped seven days after it last spoke, on the next start.
+plain text, readable by its owner only. A turn is dropped seven days after it last spoke, on the next start.

@@ -107,6 +107,9 @@ export interface DeliveryCore {
   /** A user Stop reached this turn while it was still waiting to be read: commit everything it
    *  holds now as skipped (stopped), unread. Text that arrives later still reads. */
   dismiss(input: TurnSyncInput): Promise<void>
+  /** This pane stopped showing its turns: hand their claims over. A turn it is still reading is
+   *  handed over when that reading ends. */
+  release(): void
   /** Is a turn's span loop running (a clip playing, or waiting for the speaker)? */
   speaking(): boolean
 }
@@ -183,13 +186,16 @@ interface LiveTurn {
   playing: Clip | null
 }
 
+/** Each 4-word run another turn played lately: when, and whether this chat played it. */
+type PlayedRuns = Map<string, { at: number; sameChat: boolean }>
+
 type Clip = DeliverySpan & { before: string[]; units: string[] }
 
 /** What happened to one span after its attempts. */
 type SpanResult =
   | { kind: 'played' }
   | { kind: 'failed'; attempts: number; reason: string }
-  /** Started without an observed end: leave it uncommitted, re-drive on a later sync. */
+  /** Started without an observed end, or taken over by another window: leave it uncommitted, re-drive on a later sync. */
   | { kind: 'held' }
   /** Stopped, interrupted from outside, or yielded to another lane. */
   | { kind: 'retired' }
@@ -215,6 +221,50 @@ export function createDeliveryCore(options: DeliveryCoreOptions): DeliveryCore {
   /** Retired turns this instance already knows about (the ledger holds the durable record). */
   const retired = new Set<TurnId>()
   const live = new Map<TurnId, LiveTurn>()
+
+  /** Turns this pane holds the claim of, runs now, and must hand over once their run ends. */
+  const claimed = new Set<TurnId>()
+  const running = new Set<TurnId>()
+  const leaving = new Set<TurnId>()
+
+  const claimTurn = async (turnId: TurnId): Promise<boolean> => {
+    const mine = await ledger.claim(turnId, windowId)
+
+    if (mine) {
+      claimed.add(turnId)
+    } else {
+      claimed.delete(turnId)
+    }
+
+    return mine
+  }
+
+  const letGo = async (turnId: TurnId): Promise<void> => {
+    claimed.delete(turnId)
+    leaving.delete(turnId)
+    // Best effort: an unreleased claim expires.
+    await ledger.release?.(windowId, turnId).catch(() => undefined)
+  }
+
+  /**
+   * A long or paused clip outlives the claim's lifetime: renew it until `stop`. A refusal means the
+   * renewals stalled past that lifetime and another window reads the turn now: cut the clip rather than
+   * speak over it. The turn itself stays readable.
+   */
+  const keepClaim = (turnId: TurnId): { lost: () => boolean; stop: () => void } => {
+    let lost = false
+
+    const renew = async (): Promise<void> => {
+      if (!(await claimTurn(turnId).catch(() => true))) {
+        lost = true
+        sink.cutSpan?.(turnId)
+      }
+    }
+
+    const timer = setInterval(() => void renew(), CLAIM_RENEW_MS)
+
+    return { lost: () => lost, stop: () => clearInterval(timer) }
+  }
 
   // Two ticks can resolve the same turn and select the same span before either commits, so syncs of
   // one turn run one at a time.
@@ -278,7 +328,7 @@ export function createDeliveryCore(options: DeliveryCoreOptions): DeliveryCore {
    * be hidden by an identity mismatch. Long sentences only, so stock phrases ("Done.") still read.
    * The trade: a long sentence a turn repeats verbatim within the window is read once.
    */
-  const recentlyPlayed = new Map<string, number>()
+  const recentlyPlayed = new Map<string, { at: number; sessionId?: string }>()
 
   const opensWithin = (opener: string, text: string): boolean => {
     // An opener shorter than ORPHAN_MATCH_WORDS matches on all of its words, down to ORPHAN_MIN_WORDS.
@@ -316,10 +366,10 @@ export function createDeliveryCore(options: DeliveryCoreOptions): DeliveryCore {
    * every pane shares. A saved copy can glue sentences together, which defeats per-unit ids; a share
    * of word runs survives that.
    */
-  const ledgerRunsPlayed = async (turnId: TurnId): Promise<Map<string, number>> => {
+  const ledgerRunsPlayed = async (turnId: TurnId, sessionId: string | undefined): Promise<PlayedRuns> => {
     const scope = scopeOf(turnId)
     const spans = (await ledger.played?.(LEDGER_PLAYED_MS).catch(() => [])) ?? []
-    const runs = new Map<string, number>()
+    const runs: PlayedRuns = new Map()
 
     const others = spans
       .filter(span => span.turnId !== turnId && scopeOf(span.turnId) === scope)
@@ -332,7 +382,12 @@ export function createDeliveryCore(options: DeliveryCoreOptions): DeliveryCore {
       const seam = prev && prev.turnId === span.turnId && prev.seq === span.seq - 1 ? wordsOf(prev.text).slice(-3) : []
 
       for (const run of shinglesOf([...seam, ...wordsOf(span.text)])) {
-        runs.set(run, Math.max(runs.get(run) ?? 0, span.at))
+        const known = runs.get(run)
+
+        runs.set(run, {
+          at: Math.max(known?.at ?? 0, span.at),
+          sameChat: Boolean(known?.sameChat) || span.sessionId === sessionId
+        })
       }
     })
 
@@ -343,8 +398,9 @@ export function createDeliveryCore(options: DeliveryCoreOptions): DeliveryCore {
     heard: Heard,
     text: string,
     fresh: boolean,
-    played: Map<string, number>,
-    elsewhere: readonly PreviousTurn[]
+    played: PlayedRuns,
+    elsewhere: readonly PreviousTurn[],
+    sessionId: string | undefined
   ): void => {
     // Text an earlier turn still shows did not move: this turn says it again ("repeat that").
     const stillShown = heardFrom(elsewhere.map(turn => turn.currentText).join('\n\n')).runs
@@ -352,14 +408,15 @@ export function createDeliveryCore(options: DeliveryCoreOptions): DeliveryCore {
     const cutoff = now() - RECENT_PLAYED_MS
     const ledgerCutoff = now() - LEDGER_PLAYED_MS
 
-    for (const [id, at] of recentlyPlayed) {
+    for (const [id, { at }] of recentlyPlayed) {
       if (at < cutoff) {
         recentlyPlayed.delete(id)
       }
     }
 
-    // A turn that has not spoken yet is held to a stricter test, so a new turn that genuinely repeats
-    // ONE sentence is still read: only a RUN of consecutive long sentences counts as moved text.
+    // One sentence counts as moved text only when a turn that has already spoken holds it and THIS chat
+    // played it. A turn that has not spoken yet, and text only another chat played, need a RUN of
+    // consecutive long sentences: one repeated sentence is likely said again, and is read.
     const long = unitsOf(text).filter(unit => unit.words.length >= RECENT_PLAYED_MIN_WORDS)
     const freshCutoff = now() - RECENT_RUN_MS
 
@@ -369,17 +426,26 @@ export function createDeliveryCore(options: DeliveryCoreOptions): DeliveryCore {
       const runs = shinglesOf(unit.words)
 
       if (runs.filter(run => stillShown.has(run)).length >= HEARD_SHARE * runs.length) {
-        return false
+        return null
       }
 
-      return (
-        (recentlyPlayed.get(unit.id) ?? 0) >= (fresh ? freshCutoff : cutoff) ||
-        runs.filter(run => (played.get(run) ?? 0) >= ledgerCutoff).length >= HEARD_SHARE * runs.length
-      )
+      const own = recentlyPlayed.get(unit.id)
+      const inWindow = own !== undefined && own.at >= (fresh ? freshCutoff : cutoff)
+      const enough = HEARD_SHARE * runs.length
+      const matches = runs.map(run => played.get(run)).filter(match => match !== undefined && match.at >= ledgerCutoff)
+
+      if (!inWindow && matches.length < enough) {
+        return null
+      }
+
+      return {
+        sameChat:
+          (inWindow && own.sessionId === sessionId) || matches.filter(match => match?.sameChat).length >= enough
+      }
     })
 
     long.forEach((unit, index) => {
-      const inRun = !fresh || Boolean(recent[index - 1]) || Boolean(recent[index + 1])
+      const inRun = (!fresh && Boolean(recent[index]?.sameChat)) || Boolean(recent[index - 1]) || Boolean(recent[index + 1])
 
       if (recent[index] && inRun && !heard.units.has(unit.id)) {
         hear(heard, text.slice(unit.start, unit.end), [], [unit.id])
@@ -629,10 +695,15 @@ export function createDeliveryCore(options: DeliveryCoreOptions): DeliveryCore {
     turnId: TurnId,
     span: DeliverySpan,
     mustYield: () => boolean,
+    claimLost: () => boolean,
     last = false
   ): Promise<SpanResult> => {
     for (let attempts = 1; attempts <= maxAttempts; attempts += 1) {
       const attempt = await sink.playSpan({ turnId, seq: span.seq, text: span.text, charRange: span.charRange, last })
+
+      if (claimLost() && attempt.outcome !== 'ended') {
+        return { kind: 'held' }
+      }
 
       if (mustYield() || attempt.outcome === 'interrupted') {
         // Cut from outside: leave the span UNCOMMITTED (committing a cut clip PLAYED would be
@@ -663,8 +734,9 @@ export function createDeliveryCore(options: DeliveryCoreOptions): DeliveryCore {
       heard,
       input.currentText,
       cursor.committedSpans === 0,
-      await ledgerRunsPlayed(turnId),
-      priors
+      await ledgerRunsPlayed(turnId, input.sessionId ?? undefined),
+      priors,
+      input.sessionId ?? undefined
     )
 
     for (const prior of priors) {
@@ -688,12 +760,18 @@ export function createDeliveryCore(options: DeliveryCoreOptions): DeliveryCore {
   /** Record what became of a clip that ended or ran out of attempts. True when it played. */
   const settleClip = async (
     turnId: TurnId,
+    turn: LiveTurn,
     clip: Clip,
     outcome: Extract<SpanResult, { kind: 'failed' | 'played' }>
   ): Promise<boolean> => {
     if (outcome.kind === 'played') {
-      clip.units.forEach(id => recentlyPlayed.set(id, now()))
-      await ledger.commit(makeCommit(turnId, clip, 'played', undefined, now(), clip.before, clip.units))
+      const sessionId = turn.latest.sessionId ?? undefined
+
+      clip.units.forEach(id => recentlyPlayed.set(id, { at: now(), sessionId }))
+      await ledger.commit({
+        ...makeCommit(turnId, clip, 'played', undefined, now(), clip.before, clip.units),
+        ...(sessionId ? { sessionId } : {})
+      })
 
       return true
     }
@@ -731,7 +809,7 @@ export function createDeliveryCore(options: DeliveryCoreOptions): DeliveryCore {
       return result()
     }
 
-    if (!(await ledger.claim(turnId, windowId))) {
+    if (!(await claimTurn(turnId))) {
       return result({ denied: true })
     }
 
@@ -808,8 +886,7 @@ export function createDeliveryCore(options: DeliveryCoreOptions): DeliveryCore {
 
     live.set(turnId, turn)
 
-    // A long or paused clip outlives the claim's lifetime: renew it for as long as this loop runs.
-    const renewal = setInterval(() => void ledger.claim(turnId, windowId).catch(() => false), CLAIM_RENEW_MS)
+    const claim = keepClaim(turnId)
 
     try {
       // Still under a 'current' Stop: the silenced message is consumed without audio first.
@@ -839,7 +916,7 @@ export function createDeliveryCore(options: DeliveryCoreOptions): DeliveryCore {
         }
 
         // Renew the claim: a peer may take the turn only after this window has gone silent.
-        if (!(await ledger.claim(turnId, windowId))) {
+        if (!(await claimTurn(turnId))) {
           break
         }
 
@@ -864,7 +941,7 @@ export function createDeliveryCore(options: DeliveryCoreOptions): DeliveryCore {
         turn.playing = clip
         warmNext(turnId, turn, clip)
 
-        const outcome = await playSpan(turnId, clip, mustYield, isLastClip(turn, clip))
+        const outcome = await playSpan(turnId, clip, mustYield, claim.lost, isLastClip(turn, clip))
 
         turn.playing = null
 
@@ -882,7 +959,7 @@ export function createDeliveryCore(options: DeliveryCoreOptions): DeliveryCore {
         turn.nextSeq += 1
         hear(turn.heard, clip.text, clip.before, clip.units)
 
-        if (await settleClip(turnId, clip, outcome)) {
+        if (await settleClip(turnId, turn, clip, outcome)) {
           emitted += 1
         } else {
           failed += 1
@@ -891,7 +968,7 @@ export function createDeliveryCore(options: DeliveryCoreOptions): DeliveryCore {
         // The next selection reads the NEWEST text: a streaming reply keeps playing in this loop.
       }
     } finally {
-      clearInterval(renewal)
+      claim.stop()
       live.delete(turnId)
     }
 
@@ -922,9 +999,17 @@ export function createDeliveryCore(options: DeliveryCoreOptions): DeliveryCore {
 
     const release = await acquireTurn(identity.turnId)
 
+    running.add(identity.turnId)
+
     try {
       return await runTurn(identity, input, haltAtEntry, dismiss)
     } finally {
+      running.delete(identity.turnId)
+
+      if (leaving.has(identity.turnId)) {
+        await letGo(identity.turnId)
+      }
+
       release()
     }
   }
@@ -936,6 +1021,15 @@ export function createDeliveryCore(options: DeliveryCoreOptions): DeliveryCore {
       await sync(input, true)
     },
     lookahead,
+    release() {
+      for (const turnId of claimed) {
+        if (running.has(turnId)) {
+          leaving.add(turnId)
+        } else {
+          void letGo(turnId)
+        }
+      }
+    },
     speaking: () => live.size > 0,
     resolvedTurnIds: () => [...resolved],
     async heard(input) {

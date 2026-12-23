@@ -58,6 +58,8 @@ export interface SpanCommit {
   before?: string[]
   /** Ids of the units this span consumed. */
   units?: string[]
+  /** The chat it was played in: weak evidence only, since a session id changes on a restart. */
+  sessionId?: string
 }
 
 /** One consumed span, as the cursor hands it back (see `LedgerCursor.heardSpans`). */
@@ -72,6 +74,8 @@ export interface SpeechLedger {
   commit(entry: SpanCommit): Promise<void>
   bind(pendingTurnId: TurnId, turnId: TurnId): Promise<void>
   claim(turnId: TurnId, windowId: string): Promise<boolean>
+  /** Give up `windowId`'s claim on one turn, or on every turn when none is named (its page is gone). */
+  release?(windowId: string, turnId?: TurnId): Promise<void>
   /** Retire this turn, durably: a retired turn is not re-spoken after a restart. */
   halt(turnId: TurnId): Promise<void>
   /** Provisional (`live-`) turns never bound to a durable id that spoke within `withinMs`. */
@@ -86,6 +90,7 @@ export interface PlayedSpan {
   seq: number
   text: string
   at: number
+  sessionId?: string
 }
 
 /** A provisional turn whose durable id never arrived in the process that spoke it (a restart
@@ -334,7 +339,12 @@ export function createSpeechLedger(io: SpeechLedgerIo): SpeechLedgerHandle {
         }
       }
 
-      io.writeText(surviving.map(record => JSON.stringify(record)).join('\n') + (surviving.length ? '\n' : ''))
+      try {
+        io.writeText(surviving.map(record => JSON.stringify(record)).join('\n') + (surviving.length ? '\n' : ''))
+      } catch (error) {
+        // A full or read-only disk must not stop the app from starting; the next start prunes again.
+        io.warn?.(`speech-ledger: prune not saved (${error instanceof Error ? error.message : String(error)})`)
+      }
     }
   }
 
@@ -451,7 +461,7 @@ export function createSpeechLedger(io: SpeechLedgerIo): SpeechLedgerHandle {
       for (const [turnId, forTurn] of spans) {
         for (const record of forTurn.values()) {
           if (record.status === 'played' && record.at >= since) {
-            found.push({ turnId, seq: record.seq, text: record.text, at: record.at })
+            found.push({ turnId, seq: record.seq, text: record.text, at: record.at, sessionId: record.sessionId })
           }
         }
       }
@@ -472,6 +482,14 @@ export function createSpeechLedger(io: SpeechLedgerIo): SpeechLedgerHandle {
       claims.set(key, { windowId, at })
 
       return true
+    },
+
+    async release(windowId, turnId) {
+      for (const key of turnId === undefined ? [...claims.keys()] : [resolveAlias(turnId)]) {
+        if (claims.get(key)?.windowId === windowId) {
+          claims.delete(key)
+        }
+      }
     },
 
     size: () => [...spans.values()].reduce((n, forTurn) => n + forTurn.size, 0),

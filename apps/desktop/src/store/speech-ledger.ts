@@ -65,6 +65,13 @@ export function rendererSpeechLedger(): SpeechLedger {
         return memoryLedger().claim(turnId, windowId)
       }
     },
+    release: async (windowId, turnId) => {
+      try {
+        await bridge.release?.({ turnId, windowId })
+      } catch {
+        await memoryLedger().release?.(windowId, turnId)
+      }
+    },
     halt: async turnId => {
       try {
         await bridge.halt(turnId)

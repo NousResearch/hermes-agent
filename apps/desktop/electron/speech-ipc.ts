@@ -7,9 +7,12 @@ import { createAmbientClaimArbiter } from './event-dedupe'
 import { createSpeechLedger } from './speech-ledger'
 import { type LedgerIpc, wireSpeechLedger } from './speech-ledger-wiring'
 
+/** The ledger holds reply text: readable by its owner only. */
+const PRIVATE = 0o600
+
 /** Append one line and fsync it: every ledger decision is durable before the call returns. */
 function appendDurably(file: string, line: string): void {
-  const fd = fs.openSync(file, 'a')
+  const fd = fs.openSync(file, 'a', PRIVATE)
 
   try {
     fs.writeSync(fd, line)
@@ -23,7 +26,7 @@ function appendDurably(file: string, line: string): void {
  *  mid-write cannot lose every cursor. */
 function rewriteDurably(file: string, text: string): void {
   const tmp = `${file}.tmp`
-  const fd = fs.openSync(tmp, 'w')
+  const fd = fs.openSync(tmp, 'w', PRIVATE)
 
   try {
     fs.writeSync(fd, text)
@@ -44,6 +47,12 @@ export function registerSpeechIpc(ipc: LedgerIpc, userDataDir: string, log: (mes
   ipc.handle('hermes:ambient:claim', (_event, key) => ownsAmbientCue(String(key ?? '')))
 
   const file = path.join(userDataDir, 'speech-ledger.jsonl')
+
+  try {
+    fs.chmodSync(file, PRIVATE) // a file made before its mode was set, or restored from a backup
+  } catch {
+    // No file yet: the first append creates it.
+  }
 
   const ledger = createSpeechLedger({
     readText: () => fs.readFileSync(file, 'utf8'),

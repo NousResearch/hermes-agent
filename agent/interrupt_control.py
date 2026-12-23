@@ -285,6 +285,21 @@ def humanize_turn_exit_reason(turn_exit_reason) -> Optional[str]:
     return None
 
 
+def _system_reasoned_text_matches_exit(text, turn_exit_reason) -> bool:
+    """True when a kept system-reasoned line names the same cause as ``turn_exit_reason``.
+
+    A structural match is not enough: a line left over from an earlier cause (e.g. a
+    ``gateway shutdown`` line surviving when the recorded exit is ``client_gone``) must be
+    rebuilt from the recorded attribution rather than kept verbatim.
+    """
+    expected = humanize_turn_exit_reason(turn_exit_reason)
+    body = _interrupt_line_body(text)
+    if not expected or body is None:
+        return False
+    wanted = expected.rstrip(".").casefold()
+    return any(segment.strip().casefold() == wanted for segment in body.split("; "))
+
+
 def interrupt_reason_phrase(tool_reason) -> Optional[str]:
     """User reasons map to plain copy; any other recorded producer is a ``system stop (…)``."""
     if not tool_reason:
@@ -334,9 +349,14 @@ def format_interrupt_user_text(
                 # A user stop keeps only a real partial reply, never stale site copy/codes.
                 if not raw_code and not synthetic:
                     return existing
-            elif not str(tool_reason or "").strip() and is_system_reasoned_interrupt_text(existing):
-                # No tool reason to rebuild from: a producer-attributed reasoned line already
-                # matches the exit attribution. User copy/unknown/site copy never survives here.
+            elif (
+                not str(tool_reason or "").strip()
+                and is_system_reasoned_interrupt_text(existing)
+                and _system_reasoned_text_matches_exit(existing, turn_exit_reason)
+            ):
+                # No tool reason to rebuild from: a producer-attributed reasoned line naming
+                # the same cause as the recorded exit attribution is already correct. User
+                # copy/unknown/site copy and stale cause lines never survive here.
                 return existing
             # A system stop with an authoritative tool reason is rebuilt from attribution below.
 

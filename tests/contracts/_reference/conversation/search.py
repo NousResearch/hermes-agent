@@ -475,12 +475,19 @@ class InMemorySessionSearch:
             return self._authorities.setdefault(scope.hermes_home_key, threading.Lock())
 
     def _left_live(self, scope: ProfileScope, session_id: str) -> set[int]:
-        """Ids of the session's rows that left its live transcript: compaction-archived and superseded originals."""
+        """Ids of the session's rows that left its live transcript, one per unchanged copy: compaction-archived and superseded originals."""
         from .transcript_store import transcripts_of
 
         transcript = transcripts_of(self._backend, scope).get(session_id)
-        return {row.id for row in (transcript.rows if transcript else ())
-                if row.visibility is RowVisibility.COMPACTION_ARCHIVED or transcript.superseded(row)}
+        kept: dict[Any, Any] = {}
+        for row in transcript.rows if transcript else ():
+            archived, m = row.visibility is RowVisibility.COMPACTION_ARCHIVED, row.message
+            if m.display_kind == "hidden" or not (archived or transcript.superseded(row)):
+                continue
+            key = (m.message_uid, json.dumps([m.content, m.tool_calls, m.tool_name], default=repr)) if m.message_uid else row.id
+            if key not in kept or (archived and kept[key].visibility is not RowVisibility.COMPACTION_ARCHIVED):
+                kept[key] = row
+        return {row.id for row in kept.values()}
 
     # ── fixture seeding seam ─────────────────────────────────────────────────
 

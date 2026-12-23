@@ -317,11 +317,27 @@ def search_timestamp_sql(conn) -> tuple[str, str]:
     return f"CASE WHEN {_occurrence_sql('m')} THEN COALESCE({stamp}, m.timestamp) ELSE m.timestamp END", join
 
 
-def search_representative_sql(conn) -> str:
+# Compaction can leave several unchanged copies of one message outside the live context: hidden originals, archived
+# copies or both. An archive-scoped search keeps one, the earliest archived copy or else the earliest hidden one.
+# If m is searchable, so is the copy that beats it: an archived copy always is, and hidden copies with equal content
+# share the rewritten copy that made m searchable.
+# ``+active`` keeps the planner on the uid index: the (session, active) one would rescan the session for every match.
+_ONE_LEFT_COPY_SQL = (
+    "NOT EXISTS (SELECT 1 FROM messages kept WHERE kept.session_id = m.session_id AND kept.message_uid = m.message_uid "
+    "AND m.message_uid <> '' AND kept.id <> m.id AND (kept.id < m.id OR m.compacted = 0) "
+    "AND +kept.active = 0 AND (kept.compacted > m.compacted OR (kept.compacted = m.compacted AND kept.id < m.id)) "
+    "AND kept.content IS m.content AND kept.tool_calls IS m.tool_calls AND kept.tool_name IS m.tool_name "
+    "AND COALESCE(kept.display_kind, '') <> 'hidden')")
+
+
+def search_representative_sql(conn, *, left_live: bool = False) -> str:
     """Apply the display choice *before* matching words. In particular, when an edit
     was archived again, only its first archived version is still on the page. Without
     the UID index a single grouped pass replaces a correlated scan per matching row.
+    ``left_live``: the choice for an archive-scoped search. Without the index it keeps every copy.
     """
+    if left_live:
+        return _ONE_LEFT_COPY_SQL if conn is not None and has_uid_index(conn) else "1"
     if conn is not None and has_uid_index(conn):
         first = ("m.id = (SELECT MIN(f.id) FROM messages f WHERE f.session_id = m.session_id "
                  f"AND f.message_uid = m.message_uid AND {_occurrence_sql('f')}{not_a_later_copy_sql('f')})")

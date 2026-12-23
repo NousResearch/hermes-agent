@@ -610,16 +610,16 @@ def _derived_snippet(fts_snippet: Any, anchor: Optional[MessageRecord]) -> str:
 
 def _hydrate_hit(persistence, lineage_root: str, hit: SearchHit, result_detail: str) -> Optional[dict[str, Any]]:
     """Discovery result from a surviving FTS row; None (dropped) if the view can't load."""
-    hit_sid, msg_id = hit.session_id or lineage_root, hit.message_id
+    hit_sid, msg_id, full = hit.session_id or lineage_root, hit.message_id, result_detail == "full"
     try:
-        view = persistence.messages.read_anchored_view(hit_sid, msg_id, window=5, bookend=3)
+        # A compact result returns no bookends, so it does not read them.
+        view = persistence.messages.read_anchored_view(hit_sid, msg_id, window=5, bookend=3 if full else 0)
     except Exception as e:
         logging.warning("get_anchored_view failed for %s/%s: %s", hit_sid, msg_id, e, exc_info=True)
         return None
     # Hydrate when/title from the session that owns the hit — a long-lived gateway
     # lineage's root can be months older than the matched conversation (#103184).
-    session_meta, full = (_get_session_meta(persistence, hit_sid) or _get_session_meta(persistence, lineage_root),
-                          result_detail == "full")
+    session_meta = _get_session_meta(persistence, hit_sid) or _get_session_meta(persistence, lineage_root)
     anchor = next((m for m in view.window if m.id == msg_id), None)
     return _discovery_entry(
         lineage_root, session_id=hit_sid,

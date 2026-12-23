@@ -170,9 +170,8 @@ def _apply_output_transform_hook(command, output, returncode, task_id, env_type)
 
 
 def _truncate_head_tail(output: str) -> str:
-    from tools.results import get_max_bytes
-    from tools.results import truncate_head_tail
-    return truncate_head_tail(output, get_max_bytes())
+    from tools.results import terminal_output_limit, truncate_head_tail
+    return truncate_head_tail(output, terminal_output_limit())
 
 
 def _failure_hint(command: str, returncode: int, output: str, exit_note) -> Optional[str]:

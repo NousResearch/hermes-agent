@@ -215,6 +215,8 @@ code_execution:
 
 **Remote backends** (Docker, SSH, Modal) run a remote session kernel with the same contract. If the kernel cannot be spawned on the backend, Hermes falls back to running each call as a standalone script and says so in the result.
 
+**Large command output.** Inside a script, `terminal()` returns the command's output whole up to 5,000,000 characters, so `json.loads(terminal("gh api ...")["output"])` parses. The [`tool_output.max_bytes`](../configuration.mdx) cut applies only to commands the agent runs directly; what a script prints is still limited as below.
+
 **Large output.** Stdout over 50 KB is shown head-and-tail inline, and the full text is saved under `~/.hermes/cache/exec/` with the path included in the result, so the agent can page through it with `read_file` instead of re-running the script.
 
 ## How Tool Calls Work Inside Scripts

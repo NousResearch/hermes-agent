@@ -214,8 +214,21 @@ def _reset_tool_output_limits_cache() -> None:
 
 
 def get_max_bytes() -> int: return get_tool_output_limits()["max_bytes"]
+
 def get_max_lines() -> int: return get_tool_output_limits()["max_lines"]
 def get_max_line_length() -> int: return get_tool_output_limits()["max_line_length"]
+
+
+# What an execute_code cell's terminal() may hold; past it the head/tail window and spill file return.
+CELL_TERMINAL_MAX_CHARS = 5_000_000
+
+
+def terminal_output_limit() -> int:
+    """Foreground terminal window. An ``execute_code`` cell gets the output whole: code parses it
+    (the notice would land inside a JSON string), and the cell's own stdout cap guards the context."""
+    from tools.builtin.files.tracking import is_programmatic_read  # health: allow PLC0415 -- file tools import this module
+    limit = get_max_bytes()
+    return max(limit, CELL_TERMINAL_MAX_CHARS) if is_programmatic_read() else limit
 
 
 # --- Truncation ---

@@ -1690,3 +1690,54 @@ def test_plugin_sdk_skills_skips_hidden_and_visible_revoked_rows(home, monkeypat
     assert len(rows) == 1
     assert Path(str(rows[0]["path"])).parent == clean_dir
     assert rows[0]["enabled"] is True
+
+
+def test_dashboard_edits_and_locks_user_skill_linked_into_trusted_project(home, monkeypatch, dashboard, tmp_path):
+    from tools import skill_usage
+
+    project = tmp_path / "proj"
+    (project / ".git").mkdir(parents=True)
+    proj_skills = project / ".hermes" / "skills"
+    proj_skills.mkdir(parents=True)
+    (home / "config.yaml").write_text(f"skills:\n  trusted_project_dirs:\n    - {project}\n", encoding="utf-8")
+    monkeypatch.chdir(project)
+
+    mine = home / "skills" / "mine"
+    mine.mkdir()
+    (mine / "SKILL.md").write_text("---\nname: mine\ndescription: User skill.\n---\nORIG.\n", encoding="utf-8")
+    linked = proj_skills / "mine"
+    linked.symlink_to(mine)
+
+    proj_only = proj_skills / "proj-only"
+    proj_only.mkdir()
+    (proj_only / "SKILL.md").write_text("---\nname: proj-only\ndescription: Project only.\n---\nPROJ.\n", encoding="utf-8")
+
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "SKILL.md").write_text("---\nname: escape\ndescription: Outside.\n---\nOUT.\n", encoding="utf-8")
+    escape = proj_skills / "escape"
+    escape.symlink_to(outside)
+
+    rows = {r["name"]: r for r in dashboard.get("/api/skills").json()}
+    assert rows["mine"]["path"] == str(linked)
+
+    got = dashboard.get("/api/skills/content", params={"name": "mine", "path": str(linked)})
+    assert got.status_code == 200 and Path(got.json()["path"]).parent == mine
+    updated = "---\nname: mine\ndescription: User skill.\n---\nEDITED.\n"
+    assert dashboard.put(
+        "/api/skills/content", json={"name": "mine", "path": str(linked), "content": updated},
+    ).status_code == 200
+    assert "EDITED." in (mine / "SKILL.md").read_text(encoding="utf-8")
+    assert dashboard.put("/api/skills/lock", json={"name": "mine", "path": str(linked), "locked": True}).status_code == 200
+    assert skill_usage.is_locked("mine")
+
+    for bad_name, bad_path in (("proj-only", proj_only), ("escape", escape), ("escape", outside)):
+        assert dashboard.get("/api/skills/content", params={"name": bad_name, "path": str(bad_path)}).status_code == 404
+        assert dashboard.put(
+            "/api/skills/content", json={"name": bad_name, "path": str(bad_path), "content": updated},
+        ).status_code == 404
+        assert dashboard.put(
+            "/api/skills/lock", json={"name": bad_name, "path": str(bad_path), "locked": True},
+        ).status_code == 404
+    assert "PROJ." in (proj_only / "SKILL.md").read_text(encoding="utf-8")
+    assert "OUT." in (outside / "SKILL.md").read_text(encoding="utf-8")

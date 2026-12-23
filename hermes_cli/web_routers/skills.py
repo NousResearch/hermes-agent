@@ -478,6 +478,21 @@ def _find_catalog_entry(path: str, *, allow_project: bool = False) -> Optional[d
     return None
 
 
+def _managed_skill_dir(skill_dir: Path) -> Optional[Path]:
+    """Return the managed skill folder matching a project-tier *skill_dir* by real identity, or None."""
+    from agent.skill_utils import get_all_skills_dirs
+    from tools.skill_manager_tool import _iter_skill_dirs
+
+    target_key = _folder_key(skill_dir)
+    for root in get_all_skills_dirs():
+        if not root.exists():
+            continue
+        for candidate in _iter_skill_dirs(root):
+            if _folder_key(candidate) == target_key:
+                return candidate
+    return None
+
+
 def _skill_match_names(entry: dict, local_root: Optional[Path]) -> set[str]:
     skill_dir = entry["path"].parent
     names = {entry["load_name"], skill_dir.name}
@@ -519,15 +534,20 @@ def _resolve_managed_skill(name: str, path: Optional[str]):
     """Resolve the skill folder for read, edit, or lock requests.
 
     When *path* is given (the ``path`` returned by ``GET /api/skills``), match that exact
-    catalog entry outside trusted project dirs so a revoked skill sharing a declared name cannot
-    intercept edits meant for another folder. Without *path*, refuse ambiguous ``load_name`` ties
-    with 409 before falling back to ``_find_skill`` for older callers.
+    catalog entry outside trusted project dirs — or resolve a project-tier symlink back to its
+    matching managed folder — so a revoked skill sharing a declared name cannot intercept edits
+    meant for another folder and project-only or out-of-root paths stay non-editable. Without
+    *path*, refuse ties across any name form ``_find_skill`` accepts with 409 before delegating.
     """
+    from agent.skill_utils import TIER_PROJECT
     from tools.skill_manager_tool import _find_skill
 
     if path is not None:
-        entry = _find_catalog_entry(path)
-        return entry["path"].parent if entry is not None else None
+        entry = _find_catalog_entry(path, allow_project=True)
+        if entry is None:
+            return None
+        skill_dir = entry["path"].parent
+        return _managed_skill_dir(skill_dir) if entry.get("tier") == TIER_PROJECT else skill_dir
     _reject_ambiguous_skill(name)
     found = _find_skill(name)
     return found["path"] if found else None

@@ -741,7 +741,9 @@ def read_file_tool(path: str, offset: int = 1, limit: int = DEFAULT_READ_LIMIT, 
             return cached_not_found
         file_ops = _get_file_ops(task_id)
         read_path = resolved_str if _file_ops_uses_host_paths(file_ops) else path
-        offset = tail_offset(file_ops, read_path, tail, offset)
+        version_before = _file_metadata(resolved_str) if _file_ops_uses_host_paths(file_ops) else None
+        tail_page = file_ops.read_tail(read_path, tail, limit) if tail is not None else None
+        offset = tail_page[0] if tail_page else tail_offset(file_ops, read_path, tail, offset)
 
         # Dedup: identical (path, offset, limit) on an unchanged file returns a
         # lightweight stub instead of re-sending the content.
@@ -749,13 +751,13 @@ def read_file_tool(path: str, offset: int = 1, limit: int = DEFAULT_READ_LIMIT, 
         task_data, cached_version, content_served_in_generation = _dedup_lookup(task_id, dedup_key)
         # Same rule as skill_view: the review fork shares the parent's task_id and its
         # read-before-write guard needs a real read, which the stub path never records (#95976).
-        version_before = _file_metadata(resolved_str) if _file_ops_uses_host_paths(file_ops) else None
         if (cached_version is not None and not is_background_review()
-                and version_before == cached_version and content_served_in_generation):
+                and version_before == cached_version and content_served_in_generation
+                and (tail is None or _file_metadata(resolved_str) == version_before)):
             return _dedup_stub_or_block(task_data, dedup_key, path)
 
-        offset, result = settle_tail(file_ops, read_path, tail, offset, limit,
-                                     file_ops.read_file(read_path, offset, limit))
+        offset, result = tail_page or settle_tail(file_ops, read_path, tail, offset, limit,
+                                                  file_ops.read_file(read_path, offset, limit))
         dedup_key = (resolved_str, offset, limit)
         result_dict = result.to_dict()
 

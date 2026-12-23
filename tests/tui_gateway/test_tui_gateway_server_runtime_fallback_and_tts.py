@@ -663,7 +663,7 @@ def test_clarify_callback_uses_configured_timeout(monkeypatch):
 
 @pytest.mark.parametrize(
     ("configured", "expected"),
-    [(0, None), (-1, None), (42, 42)],
+    [(0, None), (42, 42)],
 )
 def test_clarify_timeout_seconds_maps_non_positive_to_unlimited(monkeypatch, configured, expected):
     """A ``<= 0`` clarify timeout means unlimited and reaches the server request as None

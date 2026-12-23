@@ -1792,7 +1792,7 @@ class GatewayInboundMixin(
         from gateway.bot_peer_notices import automatic_notices_allowed
         _adapter = self._delivery_adapter_for(source) if automatic_notices_allowed(source) else None
         if _adapter:
-            await _adapter.send(source.chat_id, refusal)
+            await _adapter.send(source.chat_id, refusal, metadata=self._thread_metadata_for_source(source))  # ty: ignore[missing-attribute]  # GatewayRunner mixin
         return None
 
     async def _prepare_inbound_message_text(

@@ -12,7 +12,10 @@ import logging
 import re
 from typing import Any, Dict, Optional
 
+from agent.interrupt_control import note_model_response
 from agent.provider_projection import splice_provider_projection
+from agent.reasoning_carriers import typed_block_reasoning
+from agent.reasoning_promotion import is_signed_thinking_block
 from agent.think_scrubber import THINK_TAG_NAMES
 from agent.trajectory import has_incomplete_scratchpad
 from agent.turn_truncation import (
@@ -76,9 +79,21 @@ class ResponseIntakeVerdict:
     active_system_prompt: Any = None
 
 
-def _coerce_content_text(raw: Any) -> str:
+# Typed content blocks that are never the visible answer, whatever text key they carry.
+_NON_VISIBLE_PART_TYPES = frozenset({"thinking", "reasoning", "redacted_thinking", "summary_text", "reasoning_summary"})
+
+
+def is_non_visible_part(part: Any) -> bool:
+    """True for a typed thinking/reasoning/summary/redacted block (incl. OpenRouter ``reasoning.*``)."""
+    kind = str(part.get("type") or "").strip().lower() if isinstance(part, dict) else ""
+    return kind in _NON_VISIBLE_PART_TYPES or kind.startswith("reasoning.")
+
+
+def coerce_content_text(raw: Any) -> str:
     """Some OpenAI-compatible servers (llama-server) return content as dict/list, which
-    crashes downstream ``.strip()``; normalize to str (multimodal lists → text parts)."""
+    crashes downstream ``.strip()``; normalize to str (multimodal lists → text parts; typed
+    thinking/reasoning blocks are never text). The stored answer's decoder: a 5xx probe replay
+    shows exactly this text (``replay_message_parts``)."""
     if isinstance(raw, dict):
         return raw.get("text", "") or raw.get("content", "") or json.dumps(raw)
     if isinstance(raw, list):
@@ -86,8 +101,12 @@ def _coerce_content_text(raw: Any) -> str:
         for part in raw:
             if isinstance(part, str):
                 parts.append(part)
+            elif is_non_visible_part(part):
+                continue
             elif isinstance(part, dict) and part.get("type") == "text":
-                parts.append(part.get("text", ""))
+                # A null text block must not discard a valid structured refusal during replay.
+                if isinstance(text := part.get("text", ""), str):
+                    parts.append(text)
             elif isinstance(part, dict) and "text" in part:
                 parts.append(str(part["text"]))
         return "\n".join(parts)
@@ -206,6 +225,8 @@ def normalize_model_response(
     """Normalize ``response`` into ``assistant_message`` (str content, never dict/list) and run
     the post-response hooks and continuation guards, in the original order."""
     assistant_message = normalize_response_for_agent(agent, response)
+    # The response boundary: every queued correction sent before this request was read (EDGE-031).
+    note_model_response(agent)
     # A request-local recovery hint has now been consumed. Clear it before any
     # response guard can continue; another empty response may queue a fresh hint.
     agent._empty_response_retry_hint = None
@@ -218,7 +239,15 @@ def normalize_model_response(
         )
 
     if assistant_message.content is not None and not isinstance(assistant_message.content, str):
-        assistant_message.content = _coerce_content_text(assistant_message.content)
+        # Coercion drops signed thinking blocks: their veto on reasoning promotion survives it.
+        if isinstance(assistant_message.content, list) and any(map(is_signed_thinking_block, assistant_message.content)):
+            assistant_message.reasoning_promotion_veto = True
+        # Coercion drops typed thinking blocks: keep their readable text as the reasoning first, so
+        # history (and the thinking-mode ``reasoning_content`` echo) still carries it.
+        if not assistant_message.reasoning and not assistant_message.reasoning_content:
+            if typed := typed_block_reasoning(assistant_message.content):
+                assistant_message.reasoning = typed
+        assistant_message.content = coerce_content_text(assistant_message.content)
 
     # Agent-as-provider projection: splice the provider-agent's own tool work in as
     # call/result rows before this turn's assistant message; no-op for ordinary providers.

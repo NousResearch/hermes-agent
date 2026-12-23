@@ -361,20 +361,17 @@ class CLIStatusBarMixin:
             # Anchor on the turn's FIRST response plus a delta estimate of appended messages.
             # The compression trigger keeps using real last-request usage.
             try:
-                from agent.usage_anchor import anchored_context_tokens
+                from agent.usage_anchor import anchored_context_tokens, unpriced_delta
 
                 _msgs = getattr(agent, "_session_messages", None)
+                _msgs = _msgs if isinstance(_msgs, list) else []
                 _anchored = anchored_context_tokens(
-                    _msgs if isinstance(_msgs, list) else [],
+                    _msgs,
                     getattr(agent, "_turn_base_usage_anchor", None),
                     charge_stale_thinking=False)
                 if _anchored is not None and _anchored > 0:
                     context_tokens = _anchored
-                    anchor = agent._turn_base_usage_anchor
-                    delta = _msgs[int(anchor["base_count"]):] if isinstance(_msgs, list) and isinstance(anchor, dict) else []
-                    if delta and delta[0].get("role") == "assistant":
-                        delta = delta[1:]
-                    snapshot["context_estimated"] = bool(delta)
+                    snapshot["context_estimated"] = bool(unpriced_delta(_msgs, agent._turn_base_usage_anchor))
             except Exception:
                 pass
             context_length = max(0, getattr(compressor, "context_length", 0) or 0)
@@ -464,6 +461,12 @@ class CLIStatusBarMixin:
         title = pending
         db = getattr(self, "_session_db", None)
         if not pending and db is not None and session_id:
+            reader_ready = getattr(db, "reader_ready", None)
+            if reader_ready is not None and not reader_ready(self._repaint_status_bar):
+                # Never wait for state.db in a paint (the first one draws the prompt). Only this session's
+                # own last title may stand in for it: a restored snapshot can replace the session.
+                same = getattr(self, "_status_bar_title_session_id", None) == session_id
+                return str(getattr(self, "_status_bar_title_cache", "") or "") if same else ""
             try:
                 title = str(db.get_session_title(self._title_session_id()) or "").strip()
             except Exception:
@@ -472,6 +475,11 @@ class CLIStatusBarMixin:
         self._status_bar_title_cache = title
         self._status_bar_title_checked_at = now
         return title
+
+    def _repaint_status_bar(self) -> None:
+        app = getattr(self, "_app", None)
+        if app is not None:
+            app.invalidate()
 
     @staticmethod
     def _status_bar_display_width(text: str) -> int:

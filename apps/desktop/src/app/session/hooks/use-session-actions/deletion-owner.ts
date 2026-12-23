@@ -10,6 +10,7 @@ import { resetSessionBackground } from '@/store/composer-status'
 import { clearSessionGoal } from '@/store/goals'
 import { $pinnedSessionIds } from '@/store/layout'
 import { clearNotifications } from '@/store/notifications'
+import { dropPendingSubmissions } from '@/store/pending-submissions'
 import { withoutPinIntent } from '@/store/pinned-sessions'
 import { prunePreviewTabsForSession } from '@/store/preview'
 import { $activeGatewayProfile } from '@/store/profile'
@@ -186,6 +187,8 @@ function ownerScopedDeletion(
   const tilesAtStart = $sessionTiles.get()
   // The pre-request pin journal snapshot, taken by removeRows for cleanup to bound its clear to.
   let pinEdits: CapturedPinSync | undefined
+  // Every id a compressed chat has had: a send is journaled under the tip of its time.
+  let lineageIds: readonly string[] = []
   const conflicts = (candidate: SessionOwnerScope) => Boolean(candidate && !sameSessionOwner(owner, candidate))
 
   const canClearId = (id: string): boolean => {
@@ -240,6 +243,8 @@ function ownerScopedDeletion(
   const removeRows = (storedSessionId: string, removed: SessionInfo | undefined): SessionRemoval => {
     const matchesRemoved = (row: SessionInfo) => sessionMatchesStoredId(row, storedSessionId) && ownsRow(row)
     const removedIds = [storedSessionId, removed?.id, removed?._lineage_root_id]
+    // A search-result row carries no lineage ids; the loaded row does.
+    lineageIds = removed?._lineage_ids ?? rowsAtStart.find(matchesRemoved)?._lineage_ids ?? []
     // Taken before the request: the journal is shared across profiles and revisions, so only the
     // edit this deletion saw is its own to drop once the RPC lands. The route the DELETE uses names
     // the owner, which a listed/search row can omit.
@@ -338,6 +343,7 @@ function ownerScopedDeletion(
 
     forgetSessionUnread(cleanupIds, typeof owner === 'string' ? owner : (owner?.targetProfile ?? owner?.profile))
     purgeInFlightTurnJournals([...cleanupIds, ...cleanupRuntimeIds])
+    dropPendingSubmissions([...cleanupIds, ...cleanupRuntimeIds, ...lineageIds.filter(canClearId)])
 
     for (const id of cleanupIds) {
       clearQueuedPrompts(id)
@@ -388,6 +394,8 @@ function ownerScopedDeletion(
 function idScopedDeletion(profile: string | undefined, listed: ListedSession): SessionDeletion {
   // The pre-request pin journal snapshot, taken by removeRows for cleanup to bound its clear to.
   let pinEdits: CapturedPinSync | undefined
+  // Every id a compressed chat has had: a send is journaled under the tip of its time.
+  let lineageIds: readonly string[] = []
 
   const removeRows = (storedSessionId: string, removed: SessionInfo | undefined): SessionRemoval => {
     const previousPinned = $pinnedSessionIds.get()
@@ -404,6 +412,8 @@ function idScopedDeletion(profile: string | undefined, listed: ListedSession): S
     // live tip after compression. Drop both so the pin can't linger.
     const removedPinId = removed ? sessionPinId(removed) : storedSessionId
     const removedIds = [storedSessionId, removed?.id, removed?._lineage_root_id]
+    // Only the row's own: the listed row may be another profile's chat with this id.
+    lineageIds = removed?._lineage_ids ?? []
 
     dropListedSession(storedSessionId)
     $archivedSessions.set(previousArchived.filter(session => !sessionMatchesStoredId(session, storedSessionId)))
@@ -456,6 +466,8 @@ function idScopedDeletion(profile: string | undefined, listed: ListedSession): S
     // the delete holds: the stored tip, the row id, the lineage root, and
     // the closing runtime id — the journal keys on the stored id.
     purgeInFlightTurnJournals([...removedIds, closingRuntimeId])
+    // Its sends' records hold the same prompts under the same ids.
+    dropPendingSubmissions([...removedIds, closingRuntimeId, ...lineageIds])
 
     // Preview tabs are session-owned: drop them with the session (pinned
     // tabs survive — they belong to the workspace, not the session).

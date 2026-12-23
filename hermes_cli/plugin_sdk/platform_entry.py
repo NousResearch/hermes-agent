@@ -1,0 +1,126 @@
+"""Turn an SDK platform declaration into the fields of the gateway's ``PlatformEntry``."""
+
+from collections.abc import Callable, Mapping
+from typing import TYPE_CHECKING, Any
+
+from gateway.platform_adapter import AdapterFactory, PlatformSettings, PolicyEnv, Receipt, platform_settings
+from hermes_cli.plugin_host_wire import restore
+from hermes_sdk.platform import PlatformTraits, SendPolicy
+
+if TYPE_CHECKING:
+    from gateway.config import PlatformConfig
+    from gateway.platform_adapter import Outbound, PlatformAdapter
+
+
+def _seed(home_env: str, read: Callable[[], Mapping[str, object]] | None) -> dict[str, object] | None:
+    """``PlatformEntry.env_enablement_fn``: the plugin's own values, then the home chat named by the environment."""
+    from gateway.config import _getenv_str
+
+    seed = dict(read() or {}) if read is not None else {}
+    if home_env and (chat_id := _getenv_str(home_env).strip()):
+        seed["home_channel"] = {
+            "chat_id": chat_id,
+            "name": _getenv_str(f"{home_env}_NAME", "Home"),
+            "thread_id": _getenv_str(f"{home_env}_THREAD_ID") or None,
+        }
+    return seed or None
+
+
+def _standalone(send: Callable[..., Any]) -> Callable[..., Any]:
+    from gateway.platforms.plugin_send import StandaloneSender
+
+    async def deliver(message: "Outbound", settings: PlatformSettings) -> Receipt:
+        receipt = restore(await send(message, settings), Receipt)
+        if not isinstance(receipt, Receipt):
+            raise TypeError("standalone_send must return a Receipt")
+        return receipt
+
+    return StandaloneSender(deliver)
+
+
+def _target(parse: Callable[[str], object], ref: str) -> object:
+    parsed = parse(ref)
+    return tuple(parsed) if isinstance(parsed, list) else parsed  # a pair that crossed the plugin host
+
+
+def _send_fields(label: str, send: Callable[..., Any], policy: SendPolicy | None) -> dict[str, Any]:
+    from gateway.platforms.send_targets import StandaloneSendPolicy
+
+    fields: dict[str, Any] = {"standalone_sender_fn": _standalone(send)}
+    if policy is not None:
+        fields["standalone_max_message_length"] = policy.max_length
+        fields["standalone_send"] = StandaloneSendPolicy(
+            label=label, media=policy.media, all_sends=policy.all_sends, captionable=policy.captionable,
+            sends_while_disabled=policy.while_disabled, forward_force_document=True,
+        )
+    return fields
+
+
+def _trait_fields(traits: PlatformTraits) -> tuple[dict[str, Any], dict[str, object]]:
+    """The declared traits as ``PlatformEntry`` fields and as the attributes core reads from an adapter."""
+    entry: dict[str, Any] = {
+        "max_message_length": traits.max_message_length,
+        "display_tier": traits.display_tier,
+        "platform_hint": traits.platform_hint,
+        "pii_safe": traits.pii_safe,
+        "thread_reply_anchor": traits.thread_reply_anchor,
+        "opus_voice": traits.opus_voice,
+        "listen_port": tuple(traits.listen_port or ()),
+    }
+    if traits.emoji:
+        entry["emoji"] = traits.emoji
+    adapter: dict[str, object] = {
+        "splits_long_messages": traits.splits_long_messages,
+        "SUPPORTS_MESSAGE_EDITING": traits.supports_message_editing,
+        "typed_command_prefix": traits.command_prefix,
+    }
+    if traits.max_message_length:
+        adapter["MAX_MESSAGE_LENGTH"] = traits.max_message_length
+    return entry, adapter
+
+
+def platform_entry(
+    name: str, label: str, create: Callable[[PlatformSettings], "PlatformAdapter"], *, cards: bool,
+    access_policy: bool, streaming_voice: bool, callbacks: Mapping[str, Callable[..., Any]],
+    env: Mapping[str, str], allowlist_suppresses_pairing: bool, send_policy: object, traits: object,
+) -> tuple[AdapterFactory, dict[str, Any]]:
+    """The adapter factory and the remaining entry fields. ``callbacks`` holds only what the plugin declared;
+    in ``plugins.isolation: host`` each one runs beside the plugin and the two records arrive as mappings."""
+    from gateway.platforms.plugin import allow_all_env, credential_digest
+
+    fields, attributes = _trait_fields(restore(traits, PlatformTraits))
+    fields.update(
+        allowed_users_env=env["allowed_users_env"], allow_all_env=env["allow_all_env"],
+        allow_bots_env=env["allow_bots_env"], group_allowed_chats_env=env["group_allowed_chats_env"],
+        cron_deliver_env_var=env["home_channel_env"], allowlist_suppresses_pairing=allowlist_suppresses_pairing,
+    )
+    policy_env = PolicyEnv()
+    if access_policy:
+        fields["allow_all_env"] = env["allow_all_env"] or allow_all_env(name)
+        fields["own_policy_env"] = (env["dm_policy_env"], env["group_policy_env"])
+        policy_env = PolicyEnv(*fields["own_policy_env"], env["allowed_users_env"], env["group_allowed_chats_env"],
+                               fields["allow_all_env"])
+    if (configured := callbacks.get("configured")) is not None:
+        fields["is_connected"] = lambda config: configured(platform_settings(config)) is True
+        fields["is_connected_reads_config"] = True
+    seed = callbacks.get("seed")
+    if seed is not None or env["home_channel_env"]:
+        fields["env_enablement_fn"] = lambda: _seed(env["home_channel_env"], seed)
+    if (send := callbacks.get("standalone_send")) is not None:
+        fields.update(_send_fields(label, send, restore(send_policy, SendPolicy)))
+    if (parse := callbacks.get("parse_target")) is not None:
+        fields["parse_target_ref_fn"] = lambda ref: _target(parse, ref)
+    if (setup := callbacks.get("setup")) is not None:
+        from hermes_cli.plugin_sdk.cli import run_setup
+
+        fields["setup_fn"] = lambda: run_setup(setup)
+    digest = None
+    if (credential := callbacks.get("credential")) is not None:
+        def digest(config: "PlatformConfig") -> str | None:
+            return credential_digest(name, credential(platform_settings(config)))
+
+    factory = AdapterFactory(
+        name, lambda config: create(platform_settings(config)), cards, access_policy, streaming_voice,
+        policy_env, attributes, digest,
+    )
+    return factory, fields

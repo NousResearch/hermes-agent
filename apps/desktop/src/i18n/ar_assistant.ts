@@ -460,6 +460,10 @@ export const arAssistant = {
       statusDone: 'تم',
       resultUnavailable: 'النتيجة غير متاحة',
       resultInterrupted: 'تمت المقاطعة',
+      connectorOutcome: {
+        unknown: 'النتيجة غير معروفة',
+        unknownDetail: 'لم يصل أي رد، لذا ربما حدث هذا بالفعل في التطبيق. إذا كان يغيّر شيئًا هناك، فتحقّق من ذلك قبل المحاولة مرة أخرى.'
+      },
       memoryWriteNoted: 'تم تسجيل كتابة الذاكرة',
       previewSummary: size => `عرض المعاينة (${size} إجمالاً)`,
       previewSummaryUnknown: 'عرض المعاينة',

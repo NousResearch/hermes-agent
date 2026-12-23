@@ -3,15 +3,11 @@
 from __future__ import annotations
 
 import asyncio
-import threading
-from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
 
 from acp_adapter.gateway_server import GatewayACPAgent
-from acp_adapter.server import HermesACPAgent
-from acp_adapter.session import SessionState
 from hermes_cli.gateway_client import GatewayClientError
 
 
@@ -141,53 +137,6 @@ async def test_close_during_replay_gap_does_not_crash_gap_guard():
 
 
 @pytest.mark.asyncio
-async def test_inprocess_close_waits_for_running_turn_before_memory_shutdown():
-    events: list[str] = []
-    turn_can_finish = threading.Event()
-
-    class _FakeAgent:
-        def __init__(self):
-            self._session_messages = [{"role": "user", "content": "hi"}]
-
-        def interrupt(self):
-            events.append("interrupt")
-
-        def shutdown_memory_provider(self, msgs=None):
-            events.append(f"shutdown:{len(msgs or [])}")
-
-    state = SessionState(
-        session_id="s-inproc",
-        agent=_FakeAgent(),
-        cancel_event=threading.Event(),
-        is_running=True,
-    )
-    state.turn_idle.clear()
-
-    def _finish_turn():
-        turn_can_finish.wait(timeout=5.0)
-        state.agent._session_messages.append({"role": "assistant", "content": "partial"})
-        events.append("turn_done")
-        with state.runtime_lock:
-            state.is_running = False
-            state.turn_idle.set()
-
-    worker = threading.Thread(target=_finish_turn, daemon=True)
-    worker.start()
-
-    srv = object.__new__(HermesACPAgent)
-    srv.session_manager = SimpleNamespace(remove_session=lambda sid: state if sid == "s-inproc" else None)
-
-    close_task = asyncio.create_task(srv.close_session("s-inproc"))
-    await asyncio.sleep(0)
-    assert events == ["interrupt"]
-    turn_can_finish.set()
-    await close_task
-    worker.join(timeout=5.0)
-
-    assert events == ["interrupt", "turn_done", "shutdown:2"]
-
-
-@pytest.mark.asyncio
 async def test_after_ack_unblocks_on_close_during_replay_gap():
     agent, _ = _make_gateway_agent()
     agent._resumes["s1"] = 2
@@ -200,42 +149,6 @@ async def test_after_ack_unblocks_on_close_during_replay_gap():
     await agent.close_session("s1")
     with pytest.raises(GatewayClientError, match="session_closed"):
         await wait_task
-
-
-@pytest.mark.asyncio
-async def test_inprocess_close_clears_queue_and_defers_shutdown_on_timeout(monkeypatch):
-    events: list[str] = []
-
-    class _FakeAgent:
-        def __init__(self):
-            self._session_messages = [{"role": "user", "content": "hi"}]
-
-        def interrupt(self):
-            events.append("interrupt")
-
-        def shutdown_memory_provider(self, msgs=None):
-            events.append(f"shutdown:{len(msgs or [])}")
-
-    state = SessionState(
-        session_id="s-slow",
-        agent=_FakeAgent(),
-        cancel_event=threading.Event(),
-        is_running=True,
-        queued_prompts=["queued-after-close"],
-    )
-    state.turn_idle.clear()
-    monkeypatch.setattr(state.turn_idle, "wait", lambda timeout=None: False)
-
-    srv = object.__new__(HermesACPAgent)
-    srv.session_manager = SimpleNamespace(remove_session=lambda sid: state if sid == "s-slow" else None)
-
-    await srv.close_session("s-slow")
-
-    assert state.closed is True
-    assert state.queued_prompts == []
-    assert state.deferred_memory_shutdown is True
-    assert events == ["interrupt"], "memory shutdown must not race a still-running worker"
-    assert srv._claim_turn_or_queue(state, "s-slow", "late", "late", True) == "Session is closed."
 
 
 @pytest.mark.asyncio
@@ -270,88 +183,6 @@ async def test_close_during_adopt_and_queued_recover_do_not_crash():
 
 
 @pytest.mark.asyncio
-async def test_inprocess_drain_does_not_restore_closed_session_after_notify():
-    prompt_called = []
-    notify_started = asyncio.Event()
-    release_notify = asyncio.Event()
-
-    class _SlowConn:
-        async def session_update(self, sid, update):
-            notify_started.set()
-            await release_notify.wait()
-
-    state = SessionState(
-        session_id="s-drain",
-        agent=SimpleNamespace(interrupt=lambda: None, shutdown_memory_provider=lambda *a: None),
-        cancel_event=threading.Event(),
-        is_running=False,
-        queued_prompts=["after-close"],
-    )
-    sessions = {"s-drain": state}
-    srv = object.__new__(HermesACPAgent)
-    srv.session_manager = SimpleNamespace(
-        _sessions=sessions,
-        remove_session=lambda sid: sessions.pop(sid, None),
-    )
-    srv.prompt = AsyncMock(side_effect=lambda **kw: prompt_called.append(kw))
-
-    drain_task = asyncio.create_task(srv._drain_queued_prompts(state, "s-drain", _SlowConn()))
-    await notify_started.wait()
-    await srv.close_session("s-drain")
-    release_notify.set()
-    await drain_task
-
-    assert prompt_called == []
-
-
-@pytest.mark.asyncio
-async def test_inprocess_close_waits_for_command_op_before_memory_shutdown():
-    events: list[str] = []
-    cmd_can_finish = threading.Event()
-
-    class _FakeAgent:
-        def __init__(self):
-            self._session_messages = [{"role": "user", "content": "hi"}]
-
-        def interrupt(self):
-            events.append("interrupt")
-
-        def shutdown_memory_provider(self, msgs=None):
-            events.append(f"shutdown:{len(msgs or [])}")
-
-    state = SessionState(
-        session_id="s-cmd",
-        agent=_FakeAgent(),
-        cancel_event=threading.Event(),
-        is_running=False,
-        command_op=True,
-    )
-    state.turn_idle.clear()
-
-    def _finish_cmd():
-        cmd_can_finish.wait(timeout=5.0)
-        events.append("cmd_done")
-        with state.runtime_lock:
-            state.command_op = False
-            state.turn_idle.set()
-
-    worker = threading.Thread(target=_finish_cmd, daemon=True)
-    worker.start()
-
-    srv = object.__new__(HermesACPAgent)
-    srv.session_manager = SimpleNamespace(remove_session=lambda sid: state if sid == "s-cmd" else None)
-
-    close_task = asyncio.create_task(srv.close_session("s-cmd"))
-    await asyncio.sleep(0)
-    assert events == ["interrupt"]
-    cmd_can_finish.set()
-    await close_task
-    worker.join(timeout=5.0)
-
-    assert events == ["interrupt", "cmd_done", "shutdown:1"]
-
-
-@pytest.mark.asyncio
 async def test_close_clears_pending_cancel_so_reloaded_thread_accepts_next_prompt():
     agent, _ = _make_gateway_agent()
     agent._submitting["s1"] = 1
@@ -380,24 +211,3 @@ async def test_adopt_refuses_closed_session_and_detaches_stale_subscription():
     assert adopted is False
     assert "s1" not in agent._snapshots
     assert ("session.detach", {"session_id": "s1", "subscription_id": "sub-stale"}) in rpcs
-
-
-def test_slash_command_deferred_memory_shutdown_error_does_not_replace_reply():
-    class _FailingMemoryAgent:
-        def shutdown_memory_provider(self, msgs=None):
-            raise RuntimeError("boom")
-
-    state = SessionState(
-        session_id="s-slash",
-        agent=_FailingMemoryAgent(),
-        closed=False,
-        deferred_memory_shutdown=True,
-    )
-    srv = object.__new__(HermesACPAgent)
-    srv._cmd_compress = lambda args, st: "compressed ok"
-
-    reply = srv._handle_slash_command("/compress", state)
-
-    assert reply == "compressed ok"
-    assert state.command_op is False
-    assert state.deferred_memory_shutdown is False

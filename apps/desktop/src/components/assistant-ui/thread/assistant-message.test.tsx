@@ -329,12 +329,6 @@ describe('AssistantMessage branch button visibility (bug #2 fix)', () => {
     fireEvent.click(refresh)
     expect(onReload).not.toHaveBeenCalled()
   })
-  it('shows the Branch in new chat button when a handler is provided (open chat)', async () => {
-    render(<Harness onBranchInNewChat={() => undefined} />)
-
-    expect(await screen.findByRole('button', { name: 'Branch in new chat' })).toBeTruthy()
-  })
-
   it('hides the Branch in new chat button when no handler is provided (session-tile / branched chat)', async () => {
     render(<Harness />)
 

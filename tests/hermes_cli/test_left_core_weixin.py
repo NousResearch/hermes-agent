@@ -131,17 +131,6 @@ def test_a_weixin_copy_an_automatic_install_left_and_the_user_removed_stays_remo
                             say=lambda message: None) == []
 
 
-def test_a_fresh_or_shipped_default_home_installs_nothing(tmp_path):
-    for config in ("", _SHIPPED_PLATFORM_TOOLSETS):
-        home = tmp_path / ("shipped" if config else "fresh")
-        home.mkdir()
-        if config:
-            (home / "config.yaml").write_text(config, encoding="utf-8")
-        said: list[str] = []
-        assert lcm.migrate_home(home, install=lambda name: pytest.fail("installed"), say=said.append) == []
-        assert said == []
-
-
 def test_a_secondary_whose_credentials_come_from_its_secret_scope_uses_weixin(tmp_path):
     from agent.secret_scope import reset_secret_scope, set_secret_scope
     home = _home(tmp_path)

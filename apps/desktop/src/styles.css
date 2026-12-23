@@ -439,6 +439,9 @@
        mode, nudged down in dark so a widget settles into the transcript
        instead of glowing above it (see the `.dark` override). */
     --ui-widget-surface-background: var(--ui-bg-editor);
+    /* Catalog Plugin/Skill badges (HADESK-1188): a quiet tile darker than the card carrying it,
+       in both themes, so the type never reads as an Install/Installed state. */
+    --ui-surface-type-badge: color-mix(in srgb, #000 7%, transparent);
     --ui-chat-bubble-background: color-mix(
       in srgb,
       var(--theme-bubble-seed) var(--theme-mix-bubble),
@@ -664,6 +667,7 @@
        touch — still clearly a surface, no longer the brightest thing in the
        transcript. Derived from the card so every skin follows its own seed. */
     --ui-widget-surface-background: color-mix(in srgb, var(--ui-bg-editor) 88%, #000);
+    --ui-surface-type-badge: color-mix(in srgb, #000 32%, transparent);
   }
 
   /* ── Window glass (Settings → Appearance → Window Translucency: Glass) ──

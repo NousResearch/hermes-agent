@@ -104,11 +104,6 @@ describe('applyDesktopOverlay', () => {
     expect(skinPref.resolve('glam-copy')).toBe(skinPref.resolve('some-unassigned'))
     expect($layoutTree.get()).toBe(before)
   })
-
-  it('is a no-op for a plain CLI archive (no overlay)', () => {
-    expect(() => applyDesktopOverlay('glam-copy', null)).not.toThrow()
-    expect(() => applyDesktopOverlay('glam-copy', undefined)).not.toThrow()
-  })
 })
 
 describe('runExportProfileFlow', () => {

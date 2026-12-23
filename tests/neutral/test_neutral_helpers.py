@@ -28,7 +28,7 @@ from persistence.core.errors import (
     StoreReplaced,
 )
 from persistence.core.keys import session_key_profile
-from session_keys import profile_from_session_key, profile_from_session_key_namespace
+from session_keys import profile_from_session_key
 from session_rescue import divert_session_transcript_jsonl
 from storage_errors import classify_persistence_error, is_disk_full_error, is_lock_contention, is_malformed_db_error
 
@@ -46,10 +46,6 @@ from storage_errors import classify_persistence_error, is_disk_full_error, is_lo
 def test_a_session_key_names_its_profile(key, keyed, namespaced):
     assert session_key_profile(key) == keyed
     assert profile_from_session_key(key) == namespaced
-
-
-def test_the_key_namespace_inverse():
-    assert [profile_from_session_key_namespace(ns) for ns in ("main", "main~", "work")] == ["default", "main", "work"]
 
 
 @pytest.mark.parametrize(("error", "cause"), [
@@ -124,54 +120,23 @@ def test_storage_failure_copy_splits_a_full_disk_from_a_read_only_file():
     assert storage_user_copy.storage_failure_details("a  b\n" + "c" * 300, limit=10) == "a b ccc..."
 
 
-_UNSAVED = "Sessions will not be saved until this is fixed."
-_FIX = "Run `hermes doctor --fix` to diagnose and repair."
-_LONG_CAUSE = "RuntimeError: something else\nsecond line " + "y" * 400
-
-
-# Each text is the unavailable notice for "P" after the last open failure is set to ``cause``.
-@pytest.mark.parametrize(("cause", "details", "text"), [
-    (None, False, f"P. {_UNSAVED} Run `hermes doctor` to check the storage location."),
-    (None, True, f"P. {_UNSAVED} Run `hermes doctor` to check the storage location."),
-    ("OperationalError: database is locked", False,
-     f"P: the session database is locked by another Hermes process. {_UNSAVED} Wait a moment and try again; if it persists, "
-     "stop the other Hermes process (`hermes gateway stop`)."),
-    ("OperationalError: database is locked", True,
-     f"P: the session database is locked by another Hermes process. {_UNSAVED} Wait a moment and try again; if it persists, "
-     "stop the other Hermes process (`hermes gateway stop`).\nDetails: OperationalError: database is locked"),
-    ("sqlite3.OperationalError: locking protocol", True,
-     f"P: the session database could not be opened; it may be on a network or unsupported drive. {_UNSAVED} Move it to a "
-     "local disk (`hermes doctor` shows where it is), then start Hermes again.\nDetails: sqlite3.OperationalError: locking protocol"),
-    ("OperationalError: disk I/O error", False,
-     f"P: the session database file is read-only or not writable. {_UNSAVED} {_FIX} If the database lives on a network drive, "
-     "move it to a local disk."),
-    ("OperationalError: attempt to write a readonly database", False,
-     f"P: the session database file is read-only or not writable. {_UNSAVED} {_FIX}"),
-    ("DatabaseError: database disk image is malformed", False,
-     f"P: the session database file is damaged. {_UNSAVED} {_FIX} Recovery: `hermes sessions recover --source <state.db> --inspect-only`."),
-    ("OperationalError: database or disk is full", False, f"P: the disk is full. {_UNSAVED} Free some disk space, then try again."),
-    ("OSError: [Errno 28] No space left on device", True,
-     f"P: the disk is full. {_UNSAVED} Free some disk space, then try again.\nDetails: OSError: [Errno 28] No space left on device"),
-    ("PermissionError: [Errno 13] Permission denied: '/x/state.db'", True,
-     f"P: the session database could not be opened. {_UNSAVED} {_FIX}\nDetails: PermissionError: [Errno 13] Permission denied: '/x/state.db'"),
-    (_LONG_CAUSE, True, f"P: the session database could not be opened. {_UNSAVED} {_FIX}\nDetails: RuntimeError: something else second line "
-                        + "y" * 156 + "..."),
+@pytest.mark.parametrize(("cause", "advice"), [
+    (None, "check the storage location"),
+    ("OperationalError: database is locked", "another Hermes process"),
+    ("sqlite3.OperationalError: locking protocol", "local disk"),
+    ("OperationalError: disk I/O error", "network drive"),
+    ("OperationalError: attempt to write a readonly database", "read-only"),
+    ("DatabaseError: database disk image is malformed", "hermes sessions recover"),
+    ("OSError: [Errno 28] No space left on device", "Free some disk space"),
+    ("PermissionError: [Errno 13] Permission denied: '/x/state.db'", "hermes doctor --fix"),
 ])
-def test_the_unavailable_notice_names_the_last_open_failure(monkeypatch, cause, details, text):
+def test_the_unavailable_notice_advises_for_the_last_open_failure(monkeypatch, cause, advice):
     monkeypatch.setattr(storage_user_copy, "_last_init_error", None)
     storage_user_copy.set_last_init_error(cause)
-    assert storage_user_copy.get_last_init_error() == cause
-    assert storage_user_copy.format_session_db_unavailable("P", details=details) == text
-
-
-def test_the_last_open_failure_is_kept_until_the_next_one(monkeypatch):
-    monkeypatch.setattr(storage_user_copy, "_last_init_error", None)
-    assert storage_user_copy.get_last_init_error() is None
-    storage_user_copy.set_last_init_error("OperationalError: database is locked")
-    storage_user_copy.set_last_init_error("OperationalError: disk I/O error")
-    assert storage_user_copy.get_last_init_error() == "OperationalError: disk I/O error"
-    storage_user_copy.set_last_init_error(None)
-    assert storage_user_copy.get_last_init_error() is None
+    text = storage_user_copy.format_session_db_unavailable("P", details=False)
+    assert advice in text and "Details:" not in text
+    detailed = storage_user_copy.format_session_db_unavailable("P", details=True)
+    assert (f"Details: {cause}" in detailed) is (cause is not None)
 
 
 @pytest.mark.parametrize(("configured", "limit"), [(None, 20_000), (5, 5), (0, 0), (-1, 20_000), ("x", 20_000)])

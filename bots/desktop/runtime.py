@@ -897,9 +897,11 @@ def _start_in_sandbox(wait_seconds: float) -> DesktopStatus:
 
 
 def _sandbox_published_env() -> dict[str, str]:
-    """Published env of a sandbox-hosted screen (the caller saw the host-side marker written at start)."""
+    """Published env of a sandbox-hosted screen (the caller saw the host-side marker written at start). Reaches
+    the sandbox the way status, the thumbnail and the viewer do (:func:`_owned_sandbox_env`), so a process that
+    did not start the screen (a restarted gateway) still sees it running and can stop it when idle."""
     from bots.desktop import sandbox_host
-    env = _sandbox_env(create=False)
+    env = _owned_sandbox_env()
     if env is None:
         return {}
     return sandbox_host.published_env(env, _profile_name())

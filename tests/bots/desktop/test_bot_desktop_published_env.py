@@ -90,6 +90,31 @@ def sandbox_screen(home, backend, monkeypatch):
     return env
 
 
+@pytest.fixture
+def unregistered_sandbox_screen(home, backend, monkeypatch):
+    """The same screen seen by a process that did not start it (a restarted gateway): the marker exists, this
+    process's terminal registry is empty, and the marker's container is still running. ``_sandbox_env(create=True)``
+    re-attaches to it the way the terminal planner reuses the persisted container."""
+    env = _FakeSandbox()
+    sandbox_host._marker().write_text(json.dumps({"display": ":20", "dir": "/sbx/hermes-bot-desktop/default",
+                                                  "profile": "default", "backend": "DockerEnvironment",
+                                                  "container": env._container_id, "docker": "docker"}))
+    state = {"registered": False, "alive": True, "builds": 0}
+
+    def sandbox_env(*, create):
+        if create:
+            state["builds"] += 1
+            state["registered"] = state["alive"]
+        return env if state["registered"] else None
+
+    monkeypatch.setattr(runtime, "_sandbox_env", sandbox_env)
+    monkeypatch.setattr(sandbox_host, "marker_sandbox_alive", lambda marker: state["alive"])
+    monkeypatch.setattr(placement, "_setting", lambda: "terminal")
+    monkeypatch.setattr(placement, "_terminal_backend", lambda: "docker")
+    backend["env_file"] = _env_file(LAUNCHER_VALUES)
+    return state
+
+
 def _leaked(env: dict[str, str]) -> dict[str, str]:
     return {k: v for k, v in env.items() if v in LAUNCHER_VALUES.values() or v in EXTRA_LINES.values()}
 
@@ -193,6 +218,32 @@ def test_local_terminal_env_carries_none_of_the_backend_values(sandbox_screen, m
     env = _make_run_env({})
     assert _leaked(env) == {}
     assert env["DISPLAY"] == ":0"
+
+
+# ---- a process that did not start the screen ------------------------------------------------------------------
+
+def test_a_restarted_gateway_reads_a_running_sandbox_screen_back_but_never_builds_one(unregistered_sandbox_screen):
+    """Like ``status()``, the thumbnail and the viewer, ``published_env()`` re-attaches to the sandbox the marker
+    records; before, it read only this process's registry, so after a restart the screen looked down."""
+    assert runtime.published_env() == LAUNCHER_VALUES
+    assert runtime.is_running()
+    # The recorded container is gone: nothing is published, and no sandbox is built for a screen that is not there.
+    unregistered_sandbox_screen.update(registered=False, alive=False, builds=0)
+    assert runtime.published_env() == {}
+    assert not runtime.is_running()
+    assert unregistered_sandbox_screen["builds"] == 0
+
+
+def test_a_restarted_gateway_stops_an_idle_sandbox_screen(unregistered_sandbox_screen, monkeypatch):
+    """``bot_desktop.idle_stop_minutes`` still holds after a restart: the idle check sees the running screen."""
+    stopped = []
+    monkeypatch.setattr(runtime, "idle_stop_seconds", lambda: 60.0)
+    monkeypatch.setattr(runtime, "stop", lambda still_due=None: stopped.append(still_due()) or True)
+    old = runtime.state_dir() / "activity"
+    old.write_text("", encoding="utf-8")
+    os.utime(old, (old.stat().st_atime - 3600, old.stat().st_mtime - 3600))
+    assert runtime.stop_if_idle() is True
+    assert stopped == [True]
 
 
 # ---- controls: unchanged behavior ---------------------------------------------------------------------------

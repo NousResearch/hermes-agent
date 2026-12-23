@@ -1237,6 +1237,66 @@ export function createGatewayEventHandler(ctx: GatewayEventHandlerContext): (ev:
     })
   }
 
+  const handleStatusUpdate = (p: Extract<AnyGatewayEvent, { type: 'status.update' }>['payload']) => {
+    if (!p?.text) {
+      return
+    }
+
+    // The transcript keeps what a job card saved; the status bar and activity list would repeat it.
+    if (p.kind === 'schedule_outcome') {
+      if (!turnController.holdOutcome(p.text)) {
+        sys(p.text)
+      }
+
+      return
+    }
+
+    if (p.kind === 'goal') {
+      sys(p.text)
+
+      const brief = p.text.startsWith('✓')
+        ? t('gatewayMsg.goal.complete')
+        : p.text.startsWith('↻')
+          ? t('gatewayMsg.goal.continuing')
+          : p.text.startsWith('⏸')
+            ? t('gatewayMsg.goal.paused')
+            : 'ready'
+
+      setStatus(brief)
+      restoreStatusAfter(6000)
+
+      return
+    }
+
+    setStatus(p.text)
+
+    if (p.kind === 'compressing' || p.kind === 'compacting') {
+      sys(p.text)
+      turnController.clearStatusTimer()
+      patchUiState({ compacting: true })
+
+      return
+    }
+
+    if (p.kind === 'compacted') {
+      patchUiState({ compacting: false })
+    }
+
+    if (!p.kind || p.kind === 'status') {
+      return
+    }
+
+    if (turnController.lastStatusNote !== p.text) {
+      turnController.lastStatusNote = p.text
+      turnController.pushActivity(
+        p.text,
+        p.kind === 'error' ? 'error' : p.kind === 'warn' || p.kind === 'approval' ? 'warn' : 'info'
+      )
+    }
+
+    restoreStatusAfter(4000)
+  }
+
   const providerAuthHealth = createProviderAuthHealthHandler({
     clearNotice: key => turnController.clearNotice(key),
     showNotice: payload => showGatewayNotice(payload)
@@ -1381,69 +1441,10 @@ export function createGatewayEventHandler(ctx: GatewayEventHandlerContext): (ev:
         turnController.startMessage()
 
         return
-      case 'status.update': {
-        const p = ev.payload
-
-        if (!p?.text) {
-          return
-        }
-
-        // The transcript keeps what a job card saved; the status bar and activity list would repeat it.
-        if (p.kind === 'schedule_outcome') {
-          if (!turnController.holdOutcome(p.text)) {
-            sys(p.text)
-          }
-
-          return
-        }
-
-        if (p.kind === 'goal') {
-          sys(p.text)
-
-          const brief = p.text.startsWith('✓')
-            ? t('gatewayMsg.goal.complete')
-            : p.text.startsWith('↻')
-              ? t('gatewayMsg.goal.continuing')
-              : p.text.startsWith('⏸')
-                ? t('gatewayMsg.goal.paused')
-                : 'ready'
-
-          setStatus(brief)
-          restoreStatusAfter(6000)
-
-          return
-        }
-
-        setStatus(p.text)
-
-        if (p.kind === 'compressing' || p.kind === 'compacting') {
-          sys(p.text)
-          turnController.clearStatusTimer()
-          patchUiState({ compacting: true })
-
-          return
-        }
-
-        if (p.kind === 'compacted') {
-          patchUiState({ compacting: false })
-        }
-
-        if (!p.kind || p.kind === 'status') {
-          return
-        }
-
-        if (turnController.lastStatusNote !== p.text) {
-          turnController.lastStatusNote = p.text
-          turnController.pushActivity(
-            p.text,
-            p.kind === 'error' ? 'error' : p.kind === 'warn' || p.kind === 'approval' ? 'warn' : 'info'
-          )
-        }
-
-        restoreStatusAfter(4000)
+      case 'status.update':
+        handleStatusUpdate(ev.payload)
 
         return
-      }
 
       case 'notification.show': {
         // Credits/usage notice from the gateway. Payload is snake_case on the

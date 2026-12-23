@@ -195,7 +195,7 @@ export async function refreshFleetRoster(options: { force?: boolean } = {}): Pro
 
   const askedAt = Date.now()
 
-  inflight = bridge()
+  inflight = (options.force ? bridge({ force: true }) : bridge())
     .then(roster => {
       const previous = $fleetRoster.get()
       const next = reconcileFleetRoster(previous, roster)

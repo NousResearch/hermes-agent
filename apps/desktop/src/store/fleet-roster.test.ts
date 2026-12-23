@@ -308,4 +308,15 @@ describe('fleet roster recovery', () => {
       off()
     }
   })
+
+  it('forwards { force: true } to getAgentRoster so manual refresh bypasses main-process cooldown', async () => {
+    const getAgentRoster = vi.fn().mockResolvedValue(recovered)
+    vi.stubGlobal('window', { hermesDesktop: { getAgentRoster } })
+
+    await refreshFleetRoster()
+    expect(getAgentRoster).toHaveBeenLastCalledWith()
+
+    await refreshFleetRoster({ force: true })
+    expect(getAgentRoster).toHaveBeenLastCalledWith({ force: true })
+  })
 })

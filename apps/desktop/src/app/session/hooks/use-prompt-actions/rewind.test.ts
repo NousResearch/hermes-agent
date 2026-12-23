@@ -772,6 +772,34 @@ describe('runRewindSubmit durable-address discipline (#87059)', () => {
     expect(request.mock.calls[1][1]).not.toHaveProperty('confirm_deep_truncate')
   })
 
+  it('retries without client_origin when a legacy contract refuses only that field via canonical fields', async () => {
+    const request = vi
+      .fn()
+      .mockRejectedValueOnce(
+        new JsonRpcGatewayError('invalid_params', {
+          code: 4000,
+          data: { reason: 'invalid_params', fields: ['client_origin'] }
+        })
+      )
+      .mockResolvedValueOnce({ status: 'streaming' })
+
+    await runRewindSubmit(
+      request as never,
+      'sid',
+      'fixed prompt',
+      1,
+      undefined,
+      false,
+      undefined,
+      13,
+      'typo prompt'
+    )
+
+    expect(request).toHaveBeenCalledTimes(2)
+    expect(request.mock.calls[0][1]).toHaveProperty('client_origin')
+    expect(request.mock.calls[1][1]).not.toHaveProperty('client_origin')
+  })
+
   it('does not retry a different 4000 admission failure', async () => {
     const failure = new JsonRpcGatewayError(
       'invalid params for prompt.submit: some_other_field: Extra inputs are not permitted',

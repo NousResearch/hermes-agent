@@ -3,9 +3,164 @@
 // existing protocol; wire negotiation never changes the transport's auth credentials.
 // Unsupported explicit semantics fail before network admission.
 
-import { randomUuid } from '@hermes/shared'
+import { CLIENT_ORIGIN_WIRE_SPEC, randomUuid } from '@hermes/shared'
+import type { ClientOrigin } from '@hermes/shared'
 
 export const CANONICAL_GATEWAY_PROTOCOL = 'hermes-gateway-v1'
+
+export function desktopClientOrigin(opts?: { voiceTurn?: boolean; surface?: string }): ClientOrigin {
+  return {
+    client_id: 'desktop',
+    input_kind: opts?.voiceTurn || opts?.surface === 'voice-live' ? 'voice' : 'text'
+  }
+}
+
+const UNSUPPORTED_CLIENT_ORIGIN_FIELD =
+  /(?:extra inputs are not permitted|extra_forbidden|unexpected keyword(?: argument)?|unknown (?:field|key|parameter)|additional propert(?:y|ies))/i
+
+// Validation and normalization metadata is generated from agent/client_origin.py so the
+// TypeScript pre-admission guard stays in lockstep with the Python gateway.
+const CLIENT_ORIGIN_KEYS = new Set<string>(CLIENT_ORIGIN_WIRE_SPEC.allowed_keys)
+const CLIENT_ID_PATTERN = new RegExp(CLIENT_ORIGIN_WIRE_SPEC.client_id_pattern)
+const DEVICE_LABEL_PATTERN = new RegExp(CLIENT_ORIGIN_WIRE_SPEC.device_label_pattern)
+const INPUT_KINDS = new Set<string>(Object.keys(CLIENT_ORIGIN_WIRE_SPEC.input_kind_aliases))
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error ?? '')
+}
+
+function errorData(error: unknown): { reason?: unknown; fields?: unknown; field?: unknown; detail?: unknown } | undefined {
+  return typeof error === 'object' && error !== null && 'data' in error
+    ? (error as { data?: { reason?: unknown; fields?: unknown; field?: unknown; detail?: unknown } }).data
+    : undefined
+}
+
+const TOP_LEVEL_CLIENT_ORIGIN =
+  /(?:^|[^A-Za-z0-9_.[])client_origin(?![A-Za-z0-9_.[])/i
+
+function messageNamesClientOrigin(message: string): boolean {
+  return TOP_LEVEL_CLIENT_ORIGIN.test(message)
+}
+
+function unsupportedOriginFieldMessage(message: string): boolean {
+  return messageNamesClientOrigin(message) && UNSUPPORTED_CLIENT_ORIGIN_FIELD.test(message)
+}
+
+/** Mirror the server's normalized wire shape closely enough to tell a malformed value from a
+ *  well-formed value an older server did not recognize at all. */
+function wellFormedOriginPayload(value: unknown): boolean {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) { return false }
+  const origin = value as Record<string, unknown>
+
+  if (Object.keys(origin).some(key => !CLIENT_ORIGIN_KEYS.has(key))) { return false }
+  const clientId = origin.client_id
+
+  if (typeof clientId !== 'string' || /[\r\n]/.test(clientId)) { return false }
+  if (!CLIENT_ID_PATTERN.test(clientId.trim().toLowerCase())) { return false }
+  const kind = origin.input_kind
+
+  if (kind !== undefined && kind !== null) {
+    if (typeof kind !== 'string' || /[\r\n]/.test(kind)) { return false }
+    const normalizedKind = kind.trim().toLowerCase()
+
+    if (normalizedKind && !INPUT_KINDS.has(normalizedKind)) { return false }
+  }
+  const label = origin.device_label
+
+  if (label !== undefined && label !== null) {
+    if (typeof label !== 'string' || /[\r\n]/.test(label)) { return false }
+    const normalizedLabel = label.trim().toLowerCase().split(/\s+/).join(' ')
+
+    if (normalizedLabel && !DEVICE_LABEL_PATTERN.test(normalizedLabel)) { return false }
+  }
+
+  return true
+}
+
+function canonicalFieldsRejectOnlyOrigin(
+  message: string,
+  data: { reason?: unknown; fields?: unknown; field?: unknown; detail?: unknown } | undefined,
+  params: Record<string, unknown> | undefined
+): boolean {
+  if (message !== 'invalid_params' && data?.reason !== 'invalid_params') { return false }
+  // A handler validation refusal names the field/detail: the server knows client_origin and
+  // rejected its value, so surface it instead of latching the older-server fallback.
+  if (data && (data.field !== undefined || data.detail !== undefined)) { return false }
+  const fields = Array.isArray(data?.fields) ? data.fields.map(String) : []
+
+  if (!fields.includes('client_origin') || !fields.every(field => field === 'client_origin')) {
+    return false
+  }
+
+  // The canonical 4001 shape (fields ['client_origin']) is indistinguishable between an old
+  // server's extra_forbidden and a new server's top-level type error unless we look at what
+  // we sent: a well-formed value can only have been refused as an unknown field.
+  return params !== undefined && wellFormedOriginPayload(params.client_origin)
+}
+
+export function isUnsupportedClientOriginError(
+  error: unknown,
+  params?: Record<string, unknown>
+): boolean {
+  const message = errorMessage(error)
+  const data = errorData(error)
+
+  // Only an unexpected/unknown top-level-field rejection means an older server never knew the field.
+  // Validation errors for a malformed value (bad client_id, newline, unsupported input_kind, a nested
+  // unknown key such as `client_origin.foo`) must surface instead of permanently stripping it.
+  if (unsupportedOriginFieldMessage(message)) {
+    return params === undefined || wellFormedOriginPayload(params.client_origin)
+  }
+  return canonicalFieldsRejectOnlyOrigin(message, data, params)
+}
+
+export function stripUnsupportedClientOrigin(
+  params: Record<string, unknown>,
+  error: unknown
+): Record<string, unknown> | null {
+  if (!('client_origin' in params) || !isUnsupportedClientOriginError(error, params)) {
+    return null
+  }
+
+  const { client_origin: _unsupported, ...rest } = params
+
+  return rest
+}
+
+function isBotTurnAuthor(author: unknown): boolean {
+  return typeof author === 'object' && author !== null && Boolean((author as { is_bot?: unknown }).is_bot)
+}
+
+export function withDefaultDesktopOrigin(
+  method: string,
+  params: Record<string, unknown>
+): Record<string, unknown> {
+  if (method !== 'prompt.submit' && method !== 'prompt.replace_queued') {
+    return params
+  }
+
+  if ('client_origin' in params) {
+    if (params.client_origin === null) {
+      const { client_origin: _suppressed, ...rest } = params
+
+      return rest
+    }
+
+    return params
+  }
+
+  if (isBotTurnAuthor(params._turn_author) || isBotTurnAuthor(params.turn_author)) {
+    return params
+  }
+
+  return {
+    ...params,
+    client_origin: desktopClientOrigin({
+      voiceTurn: params.voice_turn === true,
+      surface: typeof params.surface === 'string' ? params.surface : undefined
+    })
+  }
+}
 
 /** Dial `/api/ws` or a sibling stream beside it. A local gateway's one-use ticket leaves the URL
  *  for the gateway subprotocol; a remote route keeps its own query credential. */

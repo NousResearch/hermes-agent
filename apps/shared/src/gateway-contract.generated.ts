@@ -3150,6 +3150,7 @@ export interface PromptSubmitParams {
   voice_aside?: VoiceAside | null
   title_preview?: string | null
   reply_to?: Record<string, unknown> | null
+  client_origin?: ClientOrigin | null
   truncate_before_user_ordinal?: number | null
   truncate_before_row_id?: number | null
   truncate_before_message_id?: string | null
@@ -3162,6 +3163,12 @@ export interface PromptSubmitParams {
 export interface VoiceAside {
   spoken: boolean
   mode?: 'live' | 'chained' | null
+}
+/** Per-message originating client and input modality (persisted in ``display_metadata``). */
+export interface ClientOrigin {
+  client_id: string
+  input_kind?: string | null
+  device_label?: string | null
 }
 /** ``status`` is absent only on the typed-stop-phrase reply (``voice_stopped``). After a truncation the survivor row ids let the client rebind its cached ``rowId``s (``None`` map entries: drop the cached id). ``turn_isolation`` marks a compute-host dispatch. */
 export interface PromptSubmitResult {
@@ -6003,6 +6010,7 @@ export interface CanonicalSubmitParams {
   display_kind?: 'hidden' | null
   title_preview?: string | null
   reply_to?: Record<string, unknown> | null
+  client_origin?: ClientOrigin | null
   turn_author?: CanonicalTurnAuthor | null
   api_text?: string | null
   goal_resume?: string | null
@@ -6060,6 +6068,7 @@ export interface CanonicalReplaceQueuedParams {
   display_kind?: 'hidden' | null
   title_preview?: string | null
   reply_to?: Record<string, unknown> | null
+  client_origin?: ClientOrigin | null
 }
 export interface SessionWorktreesResult {
   worktrees?: SessionWorktree[]
@@ -7112,6 +7121,19 @@ export interface GroupsChangedPayload {
   broadcast_id?: string | null
   [key: string]: unknown
 }
+
+// ── client_origin wire rules (shared with agent/client_origin.py) ──
+export const CLIENT_ORIGIN_WIRE_SPEC = {
+  allowed_keys: ['client_id', 'input_kind', 'device_label'],
+  input_kind_aliases: {
+    'keyboard': 'text',
+    'mic': 'voice',
+    'text': 'text',
+    'voice': 'voice'
+  },
+  client_id_pattern: '^[a-z0-9][a-z0-9._-]{0,31}$',
+  device_label_pattern: '^[a-z0-9][a-z0-9 ._-]{0,31}$'
+} as const
 export type ConnectorErrorReason = 'INVALID_PARAMS' | 'NOT_OWNER' | 'UNSUPPORTED_RUNTIME' | 'CONNECTOR_REQUEST_FAILED' | 'INVALID_CONNECTOR_RESPONSE' | 'UNKNOWN_TARGET' | 'LINK_STILL_VALID' | 'REISSUE_REFUSED' | 'UNKNOWN_OPERATION' | 'INVALID_ANSWER' | 'NEEDS_NOUS_AUTH' | 'CONNECTOR_NOT_FOUND' | 'TOOLS_UNAVAILABLE' | 'CONNECTORS_UNAVAILABLE' | 'CATALOG_UNAVAILABLE' | 'ACCOUNTS_UNAVAILABLE' | 'CONNECTION_NOT_FOUND' | 'POLICY_UNAVAILABLE' | 'POLICY_CONFLICT' | 'FORBIDDEN_SCOPE' | 'ORG_REQUIRED' | 'ORG_ACCESS_DENIED' | 'INVALID_POLICY' | 'ALIAS_TAKEN'
 
 // ── Client→server methods ──

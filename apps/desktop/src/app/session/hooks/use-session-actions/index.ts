@@ -10,7 +10,7 @@ import {
 import { defaultNewSessionTarget, prepareDefaultNewSession } from '@/app/session/new-session-route'
 import { revealTreePane } from '@/components/pane-shell/tree/store'
 import { setWorkspaceScope } from '@/components/pane-shell/workspace-scope'
-import type { SessionInfo } from '@/hermes'
+import { desktopClientOrigin, type SessionInfo } from '@/hermes'
 import {
   deleteSession,
   fetchStoredTranscriptAcrossBackends,
@@ -771,7 +771,7 @@ export function useSessionActions({
         // atomic path cannot fall back to a route token (#85590).
         try {
           flushPresenceForSubmit()
-          await requestGateway('prompt.submit', { session_id: created.session_id, text })
+          await requestGateway('prompt.submit', { session_id: created.session_id, text, client_origin: desktopClientOrigin() })
         } catch (error) {
           // A refused prompt leaves no turn behind, so its bubble and spinner go too.
           updateSessionState(

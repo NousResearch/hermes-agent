@@ -35,6 +35,12 @@ from tui_gateway.contracts.connectors import (
 )
 from tui_gateway.contracts.connectors_operation import ConnectionSettleReason, ConnectionTargetState
 from tui_gateway.contracts.registry import CANONICAL_METHODS, CANONICAL_NAMESPACES, EVENTS, METHODS, SERVER_REQUESTS
+from agent.client_origin import (
+    CLIENT_ID_PATTERN,
+    CLIENT_ORIGIN_WIRE_KEYS,
+    DEVICE_LABEL_PATTERN,
+    INPUT_KIND_ALIASES,
+)
 from tools.connectors.contract import SettleReason, TargetState
 from tools.connectors.gateway.wire import ConnectionStatus
 from tools.connectors.portal.tools_cache import ToolsRead
@@ -208,6 +214,26 @@ def _check_enum_parity() -> None:
             )
 
 
+def _render_client_origin_spec() -> str:
+    """Validation/normalization rules shared by the Python gateway and the TypeScript client."""
+    keys = ", ".join(_lit(key) for key in CLIENT_ORIGIN_WIRE_KEYS)
+    aliases = ",\n".join(
+        f"    {_lit(raw)}: {_lit(normalized)}"
+        for raw, normalized in sorted(INPUT_KIND_ALIASES.items())
+    )
+    return (
+        "\n// ── client_origin wire rules (shared with agent/client_origin.py) ──\n"
+        "export const CLIENT_ORIGIN_WIRE_SPEC = {\n"
+        f"  allowed_keys: [{keys}],\n"
+        "  input_kind_aliases: {\n"
+        f"{aliases}\n"
+        "  },\n"
+        f"  client_id_pattern: {_lit(CLIENT_ID_PATTERN)},\n"
+        f"  device_label_pattern: {_lit(DEVICE_LABEL_PATTERN)}\n"
+        "} as const\n"
+    )
+
+
 def render_ts() -> str:
     _check_enum_parity()
     models: list[type] = []
@@ -232,6 +258,7 @@ def render_ts() -> str:
 
     out = [HEADER, "/* eslint-disable */\n", "// ── Types ──\n"]
     out.extend(r.emitted.values())
+    out.append(_render_client_origin_spec())
     out.append(
         "export type ConnectorErrorReason = "
         + r.type_of({"enum": [member.value for member in ConnectorErrorReason]})

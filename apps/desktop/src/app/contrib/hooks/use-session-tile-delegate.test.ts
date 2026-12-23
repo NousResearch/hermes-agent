@@ -1411,7 +1411,11 @@ describe('useSessionTileDelegate send from a tile behind the stored transcript',
     expect(requestGatewayForProfile).toHaveBeenCalledWith(
       'work-vps',
       'prompt.submit',
-      { session_id: runtimeId, text: 'tile send from behind' },
+      {
+        session_id: runtimeId,
+        text: 'tile send from behind',
+        client_origin: { client_id: 'desktop', input_kind: 'text' }
+      },
       1_800_000,
       undefined
     )
@@ -1484,7 +1488,11 @@ describe('useSessionTileDelegate submitToSession', () => {
       1,
       'default',
       'prompt.submit',
-      { session_id: 'runtime-dead', text: 'Send from Quick Entry' },
+      {
+        session_id: 'runtime-dead',
+        text: 'Send from Quick Entry',
+        client_origin: { client_id: 'desktop', input_kind: 'text' }
+      },
       PROMPT_SUBMIT_REQUEST_TIMEOUT_MS,
       undefined
     )
@@ -1505,7 +1513,11 @@ describe('useSessionTileDelegate submitToSession', () => {
       3,
       'default',
       'prompt.submit',
-      { session_id: 'runtime-recovered', text: 'Send from Quick Entry' },
+      {
+        session_id: 'runtime-recovered',
+        text: 'Send from Quick Entry',
+        client_origin: { client_id: 'desktop', input_kind: 'text' }
+      },
       PROMPT_SUBMIT_REQUEST_TIMEOUT_MS,
       undefined
     )
@@ -1513,7 +1525,11 @@ describe('useSessionTileDelegate submitToSession', () => {
       4,
       'default',
       'prompt.submit',
-      { session_id: 'runtime-recovered', text: 'Send again' },
+      {
+        session_id: 'runtime-recovered',
+        text: 'Send again',
+        client_origin: { client_id: 'desktop', input_kind: 'text' }
+      },
       PROMPT_SUBMIT_REQUEST_TIMEOUT_MS,
       undefined
     )

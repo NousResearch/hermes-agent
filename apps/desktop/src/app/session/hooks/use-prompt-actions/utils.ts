@@ -1003,9 +1003,14 @@ function isReplyToRefusal(error: unknown): boolean {
     return false
   }
 
+  const data = error.data as { reason?: unknown; field?: unknown; fields?: unknown } | undefined
+  const fields = Array.isArray(data?.fields) ? data.fields.map(String) : []
+
   return (
     (error.code === 4000 && error.message.startsWith('invalid params for prompt.submit: reply_to:')) ||
-    (error.code === 4001 && (error.data as { reason?: unknown } | undefined)?.reason === 'invalid_params')
+    (error.code === 4001 &&
+      data?.reason === 'invalid_params' &&
+      (data.field === 'reply_to' || fields.some(field => field === 'reply_to' || field.startsWith('reply_to.'))))
   )
 }
 

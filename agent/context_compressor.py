@@ -51,7 +51,7 @@ from agent.context_compressor_tail import (
 )
 from agent.context_compressor_telemetry import CompressionTelemetryMixin
 from agent.error_classifier import ClassifiedError, FailoverReason, classify_api_error
-from agent.message_metadata import data_use_requirement, stamp_data_use
+from agent.message_metadata import attach_compaction_last_origin, data_use_requirement, stamp_data_use
 from agent.micro_compaction import MicroCompactionMixin
 from agent.prompt_builder import STEER_DISPLAY_KIND
 from agent.model_metadata import (
@@ -4960,7 +4960,7 @@ Write only the summary body. Do not include any preamble or prefix."""
                 self._merge_summary_into_tail_row(msg, summary, summary_role, force_user_leading)
                 stamp_data_use(msg, sorted(data_use_requirement([msg, *summarized, *tail_messages[:tail_offset]])))
             compressed.append(msg)
-        return compressed
+        return attach_compaction_last_origin(messages, compress_end, compressed)
 
 
 def is_user_originated_turn(message: Any) -> bool:

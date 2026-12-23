@@ -31,7 +31,9 @@ import {
   canonicalSessionKey,
   openGatewaySocket,
   recordCanonicalOwner,
-  splitRewindSubmit
+  splitRewindSubmit,
+  stripUnsupportedClientOrigin,
+  withDefaultDesktopOrigin
 } from './canonical-protocol'
 import { DialReadiness, GATEWAY_NOT_CONNECTED_MESSAGE, remainingRequestBudget } from './dial-readiness'
 import {
@@ -175,6 +177,7 @@ export class HermesGateway extends JsonRpcGatewayClient {
   // What this socket was dialed for, kept so a later re-target (a dev hot-reload adoption) cannot rename it.
   private dialedLogTarget: GatewayDialTarget | null = null
   private nativeDial = false
+  private clientOriginUnsupported = false
   private readonly readiness = new DialReadiness(() => super.connectionState === 'open')
   private readonly protocol = new CanonicalDesktopProtocol()
   private readonly pendingStops = new PendingStopBuffer()
@@ -328,6 +331,7 @@ export class HermesGateway extends JsonRpcGatewayClient {
     remoteChats.delete(this)
     this.readiness.fail()
     this.connectionGeneration++
+    this.clientOriginUnsupported = false
     this.deliveredPrompts.clear()
     this.sessionProfiles.clear()
     this.attaching.clear()
@@ -623,6 +627,7 @@ export class HermesGateway extends JsonRpcGatewayClient {
     }
 
     const generation = ++this.connectionGeneration
+    this.clientOriginUnsupported = false
     this.dialedLogTarget = this.closeLogTarget()
     const params = new URL(wsUrl).searchParams
     this.loginId = params.get('desktop_login') ?? ''
@@ -792,12 +797,42 @@ export class HermesGateway extends JsonRpcGatewayClient {
     return params
   }
 
-  override async request<T>(
-    method: string,
-    params: Record<string, unknown> = {},
-    timeoutMs?: number,
+  private applyClientOrigin(method: string, params: Record<string, unknown>): Record<string, unknown> {
+    if (this.clientOriginUnsupported) {
+      if ((method === 'prompt.submit' || method === 'prompt.replace_queued') && 'client_origin' in params) {
+        const { client_origin: _dropped, ...withoutOrigin } = params
+
+        return withoutOrigin
+      }
+
+      return params
+    }
+
+    return withDefaultDesktopOrigin(method, params)
+  }
+
+  private async requestWithOriginFallback<T>(
+    wireMethod: string,
+    params: Record<string, unknown>,
+    deadline: number,
     signal?: AbortSignal
   ): Promise<T> {
+    try {
+      return await super.request<T>(wireMethod, params, remainingRequestBudget(deadline, signal), signal)
+    } catch (error) {
+      const stripped = stripUnsupportedClientOrigin(params, error)
+
+      if (stripped !== null) {
+        this.clientOriginUnsupported = true
+
+        return super.request<T>(wireMethod, stripped, remainingRequestBudget(deadline, signal), signal)
+      }
+
+      throw error
+    }
+  }
+
+  override async request<T>(method: string, params: Record<string, unknown> = {}, timeoutMs?: number, signal?: AbortSignal): Promise<T> {
     const generation = this.connectionGeneration
     const deadline = requestDeadline(timeoutMs)
     // A person's Stop is fenced to the run it was clicked on when a generation is cached for its route:
@@ -858,8 +893,10 @@ export class HermesGateway extends JsonRpcGatewayClient {
       this.requireConnectionGeneration(generation)
     }
 
+    params = this.applyClientOrigin(method, params)
+
     if (!this.canonical) {
-      return super.request<T>(method, legacyParams(method, params), remainingRequestBudget(deadline, signal), signal)
+      return this.requestWithOriginFallback<T>(method, legacyParams(method, params), deadline, signal)
     }
 
     // A bound Stop goes to the owner and run its click captured, not to the route a redial re-learned.
@@ -911,7 +948,7 @@ export class HermesGateway extends JsonRpcGatewayClient {
       let result: T
 
       try {
-        result = await super.request<T>(wireMethod, prepared, remainingRequestBudget(deadline, signal), signal)
+        result = await this.requestWithOriginFallback<T>(wireMethod, prepared, deadline, signal)
       } catch (error) {
         if (!this.protocol.retryableFence(prepared, error)) {
           throw error
@@ -921,7 +958,7 @@ export class HermesGateway extends JsonRpcGatewayClient {
         this.protocol.failure(prepared, error)
         this.requireConnectionGeneration(generation)
         prepared = this.protocol.prepare(method, params)
-        result = await super.request<T>(wireMethod, prepared, remainingRequestBudget(deadline, signal), signal)
+        result = await this.requestWithOriginFallback<T>(wireMethod, prepared, deadline, signal)
       }
 
       this.requireConnectionGeneration(generation)

@@ -65,6 +65,20 @@ class GatewayTurnHygieneMixin:
     async_session_store: AsyncSessionStore
 
     @dataclasses.dataclass
+    class _HygieneAttempt:
+        """One detached hygiene compression attempt. ``cleanup_deferred`` is shared mutable state: wait
+        handlers set it on raise paths; the owning ``finally`` reads it to decide on cleanup now."""
+        agent: Any
+        meta: Any
+        commit_fence: Any = None
+        future: Any = None
+        wait_started: float = 0.0
+        cleanup_deferred: bool = False
+        history: Any = None
+        early_key: Optional[str] = None
+        detached_holder: Optional[str] = None
+
+    @dataclasses.dataclass
     class _HygienePlan:
         """Hygiene pre-check outcome for one turn."""
 

@@ -55,6 +55,9 @@ function deliver(method: string, params: Record<string, unknown>, activeSessionI
   const fail = vi.fn()
   const decline = vi.fn()
 
+  // `useMessageStream` passes what this ref holds, so the two always agree.
+  deps.activeSessionIdRef.current = activeSessionId
+
   const handled = handleServerRequest(
     { decline, fail, id: 'srq-1', method, params, profile: 'default', replayed, respond },
     deps,
@@ -740,6 +743,38 @@ describe('preview requests act for the session that asked (#73890)', () => {
       focusTileB()
       expect(await actFromB()).toMatchObject({ acted: 'back', success: true })
       expect(back).toHaveBeenCalledTimes(1)
+    } finally {
+      unbind()
+      dropSessionState('rt-b')
+    }
+  })
+
+  it('goes by who is in front when the page is ready, not when the request arrived', async () => {
+    publishSessionState('rt-b', createClientSessionState('stored-b'))
+    focusTileB()
+    const back = vi.fn()
+    let unbind = () => {}
+    hasLivePreviewSurface.mockReturnValue(false)
+
+    // While B's call waits for its page, the user moves to the main chat and pins a page there.
+    requestPopoutPreviewAct.mockImplementationOnce(async () => {
+      $layoutTree.set(group(['workspace'], { active: 'workspace', id: 'grp-main' }))
+      noteActiveTreeGroup('grp-main')
+      openPreview({ kind: 'url', label: 'a', source: 'https://a.example', url: 'https://a.example' }, 'stored-a')
+      const pin = $previewTabs.get()[0]!.id
+      setPreviewTabPinned(pin, true)
+      unbind = registerPreviewNav(pin, { back, forward: () => {}, reload: () => {} })
+
+      return null
+    })
+    requestPopoutPreviewAct.mockClear()
+
+    try {
+      const { respond } = deliver('preview.act', { action: 'back', session_id: 'rt-b' }, 'rt-a')
+      await vi.waitFor(() => expect(respond).toHaveBeenCalledTimes(1))
+      expect(requestPopoutPreviewAct).toHaveBeenCalledTimes(1)
+      expect(back).not.toHaveBeenCalled()
+      expect(JSON.parse(respond.mock.calls[0][0].value)).toMatchObject({ success: false })
     } finally {
       unbind()
       dropSessionState('rt-b')

@@ -22,6 +22,7 @@ import {
   conditionalCacheScope,
   ConditionalJsonCache,
   decodeResponseBody,
+  decodeResponseBodyAsync,
   destroyKeepaliveAgents,
   htmlResponseError,
   httpStatusError,
@@ -801,6 +802,144 @@ describe('ConditionalJsonCache and conditional headers', () => {
       expect(second.value).toEqual(first.value)
     } finally {
       server.close()
+    }
+  })
+
+  it('offloads compressed responses >= 32 KiB off gunzipSync in wireJsonHttpResponse', async () => {
+    // High-entropy base64 string ensures the compressed body itself exceeds 32 KiB.
+    const { randomBytes } = await import('node:crypto')
+    const blob = randomBytes(48 * 1024).toString('base64')
+    const payload = JSON.stringify({ data: blob })
+    const compressed = zlib.gzipSync(Buffer.from(payload, 'utf8'))
+    expect(compressed.length).toBeGreaterThanOrEqual(32 * 1024)
+
+    const { EventEmitter } = await import('node:events')
+    const syncSpy = vi.spyOn(zlib, 'gunzipSync')
+    try {
+      const res = new EventEmitter() as http.IncomingMessage
+      res.statusCode = 200
+      res.headers = { 'content-encoding': 'gzip', 'content-type': 'application/json' }
+      const decoded = await new Promise<JsonCacheValue>((resolve, reject) => {
+        wireJsonHttpResponse(res, {
+          conditional: { enabled: false, scope: '' },
+          fail: reject,
+          settle: resolve,
+          url: 'http://127.0.0.1/large'
+        })
+        res.emit('data', compressed)
+        res.emit('end')
+      })
+      expect(syncSpy).not.toHaveBeenCalled()
+      expect(decoded).toEqual({ data: blob })
+
+      // Malformed large >= 400 body still surfaces the HTTP status rather than a zlib error.
+      const errRes = new EventEmitter() as http.IncomingMessage
+      errRes.statusCode = 502
+      errRes.statusMessage = 'Bad Gateway'
+      errRes.headers = { 'content-encoding': 'gzip' }
+      const badBody = Buffer.alloc(40 * 1024, 0x41)
+      await expect(
+        new Promise<JsonCacheValue>((resolve, reject) => {
+          wireJsonHttpResponse(errRes, {
+            conditional: { enabled: false, scope: '' },
+            fail: reject,
+            settle: resolve,
+            url: 'http://127.0.0.1/err'
+          })
+          errRes.emit('data', badBody)
+          errRes.emit('end')
+        })
+      ).rejects.toMatchObject({ statusCode: 502 })
+
+      // decodeResponseBodyAsync enforces maxOutputLength with the same error message as sync.
+      const repeated = zlib.gzipSync(Buffer.alloc(64 * 1024, 0x78))
+      await expect(decodeResponseBodyAsync(repeated, 'gzip', 1024)).rejects.toThrow(
+        'Response body exceeded maximum JSON size (1024 bytes)'
+      )
+    } finally {
+      syncSpy.mockRestore()
+    }
+  })
+
+  it('preserves FIFO settlement and cache order when a small or 304 response trails a large async decode', async () => {
+    const { randomBytes } = await import('node:crypto')
+    const { EventEmitter } = await import('node:events')
+    const cache = new ConditionalJsonCache()
+    const url = 'http://127.0.0.1/ordered'
+    const sharedSocket = {} as http.IncomingMessage['socket']
+
+    const bigBlob = randomBytes(48 * 1024).toString('base64')
+    const bigCompressed = zlib.gzipSync(Buffer.from(JSON.stringify({ v: 1, bigBlob }), 'utf8'))
+    const smallBody = Buffer.from(JSON.stringify({ v: 2 }), 'utf8')
+    const otherUrlBody = Buffer.from(JSON.stringify({ other: true }), 'utf8')
+
+    // Hold the first async gunzip callback so the small follow-up and 304 end strictly while it is in flight.
+    const releaseGunzip = Promise.withResolvers<void>()
+    const origGunzip = zlib.gunzip.bind(zlib)
+    const gunzipSpy = vi.spyOn(zlib, 'gunzip').mockImplementation(((buf: any, opts: any, cb: any) => {
+      void releaseGunzip.promise.then(() => origGunzip(buf, opts, cb))
+    }) as typeof zlib.gunzip)
+
+    const order: string[] = []
+    const send = (
+      targetUrl: string,
+      statusCode: number,
+      headers: http.IncomingHttpHeaders,
+      body: Buffer | null,
+      socket: http.IncomingMessage['socket'] | null,
+      tag: string,
+      conditional = { enabled: false, scope: '' }
+    ) =>
+      new Promise<JsonCacheValue>((resolve, reject) => {
+        const res = new EventEmitter() as http.IncomingMessage
+        res.statusCode = statusCode
+        res.headers = headers
+        Object.defineProperty(res, 'socket', { value: socket })
+        wireJsonHttpResponse(res, {
+          cache,
+          conditional,
+          fail: err => {
+            order.push(`${tag}:err`)
+            reject(err)
+          },
+          settle: val => {
+            order.push(tag)
+            resolve(val)
+          },
+          url: targetUrl
+        })
+        if (body) {
+          res.emit('data', body)
+        }
+        res.emit('end')
+      })
+
+    try {
+      const p1 = send(url, 200, { 'content-encoding': 'gzip', 'content-type': 'application/json', etag: '"e1"' }, bigCompressed, sharedSocket, 'big-1', { enabled: true, scope: 's' })
+      // Same URL, different socket: must wait behind big-1 even though it is a 304.
+      const p2 = send(url, 304, { etag: '"e1"' }, null, null, '304-2', { enabled: true, scope: 's' })
+      // Same URL, small sync 200: must wait behind 304-2 so cache ends on "e2", not "e1".
+      const p3 = send(url, 200, { 'content-type': 'application/json', etag: '"e2"' }, smallBody, null, 'small-3', { enabled: true, scope: 's' })
+      // Different URL on the SAME socket: must wait behind big-1.
+      const p4 = send('http://127.0.0.1/same-socket', 200, { 'content-type': 'application/json' }, otherUrlBody, sharedSocket, 'sock-4')
+      // Different URL on a different socket: must NOT wait behind big-1.
+      const p5 = send('http://127.0.0.1/unrelated', 200, { 'content-type': 'application/json' }, otherUrlBody, null, 'unrelated-5')
+
+      await p5
+      expect(order).toEqual(['unrelated-5'])
+
+      releaseGunzip.resolve()
+      const [v1, v2, v3, v4] = await Promise.all([p1, p2, p3, p4])
+      expect(v1).toEqual({ v: 1, bigBlob })
+      expect(v2).toEqual({ v: 1, bigBlob })
+      expect(v3).toEqual({ v: 2 })
+      expect(v4).toEqual({ other: true })
+      expect(order.indexOf('big-1')).toBeLessThan(order.indexOf('304-2'))
+      expect(order.indexOf('304-2')).toBeLessThan(order.indexOf('small-3'))
+      expect(order.indexOf('big-1')).toBeLessThan(order.indexOf('sock-4'))
+      expect(cache.get('s', url)?.etag).toBe('"e2"')
+    } finally {
+      gunzipSpy.mockRestore()
     }
   })
 })

@@ -422,10 +422,27 @@ function hasHeader(headers: Record<string, string | number | string[] | undefine
   return Object.keys(headers).some(key => key.toLowerCase() === target)
 }
 
+const ASYNC_DECODE_MIN_BYTES = 32 * 1024
+
+function normalizeContentEncoding(contentEncoding?: string | string[]): string {
+  const rawHeader = Array.isArray(contentEncoding) ? contentEncoding[0] || '' : contentEncoding || ''
+
+  return rawHeader.split(',')[0]?.trim().toLowerCase() || ''
+}
+
+function mapDecompressError(error: unknown, maxOutputLength: number): unknown {
+  const code = error && typeof error === 'object' && 'code' in error ? String(error.code) : ''
+
+  if (code === 'ERR_BUFFER_TOO_LARGE' || code === 'ERR_STRING_TOO_LONG') {
+    return new Error(`Response body exceeded maximum JSON size (${maxOutputLength} bytes)`)
+  }
+
+  return error
+}
+
 /** Decompress a response buffer according to its Content-Encoding header. */
 function decodeResponseBody(raw: Buffer, contentEncoding?: string | string[], maxOutputLength = MAX_DECOMPRESSED_JSON_BYTES): Buffer {
-  const rawHeader = Array.isArray(contentEncoding) ? contentEncoding[0] || '' : contentEncoding || ''
-  const encoding = rawHeader.split(',')[0]?.trim().toLowerCase() || ''
+  const encoding = normalizeContentEncoding(contentEncoding)
 
   if (!encoding || encoding === 'identity' || raw.length === 0) {
     return raw
@@ -446,16 +463,54 @@ function decodeResponseBody(raw: Buffer, contentEncoding?: string | string[], ma
       return zlib.inflateSync(raw, opts)
     }
   } catch (error) {
-    const code = error && typeof error === 'object' && 'code' in error ? String(error.code) : ''
-
-    if (code === 'ERR_BUFFER_TOO_LARGE' || code === 'ERR_STRING_TOO_LONG') {
-      throw new Error(`Response body exceeded maximum JSON size (${maxOutputLength} bytes)`)
-    }
-
-    throw error
+    throw mapDecompressError(error, maxOutputLength)
   }
 
   return raw
+}
+
+function shouldDecodeAsync(raw: Buffer, contentEncoding?: string | string[]): boolean {
+  if (raw.length < ASYNC_DECODE_MIN_BYTES) {
+    return false
+  }
+
+  const encoding = normalizeContentEncoding(contentEncoding)
+
+  return encoding === 'gzip' || encoding === 'x-gzip' || encoding === 'br' || encoding === 'deflate'
+}
+
+/** Offload large compressed response bodies onto libuv's worker pool so a multi-megabyte
+ *  transcript or data-URL payload cannot stall Electron's main thread. */
+function decodeResponseBodyAsync(raw: Buffer, contentEncoding?: string | string[], maxOutputLength = MAX_DECOMPRESSED_JSON_BYTES): Promise<Buffer> {
+  const encoding = normalizeContentEncoding(contentEncoding)
+
+  if (!encoding || encoding === 'identity' || raw.length === 0) {
+    return Promise.resolve(raw)
+  }
+
+  const opts = { maxOutputLength }
+
+  return new Promise((resolve, reject) => {
+    const done = (error: Error | null, result: Buffer) => {
+      if (error) {
+        reject(mapDecompressError(error, maxOutputLength))
+
+        return
+      }
+
+      resolve(result)
+    }
+
+    if (encoding === 'gzip' || encoding === 'x-gzip') {
+      zlib.gunzip(raw, opts, done)
+    } else if (encoding === 'br') {
+      zlib.brotliDecompress(raw, opts, done)
+    } else if (encoding === 'deflate') {
+      zlib.inflate(raw, opts, done)
+    } else {
+      resolve(raw)
+    }
+  })
 }
 
 /** Hash auth/profile scope parts so raw bearer or session tokens never live in cache keys. */
@@ -653,9 +708,9 @@ async function withConditionalConflictRetry<T>(run: (bypassConditional: boolean)
   }
 }
 
-function parseJsonResponseBody(
+function parseDecodedJsonResponseBody(
   res: http.IncomingMessage,
-  raw: Buffer,
+  decoded: Buffer,
   url: string,
   conditional: ConditionalRequestContext,
   cache = jsonConditionalCache
@@ -663,17 +718,8 @@ function parseJsonResponseBody(
   const statusCode = res.statusCode ?? 0
   const etag = headerValue(res.headers, 'etag')
 
-  // Check >= 400 before letting a malformed compressed error body mask the HTTP status.
   if ((res.statusCode || 500) >= 400) {
-    let errorText: string
-
-    try {
-      errorText = decodeResponseBody(raw, res.headers['content-encoding']).toString('utf8')
-    } catch {
-      errorText = raw.toString('utf8')
-    }
-
-    const error = httpStatusError(res.statusCode, errorText, res.statusMessage)
+    const error = httpStatusError(res.statusCode, decoded.toString('utf8'), res.statusMessage)
 
     if (res.headers['retry-after']) {
       error.retryAfter = String(res.headers['retry-after'])
@@ -689,7 +735,7 @@ function parseJsonResponseBody(
     throw htmlResponseError(url, statusCode, res.headers.location)
   }
 
-  const text = decodeResponseBody(raw, res.headers['content-encoding']).toString('utf8')
+  const text = decoded.toString('utf8')
 
   if (!text) {
     return null
@@ -719,6 +765,100 @@ function parseJsonResponseBody(
   return parsedJson
 }
 
+function parseJsonResponseBody(
+  res: http.IncomingMessage,
+  raw: Buffer,
+  url: string,
+  conditional: ConditionalRequestContext,
+  cache = jsonConditionalCache
+): JsonCacheValue {
+  const isError = (res.statusCode || 500) >= 400
+  let decoded: Buffer
+
+  try {
+    decoded = decodeResponseBody(raw, res.headers['content-encoding'])
+  } catch (error) {
+    if (!isError) {
+      throw error
+    }
+
+    // Check >= 400 before letting a malformed compressed error body mask the HTTP status.
+    decoded = raw
+  }
+
+  return parseDecodedJsonResponseBody(res, decoded, url, conditional, cache)
+}
+
+const pendingResponseByCache = new WeakMap<ConditionalJsonCache, Map<string, Promise<void>>>()
+const pendingResponseBySocket = new WeakMap<object, Promise<void>>()
+
+function queueOrderedResponse(
+  cache: ConditionalJsonCache,
+  url: string,
+  socket: object | null | undefined,
+  needsAsync: boolean,
+  run: (finish: () => void) => void
+): void {
+  let byUrl = pendingResponseByCache.get(cache)
+  const prevUrl = byUrl?.get(url)
+  const prevSocket = socket ? pendingResponseBySocket.get(socket) : undefined
+
+  if (!prevUrl && !prevSocket && !needsAsync) {
+    run(() => {})
+
+    return
+  }
+
+  let finish!: () => void
+  const done = new Promise<void>(resolve => {
+    let settled = false
+    finish = () => {
+      if (settled) {
+        return
+      }
+
+      settled = true
+
+      if (byUrl?.get(url) === done) {
+        byUrl.delete(url)
+      }
+
+      if (socket && pendingResponseBySocket.get(socket) === done) {
+        pendingResponseBySocket.delete(socket)
+      }
+
+      resolve()
+    }
+  })
+
+  if (!byUrl) {
+    byUrl = new Map()
+    pendingResponseByCache.set(cache, byUrl)
+  }
+
+  byUrl.set(url, done)
+
+  if (socket) {
+    pendingResponseBySocket.set(socket, done)
+  }
+
+  const start = () => {
+    try {
+      run(finish)
+    } catch {
+      finish()
+    }
+  }
+
+  if (!prevUrl && !prevSocket) {
+    start()
+  } else if (prevUrl && prevSocket && prevUrl !== prevSocket) {
+    void Promise.all([prevUrl, prevSocket]).then(start, start)
+  } else {
+    void (prevUrl ?? prevSocket)!.then(start, start)
+  }
+}
+
 /** Wire a Node http.IncomingMessage for JSON responses with gzip decoding and
  *  conditional ETag / 304 Not Modified revalidation. */
 function wireJsonHttpResponse(
@@ -741,27 +881,76 @@ function wireJsonHttpResponse(
   res.on('error', fail)
   res.on('data', chunk => chunks.push(chunk))
   res.on('end', () => {
-    if ((res.statusCode ?? 0) === 304) {
-      const cached = resolveNotModified(conditional, url, headerValue(res.headers, 'etag'), cache)
+    const isNotModified = (res.statusCode ?? 0) === 304
+    const raw = isNotModified ? Buffer.alloc(0) : chunks.length === 1 ? chunks[0]! : Buffer.concat(chunks)
+    const decodeAsync = !isNotModified && shouldDecodeAsync(raw, res.headers['content-encoding'])
 
-      if (cached.status === 'hit') {
-        settle(cached.value)
+    queueOrderedResponse(cache, url, res.socket, decodeAsync, finish => {
+      if (isNotModified) {
+        const cached = resolveNotModified(conditional, url, headerValue(res.headers, 'etag'), cache)
+
+        if (cached.status === 'hit') {
+          try {
+            settle(cached.value)
+          } finally {
+            finish()
+          }
+
+          return
+        }
+
+        if (cached.status === 'conflict') {
+          try {
+            fail(new ConditionalCacheConflictError(url))
+          } finally {
+            finish()
+          }
+
+          return
+        }
+      }
+
+      if (decodeAsync) {
+        const isError = (res.statusCode || 500) >= 400
+
+        void decodeResponseBodyAsync(raw, res.headers['content-encoding']).then(
+          decoded => {
+            try {
+              settle(parseDecodedJsonResponseBody(res, decoded, url, conditional, cache))
+            } catch (error) {
+              fail(error instanceof Error ? error : new Error(String(error)))
+            } finally {
+              finish()
+            }
+          },
+          error => {
+            try {
+              if (!isError) {
+                fail(error instanceof Error ? error : new Error(String(error)))
+
+                return
+              }
+
+              settle(parseDecodedJsonResponseBody(res, raw, url, conditional, cache))
+            } catch (statusError) {
+              fail(statusError instanceof Error ? statusError : new Error(String(statusError)))
+            } finally {
+              finish()
+            }
+          }
+        )
 
         return
       }
 
-      if (cached.status === 'conflict') {
-        fail(new ConditionalCacheConflictError(url))
-
-        return
+      try {
+        settle(parseJsonResponseBody(res, raw, url, conditional, cache))
+      } catch (error) {
+        fail(error instanceof Error ? error : new Error(String(error)))
+      } finally {
+        finish()
       }
-    }
-
-    try {
-      settle(parseJsonResponseBody(res, Buffer.concat(chunks), url, conditional, cache))
-    } catch (error) {
-      fail(error instanceof Error ? error : new Error(String(error)))
-    }
+    })
   })
 }
 
@@ -773,6 +962,7 @@ export {
   conditionalCacheScope,
   ConditionalJsonCache,
   decodeResponseBody,
+  decodeResponseBodyAsync,
   destroyKeepaliveAgents,
   downloadAgentFor,
   hasHeader,

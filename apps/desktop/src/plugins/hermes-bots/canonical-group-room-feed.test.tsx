@@ -1177,3 +1177,31 @@ it('refreshes immediately on power resume when an idle group room is open', asyn
   act(() => { triggerWake?.() })
   await vi.waitFor(() => expect(screen.getByText('after-wake')).toBeTruthy())
 })
+
+it('pipelines the first groups.log page beside groups.state on cold open and fetches any tail committed between them', async () => {
+  let resolveState!: (value: unknown) => void
+  let logCall = 0
+  request.mockImplementation(async (_route, method, params: { since_seq?: number }) => {
+    if (method === 'groups.state') {
+      return new Promise(resolve => { resolveState = resolve })
+    }
+    if (method === 'groups.log') {
+      logCall++
+      // First (pipelined) log read saw only m1; groups.state will report latest_seq: 2.
+      if (params.since_seq === 0 && logCall === 1) {
+        return { events: [message(1)], has_more: false }
+      }
+      return { events: [message(2)], has_more: false }
+    }
+    return {}
+  })
+
+  render(<CanonicalGroupWorkspace binding={{ ...binding, roomId: 'pipeline' }} />)
+  // groups.log(since_seq: 0) is already in flight before groups.state resolves (1 RTT instead of 2).
+  await waitFor(() => expect(logReads()).toEqual([0]))
+  expect(stateReads()).toBe(1)
+
+  resolveState({ room: { name: 'Room', members: [], latest_seq: 2, authority_epoch: 1 }, driver_status: {}, change_events: true })
+  await screen.findByText('m2')
+  expect(logReads()).toEqual([0, 1])
+})

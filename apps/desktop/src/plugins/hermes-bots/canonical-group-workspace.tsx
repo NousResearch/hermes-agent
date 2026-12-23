@@ -380,42 +380,79 @@ class SharedRoomFeed {
     }
   }
 
+  private async readColdLogPages(
+    coldPage: Promise<{ error: unknown; ok: false } | { ok: true; page: { events: RoomEvent[]; has_more?: boolean } }>,
+    latest: number | undefined
+  ): Promise<RoomEvent[][]> {
+    const outcome = await coldPage
+
+    if (!outcome.ok) {throw outcome.error}
+    const { page } = outcome
+    const fresh = roomLogPageAfter(0, page.events)
+
+    if (!fresh || (page.has_more && !fresh.length)) {throw new Error(this.invalidCursorMessage())}
+    const pages: RoomEvent[][] = fresh.length ? [fresh] : []
+    const cursor = fresh.length ? fresh[fresh.length - 1].seq : 0
+
+    if (page.has_more || (typeof latest === 'number' && cursor < latest)) {
+      pages.push(...await this.readLogAfter(cursor))
+    }
+
+    return pages
+  }
+
+  private commitRead(snapshot: RoomState, epoch: number | undefined, log: RoomEvent[], version: number) {
+    if (this.subscribers.size === 0 || version !== this.revision) {return}
+    this.epoch = epoch
+    this.changeEvents = snapshot.change_events === true
+    const nextJson = JSON.stringify(snapshot)
+    const stateUnchanged = this.state !== null && nextJson === this.stateJson
+    const logUnchanged = log === this.log
+    const errorUnchanged = this.readError === ''
+    this.log = log
+
+    // An identical snapshot, log, and empty error keep the existing references and trigger zero re-renders.
+    if (!stateUnchanged || !logUnchanged || !errorUnchanged) {
+      if (!stateUnchanged) {
+        this.state = snapshot
+        this.stateJson = nextJson
+      }
+
+      this.readError = ''
+      this.emit()
+    }
+  }
+
   private async readRoom(read: RoomRead) {
     const version = ++this.revision
-    const snapshot = await canonicalGroupRequest<RoomState>(this.binding, 'groups.state', { room_id: this.binding.roomId })
+    const isCold = this.log.length === 0
+    // Start groups.state first, then pipeline the first log page beside it on a cold open (cursor 0)
+    // so opening a room takes 1 RTT instead of 2. If groups.state reports an empty room (latest_seq === 0)
+    // we skip it; if a message commits between the two frames (cursor < latest with !has_more), we fetch the tail.
+    const statePromise = canonicalGroupRequest<RoomState>(this.binding, 'groups.state', { room_id: this.binding.roomId })
+    const coldPage = isCold
+      ? canonicalGroupRequest<{ events: RoomEvent[]; has_more?: boolean }>(this.binding, 'groups.log', { room_id: this.binding.roomId, since_seq: 0, limit: 100 }).then(
+          page => ({ ok: true as const, page }),
+          error => ({ ok: false as const, error })
+        )
+      : null
+    const snapshot = await statePromise
     read.answered = true
     const { authority_epoch: epoch, latest_seq: latest } = snapshot.room ?? {}
     // The log only grows within one authority epoch. A new epoch (the room re-hosted) or a log behind the view
     // starts it again, even when the new log is as long as the old.
-    let log = epoch !== this.epoch || (latest ?? Infinity) < (this.log.at(-1)?.seq ?? 0) ? EMPTY_EVENTS : this.log
-
+    const baseLog = epoch !== this.epoch || (latest ?? Infinity) < (this.log.at(-1)?.seq ?? 0) ? EMPTY_EVENTS : this.log
     // A state that names no event past the cursor (a status-only push, an idle backstop) reads no log page.
-    const cursor = log.at(-1)?.seq ?? 0
-    const pages = latest === cursor ? [] : await this.readLogAfter(cursor)
+    const cursor = baseLog.at(-1)?.seq ?? 0
+    const pages =
+      latest === cursor
+        ? []
+        : coldPage && cursor === 0
+          ? await this.readColdLogPages(coldPage, latest)
+          : await this.readLogAfter(cursor)
 
     // Nothing new keeps the same array: status-only pushes and backstop polls allocate nothing per event.
-    log = pages.length ? log.concat(...pages) : log
-
-    if (this.subscribers.size > 0 && version === this.revision) {
-      this.epoch = epoch
-      this.changeEvents = snapshot.change_events === true
-      const nextJson = JSON.stringify(snapshot)
-      const stateUnchanged = this.state !== null && nextJson === this.stateJson
-      const logUnchanged = log === this.log
-      const errorUnchanged = this.readError === ''
-      this.log = log
-
-      // An identical snapshot, log, and empty error keep the existing references and trigger zero re-renders.
-      if (!stateUnchanged || !logUnchanged || !errorUnchanged) {
-        if (!stateUnchanged) {
-          this.state = snapshot
-          this.stateJson = nextJson
-        }
-
-        this.readError = ''
-        this.emit()
-      }
-    }
+    this.commitRead(snapshot, epoch, pages.length ? baseLog.concat(...pages) : baseLog, version)
   }
 }
 

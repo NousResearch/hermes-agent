@@ -24,6 +24,7 @@ from agent.message_sanitization import _FULL_ARGS_LOG_BOUND, coerce_tool_name
 from session_rules.turns import coalesce_tool_call_id, tool_call_id_variants, tool_result_id_variants
 from agent.cache_bounds import publish_lru
 from agent.agent_init_session import agent_interface
+from agent.message_metadata import merged_user_copy
 from agent.voice_turn_route import spoken_steer_row
 from agent.tool_dispatch_helpers import _trajectory_normalize_msg, make_tool_result_message
 from tools.connectors.effects import ApprovalSnapshot, approvals_checked, enforcing
@@ -819,9 +820,7 @@ def drop_thinking_only_and_merge_users(
         if content is _UNMERGEABLE:
             merged.append(m)  # Keep unknown shapes separate rather than failing the send.
         else:
-            merged[-1] = {**prev, "content": content}  # copy so caller dicts are never mutated
-            if m.get("_delegated_brief"):  # prefill can end on a user row
-                merged[-1]["_delegated_brief"] = True
+            merged[-1] = merged_user_copy(prev, m, content)
             merges += 1
     if dropped == 0 and merges == 0:
         return messages

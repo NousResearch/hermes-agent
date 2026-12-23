@@ -1280,7 +1280,7 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         hydrates the row and replays the start then sees one identity, not two cards.
         """
         ctx = self._ctx
-        if ctx.persist_user_display_kind not in PRODUCER_NOTICE_DISPLAY_KINDS:
+        if getattr(ctx, "persist_user_display_kind", None) not in PRODUCER_NOTICE_DISPLAY_KINDS:
             return None
         if self._approval_owner is None:
             return None
@@ -1310,8 +1310,11 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         from approval import clarify_gateway, gate
         from approval.context import reset_current_session_key, set_current_session_key
         ctx = self._ctx
-        if ctx.wire_turn_id is None:
-            ctx.wire_turn_id = self._notice_wire_turn_id()
+        wire_turn_id = getattr(ctx, "wire_turn_id", None)
+        if wire_turn_id is None:
+            wire_turn_id = self._notice_wire_turn_id()
+            if wire_turn_id is not None:
+                ctx.wire_turn_id = wire_turn_id
         session_key = ctx.session_key or ""
         from gateway.run_turn_runner_approval_transport import approval_transport
         notify = approval_transport(self)
@@ -1355,10 +1358,10 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
                 kwargs["persist_user_display_kind"] = ctx.persist_user_display_kind
             if ctx.persist_user_display_metadata:
                 kwargs["persist_user_display_metadata"] = ctx.persist_user_display_metadata
-            if ctx.wire_turn_id and _accepts_keyword(agent.run_conversation, "persist_user_message_uid"):
+            if wire_turn_id and _accepts_keyword(agent.run_conversation, "persist_user_message_uid"):
                 # The stored notice row and the replayed ``message.start`` share one identity, so
                 # Desktop matches them by ``message_uid`` instead of painting the completion twice.
-                kwargs["persist_user_message_uid"] = ctx.wire_turn_id
+                kwargs["persist_user_message_uid"] = wire_turn_id
             prelude = self._opening_prelude(agent, agent_history)
             if prelude is not None and _accepts_keyword(agent.run_conversation, "prelude"):
                 kwargs["prelude"] = prelude

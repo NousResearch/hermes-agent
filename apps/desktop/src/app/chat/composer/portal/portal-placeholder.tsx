@@ -67,7 +67,7 @@ export interface CyclingPlaceholderState {
 const HOLD_MS = 9_600
 const EXIT_MS = 300
 // A gateway already running answers sooner than this, and its launch keeps the starter line.
-const SLOW_START_MS = 1_000
+export const SLOW_START_MS = 1_000
 
 /** One starter line, from the bundled catalog (a renderer) or a language pack that can only carry
  *  text (`{0}`/`{agent}` templates, or a plain line). Anything else is skipped, never thrown on. */

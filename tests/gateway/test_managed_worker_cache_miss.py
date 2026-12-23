@@ -152,6 +152,38 @@ def test_a_managed_chat_keeps_its_miss_ledger_across_workers_and_another_chat_ne
     assert held_cache_miss(authority, SessionRef('owned', 't'))['requests'] == 1
 
 
+def test_after_new_a_managed_chat_shows_no_ledger_of_the_ended_conversation(monkeypatch):
+    """/new (canonical reset) keeps the logical id and moves the chat to a fresh transcript. The owner still holds
+    the ended conversation's ledger under the logical id; session.stats / the resume snapshot must not show it:
+    nothing until the fresh conversation's first reply, then only that conversation's ledger."""
+    from agent.prompt_cache_lifecycle import miss
+    from gateway import session_tui_reads
+    from gateway.session_usage import held_cache_miss
+
+    home, target = 'owned-reset', {'s': 's', 't': 't'}
+    with miss._BY_SESSION_LOCK:
+        for key in [k for k in miss._BY_SESSION if k[0] == home]:
+            del miss._BY_SESSION[key]
+    store = SimpleNamespace(
+        bindings=SimpleNamespace(receipt=lambda sid: SimpleNamespace(entry={'session_id': target[sid]})),
+        lineage=SimpleNamespace(tip=lambda sid: sid))
+    monkeypatch.setattr(session_tui_reads, 'authority_persistence', lambda authority: store)
+    authority = SimpleNamespace(profile_id=home)
+
+    def held(sid, requests):
+        miss.hold_state(home, (sid, target[sid] if sid in target else sid),
+                        miss._ledger_state(miss.MissLedger(scope='main', observed='hit', requests=requests)))
+    held('s', 2)
+    held('t', 3)
+    assert held_cache_miss(authority, SessionRef(home, 's'))['requests'] == 2
+    target['s'] = 's-new'  # the reset commits its prepared transcript
+    assert held_cache_miss(authority, SessionRef(home, 's')) is None
+    miss.hold_state(home, ('s-new', 's-new'),
+                    miss._ledger_state(miss.MissLedger(scope='main', observed='first', requests=1)))
+    assert held_cache_miss(authority, SessionRef(home, 's'))['requests'] == 1
+    assert held_cache_miss(authority, SessionRef(home, 't'))['requests'] == 3
+
+
 def test_the_worker_result_frame_carries_the_ledger_only_as_a_json_object():
     from agent.managed_worker import CACHE_MISS_FIELD, accept_result, result_frame
     from agent.prompt_cache_lifecycle.miss import CARRY_FIELD

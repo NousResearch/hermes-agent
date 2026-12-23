@@ -88,3 +88,11 @@ def test_explicit_conflicting_stamp_warns_but_is_honored(kanban_home, routed_con
     row = _row(kanban_home)
     assert row["notifier_profile"] == "wrong"
     assert "profile_routes entry pins" in capsys.readouterr().err
+
+
+def test_resubscribing_heals_a_mis_stamped_row(kanban_home, routed_config):
+    """The old upsert kept a stale stamp forever; a re-subscribe must heal it."""
+    _subscribe(kanban_home, "--platform", "matrix", "--chat-id", ROUTED, "--notifier-profile", "default")
+    assert _row(kanban_home)["notifier_profile"] == "default"
+    _subscribe(kanban_home, "--platform", "matrix", "--chat-id", ROUTED)  # omitted → pin wins
+    assert _row(kanban_home)["notifier_profile"] == "team-ops"

@@ -1,5 +1,7 @@
 import { resolveLocalReadPath } from './wsl-path-bridge'
 
+const WSL_SHARE_RE = /^\\\\(?:wsl\.localhost|wsl\$)\\/i
+
 // Path preparation shared by the file-read boundaries that hand a backend-
 // reported target to the hardening resolvers. On a Windows host with a WSL
 // backend the target is a WSL/POSIX path (`/home/...`, `/mnt/c/...`) the
@@ -19,6 +21,25 @@ import { resolveLocalReadPath } from './wsl-path-bridge'
  */
 export function resolveMediaStreamFile(filePath: unknown): string {
   return resolveLocalReadPath(String(filePath ?? ''))
+}
+
+/**
+ * Runs `read` on the bridged path. A WSL share answers a path outside the distro user's reach
+ * (`/root/…`) with a refusal, and one of an unknown distro with UNKNOWN. Neither proves a file is
+ * there, and a Docker agent uses the same paths, so both count as missing (#174094).
+ */
+export async function readBridged<T>(bridgedPath: string, read: (path: string) => Promise<T>): Promise<T> {
+  try {
+    return await read(bridgedPath)
+  } catch (error) {
+    const code = String((error as NodeJS.ErrnoException)?.code)
+
+    if (WSL_SHARE_RE.test(bridgedPath) && ['EACCES', 'EPERM', 'UNKNOWN'].includes(code)) {
+      throw Object.assign(new Error((error as Error).message, { cause: error }), { code: 'ENOENT' })
+    }
+
+    throw error
+  }
 }
 
 /**

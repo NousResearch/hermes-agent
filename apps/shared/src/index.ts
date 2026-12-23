@@ -64,7 +64,7 @@ export {
 } from './data-url-read-max'
 export { INSTALL_ORIGIN, PACKAGE_MARKER, PLUGIN_CATALOG_NAME_RE } from './desktop-plugin-files'
 export { type ExternalUrlTarget, externalUrlTarget } from './external-url'
-export { fileUrlToNativePath, pathToFileUrl } from './file-url'
+export { fileUrlToNativePath, isRootedPosixPath, pathToFileUrl } from './file-url'
 export { compactNumber } from './format'
 export { type FuzzyMatch, fuzzyRank, fuzzyScore, fuzzyScoreMulti, type RankedItem } from './fuzzy'
 export * from './gateway-events'

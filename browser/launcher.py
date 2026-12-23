@@ -1227,6 +1227,10 @@ def _reclaim_throwaway_dirs(home: str) -> None:
         return
     from browser.launcher_holders import ns_tag, process_alive
     records = _records_dir(home)
+    # Leave abandoned profiles in a non-private home until its permissions are fixed.
+    if os.path.lexists(records) and not _is_private_dir(records):
+        logger.debug("browser: not reclaiming throwaway profiles from %s: not a private directory of this user", records)
+        return
     kept = set()
     try:
         for path in records.iterdir() if records.exists() else ():

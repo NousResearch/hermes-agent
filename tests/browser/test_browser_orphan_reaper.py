@@ -313,6 +313,34 @@ class TestPrivatePerProfileRecords:
 
 
 @pytest.mark.platforms("posix")
+def test_throwaway_reclaim_skips_non_private_records_directory(tmp_path, monkeypatch):
+    from browser.launcher_holders import ns_tag
+
+    root = tmp_path / "profiles"
+    root.mkdir(mode=0o700)
+    profile = root / f"0123456789abcdef-{_DEAD_OWNER}-123{ns_tag()}"
+    (profile / "Default").mkdir(parents=True)
+    records = tmp_path / "records"
+    records.mkdir()
+    decoy = records / "decoy.json"
+    decoy.write_text(json.dumps({"user_data_dir": str(profile)}), encoding="utf-8")
+    records.chmod(0o777)
+    monkeypatch.setattr(launcher, "_ephemeral_root", lambda home: root)
+    monkeypatch.setattr(launcher, "_records_dir", lambda home: records)
+    monkeypatch.setattr("browser.launcher_holders.process_alive", lambda *_: False)
+    monkeypatch.setattr(launcher, "_browser_running_on", lambda _: False)
+    read_text = Path.read_text
+
+    def reject_decoy_read(path, *args, **kwargs):
+        assert path != decoy, "reclaim tried to read a record from a non-private directory"
+        return read_text(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", reject_decoy_read)
+    launcher._reclaim_throwaway_dirs(str(tmp_path))
+    assert (profile / "Default").is_dir()
+
+
+@pytest.mark.platforms("posix")
 def test_records_of_every_served_profile_are_reaped(tmp_path, monkeypatch):
     """One process serves many profiles; the janitor/atexit reap runs outside any profile scope. Each served
     home's records are read by path: the launch profile's and a live session's owning profile's."""

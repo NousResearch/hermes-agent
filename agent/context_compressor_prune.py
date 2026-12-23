@@ -119,6 +119,43 @@ def excerpt_running_turn(rows: list[dict[str, Any]], engine: Any) -> None:
             break
 
 
+# Opens each text the agent loop itself appends after a finished tool result (AGENTS.md hints from
+# ``subdirectory_hints``, loop warnings and repeat notices from ``tool_guardrails``).
+_LOOP_APPENDED_OPENERS = tuple(
+    f"\n\n[{label}: " for label in (
+        "Subdirectory context discovered", "Tool loop warning", "Tool loop hard stop", "Tool loop steer", "hermes note",
+    )
+)
+
+
+def _is_native_refusal(tool_name: str, body: Any) -> bool:
+    """*body* has the exact shape a built-in tool gives a call it refused to run. Command output and file
+    text cannot take it: terminal's guards leave ``output`` empty, the write guards return only ``error``."""
+    if not isinstance(body, dict) or not isinstance(error := body.get("error"), str):
+        return False
+    if tool_name == "terminal":
+        return body.get("output") == "" and (
+            body.get("executed") is False
+            or (body.get("exit_code") in (-1, 1) and body.get("status") in ("blocked", "pending_approval"))
+        )
+    return tool_name in ("write_file", "patch") and set(body) == {"error"} and error.startswith("BLOCKED")
+
+
+def without_loop_text(tool_name: str, content: str) -> str:
+    """A built-in tool's refusal without the hint or warning the agent loop appended after its JSON; any
+    other content unchanged. With that text the refusal no longer parses, so the stub said "ran" or
+    "wrote to" for a call the user denied."""
+    if tool_name not in ("terminal", "write_file", "patch") or not content.startswith("{") or "\n\n[" not in content:
+        return content
+    try:
+        body, end = json.JSONDecoder().raw_decode(content)
+    except (ValueError, RecursionError):
+        return content
+    if content.startswith(_LOOP_APPENDED_OPENERS, end) and _is_native_refusal(tool_name, body):
+        return content[:end]
+    return content
+
+
 def _search_fields(content: str) -> dict:
     # Project instructions are appended after dispatch, outside the result JSON.
     body = content.partition("\n\n[Subdirectory context discovered: ")[0]

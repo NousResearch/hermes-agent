@@ -36,6 +36,9 @@ if TYPE_CHECKING:
     from hermes_cli.plugin_events import PluginInventory, SubagentEvent
     from hermes_cli.plugin_sdk.services import ModelHost
     from hermes_sdk import Services
+    # Imported lazily where used: its chain reaches ruamel.yaml, and this module must import
+    # before ``hermes_bootstrap`` selects the dependency environment (see ``main()``).
+    from hermes_cli.plugins_manifest import PluginManifest
 
 from hermes_cli.middleware import SdkMiddleware
 from hermes_cli.plugin_sdk import (declared_computer_use, declared_engine, legacy_entry, memory_registration,
@@ -46,7 +49,6 @@ from hermes_cli.plugin_host_wire import (
     serving_request,
 )
 from hermes_cli.plugin_sdk.delivery import on_event_delivered
-from hermes_cli.plugins_manifest import PluginManifest
 from hermes_cli.skill_catalog.provider import SkillCatalogProvider
 from hermes_cli.skill_catalog.validation import CatalogError
 
@@ -523,6 +525,7 @@ class HostRuntime:
             profiles = self.profiles.get(key)
             if profiles is None:
                 # Hermes' identity for the loaded package: the files may have changed since.
+                from hermes_cli.plugins_manifest import PluginManifest  # lazy: its chain needs the bootstrap env
                 manifest = PluginManifest(**identity) if (identity := params.get("manifest")) else None
                 captured = capture_profiles(*key, read_secret=self._profile_secret,
                                             host=_RelayedModelHost(self._profile_fact), manifest=manifest)

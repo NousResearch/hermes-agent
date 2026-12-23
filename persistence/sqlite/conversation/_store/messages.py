@@ -1526,8 +1526,7 @@ def _with_removed_identities(holder: ReadHolder, rows, session_ids: list[str], c
     does a steer row, keyed again: one stored before its sidecar was keyed holds the prompt's identity).
     *conn*: read on the caller's transaction, else on a read of its own (*holder* is a store holder or a
     worker's compression view). *since*: only rows from that id on."""
-    sql = _lineage_rows_sql(_REMOVED_IDENTITY_COLUMNS, session_ids,
-                            f" AND active = 0 AND compacted = 0 AND id >= {int(since)}")
+    sql = _lineage_rows_sql(_REMOVED_IDENTITY_COLUMNS, session_ids, f" AND active = 0 AND compacted = 0 AND id >= {int(since)}")
     removed = conn.execute(sql, tuple(session_ids)).fetchall() if conn is not None else holder._read_all(sql, tuple(session_ids))
     return sorted([*rows, *removed], key=lambda row: row["id"]) if removed else list(rows)
 

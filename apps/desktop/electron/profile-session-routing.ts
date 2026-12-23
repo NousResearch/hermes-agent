@@ -1427,6 +1427,32 @@ function failedProfiles(errors: SessionScanError[]): Record<string, { failed: tr
   )
 }
 
+// Shared across concurrent all-profiles aggregates (sidebar + cron + project tree + PR scan):
+// per-call concurrency of 4 still launched 4×4 = 16 simultaneous AnyIO workers on startup/reload,
+// saturating Python's single GIL and starving interactive session.resume/config calls.
+const GLOBAL_PROFILE_READ_LIMIT = 2
+let globalProfileReadsInFlight = 0
+const globalProfileReadWaiters: Array<() => void> = []
+
+async function withGlobalProfileReadSlot<T>(fn: () => Promise<T>): Promise<T> {
+  if (globalProfileReadsInFlight >= GLOBAL_PROFILE_READ_LIMIT) {
+    await new Promise<void>(resolve => globalProfileReadWaiters.push(resolve))
+  }
+
+  globalProfileReadsInFlight += 1
+
+  try {
+    return await fn()
+  } finally {
+    globalProfileReadsInFlight = Math.max(0, globalProfileReadsInFlight - 1)
+    const next = globalProfileReadWaiters.shift()
+
+    if (next) {
+      next()
+    }
+  }
+}
+
 async function readEachProfile(
   profiles: readonly string[],
   read: (profile: string) => Promise<unknown>
@@ -1437,7 +1463,7 @@ async function readEachProfile(
   // profiles order, as `Promise.all` gave.
   return mapWithConcurrency(profiles, PROFILE_READ_CONCURRENCY, async profile => {
     try {
-      return { profile, data: (await read(profile)) as any }
+      return { profile, data: (await withGlobalProfileReadSlot(() => read(profile))) as any }
     } catch (error) {
       return { profile, error: errorMessage(error) }
     }

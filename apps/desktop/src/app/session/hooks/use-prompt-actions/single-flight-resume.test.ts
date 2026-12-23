@@ -160,6 +160,32 @@ describe('singleFlightSessionResume', () => {
     expect(completed()).toBe(true)
     expect(settledRunning(completed, false, resumed.running)).toBe(false)
   })
+
+  it('preserves the earlier flight watermark when a fresh retry races an in-flight resume', async () => {
+    const { promise: firstResponse, resolve: releaseFirst } = Promise.withResolvers<{
+      running: boolean
+      session_id: string
+    }>()
+    const { promise: retryResponse } = Promise.withResolvers<{
+      running: boolean
+      session_id: string
+    }>()
+    const first = singleFlightSessionResume('stored-fresh-race', () => firstResponse)
+    const firstWatermark = first.settleWatermark
+
+    noteTurnSettled('rt-fresh-race', false)
+
+    const fresh = singleFlightSessionResume('stored-fresh-race', () => retryResponse, { fresh: true })
+
+    expect(fresh.settleWatermark).toBe(firstWatermark)
+
+    releaseFirst({ running: true, session_id: 'rt-fresh-race' })
+    const resumed = await fresh
+    const completed = () => turnSettledSinceAnyView(resumed.session_id, fresh.settleWatermark)
+
+    expect(completed()).toBe(true)
+    expect(settledRunning(completed, false, resumed.running)).toBe(false)
+  })
 })
 
 describe('drift-abort recovered-runtime cache', () => {

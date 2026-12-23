@@ -105,13 +105,24 @@ export function _supersedeSignalCountForTests(): number {
   return _supersededByKey.size
 }
 
-function retryAnswer<T>(flight: SessionResumeFlight | undefined, needsHistory = false): Promise<T> | undefined {
+function retryAnswer<T>(
+  flight: SessionResumeFlight | undefined,
+  needsHistory = false
+): { promise: Promise<T>; settleWatermark: number } | undefined {
   if (!flight || (needsHistory && !flight.includesMessages)) {
     return undefined
   }
 
   const answer = flight.promise as Promise<T>
-  return flight.predecessor && !needsHistory ? firstAnswer(flight.predecessor.promise as Promise<T>, answer) : answer
+
+  if (flight.predecessor && !needsHistory) {
+    return {
+      promise: firstAnswer(flight.predecessor.promise as Promise<T>, answer),
+      settleWatermark: Math.min(flight.predecessor.settleWatermark, flight.settleWatermark)
+    }
+  }
+
+  return { promise: answer, settleWatermark: flight.settleWatermark }
 }
 
 export function singleFlightSessionResume<T>(
@@ -143,7 +154,7 @@ export function singleFlightSessionResume<T>(
   const prior = retryAnswer<T>(replaced, options?.requiresMessages)
 
   if (prior && !replaced?.started) {
-    return withSettleWatermark(prior, replaced?.settleWatermark ?? settleWatermark)
+    return withSettleWatermark(prior.promise, prior.settleWatermark)
   }
 
   const existing = options?.fresh ? undefined : _inFlightResumeByStoredSessionId.get(flightKey)
@@ -173,7 +184,8 @@ export function singleFlightSessionResume<T>(
 
     return run()
   })
-  const answered = prior ? firstAnswer(prior, attempt) : attempt
+  const answered = prior ? firstAnswer(prior.promise, attempt) : attempt
+  const flightWatermark = prior ? Math.min(prior.settleWatermark, settleWatermark) : settleWatermark
 
   const promise = answered
     .catch(error => {
@@ -200,13 +212,13 @@ export function singleFlightSessionResume<T>(
     includesMessages: options?.requiresMessages === true,
     predecessor: existing,
     promise,
-    settleWatermark,
+    settleWatermark: flightWatermark,
     started: !existing
   }
 
   _inFlightResumeByStoredSessionId.set(flightKey, flight)
 
-  return withSettleWatermark(promise, settleWatermark)
+  return withSettleWatermark(promise, flightWatermark)
 }
 
 /**

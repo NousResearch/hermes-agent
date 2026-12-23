@@ -40,7 +40,7 @@ def hidden(work, *names):
 
 
 def dirty(work):
-    g = lambda *a: subprocess.run(["git", *a], cwd=work, capture_output=True, check=False, text=True, encoding="utf-8").stdout.strip()
+    g = lambda *a: subprocess.run(["git", *a], cwd=work, capture_output=True, check=False, text=True, encoding="utf-8", timeout=60).stdout.strip()
     return bool(g("status", "--porcelain")) or g("rev-list", "--count", "HEAD") != "1" or bool(g("for-each-ref", "refs/heads", "--format=%(refname)").count("\n"))
 
 

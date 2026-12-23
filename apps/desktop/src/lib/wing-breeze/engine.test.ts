@@ -51,6 +51,21 @@ describe('wing-breeze engine', () => {
     expect(frame[0]).toBe(0)
     expect(frame.some(pixel => (pixel >>> 24) !== 0)).toBe(true)
   })
+
+  it('releases dot and frame buffers on dispose even when the handle is retained', () => {
+    const engine = createWingBreeze(sourceImage(), settings)
+    const beforeFrame = engine.render(0.4)
+    expect(beforeFrame.byteLength).toBe(SIZE.width * SIZE.height * 4)
+    expect(engine.dots().gx.byteLength).toBeGreaterThan(0)
+
+    engine.dispose()
+    engine.update({ dissolve: { strengthPct: 90 } })
+    expect(engine.dots()).toMatchObject({ n: 0, cellsW: 0, cellsH: 0 })
+    expect(engine.dots().gx.byteLength).toBe(0)
+    expect(engine.dots().gy.byteLength).toBe(0)
+    expect(engine.render(0.5).byteLength).toBe(0)
+    expect(engine.info()).toMatchObject({ dots: 0, cellsW: 0, cellsH: 0 })
+  })
 })
 
 describe('parseColorRGB', () => {

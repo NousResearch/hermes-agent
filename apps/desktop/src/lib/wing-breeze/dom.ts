@@ -63,7 +63,7 @@ function inertMount(): MountedWingBreeze {
 export async function mountWingBreeze(canvas: HTMLCanvasElement, opts: MountOptions): Promise<MountedWingBreeze> {
   const ctx = canvas.getContext('2d')
   if (!ctx) {return inertMount()}
-  let source: RGBAImage
+  let source: RGBAImage | null
   try {
     source = typeof opts.src === 'string' ? await loadRGBA(opts.src) : opts.src
   } catch {
@@ -83,6 +83,7 @@ export async function mountWingBreeze(canvas: HTMLCanvasElement, opts: MountOpti
     return { ...user, width: w, height: h, wing: { ...user.wing, dotSize: Math.max(1, Math.round(user.wing.dotSize * dpr)) } }
   }
   const engine = createWingBreeze(source, sized())
+  source = null
   let image: ImageData | null = null
   let buf: Uint32Array | null = null
   const draw = (t: number) => {
@@ -96,22 +97,24 @@ export async function mountWingBreeze(canvas: HTMLCanvasElement, opts: MountOpti
     ctx.putImageData(image, 0, 0)
   }
 
+  let destroyed = false
   let playing = (opts.autoplay ?? true) && !frozen
   let raf = 0, t0 = performance.now(), tNow = 0
   const tick = (now: number) => {
+    if (destroyed) {return}
     tNow = ((now - t0) / 1000) * speed
     draw(tNow)
     raf = requestAnimationFrame(tick)
   }
   const start = () => {
-    if (!playing || raf) {return}
+    if (destroyed || !playing || raf) {return}
     t0 = performance.now() - (tNow / speed) * 1000
     raf = requestAnimationFrame(tick)
   }
   const stop = () => { if (raf) {cancelAnimationFrame(raf);} raf = 0 }
-  const onVisibility = () => { if (document.hidden) {stop();} else {start()} }
+  const onVisibility = () => { if (destroyed || document.hidden) {stop();} else {start()} }
 
-  const ro = opts.fixedSize || typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(() => { engine.update(sized()); if (!playing) {draw(tNow)} })
+  const ro = opts.fixedSize || typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(() => { if (destroyed) {return} engine.update(sized()); if (!playing) {draw(tNow)} })
   ro?.observe(canvas)
   document.addEventListener('visibilitychange', onVisibility)
   if (playing) {start()}
@@ -119,12 +122,24 @@ export async function mountWingBreeze(canvas: HTMLCanvasElement, opts: MountOpti
 
   return {
     engine,
-    update(partial) { user = withDefaults(partial, user); engine.update(sized()); if (!playing) {draw(tNow)} },
+    update(partial) { if (destroyed) {return;} user = withDefaults(partial, user); engine.update(sized()); if (!playing) {draw(tNow)} },
     // Motion is off for this window (the OS preference or the renderer's pause switch): the still
     // frame stays still even if a caller asks for playback.
-    play() { if (frozen) {return;} playing = true; if (!document.hidden) {start()} },
+    play() { if (destroyed || frozen) {return;} playing = true; if (!document.hidden) {start()} },
     pause() { playing = false; stop() },
-    seek(t) { tNow = t; t0 = performance.now() - (t / speed) * 1000; draw(t) },
-    destroy() { stop(); ro?.disconnect(); document.removeEventListener('visibilitychange', onVisibility) },
+    seek(t) { if (destroyed) {return;} tNow = t; t0 = performance.now() - (t / speed) * 1000; draw(t) },
+    destroy() {
+      if (destroyed) {return}
+      destroyed = true
+      playing = false
+      stop()
+      ro?.disconnect()
+      document.removeEventListener('visibilitychange', onVisibility)
+      image = null
+      buf = null
+      canvas.width = 0
+      canvas.height = 0
+      engine.dispose()
+    },
   }
 }

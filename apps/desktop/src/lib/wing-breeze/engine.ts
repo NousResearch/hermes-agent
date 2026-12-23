@@ -236,6 +236,8 @@ export interface WingBreeze {
   info(): WingBreezeInfo
   /** Rest-pose dots in cell coordinates (for overlays / tools). */
   dots(): { n: number; gx: Int16Array; gy: Int16Array; cellsW: number; cellsH: number }
+  /** Release source, preprocessed luminance, dot, and scratch typed-array buffers. */
+  dispose(): void
 }
 
 /* ------------------------------------------------------------------ helpers */
@@ -783,24 +785,48 @@ export function createWingBreeze(source: RGBAImage, initial: DeepPartial<WingBre
     sourceSig: '', keySig: '', maskDirty: true,
   }
   ensure(ws)
+  let disposed = false
 
   return {
     get settings() { return ws.S },
     get duration() { return ws.S.loop.durationSec },
     update(partial) {
+      if (disposed) {return}
       const prevSource = ws.S.wing.source
       ws.S = withDefaults(partial, ws.S)
       if (partial.dissolve && 'mask' in partial.dissolve) {ws.maskDirty = true}
       if (ws.S.wing.source !== prevSource) {ws.pre = null}
     },
-    setSource(image) { ws.src = image; ws.pre = null; ws.sourceSig = '' },
+    setSource(image) { disposed = false; ws.src = image; ws.pre = null; ws.sourceSig = '' },
     invalidateMask() { ws.maskDirty = true },
-    render(t, out, opts) { return renderFrame(ws, t, out, opts) },
+    render(t, out, opts) { return disposed ? (out ?? ws.frame) : renderFrame(ws, t, out, opts) },
     info() {
+      if (disposed) {return { cellsW: 0, cellsH: 0, dots: 0, eligible: 0, dissolved: 0, particles: 0, box: { x: 0, y: 0, w: 0, h: 0 } }}
       ensure(ws)
       const [x, y] = layout(ws), s = dotSize(ws)
       return { cellsW: ws.cw, cellsH: ws.ch, dots: ws.n, ...ws.counts, box: { x, y, w: ws.cw * s, h: ws.ch * s } }
     },
-    dots() { ensure(ws); return { n: ws.n, gx: ws.gx, gy: ws.gy, cellsW: ws.cw, cellsH: ws.ch } },
+    dots() {
+      if (!disposed) {ensure(ws)}
+      return { n: ws.n, gx: ws.gx, gy: ws.gy, cellsW: ws.cw, cellsH: ws.ch }
+    },
+    dispose() {
+      if (disposed) {return}
+      disposed = true
+      ws.src = { width: 0, height: 0, data: new Uint8ClampedArray(0) }
+      ws.pre = null
+      ws.cw = 0; ws.ch = 0; ws.n = 0
+      ws.gx = new Int16Array(0); ws.gy = new Int16Array(0)
+      ws.lev2 = new Float32Array(0)
+      ws.gone = new Uint8Array(0); ws.states = new Uint8Array(0)
+      ws.cycles = new Float32Array(0); ws.lives = new Float32Array(0); ws.phases = new Float32Array(0)
+      ws.windX = new Float32Array(0); ws.windAccel = new Float32Array(0); ws.driftY = new Float32Array(0)
+      ws.waveFreq = new Float32Array(0); ws.wavePhase = new Float32Array(0); ws.flutter = new Float32Array(0)
+      ws.thresholds = new Float32Array(0); ws.burstLives = new Float32Array(0)
+      ws.trickle = new Uint8Array(0); ws.burstOffsets = new Float32Array(0)
+      ws.counts = { eligible: 0, dissolved: 0, particles: 0 }
+      ws.accValue = new Float32Array(0); ws.accWeight = new Float32Array(0); ws.frame = new Uint32Array(0)
+      ws.sourceSig = ''; ws.keySig = ''; ws.maskDirty = true
+    },
   }
 }

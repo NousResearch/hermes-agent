@@ -269,11 +269,7 @@ interface ConnectionsRegistrySectionProps {
   compose?: 'remote' | 'ssh'
 }
 
-export function ConnectionsRegistrySection({
-  advanced,
-  afterMachines,
-  compose
-}: ConnectionsRegistrySectionProps = {}) {
+export function ConnectionsRegistrySection({ advanced, afterMachines, compose }: ConnectionsRegistrySectionProps = {}) {
   const hasBreadcrumb = useContext(SettingsBreadcrumbContext)
   const { t } = useI18n()
   const s = t.settings.connections
@@ -574,9 +570,11 @@ export function ConnectionsRegistrySection({
     [s]
   )
 
-  const { available: canUpdateAll, busy: updatingAll, run: updateAll } = useUpdateAllMachines(
-    registry?.connections ?? NO_CONNECTIONS
-  )
+  const {
+    available: canUpdateAll,
+    busy: updatingAll,
+    run: updateAll
+  } = useUpdateAllMachines(registry?.connections ?? NO_CONNECTIONS)
 
   const sortedConnections = useMemo(
     () => sortConnectionsForDisplay(registry?.connections ?? []),
@@ -819,7 +817,11 @@ export function ConnectionsRegistrySection({
       </SettingsGroup>
       {afterMachines}
       {launchPolicy}
-      <MachinesAdvanced advanced={advanced} description={pages.gateway.advancedDesc} title={t.settings.sections.advanced}>
+      <MachinesAdvanced
+        advanced={advanced}
+        description={pages.gateway.advancedDesc}
+        title={t.settings.sections.advanced}
+      >
         {updateAllRow}
       </MachinesAdvanced>
       {dialogs}

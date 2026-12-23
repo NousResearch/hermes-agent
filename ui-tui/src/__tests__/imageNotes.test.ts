@@ -13,7 +13,9 @@ describe('labelMediaNotes', () => {
     ].join('\n')
 
     expect(labelMediaNotes(stored)).toBe('[audio: beeps.wav]\n[video: clip.mp4]')
-    expect(labelMediaNotes('listen\n\n[The user attached an audio file at: C:\\a\\b.mp3]')).toBe('listen\n\n[audio: b.mp3]')
+    expect(labelMediaNotes('listen\n\n[The user attached an audio file at: C:\\a\\b.mp3]')).toBe(
+      'listen\n\n[audio: b.mp3]'
+    )
     expect(labelMediaNotes('plain [Audio attached at: x] text')).toBe('plain [Audio attached at: x] text')
   })
 })

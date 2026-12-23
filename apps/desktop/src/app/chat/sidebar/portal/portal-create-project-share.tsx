@@ -71,9 +71,7 @@ export function useCreateProjectShareState(request: PortalCreateProjectRequest |
   }, [request])
 
   const machineAgents = request ? agentsOnMachine(agents, request.owner.connectionId) : []
-  const canShare = request
-    ? machineAgents.length >= 2 && ownerSupportsProjectSharing(request.owner, support)
-    : false
+  const canShare = request ? machineAgents.length >= 2 && ownerSupportsProjectSharing(request.owner, support) : false
 
   const toggle = (profile: string) => {
     setSharedAgents(current => {

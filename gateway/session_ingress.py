@@ -26,6 +26,8 @@ admission_author = ContextVar('admission_author', default=None)
 executing_admission = ContextVar('executing_admission', default=False)
 # The live session while the executing turn is one its viewer submitted (``is_viewer_input``), else None.
 viewer_turn: ContextVar = ContextVar('viewer_turn', default=None)
+# The live session of the executing admission, whoever submitted it (a viewer, a teammate bot, a relay).
+admitted_live: ContextVar = ContextVar('admitted_live', default=None)
 # Set by a busy-path caller that must be released once its input is durably queued.
 busy_acceptance = ContextVar('busy_acceptance', default=None)
 # Set beside it by a caller that must also know when the row is durably committed (a busy burst's
@@ -407,6 +409,7 @@ async def _execute_claimed(authority, ref, row):
     author_token = admission_author.set(author if author is not None else row_turn_author(local_policy, row))
     from gateway.session_operator import is_viewer_input
     viewer_token = viewer_turn.set(live if is_viewer_input(row) else None)
+    live_token = admitted_live.set(live)
     # Capture human text before the handler adds turn context. A mixed claim has a separate
     # human-only projection, even if its first receipt belonged to a process completion.
     payload = row['payload']
@@ -485,6 +488,7 @@ async def _execute_claimed(authority, ref, row):
         api_execution.reset(api_token)
         admission_author.reset(author_token)
         viewer_turn.reset(viewer_token)
+        admitted_live.reset(live_token)
 
 
 def _wait_evidence(authority, ref, row, source, event):

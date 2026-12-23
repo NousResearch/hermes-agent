@@ -1123,8 +1123,8 @@ class SessionAuthority:
             session_queue_hold.retire(self, request.ref, request.request_id, committed=created)  # an edit's successor
             if created and _trace is not None and row is not None:
                 park_turn_trace(row['admission_id'], _trace.mark('admitted'))
-            if resumes_hold and created:
-                await accept_person_input(self, actor, request, stops=stops, kept=kept)
+            if created:  # a person's new input lifts a held queue and dismisses a job suggestion
+                await accept_person_input(self, actor, request, row, stops=stops, kept=kept, resumed=bool(resumes_hold))
             return self._admitted(request.ref, None, row)
 
         def refused(exc):  # in the write's tracked task, as ``admitted``: a cancelled caller still retires it
@@ -1431,7 +1431,8 @@ class SessionAuthority:
         resident one is the previous turn's cached agent, which this turn may replace, so *text* is
         latched for the agent this generation adopts (adopt_agent, under the same lock):
         ``(None, True)``. A claim with no steer seam (cron, managed worker) latches nothing, nor does
-        a returned one: its agent is done and the route's may be the next turn's (``(None, False)``)."""
+        a returned one: its agent is done and the route's may be the next turn's (``(None, False)``).
+        So is one whose loop ended and is only settling its job card (``cronjob_turn_proposals.finish``)."""
         if self._execution_returned(ref, generation):
             return None, False
         from gateway.run_plugin_injection import wake_background_wait
@@ -1439,6 +1440,8 @@ class SessionAuthority:
         adopted_generation, agent = self.adopted.get(ref.session_id, (None, None))
         if adopted_generation != generation:
             agent = self.agent(ref) if self._runs_own_agent(ref) else None
+        if getattr(agent, '_job_card_settling', False) is True:
+            return None, False
         from gateway.session_busy_controls import adopts_owner_agent
         if agent is not None or text is None or not adopts_owner_agent(self, ref):
             return agent, False
@@ -1457,6 +1460,8 @@ class SessionAuthority:
         # The turn's executor thread runs this; the stream lock orders it against session.steer's latch.
         with live.event_stream.lock if live is not None else contextlib.nullcontext():
             self.adopted[session_id] = (generation, agent)
+            if getattr(agent, '_job_card_settling', False) is True:
+                agent._job_card_settling = False  # the cached agent's previous turn
             clear = getattr(agent, 'clear_interrupt', None)
             if self.delivered_stops.pop(session_id, generation) != generation and clear is not None:
                 clear()

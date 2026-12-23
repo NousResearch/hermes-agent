@@ -646,6 +646,15 @@ class CLIStreamMixin:
         self._stream_box_live = False
         self._release_held_status_lines()
 
+    def _reply_before_card(self, unstreamed: str) -> None:
+        """A job card is about to open under this turn's reply: print the streamed reply's unfinished last
+        line and close its box (the settlement's own flush then has nothing left to print), or print the
+        *unstreamed* text's reply box (``display.streaming: false``)."""
+        self._flush_stream()
+        if unstreamed:
+            from hermes_cli.cli_chat_turn_mixin import print_reply_box
+            print_reply_box(self, unstreamed)
+
     def _reset_stream_state(self) -> None:
         """Reset streaming state before each agent invocation."""
         self._stream_buf = ""

@@ -330,11 +330,12 @@ export function writeSourceMigrationPreference(userDataDir: string, preference: 
   }
 }
 
-function shouldDeferMigration(report: SourceInspectionReport): boolean {
-  return (
-    (report.found && !(report.git?.safe_to_switch ?? report.git?.safe_to_delete)) ||
-    report.downgrade_risk.reasons.includes('state_db_schema_unavailable')
-  )
+function shouldDeferForCheckoutSafety(report: SourceInspectionReport): boolean {
+  return Boolean(report.found && !(report.git?.safe_to_switch ?? report.git?.safe_to_delete))
+}
+
+function hasUnavailableStateDbSchema(report: SourceInspectionReport): boolean {
+  return report.downgrade_risk.reasons.includes('state_db_schema_unavailable')
 }
 
 function hasDowngradeRisk(report: SourceInspectionReport): boolean {
@@ -803,7 +804,15 @@ async function runActionableSourceMigration(
   if (saved && repairable.length > 0) {
     const repairBlocked = await verifySourceMigrationStateCompat(deps)
 
-    return repairBlocked ?? (await repairStaleSourceLaunchers(deps, saved, repairable, ctx))
+    if (repairBlocked) {
+      return repairBlocked
+    }
+
+    if (hasUnavailableStateDbSchema(report)) {
+      return { action: 'continue', reason: 'migration-deferred' }
+    }
+
+    return await repairStaleSourceLaunchers(deps, saved, repairable, ctx)
   }
 
   if (saved) {
@@ -816,6 +825,10 @@ async function runActionableSourceMigration(
 
   if (compatBlocked) {
     return compatBlocked
+  }
+
+  if (hasUnavailableStateDbSchema(report)) {
+    return { action: 'continue', reason: 'migration-deferred' }
   }
 
   const risk = hasDowngradeRisk(report)
@@ -874,7 +887,7 @@ export async function guardSourceToBundleMigration(
     }
 
     // Don't repair or redirect custom installations, even after a previous switch.
-    if (shouldDeferMigration(report)) {
+    if (shouldDeferForCheckoutSafety(report)) {
       return { action: 'continue', reason: 'migration-deferred' }
     }
 

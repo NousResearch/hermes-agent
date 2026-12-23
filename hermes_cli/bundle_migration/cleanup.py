@@ -749,9 +749,10 @@ def _check_migration_preflight(
     warnings: tuple[str, ...],
 ) -> MigrationResult | None:
     risk = inspection.downgrade_risk
-    if desktop_switch and (
-        (inspection.found and (source_root is None or not inspection.git or not inspection.git.safe_to_switch))
-        or "state_db_schema_unavailable" in risk.reasons
+    if (
+        desktop_switch
+        and inspection.found
+        and (source_root is None or not inspection.git or not inspection.git.safe_to_switch)
     ):
         return MigrationResult(
             ok=False,
@@ -772,6 +773,14 @@ def _check_migration_preflight(
             )
         ) is not None:
             return compat_refusal
+    if desktop_switch and "state_db_schema_unavailable" in risk.reasons:
+        return MigrationResult(
+            ok=False,
+            status="deferred",
+            source_root=inspection.source_root,
+            deleted_checkout=False,
+            error="Could not verify an unmodified managed checkout and compatible data.",
+        )
     if require_compatible and (risk.newer_than_bundle or risk.schema_newer):
         return MigrationResult(
             ok=False,

@@ -306,6 +306,54 @@ describe('guardSourceToBundleMigration', () => {
     expect(migrateSource).not.toHaveBeenCalled()
   })
 
+  it('runs D7b before state_db_schema_unavailable deferral on actionable managed migrations, keeping dirty checkout deferral', async () => {
+    const report = makeInspection()
+    report.downgrade_risk.reasons = ['state_db_schema_unavailable']
+    const unverified = vi.fn(async () => ({
+      ok: false as const,
+      stopClass: 'state_compat_unverified' as const,
+      status: 'unverified',
+      reason: 'database is locked',
+      explanation: { message: 'Hermes kept your install', detail: 'detail' },
+      blockedProfiles: []
+    }))
+    const { deps, migrateSource } = makeDeps({
+      inspectSource: vi.fn(async () => report),
+      checkStateCompat: unverified
+    })
+
+    await expect(guardSourceToBundleMigration(deps)).resolves.toMatchObject({
+      action: 'exit',
+      reason: 'state-compat-blocked',
+      stopClass: 'state_compat_unverified'
+    })
+    expect(unverified).toHaveBeenCalledTimes(1)
+    expect(migrateSource).not.toHaveBeenCalled()
+
+    // Dirty/custom checkout still defers without running D7b or prompting.
+    const dirtyReport = makeInspection({
+      git: {
+        ...makeInspection().git!,
+        safe_to_delete: false,
+        safe_to_switch: false,
+        keep_reasons: ['uncommitted_changes']
+      }
+    })
+    dirtyReport.downgrade_risk.reasons = ['state_db_schema_unavailable']
+    const dirtyCheck = vi.fn(() => unverified())
+    const dirty = makeDeps({
+      inspectSource: vi.fn(async () => dirtyReport),
+      checkStateCompat: dirtyCheck
+    })
+
+    await expect(guardSourceToBundleMigration(dirty.deps)).resolves.toEqual({
+      action: 'continue',
+      reason: 'migration-deferred'
+    })
+    expect(dirtyCheck).not.toHaveBeenCalled()
+    expect(dirty.dialog.showMessageBox).not.toHaveBeenCalled()
+  })
+
   it('warns prominently and defaults to Not now when downgrade or newer DB schema risk is detected', async () => {
     const riskyReport = makeInspection({
       downgrade_risk: {

@@ -803,4 +803,34 @@ describe('ConditionalJsonCache and conditional headers', () => {
       server.close()
     }
   })
+
+  it('shares the conditional cache entry across ambient profile switches for recents_profile=all sidebar reads', () => {
+    const cache = new ConditionalJsonCache()
+    const base = 'http://127.0.0.1:8642/api/profiles/sessions/sidebar?recents_profile=all&recents_limit=50'
+    const urlA = `${base}&profile=default`
+    const urlB = `${base}&profile=notes-agent`
+    const scopedUrl = 'http://127.0.0.1:8642/api/profiles/sessions/sidebar?recents_profile=notes-agent&profile=notes-agent'
+
+    const hA: Record<string, string> = { 'X-Hermes-Session-Token': 'secret', 'X-Hermes-Profile': 'default' }
+    const ctxA = prepareConditionalHeaders('GET', urlA, hA, ['json'], { cache })
+    expect(hA['If-None-Match']).toBeUndefined()
+    cache.set(ctxA.scope, urlA, '"etag-all-1"', '{"recents":{"sessions":[]}}')
+
+    const hB: Record<string, string> = { 'X-Hermes-Session-Token': 'secret', 'X-Hermes-Profile': 'notes-agent' }
+    const ctxB = prepareConditionalHeaders('GET', urlB, hB, ['json'], { cache })
+    expect(hB['If-None-Match']).toBe('"etag-all-1"')
+    expect(resolveNotModified(ctxB, urlB, '"etag-all-1"', cache)).toEqual({
+      status: 'hit',
+      value: { recents: { sessions: [] } }
+    })
+
+    // Single-profile sidebar reads and distinct auth tokens still stay isolated.
+    const hScoped: Record<string, string> = { 'X-Hermes-Session-Token': 'secret', 'X-Hermes-Profile': 'notes-agent' }
+    prepareConditionalHeaders('GET', scopedUrl, hScoped, ['json'], { cache })
+    expect(hScoped['If-None-Match']).toBeUndefined()
+
+    const hOtherAuth: Record<string, string> = { 'X-Hermes-Session-Token': 'other', 'X-Hermes-Profile': 'notes-agent' }
+    prepareConditionalHeaders('GET', urlB, hOtherAuth, ['json'], { cache })
+    expect(hOtherAuth['If-None-Match']).toBeUndefined()
+  })
 })

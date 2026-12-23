@@ -467,6 +467,45 @@ function conditionalCacheScope(...parts: Array<string | null | undefined>): stri
  *  http.request / net.request paths revalidate with If-None-Match and honor 304 Not Modified.
  *  Storing the raw UTF-8 JSON string avoids V8 object-graph bloat and makes cache entries
  *  immutable against downstream caller mutations. */
+/** Normalize a conditional-cache URL when the endpoint's response depends solely on an explicit
+ *  cross-profile selector rather than the ambient `?profile=` query parameter Electron attaches
+ *  for grant routing (#126732). Keeping the raw URL on the wire preserves server-side grant checks
+ *  (a 403 still rejects before ETag validation) while letting 6–30 agent switches share one 304
+ *  entry. Auth headers remain in `scope`, so distinct credentials/grants never collide. */
+function isAllProfilesSidebarUrl(url: string): boolean {
+  try {
+    const parsed = new URL(url)
+
+    return parsed.pathname === '/api/profiles/sessions/sidebar' && parsed.searchParams.get('recents_profile') === 'all'
+  } catch {
+    return false
+  }
+}
+
+function conditionalCacheUrl(url: string): string {
+  if (!url.includes('/api/profiles/sessions/sidebar')) {
+    return url
+  }
+
+  try {
+    const parsed = new URL(url)
+
+    if (
+      parsed.pathname === '/api/profiles/sessions/sidebar' &&
+      parsed.searchParams.get('recents_profile') === 'all' &&
+      parsed.searchParams.has('profile')
+    ) {
+      parsed.searchParams.delete('profile')
+
+      return parsed.toString()
+    }
+  } catch {
+    // Fall back to the raw URL on malformed input.
+  }
+
+  return url
+}
+
 class ConditionalJsonCache {
   private readonly entries = new Map<string, ConditionalCacheEntry>()
   private readonly maxEntries: number
@@ -481,7 +520,7 @@ class ConditionalJsonCache {
   }
 
   private key(scope: string, url: string): string {
-    return `${scope}\0${url}`
+    return `${scope}\0${conditionalCacheUrl(url)}`
   }
 
   get(scope: string, url: string): { body: string; etag: string } | undefined {
@@ -605,7 +644,7 @@ function prepareConditionalHeaders(
     headerValue(headers, 'authorization'),
     headerValue(headers, 'x-hermes-session-token'),
     headerValue(headers, 'cookie'),
-    headerValue(headers, 'x-hermes-profile')
+    isAllProfilesSidebarUrl(url) ? undefined : headerValue(headers, 'x-hermes-profile')
   )
 
   if (bypass) {

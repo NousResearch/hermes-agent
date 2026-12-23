@@ -425,6 +425,8 @@ async def test_managed_worker_bootstrap_carries_one_profile_route_even_when_the_
     try:
         policies = {}
         for name, extra in (('follow', {'follow_profile_config': True}),
+                            ('safe', {'follow_profile_config': True, 'safe_mode': True, 'model': 'explicit'}),
+                            ('ignore', {'follow_profile_config': True, 'ignore_user_config': True, 'model': 'explicit'}),
                             ('pick', {'follow_profile_config': True, 'model': 'picked'}), ('frozen', {'model': 'fixed'})):
             created = await owner.dispatch({'id': name, 'method': 'session.create', 'params': {
                 'request_id': name, 'source': 'cli', 'cwd': str(home), 'toolsets': [], 'provider': 'custom',
@@ -446,6 +448,8 @@ async def test_managed_worker_bootstrap_carries_one_profile_route_even_when_the_
         _profile(home, 'a', 2, 'k-a', **managed)
         assert route('follow') == route('pick') == ('a', 'http://127.0.0.1:2/v1', 'k-a')
         assert route('frozen') == ('fixed', 'http://127.0.0.1:1/v1', 'k-old')
+        for name in ('safe', 'ignore'):
+            assert route(name)[:2] == ('explicit', 'http://127.0.0.1:1/v1')
 
         real, reads = run._load_gateway_config, []
         def moves_after_first_read(path=None):

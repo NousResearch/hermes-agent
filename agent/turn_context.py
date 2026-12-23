@@ -183,6 +183,11 @@ def consume_gateway_turn_context_notes(agent: Any) -> str:
     return _pop_turn_note(agent, "_gateway_turn_context_notes")
 
 
+def _turn_session_db(agent: Any) -> Any:
+    """The optional session store shared by turn preparation, notes and persistence."""
+    return getattr(agent, "_session_db", None)
+
+
 def _compressed_session_ids(agent: Any) -> list[str]:
     """The ids this conversation had before compression rotated it to the current one, oldest first."""
     session_id = _str_attr(agent, "session_id")
@@ -192,7 +197,7 @@ def _compressed_session_ids(agent: Any) -> list[str]:
     from agent.agent_init_session import agent_interface
     from agent.prompt_cache_scope import compression_lineage
     from agent.runtime_session_store import call_off_event_loop
-    lineage = call_off_event_loop(compression_lineage, session_id, getattr(agent, "_session_db", None),
+    lineage = call_off_event_loop(compression_lineage, session_id, _turn_session_db(agent),
                                   persistence=agent_interface(agent))
     if not lineage or session_id not in lineage:
         return []  # no store, or the walk failed: not memoized, so a later turn asks again
@@ -274,7 +279,7 @@ def _maybe_title_session_at_turn_start(
     agent: Any, messages: list[Any], title_user_message: Optional[str] = None,
 ) -> None:
     """Kick off auto-titling for the session's first user message; never fatal."""
-    session_db = getattr(agent, "_session_db", None)
+    session_db = _turn_session_db(agent)
     session_id = getattr(agent, "session_id", None)
     if not session_db or not session_id:
         return
@@ -908,7 +913,7 @@ def _mark_spoken_aside_turn(agent: Any, user_msg: dict[str, Any], durable_conten
     user_msg["display_metadata"] = {
         **(metadata if isinstance(metadata, dict) else {}), VOICE_ASIDE_DISPLAY_METADATA_KEY: True}
     row_id = user_msg.get("_row_id")
-    if getattr(agent, "_session_db", None) is None or not isinstance(row_id, int):
+    if _turn_session_db(agent) is None or not isinstance(row_id, int):
         return
     from agent.agent_init_session import agent_interface
     store = agent_interface(agent)
@@ -1052,7 +1057,7 @@ def _withhold_blocked_prompt(agent: Any, turn_user_msg: dict[str, Any], typed: A
         else:
             turn_user_msg[MERGED_TURN_SPANS] = spans
         turn_user_msg["display_metadata"] = metadata
-        _db = getattr(agent, "_session_db", None)
+        _db = _turn_session_db(agent)
         _row_id = turn_user_msg.get("_row_id")
         if _db is None or not isinstance(_row_id, int):
             return
@@ -1342,7 +1347,7 @@ def _stamp_api_content_sidecar(
     with _persist_lock(agent):
         _row_id = _turn_user_msg.get("_row_id")
         _in_place_compacted = preflight_compressed and bool(getattr(agent, "_last_compaction_in_place", False))
-        _db = getattr(agent, "_session_db", None)
+        _db = _turn_session_db(agent)
         if _db is None or not (isinstance(_row_id, int) or _in_place_compacted):
             return
         from agent.agent_init_session import agent_interface
@@ -1385,7 +1390,7 @@ def _append_multimodal_context(
 
     with _persist_lock(agent):
         _row_id = turn_user_msg.get("_row_id")
-        _db = getattr(agent, "_session_db", None)
+        _db = _turn_session_db(agent)
         if _db is None or not isinstance(_row_id, int):
             return
         from agent.agent_init_session import agent_interface
@@ -1657,7 +1662,7 @@ def _backfill_committed_api_content(agent: Any, msg: dict[str, Any], composed: s
     from agent.session_persistence import _persist_lock
 
     with _persist_lock(agent):
-        _db = getattr(agent, "_session_db", None)
+        _db = _turn_session_db(agent)
         if _db is None:
             msg["api_content"] = composed
             return True

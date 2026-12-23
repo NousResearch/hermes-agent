@@ -1201,7 +1201,7 @@ export function useSessionActions({
 
       const listedStored = ownerLookupSessionRows().find(session => sessionMatchesStoredId(session, storedSessionId))
       const hoistedColdPrefetch = startHoistedTranscriptPrefetch(storedSessionId, transcriptRestScope(ownerRoute, listedStored, ambientConnectionId), {
-        authoritativeSnapshot: options?.authoritativeSnapshot, warmAtEntry: warmAtEntry !== null, watchWindow: isWatchWindow()
+        ...options, warmAtEntry: warmAtEntry !== null, watchWindow: isWatchWindow()
       })
       // The click-time read paints when it lands, not when the gateway swap below settles.
       const closeEarlyReadPaint = paintEarlyRead(provisional, ownerRoute || listedStored?.profile ? transcriptRestScope(ownerRoute, listedStored, ambientConnectionId) : undefined, hoistedColdPrefetch, listedStored?.id)
@@ -1863,7 +1863,7 @@ export function useSessionActions({
         // max(prefetch, resume) instead of their sum. The prefetch paints the
         // transcript as soon as it lands; the RPC binds the runtime id.
         // Watch windows skip the prefetch — lazy resume attaches the live mirror.
-        const prefetchPromise = coldTranscriptPrefetch(storedSessionId, hoistedColdPrefetch, sessionRestScope, { authoritativeSnapshot: options?.authoritativeSnapshot, watchWindow })
+        const prefetchPromise = coldTranscriptPrefetch(storedSessionId, hoistedColdPrefetch, sessionRestScope, { ...options, watchWindow })
 
         let resumeRuntimeBaselineMessages: ChatMessage[] = []
         const resumeStartedAt = Date.now() / 1000

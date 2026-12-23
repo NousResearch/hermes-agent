@@ -52,11 +52,11 @@ const history: SessionMessage[] = [
   { id: 2, role: 'assistant', content: 'hi there', timestamp: 11 }
 ] as SessionMessage[]
 
-const resumed = (running: boolean) =>
+const resumed = (running: boolean, sessionKey = storedId) =>
   ({
     session_id: 'runtime-1',
-    session_key: storedId,
-    resumed: storedId,
+    session_key: sessionKey,
+    resumed: sessionKey,
     messages: [],
     messages_omitted: true,
     message_count: history.length,
@@ -179,4 +179,25 @@ it.each([
   expect(texts().slice(0, 4)).toEqual(['hello', 'hi there', 'missed prompt', 'missed reply'])
   expect(texts().filter(text => text === 'working on it')).toHaveLength(running ? 1 : 0)
   expect($activeSessionId.get()).toBe('runtime-1')
+})
+
+// Compaction gave the chat a new id, so its refresh cannot take the warm path and resumes cold. That resume
+// has to use the page that landed: reading again, late again, would detach and re-attach the chat for ever.
+it('settles after one refresh when the resumed chat continues under a new id', async () => {
+  vi.useFakeTimers()
+  const page = { session_id: 'child', messages: [...history, ...newerRows] }
+  const read = vi.mocked(getLatestSessionMessages)
+  read.mockImplementation(() => new Promise(resolve => setTimeout(() => resolve(page), 5_000)))
+  const gateway = vi.fn(async () => resumed(false, 'child'))
+  setMessages(toChatMessages(history))
+  const hook = mount(gateway)
+
+  await act(async () => {
+    void hook.result.current.resumeSession(storedId, true)
+    await vi.advanceTimersByTimeAsync(120_000)
+  })
+
+  expect(read.mock.calls.length).toBeLessThanOrEqual(3)
+  expect($activeSessionId.get()).toBe('runtime-1')
+  expect(texts()).toEqual(['hello', 'hi there', 'missed prompt', 'missed reply'])
 })

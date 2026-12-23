@@ -9,6 +9,8 @@ export interface HoistedTranscriptPrefetch {
 
 export interface HoistedPrefetchGate {
   authoritativeSnapshot?: boolean
+  /** The page a late read already brought (late-history.ts): it is the prefetch. */
+  landedPage?: SessionMessagesResponse
   watchWindow: boolean
   warmAtEntry: boolean
 }
@@ -27,7 +29,7 @@ export function startHoistedTranscriptPrefetch(
 ): HoistedTranscriptPrefetch | null {
   // An undefined scope proves nothing about the owner, and the ambient
   // connection may change across `openResumeGateway`. Never hoist that probe.
-  if (!scope || gate.warmAtEntry || gate.authoritativeSnapshot || gate.watchWindow) {
+  if (!scope || gate.landedPage || gate.warmAtEntry || gate.authoritativeSnapshot || gate.watchWindow) {
     return null
   }
 
@@ -61,10 +63,14 @@ export function coldTranscriptPrefetch(
   storedSessionId: string,
   hoisted: HoistedTranscriptPrefetch | null,
   resolvedScope: ProfileScope,
-  gate: Pick<HoistedPrefetchGate, 'authoritativeSnapshot' | 'watchWindow'>
+  gate: Omit<HoistedPrefetchGate, 'warmAtEntry'>
 ): Promise<SessionMessagesResponse | null> | null {
   if (gate.watchWindow || gate.authoritativeSnapshot) {
     return null
+  }
+
+  if (gate.landedPage) {
+    return Promise.resolve(gate.landedPage)
   }
 
   return reuseHoistedTranscriptPrefetch(storedSessionId, hoisted, resolvedScope)

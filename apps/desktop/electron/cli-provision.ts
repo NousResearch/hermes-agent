@@ -12,29 +12,61 @@ type ProvisionFs = Pick<
 > &
   Partial<Pick<typeof fs, 'readFileSync'>>
 
-/** Remove only the absolute, same-name links this bundle's provisioner creates. */
-export function removeBundleCliLinks(payloadRoot: string, binDir: string): void {
-  if (!fs.existsSync(binDir)) {
-    return
+function matchingBundleCliLinks(payloadRoot: string, binDir: string): string[] {
+  let entries: fs.Dirent[]
+
+  try {
+    entries = fs.readdirSync(binDir, { withFileTypes: true })
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+      return []
+    }
+
+    throw error
   }
 
   const payloadBin: string = path.resolve(payloadRoot, 'bin')
+  const links: string[] = []
 
-  for (const entry of fs.readdirSync(binDir, { withFileTypes: true })) {
+  for (const entry of entries) {
     if (!entry.isSymbolicLink()) {
       continue
     }
 
     const link: string = path.join(binDir, entry.name)
-    const destination: string = fs.readlinkSync(link)
+    let destination: string
+
+    try {
+      destination = fs.readlinkSync(link)
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+        continue
+      }
+
+      throw error
+    }
 
     if (
       path.isAbsolute(destination) &&
       path.dirname(destination) === payloadBin &&
       path.basename(destination) === entry.name
     ) {
-      fs.unlinkSync(link)
+      links.push(link)
     }
+  }
+
+  return links
+}
+
+/** True when any absolute, same-name managed symlink in `binDir` points into `payloadRoot/bin`. */
+export function hasBundleCliLinks(payloadRoot: string, binDir: string): boolean {
+  return matchingBundleCliLinks(payloadRoot, binDir).length > 0
+}
+
+/** Remove only the absolute, same-name links this bundle's provisioner creates. */
+export function removeBundleCliLinks(payloadRoot: string, binDir: string): void {
+  for (const link of matchingBundleCliLinks(payloadRoot, binDir)) {
+    fs.unlinkSync(link)
   }
 }
 

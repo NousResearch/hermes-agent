@@ -9,6 +9,8 @@ import sys
 import threading
 from types import SimpleNamespace
 
+import pytest
+
 from plugins.plugin_loader import load_plugin_module
 
 
@@ -185,6 +187,7 @@ def test_parent_shells_run_from_their_own_package_folders(tmp_path, monkeypatch)
                 sys.modules.pop(name, None)
 
 
+@pytest.mark.require_symlinks
 def test_stale_cached_module_from_deleted_symlink_reloads(tmp_path):
     """Profile A symlinks the shared plugin and loads it; A is deleted; the shared path (same
     resolved digest, so same module name) must reload instead of returning None forever."""
@@ -237,7 +240,7 @@ def test_cached_module_from_existing_other_dir_is_still_refused(tmp_path):
 
 
 def test_cached_module_with_unusable_file_is_refused_not_evicted(tmp_path):
-    """A cached __file__ that of an unusable type must refuse like
+    """A cached __file__ of an unusable type must refuse like
     _same_file does, not raise out of the loader or trigger a stale eviction."""
     import types
 
@@ -257,21 +260,30 @@ def test_cached_module_with_unusable_file_is_refused_not_evicted(tmp_path):
         sys.modules.pop(module_name, None)
 
 
-def test_failed_package_exec_drops_siblings_for_a_clean_retry(tmp_path):
+def test_failed_package_exec_drops_siblings_for_a_clean_retry(tmp_path, monkeypatch):
     """If __init__ raises after siblings loaded, the retry must reload and bind them instead
     of skipping the orphans the failed attempt left in sys.modules."""
     plugin_dir = tmp_path / "demo"
     plugin_dir.mkdir()
     (plugin_dir / "helper.py").write_text("TAG = 'helper'\n", encoding="utf-8")
+    subpkg = plugin_dir / "subpkg"
+    subpkg.mkdir()
+    (subpkg / "__init__.py").write_text("TAG = 'subpkg'\n", encoding="utf-8")
     flag = tmp_path / "fail.flag"
     flag.write_text("1", encoding="utf-8")
     (plugin_dir / "__init__.py").write_text(
         "from pathlib import Path\n"
+        "from . import subpkg\n"
         f"if Path({str(flag)!r}).exists():\n"
         "    raise RuntimeError('boom')\n"
         "from .helper import TAG\n",
         encoding="utf-8")
     module_name = "test_plugin_loader_package.failed_exec_retry"
+    # Parent package must exist for the nested relative import below.
+    import types
+    parent = types.ModuleType("test_plugin_loader_package")
+    parent.__path__ = []
+    monkeypatch.setitem(sys.modules, "test_plugin_loader_package", parent)
     log = logging.getLogger(__name__)
     try:
         try:
@@ -281,11 +293,13 @@ def test_failed_package_exec_drops_siblings_for_a_clean_retry(tmp_path):
             pass
         assert module_name not in sys.modules
         assert f"{module_name}.helper" not in sys.modules
+        assert f"{module_name}.subpkg" not in sys.modules
 
         flag.unlink()
         module = load_plugin_module(module_name, plugin_dir, parents=(), logger=log)
         assert module is not None and module.TAG == "helper"
         assert module.helper.TAG == "helper"
+        assert module.subpkg.TAG == "subpkg"
     finally:
         for name in tuple(sys.modules):
             if name == module_name or name.startswith(f"{module_name}."):

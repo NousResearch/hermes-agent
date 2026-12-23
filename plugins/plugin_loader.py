@@ -349,8 +349,9 @@ def _load_plugin_module_locked(module_name: str, plugin_dir: Path, init_file: Pa
         # in sys.modules, so leaving them would bind the stale copies) and load afresh.
         logger.warning("Module %s was loaded from %s, which no longer exists; reloading from %s",
                        module_name, cached_file, init_file)
-        for name in [n for n in sys.modules if n == module_name or n.startswith(f"{module_name}.")]:
-            sys.modules.pop(name, None)
+        for name in list(sys.modules):  # snapshot: concurrent imports mutate the live mapping
+            if name == module_name or name.startswith(f"{module_name}."):
+                sys.modules.pop(name, None)
     for parent in parents:
         _exec_parent_shell(parent)
     if synthetic_namespace:
@@ -360,6 +361,7 @@ def _load_plugin_module_locked(module_name: str, plugin_dir: Path, init_file: Pa
     if mod is None:
         return None
     loaded_submodules = []
+    preexisting_submodules = {n for n in list(sys.modules) if n.startswith(f"{module_name}.")}
     for sub_file in plugin_dir.glob("*.py"):
         full_sub_name = f"{module_name}.{sub_file.stem}"
         if sub_file.name == "__init__.py" or full_sub_name in sys.modules:
@@ -372,10 +374,13 @@ def _load_plugin_module_locked(module_name: str, plugin_dir: Path, init_file: Pa
     try:
         _exec_package(mod, module_name)
     except BaseException:
-        # _exec_package dropped module_name; drop this attempt's siblings too, or the retry
-        # skips them as already loaded and never binds them onto the fresh module.
-        for sub_name, _sub_mod in loaded_submodules:
-            sys.modules.pop(f"{module_name}.{sub_name}", None)
+        # _exec_package dropped module_name; drop everything this attempt loaded under it --
+        # top-level siblings and nested subpackages __init__ imported -- or the retry reuses
+        # the stale copies and never binds them onto the fresh module. Snapshot first:
+        # concurrent imports mutate sys.modules during iteration.
+        for name in list(sys.modules):
+            if name.startswith(f"{module_name}.") and name not in preexisting_submodules:
+                sys.modules.pop(name, None)
         raise
     parent_name, child_name = module_name.rsplit(".", 1)
     parent_mod = sys.modules.get(parent_name)

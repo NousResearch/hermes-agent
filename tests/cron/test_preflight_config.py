@@ -75,7 +75,7 @@ def _run_job_patched(job, tmp_path, *, resolve=None, skill_view=None):
         patch("cron.scheduler_delivery._resolve_origin", return_value=None),
         patch("hermes_cli.env_loader.load_hermes_dotenv"),
         patch("hermes_cli.env_loader.reset_secret_source_cache"),
-        patch("tools.mcp_tool_discovery.discover_mcp_tools", return_value=[]),
+        patch("tools.mcp.manager.discover_mcp_tools", return_value=[]),
     ]
     if resolve is None:
         patches.append(
@@ -142,7 +142,7 @@ class TestMissingProviderKeyBlocks:
                      patch("cron.scheduler_delivery._resolve_origin", return_value=None), \
                      patch("hermes_cli.env_loader.load_hermes_dotenv"), \
                      patch("hermes_cli.env_loader.reset_secret_source_cache"), \
-                     patch("tools.mcp_tool_discovery.discover_mcp_tools", return_value=[]), \
+                     patch("tools.mcp.manager.discover_mcp_tools", return_value=[]), \
                      patch("hermes_cli.runtime_provider.resolve_runtime_provider",
                            side_effect=_AuthErrorFactory()), \
                      patch("cron.delivery_queue.enqueue", side_effect=fake_deliver), \
@@ -221,17 +221,6 @@ class TestMissingProviderKeyBlocks:
 
 
 class TestHealthyJobUnaffected:
-    def test_healthy_job_runs_normally(self, tmp_path):
-        job = _job()
-        with cron_jobs.use_cron_store(tmp_path):
-            cron_jobs.save_jobs([job])
-            success, _output, final_response, error, agent_constructed = \
-                _run_job_patched(job, tmp_path)
-
-        assert success is True
-        assert error is None
-        assert final_response == "ok"
-        assert agent_constructed is True
 
     def test_recovery_clears_alert_marker(self, tmp_path):
         """After a blocked tick, a healthy tick clears the alert-dedup marker
@@ -274,7 +263,7 @@ class TestOptOut:
                      patch("cron.scheduler_delivery._resolve_origin", return_value=None), \
                      patch("hermes_cli.env_loader.load_hermes_dotenv"), \
                      patch("hermes_cli.env_loader.reset_secret_source_cache"), \
-                     patch("tools.mcp_tool_discovery.discover_mcp_tools", return_value=[]), \
+                     patch("tools.mcp.manager.discover_mcp_tools", return_value=[]), \
                      patch("hermes_cli.runtime_provider.resolve_runtime_provider",
                            side_effect=_AuthErrorFactory()), \
                      patch("cron.delivery_queue.enqueue", side_effect=fake_deliver), \

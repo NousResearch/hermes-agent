@@ -1,4 +1,6 @@
 import type { GatewayRequest } from '@/app/session/hooks/use-prompt-actions/utils'
+import { ownerHoldsQueueOf, unparkQueuedPrompts } from '@/store/composer-queue'
+import { type ReplyTarget, replyToWire } from '@/store/reply-target'
 import { requestForOwnedSession } from '@/store/session-states'
 
 export async function discardLostPrompt(
@@ -15,6 +17,32 @@ export async function discardLostPrompt(
     session_id: targetSessionId,
     admission_id: admissionId
   })
+}
+
+/** Release the queued rows a Stop held on the owner (`session.interrupt` `hold_queue`): the FIFO
+ *  runs again. Its pending fanout repaints every window's panel as not paused. */
+export async function resumeHeldQueue(
+  sessionId: string | null | undefined,
+  queueSessionKey: string,
+  request: GatewayRequest
+): Promise<unknown> {
+  return requestForOwnedSession(queueSessionKey, request, 'prompt.resume_queue', {
+    session_id: sessionId ?? queueSessionKey
+  })
+}
+
+/** Resume a parked queue. An owner that holds the queue (a Stop's `hold_queue`) releases it first:
+ *  until it has, the panel stays parked, so a refused release leaves Resume there to retry. */
+export async function resumeParkedQueue(
+  sessionId: string | null | undefined,
+  queueSessionKey: string,
+  request: GatewayRequest | undefined
+): Promise<void> {
+  if (request && ownerHoldsQueueOf(queueSessionKey)) {
+    await resumeHeldQueue(sessionId, queueSessionKey, request)
+  }
+
+  unparkQueuedPrompts(queueSessionKey)
 }
 
 /** Withdraw a server-queued admission. The authority settles every waiter and its pending fanout
@@ -56,12 +84,15 @@ export async function replaceQueuedPrompt(
   admissionId: string,
   text: string,
   submissionId: string,
-  request: GatewayRequest
+  request: GatewayRequest,
+  replyTo?: ReplyTarget
 ): Promise<unknown> {
   return requestForOwnedSession(queueSessionKey, request, 'prompt.replace_queued', {
     session_id: sessionId ?? queueSessionKey,
     admission_id: admissionId,
     submission_id: submissionId,
-    text
+    text,
+    // The owner keeps a quote the edit omits; send this one only when the composer holds it.
+    ...(replyTo ? { reply_to: replyToWire(replyTo) } : {})
   })
 }

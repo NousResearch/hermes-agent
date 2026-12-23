@@ -1,6 +1,6 @@
 """Finite background tasks launched by the gateway /bg command."""
 
-from contextlib import suppress
+from contextlib import ExitStack, suppress
 import logging
 import os
 from typing import Optional
@@ -50,6 +50,7 @@ class GatewayBackgroundMixin:
             return
         _thread_metadata = self._thread_metadata_for_source(source, event_message_id)
 
+        cleanup = ExitStack()
         try:
             user_config = _load_gateway_config()
             model, runtime_kwargs = self._resolve_session_agent_runtime(source=source, user_config=user_config)
@@ -63,8 +64,8 @@ class GatewayBackgroundMixin:
             max_iterations = _current_max_iterations()
             reasoning_config = self._resolve_session_reasoning_config(source=source, model=model)
             self._reasoning_config = reasoning_config
-            self._service_tier = self._resolve_session_service_tier(source=source)
-            turn_route = self._resolve_turn_agent_config(prompt, model, runtime_kwargs)
+            service_tier = self._resolve_session_service_tier(source=source)
+            turn_route = self._resolve_turn_agent_config(prompt, model, runtime_kwargs, tier=service_tier)
 
             # Enrich the prompt with image descriptions (same as the main flow).
             enriched_prompt = prompt
@@ -79,7 +80,8 @@ class GatewayBackgroundMixin:
                     logger.warning("Background task vision enrichment failed: %s", e, exc_info=True)
 
             def run_sync():
-                from gateway.session_context import declare_stateless_channel
+                from gateway.session_context import declare_stateless_channel, engage_session_context
+                engage_session_context()  # /bg can construct the first agent before any regular turn.
                 # This finite /bg session has no route for a completion after its final reply.
                 declare_stateless_channel()
                 agent = AIAgent(
@@ -92,7 +94,7 @@ class GatewayBackgroundMixin:
                     enabled_toolsets=enabled_toolsets,
                     disabled_toolsets=disabled_toolsets,
                     reasoning_config=reasoning_config,
-                    service_tier=self._service_tier,
+                    service_tier=turn_route.get("service_tier"),
                     request_overrides=turn_route.get("request_overrides"),
                     providers_allowed=pr.get("only"),
                     providers_ignored=pr.get("ignore"),
@@ -101,15 +103,18 @@ class GatewayBackgroundMixin:
                     provider_require_parameters=pr.get("require_parameters", False),
                     provider_data_collection=pr.get("data_collection"),
                     session_id=task_id,
-                    platform=platform_key,
+                    platform=platform_key, side_agent=True,
                     **{k: getattr(source, k) for k in (
                         "user_id", "user_id_alt", "user_name", "chat_id", "chat_name", "chat_type", "thread_id",
                     )},
-                    session_db=getattr(self._session_db, "_db", self._session_db),
+                    persistence=getattr(self, "persistence", None),
                     # Reload from disk — do not reuse the startup snapshot.
                     # See #60955.
                     fallback_model=self._refresh_fallback_model(),
                 )
+                # Built outside the turn wiring, so it takes its chat's Daybreak verdicts here.
+                agent.daybreak_surface = self._daybreak_surface(source) is True
+                agent.daybreak = self._load_daybreak(source) is True
                 try:
                     return agent.run_conversation(user_message=enriched_prompt, task_id=task_id)
                 finally:
@@ -130,6 +135,8 @@ class GatewayBackgroundMixin:
             if response:
                 media_files, response = adapter.extract_media(response)
                 media_files = BasePlatformAdapter.filter_media_delivery_paths(media_files)
+                from gateway.platforms.docker_media_paths import stage_docker_media
+                media_files, _ = await stage_docker_media(media_files, [], cleanup)
                 images, text_content = adapter.extract_images(response)
             if text_content:
                 await adapter.send(chat_id=source.chat_id, content=header + text_content, metadata=_thread_metadata)
@@ -173,3 +180,5 @@ class GatewayBackgroundMixin:
                         t("gateway.background.failed", preview=_bg_prompt_preview(prompt)),
                         metadata=_thread_metadata, logical_platform=source.platform,
                     )
+        finally:
+            cleanup.close()

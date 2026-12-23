@@ -3,6 +3,7 @@ import type { ReactNode } from 'react'
 import { useEffect, useMemo } from 'react'
 
 import { COMPOSER_AREAS } from '@/app/chat/composer/contrib'
+import { requestComposerFocus } from '@/app/chat/composer/focus'
 import { terminalMenuHandleFor } from '@/app/right-sidebar/terminal/terminal-context-menu'
 import { openStarMapNodeMenuFor } from '@/app/starmap/context-menu-handle'
 import { DROPDOWN_KIT } from '@/components/ui/actions-menu'
@@ -20,6 +21,7 @@ import { useContributions } from '@/contrib/react/use-contributions'
 import { registry } from '@/contrib/registry'
 import type { Contribution } from '@/contrib/types'
 import { type Translations, useI18n } from '@/i18n'
+import { copyImageFromUrl } from '@/lib/browser-image-copy'
 import { writeClipboardText } from '@/lib/clipboard'
 import { hostPathLabel, hudForcesNativeLinks, normalizeExternalUrl, openExternalLink } from '@/lib/external-link'
 import { hostHas } from '@/lib/host-capabilities'
@@ -27,7 +29,8 @@ import { formatCombo } from '@/lib/keybinds/combo'
 import { isRemoteGateway } from '@/lib/media'
 import { reachablePreviewUrl } from '@/lib/preview-reach'
 import { isBrowserOwnedTouch } from '@/lib/touch-interaction'
-import { openPreview } from '@/store/preview'
+import { openUrlInNewBrowserTab } from '@/store/preview'
+import { setReplyTarget } from '@/store/reply-target'
 
 import { type ComposerMenuRow, type ComposerMenuTarget, resolveComposerMenuSections } from './composer-menu'
 import { ShellMenuItems } from './shell-menu-items'
@@ -223,6 +226,65 @@ function hasCuttableSelection(formField: HTMLInputElement | HTMLTextAreaElement 
   return formField ? (formField.selectionStart ?? 0) !== (formField.selectionEnd ?? 0) : selectionText.length > 0
 }
 
+function copyDomImage(imageUrl: string) {
+  if (window.hermesDesktop?.contextMenuCopyImage) {
+    void window.hermesDesktop.contextMenuCopyImage()
+  } else if (imageUrl) {
+    void copyImageFromUrl(imageUrl)
+  }
+}
+
+function domImageSection(
+  target: ContextMenuDomTarget,
+  copy: Translations['contextMenu'],
+  openInApp: boolean
+): ReactNode[] {
+  const imageIsWeb = isWebUrl(target.imageUrl)
+
+  return [
+    imageIsWeb && openInApp ? (
+      <Item
+        icon="globe"
+        key="image-open-app"
+        label={copy.link.openInApp}
+        onSelect={() => openUrlInNewBrowserTab(target.imageUrl, hostPathLabel(target.imageUrl))}
+      />
+    ) : null,
+    imageIsWeb ? (
+      <Item
+        icon="link-external"
+        key="image-open-external"
+        label={copy.link.openExternal}
+        onSelect={() => openExternalLink(target.imageUrl)}
+      />
+    ) : null,
+    window.hermesDesktop?.contextMenuCopyImage || target.imageUrl ? (
+      <Item
+        icon="file-media"
+        key="image-copy"
+        label={copy.image.copyImage}
+        onSelect={() => copyDomImage(target.imageUrl)}
+      />
+    ) : null,
+    target.imageUrl ? (
+      <Item
+        icon="copy"
+        key="image-copy-address"
+        label={copy.image.copyImageAddress}
+        onSelect={() => void writeClipboardText(target.imageUrl)}
+      />
+    ) : null,
+    target.imageUrl ? (
+      <Item
+        icon="save"
+        key="image-save"
+        label={copy.image.saveImageAs}
+        onSelect={() => void window.hermesDesktop?.saveImageFromUrl?.(target.imageUrl)}
+      />
+    ) : null
+  ].filter(Boolean)
+}
+
 function domSections(
   open: Extract<OpenContextMenu, { kind: 'dom' }>,
   t: Translations,
@@ -233,9 +295,29 @@ function domSections(
   const sections: ReactNode[][] = []
   const linkUrl = target.linkUrl ? normalizeExternalUrl(target.linkUrl) : ''
   const linkIsWeb = isWebUrl(linkUrl)
-  const imageIsWeb = isWebUrl(target.imageUrl)
   const openInApp = !hudForcesNativeLinks()
   const showResolvedCopy = linkIsWeb && isRemoteGateway() && isLoopbackUrl(linkUrl)
+
+  // Reply sits first for a message, Discord-style. Selection text was captured
+  // at right-click time by the resolver, so a quoted snippet is already clean.
+  if (target.reply) {
+    sections.push([
+      <Item
+        icon="reply"
+        key="message-reply"
+        label={t.assistant.thread.reply}
+        onSelect={() => {
+          const { composerTarget, reply, sessionKey } = target.reply!
+
+          closeContextMenu()
+          requestAnimationFrame(() => {
+            setReplyTarget(sessionKey, reply)
+            requestComposerFocus(composerTarget ?? 'active')
+          })
+        }}
+      />
+    ])
+  }
 
   // The edit verbs and spell-check actions act on the sender's FOCUSED
   // element in main. Focus cannot be restored while the menu is open: the
@@ -297,7 +379,7 @@ function domSections(
             icon="globe"
             key="link-open-app"
             label={copy.link.openInApp}
-            onSelect={() => openPreview({ kind: 'url', label: hostPathLabel(linkUrl), source: linkUrl, url: linkUrl })}
+            onSelect={() => openUrlInNewBrowserTab(linkUrl, hostPathLabel(linkUrl))}
           />
         ) : null,
         <Item
@@ -325,55 +407,7 @@ function domSections(
   }
 
   if (target.onImage) {
-    sections.push(
-      [
-        imageIsWeb && openInApp ? (
-          <Item
-            icon="globe"
-            key="image-open-app"
-            label={copy.link.openInApp}
-            onSelect={() =>
-              openPreview({
-                kind: 'url',
-                label: hostPathLabel(target.imageUrl),
-                source: target.imageUrl,
-                url: target.imageUrl
-              })
-            }
-          />
-        ) : null,
-        imageIsWeb ? (
-          <Item
-            icon="link-external"
-            key="image-open-external"
-            label={copy.link.openExternal}
-            onSelect={() => openExternalLink(target.imageUrl)}
-          />
-        ) : null,
-        <Item
-          icon="file-media"
-          key="image-copy"
-          label={copy.image.copyImage}
-          onSelect={() => void window.hermesDesktop?.contextMenuCopyImage?.()}
-        />,
-        target.imageUrl ? (
-          <Item
-            icon="copy"
-            key="image-copy-address"
-            label={copy.image.copyImageAddress}
-            onSelect={() => void writeClipboardText(target.imageUrl)}
-          />
-        ) : null,
-        target.imageUrl ? (
-          <Item
-            icon="save"
-            key="image-save"
-            label={copy.image.saveImageAs}
-            onSelect={() => void window.hermesDesktop?.saveImageFromUrl?.(target.imageUrl)}
-          />
-        ) : null
-      ].filter(Boolean)
-    )
+    sections.push(domImageSection(target, copy, openInApp))
   }
 
   if (target.editable) {
@@ -501,7 +535,7 @@ function guestSections(open: Extract<OpenContextMenu, { kind: 'guest' }>, t: Tra
             icon="globe"
             key="guest-link-open-app"
             label={copy.link.openInApp}
-            onSelect={() => openPreview({ kind: 'url', label: hostPathLabel(linkUrl), source: linkUrl, url: linkUrl })}
+            onSelect={() => openUrlInNewBrowserTab(linkUrl, hostPathLabel(linkUrl))}
           />
         ) : null,
         <Item
@@ -790,8 +824,16 @@ export function AppContextMenu() {
     >
       <DropdownMenuTrigger asChild>
         {/* A zero-size anchor at the click point: the menu positions against
-            it exactly like a real trigger. */}
-        <span aria-hidden style={{ left: open.x, position: 'fixed', top: open.y }} />
+            it exactly like a real trigger. Convert viewport click coords into
+            CSS px when the Webapp applies CSS zoom on <html>. */}
+        <span
+          aria-hidden
+          style={{
+            left: `calc(${open.x}px / var(--browser-ui-scale, 1))`,
+            position: 'fixed',
+            top: `calc(${open.y}px / var(--browser-ui-scale, 1))`
+          }}
+        />
       </DropdownMenuTrigger>
       <DropdownMenuContent
         align="start"

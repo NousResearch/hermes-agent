@@ -11,7 +11,8 @@ Behaviour contracts, with the summariser stubbed at its model boundary:
 * without a completed candidate, compaction waits for a running pass whose window fits (forwarding its
   progress to the host) until the host's deadline, and a pass overtaken by compaction or a session boundary
   cannot publish (a same-session rebind keeps the candidate);
-* manual, focus, overflow-recovery and memory-context compactions summarise fresh, and memory-provider
+* ``/compress here N``, focus, overflow-recovery and memory-context compactions summarise fresh (a plain
+  manual one splices: test_prepared_compaction_manual.py), and memory-provider
   context stops further passes;
 * a splice leaves the live compressor as the inline call would: main-model fallback state and telemetry.
 """
@@ -29,6 +30,9 @@ from agent import prepared_compaction as pc
 from agent.context_compressor import COMPRESSED_SUMMARY_METADATA_KEY, ContextCompressor
 from agent.model_metadata import estimate_messages_tokens_rough
 from agent.prepared_compaction import PreparedCompaction
+from tests.fixtures.storage_read import conversation
+from tests.fixtures.storage_seed import seed_messages, seed_session
+from tests.gateway.fixtures.storage_handles import close_storage_handles, storage_handle
 from tests.waiting import wait_until
 
 
@@ -131,14 +135,16 @@ def test_config_flag_reaches_the_compressor_through_the_loader(tmp_path, monkeyp
     from hermes_cli.config import DEFAULT_CONFIG, load_config_readonly
 
     agent = SimpleNamespace(model="m", provider="openrouter", api_mode="chat_completions", quiet_mode=True)
-    assert DEFAULT_CONFIG["compression"]["prepare_ahead"] is False
-    assert _parse_compression_config(agent, load_config_readonly()).prepare_ahead is False
+    assert DEFAULT_CONFIG["compression"]["prepare_ahead"] is True
+    assert _parse_compression_config(agent, load_config_readonly()).prepare_ahead is True
+    # The gateway reads the user file with no defaults merged: an absent key is still on there.
+    assert _parse_compression_config(agent, {}).prepare_ahead is True
 
     home = tmp_path / "profile"
     home.mkdir()
-    (home / "config.yaml").write_text("compression:\n  prepare_ahead: true\n", encoding="utf-8")
+    (home / "config.yaml").write_text("compression:\n  prepare_ahead: false\n", encoding="utf-8")
     monkeypatch.setenv("HERMES_HOME", str(home))
-    assert _parse_compression_config(agent, load_config_readonly()).prepare_ahead is True
+    assert _parse_compression_config(agent, load_config_readonly()).prepare_ahead is False
 
 
 # --------------------------------------------------------------------------- the pass
@@ -179,6 +185,22 @@ def test_gates_start_no_pass(setup):
     assert cc.threshold_tokens == 20000
     assert pc.maybe_prepare(agent, _messages(30), origin="test") is None
     assert cc.calls == []
+
+
+def test_auto_only_defers_preparation_on_official_codex():
+    cc = _compressor()
+    agent = _agent(cc)
+    agent.codex_responses_native_compaction = "auto"
+    agent.api_mode = "codex_responses"
+    agent.provider = "openai-codex"
+    agent.base_url = "https://chatgpt.com/backend-api/codex"
+    agent.model = "gpt-6.3-astra"
+    assert pc.maybe_prepare(agent, _messages(30), origin="test") is None
+    agent.provider, agent.base_url = "openai", "https://api.openai.com/v1"
+    thread = pc.maybe_prepare(agent, _messages(30), origin="test")
+    assert thread is not None
+    thread.join(5.0)
+    assert cc.calls
 
 
 @pytest.mark.parametrize("agent_attrs", [
@@ -352,8 +374,8 @@ def test_changed_prefix_never_splices(change):
 
 
 @pytest.mark.parametrize("kwargs", [
-    {"force": True}, {"focus_topic": "auth bug"}, {"bypass_cooldown": True}, {"memory_context": "provider note"},
-], ids=["manual", "focus", "overflow-recovery", "memory-context"])
+    {"fresh_summary": True}, {"focus_topic": "auth bug"}, {"bypass_cooldown": True}, {"memory_context": "provider note"},
+], ids=["here", "focus", "overflow-recovery", "memory-context"])
 def test_fresh_summary_paths_ignore_and_drop_the_candidate(kwargs):
     cc = _compressor()
     msgs = _messages(30)
@@ -395,14 +417,12 @@ def test_prune_and_blank_echo_drop_do_not_invalidate_the_candidate():
 
 
 def test_identity_survives_a_session_db_round_trip_and_catches_a_rewind(tmp_path):
-    from hermes_state import SessionDB
-
     msgs = _messages(20)
-    db = SessionDB(db_path=tmp_path / "state.db")
-    db.create_session("S1", source="cli")
+    db = storage_handle(tmp_path)
+    seed_session(db, "S1", "cli")
     for m in msgs[1:]:
-        db.append_message("S1", role=m["role"], content=m["content"])
-    replayed = [msgs[0]] + db.get_messages_as_conversation("S1")
+        seed_messages(db, "S1", {"role": m["role"], "content": m["content"]})
+    replayed = [msgs[0]] + conversation(db, "S1")
     window = pc._Window("S1", 4, 15, pc.prefix_identities(replayed, 15))
     assert pc._mismatch(window, msgs, "S1", 4) is None, "the live dicts before their first persist"
     assert pc._mismatch(window, replayed, "S1", 4) is None
@@ -436,6 +456,54 @@ def test_compaction_waits_for_a_running_pass_and_forwards_its_progress():
     assert "Summary v1" in _summary_row(compressed)["content"]
     assert host_progress == ["compaction-prepare"], "pass progress reached the waiting host"
     assert cc.prepared_compaction._pending is None and cc.prepared_compaction._entry is None
+
+
+@pytest.mark.parametrize("host, idle", [("127.0.0.1", 10), ("192.168.1.2", 3610)])
+def test_join_counts_only_loopback_sleep_during_silent_prefill(monkeypatch, host, idle):
+    from agent import conversation_compression, sleep_clock
+    from agent.conversation_compression import CompressionCommitFence
+    from agent.conversation_compression_deadline import compression_call_clock, compression_deadline_scope
+
+    now, awake = 1000.0, 1000.0
+    fake = SimpleNamespace(monotonic=lambda: now)
+    monkeypatch.setattr(pc, "time", fake)
+    monkeypatch.setattr(conversation_compression, "time", fake)
+    monkeypatch.setattr(sleep_clock, "awake_seconds", lambda: awake)
+    cc, msgs = _compressor(), _messages(30)
+    cc.gate = threading.Event()
+    started = threading.Event()
+    generate = _StubCompressor._generate_summary
+
+    def prefill(self, *args, **kwargs):
+        with compression_call_clock(f"http://{host}:8080", "compression", fake.monotonic):
+            started.set()
+            return generate(self, *args, **kwargs)
+
+    monkeypatch.setattr(_StubCompressor, "_generate_summary", prefill)
+    running = pc.maybe_prepare(_agent(cc), msgs, origin="test")
+    assert running is not None and started.wait(5)
+    now += 1200  # Before the join, not the host's to reclaim.
+    fence = CompressionCommitFence(total_ceiling_seconds=600)
+    pending = cc.prepared_compaction._pending
+    wait = pending.done.wait
+
+    def suspend(timeout):
+        nonlocal now, awake
+        now += 3610
+        awake += 10
+        try:
+            assert fence.seconds_since_progress() == pytest.approx(idle)
+            assert fence.deadline_exceeded == (idle > 600)
+        finally:
+            cc.gate.set()
+        return wait(5)
+
+    monkeypatch.setattr(pending.done, "wait", suspend)
+    with compression_deadline_scope(fence):
+        cc.compress(msgs, current_tokens=cc.threshold_tokens + 1)
+    running.join(5)
+    assert [call["worker"] for call in cc.calls] == [True]
+    assert fence.deadline_monotonic == pytest.approx(now + 600 - idle)
 
 
 def test_wait_ends_at_the_host_deadline_then_summarises_inline_and_the_pass_cannot_publish():
@@ -573,13 +641,12 @@ def test_a_held_candidate_starts_no_further_pass_however_far_the_prompt_grows(mo
 
 
 def test_failed_pass_backs_off_without_touching_live_failure_state(tmp_path, monkeypatch):
-    from hermes_state import SessionDB
     import agent.context_compressor as module
 
-    db = SessionDB(db_path=tmp_path / "state.db")
-    db.create_session("S1", source="cli")
+    db = storage_handle(tmp_path)
+    seed_session(db, "S1", "cli")
     cc = _compressor()
-    cc.bind_session_state(db, "S1")
+    cc.bind_session_state(db, "S1", persistence=db)
     msgs = _messages(30)
 
     monkeypatch.setattr(_StubCompressor, "_generate_summary", module.ContextCompressor._generate_summary)
@@ -591,7 +658,7 @@ def test_failed_pass_backs_off_without_touching_live_failure_state(tmp_path, mon
     assert call.call_count == 1
     assert cc.prepared_compaction._entry is None
     assert cc._summary_failure_cooldown_until == 0.0 and cc._last_summary_error is None
-    assert db.get_compression_failure_cooldown("S1") is None
+    assert db.messages.read_compression_cooldown("S1", time.time()) is None
     assert pc.maybe_prepare(_agent(cc), msgs, origin="test") is None, "backs off"
     assert call.call_count == 1
 
@@ -657,16 +724,15 @@ def test_turn_that_crosses_the_trigger_splices_the_summary_prepared_during_its_t
 
     from run_agent import AIAgent
 
-    if prepare_ahead:
-        Path(os.environ["HERMES_HOME"], "config.yaml").write_text(
-            "compression:\n  prepare_ahead: true\n", encoding="utf-8",
-        )
+    Path(os.environ["HERMES_HOME"], "config.yaml").write_text(
+        f"compression:\n  prepare_ahead: {'true' if prepare_ahead else 'false'}\n", encoding="utf-8",
+    )
     tool_defs = [{"type": "function", "function": {
         "name": "web_search", "description": "search", "parameters": {"type": "object", "properties": {}},
     }}]
     with (
-        patch("model_tools.get_tool_definitions", return_value=tool_defs),
-        patch("model_tools.check_toolset_requirements", return_value={}),
+        patch("tools.schemas.get_tool_definitions", return_value=tool_defs),
+        patch("tools.schemas.check_toolset_requirements", return_value={}),
         patch("agent.process_bootstrap.OpenAI"),
     ):
         agent = AIAgent(api_key="test-key-1234567890", base_url="https://openrouter.ai/api/v1",
@@ -706,7 +772,7 @@ def test_turn_that_crosses_the_trigger_splices_the_summary_prepared_during_its_t
         _loop_response(prompt_tokens=6000, content="done"),
     ]
     with (
-        patch("model_tools.handle_function_call", side_effect=run_tool),
+        patch("tools.calls.handle_function_call", side_effect=run_tool),
         patch.object(agent, "_persist_session"),
         patch.object(agent, "_save_trajectory"),
         patch.object(agent, "_cleanup_task_resources"),

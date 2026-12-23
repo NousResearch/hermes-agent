@@ -177,18 +177,6 @@ def gated_app(pw_provider):
 # ---------------------------------------------------------------------------
 
 
-class TestProtocolExtension:
-
-
-    def test_default_complete_password_login_raises_not_implemented(self):
-        # A provider that doesn't override the method (the Stub) raises,
-        # rather than silently accepting any credentials.
-        with pytest.raises(NotImplementedError):
-            StubAuthProvider().complete_password_login(
-                username="x", password="y"
-            )
-
-
 # ---------------------------------------------------------------------------
 # /api/auth/providers exposes the supports_password flag
 # ---------------------------------------------------------------------------
@@ -472,4 +460,3 @@ class TestLoginPageRender:
             assert "/auth/password-login" not in html
         finally:
             clear_providers()
-

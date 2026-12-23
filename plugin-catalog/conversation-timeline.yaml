@@ -1,0 +1,33 @@
+name: conversation-timeline
+title: Conversation Timeline
+repo: https://github.com/Azawa2000/hermes-conversation-timeline
+sha: 43f1a1ae2ba6724023c22e634fd86fb7ce798184
+description: >-
+  Question chips just above the composer in each Hermes Desktop chat: numbered chips
+  for the user's prompts in that conversation, read from the chat's session history
+  through the Desktop SDK (host.request('session.history');
+  host.profileRoutes/host.requestProfile for chats owned by another profile). Click a
+  chip to expand the full prompt with its time and a copy button; long strips scroll
+  sideways and the strip reserves its height through the chat overlay reserve. It never
+  queries or modifies host markup and dispatches no events; refreshes come from
+  message.start/message.complete/session.updated/gateway.ready and the chat's busy
+  flag. English, Simplified and Traditional Chinese UI. No network calls of its own,
+  telemetry, credentials, filesystem/shell access, stored data or self-updater.
+maintainer: Azawa2000
+tier: community
+category: desktop
+requires_hermes: ">=1.0.4"
+version: "1.2.0"
+docs_url: https://github.com/Azawa2000/hermes-conversation-timeline#readme
+readme: true
+platforms: []
+screenshots:
+  - https://raw.githubusercontent.com/Azawa2000/hermes-conversation-timeline/43f1a1ae2ba6724023c22e634fd86fb7ce798184/docs/preview.png
+known_issues:
+  - Lists prompts only; it does not scroll or jump to a message because the SDK exposes no message-level navigation API.
+  - A just-sent prompt appears when the history refresh from the gateway events lands.
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

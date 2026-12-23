@@ -15,6 +15,8 @@ import sys
 from dataclasses import dataclass, field
 from typing import Any
 
+from hermes_cli.plugin_catalog import refresh_catalog_once
+
 # Only these classes have an update path `hermes plugins update <name>` can drive: a catalog install
 # re-pins to the reviewed sha, a tracked git install pulls. A pip row is a PyPI distribution that
 # Hermes never upgrades (#132494), so offering it would promise an update nothing applies.
@@ -85,7 +87,7 @@ def _update_one(row, console, *, interactive: bool) -> tuple[str, str]:
         console.print(f"[yellow]Update of {escape(row.name)} not applied:[/yellow] {escape(str(exc))}")
         return "failed", _short(f"not applied: {exc}")
     except _pc().PluginOperationError as exc:
-        console.print(f"[red]Error:[/red] {escape(str(exc))}")
+        console.print(f"[red]Error:[/red] {exc.as_markup()}", emoji=False)
         return "failed", _short(str(exc))
     except Exception as exc:  # per-plugin batch boundary: a feed timeout or crash must not stop the rest
         logger.warning("update of plugin %s failed", row.name, exc_info=True)
@@ -93,6 +95,8 @@ def _update_one(row, console, *, interactive: bool) -> tuple[str, str]:
         return "failed", _short(f"{type(exc).__name__}: {exc}")
     if not moved:
         return "current", ""
+    from hermes_cli.plugins_activation import report_activation
+    report_activation(console, target.name)  # load it in the running gateway, like `update <name>`
     return "updated", f"{(row.current or '')[:8]}..{(row.latest or '')[:8]}"
 
 
@@ -108,6 +112,7 @@ def _print_plan(console, plan: UpdatePlan) -> None:
         console.print(f"  [dim]skipped {escape(row.name)} ({row.klass}): {escape(reason)}[/dim]")
 
 
+@refresh_catalog_once()
 def cmd_update_all(*, yes: bool = False) -> None:
     """``hermes plugins update [--yes]``: list the plugins with an update and update them all.
 

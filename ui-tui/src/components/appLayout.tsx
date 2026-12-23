@@ -1,10 +1,11 @@
 // Importing the apps barrel registers the reference widget apps at startup.
 import '../sdk/apps/index.js'
 
-import { AlternateScreen, Box, NoSelect, ScrollBox, Text } from '@hermes/ink'
+import { AlternateScreen, Box, NoSelect, ScrollBox, stringWidth, Text } from '@hermes/ink'
 import { useStore } from '@nanostores/react'
 import { Fragment, memo, type MutableRefObject, useEffect, useMemo, useRef } from 'react'
 
+import { cancelBacktrackPrime } from '../app/backtrackStore.js'
 import { useGateway } from '../app/gatewayContext.js'
 import { $inputSelection } from '../app/inputSelectionStore.js'
 import type { AppLayoutProps } from '../app/interfaces.js'
@@ -42,17 +43,52 @@ import { LoopBar } from './loopBar.js'
 import { MessageLine } from './messageLine.js'
 import { PasteHint } from './pasteSections.js'
 import { QueuedMessages } from './queuedMessages.js'
-import { RewindFocusScroller, useRewindFocusIndex } from './rewindFocus.js'
+import { RewindFocusScroller, useBacktrackHint, useRewindFocusIndex } from './rewindFocus.js'
 import { LiveTodoPanel, StreamingAssistant } from './streamingAssistant.js'
 import { type InputCursorSnapshot, TextInput, type TextInputMouseApi } from './textInput.js'
 
 // Box geometry, kept here so the transcript's reservation math matches the
 // rendered overlay exactly.
 
-/** Blank-input hint: live STT text while dictating (stt.streaming) always wins; else a rotating
- *  placeholder on a fresh transcript, or the busy hint. */
-const composerHint = (voicePartial: string, freshTranscript: boolean, busyHint: string) =>
-  voicePartial || (freshTranscript ? placeholder() : busyHint)
+/** Key hint after a next-prompt ghost: Tab (or Right arrow) makes it the draft. */
+export const PROMPT_SUGGESTION_KEY_HINT = '  ⇥ Tab'
+const KEY_HINT_WIDTH = stringWidth(PROMPT_SUGGESTION_KEY_HINT)
+
+function clipSuggestionCells(text: string, maxCells: number): string {
+  const flat = text.replace(/\s+/g, ' ').trim()
+  if (stringWidth(flat) <= maxCells) {
+    return flat
+  }
+  let out = ''
+  let used = 0
+  const budget = Math.max(0, maxCells - 1)
+  for (const ch of flat) {
+    const w = stringWidth(ch)
+    if (used + w > budget) {
+      break
+    }
+    out += ch
+    used += w
+  }
+  return `${out.trimEnd()}…`
+}
+
+/** Blank-input hint: live STT text while dictating (stt.streaming) always wins; then the gateway's
+ *  next-prompt suggestion; else a rotating placeholder on a fresh transcript, or the busy hint. */
+export const composerHint = (
+  voicePartial: string,
+  freshTranscript: boolean,
+  busyHint: string,
+  suggestion: null | string = null,
+  columns = Infinity
+) =>
+  voicePartial ||
+  // One row (the empty input is one row tall), so the key hint stays visible on a long ghost.
+  (suggestion
+    ? clipSuggestionCells(suggestion, Math.max(1, columns - KEY_HINT_WIDTH - 1)) + PROMPT_SUGGESTION_KEY_HINT
+    : freshTranscript
+      ? placeholder()
+      : busyHint)
 
 const PET_BOTTOM = 3 // rows the pet floats above the screen bottom (over the composer)
 const PET_PAD_LEFT = 2
@@ -158,7 +194,6 @@ const TranscriptPane = memo(function TranscriptPane({
   transcript
 }: Pick<AppLayoutProps, 'actions' | 'composer' | 'progress' | 'transcript'> & { nativeMode: boolean }) {
   const ui = useStore($uiState)
-  const T = useT()
   const petBox = useStore($petBox)
   const railCols = useAmbientRailWidth('left') + useAmbientRailWidth('right')
 
@@ -198,6 +233,8 @@ const TranscriptPane = memo(function TranscriptPane({
   const rewindFocusIdx = useRewindFocusIndex(transcript.historyItems)
 
   const clearBlankSelection = (e: { cellIsBlank?: boolean }) => {
+    cancelBacktrackPrime()
+
     if (e.cellIsBlank) {
       actions.clearSelection()
     }
@@ -214,8 +251,6 @@ const TranscriptPane = memo(function TranscriptPane({
               <Text color={ui.theme.color.border}>───</Text>
             </Box>
           )}
-
-          {row.index === rewindFocusIdx && <Text color={ui.theme.color.accent}>{T.prompt.rewind.marker}</Text>}
 
           {row.msg.kind === 'intro' ? (
             nativeMode ? null : (
@@ -247,6 +282,7 @@ const TranscriptPane = memo(function TranscriptPane({
                 sections: ui.sections
               })}
               sections={ui.sections}
+              selected={!nativeMode && row.index === rewindFocusIdx}
               t={ui.theme}
               timestamps={ui.timestamps}
             />
@@ -317,6 +353,40 @@ const TranscriptPane = memo(function TranscriptPane({
     </>
   )
 })
+
+/** The row above the composer: the backtrack hint (primed Esc / armed edit), else the sticky prompt,
+ *  else a blank spacer that still starts an input drag. */
+function ComposerHintRow({
+  onMouseDown,
+  onMouseDrag,
+  onMouseUp,
+  status
+}: Pick<AppLayoutProps, 'status'> & {
+  onMouseDown: (e: GutterMouseEvent) => void
+  onMouseDrag: (e: GutterMouseEvent) => void
+  onMouseUp: () => void
+}) {
+  const ui = useStore($uiState)
+  const backtrackHint = useBacktrackHint()
+
+  if (backtrackHint) {
+    return (
+      <Text color={ui.theme.color.muted} wrap="truncate-end">
+        {backtrackHint}
+      </Text>
+    )
+  }
+
+  return status.showStickyPrompt ? (
+    <Text color={ui.theme.color.muted} wrap="truncate-end">
+      <Text color={ui.theme.color.label}>↳ </Text>
+
+      {status.stickyPrompt}
+    </Text>
+  ) : (
+    <Box height={1} onMouseDown={onMouseDown} onMouseDrag={onMouseDrag} onMouseUp={onMouseUp} />
+  )
+}
 
 const ComposerPane = memo(function ComposerPane({
   actions,
@@ -410,6 +480,8 @@ const ComposerPane = memo(function ComposerPane({
       flexShrink={0}
       fromLeftEdge
       onClick={(e: { cellIsBlank?: boolean }) => {
+        cancelBacktrackPrime()
+
         if (e.cellIsBlank) {
           actions.clearSelection()
         }
@@ -429,15 +501,12 @@ const ComposerPane = memo(function ComposerPane({
         </Text>
       )}
 
-      {status.showStickyPrompt ? (
-        <Text color={ui.theme.color.muted} wrap="truncate-end">
-          <Text color={ui.theme.color.label}>↳ </Text>
-
-          {status.stickyPrompt}
-        </Text>
-      ) : (
-        <Box height={1} onMouseDown={captureInputDrag} onMouseDrag={dragFromSpacer} onMouseUp={endInputDrag} />
-      )}
+      <ComposerHintRow
+        onMouseDown={captureInputDrag}
+        onMouseDrag={dragFromSpacer}
+        onMouseUp={endInputDrag}
+        status={status}
+      />
 
       <GoalBar cols={Math.max(1, composer.cols - 2)} />
       <LoopBar cols={Math.max(1, composer.cols - 2)} />
@@ -495,11 +564,18 @@ const ComposerPane = memo(function ComposerPane({
                   color={ui.theme.color.text}
                   columns={inputColumns}
                   cursorSnapshotRef={cursorSnapshotRef}
+                  liveValueRef={composer.liveInputRef}
                   mouseApiRef={inputMouseRef}
                   onChange={composer.updateInput}
                   onPaste={composer.handleTextPaste}
                   onSubmit={composer.submit}
-                  placeholder={composerHint(voicePartial, composer.empty, ui.busy ? T.composer.interruptHint : '')}
+                  placeholder={composerHint(
+                    voicePartial,
+                    composer.empty,
+                    ui.busy ? T.composer.interruptHint : '',
+                    composer.suggestion,
+                    inputColumns
+                  )}
                   // Exactly the "(and N more toolsets…)" tone. `muted` is a
                   // MID-luminance family tone, so it reads receded on both
                   // poles even when polarity detection is wrong (transparent

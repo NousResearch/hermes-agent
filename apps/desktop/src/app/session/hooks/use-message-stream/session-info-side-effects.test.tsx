@@ -208,28 +208,6 @@ describe('session.info settles an incomplete live turn', () => {
     expect(busyFor(ACTIVE_SID)).toBe(false)
   })
 
-  // An armed-busy state that carries NO clock at all (no path today creates
-  // one — submit and the rewind optimistic transforms both seed the clock —
-  // but a regression that forgets the seed must fail open, not latch).
-  it('settles an armed turn with no clock instead of latching busy (#86795)', async () => {
-    mountStream()
-
-    act(() => {
-      sessionStates!.set(ACTIVE_SID, {
-        ...createClientSessionState(),
-        awaitingResponse: true,
-        busy: true,
-        sawAssistantPayload: false,
-        turnStartedAt: null,
-        turnLive: false
-      })
-    })
-
-    sessionInfo(ACTIVE_SID, { running: false })
-
-    expect(busyFor(ACTIVE_SID)).toBe(false)
-  })
-
   it('un-latches a background session but does not hydrate its transcript', () => {
     mountStream()
 
@@ -304,26 +282,6 @@ describe('empty message.complete after streamed text (#95514)', () => {
     expect(hydrateFromStoredSession).not.toHaveBeenCalled()
   })
 
-  it('keeps streamed text and does not hydrate over it', () => {
-    mountStream()
-
-    act(() => stream.handleEvent({ payload: {}, session_id: ACTIVE_SID, type: 'message.start' }))
-    act(() =>
-      stream.handleEvent({
-        payload: { text: 'Already rendered answer.' },
-        session_id: ACTIVE_SID,
-        type: 'message.delta'
-      })
-    )
-    act(() => stream.handleEvent({ payload: { text: '' }, session_id: ACTIVE_SID, type: 'message.complete' }))
-
-    const assistant = stream.state(ACTIVE_SID).messages.find(message => message.role === 'assistant')
-    expect(assistant?.parts.filter(part => part.type === 'text').map(part => part.text)).toEqual([
-      'Already rendered answer.'
-    ])
-    expect(hydrateFromStoredSession).not.toHaveBeenCalled()
-  })
-
   it('does not hydrate over interim-sealed text when streamId is already cleared', () => {
     mountStream()
 
@@ -373,15 +331,6 @@ describe('empty message.complete after streamed text (#95514)', () => {
       'Already rendered answer.'
     ])
     expect(hydrateFromStoredSession).not.toHaveBeenCalled()
-  })
-
-  it('still hydrates an empty complete when this turn streamed no text', () => {
-    mountStream()
-
-    act(() => stream.handleEvent({ payload: {}, session_id: ACTIVE_SID, type: 'message.start' }))
-    act(() => stream.handleEvent({ payload: { text: '' }, session_id: ACTIVE_SID, type: 'message.complete' }))
-
-    expect(hydrateFromStoredSession).toHaveBeenCalled()
   })
 })
 

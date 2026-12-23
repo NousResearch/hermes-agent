@@ -1,32 +1,52 @@
 name: hermes_otel
 repo: https://github.com/briancaffey/hermes-otel
-sha: "d234865b13e997e0b3a50dc18aaad7c7d7b1b1fe"
+sha: "1f01766ab64fe559c341cdc466d60d78661f8258"
 subdir: hermes_otel
-description: "OpenTelemetry for Hermes Agent: sessions, LLM and API calls, tool calls, sub-agents and approvals as OTLP traces, metrics and logs to any OTLP backend. Disclosure — sends span data including prompts, tool arguments and tool output only to backends you configure (a backends: list, an OTEL_* variable, or LANGSMITH_TRACING=true); by default content_capture is full and unclipped (preview clips to 1200 chars, off sends none); vendor SDK keys already in the environment are used only after that opt-in; with nothing configured it keeps a local owner-only SQLite store under $HERMES_HOME and sends nothing; installs opentelemetry-api, -sdk, -exporter-otlp-proto-http (>=1.35,<2) and PyYAML."
+description: "OpenTelemetry for Hermes Agent: sessions, LLM and API calls, tool calls, sub-agents and approvals as OTLP traces, metrics and logs to any OTLP backend. Disclosure — sends span data including prompts, tool arguments and tool output only to backends you configure (a backends: list or an OTEL_* variable); by default content_capture is full and unclipped (preview clips to 1200 chars, off sends none); vendor SDK keys already in the environment are used only after that opt-in; with nothing configured it keeps a local owner-only SQLite store under $HERMES_HOME and sends nothing; installs opentelemetry-api, -sdk, -exporter-otlp-proto-http and -exporter-otlp-proto-grpc (>=1.35,<2), opentelemetry-instrumentation-logging (>=0.56b0,<1) and PyYAML. Upgrading from 1.x starts a new local store and leaves the old hermes_otel_live.db, which can hold prompts and responses, on disk until you remove it (the plugin's otel.py old-store --delete). With the optional relay_config setting it also reads NeMo Relay's plugins.toml, including its credentials, to read data back from the backends named there."
 maintainer: briancaffey
 tier: community
 category: general
 requires_hermes: ">=0.21"
 docs_url: https://briancaffey.github.io/hermes-otel/
-version: "1.18.2"
-image: https://raw.githubusercontent.com/briancaffey/hermes-otel/d234865b13e997e0b3a50dc18aaad7c7d7b1b1fe/docs/catalog-banner.png
+version: "2.1.1"
+image: https://raw.githubusercontent.com/briancaffey/hermes-otel/1f01766ab64fe559c341cdc466d60d78661f8258/docs/catalog-banner.png
 capabilities:
   provides_tools: []
   provides_hooks:
+  - agent_loop_stopped
   - api_request_error
+  - kanban_task_blocked
+  - kanban_task_claimed
+  - kanban_task_completed
+  - on_human_input_request
+  - on_human_input_resolved
+  - on_kanban_dispatch_tick
+  - on_kanban_task_updated
+  - on_kanban_worker_exited
+  - on_kanban_worker_spawned
+  - on_kanban_worker_stale_claim
   - on_session_end
   - on_session_finalize
   - on_session_reset
   - on_session_start
+  - on_skill_lifecycle
   - post_api_request
   - post_approval_response
+  - post_auxiliary_call
+  - post_compaction
   - post_llm_call
   - post_tool_call
   - pre_api_request
   - pre_approval_request
+  - pre_auxiliary_call
+  - pre_command
   - pre_llm_call
   - pre_tool_call
+  - pre_transcription
+  - pre_verify
   - subagent_start
   - subagent_stop
+  - transform_llm_output
+  - transform_terminal_output
   provides_middleware: []
   requires_env: []

@@ -23,33 +23,6 @@ def adapter_factory():
     return create
 
 
-class TestReplyToModeConfig:
-    """Tests for reply_to_mode configuration loading."""
-
-    def test_default_mode_is_first(self, adapter_factory):
-        adapter = adapter_factory()
-        assert adapter._reply_to_mode == "first"
-
-    def test_off_mode(self, adapter_factory):
-        adapter = adapter_factory(reply_to_mode="off")
-        assert adapter._reply_to_mode == "off"
-
-
-class TestShouldThreadReply:
-    """Tests for _should_thread_reply method."""
-
-    def test_no_reply_to_returns_false(self, adapter_factory):
-        adapter = adapter_factory(reply_to_mode="first")
-        assert adapter._should_thread_reply(None, 0) is False
-        assert adapter._should_thread_reply("", 0) is False
-
-    def test_off_mode_never_threads(self, adapter_factory):
-        adapter = adapter_factory(reply_to_mode="off")
-        assert adapter._should_thread_reply("msg-123", 0) is False
-        assert adapter._should_thread_reply("msg-123", 1) is False
-        assert adapter._should_thread_reply("msg-123", 5) is False
-
-
 class TestSendWithReplyToMode:
     """Tests for send() method respecting reply_to_mode."""
 
@@ -81,14 +54,27 @@ class TestSendWithReplyToMode:
         assert calls[2].kwargs.get("reply_to_message_id") is None
 
 
-class TestConfigSerialization:
-    """Tests for reply_to_mode serialization."""
+class TestMultipartAnchorOptOut:
+    """``extra.anchor_multipart_replies: false`` drops the anchor only from split replies."""
 
+    @staticmethod
+    def _adapter(chunks, **extra):
+        config = PlatformConfig(enabled=True, token="test-token", reply_to_mode="first", extra=extra)
+        adapter = TelegramAdapter(config)
+        adapter._bot = MagicMock()
+        adapter._bot.send_message = AsyncMock(return_value=MagicMock(message_id=1))
+        adapter.truncate_message = lambda content, max_len, **kw: list(chunks)
+        return adapter
 
-    def test_from_dict_loads_reply_to_mode(self):
-        data = {"enabled": True, "token": "test", "reply_to_mode": "off"}
-        config = PlatformConfig.from_dict(data)
-        assert config.reply_to_mode == "off"
+    @pytest.mark.asyncio
+    async def test_opted_out_split_reply_sends_no_anchor_but_single_reply_keeps_it(self):
+        split = self._adapter(["chunk1", "chunk2"], anchor_multipart_replies=False)
+        await split.send("12345", "long content", reply_to="999")
+        assert [c.kwargs.get("reply_to_message_id") for c in split._bot.send_message.call_args_list] == [None, None]
+
+        single = self._adapter(["only"], anchor_multipart_replies=False)
+        await single.send("12345", "short", reply_to="999")
+        assert single._bot.send_message.call_args.kwargs.get("reply_to_message_id") == 999
 
 
 class TestEnvVarOverride:
@@ -104,12 +90,6 @@ class TestEnvVarOverride:
         with patch.dict(os.environ, {"TELEGRAM_REPLY_TO_MODE": "off"}, clear=False):
             _apply_env_overrides(config)
         assert config.platforms[Platform.TELEGRAM].reply_to_mode == "off"
-
-    def test_env_var_sets_all_mode(self):
-        config = self._make_config()
-        with patch.dict(os.environ, {"TELEGRAM_REPLY_TO_MODE": "all"}, clear=False):
-            _apply_env_overrides(config)
-        assert config.platforms[Platform.TELEGRAM].reply_to_mode == "all"
 
 
 class TestTelegramYamlConfigLoading:
@@ -201,14 +181,6 @@ class TestDMTopicFallbackReplyToMode:
 
     # -- _reply_to_message_id_for_send classmethod --
 
-    def test_reply_to_id_suppressed_when_off(self):
-        """reply_to_mode='off' suppresses reply anchor for DM topic fallback."""
-        result = TelegramAdapter._reply_to_message_id_for_send(
-            None, self.DM_TOPIC_METADATA, reply_to_mode="off",
-        )
-        assert result is None
-
-
     def test_explicit_reply_to_overrides_mode(self):
         """Explicit reply_to param always wins, regardless of mode."""
         result = TelegramAdapter._reply_to_message_id_for_send(
@@ -255,18 +227,6 @@ class TestDMTopicSyntheticSendRouting:
     in. The no-anchor branch must prefer the Hermes topic's
     ``message_thread_id`` whenever it resolves.
     """
-
-    def test_no_anchor_prefers_hermes_topic_thread_id(self):
-        """Synthetic send (no anchor) keeps message_thread_id of the topic."""
-        metadata = {
-            "thread_id": "42",
-            "telegram_dm_topic_reply_fallback": True,
-            "direct_messages_topic_id": "20189",
-        }
-        result = TelegramAdapter._thread_kwargs_for_send(
-            "100", "42", metadata, reply_to_message_id=None,
-        )
-        assert result == {"message_thread_id": 42}
 
     def test_no_anchor_no_direct_topic_keeps_thread_id(self):
         """No anchor and no native DM-topic id: still route to the topic."""

@@ -2,7 +2,9 @@
 
 Every ``register_<category>_provider`` shares one body (:meth:`PluginContext._register_scoped_provider`):
 type-check, register in the scope-keyed process-global registry, lease the slot so unload restores
-the displaced entry. ``hermes_cli.plugins`` generates one ctx method per row. Rows: (method, kind,
+the displaced entry. Each row backs one explicit ``PluginContext`` method of the same name, decorated
+with :func:`scoped_provider_registrar` (which gives it the row's docstring) and calling
+:func:`register_scoped_provider`. Rows: (method, kind,
 registry module, base-class module:attr, label, docstring, options). ``normalize``: ``strip``
 (default), ``lower`` (strip+lowercase) or ``None`` (raw name). ``admit``: ``module:function`` taking
 the plugin's manifest and returning why it may not register this kind ("" = it may), judged under the
@@ -23,6 +25,13 @@ from hermes_cli.plugins_loader import _plugin_home_scope, _serialized_replacemen
 logger = logging.getLogger(__name__)
 
 _SCOPED_PROVIDER_REGISTRARS: tuple[tuple[str, str, str, str, str, str, dict[str, Any]], ...] = (
+    ("register_skill_catalog", "skill_catalog", "hermes_cli.skill_catalog.registry",
+     "hermes_cli.skill_catalog:SkillCatalogProvider", "skill catalog",
+     "Experimental: register a consent-gated skill catalog with provider-owned effects. "
+     "Profile-scoped, removed on unload, supported in host isolation.",
+     {"normalize": None, "reject_message": "Plugin '%s' skill catalog rejected: %s",
+      "admit": "hermes_cli.skill_catalog.registry:admission_error",
+      "descriptor_key": "registration_key", "context_register": "register_catalog"}),
     ("register_login_backend", "login_backend", "agent.vault_backend_registry",
      "agent.vault_backends.base:LoginBackend", "login backend",
      "Register a trusted in-process browser-vault LoginBackend; explicit vault.<name>.enabled "
@@ -55,7 +64,7 @@ _SCOPED_PROVIDER_REGISTRARS: tuple[tuple[str, str, str, str, str, str, dict[str,
      "agent.browser_provider:BrowserProvider", "browser provider",
      "Register an :class:`agent.browser_provider.BrowserProvider`; "
      "``provider.name`` is matched by ``browser.cloud_provider`` (consulted by "
-     "``tools.browser_session_cloud.get_cloud_provider``).", {}),
+     "``browser.session_cloud.get_cloud_provider``).", {}),
     ("register_terminal_environment_provider", "terminal_environment_provider",
      "agent.terminal_env_registry", "agent.terminal_env_provider:TerminalEnvironmentProvider",
      "terminal environment provider",
@@ -100,32 +109,82 @@ def _resolve(ref: str) -> Any:
     return getattr(importlib.import_module(module), attr)
 
 
-def make_scoped_provider_registrar(method_name, kind, registry_mod, base_ref, label, doc, options):
-    """Build one ``register_<category>_provider`` method from a ``_SCOPED_PROVIDER_REGISTRARS`` row."""
-    normalize_fn = _NAME_NORMALIZERS[options.get("normalize", "strip")]
+_ROWS_BY_METHOD = {row[0]: row for row in _SCOPED_PROVIDER_REGISTRARS}
+
+
+def _register_with_row(ctx, provider, kind, registry_mod, base_ref, label, options, normalize_fn):
+    """The body every ``register_<category>_provider`` runs for its row (admit, identity, shared body)."""
     register_name = options.get("register")
     admit, identity = options.get("admit"), options.get("identity")
+    if admit:
+        with _plugin_home_scope(ctx._manager.owner_home):
+            refusal = _resolve(admit)(ctx.manifest)
+        if refusal:
+            logger.warning(options["reject_message"], ctx.manifest.name, refusal)
+            return None
+    registry = importlib.import_module(registry_mod)
+    if identity:
+        try:
+            getattr(registry, identity)(provider)
+        except ValueError as exc:
+            logger.warning(options["reject_message"], ctx.manifest.name, exc)
+            return None
+    key_override = None
+    if options.get("descriptor_key"):
+        try:
+            key_override = getattr(registry, options["descriptor_key"])(ctx, provider)
+        except ValueError as exc:
+            logger.warning(options["reject_message"], ctx.manifest.name, exc)
+            return None
+    if options.get("context_register"):
+        register_name = options["context_register"]
+        register = lambda obj, **kw: getattr(registry, register_name)(ctx, obj, **kw)
+    else:
+        register = getattr(registry, register_name) if register_name else None
+    handle = ctx._register_scoped_provider(
+        provider, kind=kind, base_class=_resolve(base_ref),
+        registry=registry, label=label, article=options.get("article", "a"), normalize=normalize_fn,
+        register=register, key_override=key_override,
+        reject_message=options.get("reject_message"),
+    )
+    if handle is not None and key_override is not None:
+        handle.publish = lambda: registry.publish(key_override, scope=ctx._manager.scope_key)
+        ctx._staged.append(handle)
+    return handle
+
+
+def has_scoped_provider(family: str, name: str, scope: str) -> bool:
+    """Use the registrar's registry and exact profile slot, without returning the provider."""
+    row = _ROWS_BY_METHOD.get(f"register_{family}_provider")
+    if row is None:
+        raise ValueError(f"Unknown scoped provider family: {family}")
+    registry = importlib.import_module(row[2])
+    return registry.snapshot_registration(name, scope=scope) is not None
+
+
+def register_scoped_provider(ctx, method_name: str, provider: Any):
+    """Run ``ctx.<method_name>(provider)`` from its ``_SCOPED_PROVIDER_REGISTRARS`` row."""
+    _name, kind, registry_mod, base_ref, label, _doc, options = _ROWS_BY_METHOD[method_name]
+    normalize_fn = _NAME_NORMALIZERS[options.get("normalize", "strip")]
+    return _register_with_row(ctx, provider, kind, registry_mod, base_ref, label, options, normalize_fn)
+
+
+def scoped_provider_registrar(method):
+    """Decorate the explicit ``PluginContext.<row method>``: the row's docstring + one replacement transaction."""
+    method.__doc__ = _ROWS_BY_METHOD[method.__name__][5]
+    return _serialized_replacement(method)
+
+
+def make_scoped_provider_registrar(method_name, kind, registry_mod, base_ref, label, doc, options):
+    """Build one ``register_<category>_provider`` method from a ``_SCOPED_PROVIDER_REGISTRARS`` row.
+
+    ``PluginContext`` now spells its registrars out; this stays importable (and from
+    ``hermes_cli.plugins``) for callers that build one from a row, as on main.
+    """
+    normalize_fn = _NAME_NORMALIZERS[options.get("normalize", "strip")]
 
     def register(self, provider):
-        if admit:
-            with _plugin_home_scope(self._manager.home_path):
-                refusal = _resolve(admit)(self.manifest)
-            if refusal:
-                logger.warning(options["reject_message"], self.manifest.name, refusal)
-                return None
-        registry = importlib.import_module(registry_mod)
-        if identity:
-            try:
-                getattr(registry, identity)(provider)
-            except ValueError as exc:
-                logger.warning(options["reject_message"], self.manifest.name, exc)
-                return None
-        return self._register_scoped_provider(
-            provider, kind=kind, base_class=_resolve(base_ref),
-            registry=registry, label=label, article=options.get("article", "a"), normalize=normalize_fn,
-            register=getattr(registry, register_name) if register_name else None,
-            reject_message=options.get("reject_message"),
-        )
+        return _register_with_row(self, provider, kind, registry_mod, base_ref, label, options, normalize_fn)
 
     def register_source(self, source):  # secret sources: ``source``
         return register(self, source)

@@ -1,0 +1,22 @@
+name: fullenrich
+title: FullEnrich
+repo: https://github.com/FullEnrich/fullenrich-skills
+sha: 0439b964570841bb2a628c76d39203d8afeac4d2
+description: "Search B2B people and companies, enrich work emails and phone numbers, and export results through FullEnrich's hosted MCP server. Includes nine workflow skills for prospecting, CSV enrichment, outreach drafting, meeting preparation and recruiting. Disclosure — MCP requests send search filters and contact identifiers or uploaded contact data to FullEnrich; a FullEnrich account is required and enrichment and exports consume credits; the skills may use files you select and separately connected CRM or messaging tools, while FullEnrich MCP itself does not send messages or write to a CRM; no local executable code, background service or telemetry is bundled; OAuth is handled by Hermes through the separate sign-in command."
+maintainer: FullEnrich
+tier: community
+category: tools
+version: "1.1.2"
+requires_hermes: ">=0.23.0"
+docs_url: https://github.com/FullEnrich/fullenrich-skills/blob/0439b964570841bb2a628c76d39203d8afeac4d2/README.md
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []
+known_issues:
+  - "OAuth needs explicit configuration after plugin installation: hermes mcp add fullenrich --url https://mcp.fullenrich.com/mcp --auth oauth. This config takes precedence over the portable MCP entry."
+  - "plugin.json marks the fullenrich server trust: untrusted, so Hermes asks before each tool call not annotated read-only. The OAuth step above replaces that entry, trust included: set trust: untrusted on the fullenrich server in config.yaml to keep the prompts. Read-only annotations do not guarantee free usage."
+  - "Package admission validation passed; end-to-end OAuth, search, enrichment and export in Hermes have not been tested by the submitter."

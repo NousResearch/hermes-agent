@@ -15,7 +15,9 @@ from __future__ import annotations
 
 from unittest.mock import patch
 
+import pytest
 
+from agent.vision_message_prep import VisionMessagePrepMixin
 from run_agent import AIAgent
 
 
@@ -185,8 +187,11 @@ class TestModelSupportsVision:
 # ─── oversized inline images (#132605) ───────────────────────────────────────
 
 
+_TEST_CAP = 4 * 1024 * 1024
+
+
 def _oversized_image_msg() -> dict:
-    big = "data:image/png;base64," + "A" * (21 * 1024 * 1024)
+    big = "data:image/png;base64," + "A" * (_TEST_CAP + 4)
     return {
         "role": "user",
         "content": [
@@ -197,8 +202,12 @@ def _oversized_image_msg() -> dict:
 
 
 class TestOversizedDataUrlFallback:
-    """Over-20MB inline images must not reach the vision tool with an empty source
+    """Over-cap inline images must not reach the vision tool with an empty source
     (which reports the image as corrupt); the note states the real size reason."""
+
+    @pytest.fixture(autouse=True)
+    def _small_cap(self, monkeypatch):
+        monkeypatch.setattr(VisionMessagePrepMixin, "_MAX_DATA_URL_BASE64_BYTES", _TEST_CAP)
 
     def test_oversized_data_url_never_calls_vision_tool(self):
         agent = _make_agent()
@@ -208,7 +217,7 @@ class TestOversizedDataUrlFallback:
         vision_call.assert_not_called()
         content = out[0]["content"]
         assert isinstance(content, str)
-        assert "over the 20 MB cap" in content
+        assert "over the 3 MiB limit" in content  # 4 MiB of base64 is a 3 MiB file
         assert "not rejected as corrupt" in content
         assert "what is in this screenshot?" in content
 
@@ -255,3 +264,18 @@ class TestOversizedDataUrlFallback:
         assert isinstance(content, str)
         assert "Image analysis failed" in content
         assert "what is in this screenshot?" in content
+
+    def test_local_write_failure_is_retried_not_cached(self):
+        """A full disk is not a verdict on the image: the next request describes it."""
+        agent = _make_agent()
+
+        async def fake_tool(image_url: str, user_prompt: str) -> str:
+            return '{"analysis": "a cat on a keyboard"}'
+
+        with patch.object(agent, "_model_supports_vision", return_value=False), \
+             patch("tools.vision_tools.vision_analyze_tool", fake_tool):
+            with patch("agent.vision_message_prep.tempfile.NamedTemporaryFile", side_effect=OSError(28, "No space left on device")):
+                first = agent._prepare_messages_for_non_vision_model([IMG_PARTS_USER_MSG])[0]["content"]
+            second = agent._prepare_messages_for_non_vision_model([IMG_PARTS_USER_MSG])[0]["content"]
+        assert "No space left on device" in first and "MiB limit" not in first
+        assert "a cat on a keyboard" in second

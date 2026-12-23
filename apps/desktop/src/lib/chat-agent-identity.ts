@@ -77,19 +77,21 @@ function profileTitle(
 }
 
 /** An agent as "name (machine)", or its name alone on a machine with no real name. An untitled
- *  default agent keeps "Hermes" here, since the machine it would otherwise be named after follows. */
+ *  default agent keeps "Hermes" here, since the machine it would otherwise be named after follows.
+ *  *ownerLabel* is the name Bot Mode published, which a relayed roster row can lack. */
 export function agentNameWithMachine(input: {
   activeConnectionId: null | string
   browserHost: string
   connectionId: null | string
+  ownerLabel?: string
   profile: string
   profiles: readonly ProfileInfo[]
   registry: DesktopConnectionsRegistry | null
   roster: DesktopAgentRoster | null
 }): string {
-  const { activeConnectionId, browserHost, connectionId, profile, profiles, registry, roster } = input
+  const { activeConnectionId, browserHost, connectionId, ownerLabel, profile, profiles, registry, roster } = input
 
-  const name = profileTitle(
+  const profileName = profileTitle(
     profile,
     connectionId,
     profiles.map(row => (row.display_name_from_machine ? { ...row, display_name: '' } : row)),
@@ -105,7 +107,10 @@ export function agentNameWithMachine(input: {
     sources: roster?.sources
   })
 
-  return isMachineDisplayName(machine) ? `${name} (${machine!.trim()})` : name
+  const machineName = isMachineDisplayName(machine) ? machine!.trim() : ''
+  const name = ownerLabel && ownerLabel !== machineName ? ownerLabel : profileName
+
+  return machineName ? `${name} (${machineName})` : name
 }
 
 /**

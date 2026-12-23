@@ -120,7 +120,8 @@ describe('installBrowserTabTitle', () => {
 
   it("names a hidden Bot Chat's agent once, from its tab", () => {
     document.documentElement.dataset.hermesDesktopHost = 'browser'
-    setWorkspaceOwnerLabel('bot', 'writer')
+    // Only Bot Mode knows this name: no profile or roster row carries it.
+    setWorkspaceOwnerLabel('bot', 'Research Assistant')
     $sessionTiles.set([
       {
         ownerRoute: { connectionId: 'local', profile: 'writer' },
@@ -133,7 +134,7 @@ describe('installBrowserTabTitle', () => {
     $selectedStoredSessionId.set('b1')
     uninstall = installBrowserTabTitle()
 
-    expect(document.title).toBe('writer')
+    expect(document.title).toBe('Research Assistant')
   })
 
   it('never puts unsent or untitled text in the tab', () => {

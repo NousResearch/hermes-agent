@@ -76,11 +76,12 @@ describe('resolveChatAgent', () => {
 })
 
 describe('agentNameWithMachine', () => {
-  const nameOf = (profile: object, label: string, connectionId = 'alpha') =>
+  const nameOf = (profile: object, label: string, connectionId = 'alpha', ownerLabel?: string) =>
     agentNameWithMachine({
       activeConnectionId: 'alpha',
       browserHost: 'planner',
       connectionId,
+      ownerLabel,
       profile: 'default',
       profiles: [{ ...LOCAL_DEFAULT, ...profile }],
       registry: null,
@@ -92,6 +93,11 @@ describe('agentNameWithMachine', () => {
     expect(nameOf({ display_name: 'Spark', display_name_from_machine: true }, 'Spark')).toBe('Hermes (Spark)')
     expect(nameOf({ display_name: 'Marco' }, 'Spark')).toBe('Marco (Spark)')
     expect(nameOf({}, 'Spark', 'beta')).toBe('Beta Hermes (Spark)')
+  })
+
+  it('prefers the name Bot Mode published, unless that is only the machine', () => {
+    expect(nameOf({}, 'Spark', 'beta', 'Research Assistant')).toBe('Research Assistant (Spark)')
+    expect(nameOf({ display_name_from_machine: true }, 'Spark', 'alpha', 'Spark')).toBe('Hermes (Spark)')
   })
 
   it.each(['This device', '127.0.0.1:9119', 'planner'])('leaves out %s, which is no name', label => {

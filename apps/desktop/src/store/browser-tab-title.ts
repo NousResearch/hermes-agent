@@ -76,13 +76,17 @@ const $focusedCaption = computed(
 
 /** The agent the browser tab stands for, in its title and its icon. */
 export const $browserTabAgent = computed(
-  [$focusedStoredSessionId, $sessionTiles, $focusedAgentOwner, $focusedAgentProfile],
-  (focused, tiles, focusedOwner, focusedProfile) => {
+  [$focusedStoredSessionId, $sessionTiles, $focusedAgentOwner, $focusedAgentProfile, $workspaceOwnerLabels],
+  (focused, tiles, focusedOwner, focusedProfile, ownerLabels) => {
     // A hidden Bot Chat has no list row to name its agent; its tab records the owner.
     const tile = tiles.find(candidate => candidate.storedSessionId === focused)
     const owner = tile?.ownerRoute ?? focusedOwner
 
-    return { connectionId: owner?.connectionId, profile: owner?.profile ?? tile?.ownerProfile ?? focusedProfile }
+    return {
+      connectionId: owner?.connectionId,
+      ownerLabel: ownerLabels[tile?.workspaceOwnerKey ?? ''],
+      profile: owner?.profile ?? tile?.ownerProfile ?? focusedProfile
+    }
   }
 )
 
@@ -93,6 +97,7 @@ const $browserTabAgentName = computed(
       activeConnectionId,
       browserHost: window.location.host,
       connectionId: agent.connectionId || activeConnectionId,
+      ownerLabel: agent.ownerLabel,
       profile: agent.profile,
       profiles,
       registry,

@@ -1589,7 +1589,7 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
                 try:
                     result = self._run_sync_scoped() if wait_for_mcp_servers(self) else {
                         "final_response": STOPPED_BEFORE_START, "messages": [], "api_calls": 0, "tools": [],
-                        "completed": False, "interrupted": True}
+                        "completed": False, "interrupted": True, "agent_persisted": False}
                 finally:
                     persist_turn_cwd(self._runner, self._ctx.session_key, cwd_owner)
             from gateway.session_results import execution_result

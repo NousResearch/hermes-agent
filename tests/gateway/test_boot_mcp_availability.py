@@ -119,6 +119,19 @@ async def test_a_stop_ends_the_wait_of_that_turn_alone(profile_homes, monkeypatc
         authority.pending_stops["s1"] = 7
         assert await asyncio.wait_for(waiter, timeout=10) is False
         assert not discovery.done()
+
+        # The whole gateway stopping ends the discovery too, and an agent that waited is never built.
+        waiting.clear()
+
+        def build_agent():
+            with gateway_run._profile_runtime_scope(profile_homes[0][1]):
+                _load_tools(SimpleNamespace(quiet_mode=True, _emit_status=lambda _: waiting.set()), ["todo"], None)
+        builder = asyncio.create_task(asyncio.to_thread(build_agent))
+        assert await asyncio.to_thread(waiting.wait, 10)
+        mcp_startup.interrupt_boot_mcp_discovery()
+        release.set()
+        with pytest.raises(InterruptedError):
+            await asyncio.wait_for(builder, timeout=10)
     finally:
         release.set()
         await discovery

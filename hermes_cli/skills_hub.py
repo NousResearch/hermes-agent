@@ -331,6 +331,7 @@ def _full_identifier(identifier: str, sources, c, attempt: Optional[dict] = None
 
 def _resolve_identifier(identifier: str, sources, c) -> tuple:
     """Short-name resolution + (meta, bundle, source). identifier == "" means unresolved."""
+    from tools.skill_revocation import refuse_resolved
     from tools.skills_hub import skills_hub_http_session
     from tools.skills_hub_search import lookup_sources
     sources = lookup_sources(sources, identifier)
@@ -338,7 +339,10 @@ def _resolve_identifier(identifier: str, sources, c) -> tuple:
         identifier = _full_identifier(identifier, sources, c)
         if not identifier:
             return "", None, None, None
-        return (identifier, *_resolve_source_meta_and_bundle(identifier, sources))
+        refuse_resolved(identifier)  # before anything is asked of a listed repository
+        meta, bundle, source = _resolve_source_meta_and_bundle(identifier, sources)
+        refuse_resolved(identifier, meta, bundle)
+        return identifier, meta, bundle, source
 
 
 def _is_valid_installed_skill_name(name: str) -> bool:

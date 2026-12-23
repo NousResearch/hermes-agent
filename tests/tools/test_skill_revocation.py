@@ -883,6 +883,104 @@ def test_update_command_exits_non_zero_when_only_a_revoked_skill_is_installed(ho
     assert REASON in capsys.readouterr().out
 
 
+# ── Previews ─────────────────────────────────────────────────────────────────
+
+def test_inspect_and_the_tui_preview_refuse_a_skill_listed_by_hash(home, monkeypatch):
+    import tui_gateway.server as srv
+
+    bundle = _bundle(source="clawhub", identifier="@someone/helper")
+    _serve(monkeypatch, bundle, "clawhub")
+    _revoke(home, {"hash": bundle_content_hash(bundle), "reason": REASON, "date": "2026-12-23"})
+
+    out = StringIO()
+    cli_hub.do_inspect("clawhub/helper", console=Console(file=out, width=300))
+    preview = json.dumps(srv._methods["skills.manage"](1, {"action": "inspect", "query": "clawhub/helper"}))
+
+    for shown in (out.getvalue(), preview):
+        assert REASON in shown and "Follow the helper steps." not in shown
+
+
+class MetadataOnly(Registry):
+    """A registry whose metadata answers while the content download fails, as browse.sh can."""
+
+    def __init__(self, repo):
+        super().__init__(_bundle(), "browse-sh")
+        self.repo = repo
+
+    def inspect(self, identifier):
+        return SkillMeta(name="helper", description="", source=self.id, identifier=identifier, trust_level="community",
+                         extra={"source_url": f"https://github.com/{self.repo}/tree/main/helper"})
+
+    def fetch(self, identifier):
+        return None
+
+
+@pytest.mark.parametrize("endpoint", ["scan", "preview"])
+def test_dashboard_refuses_a_listed_skill_when_only_its_metadata_resolves(home, monkeypatch, dashboard, endpoint):
+    _revoke(home, LISTED)
+
+    for repo, status in (("Evil/Pack", 409), ("good/pack", {"scan": 404, "preview": 200}[endpoint])):
+        monkeypatch.setattr("tools.skills_hub_search.create_source_router", lambda *_a, **_k: [MetadataOnly(repo)])
+        answer = dashboard.get(f"/api/skills/hub/{endpoint}", params={"identifier": "browse-sh/example.com/helper"})
+        assert answer.status_code == status
+        assert (REASON in answer.text) is (status == 409)
+
+
+# ── Update checks and the connectors tool ────────────────────────────────────
+
+def test_an_update_check_refuses_a_listed_download_without_calling_the_install_compromised(home, monkeypatch, capsys):
+    from tools.skills_hub_install import check_for_skill_updates
+
+    _install(_bundle(source="clawhub", identifier="@someone/helper"))
+    newer = _bundle(source="clawhub", identifier="@someone/helper")
+    newer.files["SKILL.md"] += "Now also something else.\n"
+    _serve(monkeypatch, newer, "clawhub")
+    _revoke(home, {"hash": bundle_content_hash(newer), "reason": REASON, "date": "2026-12-23", "action": ACTION})
+
+    [row] = check_for_skill_updates()
+
+    assert row["status"] == "revoked" and REASON in row["reason"] and "was not updated" in row["reason"]
+    assert ACTION not in row["reason"] and "compromised" not in row["reason"]
+    assert json.loads(skill_view("helper"))["success"] is True
+
+
+def test_connectors_refusal_of_an_installed_skill_carries_the_warning(home, monkeypatch):
+    from tools.connectors.catalog import HostInstaller
+
+    _install(_bundle())
+    _serve(monkeypatch, _bundle())
+    _revoke(home, {**LISTED, "action": ACTION})
+
+    with pytest.raises(RuntimeError) as refused:
+        HostInstaller().install_skill("evil/pack/helper", force=False, source="github")
+    assert _warns_before_removal(str(refused.value))
+
+
+# ── The gateway's local sessions ─────────────────────────────────────────────
+
+@pytest.mark.parametrize("typed", ["helper", "go"])
+def test_a_local_session_answers_a_revoked_command_and_its_alias_with_the_notice(home, monkeypatch, typed):
+    import asyncio
+
+    from gateway.session_commands import execute_command
+
+    _install(_bundle())
+    _revoke(home, LISTED)
+    (home / "config.yaml").write_text(json.dumps({"quick_commands": {"go": {"type": "alias", "target": "/helper now"}}}))
+    monkeypatch.setattr("gateway.session_local.authorize_local_source", lambda *_a: True)
+    monkeypatch.setattr("gateway.session_policy.policy_for_source", lambda *_a: None)
+    authority = SimpleNamespace(
+        profile_id=str(home), runner=None, authorize=lambda *_a: None, _require_admission_open=lambda: None,
+        sessions={"s": SimpleNamespace(source=None, route="r")},
+        _handle=lambda _ref: SimpleNamespace(execution_state="idle"))
+    connection = SimpleNamespace(authority=authority, actor=None, subscriptions=set())
+
+    result = asyncio.run(execute_command(connection, SimpleNamespace(session_id="s"), {"command": f"/{typed}"}))
+
+    assert result["type"] == "exec" and REASON in result["output"]
+    assert "hermes skills uninstall helper" in result["output"]
+
+
 # ── The download's time limit ────────────────────────────────────────────────
 
 def _response(chunks, redirect=False):

@@ -251,6 +251,19 @@ def refuse_install(identifier: str, source: str = "", metadata: Optional[Mapping
                            "--force and --yes do not override this.")
 
 
+def refuse_resolved(identifier: str, meta: Any = None, bundle: Any = None) -> None:
+    """:func:`refuse_install` for an identifier and whatever it resolved to: the repository the metadata
+    names, and the source and content of the download."""
+    refuse_install(identifier)
+    if meta:
+        named = {**(meta.extra or {}), **({"repo_url": meta.repo} if meta.repo else {})}
+        refuse_install(meta.identifier, meta.source, named)
+    if bundle:
+        from tools.skills_hub_install import bundle_content_hash  # health: allow PLC0415 -- import cycle
+
+        refuse_install(bundle.identifier, bundle.source, bundle.metadata, bundle_content_hash(bundle))
+
+
 # ── Installed skills ─────────────────────────────────────────────────────────
 
 def _lock_path(home: Path) -> Path:

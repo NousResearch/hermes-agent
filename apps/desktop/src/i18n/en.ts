@@ -453,6 +453,7 @@ export const en: Translations = {
       methodNotAllowed:
         "Hermes' background service is out of step with the app, probably after an update. Restart it to fix this.",
       microphonePermission: 'Microphone permission was denied.',
+      tooLarge: 'The error message was too large to show.',
       errorPage: (status: null | number) =>
         status === null
           ? 'The server returned an error. Try again.'
@@ -543,6 +544,10 @@ export const en: Translations = {
       accessReadWriteBody: folder => `Read and write: ${folder}`,
       networkTitle: 'Website access needed',
       networkTitleNamed: session => `Website access needed — ${session}`,
+      scheduleTitle: 'Hermes wants to schedule a job',
+      scheduleTitleNamed: session => `Hermes wants to schedule a job — ${session}`,
+      scheduleEditTitle: 'Hermes wants to change a job',
+      scheduleEditTitleNamed: session => `Hermes wants to change a job — ${session}`,
       allowAction: 'Allow',
       denyAction: 'Deny',
       inputTitle: 'Input needed',
@@ -1565,6 +1570,7 @@ export const en: Translations = {
       connectedTo: (baseUrl, version) => `Connected to ${baseUrl}${version ? ` · Hermes ${version}` : ''}`,
       reachableTitle: 'Remote gateway reachable',
       signedOutTitle: 'Signed out',
+      signOutUnconfirmed: 'Signed out locally. Remote sign-out was not confirmed.',
       signedOutMessage: 'Cleared the remote gateway session.',
       failedLoad: 'Gateway settings failed to load',
       signInFailed: 'Sign-in failed',
@@ -3799,6 +3805,16 @@ export const en: Translations = {
     workerReadFailed: 'Could not read saved progress.',
     restoreImageDraft: 'Restore image draft',
     queueCancelFailed: "Couldn't remove the queued turn",
+    steerAnsweredTitle: 'Correction reached the agent',
+    steerAnsweredBody: 'The connection dropped, but Hermes shows the agent received your correction and replied after it before the turn ended. It was not sent again — check the reply to see whether it took effect.',
+    steerUnansweredTitle: 'Correction sent, no reply',
+    steerUnansweredBody: 'Your correction was sent, but the turn ended before the agent replied to it. It was not sent again — check whether it took effect before repeating it.',
+    steerUnknownTitle: 'Couldn\'t confirm the correction',
+    steerUnknownBody: 'The connection dropped before Hermes confirmed your correction, and its delivery can\'t be verified. It was not sent again — check the chat before repeating it.',
+    steerRanSeparatelyTitle: 'Sent as its own message',
+    steerRanSeparatelyBody: 'The connection dropped before Hermes steered your correction into the running turn, so the queue ran it as its own turn instead. It was delivered and is not sent again — its reply is in the chat.',
+    steerRanSeparatelyFailedTitle: 'Sent as its own message, which failed',
+    steerRanSeparatelyFailedBody: 'The connection dropped before Hermes steered your correction into the running turn, so the queue ran it as its own turn instead, and that turn ended with an error. It was delivered and is not sent again — see the error in the chat.',
     queueLostDiscard: 'Discard',
     queueLostDiscardTip:
       'The gateway restarted mid-turn and cannot finish this one. Discard it so the queued turns behind it run.',
@@ -4907,6 +4923,26 @@ export const en: Translations = {
       thoughtFor: duration => `Thought for ${duration}`,
       worked: 'Worked',
       workedFor: duration => `Worked for ${duration}`,
+      work: {
+        authorized: name => `Authorized ${name}`,
+        checkedConnections: 'Checked connections',
+        checking: 'Checking',
+        complete: 'Complete',
+        connected: name => (name ? `Connected ${name}` : 'Connected'),
+        couldNotConnect: name => (name ? `Could not connect ${name}` : 'Could not connect'),
+        disabled: name => `Disabled ${name}`,
+        dispatched: 'Dispatched',
+        enabled: name => `Enabled ${name}`,
+        failed: 'Failed',
+        installed: name => `Installed ${name}`,
+        openTask: goal => `Open ${goal} in new window`,
+        reconnected: name => `Reconnected ${name}`,
+        removed: name => `Removed ${name}`,
+        renamed: name => `Renamed ${name}`,
+        skipped: name => (name ? `Skipped ${name}` : 'Skipped'),
+        tasksComplete: count => `${count} ${count === 1 ? 'task' : 'tasks'} complete`,
+        tasksFinished: (done, total) => `${done} of ${total} tasks complete`
+      },
       turnDuration: duration => `This turn took ${duration}`,
       reviewGroup: count => `${count} self-improvement reviews`,
       today: time => `Today, ${time}`,
@@ -5086,6 +5122,10 @@ export const en: Translations = {
       statusDone: 'Done',
       resultUnavailable: 'Result unavailable',
       resultInterrupted: 'Interrupted',
+      connectorOutcome: {
+        unknown: 'Outcome unknown',
+        unknownDetail: 'No answer came back, so this may already have happened in the app. If it changes something there, check before trying again.'
+      },
       memoryWriteNoted: 'Memory write noted',
       previewSummary: size => `Showing preview (${size} total)`,
       previewSummaryUnknown: 'Showing preview',
@@ -5117,6 +5157,28 @@ export const en: Translations = {
         prefixedDone: (prefix, action) => `${prefix} ${action}`,
         runningPrefixedTool: (prefix, action) => `Running ${prefix.toLowerCase()} ${action.toLowerCase()}`,
         runningTool: action => `Running ${action.toLowerCase()}`
+      },
+      cronRow: {
+        savedNotScheduled: 'Saved but not scheduled',
+        running: 'Scheduling a job',
+        leftOut: name => `Left out "${name}"`,
+        leftOutUnnamed: 'Left out a job',
+        proposed: name => `Proposed "${name}"`,
+        proposedUnnamed: 'Proposed a job',
+        done: {
+          create: name => `Scheduled "${name}"`,
+          update: name => `Updated "${name}"`,
+          remove: name => `Removed "${name}"`,
+          pause: name => `Paused "${name}"`,
+          resume: name => `Resumed "${name}"`
+        },
+        unnamed: {
+          create: 'Scheduled a job',
+          update: 'Updated a job',
+          remove: 'Removed a job',
+          pause: 'Paused a job',
+          resume: 'Resumed a job'
+        }
       },
       titles: {
         browser_click: { done: 'Clicked page element', pending: 'Clicking page element', pendingAction: 'Clicking' },

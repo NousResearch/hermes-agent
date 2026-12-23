@@ -201,3 +201,61 @@ def coverage_for_commit(
     if not covered and not marked:
         return None, None
     return covered, unresolved
+
+
+def supports_rotation_exclusions(session_db: Any) -> bool:
+    """True when *session_db* accepts ``excluded_tail_ids`` / ``excluded_tail_uids`` on rotation publish."""
+    from agent.runtime_session_store import RuntimeSessionStore
+    return not isinstance(session_db, RuntimeSessionStore) or session_db.publish_excluded_tail_ids
+
+
+def stamp_unflushed_uids(messages: Sequence[Any]) -> tuple[str, ...]:
+    """Stamp a durable ``message_uid`` onto every unflushed dict in *messages* before the pre-publish
+    flush runs, returning their sorted UIDs for ``excluded_tail_uids``."""
+    from session_rules.turns import stamp_message_uid
+
+    uids: list[str] = []
+    for msg in messages or ():
+        if isinstance(msg, dict) and not msg.get("_projected_orphan") and msg.get("_row_id") is None:
+            uids.append(stamp_message_uid(msg))
+    return tuple(sorted(set(uids)))
+
+
+def prepare_rotation_tail(messages: Sequence[Any], active_watermark_fn: Any, session_db: Any) -> tuple[bool, tuple[str, ...], Optional[int]]:
+    """Pre-flush setup: stamp unflushed UIDs on new owners, or read legacy ceiling on older owners."""
+    import contextlib
+
+    supports = supports_rotation_exclusions(session_db)
+    if supports:
+        return True, stamp_unflushed_uids(messages), None
+    ceiling = None
+    with contextlib.suppress(Exception):
+        ceiling = active_watermark_fn()
+    return False, (), ceiling
+
+
+def rotation_tail_terms(
+    messages: Sequence[Any], compressed: Sequence[Any], *, watermark: Optional[int],
+    pre_flush_ceiling: Optional[int], excluded_tail_uids: Sequence[str] = (),
+    supports_exclusions: Optional[bool] = None, session_db: Any = None,
+) -> dict[str, Any]:
+    """Tail-cloning kwargs for ``publish_compression_child``: unbounded concurrent-tail cloning with
+    exact own-row ``excluded_tail_ids`` and pre-minted ``excluded_tail_uids`` whenever the owner
+    supports exclusions (so unacknowledged flushes — including persist-override and summarized rows —
+    are never duplicated without stranding competing appends), else the legacy pre-flush ceiling."""
+    if supports_exclusions is None:
+        supports_exclusions = supports_rotation_exclusions(session_db)
+    if supports_exclusions:
+        covered, _ = held_archive_coverage(messages, compressed)
+        own = () if watermark is None else tuple(sorted(i for i in covered if i > watermark))
+        uids = tuple(sorted({str(u) for u in excluded_tail_uids if u}))
+        return {
+            "watermark": watermark,
+            "watermark_ceiling": None,
+            "excluded_tail_ids": own,
+            **({"excluded_tail_uids": uids} if uids else {}),
+        }
+    return {
+        "watermark": watermark if pre_flush_ceiling is not None else None,
+        "watermark_ceiling": pre_flush_ceiling,
+    }

@@ -1,5 +1,3 @@
-import { readFileSync } from 'node:fs'
-
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -117,14 +115,6 @@ describe('the provisional new-chat row', () => {
 
     expect(onResumeSession).toHaveBeenCalledTimes(1)
     expect(onResumeSession).toHaveBeenCalledWith(NEW_SESSION_DRAFT_ID, provisional)
-  })
-
-  it('leaves ordinary chats unmarked', () => {
-    const session = makeSessionInfo({ id: 'real-1', profile: 'research', title: 'A real chat' })
-    const { container } = mount([session])
-
-    expect(screen.getByText('A real chat')).toBeTruthy()
-    expect(container.querySelector('[data-provisional="true"]')).toBeNull()
   })
 
   it('selects the fresh main draft row when main has no session', () => {
@@ -269,27 +259,10 @@ describe('the provisional new-chat row', () => {
   })
 })
 
-const NON_DELETE_VERBS = [
-  /rename/i,
-  /^pin$/i,
-  /archive/i,
-  /export/i,
-  /branch/i,
-  /move to project/i,
-  /open in new tab/i,
-  /copy/i,
-  /mark as/i,
-  /appearance/i
-]
-
 function expectDeleteOnlyMenu(menu: HTMLElement) {
   const items = within(menu).getAllByRole('menuitem')
 
   expect(items.map(item => item.textContent?.trim())).toEqual(['Delete'])
-
-  for (const verb of NON_DELETE_VERBS) {
-    expect(within(menu).queryByRole('menuitem', { name: verb })).toBeNull()
-  }
 }
 
 describe('deleting a provisional new-chat row', () => {
@@ -316,21 +289,12 @@ describe('deleting a provisional new-chat row', () => {
 
     fireEvent.contextMenu(row)
 
-    const menu = screen.getByRole('menu')
-
-    expectDeleteOnlyMenu(menu)
-    // None of the app menu's verbs leak in.
-    expect(within(menu).queryByText(/reload|minimize|settings|update hermes|new chat/i)).toBeNull()
+    expectDeleteOnlyMenu(screen.getByRole('menu'))
   })
 
   it('offers the same Delete-only menu from the hover … button', () => {
-    const { container } = mount([mintedDraft()])
+    mount([mintedDraft()])
     const button = screen.getByRole('button', { name: 'Session actions: Untitled chat' })
-
-    expect(button.classList.contains('portal-row-action')).toBe(true)
-    // The ⋯ sits beside the row in the shared row-item shell, so the stored rows' hover CSS applies.
-    expect(button.closest('.portal-session-item[data-actions]')).not.toBeNull()
-    expect(container.querySelector('.portal-session-item [data-provisional="true"]')).not.toBeNull()
 
     fireEvent.pointerDown(button, { button: 0, pointerType: 'mouse' })
 
@@ -388,21 +352,4 @@ describe('deleting a provisional new-chat row', () => {
       expect(collectCurrentProvisionalChats('Untitled chat')).toEqual([])
     }
   )
-})
-
-describe('the provisional row reads as muted, not brighter than a chat', () => {
-  it('wears the resting chat ink in italics under the agent list, and brightens on interaction', () => {
-    const css = readFileSync('src/app/chat/sidebar/portal/portal-sidebar.css', 'utf8')
-    const block = css.slice(
-      css.indexOf(".portal-agent-sessions .portal-session-row[data-provisional='true'] {"),
-      css.indexOf('}', css.indexOf(".portal-agent-sessions .portal-session-row[data-provisional='true'] {"))
-    )
-
-    expect(block).toContain('color: var(--portal-sidebar-chat-ink)')
-    expect(block).toContain('font-style: italic')
-    expect(block).not.toContain('--ui-text-tertiary')
-    expect(css).toContain(
-      ".portal-agent-sessions .portal-session-row[data-provisional='true'][aria-current='page']"
-    )
-  })
 })

@@ -899,7 +899,7 @@ export interface ModelOptionsResult {
   model?: string
   provider?: string
 }
-/** One ``hermes_cli/inventory.py::build_models_payload`` provider row (the union of every field the builder sets; ``pricing_pending`` / ``free_tier_pending`` mark the cached-only path). */
+/** One ``hermes_cli/inventory.py::build_models_payload`` provider row (the union of every field the builder sets; ``pricing_pending`` / ``free_tier_pending`` mark the cached-only path, ``usage_pending`` a single login whose usage is still being read in the background). */
 export interface ModelOptionProvider {
   slug: string
   name: string
@@ -918,6 +918,7 @@ export interface ModelOptionProvider {
   capabilities?: Record<string, ModelCapabilities> | null
   pricing?: Record<string, ModelPricing> | null
   pricing_pending?: boolean | null
+  usage_pending?: boolean | null
   free_tier?: boolean | null
   free_tier_pending?: boolean | null
   free_tier_row?: boolean | null
@@ -3371,11 +3372,19 @@ export interface PendingApproval {
   smart_denied?: boolean | null
   choices?: string[] | null
   tool_name?: string | null
+  kind?: string | null
+  jobs?: ApprovalJob[] | null
   runs_on?: string | null
   boundary?: ApprovalBoundary | null
   why?: string | null
   rule_proposal?: RuleProposal | null
   [key: string]: unknown
+}
+/** One job of a batched ``schedule`` card: ``index`` (1-based) is what ``include`` names. */
+export interface ApprovalJob {
+  index: number
+  name?: string
+  summary?: string
 }
 /** ``approval/boundary.py::boundary_facts``: where a command runs and how Hermes knows it. */
 export interface ApprovalBoundary {
@@ -3412,7 +3421,7 @@ export interface ApprovalReceivedParams {
 export interface ApprovalReceivedResult {
   acknowledged: boolean
 }
-/** ``choice`` is one of the offered ``approval`` choices (once / session / always / deny); ``all`` resolves every pending approval, ``request_id`` a specific one, neither the oldest. ``reason`` is why the user denied an ``access`` or ``network`` card; command approvals ignore it. */
+/** ``choice`` is one of the offered ``approval`` choices (once / session / always / deny); ``all`` resolves every pending approval, ``request_id`` a specific one, neither the oldest. ``reason`` is why the user denied an ``access`` or ``network`` card; command approvals ignore it. ``include`` keeps only those jobs (1-based) of a batched ``schedule`` card; absent = all. */
 export interface ApprovalRespondParams {
   session_id: string
   profile?: string | null
@@ -3420,6 +3429,7 @@ export interface ApprovalRespondParams {
   all?: boolean | null
   request_id?: string | null
   reason?: string | null
+  include?: number[] | null
 }
 export interface ApprovalRespondResult {
   resolved: number
@@ -4942,7 +4952,7 @@ export interface PluginToolsetRow {
   description: string
   default_platforms?: string[] | null
 }
-/** ``toggle``: ``key``/``name`` + ``enable``; ``install``: ``identifier``/``repo`` or ``catalog_name`` (+ ``force``, ``enable``, ``ref``, ``inspected_sha`` = the commit ``inspect`` read: a custom source with no ``ref`` whose branch moved since is refused); ``inspect``: ``identifier``/``repo`` or ``catalog_name``; ``install_desktop``: ``identifier``/``repo`` (any source ``install`` takes) or ``catalog_name``, always with ``ref`` (the commit ``inspect`` read and the dialog showed; another commit is refused) (+ ``force``) — the desktop half onto the host that serves this client; ``remove_desktop``: ``name`` (+ ``force`` for a package's own half); ``update``: ``name`` (+ ``accept_capabilities`` to apply a re-pin that widened the plugin after the user confirmed the ``delta``, + ``force`` to apply an update whose security scan returned caution after the user saw the findings); ``remove``: ``name`` (user installs only); ``settings``: ``key`` + ``values`` (``{setting_key: value}``, non-secret schema keys only); ``presence``: ``names`` (catalog names, answered in that order); ``update_all``: no fields; ``auto_update``: ``enable`` to set ``plugins.auto_apply`` (omit to read it); ``check``: no fields. */
+/** ``toggle``: ``key``/``name`` + ``enable`` (+ ``force`` to disable a plugin that runs a profile elsewhere); ``install``: ``identifier``/``repo`` or ``catalog_name`` (+ ``force``, ``enable``, ``ref``, ``inspected_sha`` = the commit ``inspect`` read: a custom source with no ``ref`` whose branch moved since is refused); ``inspect``: ``identifier``/``repo`` or ``catalog_name``; ``install_desktop``: ``identifier``/``repo`` (any source ``install`` takes) or ``catalog_name``, always with ``ref`` (the commit ``inspect`` read and the dialog showed; another commit is refused) (+ ``force``) — the desktop half onto the host that serves this client; ``remove_desktop``: ``name`` (+ ``force`` for a package's own half); ``update``: ``name`` (+ ``accept_capabilities`` to apply a re-pin that widened the plugin after the user confirmed the ``delta``, + ``force`` to apply an update whose security scan returned caution after the user saw the findings); ``remove``: ``name`` (user installs only) (+ ``force`` to remove a plugin that runs a profile elsewhere); ``settings``: ``key`` + ``values`` (``{setting_key: value}``, non-secret schema keys only); ``presence``: ``names`` (catalog names, answered in that order); ``update_all``: no fields; ``auto_update``: ``enable`` to set ``plugins.auto_apply`` (omit to read it); ``check``: no fields. */
 export interface PluginsManageParams {
   profile?: string | null
   action?: PluginsAction
@@ -5245,7 +5255,7 @@ export interface PromptReceiptParams {
   admission_id: string
   include_result?: boolean | null
 }
-/** ``result`` / ``usage``: the structured turn result committed at settlement, only with ``include_result`` on a terminal admission that saved one. */
+/** ``result`` / ``usage``: the structured turn result committed at settlement, only with ``include_result`` on a terminal admission that saved one. ``steer_evidence``: on an ``interrupted`` queued correction steered into a turn that then ended, what its delivery reached (``consumed``: a model response came back after it was sent; ``needs_confirmation``: sent, none came back; ``unknown``: no evidence). It never re-runs; absent on every other admission. */
 export interface PromptReceiptResult {
   admission_id: string
   ref: CanonicalSessionRef
@@ -5258,6 +5268,7 @@ export interface PromptReceiptResult {
   terminal_input_ids?: string[] | null
   result?: unknown | null
   usage?: Record<string, unknown> | null
+  steer_evidence?: 'consumed' | 'needs_confirmation' | 'unknown' | null
 }
 export interface CanonicalSessionRef {
   profile_id: string
@@ -5659,7 +5670,7 @@ export interface WorkerScopeParams {
   birth: number
   secret: string
 }
-/** The adopted execution plus what this owner supports: ``dispatch_receipts`` means an occupied-ID ``delegation.dispatch`` refusal is recorded as a replayable receipt (``refusal_receipt``). */
+/** The adopted execution plus what this owner supports: ``dispatch_receipts`` means an occupied-ID ``delegation.dispatch`` refusal is recorded as a replayable receipt (``refusal_receipt``); ``publish_excluded_tail_ids`` means ``compression.publish`` accepts ``excluded_tail_ids``. */
 export interface WorkerAdoption {
   execution_id: string
   session_id: string
@@ -5669,6 +5680,7 @@ export interface WorkerAdoption {
   status: string
   last_sequence: number
   dispatch_receipts: boolean
+  publish_excluded_tail_ids?: boolean
   [key: string]: unknown
 }
 export interface WorkerPersistParams {
@@ -5797,7 +5809,9 @@ export interface CanonicalPendingPrompt {
   choices: string[]
   command?: string | null
   description?: string | null
+  approval_kind?: 'command' | 'access' | 'network' | 'schedule' | 'schedule_edit' | null
   edit?: Record<string, unknown> | null
+  jobs?: ApprovalJob[] | null
   question?: string | null
   multi_select?: boolean | null
   timeout_s?: number | null
@@ -6016,6 +6030,7 @@ export interface CanonicalApprovalParams {
   execution_generation: number
   prompt_id: string
   choice: string
+  include?: number[] | null
 }
 export interface CanonicalSteerQueuedParams {
   profile?: string | null
@@ -6184,6 +6199,7 @@ export interface CanonicalBotDeliverParams {
   session_id?: string | null
   author?: Record<string, unknown> | null
   notification_category?: string | null
+  presentation?: string | null
 }
 export interface CanonicalBotCancelParams {
   profile?: string | null
@@ -6318,7 +6334,7 @@ export interface SetupBuildAnswer {
   build: string
   label?: string | null
 }
-/** ``tui_gateway/server.py::_approval_request_payload`` — the command is redacted server-side. ``kind`` selects the card; absent means ``command``. A sandbox asks for a folder with ``access`` (``path``, and ``access`` read or read_write) and for a site with ``network`` (``host``, and an optional display ``label``). ``risk`` is one short line shown under the folder or site. On those two kinds ``once`` allows until the sandbox is switched off and ``always`` saves the rule; a ``deny`` answer may carry the user's ``reason``. An ``access`` request without a ``path`` and a ``network`` request without a ``host`` are refused: the desktop answers with an error and shows no card. A card that outlives its turn stays on screen only while its sender lists it in ``approval.pending``: the desktop removes a card that list does not name. */
+/** ``tui_gateway/server.py::_approval_request_payload`` — the command is redacted server-side. ``kind`` selects the card; absent means ``command``. A sandbox asks for a folder with ``access`` (``path``, and ``access`` read or read_write) and for a site with ``network`` (``host``, and an optional display ``label``). ``risk`` is one short line shown under the folder or site. On those two kinds ``once`` allows until the sandbox is switched off and ``always`` saves the rule; a ``deny`` answer may carry the user's ``reason``. ``schedule`` is the agent creating a scheduled job: ``description`` is the job as the user will see it, ``once`` creates this job, ``session`` / ``always`` stop asking for later jobs. ``schedule_edit`` is the agent changing an existing job: ``description`` lists each change, only ``once`` / ``deny``. A ``schedule`` card for several jobs lists them in ``jobs``; an allow answer may then carry ``include`` (the 1-based indices to keep, absent = all). An ``access`` request without a ``path`` and a ``network`` request without a ``host`` are refused: the desktop answers with an error and shows no card. A card that outlives its turn stays on screen only while its sender lists it in ``approval.pending``: the desktop removes a card that list does not name. */
 export interface ApprovalRequestParams {
   session_id: string
   request_id: string
@@ -6336,6 +6352,7 @@ export interface ApprovalRequestParams {
   host?: string | null
   label?: string | null
   risk?: string | null
+  jobs?: ApprovalJob[] | null
   runs_on?: string | null
   boundary?: ApprovalBoundary | null
   why?: string | null
@@ -6343,7 +6360,7 @@ export interface ApprovalRequestParams {
   effect?: ApprovalEffect | null
   [key: string]: unknown
 }
-export type ApprovalKind = 'command' | 'access' | 'network'
+export type ApprovalKind = 'command' | 'access' | 'network' | 'schedule' | 'schedule_edit'
 export type ApprovalAccessLevel = 'read' | 'read_write'
 /** What a connector call will do, read from its own arguments (``tools/connectors/effects.py``): who receives it, the signed-in account that acts (null until a call on that connector has reported one), whether it can be undone (null when unknown), and what the card did not read. */
 export interface ApprovalEffect {
@@ -6359,6 +6376,7 @@ export interface ApprovalResult {
   choice: ApprovalChoice
   all?: boolean | null
   reason?: string | null
+  include?: number[] | null
 }
 /** Original command, redacted server-side before any password-injection rewrite. */
 export interface SudoRequestParams {
@@ -7997,7 +8015,7 @@ export interface CanonicalRpcMethods {
   'prompt.resolve_unknown': { params: PromptResolveUnknownParams; result: AdmissionStatus }
   /** Release the queued input a Stop held (session.interrupt hold_queue) and let the FIFO run. A no-op when nothing is held. */
   'prompt.resume_queue': { params: CanonicalSessionParams; result: CanonicalSessionHandle }
-  /** Hand a still-queued admission's text to the running turn's agent as a steer. The admission reads 'started' with that turn (pending snapshots mark it 'steering') and never runs on its own; it settles terminal 'steered' when the turn completes with its text, else 'interrupted' (its completion frame says 'cancelled', as an interrupted turn's does); a text the turn never consumed goes back to its queue place. Refusals: admission_started, session_idle, steer_unavailable (no agent to take it: the admission stays queued), unsupported_control, not_found. */
+  /** Hand a still-queued admission's text to the running turn's agent as a steer. The admission reads 'started' with that turn (pending snapshots mark it 'steering') and never runs on its own; it settles terminal 'steered' when the turn completes with its text, else 'interrupted' (its completion frame says 'cancelled', as an interrupted turn's does); a text the turn never consumed goes back to its queue place. Refusals: admission_started (after a delivered transfer ended 'interrupted': field admission_id, detail 'steer_evidence=<state>: ...', as prompt.receipt answers it), session_idle, steer_unavailable (no agent to take it: the admission stays queued), unsupported_control, not_found. */
   'prompt.steer_queued': { params: CanonicalSteerQueuedParams; result: AdmissionStatus }
   'prompt.submit': { params: CanonicalSubmitParams; result: CanonicalSubmitResult }
   /** The classic CLI's /diff session: everything changed since the session's earliest retained checkpoint, as data for its terminal renderer. */

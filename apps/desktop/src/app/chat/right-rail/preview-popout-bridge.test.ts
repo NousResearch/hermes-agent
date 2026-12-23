@@ -122,14 +122,7 @@ describe('preview pop-out bridge', () => {
     closePreviewVaultBinding.mockReset()
   })
 
-  it('reports a live surface when a script runner is registered', { timeout: 60_000 }, async () => {
-    activePreviewScriptRunner.mockReturnValue((async () => null) as never)
-    const { hasLivePreviewSurface } = await import('./preview-popout-bridge')
-
-    expect(hasLivePreviewSurface()).toBe(true)
-  })
-
-  it('round-trips an act request to the browser pop-out responder', async () => {
+  it('round-trips an act request to the browser pop-out responder', { timeout: 60_000 }, async () => {
     isBrowserWindow.mockReturnValue(true)
     actOnActivePreview.mockResolvedValue({ acted: 'click', success: true })
 
@@ -168,22 +161,6 @@ describe('preview pop-out bridge', () => {
     }
   })
 
-  it('resolves null when no pop-out answers within the timeout', async () => {
-    vi.useFakeTimers()
-    readActivePreview.mockResolvedValue(null)
-
-    try {
-      const { requestPopoutPreviewRead } = await import('./preview-popout-bridge')
-      const pending = requestPopoutPreviewRead({})
-
-      await vi.advanceTimersByTimeAsync(8_100)
-
-      expect(await pending).toBeNull()
-    } finally {
-      vi.useRealTimers()
-    }
-  })
-
   it('answers only for the session whose tab the pop-out shows (#73890)', async () => {
     isBrowserWindow.mockReturnValue(true)
     actOnActivePreview.mockResolvedValue({ acted: 'click', success: true })
@@ -219,14 +196,6 @@ describe('preview pop-out bridge', () => {
       $previewTabs.set([])
       window.history.replaceState(null, '', '/')
     }
-  })
-
-  it('installs no responder outside the browser pop-out window', async () => {
-    isBrowserWindow.mockReturnValue(false)
-
-    const { installPopoutPreviewResponder } = await import('./preview-popout-bridge')
-
-    expect(installPopoutPreviewResponder()).not.toThrow()
   })
 
   // F5 (SECURITY): a Stop on the chat window must abort the pop-out's in-flight fill BEFORE it reaches

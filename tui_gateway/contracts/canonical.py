@@ -53,10 +53,14 @@ class PromptReceiptParams(Params):
 
 class PromptReceiptResult(AdmissionStatus):
     """``result`` / ``usage``: the structured turn result committed at settlement, only with
-    ``include_result`` on a terminal admission that saved one."""
+    ``include_result`` on a terminal admission that saved one. ``steer_evidence``: on an
+    ``interrupted`` queued correction steered into a turn that then ended, what its delivery reached
+    (``consumed``: a model response came back after it was sent; ``needs_confirmation``: sent, none
+    came back; ``unknown``: no evidence). It never re-runs; absent on every other admission."""
 
     result: JsonValue | None = None
     usage: dict[str, JsonValue] | None = None
+    steer_evidence: Literal["consumed", "needs_confirmation", "unknown"] | None = None
 
 
 canonical_method("prompt.receipt", params=PromptReceiptParams, result=PromptReceiptResult,
@@ -666,9 +670,11 @@ class WorkerExecution(OpenModel):
 
 class WorkerAdoption(WorkerExecution):
     """The adopted execution plus what this owner supports: ``dispatch_receipts`` means an occupied-ID
-    ``delegation.dispatch`` refusal is recorded as a replayable receipt (``refusal_receipt``)."""
+    ``delegation.dispatch`` refusal is recorded as a replayable receipt (``refusal_receipt``);
+    ``publish_excluded_tail_ids`` means ``compression.publish`` accepts ``excluded_tail_ids``."""
 
     dispatch_receipts: bool
+    publish_excluded_tail_ids: bool = False
 
 
 canonical_method("worker.register", params=WorkerRegisterParams, result=WorkerExecution,

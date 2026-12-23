@@ -1617,9 +1617,11 @@ def _sibling_profile_homes(invoking_home: Path, *, strict: bool = False) -> list
             return path.is_dir()
         try:
             lst = path.lstat()
+            st = path.stat() if stat.S_ISLNK(lst.st_mode) else lst
         except FileNotFoundError:
-            return False
-        st = path.stat() if stat.S_ISLNK(lst.st_mode) else lst
+            if allow_non_dir or not path.is_symlink():
+                return False  # absent, or a profile entry linked to a missing folder: no saved state there
+            raise
         if not stat.S_ISDIR(st.st_mode) and not allow_non_dir:
             raise NotADirectoryError(f"{path} is not a directory")
         return stat.S_ISDIR(st.st_mode)
@@ -1630,12 +1632,10 @@ def _sibling_profile_homes(invoking_home: Path, *, strict: bool = False) -> list
         invoking, default_home = invoking_home.resolve(), _get_default_hermes_home()
         if directory(default_home) and default_home.resolve() != invoking:
             homes.append(("default", default_home))
-        root = _get_profiles_root()
-        if directory(root):
+        if directory(root := _get_profiles_root()):
             for entry in sorted(root.iterdir()):
-                if entry.name == "default" or not _PROFILE_ID_RE.match(entry.name):
-                    continue
-                if directory(entry, allow_non_dir=True) and entry.resolve() != invoking:
+                named = entry.name != "default" and _PROFILE_ID_RE.match(entry.name)
+                if named and directory(entry, allow_non_dir=True) and entry.resolve() != invoking:
                     homes.append((entry.name, entry))
     except Exception as exc:
         if strict:

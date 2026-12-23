@@ -9,7 +9,7 @@ import queue
 import re
 import threading
 import time
-from contextlib import suppress
+from contextlib import nullcontext, suppress
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
@@ -23,7 +23,7 @@ from gateway.media_repair import repair_explicit_computer_use_media_paths
 from gateway.platforms.base import BasePlatformAdapter
 from gateway.session_api_turn import api_runtime_locked
 from gateway.session_policy import active_policy
-from gateway.turn_context import TurnContext
+from gateway.turn_context import TurnAbandoned, TurnContext, turn_abandoned
 from gateway.user_device_bridge import turn_device
 from hermes_cli.config import cfg_get
 from hermes_cli.config_effective import load_user_config_effective
@@ -128,6 +128,8 @@ class GatewaySessionAgentMixin:
         if not (cache_lock and cache is not None):
             return out
         with cache_lock:
+            if turn_abandoned(ctx):  # the worker may have waited for a newer cache owner
+                raise TurnAbandoned(ctx.session_key)
             cached = cache.get(ctx.session_key)
             if not cached:
                 return out
@@ -247,6 +249,8 @@ class GatewaySessionAgentMixin:
         )
         cache_lock = getattr(runner, "_agent_cache_lock", None)
         cache = getattr(runner, "_agent_cache", None)
+        if turn_abandoned(ctx):
+            raise TurnAbandoned(ctx.session_key)
         peek_sid, dead = self._cached_sid_is_dead(cache_lock, cache)
         msg_count = self._current_message_count()
         found = self._lookup_cached_agent(sig, cache_lock, cache, max_iterations, peek_sid, dead, msg_count)
@@ -259,6 +263,8 @@ class GatewaySessionAgentMixin:
             # A cached agent already moved onto a fallback provider cannot serve a confirmed lock.
             found.evicted, found.reused, agent = agent, False, None
             with cache_lock:
+                if turn_abandoned(ctx):
+                    raise TurnAbandoned(ctx.session_key)
                 cache.pop(ctx.session_key, None)
         if found.reused and agent is not None:
             self._runner._apply_fallback_chain_to_agent(agent, None if locked else runner._refresh_fallback_model())
@@ -278,12 +284,16 @@ class GatewaySessionAgentMixin:
                     turn_route, platform_key, combined_ephemeral, max_iterations, reasoning_config, pr,
                     skip_context_files,
                 )
-            if cache_lock and cache is not None:
-                with cache_lock:
+            with cache_lock or nullcontext():
+                abandoned = turn_abandoned(ctx)
+                if not abandoned and cache_lock and cache is not None:
                     # Record the snapshot's session_id with message_count so the cross-process guard
                     # can skip the meaningless count comparison if the active session_id switches.
                     cache[ctx.session_key] = (agent, sig, msg_count, ctx.session_id)
                     runner._enforce_agent_cache_cap()
+            if abandoned:  # closed mid-build: the slot (and maybe a newer agent) belongs to the next turn
+                self._release_evicted_agent(agent)
+                raise TurnAbandoned(ctx.session_key)
             logger.debug("Created new agent for session %s (sig=%s)", ctx.session_key, sig)
         # The chat's idle policy (a channel override, else the global key), read every turn: a cached
         # agent keeps whatever its build saw, and the background idle run reads this value.

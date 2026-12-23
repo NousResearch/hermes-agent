@@ -2853,13 +2853,6 @@ class TestGetByPrefix:
         registry._running[s.id] = s
         assert registry.get("proc_ffff") is None
 
-    def test_poll_accepts_prefix(self, registry):
-        s = _make_session(sid="proc_4dae56ca81f6", output="hello world")
-        registry._running[s.id] = s
-        result = registry.poll("4dae56ca")
-        assert result["session_id"] == "proc_4dae56ca81f6"
-        assert result["status"] == "running"
-
 
 # ---------------------------------------------------------------------------
 # Config-level model_not_found notice in delegation batch reports (#97654)

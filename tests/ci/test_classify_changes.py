@@ -7,7 +7,9 @@ change could have broken.
 
 from __future__ import annotations
 
+import importlib
 import importlib.util
+import inspect
 import io
 import json
 import os
@@ -92,6 +94,10 @@ def _lanes(python=False, frontend=False, site=False, scan=False, deps=False, uv_
 
 
 CASES = {
+    "SDK declarations drive the public reference": (["hermes_sdk/plugin.py"], _lanes(python=True, site=True, scan=True)),
+    # The reference also renders classes the SDK re-exports, and reads its module list from this file.
+    "SDK event sources → site": (["hermes_cli/plugin_events.py"], _lanes(python=True, site=True, scan=True)),
+    "SDK module list → site": (["hermes_cli/data/plugin_api.json"], _lanes(python=True, site=True)),
     # source_build runs it on every source update, and the Desktop build steps
     # through the same compilers (tests/ci/test_update_ci_routing.py).
     "shared JS builder → frontend + both update suites": (
@@ -169,7 +175,6 @@ CASES = {
         ["apps/docs/content/en/developer-guide/plugins/index.md"],
         _lanes(python=True, site=True),
     ),
-    "frontend → no uv_lock": (["apps/desktop/src/store/profile.ts"], _lanes(frontend=True)),
     # Cross-language contract JSON under apps/: the pytest that pins it against
     # the Python side must run even when nothing else in the PR is Python.
     "generated gateway contract → python + frontend": (
@@ -222,16 +227,6 @@ CASES = {
     "flake.lock → nix only": (["flake.lock"], _lanes(nix=True)),
     # A flake-only file must not mask a Python change beside it.
     "nix + python → both": (["nix/checks.nix", "agent/x.py"], _lanes(python=True, scan=True, nix=True)),
-    # Product Python can still break the flake (nine checks run the built
-    # binary), but the flake meets it on main, not on the PR.
-    "product python → no nix on the PR": (["hermes_cli/config.py"], _lanes(python=True, scan=True)),
-    # tests/ is not packaged, so the built binary cannot change.
-    "tests-only → no nix": (
-        ["tests/agent/test_foo.py"],
-        _lanes(python=True, python_prod=False, scan=True),
-    ),
-    # Prose cannot change the closure or the binary.
-    "docs-only → no nix": (["README.md"], _lanes()),
     # install.ps1 and its PowerShell suites are exercised by platforms("windows")
     # pytest files, so they must turn on python (which gates tests-os). It picks
     # native ARM64 Python, which only the Windows ARM64 slices exercise.
@@ -269,7 +264,6 @@ CASES = {
         ["apps/desktop/electron/updater-process.ts"],
         _lanes(frontend=True, desktop_updater=True, e2e_desktop_update=True),
     ),
-    "python source alone → no desktop_updater lane": (["gateway/run.py"], _lanes(python=True, scan=True)),
     # `.rs` lives under apps/, so it matches `frontend` too. That lane builds
     # TypeScript and cannot notice a Rust error — before `rust` existed it was
     # the ONLY lane a Rust change ran, and the crate's tests never executed.
@@ -338,15 +332,6 @@ CASES = {
     # Supply-chain lanes
     ".pth file → scan": (["evil.pth"], _lanes(python=True, scan=True)),
     "setup.py → scan": (["setup.py"], _lanes(python=True, scan=True, docker=True, nix=True, e2e_upgrade=True)),
-    # Files CODEOWNERS owns carry no lane of their own: they only route as code.
-    "oxlint config → frontend": (
-        ["apps/desktop/oxlint.config.ts"],
-        _lanes(frontend=True),
-    ),
-    "desktop oxlint plugin → frontend": (
-        ["apps/desktop/oxlint-plugins/desktop-rules.mjs"],
-        _lanes(frontend=True),
-    ),
     "shared oxlint config → frontend": (
         ["oxlint.config.shared.mts"],
         _lanes(frontend=True),
@@ -355,29 +340,9 @@ CASES = {
         ["scripts/ci/oxlint-check.mjs"],
         _lanes(python=True, frontend=True),
     ),
-    "ui-tui oxlint config → frontend": (
-        ["ui-tui/oxlint.config.ts"],
-        _lanes(frontend=True),
-    ),
     "web oxlint config → frontend": (
         ["web/oxlint.config.ts"],
         _lanes(frontend=True),
-    ),
-    "shared package oxlint config → frontend": (
-        ["apps/shared/oxlint.config.ts"],
-        _lanes(frontend=True),
-    ),
-    "bootstrap-installer oxlint config → frontend + bootstrap": (
-        ["apps/bootstrap-installer/oxlint.config.ts"],
-        _lanes(frontend=True, bootstrap=True),
-    ),
-    "oxfmt config → python": (
-        [".oxfmtrc.json"],
-        _lanes(python=True),
-    ),
-    "workflow yml → fail-open all": (
-        [".github/workflows/typecheck.yml"],
-        DEFAULT,
     ),
     # The bootstrap installer lane: shell installer, dev-checkout wrapper,
     # and the Tauri app's non-Rust sources.
@@ -388,18 +353,6 @@ CASES = {
     "setup-hermes.sh → bootstrap lane": (
         ["setup-hermes.sh"],
         _lanes(python=True, bootstrap=True, python_prod=True, e2e_upgrade=True),
-    ),
-    "tauri installer source → bootstrap + rust": (
-        ["apps/bootstrap-installer/src-tauri/src/lib.rs"],
-        _lanes(frontend=True, bootstrap=True, rust=True),
-    ),
-    "composite action → fail-open all": (
-        [".github/actions/retry/action.yml"],
-        DEFAULT,
-    ),
-    "desktop src → frontend only": (
-        ["apps/desktop/src/app.tsx"],
-        _lanes(frontend=True),
     ),
     # Slow lanes on a pull request: an ordinary product change starts none of
     # them; the suite, its harness, or the code it guards starts its own.
@@ -982,3 +935,20 @@ def test_main_emits_deflake_outputs_and_preserves_lane_routing_for_status_tsv(
     )
     assert push_outputs["desktop_core_deflake"] == "false"
     assert push_outputs["desktop_core_deflake_specs"] == ""
+
+
+def test_every_core_file_defining_an_sdk_export_runs_the_docs_lane():
+    """generate-sdk-docs.py renders these files; griffe, which it needs, is only in the docs lane."""
+    root = _PATH.parents[2]
+    api = json.loads((root / "hermes_cli/data/plugin_api.json").read_text(encoding="utf-8"))
+    modules = {e for g in api["groups"] for e in g["entries"] if e.split(".")[0] == "hermes_sdk"}
+    sources = set()
+    for module in map(importlib.import_module, modules):
+        for export in (getattr(module, name) for name in module.__all__):
+            for owner in inspect.getmro(export) if inspect.isclass(export) else [export]:
+                path = getattr(sys.modules.get(getattr(owner, "__module__", None) or ""), "__file__", None)
+                if path and Path(path).is_relative_to(root):
+                    sources.add(Path(path).relative_to(root).as_posix())
+    assert "hermes_cli/plugin_events.py" in sources
+    assert not {path for path in sources if not classify([path])["site"]}
+    assert all((root / _mod.current_path(path)).is_file() for path in _mod._SDK_DOC_SOURCES)

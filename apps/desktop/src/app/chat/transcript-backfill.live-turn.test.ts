@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { graftRefreshedTailOntoBackfill } from '@/app/chat/transcript-backfill'
+import { extendRefreshPageToOverlap, graftRefreshedTailOntoBackfill } from '@/app/chat/transcript-backfill'
 import {
   preserveLocalPendingTurnMessages,
   reconcileDurableHistory
@@ -312,5 +312,114 @@ describe('a reply that ran while its tab was in the background (#172434)', () =>
     expect(count(twice, 'notes tidied')).toBe(1)
     expect(texts.findIndex(text => text.includes('notes tidied'))).toBeLessThan(texts.indexOf('and the changelog?'))
     expect(texts.at(-1)).toBe('changelog done')
+  })
+})
+
+describe.each(Object.entries(compositions))('a truncated tool turn through %s', (_label, refresh) => {
+  it('keeps sealed progress before its folded answer as later replies arrive', () => {
+    // Compaction reinserted the prompt and early steps under fresh ids. The
+    // page starts mid-turn and still displays an archived round (12–13) in
+    // sequence, outside the partial receipt. All tool events reached the UI.
+    const pageRows = [
+      tool(31, 'call-4'),
+      narration(12, 'step 5.', 'call-5'),
+      tool(13, 'call-5'),
+      narration(32, 'step 6.', 'call-6'),
+      tool(33, 'call-6'),
+      answer(34, 'notes tidied')
+    ]
+    const sealed: ChatMessage[] = Array.from({ length: 7 }, (_, i) => ({
+      id: `assistant-stream-1-${i}`,
+      role: 'assistant',
+      pending: false,
+      interim: true,
+      parts: [...(i ? [liveCall(`call-${i - 1}`)] : []), { type: 'text', text: `step ${i}.` }]
+    }))
+    const live: ChatMessage[] = [
+      ...toChatMessages([user(21, PROMPT)]),
+      ...sealed,
+      {
+        id: 'assistant-stream-1-final',
+        role: 'assistant',
+        pending: false,
+        rowId: 34,
+        durableComplete: false,
+        persistedTurn: { complete: false, user_row_id: 21, row_ids: [21, 31, 32, 33, 34], final_assistant_row_id: 34 },
+        parts: [liveCall('call-6'), { type: 'text', text: 'notes tidied', sourceRowId: 34 }]
+      }
+    ]
+
+    let window = refresh(toChatMessages(pageRows), live)
+
+    expect(count(window, 'step 3.')).toBe(1)
+    expect(chatMessageText(window.at(-1)!)).toContain('notes tidied')
+
+    for (const id of [35, 37]) {
+      pageRows.push(user(id, 'what changed?'), answer(id + 1, `reply ${id}`))
+      window = refresh(toChatMessages(pageRows.slice(-6)), window)
+      expect(chatMessageText(window.at(-1)!)).toBe(`reply ${id}`)
+    }
+  })
+})
+
+describe.each(Object.entries(compositions))('a woken turn whose opening row compaction summarized, through %s', (_label, refresh) => {
+  // The receipt can name only the rows the turn produced after the cut. The live bubble drew every step.
+  const live: ChatMessage = {
+    id: 'assistant-stream-1',
+    role: 'assistant',
+    pending: false,
+    rowId: 34,
+    durableComplete: false,
+    persistedTurn: { complete: false, row_ids: [30, 31, 32, 33, 34], final_assistant_row_id: 34 },
+    parts: [liveCall('call-1'), liveCall('call-2'), liveCall('call-3'), { type: 'text', text: 'notes tidied', sourceRowId: 34 }]
+  }
+
+  // A finished turn that is older than the page, with the line its stream sealed before a tool.
+  const earlier: ChatMessage[] = [
+    { id: 'assistant-stream-0', role: 'assistant', pending: false, interim: true, parts: [{ type: 'text', text: 'starting' }] },
+    { ...toChatMessages([answer(20, 'started')])[0], id: 'assistant-stream-0-final' }
+  ]
+
+  const steps = [narration(30, 'next one', 'call-2'), tool(31, 'call-2'), narration(32, 'last one', 'call-3'), tool(33, 'call-3')]
+  const later = [user(35, 'thanks, again?'), answer(36, 'notes tidied')]
+
+  it.each([
+    ['before the next prompt', []],
+    ['after the next turn settled', toChatMessages(later)]
+  ])('draws its reply once and above later turns when first refreshed %s', (_when, tail) => {
+    const page = toChatMessages([...steps, answer(34, 'notes tidied'), ...later])
+    let window = [...toChatMessages(history), ...earlier, live, ...tail]
+
+    for (let read = 0; read < 2; read += 1) {
+      window = refresh(page, window)
+
+      // The later turn answered in the same words, and both replies stay.
+      expect(window.slice(-3).map(message => message.role)).toEqual(['assistant', 'user', 'assistant'])
+      expect(chatMessageText(window.at(-3)!)).toContain('notes tidied')
+      expect(count(window, 'notes tidied')).toBe(2)
+    }
+  })
+
+  it('keeps every tool call when a settled follow-up is all the newest page shares', async () => {
+    const older = toChatMessages([...history, narration(28, 'first one', 'call-1'), tool(29, 'call-1')])
+    const page = toChatMessages([...steps, answer(34, 'notes tidied'), ...later])
+    const window = [...toChatMessages(history), live, ...toChatMessages(later)]
+    const pages = [older]
+    const read = await extendRefreshPageToOverlap(page, window, async () => pages.shift() ?? [])
+    const shown = refresh(read, window)
+
+    const calls = shown.flatMap(row =>
+      row.parts.flatMap(part => (part.type === 'tool-call' ? [part.toolCallId] : []))
+    )
+
+    for (const call of ['call-1', 'call-2', 'call-3']) {
+      expect(calls.filter(id => id === call), call).toHaveLength(1)
+    }
+
+    expect(count(shown, 'notes tidied')).toBe(2)
+  })
+
+  it('keeps the reply while the page does not hold its final row', () => {
+    expect(refresh(toChatMessages(steps), [...toChatMessages(history), live]).at(-1)?.id).toBe('assistant-stream-1')
   })
 })

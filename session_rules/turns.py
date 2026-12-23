@@ -1209,7 +1209,7 @@ def resolve_tool_call_uid(
     index: MutableMapping[str, Any], tool_call_id: Any, *, tool_name: Optional[str] = None,
 ) -> Optional[str]:
     """Resolve the uid an indexed assistant dict minted for ``tool_call_id`` (any variant), else ``None``."""
-    from session_rules.recovery import LEGACY_TOOL_ALIASES
+    from session_rules.tool_call_entries import LEGACY_TOOL_ALIASES
     from session_rules.tool_call_uids import pick_uid_candidate, resolve_composite_uid
 
     if not index or not isinstance(tool_call_id, str) or not tool_call_id:

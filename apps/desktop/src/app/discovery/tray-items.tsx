@@ -704,7 +704,8 @@ const $mobileAppItem = computed($gatewayState, (state): null | TrayItemState =>
 
 /** The mobile app's download page, and for a person on a paid Nous Portal plan a way to move their
  *  agents to Hermes Cloud, where they stay on for the app. The plan is read while the row shows,
- *  again for each route or account the window moves to. */
+ *  again for each route or account the window moves to. The card brings news rather than demanding
+ *  anything, so its action is the quiet one: the loud primary is for the update that needs doing. */
 function MobileAppCard({ close, unseen }: TrayCardProps) {
   const copy = useDiscoveryCopy().mobileApp
   const api = useBillingApi()
@@ -727,6 +728,7 @@ function MobileAppCard({ close, unseen }: TrayCardProps) {
       data={{
         category: 'mobile',
         cta: {
+          emphasis: 'secondary',
           external: true,
           label: copy.action,
           run: () => {
@@ -736,7 +738,6 @@ function MobileAppCard({ close, unseen }: TrayCardProps) {
         },
         headline: copy.title,
         qr: {
-          caption: copy.qrCaption,
           label: copy.qrLabel,
           url: MOBILE_APP_DOWNLOAD_URL
         },

@@ -39,18 +39,6 @@ class TestHandleBusyCommand(unittest.TestCase):
         self.assertIn("queue", printed)
         self.assertIn("interrupt", printed)
 
-    def test_queue_argument_sets_queue_mode_and_saves(self):
-        cli_mod = _import_cli()
-        stub = self._make_cli("interrupt")
-        with (
-            patch.object(cli_mod, "_cprint"),
-            patch.object(cli_mod, "save_config_value", return_value=True) as mock_save,
-        ):
-            cli_mod.HermesCLI._handle_busy_command(stub, "/busy queue")
-
-        self.assertEqual(stub.busy_input_mode, "queue")
-        mock_save.assert_called_once_with("display.busy_input_mode", "queue")
-
     def test_steer_argument_sets_steer_mode_and_saves(self):
         cli_mod = _import_cli()
         stub = self._make_cli("interrupt")

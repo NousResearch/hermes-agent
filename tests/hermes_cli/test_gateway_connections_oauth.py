@@ -177,6 +177,21 @@ def test_a_pasted_redirect_completes_the_same_flight(remote):
         oauth.complete_from_url(f"https://evil.example/other?code={code}&state={state}")
 
 
+def test_shared_legacy_renewals_keep_desktops_original_login_key(remote):
+    cid = _save(authMode="oauth")
+    _sign_in(remote, cid)
+    renewed = store.read_tokens(cid)
+    assert renewed
+    expected = hashlib.sha256(renewed["accessToken"].encode()).hexdigest()
+    for _ in range(2):
+        previous = renewed["accessToken"]
+        reach.resolve_target(cid, rejected_token=previous)
+        renewed = store.read_tokens(cid)
+        assert renewed and renewed["accessToken"] != previous
+        assert renewed.get("legacyKey") == expected
+        assert "loginId" not in renewed
+
+
 def test_an_expiring_access_token_is_rotated_and_a_rejected_refresh_drops_the_sign_in(remote):
     cid = _save(authMode="oauth")
     _sign_in(remote, cid)

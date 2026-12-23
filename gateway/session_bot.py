@@ -10,6 +10,7 @@ import logging
 from pathlib import Path
 import time
 
+from agent.model_metadata import estimate_tokens_rough
 from agent.turn_author import parse_turn_author
 
 from gateway.session_contract import SessionActor, SessionRef
@@ -578,6 +579,11 @@ def _retry_eligible(authority, record):
     from gateway.session_results import admission_result
     saved = admission_result(store, record['admission_id'])
     if saved is None:
+        return False
+    # A message larger than the model's window fails on an empty chat too: its retry would only reset
+    # the fresh chat again, dropping whatever ran there in between.
+    window = saved['result'].get('context_length') or 0
+    if window and estimate_tokens_rough(record['message']) >= window:
         return False
     from bots.failure_reasons import RETRY_NONE, result_retry_action
     return result_retry_action(saved['result']) != RETRY_NONE

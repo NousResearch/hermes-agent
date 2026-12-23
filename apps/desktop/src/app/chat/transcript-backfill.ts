@@ -712,13 +712,31 @@ export function olderPageReader(
   }
 }
 
+/** The page would replace a settled live reply, but starts too late to hold every tool call it drew. */
+function cutsReplyItReplaces(page: ChatMessage[], previous: ChatMessage[]): boolean {
+  const rowIds = new Set(page.flatMap(transcriptRowIds))
+
+  const toolIds = new Set(
+    page.flatMap(row => row.parts.flatMap(part => (part.type === 'tool-call' ? [part.toolCallId] : [])))
+  )
+
+  return previous.some(
+    message =>
+      !message.pending &&
+      rowIds.has(message.persistedTurn?.final_assistant_row_id ?? -1) &&
+      message.parts.some(part => part.type === 'tool-call' && !toolIds.has(part.toolCallId))
+  )
+}
+
 /**
  * A refresh begins at the newest persisted row. A tool-heavy turn can fill
  * that page entirely, putting its first durable row after the rendered
  * transcript. Read a small, bounded number of older pages until one shares a
  * durable row, so graftRefreshedTailOntoBackfill can retain the live prefix.
  * Stored ids only grow, so once a page reaches below the oldest rendered id
- * no older page can overlap.
+ * no older page can overlap. A newer turn can share a row while the page still
+ * cuts an older reply it replaces, so keep reading until that reply is whole:
+ * the retained history would leave no way to scroll to the missing calls.
  */
 export async function extendRefreshPageToOverlap(
   refreshedTail: ChatMessage[],
@@ -739,7 +757,9 @@ export async function extendRefreshPageToOverlap(
   const sharesPrevious = (messages: ChatMessage[]) =>
     messages.some(message => message.rowId !== undefined && previousRowIds.has(message.rowId))
 
-  if (sharesPrevious(refreshedTail)) {
+  let shared = sharesPrevious(refreshedTail)
+
+  if (shared && !cutsReplyItReplaces(refreshedTail, previous)) {
     return refreshedTail
   }
 
@@ -753,25 +773,26 @@ export async function extendRefreshPageToOverlap(
       older = await readOlderPage()
     } catch {
       // A refresh failure must retain today's newest-page behavior.
-      return refreshedTail
+      break
     }
 
     if (!older.length) {
-      return refreshedTail
+      break
     }
 
     extended = [...older, ...extended]
+    shared ||= sharesPrevious(older)
 
-    if (sharesPrevious(older)) {
+    if (shared && !cutsReplyItReplaces(extended, previous)) {
       return extended
     }
 
-    if (older.some(message => message.rowId !== undefined && message.rowId < oldestPrevious)) {
-      return refreshedTail
+    if (!shared && older.some(message => message.rowId !== undefined && message.rowId < oldestPrevious)) {
+      break
     }
   }
 
-  return refreshedTail
+  return shared ? extended : refreshedTail
 }
 
 export interface BackfillRequest {

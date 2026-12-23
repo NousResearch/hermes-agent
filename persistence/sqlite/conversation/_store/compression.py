@@ -359,10 +359,10 @@ def publish_compression_child(
     ended parent with a missing/empty child. *watermark* (the parent's highest row already represented
     in the handoff: its ``get_active_message_watermark`` at compression start, or the newest row of an
     adopted durable snapshot): parent rows with ``id > watermark`` — appends landed during the slow
-    summary — are column-cloned into the child AFTER the handoff. *excluded_tail_ids* names exact
-    parent row ids above *watermark* that belong to this rotation's own pre-publish flush (already
-    represented in the handoff) so foreign concurrent appends landing up to the atomic closure are
-    still cloned without duplicating the handoff. *watermark_ceiling* optionally bounds the clone to
+    summary — are column-cloned into the child AFTER the handoff. *excluded_tail_ids* and
+    *excluded_tail_uids* name exact parent rows above *watermark* belonging to this rotation's own
+    pre-publish flush (including unacknowledged flushes) so foreign concurrent appends landing up to
+    the atomic closure are still cloned without duplicating the handoff. *watermark_ceiling* optionally bounds the clone to
     ``(watermark, watermark_ceiling]`` (``None`` = unbounded up to commit). *require_lease_refresh* +
     *compression_lock_holder* refreshes the lease on the same ``conn`` before the expiry check (no
     TOCTOU window), so a refresher that died on transient DB errors gets one last chance.
@@ -386,7 +386,7 @@ def _publish_compression_child_on_conn(
         require_lease_refresh: bool = False, lease_ttl_seconds: float = 300.0,
         watermark: Optional[int] = None, watermark_ceiling: Optional[int] = None,
         excluded_tail_ids: Optional[Collection[int]] = None,
-    excluded_tail_uids: Optional[Collection[str]] = None) -> None:
+        excluded_tail_uids: Optional[Collection[str]] = None) -> None:
     """:meth:`publish_compression_child` on the caller's write transaction (never commits). The
     owner and the worker/canonical-mutation verbs share this one body so they cannot drift."""
     from persistence.sqlite._state.errors import CompressionSessionBusyError

@@ -273,6 +273,39 @@ def test_old_owner_without_capability_uses_legacy_ceiling_payload_and_refuses_do
     assert rpc_calls == [], f"must not send unsupported payload to old owner: {rpc_calls}"
 
 
+def test_managed_worker_publish_forwards_excluded_tail_ids_and_uids(tmp_path):
+    """Managed-worker rotation on a capable owner forwards both excluded_tail_ids and excluded_tail_uids."""
+    from agent.conversation_compression_archive import rotation_tail_terms
+    from agent.runtime_session_store import RuntimeSessionStore
+
+    scope = {"epoch": 1, "execution_id": "exec-2", "generation": 1, "session_id": "s-1"}
+    outbox_dir = tmp_path / "worker-outbox"
+    rpc_calls = []
+
+    def fake_rpc(method, **params):
+        rpc_calls.append((method, params))
+        return {"value": None, "annotations": [{}], "worker_assignment": {"parent": "s-1", "session_id": "s-2"}}
+
+    worker_store = RuntimeSessionStore(
+        fake_rpc, scope, outbox_dir,
+        adopted={"dispatch_receipts": True, "publish_excluded_tail_ids": True},
+    )
+    terms = rotation_tail_terms(
+        [{"role": "user", "_row_id": 12}], [],
+        watermark=10, pre_flush_ceiling=None, excluded_tail_uids=("uid-unflushed",),
+        supports_exclusions=True,
+    )
+    worker_store.publish_compression_child(
+        parent_session_id="s-1", child_session_id="s-2", source="telegram",
+        messages=[{"role": "user", "content": "SUMMARY"}],
+        compression_lock_holder="holder-1", **terms,
+    )
+    assert len(rpc_calls) == 1
+    payload = rpc_calls[0][1]["payload"]
+    assert payload["excluded_tail_ids"] == [12]
+    assert payload["excluded_tail_uids"] == ["uid-unflushed"]
+
+
 def test_rotation_tail_exclusions_parity_property():
     """Adversarial Hypothesis oracle: random interleavings of own carried/override/summarized rows
     (acknowledged, lost-ACK, or rolled back) and competing foreign rows produce identical child

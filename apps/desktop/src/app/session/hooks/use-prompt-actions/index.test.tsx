@@ -446,7 +446,7 @@ describe('usePromptActions /title', () => {
       title: 'New title'
     })
     expect(requestGateway).not.toHaveBeenCalledWith('slash.exec', expect.anything())
-    expect(refreshSessions).toHaveBeenCalledTimes(1)
+    expect(refreshSessions).not.toHaveBeenCalled()
     expect($sessions.get()[0]?.title).toBe('New title')
   })
 

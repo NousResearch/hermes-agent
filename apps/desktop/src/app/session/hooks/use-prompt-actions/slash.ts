@@ -47,6 +47,7 @@ import {
   normalizeProfileKey,
   pinNewChatProfile
 } from '@/store/profile'
+import { applyRenamedSessionTitle } from '@/store/projects'
 import {
   $connection,
   $sessions,
@@ -1508,11 +1509,11 @@ export function useSlashCommand(deps: SlashCommandDeps) {
             const finalTitle = (result?.title || arg).trim()
             const queued = result?.pending === true
 
-            // Patch every sidebar slice (lineage-aware), then refresh the
-            // project surfaces — a bare-id recents patch left project rows
-            // stale until a profile switch (#123337).
+            // Patch every sidebar slice (lineage-aware) and cached project
+            // surfaces in place, matching the sidebar rename dialog (#123337),
+            // instead of pulling the full sidebar session list.
             applySessionTitle(sessionId, finalTitle || null)
-            await refreshSessions().catch(() => undefined)
+            applyRenamedSessionTitle(sessionId, finalTitle || null)
             renderSlashOutput(
               finalTitle
                 ? translateNow('promptNotices.sessionCommands.titleSet', finalTitle, queued)

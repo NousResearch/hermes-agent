@@ -4087,6 +4087,9 @@ def compress_context(
             committed_outcome if lifecycle.history_kept or commit.old_session_id else CompressionOutcome("commit_failed"))
         if lifecycle.history_kept:
             _reset_read_dedup_caches(task_id, session_id=agent.session_id or "", agent=agent, messages=compressed)
+            with contextlib.suppress(Exception):
+                from tools.vision_tools_history_budget import forget_compacted_attachments
+                forget_compacted_attachments(compressed)
             _record_committed_attempt_effect(agent, effect_messages_before, compressed, verbatim_tail, split_status)
             refresh_if_seeded(agent)
         _emit_compression_attempt_telemetry(

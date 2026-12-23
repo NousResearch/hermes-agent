@@ -9,7 +9,8 @@ from persistence.sqlite._holder import StoreHolder
 from persistence.sqlite.authority._admission_owner import _retry_rewrite
 from persistence.sqlite.conversation._store.compression import publish_compression_child
 from persistence.sqlite.conversation._store.messages import (
-    append_message, append_messages_batch, archive_and_compact, get_active_message_ids, get_messages,
+    _display_rows_from_conn, append_message, append_messages_batch, archive_and_compact, get_active_message_ids,
+    get_messages,
     get_messages_as_conversation,
 )
 from persistence.sqlite.conversation._store.sessions import create_session
@@ -77,3 +78,47 @@ def test_retry_does_not_revive_the_replaced_exchange(tmp_path, compaction, uid_i
         assert model == [*(OLD[2:] if compaction else OLD), ('user', 'continue'), ('assistant', 'new answer')]
         # Nothing stored is deleted: the replaced exchange is only marked removed, as /undo marks it.
         assert stored <= {row['id'] for part in {'s', sid} for row in get_messages(db, part, include_inactive=True)}
+
+
+@pytest.mark.parametrize('uid_index', [True, False])
+def test_removing_a_merged_question_takes_its_archived_parts_back(tmp_path, uid_index):
+    """Two unanswered questions restored as one merged row: retrying it hides both archived originals, in the
+    pages as in the full read, and an equal question with its own uid stays."""
+    with StoreHolder(tmp_path / 'state.db') as db:
+        create_session(db, 's', source='test')
+        append_messages_batch(db, 's', [_message(*row) for row in [
+            ('user', 'part two'), ('assistant', 'first'), ('user', 'part one'), ('user', 'part two'), ('assistant', 'old')]])
+        merged = get_messages_as_conversation(db, 's', include_row_ids=True, repair_alternation=True)[2:]
+        assert merged[0]['_absorbed_message_uids']
+        archive_and_compact(db, 's', [{'role': 'user', 'content': '[CONTEXT SUMMARY] earlier work'}, *merged], tail_count=0)
+        if not uid_index:
+            db._execute_write(lambda conn: conn.execute(f'DROP INDEX {UID_INDEX}'))
+        live = get_messages_as_conversation(db, 's', include_row_ids=True)
+        rewrite = ActiveReplace('s', tuple(live[:-2]), tuple(get_active_message_ids(db, 's')))
+        db._execute_write(lambda conn: _retry_rewrite(db, conn, rewrite))
+        assert _full(db, 's') == _pages(db, 's') == [('user', 'part two'), ('assistant', 'first')]
+
+
+def test_a_page_after_a_bulk_undo_does_not_rescan_the_session_per_hidden_row(tmp_path):
+    """Four times the undone history costs about four times the work, not sixteen (SQLite steps, not a clock)."""
+    def steps(turns):
+        with StoreHolder(tmp_path / f'{turns}.db') as db:
+            create_session(db, 's', source='test')
+            append_messages_batch(db, 's', [_message(('user', 'assistant')[i % 2], f'm{i}') for i in range(turns * 2)])
+            carried = get_messages_as_conversation(db, 's', include_row_ids=True)
+            archive_and_compact(db, 's', [{'role': 'user', 'content': '[CONTEXT SUMMARY] earlier work'}, *carried], tail_count=0)
+            rewrite = ActiveReplace('s', (), tuple(get_active_message_ids(db, 's')))
+            db._execute_write(lambda conn: _retry_rewrite(db, conn, rewrite))
+            count = [0]
+
+            def tick():
+                count[0] += 1
+
+            with db._read_ctx() as conn:
+                conn.set_progress_handler(tick, 100)
+                try:
+                    assert _shown(_display_rows_from_conn(conn, 's', limit=20, latest=True)) == []
+                finally:
+                    conn.set_progress_handler(None, 0)
+            return count[0]
+    assert steps(400) < 8 * steps(100)

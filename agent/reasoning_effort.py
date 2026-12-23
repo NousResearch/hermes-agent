@@ -393,7 +393,8 @@ def route_supported_efforts(
     ``max`` (codex runs it at ``max``; a model without ``max`` rejects it), so it is sent verbatim
     there."""
     if (provider or "").strip().lower() == "openai-codex":
-        supported = codex_supported_efforts(model)
+        from agent.codex_service_tiers import with_catalog_efforts
+        supported = with_catalog_efforts(codex_supported_efforts(model), model, base_url)
         extras: tuple[str, ...] = ()
         if api_mode == "codex_app_server" and "max" in supported:
             extras += ("ultra",)

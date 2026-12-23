@@ -1641,6 +1641,12 @@ export function createGatewayEventHandler(ctx: GatewayEventHandlerContext): (ev:
         )
 
         return
+      case 'tool.progress':
+        if (ev.payload) {
+          turnController.recordToolProgress(ev.payload.tool_id, ev.payload.percent, ev.payload.message)
+        }
+
+        return
       case 'tool.complete': {
         // The clarify tool finishing with its overlay still live means it was
         // abandoned (backend _block timed out, empty answer). A real answer

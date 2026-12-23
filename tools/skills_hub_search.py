@@ -219,6 +219,15 @@ def unsearched_source_notice(source: str) -> str:
             f"identifier: hermes skills install {identifier}")
 
 
+def short_name_refusal(meta: SkillMeta) -> str:
+    """Why a short name may not stand for ``meta``, and the identifier that may; ``""`` when it may.
+    An index can still list skills of an unsearched registry. Ask before ``meta.identifier`` replaces
+    what the user typed: from then on it reads as an explicit choice of that registry."""
+    registry = unsearched_registry(meta.source or "")
+    return (f"Hermes does not use a short name for a skill on {registry}. "
+            f"Use its full identifier instead: {meta.identifier}") if registry else ""
+
+
 def searched_sources(sources: list[SkillSource]) -> list[SkillSource]:
     return [src for src in sources if not unsearched_registry(src.source_id())]
 

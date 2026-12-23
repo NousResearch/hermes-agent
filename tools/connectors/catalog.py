@@ -99,19 +99,33 @@ class HostInstaller:
             return dashboard_install_plugin("", force=force, enable=enable, catalog_name=name, ref=ref, on_step=on_step)
 
     def skill_meta(self, identifier: str) -> Optional[dict[str, Any]]:
-        """The first hub source that may look up and knows the identifier; metadata only, no bundle download."""
-        from hermes_cli.skills_hub import _sources
+        """The first hub source that may look up and knows the identifier; metadata only, no bundle download.
+        Raises with the full identifier when a short name only names a skill of an unsearched registry."""
+        from hermes_cli.skills_hub import _exact_name_hits, _sources
         from tools.skills_hub import skills_hub_http_session
+        from tools.skills_hub_official import HermesIndexSource
+        from tools.skills_hub_search import is_short_name, short_name_refusal
 
+        by_name = is_short_name(identifier)
         with skills_hub_http_session():
-            for source in _sources(identifier):
+            sources = _sources(identifier)
+            for source in sources:
                 try:
                     meta = source.inspect(identifier)
                 except Exception:
                     continue
                 if meta is not None:
+                    if by_name and (refusal := short_name_refusal(meta)):
+                        raise LookupError(refusal)
                     return {"name": meta.name, "description": meta.description, "source": meta.source,
                             "identifier": meta.identifier or identifier}
+            if by_name:
+                # The index looks rows up by identifier; one that only shares the name is worth pointing to.
+                rows = [row for source in sources if isinstance(source, HermesIndexSource)
+                        for row in source.search(identifier, limit=20)]
+                hits = _exact_name_hits(rows, identifier)
+                if len(hits) == 1 and (refusal := short_name_refusal(hits[0])):
+                    raise LookupError(refusal)
         return None
 
     def install_skill(self, identifier: str, *, force: bool, source: Optional[str] = None) -> dict[str, Any]:

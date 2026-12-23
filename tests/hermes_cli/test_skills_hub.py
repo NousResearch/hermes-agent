@@ -982,7 +982,7 @@ def test_install_by_name_resolves_to_the_skill_it_names(monkeypatch, tmp_path, i
     import hermes_cli.skills_hub as cli_hub
 
     if identifier == "blender-bpy-enhanced":
-        _stub_search(monkeypatch, [_meta("Blender Bpy Enhanced", "@emergencescience/blender-bpy-enhanced")])
+        _stub_search(monkeypatch, [_meta("Blender Bpy Enhanced", "@emergencescience/blender-bpy-enhanced", "github")])
         console, sink = _sink_console()
         assert cli_hub._resolve_short_name(identifier, [], console) == "@emergencescience/blender-bpy-enhanced"
         assert "No exact match" not in sink.getvalue()

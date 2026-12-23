@@ -205,6 +205,9 @@ plugins:
   # stuck thread is abandoned. Default 10; set 0 to disable; values above 600
   # are clamped.
   load_timeout_seconds: 10
+  # Optional: characters all plugin system-prompt sections share in one prompt.
+  # Default 0: the limit a context file such as AGENTS.md gets for the session's model.
+  system_prompt_sections_max_chars: 0
 ```
 
 Three ways to flip state:

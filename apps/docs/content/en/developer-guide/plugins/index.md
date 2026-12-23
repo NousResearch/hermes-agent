@@ -2973,7 +2973,7 @@ These are documented with the feature they belong to:
 
 | Method | What it does | Details |
 |--------|--------------|---------|
-| `ctx.register_system_prompt_section(id, content, *, position="after_memory", max_chars=...)` | Adds bounded text (or a callable rendering it) to each new session's system prompt, frozen for the session so the prompt cache stays valid | [Cache-safe system prompt sections](../../user-guide/features/hooks.md#cache-safe-system-prompt-sections) |
+| `ctx.register_system_prompt_section(id, content, *, position="after_memory", max_chars=...)` | Adds text (or a callable rendering it) to each new session's system prompt, frozen for the session so the prompt cache stays valid | [Cache-safe system prompt sections](../../user-guide/features/hooks.md#cache-safe-system-prompt-sections) |
 | `ctx.register_approval_transport(name, present_fn)` | Adds a human approval channel that `security.approval.transport` can select | [Approval transports](../../user-guide/features/plugins.md#approval-transports) |
 | `ctx.post_message(text)` / `await ctx.apost_message(text)` | Posts a live, editable message into the calling session | [Posting a live message](../../user-guide/features/plugins.md#posting-a-live-message) |
 | `ctx.post_card(card, *, session_key=None, origin=None)` / `await ctx.apost_card(...)` | Posts a card into a conversation without a model turn (needs the `conversation.cards` capability) | [Posting a card](../../user-guide/features/plugins.md#posting-a-card) |

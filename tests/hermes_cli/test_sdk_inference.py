@@ -167,7 +167,8 @@ def test_side_task_calls_carry_pictures_json_and_the_hosts_price(loaded):
     result = _run("ask_models")
 
     # 800 x $2 + 500 x $8 + 200 x $0.50 per million tokens.
-    price = {"amount_usd": 0.0057, "status": "estimated", "label": "~$0.0057"}
+    price = {"amount_usd": 0.0057, "status": "estimated", "label": "~$0.0057",
+             "breakdown": {"input": 0.0016, "output": 0.004, "cache_read": 0.0001}}
     assert result["plain"] == result["async"] == "plain answer"
     judged = {"text": '{"verdict": "ok"}', "data": {"verdict": "ok"}, "provider": "mylocal",
               "model": "local-model", "tokens": [1000, 500], "cost": price}

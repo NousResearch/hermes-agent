@@ -50,7 +50,7 @@ from agent.tool_batch_publication import ConcurrentBatchLanding
 from agent.tool_dispatch_evidence import DISPATCH_INTERRUPTED, refuse_unrecorded_dispatch
 from agent.tool_dispatch_helpers import (
     _NEVER_PARALLEL_TOOLS, _TerminalPostClaim, _blocked_tool_result, _bound_post_claim, _is_destructive_command,
-    _release_post_claim, _append_subdir_hint_to_multimodal, _plan_tool_batch_segments, _pruned_arguments_block,
+    _refused_request_result, _release_post_claim, _append_subdir_hint_to_multimodal, _plan_tool_batch_segments, _pruned_arguments_block,
     make_tool_result_message, untrusted_bridge_entry,
 )
 from session_rules.turns import _is_multimodal_tool_result, _multimodal_text_summary
@@ -812,9 +812,14 @@ def _run_agent_tool_execution_middleware(
 
     def _hermes_pipeline(relay_args: dict[str, Any]) -> Any:
         ids = tool_hook_ids(agent, effective_task_id, tool_call_id)
-        request_result = middleware.apply_tool_request_middleware(
-            function_name, relay_args, original_args=function_args, skip_relay=True, **ids,
-        )
+        try:
+            request_result = middleware.apply_tool_request_middleware(
+                function_name, relay_args, original_args=function_args, skip_relay=True, **ids,
+            )
+        except middleware.SdkMiddlewareError as refusal:
+            state.blocked = True
+            ref = _ToolCallRef(function_name, relay_args, effective_task_id, tool_call_id, trace)
+            return _refused_request_result(agent, ref, refusal, begin_execution)
         request_args = request_result.payload if isinstance(request_result.payload, dict) else relay_args
         trace.clear()
         trace.extend(request_result.trace)

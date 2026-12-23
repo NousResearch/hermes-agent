@@ -94,6 +94,14 @@ def emit_terminal_post_tool_call(
         pass
 
 
+def block_tool_call(agent, message: str, error_type: str, *, details: Optional[dict] = None, **call: Any) -> str:
+    """The result of a call refused before dispatch, reported to ``post_tool_call`` as blocked."""
+    result = json.dumps({"error": message, **(details or {})}, ensure_ascii=False)
+    emit_terminal_post_tool_call(
+        agent, result=result, status="blocked", error_type=error_type, error_message=message, **call)
+    return result
+
+
 def apply_transform_tool_result(
     agent,
     *,

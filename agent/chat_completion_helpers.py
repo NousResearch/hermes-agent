@@ -61,6 +61,8 @@ from agent.stream_single_writer import claim_stream_writer, stream_writer_is_cur
 from agent.codex_persistent_turn import apply_codex_persistent_turn
 from agent.codex_responses_adapter import classify_responses_route, downgrade_persistent_reasoning_for_toolless_request
 from agent.stream_diag import api_timed_open, api_timing_mark, note_first_output, note_refusal, note_replayed_tool
+from agent.fallback_cooldown import _candidate_pool_exhausted
+from agent.fallback_notice import _record_fallback_skip
 from terminal_backends.lifecycle import is_persistent_env
 from utils import base_url_host_matches, base_url_hostname, env_float, env_int
 from session_rules.turns import _IMAGE_PART_TYPES
@@ -1868,33 +1870,6 @@ def _log_fallback_activated(agent, reason, old_model, old_provider, fb_model, fb
         "Top up credits, or run `%s` to pick a model this account can use.",
         profile, old_model, old_provider, fb_model, fb_provider, remedy,
     )
-
-
-def _candidate_pool_exhausted(agent, fb_provider: str, fb_model: str) -> bool:
-    """True when every credential the candidate would use sits in an exhaustion cooldown longer
-    than the retry loop's longest wait (the 600s Retry-After cap): switching to it only fails the
-    turn the same way the primary just did (#89401). A short throttle still gets its chance."""
-    pool = getattr(agent, "_credential_pool", None)
-    if pool is None or (getattr(pool, "provider", "") or "").strip().lower() != fb_provider:
-        try:
-            from agent.credential_pool import load_pool
-            pool = load_pool(fb_provider)
-        except Exception:
-            return False
-    if pool is None or not pool.has_credentials() or pool.has_available(model=fb_model):
-        return False
-    until = pool.next_available_at(model=fb_model)
-    return until is None or until - time.time() > 600
-
-
-def _record_fallback_skip(agent, record_skip: bool, provider: str, model: str, fb_key: tuple, reason: str) -> None:
-    if not record_skip:
-        return
-    if not reason.startswith("earlier_session:") and reason != "previously_unavailable":
-        store = agent.__dict__.setdefault("_session_fallback_skip_reasons", {})
-        store[fb_key] = reason
-    from agent.fallback_notice import record_skipped_fallback_candidate
-    record_skipped_fallback_candidate(agent, provider, model, fb_key, reason)
 
 
 def _should_skip_fallback_candidate(

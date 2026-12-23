@@ -161,6 +161,15 @@ def clear_turn_skipped_fallback_notices(agent) -> None:
     agent._turn_skipped_fallback_keys, agent._turn_skipped_fallback_notices = set(), []
 
 
+def _record_fallback_skip(agent, record_skip: bool, provider: str, model: str, fb_key: tuple, reason: str) -> None:
+    if not record_skip:
+        return
+    if not reason.startswith("earlier_session:") and reason != "previously_unavailable":
+        store = agent.__dict__.setdefault("_session_fallback_skip_reasons", {})
+        store[fb_key] = reason
+    record_skipped_fallback_candidate(agent, provider, model, fb_key, reason)
+
+
 def record_skipped_fallback_candidate(agent, provider: str, model: str, fb_key: tuple, reason_code: str) -> None:
     keys = agent.__dict__.setdefault("_turn_skipped_fallback_keys", set())
     if fb_key in keys:

@@ -1,0 +1,18 @@
+name: ink
+repo: https://github.com/IS77488/hermes-ink-write
+sha: 0ebe2ff6dbeb6c001c58bffa7975567f675c1e29
+title: "Ink Writing Workbench"
+description: "Long-form novel writing workbench for Hermes Desktop — file tree, editor and chat beside a continuity ledger, review, pacing, style passes and a reference library. Disclosure — registers one tool (ink_workspace) that reads and writes markdown under <Documents>/ink-workspaces/, and two hooks (pre_llm_call, post_tool_call) that inject ledger/reference context into prompts and update the ledger after tool calls; bundled skills run local helper scripts (browser scraping scripts for rank sites, ffmpeg-based short-drama tools); the optional review/pacing/style panels call an auxiliary model directly through the provider you configure in Hermes (the API key stays in gateway config and is never sent to the page); the dashboard backend exposes /api/plugins/ink/* routes on the local gateway."
+maintainer: IS77488
+tier: community
+category: desktop
+requires_hermes: ">=0.23.6"
+capabilities:
+  provides_tools:
+  - ink_workspace
+  provides_hooks:
+  - pre_llm_call
+  - post_tool_call
+  provides_middleware: []
+  requires_env: []
+version: "0.9.5"

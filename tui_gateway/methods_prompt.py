@@ -873,6 +873,14 @@ def _claim_submit_turn(
     return err, fields, text
 
 
+def _stored_user_row_fields(staged: dict) -> dict:
+    """The accepted input's row id and logical uid; the row id moves when compaction rewrites the turn."""
+    if not isinstance(staged.get("_row_id"), int):
+        return {}
+    uid = staged.get("message_uid")
+    return {"user_row_id": staged["_row_id"], **({"user_message_uid": uid} if isinstance(uid, str) and uid else {})}
+
+
 # Per-turn client surfaces that carry a model-bound note (session_notifications._hud_surface_note);
 # the canonical admission path shares the same set (gateway.session_surface).
 from gateway.session_surface import SURFACES as _CLIENT_SURFACES
@@ -1023,9 +1031,7 @@ def _(rid, params: dict) -> dict:
     if (err := _persist_session_row_for_submit(rid, session, text, display_kind, display_metadata)) is not None:
         return err
     # Capture before starting the worker: it consumes the staging dict and may finish before the RPC returns.
-    staged_user = session.get("_submit_user_row") or {}
-    if isinstance(staged_user.get("_row_id"), int):
-        survivor_fields["user_row_id"] = staged_user["_row_id"]
+    survivor_fields.update(_stored_user_row_fields(session.get("_submit_user_row") or {}))
     # A completed FAILED build must not wedge the session: rebuild, don't replay it.
     if not _restart_completed_failed_agent_build(sid, session, session.get("agent_ready")):
         _start_agent_build(sid, session)

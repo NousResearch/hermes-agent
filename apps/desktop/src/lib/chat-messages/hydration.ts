@@ -493,6 +493,11 @@ function replyToField(message: SessionMessage): Pick<ChatMessage, 'replyTo'> {
   return replyTo ? { replyTo } : {}
 }
 
+/** Read-aloud: a user row that steered a running turn is not a turn of its own. */
+function correctionField(message: SessionMessage): Pick<ChatMessage, 'correction'> {
+  return message.role === 'user' && message.display_kind === 'steer' ? { correction: true } : {}
+}
+
 function voiceAsideField(message: SessionMessage): Pick<ChatMessage, 'voiceAside'> {
   return message.role === 'user' && parseDisplayMetadata(message.display_metadata)?.voice_aside === true
     ? { voiceAside: true }
@@ -1027,6 +1032,7 @@ export function toChatMessages(messages: SessionMessage[]): ChatMessage[] {
       ...promptSubmission(message),
       ...replyToField(message),
       ...voiceAsideField(message),
+      ...correctionField(message),
       ...(pendingAbsorbedRows > 0 ? { serverRowSpan: pendingAbsorbedRows + 1 } : {}),
       ...(reactions.length ? { reactions } : {}),
       ...(message.role === 'assistant' && messageInterrupted(message.display_metadata) ? { interrupted: true } : {}),

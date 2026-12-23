@@ -17,6 +17,7 @@ import type { UpdateRunReport } from '../electron/updater/update-metrics'
 import type { UserDeviceBridge } from '../electron/user-device/bridge-types'
 import type { WindowSizeMode } from '../electron/window-size-types'
 
+import type { LedgerCursor, OrphanTurn, PlayedSpan, SpanCommit } from './lib/speech-delivery/types'
 import type { DesktopSyncReceipt } from './lib/sync-receipt'
 import type { UiPreferencesBridge } from './lib/ui-preferences/sync'
 import type { WakeIndicatorState } from './lib/wake-indicator'
@@ -145,13 +146,29 @@ declare global {
         onMessage: (callback: (payload: unknown) => void) => () => void
       }
       onBrowserPopoutClosed?: (callback: (tabId: string) => void) => () => void
-      // Claim a one-shot cross-window ambient cue (turn-end sound / spoken
-      // reply). Resolves true for the first window to claim a key, false for
+      // Claim a one-shot cross-window ambient cue (turn-end sound).
+      // Resolves true for the first window to claim a key, false for
       // peers — so N open windows don't all fire the same cue.
       claimAmbientCue: (key: string) => Promise<boolean>
       // Renderer-drawn min/max/close (Windows, Linux and WSLg; `custom` is true there and
       // false on macOS, which keeps its native traffic lights), sent over
       // hermes:window-control.
+      // Read-aloud delivery core: the persisted SpeechLedger (main process, single
+      // writer). The renderer reads the cursor and commits ONLY on an observed
+      // end.
+      // Optional: the browser-hosted Desktop has no main process; store/speech-ledger.ts then uses
+      // its in-memory ledger.
+      speechLedger?: {
+        cursor: (turnId: string) => Promise<LedgerCursor>
+        commit: (entry: SpanCommit) => Promise<{ ok: boolean }>
+        bind: (request: { pendingTurnId: string; turnId: string }) => Promise<{ ok: boolean }>
+        claim: (request: { turnId: string; windowId: string }) => Promise<boolean>
+        halt: (turnId: string) => Promise<{ ok: boolean }>
+        orphans?: (withinMs: number) => Promise<OrphanTurn[]>
+        played?: (withinMs: number) => Promise<PlayedSpan[]>
+      }
+      // Renderer-drawn min/max/close for WSLg (`custom` true there only), sent
+      // over hermes:window-control; Electron/OS chrome owns them elsewhere.
       windowControls: {
         custom: boolean
         minimize: () => void

@@ -107,9 +107,6 @@ vi.mock('../scope', () => ({
   useComposerSurfaceId: () => null
 }))
 
-vi.mock('./use-auto-speak-replies', () => ({
-  useAutoSpeakReplies: vi.fn()
-}))
 
 vi.mock('./use-voice-conversation', () => ({
   useVoiceConversation: ({ onSubmit }: { onSubmit: (text: string) => Promise<void> }) => {

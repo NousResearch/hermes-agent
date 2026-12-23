@@ -85,6 +85,7 @@ import { PortalSafetySettings } from './portal-safety-fields'
 import { EmptyState, ListRow, SettingsContent, SettingsSkeleton, ToggleRow } from './primitives'
 import { SettingsProfileScope, useSettingsOwner, useSettingsRequestScope } from './profile-scope'
 import { QuickEntrySettings } from './quick-entry-settings'
+import { ReadAloudVolumeSetting } from './read-aloud-volume-setting'
 import { SettingsCard, SettingsOverview } from './settings-card'
 import { NATIVE_CONTROL_OFFERED, SETTING_IDS, settingElementId } from './settings-manifest'
 import { useSettingsEditsActiveAgent } from './settings-owner-request'
@@ -1064,6 +1065,7 @@ function ConfigSettingsInner({
           <AttachmentSizeSetting />
         </SettingsCard>
       ) : null}
+      <ReadAloudVolumeSetting activeSectionId={activeSectionId} subpage={subpage} />
       {/* Shared metrics are two coupled opt-ins with a consent side effect, so they
           go through their own RPC rather than the generic field autosave. */}
       {showSharedMetrics ? <SharedMetricsSettings /> : null}

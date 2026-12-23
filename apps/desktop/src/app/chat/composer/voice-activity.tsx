@@ -3,12 +3,16 @@ import { useEffect, useRef } from 'react'
 
 import { Button } from '@/components/ui/button'
 import { FadeScroll } from '@/components/ui/fade-scroll'
+import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
-import { iconSize, Loader2, Mic, Volume2, VolumeX } from '@/lib/icons'
+import { iconSize, Loader2, Mic, Pause, Play, Volume2, VolumeX } from '@/lib/icons'
 import { cn } from '@/lib/utils'
-import { stopVoicePlayback } from '@/lib/voice-playback'
-import { $voicePlayback } from '@/store/voice-playback'
+import { haltVoicePlayback } from '@/lib/voice-playback'
+import { activePlaybackAnalyser, pauseVoicePlayback, resumeVoicePlayback } from '@/lib/voice-playback-output'
+import { $readAloudVolume } from '@/store/read-aloud-volume'
+import { $voicePlayback, $voicePlaybackPaused } from '@/store/voice-playback'
 
+import { ReadAloudVolumeSlider } from './read-aloud-volume'
 import type { VoiceActivityState } from './types'
 
 type BrowserAudioContext = typeof AudioContext
@@ -109,21 +113,17 @@ function PlaybackWaveform({ audioElement }: { audioElement: HTMLAudioElement | n
   useEffect(() => {
     const canvas = canvasRef.current
 
-    if (!canvas || !audioElement) {
+    const ctx = canvas?.getContext('2d')
+
+    if (!canvas || !ctx) {
       return
     }
 
-    const entry = getElementAnalyser(audioElement)
-    const ctx = canvas.getContext('2d')
-
-    if (!entry || !ctx) {
-      return
-    }
-
+    // A data-URL clip plays through an <audio> element; a streamed or prefetched clip plays through
+    // Web Audio, whose analyser the output layer owns (and changes with every clip).
+    const elementAnalyser = audioElement ? (getElementAnalyser(audioElement)?.analyser ?? null) : null
     const dpr = Math.max(1, window.devicePixelRatio || 1)
-    const { analyser } = entry
-    const buf = new Uint8Array(analyser.frequencyBinCount)
-    const hi = Math.floor(buf.length * 0.9)
+    let buf = new Uint8Array(0)
 
     canvas.width = Math.round(WAVE_W * dpr)
     canvas.height = Math.round(WAVE_H * dpr)
@@ -136,7 +136,19 @@ function PlaybackWaveform({ audioElement }: { audioElement: HTMLAudioElement | n
     let raf = 0
 
     const tick = () => {
-      analyser.getByteFrequencyData(buf)
+      const analyser = elementAnalyser ?? activePlaybackAnalyser()
+
+      if (analyser && buf.length !== analyser.frequencyBinCount) {
+        buf = new Uint8Array(analyser.frequencyBinCount)
+      }
+
+      if (analyser) {
+        analyser.getByteFrequencyData(buf)
+      } else {
+        buf.fill(0)
+      }
+
+      const hi = Math.floor(buf.length * 0.9)
       ctx.clearRect(0, 0, WAVE_W, WAVE_H)
 
       for (let i = 0; i < BARS; i++) {
@@ -233,22 +245,30 @@ function LiveTranscript({ text, title }: { text: string; title: string }) {
     </>
   )
 }
+/** A banner click must not move focus out of the composer: the dock styles itself on focus, and a
+ *  focus change shifted the row when Pause was clicked. Keyboard use is unaffected. */
+const keepFocus = (event: React.MouseEvent) => event.preventDefault()
 
 export function VoicePlaybackActivity() {
   const { t } = useI18n()
   const playback = useStore($voicePlayback)
+  const paused = useStore($voicePlaybackPaused)
+  const volume = useStore($readAloudVolume)
 
-  if (playback.status === 'idle') {
+  if (playback.status === 'idle' && !paused) {
     return null
   }
 
-  const preparing = playback.status === 'preparing'
+  const preparing = playback.status === 'preparing' && !paused
+  const readAloud = playback.source !== 'voice-conversation'
 
-  const title = preparing
-    ? t.composer.preparingAudio
-    : playback.source === 'voice-conversation'
-      ? t.composer.speakingResponse
-      : t.composer.readingAloud
+  const title = paused
+    ? t.composer.readingPaused
+    : preparing
+      ? t.composer.preparingAudio
+      : readAloud
+        ? t.composer.readingAloud
+        : t.composer.speakingResponse
 
   return (
     <div
@@ -260,23 +280,54 @@ export function VoicePlaybackActivity() {
       role="status"
     >
       <div className="flex size-5 shrink-0 items-center justify-center rounded-full bg-primary/15 text-primary">
-        {preparing ? <Loader2 className={cn('animate-spin', iconSize.xs)} /> : <Volume2 className={iconSize.xs} />}
+        {paused ? (
+          <Pause className={iconSize.xs} />
+        ) : preparing ? (
+          <Loader2 className={cn('animate-spin', iconSize.xs)} />
+        ) : (
+          <Volume2 className={iconSize.xs} />
+        )}
       </div>
 
       <div className="flex min-w-0 flex-1 items-center gap-2">
-        <span className="truncate font-medium text-foreground/85">{title}</span>
-        {!preparing && <PlaybackWaveform audioElement={playback.audioElement} />}
+        <span className="truncate font-medium leading-4 text-foreground/85">{title}</span>
+        {/* The waveform keeps its slot in every state, so pausing never reflows the row. */}
+        <div aria-hidden="true" className="flex h-4 w-[88px] shrink-0 items-center">
+          {!preparing && !paused && <PlaybackWaveform audioElement={playback.audioElement} />}
+        </div>
       </div>
+
+      {readAloud && (
+        <Tip label={t.composer.readAloudVolume} placement="control">
+          <div className="flex shrink-0 items-center gap-1 text-primary/80">
+            {volume === 0 ? <VolumeX aria-hidden="true" className={iconSize.xs} /> : <Volume2 aria-hidden="true" className={iconSize.xs} />}
+            <ReadAloudVolumeSlider />
+          </div>
+        </Tip>
+      )}
+
+      <Button
+        className="h-6 w-[4.75rem] shrink-0 justify-center gap-1 rounded-full px-2 text-[0.6875rem]"
+        onClick={paused ? resumeVoicePlayback : pauseVoicePlayback}
+        onMouseDown={keepFocus}
+        size="sm"
+        type="button"
+        variant="ghost"
+      >
+        {paused ? <Play className={iconSize.xs} /> : <Pause className={iconSize.xs} />}
+        {paused ? t.composer.resumeAudio : t.composer.pauseAudio}
+      </Button>
 
       <Button
         className="h-6 shrink-0 gap-1 rounded-full px-2 text-[0.6875rem]"
-        onClick={stopVoicePlayback}
+        onClick={haltVoicePlayback}
+        onMouseDown={keepFocus}
         size="sm"
         type="button"
         variant="ghost"
       >
         <VolumeX className={iconSize.xs} />
-        Stop
+        {t.composer.stopAudio}
       </Button>
     </div>
   )

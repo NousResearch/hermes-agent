@@ -6,8 +6,24 @@ import type { DesktopDefaultProfileChange, DesktopProfileRoute } from './desktop
 import type { LaunchFacts } from './feature-flags'
 import type { GatewayServiceBridge, GatewayServiceStatus } from './gateway-service-types'
 import type { HudModifierApi, HudModifierStatus } from './hud-modifier-types'
+import type { LedgerCursor, OrphanTurn, PlayedSpan, SpanCommit } from './speech-ledger'
+import { SPEECH_LEDGER_AVAILABLE_CHANNEL } from './speech-ledger-wiring'
 import type { UserDeviceBridge } from './user-device/bridge-types'
 import { customWindowControlsEnabled } from './window-controls'
+
+/**
+ * The ledger bridge is exposed ONLY when the main process registered all the
+ * `hermes:speech:ledger:*` handlers (see electron/speech-ledger-wiring.ts).
+ * Asked synchronously so preload's shape is atomic: there is no window in which
+ * the bridge exists but the handlers do not.
+ */
+function speechLedgerWired(): boolean {
+  try {
+    return Boolean(ipcRenderer.sendSync(SPEECH_LEDGER_AVAILABLE_CHANNEL))
+  } catch {
+    return false
+  }
+}
 
 // Which translucency the OS can back. Asked synchronously because the renderer
 // needs it before its first paint, and answered by main because deciding it
@@ -119,6 +135,27 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
     return () => ipcRenderer.removeListener('hermes:browser-popout:closed', listener)
   },
   claimAmbientCue: key => ipcRenderer.invoke('hermes:ambient:claim', key),
+  // Read-aloud delivery core: the persisted SpeechLedger lives in the MAIN process
+  // (single writer). The renderer asks it what has actually PLAYED and commits only
+  // on an observed end. Exposed only when main registered its handlers, so the
+  // renderer's in-memory fallback is a decision, not a swallowed rejection.
+  ...(speechLedgerWired()
+    ? {
+        speechLedger: {
+          cursor: (turnId: string): Promise<LedgerCursor> => ipcRenderer.invoke('hermes:speech:ledger:cursor', turnId),
+          commit: (entry: SpanCommit): Promise<{ ok: boolean }> =>
+            ipcRenderer.invoke('hermes:speech:ledger:commit', entry),
+          bind: (request: { pendingTurnId: string; turnId: string }): Promise<{ ok: boolean }> =>
+            ipcRenderer.invoke('hermes:speech:ledger:bind', request),
+          claim: (request: { turnId: string; windowId: string }): Promise<boolean> =>
+            ipcRenderer.invoke('hermes:speech:ledger:claim', request),
+          halt: (turnId: string): Promise<{ ok: boolean }> => ipcRenderer.invoke('hermes:speech:ledger:halt', turnId),
+          orphans: (withinMs: number): Promise<OrphanTurn[]> =>
+            ipcRenderer.invoke('hermes:speech:ledger:orphans', withinMs),
+          played: (withinMs: number): Promise<PlayedSpan[]> => ipcRenderer.invoke('hermes:speech:ledger:played', withinMs)
+        }
+      }
+    : {}),
   windowControls: {
     custom: customWindowControlsEnabled(),
     minimize: () => ipcRenderer.send('hermes:window-control', 'minimize'),

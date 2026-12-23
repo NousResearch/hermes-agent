@@ -1,45 +1,46 @@
-import { cleanup, renderHook } from '@testing-library/react'
+import { act, cleanup, renderHook } from '@testing-library/react'
 import { atom } from 'nanostores'
 import type { ReactNode } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { setApiRequestConnection, setApiRequestProfile } from '@/hermes'
-import { clearVoiceClientConfigCache } from '@/lib/voice-client-direct'
+import type { ChatMessage } from '@/lib/chat-messages'
+import type * as VoicePlayback from '@/lib/voice-playback'
 import { $autoSpeakReplies } from '@/store/voice-prefs'
 
 import { ComposerScopeProvider, MAIN_COMPOSER_SCOPE } from '../scope'
 
 import { useAutoSpeakReplies } from './use-auto-speak-replies'
 
-vi.mock('@/store/ambient', () => ({ ownsAmbientCue: async () => true }))
+const playback = vi.hoisted(() => ({ calls: [] as { text: string; connectionId?: null | string; profile?: null | string }[] }))
+
+vi.mock('@/lib/voice-playback', async importOriginal => ({
+  ...(await importOriginal<typeof VoicePlayback>()),
+  playSpeechText: vi.fn(async (text: string, options: { connectionId?: null | string; onStart?: () => void; profile?: null | string }) => {
+    playback.calls.push({ text, connectionId: options.connectionId, profile: options.profile })
+    options.onStart?.()
+
+    return true
+  }),
+  prefetchSpeechSpan: vi.fn()
+}))
+
 vi.mock('@/store/notifications', () => ({ notifyError: vi.fn() }))
 
-// A Bot chat is owned by (its connection, its profile). The production path —
-// the auto-speak hook reading its composer scope, through playSpeechText's
-// ladder, down to the REST audio calls — must carry that owner, or the Bot
-// speaks with the active profile's voice on the active gateway (#100864).
-describe('useAutoSpeakReplies — owner-routed synthesis', () => {
+// A Bot chat is owned by (its connection, its profile). The read-aloud path must hand that owner
+// from the hook's composer scope, through the delivery core and sink, to playback, or the Bot
+// speaks with the active profile's voice on the active gateway. Playback carrying an owner to the
+// REST audio calls is covered by voice-playback.routing.test.ts.
+describe('useAutoSpeakReplies: owner-routed synthesis', () => {
   afterEach(() => {
     cleanup()
     $autoSpeakReplies.set(false)
-    setApiRequestConnection(null)
-    setApiRequestProfile(null)
-    clearVoiceClientConfigCache()
-    Reflect.deleteProperty(window, 'hermesDesktop')
+    playback.calls.length = 0
   })
 
-  it('synthesizes a Bot reply with the scope owner (connection, profile), not the active scope', async () => {
-    const api = vi.fn(async ({ path }: { path: string }) =>
-      path.startsWith('/api/audio/voice-config') ? { ok: false } : { audio: '' }
-    )
-
-    Object.defineProperty(window, 'hermesDesktop', { configurable: true, value: { api } })
-    setApiRequestConnection('gw-active')
-    setApiRequestProfile('research')
+  it("plays a Bot reply with the scope's owner (connection, profile)", async () => {
     $autoSpeakReplies.set(true)
 
-    const $messages = atom<never[]>([])
-    let reply: null | { id: string; pending: boolean; text: string } = null
+    const $messages = atom<ChatMessage[]>([])
 
     const wrapper = ({ children }: { children: ReactNode }) => (
       <ComposerScopeProvider
@@ -49,36 +50,20 @@ describe('useAutoSpeakReplies — owner-routed synthesis', () => {
       </ComposerScopeProvider>
     )
 
-    renderHook(
-      () =>
-        useAutoSpeakReplies({
-          conversationActive: false,
-          failureLabel: 'failed',
-          markSpoken: () => {
-            reply = null
-          },
-          pendingReply: () => reply,
-          sessionId: 'bot-session'
-        }),
-      { wrapper }
+    renderHook(() => useAutoSpeakReplies({ conversationActive: false, sessionId: 'bot-session' }), { wrapper })
+
+    // The reply arrives while the chat is open, as a live turn does.
+    await act(async () => {
+      $messages.set([
+        { id: 'u1', role: 'user', rowId: 900, parts: [{ type: 'text', text: 'Say hello.' }] },
+        { id: 'a1', role: 'assistant', parts: [{ type: 'text', text: 'Hello from the bot, all done.' }] }
+      ] as ChatMessage[])
+    })
+
+    await vi.waitFor(() => expect(playback.calls.length).toBeGreaterThan(0))
+
+    expect(playback.calls.map(({ connectionId, profile }) => `${connectionId}::${profile}`)).toEqual(
+      playback.calls.map(() => 'gw-bots::bot-adam')
     )
-
-    reply = { id: 'm1', pending: false, text: 'Hello from Adam.' }
-    $messages.set([])
-
-    await vi.waitFor(() =>
-      expect(api.mock.calls.map(([request]) => (request as { path: string }).path)).toContain('/api/audio/speak')
-    )
-
-    const scopes = new Set(
-      api.mock.calls.map(([request]) => {
-        const { connectionId, profile } = request as { connectionId?: string; profile?: string }
-
-        return `${connectionId}::${profile}`
-      })
-    )
-
-    // voice-config AND the speak POST — every leg names the Bot's owner.
-    expect(scopes).toEqual(new Set(['gw-bots::bot-adam']))
   })
 })

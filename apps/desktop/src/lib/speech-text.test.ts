@@ -292,3 +292,22 @@ describe('cutSpeechChunks', () => {
     expect(cutSpeechChunks('About 1,000 people live in that town', false, 20, true).sentences).toEqual([])
   })
 })
+
+describe('markdown and markup that has no voice', () => {
+  it('drops thematic breaks instead of reading the dashes', () => {
+    expect(sanitizeTextForSpeech('First part.\n\n---\n\nSecond part.')).toBe('First part. Second part.')
+    expect(sanitizeTextForSpeech('First part.\n\n- - -\n\nSecond part.')).toBe('First part. Second part.')
+  })
+
+  it('speaks an image by its alt text, never as "!alt"', () => {
+    expect(sanitizeTextForSpeech('See ![the build graph](https://x/graph.png) above.')).toBe('See the build graph above.')
+    expect(sanitizeTextForSpeech('Done. ![](https://x/y.png)')).toBe('Done.')
+  })
+
+  it('drops inline HTML formatting tags but keeps generics like Array<string>', () => {
+    expect(sanitizeTextForSpeech('Line one<br>line two<br/>end.')).toBe('Line one line two end.')
+    expect(sanitizeTextForSpeech('<details><summary>Logs</summary>all good</details>')).toBe('Logs all good')
+    // The tag pass is an allowlist: a generic's `<string` is not eaten as markup.
+    expect(sanitizeTextForSpeech('It returns an Array<string> value.')).toContain('Array<string')
+  })
+})

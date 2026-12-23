@@ -30,6 +30,8 @@ const COMPARED_FIELDS = [
   // A mid-turn bubble learns its send id only from the accepted reply: a refresh must not lose it.
   'submissionId',
   'messageUid',
+  // Mid-turn steer: decides which turn read-aloud speaks, so a change must publish.
+  'correction',
   'persistedTurn',
   'durableComplete',
   'recovered',

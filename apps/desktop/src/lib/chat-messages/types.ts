@@ -111,6 +111,9 @@ export type ChatMessage = {
   /** The first reply of a turn whose prompt no client paints (a hidden prompt: a muted notice's
    *  wake, a goal control, a widget intent). It starts new work: the answer before it never folds into it. */
   afterHiddenPrompt?: true
+  /** A mid-turn steer/redirect (live bubble, or a `display_kind: steer` row): shown as a user
+   *  message but part of the running turn, not the start of a new one. */
+  correction?: boolean
   /** A projected queued prompt (`user-queued-…`) whose own turn has started:
    *  `message.start` arrived after it was drawn. It is now that turn's user
    *  row, not a prompt still waiting for a later turn. */
@@ -131,7 +134,7 @@ export type ChatMessage = {
   rowId?: number
   /** Durable backend `messages.message_uid`: the turn identity a live `message.start`
    *  carries as `turn_id`. A stored card and its replayed start share it even when the
-   *  row id keeps the renderer signature different. */
+   *  row id keeps the renderer signature different. Unlike `rowId`, it survives compaction. */
   messageUid?: string
   /** The send a stored prompt row holds (`display_metadata.submission_id`); its live copy's id is `user-<it>`. */
   submissionId?: string

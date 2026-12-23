@@ -79,6 +79,8 @@ class PromptSubmitResult(Result):
     # The row written for THIS accepted input, captured before the worker can consume it.
     # Absent on queued/steered/redirected inputs and whenever persistence is not yet proven.
     user_row_id: int | None = None
+    # That row's logical uid: unlike the row id, it survives compaction re-materialising the turn.
+    user_message_uid: str | None = None
     survivor_user_row_ids: list[int | None] | None = None
     survivor_row_id_map: dict[str, int | None] | None = None
     turn_isolation: bool | None = None

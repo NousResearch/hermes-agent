@@ -1491,8 +1491,8 @@ def _openrouter_auto_detected(scoped_key_env: Callable[[str], str]) -> bool:
         # auto-detection — the user sees `hermes auth list` showing the credential while requests go out
         # with no Authorization header ("HTTP 401: Missing Authentication header"). The env-var check above
         # only covers OPENROUTER_API_KEY and an sk-or- key in OPENAI_API_KEY. See issue #42130.
-        from agent.credential_pool import load_pool as _load_pool
-        return bool(_load_pool("openrouter").has_credentials())
+        from agent.credential_pool import STATUS_DEAD, load_pool as _load_pool
+        return any(getattr(e, "last_status", None) != STATUS_DEAD for e in (_load_pool("openrouter").entries() or ()))
     except Exception as e:
         logger.debug("Could not check OpenRouter credential pool: %s", e)
         return False

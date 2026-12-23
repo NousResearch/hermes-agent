@@ -401,7 +401,7 @@ def register(ctx):
 
 ### Cache-safe system prompt sections
 
-Plugins that need durable, always-on guidance can register a bounded system
+Plugins that need durable, always-on guidance can register a system
 prompt section instead of injecting the same text through `pre_llm_call` on
 every turn:
 
@@ -414,7 +414,6 @@ def register(ctx):
         "kanban-advanced.worker-rules",
         board_rules,                       # a string is also accepted
         position="after_memory",
-        max_chars=4000,
     )
 ```
 
@@ -433,10 +432,14 @@ The contract is deliberately narrow:
   session**. Its rendered bytes are frozen on compression and recovered from
   the already-persisted full system prompt after a process restart/resume;
   plugin state is not re-read for an existing session.
-- `max_chars` is capped at 4,000 characters. All plugin sections together,
-  including their audit headings, are capped at 8,000 characters and 32
-  sections. Empty, non-string, oversized, aggregate-over-budget, or raising
-  sections are skipped with a warning; prompt construction continues.
+- All plugin sections together share the limit a context file such as `AGENTS.md`
+  gets for the session's context window. Set `plugins.system_prompt_sections_max_chars`
+  to pin it. `max_chars` is optional: a lower limit for this one section.
+- A section that does not fit is replaced, in its place, by a short note that names
+  the plugin, the size and the file holding the full text, and tells the agent to
+  read it. When the shared limit is reached the largest sections give way first.
+- Empty, non-string or raising sections are skipped with a warning; prompt
+  construction continues.
 - Every accepted section is named in the prompt and logged at session start
   with its plugin, position, and character count.
 

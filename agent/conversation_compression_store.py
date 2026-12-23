@@ -11,6 +11,8 @@ import logging
 import time
 from typing import Any, Optional
 
+from persistence.core.errors import StoreContention, StoreUnavailable
+
 # Log-record parity with the origin module.
 logger = logging.getLogger("agent.conversation_compression")
 
@@ -20,6 +22,22 @@ def _compressor_interface(compressor: Any) -> Any:
     from agent.agent_init_session import writer_interface
     values = vars(compressor)
     return writer_interface(values.get("_persistence"), values.get("_session_db"))
+
+
+# Split failures use the first cooldown rung (#97948), not the longer summary-provider cooldown.
+_SPLIT_FAILURE_COOLDOWN_SECONDS = 60
+
+
+def _record_split_failure_cooldown(agent: Any, error: Exception, *, rolled_back_to_parent: bool) -> None:
+    """Back off a refused split; a storage failure cannot prove context exhaustion."""
+    from agent.conversation_compression import _mark_compression_blocked_transient, _swallow
+
+    compressor = agent.context_compressor
+    with _swallow("could not record split-failure cooldown", exc_info=True):
+        compressor._record_compression_failure_cooldown(_SPLIT_FAILURE_COOLDOWN_SECONDS, f"session_split_failed: {error}")
+    if rolled_back_to_parent and isinstance(error, (StoreContention, StoreUnavailable)):
+        # Keep the indexed parent on this turn rather than treating the original messages as exhaustion.
+        _mark_compression_blocked_transient(agent, compressor, "cooldown:split_publication_failed")
 
 
 def _rollback_durable_cooldown(

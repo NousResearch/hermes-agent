@@ -537,7 +537,10 @@ def _check_live_payload(body: bytes) -> None:
 
 def _download_from(httpx: Any, url: str, deadline: float, budget_seconds: float) -> bytes:
     for _hop in range(_MAX_LIVE_REDIRECTS + 1):
-        timeout = max(0.1, min(_REQUEST_TIMEOUT, deadline - time.monotonic()))
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:  # no further URL or redirect once the time is used up
+            raise TimeoutError(f"live catalog download exceeded {budget_seconds:g}s")
+        timeout = min(_REQUEST_TIMEOUT, remaining)
         with httpx.stream("GET", url, headers={"Accept-Encoding": "gzip"}, timeout=timeout,
                           follow_redirects=False) as resp:
             if resp.next_request is not None:
@@ -565,6 +568,9 @@ def _read_capped(resp: Any, deadline: float, budget_seconds: float = _DOWNLOAD_D
     inflate = zlib.decompressobj(16 + zlib.MAX_WBITS) if encoding == "gzip" else None
     body = bytearray()
     raw_len = 0
+    late = f"live catalog download exceeded {budget_seconds:g}s"
+    if time.monotonic() > deadline:
+        raise TimeoutError(late)
     for chunk in resp.iter_raw():
         raw_len += len(chunk)
         if inflate is None:
@@ -575,7 +581,9 @@ def _read_capped(resp: Any, deadline: float, budget_seconds: float = _DOWNLOAD_D
         if len(body) > _MAX_LIVE_BYTES or raw_len > _MAX_LIVE_BYTES:
             raise ValueError("live catalog payload too large")
         if time.monotonic() > deadline:
-            raise TimeoutError(f"live catalog download exceeded {budget_seconds:g}s")
+            raise TimeoutError(late)
+    if time.monotonic() > deadline:  # the end of the body arrived late
+        raise TimeoutError(late)
     if inflate is not None and not inflate.eof:
         raise ValueError("live catalog: truncated gzip body")
     return bytes(body)

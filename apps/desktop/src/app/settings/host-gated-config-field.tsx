@@ -1,12 +1,11 @@
 import type { ComponentType } from 'react'
 
 import { getTerminalBackends, type ProfileScope } from '@/hermes'
-import { useI18n } from '@/i18n'
-import { realProfileUnavailableText } from '@/lib/real-profile-unavailable'
 import type { TerminalBackendInfo } from '@/types/hermes'
 
-import { useHostScopedQuery, useHostSupport } from '../hooks/use-host-support'
+import { useHostScopedQuery } from '../hooks/use-host-support'
 
+import { BrowserRealProfilePanel } from './browser-real-profile-panel'
 import { ConfigField, type ConfigFieldProps } from './config-field'
 
 type HostGatedFieldProps = ConfigFieldProps & { profile?: ProfileScope }
@@ -20,23 +19,10 @@ export function blockedTerminalBackends(
   return backends.filter(backend => backend.status === 'unavailable' && backend.name !== current)
 }
 
-/** `browser.use_real_profile`: off and explained where Hermes runs with no default Chromium. */
-function RealProfileField({ profile, ...props }: HostGatedFieldProps) {
-  const { t } = useI18n()
-  const support = useHostSupport(profile)
-  const unsupported = !support.realBrowserProfile && !props.value
-
-  return (
-    <ConfigField
-      {...props}
-      descriptionOverride={
-        unsupported
-          ? realProfileUnavailableText(t.settings.toolsets.browserRealProfile, support.realBrowserProfileBlocker)
-          : props.descriptionOverride
-      }
-      disabled={unsupported}
-    />
-  )
+/** `browser.use_real_profile`: the Capabilities panel itself, so both pages offer the browser and
+ *  profile choice and explain an unusable machine the same way. */
+function RealProfileField({ profile }: HostGatedFieldProps) {
+  return <BrowserRealProfilePanel profile={profile} />
 }
 
 /** `terminal.backend`: the same probes as the Capabilities backend picker, so a backend that cannot

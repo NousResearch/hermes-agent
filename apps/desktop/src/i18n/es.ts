@@ -2649,12 +2649,27 @@ export const esOverrides = {
         signinsRemote:
           'Este backend se ejecuta en otro equipo, así que su perfil del navegador no se importa al navegador integrado.',
         signinsFailed: 'No se pudieron importar los inicios de sesión al navegador integrado',
+        picker: {
+          browserLabel: 'Navegador',
+          browserDescription: 'El navegador instalado cuyos inicios de sesión usa el agente.',
+          profileLabel: 'Perfil del navegador',
+          profileDescription: 'El perfil de ese navegador. Sus cookies determinan con qué cuentas navega el agente.',
+          systemDefault: 'Predeterminado del sistema',
+          systemDefaultNamed: (browser: string) => `Predeterminado del sistema (${browser})`,
+          lastUsed: 'Último usado',
+          lastUsedNamed: (profile: string) => `Último usado (${profile})`,
+          notInstalled: 'No instalado',
+          noProfile: 'Nunca abierto',
+          failedLoad: 'No se pudieron mostrar los navegadores de este equipo',
+          browsingAs: (target: string) => `Navega como ${target}`
+        },
         prompt: {
           title: 'Mantén la sesión iniciada en tus sitios',
           body: 'Deja que Hermes navegue con una instantánea de tu perfil predeterminado del navegador, para que los sitios se abran con la sesión ya iniciada, para el agente y en el navegador integrado.',
           bulletSnapshot: 'Las cookies y los inicios de sesión se copian en una instantánea administrada.',
           bulletLiveProfile: 'Tu perfil del navegador en uso nunca se abre directamente.',
           bulletLocal: 'Nada sale de este equipo.',
+          bulletTarget: (target: string) => `Usa ${target}. Puedes cambiarlo en Ajustes cuando quieras.`,
           dontShowAgain: 'No volver a mostrar',
           notNow: 'Ahora no',
           enable: 'Usar mi perfil'

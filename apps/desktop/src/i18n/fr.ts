@@ -2664,12 +2664,27 @@ export const frOverrides = {
         signinsRemote:
           "Ce backend s'exécute sur une autre machine, son profil de navigateur n'est donc pas importé dans le navigateur intégré.",
         signinsFailed: "Impossible d'importer les connexions dans le navigateur intégré",
+        picker: {
+          browserLabel: 'Navigateur',
+          browserDescription: "Le navigateur installé dont l'agent utilise les connexions.",
+          profileLabel: 'Profil du navigateur',
+          profileDescription: "Le profil de ce navigateur. Ses cookies déterminent les comptes auxquels l'agent est connecté.",
+          systemDefault: 'Navigateur par défaut',
+          systemDefaultNamed: (browser: string) => `Navigateur par défaut (${browser})`,
+          lastUsed: 'Dernier utilisé',
+          lastUsedNamed: (profile: string) => `Dernier utilisé (${profile})`,
+          notInstalled: 'Non installé',
+          noProfile: 'Jamais ouvert',
+          failedLoad: 'Impossible de lister les navigateurs de cette machine',
+          browsingAs: (target: string) => `Navigue en tant que ${target}`
+        },
         prompt: {
           title: 'Restez connecté à vos sites',
           body: 'Autorisez Hermes à naviguer avec un instantané de votre profil de navigateur par défaut afin que les sites s\'ouvrent avec vos sessions déjà connectées, pour l\'agent et dans le navigateur intégré.',
           bulletSnapshot: 'Les cookies et identifiants de connexion sont copiés dans un instantané géré.',
           bulletLiveProfile: "Votre profil de navigateur actif n'est jamais ouvert directement.",
           bulletLocal: 'Rien ne quitte cet ordinateur.',
+          bulletTarget: (target: string) => `Utilise ${target}. Modifiable à tout moment dans les paramètres.`,
           dontShowAgain: 'Ne plus afficher',
           notNow: 'Pas maintenant',
           enable: 'Utiliser mon profil'

@@ -41,6 +41,7 @@ import { $showsAdvancedChrome } from '@/store/interface-mode'
 import { usePortalShell } from '@/store/shell-variant'
 import { canOpenBrowserWindow, isBrowserWindow } from '@/store/windows'
 
+import { PreviewLeaseButton } from './preview-lease-button'
 import { PreviewVaultButton } from './preview-vault-picker'
 
 interface PreviewBrowserBarProps {
@@ -378,6 +379,7 @@ function PortalBrowserTrailingControls({
 
   return (
     <>
+      {tabId ? <PreviewLeaseButton glyph={PortalBarGlyph} tabId={tabId} url={url} /> : null}
       {nativeControls && tabId ? <PreviewVaultButton tabId={tabId} url={url} /> : null}
       {nativeControls && onToggleAnnotate ? (
         <PortalBarGlyph
@@ -445,6 +447,7 @@ function ClassicBrowserTrailingControls({
     <>
       {nativeControls && (
         <>
+          {tabId ? <PreviewLeaseButton glyph={PaneStripGlyph} tabId={tabId} url={url} /> : null}
           {tabId ? <PreviewVaultButton tabId={tabId} url={url} /> : null}
           {onToggleAnnotate ? (
             <PaneStripGlyph

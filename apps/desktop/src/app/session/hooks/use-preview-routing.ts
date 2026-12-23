@@ -14,6 +14,7 @@ import {
   renderedHtmlTarget,
   requestPreviewReload
 } from '@/store/preview'
+import { agentLeasedTabId, agentLeaseTurn, bindAgentLease } from '@/store/preview-lease'
 import type { PreviewOwner } from '@/store/preview-ownership'
 import { $activeSessionId, $currentCwd } from '@/store/session'
 import { $focusedStoredSessionId } from '@/store/session-focus'
@@ -58,6 +59,52 @@ function previewCloserForEvent(sessionId: string | undefined): PreviewOwner {
   return sessionId
     ? { profile: previewScopeForRuntime(sessionId), runtimeId: sessionId, sessionId: previewOwnerForEvent(sessionId) }
     : previewOwnerForEvent(sessionId)
+}
+
+/** preview.open: an agent-driven open (see the caller for the on-screen gate). */
+function openAgentRequestedPreview(event: GatewayEvent, currentCwd: string | undefined): void {
+  const { url, label } = asRecord(event.payload)
+  const target = typeof url === 'string' ? url.trim() : ''
+
+  if (target && (!event.session_id || sessionIsOnScreen(event.session_id))) {
+    const leaseKey = event.session_id || null
+    // The turn that asked; a result landing after it ended binds no lease.
+    const turn = leaseKey ? agentLeaseTurn(leaseKey) : 0
+
+    void normalizeOrLocalPreviewTarget(target, $currentCwd.get() || currentCwd || undefined).then(async resolved => {
+      if (!resolved) {
+        return
+      }
+
+      const trimmedLabel = typeof label === 'string' ? label.trim() : ''
+      // The agent's loopback is the GATEWAY's loopback. Give the pane a
+      // URL this machine can load, keeping the original as the label so
+      // the user still sees the address the agent named.
+      const url = resolved.kind === 'url' ? await reachablePreviewUrl(resolved.url) : resolved.url
+      const reached = url === resolved.url ? resolved : { ...resolved, label: resolved.label || target, url }
+
+      const runtimeOwner = event.session_id ? runtimeSessionOwner(event.session_id) : undefined
+      const ownerConnectionId = runtimeOwner && typeof runtimeOwner === 'object' ? runtimeOwner.connectionId : undefined
+
+      const opened = openPreview(
+        renderedHtmlTarget(trimmedLabel ? { ...reached, label: trimmedLabel } : reached),
+        previewOwnerForEvent(event.session_id),
+        // The runtime that ran the tool, should its stored id lag.
+        event.session_id || undefined,
+        // Its profile: another profile's pinned Browser is not its to navigate.
+        event.session_id ? previewScopeForRuntime(event.session_id) : undefined,
+        ownerConnectionId,
+        // An agent's open: the Browser this turn already works in (null =
+        // none yet), never one the user took control of.
+        agentLeasedTabId(leaseKey) ?? null
+      )
+
+      // What the agent opened is what its next read and action act on.
+      if (leaseKey) {
+        bindAgentLease(leaseKey, opened, turn)
+      }
+    })
+  }
 }
 
 export function usePreviewRouting({ baseHandleGatewayEvent, currentCwd, requestGateway }: PreviewRoutingOptions) {
@@ -106,39 +153,7 @@ export function usePreviewRouting({ baseHandleGatewayEvent, currentCwd, requestG
         // session that is NOT visible anywhere still can't yank the pane
         // open (offer, don't hijack). Routes through the same normalizer as
         // the file browser so URLs, localhost, and file paths all resolve.
-        const { url, label } = asRecord(event.payload)
-        const target = typeof url === 'string' ? url.trim() : ''
-
-        if (target && (!event.session_id || sessionIsOnScreen(event.session_id))) {
-          void normalizeOrLocalPreviewTarget(target, $currentCwd.get() || currentCwd || undefined).then(
-            async resolved => {
-              if (!resolved) {
-                return
-              }
-
-              const trimmedLabel = typeof label === 'string' ? label.trim() : ''
-              // The agent's loopback is the GATEWAY's loopback. Give the pane a
-              // URL this machine can load, keeping the original as the label so
-              // the user still sees the address the agent named.
-              const url = resolved.kind === 'url' ? await reachablePreviewUrl(resolved.url) : resolved.url
-              const reached = url === resolved.url ? resolved : { ...resolved, label: resolved.label || target, url }
-
-              const runtimeOwner = event.session_id ? runtimeSessionOwner(event.session_id) : undefined
-              const ownerConnectionId =
-                runtimeOwner && typeof runtimeOwner === 'object' ? runtimeOwner.connectionId : undefined
-
-              openPreview(
-                renderedHtmlTarget(trimmedLabel ? { ...reached, label: trimmedLabel } : reached),
-                previewOwnerForEvent(event.session_id),
-                // The runtime that ran the tool, should its stored id lag.
-                event.session_id || undefined,
-                // Its profile: another profile's pinned Browser is not its to navigate.
-                event.session_id ? previewScopeForRuntime(event.session_id) : undefined,
-                ownerConnectionId
-              )
-            }
-          )
-        }
+        openAgentRequestedPreview(event, currentCwd)
 
         return
       }

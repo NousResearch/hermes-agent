@@ -17,12 +17,14 @@
 
 import type { PreviewActAction, PreviewActResult } from '@/lib/preview-act/act-in-page'
 import { previewTabIdsVisibleTo } from '@/store/preview'
+import { bindAgentLease, previewLeaseKey, releaseAgentLease } from '@/store/preview-lease'
 import type { PreviewOwner } from '@/store/preview-ownership'
 import { isBrowserWindow, windowBrowserTabId } from '@/store/windows'
 
 import { actOnActivePreview } from './preview-act'
+import { resolveAgentPreviewTab } from './preview-active-tab'
 import { activePreviewNav } from './preview-nav'
-import { type PreviewReadOptions, type PreviewReadResult, readActivePreview } from './preview-reader'
+import { type PreviewReadAnswer, type PreviewReadOptions, readActivePreview } from './preview-reader'
 import { activePreviewScriptRunner } from './preview-script-runner'
 import {
   closePreviewVaultBinding,
@@ -59,9 +61,11 @@ type VaultBridgeResult =
   | { success: true }
 
 /** `tabIds`: the tabs the requesting session may see, resolved in the chat
- *  window (it alone knows compression rotations and session tiles). A pop-out
- *  answers only when the tab it shows is among them; absent = unscoped. */
-type BridgeRequest = { id: string; tabIds?: string[] } & (
+ *  window (it alone knows compression rotations and session tiles) — for an
+ *  agent request, exactly the tab its turn works in. A pop-out answers only
+ *  when the tab it shows is among them; absent = unscoped. `runtimeId`: the
+ *  agent asking, so the pop-out shows Take control while it acts. */
+type BridgeRequest = { id: string; runtimeId?: string; tabIds?: string[] } & (
   | { kind: 'act'; payload: ActPayload }
   | { kind: 'read'; payload: PreviewReadOptions }
   | { kind: 'vault'; payload: VaultPayload }
@@ -69,7 +73,7 @@ type BridgeRequest = { id: string; tabIds?: string[] } & (
 
 type BridgeResponse =
   | { id: string; kind: 'act'; result: PreviewActResult }
-  | { id: string; kind: 'read'; result: PreviewReadResult | null }
+  | { id: string; kind: 'read'; result: PreviewReadAnswer | null }
   | { id: string; kind: 'vault'; result: VaultBridgeResult }
   | { id: string; kind: 'error'; error: string }
 
@@ -77,6 +81,11 @@ type BridgeResponse =
  *  gate, so when its signal aborts it tells the pop-out to abort the in-flight op
  *  before queued work (e.g. a password fill) reaches the page. */
 type BridgeCancel = { cancel: true; id: string }
+
+/** The chat window saw `runtimeId`'s turn end (only it receives the gateway's
+ *  turn events): the pop-out drops that agent's lease, so Take control goes
+ *  away with the turn rather than with each request. */
+type BridgeTurnEnd = { runtimeId: string; turnEnd: true }
 
 let seq = 0
 
@@ -128,9 +137,21 @@ export function hasLivePreviewSurface(owner?: PreviewOwner): boolean {
   return Boolean(activePreviewScriptRunner(owner) || activePreviewNav(owner))
 }
 
-/** Scope a request to `owner`'s tabs (undefined = an unscoped request). */
-const scopeFor = (owner: PreviewOwner | undefined): { tabIds?: string[] } =>
-  owner === undefined ? {} : { tabIds: previewTabIdsVisibleTo(owner) }
+/** Scope a request to `owner`'s tabs (undefined = an unscoped request); an
+ *  agent request to the one tab its turn works in. */
+function scopeFor(owner: PreviewOwner | undefined): {
+  runtimeId?: string
+  tabIds?: string[]
+} {
+  if (owner === undefined) {
+    return {}
+  }
+
+  const runtimeId = previewLeaseKey(owner) ?? undefined
+  const tab = runtimeId ? resolveAgentPreviewTab(owner)?.tab : undefined
+
+  return { runtimeId, tabIds: tab ? [tab.id] : previewTabIdsVisibleTo(owner) }
+}
 
 function nextId(prefix: string): string {
   seq += 1
@@ -233,7 +254,7 @@ export function requestPopoutPreviewAct(payload: ActPayload, owner?: PreviewOwne
 export function requestPopoutPreviewRead(
   payload: PreviewReadOptions = {},
   owner?: PreviewOwner
-): Promise<PreviewReadResult | null> {
+): Promise<PreviewReadAnswer | null> {
   return askPopout({ id: nextId('read'), kind: 'read', payload, ...scopeFor(owner) }, READ_TIMEOUT_MS, response =>
     response.kind === 'read' ? response.result : undefined
   )
@@ -255,6 +276,13 @@ export function requestPopoutPreviewVault(
     response => (response.kind === 'vault' ? response.result : undefined),
     signal
   )
+}
+
+/** `key`'s turn ended (or a new one began): drop its lease here and in a
+ *  popped-out Browser, whose Take control stays up for the whole turn. */
+export function endAgentTurn(key: string): void {
+  releaseAgentLease(key)
+  getBus()?.post({ runtimeId: key, turnEnd: true } satisfies BridgeTurnEnd)
 }
 
 /**
@@ -279,6 +307,9 @@ async function runPopoutVaultOperation(payload: VaultPayload, signal?: AbortSign
   }
 
   if (operation === 'evaluate') {
+    // The binding refuses an agent fill on a tab the user holds here, and a
+    // takeover in this window stops one still waiting for the page; a user
+    // fill reaches the tab they picked (preview-vault.ts).
     return evaluatePreviewVaultBinding({
       ...scope,
       expression,
@@ -328,6 +359,14 @@ export function installPopoutPreviewResponder(): () => void {
       return
     }
 
+    const turnEnd = data as Partial<BridgeTurnEnd>
+
+    if (turnEnd.turnEnd === true && typeof turnEnd.runtimeId === 'string') {
+      releaseAgentLease(turnEnd.runtimeId)
+
+      return
+    }
+
     const request = data as Partial<BridgeRequest> & { id?: unknown; kind?: unknown }
 
     if (
@@ -345,6 +384,14 @@ export function installPopoutPreviewResponder(): () => void {
     }
 
     const id = request.id
+    const tabId = windowBrowserTabId()
+
+    // An agent reading or acting here works in this window's tab until the
+    // chat window reports its turn ended (BridgeTurnEnd): Take control stays
+    // on screen between its actions, not only during one.
+    if (typeof request.runtimeId === 'string' && tabId) {
+      bindAgentLease(request.runtimeId, tabId)
+    }
 
     void (async () => {
       try {

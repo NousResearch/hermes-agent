@@ -18,10 +18,16 @@
  * - user (the Browser bar's key button): minted for the tab whose bar was
  *   clicked, before the `vault.preview.fill` RPC; the backend's evaluates come
  *   back session-less on the same socket and are matched by target alone.
+ *
+ * Take control: an agent binding refuses while the user holds its tab, and
+ * taking control mid-fill aborts it before it writes. A user binding fills
+ * the tab the user picked whether or not they hold it. Both rules live here,
+ * in the window that shows the page, so a popped-out tab obeys them too.
  */
 
 import { randomUuid } from '@hermes/shared'
 
+import { isPreviewTabHeld, TAKEN_OVER_REASON, trackAgentAction } from '@/store/preview-lease'
 import type { PreviewOwner } from '@/store/preview-ownership'
 
 import {
@@ -108,7 +114,10 @@ function stillPinned(binding: Binding): boolean {
     return false
   }
 
-  return isUserBinding(binding) || resolveActivePreviewScriptRunner(binding.owner ?? undefined)?.tabId === binding.document.tabId
+  return (
+    isUserBinding(binding) ||
+    resolveActivePreviewScriptRunner(binding.owner ?? undefined)?.tabId === binding.document.tabId
+  )
 }
 
 /** Agent path: pin the requesting session's active tab and its live document. */
@@ -151,21 +160,31 @@ export async function evaluatePreviewVaultBinding({
     return { decline: true }
   }
 
-  const stillOwned = () => stillPinned(binding) && (isUserBinding(binding) || isSessionActive())
+  const user = isUserBinding(binding)
+  const tabId = binding.document.tabId
+  const stillOwned = () => stillPinned(binding) && (user || isSessionActive())
 
   if (signal?.aborted) {
     return { error: INTERRUPTED, success: false }
+  }
+
+  if (!user && isPreviewTabHeld(tabId)) {
+    return { error: TAKEN_OVER_REASON, success: false }
   }
 
   if (!stillOwned()) {
     return { error: CHANGED, success: false }
   }
 
-  try {
-    const result = await binding.document.runner(expression, signal)
+  // An agent fill is an agent action on its tab: taking control stops it.
+  const tracked = user ? null : trackAgentAction(tabId, signal)
+  const fillSignal = tracked?.signal ?? signal
 
-    if (signal?.aborted) {
-      return { error: INTERRUPTED, success: false }
+  try {
+    const result = await binding.document.runner(expression, fillSignal)
+
+    if (fillSignal?.aborted) {
+      return { error: !user && isPreviewTabHeld(tabId) ? TAKEN_OVER_REASON : INTERRUPTED, success: false }
     }
 
     if (!stillOwned()) {
@@ -174,9 +193,23 @@ export async function evaluatePreviewVaultBinding({
 
     return { result: result === undefined ? null : result, success: true }
   } catch {
+    if (!user && isPreviewTabHeld(tabId)) {
+      return { error: TAKEN_OVER_REASON, success: false }
+    }
+
     // Runner errors can contain the injected script (and credential values).
     return { error: PAGE_FAILED, success: false }
+  } finally {
+    tracked?.done()
   }
+}
+
+/** This window minted `target` (and it has not expired): its evaluate and
+ *  close run here, never forwarded to another window. */
+export function hasPreviewVaultBinding(target: string): boolean {
+  prune()
+
+  return bindings.has(target)
 }
 
 /** Release a binding after the backend's vault operation has completed. */

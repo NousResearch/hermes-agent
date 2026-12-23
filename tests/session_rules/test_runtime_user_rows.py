@@ -42,6 +42,8 @@ from session_rules.turns import (
     _merge_consecutive_users,
     _strip_context_summary_handoff_message,
     is_runtime_user_text,
+    repair_message_sequence,
+    user_originated_turn_view,
 )
 
 _HUMAN_TS = "[Sat 2026-12-05 01:26:54 CST] "
@@ -437,6 +439,12 @@ def test_merged_formatted_heartbeat_origin_never_leaks_in_either_order():
     hb_only, hb_count = _merge_consecutive_users([hb.copy(), hb.copy()])
     assert hb_count == 1 and _is_synthetic_compression_user_turn(hb_only[0]) is True
     assert _build_verbatim_user_section(hb_only) == ""
+    # Store-read repair preserves per-constituent provenance on restored in-memory history.
+    restored = [hb.copy(), human.copy()]
+    repair_message_sequence(None, restored, store_read=True)
+    assert len(restored) == 1
+    restored_quotes = _build_verbatim_user_section(restored)
+    assert "human_followup" in restored_quotes and "job_marker" not in restored_quotes
 
 
 def test_declared_user_presentation_preserves_runtime_lookalike_text():
@@ -452,6 +460,10 @@ def test_declared_user_presentation_preserves_runtime_lookalike_text():
     assert _is_real_user_message(literal) is True
     assert "literal example" in _build_verbatim_user_section([literal])
     assert "literal example" in (ContextCompressor._latest_user_task_snapshot([literal]) or "")
+    # Rewind / user_originated_turn_view also preserves declared user requests.
+    view = user_originated_turn_view(literal)
+    assert view is not None and "literal example" in view["content"]
     # Ambiguous unlabelled legacy row still falls back to runtime classification.
     assert _is_synthetic_compression_user_turn(unlabelled) is True
     assert _build_verbatim_user_section([unlabelled]) == ""
+    assert user_originated_turn_view(unlabelled) is None

@@ -122,11 +122,26 @@ def _session_was_rotated_by_compression(session_db: Any, session_id: str, store:
     return bool(session and session.get("ended_at") is not None and session.get("end_reason") == "compression")
 
 
-def _own_early_rows(agent: Any) -> int:
-    """Rows this turn wrote just before turn-start compaction (``save_input_before_compaction``): its own
-    input, so not growth by another writer. Counting it would swap the live list, whose current message still
-    holds its image parts, for the stored text of a history that repair had only made one row shorter."""
-    return 1 if vars(agent).get("_input_saved_for_compaction") else 0
+def _held_rows(agent: Any, lease: Any, messages: list, durable: Any) -> tuple[Any, int]:
+    """``durable`` (the rows of ``lease.sid``, with ids) as far as this turn's list reaches, and how many of its
+    rows are the input this turn saved early itself (``save_input_before_compaction``).
+
+    After that save the held list ends in an exact row: the input, or the last row of the handoff an earlier
+    pass published. A newer row was appended meanwhile by another writer, such as a mirrored cron delivery.
+    The lease watermark is capped below it, so publication clones it after the handoff instead of leaving it in
+    the closed parent, and no summary or request of this turn reads it.
+
+    The saved input is not growth by another writer: counting it would swap the live list, whose current message
+    still holds its image parts, for the stored text of a history that repair had only made one row shorter. It
+    counts only in the session it was saved in, by its row id: a later pass's child holds it under another id."""
+    saved_sid, saved_row = vars(agent).get("_input_saved_for_compaction") or (None, None)
+    if saved_sid is None or not isinstance(durable, list):
+        return durable, 0
+    if lease.watermark is not None:
+        from agent.conversation_compression import _held_watermark
+        cap = lease.watermark = _held_watermark(agent, lease.watermark, messages, None)
+        durable = [m for m in durable if not isinstance(m.get("_row_id"), int) or m["_row_id"] <= cap]
+    return durable, sum(saved_sid == lease.sid and m.get("_row_id") == saved_row for m in durable)
 
 
 def _active_watermark(store: Any, session_db: Any, session_id: str) -> int:

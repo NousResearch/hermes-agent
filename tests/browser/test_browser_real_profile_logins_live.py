@@ -177,7 +177,9 @@ class _PageServer:
                 pass
 
         self._body = body
-        self._httpd = http.server.HTTPServer(("127.0.0.1", port), _H)
+        # Threading: Chrome may hold a spare connection open without sending anything, and a server that handles
+        # one at a time would wait on it, blocking shutdown() for a minute or more.
+        self._httpd = http.server.ThreadingHTTPServer(("127.0.0.1", port), _H)
 
     def __enter__(self):
         threading.Thread(target=self._httpd.serve_forever, daemon=True).start()
@@ -398,7 +400,7 @@ def test_redirect_off_origin_still_refused_live(live, tmp_path, _schema):
         def log_message(self, *a):
             pass
 
-    redir = http.server.HTTPServer(("127.0.0.1", saved_port), _RedirH)
+    redir = http.server.ThreadingHTTPServer(("127.0.0.1", saved_port), _RedirH)
     threading.Thread(target=redir.serve_forever, daemon=True).start()
     proc = None
     try:

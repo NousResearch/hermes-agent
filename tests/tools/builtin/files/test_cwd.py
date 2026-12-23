@@ -157,6 +157,37 @@ def test_container_paths_use_posix_and_never_follow_host_symlinks(tmp_path, monk
     assert _path_resolution_warning("/outside/file.py", outside, "tdoc") is None
 
 
+@pytest.mark.parametrize("backend", ["docker", "ssh", "local"])
+@pytest.mark.parametrize("via_edit_warnings", [False, True])
+@pytest.mark.parametrize("case", ["inside", "escaped", "absolute"])
+def test_workspace_warnings_preserve_path_namespace(tmp_path, monkeypatch, backend, via_edit_warnings, case):
+    from pathlib import PurePosixPath
+
+    from tools.builtin.files import tool as file_tools
+
+    root = tmp_path / "workspace" / "app" if backend == "local" else PurePosixPath("/workspace/app")
+    outside = tmp_path / "outside" / "file.py" if backend == "local" else PurePosixPath("/outside/file.py")
+    monkeypatch.setenv("TERMINAL_ENV", backend)
+    monkeypatch.setenv("TERMINAL_CWD", str(root))
+    path, expected, warns = {
+        "inside": ("sub/file.py", root / "sub" / "file.py", False),
+        "escaped": ("../file.py", root.parent / "file.py", True),
+        "absolute": (str(outside), outside, False),
+    }[case]
+    resolved = _resolve_path_for_task(path, "tdoc-warning")
+    assert resolved == expected
+    assert type(resolved) is type(root)
+
+    if via_edit_warnings:
+        # Exercise the shared write/patch caller without unrelated stale-read warnings.
+        monkeypatch.setattr(file_tools.file_state, "guard_disabled", lambda: True)
+        warnings = file_tools._edit_warnings([path], {path: str(resolved)}, "tdoc-warning")
+        assert bool(warnings) is warns
+    else:
+        warning = _path_resolution_warning(path, resolved, "tdoc-warning")
+        assert (warning is not None) is warns
+
+
 @pytest.mark.platforms("posix")
 def test_v4a_delete_and_move_act_on_symlink_entry_not_target(tmp_path, monkeypatch):
     monkeypatch.setenv("TERMINAL_ENV", "local")

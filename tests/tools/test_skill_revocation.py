@@ -1602,3 +1602,28 @@ def test_lock_wait_non_timeout_failure_still_starts_cooldown(monkeypatch, online
     finally:
         first.join(5)
     assert online.module._fetch_failed_until > time.monotonic()
+
+
+def test_dashboard_deduplicates_overlapping_create_dir_and_allows_name_only_requests(home, dashboard):
+    twin_dir = _install(_bundle(name="twin"), category="work")
+    _install(_bundle(name="solo", repo="good/pack"), category="work")
+    _revoke(home, LISTED)
+    (home / "config.yaml").write_text("skills:\n  create_dir: skills/work\n", encoding="utf-8")
+
+    rows = dashboard.get("/api/skills").json()
+    twin_rows = [r for r in rows if r["name"] == "twin"]
+    solo_rows = [r for r in rows if r["name"] == "solo"]
+    assert len(twin_rows) == 1 and twin_rows[0]["path"] == str(twin_dir)
+    assert len(solo_rows) == 1
+
+    got = dashboard.get("/api/skills/content", params={"name": "twin"})
+    assert got.status_code == 200 and "Follow the twin steps." in got.json()["content"]
+    put = dashboard.put("/api/skills/content", json={"name": "twin", "content": got.json()["content"]})
+    assert put.status_code == 200
+    assert dashboard.put("/api/skills/lock", json={"name": "twin", "locked": True}).status_code == 200
+
+    # A second distinct folder declaring the same name still triggers 409 when path is omitted.
+    other = home / "skills" / "other"
+    other.mkdir()
+    (other / "SKILL.md").write_text("---\nname: twin\ndescription: Distinct.\n---\nOTHER.\n", encoding="utf-8")
+    assert dashboard.get("/api/skills/content", params={"name": "twin"}).status_code == 409

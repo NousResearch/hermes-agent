@@ -8,6 +8,8 @@ seam so ``monkeypatch.setattr(<owning module>, ...)`` keeps working.
 """
 
 import asyncio
+import os
+from pathlib import Path
 from typing import Optional
 
 from fastapi import APIRouter, HTTPException
@@ -390,13 +392,12 @@ async def get_skills(profile: Optional[str] = None):
     from tools.skill_usage import (
         _external_skill_names, _read_bundled_names, _read_hub_installed_names, activity_count, load_usage,
         locked_skill_names)
-    from tools.skills_tool import _skill_catalog
 
     def _run():
         with _profile_scope(profile):
             config = load_config()
             disabled = get_disabled_skills(config)
-            catalog = [entry for entry in _skill_catalog(skip_disabled=True) if entry.get("load_name")]
+            catalog = _catalog_entries()
             usage = load_usage()
             # Set-based provenance (same classification as skill_usage.provenance,
             # without a per-skill manifest read): hub > bundled > external > agent.
@@ -441,10 +442,31 @@ async def get_skills(profile: Optional[str] = None):
     return await run_in_threadpool(_run)
 
 
+def _folder_key(skill_dir: Path) -> object:
+    """Identity of *skill_dir* on disk: ``(st_dev, st_ino)`` when available, else its realpath."""
+    try:
+        st = os.stat(skill_dir)
+        if st.st_ino:
+            return (st.st_dev, st.st_ino)
+    except OSError:
+        pass
+    return os.path.normcase(os.path.realpath(skill_dir))
+
+
 def _catalog_entries() -> list[dict]:
     from tools.skills_tool import _skill_catalog
 
-    return [entry for entry in _skill_catalog(skip_disabled=True) if entry.get("load_name")]
+    seen: set[object] = set()
+    entries: list[dict] = []
+    for entry in _skill_catalog(skip_disabled=True):
+        if not entry.get("load_name"):
+            continue
+        key = _folder_key(entry["path"].parent)
+        if key in seen:
+            continue
+        seen.add(key)
+        entries.append(entry)
+    return entries
 
 
 def _find_catalog_entry(path: str, *, allow_project: bool = False) -> Optional[dict]:
@@ -457,7 +479,8 @@ def _find_catalog_entry(path: str, *, allow_project: bool = False) -> Optional[d
 
 
 def _reject_ambiguous_skill(name: str) -> None:
-    if sum(1 for entry in _catalog_entries() if entry["load_name"] == name) > 1:
+    folders = {_folder_key(entry["path"].parent) for entry in _catalog_entries() if entry["load_name"] == name}
+    if len(folders) > 1:
         raise HTTPException(
             status_code=409,
             detail=f"Multiple skills share the name '{name}'; specify 'path' to select one.")

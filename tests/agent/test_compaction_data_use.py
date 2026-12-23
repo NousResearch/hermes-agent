@@ -1,5 +1,8 @@
+import pytest
+
 from agent.context_compressor import ContextCompressor
-from agent.message_metadata import data_use_requirement
+from agent.message_metadata import data_use_requirement, stamp_data_use
+from run_agent import AIAgent
 from tests.fakes.fake_llm_provider import Text
 
 
@@ -43,3 +46,22 @@ def test_micro_marker_keeps_the_requirement_of_the_rows_it_absorbs():
     result = compressor._splice_micro_compact_result(messages, 5, 8)
     assert not any(m.get("role") == "tool" for m in result)
     assert data_use_requirement(result) == {"no_training"}
+
+
+@pytest.mark.parametrize("requires,provider", [(None, None), (["no_training"], {"data_collection": "deny"})])
+def test_a_summary_merged_into_the_previous_user_turn_keeps_its_requirement_on_the_request(
+        fake_llm, tmp_path, monkeypatch, requires, provider):
+    """The reasoning-only turn between them is dropped from the request copy, so both user rows go out as one."""
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    fake_llm.push(Text("ok"))
+    agent = AIAgent(api_key="x", base_url=fake_llm.base_url, provider="nous", model="fake-model",
+                    api_mode="chat_completions", quiet_mode=True, skip_context_files=True, skip_memory=True)
+    summary = {"role": "user", "content": "[CONTEXT COMPACTION] Read the mail."}
+    stamp_data_use(summary, requires or [])
+    agent.run_conversation("carry on", conversation_history=[
+        {"role": "user", "content": "hello"}, {"role": "assistant", "content": "", "reasoning_content": "hmm"},
+        summary, {"role": "assistant", "content": "Read it."}])
+    body = fake_llm.main_requests()[-1]
+    assert [m["role"] for m in body["messages"]] == ["system", "user", "assistant", "user"]
+    assert "Read the mail." in body["messages"][1]["content"] and "data_use" not in body["messages"][1]
+    assert body.get("provider") == provider

@@ -24,7 +24,13 @@ import {
 } from '@/app/chat/transcript-receipt-turns'
 import { transcriptRowIds } from '@/app/session/hooks/use-session-actions/pending-turn-identity'
 import { getOlderSessionMessages, getSessionMessages, type ProfileScope } from '@/hermes'
-import { type ChatMessage, chatMessageText, heldSubmissionIds, toChatMessages } from '@/lib/chat-messages'
+import {
+  type ChatMessage,
+  chatMessageText,
+  heldSubmissionIds,
+  isLocalSystemNotice,
+  toChatMessages
+} from '@/lib/chat-messages'
 import {
   recordTranscriptBackfillPage,
   tailStateFromPage,
@@ -96,9 +102,7 @@ export function transcriptBackfillAvailable(
  */
 function retiredOptimisticUserIndices(existing: ChatMessage[], olderPage: ChatMessage[]): Set<number> {
   const storedSubmissions = new Set(
-    olderPage.flatMap(message =>
-      message.role === 'user' ? heldSubmissionIds(message).map(id => `user-${id}`) : []
-    )
+    olderPage.flatMap(message => (message.role === 'user' ? heldSubmissionIds(message).map(id => `user-${id}`) : []))
   )
   const retired = new Set<number>()
 
@@ -476,7 +480,7 @@ function withoutLiveTurnsThePageStores(trailing: ChatMessage[], page: ChatMessag
   const stored = new Set(page.flatMap(message => heldSubmissionIds(message).map(id => `user-${id}`)))
   const start = trailing.findIndex(message => message.role === 'user' && stored.has(message.id))
 
-  return start < 0 ? trailing : trailing.slice(0, start)
+  return start < 0 ? trailing : [...trailing.slice(0, start), ...trailing.slice(start).filter(isLocalSystemNotice)]
 }
 
 /** Without a named final row, partial/live bubbles may still hold an uncommitted suffix. */
@@ -489,6 +493,25 @@ function isAddressedByItsFinalRow(message: ChatMessage): boolean {
     message.persistedTurn?.final_assistant_row_id !== undefined ||
     (message.durableComplete !== false && message.persistedTurn?.complete !== false)
   )
+}
+
+/**
+ * Each stored row's place: the lowest stored id at or after it in its own list, then how far in
+ * front of that id it sits. Both lists arrive in transcript order, but a compaction re-saves an
+ * earlier message under a newer id, so the row's own id would sort it below its own answer.
+ */
+function transcriptPlaces(messages: ChatMessage[]): Map<number, [lowest: number, ahead: number]> {
+  const places = new Map<number, [number, number]>()
+  let place: [number, number] = [Infinity, 0]
+
+  for (const { rowId } of messages.toReversed()) {
+    if (rowId !== undefined) {
+      place = rowId < place[0] ? [rowId, 0] : [place[0], place[1] + 1]
+      places.set(rowId, place)
+    }
+  }
+
+  return places
 }
 
 /**
@@ -539,6 +562,10 @@ function mergeOverlappingTail(previous: ChatMessage[], refreshedTail: ChatMessag
     )
   }
 
+  const windowPlaces = transcriptPlaces(previous)
+  const pagePlaces = transcriptPlaces(refreshedTail)
+  const placeOf = (rowId: number) => pagePlaces.get(rowId) ?? windowPlaces.get(rowId) ?? [rowId, 0]
+
   const byRowId = new Map<number, StoredRowSlot>()
   // Local notices of a dropped turn, keyed by the page row they precede.
   const anchored = new Map<number, ChatMessage[]>()
@@ -551,7 +578,9 @@ function mergeOverlappingTail(previous: ChatMessage[], refreshedTail: ChatMessag
       return false
     }
 
-    anchored.set(slot, [...(anchored.get(slot) ?? []), message])
+    if (windowKeepsUnstoredRow(message)) {
+      anchored.set(slot, [...(anchored.get(slot) ?? []), message])
+    }
 
     return true
   }
@@ -620,8 +649,17 @@ function mergeOverlappingTail(previous: ChatMessage[], refreshedTail: ChatMessag
   const refreshedTrailing = place(freshRows, true)
 
   const stored = [...byRowId.entries()]
-    .sort((left, right) => left[0] - right[0])
-    .flatMap(([rowId, { leading, message }]) => [...leading, ...(anchored.get(rowId) ?? []), message])
+    .sort(([left], [right]) => {
+      const [leftLowest, leftAhead] = placeOf(left)
+      const [rightLowest, rightAhead] = placeOf(right)
+
+      return leftLowest - rightLowest || rightAhead - leftAhead
+    })
+    .flatMap(([rowId, { leading, message }]) => [
+      ...leading,
+      ...withoutLiveTurnsThePageStores(anchored.get(rowId) ?? [], refreshedTail),
+      message
+    ])
 
   const previousTrailing = withoutLiveTurnsThePageStores(rawPreviousTrailing, [...stored, ...refreshedTrailing])
 
@@ -764,10 +802,19 @@ export async function extendRefreshPageToOverlap(
   const sharesPrevious = (messages: ChatMessage[]) =>
     messages.some(message => message.rowId !== undefined && previousRowIds.has(message.rowId))
 
-  let shared = sharesPrevious(refreshedTail)
+  // The oldest send still without a stored id. A page that starts inside that send's own turn draws its
+  // answer without its prompt, so the window's prompt would land below it: read back to the stored copy.
+  const send = previous.find(message => message.role === 'user' && message.rowId === undefined)?.id
 
-  if (shared && !cutsReplyItReplaces(refreshedTail, previous)) {
-    return refreshedTail
+  const holdsSend = (messages: ChatMessage[]) =>
+    send === undefined || messages.some(message => heldSubmissionIds(message).some(id => `user-${id}` === send))
+
+  let shared = sharesPrevious(refreshedTail)
+  // The shortest read that overlaps the window; kept when no older page holds the send either.
+  let overlap = shared && !cutsReplyItReplaces(refreshedTail, previous) ? refreshedTail : undefined
+
+  if (overlap && (refreshedTail[0].role === 'user' || holdsSend(refreshedTail))) {
+    return overlap
   }
 
   const oldestPrevious = Math.min(...previousRowIds)
@@ -788,10 +835,14 @@ export async function extendRefreshPageToOverlap(
     }
 
     extended = [...older, ...extended]
-    shared ||= sharesPrevious(older)
+    shared ||= sharesPrevious(older) || (send !== undefined && holdsSend(older))
 
     if (shared && !cutsReplyItReplaces(extended, previous)) {
-      return extended
+      overlap ??= extended
+
+      if (holdsSend(extended)) {
+        return extended
+      }
     }
 
     if (!shared && older.some(message => message.rowId !== undefined && message.rowId < oldestPrevious)) {
@@ -799,7 +850,7 @@ export async function extendRefreshPageToOverlap(
     }
   }
 
-  return shared ? extended : refreshedTail
+  return overlap ?? (shared ? extended : refreshedTail)
 }
 
 export interface BackfillRequest {

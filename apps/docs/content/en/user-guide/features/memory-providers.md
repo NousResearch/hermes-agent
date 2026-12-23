@@ -1,12 +1,12 @@
 ---
 sidebar_position: 4
 title: "Memory Providers"
-description: "External memory provider plugins — Honcho, OpenViking, Mem0, Hindsight, Holographic, Supermemory, ByteRover, RetainDB"
+description: "External memory provider plugins — Honcho, OpenViking, Mem0, Hindsight, EverOS, Holographic, Supermemory, ByteRover, RetainDB"
 ---
 
 # Memory Providers
 
-External memory provider plugins give the agent persistent, cross-session knowledge beyond the built-in MEMORY.md and USER.md. They install from the [plugin catalog](./plugins.md) (Honcho, Hindsight, Supermemory, Mem0, OpenViking, Holographic, and the Hermes Labs ByteRover and RetainDB plugins). Only **one** external provider can be active at a time — the built-in memory is always active alongside it.
+External memory provider plugins give the agent persistent, cross-session knowledge beyond the built-in MEMORY.md and USER.md. They install from the [plugin catalog](./plugins.md) (Honcho, Hindsight, Supermemory, Mem0, OpenViking, EverOS, Holographic, and the Hermes Labs ByteRover and RetainDB plugins). Only **one** external provider can be active at a time — the built-in memory is always active alongside it.
 
 ## Quick Start
 
@@ -22,7 +22,7 @@ Or set manually in `~/.hermes/config.yaml`:
 
 ```yaml
 memory:
-  provider: honcho  # or hindsight / supermemory / mem0 / openviking / holographic / byterover / retaindb
+  provider: honcho  # or hindsight / supermemory / mem0 / openviking / everos / holographic / byterover / retaindb
                     # (plugin catalog — run `hermes plugins install <name>` first)
 ```
 
@@ -701,6 +701,53 @@ Supermemory used to ship inside the Hermes tree (and as the `hermes-agent[superm
 
 What changes on disk: the plugin appears in `~/.hermes/plugins/supermemory/` and `config.yaml` gains `plugins.enabled: [supermemory]`. The Supermemory SDK is installed from the plugin's own package metadata, so the `hermes-agent[supermemory]` extra is no longer needed. `memory.provider`, `$HERMES_HOME/supermemory.json`, the `SUPERMEMORY_*` keys in `.env` and the memories stored in your Supermemory account are untouched. Verify with `hermes memory status` (provider active) and `hermes plugins list` (plugin installed and enabled).
 
+---
+
+### EverOS
+
+:::info[Plugin catalog]
+EverOS is maintained by [EverMind AI](https://github.com/EverMind-AI/EverOS/tree/main/plugins/hermes) and installed from the [plugin catalog](./plugins.md) (`hermes plugins install everos`).
+:::
+
+Local-first, Markdown-native long-term memory backed by a local EverOS server (`~/.everos/`). Stores memories as plain, editable Markdown files paired with local SQLite and LanceDB indexes for hybrid (vector + BM25 + scalar) recall across two tracks — user profile/episodes and distilled agent cases/skills. Recall and turn capture run automatically on every turn with **zero** extra tools added to the model prompt.
+
+| | |
+|---|---|
+| **Best for** | Local-first, inspectable Markdown memory shared across coding and autonomous agents |
+| **Requires** | `hermes plugins install everos` (zero extra Python dependencies in Hermes) + local `everos` server (`pip install everos && everos init`) |
+| **Data storage** | Local Markdown files + SQLite & LanceDB indexes (`~/.everos/`) |
+| **Cost** | Free (open-source Apache-2.0; uses the LLM/embedding providers configured in `~/.everos/everos.toml`) |
+
+**Tools:** None (automatic per-turn prefetch and capture; no tool schema overhead)
+
+**Setup:**
+```bash
+# 1. Install and initialize EverOS once (configure LLM/embedding in ~/.everos/everos.toml)
+pip install everos && everos init
+
+# 2. Install the Hermes provider from the plugin catalog
+hermes plugins install everos
+hermes memory setup     # select "everos"
+hermes memory status    # verify provider active and EverOS healthy
+```
+
+If EverOS is not already running, the provider can auto-start it on agent startup (forwarding only essential OS/path/locale variables and `EVEROS_*` settings — never Hermes provider keys). You can also point EverOS's `[llm].base_url` at Hermes's [Subscription Proxy](./subscription-proxy.md) (`http://127.0.0.1:8645/v1`) to reuse your Hermes-managed subscription without a separate static LLM API key.
+
+**Config:** `$HERMES_HOME/everos.json` (written by `hermes memory setup`)
+
+| Key | Default | Description |
+|-----|---------|-------------|
+| `base_url` | `http://127.0.0.1:8000` | Local EverOS HTTP API URL |
+| `user_id` | OS account | Developer identity for the user memory track |
+| `agent_id` | `hermes` | Pooled agent identity for the agent cases/skills track |
+| `query_max_units` | `500` | Weighted recall-query length cap (CJK char = 2 units) |
+| `everos_dir` | — | Optional EverOS checkout directory for auto-start from its venv |
+| `start_cmd` | `everos server start` | Auto-start command used when the endpoint is not listening |
+
+See the [EverOS Hermes plugin README](https://github.com/EverMind-AI/EverOS/tree/main/plugins/hermes#readme) for full details.
+
+---
+
 ### ByteRover and RetainDB (Hermes Labs)
 
 :::caution[Hermes Labs plugins: not supported]
@@ -783,6 +830,7 @@ package command. Restart Hermes after successful dependency preparation.
 | **Hindsight** (plugin catalog) | Cloud/Local | Free/Paid | 3 | `hermes plugins install hindsight` | Knowledge graph + reflect synthesis |
 | **Holographic** (plugin catalog) | Local | Free | 2 | `hermes plugins install holographic` | HRR algebra + trust scoring |
 | **Supermemory** (plugin catalog) | Cloud/Self-hosted | Free/Paid | 4 | `hermes plugins install supermemory` | Context fencing + session graph ingest + multi-container |
+| **EverOS** (plugin catalog) | Local (Markdown) | Free | 0 (auto) | `hermes plugins install everos` + server | Plain Markdown source of truth + hybrid recall + user/agent tracks |
 | **ByteRover** (Hermes Labs, unsupported) | Local/Cloud | Free/Paid | 3 | `hermes plugins install byterover` + `brv` CLI | Pre-compression extraction |
 | **RetainDB** (Hermes Labs, unsupported) | Cloud | Paid | 10 | `hermes plugins install retaindb` | Delta compression |
 | **Memori** | Cloud | Free/Paid | 5 | `hermes-memori` | Tool-aware memory + structured recall |
@@ -792,7 +840,7 @@ package command. Restart Hermes after successful dependency preparation.
 Each provider's data is isolated per [agent](../profiles.md):
 
 - **Local storage providers** (Holographic, ByteRover) use `$HERMES_HOME/` paths which differ per agent
-- **Config file providers** (Honcho, Mem0, Hindsight, Supermemory) store config in `$HERMES_HOME/` so each agent has its own credentials
+- **Config file providers** (Honcho, Mem0, Hindsight, Supermemory, EverOS) store config in `$HERMES_HOME/` so each agent has its own credentials
 - **Cloud providers** (RetainDB) auto-derive agent-scoped project names
 - **Env var providers** (OpenViking) are configured via each agent's `.env` file
 

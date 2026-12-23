@@ -4,6 +4,7 @@ its own process group, and reports every outcome (exit, timeout, spawn failure) 
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import sys
 import time
@@ -46,11 +47,26 @@ def _windows_script_argv(argv: list[str]) -> list[str]:
     return [_find_bash(), *argv]
 
 
+_INTERPRETER_RE = re.compile(r"(python|bash|sh|zsh|fish|node|bun|deno|ruby|perl|php|pwsh|powershell)[\d.]*(\.exe)?")
+
+
+def _anchor_script(argv: list[str]) -> None:
+    """Make a relative script path this process can see absolute, so the hook still starts after the session moves:
+    the command itself and, when that is an interpreter, its first non-flag argument. Other arguments are the
+    hook's own and stay as written (``check.py --exclude README.md`` names a pattern, not a path)."""
+    script = next((i for i, arg in enumerate(argv) if i and not arg.startswith("-")), 0)
+    is_interpreter = _INTERPRETER_RE.fullmatch(os.path.basename(argv[0]).lower())
+    for at in {0, script} if is_interpreter else {0}:
+        if (at or os.path.dirname(argv[0])) and os.path.isfile(argv[at]):  # a bare command is a PATH lookup
+            argv[at] = os.path.abspath(argv[at])
+
+
 def spawn_hook(spec: ShellHookSpec, stdin_json: str, on_spawn: Optional[Callable[[subprocess.Popen], None]] = None,
-               output_limit: Optional[int] = None) -> dict[str, Any]:
+               output_limit: Optional[int] = None, cwd: str = "") -> dict[str, Any]:
     """The single subprocess site: run ``spec.command`` with ``stdin_json`` on stdin. Same result keys for every outcome.
     ``on_spawn`` receives the live process (an ``async_rewake`` run keeps it to stop the hook early);
-    ``output_limit`` keeps only the newest characters of each stream (a background hook may print for hours)."""
+    ``output_limit`` keeps only the newest characters of each stream (a background hook may print for hours).
+    It runs in ``cwd``, or in the process's own dir when that is a container/SSH path this host does not have."""
     result: dict[str, Any] = {"returncode": None, "stdout": "", "stderr": "", "timed_out": False, "elapsed_seconds": 0.0, "error": None}
 
     def failed(error: str) -> dict[str, Any]:
@@ -76,12 +92,16 @@ def spawn_hook(spec: ShellHookSpec, stdin_json: str, on_spawn: Optional[Callable
     # script must not inherit; single-profile runs keep the process env byte-for-byte as before.
     from agent.secret_scope import is_multiplex_active
     from terminal_backends.local import build_subprocess_env
+    run_dir = cwd if os.path.isdir(cwd) else None
     try:
         if IS_WINDOWS:
             argv = _windows_script_argv(argv)
+        if run_dir:
+            _anchor_script(argv)  # after the Windows mapping, so a bare ``check.py`` is an interpreter's script by now
         proc = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                 text=True, encoding='utf-8', errors='replace', shell=False,
-                                env=build_subprocess_env(scrub_secrets=is_multiplex_active()), **popen_kwargs)
+                                env=build_subprocess_env(scrub_secrets=is_multiplex_active()), cwd=run_dir,
+                                **popen_kwargs)
     except Exception as exc:  # health: allow BLE001 -- every Popen failure becomes the run's error result
         for cls, msg in _POPEN_ERRORS:
             if isinstance(exc, cls):

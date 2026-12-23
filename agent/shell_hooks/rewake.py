@@ -53,6 +53,7 @@ from agent.conversation_compression_scaffolding import is_user_role_scaffolding
 from agent.delegation_context import is_delegated_child_context
 from agent.memory_provider import spawn_context_thread
 from agent.shell_hooks.spawn import spawn_hook
+from agent.shell_hooks.wire import session_cwd
 from agent.skill_commands import skills_loaded_by_scaffold, slugify_skill_name
 from gateway.message_timestamps import strip_leading_message_timestamps
 from gateway.session_context import async_delivery_supported, get_session_env
@@ -131,7 +132,7 @@ def start(spec: Any, hook_key: Optional[tuple], kwargs: dict[str, Any], stdin_js
     event["_hook_key"] = run.key[0]
     if path:
         event.update(edit_path=path, edit_revision=revision)
-    spawn_context_thread(_run, name=f"shell-hook-rewake[{spec.event}]", args=(spec, run, stdin_json, event)).start()
+    spawn_context_thread(_run, name=f"shell-hook-rewake[{spec.event}]", args=(spec, run, stdin_json, event, session_cwd(kwargs))).start()
 
 
 def _edited_path(spec: Any, kwargs: dict[str, Any]) -> str:
@@ -228,10 +229,11 @@ def _wake_event(spec: Any, session_id: str, session_key: str, get_session_env) -
     }
 
 
-def _run(spec: Any, run: _Run, stdin_json: str, event: dict[str, Any]) -> None:
+def _run(spec: Any, run: _Run, stdin_json: str, event: dict[str, Any], cwd: str) -> None:
     """The only thread that waits on the hook (a second waiter can reap it first and leave this one
     an exit status of 0), so the stop path only signals."""
-    result = spawn_hook(spec, stdin_json, on_spawn=lambda proc: _attach(run, proc), output_limit=WAKE_OUTPUT_LIMIT)
+    result = spawn_hook(spec, stdin_json, on_spawn=lambda proc: _attach(run, proc), output_limit=WAKE_OUTPUT_LIMIT,
+                        cwd=cwd)
     _kill_group_leftovers(run.proc)  # a helper the hook left behind would outlive its session
     to_enqueue: Optional[dict[str, Any]] = None
     with _lock:

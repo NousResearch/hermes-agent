@@ -9,6 +9,7 @@ covered in ``test_shell_hooks_consent.py``.
 from __future__ import annotations
 
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -74,6 +75,63 @@ class TestSerializePayload:
         )
         payload = json.loads(raw)
         assert payload["tool_input"] is None
+
+
+# ── session cwd ──────────────────────────────────────────────────────────
+
+
+class TestHookCwd:
+    """Hooks see and run in the session's working directory, not the process launch dir."""
+
+    def test_payload_cwd_is_the_session_cwd(self, tmp_path, monkeypatch):
+        from tools import terminal_tool
+
+        process_cwd, task_dir = tmp_path / "process", tmp_path / "Projects" / "foo"
+        process_cwd.mkdir()
+        task_dir.mkdir(parents=True)
+        monkeypatch.chdir(process_cwd)
+        terminal_tool.record_session_cwd("t-99", str(task_dir))
+        try:
+            fired = {"task_id": "t-99", "session_id": "sess-1", "tool_name": "terminal"}
+            payload, elsewhere, relative = (
+                json.loads(shell_hooks.wire._serialize_payload("post_tool_call", {**fired, "args": args}))["cwd"]
+                for args in ({"command": "ls"}, {"command": "ls", "workdir": str(tmp_path)}, {"command": "ls", "workdir": "sub"}))
+        finally:
+            terminal_tool.clear_session_cwd("t-99")
+        assert payload == str(task_dir)
+        assert (elsewhere, relative) == (str(tmp_path), str(task_dir / "sub"))  # the call's own workdir
+
+    @pytest.mark.platforms("posix")  # POSIX shell script
+    def test_hook_process_runs_in_the_session_cwd(self, tmp_path, monkeypatch):
+        from tools import terminal_tool
+
+        process_cwd, task_dir = tmp_path / "process", tmp_path / "proj"
+        process_cwd.mkdir()
+        task_dir.mkdir()
+        monkeypatch.chdir(process_cwd)
+        _write_script(process_cwd, "pwd.sh", "#!/bin/sh\ncat >/dev/null\nprintf '{\"context\": \"%s\"}' \"$(pwd -P)\"\n")
+        terminal_tool.record_session_cwd("t-7", str(task_dir))
+        try:
+            out = shell_hooks.runner._make_callback(shell_hooks.spec.ShellHookSpec(event="pre_llm_call", command="./pwd.sh"))(
+                session_id="s", task_id="t-7")
+        finally:
+            terminal_tool.clear_session_cwd("t-7")
+        assert out == {"context": os.path.realpath(task_dir)}
+
+    @pytest.mark.platforms("posix")
+    def test_a_bare_script_name_mapped_to_its_interpreter_survives_a_session_move(self, tmp_path, monkeypatch):
+        """Windows runs ``check.py`` as ``python check.py``; unfound, python exits 2, which blocks the tool.
+        The hook's own arguments stay as written even when they name a file."""
+        (tmp_path / "check.py").write_text("import sys\nprint(sys.argv[1:])\n", encoding="utf-8")
+        (tmp_path / "README.md").touch()
+        (tmp_path / "proj").mkdir()
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setattr(shell_hooks.spawn, "_windows_script_argv", lambda argv: [sys.executable, *argv])
+        monkeypatch.setattr(shell_hooks.spawn, "IS_WINDOWS", True)
+        monkeypatch.setattr(shell_hooks.spawn, "windows_hide_flags", lambda: 0)
+        result = shell_hooks.spawn.spawn_hook(
+            shell_hooks.spec.ShellHookSpec(event="pre_tool_call", command="check.py --exclude README.md"), "{}", cwd=str(tmp_path / "proj"))
+        assert (result["returncode"], result["stdout"].strip()) == (0, "['--exclude', 'README.md']"), result
 
 
 # ── Matcher behaviour ─────────────────────────────────────────────────────

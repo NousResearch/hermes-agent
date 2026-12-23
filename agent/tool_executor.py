@@ -216,13 +216,13 @@ def _flush_session_db_after_tool_progress(agent, messages: list, *, stage: str, 
     """Flush tool-call progress to the session DB before any UI sees it (a tool side effect can kill the process
     before turn-end persistence runs). ``ahead`` rows (concurrent results that finished before an earlier call) are
     written after ``messages`` outside the live transcript; their markers make the flush skip them once they join."""
-    from agent.conversation_loop import _maybe_inject_run_budget_wrapup
+    from agent.run_budget import maybe_inject_run_budget_wrapup
     from agent.turn_iteration_prep import _maybe_inject_iteration_budget_warning
 
     # Persist exactly the checkpoint text the next model call will see, before stamping
     # this tool result as durable. Already-written rows must never be rewritten later, so
     # an ahead-only write (the live tail is durable) leaves the notices for the next row.
-    _maybe_inject_run_budget_wrapup(agent, messages)
+    maybe_inject_run_budget_wrapup(agent, messages)
     _maybe_inject_iteration_budget_warning(agent, messages)
     try:
         persisted = agent._flush_messages_to_session_db([*messages, *ahead] if ahead else messages) is not False

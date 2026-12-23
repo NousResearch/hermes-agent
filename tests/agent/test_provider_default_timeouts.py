@@ -97,13 +97,14 @@ def test_the_administrators_local_ceiling_wins(configure, tmp_path, monkeypatch)
         assert _stream_patience(_agent(_LOCAL)) == _stream_patience(_agent(_LOCAL, provider="plainco")) == 600.0
 
 
-def test_a_run_budget_still_caps_the_profile_default(configure) -> None:
+def test_remaining_run_budget_caps_the_profile_default(configure, monkeypatch) -> None:
     configure("")
+    monkeypatch.setattr(time, "time", lambda: 1000.0)
     for url in (_HOSTED, _LOCAL):
         agent = _agent(url, run_budget_seconds=900)
-        agent._run_budget_started_at = time.time()
-        assert agent._compute_non_stream_stale_timeout(_REQUEST) <= 450.0
-        assert _stream_patience(agent) <= 450.0
+        agent._run_budget_started_at = 300.0
+        assert agent._compute_non_stream_stale_timeout(_REQUEST) == 200.0
+        assert _stream_patience(agent) == 200.0
 
 
 def test_an_external_process_waits_as_long_as_its_profile_says(configure) -> None:

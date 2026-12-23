@@ -39,7 +39,7 @@ from agent.surface_switch import (
 from agent.turn_context import PRE_LLM_BLOCK_EXIT_REASON, PreflightCompressionTimedOut, build_turn_context
 from hermes_cli.observability.shared_metrics_efficiency import record_cache_break, record_prompt_rebuild
 from hermes_cli.plugins_dispatch import held_stream_transforms
-from agent import turn_retry_receipt
+from agent import run_budget, turn_retry_receipt
 from agent.turn_retry_state import RouteAttemptTally, TurnRetryState
 from agent.turn_scripted_prelude import Prelude, play_prelude
 # Phase helpers of the turn loop, bound at import so a source-tree swap cannot load a
@@ -84,14 +84,6 @@ _STALE_MARKER_RE = re.compile(r"^\[[A-Za-z_][A-Za-z0-9_.-]*\]$")
 _INTERRUPT_SCAFFOLD_MARKER = "[This response was interrupted by a user correction.]"
 
 
-# One-time wrap-up notice appended when a wall-clock run budget (--run-budget) crosses 80%.
-RUN_BUDGET_WRAPUP_NOTICE = (
-    "[SYSTEM NOTICE — run time budget nearly exhausted] Run time budget nearly exhausted. "
-    "Stop new discovery/verification work now. Produce the required final deliverable "
-    "(answer/JSON/summary) from the state you already have, completing only mandatory writes."
-)
-
-
 def _midturn_request_pressure_tokens(
     agent: Any, api_messages: list[dict[str, Any]], effective_system: str, approx_tokens: int
 ) -> int:
@@ -131,41 +123,6 @@ def _review_input_budget_exhausted(agent: Any) -> bool:
         return False
     used = getattr(agent, "session_input_tokens", 0)
     return isinstance(used, int) and not isinstance(used, bool) and used >= budget
-
-
-def _maybe_inject_run_budget_wrapup(agent: Any, messages: list[dict[str, Any]]) -> bool:
-    """Inject the one-time wall-clock wrap-up notice when past 80% of budget.
-
-    Appends to the NEWEST ``role:"tool"`` message (cache-safe, like /steer); latches
-    ``_run_budget_wrapup_injected`` only on a successful append."""
-    budget = getattr(agent, "run_budget_seconds", None)
-    started = getattr(agent, "_run_budget_started_at", None)
-    if not budget or not started or getattr(agent, "_run_budget_wrapup_injected", False) or (
-        (time.time() - started) < 0.8 * float(budget)
-    ):
-        return False
-    from agent.context_compressor import _DB_PERSISTED_MARKER
-    for msg in reversed(messages):
-        if isinstance(msg, dict) and msg.get("role") == "tool":
-            # Only the current tool-result tail is mutable; an older turn may already be
-            # cached (same contract as _maybe_inject_iteration_budget_warning).
-            if msg.get(_DB_PERSISTED_MARKER):
-                return False
-            existing = msg.get("content", "")
-            if isinstance(existing, str):
-                msg["content"] = existing + f"\n\n{RUN_BUDGET_WRAPUP_NOTICE}"
-            else:  # multimodal content blocks — append a text block
-                try:
-                    msg["content"] = [*(existing or []), {"type": "text", "text": RUN_BUDGET_WRAPUP_NOTICE}]
-                except Exception:
-                    return False
-            agent._run_budget_wrapup_injected = True
-            logger.info(
-                "Run budget wrap-up notice injected (budget=%.0fs, elapsed=%.0fs)",
-                float(budget), time.time() - started,
-            )
-            return True
-    return False
 
 
 def _restore_user_after_reference_handoff(
@@ -1495,6 +1452,7 @@ class _LoopState:
     # A compression host-timeout ended the turn; finalize reuses the gateway context-recovery
     # contract (error/partial/compression_exhausted) (#98722).
     _compression_timeout_exhausted: bool = False
+    run_budget_exhausted: bool = False
     _turn_exit_reason: str = "unknown"  # diagnostic: why the loop ended
     # Answer held back by a verification gate (best user-facing result if the continuation
     # exhausts the budget) and whether it was streamed as interim; ``_response_was_previewed``
@@ -1572,7 +1530,7 @@ def _run_api_retry_loop(agent, s: _LoopState) -> Optional[dict[str, Any]]:
     Returns a turn result dict when a phase ends the turn, else None once the loop is left
     (success, a restart armed on ``s._retry``, interrupt, or retries exhausted)."""
     from hermes_cli.middleware import RequestBlocked, SdkMiddlewareError
-    while s.retry_count < s.max_retries:
+    while s.retry_count < s.max_retries and not run_budget.mark_expired(agent, s):
         _ng = _run_phase(nous_rate_limit_guard, agent, s)
         if _ng.action == "return":
             return _ng.result
@@ -1580,7 +1538,11 @@ def _run_api_retry_loop(agent, s: _LoopState) -> Optional[dict[str, Any]]:
             return None
         try:
             _run_phase(build_api_request, agent, s)
+            if run_budget.mark_expired(agent, s):
+                return None
             if _run_phase(perform_api_call, agent, s).action == "break":
+                return None
+            if run_budget.mark_expired(agent, s):
                 return None
             _rc = _run_phase(check_api_response, agent, s)
             if _rc.action == "return":
@@ -1593,16 +1555,26 @@ def _run_api_retry_loop(agent, s: _LoopState) -> Optional[dict[str, Any]]:
             if _run_phase(handle_api_interrupt, agent, s).action == "break":
                 return None
         except Exception as api_error:
+            if run_budget.mark_expired(agent, s):
+                return None
             _ae = _run_phase(handle_api_error, agent, s, api_error=api_error)
             if _ae.action == "return":
                 return _ae.result
             if _ae.action == "break":
                 return None
+    run_budget.mark_expired(agent, s)
     return None
 
 
 def _finalize_from_state(agent: Any, s: _LoopState) -> dict[str, Any]:
     """Post-loop finalization (agent/turn_finalizer.finalize_turn) fed from the loop state."""
+    if s.run_budget_exhausted:
+        s.failed = True
+        s._turn_exit_reason = "run_budget_exhausted"
+        s.final_response = (
+            f"The configured run time budget ({agent.run_budget_seconds:g}s) expired. "
+            "Hermes stopped provider retries and automatic recovery."
+        )
     return finalize_turn(agent, **{
         name: getattr(s, name)
         for name in inspect.signature(finalize_turn).parameters if name != "agent"
@@ -1742,7 +1714,11 @@ def _run_conversation_turn(
     _prelude_action, _prelude_result = play_prelude(agent, s, prelude)
     if _prelude_action == "return":
         return _prelude_result
-    while _prelude_action != "break" and allows_another_model_call(agent, s.api_call_count):
+    while (
+        _prelude_action != "break"
+        and allows_another_model_call(agent, s.api_call_count)
+        and not run_budget.mark_expired(agent, s)
+    ):
         if _run_phase(begin_iteration, agent, s).action == "break":
             break
         _run_phase(prepare_iteration, agent, s)
@@ -1764,9 +1740,7 @@ def _run_conversation_turn(
         early_result = _run_api_retry_loop(agent, s)
         if early_result is not None:
             return early_result
-
-        _rs = _run_phase(apply_retry_restarts, agent, s)
-        if _rs.action == "break":
+        if s.run_budget_exhausted or (_rs := _run_phase(apply_retry_restarts, agent, s)).action == "break":
             break
         if _rs.action == "continue":
             continue

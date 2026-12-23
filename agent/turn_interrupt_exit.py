@@ -9,7 +9,7 @@ from __future__ import annotations
 import time
 from typing import TYPE_CHECKING, Any, Optional
 
-from agent import turn_retry_receipt
+from agent import run_budget, turn_retry_receipt
 from agent.message_sanitization import close_interrupted_tool_sequence
 from agent.turn_retry_state import TurnRetryState
 
@@ -111,7 +111,7 @@ def interruptible_backoff_sleep(
     ``end_turn_on_interrupt``'s verdict on interrupt (a zero wait still honours a pending Stop),
     else ``None``."""
     started = time.time()
-    sleep_end = started + wait_time
+    sleep_end = started + run_budget.cap_to_run_budget(agent, wait_time)
     _touch_counter = 0
     while True:
         if is_interrupt_requested(agent):
@@ -123,16 +123,18 @@ def interruptible_backoff_sleep(
             if stopped is not None:
                 turn_retry_receipt.resolve(agent, "provider_delay", turn_retry_receipt.STOPPED)
             return stopped
-        if time.time() >= sleep_end:
+        remaining_wait = sleep_end - time.time()
+        if remaining_wait <= 0.0:
             turn_retry_receipt.note_attempt(agent, "provider_delay", waited_s=time.time() - started)
             break
-        time.sleep(_SLEEP_SLICE_S)
+        time.sleep(min(_SLEEP_SLICE_S, remaining_wait))
         _touch_counter += 1
         if _touch_counter % _TOUCH_EVERY_SLICES == 0:
             agent._touch_activity(f"{activity_label}, {int(sleep_end - time.time())}s remaining")
     # A long wait can outlive a short-lived credential (the free tier's JWT lives 15 minutes), and
     # the per-iteration pre-expiry adoption does not run between retries.
-    agent._adopt_nous_key_before_expiry()
+    if not run_budget.run_budget_expired(agent):
+        agent._adopt_nous_key_before_expiry()
     return None
 
 

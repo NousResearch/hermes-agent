@@ -9,6 +9,7 @@ caller-owned usage receipts of attempts (and probe replies) the loop never recei
 
 import contextlib
 import logging
+import os
 import time
 from dataclasses import dataclass
 from types import SimpleNamespace
@@ -16,6 +17,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from agent import chat_completion_wait_notice as wn
+from agent import run_budget
 from agent.message_sanitization import normalize_finish_reason
 from agent.process_transport import is_local_server
 from agent.proxy_bypass import is_loopback_host
@@ -24,6 +26,8 @@ from agent.stream_diag import api_timing_owned_start
 from agent.stream_max_lifetime import StreamLifetime, StreamLifetimeExceeded, resolve_stream_max_lifetime
 from agent.usage_pricing import has_chat_usage_counts
 from hermes_constants import PARTIAL_STREAM_STUB_ID
+from hermes_cli.timeouts import get_provider_default_stale_timeout, get_provider_stale_timeout
+from utils import env_float
 logger = logging.getLogger(__name__)
 
 # Kills of one dispatched attempt whose worker never unwinds before the monitor gives up on it.
@@ -38,6 +42,33 @@ class ProbeReceiptKey:
 
 
 ReceiptKey = int | ProbeReceiptKey
+
+
+def _stream_env_stale_base(provider: str) -> float:
+    """The stream stale threshold before the run budget cap."""
+    default = get_provider_default_stale_timeout(provider) or 180.0
+    return env_float("HERMES_STREAM_STALE_TIMEOUT", default)
+
+
+def _stream_stale_timeout_is_explicit(agent) -> bool:
+    """A per-provider ``stale_timeout_seconds`` or HERMES_STREAM_STALE_TIMEOUT is set, whatever its value."""
+    return (get_provider_stale_timeout(agent.provider, agent.model) is not None
+            or "HERMES_STREAM_STALE_TIMEOUT" in os.environ)
+
+
+def _local_stream_stale_timeout_default() -> float:
+    """Local-provider stale ceiling: ``agent.local_stream_stale_timeout`` (900s) or
+    HERMES_LOCAL_STREAM_STALE_TIMEOUT. Shared by the stream stale detector and the
+    Responses first-event watchdog so both give a local server the same prefill grace."""
+    local_default = 900.0
+    with contextlib.suppress(Exception):
+        from hermes_cli.config import load_config_readonly
+        cfg = load_config_readonly()  # read-only consumer — no deepcopy
+        agent_cfg = cfg.get("agent") if isinstance(cfg, dict) else None
+        value = agent_cfg.get("local_stream_stale_timeout") if isinstance(agent_cfg, dict) else None
+        if isinstance(value, (int, float)):
+            local_default = float(value)
+    return env_float("HERMES_LOCAL_STREAM_STALE_TIMEOUT", local_default)
 
 
 def _cch():
@@ -58,6 +89,7 @@ class StreamingWaitMonitor:
     _attempt_stream_response: Any
     _monitor_interrupted: dict
     _request_cancelled: dict
+    _run_budget_expired: bool
     _stale_counted_attempts: set
     result: dict
     _quiet: Any
@@ -227,6 +259,30 @@ class StreamingWaitMonitor:
             self.first_delta_fired["done"] = False
         return tool_in_flight
 
+    def _stop_for_run_budget(self) -> bool:
+        """Record an expired turn budget before any stream retry or fallback dispatch."""
+        from agent.run_budget import run_budget_expired
+
+        if not getattr(self, "_run_budget_expired", False) and not run_budget_expired(self.agent):
+            return False
+        self._run_budget_expired = True
+        self.result["error"] = TimeoutError(
+            "Configured run budget expired during streaming API call")
+        return True
+
+    def _check_retry_dispatch_allowed(self, stream_attempt_id: int | None = None) -> None:
+        if self._request_cancelled["value"] or self.agent._interrupt_requested:
+            self._cancel_current_stream_attempt("interrupt_before_stream_retry")
+            raise InterruptedError("Agent interrupted before stream retry")
+        if self._stop_for_run_budget():
+            raise self.result["error"]
+        if stream_attempt_id is not None and not self._stream_attempt_is_active(stream_attempt_id):  # ty: ignore[missing-attribute]
+            import httpx as _httpx
+            raise _httpx.RemoteProtocolError(f"stream attempt {stream_attempt_id} was superseded before send")
+        retry_err = getattr(self, "_last_retry_error", None)
+        if retry_err is not None and self._route_switched_under_request():  # ty: ignore[missing-attribute]
+            raise _cch()._RouteSwitchedRetryAbort(retry_err)
+
     def _issue_unmask_probe(self, e: Exception) -> bool:
         """Send the non-streaming probe for a pre-delta stream 5xx (gates and booking: the
         host's ``_unmask_server_error_with_nonstreaming``). The stale check is suspended for
@@ -236,6 +292,8 @@ class StreamingWaitMonitor:
             raise InterruptedError("Agent interrupted before stream unmask probe")
         if self._route_switched_under_request():  # ty: ignore[missing-attribute]
             return False
+        if self._stop_for_run_budget():
+            return True
         probe_kwargs = {k: v for k, v in self.api_kwargs.items() if k not in ("stream", "stream_options")}
         stale_timeout = self._stream_stale_timeout
         self._stream_stale_timeout = float("inf")  # no chunks arrive during the probe
@@ -259,6 +317,8 @@ class StreamingWaitMonitor:
                 raise InterruptedError("Agent interrupted before stream unmask probe")
             if self._route_switched_under_request():  # ty: ignore[missing-attribute]
                 raise h._RouteSwitchedRetryAbort(e)
+            if self._stop_for_run_budget():
+                raise self.result["error"]
             if commit:
                 _stamp(sent=True)
 
@@ -277,6 +337,8 @@ class StreamingWaitMonitor:
         except (KeyboardInterrupt, InterruptedError):
             raise  # the outer handler routes user interrupts; never swallow them
         except Exception as probe_err:
+            if self._stop_for_run_budget():
+                return True
             h.logger.debug("Non-streaming probe failed while diagnosing a streaming 5xx", exc_info=True)
             probe_status = h._extract_status_code(probe_err)
             if probe_status is not None and probe_status < 500:
@@ -513,6 +575,9 @@ class StreamingWaitMonitor:
             if sleep_watch is not None:
                 self._skip_sleep(sleep_watch.slept())
             _hb_now = time.time()
+            if run_budget.run_budget_expired(self.agent):
+                self._kill_for_run_budget()
+                return
             if _is_local_base and self._poll_local_load_notice(_hb_now):
                 continue
             # Reasoning callbacks do not clear the classic CLI spinner. The empty
@@ -543,14 +608,16 @@ class StreamingWaitMonitor:
         floored for known reasoning models (else BrokenPipeError from the gateway)."""
         # Presence, not value: an explicit 180 is the operator's deadline, not the unset default.
         # A default the provider's profile declares replaces the local ceiling, which the user can still set.
-        if (not _cch()._stream_stale_timeout_is_explicit(self.agent)
-                and _cch().waits_like_local(self.agent.base_url, self.agent.provider)
-                and _cch().get_provider_default_stale_timeout(self.agent.provider, local=True) is None):
-            self._stream_stale_timeout = _cch()._local_stream_stale_timeout_default()
+        helpers = _cch()
+        if (not _stream_stale_timeout_is_explicit(self.agent)
+                and helpers.waits_like_local(self.agent.base_url, self.agent.provider)
+                and get_provider_default_stale_timeout(self.agent.provider, local=True) is None):
+            self._stream_stale_timeout = run_budget.cap_to_run_budget(
+                self.agent, _local_stream_stale_timeout_default())
             logger.debug("Local provider detected (%s) — stale stream timeout set to %.0fs",
                 self.agent.base_url, self._stream_stale_timeout)
             return
-        self._stream_stale_timeout = _cch()._cloud_stale_timeout_for(self.agent, self.api_kwargs)
+        self._stream_stale_timeout = helpers._cloud_stale_timeout_for(self.agent, self.api_kwargs)
 
     def _cancel_current_stream_attempt(self, reason: str) -> None:
         with self.stream_attempt_lock:
@@ -638,18 +705,23 @@ class StreamingWaitMonitor:
         self._abort_stream_worker()
         self._monitor_interrupted["yes"] = True
 
-    def _abort_stream_worker(self) -> None:
+    def _kill_for_run_budget(self) -> None:
+        """Abort at the turn deadline even while the provider sends chunks."""
+        self._run_budget_expired = True
+        self._abort_stream_worker("run_budget_exhausted")
+
+    def _abort_stream_worker(self, reason: str = "stream_interrupt_abort") -> None:
         # Mark cancelled BEFORE force-closing so the worker treats the forced
         # transport error as a cancel, not a network error (#6600).
         self._request_cancelled["value"] = True
-        logger.debug("Force-closing streaming httpx client due to interrupt (not a network error).")
+        logger.debug("Force-closing streaming httpx client: %s", reason)
         # Same as the stale kill: the pool sweep can miss the connection checked out for the
         # in-flight body read, so shut down the attempt's own socket too (#98974).
         _killed_response = self._attempt_stream_response
         with contextlib.suppress(Exception):
-            self._cancel_current_stream_attempt("stream_interrupt_abort")
+            self._cancel_current_stream_attempt(reason)
             # Kind-aware: only the request-local socket; the shared _anthropic_client is never closed here.
-            self.clients.close_once("stream_interrupt_abort")
+            self.clients.close_once(reason)
         self._shutdown_stale_attempt_socket(_killed_response)
         # Let the worker unwind Relay-managed scopes first; raising first lets
         # turn teardown race a still-open scope and corrupt the LIFO stack.

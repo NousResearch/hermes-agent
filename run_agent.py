@@ -603,12 +603,14 @@ class AIAgent(
     def _compute_non_stream_stale_timeout(self, api_payload: Any) -> float:
         """Effective non-stream stale timeout for ``api_payload`` (an ``api_kwargs`` dict or legacy ``messages``
         list), scaled by estimated context size and capped by the run budget."""
+        from agent.run_budget import cap_to_run_budget
+
         stale_base, uses_implicit_default = self._resolved_api_call_stale_timeout_base()
         implicit = implicit_non_stream_stale_timeout(self, uses_implicit_default)
         if implicit is not None:
-            return implicit
+            return cap_to_run_budget(self, implicit)
 
-        from agent.chat_completion_helpers import _high_effort_silence_floor, cap_to_run_budget, estimate_request_context_tokens
+        from agent.chat_completion_helpers import _high_effort_silence_floor, estimate_request_context_tokens
         from agent.output_budget_timeout import output_budget_stale_multiplier
         est_tokens = estimate_request_context_tokens(api_payload)
         explicit = self._stale_timeout_is_explicit()
@@ -621,15 +623,10 @@ class AIAgent(
             timeout = max(timeout, _high_effort_silence_floor(self))
         if not explicit:
             timeout *= output_budget_stale_multiplier(api_payload)
-        # Run-budget cap: an implicit stale timeout is capped at half the remaining budget (>= 60s) so one
-        # hung call cannot eat the run. Never raises the timeout; explicit user config still wins.
-        if not explicit:
-            timeout = cap_to_run_budget(self, timeout)
-        return timeout
+        return cap_to_run_budget(self, timeout)
 
     def _stale_timeout_is_explicit(self) -> bool:
-        """True when the user explicitly configured the stale timeout (config or env var); implicit values
-        (reasoning floors, the 90s default) yield to the run-budget cap, explicit ones never do."""
+        """True when the user explicitly configured a stale timeout (config or env var)."""
         return (get_provider_stale_timeout(self.provider, self.model) is not None
                 or os.getenv("HERMES_API_CALL_STALE_TIMEOUT") is not None)
 

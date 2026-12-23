@@ -12,6 +12,7 @@ import time
 from contextlib import suppress
 from typing import Any, Callable, List, Optional, Tuple
 
+from agent import run_budget
 from agent.codex_responses_adapter import _summarize_user_message_for_log
 from agent.delegation_context import is_dispatcher_owned_worker_context
 from agent.interrupt_control import interrupted_during_api_call_reason
@@ -162,6 +163,12 @@ def _resolve_budget_fallback(
                 # Reuses the candidate the user already saw sealed as an interim (#130396).
                 agent._reused_response_text = final_response
             preserved_verification_fallback = True
+        elif run_budget.run_budget_expired(agent):
+            _turn_exit_reason = "run_budget_exhausted"
+            final_response = (
+                f"The configured run time budget ({agent.run_budget_seconds:g}s) expired. "
+                "Hermes stopped before requesting an iteration summary."
+            )
         else:
             # _handle_max_iterations makes one extra toolless request for a summary.
             agent._emit_diagnostic_status(
@@ -710,7 +717,6 @@ def finalize_turn(
         _pending_verification_response_previewed=_pending_verification_response_previewed,
         logger=logger,
     )
-
     _restore_unsubmitted_corrections(agent, messages, interrupted)
 
     # A non-interrupted turn that fell out of the loop after a tool result, with no

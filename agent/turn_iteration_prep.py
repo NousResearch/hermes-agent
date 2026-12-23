@@ -183,7 +183,7 @@ def prepare_iteration(
     """Prepare ``messages`` for this iteration in the original order. Every mutation here is
     cache-safe by construction: steer text is appended as a new (not yet persisted) user row, the ghost-row
     filter neutralises copies of hidden interrupt placeholders, and repair runs BEFORE the request build."""
-    from agent.conversation_loop import _maybe_inject_run_budget_wrapup
+    from agent.run_budget import maybe_inject_run_budget_wrapup
 
     # nous.anthropic_wire=auto: a wire switch decided from the previous response lands here,
     # before this iteration's request is built and with nothing in flight.
@@ -219,7 +219,7 @@ def prepare_iteration(
     # One-shot run-budget wrap-up notice at 80% of agent.run_budget_seconds, appended to the
     # newest tool result; off with no budget.
     if getattr(agent, "run_budget_seconds", None):
-        _maybe_inject_run_budget_wrapup(agent, messages)
+        maybe_inject_run_budget_wrapup(agent, messages)
 
     # Appended to the newest tool result; never a synthetic user/system row.
     _maybe_inject_iteration_budget_warning(agent, messages)

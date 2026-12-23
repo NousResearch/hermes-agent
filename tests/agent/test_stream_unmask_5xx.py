@@ -91,6 +91,25 @@ def test_stream_5xx_probe_success_delivers_response_without_latch(monkeypatch):
     assert call.buffered and "non-streaming retry succeeded" in call.buffered[0]
 
 
+def test_stream_5xx_probe_is_not_dispatched_after_run_budget(monkeypatch):
+    call = _make_call({"model": "m", "messages": []})
+    call.agent.run_budget_seconds = 1.0
+    call.agent._run_budget_started_at = 100.0
+    from agent import run_budget
+    monkeypatch.setattr(run_budget.time, "time", lambda: 101.0)
+    monkeypatch.setattr(
+        h, "interruptible_api_call",
+        lambda *_args, **_kwargs: pytest.fail("run-budget expiry must suppress the fallback probe"),
+    )
+
+    handled = _run_handle_stream_error(call, _StreamErr(500))
+
+    assert not handled
+    assert call._run_budget_expired is True
+    assert isinstance(call.result["error"], TimeoutError)
+    assert "run budget" in str(call.result["error"]).lower()
+
+
 def test_stream_5xx_unmasked_by_probe_4xx(monkeypatch):
     call = _make_call({"model": "m", "messages": []})
     real = _ProbeErr(400)

@@ -53,6 +53,20 @@ def test_transient_drops_retry_with_capped_exponential_backoff():
     assert "error" not in call.result
 
 
+def test_stream_retry_dispatch_stops_after_run_budget(monkeypatch):
+    agent = _agent(run_budget_seconds=1.0, _run_budget_started_at=100.0)
+    call = _bare_call(agent)
+    call.result = {"response": None, "error": None}
+    call._run_budget_expired = False
+    monkeypatch.setattr(cch.time, "time", lambda: 101.0)
+
+    with pytest.raises(TimeoutError, match="run budget"):
+        call._check_retry_dispatch_allowed()
+
+    assert call._run_budget_expired is True
+    assert isinstance(call.result["error"], TimeoutError)
+
+
 @pytest.mark.real_retry_backoff
 @pytest.mark.parametrize("stop", ["interrupt", "request_cancelled"])
 def test_backoff_wait_returns_immediately_on_interrupt(stop):

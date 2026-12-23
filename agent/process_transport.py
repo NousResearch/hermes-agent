@@ -42,7 +42,7 @@ def implicit_non_stream_stale_timeout(agent: Any, uses_implicit_default: bool) -
     if _is_external_process_provider(str(agent.provider or "")):
         if agent._stale_timeout_is_explicit() or get_provider_default_stale_timeout(str(agent.provider or "")):
             return None
-        from agent.chat_completion_helpers import cap_to_run_budget
+        from agent.run_budget import cap_to_run_budget
 
         return cap_to_run_budget(agent, agent._resolved_api_call_timeout())
     if uses_implicit_default and is_local_server(getattr(agent, "_base_url", None) or agent.base_url, agent.provider):

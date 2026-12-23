@@ -39,12 +39,14 @@ import tempfile
 import threading
 import time
 from dataclasses import dataclass, field
+from pathlib import PurePath
 from typing import Any, Dict, NamedTuple
 from uuid import uuid4
 
 from agent.model_metadata import CHARS_PER_TOKEN
 from session_rules.recovery import NO_EFFECT_TOOL_NAMES, tool_may_have_side_effect
 from agent.redaction.exact_stream import redact_exact_values
+import hermes_constants
 from hermes_constants import hermes_home_key
 from session_rules.media import PRUNED_SUBDIR, SPILLOVER_SUBDIR, archive_refs_in_text, spillover_names_in_text
 from tools.registry import _MAX_TOOL_ERROR_CHARS as _TOOL_ERROR_MAX_LEN, registry
@@ -614,20 +616,22 @@ def write_pruned_original(content: str, session_id: str, tool_name: str, tool_ca
         ext = "json"
     except (ValueError, RecursionError):  # malformed, or nested past the decoder's limit
         ext = "txt"
-    from hermes_constants import get_hermes_home
-    if _archive_backend() is None:
+    if (backend := _archive_backend()) is None:
         return None
     stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
     short_id = hashlib.sha256(str(tool_call_id or "").encode("utf-8")).hexdigest()[:8]
-    archive_dir = get_hermes_home() / PRUNED_SUBDIR
+    home = hermes_constants.get_hermes_home()
+    archive_dir = home / PRUNED_SUBDIR
     # Resumed histories can repeat a tool_call_id: suffix until the name is free, then create exclusively.
     filename = next(
         name for n in range(1_000)
         if not (archive_dir / (name := _safe_result_filename(
             f"{session_id}_{stamp}_{tool_name}_{short_id}" + (f"_{n}" if n else ""), ext))).exists())
     host_path = str(archive_dir / filename)
-    if _write_to_spillover(content, filename, PRUNED_SUBDIR, exclusive=True) is None:
+    if (written := _write_to_spillover(content, filename, PRUNED_SUBDIR, exclusive=True)) is None:
         return None
+    if backend == "local" and written == host_path:  # saved under this home: its name is already relative to it
+        return host_path, f"{PurePath(hermes_constants.display_hermes_home(home)).as_posix()}/{PRUNED_SUBDIR}/{filename}"
     stub = _archive_stub_path(host_path)
     return (host_path, stub) if stub else None
 
@@ -781,13 +785,16 @@ def archive_list_for_summary(named: set[str], kept: list[dict[str, Any]]) -> str
     deterministic list to append to the committed summary; ``""`` when none. The generated summary may drop
     a pointer: this list keeps the model's recovery path, and the reference the retention sweep reads,
     whatever the summarizer wrote."""
-    from hermes_constants import get_hermes_home
 
     missing = named - pruned_archive_refs(kept)
     if not missing:
         return ""
-    home = get_hermes_home()
-    paths = [path for ref in sorted(missing) if (path := _archive_stub_path(str(home / ref)))]
+    home = hermes_constants.get_hermes_home()
+    if _backend_reads_host_files():  # refs are already relative to this home: one display prefix serves all
+        prefix = PurePath(hermes_constants.display_hermes_home(home)).as_posix()
+        paths = [f"{prefix}/{PurePath(ref).as_posix()}" for ref in sorted(missing)]
+    else:
+        paths = [path for ref in sorted(missing) if (path := _archive_stub_path(str(home / ref)))]
     return "\n\n" + ARCHIVE_LIST_HEADING + "".join(f"\n- {path}" for path in paths) if paths else ""
 
 

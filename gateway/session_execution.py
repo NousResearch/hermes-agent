@@ -48,7 +48,10 @@ def wait_for_mcp_servers(turn: Any) -> bool:
         if owner is not None and api_execution.get() is not None:
             status = observed_status_callback(owner, status)
         if status is not None:
-            status("lifecycle", text)
+            try:
+                status("lifecycle", text)
+            except Exception:  # health: allow BLE001 -- a status that cannot be shown never costs the turn
+                logger.debug("build status not shown", exc_info=True)
 
     def stopped() -> bool:
         return (turn_abandoned(ctx) or not ctx._run_still_current()

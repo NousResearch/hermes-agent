@@ -47,7 +47,8 @@ def settle_tool_sources(agent) -> None:
     except Exception:
         logger.warning("Plugin discovery failed during agent setup", exc_info=True)
     # A gateway serves before its MCP servers have connected.
-    mcp_startup.wait_for_boot_mcp_discovery(lambda text: agent._emit_status(text))
+    if not mcp_startup.wait_for_boot_mcp_discovery(lambda text: agent._emit_status(text)):
+        raise InterruptedError("the gateway stopped before this agent was ready")
 
 
 def _def_name(tool_def: dict) -> str:

@@ -14,7 +14,7 @@
  * and its integrity checksum. Disabling `disableAsarIntegrity` would also
  * "fix" it, at the cost of the integrity check on every Windows build.
  *
- * Windows-only: rcedit edits PE resources, irrelevant on macOS/Linux where the
+ * The stamp is Windows-only: rcedit edits PE resources, irrelevant on macOS/Linux where the
  * app identity comes from the bundle Info.plist / desktop entry. Best-effort:
  * a stamp failure must never fail an otherwise-good build (worst case is the
  * stock icon, not a broken app), so we log and resolve rather than throw.
@@ -22,14 +22,30 @@
  * electron-builder passes a context with:
  *   - electronPlatformName: 'win32' | 'darwin' | 'linux'
  *   - appOutDir:            the unpacked Electron directory
+ *   - packager.framework.distMacOsAppName: macOS bundle name before branding
  *   - packager.config.electronBranding.projectName: source binary basename
+ *   - packager.config.electronDist: the prepared Electron, a zip or an unpacked folder
  */
 
+import { copyFileSync, existsSync } from 'node:fs'
 import path from 'node:path'
 
 import { stampExeIdentity } from './set-exe-identity.mjs'
 
 export default async function afterExtract(context) {
+  if (context.electronPlatformName === 'darwin' && process.env.HERMES_DESKTOP_VARIANT === 'light') {
+    // Builder deletes the root notices when branding the app. Keep both in
+    // the bundle users actually copy from the DMG, before signing it. From an
+    // unpacked Electron it copies only the app, so they are still in that folder.
+    const { electronDist } = context.packager.config ?? {}
+    const resources = path.join(context.appOutDir, context.packager.framework.distMacOsAppName, 'Contents', 'Resources')
+    for (const name of ['LICENSE', 'LICENSES.chromium.html']) {
+      const extracted = path.join(context.appOutDir, name)
+      const source = electronDist && !existsSync(extracted) ? path.join(electronDist, name) : extracted
+      copyFileSync(source, path.join(resources, name))
+    }
+  }
+
   if (context.electronPlatformName !== 'win32') {
     return
   }

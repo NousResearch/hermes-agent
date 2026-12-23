@@ -163,9 +163,11 @@ class PluginHost:
             from hermes_constants import set_hermes_home_override
             no_caller.set(True)
             set_hermes_home_override(self._home)
-            from agent.secret_scope import build_profile_secret_scope, is_multiplex_active, set_secret_scope
-            if is_multiplex_active():
-                set_secret_scope(build_profile_secret_scope(self._home), profile_home=str(self._home))
+            from agent.secret_scope import is_multiplex_active, set_secret_scope
+            from tui_gateway.launch_profile_policy import owner_secret_scope
+            if is_multiplex_active():  # the launch profile keeps its env-only keys; any other has its files only
+                # health: allow HX016 -- a bound Scope would keep this name after a linked profile is renamed
+                set_secret_scope(owner_secret_scope(self._home), profile_home=str(self._home))
 
         context.run(bind)
         return context
@@ -174,8 +176,8 @@ class PluginHost:
         """The host's launcher, and the env its ``.env`` templates resolved against (``launcher_for``)."""
         from hermes_cli.plugin_isolation import launcher_for
         # For the home this start took (``_home``), not ``owner_home`` read again nor the caller's binding, either
-        # of which can name a link renamed since. Not in the host's context either: its secret scope holds only
-        # the profile's files, without the launch profile's env-only keys.
+        # of which can name a link renamed since. Not in the host's context either: its secret scope is the one
+        # built with the host, not the files as they are at this start.
         return launcher_for(self._home, own)
 
     def _env(self, own: bool, templates: Optional[dict[str, str]], launcher: list) -> dict[str, str]:

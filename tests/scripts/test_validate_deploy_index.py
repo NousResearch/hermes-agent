@@ -1,0 +1,121 @@
+"""Invariants for scripts/ci/validate_deploy_index.py — the deploy snapshot gate.
+
+Regression context (PR review): deploy-site.yml reused a skills-index snapshot
+after checking only the RAW row count against the 1500 floor, but
+prepare-catalogs.mjs filters retired sources before publishing (publicationIndex)
+and validateFeeds enforces the floor on the FILTERED index. A reused snapshot
+with >= 1500 raw rows that retained fewer after the retirement filter passed the
+workflow gate and then aborted the deploy at publication time.
+
+These tests pin the contracts:
+  1. The gate applies the shared retired-source filter and checks the FILTERED
+     count against policy minTotal, matching validate-feeds.mjs.
+  2. A snapshot that survives filtering (even with retired rows present) passes.
+  3. Staleness, mirror-freshness and malformed-input rejections are preserved.
+"""
+
+import json
+import sys
+from datetime import datetime, timedelta, timezone, UTC
+from pathlib import Path
+
+import scripts.ci.validate_deploy_index as gate
+
+NOW = datetime.now(UTC)
+
+
+def _write(tmp_path, data):
+    path = tmp_path / "skills-index.json"
+    path.write_text(json.dumps(data), encoding="utf-8")
+    return str(path)
+
+
+def _snapshot(rows, generated_at=NOW):
+    stamp = generated_at.isoformat() if isinstance(generated_at, datetime) else generated_at
+    return {"skill_count": len(rows), "generated_at": stamp, "skills": rows}
+
+
+def _rows(n, source="official"):
+    return [{"source": source, "identifier": f"skill-{i}"} for i in range(n)]
+
+
+def test_reused_snapshot_with_retired_rows_passes_when_retained_count_meets_floor(tmp_path, capsys):
+    retained = _rows(1500)
+    retired = [
+        {"source": "skills.sh", "identifier": "skills-sh/old"},
+        {"source": "ClawHub", "identifier": "clawhub/old"},
+        {"source": "github", "identifier": "clawhub/prefixed"},
+    ]
+    path = _write(tmp_path, _snapshot(retained + retired))
+    assert gate.validate(path) == 0
+    assert "1500 of 1503 skills after the retired-source filter" in capsys.readouterr().out
+
+
+def test_snapshot_passing_raw_count_but_below_floor_after_filter_is_rejected(tmp_path, capsys):
+    retained = _rows(1499)
+    retired = [{"source": "skills-sh", "identifier": "x"} for _ in range(50)]
+    path = _write(tmp_path, _snapshot(retained + retired))
+    assert gate.validate(path) == 1
+    assert "1499 of 1549 retained" in capsys.readouterr().err
+
+
+def test_min_total_is_read_from_the_shared_policy():
+    assert gate.POLICY["minTotal"] == 1500
+    assert {"skills.sh", "skills-sh", "clawhub"} <= {s.lower() for s in gate.POLICY["retiredSources"]}
+
+
+def test_retirement_matches_validate_feeds_semantics():
+    assert gate.is_retired({"source": " Skills.SH ", "identifier": "x"})
+    assert gate.is_retired({"source": "github", "installIdentifier": "ClawHub/repo"})
+    assert gate.is_retired({"source": "github", "identifier": "clawhub/repo"})
+    assert not gate.is_retired({"source": "github", "identifier": "clawhub-adjacent/repo"})
+    assert not gate.is_retired({"source": "official", "identifier": "skill"})
+    assert not gate.is_retired("not-a-dict")
+
+
+def test_stale_snapshot_is_rejected(tmp_path, capsys):
+    path = _write(tmp_path, _snapshot(_rows(1600), generated_at=NOW - timedelta(hours=27)))
+    assert gate.validate(path) == 1
+    assert "stale" in capsys.readouterr().err
+
+
+def test_missing_generated_at_is_rejected(tmp_path, capsys):
+    path = _write(tmp_path, _snapshot(_rows(1600), generated_at=None))
+    assert gate.validate(path) == 1
+    assert "no valid generated_at" in capsys.readouterr().err
+
+
+def test_snapshot_predating_the_mirror_floor_is_rejected(tmp_path, capsys):
+    floor = NOW.isoformat()
+    older = (NOW - timedelta(minutes=5)).isoformat()
+    path = _write(tmp_path, _snapshot(_rows(1600), generated_at=older))
+    assert gate.validate(path, floor) == 1
+    assert "predates the published mirror" in capsys.readouterr().err
+    # The floor is only meaningful while it is itself not in the future.
+    path = _write(tmp_path, _snapshot(_rows(1600), generated_at=older))
+    assert gate.validate(path, (NOW + timedelta(hours=1)).isoformat()) == 0
+
+
+def test_invalid_json_and_missing_skills_list_are_rejected(tmp_path, capsys):
+    path = tmp_path / "skills-index.json"
+    path.write_text("[{", encoding="utf-8")
+    assert gate.validate(str(path)) == 1
+    assert "invalid skills index JSON" in capsys.readouterr().err
+    path = _write(tmp_path, {"generated_at": NOW.isoformat()})
+    assert gate.validate(str(path)) == 1
+    assert "skills index too small: missing" in capsys.readouterr().err
+
+
+def test_cli_invocation_exits_nonzero_on_rejected_snapshot(tmp_path):
+    import subprocess
+
+    retained = _rows(1499)
+    path = _write(tmp_path, _snapshot(retained))
+    result = subprocess.run(
+        [sys.executable, str(Path(gate.__file__)), path],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 1
+    assert "too small" in result.stderr

@@ -56165,7 +56165,7 @@
       },
       "WorkerAdoption": {
         "additionalProperties": true,
-        "description": "The adopted execution plus what this owner supports: ``dispatch_receipts`` means an occupied-ID\n``delegation.dispatch`` refusal is recorded as a replayable receipt (``refusal_receipt``).",
+        "description": "The adopted execution plus what this owner supports: ``dispatch_receipts`` means an occupied-ID\n``delegation.dispatch`` refusal is recorded as a replayable receipt (``refusal_receipt``);\n``publish_excluded_tail_ids`` means ``compression.publish`` accepts ``excluded_tail_ids``.",
         "properties": {
           "execution_id": {
             "title": "Execution Id",
@@ -56197,6 +56197,11 @@
           },
           "dispatch_receipts": {
             "title": "Dispatch Receipts",
+            "type": "boolean"
+          },
+          "publish_excluded_tail_ids": {
+            "default": false,
+            "title": "Publish Excluded Tail Ids",
             "type": "boolean"
           }
         },

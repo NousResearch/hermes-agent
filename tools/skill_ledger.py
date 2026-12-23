@@ -24,7 +24,7 @@ from datetime import datetime, timezone, UTC
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-from hermes_constants import get_hermes_home
+from hermes_constants import get_hermes_home, profile_cli_selector
 
 logger = logging.getLogger(__name__)
 
@@ -503,9 +503,10 @@ def _gc_blobs_locked() -> tuple[int, int]:
 def record_mutation(
     action: str, skill: str, before_root: Optional[Path] = None,
     before: Optional[list[dict[str, str]]] = None, after_root: Optional[Path] = None,
-    actor: Optional[str] = None, evidence: Optional[dict[str, Any]] = None) -> Optional[str]:
-    """Mutation hook: after-state from *after_root* (before = pre-captured list or captured from
-    *before_root*), then append. NEVER raises. delete/archive/purge capture a COMPLETE package
+    actor: Optional[str] = None, evidence: Optional[dict[str, Any]] = None,
+    after: Optional[list[dict[str, str]]] = None) -> Optional[str]:
+    """Mutation hook: after-state pre-captured or from *after_root* (before = pre-captured list or
+    captured from *before_root*), then append. NEVER raises. delete/archive/purge capture a COMPLETE package
     (filled from the newest curator backup) so rollback never restores a shell."""
     if not ledger_enabled():
         return None
@@ -515,8 +516,8 @@ def record_mutation(
             before = snapshot_paths(before_root, complete_package=_complete)
         elif _complete:
             before = fill_snapshot_from_curator_backup(before_root, before, skill=skill)
-        return append_entry(action, skill, before=before, after=snapshot_paths(after_root),
-                            actor=actor, evidence=evidence)
+        return append_entry(action, skill, before=before, actor=actor, evidence=evidence,
+                            after=snapshot_paths(after_root) if after is None else after)
     except Exception as e:
         logger.warning("skill_ledger: record_mutation failed (%s) — mutation unaffected", e)
         return None
@@ -628,10 +629,19 @@ def rollback_entry(entry_id: str) -> tuple[bool, str]:
                     removed += 1
             except OSError as e:
                 logger.warning("skill_ledger: could not remove %s during rollback: %s", p, e)
-    append_entry(
+    undo_id = append_entry(
         "rollback", entry.get("skill", "?"), before=safety_before, after=before,
         evidence={"rollback_target": entry_id, "restored": restored, "removed": removed})
+    # Only the committed rollback delta includes files that were absent at
+    # safety capture and must be removed again. Retention can trim either ID.
+    if undo_id and get_entry(undo_id):
+        undo = f"Undo this rollback: hermes {profile_cli_selector()}curator rollback {undo_id}"
+    elif get_entry(safety_id):
+        undo = (f"No complete undo entry was retained. Safety entry {safety_id} can restore previously "
+                "existing files but cannot remove files brought back by this rollback.")
+    else:
+        undo = "No undo entry was retained for this rollback."
     return True, (
         f"rolled back entry {entry_id} ({entry.get('action')} on "
         f"'{entry.get('skill')}'): {restored} file(s) restored, {removed} removed. "
-        f"Safety entry {safety_id} captured the pre-rollback state.")
+        f"{undo}")

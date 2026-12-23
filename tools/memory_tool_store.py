@@ -39,8 +39,10 @@ def _separator_error(entries: list[str]) -> Optional[dict[str, Any]]:
     # Disk reads normalize CRLF and bare CR. A patch can also assemble the
     # separator across the boundary of its replacement and existing text.
     # The joining newline can itself complete a separator in the prior entry.
+    # The next write rejoins entries as _parse_entries stripped them, so check that form too.
     normalized = list(map(_disk_text, entries))
-    if entries and ENTRY_DELIMITER.join(normalized).split(ENTRY_DELIMITER) != normalized:
+    if any(rows and ENTRY_DELIMITER.join(rows).split(ENTRY_DELIMITER) != rows
+           for rows in (normalized, [entry.strip() for entry in normalized])):
         return _error("A line containing only § is the memory entry separator. "
                       "Use separate add operations or keep § inline. Nothing saved.", "invalid_args")
     return None
@@ -172,6 +174,45 @@ def _over_limit(new_total: int, limit: int) -> str:
 
 # Patch content cannot be empty, and 'remove' would drop the sibling facts in the entry.
 PATCH_DROP_HINT = "To drop text inside an entry, patch a longer span that contains it; 'remove' deletes the whole entry."
+
+
+def _provider_hint() -> str:
+    # health: allow PLC0415 -- defer provider initialization until oversized-entry guidance is needed
+    from agent.memory_provider import is_core_memory_provider
+    # health: allow PLC0415 -- tools.memory_tool imports this module at load (cycle)
+    from tools.memory_tool import get_builtin_memory_config  # config read failures already return {}
+    provider = get_builtin_memory_config().get("provider")
+    if not isinstance(provider, str) or is_core_memory_provider(provider):
+        return "`hermes memory setup` can add a memory provider that stores long notes outside the prompt."
+    # Configured is all the config proves: the provider may have failed to start.
+    return (f"Memory provider '{provider.strip()}' is configured; if its tools are available in this session, "
+            f"they may hold the full text.")
+
+
+def _oversized_entry_message(target: str, before: list[str], after: list[str], limit: int) -> Optional[str]:
+    """Advice when *after*, the final state of a write, holds a new entry longer than the whole store;
+    None otherwise. Compaction can never make it fit, so offer a shorter entry, or for procedural notes
+    a skill that loads on demand plus a verified pointer. Profile facts are never sent to a skill."""
+    too_long = [e for e in after if len(e) > limit and e not in before]
+    if not too_long:
+        return None
+    rest = [e for e in after if e not in too_long]
+    room = limit - len(ENTRY_DELIMITER.join(rest + [""] * len(too_long)))
+    one = len(too_long) == 1
+    if room < len(too_long):
+        space = (f"shortening alone cannot work. Even at one character per entry you need "
+                 f"{len(too_long) - room:,} more chars of space including separators.")
+    else:
+        space = f"{room:,} chars are free for {'the complete entry' if one else 'those entries together'}."
+    skill = "" if target == "user" else (
+        "If it is a reusable procedure or reference, keep the full text where it loads only when needed: create a "
+        "skill with skill_manage, confirm it with skill_view, then add a short pointer entry here (e.g. 'Release "
+        "checklist: see skill <name>'). Add the pointer only after the skill exists so memory never points at a "
+        "missing note. Do not put personal facts in a skill. ")
+    return (f"{'This entry is' if one else 'These entries are'} {' and '.join(f'{len(e):,}' for e in too_long)} chars "
+            f"but the whole store holds {limit:,}, so no compaction can make {'it' if one else 'them'} fit. Nothing "
+            f"was saved and the text was not truncated. Shorten the proposed text. If you retry with the same other changes "
+            f"in place, {space} {skill}{_provider_hint()}")
 
 
 def _repeated_span_message(old_text: str, count: int) -> str:
@@ -387,7 +428,10 @@ class MemoryStore:
     def _add_overflow(self, target: str, content: str, limit: int) -> dict[str, Any]:
         """A lone add over budget, legacy or one-item batch: the model has not consolidated yet,
         so the live entries come back (its prompt snapshot may predate other sessions' writes)."""
-        over = len(ENTRY_DELIMITER.join(self._entries_for(target) + [content])) - limit
+        entries = self._entries_for(target)
+        over = len(ENTRY_DELIMITER.join(entries + [content])) - limit
+        if message := _oversized_entry_message(target, entries, entries + [content], limit):
+            return self._consolidation_failure(_error(message, "over_budget", usage=self._usage(target)))
         return self._failure_with_entries(target, (
             f"Memory at {self._char_count(target):,}/{limit:,} chars; adding this entry ({len(content)} chars) "
             f"would exceed the limit by {over:,} chars. Retry as ONE 'operations' batch that "
@@ -518,7 +562,7 @@ class MemoryStore:
             patched = _final_entries(patched)
             new_total = len(ENTRY_DELIMITER.join(patched))
             if new_total > limit:
-                return self._failure_with_entries(target, (
+                return self._failure_with_entries(target, _oversized_entry_message(target, entries, patched, limit) or (
                     f"Patch would put memory at {new_total:,}/{limit:,} chars. Shorten the new "
                     f"text, or 'remove' other stale or less important entries to make room "
                     f"(see current_entries below), then retry — all in this turn."))
@@ -590,7 +634,7 @@ class MemoryStore:
             replaced = _final_entries(replaced)
             new_total = len(ENTRY_DELIMITER.join(replaced))
             if new_total > limit:
-                return self._failure_with_entries(target, (
+                return self._failure_with_entries(target, _oversized_entry_message(target, entries, replaced, limit) or (
                     f"Replacement {_over_limit(new_total, limit)}. Shorten the new content, or retry as ONE "
                     f"'operations' batch with this replace plus removes/shortenings of other stale entries "
                     f"(see current_entries below) — the limit is checked only on the batch result."))
@@ -718,7 +762,7 @@ class MemoryStore:
             if grows and new_total > limit:
                 if len(ops) == 1 and ops[0].get("action") == "add":  # the advertised single add
                     return self._add_overflow(target, content, limit)
-                return self._batch_failure(target, (
+                return self._batch_failure(target, _oversized_entry_message(target, entries, working, limit) or (
                     f"Applying all {len(operations)} operations {_over_limit(new_total, limit)} more. Add "
                     f"removes or shortening patches of other stale entries to the same batch, then retry."),
                     "over_budget")

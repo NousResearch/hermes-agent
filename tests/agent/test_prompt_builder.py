@@ -1,7 +1,9 @@
 """Tests for agent/prompt_builder.py — context scanning, truncation, skills index."""
 
+import json
 import logging
 import os
+import re
 import sys
 import threading
 from pathlib import Path
@@ -416,6 +418,34 @@ class TestBuildSkillsSystemPrompt:
 
         second = build_skills_system_prompt()
         assert "cached-skill" not in second
+
+
+    def test_platform_gate_is_the_same_cold_and_from_snapshot(self, monkeypatch, tmp_path):
+        """A malformed ``platforms:`` neither fails the build nor changes its answer on the next start."""
+        from agent.prompt_builder import _skills_prompt_snapshot_path, clear_skills_system_prompt_cache
+
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+        host = sys.platform
+        shown = {"none": "[]", "scalar": host, "listed": f"[plan9, {host}]", "blank": "[plan9, '']"}
+        hidden = {"other": "plan9", "number": "5", "boolean": "true", "mapping": f"{{{host}: true}}"}
+        for name, value in {**shown, **hidden}.items():
+            skill = tmp_path / "skills" / "gate" / f"gate-{name}" / "SKILL.md"
+            skill.parent.mkdir(parents=True)
+            skill.write_text(f"---\nname: gate-{name}\ndescription: Gated.\nplatforms: {value}\n---\n", encoding="utf-8")
+
+        def listed():
+            clear_skills_system_prompt_cache()  # a new process: only the disk snapshot survives
+            return set(re.findall(r"gate-(\w+)", build_skills_system_prompt()))
+
+        assert listed() == set(shown)
+        assert listed() == set(shown)
+        # A snapshot from before the fix recorded the mapping's key as a supported platform.
+        path = _skills_prompt_snapshot_path()
+        old = json.loads(path.read_text(encoding="utf-8"))
+        old["version"] = 5
+        next(e for e in old["skills"] if e["skill_name"] == "gate-mapping")["platforms"] = [host]
+        path.write_text(json.dumps(old), encoding="utf-8")
+        assert listed() == set(shown)
 
 
 # =========================================================================

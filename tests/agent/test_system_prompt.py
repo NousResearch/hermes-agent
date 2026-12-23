@@ -376,6 +376,14 @@ class TestExecutionGuidanceInjection:
         assert "Execution discipline" in stable
         assert "Tool-use enforcement" not in stable
 
+    def test_gpt_family_gets_follow_through_in_place_of_generic_enforcement(self):
+        for model, own in (("openai/gpt-6.3-astra", True), ("google/gemini-3-pro", False), ("x-ai/grok-5", False)):
+            stable = self._prompt(model, tool_use_enforcement="auto")
+            assert ("# Following through" in stable) is own, model
+            assert ("# Tool-use enforcement" in stable) is not own, model
+        for off in (dict(tool_use_enforcement=False), dict(tool_use_enforcement="auto", valid_tool_names=())):
+            assert "# Following through" not in self._prompt("openai/gpt-6.3-astra", **off)
+
     def test_claude_does_not_get_guidance_by_default(self):
         assert "Execution discipline" not in self._prompt(
             "anthropic/claude-opus-4.8")

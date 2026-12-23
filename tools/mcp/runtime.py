@@ -11,6 +11,7 @@ import os
 import signal as _signal
 import threading
 import time
+import weakref
 from collections.abc import Generator, Iterable
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
@@ -363,8 +364,16 @@ def _ensure_mcp_loop():
         ready = threading.Event()
         loop.call_soon(ready.set)
         _store.thread.start()
-        if not ready.wait(timeout=5):
-            raise RuntimeError("MCP event loop did not start")
+        ready.wait()
+
+
+# One per loop: an asyncio lock stays bound to the loop it first contended on, and the MCP loop is replaceable.
+_spawn_locks: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Lock] = weakref.WeakKeyDictionary()
+
+
+def stdio_spawn_lock() -> asyncio.Lock:
+    """Serializes stdio spawns on the running loop while each identifies its own child."""
+    return _spawn_locks.setdefault(asyncio.get_running_loop(), asyncio.Lock())
 
 
 def _stop_mcp_loop(*, only_if_idle: bool = False) -> bool:
@@ -861,13 +870,6 @@ def refresh_live_mcp_server_tools() -> None:
         _run_on_mcp_loop(_refresh_all, timeout=30.0)
     except Exception:
         logger.debug("MCP live tool refresh skipped", exc_info=True)
-
-
-def discovery_pass_lease_seconds() -> float:
-    return float(
-        _models._MCP_DISCOVERY_PASS_MAX_SEC
-        + _models._MCP_DISCOVERY_LOCK_MAX_RETRIES * _models._MCP_DISCOVERY_LOCK_RETRY_DELAY_S
-    )
 
 
 def visible_mcp_server_names(scope: Optional[str] = None) -> set[str]:

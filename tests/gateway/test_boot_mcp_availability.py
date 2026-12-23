@@ -1,77 +1,89 @@
-"""Unavailable MCP servers must not hold the gateway's local readiness gate closed."""
+"""MCP servers connect beside the gateway's start, and an agent waits only for its own profile's."""
 
 import asyncio
+import threading
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
 
 import pytest
 
+from agent.agent_init import _load_tools
+from agent.secret_scope import is_multiplex_active, set_multiplex_active
 from gateway import run as gateway_run
 from gateway.run_bootstrap import _start_gateway_run_runner
+from hermes_constants import get_hermes_home
 
 
-def _runner(**extra):
-    """Minimal gateway runner double carrying the real background-task bookkeeping."""
-    runner = SimpleNamespace(
-        config=object(), should_exit_cleanly=False, _running=True, **extra,
-    )
+class _Runner:
+    should_exit_cleanly, _running = False, True
+    _retain_background_task = gateway_run.GatewayRunner._retain_background_task
 
-    def _retain_background_task(task):
-        tasks = getattr(runner, "_background_tasks", None)
-        if tasks is None:
-            tasks = runner._background_tasks = set()
-        tasks.add(task)
-        task.add_done_callback(tasks.discard)
-        return task
+    def __init__(self, homes):
+        self.config = SimpleNamespace(multiplex_profiles=True, _runtime_profile_homes=homes)
 
-    runner._retain_background_task = _retain_background_task
-    return runner
-
-
-@pytest.mark.asyncio
-async def test_platform_start_does_not_wait_for_mcp_discovery(monkeypatch):
-    discovery_started = asyncio.Event()
-    release_discovery = asyncio.Event()
-    platform_started = asyncio.Event()
-
-    async def discover(_config):
-        discovery_started.set()
-        await release_discovery.wait()
-
-    async def start():
-        platform_started.set()
+    async def start(self):
         return True
 
-    runner = _runner(start=start)
-    monkeypatch.setattr(gateway_run, "_discover_gateway_mcp_tools", discover)
-    boot = asyncio.create_task(_start_gateway_run_runner(runner, [False]))
-    try:
-        await asyncio.wait_for(discovery_started.wait(), timeout=5)
-        await asyncio.wait_for(platform_started.wait(), timeout=5)
-        assert await asyncio.wait_for(asyncio.shield(boot), timeout=5) is None
-        assert runner._background_tasks, "discovery must belong to the runner's shutdown lifecycle"
-        assert not release_discovery.is_set(), "discovery should still be pending, not awaited"
-    finally:
-        release_discovery.set()
-        await asyncio.gather(boot, *runner._background_tasks, return_exceptions=True)
+
+@pytest.fixture
+def profile_homes(tmp_path):
+    homes = [(f"p{i}", tmp_path / f"p{i}") for i in range(6)]
+    for name, home in homes:
+        home.mkdir()
+        (home / "config.yaml").write_text("{}\n")
+    was_active = is_multiplex_active()
+    set_multiplex_active(True)
+    yield homes
+    set_multiplex_active(was_active)
 
 
 @pytest.mark.asyncio
-async def test_mcp_failure_is_reported_without_failing_platform_start(monkeypatch, caplog):
-    discovery_finished = asyncio.Event()
+async def test_start_and_a_queued_profiles_agent_do_not_wait_for_other_profiles(profile_homes, monkeypatch):
+    """Every profile but the last has a server that never answers, and they hold every slot."""
+    release, found = threading.Event(), []
+    wanted_name, wanted_home = profile_homes[-1]
 
-    async def discover(_config):
-        discovery_finished.set()
-        raise ConnectionError("test MCP unavailable")
+    def discover():
+        home = get_hermes_home()
+        if home != wanted_home:
+            release.wait(30)
+        found.append(home.name)
 
-    runner = _runner(start=AsyncMock(return_value=True))
-    monkeypatch.setattr(gateway_run, "_discover_gateway_mcp_tools", discover)
+    def build_agent():
+        with gateway_run._profile_runtime_scope(wanted_home):
+            _load_tools(SimpleNamespace(quiet_mode=True), ["todo"], None)
+        return list(found)
 
-    with caplog.at_level("WARNING", logger="gateway.run_bootstrap"):
-        assert await asyncio.wait_for(_start_gateway_run_runner(runner, [False]), timeout=5) is None
-        await asyncio.wait_for(discovery_finished.wait(), timeout=5)
-        await asyncio.gather(*runner._background_tasks, return_exceptions=True)
+    monkeypatch.setattr("tools.mcp.manager.discover_mcp_tools", discover)
+    runner = _Runner(profile_homes)
+    try:
+        assert await asyncio.wait_for(_start_gateway_run_runner(runner, [False]), timeout=10) is None
+        assert await asyncio.wait_for(asyncio.to_thread(build_agent), timeout=10) == [wanted_name]
+    finally:
+        release.set()
+        await asyncio.gather(*getattr(runner, "_background_tasks", ()))
+    assert sorted(found) == [name for name, _home in profile_homes]
 
-    runner.start.assert_awaited_once()
-    assert any("MCP tool discovery failed in background" in record.message
-               for record in caplog.records), "a failed discovery must be visible, not silent"
+
+@pytest.mark.asyncio
+async def test_profiles_discover_side_by_side_in_their_own_scope(profile_homes, monkeypatch):
+    lock, all_slots_busy = threading.Lock(), threading.Event()
+    active, peak, seen = 0, 0, []
+
+    def discover():
+        nonlocal active, peak
+        with lock:
+            active += 1
+            peak = max(peak, active)
+            if active == 4:
+                all_slots_busy.set()
+        all_slots_busy.wait(5)
+        with lock:
+            active -= 1
+            seen.append(get_hermes_home())
+        if get_hermes_home().name == "p3":
+            raise ValueError("one profile's servers failed")
+
+    monkeypatch.setattr("tools.mcp.manager.discover_mcp_tools", discover)
+    await gateway_run._discover_gateway_mcp_tools(_Runner(profile_homes).config)
+    assert peak == 4
+    assert sorted(seen) == [home for _name, home in profile_homes]

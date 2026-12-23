@@ -2,10 +2,15 @@
 
 from __future__ import annotations
 
+import asyncio
+import logging
 import sys
 import threading
+import time
+from collections.abc import Callable, Iterable
 from contextlib import contextmanager, nullcontext
-from contextvars import copy_context
+from contextvars import Context, copy_context
+from dataclasses import dataclass, field
 from typing import Dict, Iterator, Optional, Set
 
 from hermes_constants import hermes_home_key
@@ -24,6 +29,20 @@ _mcp_discovery_deferred: Optional[threading.Timer] = None
 # in this module (inline, background, deferred), so a ``-t terminal``
 # oneshot never cold-starts MCP subprocesses it cannot use.
 _mcp_server_filter: Optional[list[str]] = None
+
+
+@dataclass
+class _BootDiscovery:
+    """A served profile's first discovery, owed since the gateway started serving it. ``run`` binds the
+    profile itself and ``context`` is the gateway's, so a turn that starts it lends it nothing."""
+
+    run: Callable[[], None]
+    context: Context = field(default_factory=copy_context)
+    deadline: Optional[float] = None  # when agent builds stop waiting; set by the first one that waits
+
+
+_boot_discoveries: dict[str, _BootDiscovery] = {}
+logger = logging.getLogger(__name__)
 
 
 def set_mcp_server_filter(toolsets: object) -> Optional[list[str]]:
@@ -142,13 +161,25 @@ def start_background_mcp_discovery(*, logger, thread_name: str) -> None:
                     logger.debug("Failed to inspect MCP status after background discovery", exc_info=True)
             except Exception:
                 logger.debug("Background MCP tool discovery failed", exc_info=True)
-            finally:
-                with _mcp_discovery_lock:
-                    _mcp_discovery_thread.pop(home_key, None)
 
-        thread = threading.Thread(target=copy_context().run, args=(_discover,), name=thread_name, daemon=True)
-        _mcp_discovery_thread[home_key] = thread
-        thread.start()
+        _spawn_discovery(home_key, _discover, copy_context(), thread_name)
+
+
+def _spawn_discovery(home_key: str, discover: Callable[[], None], context: Context, name: str) -> threading.Thread:
+    """Run *discover* in *home_key*'s slot. The caller holds ``_mcp_discovery_lock``."""
+    def _run() -> None:
+        try:
+            discover()
+        finally:
+            with _mcp_discovery_lock:
+                _mcp_discovery_thread.pop(home_key, None)
+                _boot_discoveries.pop(home_key, None)
+
+    thread = threading.Thread(target=context.run, args=(_run,), name=name, daemon=True)  # health: allow HX012 -- runs in *context*
+    _mcp_discovery_started.add(home_key)
+    _mcp_discovery_thread[home_key] = thread
+    thread.start()
+    return thread
 
 
 def _resolve_discovery_timeout(explicit: float | None, *, single_query: bool = False) -> float:
@@ -181,18 +212,29 @@ def _resolve_discovery_timeout(explicit: float | None, *, single_query: bool = F
 # restart, _wait_agent(30s) error 5032). While discovery runs we drop the switch interval so its
 # CPU bursts are sliced finely enough that waiters stay responsive, then restore it.
 _DISCOVERY_SWITCH_INTERVAL_S = 0.0005
+_gil_budget_lock = threading.Lock()
+_gil_budget_holders = 0
+_gil_budget_prev = 0.0
 
 
 @contextmanager
 def _discovery_gil_budget() -> Iterator[None]:
     """Temporarily lower the interpreter switch interval so discovery's CPU work can't
-    monopolize the GIL against concurrent threads (see _DISCOVERY_SWITCH_INTERVAL_S)."""
-    prev = sys.getswitchinterval()
-    sys.setswitchinterval(_DISCOVERY_SWITCH_INTERVAL_S)
+    monopolize the GIL against concurrent threads (see _DISCOVERY_SWITCH_INTERVAL_S). Profiles
+    discover side by side: the first in saves the interval and the last out restores it."""
+    global _gil_budget_holders, _gil_budget_prev
+    with _gil_budget_lock:
+        if not _gil_budget_holders:
+            _gil_budget_prev = sys.getswitchinterval()
+            sys.setswitchinterval(_DISCOVERY_SWITCH_INTERVAL_S)
+        _gil_budget_holders += 1
     try:
         yield
     finally:
-        sys.setswitchinterval(prev)
+        with _gil_budget_lock:
+            _gil_budget_holders -= 1
+            if not _gil_budget_holders:
+                sys.setswitchinterval(_gil_budget_prev)
 
 
 def _discover_mcp_tools_without_interactive_oauth() -> None:
@@ -298,6 +340,66 @@ def join_mcp_discovery(timeout: float | None = None) -> bool:
         return True
     thread.join(timeout=timeout)
     return not thread.is_alive()
+
+
+def queue_boot_mcp_discovery(runs: dict[str, Callable[[], None]]) -> None:
+    """Owe each profile home key its first discovery; ``start_boot_mcp_discovery`` runs it."""
+    with _mcp_discovery_lock:
+        _boot_discoveries.update({key: _BootDiscovery(run) for key, run in runs.items()})
+
+
+def drop_boot_mcp_discovery(home_keys: Iterable[str]) -> None:
+    """Forget the discoveries that have not started, and stop agent builds waiting for the rest."""
+    with _mcp_discovery_lock:
+        for key in home_keys:
+            _boot_discoveries.pop(key, None)
+
+
+def start_boot_mcp_discovery(home_key: str) -> Optional[threading.Thread]:
+    """The home's running discovery thread, started now if it is still owed; None when it is done."""
+    with _mcp_discovery_lock:
+        thread, boot = _mcp_discovery_thread.get(home_key), _boot_discoveries.get(home_key)
+        if thread is not None or boot is None:
+            return thread
+        return _spawn_discovery(home_key, boot.run, boot.context, "gateway-mcp-discovery")
+
+
+def stop_boot_mcp_discovery(home_key: str, timeout: float = 5.0) -> None:
+    """Drop the home's discovery and interrupt a running one, so a profile being removed gets no
+    late connection. Blocks up to *timeout*."""
+    from tools.context import set_interrupt
+    drop_boot_mcp_discovery([home_key])
+    thread = _mcp_discovery_thread.get(home_key)
+    if thread is None:
+        return
+    set_interrupt(True, thread.ident)
+    thread.join(timeout)
+    set_interrupt(False, thread.ident)
+
+
+def wait_for_boot_mcp_discovery() -> None:
+    """Before an agent fixes its tool list: wait for this profile's own first discovery, ahead of any
+    profile queued before it. No-op once that is done, and outside a gateway.
+
+    The limit is ``mcp_single_query_discovery_timeout``, once per profile: a server that never answers
+    delays one round of first turns, not every new session until it gives up. Never blocks an event loop.
+    """
+    home_key = hermes_home_key()
+    if home_key not in _boot_discoveries or asyncio._get_running_loop() is not None:
+        return
+    thread = start_boot_mcp_discovery(home_key)
+    limit = _resolve_discovery_timeout(None, single_query=True)
+    with _mcp_discovery_lock:
+        boot = _boot_discoveries.get(home_key)
+        if thread is None or boot is None:
+            return
+        if boot.deadline is None:
+            boot.deadline = time.monotonic() + limit
+        deadline = boot.deadline
+    thread.join(max(0.0, deadline - time.monotonic()))
+    if thread.is_alive():
+        drop_boot_mcp_discovery([home_key])
+        logger.warning("MCP servers still connecting after %.0fs; starting without the missing ones' tools", limit)
 
 
 def ensure_mcp_discovery_before_agent_build(

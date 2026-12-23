@@ -532,20 +532,11 @@ class GatewayProfileReconcileMixin(GatewayPlatformReconcileMixin):
 
     async def _after_profiles_added(self, profile_homes) -> None:
         """Per-profile startup side effects for hot-added profiles: log routing + scoped MCP discovery."""
-        from gateway.run import _async_profile_runtime_scope, _enable_multiplex_log_routing
-        from contextvars import copy_context
+        from gateway.run import _enable_multiplex_log_routing
+        from gateway.run_mcp_startup import start_mcp_discovery
         with _log_suppressed(logging.DEBUG, "log routing refresh failed", exc_info=True):
             _enable_multiplex_log_routing(self.config)
-        from tools.mcp.auth import suppress_interactive_oauth
-        loop = asyncio.get_running_loop()
-        for profile_name, profile_home in profile_homes:
-            try:
-                from tools.mcp.manager import discover_mcp_tools
-                async with _async_profile_runtime_scope(Path(profile_home)):  # off-loop; leaves it prepared (#152902)
-                    with suppress_interactive_oauth():
-                        await loop.run_in_executor(None, copy_context().run, discover_mcp_tools)
-            except Exception:
-                logger.warning("MCP tool discovery failed for profile '%s'", profile_name, exc_info=True)
+        start_mcp_discovery(self, profile_homes)
 
     async def _unserve_profile(self, name: str, home: Path) -> None:
         """Stop and unroute one profile: cancel its reconnects, tear down its adapters, drop its
@@ -645,7 +636,9 @@ class GatewayProfileReconcileMixin(GatewayPlatformReconcileMixin):
                 # ``_profile_runtime_scope`` home/secret override stays visible in the worker.
                 with _log_suppressed(logging.DEBUG, "scoped MCP shutdown failed", exc_info=True):
                     from hermes_constants import hermes_home_key
+                    from hermes_cli.mcp_startup import stop_boot_mcp_discovery
                     from tools.mcp.runtime import shutdown_mcp_servers
+                    await asyncio.to_thread(stop_boot_mcp_discovery, hermes_home_key(home))
                     await asyncio.to_thread(shutdown_mcp_servers, scope=hermes_home_key(home))
                 with _log_suppressed(logging.DEBUG, "profile log handler release failed", exc_info=True):
                     from hermes_logging import release_profile_log_handlers

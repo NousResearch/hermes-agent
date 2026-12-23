@@ -15,6 +15,9 @@ _CHUNK_BYTES = 65536
 _CTRL_D = b"\x04"
 # The plugin, maybe in another process, names the limit; this process holds the input.
 MAX_READ_BYTES = 1_048_576
+# Each terminal a raw read changed, with its modes from before. Reentrant: Ctrl-C can cut into its holder.
+_modes_before: dict[int, list] = {}
+_modes_lock = threading.RLock()
 
 
 def _too_long(max_bytes: int) -> ValueError:
@@ -32,17 +35,33 @@ def read_input(raw: bool, max_bytes: int, interrupted: threading.Event) -> str:
     fd = _waiting_fd()
     try:
         with nullcontext() if fd is None else _ending_on_interrupt(fd, interrupted):
-            # The text layer: an earlier prompt may already have buffered part of the pipe there.
-            text = sys.stdin.read(max_bytes + 1)
+            text = _read_text(max_bytes)
     except UnicodeDecodeError:
         if interrupted.is_set():  # cut inside a character
             return ""
         raise
     if interrupted.is_set():
         return ""
-    if len(text.encode("utf-8", "surrogatepass")) > max_bytes:
+    if text is None:
         raise _too_long(max_bytes)
     return text
+
+
+def _read_text(max_bytes: int) -> str | None:
+    """Standard input to its end, None as soon as it is longer than *max_bytes* of UTF-8.
+
+    This reads the text layer: an earlier prompt may already have buffered part of the pipe there. That
+    layer waits for a number of characters, so each read asks for the fewest that could pass the limit.
+    """
+    pieces, left = [], max_bytes
+    while left >= 0:
+        wanted = left // 4 + 1  # a character is at most 4 bytes
+        piece = sys.stdin.read(wanted)
+        pieces.append(piece)
+        left -= len(piece.encode("utf-8", "surrogatepass"))
+        if len(piece) < wanted:
+            break
+    return "".join(pieces) if left >= 0 else None
 
 
 def _waiting_fd() -> int | None:
@@ -66,11 +85,12 @@ def _ending_on_interrupt(fd: int, interrupted: threading.Event) -> Iterator[None
     """
     from agent.memory_provider import spawn_context_thread
 
+    failures: list[OSError] = []
     source, inheritable, done = os.dup(fd), os.get_inheritable(fd), threading.Event()
     inner, outer = os.pipe()
     os.dup2(inner, fd, inheritable)
     os.close(inner)
-    relay = spawn_context_thread(_relay, args=(source, outer, interrupted, done), name="plugin-cli-input")
+    relay = spawn_context_thread(_relay, args=(source, outer, interrupted, done, failures), name="plugin-cli-input")
     relay.start()
     try:
         yield
@@ -79,10 +99,16 @@ def _ending_on_interrupt(fd: int, interrupted: threading.Event) -> Iterator[None
         os.dup2(source, fd, inheritable)
         relay.join()
         os.close(source)
+        if failures and not interrupted.is_set():  # the reader saw a normal end, so its text is cut short
+            raise failures[0]
 
 
-def _relay(source: int, outer: int, interrupted: threading.Event, done: threading.Event) -> None:
-    """Copy *source* to *outer* until its end, Ctrl-C or *done*; closing *outer* ends the read."""
+def _relay(source: int, outer: int, interrupted: threading.Event, done: threading.Event,
+           failures: list[OSError]) -> None:
+    """Copy *source* to *outer* until its end, Ctrl-C or *done*; closing *outer* ends the read.
+
+    An error that cuts *source* short goes to *failures*.
+    """
     import select
 
     pending = b""
@@ -91,38 +117,74 @@ def _relay(source: int, outer: int, interrupted: threading.Event, done: threadin
             if not pending:
                 if not select.select([source], [], [], _POLL_SECS)[0]:
                     continue
-                pending = os.read(source, _CHUNK_BYTES)
+                try:
+                    pending = os.read(source, _CHUNK_BYTES)
+                except BlockingIOError:  # a non-blocking descriptor another process read first
+                    continue
                 if not pending:
                     return
             if select.select([], [outer], [], _POLL_SECS)[1]:
                 pending = pending[os.write(outer, pending[:select.PIPE_BUF]):]
     except BrokenPipeError:  # the reader has enough
         return
+    except OSError as exc:
+        failures.append(exc)
     finally:
         os.close(outer)
 
 
 @contextmanager
-def _unbuffered_lines(fd: int) -> Iterator[None]:
+def _unbuffered_lines(fd: int, interrupted: threading.Event) -> Iterator[None]:
     """Line mode off, so the terminal does not cut a long pasted line. Leaving drops unread input."""
     import termios
 
-    saved = termios.tcgetattr(fd)
-    changed = termios.tcgetattr(fd)
-    changed[3] &= ~(termios.ICANON | termios.ECHO)
-    changed[6][termios.VMIN], changed[6][termios.VTIME] = 1, 0
     try:
-        termios.tcsetattr(fd, termios.TCSANOW, changed)
+        with _modes_lock:
+            if not interrupted.is_set():  # past that, the command may already have restored the terminal
+                changed = termios.tcgetattr(fd)
+                _modes_before.setdefault(fd, termios.tcgetattr(fd))
+                changed[3] &= ~(termios.ICANON | termios.ECHO)
+                changed[6][termios.VMIN], changed[6][termios.VTIME] = 1, 0
+                termios.tcsetattr(fd, termios.TCSANOW, changed)
         yield
     finally:
-        termios.tcsetattr(fd, termios.TCSAFLUSH, saved)
+        restore_terminal()
+
+
+def restore_terminal(ending: threading.Event | None = None) -> None:
+    """Undo what raw reads changed; *ending* is set first, so its command's reads change nothing more.
+
+    The reading thread and the command's own thread both call this, and whichever comes first does the
+    work. Another Ctrl-C cannot leave it half done.
+    """
+    while True:
+        try:
+            if ending is not None:
+                ending.set()
+            with _modes_lock:
+                for fd, modes in list(_modes_before.items()):
+                    _restore_modes(fd, modes)
+                    del _modes_before[fd]
+            return
+        except KeyboardInterrupt:
+            continue
+
+
+def _restore_modes(fd: int, modes: list) -> None:
+    import termios
+
+    try:
+        termios.tcsetattr(fd, termios.TCSANOW, modes)
+        termios.tcflush(fd, termios.TCIFLUSH)
+    except termios.error:  # the terminal is gone
+        return
 
 
 def _read_terminal(fd: int, raw: bool, max_bytes: int, interrupted: threading.Event) -> str:
     if not raw:
         data = _read_until_end(fd, max_bytes, interrupted, b"")
     else:
-        with _unbuffered_lines(fd):
+        with _unbuffered_lines(fd, interrupted):
             data = _read_until_end(fd, max_bytes, interrupted, _CTRL_D)
     if data is None:
         return ""

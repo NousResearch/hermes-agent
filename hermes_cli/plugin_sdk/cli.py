@@ -227,6 +227,7 @@ def terminal_ui() -> "CliUI":
 def _run_interruptible(handler: Callable[..., CliOutcome], values: dict[str, Any],
                        more: Callable[[threading.Event], dict[str, Any]] = lambda _interrupted: {}) -> CliOutcome:
     from agent.memory_provider import spawn_context_thread
+    from hermes_cli.plugin_sdk.cli_input import restore_terminal
 
     interrupted = threading.Event()
     outcome: Future[CliOutcome] = Future()
@@ -246,11 +247,13 @@ def _run_interruptible(handler: Callable[..., CliOutcome], values: dict[str, Any
         spawn_context_thread(work, name="plugin-cli-action").start()
         return _result(outcome)
     except KeyboardInterrupt:
-        interrupted.set()
         try:
+            interrupted.set()
             return _result(outcome)
         except KeyboardInterrupt:
             raise SystemExit(INTERRUPTED_STATUS) from None
+    finally:  # the handler's daemon thread may still be in a raw read, and dies with this process
+        restore_terminal(interrupted)
 
 
 def _result(outcome: Future[CliOutcome]) -> CliOutcome:

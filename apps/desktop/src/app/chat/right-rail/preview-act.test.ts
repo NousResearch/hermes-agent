@@ -5,7 +5,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { isMacPlatform } from '@/lib/platform'
 import { $rightRailActiveTabId } from '@/store/layout'
-import { $previewTabs, closeRightRail, openPreview, type PreviewTarget, setPreviewTabPinned } from '@/store/preview'
+import { $previewTabs, adoptPendingRuntimeTabs, closeRightRail, openPreview, type PreviewTarget, setPreviewTabPinned } from '@/store/preview'
 import { $selectedStoredSessionId } from '@/store/session'
 
 import { actOnActivePreview } from './preview-act'
@@ -546,48 +546,58 @@ describe('actOnActivePreview (drive_preview tool)', () => {
     expect(c.sent('mouseWheel')[0]).toMatchObject({ x: 300, y: 200 })
   })
 
-  it.each(['wake', 'locate'])(
-    "stops on another chat's pinned page when its own chat leaves the front during the %s",
-    async stage => {
-      const pinned = withChatPage('chat-a', { x: 10, y: 20 })
-      const tabId = $previewTabs.get().find(tab => tab.sessionId === 'chat-a')!.id
-      setPreviewTabPinned(tabId, true)
-      const seen: string[] = []
-      let inFront = true
-      const guestTab = {
-        runtimeId: 'rt-chat-b',
-        sessionId: 'chat-b',
-        get ownOnly() {
-          return !inFront
+  it.each([
+    { left: true, name: 'its own chat leaves the front while the page wakes', stage: 'wake' },
+    { left: true, name: 'its own chat leaves the front while the button is looked up', stage: 'locate' },
+    { left: true, name: 'its own chat leaves the front and the page is unpinned', stage: 'locate', unpin: true },
+    { left: false, name: 'the page is unpinned', stage: 'locate', unpin: true }
+  ])("stops on another chat's pinned page when $name", async ({ left, stage, unpin }) => {
+    const pinned = withChatPage('chat-a', { x: 10, y: 20 })
+    const tabId = $previewTabs.get().find(tab => tab.sessionId === 'chat-a')!.id
+    setPreviewTabPinned(tabId, true)
+    const seen: string[] = []
+    let inFront = true
+    const guestTab = {
+      runtimeId: 'rt-chat-b',
+      sessionId: 'chat-b',
+      get ownOnly() {
+        return !inFront
+      }
+    }
+
+    const reach = (now: string) => {
+      if (now === stage) {
+        inFront = !left
+
+        if (unpin) {
+          setPreviewTabPinned(tabId, false)
         }
       }
-
-      const runner: PreviewScriptRunner = async code => {
-        const locate = code.includes('"kind":"locate"')
-        seen.push(locate ? 'locate' : 'other')
-        // The user moves to another chat while the page is being asked where the button is.
-        inFront &&= !(locate && stage === 'locate')
-
-        return JSON.stringify({ acted: 'looking at button "Save"', point: { x: 10, y: 20 }, success: true })
-      }
-
-      // Or already while the page is being woken.
-      runner.withActivity = async operation => {
-        inFront = stage !== 'wake'
-
-        return operation()
-      }
-
-      cleanups.push(registerPreviewScriptRunner(tabId, runner))
-
-      const result = await actOnActivePreview({ kind: 'click', ref: '@e1' }, undefined, guestTab)
-      expect(result.success).toBe(false)
-      expect(result.error).toContain('pinned')
-      expect(pinned.sent('mouseMove')).toEqual([])
-      expect(pinned.sent('mouseDown')).toEqual([])
-      expect(seen).toEqual(stage === 'wake' ? [] : ['locate'])
     }
-  )
+
+    const runner: PreviewScriptRunner = async code => {
+      const now = code.includes('"kind":"locate"') ? 'locate' : 'other'
+      seen.push(now)
+      reach(now)
+
+      return JSON.stringify({ acted: 'looking at button "Save"', point: { x: 10, y: 20 }, success: true })
+    }
+
+    runner.withActivity = async operation => {
+      reach('wake')
+
+      return operation()
+    }
+
+    cleanups.push(registerPreviewScriptRunner(tabId, runner))
+
+    const result = await actOnActivePreview({ kind: 'click', ref: '@e1' }, undefined, guestTab)
+    expect(result.success).toBe(false)
+    expect(result.error).toContain('another chat')
+    expect(pinned.sent('mouseMove')).toEqual([])
+    expect(pinned.sent('mouseDown')).toEqual([])
+    expect(seen).toEqual(stage === 'wake' ? [] : ['locate'])
+  })
 
   it('finishes on its own page when its chat leaves the front half way', async () => {
     const own = withChatPage('chat-b', { x: 10, y: 20 })
@@ -602,6 +612,28 @@ describe('actOnActivePreview (drive_preview tool)', () => {
 
     expect(await actOnActivePreview({ kind: 'click', ref: '@e1' }, undefined, owner)).toMatchObject({ success: true })
     expect(own.sent('mouseDown')).toHaveLength(1)
+  })
+
+  it("finishes on a new chat's page when the chat gets its id half way", async () => {
+    openPreview(urlTarget('https://new.example'), null, 'rt-new')
+    const tabId = $previewTabs.get()[0]!.id
+    const send = vi.fn()
+
+    cleanups.push(
+      registerPreviewScriptRunner(tabId, async code => {
+        adoptPendingRuntimeTabs('rt-new', 'chat-new')
+
+        return code.includes('"kind":"locate"')
+          ? JSON.stringify({ acted: 'looking at button "Save"', point: { x: 10, y: 20 }, success: true })
+          : JSON.stringify({ elements: [], hit: { tag: 'BUTTON', trusted: true }, success: true })
+      }),
+      registerPreviewInput(tabId, { focus: vi.fn(), send })
+    )
+
+    const owner = { ownOnly: true, runtimeId: 'rt-new', sessionId: null }
+    expect(await actOnActivePreview({ kind: 'click', ref: '@e1' }, undefined, owner)).toMatchObject({ success: true })
+    expect($previewTabs.get()[0]!.sessionId).toBe('chat-new')
+    expect(send.mock.calls.filter(([event]) => event.type === 'mouseDown')).toHaveLength(1)
   })
 
   it('takes the keyboard for the page only while its chat is in front', async () => {

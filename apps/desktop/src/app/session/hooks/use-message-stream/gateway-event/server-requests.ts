@@ -180,13 +180,11 @@ export function requestNamesActiveSession({
     )
 }
 
+const storedIdsOf = (deps: ServerRequestContext['deps']) => (runtimeId: string) =>
+  deps.sessionStateByRuntimeIdRef.current.get(runtimeId)?.storedSessionId ?? undefined
+
 function requestNames(deps: ServerRequestContext['deps'], sessionId: string, activeSessionId: null | string): boolean {
-  return requestNamesActiveSession({
-    activeSessionId,
-    sessionId,
-    storedIdForRuntimeId: runtimeId =>
-      deps.sessionStateByRuntimeIdRef.current.get(runtimeId)?.storedSessionId ?? undefined
-  })
+  return requestNamesActiveSession({ activeSessionId, sessionId, storedIdForRuntimeId: storedIdsOf(deps) })
 }
 
 /** The primary chat, or the chat tab the user has in front. A tab is never the
@@ -675,6 +673,15 @@ const previewAct: Handler = ({ deps, isActiveSession, request, sessionId }) => {
       }
 
       const run = await loadPreviewEngine()
+
+      // The user may have closed the chat's tab during the wait. Same rule as
+      // on arrival: a window that no longer shows the chat leaves it alone.
+      if (!windowHostsSession(sessionId, deps.activeSessionIdRef.current, storedIdsOf(deps))) {
+        declineNotShown(request)
+
+        return
+      }
+
       const result = await run(action, signal, owner)
 
       answerValue(request, result)
@@ -948,8 +955,7 @@ export function handleServerRequest(
   // cache the message stream maintains (rotation-aware: auto-compression
   // re-stamps `storedSessionId` on the same runtime entry). Unknown ids fall
   // through unchanged — they may already be stored ids.
-  const storedIdForRuntimeId = (runtimeId: string) =>
-    deps.sessionStateByRuntimeIdRef.current.get(runtimeId)?.storedSessionId ?? undefined
+  const storedIdForRuntimeId = storedIdsOf(deps)
 
   if (WINDOW_OWNED_REQUESTS.has(request.method)) {
     // Route window.read through the tolerant claim (see windowReadClaimsSession);

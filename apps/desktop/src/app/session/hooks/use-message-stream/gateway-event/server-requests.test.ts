@@ -781,6 +781,27 @@ describe('preview requests act for the session that asked (#73890)', () => {
     }
   })
 
+  it('declines an action whose chat tab was closed while it waited for the page', async () => {
+    openPreview({ kind: 'url', label: 'b', source: 'https://b.example', url: 'https://b.example' }, 'stored-b')
+    const back = vi.fn()
+    const unbind = registerPreviewNav($previewTabs.get()[0]!.id, { back, forward: () => {}, reload: () => {} })
+    hasLivePreviewSurface.mockReturnValue(false)
+    requestPopoutPreviewAct.mockImplementationOnce(async () => {
+      $sessionTiles.set([])
+
+      return null
+    })
+
+    try {
+      const { decline, respond } = deliver('preview.act', { action: 'back', session_id: 'rt-b' }, 'rt-a')
+      await vi.waitFor(() => expect(decline.mock.calls.length + respond.mock.calls.length).toBe(1))
+      expect(decline).toHaveBeenCalledTimes(1)
+      expect(back).not.toHaveBeenCalled()
+    } finally {
+      unbind()
+    }
+  })
+
   it('runs a tour for the chat tab in front', async () => {
     focusTileB()
     vi.mocked(runTour).mockClear()

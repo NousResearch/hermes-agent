@@ -29,7 +29,7 @@
 
 import { actEngineSource, type PreviewActAction, type PreviewActResult } from '@/lib/preview-act/act-in-page'
 import { watchInPage } from '@/lib/preview-act/watch-in-page'
-import { isOffscreenRequest, isPinOutOfReach } from '@/store/preview'
+import { isOffscreenRequest, previewAccess } from '@/store/preview'
 import type { PreviewOwner } from '@/store/preview-ownership'
 
 import { activePreviewTabFor } from './preview-active-tab'
@@ -101,9 +101,9 @@ const NAVIGATED =
 const UNANSWERED =
   'The page did not answer in time, so no input was sent. Call elements to see whether it is still the same page.'
 
-/** The user left for another chat while this one was acting on a shared page. */
-const PIN_OUT_OF_REACH =
-  'Stopped: the user moved to another chat, and this page is pinned by a different one. Input already sent stays. Open a page of your own to go on.'
+/** A page used through another chat's pin stopped being shared mid-action. */
+const NO_LONGER_SHARED =
+  'Stopped: this page belongs to another chat and is no longer shared with this one, because the user moved to another chat or unpinned it. Input already sent stays. Open a page of your own to go on.'
 
 /** A fingerprint of the overlay's source, so the guest page can tell that the
  *  code it is running has changed underneath it.
@@ -817,12 +817,13 @@ export async function actOnActivePreview(
   }
 
   const tabId = activePreviewTabFor(owner)?.id
+  const mayAct = tabId ? previewAccess(owner, tabId) : () => true
 
   // Asked before every script and input event: the page was looked up once, and
-  // the user can switch chats while the action is still running on it.
+  // the user can switch chats or unpin it while the action is still running.
   const requireAccess = () => {
-    if (tabId && isPinOutOfReach(owner, tabId)) {
-      throw new Error(PIN_OUT_OF_REACH)
+    if (!mayAct()) {
+      throw new Error(NO_LONGER_SHARED)
     }
   }
 

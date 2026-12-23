@@ -282,15 +282,6 @@ describe('linuxGpuMarkerAfterSuccessfulBoot', () => {
       version: '0.21.5'
     })
   })
-
-  it('round-trips the fallback marker helper', () => {
-    expect(linuxGpuFallbackMarker('gpu-launch-failure', '0.21.5')).toEqual({
-      state: 'fallback',
-      reason: 'gpu-launch-failure',
-      version: '0.21.5'
-    })
-  })
-
   it('carries a source build identity alongside the 0.0.0 version label', () => {
     const build = '0.0.0+gaaaaaaaaaaaa@2026-12-22T10:00:00Z'
 

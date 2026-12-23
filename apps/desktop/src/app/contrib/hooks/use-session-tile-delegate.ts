@@ -31,6 +31,7 @@ import {
   readOnlyRuntimeIdFor,
   resumeWithStoredTranscriptFallback
 } from '@/store/read-only-transcript'
+import { $releasedTranscripts, clearTranscriptReleased } from '@/store/released-transcripts'
 import { knownSessionOwner, ownerLookupSessionRows } from '@/store/session'
 import { assertSessionOwnerResolved } from '@/store/session-owner-resolution'
 import {
@@ -331,6 +332,58 @@ async function refreshedTileTranscript(
  * one shown on the main route: its completion may raise an OS notification while Desktop is
  * unfocused. Sessions no tile or send of this window touched (messaging, cron) stay untracked.
  */
+/** Explicit reopen of a warm tile: graft the stored history over what the tile holds.
+ *  A chat whose history the memory cap dropped holds only what arrived since, so an
+ *  unreadable history fails the reopen (the tab offers Retry) instead of succeeding. */
+async function refreshWarmTile(p: {
+  cached: ClientSessionState
+  existing: string
+  prefetchError: () => unknown
+  prefetchPromise: Promise<Awaited<ReturnType<typeof getLatestSessionMessages>> | null>
+  restScope: ReturnType<typeof tileRestScope>
+  sessionStateByRuntimeIdRef: SessionStateCache['sessionStateByRuntimeIdRef']
+  storedSessionId: string
+  updateSessionState: SessionStateCache['updateSessionState']
+}): Promise<string> {
+  const { cached, existing, storedSessionId } = p
+  const prefetch = await p.prefetchPromise
+
+  // Rethrow the read's own error so 404 and wrong-backend handling still apply.
+  if (!prefetch && $releasedTranscripts.get().has(existing)) {
+    throw p.prefetchError() ?? new Error('session history unavailable')
+  }
+
+  // A long turn can push every rendered row off the newest page; read
+  // older pages until they overlap so the graft keeps earlier history.
+  const prefetched = await extendRefreshPageToOverlap(
+    toChatMessages(prefetch?.messages ?? []),
+    cached.messages,
+    olderPageReader(storedSessionId, p.restScope, prefetch)
+  )
+
+  // The overlap reads await; drop the page if the tile was rebound.
+  if (p.sessionStateByRuntimeIdRef.current.get(existing)?.storedSessionId !== storedSessionId) {
+    return existing
+  }
+
+  // Every caller that refreshes it (tab reload, menu actions, SDK) restores the history. Clear
+  // first: publishing an over-budget transcript can evict it again, and that eviction re-marks it.
+  clearTranscriptReleased(existing)
+
+  // Deltas and completion may land while REST is in flight.
+  p.updateSessionState(
+    existing,
+    state => {
+      const merged = mergeTileTranscript(state.messages, prefetched, state.streamId ?? cached.streamId)
+
+      return chatMessageArraysEquivalent(state.messages, merged) ? state : { ...state, messages: merged }
+    },
+    storedSessionId
+  )
+
+  return existing
+}
+
 function trackDesktopChats(delegate: SessionTileDelegate): SessionTileDelegate {
   return {
     ...delegate,
@@ -609,38 +662,27 @@ export function useSessionTileDelegate({
 
         const restScope = tileRestScope(owner)
 
+        let prefetchError: unknown
+
         const prefetchPromise = authoritativeSnapshot
           ? Promise.resolve(null)
-          : getLatestSessionMessages(storedSessionId, restScope).catch(() => null)
+          : getLatestSessionMessages(storedSessionId, restScope).catch((error: unknown) => {
+              prefetchError = error
+
+              return null
+            })
 
         if (!authoritativeSnapshot && existing && isWarmTileState(cached, storedSessionId)) {
-          const prefetch = await prefetchPromise
-
-          // A long turn can push every rendered row off the newest page; read
-          // older pages until they overlap so the graft keeps earlier history.
-          const prefetched = await extendRefreshPageToOverlap(
-            toChatMessages(prefetch?.messages ?? []),
-            cached.messages,
-            olderPageReader(storedSessionId, restScope, prefetch)
-          )
-
-          // The overlap reads await; drop the page if the tile was rebound.
-          if (sessionStateByRuntimeIdRef.current.get(existing)?.storedSessionId !== storedSessionId) {
-            return existing
-          }
-
-          // Deltas and completion may land while REST is in flight.
-          updateSessionState(
+          return refreshWarmTile({
+            cached,
             existing,
-            state => {
-              const merged = mergeTileTranscript(state.messages, prefetched, state.streamId ?? cached.streamId)
-
-              return chatMessageArraysEquivalent(state.messages, merged) ? state : { ...state, messages: merged }
-            },
-            storedSessionId
-          )
-
-          return existing
+            prefetchError: () => prefetchError,
+            prefetchPromise,
+            restScope,
+            sessionStateByRuntimeIdRef,
+            storedSessionId,
+            updateSessionState
+          })
         }
 
         const statesAtResumeStart = new Map(sessionStateByRuntimeIdRef.current)
@@ -739,6 +781,12 @@ export function useSessionTileDelegate({
         }
 
         const info = resumed?.info
+
+        // Clear before publishing (an eviction this publish triggers re-marks the chat),
+        // and only when history came back: an empty resume leaves the chat to reload.
+        if (!missingTileHistory(true, refreshedTranscript?.length, resumed.messages?.length)) {
+          clearTranscriptReleased(runtimeId)
+        }
 
         updateSessionState(
           runtimeId,

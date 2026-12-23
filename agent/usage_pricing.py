@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import logging
-import math
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass, fields, replace
@@ -17,19 +16,6 @@ logger = logging.getLogger(__name__)
 
 _ZERO = Decimal(0)
 _ONE_MILLION = Decimal(1000000)
-
-
-def positive_finite_usd(value: Any) -> Optional[float]:
-    """Return a finite positive USD float, else None (rejects NaN/Inf/negative/non-numeric)."""
-    if value is None:
-        return None
-    try:
-        parsed = float(value)
-    except (TypeError, ValueError, OverflowError):
-        return None
-    return parsed if math.isfinite(parsed) and parsed > 0.0 else None
-
-
 _NOUS_DEFAULT_BASE_URL = "https://inference-api.nousresearch.com/v1"
 # Pay-per-token first-party APIs whose models.dev rate card is the vendor's own
 # list price, keyed by billing-route provider -> API domain. A model missing from
@@ -99,10 +85,6 @@ class CanonicalUsage:
     @property
     def total_tokens(self) -> int:
         return self.prompt_tokens + self.output_tokens
-
-    @property
-    def has_tokens(self) -> bool:
-        return self.total_tokens > 0 or self.reasoning_tokens > 0
 
     def __add__(self, other: CanonicalUsage) -> CanonicalUsage:
         """Sum two usage buckets. ``raw_usage`` and ``cache_write_by_ttl`` (single-response
@@ -725,6 +707,14 @@ _CHAT_USAGE_SHAPE = (
     (("prompt_tokens_details", "cache_write_tokens"), ("prompt_tokens_details", "cache_creation_input_tokens"),
      ("cache_creation_input_tokens",), ("cache_write_tokens",)),
 )
+
+
+def has_chat_usage_counts(usage: Any) -> bool:
+    """A Chat usage snapshot: some prompt/completion counter ``normalize_usage`` reads (alias or explicit
+    zero) is present, and every present one is a non-negative int. A parsed ``{}`` is no snapshot."""
+    counts = [n for paths in _CHAT_USAGE_SHAPE[:2] for (key,) in paths
+              if (n := usage.get(key) if isinstance(usage, dict) else getattr(usage, key, None)) is not None]
+    return bool(counts) and all(type(n) is int and n >= 0 for n in counts)
 
 
 # Where each wire reports the tier a cache write was granted at: (tier, path).

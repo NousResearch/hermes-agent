@@ -571,24 +571,6 @@ def _extract_landed_file_mutation_paths(
     return landed or ([str(resolved)] if resolved else targets)
 
 
-def _extract_error_preview(result: Any, max_len: int = 180) -> str:
-    """One-line error summary of a tool result for footer display."""
-    text = _multimodal_text_summary(result) if result is not None else ""
-    # Handlers return {"success": false, "error": "..."}; the raw string wins if parse fails.
-    stripped = text.strip()
-    if stripped.startswith("{"):
-        try:
-            data = json.loads(stripped)
-            if isinstance(data, dict) and isinstance(data.get("error"), str):
-                text = data["error"]
-        except Exception:
-            pass
-    text = " ".join(text.split())
-    if len(text) > max_len:
-        text = text[: max_len - 1] + "…"
-    return text
-
-
 def _trajectory_normalize_msg(msg: dict[str, Any]) -> dict[str, Any]:
     """Shallow copy for trajectory saving: multimodal results become their text summary,
     image parts become ``[screenshot]``."""
@@ -680,7 +662,7 @@ def _is_untrusted_tool(name: Optional[str]) -> bool:
 def untrusted_bridge_entry(name: str, args: Any) -> Optional[str]:
     """First web/browser/mcp entry of a ``tool_call`` bridge batch (a parked MCP tool keeps the wrapper name), whose
     output the one batch result carries. Name-based only: connector entries are untrusted when the gateway tags them."""
-    from session_rules.recovery import TOOL_CALL_NAME, normalize_tool_call_entries
+    from session_rules.tool_call_entries import TOOL_CALL_NAME, normalize_tool_call_entries
 
     if name != TOOL_CALL_NAME or not isinstance(args, dict):
         return None
@@ -803,7 +785,6 @@ __all__ = [
     "_canonical_path",
     "_context_pruned_argument_paths",
     "_detect_upstream_elision",
-    "_extract_error_preview",
     "_extract_file_mutation_targets",
     "_extract_landed_file_mutation_paths",
     "_extract_parallel_scope_path",

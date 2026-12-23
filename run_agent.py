@@ -1058,7 +1058,7 @@ class AIAgent(
         # them.
         client = getattr(self, "client", None)
         if client is not None:
-            from agent.turn_usage import retire_moa_facade
+            from agent.moa_accounting import retire_moa_facade
             retire_moa_facade(self, client, None)
             close_fn(client)
             self.client = None
@@ -1414,7 +1414,7 @@ class AIAgent(
             from hermes_cli.mem_trim import trim_memory
             trim_memory(reason="large tool result")
 
-    def _dispatch_delegate_task(self, function_args: dict) -> str:
+    def _dispatch_delegate_task(self, function_args: dict, request_id: Optional[str] = None) -> str:
         """Single call site for delegate_task dispatch; new DELEGATE_TASK_SCHEMA fields are added only here."""
         from tools.delegate_task_tool import _strip_model_hidden_task_fields
         from agent.subagents.spawn import delegate_task as _delegate_task
@@ -1429,6 +1429,7 @@ class AIAgent(
             background=not (getattr(self, "_delegate_depth", 0) > 0), images=function_args.get("images"),
             action=function_args.get("action"),
             subagent_id=function_args.get("subagent_id"), message=function_args.get("message"), parent_agent=self,
+            request_id=request_id,  # the call's tool_call_id: a resend returns the original receipt
         )
 
     _invoke_tool = _forward("agent.agent_runtime_helpers", "invoke_tool")

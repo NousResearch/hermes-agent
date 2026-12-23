@@ -135,24 +135,24 @@ _STALL_FIELD_MAP = (("_stall_quiet_seconds", "stalled_after_quiet_seconds"),
 
 
 # ── Durable ledger (the profile store's async_delegations) ──────────────────
-def _scope():
+def _scope(home: Optional[Path] = None):
     from persistence_assembly import profile_scope
-    return profile_scope()
+    return profile_scope(home=home) if home is not None else profile_scope()
 
 
-def _ledger_exists():
+def _ledger_exists(home: Optional[Path] = None):
     """Whether the ledger's store exists yet; a read or a sweep never creates it."""
     from persistence_assembly import store_exists
-    return store_exists(_scope())
+    return store_exists(_scope() if home is None else _scope(home))
 
 
-def _ledger():
+def _ledger(home: Optional[Path] = None):
     """A handle on the ledger's store through the profile's registered writer; the caller closes it."""
     from agent.runtime_session_store import WorkerPersistenceError, is_worker_process
     if is_worker_process():
         raise WorkerPersistenceError('worker_delegation_ledger_unavailable')
     from persistence_assembly import open_persistence
-    return open_persistence(_scope())
+    return open_persistence(_scope() if home is None else _scope(home))
 
 
 def _ledger_reader():
@@ -692,13 +692,13 @@ def _event_delivery(fn, evt: dict[str, Any], claim_id: str) -> None:
         fn(str(evt.get("delegation_id") or ""), claim_id)
 
 
-def get_durable_delegation(delegation_id: str) -> Optional[dict[str, Any]]:
+def get_durable_delegation(delegation_id: str, *, home: Optional[Path] = None) -> Optional[dict[str, Any]]:
     if remote := worker_ledger():
         saved = remote.read(delegation_id)
         if saved is not None and saved.get("result") is not None:
             return {**saved, "result": redact_child_result(saved["result"])}
         return saved
-    with _DB_LOCK, _ledger() as store:
+    with _DB_LOCK, (_ledger() if home is None else _ledger(home)) as store:
         record = store.coordination.get_delegation(delegation_id=delegation_id)
     return None if record is None else {
         "delegation_id": delegation_id, "origin_session": record.origin_session, "state": record.state,

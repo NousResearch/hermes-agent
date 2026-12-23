@@ -29,6 +29,7 @@ from pathlib import Path
 from typing import Any, Callable, Generator, Literal, Optional, Protocol, TypeVar, overload
 
 from hermes_constants import mkdir_under_hermes_home
+from persistence.core.answering import client_waiting
 from persistence.core.io_guard import check_storage_io
 from persistence.sqlite._state.common import (
     escape_like as _escape_like, key_prefix_ranges_casefold, stat_db_file_identity as _stat_db_file_identity,
@@ -1780,8 +1781,12 @@ class StoreHolder:
     def flush_for_read(self) -> bool:
         """Read-side token barrier. On a thread running an asyncio loop it never waits: the writer can sit
         behind another connection's write lock, and a gateway handler reading a session there would freeze
-        every socket for up to the 5 s flush budget. That read sees totals stale by the queued deltas,
-        which the next read picks up; write barriers keep calling ``flush_token_counts`` and still wait."""
+        every socket for up to the 5 s flush budget. Nor in a worker answering a waiting client
+        (``client_waiting``): a ``session.resume`` makes about ten such reads, one after another. That
+        read sees totals stale by the queued deltas, which the next read picks up; write barriers keep
+        calling ``flush_token_counts`` and still wait."""
+        if client_waiting():
+            return self.flush_token_counts(timeout=0.0)
         try:
             asyncio.get_running_loop()
         except RuntimeError:

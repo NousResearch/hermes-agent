@@ -297,9 +297,11 @@ def _deliver_pending_steer_at_tool_tail(agent: Any, messages: Any) -> bool:
     steer_text = agent._drain_pending_steer()
     if not steer_text:
         return False
+    from agent.interrupt_control import notify_steer_drained
     from agent.voice_turn_route import spoken_steer_row
     messages.append(spoken_steer_row(agent, steer_text))
     logger.debug("Pre-API-call steer drain: appended user row after the tool-result tail")
+    notify_steer_drained(agent, steer_text, "before_request")
     return True
 
 

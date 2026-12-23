@@ -13,7 +13,7 @@ from typing import Any, Callable, Dict, Literal, Optional
 
 from agent import turn_retry_receipt
 from agent.message_metadata import append_message
-from agent.reasoning_promotion import answer_in_reasoning_capability
+from agent.reasoning_promotion import answer_in_reasoning_capability, is_signed_thinking_block
 from agent.repetition_guard import STOP_PATH_MIN_CHARS, is_runaway_repetition
 from agent.stream_delivery import publish_held_final_row, settle_handoff_hold
 from agent.turn_failure_copy import stamp_failure
@@ -116,11 +116,10 @@ def _promoted_reasoning_answer(agent: Any, assistant_message: Any, finish_reason
         finish_reason == "stop"
         and not assistant_message.tool_calls
         and (_content is None or (isinstance(_content, str) and not _content.strip()))
+        and not assistant_message.reasoning_promotion_veto
         and not any(
-            isinstance(d, dict) and (
-                (d.get("type") in ("thinking", "redacted_thinking") and (d.get("signature") or d.get("data")))
-                or str(d.get("type") or "").endswith(".native_assistant")
-            )
+            is_signed_thinking_block(d)
+            or (isinstance(d, dict) and str(d.get("type") or "").endswith(".native_assistant"))
             for d in getattr(assistant_message, "reasoning_details", None) or ()
         )
         and answer_in_reasoning_capability(agent)

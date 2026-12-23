@@ -16,13 +16,17 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
-def accepts_keyword_argument(callable_obj: Any, name: str) -> bool:
-    """Return whether an inspectable callable accepts ``name`` as a keyword."""
+def accepts_keyword_argument(callable_obj: Any, name: str, *, explicit: bool = False, positional: int = 0) -> bool:
+    """Return whether an inspectable callable accepts ``name`` as a keyword beside ``positional`` leading arguments."""
     try:
-        parameters = inspect.signature(callable_obj).parameters
+        signature = inspect.signature(callable_obj)
+        taken = signature.bind_partial(*[None] * positional).arguments
     except (TypeError, ValueError):
         return False
-    if any(parameter.kind is inspect.Parameter.VAR_KEYWORD for parameter in parameters.values()):
+    parameters = signature.parameters
+    if name in taken:
+        return False
+    if not explicit and any(parameter.kind is inspect.Parameter.VAR_KEYWORD for parameter in parameters.values()):
         return True
     parameter = parameters.get(name)
     return parameter is not None and parameter.kind in (

@@ -693,9 +693,11 @@ def _classic_cli_fields(authority, ref, live, agent, policy):
     stored_id, store = ref.session_id, authority_persistence(authority)
     with contextlib.suppress(Exception):
         stored_id = store.bindings.receipt(ref.session_id).entry['session_id'] or stored_id
-    row = None
+    row = last_active = None
     with contextlib.suppress(Exception):
         row = store.sessions.get(stored_id)
+        # The activity heartbeat can lag the newest stored message.
+        last_active = store.sessions.last_active(stored_id)
     yolo = bool(policy is not None and getattr(policy, 'yolo', False))
     with contextlib.suppress(Exception):
         from approval.gate import is_session_yolo_enabled
@@ -711,7 +713,8 @@ def _classic_cli_fields(authority, ref, live, agent, policy):
     tools = getattr(agent, 'tools', None) if agent is not None else None
     started = row.started_at if row is not None else None
     return {'title': row.title if row is not None else None, 'started_at': started,
-            'last_active_at': (row.last_activity_at if row is not None else None) or started, 'yolo': yolo,
+            'last_active_at': last_active or (row.last_activity_at if row is not None else None) or started,
+            'yolo': yolo,
             'archived': bool(row.archived) if row is not None else False,
             'api_mode': api_mode or None, 'tool_count': len(tools) if isinstance(tools, list) else None,
             'credential_hint': hint}

@@ -14,6 +14,7 @@ from gateway.config import Platform
 async def test_session_info_carries_the_classic_cli_fields(tmp_path, monkeypatch):
     from gateway.session_contract import SessionRef
     from gateway.session_local import local_session_info
+    from tests.fixtures.storage_seed import seed_messages
     from tests.gateway.test_surface_admission import _authority
 
     async def answer(event):
@@ -23,10 +24,15 @@ async def test_session_info_carries_the_classic_cli_fields(tmp_path, monkeypatch
                             api_key='sk-abcdefghijklmnop1234', tools=[{'function': {'name': 'a'}}] * 3)
     authority.runner._cached_agent_for = lambda route: agent
     authority.persistence.sessions.set_title('s', 'Some Title')
+    # A message can land between rate-limited session heartbeats.
+    started = authority.persistence.sessions.get('s').started_at
+    authority.persistence.sessions.touch_activity('s', at=started)
+    seed_messages(authority.persistence, 's', {'role': 'user', 'content': 'hello', 'timestamp': started + 1})
     info = local_session_info(authority, SessionRef('p', 's'))
     assert info['title'] == 'Some Title'
     assert info['provider'] == 'custom'
-    assert isinstance(info['started_at'], float) and isinstance(info['last_active_at'], float)
+    assert info['started_at'] == started
+    assert info['last_active_at'] == started + 1
     assert info['yolo'] is False and info['api_mode'] == 'chat_completions' and info['tool_count'] == 3
     assert info['credential_hint'] == 'sk-a...1234' and 'abcdefgh' not in str(info)
     from tui_gateway.contracts.registry import CANONICAL_METHODS

@@ -14,7 +14,7 @@ def _fmt_state(subsystem: str) -> str:
     return f"{subsystem}.write_approval = {'on' if on else 'off'}"
 
 
-def _fmt_pending_list(subsystem: str) -> str:
+def _fmt_pending_list(subsystem: str, memory_store=None) -> str:
     records = wa.list_pending(subsystem)
     if not records:
         return f"No pending {subsystem} writes."
@@ -25,6 +25,10 @@ def _fmt_pending_list(subsystem: str) -> str:
         lines.append(f"  {r['id']}{tag}  {r.get('summary', '')}")
         if subsystem == wa.MEMORY:
             lines.extend(f"      {line}" for line in _matched_entries(r["payload"]))
+            if (preview := _capacity_preview(r["payload"], memory_store)) is not None:
+                lines.append(f"      {preview}")
+    if subsystem == wa.MEMORY and memory_store is not None:
+        lines.append("  (capacity is previewed for each write on its own; approving several adds up)")
     lines.append("")
     lines.append(f"Apply: /{subsystem} approve <id>   Reject: /{subsystem} reject <id>")
     if subsystem == wa.SKILLS:
@@ -42,10 +46,10 @@ def handle_pending_subcommand(
     other handling (e.g. /skills search).
     """
     if not args:
-        return f"{_fmt_state(subsystem)}\n\n" + _fmt_pending_list(subsystem)
+        return f"{_fmt_state(subsystem)}\n\n" + _fmt_pending_list(subsystem, memory_store)
     sub, rest = args[0].lower(), args[1:]
     if sub == "pending":
-        return _fmt_pending_list(subsystem)
+        return _fmt_pending_list(subsystem, memory_store)
     if sub in {"approve", "apply"}:
         return _approve(subsystem, rest, memory_store)
     if sub in {"reject", "deny", "drop"}:
@@ -123,6 +127,41 @@ def _matched_entries(payload) -> list[str]:
     return [f"{op['action']}s entry: {op['matched_entry']}" if op.get("matched_entry")
             else f"{op['action']}: unpinned legacy target \u2014 reject and recreate before approving"
             for op in destructive_ops(payload)]
+
+
+def _capacity_preview(payload, memory_store) -> Optional[str]:
+    """What approving this staged memory write ALONE would do now, from the store's dry-run
+    batch (``resolve_batch_entries``: same checks as approval, nothing written). Runs on a
+    throwaway store with the live store's limits, so the agent's per-turn failure count and
+    loaded entries are untouched. None when there is no store or the target is unpinned
+    (``_matched_entries`` already says to reject it)."""
+    from tools.memory_tool import destructive_ops
+    from tools.memory_tool_store import FAILURE_CLASS, MemoryStore
+    if memory_store is None or any(not op.get("matched_entry") for op in destructive_ops(payload)):
+        return None
+    target = str(payload.get("target") or "memory")
+    ops = (payload.get("operations") or []) if payload.get("action") == "batch" else [
+        {k: payload[k] for k in ("action", "content", "old_text", "matched_entry") if k in payload}]
+
+    def dry_run(unbounded: bool = False):
+        big = 10**12
+        store = MemoryStore(big if unbounded else memory_store.memory_char_limit,
+                            big if unbounded else memory_store.user_char_limit,
+                            memory_enabled=memory_store.memory_enabled,
+                            user_profile_enabled=memory_store.user_profile_enabled)
+        return store.resolve_batch_entries(target, ops), FAILURE_CLASS.get()
+
+    result, failure = dry_run()
+    limit = memory_store.user_char_limit if target == "user" else memory_store.memory_char_limit
+    if result.get("success"):
+        return f"capacity if approved: {result['projected_chars']:,}/{result['limit']:,} chars ({target})"
+    if failure == "stale_entry":
+        return "stale: the pinned entry changed since this was staged; approve will refuse it (reject it)"
+    if failure == "over_budget":
+        projected, _ = dry_run(unbounded=True)
+        size = f"{projected['projected_chars']:,}/{limit:,} chars" if projected.get("success") else f"over {limit:,} chars"
+        return f"over budget: approving would put {target} at {size}; approve will refuse it"
+    return f"would fail: {result.get('error', 'unknown error')}"
 
 
 def _apply_one(subsystem: str, rec, memory_store):

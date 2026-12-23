@@ -320,8 +320,9 @@ class CLIModalMixin:
         # Ctrl+G bypasses Enter. Preserve deferred prompts (including a leading
         # /yolo) for the same composer-only check when the queue drains.
         from hermes_cli.yolo_inline import ComposerPrompt, extract_inline_yolo, inline_yolo_enabled
-        if "/yolo" in text.lower() and inline_yolo_enabled(self.config) and extract_inline_yolo(text)[0]:
-            text = ComposerPrompt(self._apply_inline_yolo(text, require_busy=True))
+        config = getattr(self, "config", None)
+        if "/yolo" in text.lower() and inline_yolo_enabled(config) and extract_inline_yolo(text)[0]:
+            text = ComposerPrompt(self._apply_inline_yolo(text, require_busy=True))  # ty: ignore[missing-attribute]
         # `!<command>` shell mode is checked before slash dispatch, matching the Enter path.
         try:
             if self.handle_bang_shell(text):

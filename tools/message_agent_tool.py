@@ -107,7 +107,10 @@ def message_agent_authorized(agent: Any) -> bool:
 def ensure_message_agent_tool(agent: Any) -> bool:
     """Inject the ``message_agent`` schema into an authorized session's tool list (once per turn).
     Idempotent while membership is unchanged. Drop the schema when the session stops qualifying
-    (a non-Desktop Bot Chat that loses its title)."""
+    (a non-Desktop Bot Chat that loses its title). A fork (``_turn_origin``) is left as it is: it
+    is detached from the store, so it cannot re-derive the parent's gate (room lineage, Bot Chat
+    title), and its dispatch is refused anyway. A same-model fork thereby keeps its parent's exact
+    tools[]; a routed fork keeps the surface it built for its own model."""
     try:
         if not getattr(agent, "_bot_mode_protocol", True):
             return False
@@ -116,6 +119,8 @@ def ensure_message_agent_tool(agent: Any) -> bool:
             isinstance(t, dict) and t.get("function", {}).get("name") == MESSAGE_AGENT_TOOL_NAME
             for t in tools
         )
+        if getattr(agent, "_turn_origin", None):
+            return present
         if not message_agent_authorized(agent):
             if present:
                 agent.tools = [t for t in tools if not (isinstance(t, dict) and

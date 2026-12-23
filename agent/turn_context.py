@@ -1564,7 +1564,8 @@ def build_turn_context(
     apply_requested_tool_rebuild(agent)
 
     # Bot Mode DM tool — injected ONLY into a bot's canonical "Bot Chat" session or a Desktop
-    # chat on a Bot-Mode-managed install; gate is session-stable, so cache-safe.
+    # chat on a Bot-Mode-managed install; the platform half of the gate never changes in a session.
+    # A fork's tools[] is left as built (a same-model fork's is its parent's exact list).
     try:
         from tools.message_agent_tool import ensure_message_agent_tool
 

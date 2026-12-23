@@ -125,7 +125,7 @@ const MENTION_NOTE_LEAD = '[@mentions resolved from the Bot Mode roster'
 /** What the note tells an agent without message_agent (an older backend, a non-Desktop surface,
  *  or Bot Mode messaging turned off): hand the work over on the kanban board before giving up. */
 const MENTION_NOTE_FALLBACK =
-  'If this session has no message_agent tool but has kanban_create, hand the work over as a kanban task instead: call kanban_create with assignee set to that agent\u2019s profile name (the quoted agent profile above) and your composed brief as the body, then tell the user the task id. That works only for an agent on this machine: an agent on another machine cannot take a kanban task from here. Only if neither route reaches the agent, say agent messaging is unavailable here.'
+  'If this session has no message_agent tool but has kanban_create, hand the work over as a kanban task instead: call kanban_create with assignee set to that agent\u2019s profile name (the quoted agent profile above), a short title, and your composed brief as the body, then tell the user the task id. That works only for an agent on this machine: an agent on another machine cannot take a kanban task from here. Only if neither route reaches the agent, say agent messaging is unavailable here.'
 
 export default {
   id: ID,

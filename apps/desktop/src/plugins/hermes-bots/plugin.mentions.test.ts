@@ -482,6 +482,7 @@ describe('the mention middleware', () => {
 
     expect(kanban).toBeGreaterThan(note.indexOf('message_agent'))
     expect(note).toMatch(/assignee set to that agent\u2019s profile name/)
+    expect(note).toMatch(/a short title/) // kanban_create requires title as well as assignee
     expect(note.indexOf('agent messaging is unavailable')).toBeGreaterThan(kanban)
     expect(note.endsWith(']')).toBe(true)
   })

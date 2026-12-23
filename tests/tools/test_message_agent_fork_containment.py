@@ -82,10 +82,36 @@ class _Wire:
 def desktop_chat(tmp_path, monkeypatch):
     """A real Desktop side chat ("Weekly Planning") on a managed install, one turn in, plus every
     delivery seam recorded: canonical admissions, runner spawns, DM files."""
+    yield from _chat(tmp_path, monkeypatch, platform="desktop", expect_tool=True)
+
+
+@pytest.fixture()
+def room_member_chat(tmp_path, monkeypatch):
+    """A classic group-room member session, created as Desktop's group-turns.ts does (source "gui",
+    hidden, titled "Group: …") before its first turn: the parent never carries message_agent."""
+    yield from _chat(tmp_path, monkeypatch, platform="desktop", expect_tool=False,
+                     title="Group: r-1 · t1", hidden=True)
+
+
+@pytest.fixture()
+def cli_bot_chat(tmp_path, monkeypatch):
+    """A canonical Bot Chat on a non-Desktop surface: the parent carries message_agent by its title,
+    which a detached fork cannot read back from a store."""
+    yield from _chat(tmp_path, monkeypatch, platform="cli", expect_tool=True, title="Bot Chat")
+
+
+def _chat(tmp_path, monkeypatch, *, platform: str, expect_tool: bool, title: str | None = None,
+          hidden: bool = False):
+    from persistence.conversation.sessions import NewSession
     from persistence_assembly import open_persistence, profile_scope
 
     home = _managed_home()
     db = open_persistence(profile_scope(home=home))
+    if title is not None:
+        db.sessions.create(NewSession(session_id="s1", source="gui" if platform == "desktop" else platform))
+        db.sessions.set_title("s1", title)
+    if hidden:
+        db.sessions.set_hidden("s1", True)
 
     admissions, spawns = [], []
     monkeypatch.setattr(live_delivery, "find_canonical_live_owner", lambda h: dict(
@@ -118,12 +144,12 @@ def desktop_chat(tmp_path, monkeypatch):
 
     parent = AIAgent(api_key="test-key-1234567890", provider="openrouter", base_url="https://openrouter.ai/api/v1",
                      model="test/model", api_mode="chat_completions", persistence=db, session_id="s1",
-                     enabled_toolsets=["file"], platform="desktop", quiet_mode=True, max_iterations=4,
+                     enabled_toolsets=["file"], platform=platform, quiet_mode=True, max_iterations=4,
                      skip_context_files=True, skip_memory=True)
     parent._disable_streaming = True
     parent.compression_enabled = False
     turn = parent.run_conversation("hello")
-    assert MESSAGE_AGENT_TOOL_NAME in {t["function"]["name"] for t in wire.requests[-1]["tools"]}
+    assert (MESSAGE_AGENT_TOOL_NAME in {t["function"]["name"] for t in wire.requests[-1]["tools"]}) is expect_tool
     yield SimpleNamespace(parent=parent, history=turn["messages"], wire=wire, admissions=admissions,
                           spawns=spawns, dm_dir=dm_dir)
     db.close()
@@ -178,6 +204,23 @@ def test_fork_of_desktop_chat_cannot_dm_even_without_the_whitelist(desktop_chat,
     monkeypatch.setattr(plugins_mod, "set_thread_tool_whitelist", lambda *a, **kw: None)
     _FORKS[fork](desktop_chat)
     _assert_contained(desktop_chat, "fork")
+
+
+@pytest.mark.parametrize("fork", list(_FORKS))
+@pytest.mark.parametrize("parent", ["room_member_chat", "cli_bot_chat"])
+def test_fork_advertises_exactly_the_parents_tools(request, parent, fork):
+    """A detached fork has no store, so it cannot re-derive the parent's gate (room lineage, Bot
+    Chat title). It must keep the inherited tools[] as is: a room member's fork must not gain
+    message_agent, and a Bot Chat's fork must not lose it."""
+    chat = request.getfixturevalue(parent)
+    _FORKS[fork](chat)
+    requests = _fork_requests(chat)
+    assert requests, "the fork never reached the provider"
+    parent_tools = chat.wire.requests[0]["tools"]
+    assert all(r["tools"] == parent_tools for r in requests)
+    assert chat.admissions == []
+    assert chat.spawns == []
+    assert list(chat.dm_dir.iterdir()) == []
 
 
 def test_the_parent_desktop_chat_itself_still_sends(desktop_chat):

@@ -375,6 +375,8 @@ def _run_remote_cell(kernel: RemoteKernel, code: str, timeout: int) -> tuple[str
     try:
         return "timeout", {"stdout": kernel.sh(f"cat {q_cells}/{_LIVE_OUTPUT_NAME} 2>/dev/null", timeout=20)}
     except Exception:
+        # The timeout itself must still be reported when the sandbox cannot be read any more.
+        logger.warning("remote kernel: could not read the timed-out cell's output", exc_info=True)
         return "timeout", {}
 
 

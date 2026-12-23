@@ -62,12 +62,44 @@ export async function installedCommit(root: string, git: () => null | string): P
   return binary && (await promisify(execFile)(binary, ['-C', root, 'rev-parse', 'HEAD'], { timeout: ATTACH_DEADLINE_MS })).stdout.trim()
 }
 
+async function hasControlSocketEntry(dir: string): Promise<boolean> {
+  for (const name of ['gateway.sock', 'gateway.sock.path']) {
+    try {
+      await fs.lstat(path.join(dir, name))
+
+      return true
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {throw error}
+    }
+  }
+
+  return false
+}
+
+async function isOwnerOnlyDir(dir: string): Promise<boolean> {
+  const node = await fs.lstat(dir)
+
+  return node.isDirectory() && node.uid === process.getuid?.() && (node.mode & 0o077) === 0
+}
+
 /** The control socket that answers for `home`: its own, or that of the default agent whose gateway serves it. */
-async function controlSocketFor(home: string): Promise<string> {
-  const root = path.basename(path.dirname(home)) === 'profiles' ? path.dirname(path.dirname(home)) : null
+async function controlSocketFor(home: string, rootHome: string): Promise<string> {
+  const profilesDir = path.dirname(home)
+  const root = path.basename(profilesDir) === 'profiles' && path.dirname(profilesDir) === rootHome ? rootHome : null
 
   for (const candidate of root ? [home, root] : [home]) {
-    if (await privateNode(candidate, 'home')) {break}
+    if (await privateNode(candidate, 'home')) {
+      // Never trust a socket inside a group-writable folder, and never skip past a standalone
+      // profile's own socket. Only when a non-default profile is group-writable (e.g. umask 0002)
+      // inside a strict 0700 Hermes root and holds no socket/pointer may we fall through to root.
+      if (candidate !== home || !root || await hasControlSocketEntry(home) || !await isOwnerOnlyDir(root)) {
+        break
+      }
+
+      await privateNode(profilesDir, 'home')
+
+      continue
+    }
 
     try {
       return await resolveControlSocket(candidate)
@@ -122,12 +154,15 @@ export async function attachRunningLocalGateway(query: RunningGatewayQuery, log:
   if (process.platform === 'win32' || !query.installRoot) {return null}
 
   try {
-    const home = await profileHome(query.hermesHome, query.profile)
+    const [home, rootHome] = await Promise.all([
+      profileHome(query.hermesHome, query.profile),
+      reservedHome(query.hermesHome)
+    ])
 
     if (!home || await anyProfileRunsElsewhere(query.hermesHome)) {return null}
 
     const [verdict, commit] = await Promise.all([
-      controlSocketFor(home).then(socketPath => resolveProfile(socketPath, home)),
+      controlSocketFor(home, rootHome).then(socketPath => resolveProfile(socketPath, home)),
       installedCommit(query.installRoot, query.git)
     ])
 

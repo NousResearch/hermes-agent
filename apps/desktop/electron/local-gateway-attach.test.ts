@@ -81,12 +81,79 @@ describe.skipIf(process.platform === 'win32')('attachRunningLocalGateway', () =>
   ])('asks the default agent\'s gateway for %s', async (_case, profile, saved) => {
     const work = path.join(home, 'profiles', 'work')
     await fs.mkdir(work, { recursive: true })
+    await fs.chmod(path.dirname(work), 0o700)
+    await fs.chmod(work, 0o700)
 
     if (saved) {await fs.writeFile(path.join(home, 'active_profile'), saved)}
     await serveVerdict(readyVerdict(work))
 
     expect((await attach({ profile }))?.gatewayEndpoint).toMatchObject({ profile_id: work, control_home: home })
     expect(asked[0].params).toEqual({ home: work })
+  })
+
+  it('asks the private root gateway when a non-default profile dir is 0775 (umask 0002) with no socket of its own', async () => {
+    const work = path.join(home, 'profiles', 'work')
+    await fs.mkdir(work, { recursive: true })
+    await fs.chmod(path.dirname(work), 0o775)
+    await fs.chmod(work, 0o775)
+    await serveVerdict(readyVerdict(work))
+
+    expect((await attach({ profile: 'work' }))?.gatewayEndpoint).toMatchObject({ profile_id: work, control_home: home })
+    expect(asked[0].params).toEqual({ home: work })
+  })
+
+  it('refuses a 0775 non-default profile dir when it holds a socket/pointer or when the root is not 0700', async () => {
+    const work = path.join(home, 'profiles', 'work')
+    await fs.mkdir(work, { recursive: true })
+    await fs.chmod(path.dirname(work), 0o775)
+    await fs.chmod(work, 0o775)
+    await serveVerdict(readyVerdict(work))
+
+    // Root traversable by group/other (0755): hand off to gateway ensure.
+    await fs.chmod(home, 0o755)
+    expect(await attach({ profile: 'work' })).toBeNull()
+    expect(asked).toEqual([])
+    await fs.chmod(home, 0o700)
+
+    // A socket or pointer inside the 0775 profile dir must neither be trusted nor bypassed to root.
+    await fs.writeFile(path.join(work, 'gateway.sock.path'), '/tmp/elsewhere/control.sock')
+    expect(await attach({ profile: 'work' })).toBeNull()
+    expect(asked).toEqual([])
+    await fs.rm(path.join(work, 'gateway.sock.path'))
+
+    const fakeServer = net.createServer()
+    const fakeSock = path.join(work, 'gateway.sock')
+    await new Promise<void>(resolve => fakeServer.listen(fakeSock, resolve))
+    await fs.chmod(fakeSock, 0o600)
+    try {
+      expect(await attach({ profile: 'work' })).toBeNull()
+      expect(asked).toEqual([])
+    } finally {
+      await new Promise(resolve => fakeServer.close(resolve))
+    }
+  })
+
+  it('refuses a symlinked profile dir pointing into another root', async () => {
+    const foreign = await shortSocketTmpDir('gw-foreign-')
+    const foreignWork = path.join(foreign, 'profiles', 'work')
+    try {
+      await fs.chmod(foreign, 0o700)
+      await fs.mkdir(foreignWork, { recursive: true })
+      await fs.chmod(path.dirname(foreignWork), 0o700)
+      await fs.chmod(foreignWork, 0o700)
+      const foreignServer = net.createServer()
+      await new Promise<void>(resolve => foreignServer.listen(path.join(foreign, 'gateway.sock'), resolve))
+      await fs.chmod(path.join(foreign, 'gateway.sock'), 0o600)
+      try {
+        await fs.mkdir(path.join(home, 'profiles'), { recursive: true })
+        await fs.symlink(foreignWork, path.join(home, 'profiles', 'work'))
+        expect(await attach({ profile: 'work' })).toBeNull()
+      } finally {
+        await new Promise(resolve => foreignServer.close(resolve))
+      }
+    } finally {
+      await fs.rm(foreign, { recursive: true, force: true })
+    }
   })
 
   const verdicts: [string, (ready: ReturnType<typeof readyVerdict>) => object][] = [

@@ -21,7 +21,7 @@ import { codiconIcon } from '@/components/ui/codicon'
 import { Command, CommandGroup, CommandInput, CommandItem, CommandList } from '@/components/ui/command'
 import { HighlightMatches } from '@/components/ui/highlight-matches'
 import { KbdCombo } from '@/components/ui/kbd'
-import { getHermesConfigRecord, listAllProfileSessions } from '@/hermes'
+import { listAllProfileSessions } from '@/hermes'
 import { useMediaQuery } from '@/hooks/use-media-query'
 import { type Translations, useI18n } from '@/i18n'
 import { sessionTitle } from '@/lib/chat-runtime'
@@ -102,6 +102,7 @@ import { isUserTheme, resolveTheme } from '@/themes/user-themes'
 import { drawableProjectIcon } from '../chat/sidebar/projects/project-appearance'
 import type { SidebarProjectTree } from '../chat/sidebar/projects/workspace-groups'
 import { buildSessionByAnyId, resolvePinnedSessions } from '../chat/sidebar/session-index'
+import { useHermesConfigRecord } from '../hooks/use-config-record'
 import { openSessionFromPicker, openSessionIntentFromModifiers } from '../open-session'
 import {
   AGENTS_ROUTE,
@@ -757,26 +758,24 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
 
   const modHeld = useModHeld()
 
-  // Server-backed sources for the type-to-search groups. This component only
-  // exists while the palette is open, so the queries are inherently lazy — no
-  // `enabled` gate needed. react-query handles caching/dedup/staleness, so a
-  // reopen paints from cache and revalidates in the background.
-  const configQuery = useQuery({
-    queryKey: ['command-palette', 'config'],
-    queryFn: () => getHermesConfigRecord()
-  })
+  // Both `searchGroups` and `settingsPageGroups` filter on `search.trim()`,
+  // so keep server-backed queries idle until the user types.
+  const hasSearch = search.trim().length > 0
+  const configQuery = useHermesConfigRecord(undefined, hasSearch)
 
   // staleTime 0 (not the 60s client default): renames, pins, and archives
   // happen in the sidebar while this component is unmounted, so nothing can
   // invalidate these keys — every open must revalidate. The cached page
   // still paints instantly; the live-store overlay below covers the gap.
   const sessionsQuery = useQuery({
+    enabled: hasSearch,
     queryKey: ['command-palette', 'sessions'],
     queryFn: () => listAllProfileSessions(200, 1, 'exclude'),
     staleTime: 0
   })
 
   const archivedQuery = useQuery({
+    enabled: hasSearch,
     queryKey: ['command-palette', 'archived'],
     queryFn: () => listAllProfileSessions(200, 0, 'only'),
     staleTime: 0
@@ -1213,9 +1212,9 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
   // Settings results are the DEEP catalog (schema-driven config fields,
   // appearance controls, stored credentials — the same entries the Settings
   // page serves), not a hardcoded key list: ⌘K is the de-facto settings
-  // search everywhere, so root and the settings page must agree. The body
-  // mounts per open, so the catalog queries fire on open and stay warm.
-  const settingsCatalog = useSettingsSearchCatalog(true)
+  // search everywhere, so root and the settings page must agree. Only enabled
+  // once the user starts typing (both consumers gate on `search.trim()`).
+  const settingsCatalog = useSettingsSearchCatalog(hasSearch)
 
   const settingsEntryItem = useCallback(
     (entry: SettingsSearchEntry): PaletteItem => ({

@@ -89,7 +89,7 @@ def record_merged_provenance(
     """Stamp per-constituent authoritative producer provenance on *target* before merge rewrites it."""
     prov_layout = (constituent_provenance_entries(target, prev_content) if prev_content else []) + (
         constituent_provenance_entries(absorbed, new_content) if new_content else [])
-    if prov_layout:
+    if prov_layout and any(tag != "legacy" for _, tag in prov_layout):
         target[MERGED_TURN_PROVENANCE] = prov_layout
     else:
         target.pop(MERGED_TURN_PROVENANCE, None)

@@ -7,11 +7,14 @@ import sys
 # piling hundreds of full CLI boots onto 8 cores (measured load 136; session.resume blew its
 # 30s budget and chats died with "gateway connection closed"). This gate runs at package
 # import - before any heavy submodule loads, inside every launcher path (the Desktop re-pins
-# its own shims, so the gate must live here) - and bounds concurrent ticket invocations to 8
-# flock slots shared with the venv wrapper's guard, shedding entirely above 2x cores. Excess
-# calls exit 75 (EX_TEMPFAIL) in milliseconds; the machine recovers and calls succeed again.
-# Non-ticket argv (including `gateway run`) passes through untouched.
-if "gateway" in sys.argv and "tickets" in sys.argv:
+# its own shims, so the gate must live here) - and bounds concurrent one-shot ticket
+# invocations to 8 flock slots shared with the venv wrapper's guard, shedding entirely above
+# 2x cores. Excess calls exit 75 (EX_TEMPFAIL) in milliseconds; the machine recovers and calls
+# succeed again. Long-lived `--serve` daemons and fast `--probe` checks are exempt so they
+# never exhaust the 8 slots or trigger Desktop's `serve --isolated` fallback. Non-ticket argv
+# (including `gateway run`) passes through untouched.
+if ("gateway" in sys.argv and "tickets" in sys.argv
+        and "--serve" not in sys.argv and "--probe" not in sys.argv):
     import fcntl as _fcntl
     import os as _os
 

@@ -7,6 +7,7 @@ import logging
 import os
 import threading
 import time
+import uuid
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -373,7 +374,7 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
         like every other caller or a probe can race a concurrent rotation.
         """
         with self._lock:
-            available, _pending = self._available_entries(model=model)
+            available, _pending = self._available_entries(model=model, new_selection=True)
             return bool(available)
 
     def lift_reopened_cooldowns(self, *, model: Optional[str] = None, endpoint_url: Optional[str] = None) -> bool:
@@ -398,7 +399,7 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
         """
         with self._lock:
             endpoint_url = _endpoint_scope(self._entries, endpoint_url)
-            available, _pending = self._available_entries(model=model)
+            available, _pending = self._available_entries(model=model, new_selection=True)
             if _serving(available, endpoint_url):
                 return None
             # Mirror _available_entries: a sole credential's transient throttle cools down in seconds, and the fallback
@@ -568,16 +569,54 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
     # ``invalid_grant``. These helpers adopt the fresher pair from wherever the provider's token authority lives,
     # clearing stale exhaustion state.
 
-    def _sync_anthropic_entry_from_credentials_file(self, entry: PooledCredential, creds=None) -> PooledCredential:
-        """Sync a claude_code entry from ~/.claude/.credentials.json (or ``creds`` read already) if tokens differ."""
+    def _adopt_claude_login(self, entry: PooledCredential, creds: dict[str, Any]) -> Optional[PooledCredential]:
+        """Take a complete login, never a mixture of the new bearer and the dead grant."""
+        from agent.anthropic_credentials import claude_owner_fingerprint, usable_claude_code_login
+        changed_owner = entry.claude_owner != creds.get("_owner")
+        if (not creds.get("_owner") or creds.get("accessToken") == entry.access_token
+                or auth_mod.is_source_suppressed("anthropic", "claude_code")
+                or not usable_claude_code_login(creds, allow_expired_with_refresh=changed_owner)):
+            return None
+        # On an owner change the caller retires the old id and persists both changes
+        # together. Requests for the old id must never follow the new account.
+        fp = claude_owner_fingerprint(creds["_owner"])
+        extra = {**entry.extra, "claude_owner_fp": fp} if fp else dict(entry.extra)
+        new_id = entry.id
+        if changed_owner:
+            peer_id = next(
+                (r.get("id") for r in auth_mod.read_credential_pool(self.provider)
+                 if r.get("source") == "claude_code" and r.get("id") and r.get("id") != entry.id
+                 and fp and r.get("claude_owner_fp") == fp),
+                None,
+            )
+            new_id = str(peer_id) if peer_id else uuid.uuid4().hex[:6]
+        return self._adopt(
+            entry, persist=not changed_owner, id=new_id,
+            claude_owner=creds["_owner"], extra=extra,
+            access_token=creds["accessToken"], refresh_token=creds.get("refreshToken") or None,
+            expires_at_ms=creds["expiresAt"], model_cooldowns=None, model_cooldown_kinds=None, **_CLEAR_STATUS,
+        )
+
+    def _sync_anthropic_entry_from_credentials_file(
+        self, entry: PooledCredential, creds=None, *, new_selection: bool = False,
+    ) -> Optional[PooledCredential]:
+        """Follow rotations of the selected login. None stops a bound refresh on an owner change."""
         if self.provider != "anthropic" or entry.source != "claude_code":
             return entry
         try:
-            from agent.anthropic_credentials import read_claude_code_credentials
+            from agent.anthropic_credentials import claude_code_owner_matches, read_claude_code_credentials
             creds = read_claude_code_credentials() if creds is None else creds
             if not creds:
                 return entry
+            if not claude_code_owner_matches(
+                entry.claude_owner, entry.access_token or "", entry.refresh_token or "", creds
+            ):
+                return self._adopt_claude_login(entry, creds) if new_selection else None
+            if entry.claude_owner is None and creds.get("_owner") is not None:
+                entry = self._adopt(entry, persist=False, claude_owner=creds["_owner"])
             file_refresh = creds.get("refreshToken", "")
+            if entry.last_status == STATUS_DEAD and not file_refresh:
+                return self._adopt_claude_login(entry, creds)
             file_access = creds.get("accessToken", "")
             # Access tokens can be re-issued without a new refresh token, so checking only refresh_token leaves a stale
             # access_token in the pool -> 401 on every request until the exhausted TTL expires.
@@ -590,7 +629,7 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
                     entry,
                     access_token=file_access or entry.access_token,
                     refresh_token=file_refresh or entry.refresh_token,
-                    expires_at_ms=creds.get("expiresAt", 0) or entry.expires_at_ms,
+                    expires_at_ms=creds.get("expiresAt", 0) if file_access else entry.expires_at_ms,
                     **_CLEAR_STATUS,
                 )
         except Exception as exc:
@@ -864,18 +903,26 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
                 # A peer may have removed or benched the bound row while we waited for the locks.
                 if recheck is not None:
                     synced = recheck(synced)
-                    if synced is None:
-                        return None
                 elif claude_code:
                     synced = self._sync_anthropic_entry_from_credentials_file(synced)
+                if synced is None:
+                    return None
                 if failed_key and synced is entry:  # no newer row was read (unchanged, unreadable, or borrowed)
                     adopt = self._replaces_failed_key(entry, failed_key)
                 else:  # claude_code: only a new grant counts; a pool-owned row also counts a new bearer
                     adopt = synced.refresh_token != entry.refresh_token or (
                         not claude_code and synced.access_token != entry.access_token)
                 if adopt:
+                    # A different grant alone cannot repair a rejected bearer.
+                    if claude_code and force and synced.access_token == (failed_key or entry.access_token):
+                        return None
                     return synced
-                return self._refresh_entry_impl(synced, force=force) if allow_post else None
+                if not allow_post:
+                    return None
+                # Claude Code can renew just the bearer before the locked sync. The
+                # synced row then holds the replacement, not the key that failed.
+                previous_key = (failed_key or entry.access_token) if claude_code else None
+                return self._refresh_entry_impl(synced, force=force, failed_key=previous_key)
 
     def _replaces_failed_key(self, synced: PooledCredential, failed_key: str) -> bool:
         """``synced`` holds a bearer other than the failed one that is not DEAD/EXHAUSTED, due, or a spent rotation."""
@@ -983,10 +1030,12 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
             # re-POST recovery path — there is nothing left to retry with.
             raise _RefreshDone(self._fail_closed_unpersisted_rotation(entry, wexc, store=store))
 
-    def _refresh_anthropic(self, entry: PooledCredential) -> PooledCredential:
+    def _refresh_anthropic(self, entry: PooledCredential, *, failed_key: Optional[str] = None) -> PooledCredential:
         """POST the Anthropic refresh, commit to the singleton, return the rotated (unpersisted) entry."""
-        from agent.anthropic_credentials import entry_rotation_is_spent, refresh_anthropic_oauth_pure
-        from agent.anthropic_credentials import spent_rotation_source_path
+        from agent.anthropic_credentials import (
+            ClaudeCodeKeychainTooLarge, entry_rotation_is_spent, refresh_anthropic_oauth_pure,
+            renewed_claude_code_login, spent_rotation_source_path,
+        )
 
         # Never POST a refresh token another process already spent: the
         # durable sidecar verdict is what a fresh interpreter sees here.
@@ -1000,7 +1049,24 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
                 ),
                 store=str(source_path or "credential store"),
             ))
-        refreshed = refresh_anthropic_oauth_pure(entry.refresh_token, use_json=entry.source.endswith("hermes_pkce"))
+        refresh_token = entry.refresh_token or ""
+        try:
+            refreshed = refresh_anthropic_oauth_pure(refresh_token, use_json=entry.source.endswith("hermes_pkce"))
+        except ClaudeCodeKeychainTooLarge as blocked:
+            # No POST took place. Never retry a fresh grant or bench a local size refusal.
+            from agent.anthropic_credentials import record_claude_code_refusal
+            if entry.source != "claude_code" or blocked.owner != entry.claude_owner:
+                record_claude_code_refusal()
+                raise _RefreshDone(None) from None
+            if renewed := renewed_claude_code_login(blocked, failed_key or entry.access_token):
+                # The owner already committed the renewal. Never pair a bearer-only
+                # replacement with the old grant or write it back to either store.
+                synced = self._adopt(entry, persist=False, access_token=renewed["accessToken"],
+                                     refresh_token=renewed["refreshToken"] or None,
+                                     expires_at_ms=renewed["expiresAt"], **_CLEAR_STATUS)
+                raise _RefreshDone(synced) from None
+            record_claude_code_refusal()
+            raise _RefreshDone(None) from None
         updated = replace(
             entry,
             access_token=refreshed["access_token"],
@@ -1027,7 +1093,7 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
         # is rebound to the synced row so the failure path below recovers against the pair we POSTed.
         try:
             if self.provider == "anthropic":
-                updated = self._refresh_anthropic(entry)
+                updated = self._refresh_anthropic(entry, failed_key=failed_key)
             elif self.provider in _TOKENS_SINGLETON_PROVIDERS:
                 entry = self._sync_entry_from_auth_store(entry)
                 updated = self._post_tokens_refresh(entry)
@@ -1056,7 +1122,7 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
             return done.result
         except Exception as exc:
             logger.debug("Credential refresh failed for %s/%s: %s", self.provider, entry.id, exc)
-            return self._recover_failed_refresh(entry, exc)
+            return self._recover_failed_refresh(entry, exc, failed_key=failed_key)
 
         return self._commit_rotation(entry, updated)
 
@@ -1076,7 +1142,55 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
             live = self._sync_entry_from_auth_store(live)
         return live
 
-    def _recover_failed_refresh(self, entry: PooledCredential, exc: Exception) -> Optional[PooledCredential]:
+    def _recover_anthropic_refresh(
+        self, entry: PooledCredential, exc: Exception, failed_key: Optional[str],
+    ) -> Optional[PooledCredential]:
+        """Check the relevant store before attributing a refresh failure to a grant."""
+        from agent.anthropic_credentials import is_terminal_anthropic_refresh_error
+
+        if entry.source == "claude_code":
+            synced = self._sync_anthropic_entry_from_credentials_file(entry)
+            if synced is None:
+                return None
+            if synced.refresh_token != entry.refresh_token:
+                rejected = failed_key or entry.access_token
+                if synced.claude_owner and synced.expires_at_ms and self._replaces_failed_key(synced, rejected):
+                    return synced  # Already committed by Claude Code. Do not spend the new grant.
+                try:
+                    updated = self._refresh_anthropic(synced, failed_key=rejected)
+                except _RefreshDone as done:
+                    return done.result
+                except Exception as retry_exc:
+                    logger.debug("Claude Code refresh retry failed", exc_info=True)
+                    # Only a failure of the replacement can quarantine it.
+                    entry, exc = synced, retry_exc
+                else:
+                    return self._commit_rotation(synced, updated)
+            elif not plugin_row_is_expiring(synced, unreadable=True):  # claude_code rows are always OAuth
+                logger.debug("Credentials file has valid token, using without refresh")
+                return synced
+        else:
+            # Backstop for pool-owned sources (hermes_pkce, manual:dashboard_pkce):
+            # the winner may have persisted between our pre-check and our POST.
+            synced = self._sync_entry_from_pool_store(entry)
+            if synced.refresh_token != entry.refresh_token:
+                logger.debug("Anthropic OAuth refresh failed but pool store has newer tokens — adopting")
+                return self._adopt(synced, **_MARK_OK)
+        if is_terminal_anthropic_refresh_error(exc):
+            # A dead grant is not "exhausted": benching it for a TTL replays the dead token every
+            # hour at DEBUG, so the lost login left no trace (#113023). Never touch the external
+            # CLI's credentials file here — only Hermes' own row goes DEAD.
+            logger.warning(
+                "Anthropic OAuth refresh token for %s is terminally invalid (%s); the credential "
+                "leaves rotation. Re-run 'hermes auth add anthropic' to sign in again.",
+                entry.label or entry.id[:8], exc)
+            self._mark_dead_refresh_grant(entry, exc)
+            return None
+        self._mark_exhausted(entry, None)
+        return None
+
+    def _recover_failed_refresh(self, entry: PooledCredential, exc: Exception, *,
+                                failed_key: Optional[str] = None) -> Optional[PooledCredential]:
         """After a failed refresh POST: adopt a peer's rotation, quarantine a dead grant, or bench.
 
         Another process may have consumed the refresh token between our
@@ -1084,52 +1198,7 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
         authority once more and adopt fresher tokens before giving up.
         """
         if self.provider == "anthropic":
-            if entry.source == "claude_code":
-                synced = self._sync_anthropic_entry_from_credentials_file(entry)
-                if synced.refresh_token != entry.refresh_token:
-                    logger.debug("Retrying refresh with synced token from credentials file")
-                    try:
-                        from agent.anthropic_credentials import refresh_anthropic_oauth_pure
-                        refreshed = refresh_anthropic_oauth_pure(
-                            synced.refresh_token, use_json=synced.source.endswith("hermes_pkce"),
-                        )
-                        # Commit to the authoritative singleton BEFORE marking or persisting the pool row, or a failed
-                        # write leaves an "ok" row that the next load_pool() re-seeds over.
-                        self._commit_anthropic_rotation(synced, refreshed)
-                        return self._adopt(
-                            synced,
-                            access_token=refreshed["access_token"],
-                            refresh_token=refreshed["refresh_token"],
-                            expires_at_ms=refreshed["expires_at_ms"],
-                            last_status=STATUS_OK,
-                            last_status_at=None,
-                            last_error_code=None,
-                        )
-                    except _RefreshDone as done:
-                        return done.result
-                    except Exception as retry_exc:
-                        logger.debug("Retry refresh also failed: %s", retry_exc)
-                elif not plugin_row_is_expiring(synced, unreadable=True):  # claude_code rows are always OAuth
-                    logger.debug("Credentials file has valid token, using without refresh")
-                    return synced
-            else:
-                # Backstop for pool-owned sources (hermes_pkce, manual:dashboard_pkce):
-                # the winner may have persisted between our pre-check and our POST.
-                synced = self._sync_entry_from_pool_store(entry)
-                if synced.refresh_token != entry.refresh_token:
-                    logger.debug("Anthropic OAuth refresh failed but pool store has newer tokens — adopting")
-                    return self._adopt(synced, **_MARK_OK)
-            from agent.anthropic_credentials import is_terminal_anthropic_refresh_error
-            if is_terminal_anthropic_refresh_error(exc):
-                # A dead grant is not "exhausted": benching it for a TTL replays the dead token every
-                # hour at DEBUG, so the lost login left no trace (#113023). Never touch the external
-                # CLI's credentials file here — only Hermes' own row goes DEAD.
-                logger.warning(
-                    "Anthropic OAuth refresh token for %s is terminally invalid (%s); the credential "
-                    "leaves rotation. Re-run 'hermes auth add anthropic' to sign in again.",
-                    entry.label or entry.id[:8], exc)
-                self._mark_dead_refresh_grant(entry, exc)
-                return None
+            return self._recover_anthropic_refresh(entry, exc, failed_key)
         elif self.provider in _TOKENS_SINGLETON_PROVIDERS:
             _, display, _, terminal_fn_name = _TOKENS_SINGLETON_PROVIDERS[self.provider]
             # The pool row too: a peer instance's rotation of a manual row never reaches the singleton (#139727).
@@ -1310,7 +1379,7 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
             return None
         return {"status_cleared_at": cleared, **{f: row.get(f) or None for f in ("model_cooldowns", "model_cooldown_kinds")}}
 
-    def _resync_stale_entry(self, entry: PooledCredential) -> PooledCredential:
+    def _resync_stale_entry(self, entry: PooledCredential, *, new_selection: bool = False) -> PooledCredential:
         """Re-read an exhausted/DEAD singleton-seeded entry from its token authority.
 
         The user may have re-authed (``hermes model`` / ``hermes auth``, the
@@ -1320,6 +1389,8 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
         same way (#89415): the in-memory cooldown would otherwise outlive it.
         """
         if entry.last_status not in {STATUS_EXHAUSTED, STATUS_DEAD}:
+            if new_selection and self.provider == "anthropic" and entry.source == "claude_code":
+                return self._sync_anthropic_entry_from_credentials_file(entry, new_selection=True) or entry
             return entry
         reset = self._reset_cleared_after(entry)
         if reset is not None:
@@ -1327,13 +1398,25 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
         if entry.source != _RESYNC_SOURCE.get(self.provider):
             return entry
         if self.provider == "anthropic":
-            return self._sync_anthropic_entry_from_credentials_file(entry)
+            return self._sync_anthropic_entry_from_credentials_file(entry, new_selection=new_selection) or entry
         if self.provider == "nous":
             return self._sync_nous_entry_from_auth_store(entry)
         return self._sync_entry_from_auth_store(entry)
 
+    def _maybe_hydrate_claude_code_row(self, new_selection: bool) -> None:
+        if not (new_selection and self.provider == "anthropic" and self._store_seen is not None):
+            return
+        if any(e.source == "claude_code" for e in self._entries):
+            return
+        from agent.credential_sources import adopt_claude_code_login_enabled
+        if not adopt_claude_code_login_enabled() or auth_mod.is_source_suppressed("anthropic", "claude_code"):
+            return
+        disk_rows = auth_mod._entry_ids(auth_mod.read_credential_pool("anthropic"))
+        self._hydrate_replacement_claude_code_row(disk_rows, self._entries)
+
     def _available_entries(
         self, *, clear_expired: bool = False, refresh: bool = False, model: Optional[str] = None,
+        new_selection: bool = False,
     ) -> tuple[list[PooledCredential], list[PooledCredential]]:
         """Return (available, pending_refresh) for entries not in cooldown.
 
@@ -1350,14 +1433,17 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
         available: list[PooledCredential] = []
         pending_refresh: list[PooledCredential] = []
         sole_credential = self._is_sole_credential()
+        self._maybe_hydrate_claude_code_row(new_selection)
         for entry in self._entries:
             # Borrowed credentials persist as metadata-only references and are
             # hydrated from their live source on load; never lease an
             # unhydrated duplicate as an empty key.
             if (entry.auth_type == AUTH_TYPE_API_KEY and not entry.runtime_api_key) or claude_code_row_off(self.provider, entry):
                 continue
-            synced = self._resync_stale_entry(entry)
+            synced = self._resync_stale_entry(entry, new_selection=new_selection)
             if synced is not entry:
+                if synced.id != entry.id:
+                    entries_to_prune.append(entry.id)
                 entry = synced
                 cleared_any = True
             if entry.last_status == STATUS_DEAD:
@@ -1568,7 +1654,7 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
                 self._current_id = credential_id
                 return credential_id, []
 
-            available, pending_refresh = self._available_entries(clear_expired=True, refresh=True)
+            available, pending_refresh = self._available_entries(clear_expired=True, refresh=True, new_selection=True)
             if not available:
                 return None, pending_refresh
 
@@ -1612,6 +1698,8 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
             if entry is None:
                 if api_key_hint:
                     entry = self._find(lambda e: e.runtime_api_key == api_key_hint)
+                elif credential_id and self.provider == "anthropic":
+                    return None  # A new Claude Code login may have retired the requested row.
                 else:
                     entry = self._current_unlocked() or self._select_unlocked(refresh=False, count=False)[0]
             if entry is None:

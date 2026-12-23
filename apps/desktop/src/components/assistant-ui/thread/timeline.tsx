@@ -75,12 +75,23 @@ const ActiveThreadTimeline: FC = () => {
     const rows: TimelineSourceMessage[] = all.length
       ? all
           .filter(m => m.role === 'user')
-          .map(m => ({ id: m.id, rowId: m.rowId, role: m.role, text: messageContentText(m.parts) }))
+          .map(m => ({
+            id: m.id,
+            rowId: m.rowId,
+            role: m.role,
+            text: messageContentText(m.parts),
+            legacyProcessNotice: m.legacyProcessNotice
+          }))
       : auiRef.current
           .thread()
           .getState()
           .messages.filter(m => m.role === 'user')
-          .map(m => ({ id: m.id, role: m.role, text: messageContentText(m.content) }))
+          .map(m => ({
+            id: m.id,
+            role: m.role,
+            text: messageContentText(m.content),
+            legacyProcessNotice: m.metadata?.custom?.legacyProcessNotice === true
+          }))
 
     const next = deriveTimelineEntries(rows)
 
@@ -104,7 +115,8 @@ const ActiveThreadTimeline: FC = () => {
             id: message.id,
             rowId: message.rowId,
             role: message.role,
-            text: messageContentText(message.parts)
+            text: messageContentText(message.parts),
+            legacyProcessNotice: message.legacyProcessNotice
           }))
         )
       : []

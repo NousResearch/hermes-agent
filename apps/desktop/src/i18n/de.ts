@@ -587,6 +587,10 @@ export const deOverrides = {
       accessReadWriteBody: folder => `Lesen und schreiben: ${folder}`,
       networkTitle: 'Website-Zugriff erforderlich',
       networkTitleNamed: session => `Website-Zugriff erforderlich — ${session}`,
+      scheduleTitle: 'Hermes möchte einen Job planen',
+      scheduleTitleNamed: session => `Hermes möchte einen Job planen — ${session}`,
+      scheduleEditTitle: 'Hermes möchte einen geplanten Job ändern',
+      scheduleEditTitleNamed: session => `Hermes möchte einen geplanten Job ändern — ${session}`,
       allowAction: 'Erlauben',
       denyAction: 'Ablehnen',
       inputTitle: 'Eingabe erforderlich',
@@ -4315,6 +4319,8 @@ export const deOverrides = {
     attach: 'Anhängen',
     queued: count => `${count} eingereiht`,
     queuedPaused: count => `${count} eingereiht — pausiert`,
+    queuedAutomatic: count => `${count} automatisch`,
+    queueAutomaticNote: 'Automatisch, nicht von dir',
     attachmentOnly: 'Nur-Anhang-Turn',
     emptyTurn: 'Leerer Turn',
     hiddenQueued: 'Einrichtungshinweis',
@@ -4765,6 +4771,11 @@ export const deOverrides = {
     viewDocs: 'Installations-Doku ansehen',
     installTo: 'Wird installiert nach',
     retryAfterRun: "Ich hab's ausgeführt – erneut versuchen",
+    chooseCloudAgents: 'Wähle die zu verbindenden Agenten aus. Der erste wird jetzt geöffnet.',
+    runLocally: 'Hermes lokal ausführen',
+    fullDesktopDownload: 'Downloadseite für die vollständige Desktop-App öffnen.',
+    remoteAccessOff: 'Der Zugriff auf diesen Computer ist für entfernte Agenten anfangs deaktiviert.',
+    changeCloudAccount: 'Anderes Konto oder Team verwenden',
     setupChoiceTitle: 'Hermes Desktop einrichten',
     setupChoiceDesc:
       'Verbinden Sie diese App mit einem Hermes Gateway, das Sie bereits betreiben, oder installieren Sie Hermes lokal auf diesem Computer.',
@@ -5819,6 +5830,28 @@ export const deOverrides = {
         prefixedDone: (prefix, action) => `${prefix} ${action}`,
         runningPrefixedTool: (prefix, action) => `${prefix} ${action.toLowerCase()} wird ausgeführt`,
         runningTool: action => `${action} wird ausgeführt`
+      },
+      cronRow: {
+        savedNotScheduled: 'Gespeichert, aber nicht eingeplant',
+        running: 'Aufgabe wird geplant',
+        leftOut: name => `„${name}“ ausgelassen`,
+        leftOutUnnamed: 'Aufgabe ausgelassen',
+        proposed: name => `„${name}“ vorgeschlagen`,
+        proposedUnnamed: 'Aufgabe vorgeschlagen',
+        done: {
+          create: name => `„${name}“ geplant`,
+          update: name => `„${name}“ aktualisiert`,
+          remove: name => `„${name}“ entfernt`,
+          pause: name => `„${name}“ pausiert`,
+          resume: name => `„${name}“ fortgesetzt`
+        },
+        unnamed: {
+          create: 'Aufgabe geplant',
+          update: 'Aufgabe aktualisiert',
+          remove: 'Aufgabe entfernt',
+          pause: 'Aufgabe pausiert',
+          resume: 'Aufgabe fortgesetzt'
+        }
       },
       titles: {
         browser_click: {

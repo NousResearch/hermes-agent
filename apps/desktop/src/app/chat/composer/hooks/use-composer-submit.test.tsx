@@ -115,7 +115,7 @@ function renderSubmitHook({
   }
 
   const hook = renderHook(
-    () =>
+    (live: { busy?: boolean; busyInputMode?: SubmitHarnessOptions['busyInputMode']; disabled?: boolean }) =>
       useComposerSubmit({
         activeQueueSessionKey: sessionKey,
         activeQueueSessionKeyRef: { current: sessionKey },
@@ -141,9 +141,10 @@ function renderSubmitHook({
         queuedPrompts: [],
         sessionId: 'runtime-session',
         setComposerText: vi.fn(),
-        stashAt
+        stashAt,
+        ...live
       }),
-    { wrapper: Wrapper }
+    { initialProps: {}, wrapper: Wrapper }
   )
 
   return {
@@ -190,6 +191,64 @@ describe('useComposerSubmit external request routing', () => {
       clearQueuedPrompts('stored-session')
     }
   )
+
+  it.each(['interrupt', 'steer', 'queue'] as const)(
+    'holds Enter until the busy policy is read, then sends once as %s',
+    async mode => {
+      const h = renderSubmitHook({ busy: true, busyInputMode: null, text: 'after the drop' })
+      act(() => h.hook.result.current.submitDraft())
+      act(() => h.hook.result.current.submitDraft())
+      expect(h.onSteer).not.toHaveBeenCalled()
+      expect(h.queueCurrentDraft).not.toHaveBeenCalled()
+
+      await act(async () => h.hook.rerender({ busyInputMode: mode }))
+      await act(async () => h.hook.rerender({ busyInputMode: mode }))
+      expect(h.onSteer.mock.calls).toEqual(mode === 'queue' ? [] : [['after the drop', mode]])
+      expect(h.queueCurrentDraft).toHaveBeenCalledTimes(mode === 'queue' ? 1 : 0)
+      expect(h.onSubmit).not.toHaveBeenCalled()
+    }
+  )
+
+  it('sends a held Enter once as a normal message when the turn ends first', async () => {
+    const h = renderSubmitHook({ busy: true, busyInputMode: null, text: 'after the drop' })
+    act(() => h.hook.result.current.submitDraft())
+    await act(async () => h.hook.rerender({ busy: false }))
+    await act(async () => h.hook.rerender({ busy: false, busyInputMode: 'interrupt' }))
+    expect(h.onSubmit).toHaveBeenCalledExactlyOnceWith('after the drop', expect.anything())
+    expect(h.onSteer).not.toHaveBeenCalled()
+  })
+
+  it.each(['draft', 'chat', 'connection', 'open question', 'Stop'])('drops a held Enter on a change of: %s', async change => {
+    const h = renderSubmitHook({ busy: true, busyInputMode: null, text: 'after the drop' })
+    act(() => h.hook.result.current.submitDraft())
+
+    if (change === 'draft') {
+      h.editor.textContent = 'after the drop, edited'
+    } else if (change === 'chat') {
+      h.draftScopeRef.current = 'another-chat'
+    } else if (change === 'open question') {
+      $clarifyRequests.set({ 'runtime-session': { requestId: 'q' } } as never)
+    } else if (change === 'Stop') {
+      h.hook.result.current.dropHeldEnter()
+    }
+
+    await act(async () => h.hook.rerender({ disabled: change === 'connection' }))
+    await act(async () => h.hook.rerender({ busyInputMode: 'interrupt' }))
+    expect(h.onSteer).not.toHaveBeenCalled()
+    expect(h.onSubmit).not.toHaveBeenCalled()
+    expect(h.queueCurrentDraft).not.toHaveBeenCalled()
+    expect(h.clearDraft).not.toHaveBeenCalled()
+    $clarifyRequests.set({})
+  })
+
+  it('queues once when Queue is pressed while an Enter is held', async () => {
+    const h = renderSubmitHook({ busy: true, busyInputMode: null, text: 'after the drop' })
+    act(() => h.hook.result.current.submitDraft())
+    act(() => h.hook.result.current.queueDraft())
+    await act(async () => h.hook.rerender({ busyInputMode: 'interrupt' }))
+    expect(h.queueCurrentDraft).toHaveBeenCalledTimes(1)
+    expect(h.onSteer).not.toHaveBeenCalled()
+  })
 
   it('routes a refused native steer through canonical queue admission', async () => {
     $connection.set({ mode: 'local', wsUrl: 'ws://localhost/api/ws?native_dial=unminted' } as never)
@@ -1162,6 +1221,31 @@ describe('useComposerSubmit with a blocking prompt parked on the session', () =>
       busy: true,
       text: 'and also fix the padding'
     })
+
+    act(() => {
+      hook.result.current.submitDraft()
+    })
+
+    expect(queueCurrentDraft).toHaveBeenCalledTimes(1)
+    expect(onSteer).not.toHaveBeenCalled()
+    expect(onCancel).not.toHaveBeenCalled()
+  })
+
+  it('sends a typed message through the queue while a job suggestion card is open', () => {
+    // The owner withdraws an open job suggestion when this queued message is admitted
+    // (gateway/session_busy_controls.py::dismiss_job_suggestions): the turn ends and the message runs next.
+    setApprovalRequest({
+      command: '<cronjob_manage>',
+      description: 'Schedule these 2 jobs',
+      jobs: [
+        { index: 1, name: 'Check-in', summary: 'a' },
+        { index: 2, name: 'Pack', summary: 'b' }
+      ],
+      kind: 'schedule',
+      sessionId: 'runtime-session'
+    })
+
+    const { hook, onCancel, onSteer, queueCurrentDraft } = renderSubmitHook({ busy: true, text: 'book a taxi too' })
 
     act(() => {
       hook.result.current.submitDraft()

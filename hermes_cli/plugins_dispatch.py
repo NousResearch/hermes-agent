@@ -126,12 +126,11 @@ def _policy_error_block_directive(
         ),
     }
 
-# System-prompt sections are tightly bounded: they become high-trust prompt bytes charged every turn.
 SYSTEM_PROMPT_SECTION_POSITIONS = frozenset({"after_memory"})
-DEFAULT_SYSTEM_PROMPT_SECTION_MAX_CHARS = 4_000
-MAX_SYSTEM_PROMPT_SECTION_CHARS = 4_000
-MAX_SYSTEM_PROMPT_SECTIONS = 32
-MAX_SYSTEM_PROMPT_SECTIONS_TOTAL_CHARS = 8_000
+# What all sections share when the context-file limit is pinned lower (``context_file_max_chars``):
+# that key is about the user's own files, so it must not shrink plugins below what they always had.
+_MIN_SYSTEM_PROMPT_SECTIONS_CHARS = 8_000
+_SECTION_STUB_CHARS = 500  # about one stub: a shorter section would only grow by being replaced
 _SYSTEM_PROMPT_SECTION_ID_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,127}$")
 _SYSTEM_PROMPT_SECTION_HEADING_PREFIX = "## Plugin Context: "
 PLUGIN_SECTIONS_START = "<!-- hermes-plugin-sections:start -->"
@@ -158,6 +157,27 @@ def format_system_prompt_sections(sections: list) -> str:
     return f"{PLUGIN_SECTIONS_START}\n" + "\n\n".join(blocks) + f"\n{PLUGIN_SECTIONS_END}"
 
 
+def system_prompt_sections_limit(context_length: Optional[int]) -> int:
+    """Characters all plugin sections share in one prompt: ``plugins.system_prompt_sections_max_chars``,
+    else what a context file such as AGENTS.md gets for the session's window."""
+    from agent.prompt_builder import _get_context_file_max_chars
+    from hermes_cli.config import load_config_readonly
+
+    pinned = (load_config_readonly().get("plugins") or {}).get("system_prompt_sections_max_chars")
+    if isinstance(pinned, int) and not isinstance(pinned, bool) and pinned > 0:
+        return pinned
+    return max(_MIN_SYSTEM_PROMPT_SECTIONS_CHARS, _get_context_file_max_chars(context_length))
+
+
+def _section_stub(section: PluginSystemPromptSection, text: str, limit: int) -> str:
+    """What stands in a section's slot when it does not fit. The same text gives the same bytes on every
+    render (the file is named by content), so the cached prompt prefix survives a rebuild."""
+    from agent.hook_output_spill import save_full_text
+
+    return (f"[This section of plugin {section.plugin} is not shown: {len(text):,} characters, over its limit of "
+            f"{limit:,}; {save_full_text(text, by_content=True)}. Read that file before work this plugin covers.]")
+
+
 # Reserved event namespace prefix — only core may publish ``hermes:<event>``.
 HERMES_EVENT_NAMESPACE = "hermes"
 # Event recursion depth cap (subscribers may emit); over-deep emits are dropped with a warning.
@@ -174,7 +194,7 @@ class PluginSystemPromptSection:
     id: str
     content: str | Callable[[Mapping[str, Any]], str]
     position: str
-    max_chars: int
+    max_chars: Optional[int]  # the plugin's own limit; None: only the limit all sections share
     plugin: str
 
 
@@ -300,6 +320,7 @@ def resolve_plugin_command_result(result: Any) -> Any:
 
 
 class PluginDispatchMixin:
+    _system_prompt_sections: dict[str, PluginSystemPromptSection]
     _hooks: dict[str, list[Callable]]
     _hook_owners: dict[tuple[str, int], str]
     _hook_running_callbacks: dict[tuple, threading.Event]
@@ -804,42 +825,51 @@ class PluginDispatchMixin:
         return tuple(self._hooks.get(hook_name, ()))
 
     def render_system_prompt_sections(
-        self, session_info: Mapping[str, Any]
+        self, session_info: Mapping[str, Any], context_length: Optional[int] = None
     ) -> list[RenderedPluginSystemPromptSection]:
-        """Render all registered sections deterministically and fail open."""
+        """Render all registered sections in ID order and fail open. One that does not fit leaves a stub
+        naming its saved file; the largest give way first, so a big section never displaces small ones."""
         from agent.safe_worker_policy import safe_worker_enabled
 
         if safe_worker_enabled():
             return []
+        sections: list[PluginSystemPromptSection] = [
+            section for _id, section in sorted(self._system_prompt_sections.items())]
+        if not sections:
+            return []
         frozen_info = types.MappingProxyType(dict(session_info))
-        rendered: list[RenderedPluginSystemPromptSection] = []
-        total_chars = len(PLUGIN_SECTIONS_START) + len(PLUGIN_SECTIONS_END) + 2
-        for _section_id, section in sorted(self._system_prompt_sections.items()):
-            if len(rendered) >= MAX_SYSTEM_PROMPT_SECTIONS:
-                logger.warning(
-                    "Plugin system prompt section %s exceeded the section-count "
-                    "budget (%d) and was skipped", section.id, MAX_SYSTEM_PROMPT_SECTIONS)
-                continue
+        rendered: dict[str, RenderedPluginSystemPromptSection] = {}
+        whole: list[PluginSystemPromptSection] = []  # still shown in full
+
+        def _place(section: PluginSystemPromptSection, content: str) -> None:
+            rendered[section.id] = RenderedPluginSystemPromptSection(
+                id=section.id, content=content, position=section.position, plugin=section.plugin)
+
+        def _stub(section: PluginSystemPromptSection, text: str, limit: int) -> None:
+            stub = _section_stub(section, text, limit)
+            logger.warning("Plugin system prompt section %s (%s) does not fit (%d > %d characters); the prompt "
+                           "names its saved file instead", section.id, section.plugin, len(text), limit)
+            _place(section, stub)
+
+        for section in sections:
             text = self._render_prompt_section_text(section, frozen_info)
             if text is None:
                 continue
-            rendered_chars = len(format_system_prompt_section(section.id, text))
-            if rendered:
-                rendered_chars += 2  # canonical ``\n\n`` separator
-            if total_chars + rendered_chars > MAX_SYSTEM_PROMPT_SECTIONS_TOTAL_CHARS:
-                logger.warning(
-                    "Plugin system prompt section %s (%s) exceeded the aggregate "
-                    "session budget (%d chars) and was skipped", section.id, section.plugin,
-                    MAX_SYSTEM_PROMPT_SECTIONS_TOTAL_CHARS)
-                continue
-            rendered.append(
-                RenderedPluginSystemPromptSection(
-                    id=section.id, content=text, position=section.position, plugin=section.plugin))
-            total_chars += rendered_chars
-            logger.info(
-                "Session plugin prompt section: id=%s plugin=%s position=%s chars=%d", section.id,
-                section.plugin, section.position, len(text))
-        return rendered
+            if section.max_chars is not None and len(text) > section.max_chars:
+                _stub(section, text, section.max_chars)
+            else:
+                _place(section, text)
+                whole.append(section)
+        limit = system_prompt_sections_limit(context_length)
+        for section in sorted(whole, key=lambda item: (-len(rendered[item.id].content), item.id)):
+            if (len(rendered[section.id].content) < _SECTION_STUB_CHARS
+                    or len(format_system_prompt_sections(list(rendered.values()))) <= limit):
+                break
+            _stub(section, rendered[section.id].content, limit)
+        for item in rendered.values():
+            logger.info("Session plugin prompt section: id=%s plugin=%s position=%s chars=%d", item.id,
+                        item.plugin, item.position, len(item.content))
+        return list(rendered.values())
 
     @staticmethod
     def _render_prompt_section_text(
@@ -863,9 +893,6 @@ class PluginDispatchMixin:
             return None
         if PLUGIN_SECTIONS_START in text or PLUGIN_SECTIONS_END in text:
             _skip("contained a reserved persistence marker and was skipped")
-            return None
-        if len(text) > section.max_chars:
-            _skip("exceeded max_chars (%d > %d) and was skipped", len(text), section.max_chars)
             return None
         return text
 

@@ -92,15 +92,15 @@ See [`ApprovalRequest`](./surface.md#approval-request), [`ApprovalDecision`](./s
 
 ## PromptContent [#prompt-content]
 
-Static text or a synchronous renderer of session-specific text.
+Static text or a synchronous renderer of session-specific text, optionally taking `services` too.
 
 `from hermes_sdk.surface import PromptContent`
 
 ```python
-PromptContent: TypeAlias = str | Callable[[PromptSession], str]
+PromptContent: TypeAlias = str | Callable[[PromptSession], str] | Callable[[PromptSession, Services], str]
 ```
 
-See [`PromptSession`](./surface.md#prompt-session).
+See [`PromptSession`](./surface.md#prompt-session), [`Services`](./services.md#services).
 
 ## PromptSession [#prompt-session]
 
@@ -173,7 +173,7 @@ Bounded text rendered once for a new session, after memory.
 `from hermes_sdk.surface import SystemPromptSection`
 
 ```python
-SystemPromptSection(id: str, content: PromptContent, max_chars: int)
+SystemPromptSection(id: str, content: PromptContent, max_chars: int | None)
 ```
 
 See [`PromptContent`](./surface.md#prompt-content).

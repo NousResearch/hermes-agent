@@ -494,7 +494,8 @@ def _compress_live_with_feedback(sid: str, session: dict, agent, arg: str, *, sn
         _emit("session.info", sid, _session_info(agent, session))
         fb = summarize_manual_compression(
             before_messages, after_messages, before_tokens, after_tokens,
-            compression_state=getattr(agent, "context_compressor", None))
+            compression_state=getattr(agent, "context_compressor", None),
+            outcome=getattr(agent, "_last_compression_outcome", None))
         finalize_context_engine_compression_notification(agent, committed=True)
         return "\n".join(filter(None, [fb["headline"], fb["token_line"], fb.get("note")]))
 

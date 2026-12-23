@@ -8,6 +8,7 @@ depend on the registry being populated should use it explicitly or via
 ``@pytest.mark.usefixtures("web_registry_populated")``.
 """
 
+import sys
 from unittest.mock import patch
 
 import pytest
@@ -32,6 +33,14 @@ def _no_host_browser_use_cli():
         bu_cli._find_cli_unpatched = bu_cli._find_cli
     with patch.object(bu_cli, "_find_cli", lambda: None):
         yield
+
+
+@pytest.fixture(autouse=True)
+def _no_refused_bearers_across_tests():
+    """A fake gateway's 401 refuses its fixture bearer for the process; the next test starts clean."""
+    yield
+    if (gateway := sys.modules.get("tools.managed_tool_gateway")) is not None:
+        gateway._REFUSED_BEARERS.clear()
 
 
 @pytest.fixture(autouse=True)

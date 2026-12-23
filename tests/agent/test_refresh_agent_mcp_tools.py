@@ -333,7 +333,7 @@ def test_preserve_prefix_keeps_the_bridge_tools_byte_identical(monkeypatch):
     ``check_fn`` flap on a portal blip), and a moved byte in the tool array re-prefills
     the whole cached history. The refresh must leave the bridge entries exactly as
     built; a search still reads the live catalog at dispatch."""
-    from tools.tool_search_catalog import BRIDGE_TOOL_NAMES
+    from session_rules.tool_call_entries import BRIDGE_TOOL_NAMES
 
     built = _tool("tool_search")
     built["function"]["description"] = "Search 21 additional tools. connectors__ hint present."

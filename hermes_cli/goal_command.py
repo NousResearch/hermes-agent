@@ -6,6 +6,7 @@ parses subcommands and mutates goal state. It never changes conversation history
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
+import hashlib
 import logging
 import re
 from typing import Callable
@@ -22,6 +23,29 @@ class GoalCommandResult:
     kickoff: bool = False
     clear_pending: str | None = None
     error: bool = False
+
+
+def resume_token(state, prompt: str) -> str:
+    """Bind a Desktop resume to its round and the exact generated suffix after any file refs."""
+    digest = hashlib.sha256(prompt.encode()).hexdigest()
+    return f"{state.created_at}:{state.resumed_at}:{len(prompt)}:{digest}"
+
+
+def refresh_resume(mgr, text: str, token: str, *, media: bool = False) -> str | None:
+    """None cancels only a verified generated prompt with no remaining user content."""
+    match = re.fullmatch(r"(\d+(?:\.\d+)?):(\d+(?:\.\d+)?):([1-9][0-9]{0,8}):([a-f0-9]{64})", token)
+    if not match:
+        return text
+    size = int(match[3])
+    prefix, generated = text[:-size], text[-size:]
+    if len(generated) != size or hashlib.sha256(generated.encode()).hexdigest() != match[4]:
+        return text
+    # Desktop prepends context references. Any other prefix is an edit, not a generated send.
+    if prefix and not re.fullmatch(r"(?:@\w+:[^\n]+\n)+\n", prefix):
+        return text
+    if mgr.state and resume_token(mgr.state, generated) == token and (prompt := mgr.next_continuation_prompt()):
+        return prefix + prompt
+    return prefix.removesuffix("\n\n") or ("What's in this attachment?" if media else None)
 
 
 def _english(key, default, **values):
@@ -50,7 +74,7 @@ _MAX_CONTINUE_TURNS = 1000
 
 
 def _resume(mgr, arg, render):
-    """``/goal resume|continue [N]``: a fresh round of N turns (default: the goal's own budget)."""
+    """``/goal resume|continue [N]``: keep unused turns or grant a new budget."""
     turns = int(arg) if arg else None
     if turns is not None and not 1 <= turns <= _MAX_CONTINUE_TURNS:
         return GoalCommandResult(render("gateway.goal.continue_range", "/goal continue: N must be 1-{max} turns.",
@@ -59,7 +83,8 @@ def _resume(mgr, arg, render):
     if state is None:
         return GoalCommandResult(render("gateway.goal.no_resume", "No goal to resume."))
     resumed = render("gateway.goal.resumed", "▶ Goal resumed: {goal}", goal=state.goal)
-    budget = render("gateway.goal.round_budget", "{turns} more turns before it pauses again.", turns=state.max_turns)
+    budget = render("gateway.goal.round_budget", "{turns} more turns before it pauses again.",
+                    turns=state.max_turns - state.turns_used)
     return GoalCommandResult(f"{resumed}\n{budget}", prompt=mgr.next_continuation_prompt())
 
 

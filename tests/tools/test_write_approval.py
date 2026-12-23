@@ -14,6 +14,9 @@ import shutil
 
 import pytest
 
+from approval import write_approval as wa
+from hermes_cli import write_approval_commands as commands
+
 @pytest.fixture
 def hermes_home(monkeypatch):
     d = tempfile.mkdtemp(prefix="hermes_wa_test_")
@@ -36,13 +39,13 @@ def _set_approval(subsystem, enabled):
 def test_list_pending_skips_non_dict_record(hermes_home):
     """A parseable-but-non-object pending file must be skipped, not crash the sort."""
     from approval import write_approval as wa
-    wa.stage_write("memory", {"action": "add", "target": "user", "content": "ok"},
-                   summary="ok", origin="foreground")
-    pending_dir = wa._pending_path("memory", "").parent
-    (pending_dir / "bad.json").write_text('"not a record"', encoding="utf-8")
+    item = wa.stage_write("memory", {"action": "add", "target": "user", "content": "ok"},
+                          summary="ok", origin="foreground")
+    bad_id = "bad00000" if item["id"] != "bad00000" else "bad00001"
+    wa._pending_path("memory", bad_id).write_text('"not a record"', encoding="utf-8")
     records = wa.list_pending("memory")
     assert len(records) == 1 and records[0]["payload"]["content"] == "ok"
-    assert wa.get_pending("memory", "bad") is None
+    assert wa.get_pending("memory", bad_id) is None
 
 def test_normalize_enabled_coerces_values():
     from approval import write_approval as wa
@@ -138,6 +141,58 @@ def test_load_on_disk_store_honors_configured_limits_and_permissions(hermes_home
 # ---------------------------------------------------------------------------
 # Shared command handler
 # ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("approve_all", [True, False])
+def test_consolidation_waits_for_pending_destination(hermes_home, monkeypatch, approve_all):
+    def stage(payload):
+        return wa.stage_write(wa.SKILLS, payload, summary="test", origin="foreground")["id"]
+
+    patch = stage({"action": "batch", "operations": [{"action": "patch", "name": "work/guide"}]})
+    delete = stage({"action": "delete", "name": "leaf", "absorbed_into": "guide"})
+    other = stage({"action": "patch", "name": "unrelated"})
+    applied = []
+
+    def apply(payload, origin):
+        if payload["action"] == "batch":
+            return json.dumps({"success": False, "error": "patch failed"})
+        applied.append(delete if payload["name"] == "leaf" else other)
+        return json.dumps({"success": True})
+
+    monkeypatch.setattr("tools.skill_manager_tool.apply_skill_pending", apply)
+    out = commands.handle_pending_subcommand(wa.SKILLS, ["approve", "all" if approve_all else delete])
+    assert applied == ([other] if approve_all else [])
+    assert patch in out and delete in out and "guide" in out
+    assert wa.get_pending(wa.SKILLS, delete)
+    assert wa.discard_pending(wa.SKILLS, patch)
+    commands.handle_pending_subcommand(wa.SKILLS, ["approve", delete])
+    assert applied[-1] == delete and not wa.get_pending(wa.SKILLS, delete)
+
+
+def test_pending_destination_names(hermes_home):
+    from pathlib import Path
+
+    skill = Path(hermes_home) / "skills" / "personal" / "guide"
+    skill.mkdir(parents=True)
+    (skill / "SKILL.md").write_text("---\nname: handbook\n---\nBody", encoding="utf-8")
+    for name, dest, match in [("personal/guide", "handbook", True),
+                              ("work/guide", "personal/guide", False),
+                              (" personal\\guide/ ", "handbook", True)]:
+        record = wa.stage_write(wa.SKILLS, {"action": "patch", "name": name},
+                                summary="test", origin="foreground")
+        assert commands._pending_destination_write(dest, "other") == (record["id"] if match else None)
+        assert wa.discard_pending(wa.SKILLS, record["id"])
+    create = {"action": "create", "name": "new-guide", "content": "---\nname: guide\n---\nBody"}
+    record = wa.stage_write(wa.SKILLS, create, summary="test", origin="foreground")
+    assert commands._pending_destination_write("guide", "other") is None  # directory wins
+    assert wa.discard_pending(wa.SKILLS, record["id"])
+    for alias in ("handbook/", "work\\book"):
+        (skill / "SKILL.md").write_text(f"---\nname: '{alias}'\n---\nBody", encoding="utf-8")
+        for name, dest in [(alias, "personal/guide"), ("personal/guide", alias)]:
+            record = wa.stage_write(wa.SKILLS, {"action": "patch", "name": name},
+                                    summary="test", origin="foreground")
+            assert commands._pending_destination_write(dest, "other") == record["id"]
+            assert wa.discard_pending(wa.SKILLS, record["id"])
+
 
 def test_handle_approve_all(hermes_home):
     from hermes_cli.write_approval_commands import handle_pending_subcommand
@@ -409,7 +464,7 @@ def test_staged_hint_names_the_pending_dir_on_headless_surfaces(hermes_home, mon
     r = _stage_one_memory_write()
     assert "review with /memory pending" not in r["message"], r["message"]
     assert "pending records live in" in r["message"]
-    assert str(wa._pending_path(wa.MEMORY, "").parent) in r["message"]
+    assert os.path.join(hermes_home, "pending", wa.MEMORY) in r["message"]
     monkeypatch.delenv("HERMES_CRON_SESSION")
 
     monkeypatch.setenv("HERMES_KANBAN_TASK", "task-7")
@@ -430,3 +485,49 @@ def test_staged_hint_keeps_command_for_chat_gateway_platform(hermes_home, monkey
     monkeypatch.setenv("HERMES_SESSION_PLATFORM", "telegram")
     r = _stage_one_memory_write()
     assert "/memory pending" in r["message"], r["message"]
+
+
+@pytest.mark.parametrize("kind", ["skills", "memory"])
+@pytest.mark.parametrize("verb", ["approve", "reject"])
+def test_pending_command_requires_exact_staged_id(hermes_home, monkeypatch, kind, verb):
+    applied = []
+
+    def apply_one(subsystem, record, store):
+        applied.append(record)
+        return True, "", {}
+
+    monkeypatch.setattr(commands, "_apply_one", apply_one)
+    item = wa.stage_write(kind, {}, summary="marker", origin="foreground")
+    pid = item["id"]
+    reply = commands.handle_pending_subcommand(kind, [verb, "./" + pid])
+    assert reply and reply.startswith("No pending")
+    assert wa.get_pending(kind, pid) == item
+    assert not applied
+
+    reply = commands.handle_pending_subcommand(kind, [verb, pid])
+    assert reply and reply.startswith("Approved 1" if verb == "approve" else "Rejected pending")
+    assert applied == ([item] if verb == "approve" else [])
+    assert wa.get_pending(kind, pid) is None
+
+
+@pytest.mark.parametrize("kind", ["skills", "memory"])
+@pytest.mark.parametrize("verb", ["approve", "reject"])
+def test_pending_record_must_match_filename(hermes_home, kind, verb):
+    item = wa.stage_write(kind, {}, summary="marker", origin="foreground")
+    path = wa._pending_path(kind, item["id"])
+    other = "00000000" if item["id"] != "00000000" else "11111111"
+    copy = path.with_name(f"{other}.json")
+    copy.write_bytes(path.read_bytes())
+    reply = commands.handle_pending_subcommand(kind, [verb, other])
+    assert reply and reply.startswith("No pending")
+    assert copy.exists() and path.exists()
+    assert wa.list_pending(kind) == [item]
+    path.unlink()
+    reply = commands.handle_pending_subcommand(kind, ["pending"])
+    assert reply and reply.startswith("No pending")
+
+
+@pytest.mark.parametrize("key", ["", "1234567", "123456789", "ABCDEF12", "abcdef1g", "abcdef12\n"])
+def test_pending_path_requires_eight_lowercase_hex_digits(hermes_home, key):
+    with pytest.raises(ValueError):
+        wa._pending_path(wa.MEMORY, key)

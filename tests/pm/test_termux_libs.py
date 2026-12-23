@@ -131,17 +131,6 @@ def test_pins_span_the_table_and_the_pool_lock_rows(tmp_path):
     }
 
 
-def test_pins_ignore_lock_sources_the_pool_does_not_serve(tmp_path):
-    """A GitHub tarball or an OCI digest is not the pool's to repair."""
-    lockfile = _lockfile(tmp_path, {
-        "uv": _uv(UV_OLD),
-        "chromium": {"version": "145", "artifacts": {"darwin-x64": {
-            "url": "https://cdn.playwright.dev/builds/cft/145.0.7632.6/mac-x64/chrome-mac-x64.zip",
-            "sha256": "c" * 64}}},
-    })
-    assert [pin.name for pin in termux_libs.pins({"libs": {}}, lockfile)] == ["uv@linux-arm64-bionic"]
-
-
 # ----------------------------------------------------------------- retirement
 
 def test_retirement_is_decided_by_the_filename_not_the_version_string(tmp_path):

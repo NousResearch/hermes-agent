@@ -128,7 +128,9 @@ async def note_if_unviewed(authority, ref, row):
         return None
     from gateway.session_persistence import authority_persistence
     from gateway.session_viewer_close import _physical_target
-    metadata = {'completion_note': sorted(set(descriptor.get('identities') or ()) | {descriptor['identity']})}
+    from session_rules.display_kinds import notice_presentation
+    # A note is always a producer's result: it declares notice presentation.
+    metadata = notice_presentation({'completion_note': sorted(set(descriptor.get('identities') or ()) | {descriptor['identity']})})
     metadata.update({key: descriptor[key] for key in ('display_text', 'notification_category', 'plugin_card')
                      if key in descriptor})
     target = _physical_target(authority, ref.session_id)

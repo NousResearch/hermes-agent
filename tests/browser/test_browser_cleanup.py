@@ -619,11 +619,13 @@ class TestSharedBrowserTabCleanup:
             import browser_harness.helpers as h
             import browser_harness.admin as admin, browser_harness.telemetry as telemetry
             seq = iter(["T-A1", "T-A2"])
-            def cdp(method, session_id=None, _response_timeout=5.0, **params):
-                if method == "Target.createTarget":
-                    return {"targetId": next(seq)}
+            # 0.1.16 creates new_tab() via daemon IPC, not the CDP helper.
+            def send(req, **kwargs):
+                if req.get("meta") == "new_tab":
+                    return {"target_id": next(seq)}
                 return {}
-            h.cdp = cdp
+            h._send = send
+            h.cdp = lambda *a, **k: {}
             h.switch_tab = lambda tid: None
             h.goto_url = lambda url: None
             h.current_tab = lambda: {"targetId": "T0", "url": "https://existing.test"}

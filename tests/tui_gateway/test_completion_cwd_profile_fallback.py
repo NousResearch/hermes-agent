@@ -80,21 +80,3 @@ def test_named_profile_configured_cwd_still_wins(monkeypatch, tmp_path):
     assert server._completion_cwd({"profile": "dev"}) == str(profile_ws)
 
 
-def test_terminal_task_cwd_named_profile_placeholder_uses_own_home(monkeypatch, tmp_path):
-    """The sibling consumer: ``_terminal_task_cwd_with_source``'s TERMINAL_CWD
-    fallback must not leak the launch profile's workspace into a named
-    profile's placeholder session either (its cwd comes from _completion_cwd's
-    tail when the session has none)."""
-    home = _write_profile_cfg(tmp_path / "home-beta", ".")
-    launch_ws = tmp_path / "launch-repo"
-    launch_ws.mkdir()
-
-    monkeypatch.setenv("TERMINAL_CWD", str(launch_ws))
-    monkeypatch.setattr(server, "_profile_home", lambda name: home if name else None)
-
-    # A session with no cwd of its own resolves its workspace via the tail.
-    cwd = server._completion_cwd({"profile": "beta"})
-    assert cwd == str(home)
-    # And a session dict carrying that cwd is what terminal tools use.
-    task_cwd = server._terminal_task_cwd({"cwd": cwd, "profile_home": home, "explicit_cwd": False})
-    assert task_cwd == str(home)

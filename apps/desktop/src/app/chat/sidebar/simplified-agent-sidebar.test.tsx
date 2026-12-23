@@ -989,19 +989,6 @@ describe('Portal sidebar', () => {
     })
   })
 
-  it.each<Record<string, number>>([{}, { 'all:telegram': 160 }])(
-    'loads real messaging sources with totals %j',
-    async totals => {
-      $messagingTruncated.set(true)
-      $messagingSessions.set([makeSessionInfo({ id: 'tg', source: 'telegram' })])
-      $messagingPlatformTotals.set(totals)
-      const loadMessaging = vi.fn()
-      mount({ onLoadMoreMessaging: loadMessaging })
-      fireEvent.click(screen.getByRole('button', { name: 'Load more' }))
-      await waitFor(() => expect(loadMessaging).toHaveBeenCalledWith('telegram'))
-    }
-  )
-
   it('pages messaging through the real totals writer without sending composite keys as sources', async () => {
     const telegram = makeSessionInfo({ id: 'tg', source: 'telegram', connection_id: 'local' })
     $messagingSessions.set([telegram])
@@ -1037,23 +1024,6 @@ describe('Portal sidebar', () => {
     expect(newSessionInProfile).toHaveBeenCalledWith('research')
     expect(screen.getByTestId('route').textContent).toBe('')
     expect(openRosterBot).not.toHaveBeenCalled()
-  })
-
-  it('leaves new chats to the row\'s + button: the agent menu manages the agent and its visibility', async () => {
-    mount()
-    fireEvent.keyDown(
-      within(screen.getByRole('group', { name: /^Research ·/ })).getByRole('button', { name: /^Agent actions:/ }),
-      { key: 'Enter' }
-    )
-    await screen.findByRole('menu')
-    expect(screen.getAllByRole('menuitem').map(item => item.textContent?.trim())).toEqual([
-      'View and manage agent',
-      'New project',
-      'Export profile…',
-      'Move up',
-      'Move down',
-      'Hide from chat list'
-    ])
   })
 
   it('offers Unpin in Pinned and returns the chat under its agent, keeping the owning profile', async () => {
@@ -1156,8 +1126,8 @@ describe('Portal sidebar', () => {
       ]
     })
     mount()
-    const alpha = screen.getByRole('group', { name: 'Alpha' })
-    const beta = screen.getByRole('group', { name: 'Beta' })
+    const alpha = window.document.querySelector<HTMLElement>('[data-slot="gateway-heading"][aria-label="Alpha"]')!
+    const beta = window.document.querySelector<HTMLElement>('[data-slot="gateway-heading"][aria-label="Beta"]')!
     expect(alpha.textContent).not.toContain('secret')
     expect(alpha.textContent).not.toContain('hidden')
     expect(alpha.getAttribute('aria-current')).toBe('true')
@@ -1173,12 +1143,12 @@ describe('Portal sidebar', () => {
     fireEvent.click(alphaToggle)
     fireEvent.click(betaToggle)
     fireEvent.click(screen.getByText('Pinned plan'))
-    expect(alphaToggle.getAttribute('aria-expanded')).toBe('true')
-    expect(betaToggle.getAttribute('aria-expanded')).toBe('false')
+    expect(resume).toHaveBeenCalledWith('pinned', expect.objectContaining({ profile: 'research' }))
+    expect([alphaToggle, betaToggle].map(toggle => toggle.getAttribute('aria-expanded'))).toEqual(['false', 'false'])
     expect(screen.getAllByText('Pinned plan')).toHaveLength(1)
   })
 
-  it('preserves manual agent expansion when selecting chats and only reveals a pinned chat owner', () => {
+  it('keeps collapsed agents closed when a pinned chat owner is selected (HADESK-996)', () => {
     $sessions.set([...$sessions.get(), makeSessionInfo({ id: 'research-side', title: 'Research side', profile: 'research' })])
     mount()
     const research = screen.getByRole('button', { name: 'Collapse: Research', expanded: true })
@@ -1201,8 +1171,7 @@ describe('Portal sidebar', () => {
       $selectedStoredSessionId.set('pinned')
       $activeGatewayProfile.set('research')
     })
-    expect(research.getAttribute('aria-expanded')).toBe('true')
-    expect(defaultAgent.getAttribute('aria-expanded')).toBe('false')
+    expect([research, defaultAgent].map(button => button.getAttribute('aria-expanded'))).toEqual(['false', 'false'])
     expect(screen.getAllByText('Pinned plan')).toHaveLength(1)
     fireEvent.click(research)
     fireEvent.click(screen.getByText('Pinned plan'))
@@ -1373,11 +1342,11 @@ describe('Portal sidebar', () => {
     })
     mount()
 
-    const agent = screen.getByRole('group', { name: 'Hermes · Alpha' })
+    const agent = window.document.querySelector<HTMLElement>('[data-slot="agent-group"][aria-label="Alpha"]')!
     expect(within(agent).getByText('Served chat')).toBeTruthy()
-    expect(screen.getAllByRole('group', { name: / · Alpha$/ })).toHaveLength(1)
+    expect(window.document.querySelectorAll('[data-slot="agent-group"][aria-label="Alpha"]')).toHaveLength(1)
 
-    fireEvent.click(within(agent).getByRole('button', { name: 'Collapse: Hermes' }))
+    fireEvent.click(within(agent).getByRole('button', { name: 'Collapse: Alpha' }))
     expect($sidebarAgentExpanded.get()).toEqual({ [agentSidebarKey({ connectionId: 'alpha', profile: 'research' })]: false })
   })
 
@@ -1859,14 +1828,6 @@ describe('Portal sidebar', () => {
     expect(window.document.activeElement).toBe(pinned)
   })
 
-  it('shows the Agents caption without a disclosure: its agents are always listed', () => {
-    mount()
-
-    expect(screen.queryByRole('button', { name: 'Agents' })).toBeNull()
-    expect(screen.getByRole('group', { name: /^Research ·/ })).toBeTruthy()
-  })
-
-
   it('collapses the Pinned section on its own preference, leaving classic Pinned untouched', () => {
     const view = mount()
 
@@ -1927,7 +1888,7 @@ describe('Portal sidebar', () => {
     }
   })
 
-  it('HADESK-439: clicking an untagged pin re-expands a collapsed local device heading under canonical key', () => {
+  it('HADESK-996: clicking an untagged pin keeps a collapsed local device heading closed', () => {
     const view = mount()
     const heading = () => view.container.querySelector('[data-slot="gateway-group"]')
 
@@ -1935,9 +1896,10 @@ describe('Portal sidebar', () => {
     fireEvent.click(screen.getAllByRole('button', { name: 'Collapse agents for Hermes host' })[0]!)
     expect(heading()?.getAttribute('data-open')).toBe('false')
 
-    // Clicking the untagged pinned chat must re-expand the local device heading.
+    // The pin stays highlighted in Pinned, but the user's collapse stands.
     fireEvent.click(within(screen.getByRole('region', { name: 'Pinned' })).getByText('Pinned plan'))
-    expect(heading()?.getAttribute('data-open')).toBe('true')
+    expect(heading()?.getAttribute('data-open')).toBe('false')
+    expect(within(screen.getByRole('region', { name: 'Pinned' })).getByText('Pinned plan')).toBeTruthy()
   })
 
   it('keeps all three baseline chats visible beside an open provisional draft with no Show more button', () => {

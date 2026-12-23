@@ -60,6 +60,9 @@ def _provider_model_key(agent: Any) -> tuple[str, str]:
 class VisionMessagePrepMixin:
     """Vision probes + image-part fallbacks for outgoing messages (see module docstring)."""
 
+    # Per-agent route-scoped cache of shrunk inline image data URLs (populated on 413/400 recovery).
+    _shrunk_image_cache: Optional[Any] = None
+
     @staticmethod
     def _content_has_image_parts(content: Any) -> bool:
         return isinstance(content, list) and any(_is_image_part(part) for part in content)

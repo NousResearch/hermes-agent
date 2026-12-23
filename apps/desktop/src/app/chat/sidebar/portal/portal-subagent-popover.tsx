@@ -23,6 +23,43 @@ const VIEWPORT_MARGIN_PX = 8
 const HEADER_CENTER_OFFSET_PX = 22
 // Overlap one 2.75rem task row per PageUp/PageDown step so a row clipped at the fold lands fully in view.
 const POPOVER_SCROLL_OVERLAP_PX = 44
+// Same slack OverflowTip uses for sub-pixel rounding.
+const TITLE_TRUNCATION_SLACK_PX = 2
+
+/** The full title of the row the popover is anchored to, while that row shows it cut off. The
+ *  popover replaces the row's overflow tooltip, so it carries the name that tooltip would show;
+ *  read from the anchor itself so a rename or a second row for the same chat cannot desync it. */
+function useAnchorTruncatedTitle(anchorEl: HTMLElement | null): string | undefined {
+  const [title, setTitle] = useState<string | undefined>(undefined)
+
+  useLayoutEffect(() => {
+    const el = anchorEl?.querySelector<HTMLElement>('[data-slot="session-title"]')
+
+    if (!el) {
+      setTitle(undefined)
+
+      return
+    }
+
+    const read = () =>
+      setTitle(
+        el.scrollWidth > el.clientWidth + TITLE_TRUNCATION_SLACK_PX ? el.textContent?.trim() || undefined : undefined
+      )
+
+    read()
+    const observer = new MutationObserver(read)
+    observer.observe(el, { characterData: true, childList: true, subtree: true })
+    const resize = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(read)
+    resize?.observe(el)
+
+    return () => {
+      observer.disconnect()
+      resize?.disconnect()
+    }
+  }, [anchorEl])
+
+  return title
+}
 
 export interface SubagentPopoverTarget {
   anchorEl: HTMLElement
@@ -226,6 +263,7 @@ export function PortalSubagentPopoverHost() {
   const popoverRef = useRef<HTMLDivElement | null>(null)
   const listRef = useRef<HTMLUListElement | null>(null)
   const [coords, setCoords] = useState<{ left: number; top: number } | null>(null)
+  const anchorTitle = useAnchorTruncatedTitle(target?.anchorEl ?? null)
 
   const setListEl = useCallback((node: HTMLUListElement | null) => {
     if (node === null && activeListEl === listRef.current) {
@@ -337,7 +375,7 @@ export function PortalSubagentPopoverHost() {
       window.removeEventListener('resize', update)
       window.removeEventListener('scroll', onScroll, true)
     }
-  }, [eligible, summary.tasks.length, target])
+  }, [anchorTitle, eligible, summary.tasks.length, target])
 
   if (!eligible || !target || typeof document === 'undefined') {
     return null
@@ -374,6 +412,7 @@ export function PortalSubagentPopoverHost() {
       role="tooltip"
       style={coords ? { left: `${coords.left}px`, top: `${coords.top}px` } : undefined}
     >
+      {anchorTitle && <div className="portal-subagent-popover-title">{anchorTitle}</div>}
       <div className="portal-subagent-popover-status" data-state={dotState}>
         <PortalStatusGlyph state={dotState} />
         <span>{heading}</span>

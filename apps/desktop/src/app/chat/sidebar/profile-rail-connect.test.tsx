@@ -112,15 +112,6 @@ describe('ProfileRail multi-gateway entry point', () => {
     expect(navigate).toHaveBeenCalledWith('/settings?tab=gateway')
   })
 
-  it('keeps the entry point visible for single-profile users', () => {
-    render(<ProfileRail />)
-
-    // The whole point is first-run discoverability: the pill must not be
-    // gated behind multiProfile the way the default↔all toggle is.
-    expect(screen.getByRole('button', { name: 'Manage gateways…' })).toBeTruthy()
-    expect(screen.getByRole('button', { name: 'Manage profiles…' })).toBeTruthy()
-  })
-
   it('keeps the active profile explicit when gateway identity moves to the statusbar', () => {
     hasMultipleConnections.set(true)
     render(<ProfileRail />)

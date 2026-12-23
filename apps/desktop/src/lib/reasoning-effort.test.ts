@@ -1,19 +1,25 @@
-import { DEFAULT_REASONING_EFFORT, REASONING_EFFORT_VALUES } from '@hermes/shared'
+import { DEFAULT_REASONING_EFFORT } from '@hermes/shared'
 import { describe, expect, it } from 'vitest'
 
 import {
   isThinkingEnabled,
+  offeredEfforts,
   reasoningEffortClamp,
   reasoningEffortLabel,
   resolveReasoningEffort
 } from './reasoning-effort'
 
-describe('reasoning-effort', () => {
-  it('labels every level it claims to support', () => {
-    for (const effort of REASONING_EFFORT_VALUES) {
-      expect(reasoningEffortLabel(effort)).not.toBe('')
-    }
+describe('offeredEfforts', () => {
+  const all = ['none', 'high', 'max', 'ultra', 'persistent'] as const
 
+  it('drops persistent unless the route offers it', () => {
+    expect(offeredEfforts(all, false)).toEqual(['none', 'high', 'max', 'ultra'])
+    expect(offeredEfforts(all, true)).toEqual([...all])
+  })
+})
+
+describe('reasoning-effort', () => {
+  it('passes an unknown level through and labels nothing for empty', () => {
     expect(reasoningEffortLabel('')).toBe('')
     // Unknown values pass through rather than silently reading as a real level.
     expect(reasoningEffortLabel('bogus')).toBe('bogus')
@@ -22,6 +28,9 @@ describe('reasoning-effort', () => {
   it('labels a route clamp from the gateway wire level only, never by inference', () => {
     expect(reasoningEffortLabel('ultra', 'max')).toBe('Ultra→Max')
     expect(reasoningEffortClamp('ultra', 'max')).toEqual({ effort: 'ultra', wire: 'max' })
+    expect(reasoningEffortLabel('persistent', 'max')).toBe('Persistent→Max')
+    expect(reasoningEffortLabel('persistent', 'persistent')).toBe('Persistent')
+    expect(reasoningEffortClamp('persistent', 'persistent')).toBeNull()
     // Unknown ('' — not stamped yet / optimistic pick) or verbatim: plain label, no claim.
     expect(reasoningEffortLabel('ultra', '')).toBe('Ultra')
     expect(reasoningEffortLabel('ultra')).toBe('Ultra')

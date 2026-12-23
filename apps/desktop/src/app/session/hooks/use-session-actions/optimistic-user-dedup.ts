@@ -1,5 +1,5 @@
 import { textWithoutReferenceLines } from '@/components/assistant-ui/reference-kinds'
-import { type ChatMessage, chatMessageText, sameAttachmentTurn } from '@/lib/chat-messages'
+import { type ChatMessage, chatMessageText, heldSubmissionIds, sameAttachmentTurn } from '@/lib/chat-messages'
 import { withoutPageTruncatedCoveredPrefix } from '@/lib/chat-messages/coverage'
 import { isLiveTailReplyId } from '@/lib/spoken-reply'
 
@@ -20,6 +20,34 @@ export function isGatewaySystemMarker(message: ChatMessage): boolean {
 
 export function isPromptMessage(message: ChatMessage): boolean {
   return message.role === 'user' && !isGatewaySystemMarker(message)
+}
+
+/** A prompt row that is not one of the gateway's `inflight`/`queued` projections. */
+export const isCommittedPrompt = (message: ChatMessage): boolean =>
+  isPromptMessage(message) && !message.id.startsWith('user-inflight-') && !message.id.startsWith('user-queued-')
+
+/** The live prompt's rows under `id`, without a system notice (a delivered result's prompt)
+ *  whose stored twin this turn already wrote: the prompt-run checks see user rows only. */
+export function unstoredLiveRows(messages: ChatMessage[], live: ChatMessage[], turnStartedAt: unknown, id: string) {
+  const { latestPromptIndex } = latestPromptRunOf(messages, turnStartedAt)
+
+  const stored = messages
+    .slice(latestPromptIndex + 1)
+    .filter(
+      message =>
+        message.role === 'system' &&
+        (typeof turnStartedAt !== 'number' || (message.timestamp ?? -Infinity) >= turnStartedAt)
+    )
+
+  return live
+    .filter(
+      row =>
+        row.role !== 'system' ||
+        !stored.some(
+          message => message.asyncResult === row.asyncResult && chatMessageText(message) === chatMessageText(row)
+        )
+    )
+    .map(row => ({ ...row, id }))
 }
 
 /** Collect the latest turn's contiguous prompt run, excluding `[System:`
@@ -164,7 +192,7 @@ export function optimisticUserAlreadyRepresented(
 export function optimisticUserMatchesCommitted(message: ChatMessage, candidate: ChatMessage): boolean {
   return (
     !conflictingTranscriptIdentity(message, candidate) &&
-    ((candidate.submissionId !== undefined && message.id === `user-${candidate.submissionId}`) ||
+    (heldSubmissionIds(candidate).some(id => message.id === `user-${id}`) ||
       textWithoutReferenceLines(chatMessageText(candidate)) === textWithoutReferenceLines(chatMessageText(message)) ||
       sameAttachmentTurn(candidate, message))
   )
@@ -172,6 +200,26 @@ export function optimisticUserMatchesCommitted(message: ChatMessage, candidate: 
 
 function isOptimisticUserMessage(message: ChatMessage): boolean {
   return message.role === 'user' && message.id.startsWith('user-')
+}
+
+/**
+ * `messages` without the optimistic `user-<submissionId>` prompts whose stored row is also there.
+ * `prompt.submit` is acknowledged before that row exists, so until the turn's receipt binds a rowId only the
+ * submission id ties the two. It names one send: a repeat of the same text has its own id and stays.
+ */
+export function withoutStoredOptimisticPrompts(messages: ChatMessage[]): ChatMessage[] {
+  const stored = new Set(
+    messages.filter(isCommittedPrompt).flatMap(message =>
+      heldSubmissionIds(message)
+        .map(id => `user-${id}`)
+        .filter(id => id !== message.id)
+    )
+  )
+
+  const isTwin = (message: ChatMessage) =>
+    message.role === 'user' && message.rowId === undefined && stored.has(message.id)
+
+  return messages.some(isTwin) ? messages.filter(message => !isTwin(message)) : messages
 }
 
 function optimisticUserMatchedOnPage(

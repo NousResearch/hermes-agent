@@ -16,7 +16,6 @@ import { translateNow } from '@/i18n'
 import { isDesktopFsRemoteMode, writeDesktopFileText } from '@/lib/desktop-fs'
 import { desktopGit, desktopGitFor, type GitOwnerRoute, scanRemoteWorkspaceRepos } from '@/lib/desktop-git'
 import { isMissingRestEndpoint, isMissingRpcMethod } from '@/lib/gateway-rpc'
-import { isUnderPath } from '@/lib/path-compare'
 import { stampRowsWithOwningConnection } from '@/lib/session-owner-stamp'
 import { nextDeltaFenceTick, recordDeltaRefreshCommit } from '@/store/delta-refresh-watermarks'
 import { revealFile } from '@/store/file-actions'
@@ -42,6 +41,7 @@ import {
   normalizeProfileKey,
   requestFreshSession
 } from '@/store/profile'
+import { projectForCwd } from '@/store/project-cwd-match'
 import { $projectScope } from '@/store/project-scope'
 import {
   $currentCwd,
@@ -56,10 +56,9 @@ import {
   $removedSessionIds,
   $sessionMutationsInFlight,
   captureSessionTombstoneGenerations,
-  sessionRemovalIntersected,
+  removedFromProjectSnapshot,
   type SessionTombstoneGenerationSnapshot,
-  takeSessionRemovalOwners,
-  tombstoneRowIds
+  takeSessionRemovalOwners
 } from '@/store/session-removal'
 import type { ProjectInfo, ProjectsPayload } from '@/types/hermes'
 
@@ -212,68 +211,24 @@ export function followEnteredProjectCwd(cwd: string): void {
   setCurrentCwd(target)
 }
 
-// The project (explicit or auto) that owns `cwd`, by longest path match across
-// the live tree. Null when no project covers it (it'll surface as a fresh
-// auto-project on the next tree refresh).
+// The project (explicit or auto) that owns `cwd` (projectForCwd). Null when no
+// project covers it (it'll surface as a fresh auto-project on the next tree refresh).
 export function projectIdForCwd(cwd: string): null | string {
-  let best: null | string = null
-  let bestLen = -1
-
-  for (const project of $projectTree.get()) {
-    // Match project + repo roots AND each worktree-lane path: a linked worktree
-    // (e.g. a sibling `repo-retry`) lives OUTSIDE the repo root, so root-prefix
-    // matching alone would miss it — but it's still part of the project.
-    const paths = [project.path, ...project.repos.flatMap(repo => [repo.path, ...repo.groups.map(group => group.path)])]
-
-    for (const path of paths) {
-      const p = (path || '').trim()
-
-      if (p && isUnderPath(p, cwd) && p.length > bestLen) {
-        bestLen = p.length
-        best = project.id
-      }
-    }
-  }
-
-  return best
+  return projectForCwd($projectTree.get(), cwd)?.id ?? null
 }
 
-// The display NAME of the explicit, named project owning `cwd` (longest path
-// match), or null when the cwd sits in no named project. The status bar reads
-// this to label the workspace by project instead of the bare cwd leaf. We skip
-// auto-projects (a repo root promoted with no projects.db row) and the synthetic
-// Home bucket on purpose: those have no human name, so their sessions keep the
-// cwd-leaf label — matching the backend `_project_info_for_cwd`, which
-// only resolves projects.db rows, so the desktop and TUI name the same session
-// identically without threading a second per-session copy through session.info.
+// The display NAME of the explicit, named project owning `cwd`, or null when the
+// cwd sits in no named project. The status bar reads this to label the workspace
+// by project instead of the bare cwd leaf. We skip auto-projects (a repo root
+// promoted with no projects.db row) and the synthetic Home bucket on purpose:
+// those have no human name, so their sessions keep the cwd-leaf label — matching
+// the backend `_project_info_for_cwd`, which only resolves projects.db rows, so
+// the desktop and TUI name the same session identically without threading a
+// second per-session copy through session.info.
 export function projectNameForCwd(cwd: string): null | string {
-  const target = (cwd || '').trim()
+  const named = $projectTree.get().filter(project => !project.isAuto && !project.isNoProject)
 
-  if (!target) {
-    return null
-  }
-
-  let best: null | string = null
-  let bestLen = -1
-
-  for (const project of $projectTree.get()) {
-    if (project.isAuto || project.isNoProject) {
-      continue
-    }
-
-    const paths = [project.path, ...project.repos.flatMap(repo => [repo.path, ...repo.groups.map(group => group.path)])]
-
-    for (const path of paths) {
-      const p = (path || '').trim()
-
-      if (p && isUnderPath(p, target) && p.length > bestLen) {
-        bestLen = p.length
-        best = project.label
-      }
-    }
-  }
-
-  return best
+  return projectForCwd(named, cwd)?.label ?? null
 }
 
 // The active session's agent relocated itself (created/entered another repo or
@@ -719,9 +674,7 @@ function dropRemovedProjectSessions(
 
   const tombstones = $removedSessionIds.get()
 
-  return excludeProjectSessions(project, session =>
-    tombstoneRowIds(session).some(id => tombstones.has(id) || sessionRemovalIntersected(removalSnapshot, id))
-  )
+  return excludeProjectSessions(project, session => removedFromProjectSnapshot(session, removalSnapshot, tombstones))
 }
 
 // A drill-in only wants the LATEST request (an older one resolving late would
@@ -730,11 +683,7 @@ function dropRemovedProjectSessions(
 // or a drill-in elsewhere, must not silently leave the first row collapsed.
 export async function fetchProjectSessions(
   projectId: string,
-  {
-    cursor,
-    limit,
-    supersedable = true
-  }: { cursor?: null | string; limit?: number; supersedable?: boolean } = {}
+  { cursor, limit, supersedable = true }: { cursor?: null | string; limit?: number; supersedable?: boolean } = {}
 ): Promise<SidebarProjectTree | null> {
   const generation = supersedable ? ++projectSessionsRefreshGeneration : null
   const profile = projectProfile()
@@ -1337,6 +1286,7 @@ function projectInfoToTreeNode(project: ProjectInfo): SidebarProjectTree {
     color: project.color ?? null,
     icon: project.icon ?? null,
     isAuto: false,
+    folders: project.folders.map(folder => folder.path),
     repos: [],
     sessionCount: 0,
     previewSessions: []

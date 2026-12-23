@@ -511,6 +511,51 @@ foreign transcript in parallel with its live owner. To work on a chat from
 another surface, attach through the gateway WebSocket (a `prompt.submit` on the
 shared session) instead of the OpenAI-compatible routes.
 
+#### Busy sessions: `if_busy`
+
+A run aimed at a `session_id` whose turn is still running waits in that session's queue and starts
+when the turn ends. Send `if_busy` to choose, for that one request, what happens instead:
+
+| `if_busy` | Session busy with your own run | `delivery` in the 202 |
+| --- | --- | --- |
+| absent | the run waits its turn (unchanged; no `delivery` field) | — |
+| `queue` | the run waits its turn | `queued` |
+| `steer` | the text joins the running turn at its next tool boundary, like `POST /v1/runs/{run_id}/steer`; this run settles `completed` with that turn | `steered` |
+| `interrupt` | the running turn is stopped (its run settles `cancelled`) and this run keeps its FIFO queue position (any runs queued ahead of it still run first) | `interrupted` |
+
+An idle session answers `delivery: "started"`. `steer` and `interrupt` only act on a running turn
+started with the same API credential and profile (the scope `/stop` and `/steer` already require);
+behind anyone else's turn, behind a non-API turn, or for image input they fall back to `queued`,
+and a steer the running turn cannot take yet (it is still building its agent) stays `queued`.
+A steer hands the running turn the text only, so a run that carries something that turn lacks
+(its own `instructions`, `model`, `conversation_history`, author or options) also stays `queued`
+and runs as its own turn with them.
+
+`delivery` always says where the run actually is: if the running turn ends before the steer or
+stop lands, the run reports `started` once the queue has already picked it up, and a storage
+failure while acting still answers `202` (the run is already admitted and will run; it never
+answers an error that would invite a second submission). The decision is stored with the run:
+`GET /v1/runs/{run_id}` and an exact `Idempotency-Key` retry return the same `delivery` (and
+`delivery` survives status-cache eviction and restarts for keyed runs).
+
+An accepted `steer` that the running turn consumes settles with that turn: `completed` when it
+completes, or `cancelled` with `"steer_evidence"` (`"consumed"`, `"needs_confirmation"`, or
+`"unknown"`) if that turn is interrupted after the text reached it (check what changed before
+sending it again). If the running turn ends before consuming the buffered correction, the
+correction returns losslessly to its FIFO place and runs once as its own turn.
+
+`if_busy` is part of the `Idempotency-Key` fingerprint: a retry with a different value is
+`409 idempotency_key_conflict`. Any other value is `400 invalid_if_busy`. The gateway-wide
+`display.busy_input_mode` setting governs chat surfaces only; it never changes `/v1/runs`.
+Feature-detect `features.run_if_busy` in `GET /v1/capabilities`.
+
+### POST /v1/runs/\{run_id\}/cancel
+
+Withdraw a run that is still `queued` behind its session's running turn. Answers `200` with the
+run status (`"status": "cancelled"`, `"reason": "withdrawn"`); the run never executes. A run that
+already started, settled or was steered answers `409 run_not_cancellable` (use
+`POST /v1/runs/{run_id}/stop` to interrupt a running one). Advertised as `features.run_cancel`.
+
 ### GET /v1/runs/\{run_id\}
 
 Poll the current run state. This is useful for dashboards that need status without holding an SSE connection open, or for UIs that reconnect after navigation.
@@ -546,7 +591,9 @@ The final answer still arrives only in `run.completed`; private reasoning never 
 `message.interim`. Gate: `display.interim_assistant_messages` (default `true`).
 
 Tool lifecycle events carry `tool.started` (`tool`, `preview` of the arguments) and
-`tool.completed` (`tool`, `duration` in seconds, `error`, and a `preview` of the result). The
+`tool.completed` (`tool`, `duration` in seconds, `error`, and a `preview` of the result). Both
+carry the call's `tool_call_id` when the runtime supplies one: pair a completion with its start by
+that id, not by tool name, since parallel calls of one tool share the name. The
 `error` flag reflects the tool's own outcome — a non-zero terminal `exit_code`, a structured
 `{"error": ...}` result, a denied approval — whether the result arrives as a JSON string or an
 already-parsed object. The completion `preview` is the result text (structured results are
@@ -651,7 +698,9 @@ this recovery control does not promise global exactly-once execution.
 Interrupt a running agent turn. The endpoint returns immediately with `{"status": "stopping"}` while Hermes asks the active agent to stop at the next safe interruption point.
 The run stays tracked as `stopping` until the executor-backed work exits, then
 settles as `cancelled`; requesting stop never hides a worker that is still
-running.
+running. A Stop that arrives after the turn already finished does not answer
+`stopping`: it answers the run's current state (`running` while its answer is
+being saved, then `completed`).
 
 ### POST /v1/runs/\{run_id\}/approval
 
@@ -726,7 +775,7 @@ External UIs can manage Hermes sessions over REST without standing up the dashbo
 | `GET` | `/api/sessions/{id}/messages` | Message history for a session. `include_compacted=true` also returns the turns a context compaction archived (default: live transcript only). `inline_images=false` renders image attachments as `[image]` placeholders instead of inline data URIs — the transcript travels in kilobytes, for clients reading over a network |
 | `POST` | `/api/sessions/{id}/fork` | Branch the session via the session store's lineage (matches CLI `/branch` semantics) |
 | `POST` | `/api/sessions/{id}/chat` | Run one synchronous agent turn |
-| `POST` | `/api/sessions/{id}/chat/stream` | SSE wrapper over a single turn — emits `assistant.delta`, `assistant.commentary` (mid-turn commentary: `message_id`, `text`, `already_streamed`; never folded into `assistant.completed`), `tool.started`, `tool.completed`, `tool.failed` (a tool that finished with an error), then a terminal `run.completed` / `run.failed` / `run.cancelled` event that matches how the turn ended (see [Terminal run status](../../developer-guide/programmatic-integration.md#terminal-run-status)) |
+| `POST` | `/api/sessions/{id}/chat/stream` | SSE wrapper over a single turn — emits `assistant.delta`, `assistant.commentary` (mid-turn commentary: `message_id`, `text`, `already_streamed`; never folded into `assistant.completed`), `tool.started`, `tool.completed`, `tool.failed` (a tool that finished with an error; the three tool events carry `tool_call_id` when the runtime supplies one, so pair a completion with its start by that id: parallel calls of one tool finish in any order), then a terminal `run.completed` / `run.failed` / `run.cancelled` event that matches how the turn ended (see [Terminal run status](../../developer-guide/programmatic-integration.md#terminal-run-status)) |
 
 `/v1/capabilities` advertises the full surface via `session_*` feature flags and `endpoints.session_*` entries so external UIs can detect support and fall back safely. Inline images are supported in `chat` and `chat/stream` payloads (multimodal-aware path).
 

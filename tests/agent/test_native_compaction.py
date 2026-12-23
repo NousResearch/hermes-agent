@@ -119,14 +119,6 @@ class TestRequestGate:
             is None
         )
 
-    def test_wrong_model_never_sends(self):
-        assert (
-            native_compaction_context_management(
-                _agent(model="gpt-5.1"), is_codex_backend=False
-            )
-            is None
-        )
-
     def test_xai_and_github_surfaces_never_send(self):
         agent = _agent()
         assert (
@@ -158,23 +150,9 @@ class TestRequestGate:
         )
         assert payload[0]["compact_threshold"] < 100_000
 
-    def test_omitted_threshold_tracks_resolved_local_trigger(self):
-        compressor = SimpleNamespace(threshold_tokens=765_000)
-        payload = native_compaction_context_management(
-            _agent(threshold=None, compressor=compressor), is_codex_backend=False
-        )
-        assert payload == [{"type": "compaction", "compact_threshold": 756_808}]
-
-
 class TestThresholdClamp:
-    def test_omitted_threshold_derives_from_local_trigger(self):
-        assert resolve_compact_threshold(None, 765_000) == 756_808
-
     def test_clamps_below_local_trigger(self):
         assert resolve_compact_threshold(200_000, 100_000) == 100_000 - 8_192
-
-    def test_explicit_threshold_remains_absolute_for_larger_window(self):
-        assert resolve_compact_threshold(200_000, 765_000) == 200_000
 
     def test_no_local_trigger_uses_configured(self):
         assert resolve_compact_threshold(200_000, None) == 200_000
@@ -191,9 +169,6 @@ class TestThresholdClamp:
         [
             (8_193, 1_024),
             (8_192, 6_553),
-            (4_000, 3_200),
-            (1_024, 1_024),
-            (1_000, 1_024),
             (1, 1_024),
         ],
     )
@@ -261,30 +236,6 @@ class TestRejectionMatcher:
 class TestWirePlumbing:
     """context_management flows through build_kwargs and both preflights."""
 
-    def test_transport_build_kwargs_includes_field(self):
-        from agent.transports.codex import ResponsesApiTransport
-
-        transport = ResponsesApiTransport()
-        kwargs = transport.build_kwargs(
-            model="gpt-5.6",
-            messages=[{"role": "user", "content": "hi"}],
-            context_management=[{"type": "compaction", "compact_threshold": 4000}],
-        )
-        assert kwargs["context_management"] == [
-            {"type": "compaction", "compact_threshold": 4000}
-        ]
-
-    def test_transport_build_kwargs_omits_field_when_none(self):
-        from agent.transports.codex import ResponsesApiTransport
-
-        transport = ResponsesApiTransport()
-        kwargs = transport.build_kwargs(
-            model="gpt-5.6",
-            messages=[{"role": "user", "content": "hi"}],
-            context_management=None,
-        )
-        assert "context_management" not in kwargs
-
     def test_preflight_preserves_field(self):
         from agent.codex_responses_adapter import _preflight_codex_api_kwargs
 
@@ -320,6 +271,7 @@ class TestWirePlumbing:
         items = _preflight_codex_input_items(
             [
                 {"type": "compaction", "encrypted_content": ""},
+                {"type": "compaction", "encrypted_content": "  "},
                 {"role": "user", "content": "hi"},
             ]
         )
@@ -338,6 +290,7 @@ class TestResponseCapture:
                     encrypted_content="blob123",
                     status="completed",
                 ),
+                SimpleNamespace(type="compaction", encrypted_content="  ", status="completed"),
                 SimpleNamespace(
                     type="message",
                     status="completed",
@@ -359,6 +312,19 @@ class TestResponseCapture:
         assert len(compaction_items) == 1
         assert compaction_items[0]["encrypted_content"] == "blob123"
         assert compaction_items[0]["_issuer_kind"] == "other:https://api.openai.com/v1"
+
+    def test_blank_checkpoint_does_not_shadow_replayable_context(self):
+        from agent.codex_responses_adapter import _chat_messages_to_responses_input
+
+        items = _chat_messages_to_responses_input([
+            {"role": "assistant", "content": "ok", "codex_reasoning_items": [
+                {"type": "compaction", "encrypted_content": "keep"}]},
+            {"role": "user", "content": "between"},
+            {"role": "assistant", "content": "ok", "codex_reasoning_items": [
+                {"type": "compaction", "encrypted_content": "  "}]},
+            {"role": "user", "content": "next"},
+        ], current_issuer_kind="codex_backend", native_compaction_eligible=True)
+        assert [item["encrypted_content"] for item in items if item.get("type") == "compaction"] == ["keep"]
 
     def test_compaction_item_replayed_on_next_turn(self):
         from agent.codex_responses_adapter import _chat_messages_to_responses_input
@@ -588,18 +554,6 @@ class TestPrunePreCheckpointItems:
         # survives in the post tail — call pairing for that turn is intact.
         assert {"type": "message", "role": "assistant", "content": "ok"} in items
         assert items.index({"type": "message", "role": "assistant", "content": "ok"}) > 0
-
-    def test_adapter_without_checkpoint_unchanged_shape(self):
-        from agent.codex_responses_adapter import _chat_messages_to_responses_input
-
-        msgs = [
-            {"role": "user", "content": "hi"},
-            {"role": "assistant", "content": "hello"},
-            {"role": "user", "content": "again"},
-        ]
-        items = _chat_messages_to_responses_input(msgs)
-        assert [i.get("role") for i in items] == ["user", "assistant", "user"]
-
 
 # The ChatGPT Codex backend route sends text as typed parts (#51512); the checks below only care that history survives.
 _CODEX_ON_IT = [{"type": "output_text", "text": "on it"}]

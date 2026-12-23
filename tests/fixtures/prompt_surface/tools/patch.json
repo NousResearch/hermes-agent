@@ -1,8 +1,29 @@
 {
-  "description": "Targeted find-and-replace edits in files. Use this instead of sed/awk in terminal. Uses fuzzy matching (9 strategies) so minor whitespace/indentation differences won't break it. Returns a unified diff. Auto-runs syntax checks after editing. Finds a unique string and replaces it.",
+  "description": "Targeted find-and-replace edits in files. Use this instead of sed/awk in terminal. Uses fuzzy matching (9 strategies) so minor whitespace/indentation differences won't break it. Returns a unified diff. Auto-runs syntax checks after editing. Send old_string and new_string for one replacement, or edits for an exact atomic batch in one file.",
   "name": "patch",
   "parameters": {
     "properties": {
+      "edits": {
+        "description": "Atomic same-file replacements. Each old_string must match once in the original file. Omit the single-edit fields.",
+        "items": {
+          "properties": {
+            "new_string": {
+              "type": "string"
+            },
+            "old_string": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "old_string",
+            "new_string"
+          ],
+          "type": "object"
+        },
+        "maxItems": 32,
+        "minItems": 1,
+        "type": "array"
+      },
       "new_string": {
         "description": "Changed replacement text; it must differ from old_string. Pass empty string '' to delete the matched text.",
         "type": "string"
@@ -22,9 +43,7 @@
       }
     },
     "required": [
-      "path",
-      "old_string",
-      "new_string"
+      "path"
     ],
     "type": "object"
   }

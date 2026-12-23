@@ -1115,6 +1115,46 @@ def _collect_v4a_header_paths(patch: str) -> tuple[list[str], list[str], list[st
     return paths, content_paths, entry_paths
 
 
+def _validate_patch_request(
+    shape: PatchShape | None,
+    *,
+    mode: str | None,
+    old_string: str | None,
+    new_string: str | None,
+    replace_all: bool,
+    patch: str | None,
+    edits: list[dict[str, str]] | None,
+) -> str | None:
+    if shape is None:
+        return tool_error(PATCH_SHAPE_ERROR)
+    if edits is not None:
+        try:
+            validate_batch(edits, mode=mode, old_string=old_string, new_string=new_string,
+                           replace_all=replace_all, patch=patch)
+        except ValueError as exc:
+            return tool_error(str(exc))
+    return None
+
+
+def _execute_replace_patch(
+    file_ops: Any,
+    path: str | None,
+    resolved: Optional[str],
+    old_string: str | None,
+    new_string: str | None,
+    replace_all: bool,
+    edits: list[dict[str, str]] | None,
+):
+    if not path:
+        return tool_error("path required")
+    target = resolved or path
+    if edits is not None:
+        return file_ops.patch_replace_batch(target, edits)
+    if old_string is None or new_string is None:
+        return tool_error("Send old_string and new_string, or send edits.")
+    return file_ops.patch_replace(target, old_string, new_string, replace_all)
+
+
 def patch_tool(mode: str | None = None, path: str | None = None, old_string: str | None = None,
                new_string: str | None = None, replace_all: bool = False, patch: str | None = None,
                task_id: str = "default", cross_profile: bool = False,
@@ -1127,14 +1167,12 @@ def patch_tool(mode: str | None = None, path: str | None = None, old_string: str
     bypass only).
     """
     shape = patch_shape({"mode": mode, "path": path, "old_string": old_string, "patch": patch})
-    if shape is None:
-        return tool_error(PATCH_SHAPE_ERROR)
-    if edits is not None:
-        try:
-            validate_batch(edits, mode=mode, old_string=old_string, new_string=new_string,
-                           replace_all=replace_all, patch=patch)
-        except ValueError as exc:
-            return tool_error(str(exc))
+    validation_err = _validate_patch_request(
+        shape, mode=mode, old_string=old_string, new_string=new_string,
+        replace_all=replace_all, patch=patch, edits=edits,
+    )
+    if validation_err is not None:
+        return validation_err
     _paths_to_check = [path] if path else []
     _content_write_paths = list(_paths_to_check)
     _entry_paths: list[str] = []
@@ -1170,15 +1208,12 @@ def patch_tool(mode: str | None = None, path: str | None = None, old_string: str
             _known = file_state.get_ledger().known_sha256(task_id, _current_versions)
 
             if shape is PatchShape.REPLACE:
-                if not path:
-                    return tool_error("path required")
-                _replace_target = _path_to_resolved.get(path) or path
-                if edits is not None:
-                    result = file_ops.patch_replace_batch(_replace_target, edits)
-                elif old_string is None or new_string is None:
-                    return tool_error("Send old_string and new_string, or send edits.")
-                else:
-                    result = file_ops.patch_replace(_replace_target, old_string, new_string, replace_all)
+                result = _execute_replace_patch(
+                    file_ops, path, _path_to_resolved.get(path) if path else None,
+                    old_string, new_string, replace_all, edits,
+                )
+                if isinstance(result, str):
+                    return result
             else:
                 if patch is None:
                     return tool_error(PATCH_SHAPE_ERROR)

@@ -36,9 +36,11 @@ def machine_shell_chain(task_id: Optional[str]) -> tuple[str, ...]:
 
 class DeviceRequestError(Exception):
     """A ``device.*`` request the app refused or could not run (``code`` from the wire: 4403
-    refused, 4404 another device, 4500 could not run; 0 when nothing answered)."""
+    refused, 4404 another device, 4500 could not run; 0 when nothing answered). ``outcome_unknown``: the
+    request was handed to the connection and no answer came back, so it may have run."""
 
-    def __init__(self, code: int, message: str) -> None:
+    def __init__(self, code: int, message: str, *, outcome_unknown: bool = False) -> None:
+        self.outcome_unknown = outcome_unknown
         self.code = code
         self.message = message
         super().__init__(f"{code}: {message}")
@@ -96,8 +98,10 @@ class DeviceRoute(Protocol):
                 cancelled: Callable[[], bool] = ...) -> dict: ...
 
 
-# How a ``device.exec`` the app never ran begins (refused, no grant, nothing answered): never a process's output.
+# How a ``device.exec`` the app never ran begins (refused, no grant, not connected): never a process's output.
 NOT_RUN_PREFIX = "[the user's computer did not run this"
+# A ``device.exec`` that was sent and never answered: it may have run.
+UNANSWERED_PREFIX = "[no answer from the user's computer; this may have run"
 _RENEW_TIMEOUT_S = 600  # an Ask-every-time card waits for the person
 
 

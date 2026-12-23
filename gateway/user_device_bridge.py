@@ -90,7 +90,7 @@ class SessionDeviceRoute:
             raise DeviceRequestError(code if isinstance(code, int) else 0, str(error.get("message") or "refused"))
         if not isinstance(result, dict):
             raise DeviceRequestError(0, "the Hermes Desktop app did not answer" if self.connected()
-                                     else "the Hermes Desktop app is not connected")
+                                     else "the Hermes Desktop app is not connected", outcome_unknown=True)
         return result
 
 

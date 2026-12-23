@@ -831,8 +831,11 @@ class WebhookAdapter(BasePlatformAdapter):
         # An MCP event's own id was its key on earlier builds too: no pre-upgrade lookup for it.
         pre_upgrade_id = None if mcp_delivery_id else _pre_upgrade_delivery_id(family, headers)
         delivery_id = mcp_delivery_id or delivery_id
+        # Some senders (e.g. Prometheus Alertmanager) POST a JSON LIST of alert objects.
+        # Field-based event-type detection only applies to dict payloads; a list has no fields.
+        payload_fields = payload if isinstance(payload, dict) else {}
         event_type = (headers.get("X-GitHub-Event", "") or headers.get("X-GitLab-Event", "")
-                      or payload.get("event_type", "") or payload.get("type", "") or "unknown")
+                      or payload_fields.get("event_type", "") or payload_fields.get("type", "") or "unknown")
         allowed_events = route_config.get("events", [])
         if allowed_events and event_type not in allowed_events:
             logger.debug("[webhook] Ignoring event %s for route %s (allowed: %s)", event_type, route_name,
@@ -1088,7 +1091,7 @@ class WebhookAdapter(BasePlatformAdapter):
 
     # --- Prompt rendering ---
 
-    def _render_prompt(self, template: str, payload: dict, event_type: str, route_name: str) -> str:
+    def _render_prompt(self, template: str, payload: Any, event_type: str, route_name: str) -> str:
         """Render a prompt template with dot-notation payload access (``{pull_request.title}``);
         ``{__raw__}`` dumps the whole payload as indented JSON (truncated to 4000 chars)."""
         if not template:
@@ -1110,7 +1113,7 @@ class WebhookAdapter(BasePlatformAdapter):
 
         return _TEMPLATE_KEY_RE.sub(_resolve, template)
 
-    def _render_delivery_extra(self, extra: dict, payload: dict) -> dict:
+    def _render_delivery_extra(self, extra: dict, payload: Any) -> dict:
         """Render delivery_extra template values with payload data."""
         return {key: self._render_prompt(value, payload, "", "") if isinstance(value, str) else value
                 for key, value in extra.items()}

@@ -233,22 +233,6 @@ def _should_rearm_compression_budget(
     )
 
 
-# Modules whose presence in a traceback (without any API-call module) marks a
-# deterministic local bug not worth retrying. NEVER add "conversation_loop" or
-# "run_agent": every exception passes through them; _hit_local would be True (#66267)
-_LOCAL_PROCESSING_MODULES = frozenset({
-    "agent_runtime_helpers",
-    "message_content",
-    "message_sanitization",
-    "chat_completion_helpers",  # only local when NOT also an API-call module
-})
-_API_CALL_MODULES = frozenset({"chat_completion_helpers"})
-
-# Max outer-loop exceptions per user turn before giving up; only exceptions that
-# ESCAPE the inner retry/fallback machinery count, so this can be small (#92450).
-_MAX_OUTER_LOOP_ERRORS = 8
-
-
 def _is_interpreter_shutdown_error(exc: Exception) -> bool:
     """True for a fatal interpreter-shutdown RuntimeError. The RuntimeError type gate
     stays here: a ValueError carrying similar text must not match (#93269)."""

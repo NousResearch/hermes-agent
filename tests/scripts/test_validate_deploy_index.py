@@ -16,7 +16,7 @@ These tests pin the contracts:
 
 import json
 import sys
-from datetime import datetime, timedelta, timezone, UTC
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import scripts.ci.validate_deploy_index as gate
@@ -104,6 +104,17 @@ def test_invalid_json_and_missing_skills_list_are_rejected(tmp_path, capsys):
     path = _write(tmp_path, {"generated_at": NOW.isoformat()})
     assert gate.validate(str(path)) == 1
     assert "skills index too small: missing" in capsys.readouterr().err
+
+
+def test_mismatched_missing_or_non_int_skill_count_is_rejected(tmp_path, capsys):
+    rows = _rows(1600)
+    for bad in (1, 1599, None, True, "1600", 1600.0):
+        payload = {"generated_at": NOW.isoformat(), "skills": rows}
+        if bad is not None:
+            payload["skill_count"] = bad
+        path = _write(tmp_path, payload)
+        assert gate.validate(path) == 1
+        assert "skill_count" in capsys.readouterr().err
 
 
 def test_cli_invocation_exits_nonzero_on_rejected_snapshot(tmp_path):

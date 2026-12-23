@@ -4,7 +4,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { validateFeeds } from '../scripts/validate-feeds.mjs';
-import { publicationIndex } from '../scripts/prepare-catalogs.mjs';
+import { publicationIndex, readSkillsIndex } from '../scripts/prepare-catalogs.mjs';
 
 const fetchedAt = new Date().toISOString();
 // The published feed is a copy of this file, so the real list must satisfy the publishing gate.
@@ -26,6 +26,14 @@ test('reused indexes drop retired sources without refreshing timestamps or losin
   const snapshot = { ...index, skills, skill_count: skills.length, version: 1 };
   assert.deepEqual(publicationIndex(snapshot), { ...index, version: 1 });
   assert.throws(() => publicationIndex({ ...snapshot, skill_count: 1 }), /skill_count/);
+});
+
+test('readSkillsIndex accepts a UTF-8 BOM-prefixed snapshot matching validate_deploy_index.py', (t) => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'hermes-index-bom-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'skills-index.json');
+  writeFileSync(file, `\uFEFF${JSON.stringify(index)}`, 'utf8');
+  assert.deepEqual(readSkillsIndex(file), index);
 });
 
 const validFeeds = () => ({

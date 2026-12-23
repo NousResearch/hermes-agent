@@ -265,16 +265,21 @@ class SessionEvents:
         for frame in replay['events']:
             transport.write({'jsonrpc': '2.0', 'method': 'event', 'params': frame})
 
-    def since(self, epoch, sequence):
+    def since(self, epoch, sequence, *, max_bytes=None):
+        """The frames after the cursor. *max_bytes*: at most about that much, with ``more`` telling the
+        reader to ask again from the last seq it got (a big window must not travel as one frame)."""
         with self.lock:
             current_epoch, latest = self.watermark()
-            frames = event_replay.events_since(self._key, sequence)
-            missing = (epoch != current_epoch or sequence > latest
-                       or event_replay.is_truncated(self._key, sequence)
-                       or event_replay.latest_seq(self._key) != latest)
+            frames, more, missing = [], False, epoch != current_epoch or sequence > latest
+            if not missing:
+                # Read first, judge after: the shared ring can evict this session in between.
+                frames, more = event_replay.read_since(self._key, sequence, max_bytes)
+                missing = (event_replay.is_truncated(self._key, sequence)
+                           or event_replay.latest_seq(self._key) != latest)
             events = [] if missing else [
                 {**frame, 'session_id': self._public_id} if frame.get('session_id') != self._public_id else frame
                 for frame in frames]
             return {'events': events, 'latest_seq': latest, 'last_sequence': latest,
                     'epoch': current_epoch, 'replay_epoch': current_epoch,
-                    'truncated': missing, 'snapshot_required': missing, 'count': len(events)}
+                    'truncated': missing, 'snapshot_required': missing, 'count': len(events),
+                    **({} if max_bytes is None else {'more': more and not missing})}

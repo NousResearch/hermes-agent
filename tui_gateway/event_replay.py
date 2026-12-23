@@ -237,15 +237,29 @@ def events_since(sid: str, last_seen: int) -> list[dict]:
     """Recorded EVENT OBJECTS (each frame's ``params`` dict) with seq > last_seen for *sid*.
 
     Returning the full JSON-RPC envelope would make every replayed event fail the
-    client's ``event.type`` gate and be silently dropped. Decode after releasing the ring lock so a
-    large replay cannot block concurrent event stamping.
+    client's ``event.type`` gate and be silently dropped.
     """
+    return read_since(sid, last_seen)[0]
+
+
+def read_since(sid: str, last_seen: int, max_bytes: int | None = None) -> tuple[list[dict], bool]:
+    """``events_since`` up to about *max_bytes*, and whether newer events were left for the next read.
+
+    The next read starts at the last returned seq. A positive limit always yields at least one event, so
+    a reader that pages always advances; ``0`` only asks whether anything is there. Decoded after
+    releasing the ring lock so a large replay cannot block concurrent event stamping.
+    """
+    more, taken = False, 0
     with _replay_lock:
         buf = _replay_buffers.get(sid or "")
         snapshots = []
-        for seq, entry, _size in buf or ():
+        for seq, entry, size in buf or ():
             if seq <= last_seen:
                 continue
+            if max_bytes is not None and (max_bytes <= 0 or (snapshots and taken + size > max_bytes)):
+                more = True
+                break
+            taken += size
             # A run is still growing: take its unseen chunks now, join them after releasing the lock.
             snapshots.append((seq, entry.unseen(last_seen) if isinstance(entry, DeltaRun) else entry))
     events = []
@@ -254,7 +268,7 @@ def events_since(sid: str, last_seen: int) -> list[dict]:
             events.append(_thaw_params(entry, seq))
         elif (built := catch_up(*entry)) is not None:
             events.append({**built[1], "seq": built[0]})
-    return events
+    return events, more
 
 
 def is_truncated(sid: str, last_seen: int) -> bool:

@@ -233,8 +233,9 @@ class ModelFacts(Protocol):
         """The providers `hermes model` offers in this profile.
 
         A picker for another route than the main one passes that route as `current_*`, so its endpoint and
-        model are listed too. An empty value keeps the profile's own. Hermes never calls `current_base_url`:
-        an endpoint the profile does not configure lists only `current_model`.
+        model are listed too. An empty value keeps the profile's own, but `model.base_url` is never paired with
+        another provider: `custom` without a URL is the custom endpoint the profile configures, if any. Hermes
+        never calls `current_base_url`: an endpoint the profile does not configure lists only `current_model`.
         """
         ...
 

@@ -47,7 +47,8 @@ def route_facts(ctx: ToolCall, current: dict, tier: list[str], tier_url: str):
 
 _URL_VARIABLES = ("ANTHROPIC_BASE_URL", "OPENAI_BASE_URL", "HERMES_CODEX_BASE_URL", "NVIDIA_BASE_URL", "XAI_BASE_URL",
                   "KIMI_BASE_URL", "GLM_BASE_URL", "CUSTOM_BASE_URL", "OPENROUTER_BASE_URL", "BEDROCK_BASE_URL",
-                  "AWS_REGION", "AWS_DEFAULT_REGION", "LM_BASE_URL", "ACTUAL_BASE_URL", "OPENCODE_ZEN_BASE_URL")
+                  "AWS_REGION", "AWS_DEFAULT_REGION", "LM_BASE_URL", "ACTUAL_BASE_URL", "OPENCODE_ZEN_BASE_URL",
+                  "HERMES_XAI_BASE_URL", "HERMES_QWEN_BASE_URL", "AZURE_FOUNDRY_BASE_URL")
 _NVIDIA, _PROXY = "https://integrate.api.nvidia.com/v1", "https://proxy.example/v1"
 _OPENROUTER = "https://openrouter.ai/api/v1"
 
@@ -127,6 +128,8 @@ def test_the_route_names_its_endpoint_only_when_certain(home, monkeypatch, confi
     (_main("actual", "http://127.0.0.1:8080"), ""), (_main("actual", "http://127.0.0.1:8080/v1"), ""),
     (_main("lmstudio", "http://127.0.0.1:1234"), ""), (_main("lmstudio", "http://127.0.0.1:1234/api/v1"), ""),
     (_main("opencode-zen", model="claude-opus-4-6"), "OPENCODE_ZEN_API_KEY"),
+    (_main("azure-foundry", "https://x.services.ai.azure.com/anthropic/v1", "claude-opus-4-6"), "AZURE_FOUNDRY_API_KEY"),
+    (_main("ollama", "http://127.0.0.1:11434/v1"), ""),
 ])
 def test_the_endpoint_is_the_one_the_runtime_calls(home, monkeypatch, config, key) -> None:
     from hermes_cli.runtime_provider import resolve_runtime_provider
@@ -141,6 +144,136 @@ def test_a_login_with_its_own_endpoint_leaves_the_route_unnamed(home) -> None:
     rows = [{"id": "a1", "label": "own", "auth_type": "api_key", "access_token": "sk-1", "base_url": _PROXY}]
     (home / "auth.json").write_text(json.dumps({"version": 1, "credential_pool": {"nvidia": rows}}))
     assert _route(home, _main("nvidia")).base_url == ""
+
+
+def _named(name: str, url: str, **entry: Any) -> dict[str, Any]:
+    return {"providers": {name: {"base_url": url, **entry}}}
+
+
+_ZEN, _AZURE = "https://opencode.ai/zen/v1", "https://test.services.ai.azure.com/anthropic"
+_EU = "https://eu.openrouter.ai/api/v1"
+
+
+@pytest.mark.parametrize(("config", "env", "store"), [
+    # A stored login with an endpoint of its own, or one that keeps the default while the variable names another.
+    (_main("openrouter"), {}, {"credential_pool": {"openrouter": _EU}}),
+    (_main("openrouter"), {"CUSTOM_BASE_URL": _PROXY}, {"credential_pool": {"openrouter": _OPENROUTER}}),
+    (_main("nvidia"), {"NVIDIA_BASE_URL": _PROXY}, {"credential_pool": {"nvidia": _NVIDIA}}),
+    (_main("minimax-oauth"), {}, {"providers": {"minimax-oauth": {"inference_base_url": "https://api.minimaxi.com/anthropic"}}}),
+    # Names the runtime decides before it looks at the entries, and endpoints it builds itself.
+    ({**_main("moa"), **_named("moa", _PROXY)}, {}, {}),
+    ({**_main("vertex", _PROXY), **_named("vertex", _PROXY)}, {}, {}),
+    (_main("vertex", _PROXY), {}, {}),
+    (_main("llamacpp", _PROXY), {}, {}),
+    # OpenCode moves the version path by model, unless a pooled key answers.
+    ({**_main("labzen", model="claude-opus-4-6"), **_named("labzen", _ZEN)}, {}, {}),
+    ({**_main("nvidia"), "providers": {"nvidia": {"enabled": False}}}, {}, {}),
+])
+def test_a_route_another_login_or_shortcut_can_move_is_unnamed(home, monkeypatch, config, env, store) -> None:
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    if pool := store.get("credential_pool"):
+        store = {"credential_pool": {provider: [{"id": "a1", "label": "own", "auth_type": "api_key", "source": "manual",
+                                                 "access_token": "sk-1", "base_url": url}] for provider, url in pool.items()}}
+    (home / "auth.json").write_text(json.dumps({"version": 1, **store}))
+    assert _route(home, config).base_url == ""
+
+
+_XAI = "https://us-east-1.api.x.ai/v1"
+
+
+@pytest.mark.parametrize(("config", "env", "expected"), [
+    ({"model": {**_main("azure-foundry", _AZURE + "/v1")["model"], "api_mode": "anthropic_messages"},
+      **_named("azure-foundry", _PROXY)}, {}, _AZURE),
+    (_main("xai-oauth", _XAI), {}, _XAI),
+    (_main("xai-oauth"), {"XAI_BASE_URL": _XAI}, _XAI),
+    (_main("xai-oauth"), {"HERMES_XAI_BASE_URL": _XAI}, _XAI),
+    (_main("qwen-oauth"), {"HERMES_QWEN_BASE_URL": _PROXY}, _PROXY),
+    (_main("openrouter", _EU), {}, _EU),
+    ({**_main("labzen", model="gpt-6"), **_named("labzen", _ZEN)}, {}, _ZEN),
+    ({**_main("labzen", model="claude-opus-4-6"), **_named("labzen", _ZEN, api_mode="chat_completions")}, {}, _ZEN),
+    (_main("ollama", "http://gpu.example:11434/v1"), {}, "http://gpu.example:11434/v1"),
+])
+def test_the_route_follows_the_runtimes_own_overrides(home, monkeypatch, config, env, expected) -> None:
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    assert _route(home, config).base_url == expected
+
+
+def test_a_routed_profile_sees_the_qwen_variable_the_runtime_reads(home, tmp_path, monkeypatch) -> None:
+    from hermes_cli.auth_qwen import _qwen_base_url
+
+    sibling = tmp_path / "sibling"
+    sibling.mkdir()
+    (sibling / "config.yaml").write_text(yaml.safe_dump(_main("qwen-oauth")))
+    monkeypatch.setenv("HERMES_QWEN_BASE_URL", _PROXY)
+    monkeypatch.setattr("agent.secret_scope.serves_routed_profile", lambda: True)
+    assert HostModels(lambda: sibling).route().base_url == _qwen_base_url() == _PROXY
+
+
+@pytest.mark.parametrize(("provider", "key_name", "key"), [
+    ("kimi-coding", "KIMI_API_KEY", "sk-kimi-0000"), ("zai", "GLM_API_KEY", "glm-0000")])
+def test_a_saved_url_does_not_settle_an_endpoint_the_key_picks(home, monkeypatch, provider, key_name, key) -> None:
+    monkeypatch.setenv(key_name, key)
+    saved = "https://api.moonshot.ai/v1" if provider == "kimi-coding" else _PROXY
+    assert _route(home, _main(provider, saved)).base_url == ""
+    assert not (home / "auth.json").exists()  # reading the route seeds no login
+
+
+def test_a_kimi_code_key_is_never_named_at_the_saved_moonshot_url(home, monkeypatch) -> None:
+    from hermes_cli.runtime_provider import resolve_runtime_provider
+
+    monkeypatch.setenv("KIMI_API_KEY", "sk-kimi-0000")
+    before = _route(home, _main("kimi-coding", "https://api.moonshot.ai/v1"))
+    called = resolve_runtime_provider(requested=before.provider, target_model=before.model)["base_url"]
+    assert (before.base_url, called) == ("", "https://api.kimi.com/coding")
+
+
+@pytest.mark.parametrize(("provider", "extra", "ordinary"), [
+    ("lab", {"providers": {"lab": {"base_url": _PROXY}}}, _PROXY),
+    ("openai", {}, "https://api.openai.com/v1"),
+    ("openai-codex", {}, "https://chatgpt.com/backend-api/codex"),
+    ("codex", {}, "https://chatgpt.com/backend-api/codex"),
+])
+def test_the_codex_runtime_leaves_the_route_unnamed(home, provider, extra, ordinary) -> None:
+    for runtime, expected in (("codex_app_server", ""), ("auto", ordinary)):
+        config = {**_main(provider), **extra}
+        config["model"]["openai_runtime"] = runtime
+        assert _route(home, config).base_url == expected
+
+
+@pytest.mark.parametrize(("provider", "extra"), [
+    ("nvidia", {}), ("custom", {}), ("custom", {"providers": {"custom": {"base_url": _PROXY}}})])
+def test_a_route_codex_cannot_run_keeps_its_endpoint(home, provider, extra) -> None:
+    config = {**_main(provider, _PROXY), **extra}
+    config["model"]["openai_runtime"] = "codex_app_server"
+    assert _route(home, config).base_url == _PROXY
+
+
+def test_a_running_codex_turn_names_no_endpoint(home) -> None:
+    for mode, expected in (("codex_app_server", ""), ("chat_completions", _PROXY)):
+        token = set_runtime_main("custom", "live-model", base_url=_PROXY, api_mode=mode)
+        try:
+            assert _route(home, _main("custom", _PROXY)).base_url == expected
+        finally:
+            reset_runtime_main(token)
+
+
+@pytest.mark.parametrize("url", ["http://:8080/v1", "http://[::1/v1", "http://127.0.0.1:99999/v1", "http://127.0.0.1:${PORT}/v1"])
+@pytest.mark.parametrize("provider", ["custom", "nvidia"])
+def test_a_malformed_endpoint_leaves_the_route_unnamed(home, provider, url) -> None:
+    route = _route(home, _main(provider, url))
+    assert (route.provider, route.model, route.base_url) == (provider, "m", "")
+
+
+def test_an_unreadable_login_store_leaves_the_route_unnamed(home, monkeypatch) -> None:
+    def unreadable(*_args, **_kwargs):
+        raise PermissionError("auth.json")
+
+    (home / "auth.json").write_text("{}")
+    monkeypatch.setattr("hermes_cli.auth.read_store_text", unreadable)
+    route = _route(home, _main("nvidia"))
+    assert (route.provider, route.model, route.base_url) == ("nvidia", "m", "")
 
 
 def test_a_running_turns_provider_never_pairs_with_the_saved_url(home) -> None:
@@ -259,6 +392,87 @@ def test_a_callers_endpoint_the_profile_configures_is_listed_once(home, monkeypa
     assert models.models("custom", current_model="side", current_base_url=_PROXY) == ()  # it is `lab`, not the old endpoint
     other = models.providers(current_provider="custom", current_model="side", current_base_url=_EVIL)
     assert [(row.id, row.base_url, row.model_count) for row in other] == [("custom", _EVIL, 1), ("lab", _PROXY, 1)]
+
+
+@pytest.fixture
+def requested(monkeypatch) -> list[tuple[str, str]]:
+    """The URL and Authorization header of every catalog request. Each one fails."""
+    import urllib.request
+
+    sent: list[tuple[str, str]] = []
+
+    def send(request, *_args, **_kwargs):
+        sent.append((request.full_url, request.get_header("Authorization") or "") if hasattr(request, "full_url")
+                    else (str(request), ""))
+        raise OSError("no network in this test")
+
+    monkeypatch.setattr("hermes_cli.models.open_credentialed_url", send)
+    monkeypatch.setattr(urllib.request, "urlopen", send)
+    monkeypatch.delenv("LM_BASE_URL", raising=False)
+    for name, value in _KEYS.items():
+        monkeypatch.setenv(name, value)
+    return sent
+
+
+@pytest.mark.parametrize("provider", ["custom", " Custom ", "lmstudio", "lm-studio", "ollama", "vllm", "local", "llamacpp", "openai"])
+def test_another_providers_key_never_reaches_the_main_endpoint(home, requested, contacted, provider) -> None:
+    (home / "config.yaml").write_text(yaml.safe_dump(_main("nvidia", "http://relay.example/v1")))
+    models = HostModels(lambda: home)
+    rows = models.providers(current_provider=provider, current_model="side")
+    models.models(provider, current_model="side")
+    assert not [url for url, _key in requested if "relay.example" in url] and "relay.example" not in contacted
+    assert "http://relay.example/v1" not in [row.base_url for row in rows]
+
+
+def test_the_profiles_custom_endpoint_is_read_with_its_own_key(home, requested) -> None:
+    (home / "config.yaml").write_text(yaml.safe_dump(_main("custom", "http://mine.example/v1")))
+    HostModels(lambda: home).models("custom", current_model="side")
+    assert ("http://mine.example/v1/models", "Bearer custom-secret") in requested
+
+
+def test_a_configured_custom_entry_survives_a_route_without_a_url(home, contacted) -> None:
+    (home / "config.yaml").write_text(yaml.safe_dump({
+        **_main("nvidia", "http://relay.example/v1"), **_named("custom", "http://own.example/v1", models=["a", "b"])}))
+    models = HostModels(lambda: home)
+    row = next(row for row in models.providers(current_provider="custom", current_model="side") if row.id == "custom")
+    assert (row.base_url, row.model_count) == ("http://own.example/v1", 3)
+    assert models.models("custom", current_model="side") == ("side", "a", "b")
+    assert "relay.example" not in contacted
+
+
+def test_a_local_endpoint_without_a_provider_is_the_custom_route(home, contacted) -> None:
+    (home / "config.yaml").write_text(yaml.safe_dump({"model": {"base_url": "http://mine.example/v1", "default": "m"}}))
+    rows = HostModels(lambda: home).providers(current_provider="custom", current_model="side")
+    assert "http://mine.example/v1" in [row.base_url for row in rows]
+
+
+@pytest.mark.parametrize(("configured", "passed"), [
+    ("http://mine.example/v1", "http://mine.example"), ("http://mine.example", "http://mine.example/v1/"),
+    ("http://mine.example/v1", "HTTP://Mine.Example:80/v1"), ("mine.example:8080/v1", "mine.example:8080/v1/"),
+    ("http://mine.example/v1?who=a@b", "http://mine.example/v1?who=a@b"),
+    ("http://mine.example/v1?api-version=2025-01-01", "http://mine.example/?api-version=2025-01-01"),
+    ("https://u:pw@mine.example/v1?key=k", "https://mine.example/v1"), ("${TEST_CUSTOM_URL}", "${TEST_CUSTOM_URL}"),
+])
+def test_the_profiles_endpoint_is_recognized_in_other_spellings(home, contacted, monkeypatch, configured, passed) -> None:
+    monkeypatch.setenv("TEST_CUSTOM_URL", "http://mine.example/v1")
+    (home / "config.yaml").write_text(yaml.safe_dump(_main("custom", configured)))
+    assert HostModels(lambda: home).models("custom", current_model="side", current_base_url=passed) == ("side", "m")
+
+
+@pytest.mark.parametrize(("configured", "passed"), [
+    ("https://proxy.example/TeamA/v1", "https://proxy.example/teama/v1"),
+    ("https://proxy.example/v1?tenant=a", "https://proxy.example/v1?tenant=b"),
+    ("https://proxy.example/v1?tenant=a", "https://proxy.example/v1?tenant=a/v1"),
+    ("https://proxy.example/v1?tenant=a", "https://proxy.example/v1?tenant=a/"),
+    ("https://proxy.example/v1", "${TEST_CUSTOM_URL}"),
+])
+def test_a_different_endpoint_is_not_the_profiles(home, contacted, monkeypatch, configured, passed) -> None:
+    monkeypatch.setenv("TEST_CUSTOM_URL", configured)  # a variable the caller names is never expanded
+    (home / "config.yaml").write_text(yaml.safe_dump({**_main("nvidia"), **_named("lab", configured, models=["a"])}))
+    models = HostModels(lambda: home)
+    route = {"current_model": "side", "current_base_url": passed}
+    assert models.models("custom", **route) == ("side",)
+    assert [row.model_count for row in models.providers(current_provider="custom", **route) if row.id == "lab"] == [1]
 
 
 @pytest.mark.parametrize("mode", ["in_process", "host"])

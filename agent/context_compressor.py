@@ -32,13 +32,11 @@ from agent.auxiliary_client import (
 )
 from agent.context_engine import ContextEngine, sanitize_memory_context
 from agent.context_compressor_durable import DurableStateMixin
-from agent.context_compressor_outcomes import (
-    _failure_suffix, _json_dict, _payload_failure_suffix, _result_dict, _result_failure_suffix,
-)
 from agent.context_compressor_refill import RAPID_REFILL_REASON, RefillWatch
 from agent.context_compressor_prellm import PreLlmSkipMixin
 from agent.context_compressor_window import CompactionWindowMixin, summary_tail_offset, summary_view
 from agent.context_compressor_prune import (
+    _failure_suffix, _json_dict, _payload_failure_suffix, _result_dict, _result_failure_suffix,
     ProactivePruneMixin, delegate_stub, fallback_tool_action, search_stub, stub_arguments, terminal_stub, tool_output_text,
 )
 from agent.context_compressor_summary import (

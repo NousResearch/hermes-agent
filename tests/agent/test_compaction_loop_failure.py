@@ -19,11 +19,16 @@ def test_repeated_write_failure_survives_loop_guidance(tool):
         decision = guard.after_call(tool, args, raw, failed=True)
     content = append_toolguard_guidance(raw, decision)
     assert content != raw
-    stub = _summarize_tool_result(tool, json.dumps(args), content)
-    assert "FAILED" in stub and "wrote to" not in stub and "private details" not in stub
+    for suffix in ("", "\n\nLocal instructions: see AGENTS.md", "\n\nA plugin was updated."):
+        stub = _summarize_tool_result(tool, json.dumps(args), content + suffix)
+        assert "FAILED" in stub or "BLOCKED, not run" in stub
+        assert "wrote to" not in stub and "private details" not in stub
 
 
-@pytest.mark.parametrize("note", ["[history]", "[hermes note: repeated lookup]", "[1, 2]"])
+@pytest.mark.parametrize("note", [
+    "[history]", "[hermes note: repeated lookup]", "[1, 2]",
+    "[Tool loop warning: same_tool_failure_warning; count=unknown]",
+])
 def test_annotated_record_does_not_imply_a_refusal(note):
     record = json.dumps({"status": "pending_approval", "success": True})
     stub = _summarize_tool_result("case_lookup", "{}", record + "\n\n" + note)

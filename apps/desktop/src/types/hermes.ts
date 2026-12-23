@@ -881,6 +881,8 @@ export interface SessionMessage {
   id?: number
   /** Row visibility (0/1; `include_compacted` also serves archived rows) and its rotated-lineage segment. */
   active?: boolean | number
+  /** Client-derived (`asSnapshotRow`): a compacted row or one of a rotated ancestor segment: never a rewind target. */
+  archived?: boolean
   compacted?: boolean | number
   session_id?: string
   message_uid?: string | null

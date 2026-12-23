@@ -7,6 +7,7 @@ from persistence.sqlite._holder import StoreHolder
 from persistence.sqlite.conversation._store.compression import publish_compression_child
 from persistence.sqlite.conversation._store.messages import (
     append_message,
+    append_messages_batch,
     archive_and_compact,
     display_message_count,
     get_messages,
@@ -101,3 +102,60 @@ def test_rotation_only_folds_old_stripped_copies_for_display(tmp_path):
         if view != TranscriptView.DISPLAY:
             expected.append("ask")
         assert [m["content"] for m in rows] == expected
+
+
+def test_rotated_lineage_active_view_preserves_live_model_only_merge(tmp_path):
+    from session_rules.turns import MODEL_ONLY_DISPLAY_METADATA_KEY
+
+    db = StoreHolder(tmp_path / "state.db")
+    create_session(db, "parent", source="cli")
+    append_message(db, "parent", "user", "early", timestamp=1)
+    publish_compression_child(db, parent_session_id="parent", child_session_id="child", source="cli",
+                              messages=[{"role": "assistant", "content": "summary", "timestamp": 2}],
+                              require_compression_lease=False)
+    append_message(
+        db, "child", "user", "Q1\n\nQ2", timestamp=3,
+        display_metadata={MODEL_ONLY_DISPLAY_METADATA_KEY: True},
+    )
+    append_message(db, "child", "assistant", "merged reply", timestamp=4)
+
+    active_rows, _, _ = get_messages_page(db, "child", view=TranscriptView.ACTIVE, include_ancestors=True, latest=True, limit=10)
+    display_rows, _, _ = get_messages_page(db, "child", view=TranscriptView.DISPLAY, include_ancestors=True, latest=True, limit=10)
+    assert [m["content"] for m in active_rows] == ["early", "summary", "Q1\n\nQ2", "merged reply"]
+    assert [m["content"] for m in display_rows] == ["early", "summary", "merged reply"]
+
+
+def test_rotated_lineage_latest_page_tail_keeps_live_model_only_merge(tmp_path, monkeypatch):
+    """The newest-segments read (a page with more rows before it) keeps the merge on the active view too."""
+    from persistence.sqlite.conversation._store import transcript_paging
+    from session_rules.turns import MODEL_ONLY_DISPLAY_METADATA_KEY
+
+    db = StoreHolder(tmp_path / "state.db")
+    create_session(db, "parent", source="cli")
+    append_message(db, "parent", "user", "early", timestamp=1)
+    publish_compression_child(db, parent_session_id="parent", child_session_id="child", source="cli",
+                              messages=[{"role": "assistant", "content": "summary", "timestamp": 2}],
+                              require_compression_lease=False)
+    append_messages_batch(db, "child", [
+        {"role": "user" if i % 2 == 0 else "assistant", "content": f"ordinary {i}", "timestamp": 10 + i}
+        for i in range(96)
+    ])
+    append_message(db, "child", "user", "Q1\n\nQ2", timestamp=200,
+                   display_metadata={MODEL_ONLY_DISPLAY_METADATA_KEY: True})
+    append_message(db, "child", "assistant", "merged reply", timestamp=201)
+
+    real_tail, answers = transcript_paging.read_lineage_tail_page, []
+
+    def observe_tail(*args, **kwargs):
+        answers.append(real_tail(*args, **kwargs))
+        return answers[-1]
+
+    monkeypatch.setattr(transcript_paging, "read_lineage_tail_page", observe_tail)
+    active, has_more, _ = get_messages_page(db, "child", view=TranscriptView.ACTIVE, include_ancestors=True,
+                                            latest=True, limit=10)
+    display, _, _ = get_messages_page(db, "child", view=TranscriptView.DISPLAY, include_ancestors=True,
+                                      latest=True, limit=10)
+    assert [a is not None for a in answers] == [True, True]  # the tail path answered, not the whole-lineage read
+    assert has_more
+    assert [m["content"] for m in active][-2:] == ["Q1\n\nQ2", "merged reply"]
+    assert "Q1\n\nQ2" not in [m["content"] for m in display]

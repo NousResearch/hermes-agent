@@ -394,17 +394,19 @@ export class CanonicalDesktopProtocol {
   // turn). Keyed by operation alone, as Ink's mutateCanonical and the classic PreparedMutations do: a
   // retry after a lost reply re-presents the original target, never one re-derived from a transcript the
   // first attempt already rewound.
-  private retainedMutation(sessionId: unknown, profile: unknown, operation: string, payload: Record<string, unknown>, withGeneration: boolean, derived = false): Record<string, unknown> {
+  private retainedMutation(sessionId: unknown, profile: unknown, operation: string, payload: Record<string, unknown>, withGeneration: boolean, derived = false, pinned?: { generation?: unknown; revision?: unknown }): Record<string, unknown> {
     const owner = canonicalSessionKey(sessionId, profile)
     const key = JSON.stringify([owner, operation, derived ? null : payload])
     this.retireMutations(owner, key)
     const retained = this.mutations.get(key)
 
     if (retained) { return retained }
-    const revision = this.revisions.get(owner)
+    // A derived target's fences are the ones its snapshot was read under (the metadata-only resume), never
+    // whatever a later WS event moved the shared cache to.
+    const revision = typeof pinned?.revision === 'number' ? pinned.revision : this.revisions.get(owner)
 
     if (revision === undefined) { throw new Error('Session revision unavailable; reopen the session before editing metadata') }
-    const generation = this.generations.get(owner)
+    const generation = typeof pinned?.generation === 'number' ? pinned.generation : this.generations.get(owner)
 
     if (withGeneration && generation === undefined) { throw new Error('Session execution identity unavailable; reconnect before this command') }
 
@@ -433,7 +435,8 @@ export class CanonicalDesktopProtocol {
       throw new Error('No retained rewind to replay')
     }
 
-    return this.retainedMutation(params.session_id, params.profile, fenced.operation, fenced.payload, true, derived)
+    return this.retainedMutation(params.session_id, params.profile, fenced.operation, fenced.payload, true, derived,
+      derived ? { generation: params.expected_generation, revision: params.expected_revision } : undefined)
   }
 
   // A typed /undo or /retry whose reply was lost is still retained for its exact retry.

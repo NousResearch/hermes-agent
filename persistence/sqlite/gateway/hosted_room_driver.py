@@ -254,8 +254,8 @@ _TASK_VIEW_CASTS: dict[str, Callable[[Any], Any]] = {
 
 
 def _task_from_row(row: Row, *, idempotent: bool = False) -> dict[str, Any]:
-    """The task view of one stored row; a stored payload that fails its normalization or integrity check refuses
-    ``TaskConflictError``."""
+    """The task view of one stored row; a stored payload that fails its normalization or integrity check, or a
+    stored result that is not valid JSON, refuses ``TaskConflictError``."""
     try:
         payload, encoded_payload, payload_digest = normalize_task_payload(json.loads(row["payload_json"]))
     except (TypeError, json.JSONDecodeError, DriverValidationError) as exc:
@@ -265,7 +265,10 @@ def _task_from_row(row: Row, *, idempotent: bool = False) -> dict[str, Any]:
         raise TaskConflictError("stored task payload failed its integrity check")
     task: dict[str, Any] = {"identity": _task_identity_from_row(row), "payload": payload}
     for column in _TASK_COLUMN_ORDER[_TASK_COLUMN_ORDER.index("payload_digest"):]:
-        task["result" if column == "result_json" else column] = _TASK_VIEW_CASTS.get(column, lambda v: v)(row[column])
+        try:
+            task["result" if column == "result_json" else column] = _TASK_VIEW_CASTS.get(column, lambda v: v)(row[column])
+        except json.JSONDecodeError as exc:
+            raise TaskConflictError("stored task result is invalid") from exc
     task["idempotent"] = idempotent
     return task
 

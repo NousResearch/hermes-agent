@@ -1,0 +1,21 @@
+name: todotxt-tasks
+title: todo.txt Tasks
+repo: https://github.com/nftpoetrist/hermes-todotxt-tasks
+sha: c8161c4977e9edc566d070d121f855427d672120
+description: "Lets the agent read the user's todo.txt task lists (the plain-text format of todo.sh, Simpletask, topydo, SwiftoDo, sleek and other apps), offline and read-only. todotxt_list lists tasks by words, +project, @context, priority or range of priorities, tag and due date (due within so many days, overdue included), open, done or all, with open tasks by priority then due date and done tasks newest first; each task comes with its file and line, priority, projects, contexts, creation, completion and due dates and other key:value tags. todotxt_overview counts open, done, overdue and soon-due tasks, open tasks by priority, and every project and context with its tasks and next due date. Reads by the format's rules (done x, priorities, creation and completion dates, pri:A on done tasks) and hides h:1 and future t: threshold tasks as Simpletask and topydo do, unless asked; agrees with the topydo package on 833 tasks. Standard library only. Not affiliated with the todo.txt project or any todo.txt app. Disclosure — task text is returned to the model; reads only the todo.txt files in plugins.entries.todotxt-tasks.settings.paths (folders are listed to find todo.txt, done.txt and *.todo.txt; hidden folders and symbolic links are skipped); writes nothing (it cannot add, complete or edit tasks), keeps nothing between calls, makes no network calls, needs no credentials and runs no commands."
+maintainer: nftpoetrist
+tier: community
+category: tools
+requires_hermes: ">=0.23.4"
+version: "0.1.0"
+docs_url: https://github.com/nftpoetrist/hermes-todotxt-tasks#readme
+readme: true
+known_issues:
+  - "Read-only: it lists tasks but cannot add, complete or edit them."
+capabilities:
+  provides_tools:
+    - todotxt_list
+    - todotxt_overview
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

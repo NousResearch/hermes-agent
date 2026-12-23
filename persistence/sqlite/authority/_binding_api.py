@@ -47,7 +47,7 @@ def bind_api(holder, *, epoch, session_id, route, storage_source, title, declare
         saved = conn.execute('SELECT value FROM state_meta WHERE key=?',
                              (_BINDING_PREFIX + session_id,)).fetchone()
         if saved is not None:
-            binding = json.loads(saved[0])
+            binding = _stored_json_object(saved[0])
             if binding.get('storage_source', 'api_server') != storage_source:
                 raise AuthorityRefusal('permission_denied')
             if declared_key and binding.get('declared_key') != declared_key:
@@ -87,7 +87,7 @@ def bind_api(holder, *, epoch, session_id, route, storage_source, title, declare
             receipt['declared_key'] = legacy_key
         existing = conn.execute("SELECT entry_json FROM gateway_routing WHERE scope='' AND session_key=?",
                                 (route,)).fetchone()
-        held = json.loads(existing[0])['session_id'] if existing is not None else session_id
+        held = _routed_session(existing[0]) if existing is not None else session_id
         if held != session_id and not _heal_replacement(conn, session_id, held):
             raise AuthorityRefusal('admission_conflict')
         conn.execute('''INSERT INTO sessions(id,source,title,hidden,started_at) VALUES(?,?,?,?,?)
@@ -120,4 +120,23 @@ def api_binding_receipt(holder, session_id):
     with holder._read_ctx() as conn:
         saved = conn.execute('SELECT value FROM state_meta WHERE key=?',
                              (_BINDING_PREFIX + session_id,)).fetchone()
-    return json.loads(saved[0]) if saved else None
+    return _stored_json_object(saved[0]) if saved else None
+
+
+def _stored_json_object(raw):
+    """A stored JSON object; corrupt or non-object JSON is ``storage_unavailable``, not a raw decode error."""
+    try:
+        value = json.loads(raw)
+    except (TypeError, ValueError) as exc:
+        raise AuthorityRefusal('storage_unavailable') from exc
+    if not isinstance(value, dict):
+        raise AuthorityRefusal('storage_unavailable')
+    return value
+
+
+def _routed_session(entry_json):
+    """The session a stored routing entry names; an unreadable entry is ``storage_unavailable``."""
+    try:
+        return _stored_json_object(entry_json)['session_id']
+    except KeyError as exc:
+        raise AuthorityRefusal('storage_unavailable') from exc

@@ -20,7 +20,7 @@ import { ChevronLeft, ExternalLink, FileText, Loader2, LogIn, RefreshCw, Sliders
 import { $desktopBoot, type DesktopBootState, triggerInPlaceBootRetry } from '@/store/boot'
 import { notify, notifyError } from '@/store/notifications'
 import { $desktopOnboarding } from '@/store/onboarding'
-import { clearAllSidebarSnapshots } from '@/store/sidebar-snapshot'
+import { clearSavedLaunchCaches } from '@/store/remote-launch'
 
 import { classifyLocalBootFailure, type LocalBootFailureCopy, localBootFailureCopy, plainBootFailureCopy } from './boot-failure-cause'
 import { BootFailureModal } from './boot-failure-modal'
@@ -486,6 +486,8 @@ export function BootFailureOverlay() {
       let error: string | undefined
 
       if (connectionConfig?.mode === 'cloud' && desktop?.cloud) {
+        // Re-authenticating may land a different account on this gateway.
+        clearSavedLaunchCaches()
         // The ladder drops this gateway's lapsed bearer itself — logging out
         // here as well would fire the IPC twice for the cloud path.
         const outcome = await reestablishCloudAgentSession(desktop, remoteReauth.url, {
@@ -512,7 +514,7 @@ export function BootFailureOverlay() {
       } else {
         await desktop?.oauthLogoutConnectionConfig?.(remoteReauth.url)
         // Re-authenticating may land a different account on this gateway.
-        clearAllSidebarSnapshots()
+        clearSavedLaunchCaches()
 
         const result: DesktopOauthLoginResult | undefined = await desktop?.oauthLoginConnectionConfig(remoteReauth.url)
 

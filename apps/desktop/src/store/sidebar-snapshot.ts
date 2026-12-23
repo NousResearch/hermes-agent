@@ -725,6 +725,66 @@ export function clearAllSidebarSnapshots(): void {
   }
 }
 
+/** Seed the observed machine coordinate before `$connection` publishes (verified returning remote launch). */
+export function seedSidebarSnapshotMachine(machine: string): void {
+  if (!connectionObserved && !$connection.get() && machine) {
+    observedMachine = machine
+    connectionObserved = true
+  }
+}
+
+/** Remove every cached sidebar page whose machine coordinate starts with `prefix` (e.g. removed registry id). */
+export function dropSidebarSnapshotsForMachinePrefix(prefix: string): void {
+  if (!prefix) {
+    return
+  }
+
+  const index = readIndex()
+  const doomed = new Set<string>()
+  const kept: SnapshotIndexEntry[] = []
+
+  for (const entry of index) {
+    if (scopeFromKey(entry.key).machine.startsWith(prefix)) {
+      doomed.add(entry.key)
+    } else {
+      kept.push(entry)
+    }
+  }
+
+  try {
+    for (let i = 0; i < window.localStorage.length; i += 1) {
+      const key = window.localStorage.key(i)
+
+      if (
+        key &&
+        key !== SIDEBAR_SNAPSHOT_INDEX_KEY &&
+        key.startsWith(`${SIDEBAR_SNAPSHOT_KEY_PREFIX}.`) &&
+        scopeFromKey(key).machine.startsWith(prefix)
+      ) {
+        doomed.add(key)
+      }
+    }
+  } catch {
+    // Storage unavailable.
+  }
+
+  for (const key of doomed) {
+    lastSavedRowsByScope.delete(key)
+    writeKey(key, null)
+  }
+
+  if (kept.length !== index.length) {
+    writeIndex(kept)
+    invalidateUnindexedMemos()
+  }
+
+  if (painted.key && doomed.has(painted.key)) {
+    cancelSnapshotPersist()
+    painted = { key: null, source: 'none' }
+    $sidebarSnapshotRefreshing.set(false)
+  }
+}
+
 function scheduleSnapshotPersist(): void {
   // Only a live page may be persisted: a snapshot is an older copy of the
   // cache, and a wipe in progress must never rewrite the scope being left.
@@ -782,7 +842,7 @@ export function installSidebarSnapshotBoot(): void {
   if (connectionObserved) {
     const scope = currentSidebarSnapshotScope()
 
-    if (scope) {
+    if (scope && painted.key !== scope) {
       hydrateSidebarSnapshot(scope)
     }
   }

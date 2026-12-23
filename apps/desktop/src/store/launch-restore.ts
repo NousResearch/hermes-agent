@@ -4,6 +4,7 @@ import { savedResumeLastSession } from '@/app/contrib/hooks/use-resume-last-sess
 
 import { getLastFocusedChat } from './last-focused-chat'
 import { $activeGatewayProfile, normalizeProfileKey } from './profile'
+import { isReturningRemoteLaunch, remoteLaunchConnectionDescriptor, remoteLaunchTarget } from './remote-launch'
 import { getRememberedSessionId } from './session'
 import { isMainWindow, launchesOnThisMachine } from './windows'
 
@@ -12,7 +13,14 @@ const reopensLastChat = (): boolean => {
     return false
   }
 
-  const profile = normalizeProfileKey(window.hermesDesktop?.localProfile || $activeGatewayProfile.get())
+  const remote = isReturningRemoteLaunch() ? remoteLaunchTarget() : null
+  const profile = normalizeProfileKey(
+    remote?.profile || window.hermesDesktop?.localProfile || $activeGatewayProfile.get()
+  )
+
+  if (remote && savedResumeLastSession(profile, remoteLaunchConnectionDescriptor(remote)) === false) {
+    return false
+  }
 
   if (launchesOnThisMachine() && savedResumeLastSession(profile) === false) {
     return false
@@ -28,6 +36,15 @@ const reopensLastChat = (): boolean => {
  * started in.
  */
 export const $launchRestore = atom<'declined' | 'pending' | 'settled'>(reopensLastChat() ? 'pending' : 'settled')
+
+/** Re-evaluate after `installRemoteLaunchBoot` switches connection-scoped storage to the remote target. */
+export function recomputeLaunchRestore(): void {
+  if ($launchRestore.get() === 'declined') {
+    return
+  }
+
+  $launchRestore.set(reopensLastChat() ? 'pending' : 'settled')
+}
 
 /** Ends a pending restore: the chat has opened, or there turned out to be none to reopen. */
 export function settleLaunchRestore(to: 'declined' | 'settled' = 'settled'): void {

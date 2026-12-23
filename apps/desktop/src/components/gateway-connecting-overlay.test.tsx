@@ -575,3 +575,59 @@ describe('reduced motion', () => {
     expect(loadingShown()).toBe(false)
   })
 })
+
+describe('returning remote shell-first launch', () => {
+  it('stays hidden while a verified returning remote connects, then returns on first retry and stays gone on open', async () => {
+    const { $remoteLaunchActive, _resetRemoteLaunchForTests } = await import('@/store/remote-launch')
+    $remoteLaunchActive.set(true)
+    $desktopBoot.set({ ...$desktopBoot.get(), phase: 'renderer.boot', progress: 10, running: true, visible: true })
+    setGatewayState('connecting')
+
+    try {
+      await act(async () => {
+        render(<GatewayConnectingOverlay />)
+      })
+      expect(loadingShown()).toBe(false)
+
+      // Entering retry drops shell-first so an unreachable remote never keeps a stale list looking live.
+      await act(async () => {
+        $desktopBoot.set({ ...$desktopBoot.get(), phase: 'renderer.boot.retry', progress: 10, running: true })
+      })
+      expect(loadingShown()).toBe(true)
+
+      await act(async () => {
+        stubReducedMotion(true)
+        $remoteLaunchActive.set(false)
+        setGatewayState('open')
+        $desktopBoot.set({ ...$desktopBoot.get(), phase: 'renderer.ready', progress: 100, running: false })
+      })
+      expect(loadingShown()).toBe(false)
+    } finally {
+      _resetRemoteLaunchForTests()
+    }
+  })
+
+  it('never flashes the overlay when a returning remote connects cleanly before onboardingDecided flips', async () => {
+    const { $remoteLaunchActive, _resetRemoteLaunchForTests } = await import('@/store/remote-launch')
+    resetOnboardingDecided()
+    $remoteLaunchActive.set(true)
+    $desktopBoot.set({ ...$desktopBoot.get(), phase: 'renderer.boot', progress: 10, running: true, visible: true })
+    setGatewayState('connecting')
+
+    try {
+      await act(async () => {
+        render(<GatewayConnectingOverlay />)
+      })
+      expect(loadingShown()).toBe(false)
+
+      await act(async () => {
+        setGatewayState('open')
+        $remoteLaunchActive.set(false)
+      })
+      expect(loadingShown()).toBe(false)
+    } finally {
+      _resetRemoteLaunchForTests()
+      markOnboardingDecided()
+    }
+  })
+})

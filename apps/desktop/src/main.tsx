@@ -50,9 +50,12 @@ import { installRendererAnimationPauseState } from './lib/renderer-loop-pause'
 import { installSelectionCopyColorGuard } from './lib/selection-copy-colors'
 import { isTransparentWindow } from './lib/transparent-windows'
 import { startUiPreferencesSync } from './lib/ui-preferences/sync'
+import { $desktopBoot } from './store/boot'
 import { installBrowserTabIcon } from './store/browser-tab-icon'
 import { installBrowserTabTitle } from './store/browser-tab-title'
 import { showCrashRecoveryNotices } from './store/crash-recovery-notice'
+import { recomputeLaunchRestore } from './store/launch-restore'
+import { installRemoteLaunchBoot } from './store/remote-launch'
 import { installShellAttribute } from './store/shell-variant'
 import { installSidebarSnapshotBoot } from './store/sidebar-snapshot'
 import { installVisitorAccess } from './store/visitor-access'
@@ -86,7 +89,9 @@ installShellAttribute()
 // hydrating a shared cache there would paint another window's rows.
 if (!isAuxiliaryWindow()) {
   installBootFrame()
+  installRemoteLaunchBoot($desktopBoot)
   installSidebarSnapshotBoot()
+  recomputeLaunchRestore()
 }
 // The redesign's boot installers (accent, density, artwork, scale, sheets, browser chrome) follow
 // the RESOLVED shell: `?shell=classic` AND a stored classic rollback both skip them on every

@@ -15,6 +15,7 @@ import {
 } from '@/store/last-focused-chat'
 import { $launchRestore, settleLaunchRestore } from '@/store/launch-restore'
 import { normalizeProfileKey } from '@/store/profile'
+import { isReturningRemoteLaunch, remoteLaunchConnectionDescriptor, remoteLaunchTarget } from '@/store/remote-launch'
 import {
   $sessionResumeRequest,
   $sessions,
@@ -452,12 +453,15 @@ function savedListNamesLastChat(profile: string, sessions: readonly SessionInfo[
  * Whatever the list cannot settle waits for the live one, below.
  */
 export function reopenLastChatBeforeRender(): void {
-  const activeProfile = normalizeProfileKey(window.hermesDesktop?.localProfile)
+  const remote = isReturningRemoteLaunch() ? remoteLaunchTarget() : null
+  const activeProfile = normalizeProfileKey(remote?.profile || window.hermesDesktop?.localProfile)
   const sessions = $sessions.get()
 
-  if (!launchesOnThisMachine() || !savedListNamesLastChat(activeProfile, sessions)) {
+  if ((!launchesOnThisMachine() && !remote) || !savedListNamesLastChat(activeProfile, sessions)) {
     return
   }
+
+  const resumeConnection = remote ? remoteLaunchConnectionDescriptor(remote) : undefined
 
   runColdStartRestore({
     activeProfile,
@@ -466,7 +470,7 @@ export function reopenLastChatBeforeRender(): void {
     leftNewChatRef: { current: false },
     locationPathname: liveRoutePath(),
     navigate: route => window.history.replaceState(null, '', `#${route}`),
-    resumeLastSession: savedResumeLastSession(activeProfile),
+    resumeLastSession: savedResumeLastSession(activeProfile, resumeConnection),
     sessions,
     userInput: { acted: false }
   })

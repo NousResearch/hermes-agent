@@ -137,4 +137,26 @@ describe('decideBootRetry', () => {
 
     expect(relayedDecision).toEqual({ retry: false })
   })
+
+  it('does not retry native Desktop dialing on reauth errors or WS 4401/4403 handshake closes', async () => {
+    const { GatewayReauthRequiredError } = await import('@hermes/shared')
+
+    for (const error of [
+      new GatewayReauthRequiredError('token expired'),
+      new Error('WebSocket closed during handshake: code 4401 unauthorized'),
+      Object.assign(new Error('forbidden'), { code: 4403 })
+    ]) {
+      const decision = await decideBootRetry({
+        attempt: 0,
+        bootFailureIsRetryable: async () => false,
+        connection: { connectionId: 'remote-box' },
+        defaultBaseDelayMs: 2_000,
+        error,
+        maxAttempts: 5,
+        stage: 'dialing',
+        startedAt: 0
+      })
+      expect(decision).toEqual({ retry: false })
+    }
+  })
 })

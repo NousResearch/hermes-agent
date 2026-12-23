@@ -90,6 +90,22 @@ export interface BootRetryDecisionInput {
 
 export type BootRetryDecision = { delayMs: number; retry: true } | { retry: false }
 
+function isWsAuthCloseError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') {
+    return false
+  }
+
+  const code = (error as { code?: unknown }).code
+
+  if (code === 4401 || code === 4403) {
+    return true
+  }
+
+  const message = error instanceof Error ? error.message : typeof (error as { message?: unknown }).message === 'string' ? (error as { message: string }).message : ''
+
+  return /\bcode 440[13]\b/.test(message)
+}
+
 export async function decideBootRetry(input: BootRetryDecisionInput): Promise<BootRetryDecision> {
   if (input.signal?.aborted || input.attempt >= (input.maxAttempts ?? BOOT_RETRY_MAX_ATTEMPTS)) {
     return { retry: false }
@@ -118,7 +134,10 @@ export async function decideBootRetry(input: BootRetryDecisionInput): Promise<Bo
     return { delayMs, retry: true }
   }
 
-  if (input.stage === 'dialing' || (await input.bootFailureIsRetryable())) {
+  if (
+    (input.stage === 'dialing' && !isGatewayReauthRequired(input.error) && !isWsAuthCloseError(input.error)) ||
+    (await input.bootFailureIsRetryable())
+  ) {
     return {
       delayMs: reconnectBackoffDelayMs(input.attempt, { baseDelayMs: input.defaultBaseDelayMs ?? BOOT_RETRY_BASE_DELAY_MS }),
       retry: true

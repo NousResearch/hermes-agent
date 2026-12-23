@@ -13,6 +13,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+import pytest
+
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", ".."))
 
 SK = (
@@ -244,6 +246,49 @@ class TestSkillManageBatch(unittest.TestCase):
             {"action": "patch", "old_string": "H.", "new_string": "I."},
         ])
         self.assertTrue(r["success"], r)
+
+    def test_alias_cannot_clobber_an_earlier_write_but_can_patch_it(self):
+        target = self._seed("work/sample", "display") / "references" / "a.md"
+        first = {"action": "write_file", "file_path": "references/a.md", "file_content": "first"}
+        for alias in ("work/sample", "display"):
+            result = self._call("sample", [first, {**first, "name": alias, "file_content": "last"}])
+            self.assertIn("silently discard", result.get("error", ""), result)
+            self.assertFalse(target.exists())
+        result = self._call("sample", [first, {"action": "patch", "name": "display",
+            "file_path": first["file_path"], "old_string": "first", "new_string": "second"}])
+        self.assertTrue(result["success"], result)
+        self.assertEqual(target.read_text(encoding="utf-8"), "second")
+
+    @pytest.mark.platforms("linux", "macos", "windows")
+    def test_alias_preflight_tracks_new_skills_and_display_transfers(self):
+        def create(name, label):
+            return {"action": "create", "category": "work", "name": name, "content": SK.format(n=label)}
+
+        def write(name, value, suffix=""):
+            return {"action": "write_file", "name": name, "file_path": "references/a.md" + suffix,
+                    "file_content": value}
+
+        root = Path(self.home) / "skills/work"
+        for alias in ("work/sample", "display"):
+            result = self._call("", [create("sample", "display"), write("sample", "first"), write(alias, "last")])
+            self.assertFalse(result["success"], result)
+            self.assertFalse((root / "sample").exists())
+        self.assertTrue(self._call("", [create("left", "oldalias"), create("right", "otheralias")])["success"])
+        transfer = [{"action": "patch", "name": "left", "content": SK.format(n="freshalias")},
+                    {"action": "patch", "name": "right", "content": SK.format(n="oldalias")}]
+        result = self._call("", [write("right", "first"), *transfer, write("oldalias", "last")])
+        self.assertFalse(result["success"], result)
+        result = self._call("", [write("left", "first"), *transfer, write("oldalias", "last")])
+        self.assertTrue(result["success"], result)
+        self.assertEqual((root / "left/references/a.md").read_text(), "first")
+        self.assertEqual((root / "right/references/a.md").read_text(), "last")
+        result = self._call("", [write("right", "one"), write("oldalias", "two", " ")])
+        if os.name == "nt":
+            self.assertIn("silently discard", result.get("error", ""))
+            self.assertEqual((root / "right/references/a.md").read_text(), "last")
+        else:
+            self.assertTrue(result["success"], result)
+            self.assertEqual((root / "right/references/a.md ").read_text(), "two")
 
     def test_cross_skill_batch_and_rollback(self):
         """Ops may target DIFFERENT skills; a late failure rolls back

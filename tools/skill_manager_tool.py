@@ -18,6 +18,7 @@ import os
 import re
 import shutil
 from collections import Counter
+from itertools import chain
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -261,20 +262,20 @@ def _read_frontmatter_name(skill_md: Path) -> Optional[str]:
     same ``MAX_NAME_LENGTH`` budget skills_list applies when displaying it.
     """
     try:
-        from agent.skill_utils import parse_frontmatter
-
-        content = skill_md.read_text(encoding="utf-8-sig", errors="replace")[:4000]
-        frontmatter, _ = parse_frontmatter(content)
+        return _frontmatter_name(skill_md.read_text(encoding="utf-8-sig", errors="replace"))
     except OSError:
         logger.debug("frontmatter read failed for %s", skill_md, exc_info=True)
         return None
-    name = frontmatter.get("name")
+
+
+def _frontmatter_name(content: str) -> Optional[str]:
+    name = _parse_frontmatter(content[:4000])[0].get("name")
     if isinstance(name, str):
         return name[:MAX_NAME_LENGTH]
     return None
 
 
-def _find_skill(name: str) -> Optional[dict[str, Any]]:
+def _find_skill(name: str, labels: Optional[dict[Path, Optional[str]]] = None) -> Optional[dict[str, Any]]:
     """Find a skill (local skills dir, then skills.external_dirs) -> ``{"path": Path}`` | None.
 
     Accepts the bare dir name (``axolotl``; matches category-nested skills too) and the
@@ -289,7 +290,10 @@ def _find_skill(name: str) -> Optional[dict[str, Any]]:
     directory/categorized match, so one skill's frontmatter cannot shadow another
     skill's directory. A display name held by two or more distinct skills resolves to
     nothing: like skill_view's same-tier collision refusal, refusing to guess beats
-    silently mutating the wrong skill; the directory name still resolves."""
+    silently mutating the wrong skill; the directory name still resolves.
+
+    ``labels`` (batch preflight) gives folders the display name earlier ops will leave them,
+    including folders those ops have yet to create."""
     from agent.skill_utils import get_all_skills_dirs
     local_root = None
     if "/" in name or "\\" in name:
@@ -311,7 +315,8 @@ def _find_skill(name: str) -> Optional[dict[str, Any]]:
                 is_local = skills_dir.resolve() == local_root
             except OSError:
                 is_local = skills_dir == local_root
-        for skill_dir in _iter_skill_dirs(skills_dir):
+        planned = (d for d in labels or () if d.is_relative_to(skills_dir) and not (d / "SKILL.md").exists())
+        for skill_dir in chain(_iter_skill_dirs(skills_dir), planned):
             if skill_dir.name == name:
                 return {"path": skill_dir}
             if local_root is not None and (
@@ -320,7 +325,8 @@ def _find_skill(name: str) -> Optional[dict[str, Any]]:
                     and resolved.relative_to(local_root).as_posix() == name)  # POSIX form
             ):
                 return {"path": skill_dir}
-            if _read_frontmatter_name(skill_dir / "SKILL.md") == name:
+            if (labels[skill_dir] if labels and skill_dir in labels
+                    else _read_frontmatter_name(skill_dir / "SKILL.md")) == name:
                 key = skill_dir / "SKILL.md"
                 with suppress(Exception):
                     key = key.resolve()

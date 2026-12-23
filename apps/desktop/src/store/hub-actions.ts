@@ -317,7 +317,7 @@ export function notifyHubActionFailed(err: unknown, fallbackTitle: string, skill
 }
 
 /** Scan the blocked skill again in one toast: progress first, then the findings or the error.
- *  Dismissing or clearing the progress drops the outcome. */
+ *  Dismissing the progress drops the outcome. */
 async function showScan(blocked: HubInstallBlockedError, name: string): Promise<void> {
   let dismissed = false
 
@@ -328,6 +328,9 @@ async function showScan(blocked: HubInstallBlockedError, name: string): Promise<
     // Stay where the blocked toast was, for as long as the scan takes.
     placement: 'default',
     durationMs: 0,
+    // Sending a message or opening a chat clears the other toasts; the scan is still running. Its
+    // outcome replaces this toast without the flag, so it clears like any other.
+    persistent: true,
     // Not called when the outcome replaces this toast in place.
     onDismiss: () => {
       dismissed = true

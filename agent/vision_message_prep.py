@@ -60,6 +60,8 @@ def _provider_model_key(agent: Any) -> tuple[str, str]:
 class VisionMessagePrepMixin:
     """Vision probes + image-part fallbacks for outgoing messages (see module docstring)."""
 
+    _anthropic_image_fallback_cache: dict[str, str]
+
     # Per-agent route-scoped cache of shrunk inline image data URLs (populated on 413/400 recovery).
     _shrunk_image_cache: Optional[Any] = None
 
@@ -112,10 +114,9 @@ class VisionMessagePrepMixin:
         if is_data_url:
             try:
                 vision_source, cleanup_path = self._materialize_data_url_for_vision(vision_source)
-            except (OSError, ValueError) as exc:
-                # Do not cache local failures or pass temporary file paths to the model.
-                reason = exc.strerror if isinstance(exc, OSError) and exc.strerror else "could not prepare the inline image"
-                return f"[The {role_label} attached an image. Image analysis failed locally: {reason}.]"
+            except (OSError, ValueError):
+                # Retry local failures on the next request. Even strerror can contain private paths.
+                return f"[The {role_label} attached an image. Image analysis failed locally: could not prepare the inline image.]"
             if not vision_source:
                 # Only the size guard returns an empty source. It counts base64; people see file size (3/4).
                 limit_mib = VisionMessagePrepMixin._MAX_DATA_URL_BASE64_BYTES * 3 // 4 // 1024 ** 2

@@ -266,7 +266,7 @@ class TestOversizedDataUrlFallback:
         assert "what is in this screenshot?" in content
 
     def test_local_write_failure_is_retried_not_cached(self):
-        """A full disk is not a verdict on the image: the next request describes it."""
+        """A temporary directory error must neither expose paths nor poison later requests."""
         agent = _make_agent()
 
         async def fake_tool(image_url: str, user_prompt: str) -> str:
@@ -274,8 +274,9 @@ class TestOversizedDataUrlFallback:
 
         with patch.object(agent, "_model_supports_vision", return_value=False), \
              patch("tools.vision_tools.vision_analyze_tool", fake_tool):
-            with patch("agent.vision_message_prep.tempfile.NamedTemporaryFile", side_effect=OSError(28, "No space left on device")):
+            with patch("agent.vision_message_prep.tempfile.NamedTemporaryFile", side_effect=FileNotFoundError(2, "No usable temporary directory in /private/path")):
                 first = agent._prepare_messages_for_non_vision_model([IMG_PARTS_USER_MSG])[0]["content"]
             second = agent._prepare_messages_for_non_vision_model([IMG_PARTS_USER_MSG])[0]["content"]
-        assert "No space left on device" in first and "MiB limit" not in first
+        assert "Image analysis failed locally" in first and "MiB limit" not in first
+        assert "/private/path" not in first
         assert "a cat on a keyboard" in second

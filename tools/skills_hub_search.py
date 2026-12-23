@@ -173,13 +173,15 @@ def _fetch_hermes_index(url: str, etag: str = "") -> _Changed | _Unchanged | Non
 
 
 # Registries Hermes never searches, because neither vets what it lists: id -> (label, identifier
-# form). The one place this policy lives; every surface asks the helpers below. Their adapters stay
+# form). The one place this policy lives: ``parallel_search_sources`` drops them before either pass,
+# and every other surface asks the helpers below. Their adapters stay
 # in the router so an explicit identifier, and an update of an installed skill, still resolve.
 _UNSEARCHED_REGISTRIES = {
     SkillsShSource.SOURCE_ID: ("skills.sh", "skills-sh/<owner>/<repo>/<skill>"),
     ClawHubSource.SOURCE_ID: ("ClawHub", "clawhub/<slug>"),
 }
-# External API sources the centralized index already covers; skipped when the
+# External API sources the centralized index already covers (coverage only, not
+# policy: see _UNSEARCHED_REGISTRIES); skipped when the
 # index is available and no source filter is active (~70 GitHub calls/search
 # for unauthenticated users otherwise).
 API_SOURCE_IDS = frozenset({"github", "lobehub", "well-known"})
@@ -304,7 +306,7 @@ def _select_active_sources(sources: list[SkillSource], source_filter: str) -> li
     in the index/github source under ``extra.provider`` — so it selects like
     "all". Mixed-provider sources narrow before their top-N cut; the walker
     cuts every source's results. "official" is always queried alongside an
-    explicit source filter. An unsearched registry is never selected; asking
+    explicit source filter. ``sources`` holds no unsearched registry; asking
     for one selects nothing (callers show ``unsearched_source_notice``).
     """
     if unsearched_registry(source_filter):
@@ -314,7 +316,7 @@ def _select_active_sources(sources: list[SkillSource], source_filter: str) -> li
         src.source_id() == "hermes-index" and getattr(src, "is_available", False) for src in sources
     )
     active: list[SkillSource] = []
-    for src in searched_sources(sources):
+    for src in sources:
         sid = src.source_id()
         if effective != "all" and sid != effective and sid != "official":
             continue
@@ -410,6 +412,7 @@ def parallel_search_sources(
     has not picked up yet.
     """
     per_source_limits = per_source_limits or {}
+    sources = searched_sources(sources)  # once, for both passes
     active = _select_active_sources(sources, source_filter)
     provider_filter = _provider_filter_of(source_filter)
     all_results: list[SkillMeta] = []

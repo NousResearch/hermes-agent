@@ -1,0 +1,24 @@
+name: hermes-loopling
+title: loopling
+repo: https://github.com/loopling-ai/loopling-plugins
+sha: 422fad2cef415e26dc06aaeacc22bfd2dd64bbca
+subdir: hermes
+description: "loopling video generation as a video_gen provider (video_gen.provider: loopling): text-to-video, image-to-video and reference images, with the models loopling has on sale read from its public list. Disclosure — sends prompts, settings and input images to loopling.ai with LOOPLING_API_KEY (read per request through Hermes secrets); local images are uploaded there first. Every video is billed to the loopling account that owns the key, with no Hermes approval prompt. Each request names the program that sent it (metadata client: hermes-agent) and nothing about the user. A request left without a clear answer is repeated up to twice under the same Idempotency-Key, which never starts a second video. A video not yet delivered is remembered in the plugin's Hermes state (key, id and a digest of the request), so the same request collects it instead of paying again. The finished video is downloaded from the link loopling returns into the Hermes media cache; the model list is kept in memory for one hour. No telemetry, shell commands, background processes, self-updates or extra Python dependencies."
+maintainer: loopling-ai
+tier: community
+category: tools
+version: "0.1.0"
+requires_hermes: ">=1.1.0"
+docs_url: https://github.com/loopling-ai/loopling-plugins/tree/main/hermes#readme
+readme: true
+platforms: []
+known_issues:
+  - "Reference videos and audio, video editing and extension, and negative prompts are not supported."
+  - "Models differ in resolutions, ratios and lengths. A request the configured model cannot take is refused by loopling with the reason and is not charged."
+  - "A video that takes longer than Hermes's time limit for one tool call (420 seconds by default) is collected by making the same request again, or by raising timeouts.tools.sequential_call."
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env:
+    - LOOPLING_API_KEY

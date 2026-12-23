@@ -67,14 +67,15 @@ def _write_spill_file(
         spill_file = target_dir / filename
         payload = text if text.endswith("\n") else text + "\n"
         # Atomic sibling temp write + os.replace: race-free under concurrent identical spills
-        # and never follows a symlink at the destination path.
+        # and never follows a symlink at the destination path. Encode with replacement so lone
+        # UTF-16 surrogates never escape as UnicodeEncodeError or leave a stray .tmp file.
         tmp_path = target_dir / f".{filename}.{secrets.token_hex(6)}.tmp"
-        with open_exclusive(tmp_path, private=private, overwrite=False) as fh:
+        with open_exclusive(tmp_path, private=private, overwrite=False, errors="replace") as fh:
             fh.write(payload)
         os.replace(tmp_path, spill_file)
         tmp_path = None
         return display_path(spill_file) if display_path is not None else str(spill_file)
-    except OSError:
+    except (OSError, UnicodeError):
         if tmp_path is not None:
             with suppress(OSError):
                 os.unlink(tmp_path)

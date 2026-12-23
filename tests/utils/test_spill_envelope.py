@@ -244,6 +244,14 @@ class TestRemediatedSurfaces:
         assert len(multi) <= MAX_NORMALIZED_TEXT_LENGTH
         assert multi.count("[truncated:") == 1
 
+        # Lone UTF-16 surrogates must never raise UnicodeEncodeError or leak .tmp files.
+        surrogates = "\ud800" * (MAX_NORMALIZED_TEXT_LENGTH + 500)
+        out_sur = _cap_text(surrogates)
+        assert len(out_sur) <= MAX_NORMALIZED_TEXT_LENGTH
+        assert "[truncated:" in out_sur
+        spill_dir = tmp_path / "cache" / "spillover"
+        assert not list(spill_dir.glob("*.tmp"))
+
     def test_execute_code_stderr_buffer_and_settle_spill_tracebacks(self, tmp_path: Path, monkeypatch):
         monkeypatch.setenv("HERMES_HOME", str(tmp_path))
         from tools.code_execution_tool import MAX_STDERR_BYTES

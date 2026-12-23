@@ -637,8 +637,9 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
         """Normalize an MCP handler result string into a stable envelope.
 
         Parses the complete JSON before bounding so oversized JSON payloads keep their
-        ``ok``/``error``/``result``/``structuredContent`` shape instead of corrupting into an
-        unparseable prefix, and spills the full payload to disk with a recovery path.
+        ``ok``/``error``/``result`` envelope shape instead of corrupting into an unparseable
+        prefix, and spills the full redacted payload to disk with a recovery path.
+        (``structuredContent`` is preserved on non-truncated payloads and omitted when spilled.)
         """
         if not isinstance(raw, str):
             raw = "" if raw is None else str(raw)

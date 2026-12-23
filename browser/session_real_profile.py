@@ -13,7 +13,6 @@ import contextlib
 import json
 import logging
 import os
-import shutil
 import sqlite3
 import threading
 import time
@@ -33,10 +32,10 @@ _LOCK_TIMEOUT_S = 30.0
 # abandoned launch in one profile must never make another wait, then fall back to a signed-out browser.
 _locks: dict[str, threading.Lock] = {}
 _locks_guard = threading.Lock()
-# Launcher key -> the ``(browser, profile)`` settings its running browser was started for (guarded by the
-# home's launch lock). Settings, not what they resolved to: an unpinned browser keeps running when the user
-# merely switches profile in their own browser, but a changed choice must never be served the old identity.
-_running_choice: dict[str, RealProfileChoice] = {}
+# Launcher key -> ``(settings, (browser, source profile))`` its running browser was started for (written under the
+# home's launch lock). The settings decide reuse, not what they resolve to now: an unpinned browser keeps running
+# when the user merely switches profile in their own browser, but a changed choice is never served the old identity.
+_running: dict[str, tuple[RealProfileChoice, tuple[str, str]]] = {}
 # Extra flags on top of the launcher's base set: no hang monitor / popup blocking / repost prompts on an
 # unattended browser driving the user's own sessions.
 #
@@ -169,12 +168,12 @@ def _purged_copy_error(browser_name: str, copy_dir: str, copied: int, live: int)
             "with /browser connect, or turn the toggle off.")
 
 
-def _drop_stale_snapshots(keep: str) -> None:
+def _drop_stale_snapshots(browser_name: str, source: str) -> None:
     """Delete the copied logins of browsers/profiles no longer chosen. Never under a live browser: another
     Hermes process may still drive one, and its copy goes on a later launch instead."""
     from browser.launcher import unused_profile
     from hermes_cli.browser_connect import delete_real_profile_snapshot, stale_real_profile_snapshots
-    for stale in stale_real_profile_snapshots(keep):
+    for stale in stale_real_profile_snapshots(browser_name, source):
         try:
             with unused_profile(stale) as unused:
                 if unused:
@@ -184,44 +183,32 @@ def _drop_stale_snapshots(keep: str) -> None:
             logger.debug("real-profile: could not remove unused snapshot %s: %s", stale, exc)
 
 
-def _adopt_matching_snapshot(browser_name: str, copy_dir: str, choice: RealProfileChoice) -> None:
-    """Move an idle copy of the same source profile to ``copy_dir`` when that has none yet, so setting or clearing
-    a pin (or updating Hermes) keeps the copy, its site data, and a login source while the user's browser is open.
-    Runs inside the launcher's step on ``copy_dir``, whose lock is already held: only the other copy's is taken."""
-    from browser.launcher import unused_profile
-    from hermes_cli.browser_connect import (
-        _SNAPSHOT_DONE_MARKER, _resolve_source_profile, matching_real_profile_snapshot, real_profile_data_dir)
-    if os.path.isfile(os.path.join(copy_dir, _SNAPSHOT_DONE_MARKER)):
-        return
-    source, _ = _resolve_source_profile(real_profile_data_dir(browser_name) or "", choice)
-    match = matching_real_profile_snapshot(browser_name, source, copy_dir) if source else None
-    if match is None:
-        return
-    try:
-        with unused_profile(match) as unused:
-            if unused:
-                shutil.rmtree(copy_dir, ignore_errors=True)  # an unfinished copy
-                os.rename(match, copy_dir)
-                logger.info("real-profile: reusing the copy %s as %s", match, copy_dir)
-    except OSError as exc:
-        logger.debug("real-profile: could not reuse the copy %s: %s", match, exc)
+def serving_choice() -> Optional[RealProfileChoice]:
+    """The settings this process's real-profile browser was started for."""
+    return _running.get(real_profile_key(), (None, None))[0]
+
+
+def running_real_profile(choice: RealProfileChoice) -> Optional[tuple[str, str]]:
+    """``(browser, source profile)`` of this process's real-profile browser while it serves ``choice``, else None."""
+    from browser.launcher import get_browser
+    key = real_profile_key()
+    started_for, identity = _running.get(key, (None, None))
+    return identity if started_for == choice and get_browser(key) is not None else None
 
 
 def superseded_copy_endpoints() -> set[str]:
-    """``host:port`` of browsers still running on copies the current choice does not use (another Hermes process
-    keeps one alive): a harness daemon left on one refuses every call for the browser now chosen."""
+    """``host:port`` of browsers still running on copies of profiles this process does not use now (another Hermes
+    process keeps one alive): a harness daemon left on one refuses every call for the browser now chosen."""
     from browser.launcher import _read_devtools_file
-    from hermes_cli.browser_connect import (
-        real_profile_choice, real_profile_copy_dir, resolve_real_profile_browser, stale_real_profile_snapshots)
-    choice = real_profile_choice()
-    browser_name, _ = resolve_real_profile_browser(choice=choice)
-    current = real_profile_copy_dir(browser_name, choice[1]) if browser_name else ""
-    found = (_read_devtools_file(path) for path in stale_real_profile_snapshots(current))
+    from hermes_cli.browser_connect import real_profile_choice, stale_real_profile_snapshots
+    identity = running_real_profile(real_profile_choice()) or ("", "")
+    found = (_read_devtools_file(path) for path in stale_real_profile_snapshots(*identity))
     return {f"127.0.0.1:{endpoint[0]}" for endpoint in found if endpoint}
 
 
-def _launch(browser_name: str, choice: RealProfileChoice) -> tuple[Optional[str], Optional[str]]:
-    from hermes_cli.browser_connect import chromium_executable, real_profile_copy_dir, snapshot_real_profile
+def _launch(browser_name: str, source: str) -> tuple[Optional[str], Optional[str]]:
+    from hermes_cli.browser_connect import (
+        _snapshot_source, chromium_executable, real_profile_copy_dir, snapshot_real_profile)
     from browser.launcher import launch_chromium
     from browser.session import ensure_screen_for_headed_chromium
     real_binary = chromium_executable(browser_name)
@@ -229,14 +216,13 @@ def _launch(browser_name: str, choice: RealProfileChoice) -> tuple[Optional[str]
         return None, f"{_RP}the real browser binary for '{browser_name}' could not be found. Reinstall it or turn the toggle off."
     snapshot_failure: list[str] = []
     copied_cookies: list[int] = []
-    copy_dir = real_profile_copy_dir(browser_name, choice[1])
+    copy_dir = real_profile_copy_dir(browser_name, source)
 
     def overlay() -> Optional[str]:
         # The snapshot overlay rewrites Cookies / Login Data, so it runs inside the launcher's cross-process
         # step on the copy dir: never beside another process's copy, never under a live copy-browser (maybe
         # from an earlier Hermes process; the launcher ATTACHES to that one instead).
-        _adopt_matching_snapshot(browser_name, copy_dir, choice)
-        copied, err = snapshot_real_profile(browser_name, choice=choice)
+        copied, err = snapshot_real_profile(browser_name, choice=(browser_name, source), dst=copy_dir)
         if err or not copied:
             snapshot_failure.append(_snapshot_error(err))
             return snapshot_failure[0]
@@ -262,8 +248,11 @@ def _launch(browser_name: str, choice: RealProfileChoice) -> tuple[Optional[str]
                                     prepare=overlay, verify=jar_survived)
     if launched is None:
         return None, snapshot_failure[0] if snapshot_failure else f"{_RP}the real-profile browser failed to start: {err}"
+    if _snapshot_source(copy_dir) != source:  # attached to the one dir an older Hermes keeps, now another profile's
+        terminate_real_profile_browser()
+        return None, f"{_RP}another Hermes process is using the copy in {copy_dir} for a different profile. Retry."
     logger.info("real-profile browser ready for %s at %s (%s)", browser_name, launched.http_url, launched.user_data_dir)
-    _drop_stale_snapshots(copy_dir)
+    _drop_stale_snapshots(browser_name, source)
     return launched.cdp_url, None
 
 
@@ -288,11 +277,12 @@ def real_profile_cdp() -> tuple[Optional[str], Optional[str]]:
                       "finished. Retry after that call completes, or restart Hermes if it was abandoned.")
     try:
         from browser.launcher import get_browser
-        from hermes_cli.browser_connect import real_profile_choice, resolve_real_profile_browser
+        from hermes_cli.browser_connect import (
+            _resolve_source_profile, real_profile_choice, real_profile_data_dir, resolve_real_profile_browser)
         key, choice = real_profile_key(), real_profile_choice()
         running = get_browser(key)
         if running is not None:
-            if _running_choice.get(key) == choice:
+            if running_real_profile(choice):
                 return running.cdp_url, None
             logger.info("real-profile: the chosen browser or profile changed; restarting the real-profile browser")
             terminate_real_profile_browser()
@@ -302,14 +292,14 @@ def real_profile_cdp() -> tuple[Optional[str], Optional[str]]:
         unsupported = _unsupported_reason(browser_name)
         if unsupported:
             return None, unsupported
-        if browser_name and choice[1]:  # before the launcher touches a copy dir named after it
-            from hermes_cli.browser_connect import _resolve_source_profile, real_profile_data_dir
-            _, refused = _resolve_source_profile(real_profile_data_dir(browser_name) or "", choice)
-            if refused:
-                return None, f"{_RP}{refused}"
-        cdp_url, err = _launch(browser_name, choice)
+        assert browser_name is not None  # _unsupported_reason names it
+        # Resolved once, here: the user's own browser may move "last used" while this launches.
+        source, refused = _resolve_source_profile(real_profile_data_dir(browser_name) or "", choice)
+        if refused or not source:
+            return None, f"{_RP}{refused}"
+        cdp_url, err = _launch(browser_name, source)
         if cdp_url:
-            _running_choice[key] = choice
+            _running[key] = (choice, (browser_name, source))
         return cdp_url, err
     finally:
         lock.release()

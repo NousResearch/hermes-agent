@@ -8,14 +8,21 @@ and no unexpected subagent tokens are spent automatically.
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
+import stat
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
 from typing import Any, Literal
 
-from agent.delegation_context import is_delegated_child_context
+try:
+    from agent.delegation_context import (
+        is_delegated_child_process_context as _is_delegated_child,
+    )
+except ImportError:
+    from agent.delegation_context import is_delegated_child_context as _is_delegated_child
 from agent.model_metadata import CHARS_PER_TOKEN
 
 DigestMode = Literal["off", "suggest", "auto"]
@@ -42,7 +49,13 @@ _CODE_EXTENSIONS = frozenset({
     ".go", ".rs", ".java", ".kt", ".rb", ".sh", ".bash",
 })
 
-_MD_HEADING_RE = re.compile(r"^(#{1,3})\s+(.+?)\s*#*\s*$")
+_MAX_HEADING_LINE_CHARS: int = 256
+_MD_HEADING_RE = re.compile(r"^(#{1,3})[ \t]+(.+)$")
+_ANSI_ESCAPE_RE = re.compile(
+    r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])"
+)
+_CONTROL_CHARS_RE = re.compile(r"[\x00-\x1f\x7f]+")
+_WHITESPACE_RE = re.compile(r"\s+")
 _CODE_DEF_RE = re.compile(
     r"^(?P<indent>[ \t]*)(?:"
     r"(?:async\s+)?def\s+(?P<py_fn>[A-Za-z_]\w*)"
@@ -97,8 +110,10 @@ def _positive_int(raw: Any, default: int) -> int:
     try:
         if isinstance(raw, bool):
             return default
+        if isinstance(raw, float) and not math.isfinite(raw):
+            return default
         value = int(raw)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return default
     return value if value > 0 else default
 
@@ -107,8 +122,10 @@ def _non_negative_int(raw: Any, default: int) -> int:
     try:
         if isinstance(raw, bool):
             return default
+        if isinstance(raw, float) and not math.isfinite(raw):
+            return default
         value = int(raw)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return default
     return value if value >= 0 else default
 
@@ -125,10 +142,14 @@ def load_digest_policy() -> DigestPolicy:
     if not isinstance(block, dict):
         return DigestPolicy()
 
-    raw_mode = str(block.get("mode", "suggest")).strip().lower()
-    mode: DigestMode = (
-        "off" if raw_mode == "off" else "auto" if raw_mode == "auto" else "suggest"
-    )
+    raw_val = block.get("mode", "suggest")
+    if raw_val is False:
+        mode: DigestMode = "off"
+    else:
+        raw_mode = str(raw_val).strip().lower()
+        mode = (
+            "off" if raw_mode == "off" else "auto" if raw_mode == "auto" else "suggest"
+        )
     return DigestPolicy(
         mode=mode,
         threshold_chars=_positive_int(block.get("threshold_chars"), DEFAULT_DIGEST_THRESHOLD_CHARS),
@@ -191,7 +212,7 @@ def classify_payload(
             tight_threshold = max(_MIN_TIGHT_ROOM_DIGEST_CHARS, int(remaining_chars * 0.60))
             digest_threshold = min(digest_threshold, tight_threshold)
 
-    in_subagent = is_subagent or is_delegated_child_context()
+    in_subagent = is_subagent or _is_delegated_child()
     can_digest = pol.mode != "off" and pol.max_depth > 0 and not in_subagent
 
     if size_chars >= digest_threshold and can_digest:
@@ -240,6 +261,56 @@ def _clip_outline(header: str, entries: list[str], *, max_entries: int, max_char
     return result
 
 
+def _split_lf_lines(text: str) -> list[str]:
+    """Split strictly on '\\n' (stripping trailing '\\r') to match read_file line numbering."""
+    if not text:
+        return []
+    parts = text.split("\n")
+    if parts and parts[-1] == "":
+        parts.pop()
+    return [line.removesuffix("\r") for line in parts]
+
+
+def _split_lf_lines_keepends(text: str) -> list[str]:
+    """Split strictly on '\\n' while preserving exact character lengths for chunk accounting."""
+    if not text:
+        return []
+    parts = text.split("\n")
+    ends_with_nl = parts[-1] == ""
+    if ends_with_nl:
+        parts.pop()
+    last_idx = len(parts) - 1
+    return [
+        f"{part}\n" if (idx < last_idx or ends_with_nl) else part
+        for idx, part in enumerate(parts)
+    ]
+
+
+def _sanitize_outline_text(value: str, max_len: int = 80) -> str:
+    """Strip ANSI/control chars, escape XML angle brackets, collapse whitespace, and bound length."""
+    cleaned = _ANSI_ESCAPE_RE.sub("", value)
+    cleaned = _CONTROL_CHARS_RE.sub(" ", cleaned)
+    cleaned = cleaned.replace("<", "&lt;").replace(">", "&gt;")
+    cleaned = _WHITESPACE_RE.sub(" ", cleaned).strip()
+    if max_len <= 0:
+        return ""
+    if len(cleaned) > max_len:
+        if max_len <= 3:
+            return cleaned[:max_len]
+        return cleaned[: max_len - 3] + "..."
+    return cleaned
+
+
+def _match_md_heading(line: str) -> tuple[str, str] | None:
+    match = _MD_HEADING_RE.match(line[:_MAX_HEADING_LINE_CHARS])
+    if not match:
+        return None
+    title = match.group(2).rstrip(" \t").rstrip("#").rstrip(" \t")
+    if not title:
+        return None
+    return match.group(1), title
+
+
 def _detect_format(text: str, path: str | None) -> str:
     ext = Path(path).suffix.lower() if path else ""
     if ext in _MD_EXTENSIONS:
@@ -253,8 +324,8 @@ def _detect_format(text: str, path: str | None) -> str:
     if stripped.startswith(("{", "[")):
         return "json"
 
-    sample_lines = text[:16_384].splitlines()
-    md_hits = sum(1 for ln in sample_lines if _MD_HEADING_RE.match(ln))
+    sample_lines = _split_lf_lines(text[:16_384])
+    md_hits = sum(1 for ln in sample_lines if _match_md_heading(ln) is not None)
     code_hits = sum(1 for ln in sample_lines if _CODE_DEF_RE.match(ln))
     if code_hits >= 2 and code_hits >= md_hits:
         return "code"
@@ -270,18 +341,19 @@ def _detect_format(text: str, path: str | None) -> str:
 def _outline_markdown(scan_text: str, total_lines: int, truncated_scan: bool) -> tuple[str, list[str]]:
     entries: list[str] = []
     in_fence = False
-    for lineno, line in enumerate(scan_text.splitlines(), start=1):
+    for lineno, line in enumerate(_split_lf_lines(scan_text), start=1):
         stripped = line.lstrip()
         if stripped.startswith(("```", "~~~")):
             in_fence = not in_fence
             continue
         if in_fence:
             continue
-        match = _MD_HEADING_RE.match(line)
-        if match:
-            level, title = match.group(1), match.group(2).strip()
-            if len(title) > 80:
-                title = title[:77] + "..."
+        matched = _match_md_heading(line)
+        if matched:
+            level, raw_title = matched
+            title = _sanitize_outline_text(raw_title, max_len=80)
+            if not title:
+                continue
             entries.append(f"- L{lineno}: {level} {title}")
     suffix = "+" if truncated_scan else ""
     header = f"Outline (markdown, {total_lines:,}{suffix} lines):"
@@ -313,7 +385,10 @@ def _outline_json(text: str, scan_text: str, total_lines: int, truncated_scan: b
             parsed = None
         if isinstance(parsed, dict):
             header = f"Outline (json object, {len(parsed)} top-level keys, {total_lines:,} lines):"
-            entries = [f"- {k}: {_json_value_summary(v)}" for k, v in parsed.items()]
+            entries = [
+                f"- {_sanitize_outline_text(str(k), max_len=80)}: {_json_value_summary(v)}"
+                for k, v in parsed.items()
+            ]
             return header, entries
         if isinstance(parsed, list):
             header = f"Outline (json array, {len(parsed):,} items, {total_lines:,} lines):"
@@ -322,13 +397,24 @@ def _outline_json(text: str, scan_text: str, total_lines: int, truncated_scan: b
                 first = parsed[0]
                 entries.append(f"- item[0]: {_json_value_summary(first)}")
                 if isinstance(first, dict):
-                    sample_keys = ", ".join(str(k) for k in list(first.keys())[:10])
+                    sample_keys = ", ".join(
+                        _sanitize_outline_text(str(k), max_len=40)
+                        for k in list(first.keys())[:10]
+                    )
                     entries.append(f"- item[0] keys: {sample_keys}")
             return header, entries
 
     # Fallback for JSONL or multi-MB JSON: fast line scan without full parse.
     entries = []
-    first_nonempty = next((ln.strip() for ln in scan_text.splitlines() if ln.strip()), "")
+    scan_lines = _split_lf_lines(scan_text)
+    first_lineno = 0
+    first_nonempty = ""
+    for lineno, ln in enumerate(scan_lines, start=1):
+        stripped_ln = ln.strip()
+        if stripped_ln:
+            first_lineno = lineno
+            first_nonempty = stripped_ln
+            break
     if first_nonempty.startswith("{") and first_nonempty.endswith("}"):
         try:
             first_obj = json.loads(first_nonempty)
@@ -336,13 +422,17 @@ def _outline_json(text: str, scan_text: str, total_lines: int, truncated_scan: b
             first_obj = None
         if isinstance(first_obj, dict):
             header = f"Outline (jsonl, {total_lines:,}{suffix} lines):"
-            entries = [f"- L1 key {k}: {_json_value_summary(v)}" for k, v in first_obj.items()]
+            entries = [
+                f"- L{first_lineno} key {_sanitize_outline_text(str(k), max_len=80)}: {_json_value_summary(v)}"
+                for k, v in first_obj.items()
+            ]
             return header, entries
 
-    for lineno, line in enumerate(scan_text.splitlines(), start=1):
+    for lineno, line in enumerate(scan_lines, start=1):
         match = _JSON_TOP_KEY_RE.match(line)
         if match:
-            key, rest = match.group(1), match.group(2).strip()
+            key = _sanitize_outline_text(match.group(1), max_len=80)
+            rest = match.group(2).strip()
             kind = "array" if rest.startswith("[") else "object" if rest.startswith("{") else "value"
             entries.append(f"- L{lineno}: {key} ({kind})")
     header = f"Outline (json, {total_lines:,}{suffix} lines):"
@@ -351,16 +441,16 @@ def _outline_json(text: str, scan_text: str, total_lines: int, truncated_scan: b
 
 def _outline_code(scan_text: str, total_lines: int, truncated_scan: bool) -> tuple[str, list[str]]:
     entries: list[str] = []
-    for lineno, line in enumerate(scan_text.splitlines(), start=1):
+    for lineno, line in enumerate(_split_lf_lines(scan_text), start=1):
         match = _CODE_DEF_RE.match(line)
         if not match:
             continue
         indent = match.group("indent") or ""
         if len(indent) > 4:
             continue
-        sig = line.strip()
-        if len(sig) > 84:
-            sig = sig[:81] + "..."
+        sig = _sanitize_outline_text(line, max_len=84)
+        if not sig:
+            continue
         entries.append(f"- L{lineno}: {sig}")
     suffix = "+" if truncated_scan else ""
     header = f"Outline (code, {total_lines:,}{suffix} lines):"
@@ -373,17 +463,18 @@ def _outline_log(scan_text: str, total_lines: int, truncated_scan: bool) -> tupl
     first_ts: str | None = None
     last_ts: str | None = None
 
-    for lineno, line in enumerate(scan_text.splitlines(), start=1):
+    for lineno, line in enumerate(_split_lf_lines(scan_text), start=1):
         if _LOG_ERROR_RE.search(line):
             error_lines.append(lineno)
         elif _LOG_WARN_RE.search(line):
             warn_count += 1
         ts_match = _TIMESTAMP_RE.search(line)
         if ts_match:
-            ts = ts_match.group(0)
-            if first_ts is None:
-                first_ts = ts
-            last_ts = ts
+            ts = _sanitize_outline_text(ts_match.group(0), max_len=40)
+            if ts:
+                if first_ts is None:
+                    first_ts = ts
+                last_ts = ts
 
     suffix = "+" if truncated_scan else ""
     header = f"Outline (text/log, {total_lines:,}{suffix} lines):"
@@ -430,9 +521,21 @@ def extract_structure_outline(
 
 def _read_text_or_path(text_or_path: str | Path) -> str:
     if isinstance(text_or_path, Path):
-        return text_or_path.read_text(encoding="utf-8-sig", errors="replace")
-    if "\n" not in text_or_path and len(text_or_path) <= 4096 and os.path.isfile(text_or_path):
-        return Path(text_or_path).read_text(encoding="utf-8-sig", errors="replace")
+        st = os.lstat(text_or_path)
+        if not stat.S_ISREG(st.st_mode):
+            raise ValueError(f"Refusing to read non-regular file or symlink: {text_or_path}")
+        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+        fd = os.open(text_or_path, flags)
+        try:
+            fst = os.fstat(fd)
+            if not stat.S_ISREG(fst.st_mode):
+                raise ValueError(f"Refusing to read non-regular file: {text_or_path}")
+            with os.fdopen(fd, "r", encoding="utf-8-sig", errors="replace") as fh:
+                fd = -1
+                return fh.read()
+        finally:
+            if fd >= 0:
+                os.close(fd)
     return text_or_path
 
 
@@ -442,14 +545,14 @@ def plan_digest_chunks(
     chunk_chars: int = DEFAULT_DIGEST_CHUNK_CHARS,
     max_chunks: int = DEFAULT_DIGEST_MAX_CHUNKS,
 ) -> list[DigestChunk]:
-    """Split text (or a file path) cleanly on line boundaries into 1-based ``DigestChunk`` ranges."""
+    """Split text (or a regular file ``Path``) cleanly on ``\\n`` boundaries into 1-based ``DigestChunk`` ranges."""
     if chunk_chars <= 0 or max_chunks <= 0:
         return []
     text = _read_text_or_path(text_or_path)
     if not text:
         return []
 
-    lines = text.splitlines(keepends=True)
+    lines = _split_lf_lines_keepends(text)
     raw_ranges: list[tuple[int, int, int]] = []
     start_line = 1
     current_chars = 0

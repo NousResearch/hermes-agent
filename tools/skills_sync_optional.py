@@ -8,7 +8,7 @@ from datetime import datetime, timezone, UTC
 from pathlib import Path, PurePosixPath
 from typing import Any, Dict, Iterator, List, Optional, Set, Tuple
 
-from agent.skill_utils import is_excluded_skill_path
+from agent.skill_utils import RESTORE_BACKUPS_DIR, RESTORE_BACKUPS_RECORD, is_excluded_skill_path
 from utils import atomic_write_text
 
 logger = logging.getLogger("tools.skills_sync")
@@ -113,6 +113,14 @@ def _optional_skill_index() -> dict[str, tuple[str, str, Path]]:
     return index
 
 
+def _record_replaced(backup: Path) -> None:
+    """List *backup* as a replaced copy, so discovery never offers it again."""
+    root = _ss()._skills_dir() / RESTORE_BACKUPS_DIR
+    root.mkdir(parents=True, exist_ok=True)
+    with open(root / RESTORE_BACKUPS_RECORD, "a", encoding="utf-8", newline="\n") as record:
+        record.write(f"{backup.relative_to(root).as_posix()}\n")
+
+
 def _move_to_restore_backup(path: Path, backup_root: Path) -> str:
     """Move an existing skill directory into a restore backup, preserving rel path."""
     ss = _ss()
@@ -121,6 +129,7 @@ def _move_to_restore_backup(path: Path, backup_root: Path) -> str:
     while target.exists():
         suffix += 1
         target = (backup_root / rel).with_name(f"{rel.name}-{suffix}")
+    _record_replaced(target)  # first: a failed write must not leave an unlisted copy
     ss._move_dir(path, target)
     return rel.as_posix()
 
@@ -141,7 +150,7 @@ def restore_official_optional_skill(name: str, *, restore: bool = False) -> dict
     restored: list[str] = []
     backed_up: list[str] = []
     timestamp = datetime.now(UTC).strftime("%Y%m%d-%H%M%S")
-    backup_root = ss._skills_dir() / ".restore-backups" / f"official-optional-{timestamp}"
+    backup_root = ss._skills_dir() / RESTORE_BACKUPS_DIR / f"official-optional-{timestamp}"
     for folder_name, install_path, src in targets if restore else []:
         dest = ss._skills_dir() / Path(*install_path.split("/"))
         canonical_ok = dest.exists() and ss.dir_hash(dest) == ss.dir_hash(src)
@@ -152,7 +161,10 @@ def restore_official_optional_skill(name: str, *, restore: bool = False) -> dict
             match = md.parent
             if match != dest and match.exists() and (
                     match.name == folder_name or ss.read_skill_name(md, match.name) in names):
-                backed_up.append(_move_to_restore_backup(match, backup_root))
+                if match.is_relative_to(backup_root.parent):
+                    _record_replaced(match)  # nested in an earlier backup: replaced in place, never moved again
+                else:
+                    backed_up.append(_move_to_restore_backup(match, backup_root))
         if dest.exists() and not canonical_ok:
             backed_up.append(_move_to_restore_backup(dest, backup_root))
         if not dest.exists():

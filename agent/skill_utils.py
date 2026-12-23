@@ -38,6 +38,11 @@ EXCLUDED_SKILL_DIRS = frozenset((
     ".tox", ".nox", ".pytest_cache", ".mypy_cache", ".ruff_cache",
 ))
 
+# ``hermes skills repair-official --restore`` archives the directories it replaces here and lists each one
+# (relative POSIX path per line) in the record file.
+RESTORE_BACKUPS_DIR = ".restore-backups"
+RESTORE_BACKUPS_RECORD = "replaced.txt"
+
 # Progressive-disclosure support dirs inside a skill package: loaded explicitly
 # via skill_view(skill, file_path=...), never scanned as standalone skills.
 SKILL_SUPPORT_DIRS = frozenset(("references", "templates", "assets", "scripts"))
@@ -61,6 +66,37 @@ def is_skill_support_path(path, *, root: Optional[Path] = None) -> bool:
         for idx, part in enumerate(parts[:-1])
         if idx > 0
     )
+
+
+def drop_replaced_restore_backups(skills_dir: Path, paths: list[str]) -> list[str]:
+    """*paths* without the SKILL.md files in ``.restore-backups/`` that a repair replaced.
+
+    The recorded copies stay hidden, also after the restored skill is uninstalled. An archived directory can
+    hold the only copy of a skill the user nested inside it, so any other backup is hidden only while an
+    active skill has its name (this also covers replaced copies archived before the record existed)."""
+    backups_dir = os.path.join(str(skills_dir), RESTORE_BACKUPS_DIR)
+    skill_mds = [p for p in paths if os.path.basename(p) == "SKILL.md"]
+    backups = {p for p in skill_mds if p.startswith(os.path.join(backups_dir, ""))}
+    if not backups:
+        return paths
+    try:
+        record = Path(backups_dir, RESTORE_BACKUPS_RECORD).read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeDecodeError):
+        record = []
+    hidden = backups & {os.path.join(backups_dir, *line.split("/"), "SKILL.md") for line in record if line}
+
+    def declared(path: str) -> str:
+        fallback = os.path.basename(os.path.dirname(path))
+        try:
+            text = Path(path).read_text(encoding="utf-8-sig", errors="replace")[:4000]
+        except OSError:
+            return fallback
+        return str(parse_frontmatter(text)[0].get("name") or fallback)
+
+    if nested := backups - hidden:
+        active = {declared(p) for p in skill_mds if p not in backups}
+        hidden |= {p for p in nested if declared(p) in active}
+    return [p for p in paths if p not in hidden]
 
 
 def can_read_skills() -> bool:
@@ -1032,7 +1068,7 @@ def iter_skill_index_files(skills_dir: Path, *filenames: str, limit: int | None 
         matches += [os.path.join(root, name) for name in filenames if name in files]
         if limit is not None and len(matches) >= limit:
             break  # Only speculative callers may accept a partial index.
-    yield from map(Path, sorted(matches))
+    yield from map(Path, sorted(drop_replaced_restore_backups(skills_dir, matches)))
 
 
 # Namespace helpers for plugin-provided skills.

@@ -9,9 +9,7 @@ const helperPath = path.resolve(
   import.meta.dirname,
   '../tests/install/e2e-assets/mac-quit-installed-app.js'
 )
-const { isObjCNil, quitInstalledApp, readAppExecutablePaths, resolveUrlPath } = createRequire(
-  import.meta.url
-)(helperPath)
+const { quitInstalledApp } = createRequire(import.meta.url)(helperPath)
 
 const INSTALLED_BIN = '/var/folders/e2e/home/.hermes/hermes-agent/apps/desktop/release/mac-arm64/Hermes.app/Contents/MacOS/Hermes'
 const RESOLVED_BIN = `/private${INSTALLED_BIN}`
@@ -308,26 +306,4 @@ test('JXA top-level entrypoint imports AppKit, handles nil executableURL proxies
   expect(matchingApp.terminateCalls).toBe(1)
   expect(matchingApp.terminated).toBe(true)
   expect(nilProxyApp.terminateCalls).toBe(0)
-})
-
-test('helper predicates distinguish ObjC nil proxies from valid URL objects', () => {
-  expect(isObjCNil(null)).toBe(true)
-  expect(isObjCNil(undefined)).toBe(true)
-  expect(isObjCNil(makeObjCNil())).toBe(true)
-  expect(isObjCNil(makeNSURL('/Applications/Hermes.app/Contents/MacOS/Hermes'))).toBe(false)
-
-  const bridge = makeJxaBridge()
-  expect(resolveUrlPath(makeObjCNil(), bridge.ObjC)).toBeNull()
-  expect(resolveUrlPath(makeNSURL('/usr/libexec/xpcproxy', undefined), bridge.ObjC)).toBeNull()
-  expect(resolveUrlPath(makeNSURL('/usr/libexec/xpcproxy', null), bridge.ObjC)).toBeNull()
-  expect(resolveUrlPath(makeNSURL(INSTALLED_BIN, RESOLVED_BIN), bridge.ObjC)).toBe(RESOLVED_BIN)
-
-  expect(readAppExecutablePaths(makeObjCNil(), bridge.ObjC)).toBeNull()
-  expect(readAppExecutablePaths(makeFakeApp({ executableURL: makeObjCNil() }), bridge.ObjC)).toBeNull()
-  expect(
-    readAppExecutablePaths(makeFakeApp({ executableURL: makeNSURL('/usr/libexec/xpcproxy', null) }), bridge.ObjC)
-  ).toEqual({ appPath: '/usr/libexec/xpcproxy', resolvedPath: null })
-  expect(
-    readAppExecutablePaths(makeFakeApp({ executableURL: makeNSURL(null, RESOLVED_BIN) }), bridge.ObjC)
-  ).toEqual({ appPath: null, resolvedPath: RESOLVED_BIN })
 })

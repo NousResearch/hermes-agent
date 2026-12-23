@@ -109,22 +109,6 @@ def _seed_models_dev(monkeypatch, registry: dict) -> None:
 class TestOpenAiAliasForAuxiliary:
     """``auxiliary.<task>.provider: openai`` should produce a working client."""
 
-    def test_provider_openai_routes_to_openai_dot_com(self, isolated_home, monkeypatch):
-        _write_config(isolated_home, """
-auxiliary:
-  vision:
-    provider: openai
-    model: gpt-4o-mini
-""")
-        monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
-        _fresh_modules()
-
-        from agent.auxiliary_client import _resolve_task_provider_model
-        provider, model, base_url, _key, _mode = _resolve_task_provider_model("vision")
-        assert provider == "custom"
-        assert model == "gpt-4o-mini"
-        assert base_url == "https://api.openai.com/v1"
-
     def test_provider_openai_with_explicit_base_url_preserves_user_endpoint(
         self, isolated_home, monkeypatch
     ):

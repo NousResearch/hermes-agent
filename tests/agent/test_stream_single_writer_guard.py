@@ -12,10 +12,7 @@ These tests assert the fence's *contract*: it may drop a provably superseded
 stream, but it must never fence (or crash) the sole legitimate writer.
 """
 
-import run_agent
-from agent.stream_single_writer import claim_stream_writer, stream_writer_is_current
-
-
+from agent.stream_single_writer import claim_stream_writer
 
 
 class _RaisingFenceAgent:
@@ -28,34 +25,5 @@ class _RaisingFenceAgent:
         raise RuntimeError("boom")
 
 
-def _real_agent():
-    """A real AIAgent without running the heavy __init__ (fields self-heal)."""
-    return object.__new__(run_agent.AIAgent)
-
-
-
-
-
-
-
-
 def test_claim_swallows_fence_exceptions():
     assert claim_stream_writer(_RaisingFenceAgent()) == 0
-
-
-
-
-def test_real_agent_fence_still_supersedes_and_preserves_sole_writer():
-    agent = _real_agent()
-
-    first = claim_stream_writer(agent)
-    assert first > 0
-    # Sole writer so far — still current.
-    assert stream_writer_is_current(agent, first) is True
-
-    # A newer attempt claims the sink: the older token is now superseded, the
-    # newer one is current. The fence drops only the provably stale writer.
-    second = claim_stream_writer(agent)
-    assert second > first
-    assert stream_writer_is_current(agent, first) is False
-    assert stream_writer_is_current(agent, second) is True

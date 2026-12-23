@@ -17,6 +17,7 @@ from typing import Any, Optional
 
 from agent.message_metadata import is_unread_excerpt, mark_unread_excerpt
 from persistence.workers.vocabulary import PROACTIVE_PRUNE_COLD_CREDIT_MODEL_CONFIG_KEY, PROACTIVE_PRUNE_REARM_MODEL_CONFIG_KEY
+from tools.results import ARCHIVE_POINTER_SEP, has_archive_pointer
 
 logger = logging.getLogger("agent.context_compressor")
 # Reclaim gate on an already-expired provider cache: there is no cache break to amortize.
@@ -30,14 +31,93 @@ def _cc():
     return context_compressor
 
 
+def excerpt_running_turn(rows: list[dict[str, Any]], engine: Any) -> None:
+    """Shrink a UID-less engine's restored tool round, not its ask, call IDs or loaded skills.
+
+    Apply the engine's threshold to the aggregate: many modest results can fill the
+    window together. Keep the newest output whole once the round fits the budget.
+    """
+    tools = [i for i, row in enumerate(rows) if isinstance(row, dict) and row.get("role") == "tool"
+             and isinstance(row.get("content"), str)]
+    size = sum(len(rows[i]["content"]) for i in tools)
+    configured = getattr(engine, "proactive_prune_min_result_chars", None)
+    budget = configured if isinstance(configured, int) and configured > 0 else 8000
+    if size <= budget:
+        return
+    cc = _cc()
+    calls = cc._tool_calls_by_id(rows)
+    protected = cc._collect_protected_skill_names(rows, 0)
+    from agent.compression_marker import ELISION_MARKER_MAX_LEN, elide_middle
+
+    # A full unread stub per call can itself overflow a wide parallel round.
+    # Keep both ends even at the expense of the target when markers alone won't fit.
+    share = budget // len(tools)
+    edge = max(1, (share - ELISION_MARKER_MAX_LEN) // 2)
+    for i in tools:
+        original = rows[i]
+        body = original["content"]
+        name, args = calls.get(original.get("tool_call_id", ""), ("unknown", ""))
+        if cc._is_protected_skill_row(name, args, protected) or not cc._is_demotable_text(body, 0):
+            continue
+        if len(body) <= share:
+            continue
+        excerpt = body if is_unread_excerpt(original) else unread_excerpt_stub(name, args, body)
+        if len(excerpt) > share:
+            excerpt = elide_middle(body, edge, edge)
+        if len(excerpt) >= len(body):
+            continue
+        rows[i] = {**original, "content": excerpt}
+        mark_unread_excerpt(rows[i])
+        rows[i].pop("api_content", None)
+        size -= len(body) - len(excerpt)
+        if size <= budget:
+            break
+
+
+def _search_fields(content: str) -> dict:
+    # Project instructions are appended after dispatch, outside the result JSON.
+    body = content.partition("\n\n[Subdirectory context discovered: ")[0]
+    if body.startswith("<persisted-output>\n"):
+        preview = re.search(r"\nPreview \(first \d+ chars\):\n", body)
+        if not preview:
+            return {}
+        body = body[preview.end():]
+    # Dense search previews keep scalar fields before the untrusted match text.
+    if body.startswith("<tool-result-metadata>\n"):
+        header, end, _ = body.partition("\n</tool-result-metadata>")
+        return _cc()._json_dict(header.split("\n", 1)[1]) if end else {}
+    return _cc()._json_dict(body)
+
+
+def search_stub(args: dict, content: str) -> str:
+    """A paged search may have counted only one match beyond the returned page."""
+    result = _search_fields(content)
+    count = result.get("total_count")
+    if type(count) is not int or count < 0:
+        count = "?"
+    elif result.get("total_count_is_lower_bound") is True:
+        count = f"at least {count}"
+    suffix = " (truncated)" if result.get("truncated") is True else ""
+    return (
+        f"[search_files] {args.get('target', 'content')} search for "
+        f"'{args.get('pattern', '?')}' in {args.get('path', '.')} -> {count} matches{suffix}"
+    )
+
+
 def terminal_stub(args: dict, content: str, line_count: int) -> str:
     """One-line terminal stub. Lines are counted on the decoded ``output`` (the JSON envelope has no
     literal newlines), and a failed command keeps its last non-empty output line. The whole stub stays
     under ``_PRUNE_MIN_CHARS``, so a later pass never takes it for a result to summarise again."""
     cmd = " ".join(_cc()._str_arg(args, "command").splitlines())
     cmd = cmd if len(cmd) <= 80 else cmd[:77] + "..."
+    body = _cc()._json_dict(content)
+    if body.get("executed") is False:  # refused before execution (terminal_tool ``_Rejected``)
+        reason = " ".join(str(body.get("error") or "").split())
+        stub = f"[terminal] did not run `{cmd}`"
+        room = _cc()._PRUNE_MIN_CHARS - 1 - len(stub) - len(" | ")
+        return stub + (f" | {reason[:room]}" if reason and room >= 20 else "")
     exit_code = m.group(1) if (m := re.search(r'"exit_code"\s*:\s*(-?\d+)', content)) else "?"
-    output = _cc()._json_dict(content).get("output")
+    output = body.get("output")
     lines = output.splitlines() if isinstance(output, str) else []
     if isinstance(output, str):
         line_count = len(lines)
@@ -128,22 +208,6 @@ _REFUSAL_STUB = re.compile(
 )
 
 
-def fallback_tool_action(name: str, args: str, content: Any, text: str) -> tuple[str, list[str]]:
-    cc = _cc()
-    if name == "execute_code" and isinstance(content, str):
-        # Elision breaks JSON and can discard the only refusal or kernel status.
-        stub = cc._summarize_tool_result(name, args, cc._redact_compaction_text(content))
-        return cc._compact_fallback_turn(stub), _fallback_outcomes(stub, args)
-    # A pruned refusal is already a summary, not a successful tool payload.
-    # Classify before folding multiline targets; render only the redacted stub.
-    if isinstance(content, str) and content.startswith(f"[{name}] "):
-        if refusal := _REFUSAL_STUB.match(content):
-            stub = refusal[0]
-            return cc._compact_fallback_turn(stub), _fallback_outcomes(stub, args)
-    stub = cc._summarize_tool_result(name, args, text or "")
-    return stub, _fallback_outcomes(stub, args)
-
-
 def _cell_prefix(args: dict) -> str:
     cc = _cc()
     code = cc._redact_compaction_text(cc._str_arg(args, "code"))
@@ -173,6 +237,12 @@ def _fallback_outcomes(item: str, args: str) -> list[str]:
 
 def fallback_actions(assistant: list[str], tools: list[tuple[str, list[str]]]) -> list[str]:
     """Reserve one slot per distinct outcome before repeated events consume the cap."""
+    limit = 12
+    # Preserve the original action order and repeated calls when everything fits.
+    if len(assistant) + len(tools) <= limit:
+        actions = assistant + [item for item, _ in tools]
+        return [f"{i}. {item}" for i, item in enumerate(actions, 1)]
+
     representatives: dict[str, str] = {}
     priority, ordinary = [], []
     for item, outcomes in tools:
@@ -180,13 +250,11 @@ def fallback_actions(assistant: list[str], tools: list[tuple[str, list[str]]]) -
             representatives.setdefault(outcome, item)
         (priority if outcomes else ordinary).append(item)
     ranked = list(dict.fromkeys([*representatives.values(), *priority]))
-    return [f"{i}. {item}" for i, item in enumerate((ranked + assistant + ordinary)[:12], 1)]
+    return [f"{i}. {item}" for i, item in enumerate((ranked + assistant + ordinary)[:limit], 1)]
 
 
 def execute_code_stub(args: dict, content: str, line_count: int) -> str:
     """Keep the execution outcome when deterministic compaction drops the output."""
-    from tools.results import has_archive_pointer
-
     cc = _cc()
     limit = cc._PRUNE_MIN_CHARS - 1
     # A second prune can receive an unread excerpt, or fallback can receive a lean stub.
@@ -247,6 +315,8 @@ _JSON_ENVELOPE_TOOLS = frozenset({"terminal", "execute_code"})
 # Head and tail kept from an unread tool result that the pressure pass must still demote. Large enough to
 # carry the shape of the output (headers, the first rows, the final error), small enough to fit the tail share.
 _UNREAD_STUB_EXCERPT_CHARS = 600
+# Opens the note an excerpt stub appends after its one-line summary; the generated summary ends here.
+_UNREAD_NOTE_SEP = " — the full output was demoted unread"
 
 
 def tool_output_text(tool_name: str, content: str) -> str:
@@ -281,11 +351,35 @@ def unread_excerpt_stub(tool_name: str, tool_args: str, content: str) -> str:
     head = output_text[:_UNREAD_STUB_EXCERPT_CHARS]
     tail = output_text[-_UNREAD_STUB_EXCERPT_CHARS:]
     return (
-        f"{summary} — the full output was demoted unread; its first {_UNREAD_STUB_EXCERPT_CHARS:,} and last "
+        f"{summary}{_UNREAD_NOTE_SEP}; its first {_UNREAD_STUB_EXCERPT_CHARS:,} and last "
         f"{_UNREAD_STUB_EXCERPT_CHARS:,} chars follow. Re-read the rest from the source (or page it with a "
         f"narrower command) rather than re-running this call."
         f"\n--- begin excerpt ---\n{head}\n--- end of head / start of tail ---\n{tail}\n--- end excerpt ---"
     )
+
+
+def fallback_tool_action(
+    tool_name: str, tool_args: str, msg: dict[str, Any], text: str,
+) -> tuple[str, list[str]]:
+    """Classify a tool result before whitespace folding and elision can hide its verdict."""
+    cc = _cc()
+    content = msg.get("content")
+    if tool_name == "execute_code" and isinstance(content, str):
+        # The cell formatter also handles unread excerpts and keeps existing archive pointers.
+        stub = cc._summarize_tool_result(tool_name, tool_args, cc._redact_compaction_text(content))
+    elif isinstance(content, str) and (
+        is_unread_excerpt(msg) or (content.startswith("[") and has_archive_pointer(content))
+    ):
+        # A blocked multiline command can put its verdict after a newline.
+        stub = content.partition(_UNREAD_NOTE_SEP)[0].rsplit(ARCHIVE_POINTER_SEP, 1)[0]
+    elif isinstance(content, str) and content.startswith(f"[{tool_name}] ") and (refusal := _REFUSAL_STUB.match(content)):
+        stub = refusal[0]
+    else:
+        # Parse the full envelope so terminal's executed=false survives long error messages.
+        raw = cc._redact_compaction_text(content) if isinstance(content, str) else text
+        stub = cc._summarize_tool_result(tool_name, tool_args, raw or "")
+    return cc._compact_fallback_turn(stub), _fallback_outcomes(stub, tool_args)
+
 
 class ProactivePruneMixin:
     """``ContextCompressor`` mixin: the deterministic, no-LLM tool-result prune and its commit."""

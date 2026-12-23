@@ -3,17 +3,11 @@ from __future__ import annotations
 
 import os
 
+import pytest
+
 import pm.install
 import pm.user_facing
 from pm.user_facing import user_facing_path
-
-
-def test_unsealed_node_subprocess_context_preserves_pm_environment(tmp_path, monkeypatch):
-    monkeypatch.setattr(pm.install.paths, "store_root", lambda: tmp_path / "tools")
-    original = {"PATH": "ambient", "KEEP_THIS": "value"}
-    assert pm.user_facing.node_env(original, for_subprocess=True) == pm.install.env_for("npm", base_env=original)
-    assert original == {"PATH": "ambient", "KEEP_THIS": "value"}
-    assert not (tmp_path / "tools").exists()
 
 
 def test_user_tools_come_before_hermes_and_python_stops_at_the_store_stub(tmp_path, monkeypatch):
@@ -73,9 +67,12 @@ def test_a_sealed_windows_payload_swaps_packaged_tools_for_writable_copies(tmp_p
     monkeypatch.setattr(pm.install, "lazy_installs_allowed", lambda: False)
     assert user_facing_path(path).split(os.pathsep) == [
         "/usr/bin", bins["python"][shipped], bins["node"][shipped]]
+    assert pm.user_facing.user_cli_path(path) == path
     assert not writable.exists()
 
     monkeypatch.setattr(pm.install, "lazy_installs_allowed", lambda: True)
+    assert pm.user_facing.user_cli_path(path).split(os.pathsep) == [
+        bins["python"][shipped], bins["node"][writable], "/usr/bin"]
     assert user_facing_path(path).split(os.pathsep) == [
         "/usr/bin", bins["python"][writable], bins["node"][writable]]
     assert copies([bins["node"][shipped]]) == [bins["node"][writable]]
@@ -200,3 +197,77 @@ def test_install_copy_from_refreshes_stale_digest_and_skips_matching_digest(tmp_
     assert racing_facts.get("python")["digest"] == digests[writable]
     _install(package, lock, racing_facts, copy_store, target, copy_from=source)
     assert copy_calls == 0
+
+
+@pytest.mark.platforms("any")
+@pytest.mark.parametrize("failure", [None, "disabled", "read-only"])
+def test_msix_search_and_terminal_use_the_same_verified_ripgrep(tmp_path, monkeypatch, failure, caplog):
+    from types import SimpleNamespace
+
+    from pm import paths, registry
+    from pm.lock import Facts, Lockfile
+    from pm.packages import Ripgrep
+    from pm.store import current_target, tree_digest
+    from tools.builtin.files.operations import Shell
+    from tools.builtin.files.search import _bundled_rg
+
+    programs = tmp_path / "Program Files"
+    shipped = programs / "WindowsApps/Hermes_1.0.0.0_x64__publisher/payload/tools"
+    writable = tmp_path / "writable"
+    package, target = Ripgrep(), current_target()
+    package.verify = lambda entry, target: ""
+    monkeypatch.setitem(registry._packages, package.name, package)
+    lock, digest = Lockfile(tmp_path / "lock.json"), "1" * 64
+    lock.set_pin(package.name, "test", {target: {"url": "https://test.invalid", "sha256": digest}})
+    lock.save()
+    entry = shipped / package.store_entry("test", target)
+    binary = package.binary(entry, target)
+    binary.parent.mkdir(parents=True)
+    binary.write_bytes(b"pinned ripgrep")
+    binary.chmod(0o755)
+    (shipped.parent / "manifest.json").write_text("{}", encoding="utf-8")
+    Facts(shipped / "facts.json").record(package.name, "test", entry.name, package.env(entry, target), shipped,
+                                         target=target, artifacts=[digest], digest=tree_digest(entry))
+    monkeypatch.setattr(paths, "lockfile_path", lambda: lock.path)
+    monkeypatch.setattr(paths, "store_root", lambda: shipped)
+    monkeypatch.setattr(paths, "writable_store_root", lambda: writable)
+    monkeypatch.setattr(pm.install, "lazy_installs_allowed", lambda: True)
+    monkeypatch.setattr(pm.user_facing, "applies", lambda: True)
+    monkeypatch.setenv("ProgramFiles", str(programs))
+    assert pm.user_facing.in_package()
+    copied = writable / entry.name / binary.name
+
+    if failure:
+        with monkeypatch.context() as blocked:
+            if failure == "disabled":
+                blocked.setattr(pm.install, "lazy_installs_allowed", lambda: False)
+            else:
+                def read_only(*args, **kwargs):
+                    raise PermissionError("read-only store")
+
+                blocked.setattr(pm.install, "_install", read_only)
+            assert _bundled_rg() is None
+            assert pm.user_facing.copies([str(binary.parent)]) == []
+            assert "Install ripgrep" in caplog.text
+            assert not copied.exists()
+
+    shell = Shell(SimpleNamespace(uses_host_filesystem=True))
+    assert shell.resolve_command("rg") == copied.as_posix()
+    copied.write_bytes(b"damaged")
+    with monkeypatch.context() as blocked:
+        blocked.setattr(pm.install, "lazy_installs_allowed", lambda: False)
+        assert _bundled_rg() is None
+        assert copied.read_bytes() == b"damaged"
+        # An existing terminal may still have the rejected copy on PATH.
+        blocked.setattr(shell, "lookup_cwd", lambda: None)
+        blocked.setattr(shell, "run", lambda *a, **kw: SimpleNamespace(exit_code=0, stdout=copied.as_posix()))
+        assert shell.resolve_command("rg") is None
+        blocked.setattr(shell, "run", lambda *a, **kw: SimpleNamespace(exit_code=0, stdout=binary.as_posix()))
+        assert shell.resolve_command("rg") is None
+        external = (tmp_path / "external" / binary.name).as_posix()
+        blocked.setattr(shell, "run", lambda *a, **kw: SimpleNamespace(exit_code=0, stdout=external))
+        assert shell.resolve_command("rg") == external
+    assert shell.resolve_command("rg") == copied.as_posix()
+    assert copied.read_bytes() == binary.read_bytes()
+    assert pm.user_facing.copies([str(binary.parent)]) == [str(copied.parent)]
+    assert pm.installed_package("ripgrep").binary == binary

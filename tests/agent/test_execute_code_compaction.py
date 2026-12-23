@@ -139,7 +139,8 @@ def test_fallback_reads_cell_status_after_preview_and_keeps_archive():
         stub = _summarize_tool_result("execute_code", call, json.dumps(payload))
         for pointer in ("", " — full result: /archive/result.json"):
             content = stub + pointer
-            assert fallback_tool_action("execute_code", call, content, content) == (content, [outcome])
+            row = {"role": "tool", "content": content}
+            assert fallback_tool_action("execute_code", call, row, content) == (content, [outcome])
 
 
 def test_error_preview_redacts_before_truncation():

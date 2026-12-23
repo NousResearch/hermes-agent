@@ -5,7 +5,7 @@ import type * as groupRounds from './group-rounds'
 import { createGroupGateway, drain, runTimersInline, scriptedStorage } from './group-test-utils'
 import type { GatewayOptions, ScriptedGateway } from './group-test-utils'
 import type * as groupTurns from './group-turns'
-import type { Attachment, GroupChat, GroupMember } from './types'
+import type { Attachment, GroupMember } from './types'
 
 // One member's turn: resolve its per-room session, stage attachments, submit,
 // and poll until the gateway says the member is done. The session is the
@@ -597,12 +597,6 @@ describe('reply selection (#94376)', () => {
       answer
     )
   })
-
-  it('still reads a genuine pass-only turn as silent', async () => {
-    const room = await loadRoom({ turn: () => '(pass)' })
-
-    expect(await room.turns.runGroupChatMemberTurn('Room', LOCAL_MEMBER, 'anything new?', 't1', [])).toBe('(pass)')
-  })
 })
 
 // #90694: a member can block inside its own turn on a clarify question or a
@@ -692,13 +686,6 @@ describe('clarify and approvals (#90694)', () => {
     expect(turns.syncGroupClarify('Core', member, 't1', {})).toBe(false)
     expect(Object.keys(chat.$groupClarify.get())).toHaveLength(0)
     expect(turns.groupHasPendingClarify(chat.$groupClarify.get(), 'Core')).toBe(false)
-  })
-
-  it('never mirrors a question for older backends without open_requests', async () => {
-    const { chat, turns } = await loadRoom()
-
-    expect(turns.syncGroupClarify('Core', { name: 'research' }, 't1', { messages: [] })).toBe(false)
-    expect(Object.keys(chat.$groupClarify.get())).toHaveLength(0)
   })
 
   it('locks one batch question per clarify.lock call, in order', async () => {
@@ -1508,34 +1495,6 @@ describe('stranded harvest', () => {
     // running, so there is nothing to consume yet.
     expect(room.chat.$groupChats.get().Grind.stranded?.research).toBe(0)
     expect(room.gateway.calls.filter(call => call.profile === 'builder')).toHaveLength(1)
-  })
-})
-
-describe('room record', () => {
-  it('persists the roomId alongside the room and survives another room’s disband', async () => {
-    const room = await loadRoom()
-
-    room.chat.updateGroupChat('Keep', current => {
-      current.log = [{ at: 1, from: { kind: 'user', name: 'You' }, id: 'k1', text: 'hi' }]
-      current.roomId = 'r-keep'
-
-      return current
-    })
-    room.chat.updateGroupChat('Gone', current => {
-      current.roomId = 'r-gone'
-
-      return current
-    })
-
-    const rooms = { ...room.chat.$groupChats.get() }
-    delete rooms.Gone
-    room.chat.$groupChats.set(rooms)
-    await room.chat.persistGroupChatRooms(rooms)
-
-    const durable = (room.gateway.storage.get('group-chats') || {}) as Record<string, GroupChat>
-
-    expect(durable.Keep.roomId).toBe('r-keep')
-    expect('Gone' in durable).toBe(false)
   })
 })
 

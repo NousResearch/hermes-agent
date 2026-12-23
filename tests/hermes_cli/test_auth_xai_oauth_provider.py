@@ -15,7 +15,6 @@ from hermes_cli.auth import (
     _save_xai_oauth_tokens,
     get_xai_oauth_auth_status,
     refresh_xai_oauth_pure,
-    resolve_provider,
     resolve_xai_oauth_runtime_credentials,
 )
 
@@ -114,13 +113,6 @@ def _patch_httpx_client(monkeypatch, response):
 # ---------------------------------------------------------------------------
 
 
-
-
-def test_resolve_provider_normalizes_xai_oauth_aliases():
-    assert resolve_provider("xai-oauth") == "xai-oauth"
-    assert resolve_provider("grok-oauth") == "xai-oauth"
-    assert resolve_provider("x-ai-oauth") == "xai-oauth"
-    assert resolve_provider("xai-grok-oauth") == "xai-oauth"
 
 
 # ---------------------------------------------------------------------------

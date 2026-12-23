@@ -28,6 +28,7 @@ from agent.prompt_builder import (
 )
 from agent import prompt_builder as _pb
 from agent.runtime_cwd import resolve_agent_cwd, resolve_context_cwd
+from tools.toolsets import _select_tool_names
 from hermes_constants import get_default_hermes_root, get_hermes_home
 from utils import is_truthy_value
 
@@ -313,6 +314,17 @@ def _tool_guidance_block(agent: Any) -> Optional[str]:
     return " ".join(g for g in tool_guidance if g) or None
 
 
+def gateway_guides_in_reach(agent: Any) -> bool:
+    """Whether this session lists managed gateway guides: it can load skills and call ``manage_connections``,
+    in ``tools[]`` or deferred behind ``tool_call``. The second test is the one ``tools.calls`` applies to every
+    connector call, so a guide is listed exactly where the tools it names can be reached."""
+    names = set(agent.valid_tool_names or ())
+    if not names & {"skills_list", "skill_view", "skill_manage"}:
+        return False
+    return "manage_connections" in names or ("tool_call" in names and "manage_connections" in _select_tool_names(
+        getattr(agent, "enabled_toolsets", None), getattr(agent, "disabled_toolsets", None), quiet_mode=True))
+
+
 def _skills_prompt(agent: Any) -> str:
     """Skills index (empty without skills tools).  Focus mode demotes non-coding
     categories to names-only — never hidden, every name stays visible."""
@@ -326,7 +338,8 @@ def _skills_prompt(agent: Any) -> str:
     except Exception:
         _compact_cats = frozenset()
     return _pb.build_skills_system_prompt(available_tools=agent.valid_tool_names, available_toolsets=avail_toolsets,
-                                         compact_categories=_compact_cats or None, skills_dir_override=_agent_skills_dir(agent))
+                                         compact_categories=_compact_cats or None, skills_dir_override=_agent_skills_dir(agent),
+                                         include_gateway_guides=gateway_guides_in_reach(agent))
 
 
 def _auto_load_parts(agent: Any) -> list[str]:
@@ -356,23 +369,43 @@ def _auto_load_parts(agent: Any) -> list[str]:
     return [prompt] if prompt else []
 
 
+def is_bot_chat(agent: Any) -> bool:
+    """Pending titles identify new chats, but never overrule persisted conversations."""
+    from bots.roster_probe import BOT_CHAT_TITLE
+
+    sid = getattr(agent, "session_id", None)
+    store = getattr(agent, "persistence", None)
+    if sid and store is not None:
+        if store.sessions.get_title(sid) == BOT_CHAT_TITLE:
+            return True
+        # A compression tip can have a generated title; branches and resets are separate. Identity columns
+        # only: this runs twice per turn, and the full row waits on every session's queued usage.
+        row = store.sessions.list_row(sid)
+        if row is not None:
+            if not row.parent_session_id:
+                return False
+            from gateway.session_local_migration import canonical_bot_chat
+            return canonical_bot_chat(store, sid, row)
+    db = getattr(agent, "_session_db", None)
+    if sid and db is not None and store is None:
+        title = db.get_session_title(sid)
+        if title:
+            return title == BOT_CHAT_TITLE
+    return str(getattr(agent, "_session_title_hint", "") or "").strip() == BOT_CHAT_TITLE
+
+
 def _bot_mode_parts(agent: Any) -> list[str]:
     """Bot Mode teammate protocol — only in a bot's canonical "Bot Chat" session.
     Marks the prompt timeless (the volatile date line is dropped) since a birth
     date pinned in a months-long session is misinformation."""
     parts: list[str] = []
     try:
-        from bots.roster_probe import BOT_CHAT_TITLE, epoch_line, get_bot_mode_protocol_section
-        _title = str(getattr(agent, "_session_title_hint", "") or "").strip()
-        if not _title:
-            from agent.agent_init_session import agent_interface
-            _sdb = getattr(agent, "_session_db", None)
-            _sid = getattr(agent, "session_id", None)
-            if _sdb and _sid:
-                _store = agent_interface(agent)
-                _title = str((_store.sessions.get_title(_sid) if _store is not None
-                              else _sdb.get_session_title(_sid)) or "").strip()
-        _bot_section = get_bot_mode_protocol_section(_agent_home(agent)) if _title == BOT_CHAT_TITLE else None
+        from bots.roster_probe import epoch_line, get_bot_mode_protocol_section
+        agent._bot_chat_prompt_owner = is_bot_chat(agent)
+        if not agent._bot_chat_prompt_owner:
+            return parts
+        # A fresh build must not stamp a process-cached, pre-rename name with today's epoch.
+        _bot_section = get_bot_mode_protocol_section(_agent_home(agent), force_refresh=True)
         if _bot_section:
             parts.append(_bot_section)
             # Capability epoch lets the restore path rebuild ONCE per
@@ -473,10 +506,12 @@ def _cron_delivery_hint(agent: Any) -> str:
     return f"Delivery destination ({deliver_key}): {hint}" if hint else ""
 
 
-def platform_hint(agent: Any) -> str:
+def platform_hint(agent: Any, *, reply_surface: str | None = None) -> str:
     """Built-in/plugin platform hint + Telegram rich-messages opt-in + config
     override + desktop TUI clarifier; cron agents also carry their delivery channel's hint."""
-    platform_key = (agent.platform or "").lower().strip()
+    platform_key = (reply_surface or agent.platform or "").lower().strip()
+    if reply_surface == "desktop" and agent.platform != "desktop":
+        return _resolve_platform_hint(agent, platform_key, _pb.DESKTOP_REPLY_HINT)
     _effective_hint = _resolve_platform_hint(
         agent, platform_key, _default_platform_hint(platform_key, getattr(agent, "valid_tool_names", ())))
     if platform_key == "tui" and _effective_hint:

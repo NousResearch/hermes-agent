@@ -927,6 +927,7 @@ class TestScopedLocks:
         assert payload["pid"] == os.getpid()
         assert payload["start_time"] == 987654321
 
+    @pytest.mark.platforms("windows")  # the rename fallback; POSIX takes the flock path below
     def test_acquire_scoped_lock_race_second_acquirer_loses(self, tmp_path, monkeypatch):
         """Two racing starters both observe the same stale lock. The loser's
         os.replace() hits FileNotFoundError (winner already claimed the stale
@@ -968,6 +969,32 @@ class TestScopedLocks:
         assert existing["pid"] == 424242
         # The winner's fresh lock must be untouched on disk.
         assert json.loads(lock_path.read_text())["pid"] == 424242
+
+    @pytest.mark.platforms("posix")
+    def test_acquire_scoped_lock_keeps_a_lock_installed_after_the_staleness_read(self, tmp_path, monkeypatch):
+        """Two starters both judge the same leftover dead. The first replaces it with its own lock
+        before the second removes what it read: the second must lose, not take the live lock too."""
+        from gateway import status_scoped_locks
+
+        monkeypatch.setenv("HERMES_GATEWAY_LOCK_DIR", str(tmp_path / "locks"))
+        lock_path = status._get_scope_lock_path("telegram-bot-token", "secret")
+        lock_path.parent.mkdir(parents=True, exist_ok=True)
+        lock_path.write_text(json.dumps({"pid": 99999, "start_time": 123, "kind": "hermes-gateway"}))
+        winner = {"pid": 424242, "start_time": 456, "kind": "hermes-gateway"}
+
+        def racing_is_stale(record, pid):
+            if pid == 99999 and json.loads(lock_path.read_text())["pid"] == 99999:
+                lock_path.unlink()
+                lock_path.write_text(json.dumps(winner))
+            return pid == 99999
+
+        monkeypatch.setattr(status_scoped_locks, "_scoped_lock_record_is_stale", racing_is_stale)
+
+        acquired, existing = status.acquire_scoped_lock("telegram-bot-token", "secret")
+
+        assert acquired is False
+        assert existing == winner
+        assert json.loads(lock_path.read_text()) == winner
 
 
     def test_acquire_scoped_lock_does_not_allow_dual_ownership_during_initial_write(self, tmp_path, monkeypatch):

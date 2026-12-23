@@ -11,7 +11,7 @@ import threading
 import time
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Dict, Generator, List, Mapping, Optional, Set, Tuple
+from typing import Any, Callable, Dict, Generator, List, Mapping, Optional, Set, Tuple
 
 from agent import secret_scope
 from agent.i18n import t
@@ -885,6 +885,32 @@ def get_mcp_status(configured: Optional[dict[str, dict]] = None, *, include_runt
             entry["credentials_rejected"] = True
         result.append(entry)
     return result
+
+
+_DOWN_REASON_MAX_CHARS = 200
+
+
+def mcp_servers_down(selected: Callable[[str], bool]) -> list[dict[str, str]]:
+    """``{"name", "reason"}`` for each enabled server *selected* admits that serves no tools now, so a tool
+    lookup that misses can say the server is down instead of implying it was never set up (#156262)."""
+    with _models.profile_registration_scope():
+        status = get_mcp_status()
+    rows = []
+    for entry in status:
+        name = entry["name"]
+        if entry["status"] not in {"failed", "connecting", "configured"} or not selected(name):
+            continue
+        if entry["needs_auth"]:
+            reason = f"needs sign-in: the user can run `hermes mcp login {name}`"
+        elif entry.get("credentials_rejected"):
+            reason = "its configured credentials were rejected"
+        elif entry["status"] == "failed":
+            error = " ".join(str(entry.get("error") or "").split())[:_DOWN_REASON_MAX_CHARS]
+            reason = f"failed to connect: {error}" if error else "lost its connection"
+        else:
+            reason = "has not connected yet"
+        rows.append({"name": name, "reason": reason})
+    return sorted(rows, key=lambda row: row["name"])
 
 
 def _parked_tool_refusal(server_name: str, server: _conn.MCPServerTask) -> Optional[str]:

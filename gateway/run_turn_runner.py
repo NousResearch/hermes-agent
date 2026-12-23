@@ -27,7 +27,8 @@ from agent.stream_diag import turn_trace_begin, turn_trace_mark, turn_trace_span
 from gateway.config import Platform
 from gateway.media_repair import repair_explicit_computer_use_media_paths
 from gateway.platforms.base import _AUDIO_EXTS, BasePlatformAdapter
-from gateway.platforms.base_exec_approval import card_reason_with_why, ea_default_reason_text
+from gateway.platforms.base_exec_approval import (
+    approval_kind_scope, card_reason_with_why, ea_default_reason_text, with_approval_kind)
 from gateway.run_resume_evidence import ResumeEvidence, resume_evidence_history
 from gateway.turn_context import TurnAbandoned, TurnContext, turn_abandoned
 from hermes_cli.config import cfg_get
@@ -229,7 +230,7 @@ def _resolution_failure_reply(exc: Exception, platform: Platform) -> tuple[str, 
     """``(chat text, failure_reason, retryable)`` for a model/credential resolution failure before the turn."""
     from agent.error_classifier import FailoverReason
     from hermes_cli.auth import AuthError, is_rate_limited_auth_error
-    from hermes_cli.auth_constants import CLI_LOGIN_REFUSAL_CODES
+    from hermes_cli.auth_constants import CLAUDE_CODE_REFRESH_BLOCKED, CLAUDE_CODE_RENEWAL_MESSAGE, CLI_LOGIN_REFUSAL_CODES
     from hermes_cli.runtime_provider_custom import LocalRuntimeUnavailableError
     from persistence.core.errors import AuthorityRefusal
     auth_permanent = FailoverReason.auth_permanent.value
@@ -237,6 +238,8 @@ def _resolution_failure_reply(exc: Exception, platform: Platform) -> tuple[str, 
         # The chosen model is configured; its local server is down. Not a credential verdict, so
         # the client must not offer "Update API key" or sign-in: the sentence names the fix.
         return f"⚠️ {exc}", exc.error_code, exc.retryable
+    if any(isinstance(link, AuthError) and link.code == CLAUDE_CODE_REFRESH_BLOCKED for link in _cause_chain(exc)):
+        return f"⚠️ {CLAUDE_CODE_RENEWAL_MESSAGE}", CLAUDE_CODE_REFRESH_BLOCKED, False
     if any(isinstance(link, AuthError) and link.code == "invalid_provider" for link in _cause_chain(exc)):
         # The chat names a provider that is no longer registered (a renamed or removed custom
         # provider kept in a session pin): pick another model, no key or sign-in can fix it (#151085).
@@ -334,6 +337,20 @@ def _observed_turn_persist_message(run_message, override, live_text):
             and isinstance(live_text, str) and str(first.get("text", "")).startswith(live_text)):
         return [{**first, "text": override + first["text"][len(live_text):]}, *run_message[1:]]
     return run_message
+
+def _apply_claude_code_refusal_if_applicable(result: object, agent: object, refused: bool) -> None:
+    """Rewrite an Anthropic auth failure when a Keychain size refusal blocked refresh during this turn."""
+    if not (refused and isinstance(result, dict) and result.get("failed")):
+        return
+    if result.get("failure_reason") not in ("auth", "auth_permanent"):
+        return
+    active_provider = str(getattr(agent, "provider", "") or result.get("provider") or "").strip().lower()
+    if active_provider != "anthropic":
+        return
+    from hermes_cli.auth_constants import CLAUDE_CODE_REFRESH_BLOCKED
+    result["failure_reason"] = CLAUDE_CODE_REFRESH_BLOCKED
+    result["failure_retryable"] = False
+
 
 class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
     """Per-turn collaborator carrying ``GatewayRunner._run_agent_inner``'s tool-progress callbacks."""
@@ -929,7 +946,7 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         approvals (``send_exec_approval``) when available, else plain text with ``/approve`` steps."""
         from gateway.run import _approval_send_outcome, _interim_metadata, _redact_approval_command
         from gateway.run_turn_runner_approval_settle import register_timeout_notice
-        from gateway.run_turn_runner_approval_text import approval_text_prompt
+        from gateway.run_turn_runner_approval_text import approval_text_prompt, kind_and_body
         from gateway.approval_actor import request_audience_line
         ctx = self._ctx
         adapter = ctx._status_adapter
@@ -949,18 +966,19 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         if getattr(getattr(self, "_runner", None), "_voice_realtime_controllers", None):
             self._runner._notify_voice_realtime_blocked(ctx, "Hermes needs your approval in Discord.")
         flags = {k: approval_data.get(k, d) for k, d in (("allow_permanent", True), ("allow_session", True), ("smart_denied", False))}
+        kind, cmd = kind_and_body(approval_data, cmd, desc)  # a schedule card shows the job, not a command
         audience = request_audience_line(ctx.session_key or "", approval_data.get("request_id"))
         # Check the *class*, not the instance — MagicMock auto-creates attributes in tests.
         if _renders_exec_approval_buttons(type(adapter)):
             try:
                 fut = self._schedule(
-                    adapter.send_exec_approval(
+                    with_approval_kind(kind, adapter.send_exec_approval(
                         chat_id=ctx._status_chat_id, command=cmd, session_key=ctx.session_key or "",
                         description=card_reason_with_why(adapter, cmd, desc, why, flags["smart_denied"], audience),
                         metadata=ctx._status_thread_metadata,
                         request_id=approval_data.get("request_id"), **flags,
                         **({"audience": audience} if audience else {}),
-                    ),
+                    )),
                     "send_exec_approval scheduling error",
                 )
                 if fut is None:
@@ -1023,9 +1041,10 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
                 logger.warning("Button-based approval failed, falling back to text: %s", e)
         # Plain-text prompt with the adapter's typed prefix (e.g. `!approve`): typed "/" is blocked
         # in Slack threads and reserved by Matrix clients.
-        msg = approval_text_prompt(adapter, ctx._status_chat_id, ctx.session_key or "", approval_data.get("request_id"),
-                                   cmd, desc, getattr(adapter, "typed_command_prefix", "/"), why,
-                                   audience=audience, **flags)
+        with approval_kind_scope(kind):
+            msg = approval_text_prompt(adapter, ctx._status_chat_id, ctx.session_key or "", approval_data.get("request_id"),
+                                       cmd, desc, getattr(adapter, "typed_command_prefix", "/"), why,
+                                       audience=audience, **flags)
         try:
             # Mark as approval prompt: WeCom routes it through the control lane and Telegram pushes it
             # in "important" mode (#132516). Never ``notify`` — A2A reads that as the turn-final reply.
@@ -1048,7 +1067,8 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
                 register_timeout_notice(self, approval_data, command=cmd, card_message_id=None)
             if background and outcome not in ("sent", "ambiguous"):
                 # Nobody else can still show a background child's prompt: undelivered fails it closed.
-                raise RuntimeError("Approval notification was not delivered")
+                raise (_ExecApprovalDeclined if outcome == "declined" else RuntimeError)(
+                    "Approval notification was not delivered")
         except Exception as e:
             logger.error("Failed to send approval request: %s", e)
             if background:
@@ -1316,7 +1336,10 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
                 try:
                     if turn_abandoned(ctx):  # history and attachment preparation can outlive the turn
                         raise TurnAbandoned(ctx.session_key)
-                    result = agent.run_conversation(api_message, **kwargs)
+                    from agent.anthropic_credentials import capture_claude_code_refusal
+                    with capture_claude_code_refusal() as claude_refused:
+                        result = agent.run_conversation(api_message, **kwargs)
+                        _apply_claude_code_refusal_if_applicable(result, agent, claude_refused())
                 finally:
                     agent._silence_marker_needs_reply = False
             if captured is not None:

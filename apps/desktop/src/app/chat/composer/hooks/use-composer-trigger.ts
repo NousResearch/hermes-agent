@@ -2,14 +2,16 @@ import type { Unstable_TriggerAdapter, Unstable_TriggerItem } from '@assistant-u
 import { type MutableRefObject, type RefObject, useCallback, useEffect, useRef, useState } from 'react'
 
 import { hermesDirectiveFormatter } from '@/components/assistant-ui/directive-text'
-import { desktopSlashCommandArgumentMode } from '@/lib/desktop-slash-commands'
+import { desktopSlashCommandArgumentMode, desktopSlashCommandPicksArgument } from '@/lib/desktop-slash-commands'
 
 import {
   COMPLETION_ACTIONS,
+  isEmptySlashArgumentStage,
   isSkillItem,
   slashArgStage,
   slashChipKindForItem,
-  slashCommandToken
+  slashCommandToken,
+  slashMenuFinished
 } from '../composer-utils'
 import {
   appendComposerContents,
@@ -234,18 +236,7 @@ export function useComposerTrigger({
     const typed = detectTrigger(before ?? composerPlainText(editor))
     const found = slashOff && typed?.kind === '/' ? null : typed
 
-    // A text-only command has no completion screen once its prose begins. Mixed
-    // commands such as /goal stay live so their finite subcommands can still be
-    // suggested, while arbitrary goal text remains valid.
-    const argumentMode =
-      found?.kind === '/' && slashArgStage(found.query)
-        ? desktopSlashCommandArgumentMode(slashCommandToken(found.query))
-        : null
-
-    const detected =
-      found?.kind === '/' && slashArgStage(found.query) && argumentMode !== 'options' && argumentMode !== 'mixed'
-        ? null
-        : found
+    const detected = found?.kind === '/' && slashMenuFinished(found.query) ? null : found
 
     // Re-detecting the same token (the input flush, then the keyup for the same
     // keystroke; or a caret move inside an unchanged prefix) used to install a
@@ -299,7 +290,7 @@ export function useComposerTrigger({
   // Suppress the "No matches" empty state once a slash command is past its name:
   // a no-arg command has nothing to offer, and a fully-typed arg commits on
   // Space/Tab — neither should dead-end on a popover.
-  const argStageEmpty = trigger?.kind === '/' && slashArgStage(trigger.query) && !triggerLoading && !triggerItems.length
+  const argStageEmpty = isEmptySlashArgumentStage(trigger, triggerItems.length > 0)
 
   const slashArgumentMode =
     trigger?.kind === '/' && slashArgStage(trigger.query)
@@ -445,7 +436,7 @@ export function useComposerTrigger({
     // No pill while expanding — the bare command stays plain text until an arg
     // is picked, at which point a single pill is emitted for the full command.
     const slashKind = !expandsToArgs && trigger.kind === '/' ? slashChipKindForItem(item) : null
-    const keepTriggerOpen = starter || (expandsToArgs && argumentMode !== 'text')
+    const keepTriggerOpen = starter || (expandsToArgs && desktopSlashCommandPicksArgument(command))
 
     const chip = slashKind
       ? slashChipElement(serialized, slashKind)

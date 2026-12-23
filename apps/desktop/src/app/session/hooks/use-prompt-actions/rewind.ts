@@ -40,7 +40,6 @@ import {
   isAdmittedFailedTurn,
   isFailedUserTurn,
   isSessionBusyError,
-  isVisibleUserMessage,
   readImageForRemoteAttach,
   submitWithAgentNoteFallback,
   visibleUserIndexAtOrdinal,
@@ -807,19 +806,33 @@ export interface ReloadPlan {
   userIndex: number
 }
 
+// A turn a delivered result started (a system notice carrying `asyncResult`) has no prompt
+// of the user's to resend: the human prompt before it belongs to an earlier turn.
+function startsTurn(m: ChatMessage): boolean {
+  return m.role === 'user' || (m.role === 'system' && m.asyncResult !== undefined)
+}
+
+/** A later turn a cut archives in front of the user: their own prompt's, or a delivered result's. */
+const startsVisibleTurn = (m: ChatMessage): boolean => !m.hidden && startsTurn(m)
+
+function userPromptAt(messages: ChatMessage[], index: number): ChatMessage | undefined {
+  const message = messages[index]
+
+  return message?.role === 'user' ? message : undefined
+}
+
 /** The user turn to re-run for a reload from `parentId` (or the last turn). */
 export function planReload(messages: ChatMessage[], parentId: null | string): null | ReloadPlan {
   const parentIndex = parentId ? messages.findIndex(m => m.id === parentId) : messages.length - 1
 
-  const userBack =
-    parentIndex >= 0 ? [...messages.slice(0, parentIndex + 1)].reverse().findIndex(m => m.role === 'user') : -1
+  const userBack = parentIndex >= 0 ? [...messages.slice(0, parentIndex + 1)].reverse().findIndex(startsTurn) : -1
 
   if (userBack < 0) {
     return null
   }
 
   const userIndex = parentIndex - userBack
-  const userMessage = messages[userIndex]
+  const userMessage = userPromptAt(messages, userIndex)
   const text = userMessage ? chatMessageText(userMessage).trim() : ''
   const attachmentRefs = userMessage?.attachmentRefs ?? []
 
@@ -827,8 +840,8 @@ export function planReload(messages: ChatMessage[], parentId: null | string): nu
     return null
   }
 
-  const nextUserOffset = messages.slice(userIndex + 1).findIndex(m => m.role === 'user')
-  const turnEnd = nextUserOffset >= 0 ? userIndex + 1 + nextUserOffset : messages.length
+  const nextTurnOffset = messages.slice(userIndex + 1).findIndex(startsTurn)
+  const turnEnd = nextTurnOffset >= 0 ? userIndex + 1 + nextTurnOffset : messages.length
 
   if (messages.slice(userIndex + 1, turnEnd).some(m => m.role === 'assistant' && m.errorSurface?.toolsMayHaveRun)) {
     return null
@@ -894,7 +907,7 @@ export async function planConfirmedReload(
 }
 
 /**
- * A cut at *anchorIndex* that keeps a later user turn archives it: ask first and mark the plan
+ * A cut at *anchorIndex* with a later turn after it archives that turn: ask first and mark the plan
  * confirmed, or null when declined. A plan with no truncation address (failed turn) cuts nothing.
  */
 async function confirmIfDeepCut<P extends { truncateOrdinal: number | undefined }>(
@@ -903,17 +916,18 @@ async function confirmIfDeepCut<P extends { truncateOrdinal: number | undefined 
   anchorIndex: number,
   confirmDeep: () => Promise<boolean>
 ): Promise<null | (P & { confirmDeepTruncate: boolean })> {
-  if (plan.truncateOrdinal === undefined || !messages.some((m, i) => i > anchorIndex && isVisibleUserMessage(m))) {
+  if (plan.truncateOrdinal === undefined || !messages.some((m, i) => i > anchorIndex && startsVisibleTurn(m))) {
     return { ...plan, confirmDeepTruncate: false }
   }
 
   return (await confirmDeep()) ? { ...plan, confirmDeepTruncate: true } : null
 }
 
-/** Optimistic reload state: keep the user turn, hide the branch's assistants. */
+/** Optimistic reload state: keep the user turn, hide the branch's assistants. Later turns, a delivered
+ *  result's included, leave with the backend cut. */
 export function applyReloadOptimistic(state: ClientSessionState, plan: ReloadPlan): ClientSessionState {
-  const nextUserIndex = state.messages.findIndex((m, i) => i > plan.userIndex && m.role === 'user')
-  const end = nextUserIndex < 0 ? state.messages.length : nextUserIndex
+  const nextTurnIndex = state.messages.findIndex((m, i) => i > plan.userIndex && startsTurn(m))
+  const end = nextTurnIndex < 0 ? state.messages.length : nextTurnIndex
   // The rewind archives the refused user row and its error. The new prompt
   // needs the SAME optimistic identity as the new wire submission; keeping
   // the old rowId makes a refresh correctly see *two different* prompts.
@@ -1090,9 +1104,9 @@ export async function planConfirmedEdit(
   return plan && confirmIfDeepCut(messages, plan, plan.sourceIndex, confirmDeep)
 }
 
-/** Visible user turns after *index*: what a cut there archives, and what a deep confirm covered. */
-export const laterVisibleUserTurns = (messages: ChatMessage[], index: number) =>
-  messages.filter((m, i) => i > index && isVisibleUserMessage(m)).length
+/** Visible turns after *index*, a delivered result's included: what a cut there archives, and what a deep confirm covered. */
+export const laterVisibleTurns = (messages: ChatMessage[], index: number) =>
+  messages.filter((m, i) => i > index && startsVisibleTurn(m)).length
 
 /**
  * After an awaited confirm, an edit plan still holds when the same turn is the target in the
@@ -1107,13 +1121,13 @@ export function revalidateEditPlan<P extends EditPlan>(
 ): P | null {
   const fresh = planEdit(current, edited)
 
-  // A new later user turn landed during the confirm: the user never answered for archiving it.
+  // A new later turn landed during the confirm: the user never answered for archiving it.
   if (
     !fresh ||
     fresh.truncateMessageId !== plan.truncateMessageId ||
     fresh.truncateRowId !== plan.truncateRowId ||
     fresh.truncateOrdinal !== plan.truncateOrdinal ||
-    laterVisibleUserTurns(current, fresh.sourceIndex) !== laterVisibleUserTurns(planned, plan.sourceIndex)
+    laterVisibleTurns(current, fresh.sourceIndex) !== laterVisibleTurns(planned, plan.sourceIndex)
   ) {
     return null
   }
@@ -1167,7 +1181,7 @@ export function retryKeepsDeepConfirm(
   return (
     plan.confirmDeepTruncate &&
     retryPlan !== null &&
-    laterVisibleUserTurns(refreshed, retryPlan.sourceIndex) === laterVisibleUserTurns(planned, plan.sourceIndex)
+    laterVisibleTurns(refreshed, retryPlan.sourceIndex) === laterVisibleTurns(planned, plan.sourceIndex)
   )
 }
 

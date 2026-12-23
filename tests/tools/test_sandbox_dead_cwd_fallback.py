@@ -42,6 +42,27 @@ def test_dead_sandbox_cwd_falls_back_to_nearest_ancestor_but_explicit_workdir_is
     assert refused["returncode"] == 126 and "ran" not in refused["output"]
 
 
+def test_execute_keeps_wrapper_listing_without_a_fallback(tmp_path):
+    env = _BashSandbox(cwd=str(tmp_path), timeout=30)
+    marker = env._cwd_fallback_marker
+    listing = f"ps: bash -c printf {marker}%s{marker} wrapper"
+    result = env.execute(f"printf 'before\\n%s\\nafter\\n' '{listing}'", allow_cwd_fallback=True)
+    assert result["output"] == f"before\n{listing}\nafter\n"
+    assert "cwd_fallback" not in result
+
+
+@pytest.mark.parametrize("bounded", [False, True])
+def test_wrapper_text_printed_before_an_early_exit_is_output_not_the_session_cwd(tmp_path, bounded):
+    """What ``pgrep -af`` shows of its own shell. ``exit`` skips the wrapper's closing cwd line, so the
+    printed script was read as that line too and moved the session to a directory named ``%s``."""
+    env = _BashSandbox(cwd=str(tmp_path), timeout=30)
+    printed = tmp_path / "printed"
+    result = env.execute(f"cat <<X\nX\nprintf '%s\\n' \"$BASH_EXECUTION_STRING\" | tee {printed}; exit 0",
+                         allow_cwd_fallback=True, bounded_capture=bounded)
+    assert "pwd -P" in result["output"] and result["output"] == printed.read_text()
+    assert "cwd_fallback" not in result and env.cwd == str(tmp_path)
+
+
 class _RecordingCwdSandbox(_BashSandbox):
     """Records every value published to ``env.cwd``: a concurrent file op reads it at any instant."""
 

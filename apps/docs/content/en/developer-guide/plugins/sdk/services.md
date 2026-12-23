@@ -578,6 +578,16 @@ MediaService.save_inbound(data: bytes, *, filename: str = '', mime_type: str = '
 
 See [`Attachment`](./platform.md#attachment).
 
+### MediaService.max_inbound_bytes [#media-service-max-inbound-bytes]
+
+The largest received file the user lets Hermes hold in memory. `0` means no limit.
+
+Check a file's announced size before downloading it.
+
+```python
+MediaService.max_inbound_bytes() -> int
+```
+
 ### MediaService.accepts_images [#media-service-accepts-images]
 
 Whether the current model route accepts images inline in tool results.
@@ -1484,6 +1494,19 @@ Read one public setting of a media provider registered by this plugin.
 ```python
 SettingsService.provider(family: str, name: str, key: str, default: object = None) -> object
 ```
+
+### SettingsService.platform [#settings-service-platform]
+
+The `platforms.<name>` settings of a platform this plugin declared, read fresh each time.
+
+Raises `ValueError` for any other platform, and in `@plugin.setup`, which runs before
+Hermes registers the platform.
+
+```python
+SettingsService.platform(name: str) -> PlatformSettings
+```
+
+See [`PlatformSettings`](./platform.md#platform-settings).
 
 ## SetupContext [#setup-context]
 

@@ -44,6 +44,7 @@ from .services import (
 from .tools import Tool, ToolError
 
 if TYPE_CHECKING:
+    from .platform import PlatformSettings
     from .services import PluginInventory
 
 __all__ = [
@@ -115,6 +116,7 @@ class FakeSettings(_Guarded):
         initial: Mapping[str, object] | None = None,
         *,
         provider_settings: Mapping[tuple[str, str, str], object] | None = None,
+        platforms: Mapping[str, PlatformSettings] | None = None,
     ) -> None:
         super().__init__()
         self._values: dict[str, object] = {}
@@ -123,6 +125,14 @@ class FakeSettings(_Guarded):
         self._providers: dict[tuple[str, str, str], object] = deepcopy(
             dict(provider_settings or {})
         )
+        self._platforms = dict(platforms or {})
+
+    def platform(self, name: str) -> PlatformSettings:
+        """Return the settings you supplied. Raises `ValueError` for a platform you did not supply."""
+        self._check()
+        if name not in self._platforms:
+            raise ValueError(f"This plugin has not registered a platform named {name!r}")
+        return self._platforms[name]
 
     def get(self, key: str, default: object = None) -> object:
         """Return a copy of the stored value, or `default`."""

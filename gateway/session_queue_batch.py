@@ -154,6 +154,10 @@ def compile_claim(claim, batch):
             merged['display_text'] = f"{len(merged['identities'])} background results"
         if any(d.get('notification_category') != 'diagnostic' for d in descriptors):
             merged.pop('notification_category', None)
+        from session_rules.display_kinds import NOTICE_PRODUCERS, identity_producer
+        if not all(d.get('presentation', 'notice' if identity_producer(d['identity']) in NOTICE_PRODUCERS
+                         else 'user') == 'notice' for d in descriptors):
+            merged['presentation'] = 'user'  # one person's words in the batch: it paints as theirs
         for flag in ('resumes_parent', 'wakes_parent'):
             if any(d.get(flag) for d in descriptors):
                 merged[flag] = True

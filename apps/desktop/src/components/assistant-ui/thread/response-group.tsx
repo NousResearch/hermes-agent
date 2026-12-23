@@ -9,7 +9,7 @@ import { $showToolActivity } from '@/store/tool-activity'
 import { $toolDisclosureStates, setToolDisclosureOpen } from '@/store/tool-view'
 import { voiceTurnId, voiceTurnKey } from '@/store/voice-spoken-lines'
 
-import { contentHasVisibleText, messageContentText, PROCESS_NOTIFICATION_RE } from './content'
+import { contentHasVisibleText, messageContentText } from './content'
 import { ReviewNoteGroup } from './review-note-group'
 import { receiptRows, renderedRowIds, responseKeys, TranscriptRowKeysContext } from './row-keys'
 import {
@@ -34,10 +34,12 @@ interface GroupMessage {
 export function responseMessageRole(message: GroupMessage): string {
   const custom = message.metadata?.custom
 
+  // A row its producer declared a notice (hydrated to a system row) is a delivery; a user row only when
+  // hydration flagged it as a process notice stored before that declaration existed.
   const background =
     message.role === 'system'
       ? Boolean(custom?.asyncResult || custom?.asyncResultKind)
-      : message.role === 'user' && PROCESS_NOTIFICATION_RE.test(messageContentText(message.content))
+      : message.role === 'user' && custom?.legacyProcessNotice === true
 
   return background ? 'background' : message.role
 }

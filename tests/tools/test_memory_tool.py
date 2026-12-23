@@ -110,6 +110,146 @@ def store(tmp_path, monkeypatch):
     return s
 
 
+@pytest.mark.parametrize("target", ["memory", "user"])
+def test_embedded_separator_never_splits_a_saved_entry(store, target):
+    original = "First\nmarker\nLast"
+    assert store.add(target, original)["success"]
+    path = store._path_for(target)
+    before = path.read_bytes()
+    ops = [{"action": "add", "content": "Unrelated"},
+           {"action": "patch", "old_text": "marker", "content": "§"}]
+    for result in (store.add(target, "One\r\n§\r\nTwo"),
+                   store.replace(target, "First", "One\n§\nTwo"),
+                   store.patch(target, "marker", "§"),
+                   store.resolve_batch_entries(target, ops), store.apply_batch(target, ops)):
+        assert not result["success"] and "separator" in result["error"]
+    assert path.read_bytes() == before
+    assert store.add(target, "See § 2")["success"]
+    fresh = MemoryStore()
+    fresh.load_from_disk()
+    assert fresh._entries_for(target) == [original, "See § 2"]
+
+
+def test_memory_join_cannot_move_a_section_sign_into_the_next_entry(store):
+    from tools.memory_tool import _pin_matched_entries
+
+    assert store.add("memory", "tea\n§")["success"]
+    op = {"action": "add", "content": "coffee"}
+    before = store._path_for("memory").read_bytes()
+    assert not store.apply_batch("memory", [op])["success"]
+    assert not store.resolve_batch_entries("memory", [op])["success"]
+    assert "separator" in _pin_matched_entries(store, {"target": "memory", **op})
+    assert store._path_for("memory").read_bytes() == before
+    assert store.patch("memory", "§", "tea § 2")["success"]
+    assert store.add("memory", "coffee")["success"]
+
+
+def test_single_pending_patch_defers_budget_and_keeps_lookup_evidence(store):
+    from tools.memory_tool import _pin_matched_entries
+
+    store.memory_char_limit = 14
+    for text in ("tea hot", "pear"):
+        assert store.add("memory", text)["success"]
+    op = {"action": "patch", "old_text": "tea", "content": "milk"}
+    miss = json.loads(_pin_matched_entries(store, {**op, "old_text": "absent"}))
+    assert miss["current_entries"] == ["tea hot", "pear"]
+    assert _pin_matched_entries(store, op) is None
+    assert op["matched_entry"] == "tea hot"
+    assert store.remove("memory", "pear")["success"]
+    assert store.patch("memory", "tea", "milk", op["matched_entry"])["success"]
+    assert store._entries_for("memory") == ["milk hot"]
+
+
+@pytest.mark.parametrize("route", ["add", "patch", "replace", "batch"])
+def test_memory_newline_equivalents_match_reopened_budget(store, route):
+    text = "tea\nhot"
+    assert store.add("memory", text)["success"]
+    if route != "add":
+        assert store.add("memory", "old")["success"]
+    store.memory_char_limit = len(text)
+    if route == "batch":
+        ops = [{"action": "patch", "old_text": "old", "content": "tea\rhot"}]
+        assert store.resolve_batch_entries("memory", ops)["success"]
+        result = store.apply_batch("memory", ops)
+    elif route == "add":
+        result = store.add("memory", "tea\r\nhot")
+    else:
+        result = getattr(store, route)("memory", "old", "tea\r\nhot")
+    assert result["success"] and result["entry_count"] == 1
+    fresh = MemoryStore()
+    fresh.load_from_disk()
+    assert store._entries_for("memory") == fresh._entries_for("memory") == [text]
+    assert store.committed_version("memory") == fresh.committed_version("memory")
+
+
+def test_singleton_receipts_use_the_text_that_reloads(store):
+    store.memory_char_limit = 6
+    add = {"action": "add", "content": "tea\r\nhot"}
+    overflow = store.apply_batch("memory", [add])
+    assert "(7 chars)" in overflow["error"] and "by 1 chars" in overflow["error"]
+    store.memory_char_limit = 7
+    assert store.add("memory", "old")["success"]
+    patch = {**add, "action": "patch", "old_text": "old"}
+    result = store.apply_batch("memory", [patch])
+    assert result["patched_entries_after"][1] == "tea\nhot"
+    assert store.apply_batch("memory", [add])["unchanged_operations"] == [1]
+    assert not store.patch("memory", "tea\nhot", "tea\r\nhot")["success"]
+
+
+@pytest.mark.parametrize("route", ["patch", "replace", "batch"])
+def test_edit_to_existing_fact_matches_reload(store, route):
+    # Seed fits exactly; the longer edit fits only if the duplicate is removed first.
+    seed = ("R reviews Monday", "Notes", "Ray reviews Monday")
+    store.memory_char_limit = len("\n§\n".join(seed))
+    for entry in seed:
+        assert store.add("memory", entry)["success"]
+    if route == "batch":
+        result = store.apply_batch("memory", [{"action": "patch", "old_text": "R reviews", "content": "Ray reviews"}])
+    elif route == "patch":
+        result = store.patch("memory", "R reviews", "Ray reviews")
+    else:
+        result = store.replace("memory", "R reviews", "Ray reviews Monday")
+    fresh = MemoryStore()
+    fresh.load_from_disk()
+    assert result["success"] and result["entry_count"] == 2
+    assert store._entries_for("memory") == fresh._entries_for("memory") == ["Ray reviews Monday", "Notes"]
+    assert store.committed_version("memory") == fresh.committed_version("memory")
+
+
+@pytest.mark.parametrize("batch", [False, True])
+def test_single_patch_charges_only_the_entry_that_reloads(store, batch):
+    store.memory_char_limit = 6
+    assert store.add("memory", "Tea")["success"]
+    op = {"action": "patch", "old_text": "Tea", "content": " Coffee "}
+    if batch:
+        assert store.resolve_batch_entries("memory", [op])["success"]
+        result = store.apply_batch("memory", [op])
+        assert result["patched_entries_after"] == {1: "Coffee"}
+    else:
+        result = store.patch("memory", "Tea", op["content"])
+        assert result["success"] and result["patched_entry_after"] == "Coffee"
+    assert store._path_for("memory").read_bytes() == b"Coffee"
+    fresh = MemoryStore()
+    fresh.load_from_disk()
+    assert fresh.committed_version("memory") == store.committed_version("memory")
+    # A later operation may target the literal intermediate entry, including spaces.
+    chain = [{**op, "old_text": "Coffee"}, {**op, "old_text": " Coffee ", "content": "Tea"}]
+    assert store.apply_batch("memory", chain)["success"]
+    assert store._entries_for("memory") == ["Tea"]
+
+
+def test_batch_counts_only_distinct_final_entries(store):
+    store = MemoryStore(memory_char_limit=22)
+    fact = "Ray reviews Monday"
+    assert store.add("memory", "R")["success"]
+    assert store.add("memory", fact)["success"]
+    merge = {"action": "patch", "old_text": "R", "content": fact}
+    assert store.resolve_batch_entries("memory", [merge])["success"]
+    # The second operation still sees both copies and removes only the first.
+    assert store.apply_batch("memory", [merge, {"action": "remove", "old_text": fact}])["success"]
+    assert store._entries_for("memory") == [fact]
+
+
 class TestMemoryFileLockPermissions:
     def test_new_lock_file_is_owner_only_under_permissive_umask(self, tmp_path):
         memory_path = tmp_path / "MEMORY.md"

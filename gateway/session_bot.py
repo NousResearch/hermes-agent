@@ -821,7 +821,7 @@ def _delivery_params(authority, actor, params):
     """``(home, key, message, author, category)`` of one ``deliver``/``settle`` request: the
     delivery's full identity, validated the same way for both verbs."""
     home = _home(authority, actor, params.get('profile'))
-    if set(params) - {'id', 'profile', 'message', 'session_id', 'author', 'notification_category'}:
+    if set(params) - {'id', 'profile', 'message', 'session_id', 'author', 'notification_category', 'presentation'}:
         raise AuthorityRefusal('invalid_params')
     from gateway.session_automation import automation_notification_metadata
     notification = automation_notification_metadata(params)
@@ -839,6 +839,13 @@ def _delivery_params(authority, actor, params):
         raise AuthorityRefusal('invalid_params')
     author = parse_turn_author(params.get('author'))
     if params.get('author') is not None and (not isinstance(params['author'], dict) or author is None):
+        raise AuthorityRefusal('invalid_params')
+    # ``notice`` paints the row as Hermes's own background result, so only the trusted local producer
+    # may declare it: cron's Bot Chat report and its deferred drain, which dial the local control
+    # socket (its interactive grant is ``session:operator``) and name no author. A DM, peer or
+    # relayed, always paints as its sender's words.
+    if notification.get('presentation') == 'notice' and (
+            author is not None or 'session:operator' not in actor.capabilities):
         raise AuthorityRefusal('invalid_params')
     return home, key, message, author, category
 
@@ -906,7 +913,7 @@ async def _deliver(connection, params):
             if pinned != entry.session_id and not _moved_aside_by_this_door(authority, holder, pinned):
                 raise _pin_conflict(authority, ref, live, entry, pinned)
             return await _admit(authority, actor, home, root, key, message, ref, live, entry, author=author,
-                                notification_category=category)
+                                notification_category=category, presentation=params.get('presentation'))
         except AuthorityRefusal as exc:
             raise await _held_by_another_writer(home, key, exc) or exc
 
@@ -994,9 +1001,12 @@ async def _held_by_another_writer(home, key, exc):
 
 
 async def _admit(authority, actor, home, root, key, message, ref, live, entry, author=None, legacy=None,
-                 notification_category='result'):
+                 notification_category='result', presentation=None):
     from gateway.session_automation import automation_notification_metadata
-    notification = automation_notification_metadata({'notification_category': notification_category})
+    # ``presentation`` (cron's ``notice``) is display only: stored on the receipt for the retry, never
+    # part of the delivery's identity (``_require_same_delivery``).
+    notification = automation_notification_metadata({'notification_category': notification_category,
+                                                     **({'presentation': presentation} if presentation else {})})
     path = root / f'{key}.json'
     event = MessageEvent(text=message, source=live.source, internal=True,
         message_id='bot:' + key, metadata={'gateway_session_key': live.route,

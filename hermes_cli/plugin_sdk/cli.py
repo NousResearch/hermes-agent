@@ -108,6 +108,11 @@ def run_action(namespace: argparse.Namespace) -> int:
     return 0
 
 
+def run_setup(handler: Callable[..., CliOutcome]) -> None:
+    """Run a platform's ``setup`` in the gateway wizard, with the terminal a CLI action gets."""
+    _run_interruptible(handler, {})
+
+
 def _echo(text: str) -> None:
     print(text, flush=True)
 

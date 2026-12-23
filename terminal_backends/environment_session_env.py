@@ -84,6 +84,14 @@ def _cwd_fallback_marker(session_id: str) -> str:
     return f"__HERMES_CWDFB_{session_id}__"
 
 
+def _marker_line_printf(marker: str, value: str) -> str:
+    """Print ``<marker>value<marker>`` on its own line. The script spells the marker in two quoted
+    halves, so output that shows the wrapper's own command line (``ps``, ``pgrep -af``,
+    ``/proc/<pid>/cmdline``) never contains the marker and cannot be read as this line (#164977)."""
+    split = f"{marker[:8]}''{marker[8:]}"
+    return f"printf '\\n{split}%s{split}\\n' {value}"
+
+
 def _cd_with_fallback(quoted_cwd: str, fallback_marker: str) -> str:
     """The wrapper's ``cd``. A cwd removed inside the sandbox made it ``exit 126`` on every later
     command (#62169); instead walk up to the nearest existing ancestor, then ``$HOME``, then ``/``
@@ -98,7 +106,7 @@ def _cd_with_fallback(quoted_cwd: str, fallback_marker: str) -> str:
         '  case $__hermes_d in /*/*|[!/]*/*) __hermes_d=${__hermes_d%/*};; /?*) __hermes_d=/;; *) __hermes_d=;; esac\n'
         'done\n'
         '[ -n "$__hermes_d" ] || builtin cd -- "$HOME" 2>/dev/null || builtin cd / || exit 126\n'
-        f"printf '\\n{fallback_marker}%s{fallback_marker}\\n' \"$(pwd -P)\"; }}")
+        + _marker_line_printf(fallback_marker, '"$(pwd -P)"') + "; }")
 
 
 def _pipe_marker(session_id: str) -> str:
@@ -112,7 +120,7 @@ def _pipe_marker_printf(marker: str) -> str:
     passed. The array holds each segment's own status and is captured before anything
     else runs.
     """
-    return f"printf '\\n{marker}%s{marker}\\n' \"${{__hermes_ps[*]-}}\""
+    return _marker_line_printf(marker, '"${__hermes_ps[*]-}"')
 
 
 def _eval_capturing_pipestatus(escaped: str) -> str:
@@ -136,7 +144,7 @@ def _can_capture_pipestatus(command: str) -> bool:
 def _cwd_marker_printf(marker: str) -> str:
     """Emit the CWD marker on its own line (leading ``\\n`` guards against a
     command whose output lacks a trailing newline; ``_split_cwd_marker`` strips it)."""
-    return f"printf '\\n{marker}%s{marker}\\n' \"$(pwd -P)\""
+    return _marker_line_printf(marker, '"$(pwd -P)"')
 
 
 def _any_case(glob: str) -> str:
@@ -346,6 +354,28 @@ def _wrap_command_script(
         parts.append(_pipe_marker_printf(pipe_marker))
     parts += [_cwd_marker_printf(cwd_marker), "exit $__hermes_ec"]
     return "\n".join(parts)
+
+
+def _cwd_fallback_path(line: str, marker: str) -> str | None:
+    """Only a complete wrapper line carrying absolute `pwd -P` output is a fallback."""
+    if line.startswith(marker + "/") and line.endswith(marker):
+        return line[len(marker):-len(marker)]  # preserve trailing spaces
+    return None
+
+
+def _split_cwd_fallback(output: str, marker: str) -> tuple[str, str] | None:
+    """Login noise can precede the fallback; command output can echo the wrapper afterwards."""
+    start = output.find(marker)
+    while start != -1:
+        end = output.find("\n", start)
+        if end == -1:
+            break  # the wrapper always terminates its line
+        if start == 0 or output[start - 1] == "\n":
+            path = _cwd_fallback_path(output[start:end], marker)
+            if path is not None:
+                return path, output[:max(0, start - 1)] + output[end + 1:]
+        start = output.find(marker, end + 1)
+    return None
 
 
 def _split_cwd_marker(output: str, marker: str) -> tuple[str | None, str] | None:

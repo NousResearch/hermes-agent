@@ -10,6 +10,7 @@ from hermes_upgrade.detect import detect
 from hermes_upgrade.engine.api import Migration, Notice, Reporter, UpgradeError
 from hermes_upgrade.engine.home import discover
 from hermes_upgrade.engine.runner import run
+from hermes_upgrade.lib.rowid import RowId
 from hermes_upgrade.passes import plan, registry
 from hermes_upgrade.passes.api import Binding, Pass, Slot, Variant
 
@@ -60,6 +61,28 @@ def test_catalogue_notice_reports_even_if_member_step_skips(tmp_path, toy):
     report = run(install, [migration], reporter=reporter, evidence=detect(install))
     assert reporter.step_finished.call_args.kwargs["skipped"]
     assert [(o.home, o.kind, o.message) for o in report.owed] == [("root", "(a)", TEXT)]
+
+
+def test_only_one_notice_names_a_session_and_only_by_a_typed_id():
+    from hermes_upgrade.passes.api import SESSION_ID_NOTICE, NoticePredicate, SessionId
+
+    text = "Kept {session_id} here."
+    ids = [SessionId("b{x}"), SessionId(b"a"), SessionId("a"), SessionId("a")]
+    named = NoticePredicate(entries=lambda ctx: ids, names_session=True)
+    notice = named.bind(SESSION_ID_NOTICE, "root", "(b)", text)
+    assert [m for _, m in notice.entries(None)] == ["Kept b{x} here.", "Kept x'61' here.", "Kept a here."]
+    # Any other value is never shown, and costs neither the notice nor the pair.
+    ids[:] = ["secret", RowId("secret"), SessionId(object())]
+    assert {m for _, m in notice.entries(None)} == {"Kept (its ID could not be shown) here."}
+    with pytest.raises(ValueError, match="only gateway-lane-title"):
+        named.bind(ID, "root", "(b)", text)
+    for wrong in ("No name.", "{session_id} {session_id}"):
+        with pytest.raises(ValueError, match="belongs once"):
+            named.bind(SESSION_ID_NOTICE, "root", "(b)", wrong)
+    with pytest.raises(ValueError, match="belongs once"):
+        NoticePredicate(entries=lambda ctx: ids).bind(SESSION_ID_NOTICE, "root", "(b)", text)
+    with pytest.raises(ValueError, match="entries only"):
+        NoticePredicate(applies=lambda h: True, names_session=True)
 
 
 def test_simple_notice_and_missing_pass(toy):

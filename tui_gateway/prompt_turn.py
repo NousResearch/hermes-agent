@@ -1322,7 +1322,6 @@ def _run_prompt_submit(
     queued_prompt_generation: int | None = None,
     terminal_callback: Callable[[dict[str, Any]], None] | None = None,
     turn_author: dict | None = None, report_ownership_refusal: bool = True, goal_reply: Any = None) -> bool:
-    # Every dispatch binds the session's own row (session_key, real source) before the turn writes:
     # the synthesized turns that enter here directly (crash auto-continue, queued-prompt drain,
     # wake-ups) bypass prompt.submit's persist, and a row-less turn is otherwise materialized by
     # the token-accounting guard as an anonymous session (#111999).
@@ -1361,9 +1360,19 @@ def _run_prompt_submit(
     # frames are the same here and in a compute-host child; dropped in run_body's finally.
     from tui_gateway.stream_segments import SESSION_KEY, TurnSegments  # bound functions run in server's globals
     session[SESSION_KEY] = segments = TurnSegments()
+    start_text = session.pop("_start_user_text", None)
     if not muted:
-        _emit("message.start", sid)
-
+        from gateway.session_display import tui_start_user_prompt_payload
+        synthesized = session.get("_notif_turn_claim") is not None and queued_prompt_generation is None
+        start_fields = (
+            {}
+            if synthesized
+            else tui_start_user_prompt_payload(
+                text if start_text is None else start_text,
+                images, display_kind, display_metadata,
+            )
+        )
+        _emit("message.start", sid, start_fields or None)
     def run_body():
         # RPC-dispatcher ContextVars do not follow onto this thread: rebind the transport
         # before any tool can commission a child (delegate_task captures it as authority).

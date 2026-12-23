@@ -80,11 +80,21 @@ export function extendInterruptedReply(messages: ChatMessage[], rawText: string,
  * Display only: `interrupted` stays, since the stopped turn's receipt
  * bookkeeping reads it (transcript-receipt-turns.ts).
  */
-export function continueStoppedReply(messages: ChatMessage[], start?: { display_kind?: string }): ChatMessage[] {
+export function continueStoppedReply(
+  messages: ChatMessage[],
+  start?: { display_kind?: string; user_prompt_deferred?: boolean }
+): ChatMessage[] {
   const last = messages.findLastIndex(message => !message.hidden)
   const reply = messages[last]
 
-  if (!reply || reply.role !== 'assistant' || !reply.interrupted || reply.continued || start?.display_kind) {
+  if (
+    !reply ||
+    reply.role !== 'assistant' ||
+    !reply.interrupted ||
+    reply.continued ||
+    start?.display_kind ||
+    start?.user_prompt_deferred
+  ) {
     return messages
   }
 

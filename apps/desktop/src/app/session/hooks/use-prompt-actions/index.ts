@@ -1361,7 +1361,7 @@ export function usePromptActions({
       setMutableRef(busyRef, true)
       setBusy(true)
       setAwaitingResponse(true)
-      updateSessionState(sessionId, state => applyRewindOptimistic(state, plan.sourceIndex))
+      updateSessionState(sessionId, state => applyRewindOptimistic(state, plan.sourceIndex, plan.restoredMessage))
 
       try {
         const survivorRowIds = await submitRewindPrompt(
@@ -1374,7 +1374,7 @@ export function usePromptActions({
           plan.sourceText,
           durableRowIdsForRebind(messages),
           true,
-          undefined,
+          plan.submissionId,
           plan.attachmentRefs
         )
 
@@ -1413,7 +1413,7 @@ export function usePromptActions({
                 retryPlan.sourceText,
                 durableRowIdsForRebind(refreshed),
                 true,
-                undefined,
+                retryPlan.submissionId,
                 retryPlan.attachmentRefs
               )
 
@@ -1557,7 +1557,7 @@ export function usePromptActions({
           retryPlan.sourceText,
           durableRowIdsForRebind(target),
           surfacedConfirmed,
-          undefined,
+          retryPlan.submissionId,
           retryPlan.attachmentRefs
         )
 
@@ -1650,7 +1650,7 @@ export function usePromptActions({
           plan.sourceText,
           durableRowIdsForRebind(messages),
           plan.confirmDeepTruncate,
-          undefined,
+          plan.submissionId,
           plan.attachmentRefs
         )
 

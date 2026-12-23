@@ -144,21 +144,39 @@ def _clip_to_context_budget(text: str, *, context_length: Optional[int] = None) 
 
 
 def _spill_cron_script_output(script_output: str, job_id: str) -> Optional[str]:
-    """Write full pre-run script stdout to ``<HERMES_HOME>/cache/spillover`` safely."""
+    """Write force-redacted pre-run script stdout to ``<HERMES_HOME>/cache/spillover`` safely."""
     try:
         import hashlib
+        import os
+        import secrets
         from pathlib import Path
+        from agent.redact import redact_sensitive_text
         from hermes_constants import get_hermes_home
         from terminal_backends.credential_files import to_agent_visible_cache_path
-        from utils.spill_safety import ensure_spill_dir, write_text_exclusive
+        from utils.spill_safety import ensure_spill_dir, open_exclusive
 
+        # Fail closed: force-redact before touching disk; if redaction raises, do not spill raw text.
+        redacted = redact_sensitive_text(script_output, force=True)
         spill_dir = Path(get_hermes_home()) / "cache" / "spillover"
-        ensure_spill_dir(spill_dir, private=True)
+        # Non-private once force-redacted so shared cache/spillover stays readable inside
+        # bind-mounted Docker/remote container backends.
+        ensure_spill_dir(spill_dir, private=False)
         safe_id = re.sub(r"[^a-zA-Z0-9_-]", "_", job_id or "unknown")[:32] or "unknown"
-        digest = hashlib.sha256(script_output.encode("utf-8", errors="replace")).hexdigest()[:16]
-        spill_path = spill_dir / f"cron_script_{safe_id}_{digest}.txt"
-        payload = script_output if script_output.endswith("\n") else script_output + "\n"
-        write_text_exclusive(spill_path, payload, private=True, overwrite=True)
+        digest = hashlib.sha256(redacted.encode("utf-8", errors="replace")).hexdigest()[:16]
+        filename = f"cron_script_{safe_id}_{digest}.txt"
+        spill_path = spill_dir / filename
+        payload = redacted if redacted.endswith("\n") else redacted + "\n"
+        tmp_path = spill_dir / f".{filename}.{secrets.token_hex(6)}.tmp"
+        try:
+            with open_exclusive(tmp_path, private=False, overwrite=False) as fh:
+                fh.write(payload)
+            os.replace(tmp_path, spill_path)
+        except OSError:
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
+            raise
         return to_agent_visible_cache_path(str(spill_path), host_spill=True)
     except Exception as exc:
         logger.warning(
@@ -183,33 +201,57 @@ def _bound_script_output(
         return script_output
 
     total = len(script_output)
-    head_budget = int(budget * 0.75)
-    tail_budget = max(1, budget - head_budget)
-    head = script_output[:head_budget]
-    tail = script_output[-tail_budget:]
-    nl = head.rfind("\n")
-    if nl > head_budget * 0.5:
-        head = head[:nl]
-    nl = tail.find("\n")
-    if 0 <= nl < tail_budget * 0.5:
-        tail = tail[nl + 1:]
-
     saved_path = _spill_cron_script_output(script_output, job_id)
+
+    def _format_notice(shown_chars: int, omitted_chars: int, next_line: int) -> str:
+        notice_lines = [
+            f"[cron script output truncated — showing {shown_chars:,} of {total:,} chars "
+            f"({omitted_chars:,} chars omitted)]",
+        ]
+        if saved_path:
+            notice_lines.append(f"Full script output saved to: {saved_path}")
+            notice_lines.append(
+                f'To inspect the omitted middle: read_file(path="{saved_path}", offset={next_line}, limit=200)'
+            )
+        else:
+            notice_lines.append("Full script output could not be saved to disk.")
+        return "\n".join(notice_lines)
+
+    # Reserve worst-case notice + separator length BEFORE slicing so len(result) <= budget
+    # holds unconditionally for all inputs (including budget+1 single-line and tiny budgets).
+    max_next_line = script_output.count("\n") + 2
+    worst_notice = _format_notice(total, total, max_next_line)
+    content_budget = budget - len(worst_notice) - 4
+    if content_budget <= 0:
+        notice = _format_notice(0, total, 1)
+        return notice[: max(0, budget)]
+
+    head_budget = int(content_budget * 0.75)
+    tail_budget = content_budget - head_budget
+    if head_budget == 0 and tail_budget > 0:
+        head_budget, tail_budget = tail_budget, 0
+    head = script_output[:head_budget] if head_budget > 0 else ""
+    tail = script_output[-tail_budget:] if tail_budget > 0 else ""
+    if head:
+        nl = head.rfind("\n")
+        if nl > head_budget * 0.5:
+            head = head[:nl]
+    if tail:
+        nl = tail.find("\n")
+        if 0 <= nl < tail_budget * 0.5:
+            tail = tail[nl + 1:]
+
     omitted = max(0, total - len(head) - len(tail))
-    notice_lines = [
-        f"[cron script output truncated — showing {len(head) + len(tail):,} of {total:,} chars "
-        f"({omitted:,} chars omitted)]",
-    ]
-    if saved_path:
-        next_line = head.count("\n") + 2
-        notice_lines.append(f"Full script output saved to: {saved_path}")
-        notice_lines.append(
-            f'To inspect the omitted middle: read_file(path="{saved_path}", offset={next_line}, limit=200)'
-        )
+    notice = _format_notice(len(head) + len(tail), omitted, head.count("\n") + 2)
+    if head and tail:
+        result = f"{head}\n\n{notice}\n\n{tail}"
+    elif head:
+        result = f"{head}\n\n{notice}"
+    elif tail:
+        result = f"{notice}\n\n{tail}"
     else:
-        notice_lines.append("Full script output could not be saved to disk.")
-    notice = "\n".join(notice_lines)
-    return f"{head}\n\n{notice}\n\n{tail}"
+        result = notice
+    return result[: max(0, budget)] if len(result) > budget else result
 
 
 def _inject_context_from(

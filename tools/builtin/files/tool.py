@@ -11,6 +11,7 @@ import binascii
 import errno
 import json
 import logging
+import math
 import os
 import re
 import stat
@@ -70,7 +71,12 @@ def _get_max_read_chars(context_length: Optional[int] = None) -> int:
         val = load_config_readonly().get("file_read_max_chars")
     except Exception:
         val = None
-    valid = not isinstance(val, bool) and isinstance(val, (int, float)) and val > 0
+    valid = (
+        not isinstance(val, bool)
+        and isinstance(val, (int, float))
+        and math.isfinite(val)
+        and val > 0
+    )
     if valid:
         return int(val)
     if context_length is not None:

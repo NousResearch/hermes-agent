@@ -19,6 +19,7 @@ via ``load_config_readonly()``, failing open on errors).
 from __future__ import annotations
 
 import logging
+import math
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, Optional
@@ -126,19 +127,21 @@ SURFACE_SPECS: dict[str, SurfaceSpec] = {
 
 
 def _positive_int(value: Any) -> Optional[int]:
-    """Return ``int(value)`` if *value* is a positive non-bool number, else None."""
+    """Return ``int(value)`` if *value* is a positive finite non-bool number, else None."""
     if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    if not math.isfinite(value):
         return None
     iv = int(value)
     return iv if iv > 0 else None
 
 
 def _positive_float(value: Any) -> Optional[float]:
-    """Return ``float(value)`` if *value* is a positive non-bool number, else None."""
+    """Return ``float(value)`` if *value* is a positive finite non-bool number, else None."""
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
     fv = float(value)
-    return fv if fv > 0.0 else None
+    return fv if math.isfinite(fv) and fv > 0.0 else None
 
 
 def load_context_budget_overrides() -> dict[str, Any]:
@@ -225,12 +228,32 @@ def room_left_tokens(
     ctx = _positive_int(context_length)
     if ctx is None:
         return 0
-    reserve = min(0.95, max(0.0, float(reserve_fraction)))
-    out_reserve = max(0, int(max_output_tokens)) if not isinstance(max_output_tokens, bool) else 0
+    raw_reserve = (
+        float(reserve_fraction)
+        if not isinstance(reserve_fraction, bool) and isinstance(reserve_fraction, (int, float))
+        else DEFAULT_RESERVE_FRACTION
+    )
+    if not math.isfinite(raw_reserve):
+        raw_reserve = DEFAULT_RESERVE_FRACTION
+    reserve = min(0.95, max(0.0, raw_reserve))
+    out_reserve = (
+        max(0, int(max_output_tokens))
+        if not isinstance(max_output_tokens, bool)
+        and isinstance(max_output_tokens, (int, float))
+        and math.isfinite(max_output_tokens)
+        else 0
+    )
     usable = int(ctx * (1.0 - reserve))
     if used_tokens is None:
         return max(1, usable - out_reserve)
-    used = max(0, int(used_tokens)) if not isinstance(used_tokens, bool) else 0
+    if (
+        isinstance(used_tokens, bool)
+        or not isinstance(used_tokens, (int, float))
+        or not math.isfinite(used_tokens)
+    ):
+        used = 0
+    else:
+        used = max(0, int(used_tokens))
     return max(0, usable - used - out_reserve)
 
 

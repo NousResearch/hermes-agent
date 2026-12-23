@@ -269,7 +269,7 @@ def _parent_summary_char_budget(parent_agent, n_summaries: int) -> Optional[int]
     try:
         compressor = getattr(parent_agent, "context_compressor", None)
         context_length = getattr(compressor, "context_length", None)
-        if not isinstance(context_length, int) or context_length <= 0:
+        if isinstance(context_length, bool) or not isinstance(context_length, int) or context_length <= 0:
             return None
         used_tokens = _parent_prompt_size_tokens(parent_agent)
         if used_tokens is None:
@@ -288,7 +288,7 @@ def _parent_summary_char_budget(parent_agent, n_summaries: int) -> Optional[int]
         return None
 
 
-def _resolve_summary_ceiling(parent_agent, n_summaries: int) -> int:
+def _resolve_summary_ceiling(parent_agent) -> int:
     """Resolve the per-summary ceiling: explicit config pin wins, else scale with parent window."""
     try:
         raw_cfg = delegate_tool_config._load_config() or {}
@@ -302,12 +302,12 @@ def _resolve_summary_ceiling(parent_agent, n_summaries: int) -> int:
             return DEFAULT_MAX_SUMMARY_CHARS
     compressor = getattr(parent_agent, "context_compressor", None)
     context_length = getattr(compressor, "context_length", None)
-    if isinstance(context_length, int) and context_length > 0:
+    if not isinstance(context_length, bool) and isinstance(context_length, int) and context_length > 0:
         from agent.context_budget import resolve_dynamic_budget
         return resolve_dynamic_budget(
             "subagent_summary",
             context_length=context_length,
-            count=max(1, n_summaries),
+            count=1,
         )
     return DEFAULT_MAX_SUMMARY_CHARS
 
@@ -330,7 +330,7 @@ def _apply_summary_budget(results: list[dict[str, Any]], parent_agent) -> None:
     summaries = [r for r in results if isinstance(r, dict) and isinstance(r.get("summary"), str) and r["summary"]]
     if not summaries:
         return
-    static_ceiling = _resolve_summary_ceiling(parent_agent, len(summaries))
+    static_ceiling = _resolve_summary_ceiling(parent_agent)
     candidates = [c for c in (static_ceiling, _parent_summary_char_budget(parent_agent, len(summaries))) if c and c > 0]
     if not candidates:
         return  # both disabled / unknown → leave summaries untouched

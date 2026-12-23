@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import concurrent.futures
 import inspect
 import os
 import re
@@ -263,3 +264,144 @@ class TestWiredSurfaces:
         ):
             assert file_tool._get_max_read_chars(32_000) == 42_000
             assert file_tool._get_max_read_chars(1_000_000) == 42_000
+
+
+class TestReviewRegressions:
+    def test_cron_script_spill_force_redacts_and_fails_closed(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+        fake_secret = "ghp_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"
+        payload = f"ok line\ntoken={fake_secret}\nend\n"
+        # Even with redact_secrets disabled in config, spill must force-redact.
+        with patch("hermes_cli.config.load_config_readonly", return_value={"security": {"redact_secrets": False}}):
+            saved = sp._spill_cron_script_output(payload, "job-secret")
+        assert saved is not None
+        spilled_text = Path(saved).read_text(encoding="utf-8")
+        assert fake_secret not in spilled_text
+        assert "ok line" in spilled_text
+
+        # Fail-closed: if redaction raises, nothing is written and None is returned.
+        spill_dir = tmp_path / "cache" / "spillover"
+        before = set(spill_dir.iterdir())
+        with patch("agent.redact.redact_sensitive_text", side_effect=RuntimeError("redactor down")):
+            assert sp._spill_cron_script_output("unique-raw-payload-" + fake_secret, "job-fail") is None
+        assert set(spill_dir.iterdir()) == before
+
+    def test_cron_script_spill_concurrent_atomic_and_non_private(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+        spill_dir = tmp_path / "cache" / "spillover"
+        spill_dir.mkdir(parents=True)
+        os.chmod(spill_dir, 0o755)
+        payload = "line\n" * 500
+
+        def _worker(_: int) -> str | None:
+            return sp._spill_cron_script_output(payload, "same-job")
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
+            paths = list(pool.map(_worker, range(16)))
+
+        assert all(p is not None for p in paths)
+        assert len(set(paths)) == 1
+        # Shared cache/spillover must not be tightened to 0o700 once force-redacted.
+        assert (os.stat(spill_dir).st_mode & 0o777) == 0o755
+        # No leftover temp files after atomic replace.
+        assert [p.name for p in spill_dir.iterdir() if p.name.endswith(".tmp")] == []
+        assert Path(paths[0]).read_text(encoding="utf-8") == payload
+
+    @pytest.mark.parametrize("budget", [10, 50, 200, 8_000])
+    def test_bound_script_output_never_exceeds_budget(self, tmp_path, monkeypatch, budget):
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+        single_line = "X" * (budget + 1)
+        multi_line = "\n".join(f"row {i}" for i in range(budget + 50))
+        with patch("agent.context_budget.resolve_dynamic_budget", return_value=budget):
+            out_single = sp._bound_script_output(single_line, "job-b1", context_length=32_000)
+            out_multi = sp._bound_script_output(multi_line, "job-bm", context_length=32_000)
+        assert len(out_single) <= budget
+        assert len(out_multi) <= budget
+
+    @pytest.mark.parametrize(
+        ("context_length", "used_tokens", "long_len"),
+        [
+            # 128K: headroom 24K tok -> 48K batch chars (12K/child), ceiling 30,720 (count=1)
+            (128_000, 100_000, 25_000),
+            # 200K: headroom 40K tok -> 80K batch chars (20K/child), ceiling 48,000 (count=1)
+            (200_000, 156_000, 40_000),
+        ],
+    )
+    def test_subagent_sibling_redistribution_works_on_128k_and_200k(
+        self, tmp_path, monkeypatch, context_length, used_tokens, long_len
+    ):
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+        parent = SimpleNamespace(
+            context_compressor=SimpleNamespace(context_length=context_length, max_tokens=4_000),
+            _last_turn_usage={"prompt_tokens": used_tokens},
+        )
+        batch = [
+            {"task_index": 0, "summary": "a" * 1_000, "status": "completed"},
+            {"task_index": 1, "summary": "b" * 1_000, "status": "completed"},
+            {"task_index": 2, "summary": "c" * 1_000, "status": "completed"},
+            {"task_index": 3, "summary": "d" * long_len, "status": "completed"},
+        ]
+        with patch.object(subagent_results.delegate_tool_config, "_load_config", return_value={}), patch(
+            "hermes_cli.config.load_config_readonly", return_value={}
+        ):
+            subagent_results._apply_summary_budget(batch, parent)
+        assert not any(entry.get("summary_truncated") for entry in batch)
+
+    def test_subagent_summary_ceiling_ignores_bool_context_length(self):
+        parent_bool = SimpleNamespace(
+            context_compressor=SimpleNamespace(context_length=True, max_tokens=0),
+            _last_turn_usage={"prompt_tokens": 100},
+        )
+        with patch.object(subagent_results.delegate_tool_config, "_load_config", return_value={}):
+            assert subagent_results._resolve_summary_ceiling(parent_bool) == subagent_results.DEFAULT_MAX_SUMMARY_CHARS
+            assert subagent_results._parent_summary_char_budget(parent_bool, 1) is None
+
+    def test_kanban_db_build_worker_context_delegates_context_length(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+        kb.init_db()
+        conn = kb_connect.connect()
+        try:
+            task_id = kb.create_task(
+                conn,
+                title="Delegation test",
+                body="D" * 20_000,
+                assignee="khan",
+                workspace_kind="dir",
+                workspace_path=str(tmp_path),
+            )
+            with patch("hermes_cli.config.load_config_readonly", return_value={}):
+                via_kb_default = kb.build_worker_context(conn, task_id)
+                via_kbc_default = kbc.build_worker_context(conn, task_id)
+                via_kb_1m = kb.build_worker_context(conn, task_id, context_length=1_000_000)
+
+            assert via_kb_default == via_kbc_default
+            assert "[truncated," in via_kb_default
+            assert "D" * 20_000 in via_kb_1m
+        finally:
+            conn.close()
+
+    @pytest.mark.parametrize("bad", [float("nan"), float("inf"), float("-inf")])
+    def test_nan_and_inf_safety(self, bad):
+        assert cb._positive_int(bad) is None
+        assert cb._positive_float(bad) is None
+        assert cb.room_left_tokens(bad, used_tokens=None) == 0  # type: ignore[arg-type]
+        assert cb.room_left_tokens(128_000, used_tokens=bad, max_output_tokens=bad, reserve_fraction=bad) > 0  # type: ignore[arg-type]
+        ov = {
+            "prefix": {"plugin_section_chars": bad, "context_file_chars": bad},
+            "surfaces": {
+                "hook_context": {
+                    "max_chars": bad,
+                    "window_fraction": bad,
+                    "room_fraction": bad,
+                    "floor_chars": bad,
+                    "ceiling_chars": bad,
+                }
+            },
+        }
+        prefix = cb.resolve_prefix_budgets(128_000, overrides=ov)
+        assert prefix.plugin_section_chars >= 4_000
+        assert cb.resolve_dynamic_budget("hook_context", context_length=128_000, overrides=ov) >= 4_000
+
+        with patch("hermes_cli.config.load_config_readonly", return_value={"file_read_max_chars": bad}):
+            assert file_tool._get_max_read_chars() == file_tool._DEFAULT_MAX_READ_CHARS
+            assert file_tool._get_max_read_chars(32_000) < 30_000

@@ -458,7 +458,7 @@ def _catalog_entries() -> list[dict]:
 
     seen: set[object] = set()
     entries: list[dict] = []
-    for entry in _skill_catalog(skip_disabled=True):
+    for entry in _skill_catalog(skip_disabled=True, include_hidden_revoked=True):
         if not entry.get("load_name"):
             continue
         key = _folder_key(entry["path"].parent)
@@ -558,7 +558,6 @@ async def lock_skill(body: SkillLock, profile: Optional[str] = None):
 @router.put("/api/skills/toggle")
 async def toggle_skill(body: SkillToggle, profile: Optional[str] = None):
     from hermes_cli.skills_config import get_disabled_skills, save_disabled_skills
-    from tools.skills_tool import find_all_skills
 
     def _run():
         with config_write_scope(body.profile or profile):
@@ -573,7 +572,7 @@ async def toggle_skill(body: SkillToggle, profile: Optional[str] = None):
                     return {"ok": True, "name": body.name, "enabled": False}
                 target_name = entry["load_name"]
             else:
-                named = [s.get("revoked", "") for s in find_all_skills(skip_disabled=True) if s["name"] == body.name]
+                named = [e.get("revoked", "") for e in _catalog_entries() if e["load_name"] == body.name]
                 if body.enabled and named and all(named):  # not when a skill that is not revoked shares the name
                     raise HTTPException(status_code=409, detail=named[0])
             config = load_config()

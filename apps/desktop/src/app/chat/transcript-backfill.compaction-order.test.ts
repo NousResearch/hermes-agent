@@ -73,3 +73,12 @@ it('reads back to an unsaved request when a new segment renumbered every row', a
     'long answer'
   ])
 })
+
+it('keeps reading past the page that starts at the request until it reaches the rows on screen', async () => {
+  const older = [[row(30, 'user', 'long', { display_metadata: '{"submission_id":"send-long"}' })], history]
+  const newest = toChatMessages([row(31, 'assistant', 'long answer')])
+  const held = window.slice(0, 3)
+  const page = await extendRefreshPageToOverlap(newest, held, async () => toChatMessages(older.shift() ?? []))
+
+  expect(texts(graftRefreshedTailOntoBackfill(page, held))).toEqual(['first', 'first answer', 'long', 'long answer'])
+})

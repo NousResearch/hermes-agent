@@ -88,10 +88,11 @@ def _bound_env_type(task_id: str) -> str | None:
     return bound_env_type(resolve_task_overrides(task_id))
 
 
-def _terminal_env_type_for_task(task_id: str = "default") -> str:
+def _terminal_env_type_for_task(task_id: str = "default", *, strict: bool = False) -> str:
     """Best-effort terminal backend type for path-resolution decisions. A cached env counts only
     when the task's calls may run in it (``_cached_env_on_backend``): one another terminal policy
     left under the key must not make an ssh task's paths resolve, or be read, on this host."""
+
     if bound := _bound_env_type(task_id):
         return bound  # another machine's backend (``device``), whatever this host's config says
     try:
@@ -103,6 +104,8 @@ def _terminal_env_type_for_task(task_id: str = "default") -> str:
         try:
             container_key = _resolve_container_task_id(task_id)
         except Exception:
+            if strict:
+                raise
             container_key = task_id
         backends = _planned_backends(task_id)
         with _env_lock:
@@ -113,21 +116,23 @@ def _terminal_env_type_for_task(task_id: str = "default") -> str:
             name = env.__class__.__name__.lower()
             hint = next((h for h in _ENV_CLASS_NAME_HINTS if h in name), None)
             stamped = getattr(env, "_hermes_backend_name", None)
-            if hint:
-                return hint
             if isinstance(stamped, str) and stamped:
                 return stamped
+            if hint:
+                return hint
         return str(_get_env_config().get("env_type") or os.getenv("TERMINAL_ENV") or "local").lower()
     except Exception:
+        if strict:
+            raise
         return str(os.getenv("TERMINAL_ENV") or "local").lower()
 
 
-def _uses_container_paths(task_id: str = "default") -> bool:
+def _uses_container_paths(task_id: str = "default", *, strict: bool = False) -> bool:
     from terminal_backends.hosted_scope import hosted_scope
     if hosted_scope() is not None:
         return True  # a hosted agent's paths name its sandbox: never anchored or dereferenced on this host
     # Another machine's paths (``device``) are never anchored or dereferenced here either.
-    return _bound_env_type(task_id) is not None or _is_container_backend(_terminal_env_type_for_task(task_id))
+    return _bound_env_type(task_id) is not None or _is_container_backend(_terminal_env_type_for_task(task_id, strict=strict))
 
 
 def container_backend_for_task(task_id: str = "default") -> str | None:

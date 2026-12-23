@@ -107,8 +107,59 @@ def test_start_user_prompt_payload_defers_compiled_queue_batches_without_leaking
         },
     }
     fields = start_user_prompt_payload(batched_row)
-    assert fields == {"user_submission_id": "sub-human-2", "user_prompt_deferred": True}
+    assert fields == {
+        "user_submission_id": "sub-human-2",
+        "user_prompt_deferred": True,
+        "user_prompt_batch": True,
+    }
     assert "Internal notification" not in str(fields)
+    parsed = MessageStartPayload.model_validate(fields)
+    assert parsed.user_prompt_batch is True
+
+
+def test_start_user_prompt_payload_defers_quoted_sends_so_hydration_paints_the_quote_header():
+    quoted = {
+        "request_id": "sub-quote-1",
+        "payload": {
+            "text": "Yes, ship it",
+            "display_v1": {
+                "reply_to": {"author": "assistant", "excerpt": "Deploy on Friday?", "message_id": "m1"},
+            },
+        },
+    }
+    assert start_user_prompt_payload(quoted) == {
+        "user_submission_id": "sub-quote-1",
+        "user_prompt_deferred": True,
+    }
+
+
+def test_tui_start_user_prompt_payload_preserves_audio_and_video_clip_kinds():
+    assert tui_start_user_prompt_payload(
+        "watch these",
+        ["/tmp/hermes/photo.png", "/tmp/hermes/clip.mp4", "/tmp/hermes/note.ogg"],
+        None,
+        {"submission_id": "s-clips"},
+    ) == {
+        "user_submission_id": "s-clips",
+        "user_text": "watch these",
+        "user_attachment_refs": [
+            "@image:/tmp/hermes/photo.png",
+            "@file:/tmp/hermes/clip.mp4",
+            "@file:/tmp/hermes/note.ogg",
+        ],
+    }
+
+
+def test_tui_start_user_prompt_payload_defers_quoted_sends():
+    assert tui_start_user_prompt_payload(
+        "Agreed",
+        None,
+        None,
+        {
+            "submission_id": "s-quote",
+            "reply_to": {"author": "user", "excerpt": "Ship it?", "message_id": "m7"},
+        },
+    ) == {"user_submission_id": "s-quote", "user_prompt_deferred": True}
 
 
 def test_start_user_prompt_payload_projects_expanded_skill_invocations(tmp_path, monkeypatch):

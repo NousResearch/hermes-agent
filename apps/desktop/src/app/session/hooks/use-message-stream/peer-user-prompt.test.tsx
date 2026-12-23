@@ -395,6 +395,45 @@ describe('peer client user messages on an open Desktop session', () => {
     expect(h.state().messages.filter(m => m.role === 'user')).toHaveLength(1)
   })
 
+  it('hydrates a deferred combined batch even when the first send already has an optimistic bubble', () => {
+    const hydrate = vi.fn(async () => undefined)
+    const states = seededState([
+      { id: 'user-desk-batch-1', role: 'user', parts: [textPart('first queued send')] }
+    ])
+    const h = renderMessageStream(SID, { hydrateFromStoredSession: hydrate, states })
+
+    h.handleEvent({
+      session_id: SID,
+      type: 'message.start',
+      payload: {
+        turn_id: 'turn-desk-batch',
+        user_submission_id: 'desk-batch-1',
+        user_prompt_deferred: true,
+        user_prompt_batch: true
+      }
+    })
+    h.handleEvent({ session_id: SID, type: 'message.delta', payload: { text: 'Answered both sends.' } })
+    h.handleEvent({
+      session_id: SID,
+      type: 'message.complete',
+      payload: {
+        text: 'Answered both sends.',
+        persisted_turn: {
+          complete: true,
+          final_assistant_row_id: 51,
+          row_ids: [50, 51],
+          submission_id: 'desk-batch-1',
+          user_row_id: 50,
+          user_row_ids: [50]
+        }
+      }
+    })
+
+    // The single stored row joins every send; binding it to the first send's
+    // bubble must not stand in for the stored joined prompt.
+    expect(hydrate).toHaveBeenCalledWith(3, STORED, SID)
+  })
+
   it('shows the next peer prompt when an older unbound user bubble from a different submission sits at the tail', () => {
     const states = seededState([
       { id: 'user-old-sub', role: 'user', parts: [textPart('Earlier heartbeat-settled prompt')] }

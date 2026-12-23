@@ -6709,6 +6709,7 @@ export interface MessageStartPayload {
   user_attachment_refs?: string[] | null
   user_submission_id?: string | null
   user_prompt_deferred?: boolean | null
+  user_prompt_batch?: boolean | null
 }
 /** ``message.delta``. A session-authority local-viewer turn also publishes ``text: null``: the reply segment boundary (the agent's ``stream_delta_callback(None)``, before tool lines) that closes the classic CLI's reply box. Every other viewer ignores an empty chunk. A prompt turn stamps ``turn_id`` + ``segment`` (interim seals before it) + ``offset`` (UTF-16 code units of that segment already sent): a client drops a re-sent chunk it already applied. */
 export interface MessageDeltaPayload {

@@ -221,6 +221,9 @@ export type GatewayEventPayload = {
   user_attachment_refs?: string[]
   user_submission_id?: string
   user_prompt_deferred?: boolean
+  /** message.start of a compiled queue batch: the deferred prompt joins several
+   *  sends into one stored row, so any live bubble covers only part of it. */
+  user_prompt_batch?: boolean
   cwd?: string
   branch?: string
   terminal_backend?: string

@@ -78,6 +78,7 @@ import { completionErrorText, delegateTaskPayloads, isContentPolicyRefusal, stre
 function shouldHydrateCompletedTurn({
   adoptedRunningTurn,
   completionError,
+  deferredBatchPrompt,
   finalText,
   hasInlineError,
   localVisibleText,
@@ -89,6 +90,7 @@ function shouldHydrateCompletedTurn({
 }: {
   adoptedRunningTurn: boolean
   completionError: string | null | undefined
+  deferredBatchPrompt: boolean
   finalText: string
   hasInlineError: boolean
   localVisibleText: string
@@ -103,7 +105,13 @@ function shouldHydrateCompletedTurn({
     !hasInlineError &&
     (!unresolvedUserTail || !finalText) &&
     !(localVisibleText && !finalText) &&
-    (adoptedRunningTurn || !sawAssistantPayload || (!pendingBranchGroup && hasMissingReceiptUserRow(messages, persistedTurn)))
+    // A deferred combined batch must always re-read stored history: the live
+    // bubbles cover only the sends already on screen, never the whole joined
+    // prompt, so binding the batch's single stored row cannot substitute.
+    (deferredBatchPrompt ||
+      adoptedRunningTurn ||
+      !sawAssistantPayload ||
+      (!pendingBranchGroup && hasMissingReceiptUserRow(messages, persistedTurn)))
   )
 }
 
@@ -1314,6 +1322,7 @@ export function useMessageStream({
         shouldHydrate = shouldHydrateCompletedTurn({
           adoptedRunningTurn: state.adoptedRunningTurn,
           completionError,
+          deferredBatchPrompt: state.deferredBatchPrompt,
           finalText,
           hasInlineError,
           localVisibleText,
@@ -1329,6 +1338,7 @@ export function useMessageStream({
           messages: nextMessages,
           failedTurnMessageId: completionError ? (streamId ?? nextMessages.at(-1)?.id) : null,
           adoptedRunningTurn: false,
+          deferredBatchPrompt: false,
           heartbeatSettledStreamId: null,
           streamId: null,
           pendingBranchGroup: null,
@@ -1422,6 +1432,7 @@ export function useMessageStream({
           heartbeatSettledStreamId: standalone ? state.heartbeatSettledStreamId : null,
           awaitingResponse: false,
           adoptedRunningTurn: false,
+          deferredBatchPrompt: false,
           busy: false,
           needsInput: false,
           interimBoundaryPending: false,

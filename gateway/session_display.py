@@ -129,6 +129,21 @@ def _attachment_ref_for_media(path: str, mime: str | None = None) -> str:
     return f'{prefix}{format_reference_value(path)}'
 
 
+def _attachment_ref_for_path(path: str) -> str:
+    """A bare attachment path's ref by its own kind.
+
+    The standalone gateway stages images and audio/video clips in one ``images`` list
+    (``prompt_turn._admit_prompt_turn`` appends ``attached_media``), so a blanket ``'image/*'``
+    label turns every clip into a broken ``@image:`` ref. ``agent.media_input``'s extension sets
+    already drive the model-side split; use them here so clips stay files (their bubble renders a
+    player) and images keep ``@image:``.
+    """
+    from pathlib import Path
+    from agent.media_input import AUDIO_EXTENSIONS, VIDEO_EXTENSIONS
+    is_clip = Path(path).suffix.lower() in (AUDIO_EXTENSIONS | VIDEO_EXTENSIONS)
+    return _attachment_ref_for_media(path, None if is_clip else 'image/*')
+
+
 def _media_refs_from_payload(payload: dict) -> list[str]:
     refs: list[str] = []
     seen: set[str] = set()
@@ -221,8 +236,17 @@ def start_user_prompt_payload(row: dict) -> dict:
         out['user_submission_id'] = submission_id
     # A compiled queue batch can combine automation notices ("[Internal notification, not user
     # input]") with one or more queued prompts: defer to canonical stored hydration on settle
-    # rather than painting internal scaffolding as a user bubble.
+    # rather than painting internal scaffolding as a user bubble. Its single stored row joins
+    # every send, so a viewer holding a bubble for one of them must still hydrate (`_batch`).
     if row.get('batch_ids'):
+        out['user_prompt_deferred'] = True
+        out['user_prompt_batch'] = True
+        return out
+    # A quoted reply's ``display_v1.reply_to`` is persisted on the stored row and rendered as the
+    # bubble's quote header. The live start frame does not carry it, so defer the send: hydration
+    # then paints the same quote header the transcript shows.
+    display = payload.get('display_v1')
+    if isinstance(display, dict) and display.get('reply_to'):
         out['user_prompt_deferred'] = True
         return out
     native = payload.get('native_text_v1')
@@ -263,13 +287,18 @@ def tui_start_user_prompt_payload(
     projected = describe_skill_invocation(prompt_text, separator=' ')
     if isinstance(projected, str):
         prompt_text = projected
-    refs = [_attachment_ref_for_media(p, 'image/*') for p in (images or []) if isinstance(p, str) and p.strip()]
+    refs = [_attachment_ref_for_path(p) for p in (images or []) if isinstance(p, str) and p.strip()]
     if not prompt_text.strip() and not refs:
         return {}
     out: dict = {}
     sub_id = (display_metadata or {}).get('submission_id')
     if isinstance(sub_id, str) and sub_id:
         out['user_submission_id'] = sub_id
+    # Quoted replies carry ``display_metadata.reply_to`` and the stored row renders it as the
+    # bubble's quote header; the live frame does not, so hydrate on settle to match.
+    if (display_metadata or {}).get('reply_to'):
+        out['user_prompt_deferred'] = True
+        return out
     if len(prompt_text) > _START_USER_TEXT_LIMIT:
         out['user_prompt_deferred'] = True
         return out

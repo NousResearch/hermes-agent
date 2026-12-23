@@ -397,6 +397,11 @@ function handleMessageStart(ctx: GatewayEventContext): boolean {
       ...state,
       messages,
       adoptedRunningTurn: state.adoptedRunningTurn || (payload?.user_prompt_deferred === true && !alreadyHasPrompt),
+      // A compiled queue batch defers its joined prompt to stored history. This
+      // window may still hold an optimistic bubble for the batch's FIRST send,
+      // which does not cover the later sends, so settle must hydrate even though
+      // a prompt is on screen (`hasMissingReceiptUserRow` alone would skip it).
+      deferredBatchPrompt: payload?.user_prompt_deferred === true && payload?.user_prompt_batch === true,
       turnAnchorId: messages.at(-1)?.id ?? null,
       turnAnchorAdmissionId: admissionId,
       failedTurnMessageId: null,

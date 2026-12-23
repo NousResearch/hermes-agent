@@ -429,7 +429,7 @@ def _cleanup_worktree_workspace(
     it. The auto-generated ``wt/<task-id>`` branch is deleted with it; custom
     branches are kept. Best-effort."""
     try:
-        from hermes_cli.worktree_ops import _worktree_has_unpushed_commits, _worktree_is_dirty
+        from hermes_cli.worktree_ops import _worktree_has_unpushed_commits, _worktree_is_dirty, removal_blocked
     except Exception:
         return  # CLI safety predicates unavailable — preserve
     try:
@@ -447,6 +447,12 @@ def _cleanup_worktree_workspace(
                 "Preserving worktree for task %s: dirty or unpushed work at %s",
                 task_id, wp,
             )
+            return
+        # Git's dirty guard ignores ignored paths: a stopped subagent's nested worktree under
+        # ``.worktrees/`` (or any embedded repository) would be deleted with this tree.
+        blocked = removal_blocked(str(wp))
+        if blocked:
+            _kb._log.info("Preserving worktree for task %s at %s: %s", task_id, wp, blocked[1])
             return
         # Windows cannot delete a directory while this process has its current
         # directory inside it. Completed workers normally run from their own

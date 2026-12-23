@@ -831,6 +831,12 @@ def _debug_call_data(kind: str, source: str, user_prompt: str, model) -> dict:
         "error": None, "success": False, "analysis_length": 0, "model_used": model, f"{kind}_size_bytes": 0}
 
 
+_LENGTH_CUT_NOTE = (
+    "\n\n[Incomplete: the vision model hit its output limit (finish_reason=length) before "
+    "finishing, so the analysis above is cut off. Ask a narrower question, or crop an image "
+    "with `region`, to get the rest.]")
+
+
 async def _call_vision_llm(call_kwargs: dict, empty_log: str, response=None):
     """Aux vision LLM analysis text, retrying once on empty content (reasoning-only response).
     ``response``: an already-made first call (the image path handles size-error retries itself)."""
@@ -840,7 +846,13 @@ async def _call_vision_llm(call_kwargs: dict, empty_log: str, response=None):
     analysis = extract_content_or_reasoning(response)
     if not analysis:
         logger.warning(empty_log)
-        analysis = extract_content_or_reasoning(await async_call_llm(**call_kwargs))
+        response = await async_call_llm(**call_kwargs)
+        analysis = extract_content_or_reasoning(response)
+    # A reply cut at the output limit reads like a finished one: say so, keep the partial text.
+    choices = getattr(response, "choices", None) or [None]
+    if analysis and getattr(choices[0], "finish_reason", None) == "length":
+        logger.warning("Vision LLM stopped at its output limit (finish_reason=length)")
+        analysis += _LENGTH_CUT_NOTE
     return analysis
 
 

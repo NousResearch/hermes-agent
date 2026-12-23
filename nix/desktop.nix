@@ -82,6 +82,7 @@ let
     dirs = [
       "apps/desktop"
       "apps/shared"
+      "pm/lock.json"
       "scripts/build/desktop.mjs"
       "scripts/build/freshness.mjs"
       "scripts/build/frontend-common.mjs"
@@ -147,7 +148,7 @@ let
           echo "node-pty must be compiled natively"
           exit 1
         fi
-        
+
       popd
 
       runHook postCheck

@@ -140,15 +140,15 @@ def reattach_subagent_worktree(recorded: dict[str, Any]) -> dict[str, str]:
     if os.path.lexists(path) and not (os.path.isdir(path) and not os.listdir(path)):
         common = ("rev-parse", "--path-format=absolute", "--git-common-dir")
         # A removed checkout that reappeared might be a different owner's tree, or a partial restore. Processes in
-        # the child's own tree (a preview server it started, a language server) do not matter: nothing is removed.
+        # the child's own tree (a preview server it started, a language server) do not matter, nor does a branch
+        # it switched to there: nothing is removed.
         ours = (not recorded.get("pruned") and os.path.isdir(path) and bool(branch)
                 and os.path.realpath(resolve_repo_root(path) or "") == os.path.realpath(path)
                 and bool(out(path, *common)) and out(path, *common) == out(repo_root, *common)
-                and out(path, "symbolic-ref", "--short", "-q", "HEAD") == branch
                 and _worktree_lock_is_live(repo_root, path) != "live")
         if not ours:
-            raise WorktreeUnavailable(f"its worktree path {path} is occupied by something else, or is no "
-                                      f"longer on its branch {branch}. {advice}")
+            raise WorktreeUnavailable(f"its worktree path {path} is occupied by something else. "
+                                      f"{advice}")
         return info
     if resolve_repo_root(repo_root) is None:
         raise WorktreeUnavailable(f"its repository {repo_root} is gone. {advice}")

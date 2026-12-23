@@ -130,9 +130,11 @@ def test_a_worktree_that_cannot_be_given_back_refuses_the_continue_and_touches_n
     assert len(seen) == 1
 
 
-def test_a_kept_worktree_with_a_running_preview_server_is_continued(repo, bound_session_key):
-    """A process working in a finished child's tree keeps the tree; it is no reason to refuse the child."""
-    build, seen = _model(_DIRTY, "cat new.txt; pwd")
+@pytest.mark.parametrize("work", [_DIRTY, f"git switch -qc other && {_DIRTY}"], ids=["own_branch", "switched_branch"])
+def test_a_kept_worktree_with_a_running_preview_server_is_continued(work, repo, bound_session_key):
+    """A process working in a finished child's tree keeps the tree; neither it nor a branch the child
+    switched to there is a reason to refuse the child."""
+    build, seen = _model(work, "cat new.txt; pwd")
     parent, preview = _parent(), []
 
     def finished(*args, **kwargs):  # still running when the child finishes, as a server it started would be

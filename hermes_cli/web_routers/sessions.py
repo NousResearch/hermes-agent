@@ -163,6 +163,30 @@ def _is_active(row: dict, now: float) -> bool:
         and (now - last_active) < _ACTIVE_WINDOW_S)
 
 
+def _encode_conditional_list(payload: dict) -> tuple[bytes, str]:
+    """Serialize a list payload to compact UTF-8 JSON bytes and its raw SHA-256 hex digest.
+
+    Encoded identically to FastAPI's default JSON response. Storing the raw digest without
+    the ``-gzip`` suffix lets one cached encoding serve both compressed and identity callers.
+    """
+    body = json.dumps(jsonable_encoder(payload), ensure_ascii=False, allow_nan=False,
+                      indent=None, separators=(",", ":")).encode("utf-8")
+    return body, hashlib.sha256(body).hexdigest()
+
+
+def _conditional_response_from_encoded(request: Optional[Request], body: bytes, digest: str) -> Response:
+    """Build a 200 or 304 response from pre-encoded bytes and their SHA-256 hex digest."""
+    minimum = request.scope.get("hermes.gzip_minimum") if request is not None else None
+    variant = "-gzip" if minimum is not None and len(body) >= minimum else ""
+    etag = f'"{digest}{variant}"'
+    headers = {"ETag": etag, "Cache-Control": "no-cache"}
+
+    if _if_none_match_hits(request, etag):
+        return Response(status_code=304, headers={**headers, "Vary": "Accept-Encoding"})
+
+    return Response(content=body, media_type="application/json", headers=headers)
+
+
 def _conditional_list_response(request: Optional[Request], payload: dict) -> Response:
     """Serialize a list payload with a content ETag; honor If-None-Match (#165247).
 
@@ -178,17 +202,8 @@ def _conditional_list_response(request: Optional[Request], payload: dict) -> Res
     the saved ETag is exactly the cheap path this route offers. The body is
     encoded exactly as FastAPI's default JSON response would encode it.
     """
-    body = json.dumps(jsonable_encoder(payload), ensure_ascii=False, allow_nan=False,
-                      indent=None, separators=(",", ":")).encode("utf-8")
-    minimum = request.scope.get("hermes.gzip_minimum") if request is not None else None
-    variant = "-gzip" if minimum is not None and len(body) >= minimum else ""
-    etag = f'"{hashlib.sha256(body).hexdigest()}{variant}"'
-    headers = {"ETag": etag, "Cache-Control": "no-cache"}
-
-    if _if_none_match_hits(request, etag):
-        return Response(status_code=304, headers={**headers, "Vary": "Accept-Encoding"})
-
-    return Response(content=body, media_type="application/json", headers=headers)
+    body, digest = _encode_conditional_list(payload)
+    return _conditional_response_from_encoded(request, body, digest)
 
 
 def _if_none_match_hits(request: Optional[Request], etag: str) -> bool:

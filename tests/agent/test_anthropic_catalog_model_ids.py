@@ -6,7 +6,6 @@ turn routed there.
 """
 
 from agent.anthropic_adapter import build_anthropic_kwargs
-from agent.anthropic_endpoints import _keeps_catalog_model_ids
 
 MSGS = [{"role": "user", "content": "hi"}]
 
@@ -26,6 +25,8 @@ def test_native_anthropic_still_normalizes():
 
 
 def test_lookalike_host_is_not_a_catalog_gateway():
+    from agent.anthropic_endpoints import _keeps_catalog_model_ids
+
     assert not _keeps_catalog_model_ids("https://ai-gateway.vercel.sh.evil.com")
     assert not _keeps_catalog_model_ids("https://evil.com/ai-gateway.vercel.sh")
     assert _keeps_catalog_model_ids("https://inference-api.nousresearch.com/v1")

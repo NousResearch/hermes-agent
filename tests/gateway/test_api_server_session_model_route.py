@@ -75,3 +75,17 @@ def test_session_authority_path_passes_the_session_id():
     finally:
         sat.api_execution.reset(token)
     assert seen["session_id"] == "api_1"
+
+
+def test_prepare_api_execution_carries_the_session_id(monkeypatch):
+    """The producer side: ``prepare_api_execution`` must put the session id in the execution."""
+    from gateway import session_api_turn as sat
+    adapter = object()
+    monkeypatch.setattr(sat, "check_api_turn", lambda authority, ref, payload: adapter)
+    live = object()
+    authority = SimpleNamespace(sessions={"api_1": live})
+    ref = SimpleNamespace(session_id="api_1")
+    payload = {"text": "hi", "api_turn_v1": {"history": [], "settings": {}}}
+    execution = sat.prepare_api_execution(authority, ref, payload)
+    assert execution["session_id"] == "api_1"
+    assert execution["adapter"] is adapter

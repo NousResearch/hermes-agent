@@ -15,6 +15,7 @@ from typing import Any, Optional
 
 from terminal_backends.credential_files import to_agent_visible_cache_path
 from tools.user_device.routes import current_machine_shell
+from tools.results import terminal_output_limit, truncate_head_tail
 
 logger = logging.getLogger("tools.terminal_tool")
 
@@ -170,7 +171,6 @@ def _apply_output_transform_hook(command, output, returncode, task_id, env_type)
 
 
 def _truncate_head_tail(output: str) -> str:
-    from tools.results import terminal_output_limit, truncate_head_tail
     return truncate_head_tail(output, terminal_output_limit())
 
 

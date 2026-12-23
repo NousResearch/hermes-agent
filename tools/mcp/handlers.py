@@ -802,7 +802,7 @@ def _make_tool_handler(server_name: str, tool_name: str, tool_timeout: float, *,
                        swallowed_401=partial(_claim_tool_call_401, statuses))
         try:
             text = _dispatch(
-                server_name, server, op, _call, tool_timeout,
+                server_name, server, op, _call, _models._call_timeout(tool_timeout, args),
                 (_handle_stdio_child_exited_and_retry, auth, session_expired),
                 _on_failure, record_outcome=True, rejections=rejections)
         finally:

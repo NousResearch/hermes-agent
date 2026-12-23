@@ -203,18 +203,41 @@ def coverage_for_commit(
     return covered, unresolved
 
 
+def reserve_rotation_uids(messages: Sequence[Any], compressed: Sequence[Any]) -> None:
+    """Ensure unflushed dicts in *messages* and their tail copies in *compressed* share a ``message_uid``
+    before the pre-publish flush runs, so an unacknowledged committed flush is deduplicated in-transaction
+    by ``_carried_tail_ids`` without falling back to a pre-flush ceiling."""
+    from session_rules.turns import MESSAGE_UID, message_uid_or_none, stamp_message_uid
+
+    by_sig: dict[tuple[Any, Any, Any], list[str]] = {}
+    for msg in messages or ():
+        if not isinstance(msg, dict) or msg.get("_projected_orphan") or msg.get("_row_id") is not None:
+            continue
+        uid = stamp_message_uid(msg)
+        sig = (msg.get("role"), msg.get("content") if isinstance(msg.get("content"), str) else None, msg.get("tool_call_id"))
+        by_sig.setdefault(sig, []).append(uid)
+    for msg in compressed or ():
+        if not isinstance(msg, dict) or msg.get("_projected_orphan") or message_uid_or_none(msg):
+            continue
+        sig = (msg.get("role"), msg.get("content") if isinstance(msg.get("content"), str) else None, msg.get("tool_call_id"))
+        uids = by_sig.get(sig)
+        if uids and len(uids) == 1:
+            msg[MESSAGE_UID] = uids[0]
+
+
 def rotation_tail_terms(
     messages: Sequence[Any], compressed: Sequence[Any], *, watermark: Optional[int],
-    pre_flush_ceiling: Optional[int], flushed: bool, supports_exclusions: Optional[bool] = None,
+    pre_flush_ceiling: Optional[int], flushed: bool = True, supports_exclusions: Optional[bool] = None,
     session_db: Any = None,
 ) -> dict[str, Any]:
-    """Tail-cloning kwargs for ``publish_compression_child``: exact own-row exclusions when the
-    pre-publish flush was acknowledged and the owner supports ``excluded_tail_ids``, else the
-    fail-closed pre-flush ceiling so unacknowledged flushes and older owners never duplicate."""
+    """Tail-cloning kwargs for ``publish_compression_child``: unbounded concurrent-tail cloning with
+    exact own-row exclusions whenever the owner supports ``excluded_tail_ids`` (in-transaction
+    ``_carried_tail_ids`` deduplicates any own row whose flush ACK was lost without stranding
+    competing appends), else the legacy pre-flush ceiling for older owners."""
     if supports_exclusions is None:
         from agent.runtime_session_store import RuntimeSessionStore
         supports_exclusions = not isinstance(session_db, RuntimeSessionStore) or session_db.publish_excluded_tail_ids
-    if flushed and supports_exclusions:
+    if supports_exclusions:
         covered, _ = held_archive_coverage(messages, compressed)
         own = () if watermark is None else tuple(sorted(i for i in covered if i > watermark))
         return {

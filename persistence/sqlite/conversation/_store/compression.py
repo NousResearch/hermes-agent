@@ -445,6 +445,13 @@ def _publish_compression_child_on_conn(
             "WHERE session_id = ? AND active = 1 AND id > ?"
             f"{' AND id <= ?' if bounded else ''}{exclude_clause} ORDER BY id",
             [parent_session_id, int(watermark), *([int(watermark_ceiling)] if bounded else []), *excl])
+        if tail_ids and not bounded:
+            from persistence.sqlite.conversation._store.coverage import _carried_tail_ids
+            carried_tail, _ = _carried_tail_ids(holder, conn, tail_ids, messages)
+            if carried_tail:
+                tail_ids = [row_id for row_id in tail_ids if row_id not in carried_tail]
+                tail_ids, tail_tool_calls = ([], 0) if not tail_ids else _tail_rows_after_watermark(holder,
+                    conn, f"SELECT id, tool_calls FROM messages WHERE id IN ({_placeholders(tail_ids)}) ORDER BY id", tail_ids)
     # The child's summary sorts with the tail it precedes, cloned tail included, not at rotation time (#156992).
     _stamp_compaction_summary_timestamps(messages, cloned_after_ts=_min_timestamp(conn, tail_ids))
     total_messages, total_tool_calls = _insert_message_rows(

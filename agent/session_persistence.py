@@ -369,7 +369,7 @@ def _db_flush_collect(agent, messages: list[dict], conversation_history: Optiona
             continue
         # The alternation repair folded turns that each have their own row. Writing the fold over the first one's row
         # would store the others twice. Left unmarked: its ``_row_id`` does not name every row it stands for.
-        if holds_only_durable_turns(msg):
+        if not replay_history and holds_only_durable_turns(msg):
             continue
         if (getattr(agent, "_hold_silence_reply", False) is True and not is_history
                 and msg.get("role") == "assistant" and msg.get("display_kind") is None):

@@ -550,6 +550,66 @@ async def test_a_plugins_credential_restarts_each_of_its_platforms(tmp_path, mon
     assert sorted(chats) == [f"+{OTHER}", f"+{OWN}", f"-{OTHER}", f"-{OWN}"]
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("scoped", [True, False], ids=["plugin", "full"])
+@pytest.mark.parametrize("declared_by", ["manifest", "sibling entry"])
+async def test_a_declared_credential_under_a_siblings_prefix_restarts_both_platforms(
+        tmp_path, monkeypatch, chats, declared_by, scoped):
+    """``acme_chat`` and ``acme_alerts`` of one plugin share the declared ``ACME_CHAT_TOKEN``. An undeclared
+    name stays with the platform whose prefix it has, a gate restarts neither, and names under another
+    plugin's or a built-in platform's prefix stay out although declared."""
+    chat, alerts, foreign, key = "acme_chat", "acme_alerts", "acme_chat_pro", "acme"
+    token, extra, users, thread = ("ACME_CHAT_TOKEN", "ACME_CHAT_EXTRA", "ACME_CHAT_ALLOWED_USERS",
+                                   "ACME_CHAT_HOME_CHANNEL_THREAD_ID")
+    outside = ["ACME_CHAT_PRO_TOKEN", "SLACK_BOT_TOKEN"]
+    _absent(monkeypatch, token, extra, users, thread, *outside)
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv(token, "old")  # as the gateway's own start loads its .env
+    _dotenv(home, **{token: "old"})
+    names = [token, *outside]
+    _declare(monkeypatch, home, key, optional_env=[users, thread, *(names if declared_by == "manifest" else ())])
+    make = platform_registry.get(OWN).adapter_factory
+
+    def factory(name):
+        def build(config):
+            adapter = make(config)
+            adapter.platform = Platform(name)
+            chats.append(name)
+            return adapter
+        return build
+
+    entries = {chat: {"plugin_name": key, "allowed_users_env": users, "cron_deliver_env_var": "ACME_CHAT_HOME_CHANNEL"},
+               alerts: {"plugin_name": key, "required_env": [] if declared_by == "manifest" else names},
+               foreign: {"plugin_name": "acme-pro"}}
+    try:
+        for name, fields in entries.items():
+            platform_registry.register(PlatformEntry(
+                name=name, label=name, adapter_factory=factory(name), check_fn=lambda: True, source="plugin", **fields))
+        _write(home, **{name: 1 for name in entries})
+        runner = await _boot(home, monkeypatch)
+
+        async def restarted(**env):
+            _dotenv(home, **env)
+            chats.clear()
+            answer = await (reconcile_plugin_platforms(runner, None, key) if scoped
+                            else runner.reconcile_profile_platforms(None, reason="test"))
+            assert sorted(n for n in chats if n in entries) == sorted(answer["restarted"])
+            return sorted(answer["restarted"])
+
+        env = {token: "new"}
+        assert await restarted(**env) == [alerts, chat]
+        env[extra] = "x"
+        assert await restarted(**env) == [chat]
+        env |= {users: "someone", thread: "7"}
+        assert await restarted(**env) == []
+        env |= dict.fromkeys(outside, "x")
+        assert alerts not in await restarted(**env)
+    finally:
+        for name in entries:
+            platform_registry.unregister(name)
+
+
 # ── dependency verdicts ──────────────────────────────────────────────────────────────────────────
 
 @pytest.mark.asyncio

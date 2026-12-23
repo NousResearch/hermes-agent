@@ -116,11 +116,19 @@ def _claimed_platform_env(mine: set) -> tuple[set, tuple]:
     return names, tuple(prefix for entry in others for prefix in entry.shared_env_prefixes or ())
 
 
+def _owner_siblings(owner: str) -> set:
+    """Every platform name the plugin ``owner`` (a plugin key) registers, none for "": platforms without an
+    owner are no siblings. Call inside ``settled_plugin_registrations()``."""
+    from gateway.platform_registry import platform_registry
+    return {name for name in platform_registry.registered_names() if _platform_owner(name) == owner} if owner else set()
+
+
 def declared_platform_env(entry: Any, owner: str) -> set:
     """The env names, whatever their prefix, a platform reads as declared by its registered entry
     (``required_env``) and by the manifest of the plugin ``owner`` (a plugin key), reserved names left out.
     The entry's own names are the platform's even when another shares them; a manifest speaks for the whole
-    plugin, so a name only it declares is every one of its platforms' unless another plugin's entry claims it.
+    plugin, so a name only it declares is every one of its platforms' unless another plugin's entry claims it
+    or it is a gate the runner reads for a sibling platform (no adapter reads that one).
     Call inside ``settled_plugin_registrations()``."""
     from gateway.platform_registry import platform_registry
     from hermes_cli.plugins import get_plugin_manager
@@ -132,8 +140,11 @@ def declared_platform_env(entry: Any, owner: str) -> set:
     manifest = declared_env_names(loaded.manifest) - names if loaded is not None else frozenset()
     if not manifest:
         return names
-    siblings = {name for name in platform_registry.registered_names() if _platform_owner(name) == owner}
+    siblings = _owner_siblings(owner)
     claimed, prefixes = _claimed_platform_env({entry.name} | siblings)
+    gates = {n for e in platform_registry.loaded_entries() if e.name in siblings for n in _runner_read_env(e)}
+    gates -= _runner_read_env(entry)
+    claimed, prefixes = claimed | gates, (*prefixes, *(f"{n}_" for n in gates))
     return names | {n for n in manifest if n not in claimed and not n.startswith(prefixes)}
 
 
@@ -205,6 +216,7 @@ def platform_build_print(platform: Any, platform_config: Any, home: Optional[Pat
         owner = _platform_owner(platform.value) if registered else ""
         revision = _owner_revision(owner)
         declared = declared_platform_env(entry, owner) if entry is not None else set()
+        siblings = _owner_siblings(owner) if declared else set()
     settings = {f.name: getattr(platform_config, f.name) for f in fields(platform_config)
                 if f.compare and f.name not in _RUNNER_OWNED_FIELDS}
     settings["extra"] = {k: v for k, v in (settings.get("extra") or {}).items() if k not in _RUNNER_STAMPED_EXTRA}
@@ -218,7 +230,8 @@ def platform_build_print(platform: Any, platform_config: Any, home: Optional[Pat
     if dotenv is None:
         dotenv = load_env_file(Path(home) / ".env")
     if declared:
-        foreign = foreign_env_prefixes({platform.value})
+        # A sibling's prefix is not foreign: the plugin's declared credential is read by each of its platforms.
+        foreign = foreign_env_prefixes({platform.value} | siblings)
         declared = {n for n in declared if not n.startswith(foreign)}
     owned = {k: v for k, v in dotenv.items()
              if (k.startswith(prefixes) or k in declared)

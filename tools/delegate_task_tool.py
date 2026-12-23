@@ -108,7 +108,7 @@ def _build_dynamic_schema_overrides() -> dict:
     overrides_params = {**DELEGATE_TASK_SCHEMA["parameters"]}
     # Copy properties so the static schema dict is never mutated.
     overrides_params["properties"] = {k: dict(v) for k, v in DELEGATE_TASK_SCHEMA["parameters"]["properties"].items()}
-    tasks = overrides_params["properties"]["tasks"]
+    tasks: dict[str, Any] = overrides_params["properties"]["tasks"]
     max_children, max_tasks = _get_max_concurrent_children(), delegate_tool_config._get_max_tasks_per_call()
     tasks["maxItems"] = max_tasks
     if max_tasks > max_children:
@@ -117,18 +117,16 @@ def _build_dynamic_schema_overrides() -> dict:
         tasks["description"] = _QUEUED_TASKS_DESCRIPTION.format(limit=max_children)
         tasks["items"] = {**tasks["items"], "properties": {**tasks["items"]["properties"], "key": _TASK_KEY_PARAM}}
         overrides_params["properties"]["fail_fast"] = _FAIL_FAST_PARAM
-    if independent_completions:
-        tasks["items"] = {**tasks["items"], "required": ["goal", "group"]}
-    else:
-        tasks["items"] = {**tasks["items"], "properties": {
-            k: v for k, v in tasks["items"]["properties"].items() if k != "group"
-        }}
     config = delegate_tool_config._load_config()
     model_policy = task_model_policy(config)
+    hidden = set() if independent_completions else {"group"}
     if model_policy is TaskModelPolicy.LOCKED:
-        tasks["items"] = {**tasks["items"], "properties": {
-            k: v for k, v in tasks["items"]["properties"].items() if k not in _TASK_MODEL_FIELD_NAMES
-        }}
+        hidden |= _TASK_MODEL_FIELD_NAMES
+    items = tasks["items"]
+    tasks["items"] = {
+        **items, "properties": {k: v for k, v in items["properties"].items() if k not in hidden},
+        "required": ["goal", "group"] if independent_completions else items["required"],
+    }
 
     # The active delegation provider's per-task parameters and guidance (delegation.backend; none for the
     # built-in default). Built from config with the rest of the definition, never per turn.

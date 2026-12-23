@@ -2267,7 +2267,7 @@ exit 0
 
 | Hook outcome | What happens |
 |---|---|
-| Exit **2** | The session is woken. The text it reads is the hook's **stderr**, or its stdout when stderr is empty (the last 4,000 characters; only that much is kept while the hook runs). |
+| Exit **2** | The session is woken. The text it reads is the hook's **stderr**, or its stdout when stderr is empty (the last 100,000 characters; only that much is kept while the hook runs, and the message says so when earlier output was dropped). |
 | Exit 0 | Nothing. Use it when the hook is no longer needed. |
 | Any other exit, a spawn error | A warning in the log, no wake. |
 | Timeout | The hook and everything it started are killed, no wake. |

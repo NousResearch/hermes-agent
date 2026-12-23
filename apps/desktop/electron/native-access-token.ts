@@ -21,7 +21,12 @@ export interface NativeAccessTokenCoordinatorDeps {
   bootstrapTokens?: (baseUrl: string) => Promise<NativeTokenSet | null>
   clearTokens: (baseUrl: string) => void
   /** Shared stores must compare the flight's original set under the writer lock. */
-  commitRefresh?: (baseUrl: string, expected: NativeTokenSet | null, next: NativeTokenSet | null, logout?: string) => void
+  commitRefresh?: (
+    baseUrl: string,
+    expected: NativeTokenSet | null,
+    next: NativeTokenSet | null,
+    logout?: string
+  ) => void
   isRefreshAuthRejection: (error: unknown) => boolean
   /** An auth rejection the caller must see as itself rather than as "not signed in" (a Cloud
    *  machine's refused Nous login names its reason): cleared like any other, then thrown. */

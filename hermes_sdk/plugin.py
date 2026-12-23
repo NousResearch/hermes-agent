@@ -67,7 +67,8 @@ class Wrapper:
 
 def _cli_options(arg: CliArgument) -> set[str]:
     """Every name argparse accepts for *arg*, including a negatable flag's ``--no-<name>``."""
-    return {arg.name, f"--no-{arg.name.removeprefix('--')}"} if arg.negatable else {arg.name}
+    names = {arg.name, *arg.aliases}
+    return names | {f"--no-{name[2:]}" for name in names if arg.negatable and name.startswith("--")}
 
 
 def _check_cli_options(command: CliCommand) -> None:
@@ -75,12 +76,25 @@ def _check_cli_options(command: CliCommand) -> None:
     for arg in command.arguments:
         options = _cli_options(arg)
         if clash := seen & options:
-            raise ValueError(f"{command.name}: {min(clash)} is declared twice, once by a negatable flag")
+            raise ValueError(f"{command.name}: {min(clash)} is declared twice, once by a negatable flag or an alias")
         seen |= options
+
+
+def _check_cli_aliases(commands: list[CliCommand]) -> None:
+    """An alias replaces the last word of its command, so it must not spell another command or group."""
+    words = [command.name.split(" ") for command in commands]
+    taken = {tuple(path[:end]) for path in words for end in range(1, len(path) + 1)}
+    for command, path in zip(commands, words):
+        for alias in command.aliases:
+            spelled = (*path[:-1], alias)
+            if spelled in taken:
+                raise ValueError(f"{command.name}: alias {alias!r} is already a command")
+            taken.add(spelled)
 
 
 def _check_cli_tree(items: tuple[Extension, ...]) -> None:
     commands = [item for item in items if isinstance(item, CliCommand)]
+    _check_cli_aliases(commands)
     for command in commands:
         _check_cli_options(command)
         children = [other for other in commands if other.name.startswith(command.name + " ")]
@@ -137,6 +151,7 @@ class Plugin:
         self._providers: dict[tuple[type, str], Provider] = {}
         self._models: list[ModelFactory] = []
         self._factories: list[ProviderFactory] = []
+        self._optional: list[Provider | ProviderFactory] = []
         self._speech: list[SpeechFactory] = []
         self._memory: Callable[[], MemoryProvider] | None = None
         self._blueprints: dict[str, Blueprint] = {}
@@ -172,6 +187,7 @@ class Plugin:
         self._providers.update(group._providers)
         self._models.extend(group._models)
         self._factories.extend(group._factories)
+        self._optional.extend(group._optional)
         self._speech.extend(group._speech)
         self._memory = self._memory or group._memory
         self._extensions.update(group._extensions)
@@ -179,22 +195,30 @@ class Plugin:
         self._subscriptions.extend(group._subscriptions)
         self._surfaces.extend(group._surfaces)
 
-    def provider(self, instance: "Provider | ProviderFactory") -> None:
+    def provider(self, instance: "Provider | ProviderFactory", *, optional: bool = False) -> None:
         """Register an instance or a factory receiving this activation's Services.
 
         Use `model_provider` for a model package's narrower ModelServices and `memory` for
         session-owned memory. An instance that implements `__call__` remains an instance.
+
+        Hermes refuses some providers by install source or plugin isolation, which stops the whole
+        plugin from loading. With `optional=True` it logs a warning, skips that provider and loads the
+        rest. An error raised by the factory itself still stops the plugin.
         """
         from .providers import identity, is_provider
 
         if callable(instance) and not is_provider(instance):
             declaration(instance).bind(None)
             self._factories.append(cast(ProviderFactory, instance))
+            if optional:
+                self._optional.append(cast(ProviderFactory, instance))
             return
         key = identity(instance)
         if key in self._providers:
             raise ValueError(f"Duplicate provider: {key[1]}")
         self._providers[key] = cast("Provider", instance)
+        if optional:
+            self._optional.append(cast("Provider", instance))
 
     @property
     def providers(self) -> tuple["Provider", ...]:
@@ -205,6 +229,11 @@ class Plugin:
     def provider_factories(self) -> tuple[ProviderFactory, ...]:
         """Provider factories in registration order."""
         return tuple(self._factories)
+
+    @property
+    def optional_providers(self) -> tuple["Provider | ProviderFactory", ...]:
+        """The provider instances and factories declared with `optional=True`."""
+        return tuple(self._optional)
 
     def model_provider(self, factory: ModelFactory) -> None:
         """Build a ModelProvider or ProviderProfile with package storage in a model-provider plugin."""
@@ -249,7 +278,7 @@ class Plugin:
         words = token.split(" ") if isinstance(item, CliCommand) else [token]
         if not all(
             word.replace("-", "_").isidentifier() and not word.startswith("-")
-            for word in words
+            for word in (*words, *(item.aliases if isinstance(item, CliCommand) else ()))
         ):
             raise ValueError(f"Invalid extension name: {item.name}")
         if key in self._extensions:
@@ -291,13 +320,20 @@ class Plugin:
         description: str = "",
         *,
         arguments: tuple[CliArgument, ...] = (),
+        aliases: Sequence[str] = (),
     ) -> Callable[[CliHandler], CliHandler]:
         """Declare a local CLI action. Hermes parses only the declared arguments before dispatch.
 
         A name with spaces declares a subcommand: `"fish speak"` runs as
         `hermes fish speak`. The handler receives the options declared on each
         parent command as well. A command with subcommands takes only options.
+        Each of `aliases` is one word that also works in place of the last word of `name`:
+        `"fish list"` with `aliases=("ls",)` also runs as `hermes fish ls`.
+        Hermes skips an alias of a top-level command, with a warning, when Hermes or another
+        plugin already uses that name. Another plugin's command of that name replaces the alias.
         """
+        if isinstance(aliases, str):
+            raise TypeError("Pass CLI aliases as a sequence, not one string")
 
         def declare(fn: CliHandler) -> CliHandler:
             declaration(fn).bind(None, {})
@@ -313,7 +349,7 @@ class Plugin:
                 raise ValueError("Duplicate CLI arguments")
             self._add(
                 CliCommand(
-                    name, fn, description or getdoc(fn) or name, tuple(arguments)
+                    name, fn, description or getdoc(fn) or name, tuple(arguments), tuple(aliases)
                 )
             )
             return fn

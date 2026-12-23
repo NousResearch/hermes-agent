@@ -780,12 +780,14 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
             return False
         return (_facade()._plugin_settings_entry(cfg, self.plugin_id) or {}).get("allow_gateway_injection") is True
 
+    @_serialized_replacement
     def register_cli_action(self, name: str, actions: Sequence[Mapping[str, Any]]) -> PluginRegistration:
         """Keep the parser local: only declared option values may reach a hosted command. Each action is one
         command ``path`` below ``hermes <name>`` with its ``description``, ``fields`` and ``handler``."""
         import argparse
 
         from hermes_cli.plugin_sdk.cli import add_actions, literal_description, literal_help, run_action
+        from hermes_cli.plugin_sdk.cli_aliases import register_with_aliases
 
         def setup(parser: argparse.ArgumentParser) -> None:
             add_actions(parser, actions)
@@ -793,8 +795,8 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
         setup(argparse.ArgumentParser(prog=f"hermes {name}"))  # refuse a malformed tree at registration
         root = next((action for action in actions if not action["path"]), None)
         description = root["description"] if root is not None else self.manifest.description
-        return self.register_cli_command(
-            name, literal_help(description), setup, run_action, literal_description(description))
+        return register_with_aliases(self, name, root, lambda word: self.register_cli_command(
+            word, literal_help(description), setup, run_action, literal_description(description)))
 
     @_serialized_replacement
     def register_cli_command(

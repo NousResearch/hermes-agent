@@ -404,9 +404,16 @@ first. This is a lower share, not a limit: a command still uses every idle core.
 
 - Other programs you run at normal priority also go ahead of agent commands while the
   machine is saturated.
-- A command cannot raise its own priority again. A command that names a Hermes server
-  directly (`hermes gateway`, `hermes update`, `hermes serve`) therefore starts at normal
-  priority, and so does anything started through `systemctl` or `launchctl`.
+- A command cannot raise its own priority again. A `terminal` command that runs a Hermes
+  server itself (`hermes gateway`, `update`, `serve`, `dashboard`, `proxy`, a profile alias
+  such as `worker dashboard`, or `python -m gateway.run`) therefore starts at normal
+  priority.
+- A gateway installed as a systemd or launchd service is started by the service manager, not
+  by the command, so it does not inherit the lower priority.
+- Without a service, a gateway started or restarted from inside a cron script, an
+  `execute_code` cell or a shell script (`bash start.sh`) keeps the lower priority until it is
+  next started another way. Install the service (`hermes gateway install`), or restart the
+  gateway from your own shell.
 - Containers and remote backends are not affected, and neither is Windows.
 
 #### Foreground command isolation (systemd gateways)

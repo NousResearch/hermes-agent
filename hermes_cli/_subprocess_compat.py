@@ -235,15 +235,10 @@ def windows_hide_flags() -> int:
     return _CREATE_NO_WINDOW if IS_WINDOWS else 0
 
 
-# Commands that start or relaunch a Hermes server. It serves every chat and outlives the command,
-# and an unprivileged process can never raise its own priority again.
-_STARTS_HERMES_SERVER_RE = re.compile(
-    r"(?:^|[\s;&|('\"/])hermes(?:_cli\.main)?['\"\\]*(?:\s+-\S+(?:\s+[^\s;&|-][^\s;&|]*)??){0,6}"
-    r"\s+(?:gateway|update|serve|dashboard|webapp)\b")
 _AGENT_JOB_NICE = 10
 
 
-def agent_job_prefix(command: str = "") -> list[str]:
+def agent_job_prefix(command: str = "", *, program: str = "") -> list[str]:
     """argv prefix running an agent's own command (terminal, execute_code, cron script) at a lower
     CPU priority than the Hermes process that started it, so a busy build cannot keep that process
     from answering chats. It is a share, not a cap: an idle core is still used in full.
@@ -251,10 +246,17 @@ def agent_job_prefix(command: str = "") -> list[str]:
     ``nice`` execs in place (same pid, exit code, stdio) and the whole process tree inherits it.
     Not ``preexec_fn``, unsafe in a threaded process. Not ``SCHED_IDLE``: a job holding the
     state.db write lock would then be descheduled for long. Hermes's own processes are never
-    lowered, nor is a ``command`` that starts a Hermes server. Empty on Windows or without ``nice``.
+    lowered, nor is a shell ``command`` that starts a Hermes server: it serves every chat, and an
+    unprivileged process can never raise its own priority again. Empty on Windows, without
+    ``nice``, and for a missing ``program``, so that the spawn itself fails and names it.
     """
-    if IS_WINDOWS or _STARTS_HERMES_SERVER_RE.search(command):
+    if IS_WINDOWS or (program and shutil.which(program) is None):
         return []
+    if command:
+        from hermes_cli.server_commands import starts_hermes_server  # health: allow PLC0415 -- this module stays dependency-free for the update bootstrap
+
+        if starts_hermes_server(command):
+            return []
     from hermes_platform.resolver import locate_command  # health: allow PLC0415 -- this module stays dependency-free for the update bootstrap
 
     nice = locate_command("nice", known_dirs=("/usr/bin", "/bin")).command

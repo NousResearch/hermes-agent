@@ -84,11 +84,44 @@ def test_a_hermes_server_started_by_a_command_keeps_hermes_priority(tmp_path, mo
         for spelled in (f"{hermes}", f'"{hermes}"', f"'{hermes}'"):
             assert f"NICE={own}" in spawn(f"{spelled} gateway run --force", tmp_path, monkeypatch), spelled
 
+
+SERVER_COMMANDS = [
+    "hermes -p work gateway restart", "cd x && ~/.local/bin/hermes --profile=work update --yes",
+    "nohup hermes serve &", "python -m hermes_cli.main dashboard", "python -m gateway.run",
+    "python cli.py --gateway", "hermes proxy start", 'hermes "gateway" run', "hermes \\\n  gateway restart",
+    "worker gateway restart", "worker dashboard", "bash -c 'hermes gateway run'",
+    "tmux new -d -s hermes 'hermes gateway run'",
+]
+ORDINARY_COMMANDS = [
+    "make -j64", "hermes chat -q hi", "worker chat -q hi", "rg 'hermes gateway' .", 'pytest -k "hermes gateway"',
+    "rg update ~/.hermes/hermes-agent/gateway", "cd ~/hermes-agent && pytest tests/gateway",
+    "git commit -m 'hermes gateway run'", "python cli.py", "echo 'unbalanced",
+    "cat > start.sh <<'EOF'\nhermes gateway run\nEOF",
+]
+
+
+@pytest.mark.parametrize("command,lowered", [
+    *((c, False) for c in SERVER_COMMANDS), *((c, True) for c in ORDINARY_COMMANDS)])
+def test_only_a_command_that_runs_a_hermes_server_is_exempt(command, lowered, tmp_path, monkeypatch):
+    from hermes_cli import profiles
     from hermes_cli._subprocess_compat import agent_job_prefix
 
-    for command in ("hermes -p work gateway restart", "cd x && ~/.local/bin/hermes --profile=work update --yes",
-                    "nohup hermes serve &", "python -m hermes_cli.main dashboard"):
-        assert not agent_job_prefix(command), command
-    for command in ("make -j64", "hermes chat -q hi", "cd ~/hermes-agent && pytest tests/gateway",
-                    "rg update ~/.hermes/hermes-agent/gateway"):
-        assert agent_job_prefix(command), command
+    monkeypatch.setattr(profiles, "_get_wrapper_dir", lambda: tmp_path / "bin")
+    assert profiles.create_wrapper_script("worker")
+    assert bool(agent_job_prefix(command)) is lowered
+
+
+def test_a_missing_interpreter_is_named(tmp_path, monkeypatch):
+    """`nice` would start, fail to exec it, and leave the caller with `Broken pipe`."""
+    import json
+
+    from tools import code_execution_tool, code_kernel
+
+    missing = str(tmp_path / "gone" / "python")
+    monkeypatch.setenv("HERMES_YOLO_MODE", "1")
+    monkeypatch.setattr(code_execution_tool, "_resolve_child_python", lambda *a, **k: missing)
+    try:
+        result = json.loads(code_execution_tool.execute_code("print(1)", task_id="missing-interpreter"))
+    finally:
+        code_kernel.shutdown_all_kernels()
+    assert f"No such file or directory: '{missing}'" in json.dumps(result), result

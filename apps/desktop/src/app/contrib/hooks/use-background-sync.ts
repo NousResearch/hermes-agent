@@ -181,7 +181,7 @@ export function stopAwaitsItsReceipt(state: ClientSessionState, runtimeId: strin
   return lastUser >= 0 && messages[lastUser].rowId === undefined
 }
 
-function tileRuntimeOwnsLiveState(runtimeId: string): boolean {
+export function tileRuntimeOwnsLiveState(runtimeId: string): boolean {
   const state = $sessionStates.get()[runtimeId]
 
   return Boolean(
@@ -537,7 +537,8 @@ export async function reconcileTileTranscripts({
   }
 }
 
-/** Best-effort post-turn fallback when the live stream did not carry an answer. */
+/** Best-effort post-turn fallback when the live stream did not carry an answer.
+ *  True once a page was merged; a page the transcript has moved past is dropped. */
 export async function hydrateStoredSessionTranscript({
   attempts,
   storedSessionId,
@@ -550,11 +551,11 @@ export async function hydrateStoredSessionTranscript({
   runtimeSessionId: string
   storedProfile: ProfileScope
   updateSessionState: ActiveTranscriptRefreshDeps['updateSessionState']
-}): Promise<void> {
+}): Promise<boolean> {
   const replay = pendingSessionReplay(runtimeSessionId)
 
   if (replay && !(await replay)) {
-    return
+    return false
   }
 
   const messagesAtRequest = $sessionStates.get()[runtimeSessionId]?.messages
@@ -569,7 +570,7 @@ export async function hydrateStoredSessionTranscript({
     }
 
     if (superseded()) {
-      return
+      return false
     }
 
     const tailRefresh = createTranscriptTailRefresh()
@@ -580,13 +581,13 @@ export async function hydrateStoredSessionTranscript({
       const replayAtReturn = pendingSessionReplay(runtimeSessionId)
 
       if (replayAtReturn && !(await replayAtReturn)) {
-        return
+        return false
       }
 
       // This fallback belongs to the completed turn, not any subsequent turn
       // that ran during the read or retry delay. Its todo restore is stale too.
       if (superseded()) {
-        return
+        return false
       }
 
       // A zero-row page over the populated turn is a transient read, not the
@@ -602,7 +603,7 @@ export async function hydrateStoredSessionTranscript({
       )
 
       if (superseded()) {
-        return
+        return false
       }
 
       let graftedMessages: ChatMessage[] | undefined
@@ -631,7 +632,7 @@ export async function hydrateStoredSessionTranscript({
       // Deferred resume can supply its first confirmed result here. Never
       // apply it again as an unversioned update that bypasses revision checks.
       if (restoreSessionTodosFromHistory(runtimeSessionId, messages)) {
-        return
+        return true
       }
 
       const latestTodos = latestSessionTodos(messages)
@@ -646,13 +647,15 @@ export async function hydrateStoredSessionTranscript({
         clearActiveSessionTodos(runtimeSessionId)
       }
 
-      return
+      return true
     } catch {
       // Best-effort fallback when live stream payloads are empty.
     } finally {
       tailRefresh.cancel()
     }
   }
+
+  return false
 }
 
 /** Reconcile one persisted transcript snapshot into the currently viewed session. */

@@ -65,15 +65,18 @@ const resumed = (running: boolean, sessionKey = storedId) =>
     info: {}
   }) as SessionResumeResult
 
+let route = 'slow'
+
 function mount(requestGateway: (method: string) => Promise<unknown>) {
   vi.mocked(requestGatewayForProfile).mockImplementation((_profile, method) => requestGateway(method) as never)
 
   return renderHook(() => {
     const busyRef = useRef(false)
     const selected = useStore($selectedStoredSessionId)
+    const activeSessionId = useStore($activeSessionId)
 
     const cache = useSessionStateCache({
-      activeSessionId: null,
+      activeSessionId,
       selectedStoredSessionId: selected,
       busyRef,
       setMessages,
@@ -81,22 +84,25 @@ function mount(requestGateway: (method: string) => Promise<unknown>) {
       setAwaitingResponse
     })
 
-    return useSessionActions({
+    const actions = useSessionActions({
       ...cache,
-      activeSessionId: null,
+      activeSessionId,
       selectedStoredSessionId: selected,
       busyRef,
       creatingSessionRef: useRef(false),
-      getRouteToken: () => 'slow',
+      getRouteToken: () => route,
       getRoutedStoredSessionId: () => storedId,
       navigate: vi.fn(),
       requestGateway: requestGateway as never,
       routedSessionId: storedId
     })
+
+    return { ...actions, updateSessionState: cache.updateSessionState }
   })
 }
 
 beforeEach(() => {
+  route = 'slow'
   localStorage.clear()
   clearAllSessionStates()
   resetInFlightTurnJournalStateForTests()
@@ -200,4 +206,142 @@ it('settles after one refresh when the resumed chat continues under a new id', a
   expect(read.mock.calls.length).toBeLessThanOrEqual(3)
   expect($activeSessionId.get()).toBe('runtime-1')
   expect(texts()).toEqual(['hello', 'hi there', 'missed prompt', 'missed reply'])
+})
+
+// Every order of "a page is read" and "a turn runs" on the bound chat. The fake server answers a read after 5 s with
+// what was stored when the read STARTED, so a page can lack a turn that finished in between.
+const row = (id: number, role: 'assistant' | 'user', content: string) =>
+  ({ id, role, content, timestamp: Date.now() / 1000 }) as SessionMessage
+
+const events = ['nothing else', 'session.activate failing', 'Settings opened and closed', 'a new id after compaction']
+
+const interleavings = events.flatMap(event =>
+  [2_500, 4_500, 6_000, 9_500, 11_000].flatMap(start =>
+    [400, 4_000, 20_000].flatMap(length =>
+      [true, false].flatMap(receipt => [1, 2].map(turns => ({ event, length, receipt, start, turns })))
+    )
+  )
+)
+
+it.each(interleavings)(
+  'keeps every row once: $turns turn(s), the first from $start ms for $length ms, receipt $receipt, $event',
+  async ({ event, length, receipt, start, turns }) => {
+    vi.useFakeTimers()
+    const key = event === 'a new id after compaction' ? 'child' : storedId
+    const stored = [...history, ...newerRows]
+    vi.mocked(getLatestSessionMessages).mockImplementation(() => {
+      const page = { session_id: key, messages: [...stored] }
+
+      return new Promise(resolve => setTimeout(() => resolve(page), 5_000))
+    })
+    setMessages(toChatMessages(history))
+    const hook = mount(async method => {
+      if (method === 'session.activate' && event === 'session.activate failing') {
+        throw new Error('Request timed out: session.activate')
+      }
+
+      return resumed(false, key)
+    })
+    const setTurn = (busy: boolean, rows: (messages: ChatMessage[]) => ChatMessage[]) =>
+      hook.result.current.updateSessionState('runtime-1', state => ({
+        ...state,
+        busy,
+        turnLive: busy,
+        turnStartedAt: busy ? Date.now() : null,
+        messages: rows(state.messages)
+      }))
+
+    const at: Record<number, () => void> = {}
+
+    // The second turn starts 100 ms after the first ends, as /goal does, with the same prompt.
+    for (let turn = 0; turn < turns; turn += 1) {
+      const id = 5 + turn * 10
+      const begin = start + turn * (length + 100)
+      const tool = { id: `call-${turn}`, type: 'function', function: { name: 'terminal', arguments: '{}' } }
+      const call = { type: 'tool-call', toolCallId: tool.id, toolName: 'terminal', args: {}, argsText: '{}', result: 'ok' }
+      const local = (role: 'assistant' | 'user', text: string, stream: object): ChatMessage =>
+        ({ id: `${role === 'user' ? 'user' : 'assistant-stream'}-${turn}`, role, parts: role === 'user' ? [{ type: 'text', text }] : [call, { type: 'text', text }], ...stream }) as ChatMessage
+
+      at[begin] = () => {
+        stored.push(row(id, 'user', 'continue'))
+        setTurn(true, messages => [
+          ...messages,
+          local('user', 'continue', {}),
+          local('assistant', `reply ${turn}`, { pending: true })
+        ])
+      }
+
+      // The tool round is stored while the turn runs, the reply only when it ends.
+      at[begin + 200] = () =>
+        stored.push(
+          { ...row(id + 1, 'assistant', ''), tool_calls: [tool] } as SessionMessage,
+          { ...row(id + 2, 'user', 'ok'), role: 'tool', tool_call_id: tool.id, tool_name: 'terminal' } as SessionMessage
+        )
+
+      at[begin + (turn ? 20_000 : length)] = () => {
+        stored.push(row(id + 3, 'assistant', `reply ${turn}`))
+        const [prompt, reply] = receipt ? [{ rowId: id }, { rowId: id + 3, durableComplete: true }] : [{}, {}]
+        setTurn(false, messages => [
+          ...messages.slice(0, -2),
+          local('user', 'continue', prompt),
+          local('assistant', `reply ${turn}`, { pending: false, ...reply })
+        ])
+      }
+    }
+
+    if (event === 'Settings opened and closed') {
+      const [opening, closing] = [at[3_000], at[30_000]]
+      at[3_000] = () => ((route = '/settings'), opening?.())
+      at[30_000] = () => ((route = 'slow'), closing?.())
+    }
+
+    const all = ['hello', 'hi there', 'missed prompt', 'missed reply']
+    const counts = (rows: string[]) => rows.map((text, index) => `${text} #${rows.slice(0, index).filter(r => r === text).length}`)
+    const seen = new Set<string>()
+    act(() => void hook.result.current.resumeSession(storedId, true))
+
+    for (let now = 0; now <= 90_000; now += 100) {
+      await act(async () => {
+        at[now]?.()
+        await vi.advanceTimersByTimeAsync(100)
+      })
+      const shown = counts(texts())
+      const sent = [0, 1].filter(turn => turn < turns && now >= start + turn * (length + 100)).length
+      expect([...seen].filter(text => !shown.includes(text)), `rows lost at ${now}`).toEqual([])
+      expect(shown.filter(text => text.startsWith('continue')), `prompts at ${now}`).toHaveLength(sent)
+      expect(shown.filter(text => !text.endsWith('#0') && !text.startsWith('continue')), `twice at ${now}`).toEqual([])
+      shown.forEach(text => seen.add(text))
+    }
+
+    const sentRows = Array.from({ length: turns }, (_, turn) => ['continue', `reply ${turn}`]).flat()
+    expect(texts()).toEqual([...all, ...sentRows])
+    expect($activeSessionId.get()).toBe('runtime-1')
+    expect(vi.mocked(getLatestSessionMessages).mock.calls.length).toBeLessThanOrEqual(6)
+  }
+)
+
+it('stops reading and leaves the other chat alone once another chat is selected', async () => {
+  vi.useFakeTimers()
+  const read = vi.mocked(getLatestSessionMessages)
+  read.mockImplementation(id => {
+    const messages = id === storedId ? [...history, ...newerRows] : [row(9, 'user', 'other chat')]
+
+    return new Promise(resolve => setTimeout(() => resolve({ session_id: id, messages }), 5_000))
+  })
+  setMessages(toChatMessages(history))
+  let answer = resumed(false)
+  const hook = mount(async () => answer)
+
+  await act(async () => {
+    void hook.result.current.resumeSession(storedId, true)
+    await vi.advanceTimersByTimeAsync(6_000)
+    answer = { ...resumed(false, 'other'), session_id: 'runtime-2', message_count: 1 }
+    route = 'other'
+    void hook.result.current.resumeSession('other', true)
+    await vi.advanceTimersByTimeAsync(60_000)
+  })
+
+  expect($activeSessionId.get()).toBe('runtime-2')
+  expect(texts()).toEqual(['other chat'])
+  expect(read.mock.calls.filter(([id]) => id === storedId)).toHaveLength(2)
 })

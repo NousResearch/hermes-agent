@@ -146,7 +146,7 @@ import {
 } from './fallback-journal-recovery'
 import { type FreshSessionDraftOptions, revealWorkspaceOnFreshDraft } from './fresh-draft-options'
 import { applyFreshDraftWorkspace } from './fresh-draft-workspace'
-import { applyHistoryWhenItLands, historyBeforeBind, ownerWithoutHistory } from './late-history'
+import { historyBeforeBind, mergeLateHistory, ownerWithoutHistory } from './late-history'
 import { applyNewSessionTitle } from './new-session-title'
 import type { BranchLoadedSessionOptions, BranchTarget, SessionActionsOptions } from './options'
 import {
@@ -1066,11 +1066,6 @@ export function useSessionActions({
     )
   }, [activeSessionIdRef, navigate, runtimeIdByStoredSessionIdRef, selectedStoredSessionId, sessionStateByRuntimeIdRef])
 
-  // The late-history refresh re-enters the resume it was started by.
-  const resumeSessionRef = useRef<
-    ((id: string, replaceRoute?: boolean, owner?: SessionProfileRoute, options?: ResumeAttemptOptions) => Promise<void>) | null
-  >(null)
-
   const resumeSession = useCallback(
     async (
       storedSessionId: string,
@@ -1550,7 +1545,7 @@ export function useSessionActions({
               })
 
               const persistedTranscriptPromise = shouldRefreshPersistedTranscript
-                ? (options?.landedPage ?? getLatestSessionMessages(storedSessionId, sessionRestScope).catch(() => null))
+                ? getLatestSessionMessages(storedSessionId, sessionRestScope).catch(() => null)
                 : null
 
               // The persisted REST transcript is the display authority: a live
@@ -2153,12 +2148,12 @@ export function useSessionActions({
           sessionRestScope
         )
 
-        void applyHistoryWhenItLands(
-            historyLate, prefetchPromise,
-            () => getLatestSessionMessages(storedSessionId, sessionRestScope),
-            () => isCurrentResume() && activeSessionIdRef.current === resumed.session_id,
-            landedPage => void resumeSessionRef.current?.(storedSessionId, true, capturedOwner, { reattach: true, landedPage })
-        )
+        void mergeLateHistory({
+          first: prefetchPromise, late: historyLate, runtimeId: resumed.session_id, scope: sessionRestScope, updateSessionState,
+          // No route check: a visit to Settings leaves the chat selected and bound.
+          isCurrent: () => resumeRequestRef.current === requestId && activeSessionIdRef.current === resumed.session_id,
+          lineageRootId: stored?._lineage_root_id ?? null, storedSessionId
+        })
       } catch (err) {
         if (!isCurrentResume()) {
           return
@@ -2341,7 +2336,6 @@ export function useSessionActions({
       updateSessionState
     ]
   )
-  resumeSessionRef.current = resumeSession
 
   // Shared fork: create a child session seeded with `branchMessages`, linked to
   // `parentStoredId` so it nests under its parent, then open it as its own tab

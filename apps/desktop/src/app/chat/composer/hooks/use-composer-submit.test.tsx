@@ -524,7 +524,9 @@ describe('useComposerSubmit busy-turn routing', () => {
       options.onAttachmentsUnconsumed([file], { prefill: true, text })
       return true
     })
-    await act(async () => { h.hook.result.current.submitDraft() })
+    await act(async () => {
+      h.hook.result.current.submitDraft()
+    })
     expect(h.onSubmit).toHaveBeenCalledOnce()
     expect(h.stashAt).not.toHaveBeenCalledWith('origin', '', [])
   })
@@ -586,11 +588,18 @@ describe('useComposerSubmit busy-turn routing', () => {
       const native = renderSubmitHook({ attachments: [attachment], busy: true, text: 'read this' })
       native.onSubmit.mockResolvedValue(false)
       await act(async () => native.hook.result.current.submitDraft())
-      expect(native.onSubmit).toHaveBeenCalledWith('read this', expect.objectContaining({
-        interruptTurn: true, submission_id: expect.any(String), attachments: [attachment]
-      }))
+      expect(native.onSubmit).toHaveBeenCalledWith(
+        'read this',
+        expect.objectContaining({
+          interruptTurn: true,
+          submission_id: expect.any(String),
+          attachments: [attachment]
+        })
+      )
       expect(native.loadIntoComposer).toHaveBeenCalledWith('read this', [attachment])
-    } finally { $connection.set(null) }
+    } finally {
+      $connection.set(null)
+    }
     for (const busyInputMode of ['queue', 'steer', null] as const) {
       const held = renderSubmitHook({ attachments: [attachment], busy: true, busyInputMode })
       act(() => held.hook.result.current.submitDraft())
@@ -1100,25 +1109,25 @@ describe('useComposerSubmit with a connection card parked on the session', () =>
     $connectionRequests.set({ 'runtime-session': connection })
   }
 
-  it.each([
-    '/btw what is the task?',
-    '/bg summarize the logs'
-  ])('keeps the connection card answerable while dispatching %s', async text => {
-    parkConnection()
-    vi.spyOn(sessionOwnerUtils, 'resolveSessionOwner').mockRejectedValue(new Error('test no owner'))
-    const gatewayRequest = vi.fn(async () => ({}))
-    $gateway.set({ request: gatewayRequest } as unknown as NonNullable<ReturnType<typeof $gateway.get>>)
-    const { hook, onSubmit, onSteer } = renderSubmitHook({ busy: true, text })
+  it.each(['/btw what is the task?', '/bg summarize the logs'])(
+    'keeps the connection card answerable while dispatching %s',
+    async text => {
+      parkConnection()
+      vi.spyOn(sessionOwnerUtils, 'resolveSessionOwner').mockRejectedValue(new Error('test no owner'))
+      const gatewayRequest = vi.fn(async () => ({}))
+      $gateway.set({ request: gatewayRequest } as unknown as NonNullable<ReturnType<typeof $gateway.get>>)
+      const { hook, onSubmit, onSteer } = renderSubmitHook({ busy: true, text })
 
-    act(() => {
-      hook.result.current.submitDraft()
-    })
+      act(() => {
+        hook.result.current.submitDraft()
+      })
 
-    await waitFor(() => expect(onSubmit).toHaveBeenCalledWith(text, expect.anything()))
-    expect(onSteer).not.toHaveBeenCalled()
-    expect(gatewayRequest).not.toHaveBeenCalledWith('connection.respond', expect.anything())
-    expect($connectionRequests.get()['runtime-session']?.settled).toBe(false)
-  })
+      await waitFor(() => expect(onSubmit).toHaveBeenCalledWith(text, expect.anything()))
+      expect(onSteer).not.toHaveBeenCalled()
+      expect(gatewayRequest).not.toHaveBeenCalledWith('connection.respond', expect.anything())
+      expect($connectionRequests.get()['runtime-session']?.settled).toBe(false)
+    }
+  )
 
   it('still continues the connection request for an ordinary reply', async () => {
     parkConnection()

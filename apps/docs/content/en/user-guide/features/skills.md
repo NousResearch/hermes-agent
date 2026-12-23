@@ -950,7 +950,7 @@ hermes skills uninstall <name>
 ```
 
 The list ships with Hermes and is also published online, so a new entry reaches you without an update.
-Installs and update checks fetch it first. Once you have used `hermes skills`, new sessions and skill loads also
+Installs and update checks fetch it first, unless the saved copy is under five minutes old. Once you have used `hermes skills`, new sessions and skill loads also
 refresh it in the background when the saved copy is over an hour old; they never wait for it. Offline, the shipped list
 and the last saved copy (`~/.hermes/cache/revoked-skills.json`) both apply. After a failed fetch Hermes waits a minute
 before it tries again, and an install in that minute uses the saved list.

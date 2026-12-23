@@ -403,7 +403,10 @@ def check_for_skill_updates(
         for src in matching:
             try:
                 bundle = src.fetch(identifier)
-            except skill_revocation.SkillRevoked as exc:  # it now resolves to a listed repository
+                if bundle:
+                    skill_revocation.refuse_install(
+                        bundle.identifier, bundle.source, bundle.metadata, bundle_content_hash(bundle))
+            except skill_revocation.SkillRevoked as exc:  # a listed hash, or now a listed repository
                 refused = f"'{row['name']}' was not updated: {exc}"
                 break
             except Exception:

@@ -245,14 +245,12 @@ async def search_skills_hub(
 
 def _resolve_unrevoked_skill(ident: str, profile: Optional[str]):
     """:func:`_resolve_hub_skill`, raising ``SkillRevoked`` for a skill an install would refuse as revoked."""
-    from tools.skill_revocation import refuse_install
-    from tools.skills_hub_install import bundle_content_hash
+    from tools.skill_revocation import refuse_resolved
 
     with _config_profile_scope(profile):
-        refuse_install(ident)
+        refuse_resolved(ident)
         resolved = _resolve_hub_skill(ident, profile)
-        if bundle := resolved[1]:
-            refuse_install(bundle.identifier, bundle.source, bundle.metadata, bundle_content_hash(bundle))
+        refuse_resolved(ident, resolved[0], resolved[1])
     return resolved
 
 

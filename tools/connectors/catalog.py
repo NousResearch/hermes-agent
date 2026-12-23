@@ -28,6 +28,7 @@ from hermes_constants import get_hermes_home, profile_name_for_home
 from tools.connectors.contract import Actor, SettleReason, TargetState
 from tools.connectors.mcp import _fail, _move
 from tools.connectors.operation import ConnectionOperation, IllegalTransition, Target
+from tools.skill_revocation import SkillRevoked, match_installed, refresh, revocations
 
 logger = logging.getLogger(__name__)
 
@@ -114,6 +115,8 @@ class HostInstaller:
             for source in sources:
                 try:
                     meta = source.inspect(identifier)
+                except SkillRevoked:
+                    raise  # the row shows the reason, not "not found"
                 except Exception:
                     continue
                 if meta is not None:
@@ -148,6 +151,10 @@ class HostInstaller:
             return installed_entry(HubLockFile().by_identifier(), identifier, source)
 
         before = entry()
+        if before is not None:
+            refresh()  # "already installed" would skip do_install, which refreshes
+        if before is not None and (listed := match_installed(before, revocations())):
+            raise RuntimeError(f"'{before['name']}' is on the revoked skills list: {listed.why()}")
         if before is not None and not force:
             return {"name": str(before["name"]), "already_installed": True, **_upstream_of(before)}
 

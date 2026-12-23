@@ -10,6 +10,7 @@ from urllib.parse import quote
 import httpx
 
 from agent.retry_utils import parse_retry_after_seconds
+from tools.skill_revocation import refuse_install
 from tools.skills_guard import TRUSTED_REPOS
 from tools.skills_hub_models import (
     SkillBundle, SkillMeta, SkillSource, _cache_metas, _cached_metas, _dedupe_by_trust,
@@ -291,6 +292,8 @@ class GitHubSource(SkillSource):
         if (split := _split_repo_id(identifier)) is None:
             return None
         repo, skill_path = split
+        # Every GitHub download passes here, whichever registry's identifier resolved to this repository.
+        refuse_install(identifier, "github")
         skill_dir = skill_path.rstrip("/")
         # Resolve the tree FIRST so every byte fetch — SKILL.md included — is pinned to the
         # same revision; an unpinned /contents fetch floats to HEAD and can serve bytes newer
@@ -404,6 +407,7 @@ class GitHubSource(SkillSource):
         if (split := _split_repo_id(identifier)) is None:
             return None
         repo, skill_path = split[0], split[1].rstrip("/")
+        refuse_install(identifier, "github")
         content = self._fetch_file_content(repo, _skill_file_path(skill_path))
         if not content:
             return None

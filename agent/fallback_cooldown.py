@@ -18,6 +18,9 @@ _RATE_LIMIT_FAILOVER_REASONS = frozenset({FailoverReason.rate_limit, FailoverRea
 # billing reasons keep their own longer cooldown.
 _FALLBACK_EXHAUSTED_COOLDOWN_S = 5.0
 
+# Least time between two questions to a provider plugin about its plan, per agent.
+PLUGIN_QUOTA_CHECK_MIN_INTERVAL_SECONDS = 300
+
 
 def _fallback_chain_exhausted(agent, reason: FailoverReason | None) -> bool:
     """Chain exhausted (always False). A non-empty chain walked on a non-rate-limit failure arms a
@@ -177,3 +180,42 @@ def _is_entitlement_rejected(agent, provider: str, model: str) -> bool:
         return True
     from hermes_cli.model_normalize import normalize_model_for_provider
     return (provider, normalize_model_for_provider(model, provider)) in rejected
+
+
+def plugin_quota_reopened_early(agent, primary_provider, load_primary_pool) -> bool:
+    """True when a provider plugin reports that its plan has room again before the declared reset.
+
+    A plan limit arms ``_rate_limited_until`` until the reset the provider declared, which can be days
+    out, but the plan can reopen sooner. Ask the plugin's own ``fetch_account_usage`` hook, at most once
+    per interval per agent, and only when more than one interval of cooldown is left (a short rate limit
+    just runs out). Fails closed: no hook, no answer, no account-wide window, or any window that is spent
+    or unknown keeps the cooldown. That includes a window for one model, because its label cannot be
+    matched reliably to the primary's model. Pooled logins are not covered: the pool holds its own
+    cooldown, which this check does not lift.
+    """
+    now = hermes_time.deadline_clock()
+    if getattr(agent, "_rate_limited_until", 0) - now <= PLUGIN_QUOTA_CHECK_MIN_INTERVAL_SECONDS:
+        return False
+    if now - getattr(agent, "_plugin_reopen_checked_at", float("-inf")) < PLUGIN_QUOTA_CHECK_MIN_INTERVAL_SECONDS:
+        return False
+    try:
+        from providers import get_provider_profile
+        from providers.base import ProviderProfile
+        profile = get_provider_profile(primary_provider)
+        if profile is None or type(profile).fetch_account_usage is ProviderProfile.fetch_account_usage:
+            return False
+        agent._plugin_reopen_checked_at = now
+        pool = load_primary_pool()
+        if pool is not None and pool.has_credentials():
+            return False
+        from agent.account_usage import fetch_account_usage
+        snapshot = fetch_account_usage(primary_provider)
+        if snapshot is None or snapshot.unavailable_reason:
+            return False
+        windows = tuple(snapshot.windows)
+        return any(w.scope == "account" for w in windows) and all(
+            w.used_percent is not None and 0 <= w.used_percent < 100 for w in windows
+        )
+    except Exception:
+        logger.debug("Early plan-reset check failed; keeping the cooldown", exc_info=True)
+        return False

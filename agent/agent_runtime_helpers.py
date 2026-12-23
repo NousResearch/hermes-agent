@@ -891,7 +891,6 @@ def _rebind_primary_credential_pool(agent, primary_provider, primary_model, matc
     if entry is None or not (getattr(entry, "runtime_api_key", None) or getattr(entry, "access_token", "")):
         return
     if matches_primary(entry):
-        # _swap_credential rebuilds the client and reapplies base-url-scoped headers.
         # ``_swap_credential`` rebuilds the OpenAI/Anthropic client, reapplies base-url-scoped headers, and
         # carries the accumulated base_url / OAuth-detection fixes (#33163).
         agent._swap_credential(entry)
@@ -908,47 +907,6 @@ def _rebind_primary_credential_pool(agent, primary_provider, primary_model, matc
         )
 
 
-PLUGIN_QUOTA_CHECK_MIN_INTERVAL_SECONDS = 300
-
-
-def _plugin_quota_reopened_early(agent, primary_provider, load_primary_pool) -> bool:
-    """True when a provider plugin reports that its plan has room again before the declared reset.
-
-    A plan limit arms ``_rate_limited_until`` until the reset the provider declared, which can be days
-    out, but the plan can reopen sooner. Ask the plugin's own ``fetch_account_usage`` hook, at most once
-    per interval per agent, and only when more than one interval of cooldown is left (a short rate limit
-    just runs out). Fails closed: no hook, no answer, no account-wide window, or any window that is spent
-    or unknown keeps the cooldown. That includes a window for one model, because its label cannot be
-    matched reliably to the primary's model. Pooled logins are not covered: the pool holds its own
-    cooldown, which this check does not lift.
-    """
-    now = hermes_time.deadline_clock()
-    if getattr(agent, "_rate_limited_until", 0) - now <= PLUGIN_QUOTA_CHECK_MIN_INTERVAL_SECONDS:
-        return False
-    if now - getattr(agent, "_plugin_reopen_checked_at", float("-inf")) < PLUGIN_QUOTA_CHECK_MIN_INTERVAL_SECONDS:
-        return False
-    try:
-        from providers import get_provider_profile
-        from providers.base import ProviderProfile
-        profile = get_provider_profile(primary_provider)
-        if profile is None or type(profile).fetch_account_usage is ProviderProfile.fetch_account_usage:
-            return False
-        agent._plugin_reopen_checked_at = now
-        pool = load_primary_pool()
-        if pool is not None and pool.has_credentials():
-            return False
-        from agent.account_usage import fetch_account_usage
-        snapshot = fetch_account_usage(primary_provider)
-        if snapshot is None or snapshot.unavailable_reason:
-            return False
-        return any(w.scope == "account" for w in snapshot.windows) and all(
-            w.used_percent is not None and w.used_percent < 100 for w in snapshot.windows
-        )
-    except Exception:
-        logger.debug("Early plan-reset check failed; keeping the cooldown", exc_info=True)
-        return False
-
-
 def _primary_quota_reopened_early(agent, primary_provider, primary_model, matches_primary, load_primary_pool, endpoint_url) -> bool:
     """True when a Codex quota window that the primary pool still has benched has reopened.
 
@@ -963,7 +921,8 @@ def _primary_quota_reopened_early(agent, primary_provider, primary_model, matche
     replay that cached verdict, so they return before loading the pool.
     """
     if primary_provider != "openai-codex":
-        return _plugin_quota_reopened_early(agent, primary_provider, load_primary_pool)
+        from agent.fallback_cooldown import plugin_quota_reopened_early
+        return plugin_quota_reopened_early(agent, primary_provider, load_primary_pool)
     from hermes_cli.auth_codex import CODEX_QUOTA_PROBE_MIN_INTERVAL_SECONDS
     now = time.monotonic()
     if now - getattr(agent, "_codex_reopen_checked_at", float("-inf")) < CODEX_QUOTA_PROBE_MIN_INTERVAL_SECONDS:

@@ -1,7 +1,7 @@
 """A session pinned to its fallback returns to a plugin provider whose plan window reopened early."""
 
 import time
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from unittest.mock import MagicMock, patch
 import pytest
 import hermes_time
@@ -15,7 +15,7 @@ class Profile(ProviderProfile):
     def fetch_account_usage(self, *, base_url=None, api_key=None):
         type(self).asked += 1
         if isinstance(self.answer, Exception): raise self.answer
-        return AccountUsageSnapshot(provider=NAME, source='test', fetched_at=datetime.now(timezone.utc),
+        return AccountUsageSnapshot(provider=NAME, source='test', fetched_at=datetime.now(UTC),
                                     unavailable_reason=getattr(self, 'unavailable', None),
                                     windows=tuple(AccountUsageWindow(label=l, used_percent=p, scope=s) for l, p, s in self.answer or ()))
 
@@ -45,7 +45,7 @@ def pin(a):
 def restore(a, answer):
     Profile.answer = answer
     with patch('agent.route_binding.reinstall_primary_runtime') as put_back:
-        out = a._restore_primary_runtime()
+        a._restore_primary_runtime()
     return put_back.called
 
 OPEN, SPENT = [('Weekly', 0.0, 'account')], [('Weekly', 100.0, 'account')]
@@ -56,7 +56,7 @@ def test_returns_after_an_early_reset(agent):
 def test_stays_while_the_week_is_spent(agent):
     assert restore(agent, SPENT) is False
 
-@pytest.mark.parametrize('answer', [None, [('Weekly', None, 'account')], RuntimeError('no answer'), [('Fable', 0.0, 'model')]])
+@pytest.mark.parametrize('answer', [None, [('Weekly', None, 'account')], [('Weekly', -5.0, 'account')], RuntimeError('no answer'), [('Fable', 0.0, 'model')]])
 def test_any_doubt_stays_on_the_fallback(agent, answer):
     assert restore(agent, answer) is False
 

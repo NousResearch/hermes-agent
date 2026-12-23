@@ -1,4 +1,4 @@
-import { useAssistantRuntime } from '@assistant-ui/react'
+import { useAssistantRuntime, useAuiState } from '@assistant-ui/react'
 import { act, render } from '@testing-library/react'
 import { atom } from 'nanostores'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -749,3 +749,39 @@ function routeLineage(storedId: string, turns: [number, number][], options: Line
     throw new Error(`unrouted ${path}`)
   })
 }
+
+describe('opening a chat', () => {
+  it('hands the transcript to the thread in the commit that ends its loading state', async () => {
+    const $messages = atom<ChatMessage[]>([])
+
+    const view = {
+      ...PRIMARY_SESSION_VIEW,
+      $messages,
+      $runtimeId: atom<string | null>(null),
+      $storedId: atom<string | null>('stored')
+    }
+
+    const noop = vi.fn()
+    const Rows = () => <output>{useAuiState(state => state.thread.messages.length)}</output>
+
+    const { container } = render(
+      <SessionViewProvider value={view}>
+        <ChatRuntimeBoundary
+          busy={false}
+          onCancel={noop}
+          onEdit={noop}
+          onReload={noop}
+          onThreadMessagesChange={noop}
+          suppressMessages={false}
+        >
+          <Rows />
+        </ChatRuntimeBoundary>
+      </SessionViewProvider>
+    )
+
+    // No timers or queued tasks: whatever is missing here is missing from the frame the browser paints.
+    act(() => $messages.set([message(1), message(2)]))
+
+    expect(container.querySelector('output')?.textContent).toBe('2')
+  })
+})

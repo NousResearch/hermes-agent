@@ -13,7 +13,8 @@ import {
   type ThreadMessage,
   useRuntimeAdapters
 } from '@assistant-ui/react'
-import { useEffect, useMemo, useState } from 'react'
+import { flushTapSync } from '@assistant-ui/tap'
+import { useEffect, useLayoutEffect, useMemo, useState } from 'react'
 
 const EMPTY_ARRAY = Object.freeze([])
 
@@ -266,8 +267,18 @@ export function useIncrementalExternalStoreRuntime<T extends ThreadMessage>(
   // on EVERY render of the chat surface. `__internal_setAdapter` early-exits
   // when the store is unchanged, so gating on [runtime, store] is behavior-
   // preserving while skipping the per-render call entirely.
-  useEffect(() => {
-    runtime.setAdapter(store as ExternalStoreAdapter)
+  // A layout effect: the chat shell reads "has messages" from the store in this same commit and drops its loading
+  // placeholder, so a passive hand-off painted one frame (longer on a busy thread) with neither placeholder nor rows.
+  // assistant-ui re-renders its own store from a queued task, which is the same gap again, so the empty -> rows step
+  // is flushed. Every later update (streaming above all) keeps the batched path.
+  useLayoutEffect(() => {
+    const sync = () => runtime.setAdapter(store as ExternalStoreAdapter)
+
+    if (runtime.threads.getMainThreadRuntimeCore().messages.length === 0) {
+      flushTapSync(sync)
+    } else {
+      sync()
+    }
   }, [runtime, store])
 
   const { modelContext } = useRuntimeAdapters() ?? {}

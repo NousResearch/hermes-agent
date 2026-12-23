@@ -225,6 +225,7 @@ class SessionAuthority:
         # that late publication is dropped. Emptied whenever no publication is in flight.
         self._raw_lock, self._raw_publishing, self._raw_taken = threading.Lock(), 0, set()
         self.pending_results = {}
+        self._worker_returned = {}  # session id -> generation whose worker returned (session_ingress)
         # Replies of recovered no-waiter turns, sent only once their terminal outcome commits.
         self.pending_deliveries = {}
         # Stops accepted for a running generation whose agent does not exist yet
@@ -1370,6 +1371,13 @@ class SessionAuthority:
                         self.pending_stops[ref.session_id] = generation
                 if agent is not None:
                     self.delivered_stops[ref.session_id] = generation
+                    from gateway.session_ingress import worker_returned
+                    if worker_returned(self, ref.session_id, generation):
+                        # Not returned, but its worker is done (delivery and post-turn work left): the Stop still
+                        # counts, only the finished agent is spared. The Stop it would have carried into a
+                        # follow-up under this claim waits for the agent that follow-up adopts (adopt_agent).
+                        self.pending_stops[ref.session_id] = generation
+                        parent, agent = agent, None
                 # Read here: once the lock is released the turn's adoption may consume both latches.
                 stopped = generation in (self.delivered_stops.get(ref.session_id), self.pending_stops.get(ref.session_id))
         # Stop hard-cancels this turn (aborts compression too) before hold/await so hold errors never skip Stop.
@@ -1432,7 +1440,8 @@ class SessionAuthority:
         latched for the agent this generation adopts (adopt_agent, under the same lock):
         ``(None, True)``. A claim with no steer seam (cron, managed worker) latches nothing, nor does
         a returned one: its agent is done and the route's may be the next turn's (``(None, False)``)."""
-        if self._execution_returned(ref, generation):
+        from gateway.session_ingress import worker_returned
+        if self._execution_returned(ref, generation) or worker_returned(self, ref.session_id, generation):
             return None, False
         from gateway.run_plugin_injection import wake_background_wait
         wake_background_wait(self, ref, person_input=True)  # a steer/redirect ends a plugin turn's grace
@@ -1457,6 +1466,8 @@ class SessionAuthority:
         # The turn's executor thread runs this; the stream lock orders it against session.steer's latch.
         with live.event_stream.lock if live is not None else contextlib.nullcontext():
             self.adopted[session_id] = (generation, agent)
+            from gateway.session_ingress import clear_worker_returned
+            clear_worker_returned(self, session_id, generation)  # a follow-up's agent: work again under this claim
             clear = getattr(agent, 'clear_interrupt', None)
             if self.delivered_stops.pop(session_id, generation) != generation and clear is not None:
                 clear()

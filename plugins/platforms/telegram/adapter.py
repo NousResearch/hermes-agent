@@ -28,6 +28,19 @@ from gateway.platforms._shared import (
     mark_live_gate_baseline, platform_gate_env as _scoped_gate_env,
 )
 
+# Text documents at or under this size are injected into the model event's text (the boundary is
+# pinned by the cap/cap+1 document cases in tests/gateway/test_telegram_documents.py).
+MAX_TEXT_INJECT_BYTES = 100 * 1024
+
+
+@dataclasses.dataclass(frozen=True)
+class AttachmentAdmissionDecision:
+    """Recorded admission decision for one inbound attachment (opt-in ``attachment_admission`` policy)."""
+    allowed: bool
+    reason: Optional[str] = None  # "size" (unverifiable or over the maximum) | "not-admitted"
+    size: Optional[int] = None
+    note: Optional[str] = None
+
 
 def _redact_telegram_error_text(error: object, proxy_url: str | None = None) -> str:
     """Secret-redacted error text; only type + proxy host:port when the proxy URL holds a secret the text may echo."""
@@ -504,6 +517,10 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         self._reply_to_mode: str = getattr(config, 'reply_to_mode', 'first') or 'first'
         self._anchor_multipart_replies: bool = self._coerce_bool_extra("anchor_multipart_replies", True)  # #55059
         self._disable_link_previews: bool = self._coerce_bool_extra("disable_link_previews", False)
+        # Opt-in attachment admission (stage A of the document-consent design, #165047): every inbound
+        # attachment is admitted by one predicate before any fetch, cache write or content injection.
+        self._attachment_admission: bool = self._coerce_bool_extra("attachment_admission", False)
+        self._attachment_admission_tokens: frozenset = self._coerce_admission_tokens()
         # Bot API 10.1 Rich Messages render what MarkdownV2 degrades (tables, task lists, <details>, block
         # math). Opt-in: current clients make rich messages hard to copy as plain text. rich_drafts is a
         # separate opt-in (Desktop can leave rich draft frames overlaid): off keeps native draft transport
@@ -1150,6 +1167,17 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
                 return False
             return default
         return bool(value)
+
+    def _coerce_admission_tokens(self) -> frozenset:
+        """Lowercase admission tokens from ``attachment_admit_exts`` (comma/space-separated string or a list)."""
+        value = self.config.extra.get("attachment_admit_exts") if getattr(self.config, "extra", None) else None
+        if isinstance(value, str):
+            parts = value.replace(",", " ").replace(";", " ").split()
+        elif isinstance(value, (list, tuple)):
+            parts = [str(item) for item in value]
+        else:
+            return frozenset()
+        return frozenset({part.strip().lstrip(".").lower() for part in parts if str(part).strip()})
 
     def _link_preview_kwargs(self) -> dict[str, Any]:
         if not getattr(self, "_disable_link_previews", False):
@@ -4778,6 +4806,44 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
             return True, None
         return False, self._telegram_media_too_large_note(label, size, max_bytes)
 
+    def _attachment_admitted_by_policy(self, filename: Any, mime: Any) -> bool:
+        """Extension or MIME match against the operator's admission tokens (``pdf``, ``png``, ``text/``)."""
+        ext = os.path.splitext(str(filename or ""))[1].lstrip(".").lower()
+        lowered_mime = str(mime or "").lower()
+        for token in self._attachment_admission_tokens:
+            if token.endswith("/"):
+                if lowered_mime.startswith(token):
+                    return True
+            elif ext == token or lowered_mime == token:
+                return True
+        return False
+
+    def _telegram_attachment_admission(self, label: str, source: Any, *, filename: Any = "",
+                                       mime: Any = "", unverifiable_size_refused: bool = False,
+                                       size_note: Optional[str] = None) -> AttachmentAdmissionDecision:
+        """One admission point before every inbound attachment is fetched. The existing size rule is
+        one branch of the predicate with each site's current semantics (document and observed paths
+        refuse an unverifiable size; voice/audio/video accept it). With the operator's
+        ``attachment_admission`` opt-in disabled the decision is always allowed, so behaviour is
+        unchanged. With it enabled a name/MIME outside ``attachment_admit_exts`` is refused before
+        the fetch, the cache write and any text-document inline; the refusal gets the same
+        operator-visible note the size gate already established."""
+        max_bytes = int(getattr(self, "_max_doc_bytes", 20 * 1024 * 1024) or 20 * 1024 * 1024)
+        size = self._int_or_zero(getattr(source, "file_size", None))
+        if size <= 0:
+            if unverifiable_size_refused:
+                return AttachmentAdmissionDecision(False, "size", size, size_note)
+        elif size > max_bytes:
+            return AttachmentAdmissionDecision(
+                False, "size", size, size_note or self._telegram_media_too_large_note(label, size, max_bytes))
+        if (self._attachment_admission and (filename or mime)
+                and not self._attachment_admitted_by_policy(filename, mime)):
+            # A source whose type is not decidable from a name or MIME (photo caches observed from
+            # groups) stays on the size-only path: nothing is inlined from it, and refusing every
+            # unmentionable type would break the normal screenshot flow under the gate.
+            return AttachmentAdmissionDecision(False, "not-admitted", size)
+        return AttachmentAdmissionDecision(True, None, size)
+
     def _media_send_kwargs(
         self, chat_id: str, reply_to: Optional[str], metadata: Optional[dict[str, Any]]) -> tuple[Optional[int], dict[str, Any]]:
         """Return ``(reply_to_id, base_kwargs)`` shared by every native media send."""
@@ -5641,14 +5707,19 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
 
     async def _download_observed_media(self, msg: Any, what: str):
         """Download ``msg``'s attachment into the media cache (bounded by ``_max_doc_bytes``). Returns ``(status, cached)``:
-        ``"none"``, ``"oversized"`` (cached = raw file_size), ``"failed"``, ``"unreadable"`` or ``"ok"``."""
+        ``"none"``, ``"oversized"`` (cached = raw file_size), ``"refused"`` (attachment admission policy, opt-in),
+        ``"failed"``, ``"unreadable"`` or ``"ok"``."""
         from gateway.platforms.base import cache_media_bytes_async
         source, filename, mime, kind = self._observed_media_source(msg)
         if source is None:
             return "none", None
         file_size = getattr(source, "file_size", None)
-        if not (0 < self._int_or_zero(file_size) <= getattr(self, "_max_doc_bytes", 20 * 1024 * 1024)):
-            return "oversized", file_size
+        decision = self._telegram_attachment_admission(what, source, filename=filename, mime=mime, unverifiable_size_refused=True)
+        if not decision.allowed:
+            if decision.reason == "size":
+                return "oversized", file_size
+            logger.info("[Telegram] %s refused by the attachment admission policy (size=%s)", what, decision.size)
+            return "refused", None
         try:
             file_obj, data = await fetch_telegram_file(source, what, local_root(self))
             if not filename:
@@ -5670,6 +5741,11 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
             event.text = self._append_observed_note(
                 event.text, f"[Observed Telegram attachment too large or unverifiable. Maximum: {limit_mb} MB.]")
             logger.info("[Telegram] Observed group attachment skipped (size=%s)", cached)
+            return
+        if status == "refused":  # the operator's opted-in attachment admission list did not admit it
+            event.text = self._append_observed_note(
+                event.text, "[Observed Telegram attachment was refused by the configured attachment admission policy.]")
+            logger.info("[Telegram] Observed group attachment refused by the attachment admission policy")
             return
         if status == "unreadable":  # only images that fail validation reach here
             event.text = self._append_observed_note(event.text, "[Observed Telegram attachment could not be read, not cached.]")
@@ -6080,10 +6156,16 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         the caller's tail dispatches the event, so an album item still joins its album's turn."""
         try:
             name = getattr(source, "file_name", None)
-            allowed, note = self._telegram_media_size_allowed(source, f"{label} '{name}'" if isinstance(name, str) and name else label)
-            if not allowed:
-                self._note_instead_of_media(event, note or "")
-                logger.info("[Telegram] Skipped oversized user %s (size=%s)", kind, getattr(source, "file_size", None))
+            decision = self._telegram_attachment_admission(
+                f"{label} '{name}'" if isinstance(name, str) and name else label, source,
+                filename=name if isinstance(name, str) else "", mime=mime)
+            if not decision.allowed:
+                self._note_instead_of_media(event, decision.note or "")
+                if decision.reason == "size":
+                    logger.info("[Telegram] Skipped oversized user %s (size=%s)", kind, getattr(source, "file_size", None))
+                else:
+                    logger.info("[Telegram] %s user %s refused by the attachment admission policy (size=%s)",
+                                label, kind, decision.size)
                 return
             file_obj, data = await fetch_telegram_file(source, f"user {kind}", local_root(self))
             if kind == "video":
@@ -6125,11 +6207,19 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
                 if not ext:
                     ext = {v: k for k, v in SUPPORTED_DOCUMENT_TYPES.items()}.get(doc_mime, "")
             display = original_filename or doc_mime or ext or 'unknown'
-            # Size check before the image branch so image documents can't bypass the limit.
-            if not doc.file_size or doc.file_size > self._max_doc_bytes:
-                logger.info("[Telegram] Document too large: %s bytes", doc.file_size)
+            # One admission point before the image/video/forks so a refusal (size or policy) means no
+            # fetch, no cache write and no text injection; the existing size rule is a branch of it.
+            decision = self._telegram_attachment_admission(
+                "document", doc, filename=original_filename, mime=doc_mime, unverifiable_size_refused=True,
+                size_note=f"Document '{display}' is too large or its size could not be verified. Maximum: {self._max_doc_bytes // (1024 * 1024)} MB.")
+            if not decision.allowed:
+                if decision.reason == "size":
+                    logger.info("[Telegram] Document too large: %s bytes", doc.file_size)
+                else:
+                    logger.info("[Telegram] Document '%s' not admitted by the attachment admission policy (size=%s)",
+                                display, decision.size)
                 return self._note_instead_of_media(
-                    event, f"Document '{display}' is too large or its size could not be verified. Maximum: {self._max_doc_bytes // (1024 * 1024)} MB.")
+                    event, decision.note or f"Document '{display}' was not admitted by the attachment admission policy.")
             # Screenshots/photos sent as documents take the image cache + batching path.
             if is_image_document(doc) or ext in _TELEGRAM_IMAGE_EXTENSIONS:
                 _, image_bytes = await fetch_telegram_file(doc, "image document", local_root(self))
@@ -6175,7 +6265,6 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
             logger.info("[Telegram] Cached user %s at %s (%s)", cached.kind, cached.path, cached.media_type)
             # Inject text-readable content (≤100 KB); gate on extension/MIME, not a blind UTF-8 decode (PDF/zip/docx
             # have ASCII headers). Text under a /command caption stays path-only: the command must lead to parse.
-            MAX_TEXT_INJECT_BYTES = 100 * 1024
             _is_text = (ext in _TEXT_INJECT_EXTENSIONS or (doc_mime or "").startswith("text/")) and not caption_is_command(event.text)
             if _is_text and len(raw_bytes) <= MAX_TEXT_INJECT_BYTES:
                 try:

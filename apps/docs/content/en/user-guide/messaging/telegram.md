@@ -1267,6 +1267,19 @@ gateway:
 
 When enabled, Hermes attaches Telegram's `LinkPreviewOptions(is_disabled=True)` to every outgoing message, including the streaming preview edits and the final edit of a streamed reply (edits that resolve a button prompt, such as an approval card, don't carry it yet), and falls back to the legacy `disable_web_page_preview` parameter on older `python-telegram-bot` versions.
 
+**Attachment admission (opt-in).** If you want inbound documents gated before they ever reach the cache or the model context, switch the admission policy on and name what may be admitted:
+
+```yaml
+gateway:
+  platforms:
+    telegram:
+      extra:
+        attachment_admission: true
+        attachment_admit_exts: "pdf, txt, text/"
+```
+
+While `attachment_admission` is on, every inbound attachment (direct documents, voice/audio/video, unmentioned group media, and media of a message being replied to) is decided by one admission check before any download. The existing size rule keeps its numbers and its operator-visible note and applies first; an attachment whose extension or MIME is not in `attachment_admit_exts` is refused with a transcript note — the same "say what was refused instead of dropping silently" convention — and is never fetched, never written to the media cache, and (for text files) never inlined into the conversation. An empty or missing admit list is fail-closed: with the gate on and nothing admitted, every typed attachment is refused. Sourceless photo caches (group screenshots) carry no decodable name or MIME and stay on today's size-only path. The gate is about the moment of arrival: an attachment that was admitted and cached once can still be read later by the ordinary file tools, which is a separate capability and not covered here.
+
 **Reply anchor on split replies.** With the default `reply_to_mode: first`, the first part of a reply quotes the message it answers. Some Telegram Desktop/TDLib clients render that first part as an unsupported message when the reply is split into several parts. To send split replies without the quote (single-message replies keep it, and DM topics always keep it because the topic is routed by it):
 
 ```yaml

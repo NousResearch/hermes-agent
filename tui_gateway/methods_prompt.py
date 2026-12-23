@@ -1247,7 +1247,8 @@ def _(rid, params: dict) -> dict:
         return _ok(rid, {
             "attached": True, "filename": display_name, "pages_attached": len(attached_pages),
             "pages": attached_pages, "count": len(session["attached_images"]),
-            "text": f"[User attached PDF: {display_name} ({len(attached_pages)} page(s))]"})
+            "text": f"[User attached PDF: {display_name} "
+                    f"({_pdf_pages_note(session, pdf_path, display_name, attached_pages)})]"})
 
 
 @method("file.attach")
@@ -1559,6 +1560,36 @@ def _pdf_attach_source(rid, params, td_path, raw_path, raw_b64):
         mb = _PDF_ATTACH_MAX_BYTES // (1024 * 1024)
         return None, None, _err(rid, 4018, f"PDF too large; cap is {mb} MB")
     return pdf, pdf.name, None
+
+
+def _pdf_pages_note(session, pdf_path, display_name, attached_pages) -> str:
+    """``3 page(s)``, or which pages of how many when some were left out, plus where the agent can
+    read the rest."""
+    import importlib
+    import re
+    import subprocess
+    from hermes_cli._subprocess_compat import windows_hide_flags
+    from terminal_backends.credential_files import to_agent_visible_cache_path
+    srv: Any = importlib.import_module("tui_gateway.server")  # attachment helpers are published there
+    count = f"{len(attached_pages)} page(s)"
+    try:
+        info = subprocess.run(
+            ["pdfinfo", str(pdf_path)], capture_output=True, text=True, timeout=20, stdin=subprocess.DEVNULL,
+            encoding="utf-8", errors="replace", creationflags=windows_hide_flags(), check=False).stdout
+    except (OSError, subprocess.SubprocessError):
+        return count  # poppler without pdfinfo: the total is unknown
+    total = re.search(r"^Pages:\s+(\d+)", info, re.MULTILINE)
+    if total is None or int(total[1]) <= len(attached_pages):
+        return count
+    note = f"pages {attached_pages[0]['page']}-{attached_pages[-1]['page']} of {total[1]} attached as images"
+    root = srv._session_home_dir(session, "attachments")
+    try:
+        root.mkdir(parents=True, exist_ok=True)
+        stored = srv.stage_image_bytes(root, pdf_path.read_bytes(), ".pdf", prefix="pdf")
+    except OSError:
+        return note
+    visible = to_agent_visible_cache_path(str(stored), host_spill=True)
+    return f"{note}; read_file the full PDF at {visible}" if visible else note
 
 
 def _pdf_page_range(rid, params):

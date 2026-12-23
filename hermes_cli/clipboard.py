@@ -1,4 +1,4 @@
-"""Clipboard image extraction and text write for macOS, Windows, Linux, and WSL2.
+"""Clipboard image extraction and text write for macOS, Windows, Linux, and WSL2; text read on Windows (Win32).
 
 No Python deps — only OS-level CLI tools: macOS osascript (always present) / pngpaste (optional)
 plus a file-url fallback for Finder copies; Windows and WSL2 PowerShell via WinForms,
@@ -11,6 +11,7 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 from hermes_constants import is_wsl as _is_wsl
@@ -126,6 +127,44 @@ def write_clipboard_text(text: str) -> bool:
         except (OSError, subprocess.SubprocessError):
             continue
     return False
+
+
+# ── Text read (Windows) ──────────────────────────────────────────────────
+
+_CF_UNICODETEXT = 13
+
+
+def read_clipboard_text() -> str:
+    """Text on the native Windows clipboard; "" when there is none, on other systems and over SSH.
+
+    Win32 rather than PowerShell: this runs on a keypress, and one PowerShell start takes about a second.
+    UI thread only: Windows does not keep two threads of one process out of the open clipboard."""
+    if sys.platform != "win32" or is_remote_shell_session():
+        return ""
+    import ctypes
+    user32, kernel32 = ctypes.WinDLL("user32"), ctypes.WinDLL("kernel32")
+    user32.OpenClipboard.argtypes = [ctypes.c_void_p]
+    user32.GetClipboardData.restype = kernel32.GlobalLock.restype = ctypes.c_void_p
+    kernel32.GlobalLock.argtypes = kernel32.GlobalUnlock.argtypes = [ctypes.c_void_p]
+    # One program at a time can open the clipboard; clipboard managers hold it for a moment after a copy.
+    for _ in range(10):
+        if user32.OpenClipboard(None):
+            break
+        time.sleep(0.02)
+    else:
+        logger.debug("Windows clipboard is held by another program")
+        return ""
+    try:
+        handle = user32.GetClipboardData(_CF_UNICODETEXT)
+        address = kernel32.GlobalLock(handle) if handle else None
+        if not address:
+            return ""
+        try:
+            return ctypes.wstring_at(address)  # Windows terminates the text itself when the program did not
+        finally:
+            kernel32.GlobalUnlock(handle)
+    finally:
+        user32.CloseClipboard()
 
 
 # ── macOS ────────────────────────────────────────────────────────────────

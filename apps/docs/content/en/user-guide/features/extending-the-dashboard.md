@@ -755,6 +755,25 @@ class Panel:
 dashboard_backend = Panel()
 ```
 
+`services.services` is the plugin's own [`Services`](../../developer-guide/plugins/sdk-guide.md), the object
+its tools and hooks receive, for the profile the request acts for. Read it inside a handler. The result
+keeps that profile, so you can hand it to work that outlives the response:
+
+```python
+@routes.post("/setup")
+def setup(tasks: BackgroundTasks):
+    own = services.services
+    tasks.add_task(install, own)  # still this request's profile
+    return {"mode": own.settings.get("mode")}
+```
+
+- It raises `RuntimeError` when the plugin is not active in that profile. A captured object raises it too
+  once the plugin is reloaded or disabled there.
+- A portable `plugin.json` package has no `requires_env`. Its `config_schema` entries with `type: secret`
+  declare the variables it may read, and the ones marked `required: true` are the ones it may save.
+- `services.reconcile_platforms()` has the running gateway start, restart or stop the plugin's own
+  platforms after a settings change, and no other platform. It does nothing when no gateway serves the
+  profile. In an `async def` handler it returns at once and applies the change in the background.
 
 Plugins can register FastAPI routes by setting `api` in the manifest. Create the file and export a `router`:
 

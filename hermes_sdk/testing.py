@@ -194,10 +194,19 @@ class FakeSecrets(_Guarded):
         self._check()
         if not isinstance(value, str):
             raise TypeError("A secret value must be a string")
+        self._require_writable(name)
+        self._values[name] = value
+
+    def delete(self, name: str) -> None:
+        """Remove a value if present. Raises `ValueError` for reserved or undeclared names."""
+        self._check()
+        self._require_writable(name)
+        self._values.pop(name, None)
+
+    def _require_writable(self, name: str) -> None:
         if not isinstance(name, str) or name.strip().upper() in _BLOCKED_SECRET_ENV_VARS:
             raise ValueError(f"{name!r} is a reserved Hermes/runtime environment variable")
         self.get(name)
-        self._values[name] = value
 
     def location(self) -> str:
         """Return the configured label."""
@@ -579,7 +588,7 @@ class _Offline:
 
     request = call = _offline
     list = transcript = usage = search = delete = _offline
-    providers = models = efforts = known = route = account_usage = _offline
+    providers = models = efforts = known = route = account_usage = normalize_provider = service_tier = _offline
     selected = select = section = config = update_config = _offline
     create = update = pause = resume = remove = _offline
     get = _offline

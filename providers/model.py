@@ -346,6 +346,7 @@ def cost_result(cost: "UsageCost") -> "CostResult":
     from decimal import Decimal
 
     from agent.usage_pricing import CostResult
+    from hermes_sdk.models import CostBreakdown
 
     if not isinstance(cost, Mapping):
         raise TypeError(f"Expected UsageCost, got {type(cost).__name__}")
@@ -357,10 +358,17 @@ def cost_result(cost: "UsageCost") -> "CostResult":
     if amount is not None and (amount < 0 or not Decimal(str(amount)).is_finite()):
         return CostResult(amount_usd=None, status="unknown", source="none", label="n/a")
     priced = amount is not None and status in ("actual", "estimated")
+    breakdown = cost.get("breakdown") or {}
+    if unknown := set(breakdown) - CostBreakdown.__annotations__.keys():
+        raise ValueError(f"Unknown cost breakdown: {sorted(map(str, unknown))}")
+    if any(isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 <= value < math.inf
+           for value in breakdown.values()):
+        raise TypeError("UsageCost breakdown amounts must be finite numbers of dollars")
     return CostResult(
         amount_usd=None if amount is None else Decimal(str(amount)), status=status,
         source="provider_cost_api" if priced else "none", label=str(cost["label"]),
         notes=tuple(str(note) for note in cost.get("notes", ())),
+        breakdown=tuple((kind, Decimal(str(value))) for kind, value in breakdown.items()),
     )
 
 

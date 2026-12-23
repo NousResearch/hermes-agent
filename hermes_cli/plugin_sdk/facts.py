@@ -4,17 +4,18 @@
 data without credentials, so the same object serves both plugin loaders.
 """
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 from urllib.parse import urlsplit
 
-from .adapters import _rebuilt
+from .adapters import _public_url, _rebuilt
 
 if TYPE_CHECKING:
     from agent.account_usage import AccountUsageSnapshot
     from hermes_cli.providers import ProviderDef
-    from hermes_sdk.models import AccountUsage, ModelRoute, ProviderRow, UsageCost
+    from hermes_sdk.models import AccountUsage, CostBreakdown, ModelRoute, ProviderRow, UsageCost
     from .activation import Registrar
 
 
@@ -24,7 +25,10 @@ def _count(usage: Mapping[str, object], name: str) -> int:
 
 
 def usage_cost(model: str, usage: Mapping[str, object], provider: str, base_url: str | None) -> "UsageCost":
-    """Price *usage* (`CanonicalUsage` buckets) as Hermes prices its own calls."""
+    """Price *usage* (`CanonicalUsage` buckets) as Hermes prices its own calls.
+
+    No key is passed on: the price lookup itself uses the one configured for exactly *base_url*.
+    """
     from agent.turn_usage import usage_cost_or_unknown
     from agent.usage_pricing import CanonicalUsage
 
@@ -43,7 +47,12 @@ def usage_cost(model: str, usage: Mapping[str, object], provider: str, base_url:
     )
     result = usage_cost_or_unknown(model, counted, provider=provider, base_url=base_url or None)
     amount = result.amount_usd
-    return {"amount_usd": None if amount is None else float(amount), "status": result.status, "label": result.label}
+    cost: UsageCost = {
+        "amount_usd": None if amount is None else float(amount), "status": result.status, "label": result.label,
+    }
+    if result.breakdown:
+        cost["breakdown"] = cast("CostBreakdown", {kind: float(dollars) for kind, dollars in result.breakdown})
+    return cost
 
 
 def event_cost(payload: Mapping[str, object]) -> "UsageCost | None":
@@ -57,14 +66,6 @@ def event_cost(payload: Mapping[str, object]) -> "UsageCost | None":
         str(model or ""), {str(key): value for key, value in usage.items()}, str(payload.get("provider") or ""),
         base_url if isinstance(base_url, str) else None,
     )
-
-
-def _public_url(value: object) -> str:
-    if not isinstance(value, str) or not value:
-        return ""
-    url = urlsplit(value)
-    host = url.netloc.rpartition("@")[2]
-    return f"{url.scheme}://{host}{url.path}" if url.scheme and host else ""
 
 
 def _account_usage(snapshot: "AccountUsageSnapshot") -> "AccountUsage":
@@ -84,6 +85,52 @@ def _account_usage(snapshot: "AccountUsageSnapshot") -> "AccountUsage":
         snapshot.provider, snapshot.title, snapshot.fetched_at.timestamp(), snapshot.plan or "", windows,
         tuple(snapshot.details), snapshot.unavailable_reason or "",
     )
+
+
+@contextmanager
+def _serving_scope(home: Path) -> Iterator[None]:
+    """The profile's home and, where another profile's environment could answer, its own variables too."""
+    from agent.runtime_scope import bind_state, scope_for_profile
+    from agent.secret_scope import serves_routed_profile
+    from hermes_cli.plugins_loader import _plugin_home_scope
+
+    with _plugin_home_scope(home):
+        if not serves_routed_profile():
+            yield
+            return
+        with bind_state(scope_for_profile(home), hydrate_secrets=False, terminal=False):
+            yield
+
+
+def _main_model(config: Mapping[str, object]) -> dict[str, object]:
+    """The `model` section as the runtime reads it, without asking a local server which model it has loaded."""
+    from hermes_cli.config import split_model_config_default
+
+    section = config.get("model")
+    if not isinstance(section, dict):
+        return {}
+    paired = split_model_config_default(section.get("default") or section.get("model"))[1]
+    return {**section, "provider": section.get("provider") or paired}
+
+
+def _builtin_url(provider: str, model: str, config: Mapping[str, object]) -> str:
+    """The endpoint the runtime calls for a built-in *provider*, in its own precedence and without a credential.
+
+    A pool row seeded from the environment carries the provider's URL variable, so that value stands in for the row.
+    """
+    from agent.bedrock_adapter import bedrock_openai_base_url, bedrock_openai_uses_mantle, resolve_bedrock_runtime_region
+    from hermes_cli.auth import PROVIDER_REGISTRY
+    from hermes_cli.auth_declared_providers import provider_env_base_url
+    from hermes_cli.runtime_provider import _pool_entry_mode_and_url
+    from hermes_cli.runtime_provider_backends import _openrouter_endpoint
+
+    if provider == "bedrock":
+        return bedrock_openai_base_url(resolve_bedrock_runtime_region()) if bedrock_openai_uses_mantle(model) else ""
+    if provider == "custom":
+        return _openrouter_endpoint(provider, _main_model(config), None)[0]
+    registered = PROVIDER_REGISTRY.get(provider)
+    row_url = provider_env_base_url(registered).rstrip("/") if registered else ""
+    return _pool_entry_mode_and_url(provider, None, _main_model(config), model, row_url)[1]
 
 
 class HostModels:
@@ -106,8 +153,10 @@ class HostModels:
         for row in self._rows():
             slug, custom = str(row.get("slug") or ""), row.get("is_user_defined") is True
             if slug:
-                url = _public_url(row.get("api_url")) if custom else ""
-                rows.append(ProviderRow(slug, str(row.get("name") or slug), custom, url))
+                url = _public_url(row.get("api_url")) or "" if custom else ""
+                parts = urlsplit(url)  # only a full address is listed
+                rows.append(ProviderRow(slug, str(row.get("name") or slug), custom,
+                                        url if parts.scheme and parts.netloc else ""))
         return tuple(rows)
 
     def models(self, provider: str) -> tuple[str, ...]:
@@ -137,6 +186,47 @@ class HostModels:
         with _plugin_home_scope(self._home()):
             config = load_config_readonly() or {}
             return resolve_provider_full(provider, config.get("providers"), get_compatible_custom_providers(config))
+
+    def normalize_provider(self, name: str) -> str:
+        from hermes_cli.config import load_config_readonly
+        from hermes_cli.models import normalize_provider
+        from hermes_cli.plugins_loader import _plugin_home_scope
+        from hermes_cli.runtime_provider_custom import _get_named_custom_provider
+
+        raw = name.strip().lower()
+        with _plugin_home_scope(self._home()):
+            # An endpoint the user named `ollama` or `claude` is theirs, though both are also aliases.
+            if not raw or _get_named_custom_provider(
+                    raw, config=load_config_readonly() or {}, resolve_credentials=False):
+                return raw
+            return normalize_provider(raw)
+
+    def service_tier(self, provider: str, model: str, tier: str) -> str | None:
+        from agent.fast_mode import STATIC_TIERS, parse_exact_service_tier, service_tier_word
+        from hermes_cli.config import load_config_readonly
+        from hermes_cli.models import normalize_provider, resolve_fast_mode_overrides
+        from hermes_cli.runtime_provider_custom import _get_named_custom_provider, expand_direct_api_alias
+
+        wire = parse_exact_service_tier(tier)
+        if wire and wire not in STATIC_TIERS:
+            raise ValueError(f"unknown service tier: {tier}")  # `auto` and `cold` are session modes, not tiers
+        if not wire:
+            return service_tier_word(wire)
+        with _serving_scope(self._home()):
+            config = load_config_readonly() or {}
+            named = _get_named_custom_provider(provider, config=config, resolve_credentials=False)
+            if named:
+                route, url = "custom", named["base_url"]
+            else:
+                expanded, url = expand_direct_api_alias(provider, None)
+                route = normalize_provider(expanded) if expanded else ""
+                # Only a provider whose own host offers the tier needs its endpoint. A bare `custom` can be OpenAI's.
+                official = "openai-api" if route == "custom" else route
+                if route and not url and (route == "bedrock" or resolve_fast_mode_overrides(
+                        model, provider=official, tier=wire)):
+                    url = _builtin_url(route, model, config)
+            offered = resolve_fast_mode_overrides(model, provider=route, base_url=url, tier=wire)
+        return service_tier_word(wire) if offered else None
 
     def route(self) -> "ModelRoute":
         from agent.auxiliary_client import _read_main_model, _read_main_provider
@@ -185,6 +275,15 @@ class _Models:
     def known(self, provider: str) -> bool:
         self._check()
         return self._ctx.models.known(provider) is True
+
+    def normalize_provider(self, name: str) -> str:
+        self._check()
+        return str(self._ctx.models.normalize_provider(name))
+
+    def service_tier(self, provider: str, model: str, tier: str) -> str | None:
+        self._check()
+        offered = self._ctx.models.service_tier(provider, model, tier)
+        return None if offered is None else str(offered)
 
     def route(self) -> "ModelRoute":
         from hermes_sdk.models import ModelRoute

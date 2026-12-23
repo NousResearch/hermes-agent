@@ -12,6 +12,7 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING
 
 from .adapters import DISPOSED_ERROR, _rebuilt
+from .delivery import event_delivered
 from .services import bind_services
 from .sessions import bind_session
 
@@ -162,7 +163,11 @@ class Activation:
 
         def apply(event: "Event | ModelOutput | dict[str, object]", session_id: str) -> object:
             hook = subscription.hook
-            snapshot = hook.restore(event) if isinstance(event, dict) else event
+            try:
+                snapshot = hook.restore(event) if isinstance(event, dict) else event
+            except (TypeError, ValueError) as exc:
+                return {"uninspectable": str(exc)}  # an exception would lose its type on the plugin host wire
+            event_delivered()
             ctx = HookContext(
                 self.ctx.plugin_id,
                 _services=self.services,

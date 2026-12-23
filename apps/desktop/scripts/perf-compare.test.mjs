@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url'
 
 import { describe, expect, it } from 'vitest'
 
-import { compareRuns, mergeReports, parseCliArgs, renderMarkdownReport } from './perf/compare.mjs'
+import { comparePairedRuns, compareRuns, mergeReports, parseCliArgs, renderMarkdownReport } from './perf/compare.mjs'
 
 describe('desktop perf same-VM comparator', () => {
   it('flags the #165125 multitab regression (13.3ms / 1 slow -> 39.9ms / 133 slow)', () => {
@@ -332,13 +332,50 @@ describe('desktop perf same-VM comparator', () => {
     expect(idleRows).toEqual({
       idle_mounts: 'REGRESSED',
       idle_renders: 'REGRESSED',
-      longtask_max_ms: 'REGRESSED'
+      longtask_max_ms: 'info'
     })
     const scrollRows = Object.fromEntries(regressed.scenarios[1].rows.map(r => [r.metric, r.status]))
     expect(scrollRows).toEqual({
       composer_renders: 'REGRESSED',
       scroll_renders: 'REGRESSED'
     })
+  })
+
+  it('shows single-sample max metrics as info and cancels a one-sided paired tail', () => {
+    // Same code on both sides. Base run 1 and head run 2 each caught one long task;
+    // the paired medians are 0 (max) and +0.1 ms (p99), so neither is a regression.
+    const run = (p99, max) => ({ results: [{ metrics: { frame_p99_ms: p99, longtask_max_ms: max }, name: 'scroll' }] })
+    const base = [run(16.7, 60), run(16.8, 0), run(16.9, 0)]
+    const head = [run(16.6, 58), run(36.0, 53), run(16.9, 0)]
+
+    const comparison = comparePairedRuns(base, head)
+    const rows = Object.fromEntries(comparison.scenarios[0].rows.map(r => [r.metric, r]))
+
+    expect(comparison.regressed).toBe(false)
+    expect(rows.longtask_max_ms.status).toBe('info')
+    expect(rows.longtask_max_ms.base).toBe(0)
+    expect(rows.longtask_max_ms.head).toBe(53)
+    expect(rows.frame_p99_ms.status).toBe('ok')
+  })
+
+  it('flags a genuine uniform +25% scroll p99 shift across paired runs', () => {
+    const run = value => ({ results: [{ metrics: { frame_p99_ms: value }, name: 'scroll' }] })
+    const base = [24.5, 30.5, 23.7]
+    const comparison = comparePairedRuns(
+      base.map(run),
+      base.map(value => run(Math.round(value * 125) / 100))
+    )
+
+    expect(comparison.regressed).toBe(true)
+    expect(comparison.scenarios[0].rows[0].status).toBe('REGRESSED')
+  })
+
+  it('flags a real longtasks_over_50 jump but not a single extra task', () => {
+    const run = value => ({ results: [{ metrics: { longtasks_over_50: value }, name: 'scroll' }] })
+    const status = head => comparePairedRuns([run(0), run(0), run(0)], head.map(run)).scenarios[0].rows[0].status
+
+    expect(status([3, 3, 3])).toBe('REGRESSED')
+    expect(status([1, 1, 1])).toBe('ok')
   })
 
   it('keeps an exact floating-point floor boundary ok in both directions (9.1 -> 16.1 vs 16.2)', () => {

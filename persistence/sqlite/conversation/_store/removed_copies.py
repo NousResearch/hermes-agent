@@ -8,7 +8,6 @@ equal message of one segment with the nth of another, never two of the same segm
 
 from __future__ import annotations
 
-from itertools import count
 from typing import Any
 
 
@@ -21,6 +20,9 @@ class DigestCopies:
         self.segments: dict[str, set[Any]] = {}
         self.numbers: dict[bytes, dict[str, int]] = {}  # digest -> uid -> which equal message it is
         self.taken: dict[tuple[Any, bytes], set[int]] = {}
+        # (digest, segments) -> no number below this is free in all of them. Numbers are never released, so the
+        # search resumes here: restarting at zero made N equal messages cost N squared.
+        self.next_free: dict[tuple[bytes, frozenset[Any]], int] = {}
 
     def reserve_carried(self, rows, key, timestamps) -> None:
         # A carried uid has priority over a same-second lookalike appearing earlier in the child.
@@ -39,10 +41,14 @@ class DigestCopies:
         numbers = self.numbers.setdefault(digest, {})
         taken = self.taken.setdefault((segment, digest), set())
         if uid not in numbers:
-            destinations = self.segments.get(uid, {segment})
-            numbers[uid] = next(n for n in count() if all(n not in self.taken.get((s, digest), ()) for s in destinations))
-            for s in destinations:
-                self.taken.setdefault((s, digest), set()).add(numbers[uid])
+            destinations = frozenset(self.segments.get(uid, (segment,)))
+            reserved = [self.taken.setdefault((s, digest), set()) for s in destinations]
+            number = self.next_free.get((digest, destinations), 0)
+            while any(number in numbers_taken for numbers_taken in reserved):
+                number += 1
+            for numbers_taken in reserved:
+                numbers_taken.add(number)
+            numbers[uid], self.next_free[digest, destinations] = number, number + 1
         taken.add(numbers[uid])
         nth = ("nth", digest, numbers[uid])
         return [nth] if gone else [nth, unidentified]

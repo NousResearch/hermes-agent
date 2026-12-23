@@ -367,6 +367,8 @@ class ToolCallGuardrailController:
         self._identical_streak_result_hash: str = ""
         self._identical_streak_count: int = 0
         self._identical_streak_first_call_id: str = ""
+        self._identical_streak_result_len: int = 0
+        self._identical_streak_body_dropped = False  # context reduction removed the result a stub would name
         # Batch-cycle loop breaker (port of can1357/oh-my-pi#10521): sequence of
         # (signature, result_hash, repeatable) for every observed call this turn, so a repeating
         # multi-call cycle (A,B,A,B,...) is caught even though it resets the consecutive streak above.
@@ -545,6 +547,8 @@ class ToolCallGuardrailController:
         if is_plain_str and (signature, result_hash) == (self._identical_streak_sig, self._identical_streak_result_hash):
             self._identical_streak_count += 1
         else:
+            self._identical_streak_body_dropped = False
+            self._identical_streak_result_len = len(result) if is_plain_str else 0
             # New streak; non-string (multimodal) results never form one.
             self._identical_streak_sig = signature if is_plain_str else None
             self._identical_streak_result_hash = result_hash
@@ -586,7 +590,11 @@ class ToolCallGuardrailController:
 
         stub = None
         if is_plain_str and count >= 2 and not failed and len(result) >= IDENTICAL_RESULT_STUB_MIN_CHARS:
-            stub = self._build_result_reference_stub(tool_name, args)
+            if self._identical_streak_body_dropped:  # deliver this one whole; later repeats refer to it
+                self._identical_streak_body_dropped = False
+                self._identical_streak_first_call_id = tool_call_id or ""
+            else:
+                stub = self._build_result_reference_stub(tool_name, args)
         if steer is not None:
             notice = toolguard_note(steer)  # the steer supersedes the advisory notice it escalates
         return IdenticalCallObservation(notice=notice, stub=stub, kind=kind, steer=steer)
@@ -624,6 +632,23 @@ class ToolCallGuardrailController:
                 # A constant sub-cycle would already have fired at a smaller period.
                 return period, laps
         return None
+
+    def release_dropped_result(self, messages: list[dict[str, Any]] | None = None) -> None:
+        """After context reduction: when the result a stub would name is no longer whole in *messages*
+        (None: nothing earlier is replayed), the next identical one is delivered whole. A result saved to
+        a file keeps its stub, which names the file. Loop counters are kept, so repeating a call across
+        compactions is still steered."""
+        first_id = self._identical_streak_first_call_id
+        sig, size = self._identical_streak_sig, self._identical_streak_result_len
+        if sig is None or size < IDENTICAL_RESULT_STUB_MIN_CHARS or first_id in self._persisted_result_paths:
+            return
+        # The guard may append guidance to the original result. Compare the body, not just its size.
+        self._identical_streak_body_dropped = not any(
+            m.get("role") == "tool" and m.get("tool_call_id") == first_id
+            and isinstance(m.get("content"), str) and len(m["content"]) >= size
+            and _result_hash(m["content"][:size], sig.tool_name) == self._identical_streak_result_hash
+            for m in messages or () if first_id and isinstance(m, dict)
+        )
 
     def record_persisted_result(self, tool_call_id: str, file_path: str) -> None:
         """Remember the spillover path a persisted result was saved to."""

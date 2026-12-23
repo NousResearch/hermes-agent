@@ -88,6 +88,11 @@ def test_prose_mention_cleanup_is_unchanged():
     ("@hermes_bot", "@hermes_bot"),
     ("😀 @hermes_bot 2", "😀 2"),
     ("see /new@hermes_bot/log.txt now", "see /new/log.txt now"),
+    ("mail admin@hermes_bot.example today", "mail admin.example today"),
+    ('He said "@hermes_bot" is broken', 'He said "Hermes" is broken'),
+    ("I think (@hermes_bot) is right", "I think (Hermes) is right"),
+    ("каже, що «@hermes_bot» зламалась", "каже, що «Hermes» зламалась"),
+    ("so far…@hermes_bot copes", "so far…Hermes copes"),
 ])
 def test_mid_sentence_mention_becomes_the_display_name(text, expected):
     adapter = _make_adapter(require_mention=True)
@@ -100,18 +105,22 @@ def test_mid_sentence_mention_without_a_display_name_keeps_the_handle():
     assert adapter._clean_bot_trigger_text("but @hermes_bot copes") == "but @hermes_bot copes"
 
 
-def test_display_name_that_raises_before_initialize_keeps_the_handle():
+def test_unreadable_display_name_keeps_the_handle():
+    """PTB raises for ``username`` and ``first_name`` alike before ``initialize()``. The handle is still known
+    once a message has shown it (``_note_bot_username``), so only the name is missing."""
     class _Uninitialized:
-        username = "hermes_bot"
-
         @property
-        def first_name(self):
+        def username(self):
             raise RuntimeError("Bot is not properly initialized")
 
+        first_name = username
+
     adapter = _make_adapter(require_mention=True)
-    adapter._bot = _Uninitialized()
-    assert adapter._clean_bot_trigger_text("but @hermes_bot copes") == "but @hermes_bot copes"
-    assert adapter._clean_bot_trigger_text("thanks @hermes_bot") == "thanks"
+    adapter._note_bot_username("hermes_bot")
+    for bot in (_Uninitialized(), SimpleNamespace(first_name=None)):
+        adapter._bot = bot
+        assert adapter._clean_bot_trigger_text("but @hermes_bot copes") == "but @hermes_bot copes"
+        assert adapter._clean_bot_trigger_text("thanks @hermes_bot") == "thanks"
 
 
 @pytest.mark.parametrize("text, expected", [

@@ -111,7 +111,8 @@ def _clean_prose_mentions(text: str, handle: str, display_name: str) -> str:
     object: dropping it changes what the member said, so it becomes the bot's display name, or
     stays as the handle when the name is unknown (the group identity line names it as ours).
     Everything else goes as before: a leading or trailing address (``@bot, do this``, ``thanks
-    @bot``, ``😀 @bot 2``) and a handle glued to a token (``/new@bot/log.txt``). Words are counted
+    @bot``, ``😀 @bot 2``) and a handle glued to a token (``/new@bot/log.txt``); a quote or bracket
+    before it is not a token (``he said "@bot" is broken``). Words are counted
     with our own handles removed, so ``@bot @bot hi`` is still one leading address."""
     own = re.compile(rf"(?i)@{handle}\b")
     word = re.compile(r"\w")
@@ -119,7 +120,7 @@ def _clean_prose_mentions(text: str, handle: str, display_name: str) -> str:
 
     def keep_or_drop(match: re.Match[str]) -> str:
         before, after = text[:match.start()], text[match.end("handle"):]
-        glued = bool(before) and not before[-1].isspace()
+        glued = before[-1:] in ("/", "\\") or bool(word.match(before[-1:]))
         if not glued and word.search(own.sub("", before)) and word.search(own.sub("", after)):
             return (name or match.group("handle")) + match.group("sep")
         return ""

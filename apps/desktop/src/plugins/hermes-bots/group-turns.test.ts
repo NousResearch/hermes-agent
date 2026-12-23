@@ -1700,4 +1700,21 @@ describe('group image attachments', () => {
     )
     expect(String(slotSubmit.params.text)).toContain('pic-2.png')
   })
+
+  it('polls with omit_messages while the member is busy and fetches messages once after completion', async () => {
+    const room = await loadRoom({ pollsBusy: 3, turn: () => 'final reply' })
+
+    const reply = await room.turns.runGroupChatMemberTurn('RoomPoll', LOCAL_MEMBER, 'do work', 't1', [])
+    expect(reply).toBe('final reply')
+
+    const submits = room.gateway.rpcFor('prompt.submit')
+    expect(submits).toHaveLength(1)
+    const pollResumes = room.gateway.rpcFor('session.resume').filter(call => call.params.session_id)
+    const slimPolls = pollResumes.filter(call => call.params.omit_messages === true)
+    const fullAfterSubmit = pollResumes.slice(2).filter(call => call.params.omit_messages !== true)
+
+    // Every busy poll tick (3) + the completion check (1) omits messages; only the final read fetches messages.
+    expect(slimPolls.length).toBeGreaterThanOrEqual(4)
+    expect(fullAfterSubmit.length).toBeLessThanOrEqual(1)
+  })
 })

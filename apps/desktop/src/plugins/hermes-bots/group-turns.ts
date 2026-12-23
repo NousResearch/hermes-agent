@@ -201,6 +201,7 @@ interface GroupSessionSnapshot {
   inflight?: boolean | { error?: string; status?: string }
   message_count?: number
   messages?: GroupTurnTranscriptMessage[]
+  messages_omitted?: boolean
   /** Still-open server→client requests (`server_requests.open_requests`); the
    *  member's blocking clarify question lives here as `{ id, method: 'clarify', params }`. */
   open_requests?: { id: string; method: string; params: Record<string, unknown> }[]
@@ -1137,7 +1138,8 @@ async function pollGroupMemberTurn(context: GroupTurnPollContext): Promise<null 
     try {
       state = await resumeGroupSession(member, {
         session_id: stored || liveRuntime,
-        profile: member.name
+        profile: member.name,
+        omit_messages: true
       })
     } catch {
       continue
@@ -1151,7 +1153,12 @@ async function pollGroupMemberTurn(context: GroupTurnPollContext): Promise<null 
       runtimeIds.add(state.session_id)
     }
 
-    const messages = Array.isArray(state?.messages) ? state.messages : []
+    let messages = Array.isArray(state?.messages) ? state.messages : []
+    const messagesOmitted =
+      messages.length === 0 &&
+      (state?.messages_omitted === true || (typeof state?.message_count === 'number' && state.message_count > 0))
+    const count =
+      messagesOmitted && typeof state?.message_count === 'number' ? state.message_count : messages.length
     const busy = groupSessionBusy(state)
     // A clarify blocking inside the member's session is a question for the
     // HUMAN (#90694) — mirror it into the room store so a card renders, and
@@ -1167,9 +1174,33 @@ async function pollGroupMemberTurn(context: GroupTurnPollContext): Promise<null 
     // error unlike the pre-submit one is THIS turn's: the member did not
     // finish, and text it wrote before a tool call is not its reply.
     const failedThisTurn = failure !== null && retainedGroupTurnKey(state) !== context.leftover
-    const died = failedThisTurn || (failure !== null && messages.length > before)
+    const maybeGrew = count > before || (messagesOmitted && typeof state?.message_count !== 'number')
+    const died = failedThisTurn || (failure !== null && maybeGrew)
 
-    if ((messages.length > before || died) && done) {
+    if ((maybeGrew || died) && done) {
+      // Poll ticks stay lightweight while the member runs; fetch the messages
+      // once the turn settles and looks like it produced a new row.
+      if (messagesOmitted && maybeGrew && !failedThisTurn) {
+        try {
+          const full = await resumeGroupSession(member, {
+            session_id: stored || liveRuntime,
+            profile: member.name
+          })
+
+          if (!binding.isLive()) {
+            return null
+          }
+
+          messages = Array.isArray(full?.messages) ? full.messages : []
+        } catch {
+          continue
+        }
+
+        if (messages.length <= before && !failedThisTurn) {
+          continue
+        }
+      }
+
       const pick = messages.length > before && !failedThisTurn ? pickGroupTurnReply(messages, before) : null
 
       if (typeof pick === 'string') {

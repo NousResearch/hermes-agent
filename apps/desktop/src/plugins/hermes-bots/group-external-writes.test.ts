@@ -181,4 +181,89 @@ describe('external writes into a member session', () => {
     ])
     expect(room.gateway.calls).toHaveLength(2)
   })
+
+  it('skips full 2,000-message resumes when running or unchanged on canonical gateway, and mirrors new writes and old servers identically', async () => {
+    const gateway = createGroupGateway(options)
+    const room = await loadRoom(gateway)
+    const ext = await import('./group-external-writes')
+
+    // Build a 2,000-message transcript.
+    const transcript = Array.from({ length: 2000 }, (_, i) => ({
+      content: i % 2 === 0 ? `msg-${i} ${'x'.repeat(200)}` : `reply-${i} ${'y'.repeat(200)}`,
+      role: i % 2 === 0 ? 'user' : 'assistant'
+    }))
+    let isRunning = true
+    let ignoreOmit = false
+    let canonical = true
+    const resumes: Array<{ omit?: boolean; bytes: number }> = []
+    const origRequest = gateway.host.request as (...args: any[]) => Promise<any>
+    host.request = async (method: string, params: any, ...rest: any[]) => {
+      if (method === 'session.resume') {
+        const omit = params?.omit_messages === true
+        const sendMessages = !omit || ignoreOmit
+        const payload = {
+          info: canonical ? { desktop_protocol: 'hermes-gateway-v1' } : undefined,
+          message_count: transcript.length,
+          messages: sendMessages ? transcript.map(m => ({ ...m })) : [],
+          messages_omitted: !sendMessages,
+          running: isRunning,
+          session_id: 'rt-2k',
+          session_key: 'sid-2k'
+        }
+        resumes.push({ bytes: JSON.stringify(payload).length, omit })
+
+        return payload
+      }
+
+      return origRequest(method, params, ...rest)
+    }
+
+    const key = room.membership.groupSessionKey('legacy', MEMBER)
+    room.chat.updateGroupChat('Big', current => {
+      current.externalCursors = { [key]: 2000 }
+      current.sessions = { [key]: 'sid-2k' }
+
+      return current
+    })
+
+    // 1) Running session: only slim omit_messages resume, 0 full downloads.
+    await ext.sweepExternalGroupWrites('Big', [MEMBER])
+    expect(resumes).toHaveLength(1)
+    expect(resumes[0].omit).toBe(true)
+    expect(resumes[0].bytes).toBeLessThan(1000)
+
+    // 2) First idle canonical sweep: slim probe -> full read (records synced count).
+    isRunning = false
+    resumes.length = 0
+    await ext.sweepExternalGroupWrites('Big', [MEMBER])
+    expect(resumes.map(r => r.omit)).toEqual([true, false])
+    const fullBytes = resumes[1].bytes
+    expect(fullBytes).toBeGreaterThan(400_000)
+
+    // 3) Second unchanged idle canonical sweep: slim probe only, 0 full downloads.
+    resumes.length = 0
+    await ext.sweepExternalGroupWrites('Big', [MEMBER])
+    expect(resumes.map(r => r.omit)).toEqual([true])
+
+    // 4) External append (2000 -> 2002): slim probe detects growth, fetches full, mirrors exact pair.
+    transcript.push({ content: 'external-q', role: 'user' }, { content: 'external-a', role: 'assistant' })
+    resumes.length = 0
+    await ext.sweepExternalGroupWrites('Big', [MEMBER])
+    expect(resumes.map(r => r.omit)).toEqual([true, false])
+    expect(room.chat.$groupChats.get().Big.log?.map(e => e.text)).toEqual(['external-q', 'external-a'])
+
+    // 5) Old server ignoring omit_messages: 1 call total, still mirrors exact pair.
+    ignoreOmit = true
+    canonical = false
+    transcript.push({ content: 'old-q', role: 'user' }, { content: 'old-a', role: 'assistant' })
+    resumes.length = 0
+    await ext.sweepExternalGroupWrites('Big', [MEMBER])
+    expect(resumes).toHaveLength(1)
+    expect(room.chat.$groupChats.get().Big.log?.map(e => e.text)).toEqual([
+      'external-q',
+      'external-a',
+      'old-q',
+      'old-a'
+    ])
+  })
 })

@@ -14,8 +14,12 @@ import { $groupChats, $groupClarify, appendGroupChatEntry, updateGroupChat } fro
 import type { GroupChatRoom } from './group-chat'
 import {
   failedTurnBoundaryRow,
+  getSyncedExternalGroupDisplayCount,
   groupTranscriptRowText,
+  isCanonicalGroupResume,
+  isGroupResumeMessagesOmitted,
   mirrorExternalGroupWrites,
+  recordSyncedExternalGroupCount,
   syntheticGroupUserRow
 } from './group-external-writes'
 import {
@@ -199,6 +203,7 @@ interface GroupSessionSnapshot {
    *  object, which after a failure is RETAINED as `{ status: 'error', … }`
    *  (`_fail_inflight_turn`) so a reconnecting client can rebuild the error. */
   inflight?: boolean | { error?: string; status?: string }
+  info?: { desktop_protocol?: string }
   message_count?: number
   messages?: GroupTurnTranscriptMessage[]
   messages_omitted?: boolean
@@ -286,6 +291,8 @@ interface GroupMemberSessionHandle {
   stored?: null | string | true
   /** True only when this call minted a genuinely new thread session. */
   fresh?: boolean
+  /** Resume snapshot already returned while resolving an existing session. */
+  snapshot?: GroupSessionSnapshot
 }
 
 /** Ensure the member's session FOR THIS THREAD exists and return a LIVE
@@ -393,7 +400,8 @@ export async function ensureGroupChatSession(
           return {
             runtime: res.session_id,
             stored,
-            fresh: false
+            fresh: false,
+            snapshot: res
           }
         }
       } catch (error: any) {
@@ -1100,6 +1108,63 @@ function clearGroupTurnMarker(group: string, member: GroupMember, turn: string) 
   })
 }
 
+function summarizeGroupPollSnapshot(state: GroupSessionSnapshot | null, before: number) {
+  const messages = Array.isArray(state?.messages) ? state.messages : []
+  const messagesOmitted = isGroupResumeMessagesOmitted(state)
+  const count = messagesOmitted && typeof state?.message_count === 'number' ? state.message_count : messages.length
+  const maybeGrew = count > before || (messagesOmitted && typeof state?.message_count !== 'number')
+
+  return { count, maybeGrew, messages, messagesOmitted }
+}
+
+async function resolveSettledPollReply(
+  member: GroupMember,
+  stored: GroupMemberSessionHandle['stored'],
+  liveRuntime: string,
+  binding: { isLive(): boolean },
+  before: number,
+  failedThisTurn: boolean,
+  messages: GroupTurnTranscriptMessage[],
+  messagesOmitted: boolean,
+  maybeGrew: boolean
+): Promise<
+  | { kind: 'dead' }
+  | { failedNotice: null | string; kind: 'none' }
+  | { kind: 'reply'; text: string }
+  | { kind: 'retry' }
+> {
+  let resolvedMessages = messages
+
+  if (messagesOmitted && maybeGrew && !failedThisTurn) {
+    let full: GroupSessionSnapshot | null
+
+    try {
+      full = await resumeGroupSession(member, {
+        session_id: stored || liveRuntime,
+        profile: member.name
+      })
+    } catch {
+      return { kind: 'retry' }
+    }
+
+    if (!binding.isLive()) {
+      return { kind: 'dead' }
+    }
+
+    resolvedMessages = Array.isArray(full?.messages) ? full.messages : []
+
+    if (resolvedMessages.length <= before) {
+      return { kind: 'retry' }
+    }
+  }
+
+  const pick = resolvedMessages.length > before && !failedThisTurn ? pickGroupTurnReply(resolvedMessages, before) : null
+
+  return typeof pick === 'string'
+    ? { kind: 'reply', text: pick }
+    : { failedNotice: pick?.failedNotice ?? null, kind: 'none' }
+}
+
 async function pollGroupMemberTurn(context: GroupTurnPollContext): Promise<null | string> {
   const { member, thread, dispatchEpoch, stored, liveRuntime, runtimeIds, before, binding } = context
   const started = Date.now()
@@ -1153,12 +1218,7 @@ async function pollGroupMemberTurn(context: GroupTurnPollContext): Promise<null 
       runtimeIds.add(state.session_id)
     }
 
-    let messages = Array.isArray(state?.messages) ? state.messages : []
-    const messagesOmitted =
-      messages.length === 0 &&
-      (state?.messages_omitted === true || (typeof state?.message_count === 'number' && state.message_count > 0))
-    const count =
-      messagesOmitted && typeof state?.message_count === 'number' ? state.message_count : messages.length
+    const { maybeGrew, messages, messagesOmitted } = summarizeGroupPollSnapshot(state, before)
     const busy = groupSessionBusy(state)
     // A clarify blocking inside the member's session is a question for the
     // HUMAN (#90694) — mirror it into the room store so a card renders, and
@@ -1174,50 +1234,46 @@ async function pollGroupMemberTurn(context: GroupTurnPollContext): Promise<null 
     // error unlike the pre-submit one is THIS turn's: the member did not
     // finish, and text it wrote before a tool call is not its reply.
     const failedThisTurn = failure !== null && retainedGroupTurnKey(state) !== context.leftover
-    const maybeGrew = count > before || (messagesOmitted && typeof state?.message_count !== 'number')
     const died = failedThisTurn || (failure !== null && maybeGrew)
 
     if ((maybeGrew || died) && done) {
       // Poll ticks stay lightweight while the member runs; fetch the messages
       // once the turn settles and looks like it produced a new row.
-      if (messagesOmitted && maybeGrew && !failedThisTurn) {
-        try {
-          const full = await resumeGroupSession(member, {
-            session_id: stored || liveRuntime,
-            profile: member.name
-          })
+      const outcome = await resolveSettledPollReply(
+        member,
+        stored,
+        liveRuntime,
+        binding,
+        before,
+        failedThisTurn,
+        messages,
+        messagesOmitted,
+        maybeGrew
+      )
 
-          if (!binding.isLive()) {
-            return null
-          }
-
-          messages = Array.isArray(full?.messages) ? full.messages : []
-        } catch {
-          continue
-        }
-
-        if (messages.length <= before && !failedThisTurn) {
-          continue
-        }
+      if (outcome.kind === 'dead') {
+        return null
       }
 
-      const pick = messages.length > before && !failedThisTurn ? pickGroupTurnReply(messages, before) : null
+      if (outcome.kind === 'retry') {
+        continue
+      }
 
-      if (typeof pick === 'string') {
+      if (outcome.kind === 'reply') {
         recordGroupActivity(context.group, {
-          kind: isGroupPassText(pick) ? 'passed' : 'replied',
+          kind: isGroupPassText(outcome.text) ? 'passed' : 'replied',
           member: groupMemberKey(member),
           thread
         })
 
-        return pick
+        return outcome.text
       }
 
       // The turn died on our prompt: surface the gateway's retained error
       // through the failed-turn path (activity row + roster badge) instead of
       // reading the silence as a pass or sitting out the deadline. A failed-turn
       // row whose error is gone (backend restarted since) still failed.
-      const error = failure ?? pick?.failedNotice ?? null
+      const error = failure ?? outcome.failedNotice ?? null
 
       if (error !== null) {
         throw new Error(error)
@@ -1258,10 +1314,65 @@ async function pollGroupMemberTurn(context: GroupTurnPollContext): Promise<null 
   return null
 }
 
+function tryReuseInitialBaselineSnapshot(
+  group: string,
+  sessionKey: string,
+  storedId: null | string,
+  initialSnapshot: GroupSessionSnapshot | undefined,
+  initialCanonical: boolean,
+  initialOmittedCount: number | undefined,
+  runtimeIds: Set<string>
+) {
+  if (!initialSnapshot) {
+    return null
+  }
+
+  if (!isGroupResumeMessagesOmitted(initialSnapshot)) {
+    const before = Array.isArray(initialSnapshot.messages)
+      ? initialSnapshot.messages.length
+      : initialSnapshot.message_count || 0
+
+    return { before, leftover: retainedGroupTurnKey(initialSnapshot), runtimeIds, snapshot: initialSnapshot }
+  }
+
+  if (initialCanonical && initialOmittedCount === 0) {
+    if (storedId) {
+      recordSyncedExternalGroupCount(group, sessionKey, storedId, 0, 0)
+    }
+
+    return {
+      before: 0,
+      leftover: retainedGroupTurnKey(initialSnapshot),
+      runtimeIds,
+      snapshot: { ...initialSnapshot, messages: [] }
+    }
+  }
+
+  if (initialCanonical && storedId && initialOmittedCount !== undefined) {
+    const syncedDisplay = getSyncedExternalGroupDisplayCount(group, sessionKey, storedId, initialOmittedCount)
+
+    if (syncedDisplay !== undefined) {
+      // Omit `messages` (undefined, not `[]`) so `mirrorExternalGroupWrites` does not reset the cursor to 0.
+      return {
+        before: syncedDisplay,
+        leftover: retainedGroupTurnKey(initialSnapshot),
+        runtimeIds,
+        snapshot: { ...initialSnapshot, messages: undefined }
+      }
+    }
+  }
+
+  return null
+}
+
 async function prepareGroupTurnBaseline(
+  group: string,
   member: GroupMember,
+  thread: string,
   runtime: string,
-  stored: GroupMemberSessionHandle['stored']
+  stored: GroupMemberSessionHandle['stored'],
+  fresh?: boolean,
+  initialSnapshot?: GroupSessionSnapshot
 ) {
   // Baseline: how many messages exist before our submit, and any failed
   // turn the gateway still retains from before it.
@@ -1271,6 +1382,33 @@ async function prepareGroupTurnBaseline(
   // Every runtime id this turn has seen for the member's session. Terminal
   // frames are keyed by runtime id, and a resume can hand back a fresh one.
   const runtimeIds = new Set<string>([runtime])
+
+  if (fresh) {
+    return { before: 0, leftover: null, runtimeIds, snapshot: { messages: [] } }
+  }
+
+  if (initialSnapshot?.session_id) {
+    runtimeIds.add(initialSnapshot.session_id)
+  }
+
+  const sessionKey = groupSessionKey(thread, member)
+  const storedId = typeof stored === 'string' && stored ? stored : null
+  const initialCanonical = isCanonicalGroupResume(initialSnapshot)
+  const initialOmittedCount =
+    typeof initialSnapshot?.message_count === 'number' ? initialSnapshot.message_count : undefined
+  const reused = tryReuseInitialBaselineSnapshot(
+    group,
+    sessionKey,
+    storedId,
+    initialSnapshot,
+    initialCanonical,
+    initialOmittedCount,
+    runtimeIds
+  )
+
+  if (reused) {
+    return reused
+  }
 
   try {
     const pre = await resumeGroupSession(member, {
@@ -1284,6 +1422,10 @@ async function prepareGroupTurnBaseline(
 
     if (pre?.session_id) {
       runtimeIds.add(pre.session_id)
+    }
+
+    if (initialCanonical && storedId && initialOmittedCount !== undefined && Array.isArray(pre?.messages)) {
+      recordSyncedExternalGroupCount(group, sessionKey, storedId, initialOmittedCount, pre.messages.length)
     }
   } catch {
     /* lazy session — zero messages */
@@ -1304,7 +1446,7 @@ async function runGroupChatMemberTurnLeased(
   })
 
   try {
-    const { runtime, stored, fresh } = await ensureGroupChatSession(group, member, thread)
+    const { runtime, stored, fresh, snapshot: ensuredSnapshot } = await ensureGroupChatSession(group, member, thread)
 
     if (!runtime || !binding.isLive()) {
       return null
@@ -1319,7 +1461,15 @@ async function runGroupChatMemberTurnLeased(
       thread
     })
 
-    const { before, leftover, runtimeIds, snapshot } = await prepareGroupTurnBaseline(member, runtime, stored)
+    const { before, leftover, runtimeIds, snapshot } = await prepareGroupTurnBaseline(
+      group,
+      member,
+      thread,
+      runtime,
+      stored,
+      fresh,
+      ensuredSnapshot
+    )
 
     if (!binding.isLive()) {
       return null
@@ -1401,6 +1551,78 @@ async function runGroupChatMemberTurnLeased(
   }
 }
 
+function resolveStrandedTargetSession(
+  room: GroupChatRoom,
+  group: string,
+  strandedThread: string,
+  member: GroupMember,
+  memberKey: string
+): { sessionKey: string; stored: GroupMemberSessionHandle['stored']; targetSessionId: string | true } {
+  const sessions = room.sessions || {}
+  const sessionKey = groupSessionKey(strandedThread, member)
+  const scoped = sessions[sessionKey]
+  const stored = scoped || (hasThreadScopedGroupSession(sessions, memberKey) ? null : sessions[memberKey])
+  const targetSessionId = stored || `Group: ${room.roomId || group} · ${strandedThread}`
+
+  return { sessionKey, stored, targetSessionId }
+}
+
+function recordHarvestedExternalCount(
+  canonical: boolean,
+  stored: GroupMemberSessionHandle['stored'],
+  group: string,
+  sessionKey: string,
+  omittedCount: number | undefined,
+  displayCount: number
+): void {
+  if (canonical && typeof stored === 'string' && stored && omittedCount !== undefined) {
+    recordSyncedExternalGroupCount(group, sessionKey, stored, omittedCount, displayCount)
+  }
+}
+
+async function resolveStrandedHarvestMessages(
+  group: string,
+  member: GroupMember,
+  strandedThread: string,
+  targetSessionId: string | true,
+  binding: { isLive(): boolean },
+  state: GroupSessionSnapshot | null,
+  canonical: boolean,
+  omittedCount: number | undefined
+): Promise<{ messages: GroupTurnTranscriptMessage[]; state: GroupSessionSnapshot | null } | null> {
+  if (!isGroupResumeMessagesOmitted(state)) {
+    return { messages: Array.isArray(state?.messages) ? state.messages : [], state }
+  }
+
+  if (canonical && omittedCount === 0) {
+    return { messages: [], state }
+  }
+
+  // Fetch the full transcript BEFORE clearing the stranded marker so a transient
+  // failure preserves the marker for retry instead of dropping a finished reply.
+  let full: GroupSessionSnapshot | null = null
+
+  try {
+    full = await requestForBot<GroupSessionSnapshot>(
+      member,
+      'session.resume',
+      {
+        session_id: targetSessionId,
+        profile: member.name
+      },
+      GROUP_SESSION_BACKGROUND_RESUME_OPTIONS
+    )
+  } catch {
+    return null
+  }
+
+  if (!binding.isLive() || groupSessionBusy(full) || syncGroupClarify(group, member, strandedThread, full)) {
+    return null
+  }
+
+  return { messages: Array.isArray(full?.messages) ? full.messages : [], state: full ?? state }
+}
+
 /** Post a timed-out member's finished reply into the room, if it landed
  *  after we stopped waiting. Called at the member's next turn boundary and
  *  on user sends, so long-running work is delivered late rather than lost. */
@@ -1422,19 +1644,24 @@ export async function harvestStrandedGroupReply(group: string, member: GroupMemb
     }
 
     let state: GroupSessionSnapshot | null = null
+    // The marker's own thread owns the session the reply is stranded in —
+    // the harvest must not resume a sibling thread's transcript and post
+    // its answer here.
+    const { sessionKey, stored, targetSessionId } = resolveStrandedTargetSession(
+      room,
+      group,
+      strandedThread,
+      member,
+      memberKey
+    )
 
     try {
-      // The marker's own thread owns the session the reply is stranded in —
-      // the harvest must not resume a sibling thread's transcript and post
-      // its answer here.
-      const sessions = room.sessions || {}
-      const scoped = sessions[groupSessionKey(strandedThread, member)]
-      const stored = scoped || (hasThreadScopedGroupSession(sessions, memberKey) ? null : sessions[memberKey])
       state = await requestForBot<GroupSessionSnapshot>(
         member,
         'session.resume',
         {
-          session_id: stored || `Group: ${room.roomId || group} · ${strandedThread}`,
+          omit_messages: true,
+          session_id: targetSessionId,
           profile: member.name
         },
         GROUP_SESSION_BACKGROUND_RESUME_OPTIONS
@@ -1469,6 +1696,26 @@ export async function harvestStrandedGroupReply(group: string, member: GroupMemb
       return
     }
 
+    const omittedCount = typeof state?.message_count === 'number' ? state.message_count : undefined
+    const canonical = isCanonicalGroupResume(state)
+    const harvested = await resolveStrandedHarvestMessages(
+      group,
+      member,
+      strandedThread,
+      targetSessionId,
+      binding,
+      state,
+      canonical,
+      omittedCount
+    )
+
+    if (!harvested) {
+      return
+    }
+
+    state = harvested.state
+    const { messages } = harvested
+
     // Done (or dead): the marker is consumed either way.
     updateGroupChat(group, (r: GroupChatRoom) => {
       const next = {
@@ -1480,7 +1727,6 @@ export async function harvestStrandedGroupReply(group: string, member: GroupMemb
 
       return r
     })
-    const messages = Array.isArray(state?.messages) ? state.messages : []
     // A transcript that never grew is not proof of nothing: a turn that dies
     // before its prompt is committed leaves only the retained error behind.
     // The retained error is the stranded turn's own unless a later turn ran
@@ -1534,6 +1780,7 @@ export async function harvestStrandedGroupReply(group: string, member: GroupMemb
     // #93813: whatever else reached the session while the turn was stranded
     // follows the late reply into the room.
     mirrorExternalGroupWrites(group, member, strandedThread, messages)
+    recordHarvestedExternalCount(canonical, stored, group, sessionKey, omittedCount, messages.length)
   } finally {
     binding.dispose()
   }

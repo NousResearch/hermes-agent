@@ -1717,4 +1717,85 @@ describe('group image attachments', () => {
     expect(slimPolls.length).toBeGreaterThanOrEqual(4)
     expect(fullAfterSubmit.length).toBeLessThanOrEqual(1)
   })
+
+  it('omits messages during busy stranded harvest, preserves marker on full-read failure, and skips baseline resume when already synced', async () => {
+    const room = await loadRoom()
+    const ext = await import('./group-external-writes')
+    const transcript = Array.from({ length: 2000 }, (_, i) => ({
+      content: i % 2 === 0 ? `u-${i} ${'a'.repeat(180)}` : `a-${i} ${'b'.repeat(180)}`,
+      role: i % 2 === 0 ? 'user' : 'assistant'
+    }))
+
+    let running = true
+    let failFull = false
+    const resumes: Array<{ omit?: boolean; bytes: number }> = []
+    const origRequest = host.request as (...args: any[]) => Promise<any>
+    host.request = async (method: string, params: any, ...rest: any[]) => {
+      if (method === 'session.resume') {
+        const omit = params?.omit_messages === true
+        if (!omit && failFull) {
+          throw new Error('transient network blip')
+        }
+        const payload = {
+          info: { desktop_protocol: 'hermes-gateway-v1' },
+          message_count: transcript.length,
+          messages: omit ? [] : transcript.map(m => ({ ...m })),
+          messages_omitted: omit,
+          running,
+          session_id: 'rt-strand-2k',
+          session_key: 'sid-strand-2k'
+        }
+        resumes.push({ bytes: JSON.stringify(payload).length, omit })
+
+        return payload
+      }
+      if (method === 'session.attach' || method === 'prompt.submit') {
+        return { session_id: 'rt-strand-2k', turn_id: 'turn-1', ok: true }
+      }
+
+      return origRequest(method, params, ...rest)
+    }
+
+    room.chat.updateGroupChat('Strand2k', current => {
+      current.externalCursors = { helper: 2000 }
+      current.sessions = { helper: 'sid-strand-2k' }
+      current.stranded = { helper: 2000 }
+
+      return current
+    })
+
+    // 1) Still running: 1 slim resume (< 1 KB), 0 full resumes, marker preserved.
+    await room.turns.harvestStrandedGroupReply('Strand2k', LOCAL_MEMBER)
+    expect(resumes).toHaveLength(1)
+    expect(resumes[0].omit).toBe(true)
+    expect(resumes[0].bytes).toBeLessThan(1000)
+    expect(room.chat.$groupChats.get().Strand2k.stranded?.helper).toBe(2000)
+
+    // 2) Finished, but full transcript fetch fails: marker MUST stay so retry can harvest.
+    running = false
+    failFull = true
+    transcript.push(
+      { content: roomPrompt('Strand2k'), role: 'user' },
+      { content: 'late-2k-answer', role: 'assistant' }
+    )
+    resumes.length = 0
+    await room.turns.harvestStrandedGroupReply('Strand2k', LOCAL_MEMBER)
+    expect(resumes).toHaveLength(1)
+    expect(resumes[0].omit).toBe(true)
+    expect(room.chat.$groupChats.get().Strand2k.stranded?.helper).toBe(2000)
+
+    // 3) Retry succeeds: fetches full once, posts exact late reply, clears marker, and caches synced count.
+    failFull = false
+    resumes.length = 0
+    await room.turns.harvestStrandedGroupReply('Strand2k', LOCAL_MEMBER)
+    expect(resumes.map(r => r.omit)).toEqual([true, false])
+    expect(resumes[1].bytes).toBeGreaterThan(350_000)
+    expect(room.chat.$groupChats.get().Strand2k.stranded?.helper).toBeUndefined()
+    expect(log(room, 'Strand2k').at(-1)?.text).toBe('late-2k-answer')
+
+    // 4) Subsequent sweep on unchanged canonical 2,002-message session sends 0 full resumes.
+    resumes.length = 0
+    await ext.sweepExternalGroupWrites('Strand2k', [LOCAL_MEMBER])
+    expect(resumes.map(r => r.omit)).toEqual([true])
+  })
 })

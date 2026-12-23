@@ -196,6 +196,153 @@ export function mirrorExternalGroupWrites(
   })
 }
 
+const CANONICAL_DESKTOP_PROTOCOL = 'hermes-gateway-v1'
+const SYNCED_EXTERNAL_COUNTS_MAX = 256
+
+interface SyncedExternalCount {
+  displayCount: number
+  omittedCount: number
+}
+
+// Tracks the last canonical `omit_messages: true` message_count matched to a verified full-read
+// display length (`externalCursors[key]`). Canonical `omitted_history_state` reads SQLite directly,
+// so an unchanged count means no row was appended; legacy `tui_gateway` skips the DB for live
+// in-memory sessions on `omit_messages: true`, so non-canonical idle sessions still read full.
+const syncedExternalCounts = new Map<string, SyncedExternalCount>()
+
+const syncedCountKey = (group: string, sessionKey: string, stored: string) =>
+  JSON.stringify([group, sessionKey, stored])
+
+/** True when a `session.resume` reply omitted its transcript rows (either via `messages_omitted`
+ *  or an empty `messages` array paired with a positive `message_count`). */
+export function isGroupResumeMessagesOmitted(
+  state: { message_count?: number; messages?: unknown[]; messages_omitted?: boolean } | null | undefined
+): boolean {
+  const messages = Array.isArray(state?.messages) ? state.messages : []
+
+  return (
+    messages.length === 0 &&
+    (state?.messages_omitted === true || (typeof state?.message_count === 'number' && state.message_count > 0))
+  )
+}
+
+/** True when a `session.resume` reply came from the canonical gateway, whose omitted `message_count`
+ *  reads SQLite directly (so concurrent external writes are reflected in it). */
+export function isCanonicalGroupResume(
+  state: { info?: { desktop_protocol?: string } } | null | undefined
+): boolean {
+  return state?.info?.desktop_protocol === CANONICAL_DESKTOP_PROTOCOL
+}
+
+export function getSyncedExternalGroupDisplayCount(
+  group: string,
+  sessionKey: string,
+  stored: string,
+  omittedCount: number
+): number | undefined {
+  const entry = syncedExternalCounts.get(syncedCountKey(group, sessionKey, stored))
+
+  if (!entry || entry.omittedCount !== omittedCount) {
+    return undefined
+  }
+
+  const cursor = ($groupChats.get()[group] as GroupChatRoom | undefined)?.externalCursors?.[sessionKey]
+
+  return cursor === entry.displayCount ? entry.displayCount : undefined
+}
+
+export function recordSyncedExternalGroupCount(
+  group: string,
+  sessionKey: string,
+  stored: string,
+  omittedCount: number,
+  displayCount: number
+): void {
+  const cacheKey = syncedCountKey(group, sessionKey, stored)
+  syncedExternalCounts.delete(cacheKey)
+  syncedExternalCounts.set(cacheKey, { displayCount, omittedCount })
+
+  if (syncedExternalCounts.size > SYNCED_EXTERNAL_COUNTS_MAX) {
+    syncedExternalCounts.delete(syncedExternalCounts.keys().next().value!)
+  }
+}
+
+interface SweepResumeSnapshot {
+  info?: { desktop_protocol?: string }
+  message_count?: number
+  messages?: GroupTranscriptRow[]
+  messages_omitted?: boolean
+  running?: boolean
+}
+
+async function sweepSingleExternalGroupWrite(
+  group: string,
+  member: GroupMember,
+  thread: string,
+  key: string,
+  stored: string
+): Promise<void> {
+  let state: SweepResumeSnapshot | null = null
+
+  try {
+    state = await requestForBot<SweepResumeSnapshot>(member, 'session.resume', {
+      omit_messages: true,
+      profile: member.name,
+      session_id: stored
+    })
+  } catch {
+    return // unreachable or gone: nothing to mirror from here
+  }
+
+  if (state?.running || ($groupChats.get()[group] || {}).sessions?.[key] !== stored) {
+    return
+  }
+
+  if (!isGroupResumeMessagesOmitted(state)) {
+    mirrorExternalGroupWrites(group, member, thread, state?.messages)
+
+    return
+  }
+
+  const canonical = isCanonicalGroupResume(state)
+  const omittedCount = typeof state?.message_count === 'number' ? state.message_count : undefined
+  const cursorKey = groupSessionKey(thread, member)
+
+  if (canonical && omittedCount === 0) {
+    mirrorExternalGroupWrites(group, member, thread, [])
+    recordSyncedExternalGroupCount(group, cursorKey, stored, 0, 0)
+
+    return
+  }
+
+  if (
+    canonical &&
+    omittedCount !== undefined &&
+    getSyncedExternalGroupDisplayCount(group, cursorKey, stored, omittedCount) !== undefined
+  ) {
+    return
+  }
+
+  let full: SweepResumeSnapshot | null = null
+
+  try {
+    full = await requestForBot<SweepResumeSnapshot>(member, 'session.resume', {
+      profile: member.name,
+      session_id: stored
+    })
+  } catch {
+    return
+  }
+
+  if (!full?.running && ($groupChats.get()[group] || {}).sessions?.[key] === stored) {
+    mirrorExternalGroupWrites(group, member, thread, full?.messages)
+
+    if (canonical && omittedCount !== undefined && Array.isArray(full?.messages)) {
+      recordSyncedExternalGroupCount(group, cursorKey, stored, omittedCount, full.messages.length)
+    }
+  }
+}
+
 /** Idle trigger: read every member session the room still shows a thread for
  *  and mirror what reached it, without the room driving anyone. Runs when the
  *  room is opened, so a Bot posting reports into its own room session between
@@ -223,17 +370,7 @@ export async function sweepExternalGroupWrites(group: string, members: GroupMemb
         continue
       }
 
-      let state: { messages?: GroupTranscriptRow[]; running?: boolean } | null = null
-
-      try {
-        state = await requestForBot(member, 'session.resume', { session_id: stored, profile: member.name })
-      } catch {
-        continue // unreachable or gone: nothing to mirror from here
-      }
-
-      if (!state?.running && ($groupChats.get()[group] || {}).sessions?.[key] === stored) {
-        mirrorExternalGroupWrites(group, member, thread, state?.messages)
-      }
+      await sweepSingleExternalGroupWrite(group, member, thread, key, stored)
     }
   }
 }

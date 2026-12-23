@@ -8,6 +8,7 @@ import threading
 from collections import OrderedDict
 from typing import Optional
 
+from agent import agent_init_session, delegation_backends
 from tools.user_device.schema import apply_device_parameter
 
 logger = logging.getLogger("tools.mcp.client")
@@ -86,16 +87,23 @@ def _frozen_tool_names(registered: set) -> frozenset:
 
 def _publish_tool_snapshot(
     agent, new_defs: list, new_names: set, *, snapshot_generation: int, built_generation: int, selection: tuple,
-    staged_engine_names: set, content_aware: bool, prefix_registered: Optional[set]) -> Optional[set]:
+    staged_engine_names: set, content_aware: bool, prefix_registered: Optional[set], built_backend: str,
+    undo: Optional[dict]) -> tuple[set, bool]:
     """Single atomic read-diff-publish under ``_agent_tools_lock`` so ``added`` matches what
     was published and a stale (older-generation) rebuild can't overwrite a newer one. Returns
-    the added names, or None when nothing was published (unchanged, or a newer snapshot won)."""
+    the added names and whether the pin must be written: neither when nothing was published
+    (unchanged, or a newer snapshot won)."""
+    built_defs = new_defs
     with _agent_tools_lock:
+        # A refresh that changes nothing, or loses to a newer snapshot, still settled on the one it found:
+        # from here on an earlier refresh may no longer be undone.
+        agent._tool_snapshot_owner = owner = object()
         # Tolerate an agent that never set the generation (or a non-int mock).
         published_gen = getattr(agent, "_tool_snapshot_generation", -1)
         published_gen = published_gen if isinstance(published_gen, int) else -1
         if snapshot_generation < published_gen:
-            return None  # a newer snapshot already won
+            return set(), False  # a newer snapshot already won
+        before = _tool_snapshot_state(agent)
         current_defs = _agent_tool_defs(agent)
         current = {_def_name(t) for t in current_defs}
         if prefix_registered is not None:
@@ -114,21 +122,66 @@ def _publish_tool_snapshot(
         agent._tool_snapshot_selection = selection
         # Same name set: nothing to publish, unless the caller is content_aware
         # (explicit reload, compaction) and the serialized schema bytes moved.
-        if new_names == current and not (content_aware and _tool_defs_content_changed(agent, new_defs)):
-            return None
-        agent.tools = new_defs
-        agent.valid_tool_names = new_names
-        # Publish context-engine routing names atomically with the snapshot.
-        engine_names = getattr(agent, "_context_engine_tool_names", None)
-        if isinstance(engine_names, set):
-            engine_names.clear()
-            engine_names.update(staged_engine_names)
-        return new_names - current
+        changed = new_names != current or (content_aware and _tool_defs_content_changed(agent, new_defs))
+        if changed:
+            agent.tools = new_defs
+            agent.valid_tool_names = new_names
+            # Publish context-engine routing names atomically with the snapshot.
+            engine_names = getattr(agent, "_context_engine_tool_names", None)
+            if isinstance(engine_names, set):
+                engine_names.clear()
+                engine_names.update(staged_engine_names)
+        if prefix_registered is None:  # a rebuild: route on the backend its new delegate_task is from
+            delegation_backends.adopt_built_backend(agent, built_defs, built_backend)
+        after = _tool_snapshot_state(agent)
+        if undo is not None:
+            undo.update(owner=owner, before=before, after=after)
+        # Two backends can build one schema: then only the backend moved, and it is pinned too.
+        repin = changed or after.get("_delegation_backend") != before.get("_delegation_backend")
+        return (new_names - current if changed else set()), repin
+
+
+_TOOL_SNAPSHOT_FIELDS = (
+    "tools", "valid_tool_names", "_tool_snapshot_generation", "_tool_snapshot_selection", "_delegation_backend",
+)
+
+
+def _tool_snapshot_state(agent) -> dict:
+    """The published tool snapshot. Call with ``_agent_tools_lock`` held."""
+    state = {name: vars(agent)[name] for name in _TOOL_SNAPSHOT_FIELDS if name in vars(agent)}
+    engine_names = getattr(agent, "_context_engine_tool_names", None)
+    state["engine_names"] = set(engine_names) if isinstance(engine_names, set) else None
+    return state
+
+
+def undo_tool_refresh(agent, undo: dict) -> None:
+    """Take back the refresh that filled ``undo`` (its compaction did not commit). Nothing to do when it
+    published nothing. Once another refresh has run, or any field it published has moved, the snapshot is no
+    longer its own and stays. The refresh already pinned its tools, so the restored ones are pinned again."""
+    if not undo:
+        return
+    before, after = undo["before"], undo["after"]
+    with _agent_tools_lock:
+        live = _tool_snapshot_state(agent)
+        if (agent._tool_snapshot_owner is not undo["owner"] or live.get("tools") is not after.get("tools")
+                or live != after):
+            return
+        for name in _TOOL_SNAPSHOT_FIELDS:
+            if name in before:
+                setattr(agent, name, before[name])
+            else:
+                vars(agent).pop(name, None)
+        if before["engine_names"] is not None:
+            agent._context_engine_tool_names.clear()
+            agent._context_engine_tool_names.update(before["engine_names"])
+    if (before.get("tools") is not after.get("tools")
+            or before.get("_delegation_backend") != after.get("_delegation_backend")):
+        persist_agent_tool_names(agent)
 
 
 def refresh_agent_mcp_tools(
     agent, *, enabled_override=None, disabled_override=None, quiet_mode: bool = True,
-    content_aware: bool = False, preserve_prefix: bool = False) -> set:
+    content_aware: bool = False, preserve_prefix: bool = False, undo: Optional[dict] = None) -> set:
     """Re-derive an already-built agent's tool snapshot from the live registry; returns the
     newly-added tool names (empty when unchanged). The agent snapshots ``agent.tools`` at build
     time, so servers that connect later (slow OAuth, ``/reload mcp``) are invisible until
@@ -149,7 +202,9 @@ def refresh_agent_mcp_tools(
 
     With ``preserve_prefix`` off (explicit ``/reload mcp``, and a rebuild before the
     first turn) a same-name schema change is published. The caller has already
-    accepted the cache break, or nothing has been cached yet."""
+    accepted the cache break, or nothing has been cached yet.
+
+    ``undo``: an empty dict, filled for ``undo_tool_refresh`` if this refresh published."""
     from tools.schemas import get_tool_definitions
     from tools.registry import registry
     from tools.toolsets import agent_tool_surface, tool_selection_key
@@ -157,8 +212,7 @@ def refresh_agent_mcp_tools(
     # Generation captured BEFORE the slow get_tool_definitions call (a slower caller holding an
     # OLDER set must not clobber a newer one); definitions computed OUTSIDE the lock.
     snapshot_generation = registry._generation
-    from agent.delegation_backends import adopt_built_backend, saved_backend
-    built_backend = saved_backend()
+    built_backend = delegation_backends.saved_backend()
     new_defs = agent_tool_surface(agent, list(
         get_tool_definitions(enabled_toolsets=enabled, disabled_toolsets=disabled, quiet_mode=quiet_mode) or []))
     new_names = {_def_name(t) for t in new_defs}
@@ -179,20 +233,12 @@ def refresh_agent_mcp_tools(
         content_aware = True
     # Read after the build and the membership read: a registration that landed meanwhile counts as one.
     built_generation = registry._generation
-    added = _publish_tool_snapshot(
+    added, repin = _publish_tool_snapshot(
         agent, new_defs, new_names, snapshot_generation=snapshot_generation, built_generation=built_generation,
         selection=tool_selection_key(enabled, disabled), staged_engine_names=staged_engine_names,
-        content_aware=content_aware, prefix_registered=prefix_registered)
-    backend_before = getattr(agent, "_delegation_backend", None)
-    published_gen = getattr(agent, "_tool_snapshot_generation", -1)
-    stale = isinstance(published_gen, int) and snapshot_generation < published_gen  # a newer snapshot won
-    if prefix_registered is None and not stale:  # a rebuild: route on the backend its new delegate_task is from
-        adopt_built_backend(agent, new_defs, built_backend)
-    if added is None:
-        if getattr(agent, "_delegation_backend", None) != backend_before:
-            persist_agent_tool_names(agent)  # only the backend moved (two backends build one schema): pin it
-        return set()
-    persist_agent_tool_names(agent)  # re-pin so a rebuild after agent-cache eviction restores this order
+        content_aware=content_aware, prefix_registered=prefix_registered, built_backend=built_backend, undo=undo)
+    if repin:
+        persist_agent_tool_names(agent)  # so a rebuild after agent-cache eviction restores this order
     return added
 
 
@@ -216,27 +262,53 @@ def tool_pin_version() -> str:
 
 
 def persist_agent_tool_names(agent) -> None:
-    """Best-effort: write ``agent.tools`` to the session row (freeze pin) through the agent's storage
-    interface, else through its store. The full definitions, keyed by the code that built them: another
-    process or surface derives different bytes."""
-    from agent.agent_init_session import agent_interface
+    """Best-effort: write ``agent.tools`` to the session row (freeze pin). One thread writes an agent's pin at
+    a time, so an older pin never lands on a newer one. A caller that finds a write in flight leaves its pin to
+    that writer, which writes again with what is live by then, and does not wait for the store."""
+    with _agent_tools_lock:
+        if vars(agent).get("_tool_pin_write"):
+            agent._tool_pin_write = "again"
+            return
+        agent._tool_pin_write = "writing"
+    try:
+        while True:
+            _write_tool_pin(agent)
+            with _agent_tools_lock:
+                if agent._tool_pin_write != "again":
+                    agent._tool_pin_write = None
+                    return
+                agent._tool_pin_write = "writing"
+    except BaseException:
+        with _agent_tools_lock:
+            agent._tool_pin_write = None
+        raise
+
+
+def _write_tool_pin(agent) -> None:
+    """Write the live snapshot through the agent's storage interface, else through its store. The full
+    definitions, keyed by the code that built them: another process or surface derives different bytes."""
 
     db = getattr(agent, "_session_db", None)
-    session_id = getattr(agent, "session_id", None)
-    if not db or not session_id:
+    if not db or not getattr(agent, "session_id", None):
         return
     try:
-        pin = {"version": tool_pin_version(), "tools": _agent_tool_defs(agent)}
-        if isinstance(backend := getattr(agent, "_delegation_backend", None), str) and backend:
+        version = tool_pin_version()
+        with _agent_tools_lock:
+            session_id = agent.session_id
+            pin = {"version": version, "tools": _agent_tool_defs(agent)}
+            backend = getattr(agent, "_delegation_backend", None)
+            built_against = (getattr(agent, "_tool_snapshot_generation", None),
+                             getattr(agent, "_tool_snapshot_selection", None))
+        if isinstance(backend, str) and backend:
             pin["delegation_backend"] = backend  # what its delegate_task was built from: the session routes on it
-        if (store := agent_interface(agent)) is not None:
+        if (store := agent_init_session.agent_interface(agent)) is not None:
             store.sessions.update_tool_pin(session_id, pin)
         else:
             db.update_session_tool_names(session_id, pin)
     except Exception:
         logger.debug("tool_names persist skipped", exc_info=True)
         return
-    _record_pinned_snapshot(agent, session_id)
+    _record_pinned_snapshot(session_id, *built_against)
 
 
 def _pinned_snapshot_key(session_id) -> tuple:
@@ -244,11 +316,9 @@ def _pinned_snapshot_key(session_id) -> tuple:
     return hermes_home_key(), str(session_id)
 
 
-def _record_pinned_snapshot(agent, session_id) -> None:
+def _record_pinned_snapshot(session_id, generation, selection) -> None:
     """Remember what the pin just written was built against (see ``_PINNED_SNAPSHOTS``)."""
     key = _pinned_snapshot_key(session_id)
-    generation = getattr(agent, "_tool_snapshot_generation", None)
-    selection = getattr(agent, "_tool_snapshot_selection", None)
     with _agent_tools_lock:
         _PINNED_SNAPSHOTS.pop(key, None)
         if isinstance(generation, int) and isinstance(selection, tuple):
@@ -397,8 +467,7 @@ def restore_agent_tool_prefix(agent, saved) -> bool:
             agent.tools = merged
             agent.valid_tool_names = merged_names
     if isinstance(saved, dict) and saved.get("delegation_backend"):
-        from agent.delegation_backends import adopt_built_backend
-        adopt_built_backend(agent, pinned, saved["delegation_backend"])
+        delegation_backends.adopt_built_backend(agent, pinned, saved["delegation_backend"])
     from tools.delegate_task_tool import adopt_session_delegation_mode
     adopt_session_delegation_mode(agent)  # the restored delegate_task decides joined vs background from here on
     if not same_code or merged != list(pinned):

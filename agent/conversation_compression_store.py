@@ -142,7 +142,7 @@ def _held_rows(agent: Any, lease: Any, messages: list, durable: Any) -> tuple[An
     if saved_sid is None or not isinstance(durable, list):
         return durable, 0
     if lease.watermark is not None:
-        from agent.conversation_compression import _held_watermark
+        from agent.conversation_compression_watermark import held_watermark as _held_watermark
         cap = lease.watermark = _held_watermark(agent, lease.watermark, messages, None)
         durable = [m for m in durable if not isinstance(m.get("_row_id"), int) or m["_row_id"] <= cap]
     return durable, sum(saved_sid == lease.sid and m.get("_row_id") == saved_row for m in durable)

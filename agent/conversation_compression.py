@@ -53,11 +53,12 @@ from agent.manual_compression_feedback import CompressionOutcome, compression_ab
 from agent.memory_provider import PRE_COMPRESS_CHECKPOINT_API_VERSION
 from storage_user_copy import error_type_name
 from agent.model_metadata import estimate_messages_tokens_rough, estimate_request_tokens_rough
+from agent.system_prompt import RequestState
 from agent.session_activity import ActivityProvenance, compaction_persists_session_activity, normalize_activity_provenance
 from agent.usage_anchor import set_usage_anchor
 from process_identity import holder_namespace_token
 from session_rules.session_ids import new_session_id as mint_session_id
-from agent.conversation_compression_watermark import held_archive_watermark, held_history_predates_commit
+from agent.conversation_compression_watermark import held_history_predates_commit, held_watermark
 from agent.conversation_compression_store import (
     UNREAD_ROWS_BLOCK, RetainedTail, _adopted_head,
     _active_watermark, _capture_authoritative_cooldown_under_lease, _cover_unseen_rows, _held_rows, _parent_deliberately_ended,
@@ -180,11 +181,11 @@ def compaction_status_kind(kind: str, text: object) -> str:
     return "compacting" if kind == "lifecycle" and is_compaction_progress_status(text) else str(kind)
 
 
-def _refresh_agent_tool_definitions(agent) -> bool:
+def _refresh_agent_tool_definitions(agent, undo: Optional[dict] = None) -> bool:
     """Rebuild agent.tools at the compaction commit boundary (the only moment config reaches a forever-session's
     frozen tool schemas; the prompt cache is already invalid). Returns True when tools were added."""
     from agent.tool_snapshot import refresh_agent_mcp_tools
-    added = refresh_agent_mcp_tools(agent, content_aware=True)
+    added = refresh_agent_mcp_tools(agent, content_aware=True, undo=undo)
     if added:
         logger.info("Compaction tool refresh added tools: %s", sorted(added))
     return bool(added)
@@ -2930,8 +2931,9 @@ def _fold_todo_snapshot(agent: Any, compressed: list) -> None:
             compressed.append({"role": "user", "content": todo_snapshot, "_todo_snapshot_synthetic": True})
 
 
-def _rebuild_system_prompt_at_boundary(agent: Any, system_message: str) -> str:
-    """Refresh tool schemas and rebuild the system prompt at the commit boundary."""
+def _rebuild_system_prompt_at_boundary(agent: Any, system_message: str, tool_undo: Optional[dict] = None) -> str:
+    """Refresh tool schemas (``tool_undo``: see ``refresh_agent_mcp_tools``) and rebuild the system prompt at the
+    commit boundary."""
     if getattr(agent, "_retain_seeded_system_prompt", False) is True:
         # Gateway hygiene / gateway /compress run a detached agent with a reduced toolset and no live
         # surface: its builder output drops the skills index, external provider blocks and tool guidance,
@@ -2953,7 +2955,7 @@ def _rebuild_system_prompt_at_boundary(agent: Any, system_message: str) -> str:
     # the refresh is free; when nothing changed the snapshot is byte-equal and we keep the existing list
     # object (identity matters to provider-side tool-block caching on some backends).
     try:
-        _refresh_agent_tool_definitions(agent)
+        _refresh_agent_tool_definitions(agent, tool_undo)
     except Exception:
         logger.warning(
             "compaction tool-definition refresh failed; keeping the session's existing tool snapshot", exc_info=True
@@ -3157,19 +3159,19 @@ def _publish_rotated_compaction(
     from session_rules.recovery import without_projected_orphans
     durable = without_projected_orphans(compressed)
     if store is not None:
+        from agent.conversation_compression_archive import post_commit_annotations
         from persistence.conversation.lineage import CompressionChild
         from persistence.conversation.messages import NewMessage, ReplaceResult, stamp_live
         stamps = store.lineage.publish_compression_child(
             old_session_id, CompressionChild(session_id=new_session_id, **child),
             [NewMessage.from_live(m) for m in durable], **lease_terms)
-        stamp_live(durable, ReplaceResult(rows=stamps))
+        with post_commit_annotations():
+            stamp_live(durable, ReplaceResult(rows=stamps))
     else:
         agent._session_db.publish_compression_child(parent_session_id=old_session_id, child_session_id=new_session_id, messages=durable, **child, **lease_terms)
-    # `already_present` stamping is done by run_agent's _sync_persisted_markers;
-    # this branch covers inserted/merged only; direct callers must use that wrapper.
+    # The wrapper's _sync_persisted_markers handles `already_present`.
     if compressed_user_turn_outcome in {"inserted", "merged"}:
-        # Stamp the anchor source row itself, not the (drifted, possibly out-of-range)
-        # persist index; don't match the HANDOFF row — for `merged` it is a superset.
+        # Stamp the anchor source: the persist index can drift, and a merged handoff row is a superset.
         _compressed_anchor_source = next((m for m in reversed(messages) if _is_real_user_message(m)), None)
         if isinstance(_compressed_anchor_source, dict):
             _compressed_anchor_source[_DB_PERSISTED_MARKER] = True
@@ -3412,13 +3414,7 @@ class _CommitOutcome:
     session_commit_succeeded: bool = False
     compacted_in_place: bool = False
     made_progress: bool = False
-
-
-def _held_watermark(agent: Any, watermark: Optional[int], messages: list, verbatim_tail: Optional[list]) -> Optional[int]:
-    """The in-place commit's cap; see :func:`held_archive_watermark`."""
-    from agent.agent_init_session import agent_interface
-    return held_archive_watermark(agent._session_db, agent.session_id, watermark, messages, verbatim_tail,
-                                  persistence=agent_interface(agent))
+    rolled_back: bool = False  # nothing was stored: the caller restores the prompt and tools
 
 
 _ATTEMPT_TELEMETRY_FIELDS = (
@@ -3454,6 +3450,7 @@ def _commit_compaction(
     commit_started_at = time.monotonic()
     split_status = "not_applicable"
     old_session_id: Optional[str] = None  # bound only once rotation begins
+    rolled_back = False
     if agent._session_db:
         split_status = "pending"
         try:
@@ -3510,12 +3507,16 @@ def _commit_compaction(
                 commit_compaction(
                     agent._session_db, store,
                     agent.session_id, persisted, model_config_patch=dict(PROACTIVE_PRUNE_MODEL_CONFIG_CLEAR),
-                    watermark=_held_watermark(agent, lease.watermark, messages, verbatim_tail),
+                    watermark=held_watermark(agent, lease.watermark, messages, verbatim_tail),
                     lock_holder=lease.holder, tail_count=tail_count, carried_messages=carried_messages,
                     covered_ids=covered_ids, unresolved_held=unresolved_held,
+                    system_prompt=new_system_prompt,
                 )
                 compressed = persisted
                 split_status = "in_place_committed"
+                # Rotation-independent signal; the gateway reads this (not an id diff) to re-baseline transcript
+                # handling. Set with the commit, so a later bookkeeping failure cannot hide a stored rewrite.
+                compacted_in_place = True
                 # compress() returned marker-swept copies; stamp them as persisted or the next
                 # flush re-INSERTs the whole compacted transcript, doubling the live set. Reset
                 # the flush identity set so next turn diffs against the COMPACTED transcript.
@@ -3523,12 +3524,6 @@ def _commit_compaction(
                 # `compressed`, and the stamps tell the caller the tail is already in the list.
                 stamp_db_persisted_markers([*compressed, *(verbatim_tail or ())])
                 agent._flushed_db_message_ids = set()
-                # Rotation-independent signal; the gateway reads this (not an id diff) to
-                # re-baseline transcript handling.
-                compacted_in_place = True
-                # In-place still updates the current row's prompt; rotation published it atomically above.
-                (store.sessions if store is not None else agent._session_db).update_system_prompt(
-                    agent.session_id, new_system_prompt)
                 agent._last_flushed_db_idx = 0
             else:
                 # Bind old_session_id first: it is the rollback key in the handler below.
@@ -3592,6 +3587,7 @@ def _commit_compaction(
                     from agent.transcript_repair import carry_flushed_identity
                     carry_flushed_identity(messages, flushed)
                 compressed = messages
+                rolled_back = True
                 made_progress = False
                 _restore_prune_rearm_tokens(agent.context_compressor, attempt.snapshot)
             split_status = "aborted" if old_session_id is None and not in_place else "failed_not_indexed"
@@ -3608,7 +3604,7 @@ def _commit_compaction(
     return _CommitOutcome(
         compressed=compressed, commit_started_at=commit_started_at, old_session_id=old_session_id,
         split_status=split_status, session_commit_succeeded=session_commit_succeeded,
-        compacted_in_place=compacted_in_place, made_progress=made_progress,
+        compacted_in_place=compacted_in_place, made_progress=made_progress, rolled_back=rolled_back,
     )
 
 
@@ -4054,7 +4050,8 @@ def compress_context(
         if compressed is None:
             _restore_messages_snapshot(messages, messages_before_compression)
             return messages, _existing_system_prompt(agent, system_message)
-        new_system_prompt = _rebuild_system_prompt_at_boundary(agent, system_message)
+        request_state = RequestState(agent)
+        new_system_prompt = _rebuild_system_prompt_at_boundary(agent, system_message, request_state.tool_refresh)
         commit = _commit_compaction(
             agent, messages, compressed, in_place=in_place, lease=lease, new_system_prompt=new_system_prompt,
             tail_tagged_ids=tail_tagged_ids, compressed_user_turn_outcome=compressed_user_turn_outcome,
@@ -4066,6 +4063,7 @@ def compress_context(
             # todo fold / user-anchor rows above keep their own class and are not carried.
             carried_messages=reinserted_reply,
         )
+        new_system_prompt = request_state.settle(commit.rolled_back, new_system_prompt, system_message)
         compressed = publish_selected_candidate(messages, commit.compressed, attempt.selected_in_place)  # the one write
         split_status = commit.split_status
         _compressed_est = _finish_compaction_boundary(

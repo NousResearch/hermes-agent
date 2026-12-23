@@ -917,10 +917,11 @@ InterruptedCleanup(
     failure_retryable: bool | None = None,
     failure_resets_at: int | float | None = None,
     failure_attempts: int | None = None,
+    conversation_id: ConversationId | None = None,
 )
 ```
 
-See [`SessionId`](./hook-types.md#session-id), [`TaskId`](./hook-types.md#task-id), [`TurnId`](./hook-types.md#turn-id).
+See [`SessionId`](./hook-types.md#session-id), [`TaskId`](./hook-types.md#task-id), [`TurnId`](./hook-types.md#turn-id), [`ConversationId`](./hook-types.md#conversation-id).
 
 ## InvalidResult [#invalid-result]
 
@@ -1861,10 +1862,11 @@ TurnEnded(
     failure_retryable: bool | None = None,
     failure_resets_at: int | float | None = None,
     failure_attempts: int | None = None,
+    conversation_id: ConversationId | None = None,
 )
 ```
 
-See [`SessionId`](./hook-types.md#session-id), [`TaskId`](./hook-types.md#task-id), [`TurnId`](./hook-types.md#turn-id).
+See [`SessionId`](./hook-types.md#session-id), [`TaskId`](./hook-types.md#task-id), [`TurnId`](./hook-types.md#turn-id), [`ConversationId`](./hook-types.md#conversation-id).
 
 ## TurnId [#turn-id]
 

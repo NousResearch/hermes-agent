@@ -143,6 +143,7 @@ def skills_command(args=None):
         return
 
     disabled = get_disabled_skills(config, platform)
+    visible_names = {s["name"] for s in skills}
     if mode == "2":
         new_disabled = _toggle_by_category(skills, disabled)
     else:
@@ -152,12 +153,14 @@ def skills_command(args=None):
         pre_selected = {i for i, s in enumerate(skills) if s["name"] not in disabled}
         chosen = curses_checklist(f"Skills for {platform_label}",
                                   labels, pre_selected, cancel_returns=pre_selected)
-        new_disabled = {skills[i]["name"] for i in range(len(skills)) if i not in chosen}
+        new_disabled = (disabled - visible_names) | {
+            skills[i]["name"] for i in range(len(skills)) if i not in chosen}
 
     if new_disabled == disabled:
         print(color("  No changes.", Colors.DIM))
         return
 
     save_disabled_skills(config, new_disabled, platform)
-    enabled_count = len(skills) - len(new_disabled)
-    print(color(f"✓ Saved: {enabled_count} enabled, {len(new_disabled)} disabled ({platform_label}).", Colors.GREEN))
+    disabled_count = sum(1 for s in skills if s["name"] in new_disabled)
+    enabled_count = len(skills) - disabled_count
+    print(color(f"✓ Saved: {enabled_count} enabled, {disabled_count} disabled ({platform_label}).", Colors.GREEN))

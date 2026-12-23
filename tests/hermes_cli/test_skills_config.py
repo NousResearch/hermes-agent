@@ -210,3 +210,71 @@ class TestRevokedSkillsInPicker:
             sc.skills_command()
         only_out = capsys.readouterr().out
         assert notice_twin in only_out and notice_other in only_out
+
+    def test_individual_picker_preserves_hidden_disabled_names_and_cancel_saves_nothing(self, monkeypatch, capsys):
+        from hermes_cli import skills_config as sc
+
+        rows = [
+            {"name": "revoked-hidden", "category": "archive", "description": "Bad", "revoked": "Revoked notice"},
+            {"name": "alpha", "category": "work", "description": "First"},
+            {"name": "beta", "category": "work", "description": "Second"},
+        ]
+        monkeypatch.setattr(sc, "_list_all_skills", lambda: list(rows))
+
+        # Global: Esc/cancel with hidden disabled names saves nothing.
+        saved = []
+        monkeypatch.setattr(sc, "load_config", lambda: {"skills": {"disabled": ["revoked-hidden", "ghost", "beta"]}})
+        monkeypatch.setattr(sc, "save_config", lambda cfg: saved.append(cfg))
+        with (
+            patch("hermes_cli.skills_config._select_platform", return_value=None),
+            patch("builtins.input", return_value="1"),
+            patch("hermes_cli.curses_ui.curses_checklist", lambda _t, _l, pre, **kw: set(kw["cancel_returns"])),
+        ):
+            sc.skills_command()
+        assert saved == []
+        assert "No changes." in capsys.readouterr().out
+
+        # Global: disabling alpha keeps hidden disabled names and counts only visible rows.
+        with (
+            patch("hermes_cli.skills_config._select_platform", return_value=None),
+            patch("builtins.input", return_value="1"),
+            patch("hermes_cli.curses_ui.curses_checklist", lambda _t, _l, _pre, **_kw: set()),
+        ):
+            sc.skills_command()
+        assert len(saved) == 1
+        assert saved[0]["skills"]["disabled"] == ["alpha", "beta", "ghost", "revoked-hidden"]
+        assert "0 enabled, 2 disabled" in capsys.readouterr().out
+
+        # Per-platform: Esc saves nothing, and toggling preserves both global and platform hidden names.
+        saved.clear()
+        monkeypatch.setattr(
+            sc,
+            "load_config",
+            lambda: {
+                "skills": {
+                    "disabled": ["global-hidden"],
+                    "platform_disabled": {"telegram": ["tg-hidden", "revoked-hidden"]},
+                },
+            },
+        )
+        with (
+            patch("hermes_cli.skills_config._select_platform", return_value="telegram"),
+            patch("builtins.input", return_value="1"),
+            patch("hermes_cli.curses_ui.curses_checklist", lambda _t, _l, pre, **kw: set(kw["cancel_returns"])),
+        ):
+            sc.skills_command()
+        assert saved == []
+        assert "No changes." in capsys.readouterr().out
+
+        with (
+            patch("hermes_cli.skills_config._select_platform", return_value="telegram"),
+            patch("builtins.input", return_value="1"),
+            patch("hermes_cli.curses_ui.curses_checklist", lambda _t, _l, _pre, **_kw: {1}),
+        ):
+            sc.skills_command()
+        assert len(saved) == 1
+        assert saved[0]["skills"]["disabled"] == ["global-hidden"]
+        assert saved[0]["skills"]["platform_disabled"]["telegram"] == [
+            "alpha", "global-hidden", "revoked-hidden", "tg-hidden",
+        ]
+        assert "1 enabled, 1 disabled" in capsys.readouterr().out

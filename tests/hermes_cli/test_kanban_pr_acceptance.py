@@ -3,6 +3,7 @@ import json
 import os
 import sys
 import threading
+from argparse import Namespace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
@@ -137,6 +138,18 @@ def test_merged_pr_with_confirmed_empty_requirements(github):
         for bad in ("https://github.com/other/repo/pull/7", "https://github.com/acme/repo/pull/8"):
             tid = kb.create_task(conn, title="wrong PR", completion_contract=url)
             assert not kb.complete_task(conn, tid, result="merged", metadata={"published_pr": bad})
+
+
+@pytest.mark.platforms("posix")
+def test_cli_surfaces_pr_rejection(github, capsys):
+    from hermes_cli.kanban import _cmd_complete
+    github.update(no_required=True, pr_state="OPEN")
+    with connect() as conn:
+        tid = kb.create_task(conn, title="open PR", completion_contract="acme/repo")
+    args = Namespace(task_ids=[tid], result="done", summary=None,
+                     metadata='{"published_pr":"https://github.com/acme/repo/pull/7"}', force=False)
+    assert _cmd_complete(args) != 0
+    assert "unmerged and no repository-required checks" in capsys.readouterr().err
 
 
 @pytest.mark.platforms("linux")

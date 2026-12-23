@@ -191,6 +191,30 @@ def test_search_asks_the_other_sources_but_neither_registry(web, dashboard, monk
     assert web.registry_hosts == []
 
 
+@pytest.mark.parametrize("unsearched", [False, True])
+@pytest.mark.parametrize("index", ["no match", "unavailable"])
+def test_the_table_alone_keeps_a_registry_out_of_both_passes(web, monkeypatch, index, unsearched):
+    """An invented registry the index covers: asked by the first pass without an index, else by the second."""
+    from tools import skills_hub_search as search
+
+    class AcmeRegistry(search.LobeHubSource):
+        SOURCE_ID = "acme-registry"
+        asked: list[str] = []
+
+        def search(self, query, limit=10):
+            self.asked.append(query)
+            return []
+
+    monkeypatch.setattr(search, "API_SOURCE_IDS", search.API_SOURCE_IDS | {"acme-registry"})
+    monkeypatch.setattr(search, "_INDEX_MISS_FALLBACK_IDS", search._INDEX_MISS_FALLBACK_IDS | {"acme-registry"})
+    if unsearched:
+        monkeypatch.setitem(search._UNSEARCHED_REGISTRIES, "acme-registry", ("Acme", "acme-registry/<slug>"))
+    if index == "unavailable":
+        web.index = None
+    search.unified_search("nothing-has-this-name", [search.HermesIndexSource(auth=search.GitHubAuth()), AcmeRegistry()])
+    assert AcmeRegistry.asked == ([] if unsearched else ["nothing-has-this-name"])
+
+
 @pytest.mark.parametrize("surface", ["cli", "tui"])
 def test_browse_without_an_index_asks_neither_registry(web, monkeypatch, capsys, surface):
     web.index = None

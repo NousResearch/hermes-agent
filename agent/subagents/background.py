@@ -986,13 +986,51 @@ def _settle_waiting(delegation_id: str, why: str = STOPPED_WAITING) -> bool:
     return True
 
 
+# Children a stop took out of a unit still waiting in its call's lane (each released at once, never started), by
+# unit. Claimed and taken under ``_lanes_lock``: a claim either lands before the lane starts the unit (its runner, or
+# its never-started settle, skips the child) or finds the unit started (its poll loop cancels the child instead).
+_withdrawn: dict[str, list[Any]] = {}
+
+
+def _withdraw_waiting_child(delegation_id: str, agent: Any) -> bool:
+    """Claim one child of a unit still waiting in its call's lane; False once the unit left the lane (or it was
+    claimed already)."""
+    with _lanes_lock:
+        lane = _lanes.get(_lane_of.get(delegation_id))
+        if lane is None or not any(entry[0] == delegation_id for entry in lane["waiting"]):
+            return False
+        taken = _withdrawn.setdefault(delegation_id, [])
+        if any(c is agent for c in taken):
+            return False
+        taken.append(agent)
+        return True
+
+
+def withdrawn_children(delegation_id: Optional[str]) -> tuple:
+    """Take the children a stop withdrew while the unit waited (already released): once, by its runner or its
+    never-started settle, which both run only after the unit left its lane."""
+    with _lanes_lock:
+        return tuple(_withdrawn.pop(delegation_id, ())) if delegation_id else ()
+
+
 def settle_stopped_waiting(agent: Any) -> bool:
-    """Stop by id: once every child of a unit still waiting in its call's lane is stopped, settle that unit now."""
+    """Stop by id of a child that never started, in a unit still waiting in its call's lane: once every child of the
+    unit is stopped, settle the unit now; else withdraw only this child now (released, its cancelled entry recorded
+    on the unit's row) and the unit runs the rest when it starts."""
     with _records_lock:
-        ids = [r["delegation_id"] for r in _records.values()
-               if r.get("status") in _LIVE_STATES and any(c is agent for c in r.get("_children") or ())
-               and all(getattr(c, "_delegate_stop_requested", False) is True for c in r["_children"])]
-    return any([_settle_waiting(did) for did in ids])
+        hits = [(r["delegation_id"], r.get("_release_child"), r.get("_context"),
+                 all(getattr(c, "_delegate_stop_requested", False) is True for c in r["_children"]))
+                for r in _records.values()
+                if r.get("status") in _LIVE_STATES and any(c is agent for c in r.get("_children") or ())]
+    settled = False
+    for did, release, context, whole in hits:
+        if whole:
+            settled = _settle_waiting(did) or settled
+        elif release is not None and _withdraw_waiting_child(did, agent):
+            # Under the dispatcher's Context: the release hands a durable claim back to that profile's store.
+            (context.copy().run if context is not None else lambda fn, *a: fn(*a))(release, agent)
+            settled = True
+    return settled
 
 
 def active_count(*, home: Optional[Path] = None) -> int:
@@ -1222,12 +1260,14 @@ def _dispatch_record(
     task_keys: Optional[dict[str, str]] = None,
     never_started: Optional[Callable[[str], dict[str, Any]]] = None,
     abandon_fn: Optional[Callable[[], None]] = None, children: tuple = (),
+    release_child: Optional[Callable[[Any], None]] = None,
 ) -> dict[str, Any]:
     """The in-memory record of one single (``goals is None``) or batch unit. ``unit_limit``: at most this many of the
     slot's units hold a worker thread; the rest wait in its lane. ``never_started(why)``: the result of a unit that was
     handed out but whose runner never ran (its waited submit failed, or its future was cancelled); it releases what the
     runner would have and reports each task. A stop that withdrew the unit from its lane calls ``never_started(why,
-    "cancelled")``. ``abandon_fn``: called once the stale monitor force-finalizes the unit,
+    "cancelled")``. ``release_child(child)``: releases one of ``children`` that a stop withdrew while the unit waited
+    in its lane (``settle_stopped_waiting``). ``abandon_fn``: called once the stale monitor force-finalizes the unit,
     before its lane place is released, so the call's launch control stops waiting on workers that no longer report
     (``waves.WaveGate.abandon``)."""
     is_batch = goals is not None
@@ -1255,6 +1295,7 @@ def _dispatch_record(
         # Stale-monitor bookkeeping (see _stale_monitor_loop).
         "_progress_token": None, "_progress_ts": dispatched_at, "_interrupted_at": None, "_abandon_fn": abandon_fn,
         "_never_started": never_started, "_unit_limit": unit_limit, "_children": tuple(children),
+        "_release_child": release_child,
         "_home": hermes_home_key(get_hermes_home())}  # the profile that dispatched it (``active_count(home=...)``)
 
 
@@ -1412,6 +1453,7 @@ def dispatch_async_delegation_batch(
     task_keys: Optional[dict[str, str]] = None,
     never_started: Optional[Callable[[str], dict[str, Any]]] = None,
     abandon_fn: Optional[Callable[[], None]] = None, registration: Optional[Callable] = None, children: tuple = (),
+    release_child: Optional[Callable[[Any], None]] = None,
 ) -> dict[str, Any]:
     """Dispatch a fan-out unit (a whole batch, or one ``group`` of a delegate_task call) as ONE
     background unit: ``runner`` runs its tasks and returns the combined ``{"results": [...],
@@ -1426,7 +1468,7 @@ def dispatch_async_delegation_batch(
     unit = dict(delegation_id=delegation_id, model=model, interrupt_fn=interrupt_fn, progress_fn=progress_fn,
                 task_indexes=task_indexes, call_task_indexes=call_task_indexes, task_transcripts=task_transcripts,
                 unit_limit=unit_limit, task_keys=task_keys, never_started=never_started, abandon_fn=abandon_fn,
-                children=children)
+                children=children, release_child=release_child)
     with registered_batch(
         [unit], goals=goals, context=context, toolsets=toolsets, role=role, session_key=session_key,
         parent_session_id=parent_session_id, origin_ui_session_id=origin_ui_session_id, origin_session_id=origin_session_id,

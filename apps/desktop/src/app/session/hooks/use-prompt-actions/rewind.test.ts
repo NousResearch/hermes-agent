@@ -1054,6 +1054,26 @@ describe('a later turn a delivered result started (#173933)', () => {
     expect(await planConfirmedReload(followUp, 'a2', decline)).toMatchObject({ truncateOrdinal: 1 })
     expect(decline).toHaveBeenCalledTimes(2)
   })
+
+  it('ends the turn before it: its error blocks no earlier regenerate, and the cut drops it whole', () => {
+    const messages = [
+      ...transcript.slice(0, 3),
+      row('b1', 'assistant', 'partial', {
+        errorSurface: { code: 'stream_drop', layer: 'streaming', retryable: false, toolsMayHaveRun: true },
+        rowId: 14
+      })
+    ]
+
+    const plan = planReload(messages, 'a1')
+
+    expect(plan).toMatchObject({ text: 'old prompt', truncateRowId: 11, userIndex: 0 })
+
+    // The backend cut archives every row after the prompt: only that prompt's own answer stays, as a branch.
+    const next = applyReloadOptimistic(createClientSessionState(null, messages), plan!)
+
+    expect(next.messages.map(message => message.id)).toEqual(['u1', 'a1'])
+    expect(next.messages[1]).toMatchObject({ branchGroupId: plan!.branchGroupId, hidden: true })
+  })
 })
 
 describe('failed-turn notice retry payload', () => {

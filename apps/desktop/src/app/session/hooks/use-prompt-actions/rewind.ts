@@ -840,8 +840,8 @@ export function planReload(messages: ChatMessage[], parentId: null | string): nu
     return null
   }
 
-  const nextUserOffset = messages.slice(userIndex + 1).findIndex(m => m.role === 'user')
-  const turnEnd = nextUserOffset >= 0 ? userIndex + 1 + nextUserOffset : messages.length
+  const nextTurnOffset = messages.slice(userIndex + 1).findIndex(startsTurn)
+  const turnEnd = nextTurnOffset >= 0 ? userIndex + 1 + nextTurnOffset : messages.length
 
   if (messages.slice(userIndex + 1, turnEnd).some(m => m.role === 'assistant' && m.errorSurface?.toolsMayHaveRun)) {
     return null
@@ -923,10 +923,11 @@ async function confirmIfDeepCut<P extends { truncateOrdinal: number | undefined 
   return (await confirmDeep()) ? { ...plan, confirmDeepTruncate: true } : null
 }
 
-/** Optimistic reload state: keep the user turn, hide the branch's assistants. */
+/** Optimistic reload state: keep the user turn, hide the branch's assistants. Later turns, a delivered
+ *  result's included, leave with the backend cut. */
 export function applyReloadOptimistic(state: ClientSessionState, plan: ReloadPlan): ClientSessionState {
-  const nextUserIndex = state.messages.findIndex((m, i) => i > plan.userIndex && m.role === 'user')
-  const end = nextUserIndex < 0 ? state.messages.length : nextUserIndex
+  const nextTurnIndex = state.messages.findIndex((m, i) => i > plan.userIndex && startsTurn(m))
+  const end = nextTurnIndex < 0 ? state.messages.length : nextTurnIndex
   // The rewind archives the refused user row and its error. The new prompt
   // needs the SAME optimistic identity as the new wire submission; keeping
   // the old rowId makes a refresh correctly see *two different* prompts.

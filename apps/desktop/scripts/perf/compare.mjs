@@ -39,7 +39,8 @@ const EVENT_SPIKE_METRICS = new Set(['keystroke_slow_16', 'longtasks_n', 'slow_f
 
 // A single worst frame/long task is one sample, not a distribution: show it in the
 // report, never gate on it. The pooled percentiles and >50 ms counts carry the verdict.
-const INFORMATIONAL_METRIC = /_max_ms$/
+// Explicit, not `/_max_ms$/`: `multitab`'s `reveal_max_ms` is a real gated timing.
+const INFORMATIONAL_METRICS = new Set(['frame_max_ms', 'longtask_max_ms'])
 
 // Counts that only regress when they move by a meaningful number of events.
 const MIN_DELTA_METRICS = new Map([['longtasks_over_50', 2]])
@@ -97,31 +98,25 @@ function judge(base, head, regressPct, improvePct, floor) {
 }
 
 function classifyMetricDelta(metric, base, head, scenarioName) {
-  const delta = Math.round((head - base) * 10) / 10
-  const deltaPct = base > 0 ? Math.round(((head - base) / base) * 1000) / 10 : null
-
-  if (INFORMATIONAL_METRIC.test(metric)) {
-    return { delta, deltaPct, status: 'info' }
+  if (INFORMATIONAL_METRICS.has(metric)) {
+    return 'info'
   }
 
   const minDelta = MIN_DELTA_METRICS.get(metric)
 
   if (minDelta !== undefined) {
     const moved = toTenths(head) - toTenths(base)
-    const status = moved >= toTenths(minDelta) ? 'REGRESSED' : moved <= -toTenths(minDelta) ? 'improved' : 'ok'
 
-    return { delta, deltaPct, status }
+    return moved >= toTenths(minDelta) ? 'REGRESSED' : moved <= -toTenths(minDelta) ? 'improved' : 'ok'
   }
 
-  const status = COUNT_METRICS.has(metric)
+  return COUNT_METRICS.has(metric)
     ? judge(base, head, 15, 15, 5)
     : EVENT_SPIKE_METRICS.has(metric)
       ? judge(base, head, 50, 33, 30)
       : scenarioName === 'scroll' && metric in SCROLL_TIMING_FLOORS_MS
         ? judge(base, head, 20, 20, SCROLL_TIMING_FLOORS_MS[metric])
         : judge(base, head, 30, 25, timingFloorMs(metric, base))
-
-  return { delta, deltaPct, status }
 }
 
 function median(values) {
@@ -129,6 +124,33 @@ function median(values) {
   const mid = sorted.length >> 1
 
   return sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2
+}
+
+/**
+ * Assemble one scenario's rows and regression flag from its comparable metrics.
+ * Each measurement is `{ metric, base, head, delta }`, where `delta` is the
+ * difference the thresholds judge: the measured delta between runs, or the paired
+ * median delta between interleaved runs. `base + delta` is the head the shared
+ * floors see; `head` itself is carried only for the report.
+ */
+function compareScenario(name, measurements) {
+  const rows = []
+  let regressed = false
+
+  for (const { metric, base, head, delta } of measurements) {
+    const status = classifyMetricDelta(metric, base, base + delta, name)
+    regressed = regressed || status === 'REGRESSED'
+    rows.push({
+      base,
+      delta,
+      deltaPct: base > 0 ? Math.round((delta / base) * 1000) / 10 : null,
+      head,
+      metric,
+      status
+    })
+  }
+
+  return rows.length > 0 ? { name, regressed, rows } : null
 }
 
 /** Fold several `run.mjs --json` reports of one side into one: per scenario, the median of each metric. */
@@ -165,7 +187,6 @@ export function compareRuns(baseReport, headReport) {
   const headNames = new Set((headReport?.results ?? []).map(r => r.name))
   const scenarios = []
   const unmatched = []
-  let regressed = false
 
   for (const baseEntry of baseReport?.results ?? []) {
     if (!headNames.has(baseEntry.name)) {
@@ -181,37 +202,31 @@ export function compareRuns(baseReport, headReport) {
       continue
     }
 
-    const rows = []
-    let scenarioRegressed = false
+    const measurements = []
 
     for (const [metric, headVal] of Object.entries(headEntry.metrics ?? {})) {
       const baseVal = baseEntry.metrics?.[metric]
 
-      if (!Number.isFinite(headVal) || !Number.isFinite(baseVal)) {
-        continue
+      if (Number.isFinite(headVal) && Number.isFinite(baseVal)) {
+        measurements.push({
+          base: baseVal,
+          delta: Math.round((headVal - baseVal) * 10) / 10,
+          head: headVal,
+          metric
+        })
       }
-
-      const verdict = classifyMetricDelta(metric, baseVal, headVal, headEntry.name)
-      scenarioRegressed = scenarioRegressed || verdict.status === 'REGRESSED'
-      rows.push({
-        base: baseVal,
-        delta: verdict.delta,
-        deltaPct: verdict.deltaPct,
-        head: headVal,
-        metric,
-        status: verdict.status
-      })
     }
 
-    if (rows.length > 0) {
-      regressed = regressed || scenarioRegressed
-      scenarios.push({ name: headEntry.name, regressed: scenarioRegressed, rows })
+    const scenario = compareScenario(headEntry.name, measurements)
+
+    if (scenario) {
+      scenarios.push(scenario)
     } else {
       unmatched.push(headEntry.name)
     }
   }
 
-  return { regressed, scenarios, unmatched }
+  return { regressed: scenarios.some(scenario => scenario.regressed), scenarios, unmatched }
 }
 
 const scenarioEntry = (report, name) => (report?.results ?? []).find(entry => entry.name === name)
@@ -237,7 +252,6 @@ export function comparePairedRuns(baseReports, headReports) {
     ])
   ]
   const scenarios = []
-  let regressed = false
 
   for (const name of baseNames) {
     if (!headNames.has(name)) {
@@ -265,36 +279,27 @@ export function comparePairedRuns(baseReports, headReports) {
       }
     }
 
-    const rows = []
-    let scenarioRegressed = false
+    const measurements = []
 
     for (const [metric, pairs] of pairsByMetric) {
-      const base = Math.round(median(pairs.map(([value]) => value)) * 10) / 10
-      const head = Math.round(median(pairs.map(([, value]) => value)) * 10) / 10
-      const pairedDelta = Math.round(median(pairs.map(([b, h]) => h - b)) * 10) / 10
-      // Judge the paired delta: reconstruct the head it implies for the shared floors.
-      const verdict = classifyMetricDelta(metric, base, base + pairedDelta, name)
-
-      scenarioRegressed = scenarioRegressed || verdict.status === 'REGRESSED'
-      rows.push({
-        base,
-        delta: pairedDelta,
-        deltaPct: base > 0 ? Math.round((pairedDelta / base) * 1000) / 10 : null,
-        head,
-        metric,
-        status: verdict.status
+      measurements.push({
+        base: Math.round(median(pairs.map(([value]) => value)) * 10) / 10,
+        delta: Math.round(median(pairs.map(([base, head]) => head - base)) * 10) / 10,
+        head: Math.round(median(pairs.map(([, value]) => value)) * 10) / 10,
+        metric
       })
     }
 
-    if (rows.length > 0) {
-      regressed = regressed || scenarioRegressed
-      scenarios.push({ name, regressed: scenarioRegressed, rows })
+    const scenario = compareScenario(name, measurements)
+
+    if (scenario) {
+      scenarios.push(scenario)
     } else {
       unmatched.push(name)
     }
   }
 
-  return { paired: true, regressed, scenarios, unmatched }
+  return { paired: true, regressed: scenarios.some(scenario => scenario.regressed), scenarios, unmatched }
 }
 
 export function renderMarkdownReport(comparison, options = {}) {

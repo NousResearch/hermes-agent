@@ -12,7 +12,9 @@
 // reveals `content-visibility` subtrees, lays out code blocks and hydrates lazy
 // rows, so measuring it would charge first-reveal work to steady-state scroll.
 // Pass 1 then pools 3 sweeps (24 up + 24 down frames each = 144 intervals), so
-// the nearest-rank p99 is the third-worst frame instead of the single max.
+// the nearest-rank p99 is the third-worst frame instead of the single max. Count
+// metrics stay per-sweep medians: a single-sweep base report and a pooled head
+// report must not differ by a factor of three for the same scroll behavior.
 //
 //   node scripts/perf/run.mjs scroll --spawn [--turns 80] [--steps 24]
 
@@ -208,6 +210,10 @@ export default {
       const timing = timingSweeps[0]
       const frames = timingSweeps.flatMap(s => s.frames)
       const longtasks = timingSweeps.flatMap(s => s.longtasks)
+      // The count metrics predate pooling and a base report may hold one sweep, so
+      // they are the median per-sweep count rather than the 3-sweep sum.
+      const slowFrames = timingSweeps.map(s => s.frames.filter(f => f > 33).length)
+      const longtaskCounts = timingSweeps.map(s => s.longtasks.length)
 
       // Pass 2: attribution (render counter ON). Take the median of 3 short
       // sweeps so an unrelated periodic background poll landing inside one
@@ -236,8 +242,8 @@ export default {
           frame_p95_ms: round(percentile(frames, 0.95)),
           frame_p99_ms: round(percentile(frames, 0.99)),
           frame_max_ms: round(frames.length ? Math.max(...frames) : 0),
-          slow_frames_33: frames.filter(f => f > 33).length,
-          longtasks_n: longtasks.length,
+          slow_frames_33: Math.round(median(slowFrames)),
+          longtasks_n: Math.round(median(longtaskCounts)),
           longtask_max_ms: round(maxLongtask),
           longtasks_over_50: longtasks.filter(d => d > 50).length,
           scroll_commits: Math.round(median(sweeps.map(s => s.commits))),

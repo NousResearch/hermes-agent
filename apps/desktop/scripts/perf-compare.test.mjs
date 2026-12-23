@@ -390,6 +390,35 @@ describe('desktop perf same-VM comparator', () => {
     expect(status([1, 1, 1])).toBe('ok')
   })
 
+  it('judges paired deltas, not independently subtracted medians', () => {
+    const run = value => ({ results: [{ metrics: { frame_p99_ms: value }, name: 'scroll' }] })
+    // Unpaired medians are 50 -> 68 (+18 ms, +36%): subtracting them would flag. The
+    // per-pair deltas are [0, +18, 0], a median of 0, so the paired rule stays ok.
+    const base = [50, 50, 90]
+    const head = [50, 68, 90]
+
+    const comparison = comparePairedRuns(base.map(run), head.map(run))
+    const row = comparison.scenarios[0].rows[0]
+
+    expect(row.base).toBe(50)
+    expect(row.head).toBe(68)
+    expect(row.delta).toBe(0)
+    expect(row.status).toBe('ok')
+    expect(comparison.regressed).toBe(false)
+  })
+
+  it("still gates multitab's reveal_max_ms instead of treating it as informational", () => {
+    const comparison = compareRuns(
+      { results: [{ metrics: { reveal_max_ms: 165 }, name: 'multitab' }] },
+      { results: [{ metrics: { reveal_max_ms: 800 }, name: 'multitab' }] }
+    )
+    const row = comparison.scenarios[0].rows[0]
+
+    expect(row.status).toBe('REGRESSED')
+    expect(row.status).not.toBe('info')
+    expect(comparison.regressed).toBe(true)
+  })
+
   it('keeps an exact floating-point floor boundary ok in both directions (9.1 -> 16.1 vs 16.2)', () => {
     const run = value => ({ results: [{ metrics: { keystroke_p95_ms: value }, name: 'keystroke' }] })
 

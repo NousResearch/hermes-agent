@@ -93,11 +93,17 @@ def _from_served_record() -> Optional[HostGatewayTopology]:
 
 def host_gateway_topology() -> Optional[HostGatewayTopology]:
     """The one live host gateway and its served profiles, or None when no gateway owns the role."""
-    for rung in (_from_host_record, _from_served_record):
-        topology = rung()
-        if topology is not None:
-            return topology
-    return None
+    from hermes_cli.gateway_multiplex_served import cached_probe
+    from hermes_constants import get_default_hermes_root, get_hermes_home
+
+    def _resolve() -> Optional[HostGatewayTopology]:
+        for rung in (_from_host_record, _from_served_record):
+            topology = rung()
+            if topology is not None:
+                return topology
+        return None
+
+    return cached_probe(("host_topology", str(get_hermes_home()), str(get_default_hermes_root())), _resolve)
 
 
 def host_gateway_serving(profile_name: Optional[str] = None) -> Optional[HostGatewayTopology]:

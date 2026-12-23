@@ -1039,8 +1039,12 @@ def _unfinished_delete_rows() -> list[dict[str, str]]:
 
 
 @router.get("/api/profiles")
-async def list_profiles_endpoint():
-    return await _read_profiles()
+async def list_profiles_endpoint(request: Request = None):  # type: ignore[assignment]  # None when awaited in-process
+    payload = await _read_profiles()
+    if request is None:
+        return payload
+    from hermes_cli.web_routers.sessions import _conditional_list_response
+    return await run_in_threadpool(_conditional_list_response, request, payload)
 
 
 @router.post("/api/profiles")

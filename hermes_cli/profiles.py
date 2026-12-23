@@ -997,18 +997,18 @@ def list_profiles(*, lazy_skill_count: bool = False) -> list[ProfileInfo]:
     ``lazy_skill_count=True`` is for POLLED callers (``GET /api/profiles``, ``profiles.list``):
     ``skill_count`` is the last known value, refreshed off-request, so the request never walks
     a skill tree (#114041). Default ``False`` counts synchronously (CLI, detail views)."""
+    from hermes_cli.gateway_multiplex_served import multiplex_probe_scope
     profiles = []
-    default_home = _get_default_hermes_home()
-    if default_home.is_dir():
-        profiles.append(_profile_info("default", default_home, is_default=True,
-                                      lazy_skill_count=lazy_skill_count))
-    named = _iter_named_profile_dirs()
-    if named:
-        alias_map = build_alias_map()  # ONCE, not per profile (was the dominant cost)
-        for entry in named:
-            alias_name = alias_map.get(normalize_profile_name(entry.name))
-            profiles.append(_profile_info(entry.name, entry, is_default=False, alias_name=alias_name,
-                                          lazy_skill_count=lazy_skill_count))
+    with multiplex_probe_scope():
+        default_home = _get_default_hermes_home()
+        if default_home.is_dir():
+            profiles.append(_profile_info("default", default_home, is_default=True, lazy_skill_count=lazy_skill_count))
+        if named := _iter_named_profile_dirs():
+            alias_map = build_alias_map()  # ONCE, not per profile (was the dominant cost)
+            for entry in named:
+                profiles.append(_profile_info(entry.name, entry, is_default=False,
+                                              alias_name=alias_map.get(normalize_profile_name(entry.name)),
+                                              lazy_skill_count=lazy_skill_count))
     return profiles
 
 

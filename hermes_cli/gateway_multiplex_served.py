@@ -9,11 +9,47 @@ is invisible to it, and an allowlist edited after start flips the guess before t
 
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import logging
 from pathlib import Path
-from typing import Optional
+from typing import Any, Callable, Optional
 
 logger = logging.getLogger(__name__)
+
+_PROBE_MEMO: contextvars.ContextVar[Optional[dict[Any, Any]]] = contextvars.ContextVar(
+    "hermes_multiplex_probe_memo", default=None
+)
+_MISSING = object()
+
+
+@contextlib.contextmanager
+def multiplex_probe_scope():
+    """Reuse host-level multiplexer probes within a single call (e.g. ``list_profiles``).
+
+    A fresh dict per call avoids repeating the same PID, runtime-record, and topology
+    probes once per profile without introducing cross-call TTL staleness."""
+    if _PROBE_MEMO.get() is not None:
+        yield
+        return
+    token = _PROBE_MEMO.set({})
+    try:
+        yield
+    finally:
+        _PROBE_MEMO.reset(token)
+
+
+def cached_probe(key: Any, loader: Callable[[], Any]) -> Any:
+    """Return ``memo[key]`` when inside :func:`multiplex_probe_scope`, else call ``loader`` directly."""
+    memo = _PROBE_MEMO.get()
+    if memo is None:
+        return loader()
+    hit = memo.get(key, _MISSING)
+    if hit is not _MISSING:
+        return hit
+    value = loader()
+    memo[key] = value
+    return value
 
 
 def live_default_gateway_pid() -> Optional[int]:
@@ -27,7 +63,8 @@ def live_default_gateway_pid() -> Optional[int]:
     """
     from hermes_constants import get_default_hermes_root
     from gateway.status import live_gateway_pid_for_home
-    return live_gateway_pid_for_home(get_default_hermes_root())
+    root = get_default_hermes_root()
+    return cached_probe(("default_pid", str(root)), lambda: live_gateway_pid_for_home(root))
 
 
 def recorded_served_profiles(default_root: Optional[Path] = None) -> Optional[list[str]]:
@@ -35,12 +72,18 @@ def recorded_served_profiles(default_root: Optional[Path] = None) -> Optional[li
     from before the multiplexer recorded it, or a stopped/absent gateway). Callers fall back to config
     derivation only on None: an empty list is an authoritative "serves nobody else"."""
     from hermes_constants import get_default_hermes_root
-    from gateway.status import read_runtime_status
-    if live_default_gateway_pid() is None:
-        return None
-    runtime = read_runtime_status((default_root or get_default_hermes_root()) / "gateway_state.json")
-    served = (runtime or {}).get("served_profiles")
-    return [str(p) for p in served] if isinstance(served, list) else None
+    root = default_root or get_default_hermes_root()
+
+    def _load() -> Optional[list[str]]:
+        from gateway.status import read_runtime_status
+        if live_default_gateway_pid() is None:
+            return None
+        runtime = read_runtime_status(root / "gateway_state.json")
+        served = (runtime or {}).get("served_profiles")
+        return [str(p) for p in served] if isinstance(served, list) else None
+
+    result = cached_probe(("served_profiles", str(root)), _load)
+    return list(result) if result is not None else None
 
 
 def multiplexer_served_secondaries() -> list[str]:

@@ -58,6 +58,12 @@ def _stamp(home, age_s):
     (home / "cron" / "ticker_heartbeat").write_text(str(time.time() - age_s))
 
 
+def test_listing_keeps_saved_jobs_when_the_config_backend_is_unavailable(root, monkeypatch):
+    _create("default", "saved")
+    monkeypatch.setenv("HERMES_CONFIG_BACKEND", "unavailable-test-backend")
+    assert _listed(monkeypatch) == {"saved": False}
+
+
 def test_on_a_single_profile_host_accepted_and_refused_jobs_are_both_external(root, monkeypatch):
     _create("default", "accepted")
     with pytest.raises(CronSchedulerRegistrationError):

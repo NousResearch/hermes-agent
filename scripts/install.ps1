@@ -1321,11 +1321,15 @@ function Stage-Repository {
                 if ($attempt -lt 3) { Start-Sleep -Seconds ($attempt * 5) }
             }
             if (-not $cloned) {
-                # The checkout step is where throttled downloads die: clone the
-                # graph alone, then retry materializing the tree separately.
-                Write-Warn "direct clone failed; trying deferred checkout"
-                Invoke-Logged "Cloning history" { git clone @progress @longPaths --filter=blob:none --no-checkout --branch $Branch $RepoUrl $tree }
-                if (-not $LASTEXITCODE) { $cloned = $true; $deferred = $true }
+                # Stable and commit-pinned installs already requested --no-checkout,
+                # so a deferred clone would repeat the same arguments and add no
+                # alternate retry. It is useful only for an ordinary clone whose
+                # initial checkout can fail while fetching blobs.
+                if ($checkout.Count -eq 0) {
+                    Write-Warn "direct clone failed; trying deferred checkout"
+                    Invoke-Logged "Cloning history" { git clone @progress @longPaths --filter=blob:none --no-checkout --branch $Branch $RepoUrl $tree }
+                    if (-not $LASTEXITCODE) { $cloned = $true; $deferred = $true }
+                }
             }
             if (-not $cloned) { Fail "git clone failed; no checkout published$(Get-NativeDetail)" git_clone_failed }
             if ($Commit) {

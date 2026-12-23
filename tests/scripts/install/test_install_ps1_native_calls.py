@@ -64,6 +64,27 @@ def test_repository_url_reaches_git_but_not_stage_messages(tmp_path, monkeypatch
     assert "git_fetch_failed cannot update origin URL" in output
 
 
+def test_stable_direct_clone_failure_does_not_repeat_no_checkout_clone(tmp_path, monkeypatch):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    result = _dot_sourced(r'''
+        function Ensure-Git { $true }
+        function Test-QuietOutput { $false }
+        function Get-StableTarget { "v1.2.3" }
+        function git {
+            if ($args[0] -eq "clone") { $global:cloneCalls += 1 }
+            $global:LASTEXITCODE = 1
+        }
+        $global:cloneCalls = 0
+        $Channel = "stable"
+        try { Stage-Repository } catch { Write-Host "$script:FailureClass $_" }
+        Write-Host "clone_calls=$global:cloneCalls"
+    ''')
+    output = result.stdout + result.stderr
+    assert result.returncode == 0, output
+    assert "git_clone_failed" in output
+    assert "clone_calls=3" in output
+
+
 @pytest.mark.parametrize("existing", [False, True])
 def test_relative_quiet_log_follows_powershell_location(tmp_path, monkeypatch, existing):
     monkeypatch.chdir(tmp_path)

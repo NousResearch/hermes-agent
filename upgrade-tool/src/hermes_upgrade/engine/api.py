@@ -178,6 +178,22 @@ class HomeView(Protocol):
         """
         ...
 
+    def unlinkable(self, rel: str) -> bool | None:
+        """Whether this account is proved able to unlink the entry itself (a link, not its target); read-only.
+
+        ``True`` only for a regular file or a symbolic link; ``False`` also when the proof is
+        missing (a directory or Windows junction, another kind, an unreadable fact). ``None`` when
+        the entry has no original (absent, or only created or removed in this transaction). It is a
+        question about deletion, not about writing (``opener_writable``): Windows needs no read-only
+        attribute and DELETE on the entry or FILE_DELETE_CHILD on its directory (or an enabled
+        restore privilege); POSIX needs write and search on the directory for the effective user, in
+        a sticky directory ownership of the entry or the directory by that user (never a capability
+        or euid 0 alone, nor an unmapped or overflow owner ID), and an entry whose name is no mount
+        point in the mount table.
+        The original is judged, never a staged copy.
+        """
+        ...
+
     def location(self, rel: str = "") -> str:
         """The real absolute path this entry has (or would have) in the installation, symlinks resolved.
 

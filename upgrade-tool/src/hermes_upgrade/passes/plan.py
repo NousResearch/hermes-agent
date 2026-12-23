@@ -493,6 +493,11 @@ NOTICES = {
         'D03', 'desktop-lift', '0.20.6', '1.0.2', '(a)',
         'Desktop could not transfer a saved secret. Unlock the system store and enter it again.',
     ),
+    'home-layout-relay-convert': (
+        'H08', 'relay-exporters', '0.21.4', '1.0.2', '(a)',
+        'Relay exporter settings were not converted. Run hermes migrate relay with the Relay plugin '
+        'installed.',
+    ),
     'home-layout-relay-selector': (
         'H09', 'relay-exporters', '0.21.4', '1.0.2', '(a)',
         'The Relay exporter file may not be selected. Set HERMES_NEMO_RELAY_PLUGINS_TOML to the intended '
@@ -656,6 +661,12 @@ NOTICES = {
         'An older queued Bot Chat result now waits for a live owner of its chat. The former local '
         'fallback sender is no longer available.',
     ),
+    'gateway-multiplex-rewritten': (
+        'G29', 'multiplex-summary', '0.21.5', '1.0.2', '(a)',
+        'gateway.multiplex_profiles: false is retired and was rewritten to true; one gateway per host '
+        "serves every profile. A per-profile gateway is `gateway.standalone: true` in that profile's "
+        'config (temporary shim) or `--force`.',
+    ),
     'config-browser-backend-off': (
         'C57', 'config-migration', '0.22.6', '1.0.2', '(a)',
         'Browser automation was off under the stored backend setting. That setting was removed. To keep '
@@ -668,7 +679,11 @@ NOTICES = {
     ),
 }
 
-NOTICE_TRIGGERS = {'state-schema-umask-cache': 'save-result', 'config-browser-backend-off': 'save-result'}
+NOTICE_TRIGGERS = {
+    'state-schema-umask-cache': 'save-result',
+    'gateway-multiplex-rewritten': 'save-result',
+    'config-browser-backend-off': 'save-result',
+}
 
 _HOME_ENSURE_0_20_1 = (
     Slot('home-create-skeleton', None, '0.20.0'),

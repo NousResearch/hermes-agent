@@ -87,7 +87,8 @@ def notices(text: str, targets: list[str], passes: set[str]) -> list[str]:
     if not seen:
         raise ValueError('no notices in PASSES.md section 4')
     # Keep the six-field notice tuples stable for positional consumers.
-    return [*lines, '}', '', f'NOTICE_TRIGGERS = {dict.fromkeys(result_triggers, "save-result")!r}', '']
+    triggers = [f"    {id!r}: 'save-result'," for id in result_triggers]
+    return [*lines, '}', '', 'NOTICE_TRIGGERS = {', *triggers, '}', '']
 
 
 def generate() -> str:

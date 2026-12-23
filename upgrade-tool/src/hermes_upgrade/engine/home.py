@@ -2,8 +2,10 @@
 
 import codecs
 import os
+import re
 import sqlite3
 import stat
+import sys
 from collections.abc import Iterator
 from contextlib import closing
 from dataclasses import dataclass
@@ -221,6 +223,116 @@ def _windows_writable(path: Path, *, directory: bool) -> bool:
         kernel.CloseHandle(token)
 
 
+def _windows_unlinkable(path: Path) -> bool:
+    """Ask Windows whether this process may delete the entry ``path`` itself, without deleting it.
+
+    DeleteFileW (RemoveDirectoryW for a directory link) opens the entry for DELETE with backup
+    intent and refuses a read-only one. The same open is made here and closed again: the filesystem
+    itself grants DELETE from the entry's security descriptor, FILE_DELETE_CHILD from its
+    directory's or an enabled restore privilege (an elevated service session), and reports another
+    process's handle that does not share deletion. Opening for DELETE changes nothing. Any failure
+    is a refusal.
+    """
+    import ctypes
+    from ctypes import wintypes as w
+
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.GetFileAttributesW.argtypes = (w.LPCWSTR,)
+    kernel.GetFileAttributesW.restype = w.DWORD
+    kernel.CreateFileW.argtypes = (
+        w.LPCWSTR, w.DWORD, w.DWORD, ctypes.c_void_p, w.DWORD, w.DWORD, w.HANDLE,
+    )
+    kernel.CreateFileW.restype = w.HANDLE
+    kernel.CloseHandle.argtypes = (w.HANDLE,)
+
+    name = str(path)
+    attributes = kernel.GetFileAttributesW(name)  # Of the link itself, never its target.
+    if attributes == 0xFFFFFFFF or attributes & 0x1:  # INVALID_FILE_ATTRIBUTES, FILE_ATTRIBUTE_READONLY
+        return False
+    # The entry itself; backup intent as DeleteFileW, also required to open a directory link.
+    flags = 0x00200000 | 0x02000000  # FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS
+    # DELETE; share read, write and delete; OPEN_EXISTING.
+    handle = kernel.CreateFileW(name, 0x00010000, 0x7, None, 3, flags, None)
+    if handle == ctypes.c_void_p(-1).value:
+        return False
+    kernel.CloseHandle(handle)
+    return True
+
+
+# BSD and macOS file flags that make unlink fail with EPERM, on the entry or on its directory.
+_NO_UNLINK = stat.UF_IMMUTABLE | stat.UF_APPEND | stat.SF_IMMUTABLE | stat.SF_APPEND
+
+
+_PROC = Path("/proc/self")
+
+
+def _maybe_mounted(name: str) -> bool:
+    """Whether an entry called ``name`` may be a mount point, whose unlink fails with EBUSY.
+
+    The kernel refuses when the entry is a mount point anywhere in this mount namespace, also when
+    it is reached through another mount of its directory, where neither statx nor its path shows
+    it. So any mount point with this name counts. No readable mount table: it may be one.
+    """
+    if sys.platform == "darwin":  # mount(2) there accepts directories only.
+        return False
+    try:
+        table = (_PROC / "mountinfo").read_bytes()
+    except OSError:
+        return True
+    wanted = os.fsencode(name).lower()  # A case-insensitive directory lists its own spelling.
+    for line in table.removesuffix(b"\n").split(b"\n"):
+        fields = line.split(b" ")
+        if len(fields) < 5:
+            return True
+        leaf = fields[4].rpartition(b"/")[2]
+        if re.sub(rb"\\([0-7]{3})", lambda m: bytes([int(m[1], 8) & 0xFF]), leaf).lower() == wanted:
+            return True
+    return False
+
+
+_OVERFLOW_UID = Path("/proc/sys/kernel/overflowuid")
+
+
+def _owns(user: int, *owners: int) -> bool:
+    """Whether the effective ``user`` is proved to be one of ``owners``.
+
+    Linux shows every owner that this user namespace does not map as the overflow ID, so an equal
+    overflow ID proves nothing, and neither does any ID while the overflow ID is unknown.
+    """
+    if user not in owners:
+        return False
+    if sys.platform == "darwin":  # No user namespaces, so no overflow ID.
+        return True
+    try:
+        return user != int(_OVERFLOW_UID.read_bytes())
+    except (OSError, ValueError):
+        return False
+
+
+def _posix_unlinkable(entry: os.stat_result, path: Path, pending: int | None) -> bool:
+    """unlink(2) needs the directory, not the entry: write and search, the sticky rule, no mount.
+
+    The kernel answers for the effective user (mode, ACL, privilege, read-only filesystem). A mode
+    ``pending`` for the directory in this transaction must grant it too; it cannot grant it alone,
+    since the commit deletes before it changes modes.
+    """
+    parent = path.parent
+    holder = parent.stat()
+    if (getattr(entry, "st_flags", 0) | getattr(holder, "st_flags", 0)) & _NO_UNLINK:
+        return False
+    user = os.geteuid()
+    # Only ownership counts: a capability may not apply to this inode, so one is never consulted.
+    if (holder.st_mode | (pending or 0)) & stat.S_ISVTX and not _owns(user, entry.st_uid, holder.st_uid):
+        return False
+    if _maybe_mounted(path.name):
+        return False
+    if pending is not None and user != 0:
+        classes = (6,) if holder.st_uid == user else (0, 3, 6)
+        if not any(pending >> bits & 3 == 3 for bits in classes):
+            return False
+    return os.access(parent, os.W_OK | os.X_OK, effective_ids=os.access in os.supports_effective_ids)
+
+
 class View:
     """A logical home; all path identity is canonicalized before addressing the shared overlay."""
 
@@ -352,6 +464,33 @@ class View:
         if st.st_uid == os.geteuid():
             return mode & (required << 6) == required << 6
         return any(mode & (required << bits) == required << bits for bits in (0, 3, 6))
+
+    def unlinkable(self, rel: str) -> bool | None:
+        """Whether this account is proved able to unlink the entry itself, never following its leaf link.
+
+        ``True`` only for a regular file or a symbolic link. ``False`` whenever the proof is missing:
+        a directory (a Windows junction included, which the engine cannot back up), another kind, a
+        possible mount point, an unreadable fact. ``None`` when the entry has no original. The
+        original is judged, never a staged copy. Deletes and changes nothing.
+        """
+        try:
+            logical = self._resolve(rel, follow_leaf=False)
+            q = self.overlay.lookup(logical) if self.overlay else logical
+            if q is None:
+                return None
+            if self.overlay is not None and q.is_relative_to(self.overlay.work):
+                q = logical  # A staged copy's access is not the original's.
+            entry = q.lstat()
+            if not (stat.S_ISREG(entry.st_mode) or stat.S_ISLNK(entry.st_mode)):
+                return False
+            if os.name == 'nt':
+                return _windows_unlinkable(q)
+            pending = self.overlay.modes.get(q.parent) if self.overlay else None
+            return _posix_unlinkable(entry, q, pending[1]['after'] if pending else None)
+        except (FileNotFoundError, NotADirectoryError):
+            return None
+        except OSError:
+            return False
 
     def chmod(self, rel: str, mode: int) -> None:
         if self.readonly or self.overlay is None:

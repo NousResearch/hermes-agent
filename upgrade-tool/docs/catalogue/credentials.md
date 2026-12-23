@@ -364,6 +364,8 @@ Left for Hermes (A11): Keep the old list and blanks without the applicable auth 
 
 ### pairing-merge-directories
 
+Damaged input (A13): the release merges each alternate file on its own (`v0.21.6:gateway/pairing.py:305–312`). An active file it would rewrite while its read is denied (read as `{}`, so its content would be lost) or a link it would replace: that file only is left byte-identical and reported once as `pairing-unreadable-active:<active file>`; the other files are merged and published as the release publishes them (a scoped hold on the slot's reruns, never a whole-member hold). A settled readable link needs no write and is not damage. An alternate directory that cannot be listed: `Path.glob` yields nothing, so nothing is merged from it; reported once as `pairing-unlisted-alternate:<alternate directory>`, the pair continues. Where the tagged constructor raises (undecodable alternate, non-directory, unencodable before 0.21.3, a dangling or looping active path), nothing of the member is staged; reported once as `pairing-open` (state.stop). A link loop anywhere is what the native `exists()`/`is_file()` say of it: absent. Windows matches `*.json` case-insensitively, other platforms exactly.
+
 Left for Hermes (A13): Keep both directories and active values. A valid profile open can merge direct maps again with active values winning and no marker. Reject path-like overrides under the 1.0.0 guard.
 
 Fresh branch (FRESH.md §3, Files and directories): Resolve the active side against the original layout. Create that directory with its parents on construction even without merge candidates, then merge. A missing active directory alone qualifies on this branch. Never seed grants.

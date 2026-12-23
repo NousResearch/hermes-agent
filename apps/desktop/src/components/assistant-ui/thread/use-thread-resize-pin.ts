@@ -72,6 +72,32 @@ export function registerInlineEditor(element: Element): () => void {
   }
 }
 
+function shouldScheduleResizeReconcile(params: {
+  hasAnimation: boolean
+  isRunning: boolean
+  next: ThreadScrollRestoreResizeMetrics
+  previous: ThreadScrollRestoreResizeMetrics
+  reflowed: boolean
+  resolvedTop: number
+  settledLive: boolean
+  stateKind: ThreadScrollState['kind']
+}): boolean {
+  if (!params.settledLive) {
+    return false
+  }
+
+  const alreadyPinnedGrowth =
+    params.isRunning &&
+    !params.hasAnimation &&
+    !params.reflowed &&
+    params.next.clientHeight === params.previous.clientHeight &&
+    params.next.scrollHeight >= params.previous.scrollHeight &&
+    params.stateKind === 'bottom' &&
+    params.resolvedTop === threadScrollTargetTop(THREAD_SCROLL_BOTTOM, params.next)
+
+  return !alreadyPinnedGrowth
+}
+
 // Edit intent is broadcast on pointerdown and can outlive an abandoned click.
 // Only a mounted editor in this viewport owns its session restore.
 export function hasInlineEditor(scroller: Element): boolean {
@@ -634,10 +660,22 @@ export function useThreadResizePin({
       if (resolvedTop === top && state.kind === 'offset' && shouldRefreshAnchor(state, settledLive, nextResizeMetrics)) {
         state.anchor = captureReadingAnchor(el)
       }
+      const previous = previousResizeMetrics
       previousResizeMetrics = nextResizeMetrics
       liveScrollStateRef.current = state
 
-      if (settledLive) {
+      if (
+        shouldScheduleResizeReconcile({
+          hasAnimation: Boolean(stickState.animation),
+          isRunning: isRunningRef.current,
+          next: nextResizeMetrics,
+          previous,
+          reflowed,
+          resolvedTop,
+          settledLive,
+          stateKind: state.kind
+        })
+      ) {
         scheduleReconcile()
       }
     }

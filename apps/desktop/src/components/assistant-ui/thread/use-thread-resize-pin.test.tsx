@@ -281,6 +281,26 @@ describe('useThreadResizePin layout reads', () => {
     expect(viewport.reads.clientHeight).toBe(1)
     expect(viewport.reads.scrollHeight).toBe(1)
   })
+
+  it('skips scheduling a redundant reconcile rAF on steady-state streaming growth while pinned', () => {
+    TestResizeObserver.all = []
+    vi.stubGlobal('ResizeObserver', TestResizeObserver)
+
+    const viewport = mountResizePin(true)
+    const observer = TestResizeObserver.all.find(entry => entry.targets.has(viewport.content))
+    expect(observer).toBeTruthy()
+
+    const raf = vi.spyOn(window, 'requestAnimationFrame')
+    raf.mockClear()
+
+    viewport.setScrollHeight(BOTTOM_SCROLL_HEIGHT + 240)
+    act(() => observer!.fire())
+
+    expect(viewport.getScrollTop()).toBe(BOTTOM_SCROLL_HEIGHT + 240 - CLIENT_HEIGHT)
+    expect(raf).not.toHaveBeenCalled()
+
+    raf.mockRestore()
+  })
 })
 
 describe('work fold reader ownership', () => {

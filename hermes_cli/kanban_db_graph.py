@@ -6,6 +6,12 @@ import sqlite3
 import time
 from typing import Any, Iterable, Optional
 
+# Rows per ``unlinked`` event scan page. The scan reads the whole board's
+# ``unlinked`` events once regardless of how many parent ids were requested, so
+# the page size only bounds memory; it replaces a per-id ``OR`` clause list
+# whose expression tree SQLite rejects past ~996 ids.
+_UNLINKED_SCAN_CHUNK = 5000
+
 
 def unlinked_children(conn: sqlite3.Connection, parent_ids: list[str]) -> dict[str, list[dict]]:
     """Cards that were once children of each id and got unlinked.
@@ -14,33 +20,47 @@ def unlinked_children(conn: sqlite3.Connection, parent_ids: list[str]) -> dict[s
     event on the CHILD carrying ``{"parent": <parent id>, "child": <child id>}``.
     A parent worker that unlinked its children so the dispatcher could spawn
     them therefore has an empty ``children`` bucket while this still names them
-    — the fingerprint of the summary-card deadlock (issue #172347). Matching the
-    exact ``"parent": "<id>"`` JSON fragment keeps the LIKE scan to the requested
-    parents' events before decoding; the join back to ``tasks`` carries the
-    child's live status.
+    — the fingerprint of the summary-card deadlock (issue #172347).
+
+    Fleet callers pass every non-archived id on the board, so the query must
+    not scale with the number of ids: one ``payload LIKE ?`` clause per parent
+    OR-joins into a SQLite expression tree that breaks past ~996 clauses
+    (``Expression tree is too large``). Instead the ``unlinked`` events are
+    scanned once, in chunks, and matched against the requested parents in
+    Python. The join back to ``tasks`` carries the child's live status.
     """
     if not parent_ids:
         return {}
     by_parent: dict[str, list[dict]] = {pid: [] for pid in parent_ids}
-    clauses = " OR ".join("e.payload LIKE ?" for _ in parent_ids)
-    params = tuple(f'%"parent": "{pid}"%' for pid in parent_ids)
     seen: set[tuple[str, str]] = set()
-    for row in conn.execute(
-        f"SELECT e.payload AS payload, t.id AS id, t.title AS title, t.status AS status "
-        f"FROM task_events e JOIN tasks t ON t.id = e.task_id "
-        f"WHERE e.kind = 'unlinked' AND ({clauses}) ORDER BY t.id",
-        params,
-    ).fetchall():
-        payload = _json_or(row["payload"], None)
-        if not isinstance(payload, dict):
-            continue
-        parent_id = str(payload.get("parent") or "")
-        if parent_id not in by_parent or (parent_id, str(row["id"])) in seen:
-            continue
-        seen.add((parent_id, str(row["id"])))
-        by_parent[parent_id].append(
-            {"id": row["id"], "title": row["title"], "status": row["status"]}
-        )
+    last_event_id = 0
+    while True:
+        rows = conn.execute(
+            "SELECT e.id AS event_id, e.payload AS payload, "
+            "t.id AS id, t.title AS title, t.status AS status "
+            "FROM task_events e JOIN tasks t ON t.id = e.task_id "
+            "WHERE e.kind = 'unlinked' AND e.id > ? ORDER BY e.id "
+            "LIMIT ?",
+            (last_event_id, _UNLINKED_SCAN_CHUNK),
+        ).fetchall()
+        if not rows:
+            break
+        last_event_id = rows[-1]["event_id"]
+        for row in rows:
+            payload = _json_or(row["payload"], None)
+            if not isinstance(payload, dict):
+                continue
+            parent_id = str(payload.get("parent") or "")
+            if parent_id not in by_parent or (parent_id, str(row["id"])) in seen:
+                continue
+            seen.add((parent_id, str(row["id"])))
+            by_parent[parent_id].append(
+                {"id": row["id"], "title": row["title"], "status": row["status"]}
+            )
+        if len(rows) < _UNLINKED_SCAN_CHUNK:
+            break
+    for children in by_parent.values():
+        children.sort(key=lambda child: str(child["id"]))
     return by_parent
 
 

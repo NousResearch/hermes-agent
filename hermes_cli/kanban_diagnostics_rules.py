@@ -2,7 +2,7 @@
 
 Moved out of ``kanban_diagnostics.py`` to offset the line growth of
 ``_rule_running_parent_no_children`` under the code-health ratchet: the module
-is long past its 2000-line target and only its line count may go down.
+is past its line budget and only its line count may go down.
 
 The rule itself is stateless and read-only like every other rule; it imports
 the ``Diagnostic`` / ``DiagnosticAction`` dataclasses and the small field
@@ -56,11 +56,22 @@ def running_parent_no_children(task, events, runs, now, cfg):
             "Complete the summary card if the child work is done",
             f"hermes kanban complete {task_id}", suggested=True,
         ),
-        kd._cli_hint(
-            "Or re-link a child so the dependency gate serialises the work",
-            f"hermes kanban link {task_id} {child_ids[0]}",
-        ),
     ]
+    # ``link_tasks`` refuses a child that is already running (hermes_cli/kanban_db
+    # link_tasks), so hint a child the command would actually accept: a
+    # finished one first (re-linking restores the gate without disturbing a
+    # live run), otherwise the first idle one, and nothing when every unlinked
+    # child is running — the hint must not name a command that raises.
+    linkable = [str(c["id"]) for c in unlinked_children
+                if c.get("status") in ("todo", "ready", "blocked", "done", "archived")]
+    finished = [str(c["id"]) for c in unlinked_children
+                if c.get("status") in ("done", "archived")]
+    link_target = (finished or linkable or [None])[0]
+    if link_target:
+        actions.append(kd._cli_hint(
+            "Or re-link a child so the dependency gate serialises the work",
+            f"hermes kanban link {task_id} {link_target}",
+        ))
     return [kd.Diagnostic(
         kind="parent_running_no_children", severity="warning",
         title=f"Summary card running with 0 linked children ({len(child_ids)} unlinked)",

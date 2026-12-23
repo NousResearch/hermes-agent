@@ -167,3 +167,78 @@ def test_parent_running_no_children_silent_without_graph():
     now = int(time.time())
     task = _task(last_heartbeat_at=now - 60)
     assert kd.compute_task_diagnostics(task, [], [], now=now) == []
+
+
+def test_parent_running_no_children_link_hint_targets_an_idle_child():
+    """``link_tasks`` rejects a running child, so the hint must not name one."""
+    from hermes_cli import kanban_diagnostics as kd
+
+    now = int(time.time())
+    task = _task(last_heartbeat_at=now - 60)
+    graph = _graph(unlinked=[
+        {"id": "t_child_busy", "title": "busy", "status": "running"},
+        {"id": "t_child_idle", "title": "idle", "status": "ready"},
+    ])
+    diags = kd.compute_task_diagnostics(task, [], [], now=now, graph=graph)
+    assert [d.kind for d in diags] == ["parent_running_no_children"]
+    links = [a.payload.get("command") for d in diags for a in d.actions
+             if (a.payload.get("command") or "").startswith("hermes kanban link ")]
+    assert links == ["hermes kanban link t_parent01 t_child_idle"]
+
+
+def test_parent_running_no_children_link_hint_omitted_when_all_children_running():
+    from hermes_cli import kanban_diagnostics as kd
+
+    now = int(time.time())
+    task = _task(last_heartbeat_at=now - 60)
+    graph = _graph(unlinked=[
+        {"id": "t_child_busy", "title": "busy", "status": "running"},
+    ])
+    diags = kd.compute_task_diagnostics(task, [], [], now=now, graph=graph)
+    assert [d.kind for d in diags] == ["parent_running_no_children"]
+    assert not [a for d in diags for a in d.actions
+                if (a.payload.get("command") or "").startswith("hermes kanban link ")]
+    assert any(a.payload.get("command") == "hermes kanban complete t_parent01"
+               for d in diags for a in d.actions)
+
+
+def test_graph_contexts_handles_more_ids_than_sqlite_expression_limit(kb):
+    """A fleet board passes every non-archived id to ``task_graph_contexts``.
+
+    An OR-clause per id builds a SQLite expression tree that raises
+    ``OperationalError: Expression tree is too large`` past ~996 ids, which
+    would break ``kanban diagnostics`` for every card on a large board.
+    """
+    conn = _connect()
+    try:
+        parent = kb.create_task(conn, title="parent", assignee="default")
+        child = kb.create_task(conn, title="child", parents=[parent], assignee="atlas")
+        kb.unlink_tasks(conn, parent, child)
+        ids = [parent, child] + [f"t_filler{i:05d}" for i in range(1200)]
+
+        contexts = kb.task_graph_contexts(conn, ids)
+
+        assert [c["id"] for c in contexts[parent]["children_unlinked"]] == [child]
+        assert contexts[child]["children_unlinked"] == []
+        assert contexts["t_filler00000"]["children_unlinked"] == []
+    finally:
+        conn.close()
+
+
+def test_graph_contexts_scans_unlinked_events_in_pages(kb, monkeypatch):
+    """More ``unlinked`` events than one scan page are still all returned."""
+    from hermes_cli import kanban_db_graph as kbg
+
+    monkeypatch.setattr(kbg, "_UNLINKED_SCAN_CHUNK", 2)
+    conn = _connect()
+    try:
+        parent = kb.create_task(conn, title="parent", assignee="default")
+        children = [kb.create_task(conn, title=f"child{i}", parents=[parent], assignee="atlas")
+                    for i in range(5)]
+        for c in children:
+            kb.unlink_tasks(conn, parent, c)
+
+        ctx = kb.task_graph_context(conn, parent)
+        assert sorted(c["id"] for c in ctx["children_unlinked"]) == sorted(children)
+    finally:
+        conn.close()

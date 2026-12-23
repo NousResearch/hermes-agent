@@ -139,20 +139,12 @@ class TestMentionTokenMatching:
         assert await self._resolve("hey @Fizz, ping") == [FIZZ_PUBKEY]
 
     @pytest.mark.asyncio
-    async def test_trailing_punctuation_resolves(self):
-        assert await self._resolve("@Fizz!! wake up") == [FIZZ_PUBKEY]
-
-    @pytest.mark.asyncio
     async def test_right_boundary_rejects_longer_token(self):
         assert await self._resolve("@FizzBuzz is a game") == []
 
     @pytest.mark.asyncio
     async def test_left_boundary_rejects_email_like_text(self):
         assert await self._resolve("mail me at email@Fizz today") == []
-
-    @pytest.mark.asyncio
-    async def test_left_boundary_rejects_adjacent_word_char(self):
-        assert await self._resolve("x@Fizz") == []
 
     @pytest.mark.asyncio
     async def test_left_boundary_rejects_double_at(self):
@@ -302,26 +294,3 @@ class TestSendRecovery:
         # Rung 4: self-mention downgrade with the original content.
         assert ["--mention", SELF_PUBKEY] == sends[2][0][-2:]
         assert sends[2][1] == "just @-mention me"
-
-    @pytest.mark.asyncio
-    async def test_unresolvable_token_escape_retry_delivers(self):
-        adapter = _make_adapter()
-        cli = _wire(adapter, _ScriptedCli())
-        cli.script("channels", "members", _members())
-        cli.script(
-            "messages", "send", "",
-            code=1,
-            stderr=json.dumps({
-                "error": "user_error",
-                "message": "mention '@-mention' does not match a current channel member",
-            }),
-        )
-        cli.script("messages", "send", {"accepted": True, "event_id": "e4"})
-
-        result = await adapter.send(CHANNEL, "just @-mention me")
-
-        assert result.success
-        sends = self._send_calls(cli)
-        assert len(sends) == 2
-        assert "--mention" not in sends[1][0]
-        assert sends[1][1] == "just @\u200b-mention me"

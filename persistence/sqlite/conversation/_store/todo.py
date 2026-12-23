@@ -6,9 +6,9 @@ import json
 from typing import Any, Optional
 from persistence.sqlite._holder import StoreHolder
 from persistence.sqlite.conversation._store.messages import _display_dedupe_key, _display_identity, _resume_lineage_ids
+from persistence.sqlite.conversation._store.rare_rows import TODO, TODO_ROWS_SQL, rare_ids_sql
 
 
-_TODO_TOOLS = "tool_name IN ('todo_list', 'todo')"
 
 
 def get_latest_todo_result(holder: StoreHolder, session_id: str, *, max_chars: Optional[int] = None) -> Optional[str]:
@@ -29,14 +29,15 @@ def get_latest_todo_result(holder: StoreHolder, session_id: str, *, max_chars: O
     with holder._read_ctx() as conn:
         removed = _removed_todo_copies(holder, conn, session_ids)
         for sid in reversed(session_ids):
+            rare_ids, ids_params = rare_ids_sql(conn, [sid], TODO)
             before_id = 2**63 - 1
             while True:
                 rows = conn.execute(
                     "SELECT id, role, content, timestamp, tool_call_id, tool_calls, tool_name, message_uid, "
-                    "absorbed_message_uids FROM messages INDEXED BY idx_messages_session_id "
-                    f"WHERE session_id = ? AND id < ? AND role = 'tool' AND {_TODO_TOOLS} AND (active = 1 OR compacted = 1) "
+                    f"absorbed_message_uids FROM messages WHERE id IN ({rare_ids}) "
+                    f"AND +session_id = ? AND id < ? AND role = 'tool' AND {TODO_ROWS_SQL} AND (active = 1 OR compacted = 1) "
                     "AND length(content) <= ? ORDER BY id DESC LIMIT 100",
-                    (sid, before_id, max_chars),
+                    (*ids_params, sid, before_id, max_chars),
                 ).fetchall()
                 if not rows:
                     break
@@ -98,11 +99,12 @@ def _todo_copies(holder: StoreHolder, row, identity: Any = None) -> list[Any]:
 def _removed_todo_copies(holder: StoreHolder, conn, session_ids: list[str]) -> dict[Any, int]:
     """Copy identity -> newest removed (``active=0, compacted=0``) Todo result row id in the lineage."""
     removed: dict[Any, int] = {}
+    rare_ids, ids_params = rare_ids_sql(conn, session_ids, TODO)
     for row in conn.execute(
             "SELECT id, role, timestamp, tool_call_id, tool_calls, tool_name, message_uid, absorbed_message_uids, "
             "display_identity, CASE WHEN display_identity IS NULL THEN content END AS content "
-            f"FROM messages WHERE session_id IN ({','.join('?' * len(session_ids))}) AND active = 0 "
-            f"AND compacted = 0 AND role = 'tool' AND {_TODO_TOOLS}", tuple(session_ids)):
+            f"FROM messages WHERE id IN ({rare_ids}) AND +session_id IN ({','.join('?' * len(session_ids))}) AND active = 0 "
+            f"AND compacted = 0 AND role = 'tool' AND {TODO_ROWS_SQL}", (*ids_params, *session_ids)):
         for copy in _todo_copies(holder, row, row["display_identity"]):
             removed[copy] = max(removed.get(copy, 0), row["id"])
     return removed

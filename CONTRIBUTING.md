@@ -93,7 +93,7 @@ The reason is maintenance load, not quality. Every external product absorbed int
 
 Publish these as a **standalone plugin repo** instead:
 
-- Implement the relevant ABC and use the existing plugin discovery path (`~/.hermes/plugins/`, project `.hermes/plugins/`, or a pip entry point) — see [Build a Hermes Plugin](https://hermes-agent.nousresearch.com/docs/guides/build-a-hermes-plugin)
+- Implement the relevant ABC and use the existing plugin discovery path (`~/.hermes/plugins/`, project `.hermes/plugins/`, or a pip entry point) — see [Build a Hermes Plugin](https://hermesagent.com/docs/developer-guide/plugins)
 - Register lifecycle hooks (`pre_tool_call`, `post_tool_call`, `pre_llm_call`, `post_llm_call`, `on_session_start`, `on_session_end`), tools (`ctx.register_tool`), and CLI subcommands (`ctx.register_cli_command`) through the surface we already expose — no core changes needed
 - If your plugin needs a capability the framework doesn't expose, that's a feature request to **widen the generic plugin surface** (a new hook or `ctx` method) — never special-case your plugin in core
 - Promote it in the [Nous Research Discord](https://discord.gg/NousResearch) `#plugins-skills-and-skins` channel so users can find and install it
@@ -104,7 +104,7 @@ A well-built third-party-product plugin can clear automated review and still be 
 
 ## Submitting a Plugin to the Catalog
 
-A standalone plugin reaches users through the [plugin catalog](https://hermes-agent.nousresearch.com/docs/user-guide/features/plugin-catalog), browsable on the [Hermes Marketplace](https://hermes-agent.nousresearch.com/marketplace): a PR to this repo adding one `plugin-catalog/<name>.yaml` file that pins your repo at an exact commit. Read **[Submitting to the plugin catalog](https://hermes-agent.nousresearch.com/docs/developer-guide/plugins/catalog-submission)** before opening one. It covers what to check first (`hermes plugins validate --install-deps`), how review works, and every admission rule. The canonical rules live in [`plugin-catalog/README.md`](plugin-catalog/README.md); if you change them, change the mirrored block in the docs page in the same PR (a test keeps the two identical).
+A standalone plugin reaches users through the [plugin catalog](https://hermesagent.com/docs/user-guide/features/plugin-catalog), browsable on the [Hermes Marketplace](https://hermesagent.com/marketplace): a PR to this repo adding one `plugin-catalog/<name>.yaml` file that pins your repo at an exact commit. Read **[Submitting to the plugin catalog](https://hermesagent.com/docs/developer-guide/plugins/catalog-submission)** before opening one. It covers what to check first (`hermes plugins validate --install-deps`), how review works, and every admission rule. The canonical rules live in [`plugin-catalog/README.md`](plugin-catalog/README.md); if you change them, change the mirrored block in the docs page in the same PR (a test keeps the two identical).
 
 The rules that most often send a submission back: the plugin must extend Hermes only through public hooks, `ctx.register_*` APIs and the Desktop SDK (no patching core code or Desktop markup at runtime), must not update itself, must declare the capabilities it registers, and must disclose risky behaviour.
 
@@ -170,7 +170,7 @@ script or tool in this repository, so the commands below also work without
 | Recipe | Runs |
 |---|---|
 | `just setup` | `setup-hermes.sh --runtime-only --test-environment` (PowerShell: `setup-hermes.ps1 -RuntimeOnly`) |
-| `just check` | `scripts/check`, every blocking lint check; `just check --only health` selects checks |
+| `just check` | `scripts/check`, every blocking lint check, on what the diff against `origin/main` can affect (`--full`: the whole tree); `just check --only health` selects checks |
 | `just fix` | the pinned ruff with `--fix`, then `pnpm -r fix` |
 | `just test <paths>` | `scripts/run_tests.sh <paths>`; refuses to start without a path, even with flags |
 | `just test-all` | the full Python suite |
@@ -375,7 +375,7 @@ hermes-agent/
 ├── skills/                   # Bundled skills (copied to ~/.hermes/skills/ on install)
 ├── optional-skills/          # Official optional skills (discoverable via hub, not activated by default)
 ├── tests/                    # Test suite
-├── apps/docs/                # Documentation site, own install/lockfile (hermes-agent.nousresearch.com)
+├── apps/docs/                # Documentation site, own install/lockfile (hermesagent.com/docs)
 │
 ├── cli-config.yaml.example   # Example configuration (copied to ~/.hermes/config.yaml)
 └── AGENTS.md                 # Development guide for AI coding assistants
@@ -982,6 +982,32 @@ Hermes has terminal access. Security matters.
 - **Test on all platforms** if your change touches file paths, process management, or shell commands
 
 If your PR affects security, note it explicitly in the description.
+
+### Revoking a published skill
+
+`hermes_cli/data/revoked-skills.json` lists the skills Hermes refuses to install, update or load. A merge to
+`main` publishes it to installed clients. Add an entry in a reviewed PR:
+
+```json
+{"repo": "owner/name", "reason": "Short, factual, shown to users.", "action": "What to do if it ran.", "date": "2026-12-23"}
+{"hash": "sha256:0123456789abcdef", "reason": "Short, factual, shown to users.", "date": "2026-12-23"}
+```
+
+- `repo` covers every skill from that GitHub repository, through any registry and in any letter case. Use it
+  when the owner or the whole repository is malicious.
+- `hash` covers one exact version. It is the `content_hash` that `skills/.hub/lock.json` records at install, and
+  one changed byte gives a different hash. ClawHub, LobeHub and other skills with no GitHub repository can only be
+  listed this way.
+- An entry never matches on a skill's name. The reason may link a public report.
+- `action` is optional. Write full sentences saying what someone who already has the skill must do, for example change
+  their passwords from a clean device. Hermes shows it only for an installed skill, before the removal command, and
+  never when it refuses an install, because then nothing ran. Set it whenever the skill could have run harmful code:
+  removing the skill does not undo that.
+- To withdraw an entry, delete it. Online clients pick that up only after they also update Hermes, because the
+  copy shipped with their version still applies.
+
+`node --test apps/docs/tests/validate-feeds.test.mjs` and `tests/tools/test_skill_revocation.py` check the file.
+Do not install a listed skill to compute its hash; take the hash from a report or an isolated machine.
 
 ### Dependency pinning policy (supply chain hardening)
 

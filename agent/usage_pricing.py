@@ -142,6 +142,8 @@ class CostResult:
     fetched_at: Optional[datetime] = None
     pricing_version: Optional[str] = None
     notes: tuple[str, ...] = ()
+    #: ``(kind, dollars)`` per kind of token used, summing to ``amount_usd``; empty when not priced by token.
+    breakdown: tuple[tuple[str, Decimal], ...] = ()
 
 
 _UTC_NOW = lambda: datetime.now(UTC)
@@ -174,6 +176,7 @@ _GOOGLE_URL = "https://ai.google.dev/pricing"
 _OPUS = ("5.00", "25.00", "0.50", "6.25")
 _SONNET = ("3.00", "15.00", "0.30", "3.75")
 _OPUS_5_5 = ("4.00", "20.00", "0.20", "5.00")
+_SONNET_5_6 = ("2.00", "10.00", "0.10", "2.50")
 _FABLE_5_2 = ("8.00", "40.00", "0.20", "10.00")
 _SNAPSHOTS: tuple[tuple[str, Optional[str], str, dict], ...] = (
     # OpenAI GPT-5.6 (Sol/Terra/Luna). Cache write = 1.25x input, cache read =
@@ -211,6 +214,11 @@ _SNAPSHOTS: tuple[tuple[str, Optional[str], str, dict], ...] = (
     # Fable 5.2 and Mythos 5.2 share rates; cache hits are 0.025x input.
     ("anthropic", _ANTHROPIC_URL, "anthropic-pricing-2026-11", {
         ("claude-fable-5-2", "claude-mythos-5-2"): _FABLE_5_2,
+    }),
+    # Opus 5.6 and Sonnet 5.6 cache hits are 0.05x input (1h cache writes are 2x via _cache_write_buckets).
+    ("anthropic", _ANTHROPIC_URL, "anthropic-pricing-2026-12", {
+        "claude-opus-5-6": _OPUS_5_5,
+        "claude-sonnet-5-6": _SONNET_5_6,
     }),
     ("openai", "https://openai.com/api/pricing/", "openai-pricing-2026-03-16", {
         "gpt-4o": ("2.50", "10.00", "1.25"), "gpt-4o-mini": ("0.15", "0.60", "0.075"),
@@ -262,6 +270,10 @@ _SNAPSHOTS: tuple[tuple[str, Optional[str], str, dict], ...] = (
     }),
     ("bedrock", _BEDROCK_URL, "anthropic-list-2026-11", {
         "anthropic.claude-fable-5-2": _FABLE_5_2,
+    }),
+    ("bedrock", _BEDROCK_URL, "anthropic-list-2026-12", {
+        "anthropic.claude-opus-5-6": _OPUS_5_5,
+        "anthropic.claude-sonnet-5-6": _SONNET_5_6,
     }),
     ("bedrock", _BEDROCK_URL, "bedrock-pricing-2026-06", {"anthropic.claude-sonnet-5": _SONNET}),
     ("bedrock", _BEDROCK_URL, "bedrock-pricing-2026-04", {
@@ -395,7 +407,7 @@ _ANTHROPIC_FAST_MODE_PRICING: dict[str, PricingEntry] = {
     )
     for _model in _models
 }
-del _BEDROCK_URL, _ANTHROPIC_URL, _GOOGLE_URL, _OPUS, _SONNET, _OPUS_5_5, _FABLE_5_2
+del _BEDROCK_URL, _ANTHROPIC_URL, _GOOGLE_URL, _OPUS, _SONNET, _OPUS_5_5, _SONNET_5_6, _FABLE_5_2
 
 # GPT-5.6 / GPT-6 tier "-pro" high-effort variants bill at the base tier's per-token
 # rates (more tokens per task, not a higher rate); the Hermes-side "-900k" Codex
@@ -699,6 +711,14 @@ _CHAT_USAGE_SHAPE = (
 )
 
 
+def has_chat_usage_counts(usage: Any) -> bool:
+    """A Chat usage snapshot: some prompt/completion counter ``normalize_usage`` reads (alias or explicit
+    zero) is present, and every present one is a non-negative int. A parsed ``{}`` is no snapshot."""
+    counts = [n for paths in _CHAT_USAGE_SHAPE[:2] for (key,) in paths
+              if (n := usage.get(key) if isinstance(usage, dict) else getattr(usage, key, None)) is not None]
+    return bool(counts) and all(type(n) is int and n >= 0 for n in counts)
+
+
 # Where each wire reports the tier a cache write was granted at: (tier, path).
 _CACHE_WRITE_TIER_PATHS = (
     ("5m", ("cache_creation", "ephemeral_5m_input_tokens")),
@@ -804,6 +824,31 @@ def _unknown_cost(source: CostSource, *notes: str) -> CostResult:
     return CostResult(amount_usd=None, status="unknown", source=source, label="n/a", notes=notes)
 
 
+def _usage_charges(usage: CanonicalUsage, entry: PricingEntry) -> tuple[dict[str, Decimal], Optional[tuple[str, ...]]]:
+    """``(dollars per kind of token used, None)``, or the notes of the first used kind *entry* has no rate for."""
+    # Whole-request context tier (e.g. Gemini Pro >200k prompts): above the
+    # threshold the *_above rates apply to the entire request; None falls back.
+    above = entry.tier_threshold_tokens is not None and usage.prompt_tokens > entry.tier_threshold_tokens
+    charges: dict[str, Decimal] = {}
+    for kind, tokens, rate, rate_above, note in (
+        ("input", usage.input_tokens, entry.input_cost_per_million, entry.input_cost_per_million_above, ()),
+        ("output", usage.output_tokens, entry.output_cost_per_million, entry.output_cost_per_million_above, ()),
+        ("cache_read", usage.cache_read_tokens, entry.cache_read_cost_per_million,
+         entry.cache_read_cost_per_million_above, ("cache-read pricing unavailable for route",)),
+        *(("cache_write", *bucket) for bucket in _cache_write_buckets(usage, entry)),
+    ):
+        if not tokens:
+            continue
+        if above and rate_above is not None:
+            rate = rate_above
+        if rate is None:
+            return {}, note
+        charges[kind] = charges.get(kind, _ZERO) + Decimal(tokens) * rate / _ONE_MILLION
+    if entry.request_cost and usage.request_count:
+        charges["request"] = Decimal(usage.request_count) * entry.request_cost
+    return charges, None
+
+
 def estimate_usage_cost(
     model_name: str, usage: CanonicalUsage, *, provider: Optional[str] = None,
     base_url: Optional[str] = None, api_key: Optional[str] = None,
@@ -811,6 +856,9 @@ def estimate_usage_cost(
     from providers import get_provider_profile
     profile = get_provider_profile(provider or '')
     reported = profile.get_usage_cost(model_name, usage) if profile else None
+    if isinstance(reported, Mapping):  # a hermes_sdk UsageCost
+        from providers.model import cost_result
+        return cost_result(reported)
     if reported is not None:
         return reported
     route = resolve_billing_route(model_name, provider=provider, base_url=base_url)
@@ -837,26 +885,10 @@ def estimate_usage_cost(
     if not entry:
         return _unknown_cost("none")
 
-    # Whole-request context tier (e.g. Gemini Pro >200k prompts): above the
-    # threshold the *_above rates apply to the entire request; None falls back.
-    above = entry.tier_threshold_tokens is not None and usage.prompt_tokens > entry.tier_threshold_tokens
-    amount = _ZERO
-    for tokens, rate, rate_above, note in (
-        (usage.input_tokens, entry.input_cost_per_million, entry.input_cost_per_million_above, ()),
-        (usage.output_tokens, entry.output_cost_per_million, entry.output_cost_per_million_above, ()),
-        (usage.cache_read_tokens, entry.cache_read_cost_per_million, entry.cache_read_cost_per_million_above,
-         ("cache-read pricing unavailable for route",)),
-        *_cache_write_buckets(usage, entry),
-    ):
-        if above and rate_above is not None:
-            rate = rate_above
-        if rate is None:
-            if tokens:
-                return _unknown_cost(entry.source, *note)
-            continue
-        amount += Decimal(tokens) * rate / _ONE_MILLION
-    if entry.request_cost is not None and usage.request_count:
-        amount += Decimal(usage.request_count) * entry.request_cost
+    charges, missing = _usage_charges(usage, entry)
+    if missing is not None:
+        return _unknown_cost(entry.source, *missing)
+    amount = sum(charges.values(), _ZERO)
 
     notes: list[str] = []
     status: CostStatus = "estimated"
@@ -872,6 +904,7 @@ def estimate_usage_cost(
     return CostResult(
         amount_usd=amount, status=status, source=entry.source, label=label,
         fetched_at=entry.fetched_at, pricing_version=entry.pricing_version, notes=tuple(notes),
+        breakdown=tuple(charges.items()),
     )
 
 

@@ -146,7 +146,7 @@ def test_update_invalidates_the_live_catalog_cache_for_every_profile(tmp_path, m
         caches.append(cache)
 
     monkeypatch.setattr(update_cmd, "get_hermes_home", lambda: root)
-    monkeypatch.setattr(_backup, "_sibling_profile_homes", lambda _home: [("alpha", alpha), ("beta", beta)])
+    monkeypatch.setattr(_backup, "_sibling_profile_homes", lambda _home, *, strict=False: [("alpha", alpha), ("beta", beta)])
 
     update_cmd_maint._invalidate_live_plugin_catalog_caches()
 

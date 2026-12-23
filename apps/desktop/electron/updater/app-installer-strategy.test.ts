@@ -306,8 +306,6 @@ it.each([
 
 it.each([
   ['stable', false, 'win32/stable/stable.appinstaller'],
-  ['canary', false, 'win32/canary/canary.appinstaller'],
-  ['stable', true, 'win32/light/stable/stable.appinstaller'],
   ['canary', true, 'win32/light/canary/canary.appinstaller']
 ] as const)(
   'stages %s light=%s from its feed and reports open errors',

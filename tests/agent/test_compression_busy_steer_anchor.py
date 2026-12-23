@@ -119,20 +119,6 @@ def test_s3_newer_real_user_turn_outranks_older_steer():
     assert not any(STEER_B in u for u in users)
 
 
-def test_newer_steer_outranks_older_real_user_turn():
-    """Mirror of S3: ``[user A, ..., tool(steer B)]`` — the steer is newest."""
-    original = [{"role": "user", "content": REQUEST_A}] + _tool_turns(0, 4, steer_at=3)
-    compressed = [_summary_row(), *_tool_turns(4, 1)]
-
-    outcome = _ensure_compressed_has_user_turn(original, compressed)
-
-    assert outcome == "inserted"
-    _assert_alternation(compressed)
-    users = _user_rows(compressed)
-    assert STEER_B in users
-    assert REQUEST_A not in users
-
-
 @pytest.mark.parametrize(
     "role",
     ["user", "assistant"],

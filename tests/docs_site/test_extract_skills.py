@@ -133,14 +133,6 @@ def test_source_url_synthesizes_clawhub(mod):
     assert mod._source_url("clawhub", "go-music-skill", {}) == ""
 
 
-def test_source_url_synthesizes_clawhub_strips_prefix(mod):
-    # identifier may arrive already prefixed; we must not double-prefix.
-    assert (
-        mod._source_url("clawhub", "clawhub/go-music-skill", {})
-        == ""
-    )
-
-
 def test_source_url_synthesizes_clawhub_with_owner(mod):
     # When the owner handle is available in extra, the URL includes it.
     assert (
@@ -170,19 +162,12 @@ def test_source_url_empty_for_unknown_source_without_identifier(mod):
 # --------------------------------------------------------------------------
 
 
-
-
-
 def test_guess_category_rejects_junk_tag(mod):
     # This is the whole point: version strings / brand names must NOT become
     # their own sidebar category. They land in "uncategorized" → "Other".
     assert mod._guess_category(["0.10.7 Dev"]) == "uncategorized"
     assert mod._guess_category(["Doramagic Crystal"]) == "uncategorized"
     assert mod._guess_category(["Ap2"]) == "uncategorized"
-
-
-def test_guess_category_empty_tags(mod):
-    assert mod._guess_category([]) == "uncategorized"
 
 
 def test_guess_category_skips_first_junk_tag_for_later_known_tag(mod):

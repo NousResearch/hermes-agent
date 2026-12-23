@@ -33,6 +33,9 @@ class _FakeStore:
     def get_or_create_session(self, source):
         return _StoreEntry(self._key)
 
+    def snapshot_stop_targets(self, *args, **kwargs):
+        return []
+
 
 def _slack_source(chat_type, chat_id, thread_id=None, user_id="U-alice", scope_id="T1"):
     return SessionSource(

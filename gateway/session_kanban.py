@@ -418,8 +418,10 @@ def _stored_conversation(agent):
     from agent.agent_init_session import agent_interface
     store = agent_interface(agent)
     if store is None:
-        return agent._session_db.get_messages_as_conversation(agent.session_id)
-    return [message.as_openai_message() for message in store.messages.read_conversation(agent.session_id)]
+        return agent._session_db.get_messages_as_conversation(agent.session_id, repair_alternation=True)
+    from persistence.conversation.messages import ConversationRequest
+    return [message.as_openai_message() for message in store.messages.read_conversation(
+        agent.session_id, ConversationRequest(repair_alternation=True))]
 
 
 def _holds_steer(result):

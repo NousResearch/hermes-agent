@@ -1,0 +1,228 @@
+"""The approval card's boundary facts: what each says, and how Hermes knows it."""
+from types import SimpleNamespace
+
+from approval import gate
+from approval import context as approval_context
+from approval.boundary import boundary_facts
+from approval.gate import _gateway_command_prompt
+
+_AUTO = "/root/.hermes/"
+
+
+def _configured(facts: dict) -> list[str]:
+    """The card's mount list without the read-only credential/skills/cache dirs the backend adds itself."""
+    return [p for p in facts["mounts"]["paths"] if not p.startswith(_AUTO)]
+
+
+def test_card_separates_verified_device_from_configured_sandbox():
+    docker = boundary_facts("docker", {
+        "docker_volumes": ["/home/u/data:/data:ro", "/home/u/out:/out"], "docker_mount_cwd_to_workspace": True,
+        "docker_network": False})
+    assert _configured(docker) == ["/workspace", "/data (read-only)", "/out", "/root"]
+    docker["mounts"].pop("paths")
+    assert docker == {"host": "tool_host", "availability": "configured",
+                      "mounts": {"scope": "listed", "source": "configured"},
+                      "network": {"policy": "off", "source": "configured"}}
+    # Host paths stay off the card; only the container-side scope is shown.
+    assert "/home/u" not in repr(docker)
+    device = boundary_facts("device")
+    assert device["host"] == "device" and device["availability"] == "verified"
+    assert boundary_facts("vercel_sandbox")["mounts"] == {"scope": "unknown", "source": "unknown"}
+    assert boundary_facts("my_plugin_backend")["availability"] == "unknown"
+
+    prompt = _gateway_command_prompt("rm -rf x", "delete", "k", ["k"], one_shot=False, allow_permanent=True,
+                                     runs_on="device", smart_denied=False, boundary=device)
+    assert prompt["boundary"] == device and prompt["runs_on"] == "device"
+
+
+def test_only_availability_is_ever_labelled_verified():
+    """Nothing probes a local or device command's files or network: those facts are implied, not checked."""
+    for env_type in ("local", "device"):
+        facts = boundary_facts(env_type)
+        assert facts["availability"] == "verified"
+        assert facts["mounts"]["source"] == facts["network"]["source"] == "configured"
+
+
+def test_windows_drive_letter_volume_keeps_its_target_and_read_only_mode():
+    facts = boundary_facts("docker", {"docker_volumes": [r"C:\Users\Alice\data:/data:ro", "D:/out:/out"],
+                                      "container_persistent": False})
+    assert _configured(facts) == ["/data (read-only)", "/out"]
+    assert "Alice" not in repr(facts)
+
+
+def test_extra_args_network_none_reports_network_off():
+    for extra in (["--network=none"], ["--network", "none"], ["--net=none"]):
+        assert boundary_facts("docker", {"docker_extra_args": extra})["network"]["policy"] == "off"
+    assert boundary_facts("docker", {})["network"]["policy"] == "on"
+
+
+def test_extra_args_binds_are_listed_and_host_network_is_not_bridged():
+    facts = boundary_facts("docker", {"container_persistent": False, "docker_extra_args": [
+        "-v", "/:/host", "--volume=/home/u/ro:/ro:ro", "-v/srv:/srv",
+        "--mount", "type=bind,source=/home/u/m,target=/m,readonly", "--mount=type=tmpfs,target=/scratch"]})
+    assert _configured(facts) == ["/host", "/ro (read-only)", "/srv", "/m (read-only)"]
+    assert "/home/u" not in repr(facts)
+    # A bind at /workspace keeps the persistent sandbox's own dir from being listed twice.
+    claimed = boundary_facts("docker", {"docker_extra_args": ["-v", "/srv:/workspace"]})
+    assert _configured(claimed) == ["/workspace", "/root"]
+    for extra in (["--net", "host"], ["--network=host"]):
+        assert boundary_facts("docker", {"docker_extra_args": extra})["network"] == {
+            "policy": "unrestricted", "source": "configured"}
+    assert boundary_facts("docker", {"docker_extra_args": ["--network", "mynet"]})["network"]["policy"] == "on"
+
+
+def test_extra_args_the_card_cannot_list_make_that_fact_unknown():
+    for extra in (["--privileged"], ["--volumes-from", "other"], ["--device", "/dev/sda"], ["-v", "anon"],
+                  ["--mount", "type=bind,source=/x"]):
+        facts = boundary_facts("docker", {"docker_extra_args": extra})
+        assert facts["mounts"] == {"scope": "unknown", "source": "unknown"}, extra
+        assert facts["network"] == {"policy": "on", "source": "configured"}, extra
+    for extra in (["--network", "container:db"], ["--network"]):
+        facts = boundary_facts("docker", {"docker_extra_args": extra})
+        assert facts["network"] == {"policy": "unknown", "source": "unknown"}, extra
+        assert facts["mounts"]["source"] == "configured", extra
+
+
+def test_unreadable_config_reports_unknown_instead_of_defaults(monkeypatch):
+    unread = boundary_facts("docker", None, has_host_access=True)
+    assert unread["mounts"] == {"scope": "unknown", "source": "unknown", "host_access": True}
+    assert unread["network"] == {"policy": "unknown", "source": "unknown"}
+    from tools import terminal_tool
+
+    def broken():
+        raise ValueError("bad terminal config")
+    monkeypatch.setattr(terminal_tool, "_get_env_config", broken)
+    facts = gate.card_boundary("docker", False)
+    assert facts["mounts"] == {"scope": "unknown", "source": "unknown"}
+    assert facts["network"] == {"policy": "unknown", "source": "unknown"}
+
+
+class _Route:
+    def __init__(self, connected: bool, withdrawn: bool = False):
+        self.withdrawn, self._connected = withdrawn, connected
+
+    def connected(self) -> bool:
+        return self._connected
+
+
+def test_device_card_checks_the_call_route_live():
+    """The dispatch checks the route before an authorize that may wait minutes: the card re-checks it."""
+    from tools.user_device.routes import CallGrant, current_call
+    assert gate.card_boundary("device", False)["availability"] == "unknown"  # no device call at all
+    for route, expected in ((_Route(True), "verified"), (_Route(False), "unavailable"),
+                            (_Route(True, withdrawn=True), "unavailable")):
+        token = current_call.set(CallGrant("g", route=route))
+        try:
+            assert gate.card_boundary("device", False)["availability"] == expected
+        finally:
+            current_call.reset(token)
+
+
+def test_persistent_sandbox_dirs_are_listed_instead_of_no_folders():
+    """``container_persistent`` (on by default) binds host dirs at /root and /workspace: never an empty list."""
+    assert _configured(boundary_facts("docker", {})) == ["/root", "/workspace"]
+    # A user volume already owning /workspace keeps it; the cwd bind moves aside to the first free slot.
+    claimed = boundary_facts("docker", {"docker_volumes": ["/srv:/workspace"], "docker_mount_cwd_to_workspace": True})
+    assert _configured(claimed) == ["/host-cwd", "/workspace", "/root"]
+    both = boundary_facts("docker", {"docker_volumes": ["/srv:/workspace", "/opt:/host-cwd"],
+                                     "docker_mount_cwd_to_workspace": True, "container_persistent": False})
+    assert _configured(both) == ["/host-cwd-2", "/workspace", "/host-cwd"]
+
+
+def test_automatic_read_only_mounts_are_disclosed_without_host_paths():
+    """The backend binds skills, skill credential files and (persistent) cache dirs read-only on its
+    own, so a card with no configured volumes still lists them, by container path only."""
+    from hermes_constants import get_hermes_home
+    from terminal_backends import credential_files
+
+    home = get_hermes_home()
+    (home / "skills").mkdir(parents=True, exist_ok=True)
+    (home / "gcloud.json").write_text("{}")
+    assert credential_files.register_credential_file("gcloud.json")
+    try:
+        ephemeral = boundary_facts("docker", {"container_persistent": False})
+        assert ephemeral["mounts"]["paths"] == ["/root/.hermes/gcloud.json (read-only)",
+                                                "/root/.hermes/skills (read-only)"]
+        persistent = boundary_facts("docker", {})["mounts"]["paths"]
+        assert "/root/.hermes/cache/documents (read-only)" in persistent
+        assert persistent[:2] == ["/root", "/workspace"]
+        # The desktop card shows 12 mounts at most: writable and explicit binds must lead the list
+        # so the automatic read-only caches can never push them off it.
+        bound = boundary_facts("docker", {"docker_extra_args": ["-v", "/srv:/data", "--mount",
+                                                                 "type=bind,src=/opt,dst=/opt"]})
+        paths = bound["mounts"]["paths"]
+        assert len([p for p in paths if p.startswith(_AUTO)]) > 10
+        assert paths[:4] == ["/data", "/opt", "/root", "/workspace"]
+        assert all(p.startswith(_AUTO) for p in paths[4:])
+    finally:
+        credential_files.clear_credential_files()
+    assert str(home) not in repr(ephemeral) + repr(persistent)
+
+
+def test_docker_settings_never_describe_another_container_backend():
+    for env_type in ("podman", "singularity"):
+        facts = boundary_facts(env_type, {"docker_volumes": ["/a:/a"], "docker_network": False})
+        assert facts["mounts"] == {"scope": "unknown", "source": "unknown"}
+        assert facts["network"] == {"policy": "unknown", "source": "unknown"}
+
+
+def test_cli_prompt_never_reads_terminal_config_for_the_card(monkeypatch):
+    """The facts are built only when a gateway card is drawn, not for every guarded command."""
+    reads = []
+    monkeypatch.setattr(gate, "card_boundary", lambda *a: reads.append(a) or {})
+    monkeypatch.setenv("HERMES_INTERACTIVE", "1")
+    monkeypatch.setenv("HERMES_SESSION_KEY", "boundary-lazy")
+    monkeypatch.setattr(approval_context, "_get_approval_mode", lambda: "manual")
+    monkeypatch.setattr(gate, "_YOLO_MODE_FROZEN", False)
+    asked = []
+    result = gate.check_dangerous_command("rm -rf ./build", "docker", has_host_access=True,
+                                          approval_callback=lambda *a, **k: asked.append(a) or "deny")
+    assert asked and result["approved"] is False
+    assert reads == []
+
+
+def test_managed_worker_forwards_boundary_and_owner_admits_it(monkeypatch):
+    """Worker → owner: the approval frame keeps ``boundary``, and the owner's allowlist accepts it."""
+    from agent.managed_worker import WorkerControls
+    from gateway.session_managed_worker import _prompt_frame
+
+    monkeypatch.setattr(gate, "observe_gateway_settle", lambda *a: True)
+    sent = []
+    worker_side = SimpleNamespace(route="r", channel=SimpleNamespace(
+        send=lambda kind, **payload: sent.append({"type": kind, **payload})))
+    boundary = boundary_facts("docker", {"docker_network": False})
+    WorkerControls.approval(worker_side, {"request_id": "p1", "command": "rm x", "description": "d",
+                                          "runs_on": "docker", "boundary": boundary, "pattern_key": "k"})
+    [frame] = sent
+    assert frame["data"]["boundary"] == boundary and "pattern_key" not in frame["data"]
+
+    registered = []
+    authority = SimpleNamespace(
+        sessions={"s": SimpleNamespace(controls=SimpleNamespace(pending={}, remote_responders={}), route="r")},
+        register_approval=lambda sid, gen, route, data: registered.append(data))
+    assert _prompt_frame(authority, SimpleNamespace(session_id="s"), {"generation": 1},
+                         SimpleNamespace(respond=None), frame)
+    assert registered[0]["boundary"] == boundary
+
+
+def test_gateway_card_for_a_dropped_device_route_says_unavailable(monkeypatch):
+    """The real command gate draws the card after the dispatch's check: a route gone since then is not verified."""
+    from tools.user_device.routes import CallGrant, current_call
+    for k in ("HERMES_CRON_SESSION", "HERMES_YOLO_MODE", "HERMES_INTERACTIVE"):
+        monkeypatch.delenv(k, raising=False)
+    monkeypatch.setenv("HERMES_GATEWAY_SESSION", "1")
+    monkeypatch.setenv("HERMES_SESSION_KEY", "boundary-device")
+    monkeypatch.setattr(gate, "_YOLO_MODE_FROZEN", False)
+    monkeypatch.setattr(approval_context, "_get_approval_config", lambda: {"mode": "manual", "timeout": 60})
+    monkeypatch.setitem(gate._gateway_notify_cbs, "boundary-device", lambda data: None)
+    cards = []
+    monkeypatch.setattr(gate, "_await_gateway_decision", lambda key, cb, data, **kw: cards.append(data) or {
+        "choice": "deny", "resolved": True})
+    token = current_call.set(CallGrant("g", route=_Route(False)))
+    try:
+        result = gate.check_dangerous_command("rm -rf ./build", "device")
+    finally:
+        current_call.reset(token)
+    assert result["approved"] is False
+    [card] = cards
+    assert card["runs_on"] == "device" and card["boundary"]["availability"] == "unavailable"

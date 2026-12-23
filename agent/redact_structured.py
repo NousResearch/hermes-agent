@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Iterable
 from typing import Any
 
 from agent.redact_secret_sources import redact_secret_source_values
@@ -37,6 +38,25 @@ def redact_structured(payload: Any) -> Any:
     return _SENTINEL
 
 
+def distinct_keys(keys: Iterable[Any], redacted: Iterable[Any]) -> list[Any]:
+    """*redacted* with a counter added where two *keys* of one dict redact to the same text, so that
+    masking never drops an entry. A key redaction left alone keeps its name; the counter says nothing
+    about the original key."""
+    pairs = list(zip(keys, redacted, strict=True))
+    taken = {safe for key, safe in pairs if safe == key}
+    counts: dict[Any, int] = {}
+    names = []
+    for key, safe in pairs:
+        name = safe
+        if safe != key:
+            while name in taken:
+                counts[safe] = counts.get(safe, 1) + 1
+                name = f"{safe} ({counts[safe]})"
+            taken.add(name)
+        names.append(name)
+    return names
+
+
 def _walk(value: Any, key: Any, *, hard: bool, number_key: Any = None) -> Any:
     # number_key: the key a number is checked under. Items of a list/tuple (nested lists too) inherit
     # the key the list sits under, so {"api_keys": [918273645546372819]} is masked; strings stay keyless.
@@ -44,11 +64,12 @@ def _walk(value: Any, key: Any, *, hard: bool, number_key: Any = None) -> Any:
         # Dictionary keys can themselves contain a credential (e.g. a token-indexed
         # tool argument). Keeping a raw key makes _settled fail even after every
         # value is masked, discarding otherwise safe siblings.
+        safe_keys = [_redact_leaf(k, None) if isinstance(k, str) else k for k in value]
         result = {}
-        for item_key, item in value.items():
-            safe_key = _redact_leaf(item_key, None) if isinstance(item_key, str) else item_key
+        for name, safe_key, item in zip(distinct_keys(value, safe_keys), safe_keys, value.values(), strict=True):
             number_key = _list_item_key(safe_key) if isinstance(item, (list, tuple)) else safe_key
-            result[safe_key] = _walk(item, safe_key, hard=hard, number_key=number_key)
+            # The value follows the policy of the key itself, not of its numbered name.
+            result[name] = _walk(item, safe_key, hard=hard, number_key=number_key)
         return result
     if isinstance(value, list):
         return [_walk(item, None, hard=hard, number_key=number_key) for item in value]

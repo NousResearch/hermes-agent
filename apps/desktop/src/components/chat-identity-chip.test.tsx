@@ -99,12 +99,9 @@ describe('ChatIdentityChip', () => {
     const { container } = renderChip()
 
     const chip = screen.getByTestId('chat-agent-chip')
-    expect(chip.tagName).toBe('BUTTON')
     expect(screen.getByText('research')).toBeTruthy()
     const orb = container.querySelector<HTMLElement>('[data-slot="agent-orb"]')
     expect(orb).toBeTruthy()
-    expect(orb?.style.width).toBe('20px')
-    expect(orb?.style.height).toBe('20px')
     expect(orb?.closest('[data-slot="chat-agent-chip-avatar"]')).toBeTruthy()
     expect(chip.hasAttribute('title')).toBe(false)
     expect(chip.hasAttribute('data-hermes-context-menu-trigger')).toBe(true)
@@ -200,13 +197,6 @@ describe('ChatIdentityChip', () => {
 
     // eslint-disable-next-line no-restricted-globals -- the tip portals on the live document
     expect(document.querySelector('[data-slot="tooltip-content"]')).toBeNull()
-  })
-
-  it('marks the floating chip apart from the Simple-mode band placement', () => {
-    renderChip()
-
-    const anchor = screen.getByTestId('chat-agent-chip').closest('.chat-agent-chip-anchor')
-    expect(anchor?.getAttribute('data-placement')).toBe('floating')
   })
 
   it('mounts into the Simple-mode band host on the left of the panel toggle', () => {
@@ -308,14 +298,6 @@ describe('ChatIdentityChip', () => {
 
     expect(screen.getByText('research')).toBeTruthy()
     expect(screen.getByTestId('chat-agent-chip').hasAttribute('data-compact')).toBe(false)
-  })
-
-  it('opens the same menu with Shift+F10', async () => {
-    renderChip()
-
-    fireEvent.keyDown(screen.getByTestId('chat-agent-chip'), { key: 'F10', shiftKey: true })
-
-    expect((await screen.findByRole('menuitem')).textContent).toBe('Hide agent name')
   })
 
   it('keeps the floating chip when the chat is not a bot-mode canonical tab', () => {

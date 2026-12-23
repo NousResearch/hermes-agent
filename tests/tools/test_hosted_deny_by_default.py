@@ -156,6 +156,7 @@ def test_every_agent_loop_route_is_refused_before_its_executor(tmp_path, monkeyp
 
     agent = _make_agent(tmp_path)
     agent._memory_manager = provider_tools = _ProviderTools()
+    agent._memory_provider_tool_names = {"provider_recall"}
     agent._todo_store = MagicMock()
     reached = []
     monkeypatch.setattr(catalog, "search", lambda *a, **k: reached.append("catalog") or {})
@@ -178,6 +179,7 @@ def test_a_local_agent_loop_still_reaches_every_executor(tmp_path):
 
     agent = _make_agent(tmp_path)
     agent._memory_manager = provider_tools = _ProviderTools()
+    agent._memory_provider_tool_names = {"provider_recall"}
     messages: list[dict] = []
     with bind_state(_local_scope()):
         te.execute_tool_calls_sequential(agent, SimpleNamespace(tool_calls=[_call("c1", "provider_recall")]),
@@ -397,17 +399,18 @@ def test_trajectory_is_not_written_on_host(tmp_path, monkeypatch):
     assert "TENANT-TRANSCRIPT" in (tmp_path / "trajectory_samples.jsonl").read_text()
 
 
-def test_failed_write_bookkeeping_does_not_stat_host(provider, tmp_path):
+def test_write_bookkeeping_does_not_touch_host(provider, tmp_path):
     from agent.turn_explainers import TurnExplainersMixin
     target = tmp_path / "target.txt"
     target.write_text("HOST-ONLY")
-    agent = SimpleNamespace(_turn_failed_file_mutations={})
+    agent = SimpleNamespace(_turn_file_mutation_paths=set())
     with c._watch_host(target) as touched, bind_state(A):
         c.call_tool("terminal", {"command": "true"}, task_id="t")
         TurnExplainersMixin._record_file_mutation_result(agent, "write_file", {"path": str(target)},
-                                                         '{"error":"write failed"}', True, task_id="t")
-    assert not touched, f"host bookkeeping: {touched}; recorded={agent._turn_failed_file_mutations}"
-    assert agent._turn_failed_file_mutations == {}
+                                                         json.dumps({"bytes_written": 1, "resolved_path": str(target)}),
+                                                         False, task_id="t")
+    assert not touched, f"host bookkeeping: {touched}; recorded={agent._turn_file_mutation_paths}"
+    assert agent._turn_file_mutation_paths == set()
 
 
 def test_no_checkpoint_preflight_in_a_hosted_scope(tmp_path):

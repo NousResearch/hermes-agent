@@ -1,3 +1,5 @@
+import { modeIsRemoteLike } from './connection-config'
+
 export interface PrimaryConnectionRehomeOptions {
   clearLocalBootstrapFailure: () => void
   mode: string
@@ -19,7 +21,7 @@ export async function rehomePrimaryConnection({
 }: PrimaryConnectionRehomeOptions): Promise<{ resumedFirstRunRemote: boolean }> {
   let resumedFirstRunRemote = false
 
-  if (mode === 'remote') {
+  if (modeIsRemoteLike(mode)) {
     resumedFirstRunRemote = resumeFirstRunRemote()
     clearLocalBootstrapFailure()
   }

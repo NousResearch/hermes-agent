@@ -49,3 +49,16 @@ it('draws nothing for a window of another size, or when nothing was kept', () =>
   window.localStorage.clear()
   expect(nextLaunch()).toEqual([])
 })
+
+it('skips a saved frame when the color scheme changed since it was recorded', () => {
+  window.localStorage.clear()
+  window.localStorage.setItem('hermes-boot-color-scheme', 'dark')
+  document.documentElement.style.colorScheme = 'dark'
+  saveBootFrame()
+  expect(nextLaunch().length).toBeGreaterThan(0)
+
+  // Theme switched to light without pagehide firing (e.g. crash/SIGKILL).
+  window.localStorage.setItem('hermes-boot-color-scheme', 'light')
+  document.documentElement.style.colorScheme = 'light'
+  expect(nextLaunch()).toEqual([])
+})

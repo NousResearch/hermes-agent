@@ -1564,7 +1564,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "allowed_chats": "",  # if set, ONLY respond in these group/supergroup chat IDs
         "extra": {
             # Bot API 10.1 native rich messages (tables/task lists/math). Off = legacy MarkdownV2,
-            # since rich messages are hard to copy as plain text.
+            # since rich messages are hard to copy as plain text. "always" = every reply rich.
             "rich_messages": False,
             # rich_drafts (experimental): rich DM previews; off: Desktop/macOS overlays draft frames.
             "rich_drafts": False, "plain_drafts": False,  # plain: raw previews that only grow

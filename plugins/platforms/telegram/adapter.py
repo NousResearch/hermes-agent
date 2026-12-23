@@ -508,7 +508,9 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         # math). Opt-in: current clients make rich messages hard to copy as plain text. rich_drafts is a
         # separate opt-in (Desktop can leave rich draft frames overlaid): off keeps native draft transport
         # but skips rich draft rendering; the final reply still lands via sendRichMessage.
-        self._rich_messages_enabled: bool = self._coerce_bool_extra("rich_messages", False)
+        # ``rich_messages: always`` sends every reply rich, not only those constructs.
+        self._rich_messages_always: bool = self._extra_is("rich_messages", "always")
+        self._rich_messages_enabled: bool = self._rich_messages_always or self._coerce_bool_extra("rich_messages", False)
         # CJK stays on legacy MarkdownV2 by default (Desktop/macOS garble, #47653); opt-in for unaffected clients.
         self._allow_cjk_rich_messages: bool = self._coerce_bool_extra("allow_cjk_rich_messages", False)
         self._rich_drafts_enabled, self.DRAFT_STREAM_PREFIX_STABLE = self._coerce_bool_extra("rich_drafts", False), self._coerce_bool_extra("plain_drafts", False)
@@ -1138,6 +1140,11 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
                 return True
         return False
 
+    def _extra_is(self, key: str, word: str) -> bool:
+        """Whether ``extra[key]`` is the string *word* (any case, surrounding spaces ignored)."""
+        value = self.config.extra.get(key) if getattr(self.config, "extra", None) else None
+        return isinstance(value, str) and value.strip().lower() == word
+
     def _coerce_bool_extra(self, key: str, default: bool = False) -> bool:
         value = self.config.extra.get(key) if getattr(self.config, "extra", None) else None
         if value is None:
@@ -1214,6 +1221,14 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
             return True
         return "$$" in content
 
+    def _wants_rich_delivery(self, content: str) -> bool:
+        """Every non-blank reply with ``rich_messages: always``; otherwise only the constructs
+        :meth:`_needs_rich_rendering` finds. Streaming previews keep asking ``_needs_rich_rendering``
+        so an ordinary streamed reply still previews formatted rather than as raw markdown."""
+        if getattr(self, "_rich_messages_always", False):
+            return bool(content and content.strip())
+        return self._needs_rich_rendering(content)
+
     def _rich_delivery_enabled(self) -> bool:
         """Whether rich delivery is allowed (``rich_messages`` opt-in)."""
         return bool(getattr(self, "_rich_messages_enabled", True))
@@ -1237,7 +1252,7 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
             self._rich_delivery_enabled()
             and not getattr(self, "_rich_send_disabled", False)
             and content and content.strip()
-            and self._needs_rich_rendering(content)
+            and self._wants_rich_delivery(content)
             and self._rich_content_ok(content))
 
     def _should_attempt_rich(self, content: str, metadata: Optional[dict[str, Any]] = None) -> bool:

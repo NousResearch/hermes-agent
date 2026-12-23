@@ -105,7 +105,7 @@ The second command changes the number of saved output files per job. Use `hermes
 | `discord.server_actions` | `""` | Limit server actions with a list or comma-separated names. Empty allows all actions permitted by the bot's permissions and intents. |
 | `mattermost.free_response_channels` | `""` | Comma-separated channel IDs where no mention is needed. |
 | `mattermost.require_mention` | `true` | Require a mention before replying in channels outside the exception list. |
-| `telegram.extra.rich_messages` | `false` | Use rich message formatting on supported clients. |
+| `telegram.extra.rich_messages` | `false` | Use rich message formatting on supported clients: `true` for replies with tables, task lists, details or block math; `always` for every reply. |
 | `telegram.extra.rich_drafts` | `false` | Enable experimental rich draft previews in direct messages. |
 | `telegram.extra.allow_cjk_rich_messages` | `false` | Allow rich formatting for Chinese, Japanese and Korean text if your client renders it correctly. |
 | `gateway.restart_loop_guard.window_seconds` | `60` | Minimum window in seconds for grouping consecutive restarts. |

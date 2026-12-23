@@ -9,6 +9,8 @@
  *                                                  whole composer (no chrome)
  *                             composer.leading   — inline after the "+" menu
  *                             composer.actions   — the tool lane, beside Send
+ *                             composer.newChat   — after `leading`, only while the chat is unsent
+ *                                                  (`data.render`, ComposerNewChatContribution)
  *
  * A control in `leading` or `actions` still takes the card's two-row layout while it is registered:
  * the field keeps a row of its own and `+`/the tool lane take the next one, so a plugin's icons
@@ -26,16 +28,19 @@
  * draft, pass it through, or cancel the send by returning null.
  */
 
-import { useMemo } from 'react'
+import { type ReactNode, useMemo } from 'react'
 
 import { useContributions } from '@/contrib/react/use-contributions'
 import { registry } from '@/contrib/registry'
 import type { TodoItem } from '@/lib/todos'
+import type { BusyInputMode } from '@/store/busy-input-mode'
 import type { ComposerAttachment } from '@/store/composer'
 import type { ComposerAction } from '@/store/composer-actions'
 
 export const COMPOSER_AREAS = {
   top: 'composer.top',
+  followUp: 'composer.followUp',
+  newChat: 'composer.newChat',
   bottom: 'composer.bottom',
   underside: 'composer.underside',
   leading: 'composer.leading',
@@ -82,6 +87,56 @@ export interface ComposerContextMenuItem {
  *  at most six rows each) between its own spell-check rows and the edit verbs. */
 export interface ComposerContextMenuProvider {
   items: (context: ComposerContextMenuContext) => ComposerContextMenuItem[]
+}
+
+export type ComposerFollowUpAction = BusyInputMode | 'aside'
+
+/** Mounted only during a live text turn. Actions consume this composer's draft, never a global one. */
+export interface ComposerFollowUpProps {
+  available: Readonly<Record<ComposerFollowUpAction, boolean>>
+  /** Effective default, including while empty. Only shortcuts indicate usable keys. */
+  enter: BusyInputMode | null
+  shortcuts: Readonly<Record<ComposerFollowUpAction, string | null>>
+  send: (action: ComposerFollowUpAction) => void
+}
+
+/** `composer.followUp` data. Opting in makes local queued steers checkpoint-only and prevents
+ *  a busy empty Enter from falling back to an interrupt. Explicit Send now is unchanged. */
+export interface ComposerFollowUpContribution {
+  render: (props: ComposerFollowUpProps) => ReactNode
+  safeQueue?: boolean
+}
+
+export interface ComposerNewChatAgent {
+  id: string
+  connectionId: null | string
+  profile: string
+  label: string
+  /** The name of the machine serving this agent. */
+  gateway: string
+  available: boolean
+  projects: readonly { id: string; name: string; color?: null | string; icon?: null | string }[]
+}
+
+/** Mounted only while its composer holds a chat with no messages. */
+export interface ComposerNewChatProps {
+  agents: readonly ComposerNewChatAgent[]
+  /** Where Send goes now; null while the roster does not list that agent. */
+  agentId: null | string
+  projectId: null | string
+  /** A tab is being recreated on another agent or project; `move` waits for it. */
+  pending: boolean
+  /** Re-home the unsent chat, draft and attachments included. No project files it under none. */
+  move: (agentId: string, projectId?: null | string) => void
+}
+
+/** `composer.newChat` data. */
+export interface ComposerNewChatContribution {
+  render: (props: ComposerNewChatProps) => ReactNode
+}
+
+export function safeQueueEnabled(): boolean {
+  return registry.getArea(COMPOSER_AREAS.followUp).some(c => (c.data as ComposerFollowUpContribution)?.safeQueue === true)
 }
 
 export interface ComposerDraft {

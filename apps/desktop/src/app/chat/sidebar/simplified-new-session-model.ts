@@ -1,14 +1,19 @@
+import { requestComposerFocus } from '@/app/chat/composer/focus'
 import { mainChatOccupied } from '@/app/open-session'
 import { setWorkspaceScope } from '@/components/pane-shell/workspace-scope'
 import type { SessionInfo } from '@/hermes'
 import { supportsBrowserDraftUrl } from '@/lib/browser-session-url'
+import { activeGatewayConnectionId } from '@/store/gateway'
 import { $showsAdvancedChrome } from '@/store/interface-mode'
-import { clearPendingPortalProjectNewChat } from '@/store/portal-projects'
+import { armPortalProjectNewChat, clearPendingPortalProjectNewChat, type PortalProject } from '@/store/portal-projects'
 import { type AgentProfileRoute, newSessionInAgent, newSessionInProfile } from '@/store/profile'
+import { requestStartWorkSession } from '@/store/projects'
 import { $activeSessionId, $selectedStoredSessionId } from '@/store/session'
 import { noteUserSessionOpen } from '@/store/session-open-intent'
 
-import { agentKey, sessionAgentKey, type SimplifiedAgent } from './use-simplified-agents'
+import type { NewSessionSplitHandler } from '../new-session-drag'
+
+import { agentKey, agentOwner, sessionAgentKey, type SimplifiedAgent } from './use-simplified-agents'
 
 /** Whether a New-chat entry point stacks its fresh draft as a tab instead of taking the main
  *  chat: a ⌘/⌃-modified click always stacks, and a plain click stacks once main already holds a
@@ -72,6 +77,41 @@ export function newSessionSplitTarget(
       ...(agent.targetProfile ? { targetProfile: agent.targetProfile } : {})
     }
   }
+}
+
+/** File under the served profile, but open through the roster alias the user picked. */
+export function startProjectSession(
+  agent: SimplifiedAgent,
+  project: PortalProject,
+  allAgentSessionIds: readonly string[],
+  onSplit?: NewSessionSplitHandler,
+  stack = false
+): void {
+  const owner = agentOwner(agent)
+  armPortalProjectNewChat(owner, project.id, allAgentSessionIds, $selectedStoredSessionId.get(), {
+    backend: Boolean(project.backend)
+  })
+
+  if (stack && onSplit) {
+    onSplit('center', {
+      ...(project.path ? { cwd: project.path } : {}),
+      ...newSessionSplitTarget(agent),
+      claimPendingProject: true
+    })
+  } else if (project.path) {
+    noteUserSessionOpen()
+    requestStartWorkSession(project.path, undefined, {
+      owner: {
+        connectionId: owner.connectionId ?? activeGatewayConnectionId() ?? 'local',
+        profile: agent.profile,
+        ...(agent.targetProfile ? { targetProfile: agent.targetProfile } : {})
+      }
+    })
+  } else {
+    startSimplifiedAgentSession(agent, { preservePendingProject: true })
+  }
+
+  requestComposerFocus()
 }
 
 /** Rank the current agent (`active`, an `agentKey`) first, then frequency weighted by recency in

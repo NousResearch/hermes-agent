@@ -268,7 +268,6 @@ function ComposerSurfaceBanners({
   editingQueuedPrompt,
   exitQueuedEdit,
   queueEdit,
-  sessionId,
   showVoiceActivity,
   syncDraftFromEditor,
   voiceActivityState
@@ -278,14 +277,12 @@ function ComposerSurfaceBanners({
   editingQueuedPrompt: boolean
   exitQueuedEdit: Parameters<typeof QueuedEditBanner>[0]['onExit']
   queueEdit: unknown
-  sessionId: string | null | undefined
   showVoiceActivity: boolean
   syncDraftFromEditor: () => string
   voiceActivityState: Parameters<typeof VoiceActivity>[0]['state']
 }) {
   return (
     <>
-      <ComposerTopSlot sessionId={sessionId} />
       <RestoredDraftNotice
         freshDraft={activeQueueSessionKey === null}
         onUndone={clearDraft}
@@ -808,7 +805,7 @@ export const ChatBar = memo(function ChatBar({
     notice: connection?.notice, loading: t.assistant.thread.loadingSession, title: t.settings.quickEntry.sendFailed
   })
 
-  const { queueDraft, steerDraft, submitDraft } = useComposerSubmit({
+  const { queueDraft, sendFollowUp, steerDraft, submitDraft } = useComposerSubmit({
     busyInputMode,
     compacting,
     activeQueueSessionKey,
@@ -1406,15 +1403,8 @@ export const ChatBar = memo(function ChatBar({
         return
       }
 
-      // Empty Enter while busy. With prompts queued this is the double-send:
-      // the first Enter put the words in the queue, a second delivers them
-      // now — steered into the live turn when a steer can carry them, else
-      // promote + interrupt + drain on settle — mirroring the idle empty-Enter
-      // drain above. With nothing queued it stays a no-op — interrupting is
-      // explicit (Stop/Esc), never a stray Enter after sending. Gate on the live
-      // DOM payload (not the render-lagged composer state) so a message typed
-      // fast / via IME while busy still reaches submitDraft() and gets queued
-      // instead of being mistaken for an empty Enter.
+      // Empty Enter can deliver the queue head, never a bare Stop. The queue
+      // handler owns the fallback for a refused or unsupported steer.
       if (busy && !hasLivePayload) {
         const head = queuedPrompts.find(entry => entry.id !== queueEdit?.entryId)
 
@@ -1662,15 +1652,7 @@ export const ChatBar = memo(function ChatBar({
     <>
       <ComposerDockGlow dockProximity={dockProximity} dragging={dragging} poppedOut={poppedOut} />
       <ComposerPrimitive.Unstable_TriggerPopoverRoot>
-        {/* Dock column: owns the composer's POSITION and stacks, bottom-up,
-            [micro actions] · [status stack] · [composer] · [underside].
-            Anchored at the bottom, so in-flow children grow upward and still
-            overlay the thread — no absolute lane needed.
-
-            The strips are siblings of the composer, not children: the pop-out
-            drag region is `absolute inset-0` INSIDE the composer, so anything
-            rendered in there is inside the grab area by construction. Keeping
-            them out here is what makes that impossible rather than excluded. */}
+        {/* Floating strips are dock siblings to stay outside the composer's pop-out grab area. */}
         <div
           className={cn(
             'group/composer-dock z-30 flex flex-col',
@@ -1852,16 +1834,20 @@ export const ChatBar = memo(function ChatBar({
                   className="relative z-1 flex min-h-0 w-full flex-col gap-(--composer-row-gap) overflow-hidden rounded-[inherit] px-(--composer-surface-pad-x) py-(--composer-surface-pad-y) transition-opacity duration-200 ease-out"
                   data-slot="composer-fade"
                 >
-                  {/* Contribution seams: banners above, a row below, inline
-                    additions beside the "+" menu and before the controls.
-                    All four render nothing until something contributes. */}
+                  <ComposerTopSlot
+                    {...{ activeQueueSessionKey, awaitingInput, blockingPrompt, busy, busyAction, busyInputMode, canSteer, cardWaiting, hasText, pendingReply }}
+                    {...{ closeTrigger, composing, hasComposerPayload, replyPaused, sendFollowUp, sessionId, voiceConversationActive }}
+                    attachmentCount={attachments.length}
+                    completing={Boolean(trigger)}
+                    disabled={composerControlsDisabled}
+                    editing={Boolean(queueEdit)}
+                  />
                   <ComposerSurfaceBanners
                     activeQueueSessionKey={activeQueueSessionKey}
                     clearDraft={clearDraft}
                     editingQueuedPrompt={Boolean(editingQueuedPrompt)}
                     exitQueuedEdit={exitQueuedEdit}
                     queueEdit={queueEdit}
-                    sessionId={sessionId}
                     showVoiceActivity={surfaceMode.showClassicVoiceActivity}
                     syncDraftFromEditor={syncDraftFromEditor}
                     voiceActivityState={voiceActivityState}

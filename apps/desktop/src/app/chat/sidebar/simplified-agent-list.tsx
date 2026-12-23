@@ -27,6 +27,7 @@ import type { NewSessionSplitHandler } from '../new-session-drag'
 import { type NewAgentOffer, useNewAgentOffers } from './portal/new-agent-offers'
 import { agentMatches, PortalAgentGroups } from './portal/portal-agent-groups'
 import { PortalSectionHeader } from './portal/portal-section-header'
+import type { SidebarSessionView } from './session-view'
 import { useFleetRoster } from './use-fleet-roster'
 import { agentKey, type SimplifiedAgent, type useSimplifiedAgents } from './use-simplified-agents'
 import { RevealRowContext } from './windowed-rows'
@@ -35,6 +36,7 @@ import { RevealRowContext } from './windowed-rows'
 const NewAgentDialog = lazy(() => import('@/app/agent-settings/new-agent-dialog'))
 
 interface SimplifiedAgentListProps {
+  view?: SidebarSessionView
   query: string
   filtering?: boolean
   hideMessaging?: boolean
@@ -273,7 +275,12 @@ export function SimplifiedAgentList(props: SimplifiedAgentListProps) {
   const [creating, setCreating] = useState<AgentSettingsOwner | null>(null)
   useFleetRoster(true)
 
-  const offers = useNewAgentOffers(props.agents)
+  const allOffers = useNewAgentOffers(props.agents)
+  const offers = props.view?.includeOwner
+    ? allOffers.filter(offer => props.agents.agents.some(agent => agent.connectionId === offer.connectionId))
+    : allOffers
+  const toggle = props.query.trim() || props.filtering ? undefined : props.view?.toggleAgents
+  const open = !toggle || props.view?.agentsOpen !== false
   const query = props.query.trim()
   // The badge counts what the section lists: hidden agents live in their own row below it.
   const listed = props.agents.agents.filter(agent => !hidden.includes(agentKey(agent))).length
@@ -297,6 +304,7 @@ export function SimplifiedAgentList(props: SimplifiedAgentListProps) {
     <section
       aria-label={t.simplifiedAgents.agents}
       className="portal-section"
+      data-open={open}
       // Every non-pinned chat list of the redesigned sidebar lives here, so the section is the
       // classic sections' own unpin target (sessions-section.tsx): a chat carried out of Pinned
       // and let go on it is unpinned by the pinned list's own drag (HADESK-58, HADESK-167).
@@ -307,13 +315,15 @@ export function SimplifiedAgentList(props: SimplifiedAgentListProps) {
         action={
           <>
             {props.headerAction}
-            {!rowsShown && offers.length > 0 && <NewAgentFallback offers={offers} onPick={setCreating} />}
+            {(!open || !rowsShown) && offers.length > 0 && <NewAgentFallback offers={offers} onPick={setCreating} />}
           </>
         }
         count={listed}
         label={t.simplifiedAgents.agents}
+        onToggle={toggle}
+        open={open}
       />
-      <div className="portal-section-body">
+      <div className="portal-section-body" hidden={!open}>
         <RevealRowContext.Provider value={props.revealSession ?? null}>
           <PortalAgentGroups
             {...props}

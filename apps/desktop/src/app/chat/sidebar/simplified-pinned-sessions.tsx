@@ -319,14 +319,15 @@ function PinnedDetailsToggle({ hideLabel, showLabel }: DetailsToggleProps) {
 
 /** Pinned is drawn only while it holds rows (HADESK-132); an empty one is the sidebar's own drop
  *  shelf (see PortalPinnedShelf). */
-export function SimplifiedPinnedSessions(props: ComponentProps<typeof FocusedSessionList>) {
+export function SimplifiedPinnedSessions({ customLayout, ...props }: ComponentProps<typeof FocusedSessionList> & { customLayout?: boolean }) {
   const { t } = useI18n()
   const pinsOpen = useStore($portalPinnedSectionOpen)
   const height = useStore($portalPinnedSectionHeight)
   const showDetails = useStore($portalPinnedShowDetails)
   const sectionRef = useRef<HTMLElement | null>(null)
   const sectionId = useId()
-  const resized = pinsOpen && height !== null
+  const resizable = pinsOpen && !customLayout
+  const resized = resizable && height !== null
 
   return (
     <section
@@ -359,10 +360,10 @@ export function SimplifiedPinnedSessions(props: ComponentProps<typeof FocusedSes
       />
       {pinsOpen && (
         <FadeScroll className="portal-section-scroll" maxHeight="none">
-          <FocusedSessionList {...props} agentDetails={showDetails} showAgent />
+          <FocusedSessionList {...props} agentDetails={showDetails} detail={showDetails ? props.detail : undefined} showAgent />
         </FadeScroll>
       )}
-      {pinsOpen && <PinnedResizeHandle label={t.sidebar.resizePinned} sectionId={sectionId} sectionRef={sectionRef} />}
+      {resizable && <PinnedResizeHandle label={t.sidebar.resizePinned} sectionId={sectionId} sectionRef={sectionRef} />}
     </section>
   )
 }

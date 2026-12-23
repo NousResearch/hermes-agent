@@ -18,6 +18,7 @@ import { ScheduledReport } from '@/components/assistant-ui/thread/scheduled-repo
 import { BackgroundResult } from '@/components/assistant-ui/thread/system-message'
 import { threadUserOrdinal } from '@/components/assistant-ui/thread/thread-message-index'
 import { MessageTimelineTimestamp } from '@/components/assistant-ui/thread/timeline-timestamp'
+import { TranscriptDelivery } from '@/components/assistant-ui/thread/transcript-delivery'
 import { type RestoreMessageTarget } from '@/components/assistant-ui/thread/types'
 import { useMessageReactions } from '@/components/assistant-ui/thread/use-message-reactions'
 import { UserMessageText } from '@/components/assistant-ui/thread/user-message-text'
@@ -762,6 +763,7 @@ export const UserMessage: FC<{
       >
         <ActionBarPrimitive.Root className="relative w-full max-w-full" data-slot="aui_user-bubble-actions">
           <div className="human-message-with-todos-wrapper flex w-full flex-col gap-0">
+            <TranscriptDelivery role="user" />
             {/* Above the bubble, outside the pin's anchoring wrapper: CornerPromptPin is
                 absolutely placed against the bubble's top-end corner, so a quote header
                 inside that wrapper would push the pin down beside it. */}

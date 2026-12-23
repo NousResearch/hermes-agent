@@ -66,7 +66,7 @@ export function simplifiedPins(
 }
 
 /**
- * One row per chat for Pinned, a flat list across machines. One gateway can be saved twice (a direct
+ * One row per chat for shared sections across machines. One gateway can be saved twice (a direct
  * address and an SSH connection), and each connection lists its chats, so every pinned chat showed
  * twice (HADESK-486). Rows whose connections report the same install id are one chat. The copy kept
  * is the one that can open it: a copy `openable` accepts (an open tile pins the chat to its route),
@@ -74,7 +74,7 @@ export function simplifiedPins(
  * own connection), else the first. A connection with no known install id stands for itself. A bare
  * row belongs to `owner`, as everywhere in the sidebar.
  */
-export function onePinnedRowPerChat(
+export function sharedChatRoutes(
   rows: readonly SessionInfo[],
   gateway: {
     installIdOf: (connectionId: string) => string | undefined
@@ -82,8 +82,8 @@ export function onePinnedRowPerChat(
     unusable: ReadonlySet<string>
   },
   owner: string | null
-): SessionInfo[] {
-  const kept = new Map<string, { rank: number; row: SessionInfo }>()
+) {
+  const kept = new Map<string, { rank: number; row: SessionInfo; copies?: SessionInfo[] }>()
 
   for (const row of rows) {
     const connection = row.connection_id || owner || ''
@@ -95,10 +95,17 @@ export function onePinnedRowPerChat(
 
     const held = kept.get(key)
 
-    if (!held || rank < held.rank) {
+    if (!held) {
       kept.set(key, { rank, row })
+    } else {
+      held.copies ??= [held.row]
+      held.copies.push(row)
+      if (rank < held.rank) {
+        held.row = row
+        held.rank = rank
+      }
     }
   }
 
-  return [...kept.values()].map(entry => entry.row)
+  return kept.values()
 }

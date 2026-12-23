@@ -1465,6 +1465,9 @@ export {
   type ComposerContextMenuContext,
   type ComposerContextMenuItem,
   type ComposerContextMenuProvider,
+  type ComposerFollowUpAction,
+  type ComposerFollowUpContribution,
+  type ComposerFollowUpProps,
   type ComposerMiddleware,
   type ComposerModelPillContext,
   type ComposerModelPillProvider
@@ -1506,6 +1509,7 @@ export { SidebarRowLead } from '@/app/chat/sidebar/chrome'
  *  switcher, the fleet profile rail and any plugin rail listing gateways share
  *  it, so a connection looks the same wherever it is named. */
 export { ConnectionGlyph } from '@/app/chat/sidebar/connection-glyph'
+export { PortalSectionHeader as SidebarSectionHeader } from '@/app/chat/sidebar/portal/portal-section-header'
 export { SIDEBAR_ROW_LEAD, SIDEBAR_TRUNCATED_LEADING } from '@/app/chat/sidebar/row-geometry'
 export { PALETTE_AREA, type PaletteContribution } from '@/app/command-palette/contrib'
 /** Page-owned header control (the kanban board switcher): projected into the
@@ -1650,9 +1654,14 @@ export {
 export { DisclosureCaret } from '@/components/ui/disclosure-caret'
 export {
   DropdownMenu,
+  DropdownMenuCheckboxItem,
   DropdownMenuContent,
+  DropdownMenuGroup,
   DropdownMenuItem,
   DropdownMenuSeparator,
+  DropdownMenuSub,
+  DropdownMenuSubContent,
+  DropdownMenuSubTrigger,
   DropdownMenuTrigger
 } from '@/components/ui/dropdown-menu'
 export { EmptyState } from '@/components/ui/empty-state'
@@ -1750,6 +1759,11 @@ export { onBrowserZoomSettled } from '@/lib/browser-zoom'
  *  Plugins must route animation clocks through this instead of raw rAF loops
  *  so a disabled plugin or an empty roster costs zero frames. */
 export { type BudgetedLoop, type BudgetedLoopOptions, createBudgetedLoop } from '@/lib/budgeted-loop'
+export {
+  TRANSCRIPT_DELIVERY_AREA,
+  type TranscriptDeliveryContribution,
+  type TranscriptDeliveryProps
+} from '@/lib/chat-delivery'
 /** The blank transcript as a contribution area: claim the sessions you own and
  *  render what stands in the gap. Core's own splash keeps a fresh draft. */
 export { CHAT_EMPTY_AREA, type ChatEmptyContribution, type ChatEmptyProps } from '@/lib/chat-empty'
@@ -1795,6 +1809,7 @@ export { formatModifierToken, isEditableTarget } from '@/lib/keybinds/combo'
  *  plugin key handler stands down while `document.querySelector` finds one, so
  *  Escape closes the overlay instead of also acting on the surface behind it. */
 export { OVERLAY_SURFACE as OVERLAY_SURFACE_SELECTOR } from '@/lib/keybinds/combo'
+export { useKeybindHint } from '@/lib/keybinds/use-keybind-hint'
 /** A `Map` with a ceiling, for the module-level caches a plugin keeps across
  *  a renderer that stays open for days. Only for values that can be
  *  regenerated — eviction costs a recompute or a refetch, never correctness. */
@@ -1847,6 +1862,7 @@ export {
   type TranscriptDirectiveProps
 } from '@/lib/transcript-directives'
 export { cn } from '@/lib/utils'
+export { type AgentSidebarOwner, onSidebarOwnerChange } from '@/store/agent-sidebar-preferences'
 export { $artifactRegistry, artifactPreviewTarget, type ArtifactRecord } from '@/store/artifacts'
 export { gatewayActivationEpoch, useGatewayActivationEpoch } from '@/store/gateway'
 export {

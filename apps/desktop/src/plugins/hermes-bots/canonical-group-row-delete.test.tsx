@@ -31,7 +31,7 @@ vi.mock('@hermes/plugin-sdk', async importOriginal => {
   }
 })
 
-import { $canonicalGroupBindings, publishCanonicalGroup } from './canonical-group-registry'
+import { $canonicalGroupBindings, $roomMenuAction, publishCanonicalGroup } from './canonical-group-registry'
 import { renderGatewayRooms } from './gateway-group-rooms-test-harness'
 import { $groupChatWorkspace } from './group-chat'
 import { dropGroupMainTab, recordGroupMainTab } from './group-panes'
@@ -65,6 +65,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup()
   vi.clearAllMocks()
+  $roomMenuAction.set(null)
   $canonicalGroupBindings.set({})
   $groupChatWorkspace.set(null)
   dropGroupMainTab('Launch crew')
@@ -74,9 +75,13 @@ afterEach(() => {
 it.each(['Rename', 'Group chat settings'])('opens the bound room from %s', async label => {
   const onOpen = vi.fn()
   renderGatewayRooms(onOpen)
-  fireEvent.contextMenu(await screen.findByRole('button', { name: 'Launch crew' }))
+  const trigger = await screen.findByRole('button', { name: 'Launch crew' })
+  trigger.focus()
+  fireEvent.contextMenu(trigger)
   fireEvent.click(await screen.findByRole('menuitem', { name: label }))
   expect(onOpen).toHaveBeenCalledWith('canonical:local:default:room-1', 'key')
+  await waitFor(() => expect($roomMenuAction.get()?.action).toBe(label === 'Rename' ? 'rename' : 'settings'))
+  expect(document.activeElement).not.toBe(screen.getByRole('button', { name: 'Launch crew' }))
 })
 
 async function openDisbandConfirm() {

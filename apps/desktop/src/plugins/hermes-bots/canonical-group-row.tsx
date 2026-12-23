@@ -13,7 +13,7 @@ import {
   useI18n,
   useValue
 } from '@hermes/plugin-sdk'
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 
 import { $canonicalRoomLive, canonicalRoomLiveKey } from './canonical-group-details'
 import { useCanonicalGroupLabels } from './canonical-group-labels'
@@ -41,8 +41,9 @@ export function CanonicalGroupRow({ active, onOpen, room }: CanonicalGroupRowPro
   const state = live?.needsYou ? 'needsYou' : live?.failed ? 'failed' : live?.working ? 'working' : null
   const memberCount = group.memberCount(room.members.length)
 
+  const pendingEdit = useRef<'rename' | 'settings' | null>(null)
   const edit = (action: 'rename' | 'settings') => {
-    requestRoomMenuAction(room.key, action)
+    pendingEdit.current = action
     onOpen()
   }
 
@@ -116,7 +117,13 @@ export function CanonicalGroupRow({ active, onOpen, room }: CanonicalGroupRowPro
             </span>
           </RowButton>
         </ContextMenuTrigger>
-        <ContextMenuContent>
+        <ContextMenuContent onCloseAutoFocus={event => {
+          const action = pendingEdit.current
+          if (!action) {return}
+          pendingEdit.current = null
+          event.preventDefault()
+          requestRoomMenuAction(room.key, action)
+        }}>
           <ContextMenuItem onSelect={onOpen}>{labels.openGroup}</ContextMenuItem>
           <ContextMenuItem onSelect={() => edit('rename')}>{labels.rename}</ContextMenuItem>
           <ContextMenuItem onSelect={() => edit('settings')}>{labels.roomSettings}</ContextMenuItem>

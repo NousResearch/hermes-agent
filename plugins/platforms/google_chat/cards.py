@@ -56,9 +56,10 @@ def format_message(content: str) -> str:
     # [text](url) → <url|text> (Slack-style angle-bracket).
     text = re.sub(r"\[([^\]]+)\]\(([^)]+)\)", lambda m: _ph(f"<{m.group(2)}|{m.group(1)}>"), text)
     text = _INVISIBLE_RE.sub("", text)
-    # Collapse double spaces left over from stripped chars.
-    text = re.sub(r"  +", " ", text)
-    for key, value in placeholders.items():
+    # Collapse double spaces left over from stripped chars, never a line's indentation (nested lists).
+    text = re.sub(r"(?<=\S)  +", " ", text)
+    # Newest first: inline code is stored before the bold, heading or link that contains it.
+    for key, value in reversed(placeholders.items()):
         text = text.replace(key, value)
     return text
 

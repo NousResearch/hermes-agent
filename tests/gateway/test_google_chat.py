@@ -1972,3 +1972,10 @@ async def test_text_declares_the_chat_dialect_it_is_written_in(adapter, op):
         assert messages.patch.call_args.kwargs["updateMask"] == "text"
         body = messages.patch.call_args.kwargs["body"]
     assert body == {"text": "*bold*", "markupSyntax": "MARKUP_SYNTAX_CHAT"}
+
+
+@pytest.mark.parametrize("markdown, chat", [
+    ("**Use `--dry-run`**", "*Use `--dry-run`*"), ("## Run `hermes update`", "*Run `hermes update`*"),
+    ("[`x`](http://b)", "<http://b|`x`>"), ("- a\n    - b", "- a\n    - b")])
+def test_format_message_keeps_nested_code_and_indentation(markdown, chat):
+    assert GoogleChatAdapter.format_message(markdown) == chat

@@ -1540,7 +1540,7 @@ class GoogleChatAdapter(BasePlatformAdapter):
     ) -> SendResult:
         """Send an inline image via URL (no upload); patches the typing card when tracked."""
         thread_id = self._resolve_thread_id(reply_to, metadata, chat_id=chat_id)
-        text = "\n".join(([caption] if caption else []) + [image_url])
+        text = "\n".join(([self.format_message(caption)] if caption else []) + [image_url])
         try:
             patched = await self._consume_typing_card_with_text(chat_id, text, metadata)
             if patched is not None:

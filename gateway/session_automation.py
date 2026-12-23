@@ -325,10 +325,10 @@ async def withdraw_read_completions(authority, rows):
     withdrawn = False
     for row in rows:
         descriptor = _descriptor(row.payload) if row.status == 'queued' else None
-        raws = descriptor and (descriptor.get('identities') or [descriptor['identity']])
-        if raws and sum(len(identity) > 1 and identity[0] == 'completion'
-                        and process_registry.is_completion_consumed(identity[1])
-                        for identity in _identities(raws)) == len(raws):
+        if not isinstance(descriptor, dict):
+            continue
+        identities = descriptor.get('identities', [descriptor.get('identity')])
+        if isinstance(identities, list) and process_registry.completion_reads.covers(identities):
             withdrawn |= await withdraw_queued(authority, row)
     return withdrawn
 

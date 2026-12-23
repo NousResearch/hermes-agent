@@ -60,7 +60,7 @@ def _owned_completion_texts(registry, owner: str) -> list[str]:
             # The model already read this exit through wait/log/poll: a second copy is noise.
             if sid and registry._drain_should_skip(sid):
                 continue
-            registry._completion_consumed.add(sid)
+            registry.mark_completion_consumed(sid, evt.get("started_at"))
             if text := format_process_notification(evt):
                 texts.append(text)
     return texts

@@ -35,6 +35,8 @@ import {
 } from '@/store/transcript-tail'
 import type { SessionMessage, SessionMessagesResponse } from '@/types/hermes'
 
+import { durableRowIds, joinBoundaryToolResults } from './transcript-backfill-overlap'
+
 /**
  * Compaction projection can stamp the session's opening USER row
  * `display_kind: hidden` (#96875): the durable store holds the greeting but
@@ -223,90 +225,6 @@ export function mergeOlderTranscriptPage(existing: ChatMessage[], olderPage: Cha
   return merged
 }
 
-type ToolCallPart = Extract<ChatMessage['parts'][number], { type: 'tool-call' }>
-
-/** The held turn's tool calls still waiting for a result, by call id. */
-function openToolCalls(existing: ChatMessage[]): Map<string, [number, number]> {
-  const open = new Map<string, [number, number]>()
-
-  for (let index = existing.length - 1; index >= 0 && existing[index].role !== 'user'; index--) {
-    existing[index].parts.forEach((part, partIndex) => {
-      if (
-        part.type === 'tool-call' &&
-        part.toolCallId &&
-        !Object.hasOwn(part, 'result') &&
-        !open.has(part.toolCallId)
-      ) {
-        open.set(part.toolCallId, [index, partIndex])
-      }
-    })
-  }
-
-  return open
-}
-
-/**
- * A page limit can fall between a tool call and its result. Each page is
- * hydrated on its own, so the newer page opens with that result as an unpaired
- * stored part, and the render-time tool fold drops it as a repeat of the call's
- * id. Hand each such result to the call in the held turn that still waits for
- * it, the way hydrating both rows on one page would.
- */
-function joinBoundaryToolResults(existing: ChatMessage[], newerPage: ChatMessage[]) {
-  const open = openToolCalls(existing)
-  const firstPrompt = newerPage.findIndex(message => message.role === 'user')
-  const joined = [...existing]
-  const page = [...newerPage]
-  let changed = false
-
-  for (let index = 0; open.size && index < (firstPrompt < 0 ? page.length : firstPrompt); index++) {
-    const parts = page[index].parts.filter(part => {
-      const id = part.type === 'tool-call' && part.unpairedStoredToolResult ? part.toolCallId : undefined
-      const target = id === undefined ? undefined : open.get(id)
-
-      if (!target || id === undefined || part.type !== 'tool-call') {
-        return true
-      }
-
-      const [messageIndex, partIndex] = target
-      const message = joined[messageIndex]
-
-      const answered: ToolCallPart = {
-        ...(message.parts[partIndex] as ToolCallPart),
-        completedAt: part.completedAt,
-        isError: part.isError,
-        result: part.result,
-        storedResultToolName: part.toolName,
-        toolResultMetadata: part.toolResultMetadata,
-        ...(part.resultTruncated
-          ? {
-              resultRowId: part.resultRowId,
-              resultTruncated: true,
-              ...(part.resultBytes !== undefined ? { resultBytes: part.resultBytes } : {}),
-              ...(part.resultChars !== undefined ? { resultChars: part.resultChars } : {})
-            }
-          : {})
-      }
-
-      joined[messageIndex] = {
-        ...message,
-        parts: message.parts.map((each, at) => (at === partIndex ? answered : each))
-      }
-      open.delete(id)
-
-      return false
-    })
-
-    if (parts.length !== page[index].parts.length) {
-      page[index] = { ...page[index], parts }
-      changed = true
-    }
-  }
-
-  return changed
-    ? { existing: joined, newerPage: page.filter(message => message.parts.length > 0) }
-    : { existing, newerPage }
-}
 
 /**
  * Append a newer historical page to an open display window, skipping any
@@ -387,9 +305,6 @@ function pageCoversWindow(previous: ChatMessage[], refreshedIds: Set<string>, re
   )
 }
 
-function durableRowIds(messages: ChatMessage[]): Set<number> {
-  return new Set(messages.flatMap(message => (message.rowId === undefined ? [] : [message.rowId])))
-}
 
 /** A text-only refresh can omit the live tool bubble after the turn settles. */
 function retainCompletedTurnTools(messages: ChatMessage[], previous: ChatMessage[]): ChatMessage[] {
@@ -742,7 +657,6 @@ export function graftRefreshedTailOntoBackfill(refreshedTail: ChatMessage[], pre
   return retainCompletedTurnTools(mergeOverlappingTail(previous, refreshedTail), previous)
 }
 
-const REFRESH_OVERLAP_PAGE_LIMIT = 4
 
 /**
  * Reader for the pages older than a refreshed newest page. Paging follows the
@@ -754,12 +668,12 @@ export function olderPageReader(
   storedSessionId: string,
   scope: ProfileScope,
   page: null | Pick<SessionMessagesResponse, 'messages' | 'pagination'> | undefined
-): () => Promise<ChatMessage[]> {
+): () => Promise<ChatMessage[] | null> {
   let state = page ? tailStateFromPage(page) : undefined
 
   return async () => {
     if (!state?.possiblyTruncated) {
-      return []
+      return null
     }
 
     const usedCursor = Boolean(state.nextCursor)
@@ -768,119 +682,14 @@ export function olderPageReader(
       : await getOlderSessionMessages(storedSessionId, scope, state.nextOffset)
     state = tailStateFromPage(older, undefined, usedCursor ? state.nextOffset : undefined)
 
+    if (older.messages.length === 0 && !state.possiblyTruncated) {
+      return null
+    }
+
     return toChatMessages(older.messages)
   }
 }
 
-/** The page would replace a settled live reply, but starts too late to hold every tool call it drew. */
-function cutsReplyItReplaces(page: ChatMessage[], previous: ChatMessage[]): boolean {
-  const rowIds = new Set(page.flatMap(transcriptRowIds))
-
-  const toolIds = new Set(
-    page.flatMap(row => row.parts.flatMap(part => (part.type === 'tool-call' ? [part.toolCallId] : [])))
-  )
-
-  return previous.some(
-    message =>
-      !message.pending &&
-      rowIds.has(message.persistedTurn?.final_assistant_row_id ?? -1) &&
-      message.parts.some(part => part.type === 'tool-call' && !toolIds.has(part.toolCallId))
-  )
-}
-
-/** The oldest send the window has no stored id for. */
-function oldestUnsavedSend(previous: ChatMessage[]): string | undefined {
-  return previous.find(message => message.role === 'user' && message.rowId === undefined)?.id
-}
-
-/** Whether the page holds the stored copy of `send`. */
-function holdsStoredSend(page: ChatMessage[], send: string | undefined): boolean {
-  return page.some(message => heldSubmissionIds(message).some(id => `user-${id}` === send))
-}
-
-/**
- * A refresh begins at the newest persisted row. A tool-heavy turn can fill
- * that page entirely, putting its first durable row after the rendered
- * transcript. Read a small, bounded number of older pages until one shares a
- * durable row, so graftRefreshedTailOntoBackfill can retain the live prefix.
- * Stored ids only grow, so once a page reaches below the oldest rendered id
- * no older page can overlap. A newer turn can share a row while the page still
- * cuts an older reply it replaces, so keep reading until that reply is whole:
- * the retained history would leave no way to scroll to the missing calls.
- */
-export async function extendRefreshPageToOverlap(
-  refreshedTail: ChatMessage[],
-  previous: ChatMessage[],
-  readOlderPage: () => Promise<ChatMessage[]>
-): Promise<ChatMessage[]> {
-  if (!refreshedTail.length || !previous.length) {
-    return refreshedTail
-  }
-
-  const previousRowIds = durableRowIds(previous)
-
-  // Streamed or optimistic rows carry no stored id: nothing can overlap.
-  if (previousRowIds.size === 0) {
-    return refreshedTail
-  }
-
-  const sharesPrevious = (messages: ChatMessage[]) =>
-    messages.some(message => message.rowId !== undefined && previousRowIds.has(message.rowId))
-
-  // A page that starts inside an unsaved send's own turn draws its answer without its prompt, so the
-  // window's prompt would land below it: read back to the stored copy.
-  const send = oldestUnsavedSend(previous)
-  const placesSend = (page: ChatMessage[]) => send === undefined || holdsStoredSend(page, send)
-
-  let shared = sharesPrevious(refreshedTail)
-  // The shortest read that overlaps the window; kept when no older page holds the send either.
-  let overlap = shared && !cutsReplyItReplaces(refreshedTail, previous) ? refreshedTail : undefined
-  // The shortest read that holds the send, for a window no page overlaps (a new segment renumbers every row).
-  let sendOnly: ChatMessage[] | undefined
-
-  if (overlap && placesSend(refreshedTail)) {
-    return overlap
-  }
-
-  const oldestPrevious = Math.min(...previousRowIds)
-  let extended = refreshedTail
-
-  for (let page = 0; page < REFRESH_OVERLAP_PAGE_LIMIT; page += 1) {
-    let older: ChatMessage[]
-
-    try {
-      older = await readOlderPage()
-    } catch {
-      // A refresh failure must retain today's newest-page behavior.
-      break
-    }
-
-    if (!older.length) {
-      break
-    }
-
-    extended = [...older, ...extended]
-    shared ||= sharesPrevious(older)
-
-    if (holdsStoredSend(older, send)) {
-      sendOnly ??= extended
-    }
-
-    if (shared && !cutsReplyItReplaces(extended, previous)) {
-      overlap ??= extended
-
-      if (placesSend(extended)) {
-        return extended
-      }
-    }
-
-    if (!shared && older.some(message => message.rowId !== undefined && message.rowId < oldestPrevious)) {
-      break
-    }
-  }
-
-  return overlap ?? (shared ? extended : (sendOnly ?? refreshedTail))
-}
 
 export interface BackfillRequest {
   /** Durable stored session id — the tail bookkeeping key. */

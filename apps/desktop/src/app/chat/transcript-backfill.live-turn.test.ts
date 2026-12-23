@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
-import { extendRefreshPageToOverlap, graftRefreshedTailOntoBackfill } from '@/app/chat/transcript-backfill'
+import { graftRefreshedTailOntoBackfill } from '@/app/chat/transcript-backfill'
+import { extendRefreshPageToOverlap } from '@/app/chat/transcript-backfill-overlap'
 import {
   preserveLocalPendingTurnMessages,
   reconcileDurableHistory

@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
 from tests.fakes.platforms._standin import Call, Fault, Visible
-from tests.fakes.platforms.slack_standin import SlackStandin
+from tests.fakes.platforms.slack_standin import SlackStandin, message_text
 
 _SHIM = Path(__file__).resolve().parents[3] / "fakes" / "platforms" / "slack_shim"
 
@@ -127,12 +127,12 @@ class SlackDriver:
 
     # faults ------------------------------------------------------------------------------------
     def fail_send(self, *, times: int = 1, match: Optional[Callable[[str], bool]] = None) -> list[Fault]:
-        pred = (lambda p: match(str(p.get("text", "")))) if match else None
+        pred = (lambda p: match(message_text(p))) if match else None
         return [self.standin.fail("chat.postMessage", {"ok": False, "error": "channel_not_found"}, times=times,
                                   match=pred)]
 
     def fail_edit(self, *, times: int = 1, match: Optional[Callable[[str], bool]] = None) -> list[Fault]:
-        pred = (lambda p: match(str(p.get("text", "")))) if match else None
+        pred = (lambda p: match(message_text(p))) if match else None
         return [self.standin.fail("chat.update", {"ok": False, "error": "cant_update_message"}, times=times,
                                   match=pred)]
 

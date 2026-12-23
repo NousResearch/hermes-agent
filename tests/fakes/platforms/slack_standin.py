@@ -53,6 +53,14 @@ def _decode(key: str, value: Any) -> Any:
     return value
 
 
+def message_text(params: dict[str, Any]) -> str:
+    """Read a text payload or the section bodies of a blocks-only reply."""
+    if params.get("text"):
+        return str(params["text"])
+    return "".join(block["text"]["text"] for block in params.get("blocks") or ()
+                   if block.get("type") == "section" and block.get("text"))
+
+
 class SlackStandin(StandinServer):
     def __init__(self, bot_token: str = "xoxb-standin", app_token: str = "xapp-standin") -> None:
         super().__init__()
@@ -341,7 +349,7 @@ class SlackStandin(StandinServer):
             raise _ApiError("msg_too_long")
         if not text and not p.get("blocks") and not p.get("attachments"):
             raise _ApiError("no_text")
-        msg = self._bot_post(channel, text, p, "text")
+        msg = self._bot_post(channel, message_text(p), p, "text")
         return {"channel": channel, "ts": msg["ts"], "message": msg}
 
     def _m_chat_postEphemeral(self, p: dict[str, Any]) -> dict[str, Any]:
@@ -363,7 +371,7 @@ class SlackStandin(StandinServer):
         if len(text) > MAX_TEXT:
             raise _ApiError("msg_too_long")
         with self._lock:
-            vis.text = text
+            vis.text = message_text(p)
             vis.edits += 1
             if "blocks" in p:
                 vis.extra["blocks"] = p.get("blocks")

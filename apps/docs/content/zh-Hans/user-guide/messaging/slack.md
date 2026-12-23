@@ -302,7 +302,7 @@ platforms:
       # 将 Agent 消息渲染为 Slack Block Kit 区块（默认：false）。
       # 为 true 时，最终的 Agent 消息会以结构化区块发送——包括
       # 章节标题、分隔线、真正的嵌套列表（通过 rich_text）以及
-      # 原生 Block Kit 表格——而非扁平的 mrkdwn 文本。同时始终附带
+      # 原生 Block Kit 表格——而非扁平的 mrkdwn 文本。更新短消息时会附带
       # 纯文本回退内容，用于通知和无障碍访问。超出 Slack 限制
       # （100 行 / 20 列 / 1 万字符）的表格会优雅地回退为对齐的等宽文本。
       rich_blocks: false
@@ -320,8 +320,20 @@ platforms:
 | `platforms.slack.reply_to_mode` | `"first"` | 多部分消息的话题模式：`"off"`、`"first"` 或 `"all"` |
 | `platforms.slack.extra.reply_in_thread` | `true` | 为 `false` 时，频道消息直接回复而非话题。已在话题中的消息仍在话题中回复。 |
 | `platforms.slack.extra.reply_broadcast` | `false` | 为 `true` 时，话题回复也会发布到主频道。仅广播第一个分块。 |
-| `platforms.slack.extra.rich_blocks` | `false` | 为 `true` 时，Agent 消息会渲染为 [Block Kit](https://docs.slack.dev/block-kit/) 区块（标题、分隔线、真正的嵌套列表以及原生表格）。始终附带纯文本回退。超出 Slack 限制的表格会回退为对齐的等宽文本。无需重新安装应用——这仅是发送端的改动。 |
+| `platforms.slack.extra.rich_blocks` | `false` | 为 `true` 时，Agent 消息会渲染为 [Block Kit](https://docs.slack.dev/block-kit/) 区块（标题、分隔线、真正的嵌套列表以及原生表格）。发送或更新较长的消息时，由 Slack 根据区块生成回退文本。超出 Slack 限制的表格会回退为对齐的等宽文本。无需重新安装应用——这仅是发送端的改动。 |
 | `platforms.slack.extra.cron_continuable_surface` | `"thread"` | [可继续 cron 任务](../features/cron.md)的投递方式。`"thread"` 为每次投递新建专用话题（默认）；`"in_channel"` 直接平铺投递到频道时间线。使用 `in_channel` 时需搭配 `reply_in_thread: false`（及 `require_mention: false`），纯文本回复即可继续任务。 |
+
+### 长回复的流式输出
+
+当回复经 Slack 格式转换后超过 4,000 个字符时，Hermes 会在同一条消息内使用多个 Block Kit 区块。这也适用于 `rich_blocks: false`。原生流式输出的 Markdown 总长度上限为 12,000 个字符。即将超限时，Hermes 会结束原生流，继续编辑原消息，保留时间戳和表情回应。如果 Slack 提前结束流式输出，Hermes 也会继续编辑原消息，避免将一个词拆到两条消息中。
+
+如果 Slack 拒绝更新，或格式化后的回复超过 39,000 个字符，预览可能会暂停。生成结束后，Hermes 会在原会话中发送完整回复，必要时分段并编号。45,000 个字符的回复通常分为两条消息。
+
+Hermes 使用 Block Kit 发送较长的分段，省略顶层 `text` 字段，避免 [Slack 将长文本再次拆分](https://docs.slack.dev/reference/methods/chat.postMessage/#truncating-content)为每条约 4,000 个字符的消息。只有在分段无法用区块完整表示或 Slack 明确拒绝该布局时，Hermes 才会将该段改用文本发送，Slack 可能会进一步拆分。请求超时不会触发改用文本重发。
+
+新消息的时间戳会变化，可能再次触发通知，也不会继承预览上的表情回应。
+
+只有 Slack 确认所有分块均已送达后，Hermes 才会删除预览。发送失败或送达状态不明时，预览会保留。若删除失败，预览可能与完整回复同时显示，但 Hermes 不会为此重发回复。
 
 ### 会话隔离
 

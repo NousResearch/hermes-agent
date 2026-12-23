@@ -17,9 +17,9 @@ Design constraints (why this module is deliberately conservative):
   cannot be expressed within them, returns ``None`` so the caller falls back
   to the plain-text path.  A rich render is a nice-to-have; it must never lose
   a message.
-* **Every blocks payload MUST ship a ``text`` fallback.**  Slack uses it for
-  notifications, screen readers, and old clients.  This module only builds the
-  ``blocks`` list; the adapter pairs it with the existing mrkdwn string.
+* The adapter includes a ``text`` fallback for short messages. For long ones
+  it lets Slack derive accessible text from the blocks, since top-level text
+  can split a post into multiple messages or cause an edit to be rejected.
 
 The renderer never raises: any unexpected input degrades to ``None`` (caller
 uses plain text).  It is a pure function of its input — no Slack client, no
@@ -209,17 +209,14 @@ def _nonempty_elements(elements: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return els or [{"type": "text", "text": " "}]
 
 
-def _header_block(text: str) -> Optional[Block]:
-    # header blocks are plain_text only, 150 char cap.
+def _heading_blocks(text: str) -> list[Block]:
+    """Keep the complete heading when the blocks are the only copy of a reply."""
     clean = re.sub(r"[*_~`]", "", text).strip()
     if not clean:
-        # Emphasis-/whitespace-only header (e.g. "# ***" or "#   ") reduces to
-        # empty; Slack rejects an empty plain_text with invalid_blocks. Skip it
-        # (caller drops None) rather than poison the whole payload.
-        return None
-    if len(clean) > MAX_HEADER_TEXT:
-        clean = clean[: MAX_HEADER_TEXT - 1] + "…"
-    return {"type": "header", "text": {"type": "plain_text", "text": clean, "emoji": True}}
+        return []  # Slack rejects an empty plain_text object.
+    kind = "header" if len(clean) <= MAX_HEADER_TEXT else "section"
+    return [{"type": kind, "text": {"type": "plain_text", "text": part, "emoji": True}}
+            for part in _split_text(clean, MAX_SECTION_TEXT)]
 
 
 def _divider_block() -> Block:
@@ -427,9 +424,7 @@ def render_blocks(markdown: str, mrkdwn_fn=None) -> Optional[list[Block]]:
             hm = _HEADER_RE.match(line)
             if hm:
                 flush_para()
-                header = _header_block(hm.group(2))
-                if header is not None:
-                    blocks.append(header)
+                blocks.extend(_heading_blocks(hm.group(2)))
                 i += 1
                 continue
 

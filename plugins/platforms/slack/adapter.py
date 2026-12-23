@@ -64,6 +64,7 @@ from gateway.platforms.base import (
 from gateway.platforms.event import MessageEvent, MessageType, ProcessingOutcome
 
 try:  # sibling modules; support both package and flat plugin-dir import
+    from . import streaming as slack_streaming
     from .block_kit import render_blocks, sanitize_blocks
     from .adapter_slash_lane import SlashHandoffLanes
     from .adapter_slash_reply import (
@@ -86,6 +87,7 @@ except ImportError:  # pragma: no cover - plugin loaded outside package context
     from adapter_forwarded import (  # type: ignore
         append_forwards, files_with_forwarded, is_forward, own_bot_ids, shared_message_sections,
         slack_file_marker as _slack_file_marker)
+    import streaming as slack_streaming
     from block_kit import render_blocks, sanitize_blocks  # type: ignore
     from adapter_slash_lane import SlashHandoffLanes  # type: ignore
     from adapter_slash_reply import (  # type: ignore
@@ -1036,6 +1038,8 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
     mention-gated channels, threads, attachments, slash commands, status text."""
 
     MAX_MESSAGE_LENGTH = 39000  # Slack API allows 40,000 chars; leave margin
+    DRAFT_STREAM_PREFIX_STABLE = True  # Never append a display-only closing fence to a native draft.
+
     supports_code_blocks = True  # Slack mrkdwn renders fenced code blocks
     # Typing indicator is a text status line (assistant.threads.setStatus): fed live phrases.
     supports_status_text = True
@@ -1146,10 +1150,8 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
         # Guard: set the Slack AI thread title once per DM thread, not per reply.
         self._titled_assistant_threads: set = set()
         self._slash_lanes = SlashHandoffLanes()  # arrival order of one session's slashes
-        # Native streaming state per _stream_key: {"ts", "draft_id", "sent", "started", "base"}.
-        # ``sent`` is the raw pre-mrkdwn text of the whole segment; the API is append-only so
-        # deltas diff against it. ``base`` is where this Slack message starts inside ``sent``
-        # (non-zero only for a stream reopened after a server-side seal).
+        # Native streaming state per _stream_key: {"ts", "draft_id", "sent", "started"}.
+        # Diff append-only frames against the raw Markdown already sent to Slack.
         self._active_streams: dict[tuple[str, str, str], dict[str, Any]] = {}  # see _stream_key
         # Set once startStream reports the app lacks streaming (Agents & AI Apps
         # off / missing scope); later responses skip straight to edit-based streaming.
@@ -1996,16 +1998,8 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
 
     async def _clear_thread_status_quietly(
         self, chat_id: str, metadata: Optional[dict[str, Any]] = None) -> None:
-        """Best-effort status clear for send() paths that skip the normal clear (empty responses,
-        ephemeral slash replies, exceptions before ``thread_ts`` resolved) so the thread doesn't
-        stay "is thinking...". Errors must not mask the SendResult.
-
-        Issue #24117: the assistant thread can stay stuck "is thinking..." when a turn ends through a path
-        that never reaches the regular ``if thread_ts: stop_typing`` clear — an empty final response, a
-        slash-command ephemeral reply, or an exception raised before ``thread_ts`` was resolved.
-        ``stop_typing`` is already idempotent (clearing an unset status is a no-op on Slack's side), so this
-        just guarantees it runs without letting a cleanup error mask the caller's SendResult.
-        """
+        """Clear the thread status even on empty or failed sends (#24117).
+        Status cleanup must never mask the delivery result."""
         try:
             await self.stop_typing(chat_id, metadata=metadata)
         except Exception as e:  # pragma: no cover - defensive cleanup
@@ -2183,23 +2177,39 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
         return None
 
     async def _call_with_block_fallback(
-        self, client_fn: Callable[[], Any], method: str, kwargs: dict[str, Any], verb: str) -> Any:
-        """``client_fn().<method>(**kwargs)``; on a Block Kit rejection retry once without
-        ``blocks`` (an edit sends ``blocks=[]`` so the message drops its stale layout). The client
-        is re-resolved for the retry."""
-        try:
+        self, client_fn: Callable[[], Any], method: str, kwargs: dict[str, Any], verb: str,
+        *, fallback_text: Optional[str] = None) -> Any:
+        """Retry a rejected layout once with the complete text, re-resolving the client.
+
+        Long posts keep the fallback text out of the first request to avoid a
+        server-side split. Long edits leave replacement to the stream consumer.
+        """
+        text = fallback_text or kwargs.get("text")
+        if not (kwargs.get("blocks") and text):
             return await getattr(client_fn(), method)(**kwargs)
+        rejections = slack_streaming.LAYOUT_ERRORS
+        if "text" not in kwargs:
+            rejections = rejections | {"no_text"}
+        try:
+            result = await getattr(client_fn(), method)(**kwargs)
         except Exception as e:
-            if kwargs.get("blocks") and self._is_block_payload_rejection(e):
-                retry_kwargs = dict(kwargs)
-                if verb == "edit":
-                    retry_kwargs["blocks"] = []
-                else:
-                    retry_kwargs.pop("blocks", None)
-                logger.info(
-                    "[Slack] Block Kit payload rejected; retrying %s without blocks: %s", verb, e)
-                return await getattr(client_fn(), method)(**retry_kwargs)
-            raise
+            # A post may have landed. Never infer rejection from an exception's prose.
+            if verb == "send":
+                if not any(_slack_error_is(e, code) for code in rejections):
+                    raise
+            elif not self._is_block_payload_rejection(e):
+                raise
+        else:
+            payload = _slack_response_payload(result)
+            if payload.get("ok") is not False or payload.get("error") not in rejections:
+                return result
+        retry_kwargs = {**kwargs, "text": text}
+        if verb == "edit":
+            retry_kwargs["blocks"] = []  # clear the old layout
+        else:
+            retry_kwargs.pop("blocks")
+        logger.info("[Slack] Block Kit payload rejected, retrying %s without blocks", verb)
+        return await getattr(client_fn(), method)(**retry_kwargs)
 
     async def send(
         self, chat_id: str, content: str, reply_to: Optional[str] = None,
@@ -2209,79 +2219,57 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
         if blocked:
             return blocked
         chat_id = await self._dm_target(chat_id, metadata)
-        thread_ts = None
+        sent_ids: list[str] = []
+        stream_result = None
+        preview_chars = None
         try:
             team_id = self._metadata_team_id(metadata)
             slash_ctx = slash_reply_owner(chat_id, team_id)
             if slash_ctx:
                 return await self._send_slash_reply(chat_id, slash_ctx, content, metadata)
-            # An active native stream that this content finalizes IS the final
-            # message: seal it instead of posting a duplicate.
             stream_result = await self._try_finalize_stream(chat_id, content, metadata)
             if stream_result is not None:
-                return stream_result
+                if stream_result.success:
+                    return stream_result
             formatted = self.format_message(content)
             if not formatted or not formatted.strip():
-                # Slack returns ``no_text`` for blank posts; still the end of a
-                # delivery attempt, so the "is thinking..." status must clear.
                 await self._clear_thread_status_quietly(chat_id, metadata)
-                # This is still the end of a delivery attempt: if the turn produced no visible text (e.g.
-                # "(empty)" final responses are filtered upstream), the assistant thread status must not
-                # stay stuck on "is thinking..." (#24117).
                 return SendResult(success=True)
             thread_ts = self._resolve_thread_ts(reply_to, metadata)
-            last_result = await self._post_chunks(chat_id, team_id, content, formatted, thread_ts)
-            # Clear Slack Assistant status as soon as the final message is posted.
-            if thread_ts:
-                await self.stop_typing(chat_id, metadata=metadata)
-            # Track sent ts (and the thread root) so thread replies get answered
-            # without an @mention.
-            sent_ts = last_result.get("ts") if last_result else None
-            if sent_ts:
-                self._bot_message_ts.add(self._workspace_message_marker(team_id, sent_ts))
-                if thread_ts:
-                    self._bot_message_ts.add(self._workspace_message_marker(team_id, thread_ts))
-                self._trim_bot_message_timestamps()
-            return SendResult(success=True, message_id=sent_ts, raw_response=last_result)
+            # A large first frame is still a preview. Avoid opening multiple editable
+            # messages even when the very first batch already exceeds the post limit.
+            preview = bool((metadata or {}).get("expect_edits")) and len(formatted) > slack_streaming.TEXT_LIMIT
+            if preview:
+                formatted, preview_chars = slack_streaming.bounded_preview(self.format_message, content)
+                content = ""
+            last_result = await slack_streaming.post_chunks(
+                self, chat_id, team_id, content, formatted, thread_ts,
+                _slack_unfurl_kwargs(self.config.extra), sent_ids)
         except Exception as e:  # pragma: no cover - defensive logging
-            # Clear the status even when the failure preceded thread_ts resolution:
-            # stop_typing falls back to metadata / the uniquely tracked status.
             await self._clear_thread_status_quietly(chat_id, metadata)
-            # Clear the assistant status even when the failure happened BEFORE thread_ts was resolved
-            # (formatting, slash-context, DM resolution): stop_typing falls back to metadata / the uniquely
-            # tracked status for this channel, so a failed turn cannot leave "is thinking..." visible
-            # (#24117).
-            logger.error("[Slack] Send error: %s", e, exc_info=True)
-            _retryable = self._is_retryable_upload_error(e)
+            logger.error("[Slack] Send failed after %d confirmed posts", len(sent_ids), exc_info=True)
+            uncertain = isinstance(e, slack_streaming.UnconfirmedPost) or (
+                _is_transient_transport_error(e) and not request_never_left(e))
+            retryable = not sent_ids and not uncertain and self._is_retryable_upload_error(e)
             return SendResult(
-                success=False, error=str(e), retryable=_retryable,
-                retry_after=self._retry_after_from_exc(e) if _retryable else None)
+                success=False, error=str(e), retryable=retryable,
+                raw_response={"delivery_uncertain": uncertain, "partial_overflow": bool(sent_ids),
+                              "preview_source_chars": preview_chars,
+                              "delivered_message_ids": sent_ids,
+                              "retained_preview_id": stream_result.message_id if stream_result else None},
+                retry_after=self._retry_after_from_exc(e) if retryable else None)
 
-    async def _post_chunks(
-        self, chat_id: str, team_id: str, content: str, formatted: str, thread_ts: Optional[str]
-    ) -> Any:
-        """``chat.postMessage`` each ``MAX_MESSAGE_LENGTH`` chunk; returns the last response.
-        Block Kit only for single-chunk messages (a >39k response is pathological for the 50-block /
-        3000-char limits); ``text`` stays the notification/accessibility fallback. With
-        ``reply_broadcast`` only the first chunk is also posted to the main channel."""
-        chunks = self.truncate_message(formatted, self.MAX_MESSAGE_LENGTH)
-        broadcast = self.config.extra.get("reply_broadcast", False)
-        blocks = self._maybe_blocks(content) if len(chunks) == 1 else None
-        last_result = None
-        for i, chunk in enumerate(chunks):
-            kwargs = {
-                "channel": chat_id, "text": chunk,
-                "mrkdwn": True, **_slack_unfurl_kwargs(self.config.extra)}
-            if blocks and i == 0:
-                kwargs["blocks"] = blocks
-            if thread_ts:
-                kwargs["thread_ts"] = thread_ts
-                if broadcast and i == 0:
-                    kwargs["reply_broadcast"] = True
-            client_fn = lambda: self._get_client(chat_id, team_id=team_id)
-            last_result = await self._call_with_block_fallback(
-                client_fn, "chat_postMessage", kwargs, "send")
-        return last_result
+        # A cleanup failure cannot turn a confirmed post into a failed send.
+        if thread_ts:
+            self._bot_message_ts.add(self._workspace_message_marker(team_id, thread_ts))
+        for ts in sent_ids:
+            self._bot_message_ts.add(self._workspace_message_marker(team_id, ts))
+        self._trim_bot_message_timestamps()
+        await slack_streaming.finish_post(
+            self, chat_id, metadata, thread_ts, stream_result.message_id if stream_result else None, sent_ids)
+        return SendResult(success=True, message_id=sent_ids[-1],
+                          continuation_message_ids=tuple(sent_ids[:-1]),
+                          raw_response=slack_streaming.receipt(last_result, sent_ids, preview))
 
     @staticmethod
     def _retry_after_from_exc(e: BaseException) -> Optional[float]:
@@ -2395,26 +2383,31 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
             return blocked
         try:
             formatted = self.format_message(content)
-            # chat.update has postMessage's ~40k limit but cannot split, so truncate to fit
-            # (an oversized payload fails the whole edit with ``msg_too_long``).
-            chunks = self.truncate_message(formatted, self.MAX_MESSAGE_LENGTH)
-            formatted = chunks[0] if chunks else formatted
-            update_kwargs: dict[str, Any] = {
-                "channel": chat_id, "ts": message_id, "text": formatted}
-            # Block Kit only on the FINAL edit: re-deriving a layout on every streaming flush
-            # would be wasteful and jittery. ``text`` is the fallback either way.
-            if finalize:
-                blocks = self._maybe_blocks(content)
-                if blocks:
-                    update_kwargs["blocks"] = blocks
-            await self._call_with_block_fallback(
+            blocks = self._maybe_blocks(content) if finalize else None
+            update_kwargs: dict[str, Any] = {"channel": chat_id, "ts": message_id}
+            if len(formatted) <= slack_streaming.TEXT_LIMIT:
+                update_kwargs["text"] = formatted
+            else:
+                # Omit top-level text entirely: a long fallback is itself rejected,
+                # and a shortened one hides the tail from screen readers.
+                if len(formatted) > self.MAX_MESSAGE_LENGTH:
+                    return self._edit_overflow()
+                blocks = blocks or slack_streaming.mrkdwn_sections(formatted)
+                if not blocks:
+                    return self._edit_overflow()
+            if blocks:
+                update_kwargs["blocks"] = blocks
+            response = await self._call_with_block_fallback(
                 lambda: self._client_for(chat_id, metadata), "chat_update", update_kwargs, "edit")
-            if finalize:
-                await self._clear_thread_status_quietly(chat_id, metadata)
+            payload = _slack_response_payload(response)
+            if payload.get("ok") is False:
+                if payload.get("error") in slack_streaming.LAYOUT_ERRORS:
+                    return self._edit_overflow()
+                return SendResult(success=False, error=payload.get("error"))
             return SendResult(success=True, message_id=message_id)
         except Exception as e:  # pragma: no cover - defensive logging
-            if finalize:
-                await self._clear_thread_status_quietly(chat_id, metadata)
+            if self._is_block_payload_rejection(e):
+                return self._edit_overflow()
             if _is_transient_transport_error(e):
                 # chat.update is idempotent: keep the message ID after a transport failure so a
                 # later edit can catch up, else every later tool update becomes a new post.
@@ -2431,12 +2424,22 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
                 message_id, chat_id, api_error or "none", e, exc_info=True)
             return SendResult(success=False, error=str(e))
 
-    async def delete_message(self, chat_id: str, message_id: str) -> bool:
-        """Delete a bot message (used to clean up temporary progress bubbles)."""
+        finally:
+            if finalize:
+                await self._clear_thread_status_quietly(chat_id, metadata)
+
+    @staticmethod
+    def _edit_overflow() -> SendResult:
+        return SendResult(success=False, error="Slack edit cannot carry the full message",
+                          error_kind="too_long", raw_response={"replace_preview": True})
+
+    async def delete_message(self, chat_id: str, message_id: str, *,
+                             metadata: Optional[dict[str, Any]] = None) -> bool:
+        """Delete the bot's own preview or progress message in its original workspace."""
         if not self._app:
             return False
         try:
-            response = await self._get_client(chat_id).chat_delete(channel=chat_id, ts=message_id)
+            response = await self._client_for(chat_id, metadata).chat_delete(channel=chat_id, ts=message_id)
             if not (hasattr(response, "get") and response.get("ok") is False):
                 return True
             logger.debug(
@@ -2456,6 +2459,11 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
     _NATIVE_STREAM_UNSUPPORTED_MARKERS = (
         "not_allowed", "missing_scope", "feature_not_enabled", "invalid_method", "unknown_method",
         "method_deprecated", "not_authed", "streaming_not_allowed")
+
+    def streaming_overflow_limit(self) -> int:
+        # The adapter owns the final split. Sealing a 39k head in the gateway would
+        # retire the preview before the remaining posts were acknowledged.
+        return sys.maxsize
 
     def supports_draft_streaming(
         self, chat_type: Optional[str] = None, metadata: Optional[dict[str, Any]] = None) -> bool:
@@ -2498,6 +2506,8 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
                 self._active_streams.pop(stream_key, None)
                 stream = None
             if stream is None:
+                if len(text) > slack_streaming.STREAM_MARKDOWN_LIMIT:
+                    return SendResult(success=False, error="First frame exceeds Slack stream limit")
                 return await self._start_stream(client, stream_key, draft_id, text, metadata)
             sent = stream.get("sent", "")
             if text == sent:
@@ -2508,24 +2518,19 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
                 await self._seal_stream(stream_key, stream)
                 self._active_streams.pop(stream_key, None)
                 return SendResult(success=False, error="stream prefix mismatch")
+            if len(text) > slack_streaming.STREAM_MARKDOWN_LIMIT:
+                return await self._handoff_stream(stream_key, stream)
             delta = text[len(sent) :]
             try:
                 await client.chat_appendStream(channel=chat_id, ts=stream["ts"], markdown_text=delta)
             except Exception as exc:
-                if not _slack_error_is(exc, "message_not_in_streaming_state"):
-                    raise
-                # Same server-side seal the native task-card stream hits on a long turn
-                # (see _slack_error_is's other caller above): the sealed message is a
-                # regular message now, so reopen a fresh stream in the same thread seeded
-                # with ONLY the text past the sealed message (the prefix is already visible);
-                # ``sent`` keeps the full segment so later deltas still diff correctly. One
-                # reopen per frame; a second rejection propagates as a real failure, same as
-                # the task-card twin.
-                logger.info(
-                    "[Slack] Native draft stream %s expired (message_not_in_streaming_state); "
-                    "reopening a fresh stream for chat %s", stream["ts"], chat_id)
-                return await self._start_stream(
-                    client, stream_key, draft_id, text, metadata, base=len(sent))
+                # A timed-out append may have landed. A snapshot edit is idempotent.
+                if _slack_error_is(exc, "msg_too_long") or _is_transient_transport_error(exc):
+                    return await self._handoff_stream(stream_key, stream)
+                if _slack_error_is(exc, "message_not_in_streaming_state"):
+                    # Slack already sealed the message, possibly mid-word.
+                    return await self._handoff_stream(stream_key, stream, sealed=True)
+                raise
             stream["sent"] = text
             return SendResult(success=True, message_id=stream["ts"])
         except Exception as e:  # pragma: no cover - network/API errors
@@ -2543,9 +2548,18 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
                 logger.debug("[Slack] Native stream frame failed: %s", err)
             return SendResult(success=False, error=err)
 
+    async def _handoff_stream(
+        self, key: tuple[str, str, str], stream: dict[str, Any], *, sealed: bool = False,
+    ) -> SendResult:
+        """Switch to snapshot edits on the same timestamp once appends stop."""
+        self._active_streams.pop(key, None)
+        if not sealed:
+            await self._seal_stream(key, stream)
+        return SendResult(success=True, message_id=stream["ts"], raw_response={"edit_preview": True})
+
     async def _start_stream(
         self, client: Any, stream_key: tuple[str, str, str], draft_id: int, text: str,
-        metadata: Optional[dict[str, Any]], base: int = 0) -> SendResult:
+        metadata: Optional[dict[str, Any]]) -> SendResult:
         """``chat.startStream`` for the first frame and register the stream. Streams must anchor to
         a thread_ts (the gateway sets metadata.thread_id even for top-level messages, so a miss is
         rare). Channels require recipient team/user; harmless for DMs."""
@@ -2558,15 +2572,14 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
             start_kwargs["recipient_user_id"] = str(user_id)
         if team_id:
             start_kwargs["recipient_team_id"] = str(team_id)
-        if text[base:].strip():
-            start_kwargs["markdown_text"] = text[base:]
+        if text.strip():
+            start_kwargs["markdown_text"] = text
         response = await client.chat_startStream(**start_kwargs)
         ts = response.get("ts") if response else None
         if not ts:
             raise RuntimeError("chat.startStream returned no ts")
         self._active_streams[stream_key] = {
-            "ts": str(ts), "draft_id": draft_id, "sent": text, "started": time.time(),
-            "base": base}
+            "ts": str(ts), "draft_id": draft_id, "sent": text, "started": time.time()}
         self._bot_message_ts.add(str(ts))
         return SendResult(success=True, message_id=str(ts))
 
@@ -2633,8 +2646,8 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
             kwargs: dict[str, Any] = {"channel": chat_id, "ts": stream["ts"]}
             if delta and delta.strip():
                 kwargs["markdown_text"] = delta
-            await self._get_client(chat_id, team_id=team_id or None).chat_stopStream(**kwargs)
-            return True
+            response = await self._get_client(chat_id, team_id=team_id or None).chat_stopStream(**kwargs)
+            return _slack_response_payload(response).get("ok") is not False
         except Exception as e:  # pragma: no cover - defensive
             logger.debug(
                 "[Slack] chat.stopStream failed for %s/%s: %s", chat_id, stream.get("ts"), e)
@@ -2643,20 +2656,17 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
     async def _try_finalize_stream(
         self, chat_id: str, content: str, metadata: Optional[dict[str, Any]] = None
     ) -> Optional[SendResult]:
-        """Seal the active native stream if ``content`` is its final text: SendResult when the
-        stream IS the final message; None when unrelated (interim commentary), leaving it open.
-
-        Invariant (duplicate-final class): a successfully streamed answer is NEVER posted a
-        second time. A fresh post happens only when the streamed message is demonstrably
-        uncommittable — the seal failed AND an in-place ``chat.update`` of it failed — or when
-        the content is unrelated to the stream."""
+        """Seal a matching stream. A failed result names the preview a replacement
+        supersedes. Unrelated sends leave the stream open and return None."""
         md = metadata or {}
         # Streaming contract: interim sends (commentary, segment-tail flushes) and editable
         # previews are never the turn final, whatever their text looks like.
         if md.get("_interim_send") or md.get("expect_edits"):
             return None
         key = self._stream_key(chat_id, md)
-        stream = self._active_streams.get(key) if key else None
+        if key is None:
+            return None
+        stream = self._active_streams.get(key)
         if stream is None:
             return None
         text = self._strip_stream_cursor(content)
@@ -2672,20 +2682,16 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
                     and self._mrkdwn_insensitive(text) == self._mrkdwn_insensitive(sent)):
                 return None
             return await self._commit_stream(key, stream, text, metadata, replace=True)
-        if kind == "extends" and len(delta) > self.MAX_MESSAGE_LENGTH:
-            # Tail too large for one append: close the stream on what is visible and let the
-            # normal split path deliver the full final.
-            self._active_streams.pop(key, None)
-            await self._seal_stream(key, stream)
-            return None
+        if len(sent) + len(delta) > slack_streaming.STREAM_MARKDOWN_LIMIT:
+            return await self._commit_stream(key, stream, text, metadata, replace=True)
         return await self._commit_stream(key, stream, text, metadata, delta=delta)
 
     async def _commit_stream(
         self, key: tuple[str, str, str], stream: dict[str, Any], text: str,
         metadata: Optional[dict[str, Any]], delta: str = "", replace: bool = False,
-    ) -> Optional[SendResult]:
+    ) -> SendResult:
         """Close ``stream`` as the turn's final message holding ``text``: SendResult on success,
-        None when send() must post the final fresh (a duplicate beats a lost answer).
+        failure with the preview timestamp when send() must post a replacement.
 
         Bounded: stopStream (appending ``delta``), one retry ONLY when nothing is appended
         (``markdown_text`` APPENDS: a first attempt that landed server-side but raised here would
@@ -2700,10 +2706,7 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
         if sealed and not replace and not self._maybe_blocks(text):
             committed = True
         else:
-            # A reopened stream's message starts at ``base``; the sealed one before it already
-            # shows the prefix. (A ``replace`` rewrite is not prefix-aligned, so use it whole.)
-            shown = text if replace else text[stream.get("base", 0):]
-            edited = await self.edit_message(chat_id, ts, shown, finalize=True, metadata=metadata)
+            edited = await self.edit_message(chat_id, ts, text, finalize=True, metadata=metadata)
             committed = edited.success or (sealed and not replace)
             if not sealed:
                 logger.warning(
@@ -2711,8 +2714,9 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
                     "final committed via chat.update instead (no duplicate post)" if committed
                     else "in-place update failed too, delivering the final as a fresh post")
         if not committed:
-            return None
-        await self.stop_typing(chat_id, metadata)
+            # Pass the exact preview identity to send() for post-confirmation cleanup.
+            return SendResult(success=False, message_id=ts, error="Could not finalize Slack stream")
+        await self._clear_thread_status_quietly(chat_id, metadata)
         return SendResult(success=True, message_id=ts)
 
     async def send_typing(self, chat_id: str, metadata=None) -> None:
@@ -3050,7 +3054,7 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
     def _is_block_payload_rejection(error: BaseException) -> bool:
         """Errors recoverable by retrying without ``blocks`` (an enhancement over ``text``, so a
         rejected/oversized payload must not drop the whole response)."""
-        recoverable_codes = {"invalid_blocks", "msg_too_long", "too_many_blocks"}
+        recoverable_codes = slack_streaming.LAYOUT_ERRORS
         response_get = getattr(getattr(error, "response", None), "get", None)
         if callable(response_get):
             try:
@@ -3099,8 +3103,8 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
 
     def _maybe_blocks(self, content: str) -> Optional[list]:
         """Block Kit for ``content``: ``markdown_blocks`` (native block, "platform AI" apps only,
-        12k cap) over ``rich_blocks`` (local renderer). ``None`` when disabled or declined — a
-        ``text`` fallback always accompanies blocks, so ``None`` is safe at any point.
+        12k cap) over ``rich_blocks`` (local renderer). When both decline, the caller
+        chooses between short text and sections of the already formatted reply.
 
         1. ``markdown_blocks`` — Slack's native ``markdown`` block renders the *raw* standard markdown
         (tables, headers, code fences with syntax highlighting) with Slack doing the translation (#8552). 2.

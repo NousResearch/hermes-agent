@@ -1,10 +1,12 @@
 """Integration tests: SlackAdapter wiring of Block Kit into send paths.
 
-Verifies the opt-in behaviour contract:
+Verifies the opt-in behaviour contract for short messages:
   * rich_blocks off (default)  => no ``blocks`` kwarg, plain ``text`` only
   * rich_blocks on             => ``blocks`` present AND ``text`` fallback set
   * edit_message: blocks only on finalize (streaming edits stay plain)
-  * multi-chunk (>39k) messages fall back to plain text
+
+Long message sections and multipart posts are covered by
+``tests/plugins/platforms/slack/test_stream_overflow.py``.
 """
 
 from unittest.mock import AsyncMock, MagicMock, call

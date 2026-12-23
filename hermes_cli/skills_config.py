@@ -114,9 +114,19 @@ def skills_command(args=None):
     """Entry point for `hermes skills`."""
     from hermes_cli.curses_ui import curses_checklist
     config = load_config()
-    skills = _list_all_skills()
+    all_skills = _list_all_skills()
+    revoked = list(dict.fromkeys(s["revoked"] for s in all_skills if s.get("revoked")))
+    skills = [s for s in all_skills if not s.get("revoked")]
+    if revoked:
+        print()
+        for notice in revoked:
+            print(color(f"  {notice}", Colors.RED))
     if not skills:
-        print(color("  No skills installed.", Colors.DIM))
+        if revoked:
+            print()
+            print(color("  No configurable skills installed.", Colors.DIM))
+        else:
+            print(color("  No skills installed.", Colors.DIM))
         return
 
     platform = _select_platform()

@@ -161,4 +161,7 @@ def test_worker_context_is_whole_until_the_total_is_too_large(kanban_home):
             kb.add_comment(conn, tid, "ace", "c" * 20_000 + "LAST")
         capped = kb.build_worker_context(conn, tid)
     assert "ACCEPTANCE" in whole and "cLAST" in whole and "truncated" not in whole
+    from tools.kanban_tools import _handle_show
+    shown = jsonlib.loads(_handle_show({"task_id": tid}))
+    assert shown["task"]["body"].endswith("ACCEPTANCE") and "truncated" in shown["worker_context"]
     assert len(capped) < 100_000 and f'kanban_show(task_id="{tid}") has the full text' in capped

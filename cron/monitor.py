@@ -19,6 +19,7 @@ from dataclasses import dataclass
 from typing import Optional
 
 from agent.hook_output_spill import save_full_text
+from cron import prompt_scan
 from tools.results import DEFAULT_RESULT_SIZE_CHARS
 
 logger = logging.getLogger(__name__)
@@ -84,7 +85,10 @@ def _change_block(diff: Optional[str], output: str) -> str:
         diff = diff[:MAX_DIFF_CHARS] + "\n... [diff truncated]"
     if len(output) > MAX_OUTPUT_CHARS:
         output = output[:MAX_OUTPUT_CHARS] + "\n... [output truncated]"
-    return f"{block(diff, output)}\n\n[cut from {len(whole):,} chars; {save_full_text(whole)}]"
+    # The scan of the finished prompt only sees the cut block, so the file is scanned here.
+    cleaned, flagged = prompt_scan._scan_cron_skill_assembled(whole)
+    rest = "the rest was withheld by the prompt-injection scan" if flagged else save_full_text(cleaned)
+    return f"{block(diff, output)}\n\n[cut from {len(whole):,} chars; {rest}]"
 
 
 def _snapshot_path(job_id: str):

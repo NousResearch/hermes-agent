@@ -41,7 +41,7 @@ from agent import deadline as agent_deadline
 from agent.delegation_context import current_delegation_id, is_delegated_child_context
 from tools.code_execution_rpc import RpcLog, dispatch_sandbox_call
 from tools.context import prompt_callback_accessors
-from tools.results import head_tail_split, truncation_notice
+from tools.results import truncation_notice
 from tools.terminal_tool_result import _cwd_fallback_note
 
 logger = logging.getLogger(__name__)
@@ -410,32 +410,25 @@ class CellAuthority:
 
 
 class _BoundedBuffer:
-    """Raw fd bytes: whole up to a cap, past it the first 40% and the newest 60% around a notice of
-    what is missing; ``drain`` returns text and resets."""
+    """Raw fd bytes: the first *cap*, then a notice counting the rest. Head only: these bytes are redacted
+    after ``drain``, and a kept tail could start inside a secret whose recognizable prefix was dropped."""
 
     def __init__(self):
         self.lock = threading.Lock()
-        self.head, self.tail, self.omitted = bytearray(), bytearray(), 0
+        self.head, self.omitted = bytearray(), 0
 
     def append(self, data: bytes, cap: int) -> None:
-        head_cap, tail_cap = head_tail_split(cap)
         with self.lock:
-            room = head_cap - len(self.head)
-            self.head += data[:room]
-            self.tail += data[room:]
-            excess = len(self.tail) - tail_cap
-            if excess > 0:
-                del self.tail[:excess]
-                self.omitted += excess
+            kept = data[:max(0, cap - len(self.head))]
+            self.head += kept
+            self.omitted += len(data) - len(kept)
 
     def drain(self) -> str:
         with self.lock:
-            head, tail, omitted = self.head, self.tail, self.omitted
-            self.head, self.tail, self.omitted = bytearray(), bytearray(), 0
-        notice = b""
-        if omitted:
-            notice = truncation_notice(omitted, omitted + len(head) + len(tail), unit="bytes").encode()
-        return (head + notice + tail).decode("utf-8", errors="replace")
+            head, omitted = self.head, self.omitted
+            self.head, self.omitted = bytearray(), 0
+        notice = truncation_notice(omitted, omitted + len(head), unit="bytes") if omitted else ""
+        return head.decode("utf-8", errors="replace") + notice
 
 
 def _kill_process_group(proc) -> None:
@@ -1166,7 +1159,7 @@ def _cell_result(kernel: SessionKernel, key: tuple, status: str, payload: dict[s
     elif status == "error":
         _REGISTRY.discard(key, kernel)
         result.update(exit_code=-1, error="The session kernel died while running the cell"
-                      + (": " + stderr_raw.strip() if stderr_raw.strip() else "."))
+                      + (": " + clean(stderr_raw).strip() if stderr_raw.strip() else "."))
     elif cell_stderr:
         result["output"] = _with_stderr(stdout_text, cell_stderr)
     return result

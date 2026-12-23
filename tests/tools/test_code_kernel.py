@@ -1085,7 +1085,7 @@ class TestCellStdoutSpill(unittest.TestCase):
             self.assertEqual(_sanitize_cell_spill(kernel, str(big)), "")
             self.assertFalse(big.exists())
 
-    def test_subprocess_output_over_the_caps_is_announced_and_keeps_its_end(self):
+    def test_subprocess_output_over_the_caps_is_announced_and_never_splits_a_secret(self):
         """A subprocess writes to the raw fds, past the runner's own capture."""
         def cell(stream, size):
             return (f"import subprocess, sys; _ = subprocess.run([sys.executable, '-c', "
@@ -1094,6 +1094,7 @@ class TestCellStdoutSpill(unittest.TestCase):
             err = _run(cell("stderr", 50_000))
             out = _run(cell("stdout", 200_000))
             self.assertIn("START", err["output"])
+            self.assertNotIn("END", err["output"])  # a kept tail could start inside a secret
             self.assertIn("40,008 bytes omitted out of 50,008 total", err["output"])
             self.assertTrue(out["output"].startswith("START") and out["output"].endswith("END"))
             self.assertEqual(out["stdout_bytes_total"], 200_008)

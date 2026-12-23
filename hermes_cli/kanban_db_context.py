@@ -242,8 +242,8 @@ def _ctx_comments(lines: list[str], comments: list[Comment], task_id: str, now: 
         lines.append("")
 
 
-def render_worker_context(conn: sqlite3.Connection, task: Task) -> str:
-    """The whole context, or over the tool-result limit the same sections with their fields capped."""
+def render_worker_context(conn: sqlite3.Connection, task: Task, *, compact: bool = False) -> str:
+    """The whole context, or over the tool-result limit (or *compact*) the same sections with their fields capped."""
     from tools.results import DEFAULT_RESULT_SIZE_CHARS
     # One clock reading so every relative age in this rendering agrees.
     now = int(time.time())
@@ -258,5 +258,5 @@ def render_worker_context(conn: sqlite3.Connection, task: Task) -> str:
         _ctx_comments(lines, _kb.list_comments(conn, task.id), task.id, now, capped)
         return "\n".join(lines).rstrip() + "\n"
 
-    whole = render(capped=False)
-    return whole if len(whole) <= DEFAULT_RESULT_SIZE_CHARS else render(capped=True)
+    whole = "" if compact else render(capped=False)
+    return whole if whole and len(whole) <= DEFAULT_RESULT_SIZE_CHARS else render(capped=True)

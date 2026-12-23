@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+import logging
 import math
 import os
+
+logger = logging.getLogger(__name__)
 
 
 def _coerce_timeout(raw: object) -> float | None:
@@ -37,8 +40,13 @@ def _declared_timeout(provider_id: str, field: str) -> float | None:
     """The default *field* the provider's own profile declares."""
     if not provider_id:
         return None
-    from providers import get_provider_profile
-    timeout = _coerce_timeout(getattr(get_provider_profile(provider_id), field, None))
+    try:
+        from providers import get_provider_profile
+        profile = get_provider_profile(provider_id)
+    except (AttributeError, ImportError, LookupError, OSError, RuntimeError, TypeError, ValueError):
+        logger.debug("Provider profile lookup failed; no default timeout for %s", provider_id, exc_info=True)
+        return None  # a default is optional: a broken provider plugin must not stop the call
+    timeout = _coerce_timeout(getattr(profile, field, None))
     return timeout if timeout is not None and math.isfinite(timeout) else None
 
 
@@ -49,6 +57,16 @@ def get_provider_request_timeout(provider_id: str, model: str | None = None) -> 
     if configured is not None or "HERMES_API_TIMEOUT" in os.environ or "HERMES_STREAM_READ_TIMEOUT" in os.environ:
         return configured
     return _declared_timeout(provider_id, "request_timeout_seconds")
+
+
+def get_stream_read_timeout(provider_id: str, model: str | None, request_timeout: float, *, stale: float | None,
+                            local: bool) -> float:
+    """The socket read timeout of a stream whose :func:`get_provider_request_timeout` is *request_timeout*.
+    The user's own is used as is. The profile's default never ends a stream before the *stale* deadline does,
+    nor before a *local* server's 1800s to read the prompt."""
+    if _configured_timeout(provider_id, model, "timeout_seconds", "request_timeout_seconds") is not None:
+        return request_timeout
+    return max(request_timeout, stale if stale is not None and math.isfinite(stale) else 0.0, 1800.0 if local else 0.0)
 
 
 def get_provider_stale_timeout(provider_id: str, model: str | None = None) -> float | None:

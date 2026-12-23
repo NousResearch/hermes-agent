@@ -140,76 +140,65 @@ def _builtin_endpoint(provider: str, model: str, config: Mapping[str, object]) -
 def _address(url: object) -> str:
     """*url* without credentials, query and fragment; empty unless it is a full address."""
     public = (_public_url(url) or "").rstrip("/")
-    parts = urlsplit(public)
-    return public if parts.scheme and parts.netloc else ""
-
-
-def _route_url(provider: str, model: str, config: Mapping[str, object]) -> str:
-    """The endpoint the runtime calls for the configured main *provider*, or "" when that is not certain.
-
-    A plugin may send its user's key there, so every doubt (a URL left over from another provider, a login
-    with an endpoint of its own, an endpoint picked by the key) answers "".
-    """
-    from agent.secret_scope import get_secret_str
-    from hermes_cli.auth import PROVIDER_REGISTRY, read_credential_pool
-    from hermes_cli.auth_declared_providers import provider_env_base_url
-    from hermes_cli.models import normalize_provider
-    from hermes_cli.runtime_provider import (
-        _config_base_url_for_provider, _finalize_base_url, _is_other_provider_inference_host)
-    from hermes_cli.runtime_provider_backends import _openrouter_endpoint
-    from hermes_cli.runtime_provider_custom import _get_named_custom_provider, expand_direct_api_alias
-    from providers import get_provider_profile
-    from providers.base import ProviderProfile
-    from utils import base_url_hostname
-
-    if provider in ("", "auto"):
+    try:
+        parts = urlsplit(public)
+        parts.port  # noqa: B018 -- urllib checks the port only when it is read
+    except ValueError:
         return ""
-    if named := _get_named_custom_provider(provider, config=dict(config), resolve_credentials=False):
-        return str(named["base_url"])
-    expanded, direct = expand_direct_api_alias(provider, None)
-    if direct:
-        return direct
-    route = normalize_provider(expanded or provider)
-    main = {**_main_model(config), "provider": route}
-    if route in ("custom", "openrouter"):
-        url, configured, *_ = _openrouter_endpoint(route, main, None)
-        return url if configured or route == "openrouter" or get_secret_str("CUSTOM_BASE_URL", "").strip() else ""
-    registered = PROVIDER_REGISTRY.get(route)
-    if registered is None:
-        return ""
-    mode, url = _builtin_endpoint(route, model, {**config, "model": main})
-    default = (registered.inference_base_url or "").rstrip("/")
-    saved = _config_base_url_for_provider(main, route)
-    if url == saved != default and base_url_hostname(url) != base_url_hostname(default) \
-            and _is_other_provider_inference_host(route, url):
-        return ""
-    if not saved and not provider_env_base_url(registered):
-        kind = type(get_provider_profile(route) or ProviderProfile(route))
-        if kind.runtime_base_url is not ProviderProfile.runtime_base_url \
-                or kind.seed_pool_credentials is not ProviderProfile.seed_pool_credentials:
-            return ""  # the provider derives its endpoint from the key
-    logins = (row.get("base_url") for row in read_credential_pool(route) if isinstance(row, dict))
-    certain = url and all(str(own or "").rstrip("/") in ("", url, default) for own in logins)
-    return _finalize_base_url(route, mode, url) if certain else ""
+    return public if parts.scheme and parts.hostname else ""
+
+
+def _with_model(row: dict[str, object], model: str) -> None:
+    listed = row.get("models")
+    models = listed if isinstance(listed, list) else []
+    if model and model not in models:
+        row.update(models=[model, *models], total_models=(_count(row, "total_models") or len(models)) + 1)
 
 
 def _with_endpoint(rows: list[dict[str, object]], model: str, base_url: str) -> list[dict[str, object]]:
-    """The profile's *rows* plus a custom endpoint at *base_url*, unless one of them already is that endpoint."""
-    wanted = _address(base_url).lower()
+    """The profile's *rows* plus a custom endpoint at *base_url*, unless one of them already is that endpoint.
 
-    def same(row: dict[str, object]) -> bool:
-        return row.get("is_user_defined") is True and _address(row.get("api_url")).lower() == wanted != ""
+    A row answers to its configured URL and to the public form a plugin reads in `ProviderRow.base_url`. An exact
+    match wins over one that differs by a trailing `/v1` only.
+    """
+    from hermes_cli.route_identity import normalize_route_base_url
 
-    known = next(filter(same, rows), None)
+    def key(url: object, suffix: str = "") -> str:
+        path, mark, query = normalize_route_base_url(str(url or "").strip()).partition("?")
+        return path.rstrip("/").removesuffix(suffix).rstrip("/") + mark + query  # the query is compared as it is
+
+    wanted = key(base_url)
+    named = [(row, {key(row.get("api_url")), key(_address(row.get("api_url")))} - {""})
+             for row in rows if row.get("is_user_defined") is True]
+    known = next((row for row, urls in named if wanted in urls), None) or next(
+        (row for row, urls in named if key(base_url, "/v1") in {key(url, "/v1") for url in urls}), None)
     rows = [row for row in rows if row is known or row.get("slug") != "custom"]
     if known is None:
         rows.insert(0, {"slug": "custom", "name": "Custom endpoint", "is_user_defined": True, "api_url": base_url})
         known = rows[0]
-    listed = known.get("models")
-    models = listed if isinstance(listed, list) else []
-    if model and model not in models:
-        known.update(models=[model, *models], total_models=(_count(known, "total_models") or len(models)) + 1)
+    _with_model(known, model)
     return rows
+
+
+def _configured_url(base_url: str, main: Mapping[str, object]) -> str:
+    """*base_url*, or the value `model.base_url` has when the caller read it from config.yaml as an unexpanded
+    `${VAR}`. Only that exact text is looked up: no variable the caller names is expanded."""
+    from hermes_cli.config import read_raw_config_readonly
+
+    section = read_raw_config_readonly().get("model") if "${" in base_url else None
+    raw = section.get("base_url") if isinstance(section, dict) else None
+    return str(main.get("base_url") or "") if isinstance(raw, str) and raw.strip() == base_url.strip() else base_url
+
+
+def _is_main_route(provider: str, main: Mapping[str, object]) -> bool:
+    """Whether *provider* names the main route, so `model.base_url` is its endpoint too."""
+    from hermes_cli.models import normalize_provider
+    from hermes_cli.runtime_provider import uses_local_endpoint
+
+    own = "custom" if uses_local_endpoint(dict(main)) else str(main.get("provider") or "").strip().lower()
+    asked = provider.strip().lower()
+    # The local-server names (`ollama`, `vllm`) all normalize to `custom`, yet each is a route of its own.
+    return asked == own or normalize_provider(asked) == normalize_provider(own or "auto") != "custom"
 
 
 class HostModels:
@@ -221,24 +210,25 @@ class HostModels:
     def _rows(self, provider: str = "", model: str = "", base_url: str = "") -> list[dict[str, object]]:
         """The picker's rows, with the caller's current route in place of the profile's main one.
 
-        The picker calls the current URL for its catalog, with the profile's key. So it only ever gets URLs from
-        the profile's own configuration; the caller's *base_url* is listed, never contacted.
+        The picker calls the current URL for its catalog, with the current provider's key. So it only ever gets
+        the main route's own provider and URL together; the caller's *base_url* is listed, never contacted.
         """
-        from hermes_cli.auth import PROVIDER_REGISTRY
         from hermes_cli.config import load_config_readonly
         from hermes_cli.inventory import build_aux_picker_rows
-        from hermes_cli.models import normalize_provider
         from hermes_cli.plugins_loader import _plugin_home_scope
 
         with _plugin_home_scope(self._home()):
-            main = str(_main_model(load_config_readonly() or {}).get("provider") or "")
-            if base_url and (provider or main).strip().lower() == "custom":
-                return _with_endpoint(build_aux_picker_rows(), model, base_url)
-            # LM Studio's catalog is read at the current URL, which is another provider's unless it is the main one.
-            borrowed = normalize_provider(provider) == "lmstudio" and normalize_provider(main) != "lmstudio"
-            return build_aux_picker_rows(
+            main = _main_model(load_config_readonly() or {})
+            custom = (provider or str(main.get("provider") or "")).strip().lower() == "custom"
+            if custom and base_url.strip():
+                return _with_endpoint(build_aux_picker_rows(), model, _configured_url(base_url, main))
+            rows = build_aux_picker_rows(
                 current_provider=provider, current_model=model,
-                current_base_url=PROVIDER_REGISTRY["lmstudio"].inference_base_url if borrowed else "")
+                current_base_url="" if not provider or _is_main_route(provider, main) else None)
+            for row in rows:
+                if custom and row.get("slug") == "custom":
+                    _with_model(row, model)
+            return rows
 
     def providers(
         self, *, current_provider: str = "", current_model: str = "", current_base_url: str = "",
@@ -335,13 +325,18 @@ class HostModels:
     def route(self) -> "ModelRoute":
         from agent.auxiliary_client import _read_main_model, _read_main_provider, _runtime_main_value
         from hermes_cli.config import load_config_readonly
+        from hermes_cli.runtime_provider_backends import preview_base_url
         from hermes_sdk.models import ModelRoute
 
         with _serving_scope(self._home()):
             provider, model = _read_main_provider() or "", _read_main_model() or ""
             # A running turn's provider pairs with that turn's URL only, never with the saved one.
-            url = _address(_runtime_main_value("base_url") if _runtime_main_value("provider")
-                           else _route_url(provider, model, load_config_readonly() or {}))
+            if _runtime_main_value("provider"):
+                codex = _runtime_main_value("api_mode") == "codex_app_server"  # codex calls its own endpoint
+                url = "" if codex else _address(_runtime_main_value("base_url"))
+            else:
+                config = load_config_readonly() or {}
+                url = _address(preview_base_url(provider, model, {**config, "model": _main_model(config)}))
         return ModelRoute(provider, model, url if url.startswith(("http://", "https://")) else "")
 
     def account_usage(self, provider: str) -> "AccountUsage | None":

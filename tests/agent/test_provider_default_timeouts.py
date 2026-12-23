@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import pytest
 
 import providers
-from hermes_cli.timeouts import get_provider_request_timeout, get_provider_stale_timeout
+from hermes_cli.timeouts import get_provider_default_stale_timeout, get_provider_request_timeout, get_provider_stale_timeout
 from hermes_sdk.models import ApiEndpoint, ModelProvider
 from providers.base import ProviderProfile
 from tests._fixtures.provider_registry_isolation import isolated_provider_registry
@@ -128,3 +128,33 @@ def test_a_default_must_be_a_finite_positive_number(field, value) -> None:
 def test_a_model_provider_declaration_carries_its_defaults() -> None:
     profile = ModelProvider("p", ApiEndpoint(_HOSTED, ()), request_timeout_seconds=2100, stale_timeout_seconds=2000).profile()
     assert (profile.request_timeout_seconds, profile.stale_timeout_seconds) == (2100, 2000)
+
+
+def _socket_read(url: str, stale: float | None) -> float:
+    from agent.chat_completion_helpers import _StreamingCall
+
+    call = SimpleNamespace(agent=SimpleNamespace(provider="slowco", model="m", base_url=url), _stream_stale_timeout=stale)
+    return _StreamingCall._stream_timeouts(call)[1]
+
+
+def test_a_profile_default_never_ends_a_stream_before_the_stale_deadline(configure) -> None:
+    providers.register_provider(ProviderProfile(name="slowco", base_url=_HOSTED, request_timeout_seconds=300))
+    configure("providers:\n  slowco:\n    stale_timeout_seconds: 3600\n")
+    assert _socket_read(_HOSTED, 3600.0) == _socket_read(_LOCAL, 3600.0) == 3600.0
+    assert _socket_read(_LOCAL, 60.0) == 1800.0  # a local server reads the prompt for minutes
+    assert _socket_read(_HOSTED, 60.0) == _socket_read(_HOSTED, float("inf")) == _socket_read(_HOSTED, None) == 300.0
+
+
+def test_the_users_own_request_timeout_ends_a_stream_as_set(configure) -> None:
+    configure("providers:\n  slowco:\n    request_timeout_seconds: 70\n    stale_timeout_seconds: 3600\n")
+    assert _socket_read(_HOSTED, 3600.0) == _socket_read(_LOCAL, 3600.0) == 70.0
+
+
+def test_a_failing_profile_lookup_leaves_the_defaults_unset(configure, monkeypatch) -> None:
+    configure("")
+
+    def broken(_name):
+        raise RuntimeError("profile lookup failed")
+
+    monkeypatch.setattr(providers, "get_provider_profile", broken)
+    assert get_provider_request_timeout("slowco", "m") is get_provider_default_stale_timeout("slowco") is None

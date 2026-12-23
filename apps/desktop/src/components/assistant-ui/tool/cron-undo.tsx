@@ -5,22 +5,11 @@ import type { ResolvedOwner } from '@/api/client'
 import { deleteCronJob, getCronJobAs, getCronJobsAs, isCronJobGone } from '@/api/cron'
 import { useComposerScope } from '@/app/chat/composer/scope'
 import { useSessionView } from '@/app/chat/session-view'
+import { useChatOwnerLookup } from '@/app/chat/use-chat-owner-lookup'
 import { Button } from '@/components/ui/button'
 import { useI18n } from '@/i18n'
 import { toolLabels } from '@/lib/connector-tools'
-import { useStoresSelector } from '@/lib/use-session-slice'
 import { $primaryGatewayRoute } from '@/store/gateway-primary-route'
-import { $activeGatewayProfile, $profiles } from '@/store/profile'
-import {
-  $cronSessions,
-  $messagingSessions,
-  $sessionOwnerHintsVersion,
-  $sessions,
-  $unlistedSessionOwnerRows,
-  getSessionOwnerHint
-} from '@/store/session'
-import { ambientGatewayOwnsEverySession } from '@/store/session-owner-resolution'
-import { $sessionTiles, knownOwnerForSession } from '@/store/session-states'
 
 // Only the cron tool's own result: a tool_call bridge result is the inner tool's output (a web page,
 // an email), so text there must never become a delete button.
@@ -54,55 +43,60 @@ export function cronUndoJobId(toolName: string, result: unknown): string | undef
 /** A chat and its owner, in every cache key: chat and job ids survive copying a profile to another machine. */
 type ChatKey = readonly (null | string)[]
 
-/** Where this chat's job requests go: the owner its surface publishes, which follows the opened route, so
- *  a copy of the chat on another machine (same chat and job ids) is never mistaken for it. Null while
- *  the owner is unknown. */
-function useJobOwner(storedId: null | string): null | ResolvedOwner {
-  const { connectionId, profile } = useComposerScope()
+/** "Undo" beside a job Hermes saved without a card: removes that job through the job-remove path
+ *  (`DELETE /api/cron/jobs/<id>`) on the gateway and profile that own this row's chat. The owner is the one
+ *  the chat's surface publishes, which follows the opened route, so a copy of the chat on another machine
+ *  (same chat and job ids) is never mistaken for it. */
+export function CronUndoAction({ jobId }: { jobId: string }) {
+  const storedId = useStore(useSessionView().$storedId)
+  const { connectionId, profile, profileOnly } = useComposerScope()
 
-  // The scope fills in the primary for a chat known only by its profile. Sending that would pin the
-  // request past the profile's own remote override, so it goes by profile alone.
-  const profileOnly = useStoresSelector(
-    [
-      $primaryGatewayRoute,
-      $sessionTiles,
-      $sessions,
-      $cronSessions,
-      $messagingSessions,
-      $unlistedSessionOwnerRows,
-      $sessionOwnerHintsVersion
-    ],
-    () =>
-      Boolean(storedId && connectionId && profile) &&
-      connectionId === $primaryGatewayRoute.get().connectionId &&
-      typeof knownOwnerForSession(storedId) === 'string' &&
-      !getSessionOwnerHint(storedId!, { connectionId: connectionId!, profile: profile! })
-  )
-
-  // One backend serves everything: older ones leave the profile off their rows.
-  const only = useStoresSelector([$activeGatewayProfile, $profiles], () =>
-    ambientGatewayOwnsEverySession() ? $activeGatewayProfile.get() : null
-  )
-
-  if (profile) {
-    return { connectionId: profileOnly ? null : connectionId || null, profile }
+  if (!profile) {
+    return <LookedUpUndo jobId={jobId} storedId={storedId} />
   }
 
-  return only ? { connectionId: null, profile: only } : null
+  return (
+    <OwnedUndo
+      jobId={jobId}
+      owner={{ connectionId: profileOnly ? null : connectionId || null, profile }}
+      shownOn={connectionId || null}
+      storedId={storedId}
+    />
+  )
 }
 
-/** "Undo" beside a job Hermes saved without a card: removes that job through the job-remove path
- *  (`DELETE /api/cron/jobs/<id>`) on the gateway and profile that own this row's session, which can
- *  differ from the window's foreground connection in a session tile.
- *
- *  The click lives in the mutation cache, not the row: a chat closed and reopened mid-delete, or after
+/** Undo in a chat whose surface names no owner: an archived chat or a delegate child opened by id. */
+function LookedUpUndo({ jobId, storedId }: { jobId: string; storedId: null | string }) {
+  const { data, isFetching, refetch } = useChatOwnerLookup(storedId)
+  const primary = useStore($primaryGatewayRoute).connectionId
+
+  return (
+    <OwnedUndo
+      jobId={jobId}
+      lookingUp={isFetching}
+      onUnowned={() => void refetch()}
+      owner={data ?? null}
+      shownOn={data?.connectionId ?? primary}
+      storedId={storedId}
+    />
+  )
+}
+
+interface OwnedUndoProps {
+  jobId: string
+  lookingUp?: boolean
+  /** A click found no owner: look again, so the next click can work. */
+  onUnowned?: () => void
+  owner: null | ResolvedOwner
+  /** The connection shown for the owner. Part of a profile-only owner's identity: it moves with the primary. */
+  shownOn: null | string
+  storedId: null | string
+}
+
+/** The click lives in the mutation cache, not the row: a chat closed and reopened mid-delete, or after
  *  it, still shows what happened. After a restart the owner's job store answers instead. */
-export function CronUndoAction({ jobId }: { jobId: string }) {
+function OwnedUndo({ jobId, lookingUp = false, onUnowned, owner, shownOn, storedId }: OwnedUndoProps) {
   const { t } = useI18n()
-  const storedId = useStore(useSessionView().$storedId)
-  const owner = useJobOwner(storedId)
-  // The connection shown for a profile-only owner is part of its identity: it moves with the primary.
-  const shownOn = useComposerScope().connectionId || null
   const chat: ChatKey = [owner?.connectionId ?? null, owner?.profile ?? null, shownOn, storedId]
   const copy = t.assistant.approval.schedule
   const queryClient = useQueryClient()
@@ -141,12 +135,16 @@ export function CronUndoAction({ jobId }: { jobId: string }) {
     <Button
       className="h-5 shrink-0 rounded-md px-1.5 text-[length:calc(0.7rem*var(--conversation-meta-scale,1))]"
       data-slot="cron-undo"
-      disabled={last === 'pending'}
+      disabled={lookingUp || last === 'pending'}
       onClick={event => {
         event.stopPropagation()
 
         if (!queryClient.isMutating({ exact: true, mutationKey })) {
           undo.mutate()
+        }
+
+        if (!owner) {
+          onUnowned?.()
         }
       }}
       size="sm"

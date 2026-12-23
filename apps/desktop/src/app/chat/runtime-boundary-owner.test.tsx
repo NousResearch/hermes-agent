@@ -38,6 +38,7 @@ function ScopeProbe() {
       data-agent={agent}
       data-connection={scope.connectionId ?? ''}
       data-profile={scope.profile ?? ''}
+      data-profileonly={String(Boolean(scope.profileOnly))}
       data-testid="scope"
     />
   )
@@ -215,6 +216,21 @@ describe('ChatRuntimeBoundary session owner scope', () => {
 
     expect(screen.getByTestId('scope').dataset.connection).toBe('local')
     expect(screen.getByTestId('scope').dataset.profile).toBe('beta')
+  })
+
+  it('says when the owner is only a profile, never for an exact route or a hint', () => {
+    const only = () => screen.getByTestId('scope').dataset.profileonly
+    mountBoundary(atom<string | null>('stored-beta'))
+    expect(only()).toBe('true')
+    cleanup()
+
+    mountBoundary(atom<string | null>('stored-beta'), undefined, { connectionId: 'local', profile: 'beta' })
+    expect(only()).toBe('false')
+    cleanup()
+
+    setSessionOwnerHint('stored-beta', { connectionId: 'local', profile: 'beta' })
+    mountBoundary(atom<string | null>('stored-beta'))
+    expect(only()).toBe('false')
   })
 
   it('skips the owner lookup for a tile whose scope already names its agent', () => {

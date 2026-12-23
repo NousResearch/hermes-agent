@@ -70,12 +70,15 @@ import { fenceRuntimeSnapshotPatch, sessionInfoStatePatch } from '../use-message
 
 import {
   committedReplyCovers,
+  isSettledUnpersistedTail,
   isStrictAnswerTextExtension,
+  lastFoldedResponseText,
   livePlaceOnCommittedPage,
   replyAfterLastTool
 } from './committed-reply'
 import { chatMessageArraysEquivalent, chatMessagesEquivalent } from './message-equivalence'
 import {
+  isCommittedPrompt,
   isGatewaySystemMarker,
   isInflightUserAlreadyPersisted,
   isLiveTailRow,
@@ -84,7 +87,8 @@ import {
   liveOptimisticUserRun,
   optimisticUserPersistedOnPage,
   refusedPromptCounterparts,
-  withoutCarriedLocalTurnRows
+  withoutCarriedLocalTurnRows,
+  withoutStoredOptimisticPrompts
 } from './optimistic-user-dedup'
 import {
   acknowledgedTranscriptBoundary,
@@ -101,7 +105,7 @@ export {
   chatPartsEquivalent,
   chatReactionsEquivalent
 } from './message-equivalence'
-export { goneSessionVerdict, isSessionGoneError, resolveResumedBusy } from './resume-verdicts'
+export { busyChangedDuringResume, goneSessionVerdict, isSessionGoneError, resolveResumedBusy } from './resume-verdicts'
 
 function withAppendedText(message: ChatMessage, suffix: string): ChatMessage {
   let appended = false
@@ -469,27 +473,6 @@ const settledReplyOverEmptyShell = (local: ChatMessage, authoritative: ChatMessa
 const withAuthoritativeTurnState = (local: ChatMessage, authoritative: ChatMessage): ChatMessage =>
   carryRowIdentity({ ...local, pending: authoritative.pending === true }, authoritative)
 
-/** Text of the response that follows a folded tool round, not the commentary before it. */
-function lastFoldedResponseText(message: ChatMessage): string {
-  let afterTool = false
-  let text = ''
-
-  for (const part of message.parts) {
-    if (part.type === 'tool-call') {
-      afterTool = true
-      text = ''
-
-      continue
-    }
-
-    if (afterTool && part.type === 'text') {
-      text = textWithoutReferenceLines(part.text).trim()
-    }
-  }
-
-  return afterTool ? text : ''
-}
-
 const toolCallIdsOf = (message: ChatMessage) =>
   message.parts.flatMap(part => (part.type === 'tool-call' ? [part.toolCallId] : []))
 
@@ -499,9 +482,6 @@ const textPartsOf = (message: ChatMessage) =>
 
     return text ? [text] : []
   })
-
-const isCommittedPrompt = (message: ChatMessage) =>
-  isPrompt(message) && !message.id.startsWith('user-inflight-') && !message.id.startsWith('user-queued-')
 
 /**
  * Committed rows folding the local turn around `index`, for ANY turn, not just
@@ -560,12 +540,18 @@ const foldCarriesText = (fold: ChatMessage, text: string) =>
  * segment, #119540) or as the final answer, equal or extended (#118670). This
  * holds with a partial or missing completion receipt, where full-bubble
  * equality sees neither.
+ *
+ * A still-streaming bubble with tool calls is that occurrence only through its
+ * answer after the tools: a fold that committed that response (equal or
+ * extended) proves the tools before it finished. A reconnect resume can land
+ * the committed reply ahead of the turn's `message.complete`, and keeping the
+ * live bubble then drew the answer twice until the next refresh.
  */
 function durableFoldCoversLiveResponse(folds: ChatMessage[], live: ChatMessage): boolean {
   const liveToolIds = toolCallIdsOf(live)
   const sealed = live.pending !== true || live.interim === true
 
-  if (!folds.length || (liveToolIds.length && (!sealed || liveToolIds.some(id => !id)))) {
+  if (!folds.length || liveToolIds.some(id => !id)) {
     return false
   }
 
@@ -683,17 +669,6 @@ export function preserveLocalPendingTurnMessages(
     const isPendingAssistant =
       message.role === 'assistant' && (message.pending === true || message.id.startsWith('assistant-stream-'))
 
-    // A settled live-tail reply the backend has not committed yet is the only
-    // copy of that reply and must survive a stale refreshed page (#121613).
-    // Stream-id rows already enter through isPendingAssistant; this covers the
-    // settled rows that do not (an interim id the completion settled onto, or
-    // an appended `assistant-<ts>` bubble). Only the single newest row is
-    // guarded: anything with a newer local row after it (stale compression
-    // history, a superseded segment, the next turn's stream) belongs to the
-    // reconcile paths. Interim, hidden, and persisted rows stay out for the
-    // same reason: superseded interims, invisible rows, and fetchable rows
-    // are not the live tail.
-    //
     // A page that brings its own assistant row for this same reply ordinal has
     // rotated or compacted the transcript: that answer owns the slot, so the
     // cached row is superseded history rather than a live tail — resurrecting
@@ -701,14 +676,7 @@ export function preserveLocalPendingTurnMessages(
     // replacement. A stale page ends at the prompt (the reply is uncommitted),
     // so the ordinal stays empty there and the only copy still survives.
     const isSettledUnpersistedAssistant =
-      index === previousMessages.length - 1 &&
-      message.role === 'assistant' &&
-      message.pending !== true &&
-      message.interim !== true &&
-      message.hidden !== true &&
-      message.rowId === undefined &&
-      chatMessageText(message).trim() !== '' &&
-      !nextByRoleOrdinal.has(`assistant:${ordinal}`)
+      isSettledUnpersistedTail(previousMessages, index) && !nextByRoleOrdinal.has(`assistant:${ordinal}`)
 
     if (!isOptimisticUser && !isPendingAssistant && !isSettledUnpersistedAssistant) {
       continue
@@ -877,7 +845,9 @@ export function preserveLocalPendingTurnMessages(
   // #120978: a kept run whose rowIds predate the whole hydrated page belongs
   // earlier — splice it in front of the first newer row instead of appending it
   // below the newest turn (non-qualifying runs keep the trailing behavior).
-  return keepWaitingToolCallsRunning(spliceOlderPreservedRows(withReplacements, preserved), previousMessages)
+  return withoutStoredOptimisticPrompts(
+    keepWaitingToolCallsRunning(spliceOlderPreservedRows(withReplacements, preserved), previousMessages)
+  )
 }
 
 /**
@@ -981,7 +951,7 @@ export function appendLiveSessionProjection(messages: ChatMessage[], projection:
         role: 'user',
         content: inflightUser,
         ...(displayKind ? { display_kind: displayKind } : {}),
-        ...(displayKind && projection.inflight?.display_metadata !== undefined
+        ...(projection.inflight?.display_metadata !== undefined
           ? { display_metadata: projection.inflight.display_metadata }
           : {})
       }
@@ -1509,11 +1479,10 @@ export function overlayConcurrentMessageChanges(
   const retired = (message: ChatMessage) =>
     dropped.has(message.id) || (isLiveTailRow(message) && baselineById.has(message.id) && !currentIds.has(message.id))
 
-  if (currentMessages.length && overlaid.some(retired)) {
-    return overlaid.filter(message => !retired(message))
-  }
+  const shown = changed ? overlaid : nextMessages
+  const dropRetired = currentMessages.length > 0 && overlaid.some(retired)
 
-  return changed ? overlaid : nextMessages
+  return withoutStoredOptimisticPrompts(dropRetired ? overlaid.filter(message => !retired(message)) : shown)
 }
 
 export interface BranchMessage {
@@ -1704,9 +1673,7 @@ export function patchSessionWorkspace(sessionId: string, cwd: string | undefined
   setSessions(prev => prev.map(session => (session.id === sessionId ? { ...session, cwd } : session)))
 }
 
-export function sessionShouldHaveTranscript(session: SessionInfo | undefined): boolean {
-  return (session?.message_count ?? 0) > 0
-}
+export { sessionShouldHaveTranscript } from './transcript-expectation'
 
 export type ListedSessionSlice = 'cron' | 'messaging' | 'sessions'
 

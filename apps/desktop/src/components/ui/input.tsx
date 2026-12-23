@@ -37,6 +37,7 @@ function Input({ className, containerClassName, prefix, suffix, size, type, ...p
         className
       )}
       data-field={grouped ? 'bare' : undefined}
+      data-field-size={grouped ? undefined : (size ?? 'default')}
       data-slot="input"
       spellCheck={false}
       type={type}
@@ -58,6 +59,7 @@ function Input({ className, containerClassName, prefix, suffix, size, type, ...p
         props.disabled && 'cursor-not-allowed opacity-50',
         containerClassName
       )}
+      data-field-size={size ?? 'default'}
       data-slot="input-group"
     >
       {prefix != null && (

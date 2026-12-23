@@ -77,11 +77,12 @@ from gateway.platforms.base import (
     SendResult, resolve_proxy_url, proxy_kwargs_for_aiohttp, safe_proxy_url_for_log, ssrf_redirect_guard, describe_proxy_error,
 )
 from gateway.platforms.event import MessageEvent, MessageType, ProcessingOutcome
-from gateway.platforms.helpers import ThreadParticipationTracker, hash_for_log
+from gateway.platforms.helpers import ThreadParticipationTracker, authorization_ready, hash_for_log
 from plugins.platforms.matrix.media_download import MatrixMediaTooLarge, download_mxc_capped, read_body_capped
 from plugins.platforms.matrix.adapter_html import _latex_to_tokens, _pre_sanitize_matrix_markdown, _sanitize_matrix_html
 from plugins.platforms.matrix.session_proxy import matrix_redaction_proxy
 from plugins.platforms.matrix.adapter_catch_up import CatchUpRateLimited, MatrixCatchUp, resolve_catch_up_window
+from plugins.platforms.matrix.reactions.redaction import schedule_reaction_redaction
 from plugins.platforms.matrix.adapter_sync import _is_permanent_matrix_auth_error
 from plugins.platforms.matrix.voice_mention import ParkedVoices, VoiceGate, has_voice_marker, is_voice_event
 
@@ -1419,7 +1420,7 @@ class MatrixAdapter(BasePlatformAdapter):
             return SendResult(success=False, error="no images to send")
         from urllib.parse import unquote as _unquote
         total = len(images)
-        delivered = False
+        delivered = linked = False  # linked: an image's URL went out as text (no second notice)
         for idx, (image_url, alt_text) in enumerate(images, start=1):
             if human_delay > 0 and idx > 1:
                 await asyncio.sleep(human_delay)
@@ -1431,8 +1432,9 @@ class MatrixAdapter(BasePlatformAdapter):
                 result = await self.send_image(chat_id=chat_id, image_url=image_url, caption=caption, metadata=metadata)
             if not result.success:
                 logger.warning("Matrix: failed to send image %d/%d: %s", idx, total, result.error)
-            delivered = delivered or (result.success and not result.link_fallback)
-        return SendResult(success=delivered, error=None if delivered else "all images failed to send")
+            delivered, linked = delivered or (result.success and not result.link_fallback), linked or result.success
+        return SendResult(success=delivered, error=None if delivered else "all images failed to send",
+                          link_fallback=linked and not delivered)
 
     async def send_document(
         self, chat_id: str, file_path: str, caption: Optional[str] = None, file_name: Optional[str] = None,
@@ -2170,7 +2172,7 @@ class MatrixAdapter(BasePlatformAdapter):
         is_direct = bool(getattr(getattr(event, "content", None), "is_direct", False))
         inviter = str(getattr(event, "sender", ""))
         # Only authorized inviters — otherwise any federated user could pull the bot into rooms.
-        if not self._is_authorized_user(inviter, str(room_id)):
+        if not (await authorization_ready(self) and self._is_authorized_user(inviter, str(room_id))):
             logger.warning("Matrix: rejecting invite to %s from unauthorized user %s", room_id, inviter)
             return
         logger.info("Matrix: invited to %s — joining (is_direct=%s)", room_id, is_direct)
@@ -2306,28 +2308,22 @@ class MatrixAdapter(BasePlatformAdapter):
     async def _redact_reaction(self, room_id: str, reaction_event_id: str, reason: str = "") -> bool:
         return await self.redact_message(room_id, reaction_event_id, reason)
 
-    def _schedule_reaction_redaction(self, room_id: str, reaction_event_id: str, reason: str = "") -> None:
-        """Redact a reaction after a short delay so message delivery settles."""
-
-        async def _redact_later() -> None:
-            try:
-                if self._reaction_redaction_delay_seconds:
-                    await asyncio.sleep(self._reaction_redaction_delay_seconds)
-                if not await self._redact_reaction(room_id, reaction_event_id, reason):
-                    logger.debug("Matrix: failed to redact reaction %s", reaction_event_id)
-            except asyncio.CancelledError:
-                raise
-            except Exception as exc:
-                logger.debug("Matrix: delayed reaction redaction failed for %s: %s", reaction_event_id, exc)
-        task = asyncio.create_task(_redact_later())
-        self._reaction_redaction_tasks.add(task)
-        task.add_done_callback(self._reaction_redaction_tasks.discard)
+    def on_processing_abandoned(self, event: MessageEvent) -> None:
+        if not event.message_id:
+            return
+        room = event.source.chat_id
+        reaction = self._pending_reactions.pop((room, event.message_id), None)
+        if reaction and self._reaction_loop.is_running():
+            with suppress(RuntimeError):  # loop may close after is_running()
+                self._reaction_loop.call_soon_threadsafe(
+                    schedule_reaction_redaction, self, room, reaction, "processing abandoned")
 
     async def on_processing_start(self, event: MessageEvent) -> None:
         msg_id, room_id = event.message_id, event.source.chat_id
         if self._reactions_enabled and msg_id and room_id:
             reaction_event_id = await self._send_reaction(room_id, msg_id, "\U0001f440")
             if reaction_event_id:
+                self._reaction_loop = asyncio.get_running_loop()
                 self._pending_reactions[(room_id, msg_id)] = reaction_event_id
 
     async def on_processing_complete(self, event: MessageEvent, outcome: ProcessingOutcome) -> None:
@@ -2336,7 +2332,7 @@ class MatrixAdapter(BasePlatformAdapter):
             return
         eyes_event_id = self._pending_reactions.pop((room_id, msg_id), None)
         if eyes_event_id:
-            self._schedule_reaction_redaction(room_id, eyes_event_id, "processing complete")
+            schedule_reaction_redaction(self, room_id, eyes_event_id, "processing complete")
         await self._send_reaction(room_id, msg_id, "\u2705" if outcome == ProcessingOutcome.SUCCESS else "\u274c")
 
     async def _on_reaction(self, event: Any) -> None:
@@ -2473,7 +2469,7 @@ class MatrixAdapter(BasePlatformAdapter):
 
     async def _validate_matrix_prompt_reactor(
         self, room_id: str, target_event_id: str, sender: str, prompt: Any, prompt_label: str) -> bool:
-        if not self._is_authorized_user(sender, room_id):
+        if not (await authorization_ready(self) and self._is_authorized_user(sender, room_id)):
             logger.info("Matrix: ignoring %s reaction from unauthorized user %s on %s", prompt_label, sender, target_event_id)
             await self._send_invalid_reaction_feedback(room_id, target_event_id, t("platform.matrix.reaction.unauthorized"))
             return False
@@ -2515,7 +2511,7 @@ class MatrixAdapter(BasePlatformAdapter):
     async def _redact_bot_approval_reactions(self, room_id: str, prompt: Any) -> None:
         """Redact the bot's seeded approval reactions (delayed), leaving only the user's reaction."""
         for emoji, evt_id in prompt.bot_reaction_events.items():
-            self._schedule_reaction_redaction(room_id, evt_id, "approval resolved")
+            schedule_reaction_redaction(self, room_id, evt_id, "approval resolved")
             logger.debug("Matrix: scheduled bot reaction redaction %s (%s)", emoji, evt_id)
 
     async def _redact_bot_model_picker_reactions(self, room_id: str, prompt: Any) -> None:

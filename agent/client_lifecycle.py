@@ -12,6 +12,7 @@ from typing import Any, Optional
 
 from agent.lazy_forward import forward as _forward, forward_static as _forward_static, lazy_attr as _lazy_attr
 from hermes_cli.auth_constants import _decode_jwt_claims
+from hermes_cli.route_identity import normalize_route_base_url
 from hermes_cli.timeouts import get_provider_request_timeout
 from utils import base_url_host_matches, env_float
 
@@ -54,6 +55,7 @@ _ROUTE_DEFAULT_HEADERS = (
     ("portal.qwen.ai", lambda self, url: _qwen_portal_headers()),
     ("chatgpt.com", lambda self, url: _lazy_attr("agent.codex_headers", "codex_cloudflare_headers")(
         self._client_kwargs.get("api_key", ""), base_url=url)),
+    ("cli-chat-proxy.grok.com", lambda self, url: _lazy_attr("hermes_cli.auth_xai", "xai_grok_proxy_headers_for")(url)),
     # Covers provider=xai and provider=xai-oauth (api.x.ai).
     ("x.ai", lambda self, url: xai_default_headers()),
 )
@@ -203,7 +205,7 @@ class ClientLifecycleMixin:
             # File tools key their read stamps / writer claims by the per-turn task_id (cron:
             # ``cron:<job>:<uuid>``, subagents: ``subagent-N-xxxx``), which differs from session_id;
             # cleanup_vm(session_id) alone leaves a finished run looking like a live sibling (#114446).
-            from tools.file_tools import clear_file_ops_cache
+            from tools.builtin.files.tool import clear_file_ops_cache
             for owner in getattr(self, "_process_owner_task_ids", ()):
                 if owner and owner != task_id:
                     clear_file_ops_cache(owner)
@@ -375,6 +377,9 @@ class ClientLifecycleMixin:
                 )
                 return False
             self.client = new_client
+        # Drain and retire any replaced MoA facade before retiring its sockets.
+        from agent.moa_accounting import retire_moa_facade
+        retire_moa_facade(self, old_client, new_client)
         # Never hard-close the replaced shared client (another thread may still be unwinding on the old pool).
         # #70773: never hard-close the replaced shared client from here — the caller may not be the thread
         # whose request is still unwinding on the old pool (credential rotation and dead-connection cleanup
@@ -651,56 +656,86 @@ class ClientLifecycleMixin:
         from agent.route_verdicts import reset_route_verdicts_if_moved
         prior_base_url = self.base_url
         self.api_key, self.base_url = api_key.strip(), base_url.strip().rstrip("/")
+        route_changed = normalize_route_base_url(prior_base_url) != normalize_route_base_url(self.base_url)
         reset_route_verdicts_if_moved(self, prior_base_url)
         self._sync_client_kwargs_credentials()
+        if route_changed and callable(getattr(self, "_reapply_route_client_config", None)):
+            self._reapply_route_client_config(route_changed=True)
         return self._replace_primary_openai_client(reason=reason)
 
+    @_credential_locked
     def _try_refresh_codex_client_credentials(self, *, force: bool = True) -> bool:
         if self.api_mode != "codex_responses" or self.provider not in {"openai-codex", "xai-oauth"}:
             return False
-        # No silent account swap: a non-singleton credential (manual pool entry, explicit api_key=) must not be
-        # replaced by the device_code singleton's tokens — the pool's reactive recovery owns that case.
+        # No silent account/workspace swap: a non-singleton credential (manual pool entry, explicit api_key=)
+        # must not be replaced by a different account/workspace's tokens.
+        provider_name = str(getattr(self, "provider", "") or "")
+
+        def _same_principal(new_tok: str, cur_tok: str) -> bool:
+            if provider_name == "openai-codex":
+                from agent.credential_pool.entries import _codex_principal_identity
+                id_new = _codex_principal_identity(new_tok)
+                id_cur = _codex_principal_identity(cur_tok)
+                return id_new is not None and id_new == id_cur
+            return provider_name == "xai-oauth" and _same_jwt_subject(new_tok, cur_tok)
+
         try:
             from hermes_cli import auth as _auth
             resolve = (
-                _auth.resolve_codex_runtime_credentials if self.provider == "openai-codex"
+                _auth.resolve_codex_runtime_credentials if provider_name == "openai-codex"
                 else _auth.resolve_xai_oauth_runtime_credentials
             )
             singleton_now = resolve(refresh_if_expiring=False)
         except Exception as exc:
-            logger.debug("%s singleton read failed: %s", self.provider, exc)
+            logger.debug("%s singleton read failed: %s", provider_name, exc)
             return False
         singleton_key = str(singleton_now.get("api_key") or "").strip()
         old_key = str(self.api_key or "").strip()
         if singleton_key and old_key and singleton_key != old_key:
-            if self.provider == "xai-oauth" and _same_jwt_subject(singleton_key, old_key):
-                # Same account, newer token: a sibling process rotated the shared grant while this
-                # cached agent kept the old bearer. Adopting it is rotation catch-up, not a swap.
-                # An already-expired singleton falls through to the forced refresh below.
+            if _same_principal(singleton_key, old_key):
                 if not _jwt_expired(singleton_key):
                     return self._adopt_openai_credentials(
                         singleton_key, str(singleton_now.get("base_url") or self.base_url or ""),
-                        reason="xai-oauth_same_account_adoption",
+                        reason=f"{provider_name}_same_account_adoption",
                     )
             else:
                 logger.debug(
                     "%s singleton tokens differ from the active api_key; skipping singleton force-refresh to avoid "
-                    "silent account swap. Reactive credential rotation should go through the pool.", self.provider,
+                    "silent account swap. Reactive credential rotation should go through the pool.", provider_name,
                 )
                 return False
+        if not force:
+            return False
         try:
-            creds = resolve(force_refresh=force)
+            expected_tok = singleton_key or old_key
+            if expected_tok:
+                creds = resolve(force_refresh=True, expected_access_token=expected_tok)
+            else:
+                creds = resolve(force_refresh=True)
         except Exception as exc:
-            logger.debug("%s credential refresh failed: %s", self.provider, exc)
+            logger.debug("%s credential refresh failed: %s", provider_name, exc)
             return False
         api_key, base_url = creds.get("api_key"), creds.get("base_url")
         if not _valid_credential_pair(api_key, base_url):
             return False
-        # No NEW token minted (the resolver returns the same stale token when refresh fails) → False.
-        if old_key and api_key.strip() == old_key:
-            logger.debug("%s credential refresh returned the same token; refresh likely failed silently", self.provider)
+        new_key = str(api_key).strip()
+        if old_key and new_key == old_key:
+            logger.debug("%s credential refresh returned the same token; refresh likely failed silently", provider_name)
             return False
-        return self._adopt_openai_credentials(api_key, base_url, reason=f"{self.provider}_credential_refresh")
+        if old_key and not _same_principal(new_key, old_key):
+            # Opaque non-JWT xAI OAuth tokens carry no subject claim to compare;
+            # on an explicit forced refresh whose pre-read already matched old_key,
+            # allow adoption when neither token is a JWT with a subject claim.
+            opaque_xai_force = (
+                force
+                and provider_name == "xai-oauth"
+                and not _decode_jwt_claims(new_key).get("sub")
+                and not _decode_jwt_claims(old_key).get("sub")
+            )
+            if not opaque_xai_force:
+                logger.debug("%s refreshed token belongs to a different principal; keeping current credential", provider_name)
+                return False
+        return self._adopt_openai_credentials(new_key, str(base_url), reason=f"{provider_name}_credential_refresh")
 
     @_credential_locked
     def _try_refresh_nous_client_credentials(self, *, force: bool = True, require_account: str | None = None) -> bool:
@@ -881,7 +916,6 @@ class ClientLifecycleMixin:
         if not self._should_adopt_env_credentials(api_key, base_url, default_base):
             self._env_creds_seen = (base_url, api_key)
             return False
-        from hermes_cli.route_identity import normalize_route_base_url
         route_changed = normalize_route_base_url(self.base_url) != normalize_route_base_url(base_url)
         prior_api_key, prior_base_url = self.api_key, self.base_url
         prior_client_kwargs = dict(self._client_kwargs)
@@ -1136,8 +1170,8 @@ class ClientLifecycleMixin:
     # ------------------------------------------------------------------ route-derived client config
     def _apply_client_headers_for_base_url(self, base_url: str, *, apply_user_headers: bool = True) -> None:
         for host, build in _ROUTE_DEFAULT_HEADERS:
-            if base_url_host_matches(base_url, host):
-                self._client_kwargs["default_headers"] = build(self, base_url)
+            if base_url_host_matches(base_url, host) and (built := build(self, base_url)):
+                self._client_kwargs["default_headers"] = built
                 break
         else:
             # No URL-specific headers — a profile's endpoint headers, else profile.default_headers, else clear.
@@ -1160,10 +1194,11 @@ class ClientLifecycleMixin:
         # Per-provider extra_headers last so they survive swaps/rebuilds. SECURITY: may carry credentials; never log.
         if self.api_mode not in ("anthropic_messages", "bedrock_converse"):
             try:
-                from agent.custom_entry_pool import custom_runtime_name
+                from agent.custom_entry_pool import custom_header_name
                 from hermes_cli.config import apply_custom_provider_extra_headers_to_client_kwargs
                 apply_custom_provider_extra_headers_to_client_kwargs(self._client_kwargs, base_url, provider_name=(
-                    custom_runtime_name(getattr(self, "provider", None), getattr(self, "requested_provider", None), base_url)))
+                    custom_header_name(getattr(self, "provider", None), getattr(self, "requested_provider", None), base_url,
+                                       getattr(self, "api_key", None))))
             except Exception:
                 logger.debug("custom-provider extra_headers skipped", exc_info=True)
 
@@ -1187,6 +1222,9 @@ class ClientLifecycleMixin:
             logger.info("Credential %s skipped: no usable key after preparation", getattr(entry, "id", "?"))
             return False
         runtime_base = getattr(entry, "runtime_base_url", None) or getattr(entry, "base_url", None) or self.base_url
+        if getattr(self, "provider", None) == "xai-oauth":
+            from hermes_cli.runtime_provider import pool_row_route_override
+            runtime_base = pool_row_route_override("xai-oauth", runtime_base) or runtime_base
         from hermes_cli.providers import is_actual_route
         actual_route = is_actual_route(getattr(self, "provider", ""), runtime_base)
         if actual_route:
@@ -1208,7 +1246,6 @@ class ClientLifecycleMixin:
             if hasattr(self, "_transport_cache"):
                 self._transport_cache.clear()
         self._credential_pool_entry_id = getattr(entry, "id", None)
-        from hermes_cli.route_identity import normalize_route_base_url
         route_changed = normalize_route_base_url(self.base_url) != normalize_route_base_url(runtime_base)
         old_key = getattr(self, "api_key", None)
         if self.api_mode == "anthropic_messages":

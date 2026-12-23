@@ -1,7 +1,7 @@
 import { useCallback, useRef, useState } from 'react'
 
 import type { CatalogKind } from './catalog-data'
-import { type CatalogFacets, type CatalogSort, EMPTY_FACETS } from './catalog-query'
+import { type CatalogFacets, type CatalogSortChoice, EMPTY_FACETS } from './catalog-query'
 
 type ListFacet = 'sources' | 'categories' | 'tags'
 
@@ -10,9 +10,9 @@ const toggled = (list: string[], value: string) =>
 
 /** Rail state for one catalog. `onChange` runs after every change so the
  *  browser can drop paging and selection that no longer apply. */
-export function useCatalogFilters(kind: CatalogKind, onChange: () => void) {
+export function useCatalogFilters(_kind: CatalogKind, onChange: () => void) {
   const [facets, setFacets] = useState(EMPTY_FACETS)
-  const [sort, setSortState] = useState<CatalogSort>(kind === 'plugins' ? 'stars' : 'discover')
+  const [sort, setSortState] = useState<CatalogSortChoice>('auto')
   const onChangeRef = useRef(onChange)
   onChangeRef.current = onChange
 
@@ -27,12 +27,21 @@ export function useCatalogFilters(kind: CatalogKind, onChange: () => void) {
     [update]
   )
 
-  const setSort = useCallback((value: CatalogSort) => {
+  const setSort = useCallback((value: CatalogSortChoice) => {
     setSortState(value)
     onChangeRef.current()
   }, [])
 
+  // Quiet: same state change without the caller's onChange. Clearing a search returns to the
+  // browse default without dropping the Classic selection or its open detail pane.
+  const setSortQuiet = useCallback((value: CatalogSortChoice) => setSortState(value), [])
+
   const toggleSource = useCallback((value: string | null) => toggleFacet('sources', value), [toggleFacet])
+  // A source whose descriptor was retired leaves the rail with its selection.
+  const dropSources = useCallback(
+    (ids: string[]) => update(current => ({ ...current, sources: current.sources.filter(id => !ids.includes(id)) })),
+    [update]
+  )
   // A category row may fold several raw feed keys (case/slug duplicates); it
   // toggles them as one unit. `null` clears the whole facet.
   const toggleCategory = useCallback(
@@ -78,7 +87,9 @@ export function useCatalogFilters(kind: CatalogKind, onChange: () => void) {
     facets,
     sort,
     setSort,
+    setSortQuiet,
     toggleSource,
+    dropSources,
     toggleCategory,
     toggleTag,
     toggleInstalled,
@@ -86,5 +97,26 @@ export function useCatalogFilters(kind: CatalogKind, onChange: () => void) {
     chooseCategory,
     clear,
     restore
+  }
+}
+
+/** Descriptor-driven sources come and go with their provider. A retired source
+ *  leaves the rail together with its selection, so the list does not stay
+ *  narrowed to a source that no longer exists. Derived during render from the
+ *  previously offered set, so there is no effect and no extra frame. */
+export function useSourceRetirement(sources: Record<string, string> | undefined, selected: string[], drop: (ids: string[]) => void) {
+  const offered = Object.keys(sources ?? {})
+  const offeredKey = offered.join('\n')
+  const [knownKey, setKnownKey] = useState(offeredKey)
+
+  if (knownKey === offeredKey) {
+    return
+  }
+
+  setKnownKey(offeredKey)
+  const retired = knownKey.split('\n').filter(id => id && !offered.includes(id) && selected.includes(id))
+
+  if (retired.length) {
+    drop(retired)
   }
 }

@@ -73,7 +73,7 @@ import {
   ROSTER_KEY,
   saveBotMeta
 } from './data'
-import { AGENT_DIALOG_CLASS, agentDialogStyle, FieldHint, labeled } from './dialog-parts'
+import { AGENT_DIALOG_CLASS, FieldHint, labeled } from './dialog-parts'
 import { GROUP_CHAT_MAX_MEMBERS, uniqueGroupChatName } from './group-chat'
 import { memberMachineOffline, setGroupMembership } from './group-chat-view-members'
 import {
@@ -897,7 +897,8 @@ export function CreateAgentDialog({ open, onClose, onConfigureModel, roster }: C
         // Shared (not copied) auth keeps ONE OAuth/token pool with the default
         // profile, so refreshes can't invalidate each other. A named clone source (for a
         // fresh profile: a named launch profile) with its own auth.json has its logins copied
-        // instead (single-use OAuth still read from the default profile). Older gateways
+        // instead (single-use OAuth read from the default profile unless the copy's
+        // saved logins (auth.json) kept another credential for that provider). Older gateways
         // ignore the param and copy.
         share_auth: shareAuth,
         soul: composeSoul({
@@ -1103,7 +1104,7 @@ export function CreateAgentDialog({ open, onClose, onConfigureModel, roster }: C
       }}
       open={open}
     >
-      <DialogContent className={AGENT_DIALOG_CLASS} style={agentDialogStyle(advanced)}>
+      <DialogContent className={AGENT_DIALOG_CLASS}>
         <DialogHeader>
           <DialogTitle>{b.bot.newTitle}</DialogTitle>
           <DialogDescription>{b.editor.newDescription}</DialogDescription>
@@ -1207,7 +1208,10 @@ export function CreateAgentDialog({ open, onClose, onConfigureModel, roster }: C
             {b.bot.advanced}
           </Button>
           {advanced ? (
-            <div className="grid gap-3 rounded-md border border-(--ui-stroke-secondary) p-3">
+            <div
+              className="grid gap-3 rounded-[var(--portal-radius-card,0.375rem)] border border-(--ui-stroke-secondary) p-[var(--portal-settings-card-pad,0.75rem)]"
+              data-slot="advanced-profile-frame"
+            >
               <SegmentedControl
                 onChange={id => {
                   setAdvTab(id)
@@ -1334,7 +1338,7 @@ export function CreateAgentDialog({ open, onClose, onConfigureModel, roster }: C
             </div>
           ) : null}
         </div>
-        <DialogFooter className="pt-2">
+        <DialogFooter className="border-t border-(--portal-stroke-divider,var(--ui-stroke-secondary)) pt-4" data-divider="true">
           <Button className="text-sm" disabled={busy} onClick={() => { discardDraft(); reset(); onClose() }} variant="ghost">
             {t.common.cancel}
           </Button>

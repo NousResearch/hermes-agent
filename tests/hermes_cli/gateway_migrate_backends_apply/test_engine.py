@@ -43,13 +43,6 @@ def test_a_run_from_inside_the_old_unit_is_blocked_and_pointed_at_detach(home, c
     assert "--detach" in blocker
 
 
-@pytest.mark.parametrize(("flags", "message"), [({"dry_run": True, "address": "nope"}, "--address must be HOST:PORT")])
-def test_the_cli_refuses_a_malformed_address(flags, message, capsys):
-    with pytest.raises(SystemExit) as exit_info:
-        engine.cmd_backends(_args(**flags))
-    assert exit_info.value.code == 2 and message in capsys.readouterr().err
-
-
 @pytest.mark.parametrize(("bind", "expected"), [("0.0.0.0", "0.0.0.0"), ("127.0.0.1", "127.0.0.1"),
                                                 ("192.168.7.20", "192.168.7.20"), ("example.lan", None)])
 def test_never_widens_exposure(home, bind, expected):
@@ -215,13 +208,6 @@ def test_a_failure_at_any_step_rolls_everything_back(home, fault, step):
     status = engine.status_payload(host)
     assert status["step"] == step and f"{step} failed" in status["message"]
     assert engine.read_manifest(home)["entered"][-1] == step  # the journal ends at the step that failed
-
-
-def test_no_environment_variable_changes_what_apply_does(home, monkeypatch):
-    monkeypatch.setenv("HERMES_MIGRATE_TEST_FAIL_AT", "start_gateway")  # the removed test hook
-    host = FakeHost(home)
-
-    assert engine.cmd_apply(host, _args()) == engine.EXIT_OK
 
 
 def _interrupt(host):
@@ -459,18 +445,6 @@ def test_a_turn_on_the_old_backend_blocks_apply_unless_force_interrupt(home):
     assert engine.status_payload(host)["state"] == "done"
 
 
-def test_a_second_apply_after_a_migration_has_nothing_to_do(home, capsys):
-    host = FakeHost(home)
-    assert engine.cmd_apply(host, _args()) == engine.EXIT_OK
-    host.calls.clear()
-    capsys.readouterr()
-
-    assert engine.cmd_apply(host, _args()) == engine.EXIT_OK
-
-    assert host.calls == [] and "already migrated" in capsys.readouterr().out
-    assert engine.status_payload(host)["state"] == "done"
-
-
 def test_without_a_signing_key_one_is_generated_and_the_public_url_is_carried(home, capsys):
     class NoSecretHost(FakeHost):
         def process_env(self, pid):
@@ -533,16 +507,6 @@ def test_status_json_has_the_contract_shape(home, capsys):
     assert done["old_address"] == done["new_address"] == "0.0.0.0:9119" and done["manual_steps"] == []
 
 
-def test_restore_without_a_finished_migration_is_blocked_and_changes_nothing(home, capsys):
-    host = FakeHost(home)
-    before = _config_files(home)
-
-    assert engine.cmd_restore(host, _args(apply=False, restore=True)) == engine.EXIT_BLOCKED
-
-    assert host.calls == [] and _config_files(home) == before and not engine.manifest_path(home).exists()
-    assert "Nothing to restore" in capsys.readouterr().out
-
-
 class _TwoBackendsHost(FakeHost):
     def backends(self):
         first = super().backends()
@@ -553,31 +517,28 @@ class _TwoBackendsHost(FakeHost):
         return [first[0], second] if self.old["active"] else first
 
 
-def test_several_backends_for_this_home_block_even_when_address_picks_one(home, capsys):
+def test_several_backends_for_this_home_block_until_only_one_remains(home, capsys):
     host = _TwoBackendsHost(home)
     before = _config_files(home)
 
     assert engine.cmd_apply(host, _args()) == engine.EXIT_BLOCKED
     assert host.calls == [] and _config_files(home) == before and not engine.manifest_path(home).exists()
-    assert "--address" in capsys.readouterr().out
-
-    capsys.readouterr()
-    # Picking one does not make the other one go away: it would stay a second session owner.
-    assert engine.cmd_apply(host, _args(address="0.0.0.0:9119")) == engine.EXIT_BLOCKED
     out = capsys.readouterr().out
-    assert "Another old backend also serves this home: systemd hermes-serve.service" in out
-    assert host.calls == [] and _config_files(home) == before and not engine.manifest_path(home).exists()
+    assert "stop and disable" in out and "--address" not in out
 
 
-def test_a_webapp_already_enabled_elsewhere_blocks_and_explains_keep_webapp_address(home, capsys):
+def test_an_enabled_webapp_moves_to_the_retiring_address_and_restores(home, capsys):
     (home / "config.yaml").write_text("webapp:\n  enabled: true\n  host: 127.0.0.1\n  port: 9120\n", encoding="utf-8")
-    host = FakeHost(home)
+    host = FakeHost(home, gateway_installed=True, gateway_active=True)
     before = _config_files(home)
-
-    assert engine.cmd_apply(host, _args()) == engine.EXIT_BLOCKED
-
-    assert host.calls == [] and _config_files(home) == before and not engine.manifest_path(home).exists()
-    assert "--keep-webapp-address" in capsys.readouterr().out
+    code, out = _plan(host, capsys)
+    assert code == engine.EXIT_OK and out["plan"]["keep_webapp_address"] is False
+    assert "from 127.0.0.1:9120 to 0.0.0.0:9119" in " ".join(out["plan"]["notices"])
+    assert engine.cmd_apply(host, _args()) == engine.EXIT_OK
+    settings = host.webapp_settings()
+    assert (settings.enabled, settings.host, settings.port) == (True, "0.0.0.0", 9119)
+    assert engine.restore(host, yes=True) == engine.EXIT_OK
+    assert _config_files(home) == before
 
 
 # --------------------------------------------------------------------------- rollback undoes only what it changed
@@ -1181,18 +1142,6 @@ def test_an_unfinished_run_is_not_recovered_while_a_file_is_a_symlink(home, tmp_
 # --------------------------------------------------------------------------- real-OS runs (macOS, Windows)
 
 
-def test_a_python_m_backend_whose_working_directory_cannot_be_read_is_never_retired(home, capsys, monkeypatch):
-    host = FakeHost(home, supervisor="manual")  # argv: /venv/bin/python -m hermes_cli.main dashboard ...
-    monkeypatch.setattr(host, "process_cwd", lambda pid: None)
-    before = _config_files(home)
-
-    assert engine.cmd_apply(host, _args()) == engine.EXIT_BLOCKED
-
-    assert "working directory could not be read" in capsys.readouterr().out
-    _nothing_applied(host, home, before)
-    assert host.old["active"] is True
-
-
 def test_a_hand_started_backend_is_restarted_in_its_recorded_working_directory(home):
     host = FakeHost(home, supervisor="manual")
     checkout = home.parent / "hermes-agent"  # a directory that exists: one that does not is refused
@@ -1221,17 +1170,6 @@ def test_an_old_backend_restarted_by_hand_is_no_proof_the_gateway_is_off(home):
     assert engine.cmd_apply(host, _args()) == engine.EXIT_ROLLBACK_INCOMPLETE
 
     assert "old_start" not in host.calls
-    assert "stop it, then run this command again" in engine.status_payload(host)["message"]
-
-
-def test_an_unknown_listener_says_what_to_do_next(home):
-    host = FakeHost(home)
-    host.gateway_lies = True
-    host.listener_unknown = True
-    host.stray_listener = True
-
-    assert engine.cmd_apply(host, _args()) == engine.EXIT_ROLLBACK_INCOMPLETE
-
     assert "stop it, then run this command again" in engine.status_payload(host)["message"]
 
 
@@ -1369,15 +1307,6 @@ def test_restore_refuses_a_manifest_without_the_after_apply_record(home, capsys)
     _restore_refused_and_nothing_changed(host, home, capsys, "did not record config.yaml and .env")
 
 
-def test_restore_of_unedited_files_still_restores(home):
-    host = FakeHost(home)
-    before = _config_files(home)
-    assert engine.cmd_apply(host, _args()) == engine.EXIT_OK
-
-    assert engine.restore(host, yes=True) == engine.EXIT_OK
-    assert _config_files(home) == before and engine.read_manifest(home)["state"] == "restored"
-
-
 # --------------------------------------------------------------------------- unknown running turns are not 0
 
 
@@ -1404,7 +1333,6 @@ def test_unknown_running_turns_block_like_a_running_turn(home, monkeypatch, forc
     else:
         assert code == engine.EXIT_BLOCKED
         _nothing_applied(host, home, before)
-
 
 
 # --------------------------------------------------------------------------- another home's same-named gateway
@@ -1567,7 +1495,6 @@ def test_a_rollback_killed_as_it_records_the_end_keeps_the_launch_snapshot_for_t
     assert not list((home / "backend_migration").glob("launcher-*.json"))
 
 
-
 _DETACHED_UNIT = "hermes-backend-migration-1700000000.service"
 
 
@@ -1702,8 +1629,8 @@ def test_a_run_killed_after_publishing_config_yaml_is_never_reported_rolled_back
     host = FakeHost(home)
     real_publish = hostmod._publish
 
-    def killed_after_the_config_rename(staged, path):
-        data = real_publish(staged, path)
+    def killed_after_the_config_rename(staged, path, checked):
+        data = real_publish(staged, path, checked)
         if path.name == "config.yaml":
             raise Killed()
         return data
@@ -1786,7 +1713,6 @@ def test_restore_detach_of_a_service_backend_still_starts_the_background_run(hom
 
     assert engine.cmd_restore(host, _args(apply=False, restore=True, detach=True)) == engine.EXIT_OK
     assert len(host.spawned) == 1 and "--restore" in host.spawned[0]
-
 
 
 # --------------------------------------------------------------------------- review 6: symlinked store

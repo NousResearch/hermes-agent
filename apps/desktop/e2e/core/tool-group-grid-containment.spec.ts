@@ -1,7 +1,9 @@
 import { fileURLToPath } from 'node:url'
 
-import { type Browser, chromium, expect, type Page, test } from '@playwright/test'
+import { type Browser, expect, type Page, test } from '@playwright/test'
 import { createServer, type ViteDevServer } from 'vite'
+
+import { launchCoreChromium } from './harness'
 
 const desktopRoot = fileURLToPath(new URL('../..', import.meta.url))
 let server: ViteDevServer
@@ -41,7 +43,7 @@ test.beforeAll(async () => {
   })
   await server.listen()
   baseUrl = `${server.resolvedUrls!.local[0]}tool-group-grid-containment-test`
-  browser = await chromium.launch({ executablePath: process.env.HERMES_E2E_CHROMIUM || undefined })
+  browser = await launchCoreChromium()
 })
 
 test.afterAll(async () => {
@@ -54,11 +56,16 @@ interface GridCheckFailure {
   detail: string
 }
 
+// A chat's run of calls is one row per call, live and settled (532a8133ae01): the live cases are that
+// work log. Only a finished record outside a chat still sums a run into the "N steps" summary line
+// (the fixture paints the settled cases as records), so only those carry the header and chevron.
+const SUMMARIZED_CASES = ['expanded-search-and-table', 'settled-long-summary'] as const
+
 const REQUIRED_TARGETS_BY_CASE: Record<string, readonly { minCount: number; selector: string }[]> = {
   'delegate-live': [
     { minCount: 1, selector: '[data-delegate-card]' },
-    { minCount: 1, selector: '[data-tool-ticker]' },
-    { minCount: 1, selector: '.tool-ticker__row' }
+    { minCount: 1, selector: '[data-slot="aui_work-task-status"]' },
+    { minCount: 2, selector: '[data-slot="aui_work-task-activity"] > p' }
   ],
   'expanded-search-and-table': [
     { minCount: 1, selector: '[data-tool-summary]' },
@@ -69,16 +76,20 @@ const REQUIRED_TARGETS_BY_CASE: Record<string, readonly { minCount: number; sele
     { minCount: 1, selector: 'table' }
   ],
   'live-long-summary': [
-    { minCount: 1, selector: '[data-tool-summary]' },
-    { minCount: 1, selector: '[data-tool-ticker]' },
-    { minCount: 1, selector: '.tool-ticker__row' }
+    { minCount: 1, selector: '[data-tool-steps]' },
+    { minCount: 2, selector: '[data-tool-row]' }
   ],
   'live-short-summary': [
-    { minCount: 1, selector: '[data-tool-summary]' },
-    { minCount: 1, selector: '[data-tool-ticker]' },
-    { minCount: 1, selector: '.tool-ticker__row' }
+    { minCount: 1, selector: '[data-tool-steps]' },
+    { minCount: 2, selector: '[data-tool-row]' }
   ],
   'settled-long-summary': [{ minCount: 1, selector: '[data-tool-summary]' }]
+}
+
+// A delegated child is a named task row whose activity is folded underneath (ff37ad399d08). Open it, so
+// the long live command it holds is measured against the card too.
+async function openDelegateActivity(page: Page) {
+  await page.locator('[data-case="delegate-live"] [data-slot="aui_work-task"] button[aria-expanded="false"]').click()
 }
 
 async function assertRequiredTargetsVisible(
@@ -101,7 +112,7 @@ async function assertRequiredTargetsVisible(
       expect(await locator.count(), `${caseId}: ${target.selector} count`).toBeGreaterThanOrEqual(target.minCount)
     }
 
-    if (caseId !== 'delegate-live') {
+    if ((SUMMARIZED_CASES as readonly string[]).includes(caseId)) {
       for (const selector of headerSelectors) {
         await expect(host.locator(selector).first(), `${caseId}: ${selector} visible`).toBeVisible()
       }
@@ -156,7 +167,7 @@ async function auditContainment(page: Page): Promise<{
       // Every single-column grid inside the card must keep its computed track
       // within its own rendered box (no implicit `auto` blowout).
       for (const el of host.querySelectorAll(
-        '[data-tool-group], [data-tool-steps], [data-slot="tool-entry-body"], ol, ol > li, [data-delegate-card], [data-delegate-card] > div'
+        '[data-tool-group], [data-tool-steps], [data-slot="tool-entry-body"], ol, ol > li, [data-delegate-card], [data-delegate-card] > *, [data-slot="aui_work-task-activity"]'
       )) {
         const style = getComputedStyle(el)
 
@@ -182,8 +193,11 @@ async function auditContainment(page: Page): Promise<{
         '[data-tool-summary] [data-slot="disclosure-row-toggle"]',
         '[data-tool-summary] [data-slot="timeline-timestamp"]',
         '[data-tool-steps] [data-slot="tool-meta"]',
-        '[data-tool-ticker]',
-        '.tool-ticker__row',
+        '[data-slot="aui_work-task"]',
+        '[data-slot="aui_work-task-status"]',
+        '[data-slot="aui_work-task-activity"] > p',
+        '[data-tool-row]',
+        '[data-tool-row] [data-slot="tool-title"]',
         'ol a',
         '[data-slot="tool-entry-body"]'
       ]) {
@@ -233,12 +247,14 @@ async function auditUnclippedCounts(page: Page): Promise<GridCheckFailure[]> {
       }
 
       if (caseId === 'live-long-summary') {
-        const title = host.querySelector('.tool-summary-title')
+        // The running call's row carries the long command; its title text clips inside the row.
+        const titles = [...host.querySelectorAll('[data-tool-row] [data-slot="tool-title"] > span')]
+        const title = titles[titles.length - 1]
 
         if (!title || title.scrollWidth <= title.clientWidth + 1 || title.getBoundingClientRect().width <= 0) {
           failures.push({
             caseId,
-            detail: `.tool-summary-title did not truncate cleanly: clientWidth=${title?.clientWidth ?? 0}px scrollWidth=${title?.scrollWidth ?? 0}px`
+            detail: `live row [data-slot="tool-title"] text did not truncate cleanly: clientWidth=${title?.clientWidth ?? 0}px scrollWidth=${title?.scrollWidth ?? 0}px`
           })
         }
       }
@@ -248,7 +264,7 @@ async function auditUnclippedCounts(page: Page): Promise<GridCheckFailure[]> {
   })
 }
 
-test('tool groups, tickers, search lists, and delegate cards stay within card bounds across viewports and themes', async () => {
+test('tool groups, search lists, and delegate cards stay within card bounds across viewports and themes', async () => {
   const groups = [
     {
       query: 'shell=portal&theme=dark&timestamps=0',
@@ -295,6 +311,7 @@ test('tool groups, tickers, search lists, and delegate cards stay within card bo
 
     try {
       await page.goto(`${baseUrl}?${group.query}`, { waitUntil: 'networkidle' })
+      await openDelegateActivity(page)
 
       for (const entry of group.viewports) {
         await page.setViewportSize({ height: 1400, width: entry.width })
@@ -310,12 +327,9 @@ test('tool groups, tickers, search lists, and delegate cards stay within card bo
         expect(failures, `containment at ${entry.width}px (${group.query})`).toEqual([])
 
         if (isPortal) {
-          expect(chevronReachable, `chevron hit targets at ${entry.width}px (${group.query})`).toEqual({
-            'expanded-search-and-table': true,
-            'live-long-summary': true,
-            'live-short-summary': true,
-            'settled-long-summary': true
-          })
+          expect(chevronReachable, `chevron hit targets at ${entry.width}px (${group.query})`).toEqual(
+            Object.fromEntries(SUMMARIZED_CASES.map(caseId => [caseId, true]))
+          )
         }
       }
     } finally {

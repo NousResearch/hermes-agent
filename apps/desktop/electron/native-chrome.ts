@@ -1,25 +1,31 @@
 /**
  * Cross-platform native window chrome geometry (HADESK-303).
  *
- * macOS traffic lights and Windows/Linux native caption buttons stay fixed in physical
- * window DIPs while Chromium page zoom scales CSS pixels. Main converts physical DIP
- * anchors to CSS px once (`Math.ceil(physical / zoomFactor)`), and the renderer only
- * consumes these CSS px guards via root CSS variables (`--window-native-start`,
+ * macOS traffic lights stay fixed in physical window DIPs while Chromium page zoom scales CSS pixels.
+ * Main converts physical DIP anchors to CSS px once (`Math.ceil(physical / zoomFactor)`), and the
+ * renderer consumes these CSS px guards via root CSS variables (`--window-native-start`,
  * `--window-native-top`, `--window-controls-right`).
+ *
+ * Windows, Linux and WSLg paint their 138px caption cluster (3 × 46px) inside the renderer DOM,
+ * so its geometry is already CSS px and scales with zoom like every other surface. The trailing
+ * reservation adds the portal card's 6px inset (144px total).
  */
+
+import { OVERLAY_FALLBACK_WIDTH } from './titlebar-overlay-width'
 
 export const MAC_LIGHTS_WIDTH = 58
 export const MAC_LIGHTS_HEIGHT = 14
 /** Minimum physical breathing room between native OS controls and renderer chrome. */
 export const NATIVE_CHROME_GAP = 8
-export const NATIVE_OVERLAY_FALLBACK_WIDTH = 144
+/** Self-drawn caption cluster height in CSS px. */
+export const WINDOW_CONTROLS_HEIGHT = 34
 
 export type NativeChromePlatform = 'linux' | 'mac' | 'windows' | 'wslg'
 
 export interface NativeChromeGeometry {
   /** Leading horizontal inset in CSS px (macOS traffic lights). */
   start: number
-  /** Top vertical clearance in CSS px (traffic lights or caption overlay band). */
+  /** Top vertical clearance in CSS px (traffic lights or caption cluster band). */
   top: number
   /** Trailing horizontal inset in CSS px (Windows/Linux/WSLg caption buttons). */
   end: number
@@ -29,20 +35,17 @@ export interface NativeChromeInput {
   platform: NativeChromePlatform
   fullscreen?: boolean
   buttonPosition?: { x: number; y: number } | null
-  /** Renderer titlebar band height in CSS px (34 classic, 60 portal). */
-  titlebarHeight: number
   /** Active Chromium webContents zoom factor (1.0 = 100%). */
   zoomFactor?: number
-  /** Fallback caption button cluster width in DIPs when WCO live rect is unavailable. */
+  /** Trailing caption reservation in CSS px when the live WCO rect is unavailable. */
   overlayFallbackWidth?: number
 }
 
 export function nativeChromeGeometry({
   buttonPosition = null,
   fullscreen = false,
-  overlayFallbackWidth = NATIVE_OVERLAY_FALLBACK_WIDTH,
+  overlayFallbackWidth = OVERLAY_FALLBACK_WIDTH,
   platform,
-  titlebarHeight,
   zoomFactor = 1
 }: NativeChromeInput): NativeChromeGeometry {
   if (fullscreen) {
@@ -63,21 +66,11 @@ export function nativeChromeGeometry({
     }
   }
 
-  // WSLg paints custom window controls inside the renderer DOM in CSS px, so they scale with zoom.
-  if (platform === 'wslg') {
-    return {
-      end: Math.max(0, Math.ceil(overlayFallbackWidth)),
-      start: 0,
-      top: Math.max(0, Math.ceil(titlebarHeight))
-    }
-  }
-
-  // Windows & native Linux caption buttons stay fixed in physical DIPs while page CSS scales by z
-  // (with Electron clamping titleBarOverlay height to >= 30 physical DIPs at low zoom).
+  // Windows/Linux/WSLg: the renderer draws the cluster in CSS px, so zoom needs no conversion.
   return {
-    end: Math.ceil(overlayFallbackWidth / z),
+    end: Math.max(0, Math.ceil(overlayFallbackWidth)),
     start: 0,
-    top: Math.max(0, Math.ceil(titlebarHeight), Math.ceil(30 / z))
+    top: WINDOW_CONTROLS_HEIGHT
   }
 }
 
@@ -91,7 +84,6 @@ export interface BuildWindowStateInput {
   isVisible: boolean
   buttonPosition: { x: number; y: number } | null
   overlayFallbackWidth: number
-  titlebarHeight: number
   zoomFactor: number
   controls: Record<string, unknown>
 }
@@ -107,7 +99,6 @@ export function buildNativeWindowState({
   isWindows,
   isWsl,
   overlayFallbackWidth,
-  titlebarHeight,
   zoomFactor
 }: BuildWindowStateInput) {
   const nativeChrome = nativeChromeGeometry({
@@ -115,7 +106,6 @@ export function buildNativeWindowState({
     fullscreen: isFullscreen,
     overlayFallbackWidth,
     platform: isMac ? 'mac' : isWindows ? 'windows' : isWsl ? 'wslg' : 'linux',
-    titlebarHeight,
     zoomFactor
   })
 

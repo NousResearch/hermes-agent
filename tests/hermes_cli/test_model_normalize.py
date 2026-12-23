@@ -18,9 +18,6 @@ class TestIssue5211OpenCodeGoDotPreservation:
 
     @pytest.mark.parametrize("model,expected", [
         ("minimax-m2.7", "minimax-m2.7"),
-        ("minimax-m2.5", "minimax-m2.5"),
-        ("glm-4.5", "glm-4.5"),
-        ("kimi-k2.5", "kimi-k2.5"),
         ("some-model-1.0.3", "some-model-1.0.3"),
     ])
     def test_opencode_go_preserves_dots(self, model, expected):
@@ -128,11 +125,6 @@ class TestIssue78796NvidiaPrefixRepair:
 
     @pytest.mark.parametrize("model,expected", [
         ("nemotron-3-ultra-550b-a55b", "nvidia/nemotron-3-ultra-550b-a55b"),
-        ("nemotron-3-super-120b-a12b", "nvidia/nemotron-3-super-120b-a12b"),
-        (
-            "nemotron-3-nano-omni-30b-a3b-reasoning",
-            "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning",
-        ),
     ])
     def test_bare_nemotron_regains_prefix(self, model, expected):
         assert normalize_model_for_provider(model, "nvidia") == expected

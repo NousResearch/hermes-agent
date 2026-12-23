@@ -1,3 +1,4 @@
+import base64
 from types import SimpleNamespace
 
 import pytest
@@ -168,6 +169,101 @@ def test_chat_content_rejects_video_instead_of_sending_text_only(part_type):
     ]
     with pytest.raises(ValueError, match=f"does not support {part_type} input"):
         _chat_messages_to_responses_input([{"role": "user", "content": content}])
+
+
+_WAV_B64 = base64.b64encode(b"RIFF\x24\x00\x00\x00WAVEfmt ").decode()
+_WAV_DATA_URL = f"data:audio/wav;base64,{_WAV_B64}"
+_CODEX_BACKEND_URL = "https://chatgpt.com/backend-api/codex"
+
+
+def _audio_turn(audio_part, tool_parts=None):
+    """A user clip plus a tool result carrying one: the two carriers the Codex backend accepts audio on."""
+    return [
+        {"role": "user", "content": [{"type": "text", "text": "Describe this."}, audio_part]},
+        {"role": "assistant", "content": None, "tool_calls": [
+            {"id": "call_a1", "type": "function", "function": {"name": "get_clip", "arguments": "{}"}}]},
+        {"role": "tool", "tool_call_id": "call_a1", "content": tool_parts or [audio_part]},
+    ]
+
+
+def _main_transport_input(messages, *, base_url=_CODEX_BACKEND_URL):
+    """The main loop's request for ``messages``, built and preflighted the way ``AIAgent`` does for the route."""
+    from agent.transports.codex import ResponsesApiTransport
+
+    transport = ResponsesApiTransport()
+    route = {"base_url": base_url, "is_codex_backend": base_url == _CODEX_BACKEND_URL}
+    return transport.preflight_kwargs(transport.build_kwargs("gpt-6.3-astra", messages, **route))["input"]
+
+
+def _auxiliary_adapter_input(messages, *, base_url=_CODEX_BACKEND_URL):
+    from agent.auxiliary_client import _CodexCompletionsAdapter
+
+    adapter = _CodexCompletionsAdapter(SimpleNamespace(base_url=base_url), "gpt-6.3-astra")
+    return adapter._build_responses_kwargs({"model": "gpt-6.3-astra", "messages": messages})[0]["input"]
+
+
+def _user_and_tool_output(items):
+    user = next(item for item in items if item.get("role") == "user")
+    return user["content"], next(item for item in items if item.get("type") == "function_call_output")["output"]
+
+
+@pytest.mark.parametrize("wire_input", [_main_transport_input, _auxiliary_adapter_input], ids=["main_transport", "auxiliary"])
+@pytest.mark.parametrize(("audio_part", "expected"), [
+    ({"type": "input_audio", "input_audio": {"data": _WAV_B64, "format": "wav"}},
+     {"type": "input_audio", "audio_url": _WAV_DATA_URL}),
+    ({"type": "input_audio", "file_id": "file-clip"}, {"type": "input_audio", "file_id": "file-clip"}),
+], ids=["inline_clip", "uploaded_file"])
+def test_audio_reaches_the_codex_wire_in_user_content_and_tool_results(wire_input, audio_part, expected):
+    """#168365: GPT-6.3 Astra takes ``input_audio`` on the Codex backend in user content and in a
+    function_call_output. Both production entry points must carry the clip there, through the preflight."""
+    user_content, tool_output = _user_and_tool_output(wire_input(_audio_turn(audio_part)))
+    assert user_content == [{"type": "input_text", "text": "Describe this."}, expected]
+    assert tool_output == [expected]
+
+
+def test_tool_result_audio_is_an_omission_off_the_codex_backend_and_keeps_its_place():
+    """Only the Codex backend is proven to take audio in a tool result; the public Responses API documents
+    it for user messages only. Elsewhere the user clip still goes out and the tool clip says it was left out,
+    in its place among the other parts, instead of a part that could 400 every later turn."""
+    tool_parts = [
+        {"type": "text", "text": "before"},
+        {"type": "input_audio", "audio_url": _WAV_DATA_URL},
+        {"type": "image_url", "image_url": {"url": "data:image/png;base64,iVBORw0KGgo="}},
+    ]
+    turn = _audio_turn({"type": "input_audio", "audio_url": _WAV_DATA_URL}, tool_parts)
+    for wire_input in (_main_transport_input, _auxiliary_adapter_input):
+        user_content, tool_output = _user_and_tool_output(wire_input(turn, base_url="https://api.openai.com/v1"))
+        assert user_content[1] == {"type": "input_audio", "audio_url": _WAV_DATA_URL}
+        assert [part["type"] for part in tool_output] == ["input_text", "input_text", "input_image"]
+        assert tool_output[1]["text"] == "[audio omitted: this endpoint takes audio only in user messages]"
+
+
+@pytest.mark.parametrize(("role", "part", "expected"), [
+    ("user", {"type": "input_audio", "audio_url": f"data:audio/x-wav;base64,{_WAV_B64}"},
+     {"type": "input_audio", "audio_url": _WAV_DATA_URL}),
+    ("user", {"type": "input_audio", "file_id": "file-clip"}, {"type": "input_audio", "file_id": "file-clip"}),
+    ("user", {"type": "input_audio", "audio_url": "https://example.invalid/clip.wav"},
+     {"type": "input_text", "text": "[audio omitted: remote audio URLs are not supported; send the clip inline]"}),
+    ("assistant", {"type": "input_audio", "audio_url": _WAV_DATA_URL},
+     {"type": "output_text", "text": "[audio omitted: only user messages can carry audio]"}),
+    ("developer", {"type": "input_audio", "audio_url": _WAV_DATA_URL},
+     {"type": "input_text", "text": "[audio omitted: only user messages can carry audio]"}),
+], ids=["user_inline", "user_file", "user_remote_url", "assistant", "developer"])
+def test_preflight_role_message_carries_audio_or_names_the_omission(role, part, expected):
+    """The last seam before the wire: a Responses-shaped audio part is validated like the history converter
+    does, instead of raising ``unsupported type 'input_audio'`` and failing the whole request."""
+    assert _preflight_codex_input_items([{"role": role, "content": [part]}])[0]["content"] == [expected]
+
+
+def test_preflight_function_call_output_keeps_audio_instead_of_dropping_it():
+    """A tool result's clip used to vanish silently here; a part with a non-string type is still dropped."""
+    output = [
+        {"type": "INPUT_AUDIO", "audio_url": f"data:audio/x-wav;base64,{_WAV_B64}"},
+        {"type": ["input_audio"], "audio_url": _WAV_DATA_URL},
+        {"type": "input_text", "text": "after"},
+    ]
+    item = _preflight_codex_input_items([{"type": "function_call_output", "call_id": "call_a1", "output": output}])[0]
+    assert item["output"] == [{"type": "input_audio", "audio_url": _WAV_DATA_URL}, {"type": "input_text", "text": "after"}]
 
 
 def test_preflight_rewrites_raw_assistant_images_to_text_markers():
@@ -395,20 +491,6 @@ def test_normalize_codex_response_treats_summary_only_reasoning_as_incomplete():
     assert assistant_message.content == ""
     assert assistant_message.reasoning == "still thinking"
     assert assistant_message.codex_reasoning_items is None
-
-
-# ---------------------------------------------------------------------------
-# Server-side built-in tool calls (xAI native web_search, code interpreter,
-# etc.) come back as discrete ``*_call`` output items that xAI's
-# /v1/responses surface routinely leaves at ``status="in_progress"`` even
-# when the overall ``response.status == "completed"``.  These must NOT mark
-# the turn incomplete — otherwise grok-composer-2.5-fast research queries
-# (which invoke server-side web_search) get misclassified as
-# ``finish_reason="incomplete"`` and burn 3 fruitless continuation retries
-# before failing with "Codex response remained incomplete after 3
-# continuation attempts".  Observed live against grok-composer-2.5-fast on
-# SuperGrok OAuth (2026-06).
-# ---------------------------------------------------------------------------
 
 
 # ---------------------------------------------------------------------------
@@ -916,17 +998,6 @@ def test_preflight_passes_native_web_search_tool_through():
     assert any(t.get("type") == "function" and t.get("name") == "read_file" for t in tools)
 
 
-# ---------------------------------------------------------------------------
-# _format_responses_error — adapted from anomalyco/opencode#28757.
-# Provider failures should surface BOTH the code (rate_limit_exceeded /
-# context_length_exceeded / internal_error / server_error) and the message,
-# so consumers can tell rate limits apart from context-length failures and
-# both apart from generic stream drops.
-# ---------------------------------------------------------------------------
-
-
-
-
 def _final_text_response(text):
     return SimpleNamespace(
         status="completed", incomplete_details=None, output_text=text,
@@ -993,31 +1064,6 @@ def test_normalize_codex_response_failed_includes_code_in_error():
     with pytest.raises(RuntimeError, match=r"^rate_limit_exceeded: Slow down$"):
         _normalize_codex_response(response)
 
-
-# ---------------------------------------------------------------------------
-# Reasoning-channel answer salvage (xAI grok) — grok-4.x on the xAI
-# /v1/responses surface sometimes emits its final answer inside the
-# reasoning item, delimited by grok's internal "<response>" tag, with no
-# ``message`` output item at all.  Because those reasoning items carry no
-# encrypted_content, the interim message replays as nothing and every
-# continuation request is byte-identical — the turn burns 3 retries and
-# fails even though the answer was produced.  Observed live with grok-4.20
-# on xai-oauth (2026-07-13).
-# ---------------------------------------------------------------------------
-
-
-def _xai_reasoning_only_response(reasoning_text):
-    return SimpleNamespace(
-        status="completed",
-        output=[
-            SimpleNamespace(
-                type="reasoning",
-                id="rs_1",
-                encrypted_content=None,
-                summary=[SimpleNamespace(text=reasoning_text)],
-            )
-        ],
-    )
 
 def test_codex_preflight_passes_text_verbosity_through():
     """The preflight whitelist must let the Responses ``text`` block reach the wire (#20203).

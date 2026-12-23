@@ -152,6 +152,16 @@ function ScopedSkillsTab({
 
   const controlsDisabled = busy || installedPending || Boolean(installedError)
 
+  const enabledSwitch = (skill: SkillInfo) => (
+    <CatalogSwitch
+      aria-label={skill.name}
+      checked={skill.enabled}
+      disabled={controlsDisabled}
+      onCheckedChange={enabled => void applyEnabled([skill], enabled)}
+      size="xs"
+    />
+  )
+
   // Bulk always means the whole profile, never just a search/filter result.
   const bulkSwitch: ListStripMenuToggle = {
     checked: skills.length > 0 && skills.every(skill => skill.enabled),
@@ -299,30 +309,33 @@ function ScopedSkillsTab({
     <>
       <SkillCatalog
         actions={
-          <>
-            <UpdateSkillsButton profile={profile} />
-            {agentControls && (
-              <ListStripMenu
-                items={[
-                  {
-                    disabled: controlsDisabled || !skills.some(skill => skill.enabled && usageOf(skill) === 0),
-                    label: t.skills.disableUnused,
-                    onSelect: () =>
-                      void applyEnabled(
-                        skills.filter(skill => skill.enabled && usageOf(skill) === 0),
-                        false,
-                        true
-                      )
-                  }
-                ]}
-                label={t.skills.tabSkills}
-                toggle={bulkSwitch}
-              />
-            )}
-          </>
+          !redesign || agentControls ? (
+            <>
+              {!redesign && <UpdateSkillsButton profile={profile} />}
+              {agentControls && (
+                <ListStripMenu
+                  items={[
+                    {
+                      disabled: controlsDisabled || !skills.some(skill => skill.enabled && usageOf(skill) === 0),
+                      label: t.skills.disableUnused,
+                      onSelect: () =>
+                        void applyEnabled(
+                          skills.filter(skill => skill.enabled && usageOf(skill) === 0),
+                          false,
+                          true
+                        )
+                    }
+                  ]}
+                  label={t.skills.tabSkills}
+                  toggle={bulkSwitch}
+                />
+              )}
+            </>
+          ) : undefined
         }
         agentLayout={agentLayout}
         drilldownActive={drilldownActive}
+        headerActions={redesign ? <UpdateSkillsButton profile={profile} /> : undefined}
         installedPending={installedPending || Boolean(installedError)}
         notice={notice}
         onDetailEscape={() => {
@@ -375,15 +388,7 @@ function ScopedSkillsTab({
                   <Lock className="size-3.5" />
                 </span>
               )}
-              {agentControls && (
-                <CatalogSwitch
-                  aria-label={skill.name}
-                  checked={skill.enabled}
-                  disabled={controlsDisabled}
-                  onCheckedChange={enabled => void applyEnabled([skill], enabled)}
-                  size="xs"
-                />
-              )}
+              {agentControls && enabledSwitch(skill)}
             </span>
           )
         }}
@@ -427,6 +432,7 @@ function ScopedSkillsTab({
             </>
           )
         }}
+        renderManagedToggle={agentControls ? enabledSwitch : undefined}
         skills={skills}
       />
       {archiveTarget && (

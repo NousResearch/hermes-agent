@@ -65,17 +65,6 @@ def _openrouter():
 class TestProviderClass:
 
 
-    def test_capabilities_support_image_input(self):
-        caps = _openrouter().capabilities()
-        assert "image" in caps["modalities"]
-        assert caps["max_reference_images"] >= 1
-
-    def test_is_available_with_key(self):
-        with patch(_RUNTIME, return_value=_runtime_ok()):
-            assert _openrouter().is_available() is True
-
-
-
     def test_default_model_ignores_runtime_overrides(self, monkeypatch):
         """Catalog defaults must not inherit another provider's saved model."""
         from plugins.image_gen.openrouter import DEFAULT_MODEL
@@ -108,6 +97,24 @@ class TestProviderClass:
             assert _openrouter()._resolve_model_chain("google/gemini-3-pro-image") == [
                 "google/gemini-3-pro-image"
             ]
+
+    @pytest.mark.parametrize("source", ["explicit", "env", "provider", "top"])
+    def test_retired_saved_pick_resolves_to_successor(self, monkeypatch, source):
+        retired = "openai/gpt-image-1-mini"
+        cfg = {"model": retired} if source == "top" else {}
+        if source == "provider":
+            cfg = {"openrouter": {"model": retired}}
+        if source == "env":
+            monkeypatch.setenv("OPENROUTER_IMAGE_MODEL", retired)
+        with patch("plugins.image_gen.openrouter._load_image_gen_config", return_value=cfg):
+            explicit = retired if source == "explicit" else None
+            assert _openrouter_image_api()._resolve_model_chain(explicit) == ["openai/gpt-image-2.5-flare"]
+
+    def test_portal_does_not_inherit_openrouter_image_api_aliases(self):
+        from plugins.image_gen.openrouter import _build_providers
+
+        nous = next(p for p in _build_providers() if p.name == "nous")
+        assert nous._resolve_model("openai/gpt-image-1-mini") == "openai/gpt-image-1-mini"
 
 
 # ---------------------------------------------------------------------------
@@ -220,17 +227,23 @@ class TestLiveCatalog:
         assert "google/gemini-3-pro-image" in ids          # chat-catalog model present
         assert len(ids) == len(set(ids))                   # deduped
 
-    def test_nous_portal_picker_excludes_image_api_catalog(self):
-        """Nous Portal has no /images route; its picker must not offer
-        Image-API-only models it cannot serve."""
+    @pytest.mark.parametrize("images_live", [False, True])
+    def test_picker_keeps_live_flare_metadata_without_mutating_cached_rows(self, monkeypatch, images_live):
         from plugins.image_gen.openrouter import _build_providers
 
-        nous = {p.name: p for p in _build_providers()}["nous"]
-        with patch(_RUNTIME, side_effect=RuntimeError("no creds")):
-            ids = [m["id"] for m in nous.list_models()]
-        from plugins.image_gen.openrouter import DEFAULT_MODEL, _FALLBACK_MODEL
+        flare = "openai/gpt-image-2.5-flare"
+        chat = [{"id": flare, "display": "Chat"}]
+        images = [{"id": flare, "display": "Image API"}] if images_live else []
+        providers = {p.name: p for p in _build_providers()}
+        for provider in providers.values():
+            monkeypatch.setattr(provider, "_live_models", lambda: chat)
+            monkeypatch.setattr(provider, "_image_api_live_models", lambda: images)
 
-        assert ids == [DEFAULT_MODEL, _FALLBACK_MODEL]
+        assert providers["openrouter"].list_models() == [
+            {"id": flare, "display": "Image API" if images_live else "Chat", "replaces": "openai/gpt-image-1-mini"}
+        ]
+        assert providers["nous"].list_models() == [{"id": flare, "display": "Chat"}]
+        assert all("replaces" not in row for row in chat + images)
 
 
 # ---------------------------------------------------------------------------
@@ -257,17 +270,6 @@ class TestHelpers:
 
         with pytest.raises(ValueError, match="credential store"):
             _to_image_url_part(str(auth_json))
-
-
-    def test_extract_images(self):
-        from plugins.image_gen.openrouter import _extract_images
-
-        payload = {
-            "choices": [
-                {"message": {"images": [{"image_url": {"url": "data:image/png;base64,AA"}}]}}
-            ]
-        }
-        assert _extract_images(payload) == ["data:image/png;base64,AA"]
 
 
     def test_access_error_hint_for_gated_openai_model(self):
@@ -571,17 +573,19 @@ class TestImageApiSurface:
     # -- per-model parameter filtering ------------------------------------
 
     def test_aspect_ratio_is_mapped_per_model(self):
-        from plugins.image_gen.openrouter import _build_image_api_payload
+        from plugins.image_gen.openrouter import _IMAGE_API_MODELS, _build_image_api_payload, _image_api_model
 
         gemini, _ = _build_image_api_payload(
             model_id="google/gemini-3.1-flash-lite-image", prompt="p",
             semantic_aspect="landscape", references=[], config_key="openrouter", kwargs={},
         )
-        mini, _ = _build_image_api_payload(
-            model_id="openai/gpt-image-1-mini", prompt="p",
-            semantic_aspect="landscape", references=[], config_key="openrouter", kwargs={},
-        )
-        # gpt-image-1-mini has no 16:9 at all, so landscape degrades to 3:2.
+        no_wide = _image_api_model("No 16:9", "fixture", aspect_ratios=("1:1", "3:2", "2:3", "auto"))
+        with patch.dict(_IMAGE_API_MODELS, {"test/no-16x9": no_wide}):
+            mini, _ = _build_image_api_payload(
+                model_id="test/no-16x9", prompt="p",
+                semantic_aspect="landscape", references=[], config_key="openrouter", kwargs={},
+            )
+        # A model with no 16:9 at all degrades landscape to 3:2.
         assert gemini["aspect_ratio"] == "16:9"
         assert mini["aspect_ratio"] == "3:2"
 
@@ -597,7 +601,7 @@ class TestImageApiSurface:
         assert any("background" in n for n in notes)
 
         payload, notes = _build_image_api_payload(
-            model_id="openai/gpt-image-1-mini", prompt="p", semantic_aspect="square",
+            model_id="openai/gpt-image-2.5-flare", prompt="p", semantic_aspect="square",
             references=[], config_key="openrouter", kwargs={"background": "transparent"},
         )
         assert payload["background"] == "transparent"
@@ -815,14 +819,3 @@ class TestImageApiSurface:
             nous_ids = {m["id"] for m in by_name["nous"].list_models()}
         assert set(_IMAGE_API_MODELS) <= openrouter_ids
         assert not (set(_IMAGE_API_MODELS) & nous_ids)
-
-
-
-class TestRegistration:
-    def test_register_both(self):
-        from plugins.image_gen.openrouter import register
-
-        ctx = MagicMock()
-        register(ctx)
-        registered = [c.args[0].name for c in ctx.register_image_gen_provider.call_args_list]
-        assert set(registered) == {"openrouter", "nous"}

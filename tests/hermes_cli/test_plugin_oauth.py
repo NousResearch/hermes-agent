@@ -27,6 +27,7 @@ from hermes_cli import plugin_oauth
 from hermes_cli import plugin_provider_requests as ppr
 from hermes_cli.auth_constants import AuthError
 from tests.providers.fake_pkce_idp import FakeIdP
+from tests.loopback_ports import listen_port
 
 CLIENT_ID = "voice-client.apps.example"
 SECRET = "canary-client-secret-7f3a91"
@@ -401,12 +402,9 @@ def test_entry_changed_since_sign_in_is_not_used(idp, api, change):
 def test_exact_redirect_and_comma_scopes_reach_the_idp_and_old_grants_keep_working(idp, api, granted):
     """An IdP that allowlists one redirect URI and wants ``read,write`` scopes (Linear) can be signed in to;
     an entry that declares neither keeps the fingerprint its existing grants were stored under."""
-    import socket
     from urllib.parse import parse_qs, urlparse
 
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        port = probe.getsockname()[1]
+    port = listen_port()
     idp.granted_scope = granted  # read back whichever separator the IdP answers with
     plugin = _signed_in(idp, scopes=["read", "write"], scope_separator=",", redirect_port=port,
                         redirect_path="/linear/callback")
@@ -427,8 +425,9 @@ def test_exact_redirect_and_comma_scopes_reach_the_idp_and_old_grants_keep_worki
                                    scopes=("s",), client_id_env="X_ID", hosts=("api.example.com",))
     comma_token = dataclasses.replace(old, scopes=("urn:example:read,write",))  # one RFC 6749 token, default dialect
     plugin_oauth._require_granted_scopes(comma_token, {"scope": "urn:example:read,write"}, "x")
-    legacy = {k: v for k, v in dataclasses.asdict(old).items()
-              if k not in ("scope_separator", "redirect_port", "redirect_path", "redirect_host")}
+    legacy = {"id": "x", "authorize_url": "https://a.example/auth", "token_url": "https://a.example/t",
+              "scopes": ["s"], "client_id_env": "X_ID", "hosts": ["api.example.com"],
+              "client_secret_env": "", "authorize_params": []}
     assert old.fingerprint == hashlib.sha256(
         json.dumps(legacy, sort_keys=True).encode("utf-8")).hexdigest()
 
@@ -571,7 +570,7 @@ def test_errors_raised_to_the_plugin_carry_no_token_refresh_token_or_secret(idp,
         httpx.post(f"http://127.0.0.1:{allowed.origin[2]}/token", data={"refresh_token": "rt-core-canary"}, timeout=2)
 
     _ppr_providers = dict(ppr._PROVIDERS)
-    ppr._PROVIDERS["core-x"] = (frozenset({allowed.origin}), resolver)
+    ppr._PROVIDERS["core-x"] = (lambda: frozenset({allowed.origin}), resolver)
     try:
         bare = _plugin("bare-core")
         (_home() / "plugins" / "bare-core" / "plugin.yaml").write_text(json.dumps(

@@ -5,7 +5,10 @@ import re
 import sqlite3
 from typing import Sequence
 
-from persistence.housekeeping.maintenance import SESSION_PROJECTION_FIELDS
+from persistence.housekeeping.maintenance import (
+    SESSION_CHANGE_JOURNAL, SESSION_CHANGE_JOURNAL_ROWS, SESSION_PROJECTION_FIELDS, SESSIONS_LIST_REVISION_KEY,
+    SESSIONS_LIST_REVISION_TRIGGERS,
+)
 from persistence.sqlite._state.keys import CRON_PRINCIPAL_ID
 
 # Pre-split logger identity so log filtering/capture is unchanged.
@@ -291,6 +294,13 @@ CREATE TABLE IF NOT EXISTS messages (
     tool_call_uid TEXT
 );
 
+CREATE TABLE IF NOT EXISTS tool_attempts (
+    request_row INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+    call_uid TEXT NOT NULL,
+    attempt_uid TEXT NOT NULL,
+    PRIMARY KEY (request_row, call_uid, attempt_uid)
+);
+
 CREATE TABLE IF NOT EXISTS session_model_usage (
     session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
     model TEXT NOT NULL,
@@ -332,6 +342,9 @@ CREATE TABLE IF NOT EXISTS session_admissions (
     outcome TEXT,
     owner_epoch INTEGER,
     generation INTEGER,
+    -- The transcript high-water mark the claim snapshotted: ``messages.id`` at the instant the turn
+    -- became ``started``, so every row this turn writes is above it (``branch``'s active-turn boundary).
+    transcript_mark INTEGER,
     UNIQUE (principal_id, target_session_id, request_id),
     CHECK (status != 'started' OR (owner_epoch IS NOT NULL AND generation IS NOT NULL))
 );
@@ -370,6 +383,12 @@ CREATE TABLE IF NOT EXISTS worker_receipts (
 CREATE TABLE IF NOT EXISTS state_meta (
     key TEXT PRIMARY KEY,
     value TEXT
+);
+
+-- Which session each sessions_list_revision bump touched (written by the same triggers, newest rows only).
+CREATE TABLE IF NOT EXISTS {SESSION_CHANGE_JOURNAL} (
+    revision INTEGER PRIMARY KEY,
+    session_id TEXT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS gateway_routing (
@@ -506,20 +525,6 @@ CREATE INDEX IF NOT EXISTS idx_messages_session_id ON messages(session_id, id);
 CREATE INDEX IF NOT EXISTS idx_messages_assistant_calls_by_session
     ON messages(session_id)
     WHERE role = 'assistant' AND tool_calls IS NOT NULL;
--- Local-lineage lookup (persistence.sqlite.conversation._store.local.local_lineage_index)
--- runs on every session-list / count read, including cold StoreHolder opens (/api/status,
--- dashboard self-test) and post-write cache misses. Without this index it reads and
--- JSON-parses every gateway.local_policy.v1:* row (each carries a full config snapshot,
--- tens of KB) to find the handful with a lineage; on a large store that is tens to hundreds
--- of MB per call.
-CREATE INDEX IF NOT EXISTS idx_state_meta_local_lineage ON state_meta({LOCAL_LINEAGE_LEN_EXPR});
--- Local-policy target lookups (live_listing_facts, session_current_segments,
--- retire_local_receipts, and the boot scan local_receipt_ids). Each gateway.local_policy.v1:* receipt embeds a
--- tens-of-KB config/skills snapshot; this partial index carries the key and the routed target,
--- so those lookups never read the receipt blob or JSON-parse it.
-CREATE INDEX IF NOT EXISTS idx_state_meta_local_policy_target
-    ON state_meta(key, {local_policy_target_expr()})
-    WHERE key GLOB {LOCAL_POLICY_GLOB_LITERAL};
 CREATE INDEX IF NOT EXISTS idx_compression_locks_expires ON compression_locks(expires_at);
 CREATE INDEX IF NOT EXISTS idx_session_turn_leases_expires ON session_turn_leases(expires_at);
 CREATE INDEX IF NOT EXISTS idx_session_model_usage_session ON session_model_usage(session_id);
@@ -528,14 +533,58 @@ CREATE INDEX IF NOT EXISTS idx_async_delegations_delivery
     ON async_delegations(delivery_state, completed_at);
 """
 
-SESSIONS_LIST_REVISION_KEY = "sessions_list_revision"
-SESSIONS_LIST_REVISION_TRIGGERS = (
-    "sessions_list_revision_insert", "sessions_list_revision_delete", "sessions_list_revision_update",
-)
-_LIST_REVISION_BUMP = (
-    f"    INSERT INTO state_meta(key, value) VALUES ('{SESSIONS_LIST_REVISION_KEY}', 1)\n"
-    "    ON CONFLICT(key) DO UPDATE SET value = CAST(value AS INTEGER) + 1;\n"
-)
+# These state_meta indexes read ``value``; create_state_meta_value_indexes builds them after _reconcile_columns.
+# Local-lineage lookup (persistence.sqlite.conversation._store.local.local_lineage_index)
+# runs on every session-list / count read, including cold StoreHolder opens (/api/status,
+# dashboard self-test) and post-write cache misses. Without this index it reads and
+# JSON-parses every gateway.local_policy.v1:* row (each carries a full config snapshot,
+# tens of KB) to find the handful with a lineage; on a large store that is tens to hundreds
+# of MB per call.
+LOCAL_LINEAGE_INDEX_SQL = f"""
+CREATE INDEX IF NOT EXISTS idx_state_meta_local_lineage ON state_meta({LOCAL_LINEAGE_LEN_EXPR})
+"""
+
+# Local-policy target lookups (live_listing_facts, session_current_segments,
+# retire_local_receipts, and the boot scan local_receipt_ids). Each gateway.local_policy.v1:* receipt embeds a
+# tens-of-KB config/skills snapshot; this partial index carries the key and the routed target,
+# so those lookups never read the receipt blob or JSON-parse it.
+LOCAL_POLICY_TARGET_INDEX_SQL = f"""
+CREATE INDEX IF NOT EXISTS idx_state_meta_local_policy_target
+    ON state_meta(key, {local_policy_target_expr()})
+    WHERE key GLOB {LOCAL_POLICY_GLOB_LITERAL}
+"""
+
+# Keep the expression and partial-index predicate in sync with moved_receipts.
+LOCAL_RECEIPT_TARGET_INDEX_SQL = """
+CREATE INDEX IF NOT EXISTS idx_state_meta_local_target ON state_meta (
+    CAST(CASE WHEN json_valid(value) THEN json_extract(value, '$.entry.session_id') END AS TEXT)
+) WHERE key GLOB 'gateway.local_policy.v1:*'
+"""
+
+
+def create_state_meta_value_indexes(cursor: sqlite3.Cursor) -> None:
+    """Create the state_meta indexes that read ``value``; both writable schema paths call this after _reconcile_columns."""
+    for sql in (LOCAL_LINEAGE_INDEX_SQL, LOCAL_POLICY_TARGET_INDEX_SQL, LOCAL_RECEIPT_TARGET_INDEX_SQL):
+        cursor.execute(sql)
+    # Existing history is indexed on the post-readiness housekeeping tick, never at launch.
+    from persistence.sqlite.conversation._store.uid_projection import create_uid_index_if_empty
+    create_uid_index_if_empty(cursor)
+
+_LIST_REVISION_NOW = f"(SELECT CAST(value AS INTEGER) FROM state_meta WHERE key = '{SESSIONS_LIST_REVISION_KEY}')"
+
+
+def _list_revision_bump(row: str) -> str:
+    """Bump the revision and journal the touched row under it; the prune also drops rows a reset revision outran."""
+    return (
+        f"    INSERT INTO state_meta(key, value) VALUES ('{SESSIONS_LIST_REVISION_KEY}', 1)\n"
+        "    ON CONFLICT(key) DO UPDATE SET value = CAST(value AS INTEGER) + 1;\n"
+        f"    INSERT OR REPLACE INTO {SESSION_CHANGE_JOURNAL}(revision, session_id) VALUES ({_LIST_REVISION_NOW}, {row}.id);\n"
+        f"    DELETE FROM {SESSION_CHANGE_JOURNAL}\n"
+        f"    WHERE revision <= {_LIST_REVISION_NOW} - {SESSION_CHANGE_JOURNAL_ROWS} OR revision > {_LIST_REVISION_NOW};\n"
+    )
+
+
+
 _LIST_REVISION_FIELDS = ", ".join(SESSION_PROJECTION_FIELDS)
 _LIST_REVISION_CHANGES = "\n  OR ".join(f"old.{field} IS NOT new.{field}" for field in SESSION_PROJECTION_FIELDS)
 SESSIONS_LIST_REVISION_SQL = f"""
@@ -543,18 +592,18 @@ DROP TRIGGER IF EXISTS {SESSIONS_LIST_REVISION_TRIGGERS[0]};
 CREATE TRIGGER IF NOT EXISTS {SESSIONS_LIST_REVISION_TRIGGERS[0]}
 AFTER INSERT ON sessions
 BEGIN
-{_LIST_REVISION_BUMP}END;
+{_list_revision_bump("new")}END;
 DROP TRIGGER IF EXISTS {SESSIONS_LIST_REVISION_TRIGGERS[1]};
 CREATE TRIGGER IF NOT EXISTS {SESSIONS_LIST_REVISION_TRIGGERS[1]}
 AFTER DELETE ON sessions
 BEGIN
-{_LIST_REVISION_BUMP}END;
+{_list_revision_bump("old")}END;
 DROP TRIGGER IF EXISTS {SESSIONS_LIST_REVISION_TRIGGERS[2]};
 CREATE TRIGGER IF NOT EXISTS {SESSIONS_LIST_REVISION_TRIGGERS[2]}
 AFTER UPDATE OF {_LIST_REVISION_FIELDS} ON sessions
 WHEN {_LIST_REVISION_CHANGES}
 BEGIN
-{_LIST_REVISION_BUMP}END;
+{_list_revision_bump("new")}END;
 """
 
 # Indexes on later-added columns must run AFTER _reconcile_columns(), or executescript fails on legacy DBs.
@@ -658,8 +707,9 @@ WHEN new.role IS NOT old.role
   OR new.tool_call_id IS NOT old.tool_call_id
   OR new.tool_calls IS NOT old.tool_calls
   OR new.tool_name IS NOT old.tool_name
-  OR new.display_kind IS NOT old.display_kind
+  OR (new.display_kind IS NOT old.display_kind AND new.role = 'user')
 BEGIN
+    -- display_kind keys only a user row (steer / handoff): settling a held reply keeps its slot.
     UPDATE messages SET display_identity = NULL, display_order = NULL
     WHERE id = new.id OR (
         session_id = old.session_id AND display_identity = old.display_identity

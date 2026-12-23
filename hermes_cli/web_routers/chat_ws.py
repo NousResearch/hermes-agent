@@ -674,11 +674,9 @@ async def gateway_ws(ws: WebSocket) -> None:
     if relay is not None:
         # Standalone process with dashboard.sessions=gateway: the gateway runs every turn
         # (``web_server_session_relay``), except on a host where no gateway runs and none may be
-        # started from here: there this process stays the owner, as on main. A profile-bound ticket closes
-        # as below: only the gateway mints one.
-        if getattr(ws, "_hermes_ticket_profile_home", None):
-            await ws.close(code=1013)
-            return
+        # started from here: there this process stays the owner, as on main. Profile-bound Webapp
+        # tickets are routed by the relay to the ticket's profile gateway (refusing cross-profile
+        # ``?profile=`` mismatches with 4403, and allowing local fallback only for the launch home).
         await relay.relay(ws, getattr(ws, "_hermes_auth_identity", None), getattr(ws, "_hermes_ws_subprotocol", None),
                           local=lambda: _gateway_ws_in_process(ws))
         return

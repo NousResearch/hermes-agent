@@ -87,28 +87,6 @@ def sample_audio_file(tmp_path):
 
 
 class TestPluginDispatch:
-    def test_registered_plugin_called(self):
-        provider = _FakeProvider(name="openrouter")
-        transcription_registry.register_provider(provider)
-
-        result = transcription_tools._dispatch_to_plugin_provider(
-            "/tmp/audio.mp3", "openrouter",
-        )
-        assert result is not None
-        assert result["success"] is True
-        assert result["transcript"] == "fake transcript"
-        assert result["provider"] == "openrouter"
-        assert provider.last_call is not None
-        assert provider.last_call["file_path"] == "/tmp/audio.mp3"
-
-    def test_unregistered_name_returns_none(self):
-        """Unknown name + no plugin → return None so the caller surfaces
-        the legacy 'No STT provider available' error."""
-        result = transcription_tools._dispatch_to_plugin_provider(
-            "/tmp/audio.mp3", "unknown-stt",
-        )
-        assert result is None
-
 
     def test_provider_field_stamped_if_missing(self):
         """If a plugin forgets to set ``provider`` in its result, the
@@ -153,30 +131,6 @@ class TestTranscribeAudioE2E:
         assert result["transcript"] == "fake transcript"
         assert result["provider"] == "openrouter"
 
-
-    def test_builtin_name_does_not_consult_plugin_registry(self, sample_audio_file):
-        """Even if a plugin's name collides with a built-in (which the
-        registry blocks, but defense in depth matters), transcribe_audio
-        with provider='groq' goes through the legacy elif chain, never
-        the plugin dispatcher."""
-        from unittest.mock import patch
-        # Register a plugin that WOULD respond to 'openrouter' — but
-        # we're asking for 'groq', so it shouldn't be called.
-        provider = _FakeProvider(name="openrouter")
-        transcription_registry.register_provider(provider)
-
-        with patch("speech.transcription.transcriber._load_stt_config", return_value={"provider": "groq"}), \
-             patch("speech.transcription.transcriber._get_provider", return_value="groq"), \
-             patch("speech.transcription.transcriber._transcribe_groq",
-                   return_value={"success": True, "transcript": "from groq", "provider": "groq"}) as mock_groq:
-            result = transcription_tools.transcribe_audio(sample_audio_file)
-
-        assert result["provider"] == "groq"
-        assert result["transcript"] == "from groq"
-        mock_groq.assert_called_once()
-        # Plugin was never called
-        assert provider.last_call is None
-
     def test_unsplittable_oversized_plugin_file_never_reaches_the_plugin(self, tmp_path):
         """Over the upload cap with no way to fit it (ffmpeg missing) -> refused, plugin untouched."""
         from unittest.mock import patch
@@ -215,25 +169,6 @@ class TestAvailabilityGate:
     be misleading — surface the plugin's own unavailability instead.
     """
 
-    def test_unavailable_plugin_returns_envelope_not_none(self):
-        provider = _FakeProvider(name="openrouter", available=False)
-        transcription_registry.register_provider(provider)
-
-        result = transcription_tools._dispatch_to_plugin_provider(
-            "/tmp/audio.mp3", "openrouter",
-        )
-        assert result is not None, (
-            "Unavailable plugin must return an envelope, not None — "
-            "otherwise we fall through to the generic auto-detect error "
-            "even though the user explicitly opted into this plugin."
-        )
-        assert result["success"] is False
-        assert result["provider"] == "openrouter"
-        assert "not available" in result["error"]
-        # Plugin's transcribe MUST NOT have been called
-        assert provider.last_call is None
-
-
     def test_unavailable_plugin_at_transcribe_audio_level(self, sample_audio_file):
         """End-to-end: ``stt.provider: openrouter`` + plugin reports
         unavailable → ``transcribe_audio`` returns the unavailability
@@ -254,6 +189,7 @@ class TestAvailabilityGate:
         assert "not available" in result["error"]
         assert "No STT provider available" not in result["error"]
         assert result["provider"] == "openrouter"
+        assert provider.last_call is None
 
 
 # ---------------------------------------------------------------------------

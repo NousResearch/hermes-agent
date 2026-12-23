@@ -60,7 +60,7 @@ export const $lastChatActivityMs = computed($sessions, sessions => {
 
 /**
  * What a newcomer's empty chat says above the composer (Onboarding 01 18695:18388, 03 C4–C8):
- * - `first`: no task has finished yet: "Welcome to Hermes".
+ * - `first`: no task has finished yet: "Welcome to Hermes Agent".
  * - `back`: one has (C4, C5): "Welcome back.".
  * - `away`: they have used Hermes and their newest chat has been still for {@link AWAY_AFTER_MS} (C8):
  *   "Good to see you again." The next task they finish makes that chat the newest, so the landing

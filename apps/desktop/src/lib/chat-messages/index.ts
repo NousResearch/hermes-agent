@@ -1,10 +1,13 @@
 export { sameAttachmentTurn } from './attachment-turn'
 export { retireSupersededErrorCards } from './error-cards'
+export { hiddenTurnMark, opensHiddenTurn } from './hidden-turn'
 export { toChatMessages } from './hydration'
 export {
   appendAssistantTextPart,
   appendReasoningPart,
   assistantTextPart,
+  branchableAt,
+  branchRowSessions,
   chatMessageText,
   collectUnspokenTurnSpeech,
   completeOpenTimelineParts,
@@ -12,12 +15,14 @@ export {
   finalizeInterruptedMessages,
   lastTextPartText,
   mergeFinalAssistantText,
+  messageRowIds,
   normalizeWs,
   partsText,
   reasoningPart,
   reasoningTextFromDetails,
   renderMediaTags,
-  textPart
+  textPart,
+  transcriptTipSession
 } from './parts'
 export type { UnspokenTurnSpeech } from './parts'
 export { parsePluginCard } from './plugin-card'
@@ -29,6 +34,8 @@ export {
   reconcileLocalAssistantTimeline,
   spliceOlderPreservedRows
 } from './reconciliation'
+export { heldSubmissionIds, storedSubmissionIds } from './submission-ids'
+export { textFromUnknown, withStringText } from './text-coerce'
 export {
   concatPartsByToolCall,
   hasUnresolvedToolCall,
@@ -50,4 +57,4 @@ export {
   withUniqueToolCallIdsWithinMessage
 } from './tool-parts'
 export type { PendingClarifyProjection, SettledClarifyProjection } from './tool-parts'
-export type { ChatMessage, ChatMessagePart, GatewayEventPayload, PluginCard, TimelinePartMetadata } from './types'
+export type { ChatMessage, ChatMessagePart, FailedTurnRetry, GatewayEventPayload, PluginCard, TimelinePartMetadata } from './types'

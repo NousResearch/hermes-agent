@@ -7,6 +7,7 @@ wrappers (git/gh can block).
 """
 
 import asyncio
+import os
 import shutil
 import time
 import weakref
@@ -19,8 +20,10 @@ from fastapi import APIRouter, HTTPException, Request
 from hermes_cli import github_pr_preview as _github_pr_preview
 from hermes_cli import web_git as _web_git
 from hermes_cli._subprocess_compat import bounded_probe_run
-from hermes_cli.web_routers._common import config_scoped_to_thread
+from hermes_cli.config_backend import ConfigBackendUnavailable
 from hermes_cli.web_deps import late
+from hermes_cli.web_routers._common import config_scoped_to_thread
+from hermes_cli.web_routers.files import _is_local_sensitive_path
 from hermes_cli.web_server_files import _fs_path, _hosted_fs_path_allowed, _hosted_fs_read_guard
 from hermes_cli.web_models import (
     GitBranchSwitchBody,
@@ -38,10 +41,19 @@ router = APIRouter()
 
 
 async def _git_op(fn, *args):
-    """Run a (blocking) git op off the event loop; map a failed mutation to 400."""
-    loop = asyncio.get_running_loop()
+    """Run a (blocking) git op off the event loop; map a failed mutation to 400, a worktree the
+    disk has no room for to 507 (the client may retry with ``ignoreDiskSpace``)."""
     try:
-        return await loop.run_in_executor(None, fn, *args)
+        # The request's profile scope rides the hop: worktree_add reads that profile's config.
+        return await asyncio.to_thread(fn, *args)
+    except ConfigBackendUnavailable as exc:  # a SystemExit: no `except Exception` stops it
+        raise HTTPException(status_code=503, detail=f"Hermes could not read its settings: {exc}") from None
+    except _web_git.WorktreeLowDisk as exc:
+        raise HTTPException(status_code=507, detail={
+            "code": "worktree_low_disk",
+            "message": f"{exc} Free some disk space, or create the worktree anyway.",
+            **exc.shortfall.as_detail(),
+        }) from None
     except RuntimeError as exc:
         raise HTTPException(status_code=400, detail=str(exc) or "git operation failed")
 
@@ -170,23 +182,41 @@ async def git_review_list_route(path: str, scope: str = "uncommitted", base: Opt
     return await _git_op(_web_git.review_list, _git_path(path), scope, base)
 
 
+def _within(target: Path, root: Path) -> bool:
+    return Path(os.path.normcase(target)).is_relative_to(os.path.normcase(root))
+
+
+def _diff_target(file: str, cwd: str, request: Request) -> str:
+    """A diff reads the file, so it follows the /api/fs read policy for credential paths and
+    stays inside the repository holding ``cwd`` (``cwd`` itself off a repo). ``_fs_path``
+    resolves symlinks, so an in-repo link to a file outside the repository is refused too, and a
+    credential store relocated into the repository (``~/.ssh -> <repo>/keys``) is refused by where
+    it resolves, not only by name."""
+    target = _fs_path(file, cwd=cwd)
+    _hosted_fs_read_guard(target, request)
+    if _is_local_sensitive_path(target):
+        raise HTTPException(status_code=403, detail="Access to sensitive files is not allowed")
+    root = Path(_web_git.repo_root(cwd) or cwd).resolve()
+    if not _within(target, root):
+        raise HTTPException(status_code=403, detail="Path is outside the repository")
+    return str(target)
+
+
 @router.get("/api/git/review/diff")
 async def git_review_diff_route(
     path: str, file: str, request: Request,
     scope: str = "uncommitted", base: Optional[str] = None, staged: bool = False
 ):
     cwd = _git_path(path)
-    target = _fs_path(file, cwd=cwd)
-    _hosted_fs_read_guard(target, request)
-    return {"diff": await _git_op(_web_git.review_diff, cwd, str(target), scope, base, staged)}
+    target = await asyncio.to_thread(_diff_target, file, cwd, request)
+    return {"diff": await _git_op(_web_git.review_diff, cwd, target, scope, base, staged)}
 
 
 @router.get("/api/git/file-diff")
 async def git_file_diff_route(path: str, file: str, request: Request):
     cwd = _git_path(path)
-    target = _fs_path(file, cwd=cwd)
-    _hosted_fs_read_guard(target, request)
-    return {"diff": await _git_op(_web_git.file_diff_vs_head, cwd, str(target))}
+    target = await asyncio.to_thread(_diff_target, file, cwd, request)
+    return {"diff": await _git_op(_web_git.file_diff_vs_head, cwd, target)}
 
 
 @router.get("/api/git/review/commit-context")
@@ -246,7 +276,8 @@ async def git_create_pr_route(body: GitPathBody):
 async def git_worktree_add_route(body: GitWorktreeAddBody):
     options = {
         key: value
-        for key, value in body.model_dump(include={"name", "branch", "base", "existingBranch"}).items()
+        for key, value in body.model_dump(
+            include={"name", "branch", "base", "existingBranch", "ignoreDiskSpace"}).items()
         if value
     }
     return await _git_op(_web_git.worktree_add, _git_path(body.path), options)

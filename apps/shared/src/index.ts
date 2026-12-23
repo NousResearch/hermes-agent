@@ -38,6 +38,7 @@ export {
   type SettlementDeps,
   type SettlementOutcome
 } from './charge-settlement'
+export { type CloudSignInIpcFacts, cloudSignInIpcFacts, cloudSignInIpcSentinel, unwrapCloudSignInIpc } from './cloud-signin-ipc'
 export {
   contrastRatio,
   darken,
@@ -67,6 +68,7 @@ export { fileUrlToNativePath, pathToFileUrl } from './file-url'
 export { compactNumber } from './format'
 export { type FuzzyMatch, fuzzyRank, fuzzyScore, fuzzyScoreMulti, type RankedItem } from './fuzzy'
 export * from './gateway-events'
+export { type GatewayFailureKind, gatewayFailureKind, GatewayTransportError, requestTimedOutText } from './gateway-failure'
 export {
   decideLivenessForceClose,
   LIVENESS_PROBE_FAILURE_STREAK,
@@ -113,8 +115,12 @@ export {
   type GatewayClientOptions,
   GatewayEventHub,
   isGatewayWebSocketUrl,
+  isRelayGatewayCloseCode,
   JsonRpcGatewayClient,
-  type WebSocketLike
+  type SocketCloseInfo,
+  type WebSocketLike,
+  WS_CLOSE_GATEWAY_LOST,
+  WS_CLOSE_GATEWAY_UNAVAILABLE
 } from './json-rpc-gateway'
 export { modelSearchText } from './model-search-text'
 export {
@@ -135,8 +141,22 @@ export {
   type UsageTone,
   usageTone
 } from './plan-usage'
-export { pluginWsPath } from './plugin-ws-path'
+export { pluginSocketPathFor, pluginWsPath } from './plugin-ws-path'
 export { PORTAL_SHELL_RELEASE_ENABLED } from './portal-shell-flag'
+export {
+  applyProviderAuthEvent,
+  clearProviderAuthConnection,
+  dismissProviderAuthBanner,
+  EMPTY_PROVIDER_AUTH_HEALTH_STATE,
+  hydrateProviderAuthState,
+  isProviderAuthPayload,
+  providerAuthBannerKey,
+  providerAuthEntryKey,
+  type ProviderAuthHealthEntry,
+  type ProviderAuthHealthState,
+  type ProviderAuthStatus,
+  visibleStaleProviders
+} from './provider-auth-health'
 export {
   DEFAULT_REASONING_EFFORT,
   isReasoningEffort,
@@ -227,6 +247,7 @@ export {
   usageFromTick,
   type UsageTickPayload
 } from './usage-tick'
+export * from './user-device'
 export {
   BROWSER_NATIVE_DIAL,
   buildHermesWebSocketUrl,

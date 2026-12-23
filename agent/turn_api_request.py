@@ -112,6 +112,18 @@ def _fire_pre_api_request_hook(
         pass
 
 
+def build_planned_kwargs(agent, api_messages, tools_for_api):
+    """Build and scrub the planned request for a loop turn or its iteration-limit summary."""
+    if tools_for_api == agent.tools:
+        api_kwargs = agent._build_api_kwargs(api_messages)
+    else:
+        api_kwargs = agent._build_api_kwargs(api_messages, tools_for_api=tools_for_api)
+    # This walk covers the non-message parts of the payload (tool descriptions,
+    # extra_body, kwargs strings) — see sanitize_outbound_kwargs for the #50959 rationale.
+    sanitize_outbound_kwargs(agent, api_kwargs)
+    return api_kwargs
+
+
 def build_request_payload(
     agent: Any, *, api_messages: Any, _moa_prepared_request: Any, tools_for_api: Any,
     system_message: Any, api_call_count: Any, api_request_id: Any, effective_task_id: Any,
@@ -126,7 +138,7 @@ def build_request_payload(
     cancel_prompt_cache_warming(agent, "new request in flight")
     agent._reset_stream_delivery_tracking()
     # Per-attempt first-chunk timestamp so a stale value never leaks into post_api_request.
-    agent._last_api_first_chunk_at = None
+    agent._last_api_first_chunk_at = agent._api_timing = None
     # api_messages was built for the primary; a fallback (DeepSeek / Kimi / MiMo) may
     # require reasoning_content — re-apply the echo-back pad (idempotent) and re-render
     # the prompt-cache decoration for the current provider.
@@ -140,13 +152,7 @@ def build_request_payload(
     # A model that rejected image content gets text only; history keeps the images.
     strip_images_for_rejecting_model(agent, api_messages)
     observe_request_tools(agent, tools_for_api)
-    if tools_for_api == agent.tools:
-        api_kwargs = agent._build_api_kwargs(api_messages)
-    else:
-        api_kwargs = agent._build_api_kwargs(api_messages, tools_for_api=tools_for_api)
-    # Messages were scrubbed above; this walk covers the rest of the payload (tool descriptions,
-    # extra_body, kwargs strings) — see sanitize_outbound_kwargs for the #50959 rationale.
-    sanitize_outbound_kwargs(agent, api_kwargs)
+    api_kwargs = build_planned_kwargs(agent, api_messages, tools_for_api)
     if agent.api_mode == "codex_responses":
         from agent.codex_responses_adapter import drops_replay_item_ids
 
@@ -159,9 +165,8 @@ def build_request_payload(
     if agent._empty_content_retries > 0 and agent._is_openrouter_url():
         _set_extra_header(api_kwargs, "X-OpenRouter-Cache", "false")
     _apply_user_turn_request_headers(agent, api_kwargs)
+    from hermes_cli.middleware import RequestBlocked, SdkMiddlewareError, apply_llm_request_middleware
     try:
-        from hermes_cli.middleware import apply_llm_request_middleware
-
         _llm_request_mw = apply_llm_request_middleware(
             api_kwargs, task_id=effective_task_id, turn_id=turn_id, api_request_id=api_request_id,
             session_id=agent.session_id or "", platform=agent.platform or "", model=agent.model,
@@ -171,6 +176,8 @@ def build_request_payload(
         api_kwargs = _llm_request_mw.payload
         _original_api_kwargs = _llm_request_mw.original_payload
         _llm_middleware_trace = _llm_request_mw.trace
+    except (RequestBlocked, SdkMiddlewareError):
+        raise
     except Exception:
         logger.warning("LLM request middleware failed; sending the request unmodified", exc_info=True)
         _original_api_kwargs = dict(api_kwargs)
@@ -227,3 +234,35 @@ def build_api_request(
                 type(agent.client).__name__,
             )
     return built
+
+
+def refund_unsent_api_attempt(agent: Any, state: Any) -> None:
+    """Undo one unsent iteration's API counter and budget charge (never a retry or grace call)."""
+    if state.retry_count:
+        return
+    state.api_call_count = max(0, state.api_call_count - 1)
+    agent._api_call_count = state.api_call_count
+    if not state._iteration_budget_charged:
+        return
+    if agent.iteration_budget is not None:
+        agent.iteration_budget.refund()
+    state._iteration_budget_charged = False
+
+
+def handle_refused_api_attempt(agent: Any, state: Any, exc: BaseException) -> dict[str, Any] | None:
+    """Withhold the first blocked user prompt, refund the unsent attempt, and end the turn.
+    A policy veto is a completed turn; a crashed plugin wrapper is a failed one."""
+    from agent.conversation_loop import _turn_without_loop
+    from hermes_cli.middleware import RequestBlocked, SdkMiddlewareError
+
+    if isinstance(exc, SdkMiddlewareError):
+        state.failed = True
+
+    if isinstance(exc, RequestBlocked) and state.api_call_count <= 1 and state.retry_count == 0:
+        from agent.turn_context import _withhold_blocked_prompt
+
+        index = state.current_turn_user_idx
+        if 0 <= index < len(state.messages) and state.messages[index].get("role") == "user":
+            _withhold_blocked_prompt(agent, state.messages[index], state.original_user_message)
+    refund_unsent_api_attempt(agent, state)
+    return _turn_without_loop(agent, state, str(exc))

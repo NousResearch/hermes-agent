@@ -532,19 +532,25 @@ def setup_telemetry(config: dict):
     print_header("Shared Metrics")
     _info("Shared metrics contain only bounded counters: activity, session length,",
           "outcomes, error classes (with a fixed-list reason when a memory write or",
-          "context compression is refused, fails or is skipped), model routes and",
+          "context compression is refused, fails or is skipped), task interruptions,",
+          "install triggers, metrics delivery status, model routes (including Welcome",
+          "or Portal), retries, fallbacks and",
           "token totals, built-in tool, command and catalog names, bucketed setup",
           "counts, update and install results and timing (with a fixed-list reason",
           "and the stage when one fails; a fresh install is noted on this machine and",
           "counted only once you opt in), crashes,",
           "startup and reply speed, messaging-platform health, Desktop machine",
           "connections by type, how they sign in and start up, and whether",
-          "connecting works, how Hermes gets used",
+          "connecting works, daily Desktop layout (classic or redesigned interface,",
+          "saved sidebar style, interface density and session list density, including",
+          "defaults), how Hermes gets used",
           "(agent accuracy and efficiency, active time per surface, which features and",
           "settings are used or switched off, provider setup outcomes), and coarse",
           "machine facts (RAM range, GPU type, version age and channel, updates behind,",
-          "local model server yes/no). Never prompts, files, paths, setting values or",
-          "error text.")
+          "local model server yes/no), and which settings differ from their defaults, by",
+          "name (for an on/off setting the name shows which way it is set, and a setting",
+          "left at a value an older Hermes shipped is marked as such). Never prompts,",
+          "files, paths, error text or any other setting value.")
     _info(*_SEND_CONSENT_EXPLAINER)
     # The answer is written to config.yaml here, not by the caller's later save: that save strips
     # values equal to the defaults, so a "no" would vanish and every surface would ask again.

@@ -1334,7 +1334,7 @@ def test_different_casing_of_the_same_folder_inode_is_refused(home, monkeypatch)
     assert refused.get("revoked") is True and REASON in refused["error"]
 
 
-@pytest.mark.skipif(sys.platform in ("win32", "darwin"), reason="requires a case-sensitive filesystem")
+@pytest.mark.platforms("linux")
 def test_distinct_case_differing_folder_on_case_sensitive_disk_still_loads(home):
     _install(_bundle())
     _revoke(home, LISTED)

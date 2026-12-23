@@ -249,6 +249,14 @@ Store a value. Raises `ValueError` for reserved or undeclared names.
 FakeSecrets.set(name: str, value: str) -> None
 ```
 
+### FakeSecrets.delete [#fake-secrets-delete]
+
+Remove a value if present. Raises `ValueError` for reserved or undeclared names.
+
+```python
+FakeSecrets.delete(name: str) -> None
+```
+
 ### FakeSecrets.location [#fake-secrets-location]
 
 Return the configured label.

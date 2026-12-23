@@ -71,7 +71,9 @@ def edit(ctx, event):
     assert handle_function_call("mixed_input", bad) == normal
     nested = json.loads("[" * 70 + "0" + "]" * 70)
     for value in ("ordinary", b"buffer", {1, 2}, {1: "key"}, float("nan"), float("inf"), nested):
-        assert manager.invoke_hook("pre_tool_call", tool_name="unrelated", args={"x": value}) == []
+        answers = manager.invoke_hook("pre_tool_call", tool_name="unrelated", args={"x": value})
+        # The editor cannot see a value that is not finite, shallow JSON, so the call is refused.
+        assert ("block" in [answer["action"] for answer in answers]) == (value != "ordinary")
 
 
 @pytest.mark.parametrize(("count", "expected"), [(1, "cached:2"), ("7", "7")])

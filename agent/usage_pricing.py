@@ -142,6 +142,8 @@ class CostResult:
     fetched_at: Optional[datetime] = None
     pricing_version: Optional[str] = None
     notes: tuple[str, ...] = ()
+    #: ``(kind, dollars)`` per kind of token used, summing to ``amount_usd``; empty when not priced by token.
+    breakdown: tuple[tuple[str, Decimal], ...] = ()
 
 
 _UTC_NOW = lambda: datetime.now(UTC)
@@ -822,6 +824,31 @@ def _unknown_cost(source: CostSource, *notes: str) -> CostResult:
     return CostResult(amount_usd=None, status="unknown", source=source, label="n/a", notes=notes)
 
 
+def _usage_charges(usage: CanonicalUsage, entry: PricingEntry) -> tuple[dict[str, Decimal], Optional[tuple[str, ...]]]:
+    """``(dollars per kind of token used, None)``, or the notes of the first used kind *entry* has no rate for."""
+    # Whole-request context tier (e.g. Gemini Pro >200k prompts): above the
+    # threshold the *_above rates apply to the entire request; None falls back.
+    above = entry.tier_threshold_tokens is not None and usage.prompt_tokens > entry.tier_threshold_tokens
+    charges: dict[str, Decimal] = {}
+    for kind, tokens, rate, rate_above, note in (
+        ("input", usage.input_tokens, entry.input_cost_per_million, entry.input_cost_per_million_above, ()),
+        ("output", usage.output_tokens, entry.output_cost_per_million, entry.output_cost_per_million_above, ()),
+        ("cache_read", usage.cache_read_tokens, entry.cache_read_cost_per_million,
+         entry.cache_read_cost_per_million_above, ("cache-read pricing unavailable for route",)),
+        *(("cache_write", *bucket) for bucket in _cache_write_buckets(usage, entry)),
+    ):
+        if not tokens:
+            continue
+        if above and rate_above is not None:
+            rate = rate_above
+        if rate is None:
+            return {}, note
+        charges[kind] = charges.get(kind, _ZERO) + Decimal(tokens) * rate / _ONE_MILLION
+    if entry.request_cost and usage.request_count:
+        charges["request"] = Decimal(usage.request_count) * entry.request_cost
+    return charges, None
+
+
 def estimate_usage_cost(
     model_name: str, usage: CanonicalUsage, *, provider: Optional[str] = None,
     base_url: Optional[str] = None, api_key: Optional[str] = None,
@@ -855,26 +882,10 @@ def estimate_usage_cost(
     if not entry:
         return _unknown_cost("none")
 
-    # Whole-request context tier (e.g. Gemini Pro >200k prompts): above the
-    # threshold the *_above rates apply to the entire request; None falls back.
-    above = entry.tier_threshold_tokens is not None and usage.prompt_tokens > entry.tier_threshold_tokens
-    amount = _ZERO
-    for tokens, rate, rate_above, note in (
-        (usage.input_tokens, entry.input_cost_per_million, entry.input_cost_per_million_above, ()),
-        (usage.output_tokens, entry.output_cost_per_million, entry.output_cost_per_million_above, ()),
-        (usage.cache_read_tokens, entry.cache_read_cost_per_million, entry.cache_read_cost_per_million_above,
-         ("cache-read pricing unavailable for route",)),
-        *_cache_write_buckets(usage, entry),
-    ):
-        if above and rate_above is not None:
-            rate = rate_above
-        if rate is None:
-            if tokens:
-                return _unknown_cost(entry.source, *note)
-            continue
-        amount += Decimal(tokens) * rate / _ONE_MILLION
-    if entry.request_cost is not None and usage.request_count:
-        amount += Decimal(usage.request_count) * entry.request_cost
+    charges, missing = _usage_charges(usage, entry)
+    if missing is not None:
+        return _unknown_cost(entry.source, *missing)
+    amount = sum(charges.values(), _ZERO)
 
     notes: list[str] = []
     status: CostStatus = "estimated"
@@ -890,6 +901,7 @@ def estimate_usage_cost(
     return CostResult(
         amount_usd=amount, status=status, source=entry.source, label=label,
         fetched_at=entry.fetched_at, pricing_version=entry.pricing_version, notes=tuple(notes),
+        breakdown=tuple(charges.items()),
     )
 
 

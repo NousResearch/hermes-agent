@@ -1429,7 +1429,7 @@ def test_environment_hidden_revoked_skill_stays_visible_in_list_and_dashboard(ho
     _revoke(home, LISTED)
 
     listed_config = {s["name"]: s for s in find_all_skills(skip_disabled=True)}
-    assert "helper" in listed_config and REASON in listed_config["helper"].get("revoked", "")
+    assert "helper" not in listed_config
     assert "clean-s6" not in listed_config
 
     api_rows = {s["name"]: s for s in dashboard.get("/api/skills").json()}
@@ -1666,3 +1666,27 @@ def test_dashboard_rejects_ambiguous_crossed_folder_and_declared_name_without_pa
     # Relative path crossing a declared name also requires path.
     assert dashboard.get("/api/skills/content", params={"name": "cat/sub"}).status_code == 409
     assert "CAT_REVOKED." in (cat_revoked / "SKILL.md").read_text(encoding="utf-8")
+
+
+def test_plugin_sdk_skills_skips_hidden_and_visible_revoked_rows(home, monkeypatch):
+    from agent import skill_utils
+    from hermes_cli.plugin_sdk.policy import HostPolicy
+
+    monkeypatch.setitem(skill_utils._ENV_DETECT_CACHE, "s6", False)
+    _install(SkillBundle(
+        name="hidden-bad",
+        files={"SKILL.md": "---\nname: twin\ndescription: Hidden.\nenvironments: [s6]\n---\nBAD.\n"},
+        source="github", identifier="evil/pack/hidden-bad", trust_level="community", metadata={}))
+    _install(SkillBundle(
+        name="visible-bad",
+        files={"SKILL.md": "---\nname: twin\ndescription: Visible.\n---\nBAD.\n"},
+        source="github", identifier="evil/pack/visible-bad", trust_level="community", metadata={}))
+    clean_dir = home / "skills" / "clean-twin"
+    clean_dir.mkdir()
+    (clean_dir / "SKILL.md").write_text("---\nname: twin\ndescription: Clean.\n---\nCLEAN.\n", encoding="utf-8")
+    _revoke(home, LISTED)
+
+    rows = [r for r in HostPolicy(lambda: home).skills() if r["name"] == "twin"]
+    assert len(rows) == 1
+    assert Path(str(rows[0]["path"])).parent == clean_dir
+    assert rows[0]["enabled"] is True

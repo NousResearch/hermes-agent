@@ -284,7 +284,7 @@ def test_tool_source_rotation_shares_owner_root(spawns, monkeypatch):
             tool_rotation_root=lambda sid: "tool-root-1",
         )
     )
-    monkeypatch.setattr("agent.subagents.registry.agent_interface", lambda _agent: store)
+    monkeypatch.setattr("agent.subagents.owner_identity.agent_interface", lambda _agent: store)
     first = _delegate(_parent("tool-root-1"), "call_tool_rot")
     replay = _delegate(_parent("tool-seg-2"), "call_tool_rot")
     assert replay["replayed"] is True and replay["delegation_id"] == first["delegation_id"]

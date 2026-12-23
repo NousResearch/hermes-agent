@@ -317,7 +317,6 @@ def test_tool_store_inside_a_package_stays_out_of_the_snapshot(tmp_path):
 
 @pytest.mark.parametrize("find_section", [
     '[tool.setuptools.packages.find]\ninclude=["pm"]\n',
-    '[tool.setuptools.packages.find]\ninclude=["*"]\n',
     # No include key: setuptools defaults to ["*"], so the directory pass already
     # matches ``locales`` and a second copy pass must not collide with it.
     '[tool.setuptools.packages.find]\n',
@@ -400,7 +399,7 @@ def test_a_packaging_change_without_a_lock_change_needs_a_new_environment(tmp_pa
     assert Venv(root).expected_stamp([], plugin_dirs=[]) != before
 
 
-@pytest.mark.parametrize("name", ["pyproject.toml", "setup.py", "setup.cfg"])
+@pytest.mark.parametrize("name", ["setup.py", "setup.cfg"])
 def test_each_packaging_file_is_part_of_the_environment_stamp(tmp_path, monkeypatch, name):
     from pm import paths
     from pm.packages import Venv

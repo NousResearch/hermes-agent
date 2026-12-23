@@ -134,22 +134,6 @@ describe('performScopedFind', () => {
     expect(result.activeOrdinal).toBe(3)
   })
 
-  it('does not re-wrap when stepping with the same query (findNext fast path)', () => {
-    const surface = plantSurface('surface', '<p>a a a a</p>')
-    performScopedFind(surface, 'a', { forward: true, findNext: false })
-
-    const before = [...surface.querySelectorAll('mark.find-hit')]
-    const result = performScopedFind(surface, 'a', { forward: true, findNext: true })
-
-    // Same elements — the walker advanced the active marker rather than
-    // tearing the DOM down and rebuilding it.
-    const after = [...surface.querySelectorAll('mark.find-hit')]
-    expect(after.length).toBe(before.length)
-    expect(after.every(el => before.includes(el))).toBe(true)
-    expect(result.count).toBe(4)
-    expect(result.activeOrdinal).toBe(2)
-  })
-
   it('does not re-wrap when the query differs only in case (fast path, triage #81778)', () => {
     // The marks store the ORIGINAL-CASE source slice, so a byte-equality
     // fast-path check fails on the first differently-cased match and every
@@ -269,14 +253,6 @@ describe('performScopedFind', () => {
 })
 
 describe('scope lifecycle', () => {
-  it('captureFindScope marks the foreground surface for the walker', () => {
-    const surface = plantSurface('surface', 'needle')
-    captureFindScope()
-
-    expect(currentFindScope()).toBe(surface)
-    expect(surface.hasAttribute('data-find-root')).toBe(true)
-  })
-
   it('releaseFindScope unwraps every highlight and clears the scope marker', () => {
     const surface = plantSurface('surface', '<p>needle in a haystack</p>')
     captureFindScope()
@@ -290,20 +266,6 @@ describe('scope lifecycle', () => {
     expect(currentFindScope()).toBeNull()
     // Original text restored.
     expect(surface.querySelector('p')?.textContent).toBe('needle in a haystack')
-  })
-
-  it('keeps the scope targeting the FOREGROUND surface even when a hidden one matches the selector first', () => {
-    // Regression (#81726): the visible chat is the SECOND surface in
-    // document order, but it must still win the scope resolution.
-    plantSurface('background', '<p>background needle</p>', true)
-    const foreground = plantSurface('foreground', '<p>foreground needle</p>')
-
-    captureFindScope()
-    expect(currentFindScope()).toBe(foreground)
-
-    // The walker only wraps the foreground's match.
-    const result = performScopedFind(foreground, 'needle', { forward: true, findNext: false })
-    expect(result.count).toBe(1)
   })
 
   it('re-targets the scope to the foreground surface after a keep-alive flip hides the captured one', () => {

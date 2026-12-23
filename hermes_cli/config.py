@@ -2398,27 +2398,27 @@ def custom_endpoint_key_env(identity: str) -> str:
     return f"HERMES_CUSTOM_{slug}_API_KEY" if slug else "HERMES_CUSTOM_API_KEY"
 
 
-def remove_env_value(key: str) -> bool:
-    """Remove a key from ~/.hermes/.env and os.environ; True if it was found and removed."""
+def remove_env_value(key: str, *, only_if_stored: bool = False) -> bool:
+    """Remove a key from ~/.hermes/.env and os.environ (``only_if_stored``: keep one .env never held); True if found."""
     if _env_write_blocked(key, "remove"):
         return False
     if not _ENV_VAR_NAME_RE.match(key):
         raise ValueError(f"Invalid environment variable name: {key!r}")
     env_path = get_env_path()
     if not env_path.exists():
-        _publish_env_value(key, None)
+        if not only_if_stored:
+            _publish_env_value(key, None)
         return False
-
     from hermes_cli.env_loader import remove_whole_dotenv_assignments
     with _env_write_lock(env_path):  # a quoted value over several lines: whole assignments, as dotenv reads them
         found = remove_whole_dotenv_assignments(env_path, key, _write_env_lines)
         if found is None:
             lines = _read_env_lines(env_path)
             new_lines = [line for line in lines if not _env_line_defines_key(line, key)]
-            found = len(new_lines) < len(lines)
-            if found:
+            if found := len(new_lines) < len(lines):
                 _write_env_lines(env_path, new_lines, preserve_mode=True)
-    _publish_env_value(key, None)
+    if found or not only_if_stored:
+        _publish_env_value(key, None)
     invalidate_env_cache()
     return found
 

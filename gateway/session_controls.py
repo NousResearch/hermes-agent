@@ -938,7 +938,8 @@ class AuthorityConnection:
             # after list_sessions projects the tip (#139306). A hosted-room member (``bot_room``)
             # or a cron job runs on a local session whose row carries that label instead of
             # ``local`` (#148581), so the row's local owner ``chat_id`` decides, as in authorize().
-            local_session = row is not None and str(row.chat_id or '').startswith('local-')
+            local_session = (row is not None and str(row.chat_id or '').startswith('local-')
+                             and ref.session_id != row.chat_id)  # the owner id keeps its own catch-up
             if row and (row.source in LEGACY_LOCAL_SOURCES | {Platform.LOCAL.value}
                         or local_session
                         or adopts_client_history(self.authority, self.actor, row)):
@@ -1313,7 +1314,7 @@ class AuthorityConnection:
         hold_queue = params.get('hold_queue') is True
         store_task = None
 
-        def arm_hold():
+        def arm_hold(_stopped=None):  # also on_stopped: the hold is armed whether or not it landed
             nonlocal store_task
             queued = hold(self.authority, ref, generation)
             if queued:
@@ -1368,10 +1369,11 @@ class AuthorityConnection:
             logging.getLogger(__name__).debug('dropping response for %s id=%r', what, frame.get('id'))
 
     async def respond(self, ref, params):
-        if set(params) != {"session_id", "execution_generation", "prompt_id", "choice"}:
+        base = {"session_id", "execution_generation", "prompt_id", "choice"}
+        if set(params) not in (base, base | {"include"}):
             raise AuthorityRefusal("invalid_params")
-        return await self.authority.respond(self.actor, ref, params["execution_generation"],
-                                            params["prompt_id"], {"choice": params["choice"]})
+        answer = {"choice": params["choice"], **({"include": params["include"]} if "include" in params else {})}
+        return await self.authority.respond(self.actor, ref, params["execution_generation"], params["prompt_id"], answer)
 
     async def respond_clarify(self, ref, params):
         if set(params) != {"session_id", "execution_generation", "prompt_id", "answer"}:

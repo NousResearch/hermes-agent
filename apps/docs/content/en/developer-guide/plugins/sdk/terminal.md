@@ -142,6 +142,16 @@ Optional interactive hook run by `hermes setup` after selection (prompt for toke
 TerminalEnvironmentProvider.post_setup() -> None
 ```
 
+### TerminalEnvironmentProvider.post_setup_with_ui [#terminal-environment-provider-post-setup-with-ui]
+
+What `hermes setup` calls. Runs `post_setup`, with *ui* when the override declares it.
+
+```python
+TerminalEnvironmentProvider.post_setup_with_ui(ui: CliUI) -> None
+```
+
+See [`CliUI`](./commands.md#cli-ui).
+
 ### TerminalEnvironmentProvider.doctor_checks [#terminal-environment-provider-doctor-checks]
 
 `hermes doctor` rows `(ok, label, detail)`; default reflects `is_available`.

@@ -1,6 +1,6 @@
 name: claude-subscription-directsdk
 repo: https://github.com/NousResearch/hermes-official-plugins
-sha: 57f9ffe6f8c3d91adad06acafae56b19fce1a774
+sha: 4ee5f2e99f354acd93753763439c268fa40af808
 subdir: claude-subscription-directsdk
 description: Experimental model provider that runs Hermes turns on a Claude Pro/Max subscription through
   the official Claude Code CLI (the Agent SDK path), so no separate API key or per-token bill. Requires
@@ -10,7 +10,7 @@ description: Experimental model provider that runs Hermes turns on a Claude Pro/
   account claude is logged into. On a Hermes with credential-pool support, hermes auth add can hold several of
   your own Claude logins in one profile; Hermes moves to the next one when a login hits its plan limit.
   In Hermes Desktop the claude sign-in and adding more accounts are buttons. Models and aliases follow
-  the installed claude CLI, and the first use of a new plugin version runs a one-time background update of
+  the installed claude CLI (newer models of a 1M family are offered at 1M and 200K), and the first use of a new plugin version runs a one-time background update of
   that CLI (claude update, or npm for a copy npm installed in a folder you own); export DISABLE_AUTOUPDATER
   to skip it.
 maintainer: NousResearch
@@ -18,8 +18,8 @@ tier: official
 category: models
 requires_hermes: ">=0.21.4"
 docs_url: https://github.com/NousResearch/hermes-official-plugins/tree/main/claude-subscription-directsdk
-version: "0.5.8"
-image: https://raw.githubusercontent.com/NousResearch/hermes-official-plugins/57f9ffe6f8c3d91adad06acafae56b19fce1a774/assets/claude-subscription-directsdk.jpg
+version: "0.5.10"
+image: https://raw.githubusercontent.com/NousResearch/hermes-official-plugins/4ee5f2e99f354acd93753763439c268fa40af808/assets/claude-subscription-directsdk.jpg
 platforms: []
 capabilities:
   provides_tools: []

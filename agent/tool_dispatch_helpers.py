@@ -211,6 +211,15 @@ def _release_post_claim() -> bool:
     return True
 
 
+def _refused_request_result(agent, ref: Any, refusal: Exception, begin_execution) -> str:
+    """The result of a call an SDK ``tool_request`` plugin could not inspect; it never reaches dispatch."""
+    if begin_execution is not None:
+        begin_execution(None)  # later calls in the batch wait for this one's turn
+    return _blocked_tool_result(
+        agent, ref, block_body={"error": str(refusal), "error_type": "invalid_arguments"},
+        block_error_type="invalid_arguments", guardrail_decision=None)
+
+
 def _blocked_tool_result(agent, ref: Any, *, block_body: dict[str, Any] | None, block_error_type: str, guardrail_decision) -> str:
     """Synthesize the result for a call blocked by scope/plugin/pruned-args/dispatch gate (unrecorded or interrupted)
     (``block_body``, the JSON the model sees) or by guardrail policy (``guardrail_decision``) and emit its terminal
@@ -662,7 +671,7 @@ def _is_untrusted_tool(name: Optional[str]) -> bool:
 def untrusted_bridge_entry(name: str, args: Any) -> Optional[str]:
     """First web/browser/mcp entry of a ``tool_call`` bridge batch (a parked MCP tool keeps the wrapper name), whose
     output the one batch result carries. Name-based only: connector entries are untrusted when the gateway tags them."""
-    from session_rules.recovery import TOOL_CALL_NAME, normalize_tool_call_entries
+    from session_rules.tool_call_entries import TOOL_CALL_NAME, normalize_tool_call_entries
 
     if name != TOOL_CALL_NAME or not isinstance(args, dict):
         return None

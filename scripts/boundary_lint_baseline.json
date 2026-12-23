@@ -745,6 +745,7 @@
     "providers/__init__.py inspect.signature": 1,
     "tools/approval_prompt.py inspect.signature": 1,
     "tools/builtin/files/v4a.py inspect.signature": 1,
+    "tools/environments/base.py inspect.signature": 1,
     "tools/environments/hosted_scope.py inspect.signature": 1,
     "tools/mcp_tool.py inspect.signature": 1,
     "tools/registry.py inspect.signature": 1,

@@ -9,6 +9,7 @@ from .model_host import ModelSecrets, ProfileModelHost, model_manifest
 from .runtime import _declaration
 
 if TYPE_CHECKING:
+    from hermes_cli.plugins_manifest import PluginManifest
     from hermes_sdk.providers import ProviderProfile
     from .model_host import ModelHost
 
@@ -28,6 +29,10 @@ class _GatedModelHost:
         self._guard()
         return self._inner.login_dir()
 
+    def cli_prefix(self) -> str:
+        self._guard()
+        return self._inner.cli_prefix()
+
     def owner_setting(self, key: str) -> tuple[object, ...]:
         self._guard()
         return self._inner.owner_setting(key)
@@ -40,10 +45,13 @@ class _GatedModelHost:
 def publish_profiles(
     module: object, publish: Callable[["ProviderProfile"], None], *,
     read_secret: Callable[[str], str | None] | None = None, host: "ModelHost | None" = None,
+    installed: Path | None = None, manifest: "PluginManifest | None" = None,
 ) -> None:
     """Replay a model package into its caller's existing staging or capture layer.
 
     *host* answers the package's host facts; by default the profile scope of each calling thread does.
+    *installed* is the package's installed directory when *module* was imported from a copy.
+    *manifest* is the one Hermes loaded the package with; by default it is read from disk.
     """
     declaration = _declaration(module)
     if declaration is None:
@@ -78,9 +86,9 @@ def publish_profiles(
 
         if not isinstance(module, ModuleType) or not module.__file__:
             raise ValueError("Model providers require a package directory")
-        manifest = model_manifest(Path(module.__file__).parent)
+        manifest = manifest or model_manifest(Path(module.__file__).parent, installed)
         host = host or ProfileModelHost(manifest)
-        state = PluginState(manifest.name)
+        state = PluginState(manifest.key)
         in_factory = True
         secret_reader = get_secret if read_secret is None else read_secret
 

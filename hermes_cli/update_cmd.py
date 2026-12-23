@@ -1219,10 +1219,12 @@ def _refuse_before_commit_point(git_cmd, target_ref, _windows_gateway_resume) ->
         if reason is not None:
             _record_stop("downgrade_refused")
     if reason is None:
-        from hermes_cli.update_state_compat import state_compat_refusal_for_git_ref
+        from hermes_cli.update_state_compat import state_compat_refusal_for_git_ref, warn_dangling_profiles
         if refused := state_compat_refusal_for_git_ref(git_cmd, _m().PROJECT_ROOT, check_ref):
             stop_class, reason = refused
             _record_stop(stop_class)
+        else:
+            warn_dangling_profiles()
     if reason is None:
         return checked_sha
     print(reason)

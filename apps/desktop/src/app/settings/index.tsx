@@ -360,6 +360,13 @@ function useSettingsNavigation(simplified: boolean, search: string) {
   }
 }
 
+const isSettingsViewDataActive = (
+  simplified: boolean,
+  showsHome: boolean,
+  activeView: string,
+  target: string
+): boolean => !simplified || (!showsHome && activeView === target)
+
 export function SettingsView({ onClose, onConfigSaved, onMainModelChanged, statusItems }: SettingsPageProps) {
   const simplified = usePortalShell()
   const scopeProfile = useStore($settingsScopeProfile)
@@ -447,8 +454,11 @@ export function SettingsView({ onClose, onConfigSaved, onMainModelChanged, statu
   const [providerView, setProviderView] = useRouteEnumParam<ProviderView>('pview', PROVIDER_VIEWS, 'accounts')
   const [keysView] = useRouteEnumParam<KeysView>('kview', KEYS_VIEWS, 'tools')
   const [billingView] = useRouteEnumParam<BillingSubView>('bview', BILLING_VIEWS, 'overview')
-  const billingState = useBillingState()
-  const subscriptionState = useSubscriptionState()
+  // In redesign (`simplified`), OverlayNav is not mounted, so billing/plan
+  // state is only read when the Billing view itself is open.
+  const billingEnabled = isSettingsViewDataActive(simplified, showsHome, activeView, 'billing')
+  const billingState = useBillingState(billingEnabled)
+  const subscriptionState = useSubscriptionState(billingEnabled)
   const billingPresentation = deriveBillingView(billingState.data, subscriptionState.data)
   const canViewPlans = billingPresentation.status === 'normal' && Boolean(billingPresentation.plan?.action)
 
@@ -484,7 +494,7 @@ export function SettingsView({ onClose, onConfigSaved, onMainModelChanged, statu
 
   const openKeysView = useCallback((view: KeysView) => openSubView('keys', 'kview', view, 'tools'), [openSubView])
 
-  const plugins = usePluginSettingsRoute(activeView === 'plugins')
+  const plugins = usePluginSettingsRoute(activeView === 'plugins', isSettingsViewDataActive(simplified, showsHome, activeView, 'plugins'))
 
   const importInputRef = useRef<HTMLInputElement | null>(null)
 

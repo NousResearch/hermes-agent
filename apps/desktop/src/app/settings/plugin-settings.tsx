@@ -117,11 +117,11 @@ function useOwnedAgentPlugins(requestedOwner: null | string) {
  *  agent plugin's schema form. A `&profile=` hand-off (the Capabilities gear)
  *  is adopted into the Settings scope, then dropped from the URL. `active` =
  *  the Plugins view is showing. */
-export function usePluginSettingsRoute(active: boolean) {
+export function usePluginSettingsRoute(active: boolean, enabled = true) {
   const pinnedOwner = useSettingsOwner()
   const navigate = useNavigate()
   const { hash, pathname, search } = useLocation()
-  const entries = usePluginSettingsEntries()
+  const entries = usePluginSettingsEntries(enabled)
   const { settled } = useOwnedAgentPlugins(ownerKey(useStore($settingsRequestProfile)))
   const params = new URLSearchParams(search)
   const route = pluginSettingsRouteFrom(params)
@@ -178,7 +178,7 @@ export function usePluginSettingsRoute(active: boolean) {
 /** Every plugin settings page, live: Desktop plugins' registered pages plus an
  *  automatic page for each agent plugin that declares a `config_schema`
  *  (scoped to the Settings profile selector). */
-export function usePluginSettingsEntries(): PluginSettingsEntry[] {
+export function usePluginSettingsEntries(enabled = true): PluginSettingsEntry[] {
   const { t } = useI18n()
   const requestGateway = useSettingsGatewayRequest()
   const contributions = useContributions(SETTINGS_PLUGINS_AREA)
@@ -190,16 +190,20 @@ export function usePluginSettingsEntries(): PluginSettingsEntry[] {
 
   // Cheap backend disk scan; the same loader Capabilities ▸ Plugins uses.
   useEffect(() => {
+    if (!enabled) {
+      return
+    }
+
     void loadAgentPlugins(requestGateway, owner)
-  }, [requestGateway, owner])
+  }, [enabled, requestGateway, owner])
 
   // The list is shared: if another surface replaced it with a different
   // profile's rows, fetch this scope's again rather than show none.
   useEffect(() => {
-    if (status === 'ready' && !owned) {
+    if (enabled && status === 'ready' && !owned) {
       void loadAgentPlugins(requestGateway, owner)
     }
-  }, [owned, owner, requestGateway, status])
+  }, [enabled, owned, owner, requestGateway, status])
 
   const configTitle = t.settings.pluginPages.agentSettings
 

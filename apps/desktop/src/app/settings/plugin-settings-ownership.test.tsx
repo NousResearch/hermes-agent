@@ -314,4 +314,20 @@ describe('Settings ▸ Plugins ownership (review of #133182)', () => {
     expect(screen.queryByText('Weather home')).toBeNull()
     expect(screen.getByRole('button', { name: 'Configuration child' })).toBeTruthy()
   })
+
+  it('does not fetch plugins.manage when disabled (redesign detail views without the rail)', async () => {
+    function DisabledRoute() {
+      usePluginSettingsRoute(false, false)
+
+      return null
+    }
+
+    render(
+      <MemoryRouter initialEntries={['/settings?tab=notifications']}>
+        <DisabledRoute />
+      </MemoryRouter>
+    )
+    await new Promise(resolve => setTimeout(resolve, 20))
+    expect(requestGateway).not.toHaveBeenCalled()
+  })
 })

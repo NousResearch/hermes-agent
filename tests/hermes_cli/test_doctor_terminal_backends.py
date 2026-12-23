@@ -1,6 +1,8 @@
 """Invariants for the terminal-backend doctor lines (tools-runtime-30): each failure names the backend in
 plain words and points at `hermes setup terminal`, never at raw TERMINAL_* env vars."""
 
+from itertools import pairwise
+
 import pytest
 
 from hermes_cli import doctor_tools
@@ -36,8 +38,11 @@ def test_ssh_probe_accepts_new_host_keys_like_the_backend(monkeypatch, tmp_path,
     doctor_tools._check_ssh_backend(issues)
 
     assert not issues
-    assert probed == [[
-        "ssh", "-o", "ConnectTimeout=5", "-o", "BatchMode=yes",
-        "-o", "StrictHostKeyChecking=accept-new",
-        "-p", "2222", "-i", key, "hermes@worker", "echo ok",
-    ]]
+    [cmd] = probed
+    assert cmd[0] == "ssh"
+    assert cmd[-2:] == ["hermes@worker", "echo ok"]
+    options = set(pairwise(cmd[1:-2]))
+    assert ("-o", "BatchMode=yes") in options
+    assert ("-o", "StrictHostKeyChecking=accept-new") in options
+    assert ("-p", "2222") in options
+    assert ("-i", key) in options

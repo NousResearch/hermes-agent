@@ -7,7 +7,7 @@
  * `schema: 1` JSON report. Any transport failure, timeout, signal, non-zero exit, invalid JSON,
  * trailing garbage, unknown schema, or non-compatible profile fails closed.
  */
-import { spawn } from 'node:child_process'
+import { type ChildProcess, execFile, spawn } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -24,6 +24,7 @@ const MAX_STDERR_BYTES = 8 * 1024
 const MAX_SNIPPET_CHARS = 240
 const MAX_EXTRACTED_FILE_BYTES = 2 * 1024 * 1024
 const KILL_GRACE_MS = 2_000
+const TASKKILL_TIMEOUT_MS = 5_000
 
 const STATE_COMPAT_RELPATH = 'session_rules/state_compat.py'
 const SCHEMA_DDL_RELPATH = 'persistence/sqlite/_schema_ddl.py'
@@ -345,24 +346,67 @@ function appendBoundedUtf8(chunks: Buffer[], totalBytes: number, chunk: Buffer, 
   return totalBytes + chunk.length
 }
 
-function killWithGrace(child: ReturnType<typeof spawn>): NodeJS.Timeout {
+function isChildAlive(child: ChildProcess): boolean {
+  return child.exitCode === null && child.signalCode === null
+}
+
+function killSingleChild(child: ChildProcess, signal: NodeJS.Signals): void {
+  if (!isChildAlive(child)) {
+    return
+  }
+
   try {
-    child.kill('SIGTERM')
+    child.kill(signal)
   } catch {
     // Process already exited.
   }
+}
 
-  const grace = setTimeout(() => {
+function signalPosixGroup(child: ChildProcess, signal: 'SIGTERM' | 'SIGKILL'): void {
+  if (child.pid) {
     try {
-      child.kill('SIGKILL')
-    } catch {
-      // Process already exited.
+      // A detached POSIX process group outlives its leader while any descendant holds it.
+      process.kill(-child.pid, signal)
+
+      return
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ESRCH') {
+        return
+      }
     }
-  }, KILL_GRACE_MS)
+  }
 
-  grace.unref?.()
+  killSingleChild(child, signal)
+}
 
-  return grace
+function killWindowsTree(child: ChildProcess): void {
+  if (!child.pid || !isChildAlive(child)) {
+    return
+  }
+
+  try {
+    // Enumerate descendants with taskkill /T before TerminateProcess can sever the root PID.
+    const killer = execFile(
+      'taskkill',
+      ['/PID', String(child.pid), '/T', '/F'],
+      { windowsHide: true, timeout: TASKKILL_TIMEOUT_MS },
+      error => {
+        if (error) {
+          killSingleChild(child, 'SIGKILL')
+        }
+      }
+    )
+
+    killer.unref?.()
+  } catch {
+    killSingleChild(child, 'SIGKILL')
+  }
+}
+
+function releaseChildHandles(child: ChildProcess): void {
+  child.stdout?.destroy()
+  child.stderr?.destroy()
+  child.unref?.()
 }
 
 export function defaultRunStateCompatCommand(
@@ -377,15 +421,17 @@ export function defaultRunStateCompatCommand(
     let stderrBytes = 0
     let timedOut = false
     let overflowed = false
+    let terminating = false
     let settled = false
     let graceTimer: NodeJS.Timeout | undefined
 
-    let child: ReturnType<typeof spawn>
+    let child: ChildProcess
 
     try {
       child = spawn(command, [...args], {
         cwd: options.cwd,
         env: options.env,
+        detached: process.platform !== 'win32',
         shell: false,
         windowsHide: true,
         stdio: ['ignore', 'pipe', 'pipe']
@@ -400,6 +446,33 @@ export function defaultRunStateCompatCommand(
       })
 
       return
+    }
+
+    const buildResult = (
+      exitCode: number | null,
+      signal: NodeJS.Signals | null,
+      includeStdout: boolean
+    ): StateCompatCommandResult => {
+      const stderr = Buffer.concat(stderrChunks).toString('utf8')
+
+      if (overflowed && !timedOut) {
+        return {
+          exitCode,
+          signal,
+          stdout: '',
+          stderr,
+          error: new Error(`stdout exceeded ${options.maxBuffer} byte limit`),
+          timedOut: false
+        }
+      }
+
+      return {
+        exitCode,
+        signal,
+        stdout: includeStdout && !timedOut ? Buffer.concat(stdoutChunks).toString('utf8') : '',
+        stderr,
+        timedOut
+      }
     }
 
     const finish = (result: StateCompatCommandResult): void => {
@@ -417,15 +490,43 @@ export function defaultRunStateCompatCommand(
       resolve(result)
     }
 
+    const terminate = (): void => {
+      if (settled || terminating) {
+        return
+      }
+
+      terminating = true
+      clearTimeout(timeoutTimer)
+
+      if (process.platform === 'win32') {
+        killWindowsTree(child)
+      } else {
+        signalPosixGroup(child, 'SIGTERM')
+      }
+
+      graceTimer = setTimeout(() => {
+        if (process.platform !== 'win32') {
+          signalPosixGroup(child, 'SIGKILL')
+        }
+
+        // A descendant that escaped the process group (or survived taskkill) can hold stdio open so
+        // `close` never fires; close our pipe ends and settle so startup stays bounded.
+        releaseChildHandles(child)
+        finish(buildResult(child.exitCode, child.signalCode, false))
+      }, KILL_GRACE_MS)
+
+      graceTimer.unref?.()
+    }
+
     const timeoutTimer = setTimeout(() => {
       timedOut = true
-      graceTimer = killWithGrace(child)
+      terminate()
     }, options.timeoutMs)
 
     timeoutTimer.unref?.()
 
     child.stdout?.on('data', (chunk: Buffer) => {
-      if (overflowed) {
+      if (settled || overflowed || timedOut) {
         return
       }
 
@@ -433,11 +534,15 @@ export function defaultRunStateCompatCommand(
 
       if (stdoutBytes > options.maxBuffer) {
         overflowed = true
-        graceTimer ??= killWithGrace(child)
+        terminate()
       }
     })
 
     child.stderr?.on('data', (chunk: Buffer) => {
+      if (settled || overflowed || timedOut) {
+        return
+      }
+
       stderrBytes = appendBoundedUtf8(stderrChunks, stderrBytes, chunk, MAX_STDERR_BYTES)
     })
 
@@ -453,26 +558,7 @@ export function defaultRunStateCompatCommand(
     })
 
     child.once('close', (exitCode, signal) => {
-      if (overflowed) {
-        finish({
-          exitCode,
-          signal,
-          stdout: '',
-          stderr: Buffer.concat(stderrChunks).toString('utf8'),
-          error: new Error(`stdout exceeded ${options.maxBuffer} byte limit`),
-          timedOut
-        })
-
-        return
-      }
-
-      finish({
-        exitCode,
-        signal,
-        stdout: Buffer.concat(stdoutChunks).toString('utf8'),
-        stderr: Buffer.concat(stderrChunks).toString('utf8'),
-        timedOut
-      })
+      finish(buildResult(exitCode, signal, true))
     })
   })
 }

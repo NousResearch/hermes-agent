@@ -4769,6 +4769,11 @@ export const deOverrides = {
     viewDocs: 'Installations-Doku ansehen',
     installTo: 'Wird installiert nach',
     retryAfterRun: "Ich hab's ausgeführt – erneut versuchen",
+    chooseCloudAgents: 'Wähle die zu verbindenden Agenten aus. Der erste wird jetzt geöffnet.',
+    runLocally: 'Hermes lokal ausführen',
+    fullDesktopDownload: 'Downloadseite für die vollständige Desktop-App öffnen.',
+    remoteAccessOff: 'Der Zugriff auf diesen Computer ist für entfernte Agenten anfangs deaktiviert.',
+    changeCloudAccount: 'Anderes Konto oder Team verwenden',
     setupChoiceTitle: 'Hermes Desktop einrichten',
     setupChoiceDesc:
       'Verbinden Sie diese App mit einem Hermes Gateway, das Sie bereits betreiben, oder installieren Sie Hermes lokal auf diesem Computer.',

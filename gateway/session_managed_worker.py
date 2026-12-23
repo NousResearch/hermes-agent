@@ -66,8 +66,12 @@ def policy_if_managed(policy):
         return policy
     if policy.config().get('gateway', {}).get('managed_workers') is not True:
         return None
-    request = json.loads(policy.request_json)
-    if policy.platform != 'cli' or request.get('provider') != 'custom' or not request.get('base_url'):
+    try:
+        request = json.loads(policy.request_json)
+    except (TypeError, ValueError) as exc:
+        raise AuthorityRefusal('unsupported_managed_policy') from exc
+    if (policy.platform != 'cli' or not isinstance(request, dict) or request.get('provider') != 'custom'
+            or not request.get('base_url')):
         raise AuthorityRefusal('unsupported_managed_policy')
     return policy
 

@@ -1327,7 +1327,8 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
                     with capture_claude_code_refusal() as claude_refused:
                         result = agent.run_conversation(api_message, **kwargs)
                         if (claude_refused() and isinstance(result, dict) and result.get("failed")
-                                and result.get("failure_reason") in ("auth", "auth_permanent")):
+                                and result.get("failure_reason") in ("auth", "auth_permanent")
+                                and str(result.get("provider") or "").strip().lower() in ("", "anthropic")):
                             result["failure_reason"] = CLAUDE_CODE_REFRESH_BLOCKED
                             result["failure_retryable"] = True
                 finally:

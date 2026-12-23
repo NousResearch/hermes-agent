@@ -1568,7 +1568,31 @@ class LocalEnvironment(HostEnvShell):
     def __init__(self, cwd: str = "", timeout: int = 60, env: dict | None = None, persistent: bool = True):
         super().__init__(cwd=_resolve_local_initial_cwd(cwd), timeout=timeout, env=env, persist_env=persistent)
         self._secret_handoff = SecretHandoff()
-        self.init_session()
+        self._session_init_lock = threading.Lock()
+        # On Windows, defer Git Bash login-shell snapshot creation until the first shell command
+        # executes so native file tools (read_file, search_files, write_file, patch) never pay
+        # multi-second Git Bash startup when no shell command is needed.
+        self._session_initialized = not _IS_WINDOWS
+        if not _IS_WINDOWS:
+            self.init_session()
+
+    def init_session(self):
+        super().init_session()
+        self._session_initialized = True
+
+    def _before_execute(self) -> None:
+        if getattr(self, "_session_initialized", True) or self._snapshot_ready:
+            self._session_initialized = True
+            return
+        lock = getattr(self, "_session_init_lock", None)
+        if lock is None:
+            self.init_session()
+            return
+        with lock:
+            if not self._session_initialized and not self._snapshot_ready:
+                self.init_session()
+            else:
+                self._session_initialized = True
 
     def _secret_dump_args(self) -> dict:
         """Secret exports leave the snapshot file through a pipe ``_run_bash`` hands the shell and

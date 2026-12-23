@@ -352,9 +352,17 @@ class _BashRecordingEnv:
     def __init__(self, cwd):
         self.cwd = cwd
         self.max_stdout = 0
+        if os.name == "nt":
+            from terminal_backends.local import _find_bash, _make_run_env
+            self._bash = _find_bash() or "bash"
+            self._env = _make_run_env({})
+        else:
+            self._bash = "bash"
+            self._env = None
 
     def execute(self, command, timeout=60, **kwargs):
-        proc = subprocess.run(["bash", "-c", command], capture_output=True, text=True, errors="replace",
+        proc = subprocess.run([self._bash, "-c", command], cwd=self.cwd, env=self._env,
+                              capture_output=True, text=True, errors="replace",
                               timeout=timeout + 30, check=False)
         out = proc.stdout + (proc.stderr or "")
         self.max_stdout = max(self.max_stdout, len(out))
@@ -375,7 +383,7 @@ def test_giant_single_line_match_is_bounded_at_the_engine(tmp_path, engine):
     ops = ShellFileOperations(env)
     ops.shell.has_command = lambda cmd, cwd=None: cmd == engine
 
-    result = ops.search("needle", path=str(tmp_path), target="content")
+    result = ops.search("needle", path=tmp_path.as_posix(), target="content")
     assert result.error is None
     assert {os.path.basename(m.path) for m in result.matches} == {"trace.json", "small.py"}  # reported, not omitted
     assert all(len(m.content) <= 500 for m in result.matches)
@@ -394,7 +402,7 @@ def test_long_line_preview_shows_the_match_not_the_line_start(tmp_path):
     ops.shell.has_command = lambda cmd, cwd=None: cmd == "rg"
 
     previews = {os.path.basename(m.path): m.content
-                for m in ops.search("needle", path=str(tmp_path), target="content").matches}
+                for m in ops.search("needle", path=tmp_path.as_posix(), target="content").matches}
     assert previews["exact.txt"] == "a" * 494 + "needle"
     assert "needle" in previews["bundle.js"] and "needle" in previews["dump.json"]
     assert "needle" in previews["cjk.txt"] and "\ufffd" not in previews["cjk.txt"] and "first" not in previews["cjk.txt"]

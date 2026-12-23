@@ -429,6 +429,55 @@ def _pattern_has_regex_newline(pattern: str) -> bool:
     return "\n" in pattern or bool(_REGEX_NEWLINE_ESCAPE_RE.search(pattern))
 
 
+def _multiline_crlf_pattern(pattern: str) -> str:
+    """Allow auto-multiline ``\\n`` patterns to match both LF and CRLF line endings.
+
+    Rewrites unescaped ``\\n`` (and literal newlines) outside ``[...]`` character
+    classes to ``\\r?\\n`` unless already preceded by ``\\r`` or ``\\r?``.
+    """
+    out: list[str] = []
+    i, n = 0, len(pattern)
+    in_class = False
+    while i < n:
+        ch = pattern[i]
+        if ch == "\\" and i + 1 < n:
+            nxt = pattern[i + 1]
+            if not in_class and nxt == "n":
+                prev = "".join(out)
+                if not prev.endswith(("\\r?", "\\r", "\r?", "\r")):
+                    out.append(r"\r?\n")
+                else:
+                    out.append(r"\n")
+            else:
+                out.append(pattern[i:i + 2])
+            i += 2
+            continue
+        if ch == "[" and not in_class:
+            in_class = True
+            out.append(ch)
+            i += 1
+            if i < n and pattern[i] == "^":
+                out.append("^")
+                i += 1
+            if i < n and pattern[i] == "]":
+                out.append("]")
+                i += 1
+            continue
+        if ch == "]" and in_class:
+            in_class = False
+            out.append(ch)
+            i += 1
+            continue
+        if ch == "\n" and not in_class:
+            prev = "".join(out)
+            out.append(r"\r?\n" if not prev.endswith(("\\r?", "\\r", "\r?", "\r")) else "\n")
+            i += 1
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
 def _is_line_oriented_newline_error(error: Optional[str]) -> bool:
     """Return True for rg's hard error when multiline mode is required."""
     return bool(error) and "literal \"\\n\" is not allowed" in error and "--multiline" in error
@@ -526,9 +575,10 @@ def _parse_search_output(result, output_mode: str, limit: int, offset: int,
         skipped_warning = f"{error_warning} {skipped_warning}" if skipped_warning else error_warning
     if skipped_warning:
         warning = skipped_warning if not warning else f"{skipped_warning} {warning}"
-    # A files_only row is a whole file name ("report.txt " is not "report.txt"): never trim it.
+    # A files_only row is a whole file name ("report.txt " is not "report.txt"): never trim spaces,
+    # only strip trailing CR from CRLF line endings produced by Windows rg/grep.
     rows = payload if output_mode == "files_only" else payload.strip()
-    lines = [ln for ln in rows.split('\n') if ln]
+    lines = [ln.rstrip('\r') for ln in rows.split('\n') if ln.rstrip('\r')]
     # The pipeline fetches one row past the page, so a longer list means more exist.
     if output_mode == "files_only":
         return SearchResult(
@@ -770,6 +820,15 @@ class Searcher:
         # left the pipeline at 0 unless rg itself already failed.
         return ExecuteResult(stdout=stdout, exit_code=0 if bounded.is_set() else proc.returncode)
 
+    def _absolute_search_cwd(self, words: list[str]) -> Optional[str]:
+        """Use ``lookup_cwd()`` when every search root after ``--`` is absolute."""
+        if "--" not in words:
+            return None
+        roots = shlex.split(" ".join(words[len(words) - words[::-1].index("--"):]))
+        if roots and all(os.path.isabs(r) or (_IS_WINDOWS and re.match(r"^[A-Za-z]:[\\/]", r)) for r in roots):
+            return self.shell.lookup_cwd()
+        return None
+
     def _run_rg_bounded(self, words: list[str], fetch_limit: int, timeout: int, *,
                         merge_stderr: bool = False, native_ok: bool = True,
                         shell_prefix: str = "", row_mark: str = "") -> ExecuteResult:
@@ -780,8 +839,11 @@ class Searcher:
         if native_ok and self.shell.native_read_enabled():
             return self._run_rg_native(words, fetch_limit, timeout, merge_stderr=merge_stderr, row_mark=row_mark)
         stderr = "" if merge_stderr else " 2>/dev/null"
-        return self.shell.run(f"{shell_prefix}{' '.join(words)}{stderr} | head -n {fetch_limit}{_mark_rows(row_mark)}",
-                          timeout=timeout)
+        shell_cwd = None if "cd " in shell_prefix else self._absolute_search_cwd(words)
+        return self.shell.run(
+            f"{shell_prefix}{' '.join(words)}{stderr} | head -n {fetch_limit}{_mark_rows(row_mark)}",
+            cwd=shell_cwd, timeout=timeout,
+        )
 
     def _quote_executable(self, executable: str) -> str:
         """Quote an executable without leaking controller path semantics."""
@@ -879,7 +941,12 @@ class Searcher:
                 # "Path not found" and the model goes looking for a path that was never the fault.
                 return ExecuteResult(exit_code=126, cwd_error=_missing_session_cwd_error(cwd, path))
             return ExecuteResult(stdout="exists" if os.path.exists(os.path.join(cwd, path)) else "not_found")
-        return self.shell.run(f"test -e {self.shell.quote(path)} && echo exists || echo not_found")
+        probe_cwd = (
+            self.shell.lookup_cwd()
+            if _IS_WINDOWS and self.shell.host_fs and (os.path.isabs(path) or bool(re.match(r"^[A-Za-z]:[\\/]", path)))
+            else None
+        )
+        return self.shell.run(f"test -e {self.shell.quote(path)} && echo exists || echo not_found", cwd=probe_cwd)
 
     def _dispatch_search(self, pattern: str, path: str, target: str,
                          file_glob: Optional[str], limit: int, offset: int,
@@ -1100,7 +1167,7 @@ class Searcher:
         if not paths:
             return paths
 
-        escaped_root = self.shell.quote(root)
+        escaped_root = self.shell.quote_native(root)
         lookup_cwd = self.shell.lookup_cwd()  # ``git -C <root>``: the answer does not depend on the session directory
         probe = self.shell.run(
             f"git -c core.fsmonitor=false -C {escaped_root} rev-parse --is-inside-work-tree >/dev/null 2>&1",
@@ -1109,11 +1176,23 @@ class Searcher:
         if probe.exit_code != 0:
             return paths
 
+        if _IS_WINDOWS and self.shell.host_fs:
+            from terminal_backends.local import msys_drive_to_windows
+
+            def _win_norm(p: str) -> str:
+                return os.path.normcase(os.path.normpath(msys_drive_to_windows(p)))
+
+            stdin_paths = [msys_drive_to_windows(p).replace("\\", "/") for p in paths]
+        else:
+            stdin_paths = paths
         result = self.shell.run(
-            f"git -c core.fsmonitor=false -C {escaped_root} check-ignore --stdin",
+            f"git -c core.fsmonitor=false -c core.quotepath=false -C {escaped_root} check-ignore --stdin",
             cwd=lookup_cwd, timeout=10,
-            stdin_data="\n".join(paths),
+            stdin_data="\n".join(stdin_paths) + "\n",
         )
+        if _IS_WINDOWS and self.shell.host_fs:
+            ignored = {_win_norm(ln.rstrip("\r").strip('"')) for ln in result.stdout.splitlines() if ln.strip()}
+            return [item_path for item_path in paths if _win_norm(item_path) not in ignored]
         ignored = set(result.stdout.splitlines())
         return [item_path for item_path in paths if item_path not in ignored]
 
@@ -1458,11 +1537,24 @@ class Searcher:
             parts = cmd_parts + ["|", "head", "-n", str(fetch_limit)]
             if output_mode not in ("files_only", "count"):
                 parts += ["|", "cut", "-c1-2000"]
-            result = self.shell.run("set -o pipefail; " + " ".join(parts) + _mark_rows(row_mark), timeout=60)
+            result = self.shell.run(
+                "set -o pipefail; " + " ".join(parts) + _mark_rows(row_mark),
+                cwd=self._absolute_search_cwd(cmd_parts), timeout=60,
+            )
         else:
             result = self._run_rg_bounded(cmd_parts, fetch_limit, timeout=60, merge_stderr=True,
                                           shell_prefix="set -o pipefail; ", row_mark=row_mark)
-        return _parse_search_output(result, output_mode, limit, offset, context, warning=warning)
+        parsed = _parse_search_output(result, output_mode, limit, offset, context, warning=warning)
+        if line_cap and _IS_WINDOWS and self.shell.host_fs:
+            from terminal_backends.local import msys_drive_to_windows
+
+            for m in parsed.matches:
+                m.path = msys_drive_to_windows(m.path)
+            if parsed.files:
+                parsed.files = [msys_drive_to_windows(f) for f in parsed.files]
+            if parsed.counts:
+                parsed.counts = {msys_drive_to_windows(k): v for k, v in parsed.counts.items()}
+        return parsed
 
     def _search_with_rg(self, pattern: str, path: str, file_glob: Optional[str],
                         limit: int, offset: int, output_mode: str, context: int,
@@ -1481,6 +1573,7 @@ class Searcher:
             cmd_parts.extend(["--max-columns", "2000", "--max-columns-preview"])
         # A regex \n hard-errors in line-oriented mode; enable -U up front and say so.
         multiline = _pattern_has_regex_newline(pattern)
+        rg_pattern = _multiline_crlf_pattern(pattern) if multiline else pattern
         if multiline:
             cmd_parts.append("--multiline")
         if context > 0:
@@ -1491,7 +1584,7 @@ class Searcher:
         if output_mode in _OUTPUT_MODE_FLAGS:
             cmd_parts.append(_OUTPUT_MODE_FLAGS[output_mode])
         # Quoting protects shell syntax, not rg's option parser (also on native argv).
-        cmd_parts.extend(["-e", self.shell.quote(pattern, translate_path=False), "--"])
+        cmd_parts.extend(["-e", self.shell.quote(rg_pattern, translate_path=False), "--"])
         # rg is a native Windows binary (winget/cargo/choco): needs C:/... not MSYS /c/...
         cmd_parts.append(self.shell.quote_native(path))
         ml_note = (

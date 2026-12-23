@@ -297,25 +297,7 @@ def _file_metadata(resolved: str) -> tuple | None:
 
 def _file_version(resolved: str) -> tuple | None:
     """Byte snapshot tuple ``(dev, ino, size, mtime_ns, ctime_ns, sha256_bytes)`` on the host."""
-    if not _on_host(resolved):
-        return None
-    try:
-        if not stat.S_ISREG(os.stat(resolved).st_mode):
-            return None
-        fd = os.open(resolved, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0))
-        with os.fdopen(fd, "rb") as stream:
-            before = os.fstat(stream.fileno())
-            if not stat.S_ISREG(before.st_mode):
-                return None
-            digest = hashlib.file_digest(stream, "sha256").digest()
-            after = os.stat(resolved)
-        fields = ("st_dev", "st_ino", "st_size", "st_mtime_ns", "st_ctime_ns")
-        version = tuple(getattr(before, name) for name in fields)
-        if version == tuple(getattr(after, name) for name in fields):
-            return (*version, digest)
-        return None
-    except OSError:
-        return None
+    return file_state.host_file_snapshot(resolved)
 
 
 def _note_read_coverage(

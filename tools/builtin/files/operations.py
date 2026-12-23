@@ -295,7 +295,7 @@ class Shell:
         ``/`` once it is gone on a host backend, where the search itself needs no shell and the
         wrapper's failed ``cd`` read as "ripgrep missing" or "path not found". Other backends
         run the search through the wrapper, which reports the missing directory itself."""
-        if not self.native_read_enabled():
+        if not (self.native_read_enabled() or (_IS_WINDOWS and self.host_fs)):
             return None
         _cwd, usable = self.session_cwd_usable()
         return None if usable else "/"
@@ -464,6 +464,8 @@ class Shell:
         result = self.run("echo $HOME", cwd=self.lookup_cwd())
         if result.exit_code == 0 and result.stdout.strip():
             home = result.stdout.strip()
+            if _IS_WINDOWS and self.host_fs:
+                home = msys_drive_to_windows(home)
             if path == "~":
                 return home
             if path.startswith("~/"):
@@ -476,7 +478,10 @@ class Shell:
             if username and re.fullmatch(r"[a-zA-Z0-9._-]+", username):
                 expand_result = self.run(f"echo ~{username}", cwd=self.lookup_cwd())
                 if expand_result.exit_code == 0 and expand_result.stdout.strip():
-                    return expand_result.stdout.strip() + path[1 + len(username):]
+                    expanded = expand_result.stdout.strip()
+                    if _IS_WINDOWS and self.host_fs:
+                        expanded = msys_drive_to_windows(expanded)
+                    return expanded + path[1 + len(username):]
         return path
 
     def fenced_read(self, body: str, *more: str) -> tuple[Optional[list[str]], Optional[int], ExecuteResult]:
@@ -833,6 +838,7 @@ class ShellFileOperations(FileOperations):
             'rt="$(readlink -f "$t" 2>/dev/null || realpath "$t" 2>/dev/null || true)"; '
             '[ -n "$rt" ] && { t="$rt"; d="$(dirname "$t")"; }; '
             "fi; "
+            'if [ -d "$t" ]; then echo "Is a directory: $t" >&2; exit 1; fi; '
             'mkdir -p "$d"; '
             'tmp="$(mktemp -p "$d" ' + tmpl + ' 2>/dev/null '
             '|| mktemp "$d/.hermes-tmp.$$.XXXXXX" 2>/dev/null '

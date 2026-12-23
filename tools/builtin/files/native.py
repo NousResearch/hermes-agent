@@ -73,7 +73,7 @@ def atomic_write(path: str, data: bytes) -> Optional[str]:
     except OSError as e:
         return f"{e.strerror or e}: {e.filename or target}"
     try:
-        if mode is not None:
+        if mode is not None and hasattr(os, "fchmod"):
             try:
                 os.fchmod(fd, mode)  # before any content: the bytes never sit in a wider file
             except OSError:

@@ -209,7 +209,7 @@ F[".gitignore"] = ".vendor/\n__pycache__/\n*.jsonl\n.pytest_cache/\nreport.csv\n
 def commit(dest, message):
     who = ["-c", "user.name=Dana", "-c", "user.email=dana@example.com"]
     for args in (["init", "-q", "-b", "main"], ["add", "-A"], [*who, "commit", "-qm", message]):
-        subprocess.run(["git", *args], cwd=dest, check=True, stdout=subprocess.DEVNULL)
+        subprocess.run(["git", *args], cwd=dest, check=True, stdout=subprocess.DEVNULL, timeout=60)
 
 
 def make(dest):

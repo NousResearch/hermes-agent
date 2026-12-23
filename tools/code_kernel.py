@@ -40,6 +40,8 @@ from typing import Any, Callable, Dict, List, Optional, Tuple, TypedDict
 from agent import deadline as agent_deadline
 from agent.delegation_context import current_delegation_id, is_delegated_child_context
 from hermes_constants import get_hermes_home
+from terminal_backends.credential_files import to_agent_visible_cache_path
+from terminal_backends.hosted_scope import current_sandbox_key
 from tools.code_execution_rpc import RpcLog, dispatch_sandbox_call
 from tools.context import prompt_callback_accessors
 from tools.terminal_tool_result import _cwd_fallback_note
@@ -1096,12 +1098,14 @@ def _cell_result(kernel: SessionKernel, key: tuple, status: str, payload: dict[s
     cell_stderr = clean(str(payload.get("stderr", "")) + stderr_raw)
     stderr_spill_path: Optional[str] = None
     if len(cell_stderr) > MAX_STDERR_BYTES:
+        hosted = bool(current_sandbox_key())
         stderr_outcome = spill_and_preview(
             cell_stderr,
             label="execute-code-stderr",
             max_chars=MAX_STDERR_BYTES,
-            spill_dir=get_hermes_home() / "cache" / "spillover",
+            spill_dir=None if hosted else (get_hermes_home() / "cache" / "spillover"),
             head_ratio=0.35,
+            display_path=None if hosted else (lambda p: to_agent_visible_cache_path(str(p), host_spill=True)),
         )
         cell_stderr = stderr_outcome.text
         stderr_spill_path = stderr_outcome.spill_path
@@ -1179,7 +1183,7 @@ def _cell_result(kernel: SessionKernel, key: tuple, status: str, payload: dict[s
     elif status == "error":
         _REGISTRY.discard(key, kernel)
         result.update(exit_code=-1, error="The session kernel died while running the cell"
-                      + (": " + stderr_raw.strip() if stderr_raw.strip() else "."))
+                      + (": " + cell_stderr.strip() if cell_stderr.strip() else "."))
     elif cell_stderr:
         result["output"] = _with_stderr(stdout_text, cell_stderr)
     return result

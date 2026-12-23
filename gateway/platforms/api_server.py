@@ -386,7 +386,6 @@ def _normalize_chat_content(content: Any, *, _max_depth: int = 10, _depth: int =
             elif isinstance(item, list):
                 part = _normalize_chat_content(item, _max_depth=_max_depth, _depth=_depth + 1)
             if part:
-                part = _cap_text(part)
                 parts.append(part)
                 total_len += len(part)
             if total_len >= MAX_NORMALIZED_TEXT_LENGTH:

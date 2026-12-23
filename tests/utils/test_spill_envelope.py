@@ -53,10 +53,39 @@ class TestSpillEnvelope:
         payload = "HEADER_FAIL: " + ("detail " * 500)
         out = spill_and_preview(payload, label="hook-block-stderr", max_chars=400, spill_dir=tmp_path)
         assert out.spilled is True
+        assert len(out.text) <= 400
         assert "[truncated:" in out.text
         assert "HEADER_FAIL:" in out.text
         assert out.spill_path is not None
         assert Path(out.spill_path).read_text(encoding="utf-8") == payload + "\n"
+
+        deep_dir = tmp_path / ("a" * 60) / ("b" * 60) / ("c" * 60)
+        out_deep = spill_and_preview(payload, label="x\ny", max_chars=200, spill_dir=deep_dir, ext="..json")
+        assert out_deep.spilled is True
+        assert len(out_deep.text) <= 200
+        assert out_deep.spill_path is not None
+        assert out_deep.spill_path.endswith(".json") and not out_deep.spill_path.endswith("..json")
+
+        out_micro = spill_and_preview(payload, label="demo", max_chars=30, spill_dir=None)
+        assert out_micro.spilled is True
+        assert len(out_micro.text) <= 30
+
+    def test_concurrent_identical_spills_are_race_free(self, tmp_path: Path):
+        from concurrent.futures import ThreadPoolExecutor
+
+        payload = "concurrent-line\n" * 400
+        with ThreadPoolExecutor(max_workers=16) as pool:
+            outcomes = list(
+                pool.map(
+                    lambda _: spill_and_preview(payload, label="race-test", max_chars=600, spill_dir=tmp_path),
+                    range(32),
+                )
+            )
+        paths = {o.spill_path for o in outcomes}
+        assert len(paths) == 1
+        sole_path = next(iter(paths))
+        assert sole_path is not None
+        assert Path(sole_path).read_text(encoding="utf-8") == payload
 
     def test_symlink_spill_dir_fails_open_with_explicit_notice(self, tmp_path: Path):
         real_dir = tmp_path / "real"
@@ -180,11 +209,16 @@ class TestRemediatedSurfaces:
             "resource": "teams/123",
             "changeType": "created",
             "subscriptionId": "sub-1",
+            "clientState": "super-secret-graph-token",
             "records": [{"idx": i, "text": "M" * 120} for i in range(60)],
         }
+        expected_safe = {k: v for k, v in big_notif.items() if k != "clientState"}
         rendered = adapter._render_prompt(big_notif)
         assert "[truncated:" in rendered
-        assert json.loads(_extract_spill_path(rendered).read_text(encoding="utf-8")) == big_notif
+        assert "super-secret-graph-token" not in rendered
+        spilled_notif = json.loads(_extract_spill_path(rendered).read_text(encoding="utf-8"))
+        assert spilled_notif == expected_safe
+        assert "clientState" not in spilled_notif
 
         adapter_tpl = MSGraphWebhookAdapter(
             PlatformConfig(enabled=True, extra={"prompt": "Got: {notification.records}"})
@@ -195,7 +229,7 @@ class TestRemediatedSurfaces:
 
     def test_api_server_cap_text_spills_instead_of_silent_slice(self, tmp_path: Path, monkeypatch):
         monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-        from gateway.platforms.api_server import MAX_NORMALIZED_TEXT_LENGTH, _cap_text
+        from gateway.platforms.api_server import MAX_NORMALIZED_TEXT_LENGTH, _cap_text, _normalize_chat_content
 
         big = "BEGIN_MARKER\n" + ("payload line\n" * 6000) + "END_MARKER"
         assert len(big) > MAX_NORMALIZED_TEXT_LENGTH
@@ -204,6 +238,11 @@ class TestRemediatedSurfaces:
         assert "BEGIN_MARKER" in out and "END_MARKER" in out
         assert "[truncated:" in out
         assert _extract_spill_path(out).read_text(encoding="utf-8") == big + "\n"
+
+        # Multi-part list exceeding cap must spill once (no nested truncation notices).
+        multi = _normalize_chat_content([{"type": "text", "text": "A\n" * 35_000}, {"type": "text", "text": "B\n" * 5_000}])
+        assert len(multi) <= MAX_NORMALIZED_TEXT_LENGTH
+        assert multi.count("[truncated:") == 1
 
     def test_execute_code_stderr_buffer_and_settle_spill_tracebacks(self, tmp_path: Path, monkeypatch):
         monkeypatch.setenv("HERMES_HOME", str(tmp_path))
@@ -237,3 +276,38 @@ class TestRemediatedSurfaces:
         assert "[truncated:" in res["output"]
         assert res.get("stderr_spill_path")
         assert Path(res["stderr_spill_path"]).read_text(encoding="utf-8") == big_stderr
+
+        # Kernel-crash error path must also use sanitized/bounded cell_stderr, never raw 5 MiB stderr.
+        kernel_err = SessionKernel(("owner", "cwd", "py"))
+        kernel_err.stderr.append(big_stderr.encode("utf-8"), _STDERR_SPILL_CAPTURE_BYTES)
+        res_err = _cell_result(
+            kernel_err,
+            kernel_err.key,
+            "error",
+            {"stdout": "", "stderr": "", "status": "", "execution_count": 1},
+            timeout=10,
+            sandbox_tools=frozenset(),
+            reused=False,
+            state_reset=False,
+            exec_start=0.0,
+        )
+        assert len(res_err["error"]) <= MAX_STDERR_BYTES + 100
+        assert "[truncated:" in res_err["error"]
+
+        # Hosted scope must never spill tenant stderr onto host cache/spillover.
+        monkeypatch.setattr("tools.code_kernel.current_sandbox_key", lambda: "tenant-sandbox-1")
+        kernel_hosted = SessionKernel(("owner", "cwd", "py"))
+        kernel_hosted.stderr.append(big_stderr.encode("utf-8"), _STDERR_SPILL_CAPTURE_BYTES)
+        res_hosted = _cell_result(
+            kernel_hosted,
+            kernel_hosted.key,
+            "ok",
+            {"stdout": "", "stderr": "", "status": "ok", "execution_count": 1},
+            timeout=10,
+            sandbox_tools=frozenset(),
+            reused=False,
+            state_reset=False,
+            exec_start=0.0,
+        )
+        assert "stderr_spill_path" not in res_hosted
+        assert "full output not saved" in res_hosted["output"]

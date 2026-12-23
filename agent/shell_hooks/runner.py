@@ -83,11 +83,12 @@ def _evaluate_result(
         if isinstance(parsed, dict) and parsed.get("action") == "block":
             return parsed
         if stderr and len(stderr) > _STDERR_MESSAGE_LIMIT:
+            from agent.redact import redact_sensitive_text
             from hermes_constants import get_hermes_home
             from utils.spill_envelope import spill_and_preview
 
             message = spill_and_preview(
-                stderr,
+                redact_sensitive_text(stderr),
                 label="hook-block-stderr",
                 max_chars=_STDERR_MESSAGE_LIMIT,
                 spill_dir=get_hermes_home() / "cache" / "spillover",

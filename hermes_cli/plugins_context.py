@@ -650,11 +650,12 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
         truncated = len(raw) > cls._MCP_RESULT_CHAR_CAP
         spill_path: Optional[str] = None
         if truncated:
+            from agent.redact import redact_sensitive_text
             from hermes_constants import get_hermes_home
             from utils.spill_envelope import spill_and_preview
 
             outcome = spill_and_preview(
-                raw,
+                redact_sensitive_text(raw),
                 label="plugin-mcp",
                 max_chars=cls._MCP_RESULT_CHAR_CAP,
                 spill_dir=get_hermes_home() / "cache" / "spillover",

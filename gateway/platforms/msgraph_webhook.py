@@ -319,15 +319,16 @@ class MSGraphWebhookAdapter(BasePlatformAdapter):
         from utils.spill_envelope import spill_json_value
 
         spill_dir = (self._profile_home or get_hermes_home()) / "cache" / "spillover"
+        safe_notification = {k: v for k, v in notification.items() if k != "clientState"}
         template = self.config.extra.get("prompt", "")
         if template:
             return _render_template(template, {
-                "notification": notification, "resource": notification.get("resource", ""),
-                "change_type": notification.get("changeType", ""),
-                "subscription_id": notification.get("subscriptionId", "")},
+                "notification": safe_notification, "resource": safe_notification.get("resource", ""),
+                "change_type": safe_notification.get("changeType", ""),
+                "subscription_id": safe_notification.get("subscriptionId", "")},
                 spill_dir=spill_dir)
         outcome = spill_json_value(
-            notification,
+            safe_notification,
             label="msgraph-notification",
             max_chars=4000,
             spill_dir=spill_dir,

@@ -300,11 +300,12 @@ def wake_output(result: dict[str, Any]) -> str:
     text = (result.get("stderr") or "").strip() or (result.get("stdout") or "").strip()
     if len(text) <= WAKE_OUTPUT_LIMIT:
         return text
+    from agent.redact import redact_sensitive_text
     from hermes_constants import get_hermes_home
     from utils.spill_envelope import spill_and_preview
 
     return spill_and_preview(
-        text,
+        redact_sensitive_text(text),
         label="hook-rewake",
         max_chars=WAKE_OUTPUT_LIMIT,
         spill_dir=get_hermes_home() / "cache" / "spillover",

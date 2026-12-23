@@ -23,7 +23,7 @@ from agent.message_metadata import (
     RESTORED_FROM_STORE, TOOL_CALL_UID, TOOL_CALL_UIDS, TOOL_WRITE_RETRY, TURN_TOKEN, copy_identity_fields, message_identity, tool_call_uid_from_history,
 )
 from session_rules.tool_call_uids import tool_call_uid_map
-from session_rules.turn_spans import splice_turn_constituent
+from session_rules.turn_spans import holds_only_durable_turns, splice_turn_constituent
 from session_rules.turns import (
     MERGED_TURN_SPANS, message_uid_or_none, _durable_content, _is_ephemeral_scaffolding,
 )
@@ -366,6 +366,10 @@ def _db_flush_collect(agent, messages: list[dict], conversation_history: Optiona
             msg[_DB_PERSISTED_MARKER] = True
             if uid is not None:
                 store_uids.add(uid)
+            continue
+        # The alternation repair folded turns that each have their own row. Writing the fold over the first one's row
+        # would store the others twice. Left unmarked: its ``_row_id`` does not name every row it stands for.
+        if not replay_history and holds_only_durable_turns(msg):
             continue
         if (getattr(agent, "_hold_silence_reply", False) is True and not is_history
                 and msg.get("role") == "assistant" and msg.get("display_kind") is None):

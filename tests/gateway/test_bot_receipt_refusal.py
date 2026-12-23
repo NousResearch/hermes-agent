@@ -95,9 +95,14 @@ async def test_a_cron_report_parked_across_a_drain_is_delivered_on_the_next_tick
     from cron.bot_chat_legacy import drain_legacy_pending
     from gateway.session_bot import deliver
     from bots import live_delivery as mailbox
+    from dataclasses import replace
+    from types import SimpleNamespace
     loop = asyncio.get_running_loop()
+    # Cron dials the local control socket, whose interactive grant is ``session:operator``.
+    cron = SimpleNamespace(authority=bot.authority, actor=replace(
+        bot.connection.actor, capabilities=bot.connection.actor.capabilities | {'session:operator'}))
     monkeypatch.setattr(mailbox, 'authority_delivery', lambda home, params: asyncio.run_coroutine_threadsafe(
-        deliver(bot.connection, params), loop).result())
+        deliver(cron, params), loop).result())
     monkeypatch.setattr(mailbox, 'find_canonical_live_owner', lambda home: dict(
         profile_home=str(bot.home.resolve()), session_id='', lease_id='fixture', live_session_id=''))
     root = bot.home / 'cron' / 'bot_chat_pending'
@@ -116,13 +121,15 @@ async def test_a_cron_report_parked_across_a_drain_is_delivered_on_the_next_tick
     assert [row.request_id for row in rows] == ['bot:' + KEY]
 
 
-def _rpc_connection(bot):
-    """The relay Desktop's own connection: ``bot_relay.deliver`` crosses the contract-checked dispatch."""
+def _rpc_connection(bot, operator=False):
+    """The relay Desktop's own connection: ``bot_relay.deliver`` crosses the contract-checked dispatch.
+    ``operator``: the grant the local control socket's interactive ticket carries (cron's dial)."""
     from gateway.session_controls import AuthorityConnection
     return AuthorityConnection(bot.authority, object(), {
         'user_id': 'uid:1000', 'provider': 'local', 'profile_id': bot.authority.profile_id,
         'instance_id': bot.authority.instance_id,
-        'capabilities': ['session:read', 'session:submit', 'session:control', 'session:create']})
+        'capabilities': ['session:read', 'session:submit', 'session:control', 'session:create']},
+        operator=operator)
 
 
 @pytest.mark.asyncio

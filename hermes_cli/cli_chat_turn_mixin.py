@@ -434,9 +434,13 @@ class CLIChatTurnMixin:
             staged_user_message = stamp_message_timestamp({"role": "user", "content": message})
             from agent.completion_notices.rendering import TimelineNotification
             if isinstance(message, TimelineNotification):
+                from session_rules.display_kinds import notice_presentation
+                # A watch match's queued title is its whole text (the CLI prints it): store none, so a
+                # client derives the one-line title rather than repeating the notice as its label.
+                title = {"display_text": message.display_text} if message.display_text != str(message) else {}
                 staged_user_message.update(content=str(message), display_kind=message.display_kind,
-                                           display_metadata={"display_text": message.display_text,
-                                                             "notification_category": message.notification_category})
+                                           display_metadata=notice_presentation({
+                                               **title, "notification_category": message.notification_category}))
             agent._pending_cli_user_message = staged_user_message
             self.conversation_history.append(staged_user_message)
 

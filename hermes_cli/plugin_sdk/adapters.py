@@ -2,6 +2,7 @@
 
 from collections.abc import Callable, Mapping
 from typing import TYPE_CHECKING, Literal, TypeVar
+from urllib.parse import urlsplit, urlunsplit
 
 if TYPE_CHECKING:
     from hermes_sdk import OAuthResponse, OAuthStatus
@@ -35,6 +36,21 @@ def _rebuilt(cls: type[_Value], value: object) -> _Value:
     if isinstance(value, Mapping):
         return cls(**{str(key): field for key, field in value.items()})
     raise TypeError(f"Expected {cls.__name__}, got {type(value).__name__}")
+
+
+def _public_url(url: object) -> str | None:
+    """A configured endpoint without the parts that can carry a credential: userinfo, query and fragment.
+
+    None when it does not parse cleanly enough to tell them apart."""
+    if not isinstance(url, str):
+        return None
+    try:
+        scheme, netloc, path, query, fragment = urlsplit(url.strip())
+    except ValueError:
+        return None
+    if "@" in path + query + fragment:
+        return None
+    return urlunsplit((scheme, netloc.rpartition("@")[2], path, "", ""))
 
 
 class _Tools:

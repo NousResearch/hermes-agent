@@ -243,10 +243,13 @@ def _dispatch_bridge_tool(function_name: str, function_args: dict[str, Any],
 def _apply_request_middleware(
     function_name: str, function_args: dict[str, Any], ids: CallIds, trace: list[dict[str, Any]],
 ) -> tuple[dict[str, Any], dict[str, Any], list[dict[str, Any]]]:
-    """tool_request middleware: returns (args, original_args, trace); fail-open."""
+    """tool_request middleware: returns (args, original_args, trace); fail-open, except that an SDK plugin
+    that could not inspect the call refuses it with ``SdkMiddlewareError``."""
     try:
         mw = middleware.apply_tool_request_middleware(function_name, function_args, **ids.hook_kwargs())
         return mw.payload, mw.original_payload, mw.trace
+    except middleware.SdkMiddlewareError:
+        raise
     except Exception as _mw_err:
         logger.debug("tool_request middleware error: %s", _mw_err)
         return function_args, dict(function_args), trace
@@ -362,6 +365,11 @@ def _bound_grant(grant: _ToolGrant) -> Generator[None, None, None]:
     finally:
         grant.active = False
         _grant.reset(token)
+
+
+def in_tool_call() -> bool:
+    """Whether this context belongs to a tool invocation, or to work one started and left running."""
+    return _grant.get() is not None
 
 
 def call_nested_tool(name: str, args: dict[str, object], scope: str) -> object:
@@ -586,7 +594,11 @@ def handle_function_call(
     if receipt := fenced_refusal(ids.session_id, function_name, original_args):
         return _emit(receipt, status="blocked", error_type="effect_fence", error_message=receipt)
     if not skip_tool_request_middleware:
-        function_args, original_args, trace = _apply_request_middleware(function_name, function_args, ids, trace)
+        try:
+            function_args, original_args, trace = _apply_request_middleware(function_name, function_args, ids, trace)
+        except middleware.SdkMiddlewareError as refusal:
+            return _emit(tool_error(refusal, error_type="invalid_arguments"), status="blocked",
+                         error_type="invalid_arguments", error_message=str(refusal))
 
     try:
         if function_name in _AGENT_LOOP_TOOLS:

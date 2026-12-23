@@ -83,6 +83,7 @@ import {
   unbindTileRuntime
 } from '@/store/session-states'
 import { $portalShell, usePortalShell } from '@/store/shell-variant'
+import { $provisionalTileMessages, clearProvisionalTileMessages } from '@/store/tile-provisional-transcript'
 import type { SessionInfo } from '@/types/hermes'
 
 import type { SessionDragPayload } from './composer/inline-refs'
@@ -274,7 +275,7 @@ export function sessionTileContent(
 /** The tile's SessionView: the same atom shape the primary chat renders
  *  from, computed from this session's slice of `$sessionStates`. *$heldRuntimeId*
  *  is the last binding this pane painted, used while a fresh resume is in flight. */
-function buildTileView(storedSessionId: string, $heldRuntimeId: ReadableAtom<null | string>): SessionView {
+export function buildTileView(storedSessionId: string, $heldRuntimeId: ReadableAtom<null | string>): SessionView {
   const $boundRuntimeId = computed(
     $sessionTiles,
     tiles => tiles.find(t => t.storedSessionId === storedSessionId)?.runtimeId ?? null
@@ -292,7 +293,10 @@ function buildTileView(storedSessionId: string, $heldRuntimeId: ReadableAtom<nul
     return !state || state.storedSessionId === storedSessionId ? state : undefined
   })
 
-  const $messages = computed($state, state => state?.messages ?? NO_MESSAGES)
+  const $messages = computed(
+    [$state, $provisionalTileMessages],
+    (state, provisional) => state?.messages ?? provisional[storedSessionId] ?? NO_MESSAGES
+  )
 
   return {
     kind: 'tile',
@@ -660,6 +664,7 @@ export function SessionTilePane({ storedSessionId }: { storedSessionId: string }
 
     const previous = $heldRuntimeId.get()
     $heldRuntimeId.set(runtimeId)
+    clearProvisionalTileMessages(storedSessionId)
 
     // The replacement bound after a reclaim: retire the stale slice the pane
     // kept readable, unless something else still shows it.
@@ -670,7 +675,9 @@ export function SessionTilePane({ storedSessionId }: { storedSessionId: string }
         dropSessionState(previous)
       }
     }
-  }, [$heldRuntimeId, runtimeId])
+  }, [$heldRuntimeId, runtimeId, storedSessionId])
+
+  useEffect(() => () => clearProvisionalTileMessages(storedSessionId), [storedSessionId])
 
   // A pane closed before its replacement bound must not strand the slice the
   // reclaim handler kept for it.

@@ -1166,7 +1166,7 @@ export const PluginsTab = memo(function PluginsTab({
   )
 
   const handleInstall = useCallback(
-    (entry: CatalogEntry) => openCatalogPluginInstall(entry, scope, { tier: entry.source }),
+    (entry: CatalogEntry) => openCatalogPluginInstall(entry, scope, { tier: entry.source, title: entry.title }),
     [scope]
   )
 

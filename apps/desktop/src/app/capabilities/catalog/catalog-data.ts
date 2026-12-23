@@ -12,6 +12,8 @@ export type CatalogKind = 'skills' | 'plugins'
 export interface CatalogEntry {
   id: string
   name: string
+  /** Human name from the feed row; absent = the catalog name. */
+  title?: string
   description: string
   overview: string
   category: string
@@ -178,6 +180,7 @@ function catalogEntry(kind: CatalogKind, row: any): CatalogEntry {
     ...(row.provider ? { provider: row.provider as CatalogProvider } : {}),
     id: row.provider ? identifier : `${source}:${identifier}`,
     name,
+    title: text(row.title) || undefined,
     description,
     overview: text(row.overview),
     category,

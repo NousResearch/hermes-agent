@@ -29,7 +29,8 @@ describe('requestPluginCatalogInstallFromDeepLink', () => {
         name: 'aihubmix',
         repo: 'https://github.com/AIhubmix/hermes-provider-aihubmix',
         sha: 'b'.repeat(40),
-        subdir: 'aihubmix'
+        subdir: 'aihubmix',
+        title: 'AIHubMix'
       }
     })
 
@@ -40,7 +41,8 @@ describe('requestPluginCatalogInstallFromDeepLink', () => {
       catalogName: 'aihubmix',
       profile: null,
       repo: 'https://github.com/AIhubmix/hermes-provider-aihubmix#aihubmix',
-      sha: 'b'.repeat(40)
+      sha: 'b'.repeat(40),
+      title: 'AIHubMix'
     })
     expect($notifications.get()).toEqual([])
   })
@@ -129,6 +131,18 @@ describe('openCatalogPluginInstall', () => {
     })
 
     expect($pluginInstallRequest.get()).toMatchObject({ catalogName: 'weather', stayAfterInstall: true })
+  })
+
+  it('keeps an explicit title over the catalog entry title', () => {
+    $agentPlugins.set([])
+
+    openCatalogPluginInstall(
+      { name: 'weather', repo: 'https://github.com/x/weather', title: 'Catalog Title' },
+      'workbot',
+      { title: 'Explicit' }
+    )
+
+    expect($pluginInstallRequest.get()).toMatchObject({ catalogName: 'weather', title: 'Explicit' })
   })
 
   it('knows a desktop-only entry is installed from the plugin on disk (it has no agent row)', () => {

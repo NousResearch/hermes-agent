@@ -836,6 +836,14 @@ const LIVE_SESSION_STATUS_POLL_INTERVAL_MS = 1_500
 // edge the stream can't replay (see rehydrateLiveSessionStatuses) — matching
 // `CRON_BACKSTOP_INTERVAL_MS` instead of polling every 30 s while idle.
 export const LIVE_SESSION_STATUS_BACKSTOP_INTERVAL_MS = 5 * 60_000
+/** Maximum wait for a dropped `sessions.changed` to heal the sidebar chat list
+ *  while the window is visible (focused or not). Unchanged responses hit the
+ *  conditional ETag cache in `api-transport.ts` (`304 Not Modified`). Paused
+ *  while the window is hidden; reset whenever a matching `sessions.changed`
+ *  or return/wake refresh lands. */
+export const SESSIONS_VISIBLE_BACKSTOP_MS = 30_000
+/** Minimum gap between return-triggered (focus/visibility) profile + session refreshes. */
+export const SESSIONS_RETURN_MIN_GAP_MS = 5_000
 // Minimum gap between consecutive `sessions.changed`-triggered `session.active_list`
 // snapshots during bursts (e.g. many subagents flushing every 2 s). The first
 // tick still runs immediately; trailing ticks inside the gap collapse into one.
@@ -1201,6 +1209,88 @@ function visiblePoll(intervalMs: number, tick: () => void): () => void {
   }
 }
 
+/** Keep profiles and the sidebar chat list fresh after focus/visibility return,
+ *  power wake, or a dropped `sessions.changed` while visible (paused when hidden).
+ *  `refreshSessions` sends a normal GET so unchanged lists resolve as HTTP 304
+ *  via the ETag cache in `api-transport.ts` (and Chromium's HTTP cache in browsers). */
+function attachReturnAndSessionBackstop(params: {
+  activeConnectionId: null | string
+  activeGatewayProfile: string
+  onWake: () => void
+  refreshSessions: () => Promise<unknown> | unknown
+}): () => void {
+  const { activeConnectionId, activeGatewayProfile, onWake, refreshSessions } = params
+  let lastReturnAt = Date.now()
+  let backstopTimer: null | ReturnType<typeof setTimeout> = null
+
+  const clearBackstop = () => {
+    if (backstopTimer !== null) {
+      clearTimeout(backstopTimer)
+      backstopTimer = null
+    }
+  }
+
+  const scheduleBackstop = () => {
+    clearBackstop()
+
+    if (document.visibilityState === 'hidden') {
+      return
+    }
+
+    backstopTimer = setTimeout(() => {
+      backstopTimer = null
+
+      if (document.visibilityState === 'hidden') {
+        return
+      }
+
+      void refreshSessions()
+      scheduleBackstop()
+    }, SESSIONS_VISIBLE_BACKSTOP_MS)
+  }
+
+  const onReturn = () => {
+    if (document.visibilityState === 'hidden') {
+      clearBackstop()
+
+      return
+    }
+
+    if (Date.now() - lastReturnAt >= SESSIONS_RETURN_MIN_GAP_MS) {
+      lastReturnAt = Date.now()
+      void refreshProfiles().catch(() => undefined)
+      void refreshSessions()
+    }
+
+    scheduleBackstop()
+  }
+
+  const handleWake = () => {
+    lastReturnAt = Date.now()
+    onWake()
+    scheduleBackstop()
+  }
+
+  const unsubscribeSessionsChange = $sessionsChangeTick.listen(tick => {
+    if (sessionsNoticeMatchesOwner(sessionsChangeNoticeForTick(tick), activeConnectionId, activeGatewayProfile)) {
+      scheduleBackstop()
+    }
+  })
+
+  window.addEventListener('focus', onReturn)
+  document.addEventListener('visibilitychange', onReturn)
+  const unsubscribePower = window.hermesDesktop?.onPowerResume?.(handleWake)
+  scheduleBackstop()
+
+  return () => {
+    clearBackstop()
+    unsubscribeSessionsChange()
+    window.removeEventListener('focus', onReturn)
+    document.removeEventListener('visibilitychange', onReturn)
+    unsubscribePower?.()
+  }
+}
+
 /**
  * Keeps app data live while the gateway is open: an on-connect reseed (model /
  * profile / sessions + relative-cwd resolution), the cron / messaging /
@@ -1373,28 +1463,18 @@ export function useBackgroundSync({
     void syncAllProfileAvatarsFromGateway({ connectionId: activeConnectionId, profile: activeGatewayProfile })
     void refreshSessions()
 
-    let lastProfileFocusAt = Date.now()
-    const onReturn = () => {
-      if (document.visibilityState === 'hidden' || Date.now() - lastProfileFocusAt < 5_000) {
-        return
-      }
-
-      lastProfileFocusAt = Date.now()
-      void refreshProfiles().catch(() => undefined)
-    }
-
-    const onWake = () => {
-      lastProfileFocusAt = Date.now()
-      void refreshCurrentModel()
-      void refreshActiveProfile()
-      void refreshSessions()
-      void refreshProjects()
-      void refreshProjectTree()
-    }
-
-    window.addEventListener('focus', onReturn)
-    document.addEventListener('visibilitychange', onReturn)
-    const unsubscribePower = window.hermesDesktop?.onPowerResume?.(onWake)
+    const detachReturn = attachReturnAndSessionBackstop({
+      activeConnectionId,
+      activeGatewayProfile,
+      onWake: () => {
+        void refreshCurrentModel()
+        void refreshActiveProfile()
+        void refreshSessions()
+        void refreshProjects()
+        void refreshProjectTree()
+      },
+      refreshSessions
+    })
 
     // A RELATIVE workspace cwd (config `terminal.cwd: .`) renders as "." in the
     // file tree header — resolve it to the backend's absolute path once.
@@ -1412,11 +1492,7 @@ export function useBackgroundSync({
         .catch(() => undefined)
     }
 
-    return () => {
-      window.removeEventListener('focus', onReturn)
-      document.removeEventListener('visibilitychange', onReturn)
-      unsubscribePower?.()
-    }
+    return detachReturn
   }, [activeConnectionId, activeGatewayProfile, gatewayState, refreshCurrentModel, refreshSessions, requestGateway])
 
   // Reconnect backstop (#94779): turns that finished while the socket was

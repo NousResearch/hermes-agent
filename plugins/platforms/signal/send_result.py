@@ -9,7 +9,9 @@ def may_have_reached_daemon(exc: Exception) -> bool:
 
     if isinstance(exc, httpx.HTTPStatusError):
         return not 400 <= exc.response.status_code < 500
-    return not isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout))
+    return not isinstance(exc, (
+        httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout, httpx.ProxyError, httpx.UnsupportedProtocol,
+    ))
 
 
 def unconfirmed_send(data: object) -> bool:

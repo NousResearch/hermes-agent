@@ -19,19 +19,19 @@ def reset_scheduler():
     signal_rate_limit._reset_scheduler()
 
 
-async def _send(channel, url, image):
+async def _send(channel, url, image=None, text="once"):
     config = PlatformConfig(enabled=True, extra={"http_url": url, "account": "fixture"})
     discover_plugins()
     signal = platform_registry.get("signal")
     if channel == "standalone":
-        return await signal.standalone_sender_fn(config, "group:fixture", "once")
+        return await signal.standalone_sender_fn(config, "group:fixture", text)
     adapter = signal.adapter_factory(config)
     adapter._stop_typing_indicator = AsyncMock()
     async with httpx.AsyncClient() as adapter.client:
         if channel == "images":
             result = await adapter.send_multiple_images("group:fixture", [(f"file://{image}", "")])
         else:
-            result = await adapter._send_with_retry("group:fixture", "once")
+            result = await adapter._send_with_retry("group:fixture", text)
     return {"success": result.success, "error": result.error, **(result.raw_response or {})}
 
 
@@ -76,20 +76,44 @@ async def test_uncertain_signal_delivery_is_not_replayed(tmp_path, channel, repl
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("reason", ["rate_limit", "connect_error"])
-async def test_standalone_can_retry_before_acceptance(monkeypatch, reason):
+@pytest.mark.parametrize("channel", ["text", "standalone"])
+@pytest.mark.parametrize("setup_error", [
+    httpx.ConnectError, httpx.ProxyError, httpx.UnsupportedProtocol, pytest.param(None, id="rate_limit"),
+])
+async def test_can_retry_before_acceptance(monkeypatch, channel, setup_error):
     attempts = []
 
-    async def post(client, url, *, json):
+    async def post(client, url, *, json, **kwargs):
         attempts.append(json["method"])
         request = httpx.Request("POST", url)
         if len(attempts) == 1:
-            if reason == "connect_error":
-                raise httpx.ConnectError("not connected", request=request)
+            if setup_error is not None:
+                raise setup_error("not connected", request=request)
             return httpx.Response(200, request=request, json={"error": {"code": -5, "message": "Rate limit"}})
         return httpx.Response(200, request=request, json={"result": {"timestamp": 123}})
 
     monkeypatch.setattr(httpx.AsyncClient, "post", post)
-    result = await _send("standalone", "http://127.0.0.1:1", None)
+    result = await _send(channel, "http://127.0.0.1:1")
     assert attempts == ["send", "send"]
     assert result["success"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", [httpx.ProxyError, httpx.ReadError])
+async def test_failure_on_second_chunk_does_not_replay_the_first(monkeypatch, failure):
+    attempts = []
+
+    async def post(client, url, *, json, **kwargs):
+        attempts.append(json["params"]["message"])
+        request = httpx.Request("POST", url)
+        if len(attempts) == 2:
+            raise failure("connection failed", request=request)
+        return httpx.Response(200, request=request, json={"result": {"timestamp": 123}})
+
+    monkeypatch.setattr(httpx.AsyncClient, "post", post)
+    result = await _send("text", "http://127.0.0.1:1", text="word " * 1800)
+    assert len(attempts) == 2
+    assert not result["success"]
+    assert result["partial_overflow"]
+    assert (result["delivered_chunks"], result["total_chunks"]) == (1, 2)
+    assert result.get("delivery_uncertain", False) is (failure is httpx.ReadError)

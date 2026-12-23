@@ -752,6 +752,12 @@ class SignalAdapter(BasePlatformAdapter):
                         chat_id)
             last_result, err = await self._rpc_send(params, "RPC send failed")
             if err:
+                if idx > 1:
+                    # Even a pre-POST failure on this chunk must not replay the acknowledged prefix.
+                    err.raw_response = {
+                        **(err.raw_response or {}), "partial_overflow": True,
+                        "delivered_chunks": idx - 1, "total_chunks": len(chunks),
+                    }
                 return err
         # No editable message identifier; message_id=None keeps the stream consumer on the non-edit path.
         return SendResult(success=True, message_id=None, raw_response=last_result)

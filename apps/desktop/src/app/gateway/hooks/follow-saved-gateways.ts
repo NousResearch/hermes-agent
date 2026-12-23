@@ -1,3 +1,5 @@
+import { atom } from 'nanostores'
+
 import { routeSessionId } from '@/app/routes'
 import type { DesktopConnectionsRegistry } from '@/global'
 import {
@@ -19,7 +21,7 @@ function restartOnSaved(registry: DesktopConnectionsRegistry): void {
   const find = (id: null | string) => saved.find(row => row.id === id)
   // Where the user is already heading comes first. Full Desktop shares the list and can leave it without a
   // primary that Light can use.
-  const next = find($pendingConnectionId.get()) ?? (opening ? undefined : (find(registry.primary) ?? saved[0]))
+  const next = find($pendingConnectionId.get()) ?? ($opening.get() ? undefined : (find(registry.primary) ?? saved[0]))
 
   if (next) {
     restartOnConnection(next.id)
@@ -30,7 +32,7 @@ function restartOnSaved(registry: DesktopConnectionsRegistry): void {
 }
 
 /** What this window's own dial leads to, until it shows a connection. */
-let opening: null | string = null
+const $opening = atom<null | string>(null)
 let openings = 0
 
 /** The window is about to dial its own gateway: *route*, or without a connection what Electron makes of it. */
@@ -40,13 +42,14 @@ export function noteOpening(route: null | undefined | { connectionId: null | str
   }
 
   const turn = ++openings
-  opening = route?.connectionId || null
+  const id = route?.connectionId || null
+  $opening.set(id)
 
-  if (!opening) {
+  if (!id) {
     void window.hermesDesktop.getConnectionTarget?.(route?.profile).then(
-      id => {
+      target => {
         if (turn === openings) {
-          opening = id
+          $opening.set(target)
         }
       },
       () => undefined
@@ -57,7 +60,7 @@ export function noteOpening(route: null | undefined | { connectionId: null | str
 /** The gateway this window is opening, or else is on, is not in the list. The live connection says which it is on:
  *  for a moment after a removal the window can name another. An address that was never saved has no id. */
 function isGone(registry: DesktopConnectionsRegistry | null): boolean {
-  const id = opening ?? activeGatewayConnectionId()
+  const id = $opening.get() ?? activeGatewayConnectionId()
 
   return Boolean(id && registry && !registry.connections.some(row => row.id === id))
 }
@@ -98,11 +101,17 @@ export function followSavedGateways(): () => void {
 
   const offShown = $activeConnectionId.listen(() => {
     openings += 1
-    opening = null
+    $opening.set(null)
   })
 
-  const stops = [$gateway, $activeConnectionId, $connectionsRegistry].map(store => store.listen(() => void check()))
+  const stops = [$gateway, $activeConnectionId, $connectionsRegistry, $opening].map(store =>
+    store.listen(() => void check())
+  )
   const stop = () => [offShown, ...stops].forEach(off => off())
+
+  if ($opening.get()) {
+    void check()
+  }
 
   return stop
 }

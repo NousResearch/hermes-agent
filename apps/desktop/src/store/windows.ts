@@ -198,7 +198,7 @@ function restartWindow(connectionId: null | string): void {
     url.searchParams.delete(param)
   }
 
-  if (connectionId) {
+  if (connectionId || (window.hermesDesktop?.remoteOnlyBackend && isMainWindow())) {
     url.searchParams.set(RESTARTED, '1')
   }
 

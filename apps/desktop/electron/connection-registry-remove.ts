@@ -2,6 +2,7 @@ import { modeIsRemoteLike, normalizeRemoteBaseUrl, normalizeSshConfig } from './
 import { applyConnectionConfigAtomically } from './connection-config-apply'
 import {
   type ConnectionRegistry,
+  LOCAL_CONNECTION_ID,
   normalizeConnectionInput,
   reconcileRegistryDrift,
   removeConnection,
@@ -123,25 +124,43 @@ export function registerGlobalRoute(
 interface GlobalRouteIo {
   readConfig: () => Record<string, any>
   writeConfig: (config: Record<string, any>) => void
+  profiles?: {
+    connectionRemoved: (connectionId: string) => void
+    getDefault: () => { connectionId: null | string } | null
+  }
   log?: (message: string) => void
 }
 
 /**
- * Reset connection.json's app-global route when the saved list no longer holds it:
- * removed by the Webapp, or by a build that left the route behind. Without this the
+ * Reset connection.json's app-global route (and, on Light, a saved default
+ * profile route) when the saved list no longer holds it. Without this a
  * removed gateway keeps winning the primary boot route over the list's primary.
  */
 export function forgetRemovedGlobalRoute(registry: ConnectionRegistry, io: GlobalRouteIo): boolean {
+  let cleared = false
   const config = io.readConfig()
 
-  if (!globalRouteRemoved(registry, config)) {
-    return false
+  if (globalRouteRemoved(registry, config)) {
+    io.writeConfig(withoutGlobalRoute(config))
+    io.log?.('[connections] connection.json named a gateway no longer in the saved list; its route was reset to local')
+    cleared = true
   }
 
-  io.writeConfig(withoutGlobalRoute(config))
-  io.log?.('[connections] connection.json named a gateway no longer in the saved list; its route was reset to local')
+  const profiles = isLightVariant() ? io.profiles : undefined
+  const defaultId = profiles?.getDefault()?.connectionId
 
-  return true
+  if (
+    profiles &&
+    defaultId &&
+    defaultId !== LOCAL_CONNECTION_ID &&
+    !registry.connections.some(c => c.id === defaultId)
+  ) {
+    profiles.connectionRemoved(defaultId)
+    io.log?.(`[profile] cleared default gateway "${defaultId}": it is no longer in the saved list`)
+    cleared = true
+  }
+
+  return cleared
 }
 
 function registryAfterRemoval(registry: ConnectionRegistry, id: string): ConnectionRegistry {

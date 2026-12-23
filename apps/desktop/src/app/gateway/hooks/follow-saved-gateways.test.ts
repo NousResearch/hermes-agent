@@ -60,6 +60,8 @@ beforeEach(async () => {
 
 afterEach(() => {
   stop()
+  vi.stubGlobal('hermesDesktop', { remoteOnlyBackend: true })
+  noteOpening(null)
   popOut.is = false
   window.history.replaceState(null, '', '/')
   $pendingConnectionId.set(null)
@@ -184,6 +186,36 @@ describe('a window that is still opening its gateway', () => {
     await settle()
     expect(reloadWithoutLaunchRoute).toHaveBeenCalledOnce()
     expect(restartOnConnection).not.toHaveBeenCalled()
+  })
+
+  it('leaves when the removal reaches this window before its target lookup finishes', async () => {
+    await start()
+    const slow = Promise.withResolvers<null | string>()
+    target.mockReturnValueOnce(slow.promise)
+    noteOpening(null)
+    save(saved(['c']))
+    slow.resolve('b')
+    await settle()
+    expect(reloadWithoutLaunchRoute).toHaveBeenCalledOnce()
+  })
+
+  it('leaves when the list already dropped the explicit launch target', async () => {
+    await start(saved(['c']))
+    noteOpening({ connectionId: 'b' })
+    await settle()
+    expect(reloadWithoutLaunchRoute).toHaveBeenCalledOnce()
+  })
+
+  it('leaves when the launch target was noted before following started', async () => {
+    stop()
+    setPrimaryGatewayConnectionId(null)
+    $connection.set(null)
+    save(saved(['c']))
+    vi.stubGlobal('hermesDesktop', { connections: { list }, getConnectionTarget: target, remoteOnlyBackend: true })
+    noteOpening({ connectionId: 'b' })
+    stop = followSavedGateways()
+    await settle()
+    expect(reloadWithoutLaunchRoute).toHaveBeenCalledOnce()
   })
 
   it('goes by its latest try, also while the gateway it came from is still there', async () => {

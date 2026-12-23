@@ -20,6 +20,7 @@ from agent.conversation_compression import (
     compression_skipped_due_to_lock, context_compression_timed_out, conversation_history_after_compression,
 )
 from agent.conversation_compression_feasibility import ensure_compression_feasibility_checked
+from agent.prepared_compaction import defer_for_running_prepared
 from agent.turn_context import _review_fork_first_request_pending, timed_out_request_fits_window
 from agent.turn_context_compaction import (
     _apply_grown_window, _blocked_compress_reason, _clear_overflow_warn, _refund_api_call,
@@ -103,6 +104,9 @@ def run_preflight_compression(
         and (not v._preflight_compression_blocked or provider_overflow_preflight)
         and (not defer_preflight(request_pressure_tokens) or provider_overflow_preflight)
         and not _compression_cooldown
+        and not defer_for_running_prepared(
+            agent, v.messages, request_pressure_tokens, provider_overflow=provider_overflow_preflight
+        )
         and (
             compressor.should_compress(request_pressure_tokens, ignore_cooldown=True)
             if provider_overflow_preflight and accepts_keyword_argument(compressor.should_compress, "ignore_cooldown")
@@ -120,6 +124,7 @@ def run_preflight_compression(
             return _done("continue")
         if moa_prepared_request is not None:
             v.pending_moa_prepared_request = moa_prepared_request
+        agent._deferred_prepared_pass = None
         v.compression_attempts += 1
         # Compression is running: reset the blocked-overflow warning dedup so a
         # later blocked turn warns again.
@@ -339,7 +344,9 @@ def compress_after_tool_results(
             getattr(_compressor, "awaiting_real_usage_after_compression", False)
         )
         and _compressor.should_compress(_real_tokens)
+        and not defer_for_running_prepared(agent, messages, _real_tokens)
     ):
+        agent._deferred_prepared_pass = None
         compression_attempts += 1
         # Compression is running: reset blocked-overflow warning dedup so a
         # future blocked turn can warn again.

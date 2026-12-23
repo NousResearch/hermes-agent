@@ -416,6 +416,16 @@ def _run_preflight_passes(
     """Threshold-triggered preflight passes (honor ``compression.max_attempts`` like
     the loop's sites, default 3)."""
     from agent import turn_context as _tc
+    from agent.prepared_compaction import defer_for_running_prepared
+
+    if defer_for_running_prepared(agent, out.messages, _preflight_tokens):
+        logger.info(
+            "Preflight compression deferred: matching prepared pass still running and request fits "
+            "(~%s tokens, ctx %s, session %s)",
+            f"{_preflight_tokens:,}", f"{_compressor.context_length:,}", agent.session_id or "none",
+        )
+        return
+    agent._deferred_prepared_pass = None
 
     if not _tc.save_input_before_compaction(agent, out.messages, out.conversation_history):
         return  # a deferral, like a held compression lock: later passes this turn stay available

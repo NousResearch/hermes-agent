@@ -248,9 +248,12 @@ def build_api_request(
 def _deferred_marker_active(agent: Any) -> bool:
     """This session's deferral, and only while the compression that justified it still runs."""
     from agent.compression_lock_attestation import deferred_session
+    from agent.prepared_compaction import is_deferred_prepared_active
 
     marker = deferred_session.get()
-    return marker is not None and marker.session_id == agent.session_id and marker.active()
+    if marker is not None and marker.session_id == agent.session_id and marker.active():
+        return True
+    return is_deferred_prepared_active(agent)
 
 
 # Wire-body keys that carry input: Chat/Anthropic, Responses, Bedrock Converse.

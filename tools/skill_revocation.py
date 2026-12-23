@@ -426,6 +426,7 @@ def _skill_roots(home: Path) -> list[Path]:
     """Every folder *home* loads skills from."""
     from agent.skill_utils import get_skill_search_roots  # health: allow PLC0415 -- import cycle
 
+    # health: allow HX016 -- a read-only folder lookup binds only the home, not secrets or terminal policy
     token = set_hermes_home_override(str(home)) if home != get_hermes_home() else None
     try:
         return [root for _tier, root in get_skill_search_roots(home / "skills")]

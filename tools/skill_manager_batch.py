@@ -196,19 +196,15 @@ def _remove_created(post_dir, dir_pre_existed, written):
         shutil.rmtree(post_dir)
         return
     # The dir predates the batch (adopted empty leftover): unlink exactly the files the
-    # batch wrote there, then rmdir() the now-empty dirs up to and including the skill dir.
-    # rmdir() fails on anything left, so a file that landed out-of-band survives.
+    # batch wrote there, then rmdir() the empty dirs up to and including the skill dir (the
+    # failed op may have made one). rmdir() fails on anything left, so a file that landed
+    # out-of-band survives.
     for rel in ("SKILL.md", *written):
-        target = post_dir / rel
         with suppress(OSError):
-            target.unlink()
-        for parent in target.parents:
-            if parent == post_dir or not parent.is_relative_to(post_dir):
-                break
-            with suppress(OSError):
-                parent.rmdir()
-    with suppress(OSError):
-        post_dir.rmdir()
+            (post_dir / rel).unlink()
+    for directory, _, _ in os.walk(post_dir, topdown=False):
+        with suppress(OSError):
+            os.rmdir(directory)
 
 
 def _restore_existing(directory, claim, snap, external):
@@ -262,16 +258,20 @@ def _provider_changed(before, directory):
     return data != before[0] or (before[1] is not None and inode != before[1])
 
 
-def _rollback(snapshots, results, claims):
-    """Undo only operations applied to the exact claimed path, never a fresh name lookup."""
+def _rollback(snapshots, results, folders, claims):
+    """Undo each op in the folder it wrote (``folders``, one per result), never a fresh name lookup."""
     notes = []
     # A bare and category-qualified name may identify one directory. Restore it once,
     # including external writes through either name, before our own rename changes its inode.
     by_target = {}
-    for result in results:
-        by_target.setdefault(claims[result["name"]][2], []).append(result)
-    for applied in by_target.values():
-        nm = applied[0]["name"]
+    for result, folder in zip(results, folders):
+        by_target.setdefault(Path(folder or claims[result["name"]][0]).resolve(), []).append(result)
+    for target, applied in by_target.items():
+        # An op can reach a folder by a display name this batch gave it: use the name that claimed it.
+        nm = next((n for n in (*(r["name"] for r in applied), *claims) if claims[n][2] == target), None)
+        if nm is None:
+            notes.append(f"ROLLBACK SKIPPED for '{applied[0]['name']}' (no snapshot of {target})")
+            continue
         pre_dir, snap, dir_pre_existed, external = snapshots[nm]
         directory, claim, _ = claims[nm]
         try:
@@ -361,18 +361,21 @@ def _skill_manage_batch(operations, default_name: str | None = None, task_id: st
             return tool_error(snap_err, success=False)
         # Single-op path with the gate bypassed (the batch already cleared/staged it).
         results = []
+        pending = []  # (folder, publish) per applied op: history and usage are written only on commit
         rollback_failed = False
         token = _smt._skill_gate_bypass.set(True)
         try:
             for i, op in enumerate(operations):
-                raw = _smt._skill_manage_from({**op, "name": names[i], "operations": None},
-                                              task_id=task_id, session_id=session_id)
                 try:
-                    parsed = json.loads(raw)
-                except Exception:
-                    parsed = {"success": False, "error": "unparseable op result"}
+                    parsed = json.loads(_smt._skill_manage_from(
+                        {**op, "name": names[i], "operations": None},
+                        task_id=task_id, session_id=session_id, _pending=pending))
+                except Exception as exc:  # e.g. a file name the filesystem refuses
+                    logger.exception("skill_manage batch operation raised; undoing the batch")
+                    parsed = {"success": False, "error": f"{type(exc).__name__}: {exc}"}
                 if not parsed.get("success"):
-                    note, rollback_failed = _rollback(snapshots, results, claims)
+                    note, rollback_failed = _rollback(snapshots, results, [f for f, _ in pending], claims)
+                    pending.clear()
                     fail = {  # key order is wire-visible
                         "success": False,
                         "error": (f"operations[{i}] ({op['action']} on '{names[i]}') failed: "
@@ -392,6 +395,8 @@ def _skill_manage_batch(operations, default_name: str | None = None, task_id: st
                 results.append(entry)
         finally:
             _smt._skill_gate_bypass.reset(token)
+            for _, publish in pending:
+                publish()
             if rollback_failed:
                 # Keep the snapshots so the operator can still recover by hand.
                 logger.warning("skill_manage batch rollback failed, snapshots kept at %s", snap_root)

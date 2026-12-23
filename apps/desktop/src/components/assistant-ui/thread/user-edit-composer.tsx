@@ -15,7 +15,7 @@ import {
   useState
 } from 'react'
 
-import { isEmptySlashArgumentStage } from '@/app/chat/composer/composer-utils'
+import { isEmptySlashArgumentStage, slashMenuFinished } from '@/app/chat/composer/composer-utils'
 import { ComposerDirectiveActions } from '@/app/chat/composer/directive-actions'
 import { COMPOSER_DROP_ACTIVE_CLASS, COMPOSER_DROP_FADE_CLASS } from '@/app/chat/composer/drop-affordance'
 import {
@@ -319,7 +319,7 @@ export const UserEditComposer: FC<UserEditComposerProps> = ({ cwd, gateway, sess
     const before = textBeforeCaret(editor)
     const typed = detectTrigger(before ?? composerPlainText(editor))
     // A `/` source with no adapter offers no menu (the onboarding chat before its setup ends).
-    const detected = typed?.kind === '/' && !slash.adapter ? null : typed
+    const detected = typed?.kind === '/' && (!slash.adapter || slashMenuFinished(typed.query)) ? null : typed
 
     if (detected) {
       const rect = editor.getBoundingClientRect()

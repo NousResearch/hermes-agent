@@ -10,6 +10,7 @@ import pytest
 from persistence.conversation.messages import ConversationRequest, TranscriptView
 from session_rules.turns import MESSAGE_UID, repair_message_sequence
 from tests.agent.test_compression_adoption_preserves_live_tail import _build_agent_with_db, _keep_protected_tail
+from tests.agent.test_session_row_under_live_agent_persist import _drop_row
 from tests.fixtures.storage_read import conversation
 from tests.fixtures.storage_seed import seed_messages, seed_session
 from tests.gateway.fixtures.storage_handles import storage_handle
@@ -53,6 +54,15 @@ def test_rotation_stores_each_folded_turn_once(tmp_path, follow_up):
         assert [m["content"] for m in stored].count("answer") <= 1
         repair_message_sequence(agent, messages)
         agent._persist_user_message_idx = len(messages) - 1
+
+
+def test_rebuilding_a_missing_session_replays_both_folded_requests(tmp_path):
+    db, agent, messages = _folded_session(tmp_path, "REPLAY", "also check the tests")
+    _drop_row(db, "REPLAY")
+    messages.append({"role": "assistant", "content": "done"})
+    assert agent._flush_messages_to_session_db(messages, messages[:-1])
+    text = "\n".join(content for _, content in _user_rows(db, "REPLAY"))
+    assert text.count("please continue") == text.count("also check the tests") == 1
 
 
 def test_a_folded_turn_with_no_row_of_its_own_is_still_saved(tmp_path):

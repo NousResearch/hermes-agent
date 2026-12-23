@@ -13,14 +13,14 @@ pytestmark = pytest.mark.platforms("windows")
 def test_local_env_defers_git_bash_init_until_first_execute(tmp_path):
     """Constructing LocalEnvironment on Windows must not eagerly spawn Git Bash;
     the first execute() call initializes the session once."""
-    orig_init = LocalEnvironment.init_session
+    orig_init = LocalEnvironment._init_session_impl
     calls = []
 
     def tracking_init(self, **kwargs):
         calls.append((self.cwd, kwargs))
         return orig_init(self, **kwargs)
 
-    with patch.object(LocalEnvironment, "init_session", tracking_init):
+    with patch.object(LocalEnvironment, "_init_session_impl", tracking_init):
         env = LocalEnvironment(cwd=str(tmp_path))
         assert env._session_initialized is False
         assert calls == []

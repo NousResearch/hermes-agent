@@ -1579,8 +1579,11 @@ class LocalEnvironment(HostEnvShell):
         if not _IS_WINDOWS:
             self.init_session()
 
-    def init_session(self, *, move_session: bool = True, timeout: int | None = None):
-        super().init_session(move_session=move_session, timeout=timeout)
+    def init_session(self):
+        self._init_session_impl(move_session=True, timeout=None)
+
+    def _init_session_impl(self, *, move_session: bool = True, timeout: int | None = None):
+        super()._init_session_impl(move_session=move_session, timeout=timeout)
         if getattr(self, "_init_session_transient_result", None) is None:
             self._session_initialized = True
 
@@ -1605,9 +1608,9 @@ class LocalEnvironment(HostEnvShell):
     def _run_deferred_init(self, timeout: int | None) -> dict | None:
         ctx = getattr(self, "_init_context", None)
         if ctx is not None:
-            ctx.run(self.init_session, move_session=False, timeout=timeout)
+            ctx.run(self._init_session_impl, move_session=False, timeout=timeout)
         else:
-            self.init_session(move_session=False, timeout=timeout)
+            self._init_session_impl(move_session=False, timeout=timeout)
         return getattr(self, "_init_session_transient_result", None)
 
     def _before_execute_for_timeout(self, timeout: int) -> dict | None:

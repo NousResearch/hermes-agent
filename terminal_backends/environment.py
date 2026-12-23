@@ -410,11 +410,16 @@ class BaseEnvironment(LongLivedProcessMixin, ABC):
             snap_tmp_template=self._quote_shell_path((snap or self._snapshot_path) + _SNAP_TMP_SUFFIX),
             cwd_marker=self._cwd_marker)
 
-    def init_session(self, *, move_session: bool = True, timeout: int | None = None):
+    def init_session(self):
         """Capture the login shell environment into the snapshot file (once, after construction).
         On success ``_snapshot_ready`` is set so commands source the snapshot instead of running
         under ``bash -l``. On failure, fall back to ``bash -l`` per command — unless a non-login
-        probe shows login bash itself is dead, in which case prefer ``bash -c``.
+        probe shows login bash itself is dead, in which case prefer ``bash -c``."""
+        self._init_session_impl(move_session=True, timeout=None)
+
+    def _init_session_impl(self, *, move_session: bool = True, timeout: int | None = None):
+        """Internal implementation for ``init_session`` keeping ``init_session(self)`` compatible
+        with zero-arg subclass overrides (such as ``PluginEnvironment.init_session``).
 
         ``move_session=False`` keeps deferred startup from mutating ``self.cwd`` before
         ``execute()`` decides whether a deleted directory fails (126) or falls back.
@@ -438,7 +443,7 @@ class BaseEnvironment(LongLivedProcessMixin, ABC):
             if move_session:
                 self._update_cwd(result)
             logger.info("Session snapshot created (session=%s, cwd=%s)", self._session_id, self.cwd)
-        except Exception as exc:
+        except Exception as exc:  # health: allow BLE001 -- snapshot bootstrap boundary degrades to non-login fallback
             self._snapshot_ready = False
             self._prefer_nonlogin, detail = self._probe_nonlogin_fallback(str(exc))
             if self._prefer_nonlogin:

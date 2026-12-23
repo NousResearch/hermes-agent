@@ -490,6 +490,15 @@ function preservedDefaultFromOptions(
     existingProvider && existingProvider.toLowerCase() !== 'auto'
       ? existingProvider
       : String(options?.providers?.find((p: ModelOptionProvider) => p.is_current)?.slug ?? matchedSlug)
+  const existingRow =
+    options?.providers?.find((p: ModelOptionProvider) => String(p.slug).toLowerCase() === existingSlug.toLowerCase()) ??
+    options?.providers?.find((p: ModelOptionProvider) => p.is_current)
+
+  // If the previously configured default provider was disconnected/unauthenticated,
+  // let the replacement provider supply a working default instead of leaving chat broken.
+  if (existingRow?.authenticated === false) {
+    return null
+  }
 
   return { providerSlug: existingSlug, defaultModel: existingModel, keepExistingDefault: true }
 }

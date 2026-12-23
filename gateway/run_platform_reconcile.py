@@ -67,8 +67,9 @@ class BuildPrint:
     can share a manifest name; it used to be the registration alone, so a platform another plugin took
     over kept its old adapter) and that plugin's code revision (an updated plugin's adapter is rebuilt
     from the new code; one a reload merely re-imported keeps running); ``env`` = the profile ``.env``
-    values the platform owns (its env prefixes), which adapters read directly at connect (Slack's app
-    token never reaches the config). ``env`` None = not taken (a reconnect-queued entry rereads env at its next attempt).
+    values the platform owns (its env prefixes, and the names its entry or its plugin's manifest declares),
+    which adapters read directly at connect (Slack's app token never reaches the config). ``env`` None =
+    not taken (a reconnect-queued entry rereads env at its next attempt).
     ``ready``: the registered entry's requirements probe (``check_fn``) as this read saw it, None when not
     taken or once an adapter was built. Requirements can turn met through state no config or ``.env`` holds
     (a pairing file a plugin writes): an attempt that built nothing because they were unmet is retried
@@ -99,6 +100,51 @@ def _runner_read_env(entry: Any) -> frozenset:
     names = {getattr(entry, attr, "") for attr in (
         "allowed_users_env", "allow_all_env", "group_allowed_chats_env", "allow_bots_env", "cron_deliver_env_var")}
     return frozenset(n for n in names if n)
+
+
+def _claimed_platform_env(mine: set) -> tuple[set, tuple]:
+    """``(names, prefixes)`` the registry entries of every platform but *mine* (platform names) claim outright.
+    Never imports an adapter: one not loaded yet claims what its manifest requires."""
+    from gateway.platform_registry import platform_registry
+    from hermes_cli.profile_channels import config_env_table_keys
+    others = [entry for entry in platform_registry.loaded_entries() if entry.name not in mine]
+    names = {name for name, platform in config_env_table_keys(others).items() if platform not in mine}
+    for entry in others:
+        names |= {*entry.required_env, *_runner_read_env(entry), *(entry.own_policy_env or ())}
+    for name in platform_registry.registered_names() - mine:
+        names |= platform_registry.activation_env(name)
+    return names, tuple(prefix for entry in others for prefix in entry.shared_env_prefixes or ())
+
+
+def declared_platform_env(entry: Any, owner: str) -> set:
+    """The env names, whatever their prefix, a platform reads as declared by its registered entry
+    (``required_env``) and by the manifest of the plugin ``owner`` (a plugin key), reserved names left out.
+    The entry's own names are the platform's even when another shares them; a manifest speaks for the whole
+    plugin, so a name only it declares is every one of its platforms' unless another plugin's entry claims it.
+    Call inside ``settled_plugin_registrations()``."""
+    from gateway.platform_registry import platform_registry
+    from hermes_cli.plugins import get_plugin_manager
+    from hermes_cli.plugins_context import _BLOCKED_SECRET_ENV_VARS
+    from hermes_cli.plugins_settings.fields import declared_env_names
+    loaded = get_plugin_manager()._plugins.get(owner) if owner else None
+    names = {n for n in getattr(entry, "required_env", None) or () if isinstance(n, str) and n}
+    names = {n for n in names if n.upper() not in _BLOCKED_SECRET_ENV_VARS}
+    manifest = declared_env_names(loaded.manifest) - names if loaded is not None else frozenset()
+    if not manifest:
+        return names
+    siblings = {name for name in platform_registry.registered_names() if _platform_owner(name) == owner}
+    claimed, prefixes = _claimed_platform_env({entry.name} | siblings)
+    return names | {n for n in manifest if n not in claimed and not n.startswith(prefixes)}
+
+
+def foreign_env_prefixes(mine: set) -> tuple:
+    """The env prefixes of Hermes itself and of every platform but *mine* (platform names): a declared name
+    under one of them belongs to its prefix's owner."""
+    from gateway.config import Platform
+    from gateway.platform_registry import platform_registry
+    from hermes_cli.profile_channels import platform_env_prefixes
+    names = {p.value for p in Platform} | platform_registry.registered_names()
+    return ("GATEWAY_", "HERMES_", *(prefix for name in names - mine for prefix in platform_env_prefixes(name)))
 
 
 def _platform_owner(name: str) -> str:
@@ -158,6 +204,7 @@ def platform_build_print(platform: Any, platform_config: Any, home: Optional[Pat
         entry = platform_registry.get(platform.value) if registered and home is not None else None
         owner = _platform_owner(platform.value) if registered else ""
         revision = _owner_revision(owner)
+        declared = declared_platform_env(entry, owner) if entry is not None else set()
     settings = {f.name: getattr(platform_config, f.name) for f in fields(platform_config)
                 if f.compare and f.name not in _RUNNER_OWNED_FIELDS}
     settings["extra"] = {k: v for k, v in (settings.get("extra") or {}).items() if k not in _RUNNER_STAMPED_EXTRA}
@@ -170,8 +217,12 @@ def platform_build_print(platform: Any, platform_config: Any, home: Optional[Pat
     prefixes = platform_env_prefixes(platform.value)
     if dotenv is None:
         dotenv = load_env_file(Path(home) / ".env")
+    if declared:
+        foreign = foreign_env_prefixes({platform.value})
+        declared = {n for n in declared if not n.startswith(foreign)}
     owned = {k: v for k, v in dotenv.items()
-             if k.startswith(prefixes) and k not in skip and not k.startswith(tuple(f"{n}_" for n in skip))}
+             if (k.startswith(prefixes) or k in declared)
+             and k not in skip and not k.startswith(tuple(f"{n}_" for n in skip))}
     return BuildPrint(config, _digest(owned), _requirements_met(entry), plugin)
 
 
@@ -998,23 +1049,67 @@ class GatewayPlatformReconcileMixin:
         """Blocking; call inside the profile's scope (its plugin registry decides ``registered``)."""
         return platform_build_print(platform, platform_config, profile_home)
 
-    async def _retire_stale_profile_platforms(self, profile_name: str, profile_home: Path, current,
-                                              claimed: dict) -> None:
-        """Secondary rescan: retire live adapters whose platform is no longer wanted or whose build
-        print changed; ``_start_one_profile_adapters`` then builds whatever is missing (the restart's
-        second half). A retired adapter's claims leave ``claimed``: its own rebuild is not a duplicate."""
+    async def _secondary_wanted_prints(self, profile_home: Path, platforms: dict) -> dict:
+        """The build print of every one of *platforms* a named profile wants: enabled, with a credential in
+        its own scope."""
         from contextvars import copy_context
         from gateway.run import _platform_has_bot_credential, _profile_runtime_scope
+        with _profile_runtime_scope(profile_home, hydrate_secrets=False):
+            wanted = {p: c for p, c in platforms.items() if c.enabled and _platform_has_bot_credential(p, c)}
+            ctx = copy_context()
+        return await asyncio.to_thread(
+            ctx.run, lambda: {p: self._secondary_build_print(profile_home, p, c) for p, c in wanted.items()})
+
+    async def _execute_secondary_plan(self, profile_name: str, profile_home: Path, fresh, wanted: Optional[dict],
+                                      claimed: dict, batch, *, among: Optional[set] = None) -> None:
+        """Apply a named profile's loaded config *fresh*: publish it, retire what *wanted* (its
+        :meth:`_secondary_wanted_prints`; None on a first serve, which has nothing to retire) no longer
+        covers, and stage what is missing into *batch* for the caller to connect. A failure releases what it
+        staged. *among*: only these platforms; the profile's others keep their config and adapters."""
+        from gateway.run_adapters_recovery import _StagedProfileAdapter
+        configs = getattr(self, "_profile_configs", None)
+        if configs is None:
+            configs = self._profile_configs = {}
+        if among is None:
+            configs[profile_name] = fresh
+        else:
+            for platform in among:
+                if platform in fresh.platforms:
+                    configs[profile_name].platforms[platform] = fresh.platforms[platform]
+                else:
+                    configs[profile_name].platforms.pop(platform, None)
+        if wanted is not None:
+            await self._retire_stale_profile_platforms(profile_name, profile_home, wanted, claimed, among=among)
+        multiplex = self._multiplex_on()  # ty: ignore[missing-attribute]
+        profile_map = self._profile_adapters.setdefault(profile_name, {})  # ty: ignore[missing-attribute]
+        checkpoint = batch.checkpoint()
+        try:
+            for platform, platform_config in fresh.platforms.items():
+                if among is not None and platform not in among:
+                    continue
+                if platform_config.enabled:
+                    self._renew_systemd_boot_during_prep(batch, platform)  # ty: ignore[missing-attribute]
+                adapter = await self._prepare_one_profile_platform(  # ty: ignore[missing-attribute]
+                    profile_name, profile_home, platform, platform_config, multiplex, profile_map,
+                    defer_install=batch.defer_installs)
+                if adapter is not None:
+                    self._stage_or_defer_adapter(  # ty: ignore[missing-attribute]
+                        _StagedProfileAdapter(profile_name, profile_home, platform, adapter), claimed, batch)
+        except BaseException:
+            batch.rollback(self._release_secondary_claims, checkpoint)  # ty: ignore[missing-attribute]
+            raise
+
+    async def _retire_stale_profile_platforms(self, profile_name: str, profile_home: Path, wanted: dict,
+                                              claimed: dict, *, among: Optional[set] = None) -> None:
+        """Retire live adapters whose platform is no longer *wanted* (platform -> build print) or whose print
+        changed; :meth:`_execute_secondary_plan` then builds whatever is missing (the restart's second
+        half). A retired adapter's claims leave ``claimed``: its own rebuild is not a duplicate. *among*:
+        judge only these platforms."""
         profile_map = self._profile_adapters.get(profile_name) or {}
         queued = (getattr(self, "_profile_failed_platforms", None) or {}).get(profile_name) or {}
         built = (getattr(self, "_profile_build_prints", None) or {}).setdefault(profile_name, {})
-        with _profile_runtime_scope(profile_home, hydrate_secrets=False):
-            wanted_cfg = {p: c for p, c in current.platforms.items()
-                          if c.enabled and _platform_has_bot_credential(p, c)}
-            ctx = copy_context()
-        wanted = await asyncio.to_thread(
-            ctx.run, lambda: {p: self._secondary_build_print(profile_home, p, c) for p, c in wanted_cfg.items()})
-        plan = plan_platform_changes(wanted, built, {*profile_map, *queued})
+        judged = built if among is None else {p: bp for p, bp in built.items() if p in among}
+        plan = plan_platform_changes(wanted, judged, {*profile_map, *queued})
         for platform in plan.forget:
             built.pop(platform, None)
         plans = getattr(self, "_profile_platform_plans", None)
@@ -1026,7 +1121,7 @@ class GatewayPlatformReconcileMixin:
             built.pop(platform, None)
             logger.info("Platform reconcile: %s %s (profile: %s)", platform.value,
                         "restarting" if platform in plan.restart else "stopped", profile_name)
-        self._disown_removed_secondary_bots(profile_name, wanted)
+        self._disown_removed_secondary_bots(profile_name, wanted, among)
 
     def _disown_removed_secondary_bots(self, profile_name: str, wanted: dict, among: Optional[set] = None) -> None:
         """The profile's bot ownership outlives a disconnect (cron and delivery keep its routed homes off

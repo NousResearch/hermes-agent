@@ -1,9 +1,11 @@
 """``reconcile-plugin-platforms`` applies one plugin's platform changes and leaves every other platform alone,
 for the launch profile and a named one, without marking the untouched changes as applied."""
 import asyncio
+import contextlib
 import json
 import os
 import threading
+from dataclasses import replace
 
 import pytest
 
@@ -187,7 +189,7 @@ def test_an_env_name_belongs_to_its_most_specific_platform(chats):
     platform_registry.register(PlatformEntry(
         name=longer, label=longer, adapter_factory=lambda c: None, check_fn=lambda: True, plugin_name="pro"))
     try:
-        owns = _env_owner({Platform(OWN)})
+        owns = _env_owner(f"{OWN}-plugin", {Platform(OWN)})
         names = ("OWNCHAT_TOKEN", "SHARED_VENDOR_KEY", "OWNCHAT_PRO_TOKEN", "SLACK_BOT_TOKEN",
                  "GATEWAY_ALLOW_ALL_USERS", "UNRELATED_KEY")
         assert [name for name in names if owns(name)] == ["OWNCHAT_TOKEN", "SHARED_VENDOR_KEY"]
@@ -287,3 +289,366 @@ def test_the_verb_refuses_an_unserved_home_and_a_missing_plugin(tmp_path, monkey
         loop.call_soon_threadsafe(loop.stop)
         thread.join(timeout=5)
         loop.close()
+
+
+# ── credentials named outside the platform's prefix ──────────────────────────────────────────────
+
+VENDOR, REGISTERED, PORTABLE = "ACME_BOT_TOKEN", "ACME_REGISTERED_KEY", "ACME_PORTABLE_KEY"
+
+
+def _declare(monkeypatch, home, key, **manifest):
+    """*home*'s record of the plugin *key*, as a load of its manifest leaves it in that profile's manager."""
+    from gateway.run import _profile_runtime_scope
+    from hermes_cli.plugins import LoadedPlugin, discover_plugins, get_plugin_manager
+    from hermes_cli.plugins_manifest import PluginManifest
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    with _profile_runtime_scope(home):
+        discover_plugins()
+        monkeypatch.setitem(get_plugin_manager()._plugins, key,
+                            LoadedPlugin(PluginManifest(name=key, key=key, **manifest), enabled=True))
+
+
+def _reregister(name, **changes):
+    platform_registry.register(replace(platform_registry.get(name), **changes))
+
+
+def _dotenv(home, **values):
+    (home / ".env").write_text("".join(f"{k}={v}\n" for k, v in values.items()), encoding="utf-8")
+
+
+def _absent(monkeypatch, *names):
+    for name in names:
+        monkeypatch.setenv(name, "")  # restored afterwards, whatever a reconcile writes
+        monkeypatch.delenv(name)
+
+
+@contextlib.asynccontextmanager
+async def _multiplexed(root, named, monkeypatch):
+    """A multiplexing gateway: *root* is its launch profile, *named* the served profile ``work``."""
+    from agent.secret_scope import is_multiplex_active, set_multiplex_active
+    monkeypatch.setattr("gateway.run_startup.recover_left_core_in", lambda *a, **k: [])
+    runner = await _boot(root, monkeypatch)
+    multiplexed = is_multiplex_active()
+    set_multiplex_active(True)
+    try:
+        runner.config.multiplex_profiles = True  # as a gateway that starts multiplexing in place does
+        monkeypatch.setattr(runner, "_primary_platform_home", lambda: root)
+        runner._served_profile_homes = {"default": root, "work": named}
+        await runner._start_one_profile_adapters("work", named, {})
+        yield runner
+    finally:
+        set_multiplex_active(multiplexed)
+
+
+def _homes(tmp_path):
+    root = tmp_path / ".hermes"
+    named = root / "profiles" / "work"
+    named.mkdir(parents=True)
+    _dotenv(root)
+    _dotenv(named)
+    return root, named
+
+
+def test_a_manifest_declares_its_plugins_env_names(tmp_path, monkeypatch, chats):
+    """Native string and mapping entries, and a portable package's secrets under their ``env`` or default
+    name. Reserved names, Hermes' own and another platform's stay out."""
+    from gateway.run_plugin_platforms import _env_owner
+    key = f"{OWN}-plugin"
+    foreign = ["GATEWAY_ALLOW_ALL_USERS", "HERMES_YOLO_MODE", "HTTPS_PROXY", "SLACK_BOT_TOKEN", "OTHERCHAT_TOKEN"]
+    _declare(monkeypatch, tmp_path, key, requires_env=["ACME_A", {"name": "ACME_B"}, {"prompt": "nameless"}, *foreign],
+             optional_env=["ACME_C", {"name": "ACME_D"}])
+    owns = _env_owner(key, {Platform(OWN)})
+    names = ("ACME_A", "ACME_B", "ACME_C", "ACME_D", "OWNCHAT_TOKEN", "UNRELATED_KEY", *foreign)
+    assert [name for name in names if owns(name)] == ["ACME_A", "ACME_B", "ACME_C", "ACME_D", "OWNCHAT_TOKEN"]
+    assert not _env_owner(f"{OTHER}-plugin", {Platform(OTHER)})("ACME_A")
+
+    _declare(monkeypatch, tmp_path, key, portable=True, config_schema={
+        "token": {"type": "secret", "env": "ACME_A"}, "api_key": {"type": "secret", "required": True},
+        "region": {"type": "str", "env": "ACME_REGION"}, "proxy": {"type": "secret", "env": "HTTPS_PROXY"},
+        "slack": {"type": "secret", "env": "SLACK_BOT_TOKEN"}})
+    owns = _env_owner(key, {Platform(OWN)})
+    names = ("ACME_A", "OWNCHAT_PLUGIN_API_KEY", "ACME_REGION", "HTTPS_PROXY", "SLACK_BOT_TOKEN")
+    assert [name for name in names if owns(name)] == ["ACME_A", "OWNCHAT_PLUGIN_API_KEY"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("watcher_first", [False, True])
+async def test_a_manifest_credential_starts_the_platform_and_its_yaml_reaches_the_environment(
+        tmp_path, monkeypatch, chats, watcher_first):
+    """The platform is enabled by a variable only its manifest names. Whichever of the scoped reconcile and
+    the watcher comes first starts it, once; the scoped one leaves the other plugin's changes pending."""
+    from gateway.platforms._shared import apply_yaml_bridge
+    from hermes_cli.config import get_env_value
+    names = (VENDOR, "ACME_SERVER", "OTHERVENDOR_SERVER", "OTHERCHAT_COLOR")
+    _absent(monkeypatch, *names)
+    home = tmp_path / "home"
+    home.mkdir()
+    _dotenv(home)
+    _declare(monkeypatch, home, f"{OWN}-plugin", requires_env=[{"name": VENDOR}], optional_env=["ACME_SERVER"])
+    _declare(monkeypatch, home, f"{OTHER}-plugin", optional_env=["OTHERVENDOR_SERVER"])
+    for name, server in ((OWN, "ACME_SERVER"), (OTHER, "OTHERVENDOR_SERVER")):
+        _reregister(name, apply_yaml_config_fn=lambda _yaml, cfg, server=server: apply_yaml_bridge(
+            cfg, [("server", server, "str")]))
+    _reregister(OWN, env_enablement_fn=lambda: {"seen": get_env_value(VENDOR)} if get_env_value(VENDOR) else None,
+                is_connected=lambda config: bool(config.extra.get("seen")))
+    _write(home, otherchat=1)
+    runner = await _boot(home, monkeypatch)
+    assert chats == [f"+{OTHER}"]
+    chats.clear()
+
+    _dotenv(home, **{VENDOR: "new", "OTHERCHAT_COLOR": "blue"})
+    _edit(home, ownchat={"server": "own.example"}, otherchat={"server": "other.example"})
+    everything = {VENDOR: "new", "ACME_SERVER": "own.example", "OTHERVENDOR_SERVER": "other.example",
+                  "OTHERCHAT_COLOR": "blue"}
+
+    def live():
+        return {name: os.environ[name] for name in names if name in os.environ}
+
+    if watcher_first:
+        await runner._reconcile_primary_platforms_if_changed()
+        assert live() == everything and sorted(chats) == [f"+{OTHER}", f"+{OWN}", f"-{OTHER}"]
+        chats.clear()
+        assert (await reconcile_plugin_platforms(runner, None, f"{OWN}-plugin"))["changed"] is False
+        assert live() == everything and chats == []
+        return
+    answer = await reconcile_plugin_platforms(runner, None, f"{OWN}-plugin")
+    assert answer["started"] == [OWN] and chats == [f"+{OWN}"]
+    assert live() == {VENDOR: "new", "ACME_SERVER": "own.example"}
+    chats.clear()
+    await runner._reconcile_primary_platforms_if_changed()
+    assert live() == everything and chats == [f"-{OTHER}", f"+{OTHER}"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("scoped", [True, False], ids=["plugin", "full"])
+@pytest.mark.parametrize("profile", ["standalone", "primary", "named"])
+@pytest.mark.parametrize("name", [VENDOR, REGISTERED, PORTABLE])
+async def test_rotating_a_credential_only_the_adapter_reads_restarts_it(
+        tmp_path, monkeypatch, chats, profile, name, scoped):
+    """The config never carries the value. A gate the runner reads itself restarts nothing."""
+    from hermes_cli.config import get_env_value
+    _absent(monkeypatch, name, "ACME_USERS")
+    root, named = _homes(tmp_path)
+    home = named if profile == "named" else root
+    _declare(monkeypatch, home, f"{OWN}-plugin", **(
+        {"portable": True, "config_schema": {"key": {"type": "secret", "env": PORTABLE}}} if name == PORTABLE
+        else {"requires_env": [VENDOR], "optional_env": ["ACME_USERS"]}))
+    read, make = [], platform_registry.get(OWN).adapter_factory
+
+    def reads_it(config):
+        read.append(get_env_value(name))
+        return make(config)
+
+    _reregister(OWN, adapter_factory=reads_it, required_env=[REGISTERED], allowed_users_env="ACME_USERS")
+    _dotenv(home, **{name: "old"})
+    if profile != "named":
+        monkeypatch.setenv(name, "old")  # as the gateway's own start loads its .env
+    for each in (root, named):
+        _write(each, ownchat=1 if each == home else None, otherchat=1)
+
+    async with contextlib.AsyncExitStack() as stack:
+        if profile == "standalone":
+            runner = await _boot(root, monkeypatch)
+        else:
+            runner = await stack.enter_async_context(_multiplexed(root, named, monkeypatch))
+            if profile == "primary":  # its prints and adapters under multiplexing
+                await runner.reconcile_profile_platforms(None, reason="test")
+        which = "work" if profile == "named" else None
+
+        async def ask():
+            chats.clear()
+            if scoped:
+                return await reconcile_plugin_platforms(runner, which, f"{OWN}-plugin")
+            return await runner.reconcile_profile_platforms(which, reason="test")
+
+        assert (await ask())["changed"] is False and read[-1] == "old"
+        _dotenv(home, **{name: "new"})
+        assert (await ask())["restarted"] == [OWN]
+        assert chats == [f"-{OWN}", f"+{OWN}"] and read[-1] == "new"
+        _dotenv(home, **{name: "new", "ACME_USERS": "someone"})
+        assert (await ask())["changed"] is False and chats == []
+
+
+@pytest.mark.asyncio
+async def test_a_manifest_does_not_take_over_names_another_platforms_entry_claims(tmp_path, monkeypatch, chats):
+    """The plugin's manifest repeats names the other platform's registry entry declares: neither its
+    credential nor its YAML gate is published or hashed for this plugin, and both wait for the watcher."""
+    from gateway.config import PlatformConfig
+    from gateway.platforms._shared import apply_yaml_bridge
+    from gateway.run_platform_reconcile import platform_build_print
+    from gateway.run_plugin_platforms import _env_owner
+    claimed = ("VENDOR_BOT_TOKEN", "VENDOR_USERS", "VENDOR_POLICY", "VENDOR_ENABLE", "VENDORTOOL_KEY")
+    _absent(monkeypatch, *claimed, VENDOR)
+    home, key = tmp_path / "home", f"{OWN}-plugin"
+    home.mkdir()
+    _dotenv(home)
+    _write(home, ownchat=1, otherchat=1)
+    _declare(monkeypatch, home, key, requires_env=[VENDOR, *claimed])
+    _reregister(OTHER, required_env=["VENDOR_BOT_TOKEN"], allowed_users_env="VENDOR_USERS",
+                own_policy_env=("VENDOR_POLICY", ""), env_enable_credentials=("VENDOR_ENABLE",),
+                shared_env_prefixes=("VENDORTOOL_",),
+                apply_yaml_config_fn=lambda _yaml, cfg: apply_yaml_bridge(cfg, [("users", "VENDOR_USERS", "str")]))
+
+    def selected():
+        owns = _env_owner(key, {Platform(OWN)})
+        prints = {n: platform_build_print(Platform(OWN), PlatformConfig(enabled=True), home, dotenv=dotenv).env
+                  for n, dotenv in {"": {}, **{n: {n: "x"} for n in (VENDOR, *claimed)}}.items()}
+        return [n for n in (VENDOR, *claimed) if owns(n)], [n for n in (VENDOR, *claimed) if prints[n] != prints[""]]
+
+    assert selected() == ([VENDOR], [VENDOR])
+    runner = await _boot(home, monkeypatch)
+    chats.clear()
+    _dotenv(home, VENDOR_BOT_TOKEN="new")
+    _edit(home, otherchat={"users": "alice"})
+    answer = await reconcile_plugin_platforms(runner, None, key)
+    assert answer["changed"] is False and chats == [] and not {*claimed} & os.environ.keys()
+    await runner._reconcile_primary_platforms_if_changed()
+    assert (os.environ["VENDOR_BOT_TOKEN"], os.environ["VENDOR_USERS"]) == ("new", "alice")
+    assert chats == [f"-{OTHER}", f"+{OTHER}"]
+
+    # A credential both entries declare is each one's own: a rotation must reach both adapters.
+    _reregister(OWN, required_env=["VENDOR_BOT_TOKEN"])
+    assert selected() == ([VENDOR, "VENDOR_BOT_TOKEN"],) * 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("scoped", [True, False], ids=["plugin", "full"])
+async def test_a_plugins_credential_restarts_each_of_its_platforms(tmp_path, monkeypatch, chats, scoped):
+    """One plugin, two platforms, one vendor credential only one of their entries lists: both adapters read
+    it. A third platform, another plugin's or one without an owner, keeps what its entry claims."""
+    from gateway.config import PlatformConfig
+    from gateway.run_platform_reconcile import platform_build_print
+    third = "thirdchat"
+    _absent(monkeypatch, VENDOR, "THIRD_KEY")
+    home, key = tmp_path / "home", f"{OWN}-plugin"
+    home.mkdir()
+    _dotenv(home, **{VENDOR: "old"})
+    monkeypatch.setenv(VENDOR, "old")  # as the gateway's own start loads its .env
+    _write(home, ownchat=1, otherchat=1)
+    _declare(monkeypatch, home, key, requires_env=[VENDOR, "THIRD_KEY"])
+    _reregister(OWN, required_env=[VENDOR])
+    _reregister(OTHER, plugin_name=key)
+    try:
+        for owner in ("third-plugin", ""):
+            platform_registry.register(PlatformEntry(
+                name=third, label=third, adapter_factory=lambda c: None, check_fn=lambda: False, plugin_name=owner,
+                required_env=["THIRD_KEY"]))
+            for name in (OWN, OTHER):
+                empty, vendor, foreign = (platform_build_print(
+                    Platform(name), PlatformConfig(enabled=True), home, dotenv=dotenv).env
+                    for dotenv in ({}, {VENDOR: "x"}, {"THIRD_KEY": "x"}))
+                assert vendor != empty and foreign == empty
+    finally:
+        platform_registry.unregister(third)
+
+    runner = await _boot(home, monkeypatch)
+    chats.clear()
+    _dotenv(home, **{VENDOR: "new"})
+    answer = await (reconcile_plugin_platforms(runner, None, key) if scoped
+                    else runner.reconcile_profile_platforms(None, reason="test"))
+    assert sorted(answer["restarted"]) == [OTHER, OWN] and os.environ[VENDOR] == "new"
+    assert sorted(chats) == [f"+{OTHER}", f"+{OWN}", f"-{OTHER}", f"-{OWN}"]
+
+
+# ── dependency verdicts ──────────────────────────────────────────────────────────────────────────
+
+@pytest.mark.asyncio
+async def test_a_dependency_failure_and_its_recovery_replace_only_the_plugins_own_reason(
+        tmp_path, monkeypatch, chats):
+    met = {OWN: True}
+    _absent(monkeypatch, "OWNCHAT_TOKEN")
+    _reregister(OWN, check_fn=lambda: met[OWN], env_enablement_fn=lambda: {"on": True},
+                is_connected=lambda _config: True)
+    home = tmp_path / "home"
+    home.mkdir()
+    _dotenv(home, OWNCHAT_TOKEN="t")
+    monkeypatch.setenv("OWNCHAT_TOKEN", "t")
+    _write(home)
+    runner = await _boot(home, monkeypatch)
+    runner._primary_blocked_platforms = {OTHER: "its own reason"}
+    assert Platform(OWN) in runner.adapters
+
+    async def ask():
+        chats.clear()
+        answer = await reconcile_plugin_platforms(runner, None, f"{OWN}-plugin")
+        recorded = runner.platform_change_ledger.drain("default")
+        assert (recorded["platforms"], recorded["reasons"]) == (answer["platforms"], answer["reasons"])
+        return answer
+
+    met[OWN] = False
+    answer = await ask()
+    assert answer["stopped"] == [OWN] and chats == [f"-{OWN}"]
+    assert answer["platforms"][OWN] == "unavailable" and "dependencies" in answer["reasons"][OWN]
+    assert answer["reasons"][OTHER] == "its own reason"
+
+    met[OWN] = True
+    answer = await ask()
+    assert answer["started"] == [OWN] and chats == [f"+{OWN}"]
+    assert answer["platforms"][OWN] == "connected" and answer["reasons"] == {OTHER: "its own reason"}
+
+
+# ── the named-profile executor both paths share ──────────────────────────────────────────────────
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("scoped", [True, False], ids=["plugin", "rescan"])
+async def test_a_failed_named_profile_start_releases_its_claims_and_is_retried(
+        tmp_path, monkeypatch, chats, scoped):
+    root, named = _homes(tmp_path)
+    _write(root)
+    _write(named, otherchat=1)
+    async with _multiplexed(root, named, monkeypatch) as runner:
+        async def ask():
+            chats.clear()
+            if scoped:
+                return await reconcile_plugin_platforms(runner, "work", f"{OWN}-plugin")
+            return await runner._start_one_profile_adapters("work", named, {})
+
+        stage, held = runner._stage_or_defer_adapter, []
+
+        def fails_once_staged(candidate, claimed, batch):
+            stage(candidate, claimed, batch)
+            held.extend(runner._secondary_held_claims)
+            raise RuntimeError("staging failed")
+
+        _write(named, ownchat=1, otherchat=1)
+        monkeypatch.setattr(runner, "_stage_or_defer_adapter", fails_once_staged)
+        with pytest.raises(RuntimeError, match="staging failed"):
+            await ask()
+        assert held == [("work", Platform(OWN))] and not runner._secondary_held_claims
+        assert f"+{OWN}" not in chats and set(runner._profile_adapters["work"]) == {Platform(OTHER)}
+
+        monkeypatch.setattr(runner, "_stage_or_defer_adapter", stage)
+        await ask()
+        assert chats == [f"+{OWN}"] and set(runner._profile_adapters["work"]) == {Platform(OWN), Platform(OTHER)}
+
+
+@pytest.mark.asyncio
+async def test_the_plugin_path_and_a_rescan_leave_a_named_profile_in_the_same_state(tmp_path, monkeypatch, chats):
+    """The same edits through either path; with nothing else edited they agree at every step."""
+    async def walk(base, scoped):
+        root, named = _homes(base)
+        _write(root)
+        _write(named, ownchat=1, otherchat=1)
+        steps = []
+        async with _multiplexed(root, named, monkeypatch) as runner:
+            other = runner._profile_adapters["work"][Platform(OTHER)]
+            other_config = runner._profile_configs["work"].platforms[Platform(OTHER)]
+            for value in (2, None, 3, 3):
+                chats.clear()
+                _write(named, ownchat=value, otherchat=1)
+                if scoped:
+                    answer = await reconcile_plugin_platforms(runner, "work", f"{OWN}-plugin")
+                    assert runner._profile_configs["work"].platforms[Platform(OTHER)] is other_config
+                else:
+                    answer = await runner.reconcile_profile_platforms("work", reason="test")
+                assert runner._profile_adapters["work"][Platform(OTHER)] is other
+                steps.append((answer, list(chats), set(runner._profile_bot_platforms["work"]),
+                              runner._profile_configs["work"].platforms[Platform(OWN)].extra["v"],
+                              runner.platform_plan_in_flight("work")))
+        return steps
+
+    scoped = await walk(tmp_path / "scoped", True)
+    assert [bots for _answer, _log, bots, _v, _plan in scoped] == [
+        {Platform(OWN), Platform(OTHER)}, {Platform(OTHER)}, *[{Platform(OWN), Platform(OTHER)}] * 2]
+    assert [log for _answer, log, *_rest in scoped] == [[f"-{OWN}", f"+{OWN}"], [f"-{OWN}"], [f"+{OWN}"], []]
+    assert scoped == await walk(tmp_path / "full", False)

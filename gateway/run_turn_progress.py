@@ -658,9 +658,10 @@ class GatewayTurnProgressMixin:
         # monotonic() until which a flood-refused edit's retry_after runs: no progress call fires
         # into that window, the buffer just keeps absorbing lines (#76494).
         flood_until: float = 0.0
-        # A progress update held back by that window: delivered once it closes, even when no
-        # further tool event arrives (a long-running last tool must not leave the bubble stale).
+        # A progress update held back by that window or by the edit throttle: delivered once it closes,
+        # even when no further tool event arrives (a long-running last tool must not leave the bubble stale).
         flood_pending: bool = False
+        shown: Any = None  # (message_id, text) of the last confirmed send/edit: the final flush skips a repeat
         # (message_id, text) of bubbles a content reset closed while their update was flood-held.
         owed_bubbles: list = dataclasses.field(default_factory=list)
         # The buffer (no bubble id yet) holds a remainder a reset carried out of a flood-held
@@ -706,7 +707,7 @@ class GatewayTurnProgressMixin:
             kwargs["metadata"] = ctx._progress_metadata
         result = await st.adapter.edit_message(**kwargs)
         if result.success:
-            st.unconfirmed_edits = 0
+            st.unconfirmed_edits, st.shown = 0, (message_id, content)
         return result
 
     @staticmethod
@@ -741,6 +742,8 @@ class GatewayTurnProgressMixin:
         result = await st.adapter.send(
             chat_id=ctx.source.chat_id, content=text, reply_to=ctx._progress_reply_to, metadata=ctx._progress_metadata,
         )
+        if result.success:
+            st.shown = (result.message_id, text)
         self._track_progress_result(result)
         return result
 
@@ -872,12 +875,16 @@ class GatewayTurnProgressMixin:
         return raw
 
     async def _flush_progress_edit(self, st) -> None:
-        if st.can_edit and st.progress_lines and st.progress_msg_id and not _in_flood_window(st):
+        text = self._progress_text(st.progress_lines)
+        if st.can_edit and text and st.progress_msg_id and not _in_flood_window(st) and st.shown != (st.progress_msg_id, text):
             with suppress(Exception):
-                await self._edit_progress_message(st, st.progress_msg_id, self._progress_text(st.progress_lines))
+                await self._edit_progress_message(st, st.progress_msg_id, text)
 
     async def _drain_progress_on_cancel(self, st) -> None:
         ctx = self._ctx
+        if not ctx._run_still_current() or self._agent_interrupted():
+            self._drain_progress_queue()  # as in the loop: nothing renders after a stop
+            return
         with suppress(Exception):
             while not ctx.progress_queue.empty():
                 raw = ctx.progress_queue.get_nowait()
@@ -951,7 +958,7 @@ class GatewayTurnProgressMixin:
         return True
 
     async def _deliver_flood_pending_progress(self, st) -> bool:
-        """Idle tick: push the update a flood window held back once the window has closed.
+        """Idle tick: push the update a flood window or the edit throttle held back once it has closed.
 
         Returns True when it attempted delivery, so the caller spaces retries by the edit interval.
         The update stays owed until a send/edit lands (the delivery paths retire it), so a transient
@@ -1002,6 +1009,13 @@ class GatewayTurnProgressMixin:
             self._drain_progress_queue()
             return
         st = self._progress_edit_state(adapter)
+        try:
+            await self._run_progress_loop(st)
+        except asyncio.CancelledError:  # caught out here: the turn may end during any of the loop's sleeps
+            await self._drain_progress_on_cancel(st)
+
+    async def _run_progress_loop(self, st) -> None:
+        ctx = self._ctx  # ty: ignore[missing-attribute]
         last_edit_ts = 0.0
         EDIT_INTERVAL = 1.5  # Minimum seconds between edits (Telegram flood control)
         while True:
@@ -1009,7 +1023,13 @@ class GatewayTurnProgressMixin:
                 if not ctx._run_still_current():
                     self._drain_progress_queue()
                     return
-                raw = ctx.progress_queue.get_nowait()
+                try:
+                    raw = ctx.progress_queue.get_nowait()
+                except queue.Empty:
+                    if time.monotonic() - last_edit_ts >= EDIT_INTERVAL and await self._deliver_flood_pending_progress(st):
+                        last_edit_ts = time.monotonic()
+                    await asyncio.sleep(0.3)
+                    continue
                 # Drain silently when interrupted: events queued in the window between tool parse
                 # and interrupt processing should not render as bubbles.
                 if self._agent_interrupted():
@@ -1025,6 +1045,8 @@ class GatewayTurnProgressMixin:
                     # queued messages before sending a single batched edit.
                     remaining = EDIT_INTERVAL - (time.monotonic() - last_edit_ts)
                     if remaining > 0:
+                        if st.can_edit:
+                            st.flood_pending = True  # owed: the idle tick shows it if no further event does
                         await asyncio.sleep(remaining)
                         continue
                     if not ctx._run_still_current():
@@ -1033,15 +1055,8 @@ class GatewayTurnProgressMixin:
                         continue
                 last_edit_ts = time.monotonic()
                 await self._progress_restore_typing(st)
-            except queue.Empty:
-                if time.monotonic() - last_edit_ts >= EDIT_INTERVAL and await self._deliver_flood_pending_progress(st):
-                    last_edit_ts = time.monotonic()
-                await asyncio.sleep(0.3)
-            except asyncio.CancelledError:
-                await self._drain_progress_on_cancel(st)
-                return
             except Exception as e:
-                logger.error("Progress message error: %s", e)
+                logger.error("Progress message error: %s", e, exc_info=True)
                 await asyncio.sleep(1)
 
     # ── ID-bearing lifecycle callbacks (agent thread) ───────────────────────────────────────

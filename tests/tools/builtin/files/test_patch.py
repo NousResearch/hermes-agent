@@ -593,3 +593,49 @@ def test_v4a_addition_only_hunk_with_context_hint_and_disambiguation(tmp_path):
     assert "def first():\n    x = 1" in text
     assert "def second():\n    x = 2" in text
 
+
+BLOB = b"\x00\x01\x02\xff" * 64
+
+
+def _apply_v4a(tmp_path, body):
+    ops, err = parse_v4a_patch(f"*** Begin Patch\n{body}\n*** End Patch\n")
+    assert err is None
+    return apply_v4a_operations(ops, ShellFileOperations(LocalEnvironment(cwd=str(tmp_path)), cwd=str(tmp_path)))
+
+
+@pytest.mark.parametrize("dest", [None, "renamed.bin"])
+@pytest.mark.parametrize("content", [BLOB, b"text over the cap\n"], ids=["binary", "over_read_cap"])
+def test_v4a_file_without_readable_text_is_deleted_or_renamed(tmp_path, monkeypatch, content, dest):
+    """Whether a Delete/Move source is there is not whether its text can be read: the text read was the
+    presence check, so a binary file could be neither deleted nor renamed ("file not found")."""
+    if content is not BLOB:
+        monkeypatch.setattr("tools.builtin.files.operations._RAW_READ_MAX_BYTES", 4)
+    src = tmp_path / "blob.bin"
+    src.write_bytes(content)
+    result = _apply_v4a(tmp_path, f"*** Move File: {src} -> {tmp_path / dest}" if dest else f"*** Delete File: {src}")
+    assert result.success, result.error
+    assert not src.exists()
+    assert not dest or (tmp_path / dest).read_bytes() == content
+
+
+@pytest.mark.parametrize("case", ["directory", "binary_move_then_update", "image_move_then_update",
+                                  "image_update_in_place", "text_move_to_image_name_then_update"])
+def test_v4a_refusal_names_the_reason_and_changes_nothing(tmp_path, case):
+    """A source that is there is never reported absent, and a binary file renamed earlier in the patch has
+    no text for a later Update: that must fail validation, not after the rename has applied. An image reads
+    as binary with no error, and is no more editable as text; nor is text once it sits under an image name."""
+    ext = ".png" if case.startswith("image") else ""
+    src, dst = tmp_path / f"src{ext}", tmp_path / f"dst{ext or '.png' * case.startswith('text')}"
+    content = b"first\nsecond\n" if case.startswith("text") else BLOB
+    if case == "directory":
+        src.mkdir()
+        body = f"*** Delete File: {src}"
+    else:
+        src.write_bytes(content)
+        body = (f"*** Update File: {src}\n+appended" if case == "image_update_in_place" else
+                f"*** Move File: {src} -> {dst}\n*** Update File: {dst}\n+appended")
+    result = _apply_v4a(tmp_path, body)
+    assert not result.success
+    assert "no files were modified" in result.error and "not found" not in result.error
+    assert src.exists() and not dst.exists()
+    assert case == "directory" or src.read_bytes() == content

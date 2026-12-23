@@ -90,16 +90,17 @@ _OP_MARKERS: list[tuple[OperationType, re.Pattern]] = [
     (OperationType.DELETE, re.compile(r'\*\*\*\s*Delete\s+File:\s*(.+)')),
     (OperationType.MOVE, re.compile(r'\*\*\*\s*Move\s+File:\s*(.+?)\s*->\s*(.+)'))]
 _HINT_RE = re.compile(r'@@\s*(.+?)\s*@@')
-# Validation-overlay content of a binary file: present, but with no text to edit.
-_BINARY = object()
-_BINARY_TEXT_ERROR = "binary file, cannot be edited as text"
+# Validation-overlay content of a file that is present but has no text to edit: binary, or over
+# ``read_file_raw``'s size cap.
+_NO_TEXT = object()
+_NO_TEXT_ERROR = "binary or oversized file, cannot be edited as text"
 
 
 def _text_read_error(r: Any) -> Optional[str]:
     """Why a raw read has no editable text, or None. An image read is binary WITHOUT an
     error (``read_file_raw`` short-circuits before byte detection), so ``error`` alone
     would hand back ``""`` as the file's text and an Update would overwrite the image."""
-    return r.error or (_BINARY_TEXT_ERROR if getattr(r, "is_binary", False) else None)
+    return r.error or (_NO_TEXT_ERROR if getattr(r, "is_binary", False) else None)
 
 
 def _has_image_name(path: str) -> bool:
@@ -274,8 +275,8 @@ def _validate_operations(operations: list[PatchOperation], file_ops: Any) -> lis
         if key in pending_content:
             # Apply re-reads the path, and an image name reads as binary whatever text an
             # earlier Add or Move put there: refuse now, before that operation has applied.
-            if pending_content[key] is _BINARY or _has_image_name(path):
-                return None, _BINARY_TEXT_ERROR
+            if pending_content[key] is _NO_TEXT or _has_image_name(path):
+                return None, _NO_TEXT_ERROR
             return pending_content[key], None
         if key in removed_paths:
             return None, "file not found"
@@ -283,20 +284,19 @@ def _validate_operations(operations: list[PatchOperation], file_ops: Any) -> lis
         err = _text_read_error(r)
         return (None, err) if err else (r.content, None)
 
-    def _source(path: str, missing: str, *, past_cap_ok: bool = False) -> tuple[Any, Optional[str]]:
-        """``(content, error)`` of a Delete/Move source. The text reader refuses a binary file,
-        but it is still a file to remove or rename. Any other failed read is reported as itself:
-        only ``not_found`` says the path is absent. ``past_cap_ok``: a file over read_file_raw's
-        cap exists, and a Delete needs no content."""
+    def _source(path: str, missing: str) -> tuple[Any, Optional[str]]:
+        """``(content, error)`` of a Delete/Move source. The text reader refuses a binary file and
+        one over its size cap, but each is still a file to remove or rename. Any other failed read
+        is reported as itself: only ``not_found`` says the path is absent."""
         key = _overlay_key(path, file_ops)
         if key in pending_content:
             return pending_content[key], None
         if key in removed_paths:
             return None, missing
         r = file_ops.read_file_raw(path)
-        if getattr(r, "is_binary", False):
-            return _BINARY, None
-        if not r.error or (past_cap_ok and getattr(r, "_too_large", False)):
+        if getattr(r, "is_binary", False) or getattr(r, "_too_large", False):
+            return _NO_TEXT, None
+        if not r.error:
             return r.content, None
         return None, missing if getattr(r, "not_found", False) else r.error
 
@@ -367,7 +367,7 @@ def _validate_operations(operations: list[PatchOperation], file_ops: Any) -> lis
             errors.append(denied)
             continue
         if op.operation == OperationType.DELETE:
-            if err := _source(op.file_path, "file not found for deletion", past_cap_ok=True)[1]:
+            if err := _source(op.file_path, "file not found for deletion")[1]:
                 errors.append(f"{op.file_path}: {err}")
             else:
                 _remove(op.file_path)
@@ -571,8 +571,9 @@ def _apply_update(op: PatchOperation, file_ops: Any) -> ApplyResult:
     """Apply each hunk via fuzzy replace, then write once."""
     from tools.builtin.files.fuzzy import boundary_note, fuzzy_find_and_replace, is_already_applied
     read_result = file_ops.read_file_raw(op.file_path)  # raw: no line numbers / truncation
-    if read_error := _text_read_error(read_result):
-        return _fail(f"Cannot read file: {read_error}")
+    read_error = _text_read_error(read_result)
+    if read_error or read_result.content is None:
+        return _fail(f"Cannot read file: {read_error or 'file content unavailable'}")
     current_content: str = read_result.content
     new_content: str = current_content
     notes: list[str] = []  # escape-drift corrections, appended by fuzzy_find_and_replace

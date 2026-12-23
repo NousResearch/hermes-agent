@@ -16,6 +16,7 @@ from hermes_constants import (
     get_skills_dir,
     get_subprocess_home,
 )
+from utils.files import content_digest
 
 logger = logging.getLogger(__name__)
 
@@ -628,6 +629,28 @@ def get_untrusted_project_skills_root() -> Optional[tuple[Path, int]]:
 # write artifacts into the user's checkout).
 _PROJECT_SCAN_SOURCE = "project-local"
 _PROJECT_QUARANTINE_CACHE: dict[str, bool] = {}  # skill_dir -> quarantined
+
+
+def frontmatter_list(frontmatter: dict, key: str) -> list:
+    raw = frontmatter.get(key)
+    return raw if isinstance(raw, list) else [raw] if raw else []
+
+
+def frontmatter_str_list(frontmatter: dict, key: str) -> list[str]:
+    return [str(a).strip() for a in frontmatter_list(frontmatter, key) if str(a).strip()]
+
+
+def read_skill_text(skill_file: Path, read: Optional[dict]) -> str:
+    """``read_text(encoding="utf-8-sig")``, recording the manifest digest of the bytes read in *read*."""
+    try:
+        data = skill_file.read_bytes()
+    except OSError as e:
+        if read is not None:
+            read[str(skill_file)] = f"<{type(e).__name__}>"  # what _file_digest records for the same failure
+        raise
+    if read is not None:
+        read[str(skill_file)] = content_digest(data)
+    return data.decode("utf-8-sig").replace("\r\n", "\n").replace("\r", "\n")
 
 
 def _project_quarantine_key(skill_dir: Path) -> str:

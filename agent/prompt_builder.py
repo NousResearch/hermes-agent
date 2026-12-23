@@ -27,14 +27,14 @@ from agent.runtime_cwd import resolve_agent_cwd
 from agent.skill_utils import (
     can_read_skills,
     SKILL_PROMPT_DESC_LIMIT, TIER_LOCAL, clip_skill_description, extract_skill_conditions, extract_skill_description,
-    get_disabled_skill_names, get_skill_desc_limit, get_skill_search_roots,
-    iter_skill_index_files, parse_frontmatter, scan_matches_manifest, skill_matches_apps, skill_matches_environment,
+    frontmatter_list, frontmatter_str_list, get_disabled_skill_names, get_skill_desc_limit, get_skill_search_roots,
+    iter_skill_index_files, parse_frontmatter, read_skill_text, scan_matches_manifest, skill_matches_apps, skill_matches_environment,
     skill_matches_platform, skill_matches_platform_list,
 )
 from approval.threat_patterns import scan_for_threats as _scan_for_threats
 from session_rules.turns import STEER_MARKER_CLOSE, STEER_MARKER_OPEN
 from utils import atomic_json_write, file_cache_version
-from utils.files import content_digest, file_signature, mtime_is_racy
+from utils.files import file_signature, mtime_is_racy
 
 logger = logging.getLogger(__name__)
 
@@ -1235,15 +1235,6 @@ def _load_skills_snapshot(skills_dir: Path, manifest: Optional[dict] = None) -> 
     return None
 
 
-def _frontmatter_list(frontmatter: dict, key: str) -> list:
-    raw = frontmatter.get(key)
-    return raw if isinstance(raw, list) else [raw] if raw else []
-
-
-def _frontmatter_str_list(frontmatter: dict, key: str) -> list[str]:
-    return [str(a).strip() for a in _frontmatter_list(frontmatter, key) if str(a).strip()]
-
-
 def _build_snapshot_entry(skill_file: Path, skills_dir: Path, frontmatter: dict, description: str) -> dict:
     """Serialisable metadata dict for one skill."""
     parts = skill_file.relative_to(skills_dir).parts
@@ -1257,9 +1248,9 @@ def _build_snapshot_entry(skill_file: Path, skills_dir: Path, frontmatter: dict,
         "rel": skill_file.relative_to(skills_dir).as_posix(),
         "description": description, "platforms": [str(p).strip() for p in platforms],
         "conditions": extract_skill_conditions(frontmatter),
-        "requires_apps": _frontmatter_str_list(frontmatter, "requires_apps"),
+        "requires_apps": frontmatter_str_list(frontmatter, "requires_apps"),
         # Blank tags are kept: ``environments: [""]`` names no active tag, so the cold scan hides it too.
-        "environments": [str(e) for e in _frontmatter_list(frontmatter, "environments")],
+        "environments": [str(e) for e in frontmatter_list(frontmatter, "environments")],
     }
     return entry
 
@@ -1301,24 +1292,11 @@ def warm_skill_headers(stopping) -> None:
             headers[path] = (digest, header)
 
 
-def _read_skill_text(skill_file: Path, read: Optional[dict]) -> str:
-    """``read_text(encoding="utf-8-sig")``, recording the manifest digest of the bytes read in *read*."""
-    try:
-        data = skill_file.read_bytes()
-    except OSError as e:
-        if read is not None:
-            read[str(skill_file)] = f"<{type(e).__name__}>"  # what _file_digest records for the same failure
-        raise
-    if read is not None:
-        read[str(skill_file)] = content_digest(data)
-    return data.decode("utf-8-sig").replace("\r\n", "\n").replace("\r", "\n")
-
-
 def _parse_skill_file(skill_file: Path, prepared: Optional[tuple[bytes, dict]] = None,
                       read: Optional[dict] = None) -> tuple[bool, dict, str]:
     """Read a SKILL.md once -> (is_compatible, frontmatter, description); errors yield (True, {}, "")."""
     try:
-        raw = _read_skill_text(skill_file, read)
+        raw = read_skill_text(skill_file, read)
         if prepared is not None and prepared[0] == hashlib.sha256(raw.encode()).digest():
             frontmatter = prepared[1]
         else:

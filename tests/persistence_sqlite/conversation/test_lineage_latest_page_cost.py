@@ -3,8 +3,8 @@
 Desktop opens a chat with ``GET /api/sessions/{id}/messages?include_compacted=true&limit=120&order=latest``,
 which reads the compression lineage. That read ran the display dedupe over every row of every
 segment before keeping one page, so a 34-segment chat took seconds per page and a burst of opens
-held the gateway's default executor for minutes. The latest page is now read from the newest
-segments only, and it must still be the page the whole-lineage read cuts.
+held the gateway's default executor for minutes. A page is now read from the rows around it, and it
+must still be the page the whole-lineage read cuts.
 """
 
 from contextlib import contextmanager
@@ -25,14 +25,14 @@ CARRIED = 3
 PAGE = 15
 
 
-def _seed(db: StoreHolder, ancestor_rows: int) -> str:
-    """A ``SEGMENTS``-segment rotated lineage: *ancestor_rows* messages per earlier segment, ``TIP_ROWS`` in the tip."""
+def _seed(db: StoreHolder, ancestor_rows: int, tip_rows: int = TIP_ROWS) -> str:
+    """A ``SEGMENTS``-segment rotated lineage: *ancestor_rows* messages per earlier segment, *tip_rows* in the tip."""
     clock = 1_780_000_000.0
     sid = "seg-00"
     create_session(db, sid, source="desktop")
     for seg in range(SEGMENTS):
         rows = []
-        for i in range(TIP_ROWS if seg == SEGMENTS - 1 else ancestor_rows):
+        for i in range(tip_rows if seg == SEGMENTS - 1 else ancestor_rows):
             clock += 1.0
             rows.append({"role": "user" if i % 2 == 0 else "assistant", "content": f"s{seg} m{i} " + "x" * 300,
                          "timestamp": clock})
@@ -98,8 +98,24 @@ def test_latest_page_does_not_run_the_whole_lineage_read(lineage):
         assert len(rows) == PAGE and has_more
 
     whole = _vm_steps(db, lambda: get_messages_page(db, tip, view=TranscriptView.DISPLAY, include_ancestors=True))
-    # The earlier segments are probed for shared timestamps and uids only, never read and deduped.
     assert _vm_steps(db, latest_page) < 0.5 * whole
+
+
+def test_a_page_costs_the_same_however_long_the_segments_are(tmp_path):
+    """In-place compaction keeps one segment growing: a two-segment chat with a 29,000-row tip read 520 MB per page."""
+    def costs(name: str, rows: int) -> list[int]:
+        db = StoreHolder(tmp_path / name)
+        try:
+            tip = _seed(db, rows, tip_rows=rows)
+            _rows, _more, cursor = _page(db, tip)
+            return [_vm_steps(db, lambda: _page(db, tip)), _vm_steps(db, lambda: _page(db, tip, cursor)),
+                    _vm_steps(db, lambda: get_messages_page(db, tip, view=TranscriptView.DISPLAY, limit=PAGE,
+                                                            include_ancestors=True))]
+        finally:
+            db.close()
+
+    for name, short, long in zip(("latest", "cursor", "oldest"), costs("short.db", 150), costs("long.db", 900)):
+        assert long < 1.2 * short, (name, short, long)
 
 
 def test_cursor_walk_from_the_tip_is_the_whole_lineage_display(lineage):
@@ -162,7 +178,8 @@ def test_a_latest_page_walk_is_the_whole_lineage_reads_walk(tmp_path, monkeypatc
                                   require_compression_lease=False)
         shape(db)
         walked = _walk(db)
-        monkeypatch.setattr(transcript_paging, "read_lineage_tail_page", lambda *_args, **_kwargs: None)
+        for bounded_read in ("read_lineage_window_page", "read_lineage_tail_page"):
+            monkeypatch.setattr(transcript_paging, bounded_read, lambda *_args, **_kwargs: None)
         assert walked == _walk(db)
     finally:
         db.close()

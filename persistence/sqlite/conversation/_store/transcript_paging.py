@@ -15,6 +15,7 @@ from persistence.core.identity import MessageId, SessionId
 from persistence.sqlite._holder import StoreHolder
 from persistence.sqlite.conversation._store.legacy_display import legacy_display_page_with_cursor
 from persistence.sqlite.conversation._store.lineage_tail import read_lineage_tail_page, slice_lineage_rows
+from persistence.sqlite.conversation._store.lineage_window import read_lineage_window_page
 from persistence.sqlite.conversation._store.messages import (
     _active_clause,
     _dedupe_display_generations,
@@ -79,11 +80,16 @@ def _read_lineage_page(
     tool_preview_chars: Optional[int],
     extra_whole_tool_names: frozenset[str],
 ) -> tuple[list[Any], bool, Optional[TranscriptCursor]]:
-    tail_page = read_lineage_tail_page(
+    window_page = read_lineage_window_page(
+        holder, session_ids, limit=limit, offset=offset, latest=latest, before_cursor=before_cursor,
+    ) if display else None
+    tail_page = None if window_page is not None else read_lineage_tail_page(
         holder, session_ids, display=display, active_clause=active_clause,
         limit=limit, offset=offset, latest=latest, before_cursor=before_cursor,
     )
-    if tail_page is not None:
+    if window_page is not None:
+        selected, has_more, first_ids, sort_positions = window_page
+    elif tail_page is not None:
         selected, first_ids, sort_positions = tail_page
         has_more = True
     else:

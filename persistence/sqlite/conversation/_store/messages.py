@@ -1127,7 +1127,7 @@ def _fold_summary_carrier(row, key: Any, first_by_uid: dict) -> Any:
 
 def _dedupe_display_generations(holder: StoreHolder, rows, *, drop_removed: bool = False,
                                 first_ids: Optional[dict] = None, sort_positions: Optional[dict] = None,
-                                members: Optional[dict] = None):
+                                members: Optional[dict] = None, lineage: bool = False):
     """Collapse compaction generations so each logical message appears once (the protected tail is copied
     into each generation: same role/content/timestamp, different ``active``/id); prefer the live row, then
     the newest. The ONE definition every display projection shares. *rows* must be ordered by ``id``.
@@ -1148,7 +1148,7 @@ def _dedupe_display_generations(holder: StoreHolder, rows, *, drop_removed: bool
     removed_first: dict[Any, int] = {}  # copy identity -> its first removed row (rows come in id order)
     rows = rows if isinstance(rows, list) else list(rows)
     later_copies = later_copy_ids(holder, rows, display=drop_removed)
-    uid_groups = UidGroups(rows, later_copies)
+    uid_groups = UidGroups(rows, later_copies, lineage)
     if drop_removed:
         # Every display key carries the row's timestamp third, so a live row can share a removed row's identity
         # only at one of the removed rows' timestamps; hash just those (a sha256 per live row cost a warm

@@ -87,9 +87,10 @@ def is_occurrence(row: Any) -> bool:
 
 
 class UidGroups:
-    """The in-memory projection over display-set *rows* (any lineage, grouped per session)."""
+    """The in-memory projection over display-set *rows* (any lineage, grouped per session). *lineage*: the
+    caller read part of a lineage in which several sessions are known to hold occurrences."""
 
-    def __init__(self, rows: Iterable[Any], skip: Iterable[int] = ()) -> None:
+    def __init__(self, rows: Iterable[Any], skip: Iterable[int] = (), lineage: bool = False) -> None:
         skipped = set(skip)
         self.groups: dict[tuple[Any, str], Group] = {}
         self.by_id: dict[int, Any] = {}
@@ -102,7 +103,7 @@ class UidGroups:
             if group is None:
                 group = self.groups[key] = Group(first_id=row["id"])
             group.add(row["id"], row["timestamp"], bool(row["active"]))
-        self.lineage = len({sid for sid, _uid in self.groups}) > 1
+        self.lineage = lineage or len({sid for sid, _uid in self.groups}) > 1
         self.legacy_slots: dict[int, int] = {}
         self.handoffs: dict[tuple[Any, ...], list[tuple[Any, ...]]] = {}
         self.consumed: dict[tuple[Any, ...], int] = {}

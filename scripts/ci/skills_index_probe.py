@@ -18,7 +18,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 MAX_AGE_HOURS = 26
-POLICY = json.loads(Path(__file__).with_name("skills-index-policy.json").read_text(encoding="utf-8"))
+POLICY = json.loads(Path(__file__).with_name("skills-index-policy.json").read_text(encoding="utf-8-sig"))
 MIN_TOTAL = POLICY["minTotal"]
 SOURCE_FLOORS = POLICY["sourceFloors"]
 

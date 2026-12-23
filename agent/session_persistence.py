@@ -197,6 +197,46 @@ def resume_unanswered_history(history: list[dict], user_message: Any, agent: Any
     return history
 
 
+def adopt_durable_user_row(agent, user_msg: dict[str, Any]) -> Optional[dict[str, Any]]:
+    """The durable row dict for ``user_msg``'s uid when this session's store already holds that user row; None otherwise.
+
+    #175441: a resume or re-run can hand turn staging a dict for a message whose row is already durable.
+    ``message_uid`` survives every replay projection (``copy_identity_fields``) while the born-durable marker,
+    ``_row_id`` and the CAS snapshot are stripped at the wire, and the in-process retry dedup
+    (``_issued_turn_user_uid``, ``_db_store_uid_scope``) dies with the interrupted process — so after a gateway
+    restart nothing proves the row exists, and the turn-start flush inserts a SECOND row for the same logical
+    message (same uid, ``platform_message_id`` lost). Handing the loaded row back — rows loaded from the store
+    are born durable (``ConversationMessage.as_openai_message``) — makes the flush write no second row, the
+    same adoption ``adopt_unanswered_turn`` performs when the unanswered row is the history tail; this covers
+    the shape its tail rule declines, where queued follow-ups were already appended after the interrupted
+    turn's row. A deliberate re-send mints a NEW uid, so uid equality cannot swallow it. A store that cannot
+    answer returns None: a dedup that fails must never fail the turn.
+    """
+    uid = message_uid_or_none(user_msg)
+    if uid is None or user_msg.get(_DB_PERSISTED_MARKER) or isinstance(user_msg.get("_row_id"), int):
+        return None  # fresh input mints its uid later; a durable/row-addressed dict already writes at most once
+    session_id = getattr(agent, "session_id", None)
+    if not session_id or getattr(agent, "_persist_disabled", False):
+        return None
+    from agent.agent_init_session import agent_interface
+    try:
+        if (store := agent_interface(agent)) is not None:
+            from persistence.conversation.messages import ConversationRequest
+            # Newest active copy wins, mirroring the store's own logical-row rule (_active_logical_message_row).
+            rows = store.messages.read_conversation(session_id, ConversationRequest(include_row_ids=True))
+            return next((msg.as_openai_message() for msg in reversed(rows)
+                         if msg.role == "user" and msg.message_uid == uid), None)
+        db = getattr(agent, "_session_db", None)  # client store: the legacy stand-in takes the same projection
+        if db is None:
+            return None
+        loaded = [m for m in db.get_messages_as_conversation(session_id, include_row_ids=True)
+                  if isinstance(m, dict) and m.get("role") == "user" and message_uid_or_none(m) == uid]
+        return loaded[-1] if loaded else None
+    except Exception as exc:  # health: allow BLE001 -- unknown keeps today's insert-once behaviour
+        logger.warning("durable user-row lookup failed for session=%s: %s", session_id, exc)
+        return None
+
+
 # --- flush phases (module-level so the flush also works bound onto duck-typed agents) ---
 
 def _db_flush_seed_ids(agent) -> set:

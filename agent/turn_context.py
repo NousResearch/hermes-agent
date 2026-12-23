@@ -889,6 +889,16 @@ def _stage_turn_user_message(
         and message_uid_or_none(user_msg) is None)
     if supplied_turn_uid:
         user_msg["message_uid"] = persist_user_message_uid
+    # #175441: a resume/re-run can carry the uid of a row this session already persisted (the replay
+    # projection keeps uids across the wire; the in-process retry dedup died with the old process).
+    # Adopt the durable row — born durable and row-addressed, so the turn-start flush writes no second
+    # copy and later edits reach the row through its snapshot — instead of inserting a second row for
+    # the same logical message. A deliberate re-send mints a new uid and never reaches this check.
+    from agent.session_persistence import adopt_durable_user_row
+    if (durable_user_row := adopt_durable_user_row(agent, user_msg)) is not None:
+        # The API-facing variant (e.g. the voice prefix) rides the durable dict, as a CLI-staged reuse leaves it.
+        durable_user_row["content"] = user_message
+        user_msg = durable_user_row
     # A supplied uid still names this turn's own new prompt row, so the turn owns it: reserving the id keeps a
     # retry after a lost turn-start acknowledgement from inserting the prompt a second time.
     agent._issued_turn_user_uid = (

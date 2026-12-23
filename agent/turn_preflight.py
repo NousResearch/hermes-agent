@@ -86,6 +86,7 @@ def run_preflight_compression(
             max_compression_attempts,
         )
 
+    agent._deferred_prepared_pass = None
     _eligible = (
         agent.compression_enabled
         and len(v.messages) > 1
@@ -308,6 +309,7 @@ def compress_after_tool_results(
             current_turn_user_idx=current_turn_user_idx,
         )
 
+    agent._deferred_prepared_pass = None
     _compressor = agent.context_compressor
     # A new checkpoint must reach the provider before stale usage can trigger
     # local compression, overflow warnings, or destructive tool-result pruning.

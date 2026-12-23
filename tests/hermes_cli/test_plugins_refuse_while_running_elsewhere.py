@@ -13,6 +13,7 @@ import pytest
 
 from hermes_cli import plugins_cmd as pc
 from hermes_cli import profiles_run_elsewhere as pre
+from hermes_cli.agent_plugins import MCP_SCHEMA_V1, PLUGIN_SCHEMA_V1
 from hermes_cli.subcommands.plugins import build_plugins_parser
 
 
@@ -22,6 +23,21 @@ def _install(home, name="openshell", *, directory=None):
     (tree / "plugin.yaml").write_text(f"name: {name}\nversion: '1.0'\n", encoding="utf-8")
     (tree / "__init__.py").write_text("def register(ctx):\n    pass\n", encoding="utf-8")
     return tree
+
+
+def _with_tool(tree, tool, toolset):
+    (tree / "__init__.py").write_text(
+        "def register(ctx):\n"
+        f"    ctx.register_tool(name={tool!r}, toolset={toolset!r}, handler=lambda args, **kw: '{{}}',\n"
+        f"                      schema={{'name': {tool!r}, 'description': 'probe',\n"
+        "                              'parameters': {'type': 'object', 'properties': {}}})\n", encoding="utf-8")
+
+
+def _portable(tree, name, server):
+    tree.mkdir(parents=True)
+    (tree / "plugin.json").write_text(json.dumps({"$schema": PLUGIN_SCHEMA_V1, "name": name}), encoding="utf-8")
+    (tree / "mcp.json").write_text(json.dumps(
+        {"$schema": MCP_SCHEMA_V1, "mcpServers": {server: {"type": "stdio", "command": "true", "args": []}}}), encoding="utf-8")
 
 
 def _seed(home):
@@ -188,6 +204,177 @@ def test_remove_by_directory_in_a_linked_home(root, tmp_path, monkeypatch):
     assert not tree.exists() and _lists(root)[0] == {"openshell", "other"}
 
 
+def _edit_config(home, edit):
+    config = yaml.safe_load((home / "config.yaml").read_text(encoding="utf-8"))
+    edit(config)
+    (home / "config.yaml").write_text(yaml.safe_dump(config), encoding="utf-8")
+
+
+def _enable(home, *names):
+    _edit_config(home, lambda config: config["plugins"]["enabled"].extend(names))
+
+
+@pytest.mark.parametrize("written", ["team/sandbox", "sandbox-plugin", "checkout"])  # key, manifest, target folder
+@pytest.mark.parametrize("linked_home", [False, True])
+def test_remove_of_a_category_refuses_for_a_linked_plugin_in_it(root, tmp_path, monkeypatch, written, linked_home):
+    """The plugin's tree is outside the category, but the link that installs it is not."""
+    checkout = _install(tmp_path, "sandbox-plugin", directory="checkout")
+    _install(root, "aside", directory="team/aside")
+    child = root / "plugins" / "team" / "sandbox"
+    child.symlink_to(checkout, target_is_directory=True)
+    if linked_home:
+        (tmp_path / "home-link").symlink_to(root, target_is_directory=True)
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path / "home-link"))
+    pre.mark_profile_run_elsewhere("work", written, root=root)
+
+    error = pc.dashboard_remove_user_plugin("team").get("error", "")
+
+    assert "Cannot remove plugin 'team/sandbox' while it is running profile 'work' elsewhere." in error
+    assert child.is_symlink()
+    assert pc.dashboard_remove_user_plugin("team", force=True)["ok"] is True
+    assert not (root / "plugins" / "team").exists() and (checkout / "plugin.yaml").is_file()
+
+
+def test_remove_of_a_category_refuses_for_a_linked_plugin_marked_under_a_linked_category(root, tmp_path):
+    """``aaa`` leads to ``team``, and the plugin in it leads outside both."""
+    checkout = _install(tmp_path, "sandbox-plugin", directory="checkout")
+    _install(root, "aside", directory="team/aside")
+    child = root / "plugins" / "team" / "sandbox"
+    child.symlink_to(checkout, target_is_directory=True)
+    (root / "plugins" / "aaa").symlink_to(root / "plugins" / "team", target_is_directory=True)
+    pre.mark_profile_run_elsewhere("work", "aaa/sandbox", root=root)
+
+    error = pc.dashboard_remove_user_plugin("team").get("error", "")
+
+    assert "Cannot remove plugin 'aaa/sandbox' while it is running profile 'work' elsewhere." in error
+    assert child.is_symlink()
+    assert pc.dashboard_remove_user_plugin("team/aside")["ok"] is True  # beside it, not in it
+
+
+@pytest.mark.parametrize("linked_home", [False, True])
+def test_remove_beside_a_linked_category_forgets_the_plugins_own_key(root, tmp_path, monkeypatch, linked_home):
+    """``aaa`` lists the same tree again, and sorts first."""
+    from tools.registry import registry
+    tree = _install(root, "sandbox-plugin", directory="team/sandbox")
+    _with_tool(tree, "zzteam_tool", "zzteam_ts")
+    (root / "plugins" / "aaa").symlink_to(root / "plugins" / "team", target_is_directory=True)
+    portable = root / "plugins" / "team" / "portable"
+    _portable(portable, "portable-plugin", "zzteam-server")
+    _enable(root, "team/sandbox", "team/portable")
+    _edit_config(root, lambda config: (
+        config["plugins"].update(mcp_tools={"zzteam-server": {}, "kept-server": {}}),
+        config.update(platform_toolsets={"cli": ["hermes-cli", "zzteam_ts"]})))
+    if linked_home:
+        (tmp_path / "home-link").symlink_to(root, target_is_directory=True)
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path / "home-link"))
+
+    try:
+        assert pc.dashboard_remove_user_plugin("team/sandbox")["ok"] is True
+        assert pc.dashboard_remove_user_plugin("team/portable")["ok"] is True
+    finally:
+        registry.deregister("zzteam_tool")
+
+    assert not tree.exists() and not portable.exists()
+    assert _lists(root)[0] == {"openshell", "other"}
+    config = yaml.safe_load((root / "config.yaml").read_text(encoding="utf-8"))
+    assert set(config["plugins"]["mcp_tools"]) == {"kept-server"}
+    assert config["platform_toolsets"] == {"cli": ["hermes-cli"]}
+
+
+@pytest.mark.parametrize("list_key", ["enabled", "disabled"])
+def test_remove_keeps_the_config_of_a_plugin_whose_key_is_the_shared_manifest_name(root, list_key):
+    nested = _install(root, "openshell", directory="cat/openshell")
+    _edit_config(root, lambda config: (
+        config["plugins"].update(enabled=["other"], disabled=[], entries={"openshell": {}, "cat/openshell": {}}),
+        config["plugins"].update({list_key: ["openshell", "cat/openshell"]}),
+        config.update(memory={"provider": "openshell"})))
+
+    result = pc.dashboard_remove_user_plugin("cat/openshell")
+
+    assert result == {"ok": True, "name": "cat/openshell"} and not nested.exists()
+    config = yaml.safe_load((root / "config.yaml").read_text(encoding="utf-8"))
+    assert config["plugins"][list_key] == ["openshell"]
+    assert config["plugins"]["entries"] == {"openshell": {}} and config["memory"]["provider"] == "openshell"
+
+
+def test_remove_keeps_the_mcp_server_of_a_plugin_whose_key_is_the_shared_manifest_name(root):
+    _portable(root / "plugins" / "zzflat", "zzflat", "zzflat-server")
+    _portable(root / "plugins" / "cat" / "zznested", "zzflat", "zznested-server")
+    _enable(root, "zzflat", "cat/zznested")
+    _edit_config(root, lambda config: config["plugins"].update(mcp_tools={"zzflat-server": {}, "zznested-server": {}}))
+
+    assert pc.dashboard_remove_user_plugin("cat/zznested")["ok"] is True
+
+    config = yaml.safe_load((root / "config.yaml").read_text(encoding="utf-8"))
+    assert set(config["plugins"]["mcp_tools"]) == {"zzflat-server"}
+    assert _lists(root)[0] == {"openshell", "other", "zzflat"}
+
+
+@pytest.mark.parametrize("removed", ["cat/zznested", "zzshared"])  # by manifest name, by link name
+def test_remove_keeps_the_config_of_a_project_plugin_with_the_shared_name(root, tmp_path, monkeypatch, removed):
+    """The inventory of installed plugins does not list the project plugin, whose key is that name."""
+    from tools.registry import registry
+    project = tmp_path / "project" / ".hermes" / "plugins"
+    _portable(project / "flat-folder", "zzshared", "flat-srv")
+    _with_tool(_install(tmp_path / "project" / ".hermes", "zztools", directory="tools-folder"), "zzflat_tool", "zzshared_ts")
+    nested = root / "plugins" / "cat" / "zznested"
+    _portable(nested, "zzshared", "cat-srv")
+    _with_tool(_install(root, "zztools", directory="cat/zztools"), "zznested_tool", "zzshared_ts")
+    if removed == "zzshared":
+        (root / "plugins" / "zzshared").symlink_to(root / "plugins" / "cat" / "zztools", target_is_directory=True)
+    monkeypatch.chdir(tmp_path / "project")
+    monkeypatch.setenv("HERMES_ENABLE_PROJECT_PLUGINS", "1")
+    _enable(root, "zzshared", "cat/zznested", "zztools", "cat/zztools")
+    _edit_config(root, lambda config: (
+        config["plugins"].update(entries={"zzshared": {}}, mcp_tools={"flat-srv": {}, "cat-srv": {}}),
+        config.update(memory={"provider": "zzshared"}, platform_toolsets={"cli": ["hermes-cli", "zzshared_ts"]})))
+
+    try:
+        assert pc.dashboard_remove_user_plugin(removed) == {"ok": True, "name": removed}
+        assert pc.dashboard_remove_user_plugin("cat/zztools")["ok"] is True
+    finally:
+        registry.deregister("zzflat_tool")
+        registry.deregister("zznested_tool")
+
+    config = yaml.safe_load((root / "config.yaml").read_text(encoding="utf-8"))
+    assert {"zzshared", "zztools"} <= _lists(root)[0] and "cat/zztools" not in _lists(root)[0]
+    assert config["plugins"]["entries"] == {"zzshared": {}} and config["memory"]["provider"] == "zzshared"
+    assert "flat-srv" in config["plugins"]["mcp_tools"]
+    assert ("cat-srv" in config["plugins"]["mcp_tools"]) is nested.is_dir()
+    assert config["platform_toolsets"] == {"cli": ["hermes-cli", "zzshared_ts"]}
+
+
+@pytest.mark.parametrize("linked", [False, True])
+def test_remove_where_the_project_plugins_are_the_users_own_forgets_the_plugin(root, tmp_path, monkeypatch, linked):
+    """Started in the folder that holds the Hermes home, the same tree is read as a project plugin too."""
+    if linked:
+        tree = root / "plugins" / "openshell"
+        source = root / "plugins" / "sources" / "vendor" / "plugin"  # too deep to be listed itself
+        source.parent.mkdir(parents=True)
+        tree.rename(source)
+        tree.symlink_to(source, target_is_directory=True)
+    (tmp_path / "home-link").symlink_to(root, target_is_directory=True)
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "home-link"))
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("HERMES_ENABLE_PROJECT_PLUGINS", "1")
+    assert pc.dashboard_remove_user_plugin("openshell")["ok"] is True
+    assert _lists(root)[0] == {"other"}
+
+
+def test_remove_keeps_a_toolset_another_plugin_still_provides(root):
+    from tools.registry import registry
+    for directory in ("zzshared", "cat/zzshared"):
+        _with_tool(_install(root, "zzshared", directory=directory), "zzshared_tool", "zzshared_ts")
+    _enable(root, "zzshared", "cat/zzshared")
+    _edit_config(root, lambda config: config.update(platform_toolsets={"cli": ["hermes-cli", "zzshared_ts"]}))
+    try:
+        assert pc.dashboard_remove_user_plugin("cat/zzshared")["ok"] is True
+    finally:
+        registry.deregister("zzshared_tool")
+    config = yaml.safe_load((root / "config.yaml").read_text(encoding="utf-8"))
+    assert config["platform_toolsets"] == {"cli": ["hermes-cli", "zzshared_ts"]}
+
+
 # ── disable ────────────────────────────────────────────────────────────────────────────────────
 
 
@@ -274,6 +461,63 @@ def test_the_directory_and_catalog_names_match_the_marker(root, written, record)
 
     assert tree.is_dir()
     assert (metadata.read_bytes(), (root / "config.yaml").read_bytes()) == before
+
+
+@pytest.mark.parametrize("first", ["another plugin's", "unreadable"])
+def test_disable_in_a_linked_profile_asks_every_marker_over_its_home(root, monkeypatch, first):
+    """``alias`` leads to ``work``: the marker under ``work`` does not hide the one under ``alias``."""
+    (root / "profiles" / "alias").symlink_to(root / "profiles" / "work", target_is_directory=True)
+    pre.mark_profile_run_elsewhere("work", "other", root=root)
+    pre.mark_profile_run_elsewhere("alias", "openshell", root=root)
+    pre.mark_profile_run_elsewhere("dev", "openshell", root=root)  # another directory: not asked about
+    if first == "unreadable":
+        (pre.run_elsewhere_dir(root) / "work.json").write_text("{not json", encoding="utf-8")
+    for opened_as in ("work", "alias"):
+        monkeypatch.setenv("HERMES_HOME", str(root / "profiles" / opened_as))
+        result = pc.dashboard_set_agent_plugin_enabled("openshell", enabled=False)
+        assert "while it is running profile 'alias' elsewhere." in result.get("error", "")
+
+
+def _refused_everywhere(root, key, tree):
+    before = (root / "config.yaml").read_bytes()
+    assert "'work'" in pc.dashboard_set_agent_plugin_enabled(key, enabled=False).get("error", "")
+    with pytest.raises(pc.PluginRunsProfile):
+        _picker([key])
+    assert "'work'" in pc.dashboard_remove_user_plugin(key).get("error", "")
+    assert tree.is_dir() and (root / "config.yaml").read_bytes() == before
+
+
+def test_the_manifest_name_of_a_project_copy_matches_the_marker(root, tmp_path, monkeypatch):
+    """The loader runs the project copy, which the inventory of installed plugins does not list."""
+    tree = _install(root, "beta-user", directory="cat/beta")
+    _install(tmp_path / "project" / ".hermes", "beta-project", directory="cat/beta")
+    _enable(root, "cat/beta")
+    monkeypatch.chdir(tmp_path / "project")
+    pre.mark_profile_run_elsewhere("work", "beta-project", root=root)
+    monkeypatch.setenv("HERMES_ENABLE_PROJECT_PLUGINS", "1")
+    _refused_everywhere(root, "cat/beta", tree)
+
+    monkeypatch.delenv("HERMES_ENABLE_PROJECT_PLUGINS")  # not loaded, so not this plugin
+    assert pc.dashboard_set_agent_plugin_enabled("cat/beta", enabled=False)["ok"] is True
+
+
+def test_the_manifest_name_of_an_overridden_bundled_copy_matches_the_marker(root, tmp_path, monkeypatch):
+    _install(tmp_path / "bundled", "alpha-bundled", directory="cat/alpha")
+    monkeypatch.setenv("HERMES_BUNDLED_PLUGINS", str(tmp_path / "bundled" / "plugins"))
+    tree = _install(root, "alpha-user", directory="cat/alpha")
+    _enable(root, "cat/alpha")
+    pre.mark_profile_run_elsewhere("work", "alpha-bundled", root=root)
+    _refused_everywhere(root, "cat/alpha", tree)
+
+
+@pytest.mark.parametrize("record", [
+    {"catalog": {"name": ["x"]}}, {"catalog_name": ["x"]}, {"catalog": {}, "catalog_name": "legacy-entry"}])
+def test_a_catalog_name_the_record_does_not_hold_matches_no_marker(root, record):
+    """Text only, and a catalog block, even an empty one, outranks the older field."""
+    (root / "plugins" / ".install-metadata.json").write_text(json.dumps({"openshell": record}), encoding="utf-8")
+    pre.mark_profile_run_elsewhere("work", "legacy-entry", root=root)
+    assert pc.dashboard_set_agent_plugin_enabled("openshell", enabled=False)["ok"] is True
+    assert pc.dashboard_remove_user_plugin("openshell")["ok"] is True
 
 
 def test_a_forced_disable_keeps_another_plugins_entry_under_the_directory_name(root):

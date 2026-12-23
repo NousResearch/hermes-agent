@@ -230,8 +230,11 @@ def same_source_link(owner: Optional[str], row: dict) -> Optional[dict]:
 
 
 def _stored_catalog_name(row: dict) -> Optional[str]:
+    """The name in the record's catalog block, else (no block) the PM-era field, as :func:`read_catalog_sidecar`
+    reads it. A hand-edited value that is not text names nothing."""
     block = row.get("catalog")
-    return (block.get("name") if isinstance(block, dict) else None) or row.get("catalog_name")
+    name = block.get("name") if isinstance(block, dict) else row.get("catalog_name")
+    return name if isinstance(name, str) and name.strip() else None
 
 
 def installed_catalog_name(plugin_dir: Path) -> Optional[str]:
@@ -242,7 +245,7 @@ def installed_catalog_name(plugin_dir: Path) -> Optional[str]:
 def recorded_catalog_name(owner: str, row: dict) -> Optional[str]:
     """Catalog entry name of one raw install record, without writing it: its catalog block, the PM-era
     top-level field, or the same-source link a pinned clone recorded before installs linked it."""
-    return _stored_catalog_name(row) or (same_source_link(owner, row) or {}).get("name")
+    return _stored_catalog_name(row) or row.get("catalog_name") or (same_source_link(owner, row) or {}).get("name")
 
 
 def _adopt_handoff_install(plugin_dir: Path, record: dict) -> Optional[dict]:

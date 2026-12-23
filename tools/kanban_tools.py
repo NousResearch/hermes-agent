@@ -11,6 +11,7 @@ import functools
 import json
 import logging
 import os
+import threading
 import time
 from contextlib import ExitStack, contextmanager
 from typing import Any, Callable, Optional
@@ -19,7 +20,9 @@ from agent.delegation_context import owned_kanban_task
 from agent.redact import redact_sensitive_text
 from hermes_cli.goals import judge_goal
 from tools.registry import no_cache_check_fn, registry, tool_error
-from hermes_cli.config import cfg_get, load_config
+from hermes_cli.config import cfg_get, load_config, load_config_readonly
+from hermes_cli.config_store import ConfigStore
+from hermes_constants import hermes_home_key
 from hermes_cli.kanban_db_project_link import same_dir_workspace
 from tools.kanban_tools_schemas import (
     KANBAN_ATTACH_SCHEMA,
@@ -33,6 +36,13 @@ logger = logging.getLogger(__name__)
 
 # --- Gating ---
 
+# Verdict of the platform walk below, keyed by (profile home, ConfigStore.cas_version()): a saved
+# config change (toolsets, platform_toolsets, plugins.enabled, ...) moves the version token and
+# re-asks; an unchanged environment never pays the plugin-toolset walk (~20-40 ms) again. Bounded.
+_KANBAN_PLATFORM_MEMO: dict = {}
+_KANBAN_PLATFORM_MEMO_LOCK = threading.Lock()
+
+
 def _profile_has_kanban_toolset() -> bool:
     from tools.kanban_toolset_context import kanban_toolset_requested
 
@@ -40,7 +50,9 @@ def _profile_has_kanban_toolset() -> bool:
     if requested:
         return True
     try:
-        config = load_config()
+        # Read-only: this only reads (load_config() deep-copies the whole merged config per call,
+        # ~30-40 ms, and this runs on every schema build).
+        config = load_config_readonly()
         # Preserve the legacy profile-wide opt-in for callers using bundles.
         if "kanban" in (config.get("toolsets") or []):
             return True
@@ -49,15 +61,34 @@ def _profile_has_kanban_toolset() -> bool:
             return False
         # Offer-time skill discovery has no platform selection. A saved opt-in
         # makes the playbook relevant; actual schemas still use the scope above.
+        token = _kanban_config_token()
+        if token is not None:
+            with _KANBAN_PLATFORM_MEMO_LOCK:
+                if token in _KANBAN_PLATFORM_MEMO:
+                    return _KANBAN_PLATFORM_MEMO[token]
         from tools.toolsets import _get_platform_tools
 
         platforms = config.get("platform_toolsets") or {}
-        return any(
+        verdict = any(
             "kanban" in _get_platform_tools(config, platform, include_default_mcp_servers=False)
             for platform, names in platforms.items() if isinstance(names, list)
         )
+        if token is not None:
+            with _KANBAN_PLATFORM_MEMO_LOCK:
+                if len(_KANBAN_PLATFORM_MEMO) >= 16:
+                    _KANBAN_PLATFORM_MEMO.clear()
+                _KANBAN_PLATFORM_MEMO[token] = verdict
+        return verdict
     except Exception:
         return False
+
+
+def _kanban_config_token():
+    """(profile home, config file version) for the memo, or None when it cannot be read."""
+    try:
+        return (hermes_home_key(), ConfigStore.active().cas_version())
+    except Exception:  # health: allow BLE001 -- optional memo key: any failure evaluates without memo
+        return None
 
 
 def _delegation_ctx(predicate: str, default: bool) -> bool:

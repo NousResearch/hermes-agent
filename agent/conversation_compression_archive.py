@@ -8,7 +8,9 @@ compressor actually held, the commit archives those and clones the rest.
 
 from __future__ import annotations
 
+import contextlib
 import json
+import logging
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from persistence.conversation.messages import HeldCoverage, HeldMessage, NewMessage, Watermark, stamp_live
@@ -66,6 +68,16 @@ def held_message(message: dict[str, Any]) -> HeldMessage:
         own_row=bool(message.get(OWN_ROW)), retired_row=bool(message.get(RETIRED_ROW)))
 
 
+@contextlib.contextmanager
+def post_commit_annotations():
+    """Only guard live row annotations, never the write. The transcript is already durable:
+    let the caller mark it persisted for the next flush and adopt the child on rotation."""
+    try:
+        yield
+    except Exception:
+        logging.getLogger(__name__).warning("Compaction committed but row annotation failed", exc_info=True)
+
+
 def commit_compaction(
     session_db: Any, persistence: Any, session_id: str, compacted_messages: list[dict[str, Any]], **kwargs: Any,
 ) -> None:
@@ -86,8 +98,11 @@ def commit_compaction(
     for key in ("held_for_cas", "carried_messages"):
         if kwargs.get(key):
             kwargs[key] = [m for m in kwargs[key] if not projected(m)]
+    # Transcript-only writes must still bind to adapters predating the prompt keyword.
+    system_prompt = kwargs.pop("system_prompt", None)
+    prompt = {} if system_prompt is None else {"system_prompt": system_prompt}
     if persistence is None:
-        session_db.archive_and_compact(session_id, compacted_messages, **kwargs)
+        session_db.archive_and_compact(session_id, compacted_messages, **kwargs, **prompt)
         return
 
     def held(key: str) -> Optional[tuple[HeldMessage, ...]]:
@@ -102,8 +117,9 @@ def commit_compaction(
         model_config_patch=kwargs.get("model_config_patch"), carried=held("carried_messages") or (),
         coverage=None if covered_ids is None else HeldCoverage(
             covered_ids=tuple(MessageId(int(i)) for i in covered_ids), unresolved=held("unresolved_held") or ()),
-        held_for_cas=held("held_for_cas"))
-    stamp_live(compacted_messages, result)
+        held_for_cas=held("held_for_cas"), **prompt)
+    with post_commit_annotations():
+        stamp_live(compacted_messages, result)
 
 
 def held_archive_coverage(

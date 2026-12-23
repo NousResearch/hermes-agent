@@ -374,6 +374,12 @@ describe.each(Object.entries(compositions))('a woken turn whose opening row comp
     parts: [liveCall('call-1'), liveCall('call-2'), liveCall('call-3'), { type: 'text', text: 'notes tidied', sourceRowId: 34 }]
   }
 
+  // A finished turn that is older than the page, with the line its stream sealed before a tool.
+  const earlier: ChatMessage[] = [
+    { id: 'assistant-stream-0', role: 'assistant', pending: false, interim: true, parts: [{ type: 'text', text: 'starting' }] },
+    { ...toChatMessages([answer(20, 'started')])[0], id: 'assistant-stream-0-final' }
+  ]
+
   const steps = [narration(30, 'next one', 'call-2'), tool(31, 'call-2'), narration(32, 'last one', 'call-3'), tool(33, 'call-3')]
   const later = [user(35, 'thanks, again?'), answer(36, 'notes tidied')]
 
@@ -382,7 +388,7 @@ describe.each(Object.entries(compositions))('a woken turn whose opening row comp
     ['after the next turn settled', toChatMessages(later)]
   ])('draws its reply once and above later turns when first refreshed %s', (_when, tail) => {
     const page = toChatMessages([...steps, answer(34, 'notes tidied'), ...later])
-    let window = [...toChatMessages(history), live, ...tail]
+    let window = [...toChatMessages(history), ...earlier, live, ...tail]
 
     for (let read = 0; read < 2; read += 1) {
       window = refresh(page, window)

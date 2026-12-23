@@ -55,15 +55,30 @@ function onNativeWake(token: string): void {
 
 function connectBridge(): void {
   const candidate = typeof window === 'undefined' ? undefined : window.hermesDesktop
+  const schedule = candidate?.scheduleStreamWorkWake
+  const subscribe = candidate?.onStreamWorkWake
 
-  if (candidate?.scheduleStreamWorkWake && candidate.onStreamWorkWake) {
+  if (schedule && subscribe) {
+    if (bridge?.scheduleStreamWorkWake === schedule && bridge.onStreamWorkWake === subscribe) {
+      return
+    }
+
+    unsubscribe?.()
+    nativeWake = null
     bridge = {
-      scheduleStreamWorkWake: candidate.scheduleStreamWorkWake,
-      onStreamWorkWake: candidate.onStreamWorkWake
+      scheduleStreamWorkWake: schedule,
+      onStreamWorkWake: subscribe
     }
     contextToken ||= randomUuid()
     unsubscribe = bridge.onStreamWorkWake(onNativeWake)
+
+    return
   }
+
+  unsubscribe?.()
+  unsubscribe = null
+  bridge = null
+  nativeWake = null
 }
 
 function syncNativeWake(): void {
@@ -77,16 +92,11 @@ function syncNativeWake(): void {
     }
 
     nativeWake = null
-    unsubscribe?.()
-    unsubscribe = null
-    bridge = null
 
     return
   }
 
-  if (!bridge) {
-    connectBridge()
-  }
+  connectBridge()
 
   if (!bridge) {
     return

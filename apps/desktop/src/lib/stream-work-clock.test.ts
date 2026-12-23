@@ -93,3 +93,53 @@ test('a cleared turn cannot be resurrected or prematurely checkpoint a replaceme
   wake()
   expect(recoveredText()).toBe('request\nreplacement turn')
 })
+
+test('reuses the native wake listener across idle gaps and re-binds when hermesDesktop is replaced', async () => {
+  const { scheduleStreamWork } = await import('./stream-work-clock')
+  let subscribeCount = 0
+  let unsubscribeCount = 0
+  const makeBridge = () => {
+    const cbs = new Set<(token: string) => void>()
+
+    return {
+      cbs,
+      onStreamWorkWake: (cb: (token: string) => void) => {
+        subscribeCount += 1
+        cbs.add(cb)
+
+        return () => {
+          unsubscribeCount += 1
+          cbs.delete(cb)
+        }
+      },
+      scheduleStreamWorkWake: vi.fn()
+    }
+  }
+
+  const firstBridge = makeBridge()
+  vi.stubGlobal('window', { hermesDesktop: firstBridge, localStorage: window.localStorage })
+
+  let runs = 0
+
+  for (let i = 0; i < 50; i += 1) {
+    scheduleStreamWork(() => {
+      runs += 1
+    }, 40)
+    vi.advanceTimersByTime(40)
+  }
+
+  expect(runs).toBe(50)
+  expect(subscribeCount).toBe(1)
+  expect(unsubscribeCount).toBe(0)
+  expect(firstBridge.cbs.size).toBe(1)
+
+  // Replacing the preload bridge (e.g., tests or reload) unsubscribes the old one and binds the new one.
+  const secondBridge = makeBridge()
+  vi.stubGlobal('window', { hermesDesktop: secondBridge, localStorage: window.localStorage })
+  const cancel = scheduleStreamWork(() => {}, 40)
+  expect(subscribeCount).toBe(2)
+  expect(unsubscribeCount).toBe(1)
+  expect(firstBridge.cbs.size).toBe(0)
+  expect(secondBridge.cbs.size).toBe(1)
+  cancel()
+})

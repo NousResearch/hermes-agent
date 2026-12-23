@@ -1,0 +1,79 @@
+"""``/retry`` after a compaction shows the re-asked question once: the archived copy (in place) or the parent's
+copy (rotation) of the exchange it replaced stays hidden in the full read and in every page. Real store, the
+admission's own rewrite; copies are told apart by ``message_uid``, so an equal message elsewhere stays."""
+import pytest
+
+from persistence.authority.admissions import ActiveReplace
+from persistence.conversation.messages import TranscriptView
+from persistence.sqlite._holder import StoreHolder
+from persistence.sqlite.authority._admission_owner import _retry_rewrite
+from persistence.sqlite.conversation._store.compression import publish_compression_child
+from persistence.sqlite.conversation._store.messages import (
+    append_message, append_messages_batch, archive_and_compact, get_active_message_ids, get_messages,
+    get_messages_as_conversation,
+)
+from persistence.sqlite.conversation._store.sessions import create_session
+from persistence.sqlite.conversation._store.transcript_paging import get_messages_page
+from persistence.sqlite.conversation._store.uid_projection import UID_INDEX
+
+CALL = [{'id': 'c1', 'type': 'function', 'function': {'name': 'terminal', 'arguments': '{}'}}]
+OLD = [('user', 'continue'), ('assistant', 'first'), ('user', 'look'), ('assistant', 'looking'), ('tool', 'output'),
+       ('assistant', 'done')]
+LAST = [('user', 'continue'), ('assistant', 'old answer')]  # the same words as the first question
+
+
+def _message(role, content):
+    return {'role': role, 'content': content, **({'tool_calls': CALL} if content == 'looking' else {}),
+            **({'tool_call_id': 'c1', 'tool_name': 'terminal'} if role == 'tool' else {})}
+
+
+def _shown(rows):
+    return [(row['role'], row['content']) for row in rows if 'SUMMARY' not in str(row['content'])]
+
+
+def _pages(db, sid):
+    rows, cursor = [], None
+    while True:
+        page, more, cursor = get_messages_page(db, sid, view=TranscriptView.DISPLAY, limit=2, latest=True,
+                                               include_ancestors=True, before_cursor=cursor)
+        rows[:0] = page
+        if not more:
+            return _shown(rows)
+
+
+def _full(db, sid):
+    return _shown(get_messages_as_conversation(db, sid, include_ancestors=True, include_compacted=True))
+
+
+@pytest.mark.parametrize('uid_index', [True, False])
+@pytest.mark.parametrize('compaction', ['in_place', 'rotated', None])
+def test_retry_does_not_revive_the_replaced_exchange(tmp_path, compaction, uid_index):
+    with StoreHolder(tmp_path / 'state.db') as db:
+        sid = 's'
+        create_session(db, sid, source='test')
+        append_messages_batch(db, sid, [_message(*row) for row in OLD + LAST])
+        carried = get_messages_as_conversation(db, sid, include_row_ids=True)
+        summary = {'role': 'user', 'content': '[CONTEXT SUMMARY] earlier work'}
+        if compaction == 'in_place':
+            archive_and_compact(db, sid, [summary, *carried[2:]], tail_count=len(carried) - 2)
+        elif compaction == 'rotated':
+            sid = 'child'
+            publish_compression_child(db, parent_session_id='s', child_session_id=sid, source='test',
+                                      messages=[summary, *carried[2:]], require_compression_lease=False)
+        if not uid_index:
+            db._execute_write(lambda conn: conn.execute(f'DROP INDEX {UID_INDEX}'))
+        assert _full(db, sid) == _pages(db, sid) == OLD + LAST
+        stored = {row['id'] for part in {'s', sid} for row in get_messages(db, part, include_inactive=True)}
+
+        live = get_messages_as_conversation(db, sid, include_row_ids=True)
+        rewrite = ActiveReplace(sid, tuple(live[:-2]), tuple(get_active_message_ids(db, sid)))
+        db._execute_write(lambda conn: _retry_rewrite(db, conn, rewrite))
+        assert _full(db, sid) == _pages(db, sid) == OLD
+        append_message(db, sid, 'user', 'continue')
+        append_message(db, sid, 'assistant', 'new answer')
+
+        assert _full(db, sid) == _pages(db, sid) == [*OLD, ('user', 'continue'), ('assistant', 'new answer')]
+        model = _shown(get_messages_as_conversation(db, sid))
+        assert model == [*(OLD[2:] if compaction else OLD), ('user', 'continue'), ('assistant', 'new answer')]
+        # Nothing stored is deleted: the replaced exchange is only marked removed, as /undo marks it.
+        assert stored <= {row['id'] for part in {'s', sid} for row in get_messages(db, part, include_inactive=True)}

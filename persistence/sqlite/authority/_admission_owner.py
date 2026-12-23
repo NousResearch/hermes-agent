@@ -123,7 +123,8 @@ def _one_target(session_id, request_id, conn, *, client_key=True):
 
 def _retry_rewrite(holder, conn, rewrite):
     """The ``/retry`` rewrite inside the re-send's admission write: the carrier-aware rewind or the active-transcript
-    replacement, each refusing when the transcript changed since the plan was read."""
+    replacement, each refusing when the transcript changed since the plan was read. Both mark the replaced rows
+    removed, as ``/undo`` does: a deleted row would let its archived or parent copy show again."""
     try:
         if isinstance(rewrite, CarrierRewind):
             from ..conversation._store.mutation_transcript import rewind_in_transaction
@@ -134,7 +135,7 @@ def _retry_rewrite(holder, conn, rewrite):
         elif isinstance(rewrite, ActiveReplace):
             from ..conversation._store.messages import replace_messages_in_transaction
             replace_messages_in_transaction(holder, conn, rewrite.session_id, [dict(m) for m in rewrite.messages],
-                                            active_only=True, reject_active_turn_lease=True,
+                                            archive_dropped=True, reject_active_turn_lease=True,
                                             expected_active_ids=list(rewrite.expected_active_ids))
     except (AuthorityRefusal, sqlite3.OperationalError):
         raise  # gate refusals and writer contention keep their own handling

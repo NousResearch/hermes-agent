@@ -436,6 +436,16 @@ def test_a_portable_package_uses_only_the_secrets_its_schema_declares(served, is
     assert FOREIGN not in (served.launch / ".env").read_text()
 
 
+@pytest.mark.parametrize("required_first", [True, False])
+def test_a_secret_two_fields_share_is_writable_when_either_requires_it(served, monkeypatch, required_first):
+    fields = [("token", {"type": "secret", "required": True}), ("old_token", {"type": "secret", "env": "PANEL_TOKEN"})]
+    monkeypatch.setitem(globals(), "_PORTABLE_SCHEMA", dict(fields if required_first else reversed(fields)))
+    _panel(served.launch / "plugins", portable=True)
+    _configure(served.launch)
+    assert served.get("secret", name="PANEL_TOKEN", value="new") == {"value": None}
+    assert served.get("secret", name="PANEL_TOKEN") == {"value": "new"}
+
+
 def test_a_host_serves_services_only_to_routers_hermes_sent_it(served):
     _panel(served.launch / "plugins")
     _configure(served.launch, isolation="host")

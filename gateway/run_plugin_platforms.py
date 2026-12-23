@@ -14,7 +14,8 @@ from typing import Any, Callable, Iterable, Optional
 
 from gateway.run_platform_reconcile import (
     _VERB_WAIT_SECS, PlatformConfigUnreadable, _platform_owner, _receipt, _runner_read_env, _unreadable_receipt,
-    load_platform_config_strict, plan_platform_changes, publish_runner_owned_settings, requested_profile,
+    declared_platform_env, foreign_env_prefixes, load_platform_config_strict, plan_platform_changes,
+    publish_runner_owned_settings, requested_profile,
 )
 from hermes_cli.profile_env import invalidate_env_file_cache
 
@@ -31,22 +32,23 @@ def _owned(plugin_key: str, known: Iterable[Any]) -> set:
         return {Platform(name) for name in names if _platform_owner(name) == plugin_key}
 
 
-def _env_owner(owned: set) -> Callable[[str], bool]:
-    """Whether an env name belongs to the *owned* platforms: their prefixes and the names their entries declare,
-    except one that a longer (or, for a declared name, any) prefix of another platform or of Hermes claims."""
-    from gateway.config import Platform
+def _env_owner(plugin_key: str, owned: set) -> Callable[[str], bool]:
+    """Whether an env name belongs to the *owned* platforms: their prefixes and the names their entries or
+    ``plugin_key``'s manifest declare, except one that a longer (or, for a declared name, any) prefix of
+    another platform or of Hermes claims, or, for a manifest's name, another plugin's entry. Call inside the profile's scope."""
     from gateway.platform_registry import platform_registry
+    from hermes_cli.plugins import settled_plugin_registrations
     from hermes_cli.profile_channels import platform_env_prefixes
-    mine = {prefix for p in owned for prefix in platform_env_prefixes(p.value)}
-    names = {p.value for p in Platform} | platform_registry.registered_names()
-    others = {prefix for name in names - {p.value for p in owned} for prefix in platform_env_prefixes(name)}
-    others |= {"GATEWAY_", "HERMES_"}
+    names = {p.value for p in owned}
+    mine = {prefix for name in names for prefix in platform_env_prefixes(name)}
+    others = foreign_env_prefixes(names)
     declared: set = set()
-    for entry in filter(None, (platform_registry.get(p.value) for p in owned)):
-        declared |= {*_runner_read_env(entry), *(entry.own_policy_env or ()),
-                     *(n for n in entry.required_env if isinstance(n, str))}
+    with settled_plugin_registrations():
+        for entry in filter(None, map(platform_registry.get, names)):
+            declared |= {*_runner_read_env(entry), *(entry.own_policy_env or ()),
+                         *declared_platform_env(entry, plugin_key)}
 
-    def longest(name: str, prefixes: set) -> int:
+    def longest(name: str, prefixes: Iterable[str]) -> int:
         return max((len(p) for p in prefixes if name.startswith(p)), default=0)
 
     def owns(name: str) -> bool:
@@ -86,17 +88,22 @@ async def _reconcile_primary(runner: Any, primary: str, plugin_key: str) -> dict
         with _profile_runtime_scope(home) if runner._multiplex_on() else nullcontext():
             owned = _owned(plugin_key, known)
             if not owned:
-                return None, {}, owned
-            owns_env = _env_owner(owned)
-        fresh, wanted, _blocked, _installed = runner._read_primary_platforms(home, [], owns_env)
-        return fresh, wanted, owned
+                return None, {}, owned, {}
+            owns_env = _env_owner(plugin_key, owned)
+        fresh, wanted, blocked, _installed = runner._read_primary_platforms(home, [], owns_env)
+        return fresh, wanted, owned, blocked
 
     try:
-        fresh, wanted, owned = await runner._run_housekeeping_in_executor(read)
+        fresh, wanted, owned, blocked = await runner._run_housekeeping_in_executor(read)
     except PlatformConfigUnreadable as exc:
         return _unreadable_receipt(primary, exc, runner._primary_platform_states())
     if not owned:
         return _receipt(primary, (), (), (), runner._primary_platform_states(), {})
+    # Only this read's verdict on the plugin's own platforms: the others' reasons are the last full read's.
+    names = {p.value for p in owned}
+    previous = getattr(runner, "_primary_blocked_platforms", None) or {}
+    runner._primary_blocked_platforms = {**{n: why for n, why in previous.items() if n not in names},
+                                         **{n: why for n, why in blocked.items() if n in names}}
     plan = plan_platform_changes({p: bp for p, (_c, bp) in wanted.items() if p in owned},
                                  {p: bp for p, bp in built.items() if p in owned}, live)
     for platform in plan.forget:
@@ -112,73 +119,39 @@ async def _reconcile_primary(runner: Any, primary: str, plugin_key: str) -> dict
 
 async def _reconcile_secondary(runner: Any, name: str, plugin_key: str) -> dict:
     home = (runner._served_profile_homes or {}).get(name)
-    config = (getattr(runner, "_profile_configs", None) or {}).get(name)
-    if home is None or config is None:
+    if home is None or name not in (getattr(runner, "_profile_configs", None) or {}):
         return {"applied": False, "error": f"profile '{name}' is not served by this gateway"}
     home = Path(home)
-    adapters = runner._profile_adapters.setdefault(name, {})
-    queued = (getattr(runner, "_profile_failed_platforms", None) or {}).get(name) or {}
-    prints = getattr(runner, "_profile_build_prints", None)
-    if prints is None:
-        prints = runner._profile_build_prints = {}
-    built = prints.setdefault(name, {})
-    known = {*built, *adapters, *queued}
+    known = {*((getattr(runner, "_profile_build_prints", None) or {}).get(name) or {}),
+             *runner._secondary_running_platforms(name)}
 
     def read() -> tuple:
-        from gateway.run import (
-            _own_policy_open_startup_violation, _platform_has_bot_credential, _profile_runtime_scope)
+        from gateway.run import _own_policy_open_startup_violation, _profile_runtime_scope
         with _profile_runtime_scope(home):
             owned = _owned(plugin_key, known)
         if not owned:
-            return None, owned, {}, None
+            return None, owned, None
         invalidate_env_file_cache(home / ".env")
         with _profile_runtime_scope(home):
             fresh = load_platform_config_strict()
-            wanted = {p: runner._secondary_build_print(home, p, c) for p, c in fresh.platforms.items()
-                      if p in owned and c.enabled and _platform_has_bot_credential(p, c)}
-            return fresh, owned, wanted, _own_policy_open_startup_violation(fresh)
+            return fresh, owned, _own_policy_open_startup_violation(fresh)
 
     try:
-        fresh, owned, wanted, violation = await runner._run_housekeeping_in_executor(read)
+        fresh, owned, violation = await runner._run_housekeeping_in_executor(read)
     except PlatformConfigUnreadable as exc:
         return _unreadable_receipt(name, exc, runner._secondary_platform_states(name))
     if not owned:
         return _receipt(name, (), (), (), runner._secondary_platform_states(name), {})
     if violation:  # the profile's own rescan parks it for this
         return {"applied": False, "profile": name, "error": f"profile '{name}' enables {violation}"}
-    plan = plan_platform_changes(wanted, {p: bp for p, bp in built.items() if p in owned}, {*adapters, *queued})
+    from gateway.run_adapters_recovery import _SecondaryConnectBatch
+    wanted = await runner._secondary_wanted_prints(home, {p: c for p, c in fresh.platforms.items() if p in owned})
     before = runner._open_profile_receipts([], [name])
-    runner._profile_platform_plans = {**(getattr(runner, "_profile_platform_plans", None) or {}), name: plan}
     claimed = runner._live_resource_claims(getattr(runner, "_primary_profile_name", None) or "default")
-    for platform in plan.forget:
-        built.pop(platform, None)
-    for platform in (*plan.stop, *plan.restart):
-        await runner._retire_secondary_platform(name, home, platform, queued, claimed)
-        built.pop(platform, None)
-    runner._disown_removed_secondary_bots(name, wanted, among=owned)
-    for platform in owned:
-        if platform in fresh.platforms:
-            config.platforms[platform] = fresh.platforms[platform]
-        else:
-            config.platforms.pop(platform, None)
-    await _start_secondary(runner, name, home, [(p, fresh.platforms[p]) for p in (*plan.restart, *plan.start)], claimed)
-    return runner._close_profile_receipts(before, {})[name]
-
-
-async def _start_secondary(runner: Any, name: str, home: Path, items: list, claimed: dict) -> None:
-    from gateway.run_adapters_recovery import _SecondaryConnectBatch, _StagedProfileAdapter
     batch = _SecondaryConnectBatch()
-    checkpoint = batch.checkpoint()
-    try:
-        for platform, platform_config in items:
-            adapter = await runner._prepare_one_profile_platform(
-                name, home, platform, platform_config, runner._multiplex_on(), runner._profile_adapters[name])
-            if adapter is not None:
-                runner._stage_or_defer_adapter(_StagedProfileAdapter(name, home, platform, adapter), claimed, batch)
-    except BaseException:
-        batch.rollback(runner._release_secondary_claims, checkpoint)
-        raise
+    await runner._execute_secondary_plan(name, home, fresh, wanted, claimed, batch, among=owned)
     await runner._connect_staged_profile_adapters(batch, claimed)
+    return runner._close_profile_receipts(before, {})[name]
 
 
 def reconcile_plugin_platforms_verb(runner: Any, loop: asyncio.AbstractEventLoop):

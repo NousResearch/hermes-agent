@@ -54,19 +54,11 @@ def _with_declared_env(manifest: "PluginManifest") -> "PluginManifest":
     """A `plugin.json` has no `requires_env`: its `config_schema` secrets name the variables it may use."""
     if not manifest.portable:
         return manifest
-    from hermes_cli.plugins_context import _BLOCKED_SECRET_ENV_VARS
-    from hermes_cli.plugins_manifest import manifest_key
-    from hermes_cli.plugins_settings.fields import _field_type, secret_env_name
+    from hermes_cli.plugins_settings.fields import portable_secret_env
 
-    required: list[str | dict[str, Any]] = []
-    optional: list[str | dict[str, Any]] = []
-    for key, spec in manifest.config_schema.items():
-        if _field_type(spec) != "secret":
-            continue
-        env = secret_env_name(manifest_key(manifest), key, spec)
-        if env.upper() not in _BLOCKED_SECRET_ENV_VARS:
-            (required if spec.get("required") is True else optional).append(env)
-    return replace(manifest, requires_env=required, optional_env=optional)
+    names = portable_secret_env(manifest)
+    return replace(manifest, requires_env=[n for n, required in names.items() if required],
+                   optional_env=[n for n, required in names.items() if not required])
 
 
 def _manifest_at(root: Path) -> "PluginManifest | None":

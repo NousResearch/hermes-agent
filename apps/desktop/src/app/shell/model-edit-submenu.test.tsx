@@ -34,6 +34,7 @@ function renderSubmenu(opts: {
   onSelectModel?: (model: string) => void
   onSetOptions: (patch: { effort?: string; fast?: boolean }) => void
   persistentSupported?: boolean
+  profileEffort?: string
   reasoning: boolean
   serviceTier?: string
   ultrafastSupported?: boolean
@@ -55,6 +56,7 @@ function renderSubmenu(opts: {
             onSelectModel={opts.onSelectModel ?? vi.fn()}
             onSetOptions={opts.onSetOptions}
             persistentSupported={opts.persistentSupported}
+            profileEffort={opts.profileEffort ?? 'medium'}
             provider="p1"
             reasoning={opts.reasoning}
             serviceTier={opts.serviceTier}
@@ -105,6 +107,30 @@ describe('ModelEditSubmenu reports edits without performing them', () => {
 
     expect(onSetOptions).toHaveBeenCalledWith({ effort: 'high' })
   })
+
+  // The model's `agent.reasoning_overrides` entry is Off, or the profile default is: Off is no level to turn on to.
+  it.each([
+    { effort: '', expected: 'high', profileEffort: 'high' },
+    { effort: 'none', expected: 'high', profileEffort: 'high' },
+    { effort: '', expected: 'medium', profileEffort: 'none' }
+  ])(
+    'thinking: turns on although the row defaults to Off ($effort, $profileEffort)',
+    ({ effort, expected, profileEffort }) => {
+      const onSetOptions = vi.fn()
+      renderSubmenu({
+        defaultEffort: 'none',
+        effort,
+        fastControl: { kind: 'none' },
+        onSetOptions,
+        profileEffort,
+        reasoning: true
+      })
+
+      fireEvent.click(screen.getByRole('switch'))
+
+      expect(onSetOptions).toHaveBeenCalledWith({ effort: expected })
+    }
+  )
 
   it('variant fast: swaps the model only when the row is active', () => {
     const onSelectModel = vi.fn()

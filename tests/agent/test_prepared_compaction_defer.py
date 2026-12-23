@@ -15,8 +15,8 @@ from agent.prepared_compaction import (
     PreparedSummary,
     _PendingPass,
     _Window,
-    consume_deferred_prepared_guard,
     defer_for_running_prepared,
+    has_deferred_prepared_guard,
     is_deferred_prepared_active,
     prefix_identities,
 )
@@ -442,10 +442,10 @@ def test_post_tool_path_defers_when_matching_pass_running(tmp_path, monkeypatch)
         thread.join(timeout=5.0)
 
 
-def test_expired_deferred_pass_enforces_current_request_fit_once_then_clears(tmp_path, monkeypatch):
-    """If the background pass finishes after preflight deferral but before build_request_payload,
-    THIS uncompressed request still owes its one-shot wire fit check, and the next iteration
-    clears cleanly so expired-deferred-holder never refuses subsequent requests as busy."""
+def test_expired_deferred_pass_keeps_retry_guard_until_next_preflight(tmp_path, monkeypatch):
+    """If the background pass finishes after preflight deferral but before build_request_payload
+    (or mid-retry), THIS retry cycle still keeps its wire fit obligation, and the next preflight
+    clears it so expired-deferred-holder never refuses subsequent iterations as busy."""
     base_msgs = _messages(24)
     threshold = int(estimate_messages_tokens_rough(base_msgs) * 1.08)
     agent, cc = _new_real_agent(
@@ -459,11 +459,59 @@ def test_expired_deferred_pass_enforces_current_request_fit_once_then_clears(tmp
     assert is_deferred_prepared_active(agent)
     release.set()
     thread.join(timeout=5.0)
-    # One-shot wire fit obligation still fires for THIS deferred request, then clears.
-    assert consume_deferred_prepared_guard(agent) is True
-    assert consume_deferred_prepared_guard(agent) is False
+    # Guard stays active across multiple build_request_payload retries within the same cycle.
+    assert has_deferred_prepared_guard(agent) is True
+    assert has_deferred_prepared_guard(agent) is True
     assert not is_deferred_prepared_active(agent)
     assert getattr(agent, "_deferred_prepared_pass", None) is None
+
+
+def test_real_agent_wire_unfit_on_retry_refused_before_second_send(tmp_path, monkeypatch):
+    """Attempt 1 fits and hits a transient provider error; retry 2 middleware expands
+    extra_body.max_tokens over window -> RequestDeferred refuses retry 2 before send."""
+    base_msgs = _messages(24)
+    threshold = int(estimate_messages_tokens_rough(base_msgs) * 1.08)
+    context_length = threshold * 3
+    agent, cc = _new_real_agent(
+        tmp_path, monkeypatch, context_length=context_length, threshold_tokens=threshold, max_tokens=1024,
+    )
+    res0, allow_finish, _summaries = _seed_running_worker(agent, cc, base_msgs, prompt_tokens=threshold + 200)
+
+    mw_calls = 0
+
+    def _expand_on_retry(payload, **_kw):
+        nonlocal mw_calls
+        mw_calls += 1
+        mutated = dict(payload)
+        if mw_calls >= 2:
+            mutated["extra_body"] = {"max_tokens": context_length}
+        return SimpleNamespace(payload=mutated, original_payload=payload, trace=[])
+
+    provider_calls = 0
+
+    def _fail_once(**_kwargs):
+        nonlocal provider_calls
+        provider_calls += 1
+        raise ConnectionError("transient network hiccup")
+
+    agent.client.chat.completions.create.side_effect = _fail_once
+    try:
+        with (
+            patch.object(agent, "_persist_session"),
+            patch.object(agent, "_save_trajectory"),
+            patch.object(agent, "_cleanup_task_resources"),
+            patch("hermes_cli.middleware.apply_llm_request_middleware", side_effect=_expand_on_retry),
+            patch("time.sleep"),
+        ):
+            res1 = agent.run_conversation(
+                "turn 1 retry unfit " + ("payload " * 1200), conversation_history=res0["messages"],
+            )
+    finally:
+        allow_finish.set()
+        wait_until(lambda: cc.prepared_compaction._pending is None, what="prepared worker cleanup")
+
+    assert provider_calls == 1, "oversized retry attempt 2 must be refused before provider send"
+    assert res1["compression_deferred"] and not res1["failed"]
 
 
 def test_no_duplicate_billing_while_pass_running_with_control(tmp_path, monkeypatch):

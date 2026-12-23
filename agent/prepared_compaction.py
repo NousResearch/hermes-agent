@@ -248,21 +248,23 @@ def defer_for_running_prepared(
     return True
 
 
-def consume_deferred_prepared_guard(agent: Any) -> bool:
-    """Consume the one-shot wire-fit obligation armed when THIS request deferred compression.
-    Even if the background pass finished before ``build_request_payload``, this request was
-    never compressed and still owes its full-wire fit check; clearing the marker ensures the
-    next iteration is never refused as busy after the pass ends."""
+def has_deferred_prepared_guard(agent: Any) -> bool:
+    """True while the current iteration's retry cycle owes a full-wire fit check because
+    preflight deferred compression for a running prepared pass. Persists across rebuilt
+    retries within the same attempt cycle (even if the background pass finishes mid-cycle)
+    and is cleared at the start of the next preflight decision."""
     marker = getattr(agent, "_deferred_prepared_pass", None)
-    agent._deferred_prepared_pass = None
     if not isinstance(marker, tuple) or len(marker) != 2:
         return False
     sid, pending = marker
-    return (
+    if (
         isinstance(sid, str)
         and sid == getattr(agent, "session_id", None)
         and isinstance(pending, _PendingPass)
-    )
+    ):
+        return True
+    agent._deferred_prepared_pass = None
+    return False
 
 
 def is_deferred_prepared_active(agent: Any) -> bool:

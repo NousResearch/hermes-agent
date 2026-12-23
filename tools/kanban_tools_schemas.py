@@ -464,9 +464,9 @@ KANBAN_CREATE_SCHEMA = _schema(
                 "a duplicate. Useful for retry-safe automation."
         )),
         "max_runtime_seconds": _prop("integer", (
-                "Per-task runtime cap. When exceeded, the "
-                "dispatcher SIGTERMs the worker and re-queues the "
-                "task with outcome='timed_out'."
+                "Per-task runtime cap in seconds; omit or use 0 for no cap. "
+                "Negative values are invalid. When exceeded, the dispatcher "
+                "SIGTERMs the worker and re-queues it with outcome='timed_out'."
         )),
         "initial_status": {
             "type": "string",

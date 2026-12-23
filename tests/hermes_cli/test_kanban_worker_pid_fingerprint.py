@@ -40,6 +40,17 @@ def _claimed_running(conn, *, pid: int, started_at, max_runtime=None) -> str:
     return tid
 
 
+@pytest.mark.parametrize("legacy_limit", [0, -1])
+def test_nonpositive_legacy_runtime_never_kills_worker(board, legacy_limit):
+    tid = _claimed_running(board, pid=os.getpid(), started_at=1)
+    with kb.write_txn(board):
+        board.execute("UPDATE tasks SET max_runtime_seconds = ? WHERE id = ?", (legacy_limit, tid))
+    signals = []
+    assert kbd.enforce_max_runtime(board, signal_fn=lambda *args: signals.append(args)) == []
+    assert not signals
+    assert kb.get_task(board, tid).status == "running"
+
+
 def test_recycled_pid_is_reclaimed_without_being_signalled(board):
     """Our own live PID with a foreign fingerprint models a post-reboot recycle: the claim is released
     (dead worker), no signal is sent, and max-runtime enforcement does not SIGTERM the stranger either."""

@@ -87,6 +87,14 @@ def test_kanban_show_json_includes_runtime_limit(kanban_home):
     assert uncapped["task"]["max_runtime_seconds"] is None
 
 
+def test_zero_runtime_is_uncapped_and_negative_rejected(kanban_home):
+    with kbc.connect() as conn:
+        tid = kb.create_task(conn, title="uncapped zero", max_runtime_seconds=0)
+        assert kb.get_task(conn, tid).max_runtime_seconds is None
+        with pytest.raises(ValueError, match="non-negative"):
+            kb.create_task(conn, title="negative cap", max_runtime_seconds=-1)
+
+
 def test_kanban_show_text_renders_graph_with_open_connection(kanban_home):
     with kbc.connect_closing() as conn:
         parent_id = kb.create_task(conn, title="parent task")

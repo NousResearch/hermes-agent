@@ -1147,6 +1147,15 @@ def create_task(
     from hermes_cli.kanban_db_graph import initial_task_state, inherit_creator_origin
     from hermes_cli.kanban_pr_acceptance import validate_contract
 
+    # Zero is commonly supplied by clients to mean no cap. Store the same
+    # canonical NULL used when the option is omitted; negative limits are invalid.
+    if max_runtime_seconds is not None:
+        max_runtime_seconds = int(max_runtime_seconds)
+        if max_runtime_seconds < 0:
+            raise ValueError("max_runtime_seconds must be non-negative")
+        if max_runtime_seconds == 0:
+            max_runtime_seconds = None
+
     completion_contract = validate_contract(completion_contract)
     model_override, provider_override = _validate_model_override(model_override, provider_override)
     reasoning_effort = normalize_reasoning_effort(reasoning_effort)

@@ -180,7 +180,7 @@ _SPECS = [
              help="Dedup key. If a non-archived task with this key exists, "
                   "its id is returned instead of creating a duplicate."),
         _arg("--max-runtime",
-             help="Per-task runtime cap. Accepts seconds (300) or durations (90s, "
+             help="Per-task runtime cap; 0 disables the cap. Accepts seconds (300) or durations (90s, "
                   "30m, 2h, 1d). When exceeded, the dispatcher SIGTERMs (then "
                   "SIGKILLs) the worker and re-queues the task."),
         _arg("--created-by", default="user", help="Author name recorded on the task (default: user)"),

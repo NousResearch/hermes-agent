@@ -1042,6 +1042,18 @@ def test_damaged_or_looping_shared_folders_stop_no_other_skill(home, shared):
     assert "own" in _listed_names() and "- own:" in pb.build_skills_system_prompt()
 
 
+def test_an_empty_install_path_claims_no_same_name_skill_at_the_root_of_a_shared_folder(home, shared, tmp_path):
+    (home / "skills" / "cat" / "helper").rename(tmp_path / "moved")
+    _edit_lock(home, lambda record: record.update(install_path=""))
+    unlisted = home / "skills" / "helper"  # not from the hub: no record of its own
+    unlisted.mkdir()
+    (unlisted / "SKILL.md").write_text(BODY.format(name="helper"))
+    _revoke(shared, LISTED)
+
+    assert json.loads(skill_view("helper")).get("success") is True
+    assert _listed_names() == ["fine", "helper"]
+
+
 def test_a_revoked_install_stays_refused_when_its_file_links_outside_it(home, tmp_path):
     installed = _install(_bundle())
     outside = tmp_path / "elsewhere.md"

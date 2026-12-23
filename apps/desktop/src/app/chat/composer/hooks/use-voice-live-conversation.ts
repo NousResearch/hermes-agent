@@ -1037,10 +1037,6 @@ export function useVoiceLiveConversation({
         // Snapshot before any await: a spoken cancel or a hang-up meanwhile takes this one too.
         const epoch = cancelEpochRef.current
 
-        if (askedForRepeat(delegationId, heard, options)) {
-          return
-        }
-
         // The chat shows what the user said, never the voice's rewrite of it (that reaches the model).
         const { prompt: said, restatement } = delegationTurn(
           heard,
@@ -1060,6 +1056,11 @@ export function useVoiceLiveConversation({
         if (ignored || !stillOwns(session, undefined, epoch)) {
           voiceHandled(heard, options?.action)
 
+          return
+        }
+
+        // Only for words that go to Hermes: a status question is the voice's to answer, however it is worded.
+        if (askedForRepeat(delegationId, heard, options)) {
           return
         }
 

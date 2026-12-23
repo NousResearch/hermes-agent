@@ -59,9 +59,9 @@ export function ComposerConnectionNotice({
 }
 
 /**
- * Calm status above the composer while Hermes is still starting and a draft or attachment hides
- * the placeholder. Stays mounted so the slow-start delay ticks from boot rather than resetting
- * when the user begins typing.
+ * Calm status above the composer while Hermes is still starting and a text draft hides the
+ * placeholder. Attachments alone leave the editor's placeholder visible, so they do not show it.
+ * Stays mounted so the slow-start delay ticks from boot rather than resetting on the first keystroke.
  */
 export function ComposerStartingNotice({ visible }: { visible: boolean }) {
   const { t } = useI18n()

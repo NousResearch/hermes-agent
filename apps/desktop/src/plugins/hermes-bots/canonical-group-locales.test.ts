@@ -14,7 +14,6 @@ it.each([
   }
 })
 
-
 const localDevice = [
   ['en', 'this device', 'this device'],
   ['ja', 'このデバイス', 'このデバイス'],
@@ -27,13 +26,16 @@ const localDevice = [
   ['es', 'este dispositivo', 'este dispositivo']
 ] as const
 
-it.each(localDevice)('uses natural local-device wording and preserves remote names (%s)', (locale, onDevice, device) => {
-  const words = CROSS_GATEWAY_GROUP_LOCALES[locale]
-  expect(words.gatewayPeer('This device', true)).toContain(onDevice)
-  expect(words.peerCheckFailed('This device', true)).toContain(device)
-  expect(words.gatewayPeer('Homelab')).toContain('Homelab')
-  expect(words.peerCheckFailed('Homelab')).toContain('Homelab')
-})
+it.each(localDevice)(
+  'uses natural local-device wording and preserves remote names (%s)',
+  (locale, onDevice, device) => {
+    const words = CROSS_GATEWAY_GROUP_LOCALES[locale]
+    expect(words.gatewayPeer('This device', true)).toContain(onDevice)
+    expect(words.peerCheckFailed('This device', true)).toContain(device)
+    expect(words.gatewayPeer('Homelab')).toContain('Homelab')
+    expect(words.peerCheckFailed('Homelab')).toContain('Homelab')
+  }
+)
 
 const bannedTerms = {
   en: /\brooms?\b|gateway[- ]groups?|group driver|canonical|hosted room|RoomLink/iu,
@@ -66,7 +68,10 @@ it.each(Object.entries(BOTS_LOCALES))('uses consistent group chat wording in %s'
   }
 })
 
-it.each(Object.entries(CANONICAL_GROUP_LOCALES))('keeps the room Stop’s visible word inside its accessible name (%s)', (_locale, text) => {
-  // Speech control selects a button by what it shows; the header's Stop shows `stopShort` and is named `stopGroup`.
-  expect(text.stopGroup.toLocaleLowerCase()).toContain(text.stopShort.toLocaleLowerCase())
-})
+it.each(Object.entries(CANONICAL_GROUP_LOCALES))(
+  'keeps the room Stop’s visible word inside its accessible name (%s)',
+  (_locale, text) => {
+    // Speech control selects a button by what it shows; the header's Stop shows `stopShort` and is named `stopGroup`.
+    expect(text.stopGroup.toLocaleLowerCase()).toContain(text.stopShort.toLocaleLowerCase())
+  }
+)

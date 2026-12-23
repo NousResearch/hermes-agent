@@ -62,14 +62,7 @@ interface SectionNameDialogProps {
 /** One small dialog for both creating and renaming a section — the app renames
  *  sessions through the same Dialog + Input + Cancel/Save shape, so a section
  *  rename feels like every other rename. */
-export function SectionNameDialog({
-  copy,
-  initialName,
-  mode,
-  onOpenChange,
-  onSubmit,
-  open
-}: SectionNameDialogProps) {
+export function SectionNameDialog({ copy, initialName, mode, onOpenChange, onSubmit, open }: SectionNameDialogProps) {
   const { t } = useI18n()
   const b = useBots()
   const createCopy = mode === 'create' ? copy : undefined

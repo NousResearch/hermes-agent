@@ -119,7 +119,8 @@ function thread() {
   let running = () => false
 
   return {
-    aside: (text: string) => messages.push({ id: `aside-${messages.length}`, parts: [textPart(text)], role: 'user', voiceAside: true }),
+    aside: (text: string) =>
+      messages.push({ id: `aside-${messages.length}`, parts: [textPart(text)], role: 'user', voiceAside: true }),
     asideRows: () => messages.filter(message => message.voiceAside).length,
     bindBusy: (busy: () => boolean) => (running = busy),
     consume: () => {
@@ -131,7 +132,12 @@ function thread() {
     replies: {
       push: (reply: Reply) => {
         const at = messages.findIndex(message => message.id === reply.id)
-        const row: ChatMessage = { id: reply.id, parts: [textPart(reply.text)], pending: reply.pending, role: 'assistant' }
+        const row: ChatMessage = {
+          id: reply.id,
+          parts: [textPart(reply.text)],
+          pending: reply.pending,
+          role: 'assistant'
+        }
 
         if (at >= 0) {
           messages[at] = row

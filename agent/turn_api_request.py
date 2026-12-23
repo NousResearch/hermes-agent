@@ -124,14 +124,19 @@ def build_planned_kwargs(agent, api_messages, tools_for_api):
     return api_kwargs
 
 
+class RequestDeferred(Exception):
+    """A main-turn request that no longer fits while its session's background compression runs."""
+
+
 def build_request_payload(
     agent: Any, *, api_messages: Any, _moa_prepared_request: Any, tools_for_api: Any,
     system_message: Any, api_call_count: Any, api_request_id: Any, effective_task_id: Any,
-    turn_id: Any,
+    turn_id: Any, deferred_pressure: int | None = None,
 ) -> ApiRequestBuild:
     """The provider payload through the LLM request middleware, with no turn hook fired: the
     turn loop's :func:`build_api_request` and off-turn side requests (``ctx.side_question``,
-    which reports through ``pre/post_auxiliary_call``) share it."""
+    which reports through ``pre/post_auxiliary_call``) share it. Only the main turn passes
+    ``deferred_pressure``; it raises :class:`RequestDeferred` before any send effect."""
     from agent.conversation_loop import _redecorate_prompt_cache_for_provider
 
     # The real request about to go out refreshes the cache entry itself.
@@ -182,6 +187,9 @@ def build_request_payload(
         logger.warning("LLM request middleware failed; sending the request unmodified", exc_info=True)
         _original_api_kwargs = dict(api_kwargs)
         _llm_middleware_trace = []
+    if deferred_pressure is not None and _deferred_marker_active(agent):
+        if not deferred_request_fits(agent, api_kwargs, deferred_pressure):
+            raise RequestDeferred(agent.session_id)
     from agent.prompt_cache_clock import record_attempt_sent
     record_attempt_sent(agent, api_kwargs)
     return ApiRequestBuild(
@@ -194,7 +202,7 @@ def build_api_request(
     agent: Any, *, api_messages: Any, _moa_prepared_request: Any, tools_for_api: Any,
     system_message: Any, messages: Any, original_user_message: Any, approx_tokens: Any,
     total_chars: Any, retry_count: Any, api_call_count: Any, api_request_id: Any,
-    api_start_time: Any, effective_task_id: Any, turn_id: Any,
+    api_start_time: Any, effective_task_id: Any, turn_id: Any, request_pressure_tokens: Any = None,
 ) -> ApiRequestBuild:
     """Assemble the attempt's request in the original order (every mutation happens BEFORE
     middleware/hooks/debug dumps observe the payload)."""
@@ -204,6 +212,7 @@ def build_api_request(
         agent, api_messages=api_messages, _moa_prepared_request=_moa_prepared_request,
         tools_for_api=tools_for_api, system_message=system_message, api_call_count=api_call_count,
         api_request_id=api_request_id, effective_task_id=effective_task_id, turn_id=turn_id,
+        deferred_pressure=request_pressure_tokens or 0,
     )
     # The request about to go out keeps its own prefix warm while its reply generates.
     start_in_flight_prompt_cache_warming(agent, built.api_kwargs)
@@ -236,6 +245,37 @@ def build_api_request(
     return built
 
 
+def _deferred_marker_active(agent: Any) -> bool:
+    """This session's deferral, and only while the compression that justified it still runs."""
+    from agent.compression_lock_attestation import deferred_session
+
+    marker = deferred_session.get()
+    return marker is not None and marker.session_id == agent.session_id and marker.active()
+
+
+# Wire-body keys that carry input: Chat/Anthropic, Responses, Bedrock Converse.
+_INPUT_KEYS = ("messages", "input", "instructions", "system", "tools", "toolConfig")
+
+
+def deferred_request_fits(agent: Any, payload: Any, pressure: int) -> bool:
+    """Whether the request as sent fits the window: ``extra_body`` (where ``request_overrides``
+    land) replaces same-named top-level keys on the wire, including ``messages``/``tools`` and the
+    output cap. ``pressure`` is a floor under the wire estimate. Only this payload's own cap is
+    reserved; an uncapped route reserves nothing, never a reservation recorded for an earlier route."""
+    from agent.chat_completion_helpers import estimate_request_context_tokens
+    from agent.conversation_compression_deadline import request_exceeds_model_window
+
+    if not isinstance(payload, dict) or type(pressure) is not int or pressure < 0:
+        return False
+    overrides = payload.get("extra_body")
+    overrides = overrides if isinstance(overrides, dict) else {}
+    body = {**payload, **overrides}
+    caps = (agent._requested_output_cap_from_api_kwargs(part) for part in (body, overrides))
+    reserve = max((cap for cap in caps if cap is not None), default=0)
+    wire = estimate_request_context_tokens([body[key] for key in _INPUT_KEYS if key in body])
+    return wire > 0 and request_exceeds_model_window(agent, max(pressure, wire) + reserve) is False
+
+
 def refund_unsent_api_attempt(agent: Any, state: Any) -> None:
     """Undo one unsent iteration's API counter and budget charge (never a retry or grace call)."""
     if state.retry_count:
@@ -251,10 +291,15 @@ def refund_unsent_api_attempt(agent: Any, state: Any) -> None:
 
 def handle_refused_api_attempt(agent: Any, state: Any, exc: BaseException) -> dict[str, Any] | None:
     """Withhold the first blocked user prompt, refund the unsent attempt, and end the turn.
-    A policy veto is a completed turn; a crashed plugin wrapper is a failed one."""
-    from agent.conversation_loop import _turn_without_loop
+    A policy veto is a completed turn; a crashed plugin wrapper is a failed one; a deferred
+    request is a soft ``compression_deferred`` turn."""
+    from agent.conversation_loop import _compression_deferred_result, _turn_without_loop
     from hermes_cli.middleware import RequestBlocked, SdkMiddlewareError
 
+    if isinstance(exc, RequestDeferred):
+        refund_unsent_api_attempt(agent, state)
+        agent._persist_session(state.messages, state.conversation_history)
+        return _compression_deferred_result(agent, state.messages, state.api_call_count)
     if isinstance(exc, SdkMiddlewareError):
         state.failed = True
 

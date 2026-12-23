@@ -1284,6 +1284,7 @@ function ModelFamilyRow({
           controller.setOptions(patch, { isActive: isCurrent, model: family.id, provider: provider.slug })
         }
         persistentSupported={persistentReasoningOffered(provider.capabilities, activeId || family.id)}
+        profileEffort={defaultEffort}
         provider={provider.slug}
         reasoning={caps?.reasoning ?? true}
         serviceTier={effTier}

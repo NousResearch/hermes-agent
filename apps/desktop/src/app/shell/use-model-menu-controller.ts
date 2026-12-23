@@ -386,5 +386,5 @@ export function useModelMenuController({
     }
   }
 
-  return { activeSessionId, controller, defaultEffort, modelOptions }
+  return { activeSessionId, controller, defaultEffort, modelOptions, profileEffort }
 }

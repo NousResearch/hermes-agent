@@ -89,6 +89,8 @@ let
       # packaging helper (and its content-types table).
       "scripts/msix-shared.mjs"
       "scripts/release-content-types.json"
+      # The Electron main process bundles PM's tool pins for Hermes Light.
+      "pm/lock.json"
     ];
     pname = "hermes-desktop-renderer";
 

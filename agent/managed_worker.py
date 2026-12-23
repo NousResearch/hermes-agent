@@ -47,6 +47,12 @@ STRUCTURED_FIELDS = {'billing_block': BILLING_FIELDS, 'free_tier': ('kind', 'mes
                      'free_plan_limit': ('org_id', 'billing_url')}
 
 
+# The owner's answer to a worker's job card nobody in the chat can answer (gateway/session_managed_worker.py).
+UNWATCHED_WITHDRAW = 'withdraw_unwatched'
+UNWATCHED_CAUSE = 'nobody is in this chat to answer it'
+# The owner's word that the person sent new input while this worker's job suggestion waits.
+DISMISS_SUGGESTION = 'dismiss_suggestion'
+
 def _scalar(value):
     return value is None or type(value) in (bool, int, float) or (isinstance(value, str) and len(value) <= 4096)
 
@@ -174,7 +180,7 @@ ACTIVITY_FRAME = {'type': 'activity'}
 # one set, so a field the gate adds (``runs_on``, ``boundary``, ``why``, the connector ``effect``) is never
 # stripped on one side and refused on the other.
 APPROVAL_FRAME_FIELDS = frozenset({'request_id', 'command', 'description', 'allow_session', 'allow_permanent',
-                                   'smart_denied', 'edit', 'runs_on', 'boundary', 'why', 'effect'})
+                                   'smart_denied', 'edit', 'runs_on', 'boundary', 'why', 'effect', 'kind', 'jobs'})
 
 
 def activity_interval(wedge_timeout):
@@ -204,6 +210,15 @@ def activity_frame_interval(frame):
     if isinstance(asked, dict) and isinstance(asked.get('interval'), (int, float)) and asked['interval'] > 0:
         return float(asked['interval'])
     return None
+
+
+def schedule_outcome_callback(frame, channel):
+    """The agent's ``status_callback``: forwards only what a turn-end job card saved or left out, and only
+    to an owner that asked (an older one rejects unknown frames). Every other status stays in the worker."""
+    if json.loads(frame['policy'].get('request_json') or '{}').get('schedule_outcome_v1') is not True:
+        return None
+    from tools.cronjob_turn_proposals import OUTCOME_STATUS_KIND  # health: allow PLC0415 -- after the policy is frozen
+    return lambda kind, text=None: channel.send('schedule_outcome', text=str(text)) if kind == OUTCOME_STATUS_KIND and text else None
 
 
 _INTERRUPTED = object()
@@ -316,7 +331,7 @@ class WorkerControls:
         _die_with_owner()
 
     def _read_controls(self, stream):
-        from approval.gate import resolve_gateway_approval
+        from approval.gate import resolve_gateway_approval, withdraw_gateway_approval
         while True:
             frame = read_frame(stream)
             if frame == {'type': 'stop'}:
@@ -325,14 +340,27 @@ class WorkerControls:
             if frame == {'type': 'finish'}:
                 self.finish.set()
                 return
+            include = frame.pop('include', None) if frame.get('type') == 'approval' else None
             if (set(frame) != {'type', 'prompt_id', 'value'} or frame['type'] not in {'approval', 'clarify'}
                     or not isinstance(frame['prompt_id'], str) or not isinstance(frame['value'], str)
                     or len(frame['value']) > 16384):
                 raise ValueError('invalid_managed_control')
-            if frame['type'] == 'approval':
+            if frame['type'] == 'approval' and frame['value'] == UNWATCHED_WITHDRAW and include is None:
+                # The owner found nobody able to answer this job card: withdrawn, never allowed or denied.
+                withdraw_gateway_approval(self.route, frame['prompt_id'], UNWATCHED_CAUSE)
+            elif frame['type'] == 'approval' and frame['value'] == DISMISS_SUGGESTION and include is None:
+                from approval.schedule_card import dismiss_optional_cards
+                dismiss_optional_cards(self.route, {frame['prompt_id']})  # never a required approval
+            elif frame['type'] == 'approval':
                 if frame['value'] not in {'once', 'deny', 'session', 'always'}:
                     raise ValueError('invalid_managed_control')
-                resolve_gateway_approval(self.route, frame['value'], request_id=frame['prompt_id'])
+                if include is not None and (not isinstance(include, list)
+                                            or any(type(i) is not int for i in include)):
+                    raise ValueError('invalid_managed_control')
+                try:  # the owner checked the selection; a stale one settles nothing and keeps the reader alive
+                    resolve_gateway_approval(self.route, frame['value'], request_id=frame['prompt_id'], include=include)
+                except ValueError:
+                    logger.warning('managed worker: job selection for %s does not fit its card', frame['prompt_id'])
             else:
                 with self.lock:
                     state = self.clarifications.get(frame['prompt_id'])
@@ -541,7 +569,7 @@ def execute(frame, channel, controls_in=None):
                 **checkpoint_agent_kwargs(policy.config()), **construct,
                 **routing_agent_kwargs(policy.config(), policy.model, policy.provider, policy.base_url),
                 stream_delta_callback=lambda text: channel.send('delta', text=text) if text else None,
-                clarify_callback=controls.clarify,
+                clarify_callback=controls.clarify, status_callback=schedule_outcome_callback(frame, channel),
                 tool_start_callback=lambda call_id, name, args: channel.send('tool.start', **tool_frame(call_id, name, args)),
                 tool_complete_callback=lambda call_id, name, args, result: channel.send('tool.complete',
                                                                                          **tool_frame(call_id, name, args, result)))

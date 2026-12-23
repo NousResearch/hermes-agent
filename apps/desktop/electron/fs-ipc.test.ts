@@ -205,3 +205,43 @@ describe('hermes:fs:writeText', () => {
     expect(fs.readdirSync(dir)).toEqual([path.basename(file)])
   })
 })
+
+describe('hermes:fs:rename', () => {
+  const rename = (target: string, name: string) => electron.handlers.get('hermes:fs:rename')!({}, target, name)
+
+  const folder = (...names: string[]) => {
+    const dir = fs.mkdtempSync(path.join(scratch, 'rename-'))
+    names.forEach(name => fs.writeFileSync(path.join(dir, name), name))
+
+    return dir
+  }
+
+  const ignoresCase = fs.existsSync(path.join(path.dirname(scratch), path.basename(scratch).toUpperCase()))
+
+  // macOS and Windows disks: the new spelling "exists", but it is the file being renamed.
+  it.runIf(ignoresCase)('changes only the letter case, for files and folders', async () => {
+    const dir = folder('Readme.md')
+    fs.mkdirSync(path.join(dir, 'Docs'))
+
+    await rename(path.join(dir, 'Readme.md'), 'README.md')
+    await rename(path.join(dir, 'Docs'), 'docs')
+
+    expect(fs.readdirSync(dir).sort()).toEqual(['README.md', 'docs'])
+  })
+
+  it('still refuses a name another file has, in any letter case the disk treats as the same', async () => {
+    const dir = folder('a.txt', 'b.txt')
+
+    await expect(rename(path.join(dir, 'a.txt'), ignoresCase ? 'B.txt' : 'b.txt')).rejects.toThrow('already exists')
+    expect(fs.readFileSync(path.join(dir, 'b.txt'), 'utf8')).toBe('b.txt')
+  })
+
+  // The same inode under both names is two entries here, so renaming would drop one.
+  it.skipIf(ignoresCase)('refuses a hard link that differs only by case', async () => {
+    const dir = folder('a.txt')
+    fs.linkSync(path.join(dir, 'a.txt'), path.join(dir, 'A.txt'))
+
+    await expect(rename(path.join(dir, 'a.txt'), 'A.txt')).rejects.toThrow('already exists')
+    expect(fs.readdirSync(dir).sort()).toEqual(['A.txt', 'a.txt'])
+  })
+})

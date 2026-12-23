@@ -136,3 +136,64 @@ def test_config_keys_merge_matches_the_loader(monkeypatch, tmp_path):
     assert "demo" not in {manifest_key(m) for m in _active_manifests()}
     assert "demo" not in loaded
 
+
+def test_disabled_entrypoint_with_stable_reads_keeps_nested_enabled(monkeypatch, tmp_path):
+    from hermes_cli.plugins_manifest import PluginManifest
+
+    demo = PluginManifest(
+        name="demo", version="0.0.1", description="entry", source="entrypoint",
+        path="demo_alias:register", key="demo",
+    )
+    manager, state = _load_with_varying_entry_scans(monkeypatch, tmp_path, [[demo]])
+    nested = next(row for row in manager.list_plugins() if row["key"] == "demo/demo_pkg")
+    assert all(scan == ["demo"] for scan in state["scans"]), state
+    assert nested["enabled"] is True
+    assert not nested["error"]
+
+
+def test_gate_uses_one_entrypoint_scan_even_when_later_reads_differ(monkeypatch, tmp_path):
+    from hermes_cli.plugins_manifest import PluginManifest
+
+    demo = PluginManifest(
+        name="demo", version="0.0.1", description="entry", source="entrypoint",
+        path="demo_alias:register", key="demo",
+    )
+    manager, state = _load_with_varying_entry_scans(monkeypatch, tmp_path, [[demo], []])
+    assert len(state["scans"]) == 1, state
+    assert state["scans"][0] == ["demo"], state
+    nested = next(row for row in manager.list_plugins() if row["key"] == "demo/demo_pkg")
+    assert nested["enabled"] is True, (nested, state)
+    assert not nested["error"], (nested, state)
+
+
+def _load_with_varying_entry_scans(monkeypatch, tmp_path, per_scan: list[list[PluginManifest]]):
+    """``per_scan[i]`` is returned on the i-th ``_scan_entry_points`` call."""
+    from hermes_cli.plugins_manifest import PluginManifest
+
+    bundled = tmp_path / "bundled"
+    bundled.mkdir()
+    monkeypatch.setenv("HERMES_BUNDLED_PLUGINS", str(bundled))
+    monkeypatch.delenv("HERMES_ENABLE_PROJECT_PLUGINS", raising=False)
+    home = tmp_path / "hermes"
+    home.mkdir(parents=True, exist_ok=True)
+    _write_plugin(home / "plugins" / "demo" / "demo_pkg", "nested")
+    (home / "config.yaml").write_text(
+        "plugins:\n  enabled:\n    - demo\n    - demo/demo_pkg\n"
+        "  disabled:\n    - demo\n  load_timeout_seconds: 0\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    state = {"n": 0, "scans": []}
+
+    def scan(self):
+        idx = min(state["n"], len(per_scan) - 1)
+        state["n"] += 1
+        found = list(per_scan[idx])
+        state["scans"].append([m.key or m.name for m in found])
+        return found
+
+    monkeypatch.setattr(PluginManager, "_scan_entry_points", scan)
+    manager = PluginManager(str(home))
+    manager.discover_and_load(force=True)
+    return manager, state
+

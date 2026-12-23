@@ -1,7 +1,7 @@
 name: hermes-organizer
 title: Hermes Organizer
 repo: https://github.com/tradersurfer/hermes-organizer
-sha: 85d36a3969074a5881499f787c6a5e426d67a84d
+sha: d263d1bebc8ffd18a0f3897cb7e5b7134b27f94b
 subdir: hermes-plugin
 description: "Hermes Organizer cleans up the unnamed images in your Downloads folder, any other folder on your computer, or Google Drive. It reads each one on your own machine, suggests a clear name and the right folder, and shows you every change first. Every real run and every undo asks you in Hermes's own approval prompt, with each old name, new name and folder; your agent cannot answer it. After each run it checks the files, and one undo puts them back. It never deletes your files. Comes with a page in Hermes Desktop and a demo that needs no Google account. Disclosure: Google Drive is optional and asks for full access through Hermes's own sign-in, because Google's narrower permission cannot scan a folder; you bring your own Google OAuth client, and the plugin never sees the token. Vision is off until you turn it on in the plugin's settings; then images that need a second look go to Cloudflare or Google Gemini, whichever you picked. Your model provider sees a short excerpt of the text read from each image. Scan reports hold the full text and stay on your machine. No telemetry."
 maintainer: tradersurfer93
@@ -9,12 +9,12 @@ tier: community
 category: tools
 requires_hermes: ">=0.22.3"
 version: "0.4.0"
-docs_url: https://github.com/tradersurfer/hermes-organizer/blob/85d36a3969074a5881499f787c6a5e426d67a84d/hermes-plugin/README.md
-image: https://raw.githubusercontent.com/tradersurfer/hermes-organizer/85d36a3969074a5881499f787c6a5e426d67a84d/docs/images/cover.png
+docs_url: https://github.com/tradersurfer/hermes-organizer/blob/d263d1bebc8ffd18a0f3897cb7e5b7134b27f94b/hermes-plugin/README.md
+image: https://raw.githubusercontent.com/tradersurfer/hermes-organizer/d263d1bebc8ffd18a0f3897cb7e5b7134b27f94b/docs/images/cover.png
 screenshots:
-  - https://raw.githubusercontent.com/tradersurfer/hermes-organizer/85d36a3969074a5881499f787c6a5e426d67a84d/docs/images/pane-review.png
-  - https://raw.githubusercontent.com/tradersurfer/hermes-organizer/85d36a3969074a5881499f787c6a5e426d67a84d/docs/images/pane-preview.png
-  - https://raw.githubusercontent.com/tradersurfer/hermes-organizer/85d36a3969074a5881499f787c6a5e426d67a84d/docs/images/pane-done.png
+  - https://raw.githubusercontent.com/tradersurfer/hermes-organizer/d263d1bebc8ffd18a0f3897cb7e5b7134b27f94b/docs/images/pane-review.png
+  - https://raw.githubusercontent.com/tradersurfer/hermes-organizer/d263d1bebc8ffd18a0f3897cb7e5b7134b27f94b/docs/images/pane-preview.png
+  - https://raw.githubusercontent.com/tradersurfer/hermes-organizer/d263d1bebc8ffd18a0f3897cb7e5b7134b27f94b/docs/images/pane-done.png
 readme: true
 platforms: []
 known_issues:

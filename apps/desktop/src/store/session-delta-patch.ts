@@ -630,7 +630,7 @@ async function applySingleSessionDelta(
     let fetched: SessionInfo
 
     try {
-      fetched = await getSession(sessionId, fetchScopeFor(owner, activeConnectionId))
+      fetched = await getSession(sessionId, fetchScopeFor(owner, activeConnectionId), { compact: true })
     } catch (err) {
       if (!isCoreDeltaWriteCurrent(owner, sessionId, stamp)) {
         return emptyDeltaPatchResult()

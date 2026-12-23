@@ -167,3 +167,32 @@ def test_get_session_detail_handles_open_recovered_chat_with_untrusted_timestamp
     assert detail["is_active"] is False
 
 
+def test_get_session_detail_compact_omits_system_prompt(tmp_path: Path, monkeypatch):
+    home = tmp_path / ".hermes"
+    home.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+
+    big_prompt = "X" * 16_000
+    store = open_persistence(profile_scope(home=home))
+    try:
+        sid = store.sessions.create(
+            NewSession(session_id=SessionId("chat-compact-1"), source="desktop", model="test-model", system_prompt=big_prompt)
+        )
+        store.sessions.set_title(sid, "Compact Chat")
+        store.messages.append(sid, NewMessage(role="user", content="hi", timestamp=time.time()))
+    finally:
+        store.close()
+
+    full = asyncio.run(sessions_router.get_session_detail("chat-compact-1"))
+    assert full.get("system_prompt") == big_prompt
+
+    compact = asyncio.run(sessions_router.get_session_detail("chat-compact-1", compact=True))
+    assert "system_prompt" not in compact
+    assert "system_prompt_hash" not in compact
+    assert compact["title"] == "Compact Chat"
+    assert compact["preview"] == "hi"
+    assert compact["unread"] == full["unread"]
+    assert compact["last_active"] == full["last_active"]
+
+

@@ -672,12 +672,26 @@ export function searchSessions(query: string, profile?: null | string): Promise<
 // the given `profile`). The backend resolves exact ids and unique prefixes and
 // 404s when the id isn't on that profile — so a cheap by-id lookup replaces the
 // cross-profile list scan when locating an unknown id's owner.
-export function getSession(id: string, profile?: ProfileScope): Promise<SessionInfo> {
+export function getSession(
+  id: string,
+  profile?: ProfileScope,
+  options?: { compact?: boolean }
+): Promise<SessionInfo> {
   // Pin the read to the session's OWNER connection (#125372): the ambient dial
   // 404s on the wrong backend whenever two connections expose a same-named
   // profile.
   const scope = { ...sessionScoped(profile), ...sessionReadOwnerPin(id, profile) }
-  const suffix = scope.profile ? `?profile=${encodeURIComponent(scope.profile)}` : ''
+  const query = new URLSearchParams()
+
+  if (scope.profile) {
+    query.set('profile', scope.profile)
+  }
+
+  if (options?.compact) {
+    query.set('compact', '1')
+  }
+
+  const suffix = query.size ? `?${query}` : ''
 
   return hermesApi<SessionInfo>({
     ...scope,

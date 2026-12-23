@@ -386,6 +386,18 @@ describe('session reads pin the owner connection (#125372)', () => {
     })
   })
 
+  it('appends compact=1 when getSession requests a compact sidebar row', async () => {
+    const hermesApi = vi.mocked(client.hermesApi)
+    hermesApi.mockResolvedValue({ id: 'sess-c' } as never)
+    vi.mocked(client.capabilityScoped).mockReturnValue({ profile: 'default' })
+
+    await getSession('sess-c', 'default', { compact: true })
+
+    expect(hermesApi.mock.calls[0][0]).toMatchObject({
+      path: '/api/sessions/sess-c?profile=default&compact=1'
+    })
+  })
+
   it('keeps an explicit (connection, profile) pin authoritative in getLatestSessionMessages', async () => {
     // Explicit caller pin: the real capabilityScoped resolves it; the owner
     // lookup must not override it.

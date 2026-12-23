@@ -129,7 +129,7 @@ describe('applySessionsChangeDelta (HADESK-357)', () => {
 
     expect(result).toEqual({ fallbackToFullRefresh: false, needsProjectTreeRefresh: false, stalePortalProjects: [], touchedArchived: false })
     expect(getSessionMock).toHaveBeenCalledTimes(1)
-    expect(getSessionMock).toHaveBeenCalledWith('s1', { connectionId: 'local', profile: 'default' })
+    expect(getSessionMock).toHaveBeenCalledWith('s1', { connectionId: 'local', profile: 'default' }, { compact: true })
 
     const updatedList = $sessions.get()
     expect(updatedList.map(r => r.id)).toEqual(['s1', 's2'])
@@ -491,7 +491,7 @@ describe('applySessionsChangeDelta (HADESK-357)', () => {
     )
 
     expect(result).toEqual({ fallbackToFullRefresh: false, needsProjectTreeRefresh: false, stalePortalProjects: [], touchedArchived: false })
-    expect(getSessionMock).toHaveBeenCalledWith('s-new-local', { connectionId: 'local', profile: 'default' })
+    expect(getSessionMock).toHaveBeenCalledWith('s-new-local', { connectionId: 'local', profile: 'default' }, { compact: true })
     const inserted = $sessions.get().find(r => r.id === 's-new-local')
     expect(inserted?.connection_id).toBe('local')
   })

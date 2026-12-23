@@ -229,7 +229,7 @@ describe('HADESK-357 scoped change-notice routing in Desktop', () => {
     })
 
     expect(mockState.getSession).toHaveBeenCalledTimes(1)
-    expect(mockState.getSession).toHaveBeenCalledWith('s-coder-2', { connectionId: 'local', profile: 'coder' })
+    expect(mockState.getSession).toHaveBeenCalledWith('s-coder-2', { connectionId: 'local', profile: 'coder' }, { compact: true })
     expect(refreshSessions).not.toHaveBeenCalled()
     expect(mockState.refreshProjectTree).not.toHaveBeenCalled()
     expect(requestGateway).not.toHaveBeenCalled()
@@ -273,7 +273,7 @@ describe('HADESK-357 scoped change-notice routing in Desktop', () => {
     })
 
     expect(mockState.getSession).toHaveBeenCalledTimes(1)
-    expect(mockState.getSession).toHaveBeenCalledWith('s-home-1', { connectionId: 'homelab', profile: 'default' })
+    expect(mockState.getSession).toHaveBeenCalledWith('s-home-1', { connectionId: 'homelab', profile: 'default' }, { compact: true })
     expect($sessions.get().find(r => r.id === 's-home-1')?.title).toBe('Homelab updated')
     expect(refreshSessions).not.toHaveBeenCalled()
     expect(mockState.refreshProjectTree).not.toHaveBeenCalled()
@@ -342,7 +342,7 @@ describe('HADESK-357 scoped change-notice routing in Desktop', () => {
     })
 
     expect(mockState.getSession).toHaveBeenCalledTimes(1)
-    expect(mockState.getSession).toHaveBeenCalledWith('s-def-2', { connectionId: 'local', profile: 'default' })
+    expect(mockState.getSession).toHaveBeenCalledWith('s-def-2', { connectionId: 'local', profile: 'default' }, { compact: true })
     expect($sessions.get().find(r => r.id === 's-def-2')?.title).toBe('Updated chat 2')
     expect(refreshSessions).not.toHaveBeenCalled()
     expect(refreshMessagingSessions).not.toHaveBeenCalled()
@@ -1009,7 +1009,7 @@ describe('HADESK-357 scoped change-notice routing in Desktop', () => {
       )
       await Promise.resolve()
     })
-    expect(mockState.getSession).toHaveBeenCalledWith('s-home-proj', { connectionId: 'homelab', profile: 'default' })
+    expect(mockState.getSession).toHaveBeenCalledWith('s-home-proj', { connectionId: 'homelab', profile: 'default' }, { compact: true })
 
     // 2. Primary 'local' suffers a sequence gap and runs a scoped full refresh.
     await act(async () => {

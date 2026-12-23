@@ -788,10 +788,18 @@ async def get_session_stats(profile: Optional[str] = None):
 
 
 @manage_router.get("/api/sessions/{session_id}")
-async def get_session_detail(session_id: str, profile: Optional[str] = None, request: Request = None):  # type: ignore[assignment]  # None when awaited in-process
+async def get_session_detail(
+    session_id: str,
+    profile: Optional[str] = None,
+    request: Request = None,  # type: ignore[assignment]  # None when awaited in-process
+    compact: bool = False,
+):
     def _detail(store):
         sid = _resolve_session_id(store, session_id)
-        entry = store.sessions.summary(sid) if sid and hasattr(store.sessions, "summary") else None
+        if sid and hasattr(store.sessions, "summary"):
+            entry = store.sessions.summary(sid, compact_rows=True) if compact else store.sessions.summary(sid)
+        else:
+            entry = None
         if entry is not None:
             session = entry.as_list_row()
             session["is_active"] = _is_active(session, time.time())
@@ -800,6 +808,11 @@ async def get_session_detail(session_id: str, profile: Optional[str] = None, req
             if record is None:
                 raise HTTPException(status_code=404, detail=_NOT_FOUND)
             session = record.as_session_row()
+            if compact:
+                from persistence.conversation.sessions import COMPACT_EXCLUDED_COLUMNS
+
+                for column in COMPACT_EXCLUDED_COLUMNS:
+                    session.pop(column, None)
         # Always stamp the owner: unowned default-profile rows made multi-profile
         # clients resolve them to whichever gateway happened to be active.
         session["profile"] = _serving_profile(profile)

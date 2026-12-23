@@ -11,7 +11,9 @@ import pytest
 
 from agent.shell_hooks import registry
 from hermes_cli import plugins
-from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+from hermes_constants import pin_process_hermes_home, reset_hermes_home_override, set_hermes_home_override
+
+pytestmark = pytest.mark.platforms("posix")  # the guard is a /bin/sh script
 
 
 @pytest.fixture
@@ -74,3 +76,50 @@ def test_a_failed_arm_is_reported_and_retried(guarded_home, monkeypatch, caplog)
         _messages()
     assert "config unreadable" in caplog.text
     assert len(_messages()) == 1
+
+
+def test_a_host_that_mirrors_the_served_home_still_arms_it(guarded_home, tmp_path, monkeypatch):
+    """Hermes WebUI pins its launch home and mirrors the served profile into ``HERMES_HOME``."""
+    monkeypatch.setenv("HERMES_HOME", str(guarded_home))
+    pin_process_hermes_home(tmp_path / "launch")
+    try:
+        assert len(_messages()) == 1
+    finally:
+        pin_process_hermes_home(None)
+
+
+def test_an_environment_failure_blocks_a_fail_closed_guard(guarded_home, monkeypatch):
+    from terminal_backends import local
+
+    def broken(**_kwargs):
+        raise RuntimeError("scope/config failure")
+
+    monkeypatch.setattr(local, "build_subprocess_env", broken)
+    [message] = _messages()
+    assert "failed closed: scope/config failure" in message
+
+
+def test_an_unchanged_home_is_not_synced_again(guarded_home, monkeypatch):
+    _messages()
+
+    def unexpected(_load):
+        raise AssertionError("synced again")
+
+    monkeypatch.setattr(registry, "sync_from_config", unexpected)
+    assert len(_messages()) == 1
+    assert registry._armed_homes
+
+
+def test_a_hook_dispatch_failure_is_warned_about(monkeypatch, caplog):
+    from types import SimpleNamespace
+
+    from agent import tool_executor
+
+    def broken(*_args, **_kwargs):
+        raise RuntimeError("dispatch broke")
+
+    monkeypatch.setattr(plugins, "_dispatch_pre_tool_call_hooks", broken)
+    ref = SimpleNamespace(name="terminal", args={"command": "ls"}, trace=[], id="c", call_id="c")
+    with caplog.at_level(logging.WARNING):
+        assert tool_executor._pre_tool_block(SimpleNamespace(), ref) == (None, ref.args)
+    assert "pre_tool_call hooks failed for terminal" in caplog.text

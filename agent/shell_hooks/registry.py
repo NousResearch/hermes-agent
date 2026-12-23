@@ -8,7 +8,7 @@ import threading
 from pathlib import Path
 from typing import Any, Callable, Optional
 
-from hermes_constants import get_hermes_home, get_process_hermes_home
+from hermes_constants import get_hermes_home, get_routing_process_hermes_home
 
 from agent.shell_hooks import consent, rewake
 from agent.shell_hooks.consent import (
@@ -146,7 +146,7 @@ def arm_routed_home() -> None:
     would dispatch past that profile's guards with no sign of it. Re-runs when the allowlist or
     ``config.yaml`` changes; a failed sync is reported, left unrecorded and retried."""
     home_key = _home_key()
-    if home_key == str(get_process_hermes_home().expanduser().resolve()):
+    if home_key == str(get_routing_process_hermes_home().expanduser().resolve()):
         return
     state = tuple(_file_state(path) for path in (allowlist_path(), get_hermes_home() / "config.yaml"))
     if _armed_homes.get(home_key) == state:

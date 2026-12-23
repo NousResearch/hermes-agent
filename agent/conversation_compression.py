@@ -53,6 +53,7 @@ from agent.manual_compression_feedback import CompressionOutcome, compression_ab
 from agent.memory_provider import PRE_COMPRESS_CHECKPOINT_API_VERSION
 from storage_user_copy import error_type_name
 from agent.model_metadata import estimate_messages_tokens_rough, estimate_request_tokens_rough
+from agent.prompt_refresh import refresh_if_seeded
 from agent.system_prompt import RequestState
 from agent.session_activity import ActivityProvenance, compaction_persists_session_activity, normalize_activity_provenance
 from agent.usage_anchor import set_usage_anchor
@@ -2935,12 +2936,9 @@ def _rebuild_system_prompt_at_boundary(agent: Any, system_message: str, tool_und
     """Refresh tool schemas (``tool_undo``: see ``refresh_agent_mcp_tools``) and rebuild the system prompt at the
     commit boundary."""
     if getattr(agent, "_retain_seeded_system_prompt", False) is True:
-        # Gateway hygiene / gateway /compress run a detached agent with a reduced toolset and no live
-        # surface: its builder output drops the skills index, external provider blocks and tool guidance,
-        # and the commit below would persist that over the live session's snapshot (restored verbatim by
-        # the next fresh agent). Keep the seeded bytes; the live agent's own compaction propagates updates.
-        # Returning here also deliberately skips _refresh_agent_tool_definitions: its MCP refresh persists
-        # the agent's tool names, which would overwrite the session's saved tools[] with the memory-only set.
+        # Detached gateway compression has only a reduced toolset. Rebuilding here would persist
+        # an incomplete prompt and overwrite the live session's saved tools. Keep both intact;
+        # after commit the next live turn can refresh the prompt with the full toolset.
         if agent._cached_system_prompt:
             from agent.system_prompt import reconstruct_static_prefix
             reconstruct_static_prefix(agent, system_message=system_message, log_label="compression seeded-prompt")
@@ -4090,6 +4088,7 @@ def compress_context(
         if lifecycle.history_kept:
             _reset_read_dedup_caches(task_id, session_id=agent.session_id or "", agent=agent, messages=compressed)
             _record_committed_attempt_effect(agent, effect_messages_before, compressed, verbatim_tail, split_status)
+            refresh_if_seeded(agent)
         _emit_compression_attempt_telemetry(
             agent, started_at=attempt.started_at, commit_status=lifecycle.commit_status, split_status=split_status,
             failure_class=("session_split_failed" if split_status in {"failed_not_indexed", "aborted"} else None),

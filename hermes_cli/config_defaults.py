@@ -115,12 +115,11 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # SDK also retries (max_retries=2). Set 1 for fast failover to fallbacks; raise for longer hiccups.
         "api_max_retries": 3,
         "codex_request_compression": True,  # zstd to official Codex; a bare-400 frame resends as JSON
-        # Once api_max_retries AND the fallback chain are spent on a transient outage (5xx,
-        # overloaded/529, connect/read timeouts) with nothing delivered yet, wait and retry this many
-        # more cycles (jittered 15/30/60/60/60s; a provider Retry-After wins up to 120s) with a
-        # visible "retrying automatically" countdown instead of ending the turn. Esc/interrupt stops
-        # the wait; auth/format/billing/policy errors never enter. 0 disables.
+        # Once api_max_retries AND the fallback chain are spent on a transient outage (5xx, 529, timeouts)
+        # with nothing delivered yet, retry this many more cycles (15/30/60/60/60s, Retry-After up to 120s)
+        # with a visible countdown; Esc stops it, auth/format/billing/policy never enter. 0 disables.
         "auto_recovery_cycles": 5,
+        "offline_wait_minutes": 360,  # this machine can't reach the provider: wait, then continue. 0 = off
         # Seconds the Codex/Responses stream may keep reading after its terminal frame so the relay
         # finalizer can run. Relays that never close the SSE socket after response.completed would
         # otherwise wedge the turn until the idle watchdog discards the already-billed response
@@ -276,7 +275,6 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # non-positive poll) warn and fall back to defaults. See agent/turn_liveness.py.
         "turn_liveness": {"timeout_s": 600.0, "poll_s": 15.0},
     },
-
     "terminal": {
         "backend": "local",
         "modal_mode": "auto",
@@ -370,8 +368,9 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # SSH: carry exported env vars between commands (cwd always carries). false = every command
         # starts from the login env, profile functions included. Local: TERMINAL_LOCAL_PERSISTENT.
         "persistent_shell": True,
+        "ssh_sync_files": True,
+        "ssh_passthrough_env": True,
     },
-
     "web": {
         "backend": "",           # shared fallback — applies to both search and extract
         "search_backend": "",    # per-capability override for web_search (e.g. "searxng")
@@ -632,10 +631,10 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # silence before the summary request itself would time out.
         "context_timeout_seconds": 120,
         # Absolute cap on the *pre-commit* compress_context wait (summary/stream phase) even while
-        # tokens move. Clamped >= context_timeout_seconds when that is > 0. A started SessionDB
-        # commit is never abandoned: past the ceiling it is logged (WARNING, then ERROR) and
-        # surfaced on the warning channel while the host keeps waiting.
-        "context_total_ceiling_seconds": 600,
+        # tokens move. Clamped >= context_timeout_seconds when that is > 0. A started SessionDB commit is
+        # never abandoned: past the ceiling it is logged (WARNING, then ERROR) and surfaced while the host
+        # waits. context_hard_ceiling_seconds: opt-in limit prompt reading can't extend (0 = off).
+        "context_total_ceiling_seconds": 600, "context_hard_ceiling_seconds": 0,
         # Non-system head messages always kept verbatim, in ADDITION to the (always protected)
         # system prompt. 0 = pin nothing but system prompt + summary + tail.
         "protect_first_n": 3,
@@ -828,7 +827,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "resume_last_session": True,
         # One-time TUI hint ("subagents working · /agents to watch live") on first delegation.
         "tui_agents_nudge": True,
-        "bell_on_complete": False,
+        "bell_on_complete": False, "prompt_suggestions": True,  # next-prompt ghost text, one cached request
         "bell_on_prompt": False,   # bell when a blocking prompt opens (clarify/approval/sudo)
         "program_status": True, "program_resume": True,  # OSC 7501 status & OSC 7577 resume reports
         # Stream reasoning live before the response; otherwise thinking models show a bare spinner.
@@ -858,10 +857,6 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "persist_prompts": True,  # one-line scrollback summary of resolved approval/clarify prompts
         "inline_diffs": True,     # inline diff previews for write_file/patch/skill_manage
         "inline_images": "auto",  # CLI/TUI transcript images (attachments, tool results): auto|kitty|iterm|unicode|off
-        # Append a one-line advisory to the final response when a write_file/patch failed this turn
-        # and was never superseded by a successful write to the same path (catches "half the
-        # parallel patches failed, model claims success").
-        "file_mutation_verifier": True,
         # Nous credits status-bar notices (usage bands, grant-spent, depleted/restored). False mutes
         # them; balance data and /usage keep working.
         "credits_notices": True,
@@ -973,7 +968,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
             "unicode_cols": 0,  # Hard override for terminal column width; 0 = derive from scale.
         },
     },
-    "webapp": {"enabled": False, "host": "127.0.0.1", "port": 9120, "public_url": ""},  # gateway/webapp_listener.py
+    "webapp": {"enabled": False, "host": "127.0.0.1", "port": 9120, "public_url": "", "isolate_listener": False},
     "dashboard": {
         # Visual theme: "default" | "midnight" | "ember" | "mono" | "cyberpunk" | "rose"
         "theme": "default",
@@ -1043,9 +1038,9 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "public_url": "",
     },
 
-    "privacy": {
-        "redact_pii": False,  # hash user IDs and strip phone numbers from LLM context
-    },
+    # redact_pii: hash user IDs and strip phone numbers from LLM context. private_account_usage: gateway
+    # /usage and /billing show account plan, spend and resets only in the owner's private chat (else a DM invite).
+    "privacy": {"redact_pii": False, "private_account_usage": False},
     # Text-to-speech. Each provider accepts an optional `max_text_length:` override for the
     # per-request input-character cap; omit to use the provider's documented limit (OpenAI 4096, xAI
     # 15000, MiniMax 10000, ElevenLabs 5k-40k model-aware, Gemini 32000, Edge 5000, Mistral 4000,
@@ -1314,7 +1309,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "reasoning_effort": "",
         # Max parallel children per batch AND concurrent background units (async beyond it runs sync). Floor 1.
         "max_concurrent_children": 10,
-        "prefix_stagger_seconds": 0,  # max s siblings wait for the 1st child's 1st chunk (not a stagger); 0 = off
+        "prefix_stagger_seconds": 0,  # max s a cache group waits for its 1st child's 1st chunk; 0 = off
         # Background fan-outs return as ONE message when the whole call finishes. true = each task
         # (or `group`) returns on its own as it finishes — more new turns for the orchestrator.
         "independent_completions": False,
@@ -1621,19 +1616,19 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # Extra rules appended to the smart-approval guardian's SYSTEM prompt, e.g. "Always ESCALATE
         # commands touching /etc".
         "smart_policy": "",
-        # After this many consecutive guardian DENYs in a session, the deny message escalates to a
-        # hard-stop (report to user / ask for /approve). Approval resets; 0 off.
+        # After this many consecutive guardian DENYs, the deny message escalates to a hard-stop. Approval resets; 0 off.
         "denial_breaker_threshold": 3,
-        # Case-insensitive fnmatch globs against terminal commands; a match blocks even under --yolo / mode=off.
-        # Quote in YAML when starting with * or containing {}/!/: e.g. "git push --force*".
-        "deny": [],
+        # Case-insensitive fnmatch globs against terminal commands; a match blocks even under --yolo / mode=off. Quote in
+        # YAML when starting with * or containing {}/!/: e.g. "git push --force*". `tools`: per-tool policy
+        # {name-or-glob[(arg=glob)]: deny|ask|allow}; strictest wins. Grants cover exact arguments only (security.md).
+        "deny": [], "tools": {},
         # Who may answer a chat approval/slash confirm/clarify: ["*"] any admitted member; [] requester + admins (+ ids).
         "approvers": ["*"],
         "approvers_only": False,  # opt-in: exec approvals need a listed approver/admin, never just the requester (peer bot)
+        "shared_chat_always": True,  # false: no Always on shared-chat exec approvals with narrowed approvers (session tier)
         # /reload mcp confirms before rebuilding the MCP tool set (it invalidates the prompt cache). "Always Approve" → false.
         "mcp_reload_confirm": True,
-        # /clear, /new, /reset, /undo confirm before discarding state (Approve Once / Always Approve / Cancel via
-        # approval.slash_confirm; native buttons on Telegram/Discord/Slack). "Always Approve" → false; HERMES_TUI_NO_CONFIRM=1 skips the TUI modal.
+        # /clear, /new, /reset, /undo confirm before discarding state (approval.slash_confirm). "Always Approve" → false; HERMES_TUI_NO_CONFIRM=1 skips the TUI modal.
         "destructive_slash_confirm": True,
     },
     # Permanently allowed dangerous command patterns (added via "always" approval).
@@ -1973,10 +1968,10 @@ DEFAULT_CONFIG: dict[str, Any] = {
     },
     # Remote model-catalog manifest: curated OpenRouter / Nous Portal model lists fetched from this
     # URL (falls back to the in-repo snapshot on network failure), so picker lists update without a
-    # release. Default URL is served by the docs-site GitHub Pages deploy.
+    # release. The default URL mirrors the docs-site deploy; the docs and raw GitHub copies follow it.
     "model_catalog": {
         "enabled": True,
-        "url": "https://hermes-agent.nousresearch.com/docs/api/model-catalog.json",
+        "url": "https://hermes-assets.nousresearch.com/api/model-catalog.json",
         # Disk cache TTL in minutes. A /model open on an older cache sends one conditional request
         # (If-None-Match); nothing refreshes on a timer. Network failures silently use the stale
         # cache. Legacy `ttl_hours` is honoured if set.
@@ -2322,7 +2317,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     # write_file/patch. Runs only when the cwd or edited file is inside a git worktree; otherwise
     # dormant and the in-process syntax check is the only tier.
     "lsp": {
-        "enabled": True,  # False disables the whole subsystem: no servers, no event loop, no cost.
+        "enabled": False,  # Opt in before starting language servers, even when already installed.
         # document = wait up to wait_timeout seconds for the current file's diagnostics; full = also
         # request workspace-wide diagnostics (slower).
         "wait_mode": "document",
@@ -2348,9 +2343,9 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # project code start, pinned to Hermes-side tools, and the npx tsc / rustfmt lint fallbacks
         # are skipped.
         "trusted_workspaces": [],
-        # Missing server binaries: auto = install via npm/go/pip into <HERMES_HOME>/lsp/bin/ on
-        # first use; manual = only binaries on PATH; off = alias for manual.
-        "install_strategy": "auto",
+        # manual = use servers already in <HERMES_HOME>/lsp/bin/, Hermes tool envs or on PATH, download
+        # nothing; auto = also npm/go/pip-install a missing one there on first use; off = manual.
+        "install_strategy": "manual",
         # Node package manager for the npm-recipe servers: npm | pnpm | yarn. Installs still land in
         # <HERMES_HOME>/lsp/node_modules; a configured manager that is not installed, or an unknown
         # value, skips the install (no silent fallback to npm) so a pnpm/yarn supply-chain policy is
@@ -2652,7 +2647,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # Extra ports detection probes for an external llama-server (besides 8080).
         "detect_ports": [],
     },
-    "_config_version": 59,  # Config schema version - bump this when adding new required fields
+    "_config_version": 61,  # Config schema version - bump this when adding new required fields
 }
 
 

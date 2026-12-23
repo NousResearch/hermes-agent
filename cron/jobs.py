@@ -425,8 +425,9 @@ def fire_claim_fence(job_id: str, *, expected_owner: str):
 
 
 # Fields that must never change after creation: ``id`` is a path component under OUTPUT_DIR, so an
-# update could leak ``../escape``/absolute/nested values into output writes/deletes.
-_IMMUTABLE_JOB_FIELDS = frozenset({"id", "paused_draft"})
+# update could leak ``../escape``/absolute/nested values into output writes/deletes; ``owner_plugin``
+# binds ownership of a plugin-created job and must stay fixed once recorded.
+_IMMUTABLE_JOB_FIELDS = frozenset({"id", "paused_draft", "owner_plugin"})
 
 
 def _job_output_dir(job_id: str) -> Path:
@@ -1739,6 +1740,7 @@ _CREATE_FIELD_NORMALIZERS: dict[str, Callable[[Any], Any]] = {
     "interpreter": _normalize_job_optional_text,
     "timezone": jobs_time.normalize_timezone,
     "grace_minutes": jobs_time.normalize_grace_minutes,
+    "jitter_seconds": jobs_time.normalize_jitter_seconds,
     "catch_up": _normalize_catch_up,
     "wrap_response": normalize_wrap_response,
 }
@@ -1754,6 +1756,7 @@ _UPDATE_FIELD_NORMALIZERS: dict[str, Callable[[Any], Any]] = {
     # ``in {None, "", False}`` test — ``0 == False`` would silently clear it.
     "timezone": jobs_time.normalize_timezone,
     "grace_minutes": jobs_time.normalize_grace_minutes,
+    "jitter_seconds": jobs_time.normalize_jitter_seconds,
     "catch_up": _normalize_catch_up,
     "wrap_response": normalize_wrap_response,
 }
@@ -1810,8 +1813,10 @@ def create_job(
     interpreter: Optional[str] = None,
     timezone: Optional[str] = None,
     grace_minutes: Optional[int] = None,
+    jitter_seconds: Optional[int] = None,
     wrap_response: Optional[bool] = None,
     _paused_draft: Optional[dict[str, str]] = None,
+    owner_plugin: Optional[str] = None,
 ) -> dict[str, Any]:
     """Create a new cron job and return the stored record.
 
@@ -1824,7 +1829,9 @@ def create_job(
     interpreter: absolute/``~`` Python for ``.py`` script/monitor_script, validated at run time
     (a venv can be rebuilt or moved after creation). timezone: IANA key pinning the schedule's
     wall clock (None/'' = inherit the profile zone). grace_minutes: catch-up window override
-    (0 = never catch up). wrap_response: None inherits cron.wrap_response, a bool overrides it."""
+    (0 = never catch up). jitter_seconds: each cron slot starts a fixed 0..N seconds late
+    (None/0 = on time; one-shots and manual runs are exact). wrap_response: None inherits
+    cron.wrap_response, a bool overrides it."""
     validate_pause_options(paused, paused_reason)
     parsed_schedule = parse_schedule(schedule, timezone=jobs_time.normalize_timezone(timezone))
     # Normalize repeat: treat 0 or negative values as None (infinite). String forms
@@ -1910,8 +1917,8 @@ def create_job(
         ("attach_to_session", normalized_attach), ("reasoning_effort", normalized_reasoning_effort),
         ("failure_deliver", f["failure_deliver"]), ("interpreter", f["interpreter"]),
         ("timezone", f["timezone"]), ("grace_minutes", f["grace_minutes"]),
-        ("catch_up", f["catch_up"]), ("wrap_response", f["wrap_response"]),
-        ("paused_draft", _paused_draft),
+        ("jitter_seconds", f["jitter_seconds"]), ("catch_up", f["catch_up"]), ("wrap_response", f["wrap_response"]),
+        ("paused_draft", _paused_draft), ("owner_plugin", owner_plugin),
     ):
         if value is not None:
             job[key] = value
@@ -2116,6 +2123,8 @@ def update_job(job_id: str, updates: dict[str, Any]) -> Optional[dict[str, Any]]
             validate_schedule_knobs(
                 updated.get("schedule") or {}, updated.get("timezone"),
                 updated.get("grace_minutes"))
+            jobs_time.prune_inherited_knobs(updated)
+        if "jitter_seconds" in updates:
             jobs_time.prune_inherited_knobs(updated)
         if "schedule" in updates:
             _apply_schedule_update(updated, updates, job_id)
@@ -2781,17 +2790,14 @@ def claim_job_for_fire(
         # Per-acquisition token: a process may legitimately reclaim its own stale lease, and the
         # previous runner must not heartbeat the new claim merely because hostname + PID match.
         job["fire_claim"] = {"at": now.isoformat(), "by": f"{_machine_id()}:{uuid.uuid4().hex}"}
-        # Claimed: the occurrence is now owned by a run (its ledger row + fire claim carry it).
-        job.pop("pending_slot", None)
-        if slot := extra_fire.pending_slot(job, now, manual_fire):
-            extra_fire.stamp_claim(job, slot)  # off-schedule: the pending occurrence stays
-        elif job.get("schedule", {}).get("kind") in {"cron", "interval"}:
-            nxt = compute_next_run(
-                job["schedule"], now.isoformat(), timezone=job.get("timezone"))
-            if nxt:
-                job["next_run_at"] = nxt
+        undo = extra_fire.claim_slot(job, now, manual_fire, save_manual_undo=manual and return_job)
         save_jobs(jobs)
-        return dict(copy.deepcopy(job), _scheduled_instant=instant) if return_job else True
+        if not return_job:
+            return True
+        claimed = dict(copy.deepcopy(job), _scheduled_instant=instant)
+        if undo is not None:
+            claimed["_unstarted_undo"] = undo
+        return claimed
 
     return _under_fire_fence(job_id, lambda: _with_job(job_id, apply, False))
 
@@ -3207,7 +3213,7 @@ def _evaluate_due_job(job: dict[str, Any], scan: _DueScan, run_claim_ttl: float)
     # into both fields, and any rewrite of next_run_at (edit, re-anchor, fire-claim advance) must
     # invalidate the marker. Do not "fix" this with _ensure_aware normalization.
     manual_run = job.get("manual_run_at") == next_run
-    from cron.occurrences import completed_occurrence, scheduled_instant
+    from cron.occurrences import completed_occurrence, scheduled_instant, spread_holds
 
     if not manual_run and completed_occurrence(job, next_run):
         new_next = d.recompute_next() if recurring else None
@@ -3220,7 +3226,7 @@ def _evaluate_due_job(job: dict[str, Any], scan: _DueScan, run_claim_ttl: float)
     if kind == "cron" and not manual_run and zone is None and _repair_timezone_shifted_cron(d):
         return False
     d.next_run_dt = _rearm_stale_error_recurring(d)
-    if _instant_after(d.next_run_dt, now):
+    if _instant_after(d.next_run_dt, now) or spread_holds(job, d.next_run_dt, now):
         return False
 
     # Only the dispatch snapshot carries this field; never infer it from a later stamp.
@@ -3229,6 +3235,8 @@ def _evaluate_due_job(job: dict[str, Any], scan: _DueScan, run_claim_ttl: float)
     if not manual_run and kind == "cron" and _reanchor_stale_cron(d):
         return False
     grace = _compute_grace_seconds(d.schedule, job.get("grace_minutes"))
+    if spread_s := int(job.get("_spread_seconds") or 0):
+        grace = max(grace, spread_s + 60)
     from cron.missed_runs import fast_forward_missed_recurring, retire_expired_oneshot
 
     if not manual_run and recurring and fast_forward_missed_recurring(d, grace):
@@ -3256,7 +3264,7 @@ def _evaluate_due_job(job: dict[str, Any], scan: _DueScan, run_claim_ttl: float)
             "scheduled_at": next_run,
             "dispatched_at": now.isoformat(),
             "lateness_seconds": round(lateness, 1),
-            "kind": _classify_dispatch_lateness(lateness, grace),
+            "kind": _classify_dispatch_lateness(lateness - job.get("_spread_seconds", 0), grace),
         }
         job["last_dispatch"] = dispatch_stamp
         # The tick advances next_run_at past this occurrence before any fire claim exists; the

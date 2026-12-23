@@ -926,6 +926,7 @@ hermes skills install skills-sh/anthropics/skills/pdf --force
 ```
 
 Important behavior:
+- If the destination contains a skill the Hub does not manage, installation fails even with `--yes`. Move the directory first, or use `--force` to replace it and all its files.
 - `--force` can override policy blocks for caution/warn-style findings.
 - `--force` does **not** override a `dangerous` scan verdict.
 - Official optional skills (`official/...`) are treated as built-in trust and do not show the third-party warning panel.

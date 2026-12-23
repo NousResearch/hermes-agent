@@ -372,6 +372,21 @@ def _format_live_reload_output(sid: str, session: dict | None, arg: str) -> str 
         return "\n".join([*lines, t("gateway.reload_mcp.always_followup")] if result.get("opted_out") else lines)
 
 
+def _format_live_approvals_output(sid: str, session: dict | None, arg: str) -> str:
+    """``/approvals`` runs here, against the live session's approval key: the slash worker is another process, so
+    a ``preapproved`` it turned on (or ended) would only change the worker's memory, never this session's gate."""
+    from hermes_cli.approval_mode import CHAT_APPROVAL_MODE, run_approval_mode_command
+    session = session or {}
+    if session and arg.strip().lower() == CHAT_APPROVAL_MODE and _session_uses_compute_host(session):  # ty: ignore[unresolved-reference]  # rebound from server.py
+        # An isolated turn runs in the compute host, which never sees this process's chat-local mode.
+        return "Preapproved-only is not available while this chat's turns run on an isolated compute host."
+    with _session_profile_runtime_scope(session):  # ty: ignore[unresolved-reference]  # rebound from server.py
+        result = run_approval_mode_command(arg or None, session_key=session.get("session_key") or "")
+    if arg:
+        broadcast_session_info()  # ty: ignore[unresolved-reference]  # rebound from server.py
+    return result.message
+
+
 def _format_live_status_output(sid: str, session: dict, arg: str) -> str:
     response = _methods["session.status"]("status", {"session_id": sid})
     if response.get("error"):
@@ -389,6 +404,7 @@ _LIVE_SLASH_OUTPUT = {
     "history": ("No conversation history yet.", _format_live_history_output),
     "refine": (None, _format_live_refine_output),
     "status": (None, _format_live_status_output),
+    "approvals": (None, _format_live_approvals_output),
     "reload": (None, _format_live_reload_output),
     "context": ("Conversation is empty (no messages yet).", _format_live_context_output),
     "tools": ("No tools available.", _format_live_tools_output),
@@ -484,7 +500,7 @@ def _compress_live_with_feedback(sid: str, session: dict, agent, arg: str, *, sn
 
 
 def _mirror_approvals(sid, session, agent, arg) -> None:
-    if arg:  # the worker already persisted approvals.mode; the bare read-only form needs no repaint
+    if arg:  # a slash worker that ran /approvals persisted approvals.mode out of band; the bare form only reads
         broadcast_session_info()
 
 

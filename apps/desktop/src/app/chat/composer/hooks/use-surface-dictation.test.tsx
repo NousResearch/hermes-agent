@@ -29,6 +29,7 @@ vi.mock('./use-mic-recorder', () => ({
   })
 }))
 vi.mock('../transcribe-voice-clip', () => ({ transcribeVoiceClip: async () => 'spoken words' }))
+vi.mock('@/lib/stt-gate', () => ({ readOwnerSttGate: async () => 'on' }))
 vi.mock('@/lib/stt-lease', () => ({ VOICE_INPUT_LEASE: 'voice', syncSttLease: async () => true }))
 vi.mock('@/lib/voice-client-direct', () => ({ fetchVoiceClientConfigFor: async () => null }))
 

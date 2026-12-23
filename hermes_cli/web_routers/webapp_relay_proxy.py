@@ -36,6 +36,7 @@ from pydantic import AnyHttpUrl
 from starlette.background import BackgroundTask
 
 from hermes_cli import webapp_relay_target as reach
+from hermes_cli.gateway_connections_ssh_transport import WINDOWS_MUX_REQUIRED
 from hermes_cli.web_server_session_relay import _reason_text
 
 _log = logging.getLogger(__name__)
@@ -242,6 +243,15 @@ async def _send(request: Request, row: reach.Target, method: str, target: str, h
 #: browser trusts a refusal (``cloud_signin_required`` and the sign-in prompt) only when it is set.
 RELAY_REFUSAL_HEADER = "X-Hermes-Relay-Refusal"
 
+# Resolution errors can include transport diagnostics. Only send browser-facing guidance.
+_SIGN_IN_DETAIL = "Sign in to Nous again to access this machine."
+_RECONNECT_DETAIL = "Could not connect to this gateway. Check Settings → Gateways."
+
+
+def _reconnect_detail(exc: reach.Unreachable) -> str:
+    # Preserve the actionable Windows refusal without returning arbitrary SSH errors.
+    return WINDOWS_MUX_REQUIRED if str(exc) == WINDOWS_MUX_REQUIRED else _RECONNECT_DETAIL
+
 
 def _refusal(error: str, connection_id: str, detail: str, status: int, **extra: str) -> JSONResponse:
     return JSONResponse({"error": error, "connection_id": connection_id, "detail": detail, **extra},
@@ -256,12 +266,12 @@ async def relay_http(request: Request, connection_id: str, path: str):
     _signed_in(request)
     try:
         row = await _resolve(state, connection_id, background=_background(request), actor_token=_actor(request))
-    except reach.Asleep as exc:
-        return _refusal("machine_asleep", connection_id, str(exc), 409)
+    except reach.Asleep:
+        return _refusal("machine_asleep", connection_id, "Open this machine to wake it.", 409)
     except reach.SignInRequired as exc:
-        return _refusal("cloud_signin_required", connection_id, str(exc), 409, reason=exc.reason)
+        return _refusal("cloud_signin_required", connection_id, _SIGN_IN_DETAIL, 409, reason=exc.reason)
     except reach.Unreachable as exc:
-        return _refusal("relay_reconnect", connection_id, str(exc), 409)
+        return _refusal("relay_reconnect", connection_id, _reconnect_detail(exc), 409)
     if row is None:
         raise HTTPException(404, "No such connection")
     target = _target(request.scope, connection_id)
@@ -276,9 +286,9 @@ async def relay_http(request: Request, connection_id: str, path: str):
     except _TransferTargetChanged:
         return _refusal("transfer_target_changed", connection_id, "Transfer gateway changed.", 409)
     except reach.SignInRequired as exc:
-        return _refusal("cloud_signin_required", connection_id, str(exc), 409, reason=exc.reason)
+        return _refusal("cloud_signin_required", connection_id, _SIGN_IN_DETAIL, 409, reason=exc.reason)
     except reach.Unreachable as exc:
-        return _refusal("relay_reconnect", connection_id, str(exc), 409)
+        return _refusal("relay_reconnect", connection_id, _reconnect_detail(exc), 409)
     except httpx.HTTPError as exc:  # transport failure: the gateway is unreachable from here
         _log.info("Gateway relay to %s failed: %s", row.base_url, exc)
         return _refusal("relay_unreachable", connection_id, f"{row.label} is not reachable from this gateway.", 502)

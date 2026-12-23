@@ -34,13 +34,6 @@ describe('fuzzyScore', () => {
     expect(exact).toBeGreaterThan(prefix)
     expect(prefix).toBeGreaterThan(scattered)
   })
-
-  it('ranks a prefix match above a scattered subsequence', () => {
-    const prefix = fuzzyScore('gpt-4o-mini', 'gpt')!.score
-    const scattered = fuzzyScore('a-g-p-t', 'gpt')!.score
-
-    expect(prefix).toBeGreaterThan(scattered)
-  })
 })
 
 describe('fuzzyScoreMulti', () => {

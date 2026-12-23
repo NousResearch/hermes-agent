@@ -182,6 +182,15 @@ export function connectorCalls(name: string, args: ToolCallMessagePart['result']
   })
 }
 
+/** The one code a connector call fails under when it was sent and no answer showed how it ended, so it may
+ *  already have run in the app (`REPLAY_STOPPED_CODE` in tools/connectors/gateway/errors.py; its saved row
+ *  carries `effect_disposition: "unknown"`). */
+const OUTCOME_UNKNOWN_CODE = 'OUTCOME_UNKNOWN'
+
+export function connectorOutcomeUnknown(result: ToolCallMessagePart['result']): boolean {
+  return connectorText(recordOf(recordOf(result).error).code) === OUTCOME_UNKNOWN_CODE
+}
+
 /** Authorization URLs may carry tokens; reject non-HTTPS or embedded credentials. */
 export function connectorAuthorizationUrl(value: ToolCallMessagePart['result']): string | null {
   const text = connectorText(value)

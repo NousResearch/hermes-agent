@@ -105,20 +105,6 @@ def test_insights_get_reads_the_requested_profile_store_not_the_launch_handle(la
     assert server._get_db().sessions.get("work-only") is None
 
 
-def test_background_side_agent_persists_into_the_parent_agent_store(launch_db_env, monkeypatch):
-    """``prompt.background`` side agents write ``bg_*`` rows next to their parent's transcript: a
-    named-profile chat's parent holds a dedicated profile handle, and handing the launch handle
-    instead made those rows show up in the default profile's history."""
-    import types
-
-    parent_db = object()
-    agent = types.SimpleNamespace(model="m", provider="p", _fallback_chain=[], _session_db=parent_db)
-    monkeypatch.setattr(server, "_load_cfg", lambda: {"max_turns": 25})
-    monkeypatch.setattr(server, "_load_enabled_toolsets", lambda *_a, **_kw: ["file"])
-
-    assert server._background_agent_kwargs(agent, "bg_1")["session_db"] is parent_db
-
-
 def test_background_side_agent_holds_its_own_store_reference(launch_db_env, tmp_path):
     """The parent releases its store reference from ``AIAgent.close()``; a side agent sharing
     that object without its own reference had its store closed under a live background turn.

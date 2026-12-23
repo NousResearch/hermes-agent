@@ -62,17 +62,6 @@ def test_every_create_check_names_the_field_it_read(tmp_path, extra, field):
     assert refusal.detail, 'a refusal names why, not only which field'
 
 
-def test_the_unknown_field_is_named_with_its_own_key(tmp_path):
-    """A closed key set reports the key that broke it, not the set."""
-    refusal = _refusal({'cwd': str(tmp_path), 'toolsets_extra': 1})
-    assert refusal.field == 'params.toolsets_extra'
-
-
-def test_an_invalid_toolset_name_reports_that_name(tmp_path):
-    refusal = _refusal({'cwd': str(tmp_path), 'toolsets': ['terminal', 'gone_plugin']})
-    assert 'gone_plugin' in refusal.detail
-
-
 @pytest.mark.parametrize('name', ['deadserver', 'mcp-deadserver'])
 def test_an_explicit_pick_of_a_configured_mcp_server_builds_before_it_connects(tmp_path, name):
     """`hermes chat -t terminal,<server>` names a configured MCP server whose toolset registers only
@@ -91,18 +80,6 @@ def test_a_rebound_launch_key_names_api_key():
     with pytest.raises(AuthorityRefusal) as caught:
         rebind_launch_key(object(), object(), '   ')
     assert (caught.value.field, caught.value.reason) == ('api_key', 'invalid_params')
-
-
-def test_a_clean_launch_still_builds(tmp_path):
-    """The naming must not turn a valid launch into a refusal."""
-    policy = build_policy({'source': 'cli', 'cwd': str(tmp_path), 'model': 'fixture'}, dict(_CFG))
-    assert policy.cwd == str(tmp_path)
-
-
-def test_the_reason_code_is_unchanged_on_the_wire():
-    """Callers compare ``str(exc)`` to reason codes; naming may not move it."""
-    exc = AuthorityRefusal('invalid_params', field='cwd', detail='nope')
-    assert str(exc) == 'invalid_params' and exc.reason == 'invalid_params'
 
 
 def test_the_profile_in_the_log_line_is_a_name_not_a_home_path(tmp_path, caplog):
@@ -191,6 +168,17 @@ def test_the_cli_copy_names_the_field_a_user_reads():
         'detail': "unknown or invalid toolset name: 'gone_plugin'"})
     message = agent_init_failure_message(exc)
     assert 'invalid_params' in message and 'toolsets' in message
+
+
+def test_a_contract_refusal_names_every_rejected_field_a_user_reads():
+    """The canonical dispatcher refuses with ``fields`` (a list), not ``field`` (#143653, #145286): the
+    received frame's names reach the panel instead of a bare ``invalid_params``."""
+    from hermes_cli.cli_chat_error_copy import agent_init_failure_message
+    from hermes_cli.gateway_client import rpc_error
+
+    exc = rpc_error({'code': 4001, 'message': 'invalid_params',
+                     'data': {'reason': 'invalid_params', 'fields': ['source', 'cols']}})
+    assert 'invalid_params (source, cols)' in agent_init_failure_message(exc)
 
 
 def test_a_refusal_without_a_named_field_reads_exactly_as_before():

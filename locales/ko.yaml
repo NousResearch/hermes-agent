@@ -8,6 +8,16 @@ approval:
   prompt_smart_deny: "      선택 [o/D]: "
   smart_deny_once_inputs: "o,once,한번"
   smart_deny_deny_inputs: "d,deny,거부"
+  why:
+    manual: "승인이 수동으로 설정되어 있고 이 채팅이나 프로필의 저장된 승인이 이를 포함하지 않아 묻습니다. 세션 승인은 승인한 채팅에만 적용됩니다."
+    smart_escalated: "스마트 검토가 스스로 허용하지 못했고 이 채팅이나 프로필의 저장된 승인이 이를 포함하지 않아 묻습니다. 세션 승인은 승인한 채팅에만 적용됩니다."
+    smart_denied: "스마트 검토가 위험하다고 판단하여 묻습니다. 일회성 응답만 선택할 수 있습니다."
+    one_run: "이 종류의 명령은 실행할 때마다 승인하므로 묻습니다. 저장된 승인은 이를 포함하지 않습니다."
+    partial: "저장된 승인이 이미 {covered}을(를) 포함하지만 {pending}은(는) 포함하지 않습니다."
+    near_rule: "이 프로필의 저장된 규칙 `{rule}`이(가) 이 명령과 정확히 일치하지 않습니다."
+    chained: "이 프로필의 저장된 규칙 `{rule}`은(는) 일치할 수 없습니다: 저장된 명령 규칙은 셸 연산자로 연결된 명령에는 적용되지 않습니다."
+    scope_session: "세션 승인, 이 채팅만"
+    scope_permanent: "항상 승인, 이 프로필"
   timeout: "      ⏱ {waited} 동안 응답이 없어 명령을 실행하지 않았습니다. 다시 요청해 재시도하거나 제한을 늘리세요: hermes config set approvals.timeout {suggested}"
   allowed_once: "      ✓ 한 번 허용됨"
   allowed_session: "      ✓ 이 세션에서 허용됨"
@@ -29,6 +39,7 @@ approval:
     notify_failed: "승인 요청을 전달할 수 없어서 {noun}이(가) 실행되지 않았어요."
     cancelled: "승인 프롬프트가 철회되었거나 전달되지 않아서 {noun}이(가) 실행되지 않았어요."
     blocked: "이 {noun}은(는) 무인 세션에서 허용되지 않아서 실행되지 않았어요."
+    preapproved: "이 채팅은 사전 승인된 작업만 실행합니다 — {noun}을(를) 건너뛰었습니다."
     default: "이 {noun}은(는) 실행되지 않았어요."
   noun:
     command: "명령"
@@ -479,6 +490,8 @@ gateway:
     state_yes: "예 ⚡"
     state_no: "아니오"
     queued: "**대기 중인 후속 작업:** {count}"
+    network_wait: "**네트워크 대기 기록:** {since}, 원래 기한: {deadline}."
+    network_wait_interrupted: "**미해결 턴:** {since}에 네트워크 대기가 기록되었습니다."
     platforms: "**연결된 플랫폼:** {platforms}"
   discard:
     nothing: "버릴 것이 없습니다: 이 채팅에는 재시작으로 손실된 턴이 없습니다."
@@ -589,6 +602,8 @@ gateway:
     no_data: "이 세션에 사용 가능한 사용량 데이터가 없습니다."
     unknown_subcommand: "알 수 없는 /usage 하위 명령: `{args}`. `/usage` 또는 `/usage reset [--force]`를 사용해 보세요."
     reset_wrong_provider: "적립된 사용량 한도 초기화는 openai-codex 공급자에서만 사용할 수 있습니다. 먼저 `/model`로 전환하세요."
+    private_only: "🔒 계정 사용량(플랜, 지출, 초기화)은 비공개 채팅에서 소유자에게만 표시됩니다. 확인하려면 다이렉트 메시지로 {command}를 보내세요."
+    account_unknown: "📈 계정 사용량: 알 수 없음 ({provider}이(가) 플랜, 지출 또는 초기화 시간을 보고하지 않았습니다)."
   credits:
     not_logged_in: "Nous Portal에 로그인되어 있지 않습니다. 로그인하면 크레딧 잔액 확인 및 충전을 할 수 있습니다."
   verbose:
@@ -664,6 +679,9 @@ gateway:
     deadline: "{window} 안에 답하지 않으면 실행되지 않아요."
     not_requester: "{requester}님만 이 승인에 응답할 수 있습니다."
     not_requester_admins_only: "관리자 또는 지정된 승인자만 이 승인에 응답할 수 있습니다."
+    audience_requester: "응답할 수 있는 사람: {requester}, 지정된 승인자 또는 관리자."
+    audience_listed: "응답할 수 있는 사람: 지정된 승인자 또는 관리자."
+    audience_reviewer: "승인할 수 있는 사람: 지정된 승인자 또는 관리자. 거부는 여기 있는 누구나 할 수 있습니다."
     text_choice_once: "한 번만 실행하려면 `{prefix}approve`"
     text_choice_session: "이 세션이 끝날 때까지 이 패턴을 허용하려면 `{prefix}approve session`"
     text_choice_always: "영구적으로 허용하려면 `{prefix}approve always`"
@@ -2486,6 +2504,7 @@ cli:
     failed: "조정 실패: {error}"
     queued: "⏩ 조정 지시가 대기열에 추가됐어요 — 다음 도구 호출 후에 전달돼요: {preview}"
     rejected_empty: "조정이 거부됐어요 (내용이 비어 있음)."
+    unconfirmed: "조정 전달을 확인할 수 없어 중복을 막기 위해 다시 보내지 않았습니다. 필요하면 위쪽 화살표로 입력을 불러오세요."
     no_agent_queued: "실행 중인 에이전트가 없어 다음 턴으로 대기열에 추가했어요: {preview}"
   title:
     session_id: "세션 ID: {session_id}"
@@ -3587,6 +3606,9 @@ explainer:
     compression_closed: "컨텍스트 압축으로 이 세션이 교체되었고 실시간 이어받기를 할 수 없어서 턴을 멈췄어요. 저장소 자체는 정상이에요 — 클라이언트를 새로 고치거나 새 턴을 시작해 새 세션 ID를 받은 뒤 메시지를 다시 보내 주세요."
     turn_lease: "다른 Hermes 프로세스가 이 세션을 넘겨받아서 턴을 멈췄어요. 답변은 저장되지 않았어요 — 다른 프로세스가 끝나길 기다린 뒤 메시지를 다시 보내 주세요."
     session_row_missing: "채팅이 열려 있는 동안 이 세션이 저장소에서 삭제되었고 Hermes가 다시 만들 수 없어서 이 메시지는 저장되지 않았어요. 메시지를 다시 보내 주세요. 계속 실패하면 `hermes {profile_arg}doctor`를 실행하세요."
+    tool_round_busy: "세션 저장소가 사용 중이었어요. 일부 도구가 이미 실행됐을 수 있어요. 작업을 반복하기 전에 어떤 일이 있었는지 확인하세요."
+    tool_round: "Hermes가 이번 도구 호출을 저장하지 못했어요. 일부 도구가 이미 실행됐을 수 있어요. 작업을 반복하기 전에 어떤 일이 있었는지 확인하세요."
+    tool_round_check: "일부 도구가 이미 실행됐을 수 있어요. 작업을 반복하기 전에 어떤 일이 있었는지 확인하세요."
     locked: "세션 저장소가 사용 중이어서(다른 Hermes 프로세스가 상태 데이터베이스에 쓰고 있었어요) 턴을 멈췄어요. 메시지는 이미 저장되어 있을 거예요 — 잠시 후 다시 보내 주세요."
     replaced: "Hermes가 실행되는 동안 세션 데이터베이스 파일이 교체되어 이 메시지는 저장되지 않았어요 (복사본은 {home}/sessions/에 보관돼요). Hermes를 중지하고(`hermes {profile_arg}gateway stop`), `hermes {profile_arg}doctor`를 실행한 뒤 — `hermes {profile_arg}doctor --fix`는 잘못된 파일을 그 자리에서 수리하니 사용하지 마세요 — 다시 시작하고 메시지를 한 번 더 보내 주세요. 고급 복구 절차는 로그에 있어요."
     deleted_wal: "다른 Hermes 프로세스가 세션 데이터베이스의 미리 쓰기 로그(WAL) 이전 복사본을 아직 잡고 있어서, 파일을 안전하게 지키기 위해 Hermes가 쓰기를 멈췄고 이 메시지는 저장되지 않았어요 (복사본은 {home}/sessions/에 보관돼요). 잃어버린 것은 없어요. 이 프로필의 모든 Hermes 프로세스(Desktop 앱, `hermes {profile_arg}gateway stop`, 대시보드, 크론)를 종료하고 `hermes {profile_arg}doctor`를 실행하세요 — 로그를 아직 잡고 있는 프로세스를 알려 줘요 — 그런 다음 Hermes를 다시 시작하고 메시지를 한 번 더 보내 주세요. 프로세스가 실행 중인 동안에는 `doctor --fix`를 실행하거나 state.db 파일을 삭제하지 마세요. 가이드: {recovery_docs}"
@@ -3594,10 +3616,6 @@ explainer:
     fts_index: "세션 검색 인덱스(FTS5)가 손상되었고 분리할 수 없어서 턴을 멈췄고 이 메시지는 저장되지 않았어요. 메시지 저장소 자체는 손상되지 않았으니 복구 도구를 실행하거나 백업을 복원하지 마세요. `hermes {profile_arg}doctor --fix`를 실행하거나(또는 Hermes를 재시작하면 열 때 인덱스를 수리해요) 메시지를 다시 보내 주세요."
     disk: "Hermes가 이 대화를 디스크에 저장할 수 없어서 메시지를 잃지 않도록 멈췄어요. 디스크가 가득 찼을 가능성이 커요. 공간을 확보하거나 {home}/state.db의 권한을 고친 뒤 메시지를 다시 보내 주세요."
     default: "Hermes가 이 대화를 저장할 수 없어서 메시지를 잃지 않도록 멈췄어요. 가능한 원인: 드라이브 공간 부족, 또는 다른 Hermes 프로세스가 데이터베이스를 잡고 있는 경우예요. 다른 Hermes 창을 닫고 `hermes {profile_arg}doctor`로 저장소를 확인한 뒤 메시지를 다시 보내 주세요."
-  file_mutation:
-    header: "⚠️ 파일 변경 검증기: 위의 문구가 어떻게 보이든, 이번 턴에 파일 편집 {count}건이 실패했어요. `git status`나 `read_file`로 실제 반영된 내용을 확인하세요."
-    entry: "  • `{path}` — [{tool}] {preview}"
-    failed: "실패"
   shared:
     and_more: "  • … 외 {count}개 더"
     the_model: "모델"

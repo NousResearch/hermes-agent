@@ -191,6 +191,47 @@ class FreeTierChallengePayload(OpenModel):
     attempt: int = 0
 
 
+class FreeTierNoticePlacement(WireEnum):
+    """Where Desktop draws a free-tier notice: the rail's Notifications popover, or in the
+    composer's place on a chat owned by the connection that sent it."""
+
+    LIMIT_CARD = "limit_card"
+    TRAY = "tray"
+
+
+class FreeTierNoticeTone(WireEnum):
+    NEUTRAL = "neutral"
+    WARNING = "warning"
+    DANGER = "danger"
+    SUCCESS = "success"
+
+
+class FreeTierNotice(Result):
+    """One backend-authored free-tier announcement (trial heads-up, trial ended, payment
+    confirmed). Desktop drops a malformed entry and any link off the Portal origin."""
+
+    id: str
+    placement: FreeTierNoticePlacement
+    title: str
+    body: str | None = None
+    # The compact read-only bar's copy on a chat that already has messages.
+    compact_title: str | None = None
+    compact_body: str | None = None
+    badge: str | None = None
+    tone: FreeTierNoticeTone | None = None
+    cta_label: str | None = None
+    cta_url: str | None = None
+    secondary_cta_label: str | None = None
+    secondary_cta_url: str | None = None
+    dismissible: bool | None = None
+    # Epoch milliseconds; Desktop retires the notice at this instant without another read.
+    expires_at: int | None = None
+    # Cohort gate: shown only when the viewer's assignment for ``experiment`` is a treatment
+    # (or exactly ``experiment_variant`` when set).
+    experiment: str | None = None
+    experiment_variant: str | None = None
+
+
 class FreeTierStatusResult(Result):
     """``available`` = an identity exists AND the tier is on; whether inference runs on it is
     ``setup.runtime_check.free_tier_route``'s question."""
@@ -212,6 +253,8 @@ class FreeTierStatusResult(Result):
     nudge_due_in: int | None = None
     # The same for the connector offer: a guest with no trial that has connected an app.
     connector_nudge_due_in: int | None = None
+    # Optional backend-authored notices; absent from a backend that sends none.
+    notices: list[FreeTierNotice] | None = None
 
 
 method("free_tier.status", params=ProfileParams, result=FreeTierStatusResult,
@@ -475,7 +518,7 @@ _ConnectionKind = Literal["cloud", "local", "remote", "ssh"]
 
 
 class SharedMetricsDesktopConnectionInventory(Params):
-    """Counts read from the saved-connection registry when the day is reported; no label, host, URL or id."""
+    """Saved connection counts and optional layout at report time; no label, host, URL or id."""
 
     saved_ssh: int = 0
     saved_remote: int = 0
@@ -488,6 +531,11 @@ class SharedMetricsDesktopConnectionInventory(Params):
     cloud_synced: int = 0
     cloud_manual: int = 0
     access_headers: int = 0
+    # Older renderers send no layout. Never infer their preferences from current defaults.
+    sidebar_style: Literal["cards", "slim", "rows"] | None = None
+    portal_density: Literal["comfortable", "compact"] | None = None
+    session_list_density: Literal["compact", "comfortable", "detailed"] | None = None
+    shell: Literal["redesign", "classic"] | None = None
 
 
 class SharedMetricsDesktopConnectionSwitch(Params):
@@ -551,6 +599,8 @@ class ModelCapabilities(Result):
     context_window: int | None = None
     reasoning: bool
     can_disable_reasoning: bool | None = None
+    # Route/model supports Persistent reasoning mode (``gpt-6.3-astra`` on OpenAI Responses / Codex OAuth).
+    persistent_reasoning: bool = False
     # The model's explicitly declared effort levels (config ``reasoning_efforts`` or the managed
     # catalog, ``agent.reasoning_effort.explicit_route_efforts``); absent = the full ladder.
     reasoning_efforts: list[str] | None = None
@@ -648,7 +698,8 @@ class ProviderUsage(Result):
 
 class ModelOptionProvider(OpenModel):
     """One ``hermes_cli/inventory.py::build_models_payload`` provider row (the union of every field
-    the builder sets; ``pricing_pending`` / ``free_tier_pending`` mark the cached-only path)."""
+    the builder sets; ``pricing_pending`` / ``free_tier_pending`` mark the cached-only path,
+    ``usage_pending`` a single login whose usage is still being read in the background)."""
 
     slug: str
     name: str
@@ -667,6 +718,7 @@ class ModelOptionProvider(OpenModel):
     capabilities: dict[str, ModelCapabilities] | None = None
     pricing: dict[str, ModelPricing] | None = None
     pricing_pending: bool | None = None
+    usage_pending: bool | None = None
     free_tier: bool | None = None
     free_tier_pending: bool | None = None
     free_tier_row: bool | None = None
@@ -854,6 +906,7 @@ method("session.control.read", params=SessionControlReadParams, result=SessionCo
 
 
 class SessionControlAction(WireEnum):
+    goal_edit = "goal.edit"
     goal_pause = "goal.pause"
     goal_resume = "goal.resume"
     goal_clear = "goal.clear"
@@ -870,7 +923,11 @@ class SessionControlAction(WireEnum):
 
 
 class SessionControlArgs(Params):
-    """``subgoal.add`` reads ``text``; ``subgoal.remove`` reads the 1-based ``index``."""
+    """Goal edits compare the original title before applying text; subgoal indices are 1-based.
+    ``expected_created_at`` names the goal round (a goal set again with the same text is another)."""
+
+    expected_title: str | None = None
+    expected_created_at: float | None = None
 
     text: str | None = None
     index: int | None = None
@@ -898,6 +955,7 @@ class SessionControlDispatch(Result):
 class SessionControlResult(Result):
     control: SessionControlSnapshot
     dispatch: SessionControlDispatch
+    goal_resume: str | None = None
 
 
 method("session.control", params=SessionControlParams, result=SessionControlResult,

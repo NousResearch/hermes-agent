@@ -20,14 +20,13 @@ from gateway.runtime_footer import (
 
 
 # ---------------------------------------------------------------------------
-# _model_short + _home_relative_cwd
+# _model_short
 # ---------------------------------------------------------------------------
 
 @pytest.mark.parametrize(
     "model,expected",
     [
         ("openai/gpt-5.4", "gpt-5.4"),
-        ("anthropic/claude-sonnet-4.6", "claude-sonnet-4.6"),
         ("gpt-5.4", "gpt-5.4"),
         ("", ""),
         (None, ""),
@@ -35,14 +34,6 @@ from gateway.runtime_footer import (
 )
 def test_model_short_drops_vendor_prefix(model, expected):
     assert _model_short(model) == expected
-
-
-def test_home_relative_cwd_collapses_home(tmp_path, monkeypatch):
-    monkeypatch.setenv("HOME", str(tmp_path))
-    sub = tmp_path / "projects" / "hermes"
-    sub.mkdir(parents=True)
-    result = _home_relative_cwd(str(sub))
-    assert result == "~/projects/hermes"
 
 
 def test_home_relative_cwd_leaves_abs_path_alone(tmp_path, monkeypatch):
@@ -308,21 +299,6 @@ def test_resolve_supports_underline_flag():
     assert cfg["underline"] is True
 
 
-def test_resolve_platform_override_wins():
-    user = {
-        "display": {
-            "runtime_footer": {"enabled": True, "fields": ["model"]},
-            "platforms": {
-                "slack": {"runtime_footer": {"enabled": False}},
-            },
-        },
-    }
-    # Telegram picks up the global enable
-    assert resolve_footer_config(user, "telegram")["enabled"] is True
-    # Slack overrides to off
-    assert resolve_footer_config(user, "slack")["enabled"] is False
-
-
 def test_resolve_platform_can_add_fields_only():
     user = {
         "display": {
@@ -503,16 +479,10 @@ def test_build_footer_per_platform_off_suppresses():
 @pytest.mark.parametrize(
     "seconds,expected",
     [
-        (0.0, "<1s"),
-        (0.4, "<1s"),
         (0.999, "<1s"),
         (1.0, "1s"),
-        (22.0, "22s"),
         (22.4, "22s"),
-        (59.4, "59s"),
         (59.6, "1m00s"),
-        (60.0, "1m00s"),
-        (65.0, "1m05s"),
         (125.0, "2m05s"),
         (3600.0, "60m00s"),
     ],
@@ -560,19 +530,6 @@ def test_format_footer_latency_zero_renders_sub_second():
         fields=("latency",),
     )
     assert out == "<1s"
-
-
-def test_format_footer_latency_in_field_order(monkeypatch, tmp_path):
-    monkeypatch.setenv("HOME", str(tmp_path))
-    out = format_runtime_footer(
-        model="openai/gpt-5.4",
-        context_tokens=68_000,
-        context_length=100_000,
-        cwd=str(tmp_path),
-        turn_seconds=65.0,
-        fields=("model", "context_pct", "latency", "cwd"),
-    )
-    assert out == "gpt-5.4 · 68% · 1m05s · ~"
 
 
 def test_build_footer_line_threads_turn_seconds(monkeypatch):

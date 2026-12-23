@@ -4,7 +4,7 @@
 The minimum-viable replacement for pytest-xdist + a subprocess-isolation
 plugin. Discovers test files under ``tests/`` (excluding integration/e2e
 unless explicitly requested), then runs one ``python -m pytest <file>``
-subprocess per file, with bounded parallelism (default: ``os.cpu_count()``).
+subprocess per file, with bounded parallelism (default: ``_default_workers()``).
 
 Why per-file rather than per-test?
     Per-test spawn overhead (~250ms × 17k tests = 70min CPU minimum)
@@ -34,7 +34,11 @@ Usage:
     pytest failure. Tokens after ``--`` are never validated.
 
 Environment:
-    HERMES_TEST_WORKERS  Override worker count (default: os.cpu_count())
+    HERMES_TEST_WORKERS  Override worker count (default: every CPU under CI,
+                         at most 8 elsewhere). Locally every worker also
+                         takes a slot from the machine-wide pool that all
+                         runs, vitest too, share (scripts/run_tests/slots.py), so an
+                         explicit count is still bounded by the pool.
     HERMES_TEST_PATHS    Override discovery roots (colon-sep; on Windows
                          ';' also works and drive letters are handled;
                          default: 'tests')
@@ -65,6 +69,7 @@ from typing import Callable, Dict, List, Optional, Tuple
 # "skipped on this host" note and the lanes can never disagree.
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from scripts.ci.list_os_marked_tests import gated_specs, spec_hosts
+from scripts.run_tests import slots
 from scripts.run_tests.split import plan_chunks
 from scripts.run_tests_launch import start_pytest
 
@@ -112,6 +117,13 @@ def _runner_scratch_root() -> str:
     os.makedirs(root, exist_ok=True)
     return root
 
+
+
+def _default_workers() -> int:
+    """Every CPU on a CI runner; at most 8 locally, where several checkouts share one machine
+    (and each worker also waits for a slot in the shared pool: scripts/run_tests/slots.py)."""
+    cpus = os.cpu_count() or 4
+    return cpus if os.environ.get("CI") else min(cpus, 8)
 
 
 # Default test discovery roots.
@@ -610,9 +622,10 @@ def _run_one_file(
     orphan onto PID 1. This outer timeout exists only to
     bound a pathologically slow or hung file as a whole.
     """
-    file, rc, output, summary, subproc_wall = _run_one_file_once(
-        file, pytest_args, repo_root, file_timeout
-    )
+    with slots.worker_slot(os.getcwd()):
+        file, rc, output, summary, subproc_wall = _run_one_file_once(
+            file, pytest_args, repo_root, file_timeout
+        )
     attempt = 0
     # A worker killed by signal (OOM, SIGKILL) or the file timeout is a runaway, not a flake:
     # relaunching it doubles the damage while the first tree is still being reaped.
@@ -621,9 +634,10 @@ def _run_one_file(
     while rc != 0 and attempt < retries:
         attempt += 1
         first_output = output
-        file, rc, output, summary, subproc_wall2 = _run_one_file_once(
-            file, pytest_args, repo_root, file_timeout
-        )
+        with slots.worker_slot(os.getcwd()):
+            file, rc, output, summary, subproc_wall2 = _run_one_file_once(
+                file, pytest_args, repo_root, file_timeout
+            )
         subproc_wall += subproc_wall2
         if rc == 0:
             output = (
@@ -679,6 +693,7 @@ def _run_one_file_once(
     # Every tempfile.* call inside the test process lands in the same per-run root, so the
     # parent's cleanup of ``temproot`` removes them too instead of leaving them in /tmp.
     env["TMPDIR"] = temproot
+    env[slots.WORKER_SLOT_ENV] = "1"
 
     subproc_start = time.monotonic()
     proc, pgid = start_pytest(file, pytest_args, repo_root, env, _runner_scratch_root())
@@ -1413,7 +1428,7 @@ def _dispatch_suite_work(
             sys.modules[__name__], files, args, pytest_passthrough, repo_root, record_result,
         )
         return
-    with ThreadPoolExecutor(max_workers=args.jobs) as pool:
+    with slots.executor(args.jobs) as pool:
         timeout_durations = _load_durations(repo_root)
         futures: list[Future] = []
         for file in _longest_first(files, timeout_durations, repo_root):
@@ -1421,7 +1436,7 @@ def _dispatch_suite_work(
             for unit_args in _file_units(file, args.split_over, pytest_passthrough, repo_root):
                 t0 = time.monotonic()
                 fut = pool.submit(_run_one_file, file, unit_args, repo_root, timeout, args.file_retries)
-                fut.add_done_callback(lambda f, file=file, t0=t0: on_done(file, t0, f))
+                fut.add_done_callback(slots.unless_stopped(lambda f, file=file, t0=t0: on_done(file, t0, f)))
                 futures.append(fut)
         for fut in futures:
             fut.result() if fut.exception() is None else None
@@ -1451,15 +1466,38 @@ def _apply_slice_if_requested(files: list[Path], slice_index: int | None, slice_
     return files, test_counts, sum(test_counts.values())
 
 
-def main() -> int:
+_TEST_ENV_LEASE = None
+
+
+def _prepare_process() -> None:
+    """Make stdio glyph-safe and lease this run's shared test environment.
+
+    Test environments are shared across checkouts and reclaimed when unused, so the
+    run holds a lease on its own for its whole lifetime. A runner copied outside a
+    checkout (its own tests) has no pm to lease with.
+    """
+    global _TEST_ENV_LEASE
     _make_stdio_glyph_safe()
+    slots.open_for_run()
+    try:
+        from pm.operations import hold_generation
+        _TEST_ENV_LEASE = hold_generation(Path(sys.prefix))
+    except ImportError:
+        pass
+    except RuntimeError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        raise SystemExit(1) from exc
+
+
+def main() -> int:
+    _prepare_process()
     parser = argparse.ArgumentParser(
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     parser.add_argument("-j", "--jobs", type=int,
-                        default=int(os.environ.get("HERMES_TEST_WORKERS") or (os.cpu_count() or 4)),
-                        help="Parallel worker count (default: $HERMES_TEST_WORKERS or cpu_count)")
+                        default=int(os.environ.get("HERMES_TEST_WORKERS") or _default_workers()),
+                        help="Parallel workers (default: $HERMES_TEST_WORKERS, all CPUs on CI, <=8 locally, bounded by the shared worker-slot pool)")
     parser.add_argument(
         "--paths",
         default=os.environ.get("HERMES_TEST_PATHS", ":".join(_DEFAULT_ROOTS)),

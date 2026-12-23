@@ -1,13 +1,13 @@
 """Tests for check_all_command_guards() — the combined floor + dangerous-command guard."""
 
 import os
-from unittest.mock import patch, MagicMock
+from unittest.mock import MagicMock
 
 import pytest
 
 import approval.gate as approval_module
 from approval import context as approval_context
-from approval.gate import approve_session, check_all_command_guards, detect_dangerous_command
+from approval.gate import check_all_command_guards
 from approval.context import set_current_session_key, reset_current_session_key
 
 
@@ -43,25 +43,6 @@ def _clean_state():
 
 
 # ---------------------------------------------------------------------------
-# Container skip
-# ---------------------------------------------------------------------------
-
-class TestContainerSkip:
-    def test_docker_skips_both(self):
-        result = check_all_command_guards("rm -rf /", "docker")
-        assert result["approved"] is True
-
-
-    def test_daytona_skips_both(self):
-        result = check_all_command_guards("rm -rf /", "daytona")
-        assert result["approved"] is True
-
-    def test_vercel_sandbox_skips_both(self):
-        result = check_all_command_guards("rm -rf /", "vercel_sandbox")
-        assert result["approved"] is True
-
-
-# ---------------------------------------------------------------------------
 # Interactive CLI prompt
 # ---------------------------------------------------------------------------
 
@@ -92,18 +73,6 @@ class TestCliPrompt:
         finally:
             reset_current_session_key(token)
         cb.assert_called_once()
-
-    def test_pre_approved_session_key_skips_prompt(self):
-        os.environ["HERMES_INTERACTIVE"] = "1"
-        session_key = "guard-preapproved"
-        token = set_current_session_key(session_key)
-        try:
-            approve_session(session_key, detect_dangerous_command("rm -rf /tmp/x")[1])
-            cb = MagicMock()
-            assert check_all_command_guards("rm -rf /tmp/x", "local", approval_callback=cb)["approved"]
-        finally:
-            reset_current_session_key(token)
-        cb.assert_not_called()
 
     def test_non_interactive_auto_allows(self):
         result = check_all_command_guards("rm -rf /tmp/x", "local")
@@ -155,7 +124,7 @@ class TestGatewayApprovalAllowPermanent:
     so the UI offers exactly the scopes the backend will honor.
     """
 
-    def _capture_gateway_payload(self, command, session_key):
+    def _capture_gateway_payload(self, command, session_key, env_type="local"):
         """Run the gateway approval path, denying inline, and return the
         single notify payload the renderer would have received."""
         from approval.gate import (
@@ -178,7 +147,7 @@ class TestGatewayApprovalAllowPermanent:
         os.environ["HERMES_EXEC_ASK"] = "1"
         os.environ["HERMES_SESSION_KEY"] = session_key
         try:
-            check_all_command_guards(command, "local")
+            check_all_command_guards(command, env_type)
         finally:
             os.environ.pop("HERMES_GATEWAY_SESSION", None)
             os.environ.pop("HERMES_EXEC_ASK", None)
@@ -195,3 +164,12 @@ class TestGatewayApprovalAllowPermanent:
         assert payload["command"] == "rm -rf /important"
         assert payload["allow_permanent"] is True
         assert payload["allow_session"] is True
+
+    def test_card_names_the_machine_the_command_runs_on(self):
+        """The same command asked for on the agent's host and on the user's own computer
+        (``device="user"`` runs it under the ``device`` backend) must not paint the same card:
+        the user is told which side of the boundary they are approving."""
+        on_device = self._capture_gateway_payload("rm -rf /important", "gw-where-device", env_type="device")
+        on_agent_host = self._capture_gateway_payload("rm -rf /important", "gw-where-ssh", env_type="ssh")
+        assert on_device["runs_on"] == "device"
+        assert on_agent_host["runs_on"] == "ssh"

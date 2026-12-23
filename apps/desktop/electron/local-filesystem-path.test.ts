@@ -74,6 +74,38 @@ test('launchable file types are never handed to the OS opener; documents still a
   assert.equal(isLaunchableLocalPath('C:\\Users\\me\\report.docx', 'win32', noStat, noLink), false)
 })
 
+test('a location, profile or library file is revealed like the shortcut types beside it', () => {
+  const noStat = () => null
+  const noLink = () => null
+
+  // Siblings of .webloc / .url / .lnk: opening one follows the target it names
+  // (a URL, another file, a network share) or starts an installer for it.
+  const pointers: [string, NodeJS.Platform][] = [
+    ['/Users/me/Downloads/open.inetloc', 'darwin'],
+    ['/Users/me/Downloads/open.fileloc', 'darwin'],
+    ['/Users/me/Downloads/share.afploc', 'darwin'],
+    ['/Users/me/Downloads/host.vncloc', 'darwin'],
+    ['/Users/me/Downloads/site.ftploc', 'darwin'],
+    ['/Users/me/Downloads/mail.mailloc', 'darwin'],
+    ['/Users/me/Downloads/wifi.mobileconfig', 'darwin'],
+    ['/Users/me/Downloads/app.mobileprovision', 'darwin'],
+    ['/Users/me/Downloads/dev.provisionprofile', 'darwin'],
+    ['C:\\Users\\me\\Downloads\\site.website', 'win32'],
+    ['C:\\Users\\me\\Downloads\\docs.library-ms', 'win32'],
+    ['C:\\Users\\me\\Downloads\\find.search-ms', 'win32'],
+    ['C:\\Users\\me\\Downloads\\find.searchConnector-ms', 'win32'],
+    ['C:\\Users\\me\\Downloads\\fix.diagcab', 'win32']
+  ]
+
+  for (const name of ['report.pdf', 'photo.png', 'notes.txt', 'Documents']) {
+    assert.equal(isLaunchableLocalPath(`/Users/me/${name}`, 'darwin', noStat, noLink), false)
+  }
+
+  for (const [value, platform] of pointers) {
+    assert.equal(isLaunchableLocalPath(value, platform, noStat, noLink), true, `expected ${value} to be revealed`)
+  }
+})
+
 test('an extensionless executable file is launchable on POSIX; an executable document is not', () => {
   const executable = () => ({ isFile: true, mode: 0o100755 })
   const plain = () => ({ isFile: true, mode: 0o100644 })

@@ -29,6 +29,7 @@
 
 import { actEngineSource, type PreviewActAction, type PreviewActResult } from '@/lib/preview-act/act-in-page'
 import { watchInPage } from '@/lib/preview-act/watch-in-page'
+import { isOffscreenRequest } from '@/store/preview'
 import type { PreviewOwner } from '@/store/preview-ownership'
 
 import {
@@ -578,6 +579,7 @@ async function driveAction(
   run: PreviewScriptRunner,
   input: PreviewInputHandle,
   action: PreviewActAction,
+  takeFocus: () => void,
   signal?: AbortSignal
 ): Promise<PreviewActResult> {
   // A key press must not be preceded by a click — that would activate the
@@ -623,7 +625,7 @@ async function driveAction(
       return stoppedType(signal, 0, text.length)
     }
 
-    input.focus()
+    takeFocus()
     await clickAt(input)
 
     if (signal?.aborted) {
@@ -680,7 +682,7 @@ async function driveAction(
       }
     }
 
-    input.focus()
+    takeFocus()
     await pressKey(input, key)
   }
   // hover is the glide and nothing else — the pointer is already sitting on the
@@ -763,7 +765,7 @@ async function driveScroll(
 
   // A person does not move the mouse to scroll; the wheel turns wherever their
   // hand already is. Only send it somewhere if it has never been anywhere.
-  if (!pointerPlaced() && anchor.point) {
+  if (!pointerPlaced(input) && anchor.point) {
     await glideTo(input, anchor.point)
   }
 
@@ -813,7 +815,18 @@ export async function actOnActivePreview(
     runner(code, signal && tripSignal ? AbortSignal.any([signal, tripSignal]) : (signal ?? tripSignal))
 
   const input = activePreviewInput(owner)
-  const perform = () => actWithChannels(action as PreviewActAction, run, input, signal)
+
+  // Focusing the page takes the keyboard from the composer. A page pinned into
+  // the chat on screen is visible there, so a chat that is not in front must
+  // not: the user's next keys would go into the page. Checked at the moment of
+  // use, since the user can switch chats mid-action.
+  const takeFocus = () => {
+    if (!isOffscreenRequest(owner)) {
+      input?.focus()
+    }
+  }
+
+  const perform = () => actWithChannels(action as PreviewActAction, run, input, takeFocus, signal)
 
   if (!runner.withActivity) {
     return perform()
@@ -842,6 +855,7 @@ async function actWithChannels(
   typed: PreviewActAction,
   run: PreviewScriptRunner,
   input: PreviewInputHandle | null,
+  takeFocus: () => void,
   signal?: AbortSignal
 ): Promise<PreviewActResult> {
   // Annotation, not interaction: nothing is clicked, nothing settles, and the
@@ -859,7 +873,7 @@ async function actWithChannels(
   }
 
   if (input && DRIVEN.indexOf(typed.kind) !== -1) {
-    return driveAction(run, input, typed, signal)
+    return driveAction(run, input, typed, takeFocus, signal)
   }
 
   // A plain page scroll is a wheel gesture. Jumping to an end is not — no hand

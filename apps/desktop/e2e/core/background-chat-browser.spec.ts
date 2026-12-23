@@ -40,12 +40,15 @@ interface Archive {
   clicks: string[]
   /** Times the page itself was fetched. */
   loads: () => number
+  /** What the page's field held after its last input event. */
+  typed: () => string
   url: string
 }
 
 function startArchive(): Promise<Archive> {
   const clicks: string[] = []
   let loads = 0
+  let typed = ''
 
   const server = http.createServer((req, res) => {
     const url = new URL(req.url ?? '/', 'http://localhost')
@@ -57,14 +60,25 @@ function startArchive(): Promise<Archive> {
       return
     }
 
+    if (url.pathname === '/typed') {
+      typed = url.searchParams.get('text') ?? ''
+      res.writeHead(204).end()
+
+      return
+    }
+
     loads += url.pathname === '/' ? 1 : 0
     res.writeHead(200, { 'Content-Type': 'text/html' })
     res.end(`<!doctype html><title>Archive</title><h1>Archive</h1>
 <button id="get">Download issue</button>
+<input id="q" aria-label="Search">
 <script>
   let issue = 0
   document.getElementById('get').onclick = event => {
     if (event.isTrusted) fetch('/click?issue=' + ++issue)
+  }
+  document.getElementById('q').oninput = event => {
+    if (event.isTrusted) fetch('/typed?text=' + encodeURIComponent(event.target.value))
   }
 </script>`)
   })
@@ -79,6 +93,7 @@ function startArchive(): Promise<Archive> {
             server.close(() => done())
           }),
         loads: () => loads,
+        typed: () => typed,
         url: `http://127.0.0.1:${(server.address() as AddressInfo).port}/`
       })
     })
@@ -97,7 +112,8 @@ const tab = (page: Page, marker: string) =>
   page.locator('[data-tree-tab]').filter({ hasText: marker }).filter({ visible: true }).first()
 
 const open = (url: string) => ({ toolCalls: [{ args: { action: 'open', url }, name: 'desktop_preview' }] })
-const click = { toolCalls: [{ args: { action: 'click', selector: '#get' }, name: 'drive_preview' }] }
+const drive = (args: Record<string, string>) => ({ toolCalls: [{ args, name: 'drive_preview' }] })
+const click = drive({ action: 'click', selector: '#get' })
 
 async function withTwoChats(
   label: string,
@@ -195,5 +211,51 @@ test('a chat tab opens and works its first page while the user is already in ano
     await tab(page, U(2)).click()
     await expect(page.locator('webview').filter({ visible: true })).toHaveCount(1)
     expect(archive.loads()).toBe(1)
+  })
+})
+
+test('a chat working in its own pinned page leaves the keyboard to the user in another tab', async () => {
+  await withTwoChats('bgpin', async ({ archive, page, provider, say }) => {
+    const away = gate()
+    provider.script(U(2), [
+      open(archive.url),
+      { ...click, holdBeforeFinish: away, text: ['on it'] },
+      drive({ action: 'type', selector: '#q', text: 'harbor' }),
+      drive({ action: 'press', key: 'End', selector: '#q' }),
+      { text: [`${A(2)} done`] }
+    ])
+    await say(2)
+    await provider.streamStarted(U(2), 1)
+
+    // A pinned page stays on screen in every chat, so here the page IS visible.
+    await page.locator('[data-tree-tab^="preview"]').filter({ visible: true }).first().click({ button: 'right' })
+    await page.getByRole('menuitem', { name: 'Pin to workspace' }).click()
+    await tab(page, U(1)).click()
+    await expect(page.locator('webview').filter({ visible: true })).toHaveCount(1)
+
+    const draft = composer(page)
+    await draft.click()
+    let expected = ''
+
+    const typeOne = async () => {
+      expected += 'k'
+      await page.keyboard.press('k', { delay: 15 })
+    }
+
+    await typeOne()
+    away.open()
+
+    while (!provider.completions.some(c => c.marker === U(2) && c.step === 4)) {
+      await typeOne()
+    }
+
+    expect([1, 2, 3].map(step => toolResult(provider, U(2), step))).toEqual([
+      expect.stringContaining('clicked'),
+      expect.stringContaining('typed'),
+      expect.stringContaining('pressed')
+    ])
+    await expect.poll(() => archive.clicks).toEqual(['1'])
+    await expect.poll(() => archive.typed()).toBe('harbor')
+    await expect(draft).toHaveText(expected)
   })
 })

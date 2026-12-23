@@ -9,7 +9,11 @@ const noteSkillManageComplete = vi.hoisted(() => vi.fn(async () => undefined))
 vi.mock('@/store/ia-sticking', () => ({ noteSkillManageComplete }))
 
 function skillManageComplete(fromActiveSource: boolean, replayed = false): GatewayEventContext {
-  const payload = { args: { action: 'create', name: 'weekly-summary' }, name: 'skill_manage', result: { success: true } }
+  const payload = {
+    args: { action: 'create', name: 'weekly-summary' },
+    name: 'skill_manage',
+    result: { success: true }
+  }
 
   return {
     deps: {},

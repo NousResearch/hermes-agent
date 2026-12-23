@@ -330,8 +330,7 @@ function ApprovalEffectLines({ effect }: { effect?: ApprovalEffect }) {
 
   const who = effect.recipients.length > 0 ? effect.recipients.join(', ') : copy.recipientsUnread
 
-  const target =
-    effect.action === 'draft' ? copy.draftFor : effect.action === 'delete' ? copy.deletesIn : copy.sendsTo
+  const target = effect.action === 'draft' ? copy.draftFor : effect.action === 'delete' ? copy.deletesIn : copy.sendsTo
 
   const undo =
     effect.reversible === true ? copy.undoable : effect.reversible === false ? copy.notUndoable : copy.undoUnknown
@@ -685,48 +684,49 @@ interface TurnCardView {
 }
 
 // One card for the turn's own approvals; each kind supplies only its words and body.
-const TURN_CARD_VIEWS: Record<'command' | 'schedule', (request: ApprovalRequest, copy: ApprovalCopy) => TurnCardView> = {
-  command: (request, copy) => {
-    const command = request.command.trim()
-    const showsDescription = !command || SYNTHETIC_COMMAND_RE.test(command)
+const TURN_CARD_VIEWS: Record<'command' | 'schedule', (request: ApprovalRequest, copy: ApprovalCopy) => TurnCardView> =
+  {
+    command: (request, copy) => {
+      const command = request.command.trim()
+      const showsDescription = !command || SYNTHETIC_COMMAND_RE.test(command)
 
-    return {
-      icon: 'terminal',
-      title: showsDescription ? copy.commandDetails : copy.command,
-      body: showsDescription ? request.description.trim() : command,
-      code: true,
-      deny: copy.reject,
-      primary: copy.run,
-      menuLabel: copy.alwaysAllowMenu,
-      allowSession: copy.allowSession,
-      alwaysMenu: copy.alwaysAllowMenu,
-      alwaysTitle: copy.alwaysTitle,
-      alwaysDescription: copy.alwaysDescription(request.description),
-      alwaysPreview: command,
-      denyInMenu: true
-    }
-  },
-  // A new scheduled job (or a change to one): its description says what runs and when; its command is a placeholder.
-  schedule: (request, copy) => ({
-    icon: 'watch',
-    title:
-      request.kind === 'schedule_edit'
-        ? copy.schedule.editTitle
-        : request.jobs
-          ? copy.schedule.batchTitle
-          : copy.schedule.title,
-    body: request.description.trim(),
-    code: false,
-    deny: copy.deny,
-    primary: copy.allow,
-    allowSession: copy.schedule.allowSession,
-    alwaysMenu: copy.schedule.alwaysAllowMenu,
-    alwaysTitle: copy.schedule.alwaysTitle,
-    alwaysDescription: copy.schedule.alwaysDescription,
-    alwaysPreview: '',
-    denyInMenu: false
-  })
-}
+      return {
+        icon: 'terminal',
+        title: showsDescription ? copy.commandDetails : copy.command,
+        body: showsDescription ? request.description.trim() : command,
+        code: true,
+        deny: copy.reject,
+        primary: copy.run,
+        menuLabel: copy.alwaysAllowMenu,
+        allowSession: copy.allowSession,
+        alwaysMenu: copy.alwaysAllowMenu,
+        alwaysTitle: copy.alwaysTitle,
+        alwaysDescription: copy.alwaysDescription(request.description),
+        alwaysPreview: command,
+        denyInMenu: true
+      }
+    },
+    // A new scheduled job (or a change to one): its description says what runs and when; its command is a placeholder.
+    schedule: (request, copy) => ({
+      icon: 'watch',
+      title:
+        request.kind === 'schedule_edit'
+          ? copy.schedule.editTitle
+          : request.jobs
+            ? copy.schedule.batchTitle
+            : copy.schedule.title,
+      body: request.description.trim(),
+      code: false,
+      deny: copy.deny,
+      primary: copy.allow,
+      allowSession: copy.schedule.allowSession,
+      alwaysMenu: copy.schedule.alwaysAllowMenu,
+      alwaysTitle: copy.schedule.alwaysTitle,
+      alwaysDescription: copy.schedule.alwaysDescription,
+      alwaysPreview: '',
+      denyInMenu: false
+    })
+  }
 
 /** Which extra answers the backend offers; `allowPermanent: false` hides "Always allow". */
 function turnCardChoices(request: ApprovalRequest) {

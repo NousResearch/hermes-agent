@@ -81,7 +81,8 @@ def test_a_hermes_server_started_by_a_command_keeps_hermes_priority(tmp_path, mo
     hermes.chmod(0o755)
     own = os.nice(0)
     for spawn in (_foreground, _background):
-        assert f"NICE={own}" in spawn(f"{hermes} gateway run --force", tmp_path, monkeypatch)
+        for spelled in (f"{hermes}", f'"{hermes}"', f"'{hermes}'"):
+            assert f"NICE={own}" in spawn(f"{spelled} gateway run --force", tmp_path, monkeypatch), spelled
 
     from hermes_cli._subprocess_compat import agent_job_prefix
 

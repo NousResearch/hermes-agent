@@ -238,7 +238,7 @@ def windows_hide_flags() -> int:
 # Commands that start or relaunch a Hermes server. It serves every chat and outlives the command,
 # and an unprivileged process can never raise its own priority again.
 _STARTS_HERMES_SERVER_RE = re.compile(
-    r"(?:^|[\s;&|('\"/])hermes(?:_cli\.main)?(?:\s+-\S+(?:\s+[^\s;&|-][^\s;&|]*)??)*"
+    r"(?:^|[\s;&|('\"/])hermes(?:_cli\.main)?['\"\\]*(?:\s+-\S+(?:\s+[^\s;&|-][^\s;&|]*)??){0,6}"
     r"\s+(?:gateway|update|serve|dashboard|webapp)\b")
 _AGENT_JOB_NICE = 10
 

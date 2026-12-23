@@ -2197,8 +2197,7 @@ export function applyStoredSessionPreviewRuntimeInfo(
   storedSessionId: null | string,
   options: { sameSession?: boolean } = {}
 ) {
-  // Compressions, cache-hit rate, cache-miss ledger, t/s: live runtime state — a switch drops them (#146430),
-  // a re-resume keeps them.
+  // Compressions, cache hit rate/miss ledger, t/s: live state; a switch drops them (#146430), a re-resume keeps them.
   const staleRates = options.sameSession ? {} : { avg_tps: undefined, cache_hit_pct: undefined, cache_miss: undefined }
   setCurrentUsage(current => ({ ...current, ...staleRates, compressions: undefined }))
   // Transient: this is a PREVIEW painted while `session.resume` is still in

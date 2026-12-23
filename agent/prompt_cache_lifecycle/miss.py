@@ -172,9 +172,9 @@ def _follow_rotation(agent: Any, ledger: MissLedger) -> None:
 
 
 def follow_session_rotation(agent: Any, old_session_id: str) -> None:
-    """The agent just moved to a compression continuation (rotating compaction, or adopting a continuation
-    another process published): register its chat's ledger under the new id at once, so an agent rebuilt for
-    the continuation before this one touches the ledger again keeps the history. Never raises."""
+    """Rotating compaction just moved the agent to a continuation id: register its chat's ledger under the new
+    id at once, so an agent rebuilt for the continuation before this one touches the ledger again keeps the
+    history (adopting a continuation another process published still follows on the next touch). Never raises."""
     with _suppress_debug("prompt-cache miss: rotation not followed"):
         ledger = getattr(agent, _ATTR, None)
         if not isinstance(ledger, MissLedger) and not _detached_fork(agent) and old_session_id:
@@ -220,7 +220,7 @@ def bind_child_root(child: Any, parent: Any) -> None:
         root = getattr(parent, "_prompt_cache_miss_root", None)
         if not isinstance(root, MissLedger):
             root = _ledger(parent)
-        setattr(child, "_prompt_cache_miss_root", root)
+        child._prompt_cache_miss_root = root
     except Exception:
         logger.debug("prompt-cache miss: child not bound to its root chat", exc_info=True)
 
@@ -546,7 +546,7 @@ def _when(value: Any) -> bool:
 
 def _name(value: Any, *, optional: bool = True, size: int = 64) -> bool:
     """A closed lowercase name (cause, reason, effort), or a printable ASCII id up to ``size`` (session id, upstream)."""
-    pattern = _NAME if size <= 64 else r"[ -~]{0,%d}" % size
+    pattern = _NAME if size <= 64 else rf"[ -~]{{0,{size}}}"
     return (optional and value is None) or (isinstance(value, str) and re.fullmatch(pattern, value) is not None)
 
 
@@ -700,9 +700,9 @@ __all__ = [
     "classify",
     "export_state",
     "follow_session_rotation",
-    "hold_state",
     "held_payload",
     "held_state",
+    "hold_state",
     "miss_payload",
     "observe_request",
     "observe_response",

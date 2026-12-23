@@ -1563,7 +1563,6 @@ def _adopt_live_compression_child(
     agent.session_id = child_session_id
     _rebind_session_context(child_session_id)
     _hand_off_session_segment(parent_session_id, child_session_id)
-    _follow_miss_ledger(agent, parent_session_id)
     agent._session_db_created = True
     # The turn skips restore/rebuild while this slot is set, so it may hold only the child's own
     # prompt, and only when that prompt matches the current runtime (otherwise None -> rebuild).
@@ -2330,12 +2329,6 @@ def _stamp_scoped_twins(targets: list, source: dict, *, exact_counts_stamped: bo
             and _messages_match_scoped_identity(target, source)
         ):
             target[_DB_PERSISTED_MARKER] = True
-
-
-def _follow_miss_ledger(agent: Any, old_session_id: str) -> None:
-    """The chat's prompt-cache miss history follows it to the continuation id at once (never raises)."""
-    from agent.prompt_cache_lifecycle.miss import follow_session_rotation
-    follow_session_rotation(agent, old_session_id)
 
 
 def _hand_off_session_segment(old_session_id: str, new_session_id: str) -> None:
@@ -3194,7 +3187,6 @@ def _publish_rotated_compaction(
     agent.session_id = new_session_id
     agent._db_flush_scan_prefix = None
     _rebind_session_context(agent.session_id)
-    _follow_miss_ledger(agent, old_session_id)
     agent._session_db_created = True
     _carry_session_state_to_child(agent, old_session_id, old_title)
 

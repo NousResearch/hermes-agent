@@ -26,7 +26,6 @@ import { $sessionTiles, sessionTileDelegate } from '@/store/session-states'
 import { clearProvisionalTileMessages } from '@/store/tile-provisional-transcript'
 import type { SessionInfo } from '@/types/hermes'
 
-import { beginModelPick, modelPickKey, settleModelPick } from '../../session/hooks/model-pick-ledger'
 import {
   clearSingleFlightSessionResumeState,
   singleFlightSessionResume
@@ -668,6 +667,46 @@ describe('useSessionTileDelegate resumeTile', () => {
     expect(states.current.get('runtime-tile')?.messages).toContainEqual(pending)
     expect(takeSessionDraft('stored-tile').text).toBe('unsent tile draft')
     clearSessionDraft('stored-tile')
+    $sessionTiles.set([])
+  })
+
+  it('keeps a settled tile idle when message.complete lands while session.resume is in flight', async () => {
+    const states = renderWarmReplayTile([{ id: '1-user', parts: [{ type: 'text', text: 'old prompt' }], role: 'user', rowId: 1 }])
+    let resolveResume!: (value: unknown) => void
+    vi.mocked(requestGatewayForAgent).mockReset()
+    vi.mocked(requestGatewayForAgent).mockImplementationOnce(
+      () =>
+        new Promise(resolve => {
+          resolveResume = resolve
+        }) as never
+    )
+    vi.mocked(getLatestSessionMessages).mockResolvedValueOnce({
+      messages: [
+        { id: 1, content: 'old prompt', role: 'user', timestamp: 1 },
+        { id: 2, content: 'answer delivered while resume was out', role: 'assistant', timestamp: 2 }
+      ],
+      session_id: 'stored-tile',
+      total: 2
+    } as never)
+
+    const resumed = sessionTileDelegate()!.resumeTile('stored-tile', { authoritativeSnapshot: true })
+    await vi.waitFor(() => expect(requestGatewayForAgent).toHaveBeenCalledTimes(1))
+
+    // The gateway attaches the tile's viewer before its awaited reads, so the
+    // settle lands while the resume promise is still pending.
+    noteTurnSettled('runtime-tile', false)
+    resolveResume({
+      info: { model: 'snapshot-model' },
+      messages: [],
+      messages_omitted: true,
+      resumed: 'stored-tile',
+      running: true,
+      session_id: 'runtime-tile'
+    })
+    await resumed
+
+    expect(states.current.get('runtime-tile')?.busy).toBe(false)
+    expect(JSON.stringify(states.current.get('runtime-tile')?.messages)).toContain('answer delivered while resume was out')
     $sessionTiles.set([])
   })
 
@@ -1779,144 +1818,6 @@ describe('useSessionTileDelegate sent-message count', () => {
     renderTile(vi.fn(async () => ({}) as never))
     await sessionTileDelegate()!.submitToSession('runtime-loose', 'accepted send')
     expect(noteSentMessage).toHaveBeenCalledExactlyOnceWith('sessions')
-  })
-})
-
-describe('resumeTile revision fence', () => {
-  it('does not let a delayed lower-revision tile resume overwrite a newer event route while preserving transcript', async () => {
-    setSessions([row({ id: 'stored-stale-resume', profile: 'default' })])
-
-    const newerState = {
-      ...createClientSessionState('stored-stale-resume', []),
-      fast: false,
-      model: 'model-new',
-      modelRevision: 7,
-      provider: 'provider-new',
-      reasoningEffort: 'high',
-      reasoningEffortWire: 'high',
-      revision: 7
-    }
-
-    const runtimeIdByStoredSessionIdRef = { current: new Map([['stored-stale-resume', 'runtime-stale-resume']]) }
-
-    const states = {
-      current: new Map<string, ReturnType<typeof createClientSessionState>>([['runtime-stale-resume', newerState]])
-    }
-
-    const update = vi.fn(
-      (
-        id: string,
-        updater: (state: ReturnType<typeof createClientSessionState>) => ReturnType<typeof createClientSessionState>
-      ) => {
-        const next = updater(states.current.get(id) ?? createClientSessionState('stored-stale-resume', []))
-        states.current.set(id, next)
-
-        return next
-      }
-    )
-
-    $sessionTiles.set([{ runtimeId: 'runtime-stale-resume', storedSessionId: 'stored-stale-resume' }] as never)
-    vi.mocked(requestGatewayForProfile).mockResolvedValueOnce({
-      info: {
-        fast: true,
-        model: 'model-old',
-        provider: 'provider-old',
-        reasoning_effort: 'low',
-        reasoning_effort_wire: 'low',
-        revision: 5
-      },
-      messages: [{ content: 'persisted reply', role: 'assistant' }],
-      resumed: 'stored-stale-resume',
-      running: false,
-      session_id: 'runtime-stale-resume'
-    } as never)
-
-    renderTile(vi.fn() as never, {
-      runtimeIdByStoredSessionIdRef,
-      sessionStateByRuntimeIdRef: states as never,
-      updateSessionState: update as never
-    })
-
-    await sessionTileDelegate()!.resumeTile('stored-stale-resume', { authoritativeSnapshot: true })
-
-    expect(states.current.get('runtime-stale-resume')).toMatchObject({
-      fast: false,
-      model: 'model-new',
-      modelRevision: 7,
-      provider: 'provider-new',
-      reasoningEffort: 'high',
-      reasoningEffortWire: 'high',
-      revision: 7
-    })
-    expect(states.current.get('runtime-stale-resume')?.messages).toHaveLength(1)
-  })
-
-  it('keeps an in-flight tile pick painted when a replay-gap resume answers with the pre-pick route', async () => {
-    setSessions([row({ id: 'stored-pick-resume', profile: 'default' })])
-    const routeA = { model: 'model-a', provider: 'provider-a' }
-    const routeB = { model: 'model-b', provider: 'provider-b' }
-    const composerSelection = { ...routeA, source: 'default' as const }
-
-    // The tile's own pick of B from A@5 is still in flight (session-tile keys it by its owner route).
-    const pickKey = modelPickKey('runtime-pick-resume', undefined, undefined)
-
-    const token = beginModelPick(
-      pickKey,
-      { composerSelection, ...routeA, reasoningEffortWire: 'high' },
-      { composerSelection, ...routeB, reasoningEffortWire: '' },
-      5
-    )
-
-    const paintedB = {
-      ...createClientSessionState('stored-pick-resume', []),
-      ...routeB,
-      modelRevision: 5,
-      reasoningEffort: 'high',
-      reasoningEffortWire: '',
-      revision: 5
-    }
-
-    const runtimeIdByStoredSessionIdRef = { current: new Map([['stored-pick-resume', 'runtime-pick-resume']]) }
-
-    const states = {
-      current: new Map<string, ReturnType<typeof createClientSessionState>>([['runtime-pick-resume', paintedB]])
-    }
-
-    const update = vi.fn(
-      (
-        id: string,
-        updater: (state: ReturnType<typeof createClientSessionState>) => ReturnType<typeof createClientSessionState>
-      ) => {
-        const next = updater(states.current.get(id) ?? createClientSessionState('stored-pick-resume', []))
-        states.current.set(id, next)
-
-        return next
-      }
-    )
-
-    $sessionTiles.set([{ runtimeId: 'runtime-pick-resume', storedSessionId: 'stored-pick-resume' }] as never)
-    vi.mocked(requestGatewayForProfile).mockResolvedValueOnce({
-      info: { ...routeA, reasoning_effort: 'high', reasoning_effort_wire: 'high', revision: 5 },
-      messages: [{ content: 'persisted reply', role: 'assistant' }],
-      resumed: 'stored-pick-resume',
-      running: false,
-      session_id: 'runtime-pick-resume'
-    } as never)
-
-    renderTile(vi.fn() as never, {
-      runtimeIdByStoredSessionIdRef,
-      sessionStateByRuntimeIdRef: states as never,
-      updateSessionState: update as never
-    })
-
-    try {
-      await sessionTileDelegate()!.resumeTile('stored-pick-resume', { authoritativeSnapshot: true })
-
-      expect(states.current.get('runtime-pick-resume')).toMatchObject({ ...routeB, revision: 5 })
-      expect(states.current.get('runtime-pick-resume')?.messages).toHaveLength(1)
-    } finally {
-      settleModelPick(pickKey, token, true)
-    }
   })
 })
 

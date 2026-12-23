@@ -69,7 +69,7 @@ import {
   graftTranscriptPage,
   rereadPageAfterResumeBarrier
 } from '../../session/hooks/use-session-actions/resume-barrier-reread'
-import { captureCompletionFence, settledRunning } from '../../session/hooks/use-session-actions/settled-turns'
+import { settledRunning, turnSettledSinceAnyView } from '../../session/hooks/use-session-actions/settled-turns'
 import {
   busyChangedDuringResume,
   chatMessageArraysEquivalent,
@@ -764,6 +764,10 @@ export function useSessionTileDelegate({
         })
 
         const statesAtResumeStart = new Map(sessionStateByRuntimeIdRef.current)
+        // The gateway attaches the tile's viewer before its awaited reads, so a
+        // settle can land while this RPC is in flight. Track from before the
+        // request so a stale `running: true` answer cannot resurrect a finished chat.
+        const resumeStartedAtMs = Date.now()
 
         // #94724 no-owner recovery: dispatching the resume through the same
         // fail-closed gate as the window's RPC dispatcher keeps an unknown
@@ -834,14 +838,13 @@ export function useSessionTileDelegate({
           throw new Error('resume returned no session id')
         }
 
-        const completed = captureCompletionFence(runtimeId)
+        const completed = () => turnSettledSinceAnyView(runtimeId, resumeStartedAtMs)
         const stillOwnsTile = () => {
           const current = boundTileRuntimeId(runtimeIdByStoredSessionIdRef, sessionStateByRuntimeIdRef, storedSessionId)
 
           return isLatestGap() && (!current || current === existing || current === runtimeId)
         }
 
-        try {
         const refreshedTranscript = await refreshedTileTranscript(
           resumed,
           prefetch,
@@ -920,9 +923,6 @@ export function useSessionTileDelegate({
         )
 
         return runtimeId
-        } finally {
-          completed.release()
-        }
       },
       submitToSession: async (runtimeId, text) => {
         const storedSessionId = storedSessionIdForRuntime(runtimeId)

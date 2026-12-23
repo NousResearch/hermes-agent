@@ -275,6 +275,65 @@ it('shows the whole reply in a watch window when its message.complete lands whil
   }
 })
 
+// The gateway attaches the viewer before its awaited reads, so a settle can land
+// while `session.resume` is still out. Its stale `running: true` snapshot must not
+// resurrect the finished chat (Greptile on #174420).
+it('keeps a finished chat idle when message.complete lands while session.resume is in flight', async () => {
+  vi.mocked(getLatestSessionMessages).mockResolvedValue({ session_id: storedId, messages: committed })
+  resumedIdle.running = true
+
+  try {
+    const hook = mount(viewBinding => {
+      expect(viewBinding.current).toBeNull()
+      completeOnNewSocket(viewBinding)
+    })
+
+    await act(async () => {
+      await hook.result.current.resumeSession(storedId, true)
+    })
+
+    expect($busy.get()).toBe(false)
+    expect($sessionStates.get()[runtimeId]).toMatchObject({ busy: false })
+  } finally {
+    resumedIdle.running = false
+  }
+})
+
+// Same window, idle `session.info` instead: an identified idle answer settles the
+// turn even though the resume has not bound the view yet.
+it('keeps a finished chat idle when idle session.info lands while session.resume is in flight', async () => {
+  const { renderMessageStream } = await import('./use-message-stream/test-harness')
+  vi.mocked(getLatestSessionMessages).mockResolvedValue({ session_id: storedId, messages: committed })
+  resumedIdle.running = true
+
+  const stream = renderMessageStream(null, {
+    states: new Map([[runtimeId, { busy: true, messages: streamingView, storedSessionId: storedId } as never]])
+  })
+
+  try {
+    const hook = mount(viewBinding => {
+      expect(viewBinding.current).toBeNull()
+      act(() => {
+        stream.handleEvent({
+          payload: { execution_generation: 2, running: false, stored_session_id: storedId },
+          session_id: runtimeId,
+          type: 'session.info'
+        })
+      })
+    })
+
+    await act(async () => {
+      await hook.result.current.resumeSession(storedId, true)
+    })
+
+    expect($busy.get()).toBe(false)
+    expect($sessionStates.get()[runtimeId]).toMatchObject({ busy: false })
+  } finally {
+    resumedIdle.running = false
+    cleanup()
+  }
+})
+
 it('reads the page once when the resume still reports the turn running', async () => {
   vi.mocked(getLatestSessionMessages).mockResolvedValue({ session_id: storedId, messages: beforeCommit })
   resumedIdle.running = true
@@ -610,7 +669,7 @@ it('retains painted history across replay gaps larger than five REST pages', asy
 })
 
 it('keeps a replay gap idle when error or idle session.info ends the turn during REST', async () => {
-  const { captureCompletionFence, noteTurnSettled, settledRunning, turnSettledSince } = await import(
+  const { noteTurnSettled, settledRunning, turnSettledSince, turnSettledSinceAnyView } = await import(
     './use-session-actions/settled-turns'
   )
   const { renderMessageStream } = await import('./use-message-stream/test-harness')
@@ -618,17 +677,19 @@ it('keeps a replay gap idle when error or idle session.info ends the turn during
   // Preserves prior paintedAt when an off-screen settle (error / idle session.info) lands later.
   // Preserves prior paintedAt AND active fence even after 64+ unrelated background idle settles.
   noteTurnSettled('rt-fence', true, 1000)
-  const fence = captureCompletionFence('rt-fence')
-  expect(fence()).toBe(false)
+  const resumeStartedAtMs = Date.now()
+  expect(turnSettledSinceAnyView('rt-fence', resumeStartedAtMs)).toBe(false)
+  // An off-screen settle (error / idle session.info) still counts for a resume
+  // whose viewer is not bound yet.
   noteTurnSettled('rt-fence', false)
   for (let i = 0; i < 70; i += 1) {
     noteTurnSettled(`bg-session-${i}`, false)
   }
-  expect(fence()).toBe(true)
+  expect(turnSettledSinceAnyView('rt-fence', resumeStartedAtMs)).toBe(true)
   expect(turnSettledSince('rt-fence', 1000)).toBe(true)
-  expect(settledRunning(fence, false, true)).toBe(false)
-  expect(settledRunning(fence, true, true)).toBe(true)
-  fence.release()
+  const completedDuringResume = () => turnSettledSinceAnyView('rt-fence', resumeStartedAtMs)
+  expect(settledRunning(completedDuringResume, false, true)).toBe(false)
+  expect(settledRunning(completedDuringResume, true, true)).toBe(true)
 
   // Real `error` event and identified idle `session.info` (carrying execution_generation) advance the fence;
   // an unidentified legacy idle `session.info` (no execution_generation) must not override resumed running: true.

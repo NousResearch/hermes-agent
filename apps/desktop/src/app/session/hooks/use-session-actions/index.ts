@@ -198,7 +198,7 @@ import {
 import { backgroundRuntimeOptions, runtimeOwner, runtimeOwnerProfile } from './runtime-owner'
 import { createGatewaySession, desktopSessionCreateParams } from './session-create-request'
 import { applyStoredUsage, publishWarmSessionRuntime } from './session-usage'
-import { captureCompletionFence, settledRunning } from './settled-turns'
+import { settledRunning, turnSettledSinceAnyView } from './settled-turns'
 import { tileWorkspaceScope } from './tile-workspace-scope'
 import {
   createPersistedDisplayTranscriptProvenance,
@@ -1837,7 +1837,6 @@ export function useSessionActions({
       // it resumes into the streaming state rather than the "awaiting first
       // token" spinner.
       let recoveredInFlightTail = false
-      let releaseCompletionFence: (() => void) | null = null
 
       try {
         const watchWindow = isWatchWindow()
@@ -1863,6 +1862,10 @@ export function useSessionActions({
 
         let resumeRuntimeBaselineMessages: ChatMessage[] = []
         const resumeStartedAt = Date.now() / 1000
+        // A resume binds the runtime before its awaited reads, so a settle can
+        // land while this RPC is in flight. Track from before the request so a
+        // stale `running: true` answer cannot resurrect a finished chat.
+        const resumeStartedAtMs = Date.now()
         const statesAtResumeStart = new Map(sessionStateByRuntimeIdRef.current)
 
         const resumePromise = singleFlightSessionResume(
@@ -1874,8 +1877,7 @@ export function useSessionActions({
             ),
           { fresh: options?.fresh, requiresMessages: options?.authoritativeSnapshot, scope: sessionOwner }
         ).then(resumed => {
-          resumeRuntimeBaselineMessages =
-            sessionStateByRuntimeIdRef.current.get(resumed.session_id)?.messages ?? resumeRuntimeBaselineMessages
+          resumeRuntimeBaselineMessages = sessionStateByRuntimeIdRef.current.get(resumed.session_id)?.messages ?? resumeRuntimeBaselineMessages
 
           return resumed
         })
@@ -1937,8 +1939,7 @@ export function useSessionActions({
           }
         }
         const resumed = await resumePromise
-        const completed = captureCompletionFence(resumed.session_id)
-        releaseCompletionFence = completed.release
+        const completed = () => turnSettledSinceAnyView(resumed.session_id, resumeStartedAtMs)
         const reread = await rereadPageAfterResumeBarrier(resumed, prefetchedPage, storedSessionId, sessionRestScope, {
           authoritativeSnapshot: options?.authoritativeSnapshot,
           previousMessages: viewMessagesWithPending, retries: options?.authoritativeSnapshot ? 2 : 0,
@@ -2356,7 +2357,6 @@ export function useSessionActions({
 
         notifyResumeFailed(err, copy.resumeFailed, storedSessionId, options)
       } finally {
-        releaseCompletionFence?.()
         displayRead.release()
 
         if (isCurrentResume()) {

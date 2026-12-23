@@ -504,6 +504,51 @@ describe('extendRefreshPageToOverlap', () => {
       { args: {}, result: 'ok-output', toolCallId: 'call-split', toolName: 'terminal', type: 'tool-call' }
     ])
   })
+
+  // Offset paging measures back from the newest row. When a row lands while
+  // paging, the next offset can return a page whose minimum row id repeats the
+  // previous page's even though the window advanced; only a page that carries
+  // no new row is a true repeat. Stopping on the repeated id dropped reaching
+  // pages and the painted tail they would have reconnected.
+  it('keeps walking when offset drift repeats a page minimum row id but the next page still overlaps', async () => {
+    const previous = [chat('earlier', 1), chat('prompt', 2)]
+    const readOlderPage = vi
+      .fn<() => Promise<ChatMessage[] | null>>()
+      .mockResolvedValueOnce([chat('drifted-a', 50), chat('drifted-b', 51)])
+      .mockResolvedValueOnce([chat('drifted-a', 50), chat('drifted-c', 52)])
+      .mockResolvedValueOnce([chat('earlier-again', 1), chat('prompt-again', 2)])
+
+    const extended = await extendRefreshPageToOverlap(
+      [chat('new-tool', 100), chat('new-reply', 101)],
+      previous,
+      readOlderPage
+    )
+
+    expect(readOlderPage).toHaveBeenCalledTimes(3)
+    // Walking the drift page reached the painted rows instead of stopping at it.
+    expect(extended.slice(0, 2).map(message => message.rowId)).toEqual([1, 2])
+    expect(new Set(extended.map(message => message.rowId))).toEqual(new Set([1, 2, 50, 51, 52, 100, 101]))
+    expect(extended.slice(-2).map(message => message.rowId)).toEqual([100, 101])
+  })
+
+  it('stops on a page that repeats every durable row it already read', async () => {
+    const previous = [chat('earlier', 1)]
+    const repeated = [chat('drifted', 50)]
+    const readOlderPage = vi
+      .fn<() => Promise<ChatMessage[] | null>>()
+      .mockResolvedValueOnce(repeated)
+      .mockResolvedValue(repeated)
+
+    const extended = await extendRefreshPageToOverlap(
+      [chat('new', 100)],
+      previous,
+      readOlderPage,
+      { maxPages: 20 }
+    )
+
+    expect(readOlderPage).toHaveBeenCalledTimes(2)
+    expect(extended.map(message => message.rowId)).toEqual([100])
+  })
 })
 
 describe('backfillOlderTranscriptPage', () => {

@@ -12,32 +12,18 @@
  */
 
 const settledAt = new Map<string, number>()
+// Settles of every session, on screen or not. A resume attaches its viewer
+// before its awaited reads, so a `message.complete` / idle `session.info` can
+// land while the view is still unbound; the start-of-RPC watermark below must
+// see those too.
+const settledAnywhereAt = new Map<string, number>()
 const MAX_TRACKED_SESSIONS = 64
+// A resume only asks about the seconds its RPC was in flight, so older entries
+// can go — but never a recent one: unrelated background settles must not evict
+// the session an in-flight resume is watching.
+const SETTLE_RETENTION_MS = 10 * 60 * 1000
 
-interface ActiveFenceToken {
-  fired: boolean
-}
-
-const activeCompletionFences = new Map<string, Set<ActiveFenceToken>>()
-
-export interface CompletionFence {
-  (): boolean
-  release(): void
-}
-
-export function noteTurnSettled(runtimeSessionId: string, onView: boolean, at = Date.now()): void {
-  const fences = activeCompletionFences.get(runtimeSessionId)
-
-  if (fences) {
-    for (const token of fences) {
-      token.fired = true
-    }
-  }
-
-  if (!onView) {
-    return
-  }
-
+function recordSettledAt(runtimeSessionId: string, at: number): void {
   settledAt.delete(runtimeSessionId)
   settledAt.set(runtimeSessionId, at)
 
@@ -46,50 +32,47 @@ export function noteTurnSettled(runtimeSessionId: string, onView: boolean, at = 
   }
 }
 
+function recordSettledAnywhere(runtimeSessionId: string, at: number): void {
+  settledAnywhereAt.delete(runtimeSessionId)
+  settledAnywhereAt.set(runtimeSessionId, at)
+
+  if (settledAnywhereAt.size > MAX_TRACKED_SESSIONS) {
+    for (const [key, settledAtMs] of settledAnywhereAt) {
+      if (at - settledAtMs > SETTLE_RETENTION_MS) {
+        settledAnywhereAt.delete(key)
+      }
+    }
+  }
+}
+
+export function noteTurnSettled(runtimeSessionId: string, onView: boolean, at = Date.now()): void {
+  recordSettledAnywhere(runtimeSessionId, at)
+
+  if (onView) {
+    recordSettledAt(runtimeSessionId, at)
+  }
+}
+
 /** Whether a turn of this runtime session settled on screen at or after `sinceMs`. */
 export function turnSettledSince(runtimeSessionId: string, sinceMs: number): boolean {
   return (settledAt.get(runtimeSessionId) ?? -Infinity) >= sinceMs
 }
 
-/** Capture a per-runtime completion fence before an async post-attach read. Stored
- *  separately from the bounded painted-timestamp map so unrelated background settles
- *  never evict an active resume fence; callers release it in `finally`. */
-export function captureCompletionFence(id: string): CompletionFence {
-  const token: ActiveFenceToken = { fired: false }
-  let set = activeCompletionFences.get(id)
-
-  if (!set) {
-    set = new Set()
-    activeCompletionFences.set(id, set)
-  }
-
-  set.add(token)
-
-  const fence = (() => token.fired) as CompletionFence
-
-  fence.release = () => {
-    const current = activeCompletionFences.get(id)
-
-    if (!current) {
-      return
-    }
-
-    current.delete(token)
-
-    if (current.size === 0) {
-      activeCompletionFences.delete(id)
-    }
-  }
-
-  return fence
+/**
+ * Whether any view — bound or not — settled a turn of this runtime session at
+ * or after `sinceMs`. Callers capture `Date.now()` before starting the resume
+ * RPC so a settle that lands while the resume is in flight is not lost.
+ */
+export function turnSettledSinceAnyView(runtimeSessionId: string, sinceMs: number): boolean {
+  return (settledAnywhereAt.get(runtimeSessionId) ?? -Infinity) >= sinceMs
 }
 
-/** Resolve running state after an async post-attach read: if a turn completed since attach,
+/** Resolve running state after a resume: if a turn settled since the RPC started,
  *  trust the runtime's current live `busy` flag (false when idle, true if a successor started). */
 export function settledRunning(
-  completedSinceAttach: () => boolean,
+  completedSinceResume: () => boolean,
   liveBusy: boolean | undefined,
   resumedRunning: boolean
 ): boolean {
-  return completedSinceAttach() ? Boolean(liveBusy) : resumedRunning
+  return completedSinceResume() ? Boolean(liveBusy) : resumedRunning
 }

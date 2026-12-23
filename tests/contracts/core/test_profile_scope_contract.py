@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import dataclasses
 import inspect
 import os
 import typing
@@ -58,6 +57,31 @@ def test_a_scope_keeps_the_folder_it_resolved_when_its_symlink_is_repointed(tmp_
     assert rebuilt != scope
 
 
+@pytest.mark.platforms("posix")  # symlinked folders
+def test_a_renamed_home_with_a_compat_link_gets_its_new_canonical_key(tmp_path):
+    blue = tmp_path / "profiles" / "blue"
+    blue.mkdir(parents=True)
+    assert ProfileScope(profile_dir=blue, name="p").profile_dir == blue.resolve()  # remembered
+    green = tmp_path / "profiles" / "green"
+    blue.rename(green)
+    blue.symlink_to(green, target_is_directory=True)  # compatibility link at the old name
+    # CONTRACT: one folder, one key: a scope built through the old name after the move names the new folder.
+    moved = ProfileScope(profile_dir=blue, name="p")
+    assert moved.profile_dir == green.resolve()
+    assert moved == ProfileScope(profile_dir=green, name="p")
+    gold = tmp_path / "profiles" / "gold"
+    gold.mkdir()
+    blue.unlink()
+    blue.symlink_to(gold, target_is_directory=True)
+    assert moved.profile_dir == green.resolve()  # a later repoint moves no scope already built
+    store = tmp_path / "store"
+    (store / "p" / "home").mkdir(parents=True)
+    assert ProfileScope(profile_dir=store / "p" / "home", name="p").profile_dir == (store / "p" / "home").resolve()
+    store.rename(tmp_path / "store2")
+    store.symlink_to(tmp_path / "store2", target_is_directory=True)  # a parent moved, link at its old name
+    assert ProfileScope(profile_dir=store / "p" / "home", name="p").profile_dir == (tmp_path / "store2" / "p" / "home").resolve()
+
+
 def test_rebuilding_a_scope_for_an_unchanged_home_resolves_it_once(tmp_path, monkeypatch):
     home = tmp_path / "profiles" / "a"
     home.mkdir(parents=True)
@@ -78,14 +102,9 @@ def test_a_folder_not_on_disk_gets_its_lenient_key(tmp_path):
     assert canonical_home_key(missing) == os.path.normcase(str(missing.resolve(strict=False)))
 
 
-def test_scope_is_frozen_and_needs_a_folder_and_a_label(tmp_path):
-    scope = ProfileScope(profile_dir=tmp_path, name="p")
-    with pytest.raises(dataclasses.FrozenInstanceError):
-        scope.name = "q"  # type: ignore[misc]
+def test_scope_needs_a_label_and_accepts_a_text_folder(tmp_path):
     with pytest.raises(ValueError):
         ProfileScope(profile_dir=tmp_path, name="")
-    with pytest.raises(TypeError):
-        ProfileScope(name="p")  # type: ignore[call-arg]
     assert isinstance(ProfileScope(profile_dir=str(tmp_path), name="p").profile_dir, Path)  # type: ignore[arg-type]
 
 

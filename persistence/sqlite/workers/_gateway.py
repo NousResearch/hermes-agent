@@ -114,7 +114,8 @@ def lose_admission_worker(holder, row, scope):
                               (scope['execution_id'],)).fetchone()
         if worker is None or worker['generation'] != scope['generation'] or worker['owner_epoch'] != scope['epoch']:
             raise AuthorityRefusal('stale_generation')
-        if not hold_unverified_loss(conn, scope['execution_id'], require_exit=scope['require_exit']):
+        if not hold_unverified_loss(conn, scope['execution_id'], require_exit=scope['require_exit'],
+                                    stop_generation=scope['stop_generation']):
             conn.execute("UPDATE worker_executions SET status='terminal' WHERE execution_id=?", (scope['execution_id'],))
             compact_terminal_receipts(conn, scope['execution_id'])
         # The worker ran every member of its execution: none may stay started behind the loss.

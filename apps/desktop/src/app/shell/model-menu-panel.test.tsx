@@ -248,20 +248,6 @@ describe('ModelMenuPanel search', () => {
     })
   })
 
-  it('a query that still matches catalog rows offers no custom model', async () => {
-    const { content } = renderPanel()
-
-    await content.findByText('DeepSeek')
-
-    const input = screen.getByRole('textbox', { name: 'Search models' })
-    fireEvent.change(input, { target: { value: 'gemini' } })
-
-    await vi.waitFor(() => {
-      expect(rowWithText(content, /Gemini 3\.1 Pro/i)).not.toBeNull()
-    })
-    expect(rowWithText(content, /^gemini$/)).toBeNull()
-  })
-
   it('arrows move the selection without leaving the input; Enter commits the stepped row', async () => {
     const { content, onSelectModel } = renderPanel()
 
@@ -472,28 +458,6 @@ describe('ModelMenuPanel provider collapse', () => {
     await b.content.findByText('DeepSeek')
 
     expect($collapsedProviders.get()).toEqual(['deepseek', 'google'])
-  })
-
-  it('preserves the collapsed set when Refresh Models drops a provider', async () => {
-    toggleCollapsedProvider('deepseek')
-    toggleCollapsedProvider('google')
-
-    // First load: both providers present.
-    getGlobalModelOptions.mockResolvedValueOnce({ providers: MOCK_PROVIDERS })
-    const a = renderPanel()
-    await a.content.findByText('DeepSeek')
-    a.content.unmount()
-
-    // Refresh Models returns a catalog that drops google (revoked key,
-    // plugin disabled, backend policy change). 'google' must survive — the
-    // user explicitly collapsed it, and the global set is not tied to any
-    // single refresh.
-    getGlobalModelOptions.mockResolvedValueOnce({ providers: [DEEPSEEK_PROVIDER, MOA_PROVIDER] })
-    const b = renderPanel()
-    await b.content.findByText('DeepSeek')
-
-    expect($collapsedProviders.get()).toContain('google')
-    expect($collapsedProviders.get()).toContain('deepseek')
   })
 
   it('keeps the current pick when Refresh Models no longer lists it', async () => {

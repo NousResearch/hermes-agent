@@ -2,6 +2,7 @@ import { act, renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import type { SessionInfo, SidebarSessionsResponse } from '@/hermes'
+import { _resetCoveredSessionRowsForTests } from '@/store/covered-session-rows'
 import { gatewayActivationEpoch, setPrimaryGateway, setPrimaryGatewayConnection } from '@/store/gateway'
 import { $gatewayActivationEpoch } from '@/store/gateway-activation-epoch'
 import {
@@ -16,6 +17,7 @@ import {
 import {
   $sidebarSnapshotRefreshing,
   _resetSidebarSnapshotForTests,
+  isSidebarSnapshotRow,
   readSidebarSnapshot,
   saveSidebarSnapshot,
   sidebarSnapshotScopeForProfile
@@ -73,6 +75,7 @@ beforeEach(() => {
   setSessionsLoading(false)
   setSessionsLoadError(false)
   $selectedStoredSessionId.set(null)
+  _resetCoveredSessionRowsForTests()
   _resetSidebarSnapshotForTests()
   localConnection()
   setPrimaryGateway({ connectionState: 'open', request: vi.fn(async () => ({})) } as never, 'default')
@@ -82,6 +85,7 @@ beforeEach(() => {
 afterEach(() => {
   setSessions([])
   $selectedStoredSessionId.set(null)
+  _resetCoveredSessionRowsForTests()
   _resetSidebarSnapshotForTests()
 })
 
@@ -224,4 +228,51 @@ it('keeps the cache when every row failed to scan instead of marking an empty pa
 
   expect($sessionsLoadError.get()).toBe(true)
   expect(readSidebarSnapshot(scope)!.map(session => session.id)).toEqual(['kept'])
+})
+
+it('replaces a carried-forward snapshot row for an uncovered gateway when a display-identical live row arrives', async () => {
+  const scope = sidebarSnapshotScopeForProfile('default')!
+  const localRow = row('local-live', { connection_id: 'local', last_active: 2_000 })
+  const remoteRow = row('remote-same', {
+    _lineage_root_id: null,
+    connection_id: 'gw-2',
+    cwd: null,
+    ended_at: null,
+    git_branch: null,
+    git_repo_root: null,
+    last_active: 1_000,
+    preview: null
+  })
+
+  saveSidebarSnapshot(scope, [localRow, remoteRow])
+  listSidebarSessions
+    .mockResolvedValueOnce({
+      recents: { sessions: [{ ...localRow }], uncovered_connections: ['gw-2'] },
+      cron: { sessions: [] },
+      messaging: { sessions: [] }
+    })
+    .mockResolvedValueOnce(page([{ ...localRow }, { ...remoteRow }]))
+    .mockResolvedValueOnce(page([{ ...localRow }, { ...remoteRow }]))
+
+  const { result } = renderHook(() => useSessionListActions({ profileScope: 'default' }))
+
+  await act(async () => {
+    await result.current.refreshSessions()
+  })
+
+  expect(isSidebarSnapshotRow($sessions.get().find(session => session.id === 'local-live')!)).toBe(false)
+  expect(isSidebarSnapshotRow($sessions.get().find(session => session.id === 'remote-same')!)).toBe(true)
+
+  await act(async () => {
+    await result.current.refreshSessions()
+  })
+
+  const settled = $sessions.get()
+  expect(isSidebarSnapshotRow(settled.find(session => session.id === 'remote-same')!)).toBe(false)
+
+  await act(async () => {
+    await result.current.refreshSessions()
+  })
+
+  expect($sessions.get()).toBe(settled)
 })

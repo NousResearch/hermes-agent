@@ -140,18 +140,21 @@ def _coerce_usage_int(value: Any) -> int:
     return 0
 
 
-def _queue_token_counts(agent, fail_msg: str, *fail_extra: Any, counts: Callable[[], dict]) -> None:
+def _queue_token_counts(
+    agent, fail_msg: str, *fail_extra: Any, counts: Callable[[], dict], session_id: Any = None,
+) -> None:
     """Enqueue per-call accounting for the session store's usage writer. ``counts`` is built
     lazily inside the guarded try so a stub agent without a session DB is never touched."""
-    if not (agent._session_db and agent.session_id):
+    if not (agent._session_db and (session_id or agent.session_id)):
         return
+    target_session_id = agent.session_id if session_id is None else session_id
     try:
         if not agent._session_db_created:
             agent._ensure_db_session()
         from agent.turn_usage import queue_usage
-        queue_usage(agent, **counts())
+        queue_usage(agent, session_id=target_session_id, **counts())
     except Exception as exc:
-        logger.debug(fail_msg, agent.session_id, *fail_extra, exc)
+        logger.debug(fail_msg, target_session_id, *fail_extra, exc)
 
 
 def _record_codex_app_server_usage(agent, turn, messages=None) -> dict[str, Any]:
@@ -160,22 +163,28 @@ def _record_codex_app_server_usage(agent, turn, messages=None) -> dict[str, Any]
     ``messages`` (the transcript mirror) lets real usage anchor the next preflight: this runtime bypasses
     the main loop's capture, and the mirror is never compacted natively, so without an anchor the rough
     estimate grows monotonically and hermes-mode fires thread compaction on tiny threads (#100381)."""
-    agent.session_api_calls += 1
+    from agent.prompt_cache_lifecycle import session_totals_lock
+    from agent.turn_usage import (
+        add_session_usage, cache_clock_column, unlatch_compressor_on_usage_less_response, usage_cost_or_unknown,
+    )
+
     usage = getattr(turn, "token_usage_last", None)
     compressor = getattr(agent, "context_compressor", None)
 
     def billing(**extra):
         return dict(model=agent.model, billing_provider=agent.provider, billing_base_url=agent.base_url, api_call_count=1, **extra)
     if not isinstance(usage, dict) or not usage:
-        if compressor is not None and getattr(compressor, "awaiting_real_usage_after_compression", False):
-            # No usage cannot adjudicate the pending compaction; unlatch preflight deferral.
-            compressor.update_from_response({})
-        if compressor is not None and callable(getattr(compressor, "note_usage_less_response", None)):
-            compressor.note_usage_less_response()
-        _queue_token_counts(agent, "Codex app-server api-call persistence failed (session=%s): %s",
-                            counts=lambda: billing(billing_mode="subscription_included"))
+        with session_totals_lock(agent):
+            agent.session_api_calls += 1
+            commit_session_id = agent.session_id if agent._session_db else None
+        unlatch_compressor_on_usage_less_response(compressor)
+        _queue_token_counts(
+            agent, "Codex app-server api-call persistence failed (session=%s): %s",
+            counts=lambda: billing(billing_mode="subscription_included"),
+            session_id=commit_session_id,
+        )
         return {}
-    from agent.usage_pricing import CanonicalUsage, estimate_usage_cost
+    from agent.usage_pricing import CanonicalUsage
     # ``inputTokens`` is INCLUSIVE of ``cachedInputTokens`` (same contract as the Responses API, see
     # normalize_usage's codex_responses branch); CanonicalUsage.prompt_tokens re-adds cache_read on top of
     # input_tokens, so the canonical input bucket must be the UNCACHED remainder or cached tokens count twice.
@@ -212,25 +221,32 @@ def _record_codex_app_server_usage(agent, turn, messages=None) -> dict[str, Any]
         anchor = capture_usage_anchor(prompt_tokens, canonical_usage.output_tokens, messages)
         if anchor is not None:
             set_usage_anchor(agent, anchor)
-    for key, value in usage_dict.items():
-        setattr(agent, f"session_{key}", getattr(agent, f"session_{key}") + value)
-    cost_result = estimate_usage_cost(
+    cost_result = usage_cost_or_unknown(
         agent.model, canonical_usage, provider=agent.provider, base_url=agent.base_url, api_key=getattr(agent, "api_key", ""),
     )
     cost_usd = float(cost_result.amount_usd) if cost_result.amount_usd is not None else None
-    if cost_usd is not None:
-        agent.session_estimated_cost_usd += cost_usd
-    agent.session_cost_status, agent.session_cost_source = cost_result.status, cost_result.source
+    with session_totals_lock(agent):
+        commit_session_id = agent.session_id if agent._session_db else None
+        agent.session_api_calls += 1
+        add_session_usage(
+            agent, canonical_usage,
+            prompt_tokens=prompt_tokens,
+            completion_tokens=canonical_usage.output_tokens,
+            total_tokens=total_tokens,
+        )
+        if cost_usd is not None:
+            agent.session_estimated_cost_usd += cost_usd
+        agent.session_cost_status, agent.session_cost_source = cost_result.status, cost_result.source
     cost_fields = {"estimated_cost_usd": cost_usd, "cost_status": cost_result.status, "cost_source": cost_result.source}
     # The app-server builds its own requests (cache options included), so Hermes cannot know the
     # window: an explicit unknown keeps an older window from outliving this cache activity.
     from agent.prompt_cache_clock import record_unobserved_cache_response
-    from agent.turn_usage import cache_clock_column
     clock = cache_clock_column(record_unobserved_cache_response(agent, canonical_usage, reason="codex_app_server"))
     _queue_token_counts(
         agent, "Codex app-server token persistence failed (session=%s, tokens=%d): %s", total_tokens,
         counts=lambda: billing(**token_counts, **cost_fields, **clock,
                                billing_mode="subscription_included" if cost_result.status == "included" else None),
+        session_id=commit_session_id,
     )
     return {**usage_dict, "last_prompt_tokens": prompt_tokens, **cost_fields}
 
@@ -765,8 +781,11 @@ def _finish_codex_turn(agent, turn, messages: list[dict[str, Any]], *, original_
     # Skill nudge check AFTER iters were incremented (same as chat_completions).
     should_review_skills = (0 < agent._skill_nudge_interval <= agent._iters_since_skill
                             and "skill_manage" in agent.valid_tool_names)
-    if should_review_skills:
-        agent._iters_since_skill = 0
+    if not turn.interrupted:  # an interrupted turn keeps its reviews due, as in turn_finalizer
+        if should_review_memory:
+            agent._turns_since_memory = 0
+        if should_review_skills:
+            agent._iters_since_skill = 0
     # External memory sync skipped on interrupt/error (no partial transcripts).
     if not turn.interrupted and turn.error is None:
         _call_guarded(getattr(agent, "_sync_external_memory_for_turn", None), "external memory sync raised", kwargs=dict(

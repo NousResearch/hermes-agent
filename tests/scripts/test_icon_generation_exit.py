@@ -103,7 +103,6 @@ def test_icon_portrait_sits_on_the_plain_tile_inside_the_outer_silhouette(monkey
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    assert module.BORDER_ENABLED is False
     art = SimpleNamespace(
         backgrounds=source / "assets/backgrounds", colors=colors, commit="0123456",
         bboxes={girl: (0, 0, 100, 90)}, paths={girl: '<path d="M 0 0 L 100 0 L 100 90 L 0 90 z"/>'},

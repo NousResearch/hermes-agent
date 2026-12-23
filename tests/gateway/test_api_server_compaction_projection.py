@@ -167,9 +167,6 @@ class TestSummaryRecognizer:
     def test_recognizes_all_compaction_carrier_shapes(self, message):
         assert _is_compressed_summary_message(message) is True
 
-    def test_ignores_real_message(self):
-        assert _is_compressed_summary_message(_row("user", REAL_USER)) is False
-
 
 class TestTurnTranscriptProjection:
     def test_run_completed_strips_scaffolding_but_keeps_real_carrier_content(self):

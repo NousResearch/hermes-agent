@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "updated_at": "2026-12-18T18:03:27Z",
+  "updated_at": "2026-12-21T20:05:50Z",
   "metadata": {
     "source": "hermes-agent repo",
     "docs": "https://hermes-agent.nousresearch.com/docs/reference/model-catalog"
@@ -17,11 +17,11 @@
           "description": ""
         },
         {
-          "id": "anthropic/claude-opus-5.5",
+          "id": "anthropic/claude-opus-5.6",
           "description": ""
         },
         {
-          "id": "anthropic/claude-sonnet-5.5",
+          "id": "anthropic/claude-sonnet-5.6",
           "description": ""
         },
         {
@@ -217,10 +217,10 @@
           "id": "anthropic/claude-fable-5.2"
         },
         {
-          "id": "anthropic/claude-opus-5.5"
+          "id": "anthropic/claude-opus-5.6"
         },
         {
-          "id": "anthropic/claude-sonnet-5.5"
+          "id": "anthropic/claude-sonnet-5.6"
         },
         {
           "id": "anthropic/claude-haiku-5.5"

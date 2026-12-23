@@ -19,6 +19,7 @@ from agent.conversation_compression import (
     IDLE_COMPACTION_STATUS_TEMPLATE, PREFLIGHT_COMPRESSION_STATUS_TEMPLATE,
     compression_skipped_due_to_lock, conversation_history_after_compression,
 )
+from agent.prepared_compaction import defer_for_running_prepared
 from agent.turn_interrupt_exit import is_interrupt_requested
 
 logger = logging.getLogger("agent.turn_context")
@@ -119,7 +120,9 @@ def _reanchor(agent: Any, messages: list[Any], user_message: Any) -> int:
     api_content stamp, injection site and persist-override row hit the same dict."""
     from agent.turn_context import reanchor_current_turn_user_idx
 
-    idx = reanchor_current_turn_user_idx(messages, user_message)
+    # The staged uid is immutable: a projection without it (a context engine that rebuilt the rows) leaves the
+    # turn unproven (-1), so no override lands; build_api_messages still sends the turn's context on the wire.
+    idx = reanchor_current_turn_user_idx(messages, user_message, agent._current_turn_message_uid)
     agent._persist_user_message_idx = idx
     return idx
 
@@ -235,6 +238,9 @@ def _idle_compaction(
         return False
     admitted = idle_compaction_admission(agent, messages, out.active_system_prompt or "", _idle_gap)
     if admitted is None:
+        return False
+    from agent.turn_context import save_input_before_compaction
+    if not save_input_before_compaction(agent, messages, out.conversation_history):
         return False
     _compressor = agent.context_compressor
     _idle_tokens = admitted.tokens
@@ -412,6 +418,17 @@ def _run_preflight_passes(
     the loop's sites, default 3)."""
     from agent import turn_context as _tc
 
+    if defer_for_running_prepared(agent, out.messages, _preflight_tokens):
+        logger.info(
+            "Preflight compression deferred: matching prepared pass still running and request fits "
+            "(~%s tokens, ctx %s, session %s)",
+            f"{_preflight_tokens:,}", f"{_compressor.context_length:,}", agent.session_id or "none",
+        )
+        return
+    agent._deferred_prepared_pass = None
+
+    if not _tc.save_input_before_compaction(agent, out.messages, out.conversation_history):
+        return  # a deferral, like a held compression lock: later passes this turn stay available
     out.compressed = True
     # Compression is actually running — reset the dedup so a future blocked turn can
     # warn again.
@@ -523,6 +540,9 @@ def _engine_preflight_maintenance(
         f"{_preflight_tokens:,}", f"{getattr(_compressor, 'threshold_tokens', 0):,}",
     )
     _engine_input = out.messages
+    from agent.turn_context import save_input_before_compaction
+    if not save_input_before_compaction(agent, _engine_input, out.conversation_history):
+        return
     out.messages, out.active_system_prompt = agent._compress_context(
         _engine_input, system_message, approx_tokens=_preflight_tokens, task_id=effective_task_id,
         trigger="engine_preflight",

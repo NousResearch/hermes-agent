@@ -15,8 +15,9 @@ from persistence.sqlite._holder import ReadHolder, StoreHolder
 from persistence.sqlite._schema_ddl import (
     _RESET_CHILD_SQL, _RESET_END_REASONS, _legacy_reset_child_sql, _non_continuation_child_sql, _sql_json_extract,
 )
+from persistence.conversation.search import SenderScope
 from persistence.sqlite.conversation._store.sql_common import (
-    _LISTABLE_CHILD_SQL, _RECOVERABLE_END_REASONS, _RECOVERABLE_END_REASONS_SQL, _SUBAGENT_CHILD_CLAUSE,
+    sender_scope_sql, _LISTABLE_CHILD_SQL, _RECOVERABLE_END_REASONS, _RECOVERABLE_END_REASONS_SQL, _SUBAGENT_CHILD_CLAUSE,
     _not_pinned_sql, _sql_preview_raw, QUEUED_PROMPT_METADATA_KEY, _sql_in_window, _sql_session_last_active,
     _sql_session_last_active_by_id, escape_like as _escape_like, _SQL_IN_CHUNK, _id_chunks,
     _placeholders as _session_ids_placeholders, _source_match_clause, launch_stub_filter_sql,
@@ -697,13 +698,17 @@ def update_session_meta(
 
 def update_system_prompt(holder: StoreHolder, session_id: str, system_prompt: Optional[str]) -> None:
     """Store the full assembled system prompt snapshot."""
-    def _do(conn):
-        conn.execute(
-            "UPDATE sessions SET system_prompt_hash = ?, system_prompt = NULL WHERE id = ?",
-            (holder._store_system_prompt(conn, system_prompt), session_id),
-        )
-        _delete_unreferenced_system_prompts(conn)
-    holder._execute_write(_do)
+    holder._execute_write(lambda conn: _update_system_prompt_on_conn(holder, conn, session_id, system_prompt))
+
+
+def _update_system_prompt_on_conn(
+    holder: StoreHolder, conn: sqlite3.Connection, session_id: str, system_prompt: Optional[str],
+) -> None:
+    conn.execute(
+        "UPDATE sessions SET system_prompt_hash = ?, system_prompt = NULL WHERE id = ?",
+        (holder._store_system_prompt(conn, system_prompt), session_id),
+    )
+    _delete_unreferenced_system_prompts(conn)
 
 
 def update_session_tool_names(holder: StoreHolder, session_id: str, pin: Any) -> None:
@@ -848,10 +853,10 @@ def get_session(holder: ReadHolder, session_id: str) -> Optional[dict[str, Any]]
 
 
 def get_session_list_row(holder: StoreHolder, session_id: str) -> Optional[dict[str, Any]]:
-    """Picker columns only: the live listing skips ``get_session``'s prompt/tool JOIN and flush."""
+    """Picker/identity columns only: skips ``get_session``'s prompt/tool JOIN and usage flush (turn-path reads)."""
     row = holder._read_one(
-        "SELECT id, source, title, started_at, ended_at, message_count, model, hidden, archived "
-        "FROM sessions WHERE id = ?",
+        "SELECT id, source, title, started_at, ended_at, end_reason, parent_session_id, message_count, model, "
+        "hidden, archived FROM sessions WHERE id = ?",
         (session_id,),
     )
     return dict(row) if row else None
@@ -909,26 +914,6 @@ def backfill_null_session_profiles(holder: StoreHolder, profile_name: str) -> in
                SET profile_name = ?
              WHERE profile_name IS NULL OR TRIM(profile_name) = ''""",
         (stamp,),
-    ) or 0)
-
-
-def backfill_acp_session_cwd(holder: StoreHolder) -> int:
-    """Promote ``model_config.cwd`` into the cwd column for ACP rows lacking one.
-
-    ACP sessions minted before the adapter populated the column still carry
-    their workspace inside ``model_config``, written by the same adapter that
-    knew the real directory — so this is a record being promoted, not a guess.
-    Only fills NULL/empty; an explicit column value always wins. Returns the
-    number of rows changed.
-    """
-    return int(holder._write_rowcount(
-        """UPDATE sessions
-                  SET cwd = json_extract(model_config, '$.cwd')
-                WHERE source = 'acp'
-                  AND COALESCE(cwd, '') = ''
-                  AND json_valid(model_config)
-                  AND COALESCE(json_extract(model_config, '$.cwd'), '') != ''""",
-        (),
     ) or 0)
 
 
@@ -1142,7 +1127,7 @@ def list_recent_sessions_bounded(
     exclude_sources: list[str] | None = None,
     timeout_seconds: float = 3.0,
     candidate_limit: int | None = None,
-    lineage_limit: int | None = None,
+    lineage_limit: int | None = None, sender_scope: Optional[SenderScope] = None,
 ) -> list[dict[str, Any]]:
     """Latency-bounded recent-conversation browse (``session_search()``): preselect a small candidate set
     from the indexed durable activity timestamp (fallback ``started_at``), resolve only those across
@@ -1171,6 +1156,10 @@ def list_recent_sessions_bounded(
         placeholders = ",".join("?" for _ in exclude_sources)
         candidate_clauses.append(f"s.source NOT IN ({placeholders})")
         candidate_params.extend(exclude_sources)
+    # A sender scope holds on each candidate and the shown tip; an out-of-scope root lends neither title nor start.
+    (scope_sql, scope_params), (tip_scope_sql, tip_scope_params) = (sender_scope_sql(sender_scope, a) for a in ("s", "tip"))
+    candidate_clauses.append(scope_sql)
+    candidate_params.extend(scope_params)
     candidate_where = " AND ".join(candidate_clauses)
 
     # A compression continuation is an implementation edge, unlike /new
@@ -1252,8 +1241,8 @@ def list_recent_sessions_bounded(
                 tip.id,
                 tip.source,
                 tip.model,
-                COALESCE(tip.title, s.title) AS title,
-                s.started_at AS started_at,
+                CASE WHEN {scope_sql} THEN COALESCE(tip.title, s.title) ELSE tip.title END AS title,
+                CASE WHEN {scope_sql} THEN s.started_at ELSE tip.started_at END AS started_at,
                 tip.ended_at,
                 tip.end_reason,
                 tip.message_count,
@@ -1269,14 +1258,14 @@ def list_recent_sessions_bounded(
               AND s.archived = 0
               AND s.hidden = 0
               AND {_LISTABLE_CHILD_SQL}
-              AND {_delegate_from_json('s.model_config')} IS NULL
+              AND {_delegate_from_json('s.model_config')} IS NULL AND {tip_scope_sql}
             ORDER BY rt.activity DESC, s.started_at DESC, tip.id DESC
             LIMIT ?
         """
     params = candidate_params + [
         candidate_limit,
         lineage_limit,
-        lineage_limit,
+        lineage_limit, *scope_params, *scope_params, *tip_scope_params,
         limit,
     ]
     deadline = time.monotonic() + timeout_seconds

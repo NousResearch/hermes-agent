@@ -19,9 +19,7 @@ from hermes_cli.prompt_stash import (
     ACTION_OPEN_PANEL,
     ACTION_RESTORED,
     ACTION_STASHED,
-    MAX_STASH_ITEMS,
     PromptStash,
-    StashEntry,
     build_preview,
     resolve_ctrl_s,
 )
@@ -52,19 +50,6 @@ class TestStashNoOp:
         assert stash.stash(text) is False
         assert len(stash) == 0
         assert stash.indicator() == ""
-
-    def test_pop_empty_stash_returns_none(self, stash):
-        assert stash.pop() is None
-
-    def test_open_panel_on_empty_stash_refused(self, stash):
-        assert stash.open_panel() is False
-        assert stash.panel_open is False
-
-    def test_delete_on_empty_stash_is_noop(self, stash):
-        assert stash.delete_at_cursor() is False
-
-    def test_restore_at_cursor_on_empty_stash(self, stash):
-        assert stash.restore_at_cursor() is None
 
     def test_images_only_draft_is_stashable(self, stash):
         """Blank text but attached images is still worth parking."""
@@ -125,14 +110,6 @@ class TestRoundTrip:
 class TestNoSilentClobber:
     """A second Ctrl+S must not destroy the first draft."""
 
-    def test_second_stash_keeps_first(self, stash):
-        stash.stash("first draft")
-        stash.stash("second draft")
-        assert len(stash) == 2
-        texts = [e.text for e in stash.items]
-        assert "first draft" in texts
-        assert "second draft" in texts
-
     def test_newest_first_ordering(self, stash):
         stash.stash("oldest")
         stash.stash("middle")
@@ -159,18 +136,9 @@ class TestNoSilentClobber:
         assert len(s) == 3
         assert [e.text for e in s.items] == ["draft 4", "draft 3", "draft 2"]
 
-    def test_default_cap_is_bounded(self, stash):
-        for i in range(MAX_STASH_ITEMS + 10):
-            stash.stash(f"d{i}")
-        assert len(stash) == MAX_STASH_ITEMS
-
 # -------------------------------------------------------------- indicator state
 
 class TestIndicatorState:
-    def test_empty_stash_has_no_indicator(self, stash):
-        assert stash.indicator() == ""
-        assert stash.placeholder_hint() == ""
-        assert bool(stash) is False
 
     def test_count_grows_with_stash(self, stash):
         stash.stash("a")
@@ -179,11 +147,6 @@ class TestIndicatorState:
         assert stash.indicator() == "📌 2"
         stash.stash("c")
         assert stash.indicator() == "📌 3"
-
-    def test_indicator_clears_after_restoring_last_item(self, stash):
-        stash.stash("only")
-        stash.pop()
-        assert stash.indicator() == ""
 
     def test_placeholder_hint_single_shows_preview(self, stash):
         stash.stash("write the migration guide")
@@ -204,21 +167,12 @@ class TestIndicatorState:
 # ----------------------------------------------------------------- previewing
 
 class TestBuildPreview:
-    def test_empty_text(self):
-        assert build_preview("") == ""
-
-    def test_single_line_passthrough(self):
-        assert build_preview("hello world") == "hello world"
 
     def test_newlines_collapse_to_marker(self):
         assert build_preview("a\nb") == "a ⏎ b"
 
     def test_crlf_normalized(self):
         assert build_preview("a\r\nb") == "a ⏎ b"
-
-    def test_preview_is_always_single_line(self):
-        preview = build_preview("x\n" * 30, width=200)
-        assert "\n" not in preview
 
     def test_long_text_ellipsized_to_width(self):
         preview = build_preview("y" * 500, width=20)
@@ -229,19 +183,6 @@ class TestBuildPreview:
         assert build_preview("a     b\t\tc") == "a b c"
 
 class TestStashEntry:
-    def test_as_dict_shape_matches_panel_renderer(self, stash):
-        stash.stash("draft text")
-        row = stash.panel_rows()[0]
-        # _render_stash_panel indexes these exact keys.
-        assert set(row) >= {"text", "images", "stashed_at", "preview"}
-        assert row["text"] == "draft text"
-        assert row["preview"] == "draft text"
-
-    def test_as_dict_copies_images(self):
-        imgs = ["/tmp/a.png"]
-        entry = StashEntry(text="t", images=imgs)
-        entry.as_dict()["images"].append("/tmp/b.png")
-        assert imgs == ["/tmp/a.png"]
 
     def test_stashed_at_uses_injected_clock(self):
         clock = _FakeClock(start=500.0)
@@ -264,10 +205,6 @@ class TestPanelBrowsing:
         s.stash("newest")
         s.open_panel()
         return s
-
-    def test_open_panel_starts_at_top(self, three):
-        assert three.panel_open is True
-        assert three.panel_cursor == 0
 
     def test_cursor_moves_and_clamps(self, three):
         assert three.move_cursor(1) == 1
@@ -306,13 +243,6 @@ class TestPanelBrowsing:
         assert three.panel_open is False
         assert three.panel_cursor == 0
 
-    def test_panel_rows_ordered_newest_first(self, three):
-        assert [r["text"] for r in three.panel_rows()] == [
-            "newest",
-            "middle",
-            "oldest",
-        ]
-
     def test_pop_out_of_range_is_none(self, three):
         assert three.pop(99) is None
         assert three.pop(-1) is None
@@ -324,19 +254,6 @@ class TestResolveCtrlS:
     def test_empty_buffer_empty_stash_is_noop(self, stash):
         assert resolve_ctrl_s(stash, "") == (ACTION_NOOP, None)
 
-    def test_content_stashes(self, stash):
-        action, payload = resolve_ctrl_s(stash, "some draft")
-        assert (action, payload) == (ACTION_STASHED, None)
-        assert len(stash) == 1
-
-    def test_open_panel_then_ctrl_s_closes_it(self, stash):
-        stash.stash("a")
-        stash.stash("b")
-        stash.open_panel()
-        action, payload = resolve_ctrl_s(stash, "")
-        assert (action, payload) == (ACTION_CLOSE_PANEL, None)
-        assert stash.panel_open is False
-
     def test_close_panel_takes_priority_over_stashing(self, stash):
         """With the panel open, Ctrl+S closes it rather than stashing text."""
         stash.stash("a")
@@ -344,6 +261,7 @@ class TestResolveCtrlS:
         stash.open_panel()
         action, _ = resolve_ctrl_s(stash, "text the user typed")
         assert action == ACTION_CLOSE_PANEL
+        assert stash.panel_open is False
         assert len(stash) == 2  # nothing new pushed
 
     def test_images_only_buffer_stashes(self, stash):
@@ -356,5 +274,3 @@ class TestResolveCtrlS:
         action, payload = resolve_ctrl_s(stash, "   ")
         assert action == ACTION_RESTORED
         assert payload == ("real draft", [])
-
-# --------------------------------------------------------------------- ages

@@ -14,6 +14,7 @@ from typing import Any
 
 from tui_gateway import user_device_sidecar
 from session_rules.automation import DEFAULT_MAX_TURNS
+from session_rules.display_kinds import PRODUCER_NOTICE_DISPLAY_KINDS
 
 from .method_ctx import HandlerRegistry, bind_module
 from .session_workdir import _SUBMIT_ROW_SESSION_KEY
@@ -406,7 +407,7 @@ def _turn_outcome(result: Any, error_surface: dict | None = None) -> tuple[Any, 
 
 
 def _goal_followup_after_turn(
-    sid: str, session: dict, result: Any, status: str, raw: Any) -> str | None:
+    sid: str, session: dict, result: Any, status: str, raw: Any, *, user_message: Any = "") -> str | None:
     """/goal continuation (mirrors gateway/run._post_turn_goal_continuation): the prompt to
     chain once ``running`` is released, or None.  Compression failures are never judge
     input: the error text is not work toward the goal, and judging it spends a turn."""
@@ -428,10 +429,21 @@ def _goal_followup_after_turn(
     try:
         if session.get("session_key") and (goal_mgr := _active_goal_manager(session, judging=True)) is not None:
             from hermes_cli.goals import count_active_delegations
+            # The internal queue projection also travels through the isolated compute host.
+            if isinstance(user_message, tuple):
+                parts = [text for stamp, text in user_message
+                         if not goal_mgr.awaiting_user() or goal_mgr.state.accepts_reply_at(stamp)]
+                user_message = _ac_batch_text(parts)  # ty: ignore[unresolved-reference]  # server globals
+            user_message = _coerce_message_text(user_message, image_urls=False)  # ty: ignore[unresolved-reference]
             # Live subagents hold the goal; background processes are never a goal input (CLI/gateway rule).
-            decision = goal_mgr.evaluate_after_turn(
-                raw, user_initiated=True,
-                active_delegations=count_active_delegations(getattr(session.get("agent"), "session_id", None)))
+            with goal_mgr.unless_replaced():
+                decision = goal_mgr.evaluate_after_turn(
+                    raw, user_initiated=bool(user_message), user_message=user_message,
+                    active_delegations=count_active_delegations(getattr(session.get("agent"), "session_id", None)))
+                if goal_mgr.superseded:
+                    decision = goal_mgr.continue_after_edit(decision) or decision
+            if goal_mgr.superseded:
+                return None
             if verdict_msg := decision.get("message") or "":
                 _emit("status.update", sid, {"kind": "goal", "text": verdict_msg})
             if decision.get("should_continue") and (
@@ -825,9 +837,13 @@ def _prepare_turn_input(sid: str, session: dict, st: _TurnRun, text: Any, images
     # auxiliary.voice_chat route + the spoken-reply note (agent/voice_turn_route.py); a live-voice
     # delegation takes only the voice reasoning (it keeps the session's model and its own note)
     agent._voice_turn_pending = agent._spoken_reply_pending = bool(session.pop("voice_turn", False))
-    agent._voice_reasoning_only_pending = session.get("client_surface") == "voice-live"
+    # A live-voice delegation is a fact of THIS turn's envelope (methods_prompt binds it); an internal turn has none.
+    from session_rules.voice_transcripts import VOICE_TRANSCRIPT_METADATA_KEY
+    spoken = (display_metadata or {}).get(VOICE_TRANSCRIPT_METADATA_KEY)
+    agent._voice_reasoning_only_pending = isinstance(spoken, str)
+    agent._voice_live_transcript = spoken if isinstance(spoken, str) else ""
     agent._voice_aside_pending = session.pop("voice_aside", None)
-    hud_note = _hud_surface_note(session)
+    hud_note = _hud_surface_note(session, spoken)
     return (prompt, _prepend_note(run_message, hud_note), _prepend_note(persist_run_message, hud_note),  # ty: ignore[unresolved-reference]
             cols, streamer)
 
@@ -835,7 +851,8 @@ def _prepare_turn_input(sid: str, session: dict, st: _TurnRun, text: Any, images
 def _invoke_agent(
     sid: str, session: dict, st: _TurnRun, prompt: Any, run_message: Any, streamer,
     images: list[str], display_kind: str | None, display_metadata: dict | None,
-    turn_author: dict | None = None, text: Any = None, persist_run_message: Any = None) -> None:
+    turn_author: dict | None = None, text: Any = None, persist_run_message: Any = None,
+    wire_turn_id: str | None = None) -> None:
     """Wire the streaming callbacks and run the conversation into ``st.result``.
     ``text`` is the turn's raw submit, matched against the row staged by prompt.submit."""
     agent = st.agent
@@ -895,6 +912,11 @@ def _invoke_agent(
         run_kwargs["persist_user_display_kind"] = display_kind
     if display_metadata and "persist_user_display_metadata" in run_params:
         run_kwargs["persist_user_display_metadata"] = display_metadata
+    if (wire_turn_id and display_kind in PRODUCER_NOTICE_DISPLAY_KINDS
+            and "persist_user_message_uid" in run_params):
+        # A background completion's stored user row carries the wire turn id its
+        # message.start did, so Desktop's hydrate-then-replay finds one identity.
+        run_kwargs["persist_user_message_uid"] = wire_turn_id
     if turn_author and "turn_author" in run_params:
         run_kwargs["turn_author"] = turn_author
     if "prelude" in run_params:
@@ -1064,7 +1086,8 @@ def _persisted_turn_receipt(st: _TurnRun, raw: Any, status: str) -> dict | None:
         compression_unchanged=type(st.compression_count) is int and st.compression_count == getattr(
             getattr(st.agent, "context_compressor", None), "compression_count", None),
         prefix_row_matches=lambda before, after: (
-            committed_row_id(before) is not None and committed_row_id(before) == committed_row_id(after)))
+            committed_row_id(before) is not None and committed_row_id(before) == committed_row_id(after)),
+        turn_uids=getattr(st.agent, "_current_turn_uids", ()))
 
 
 def _retain_refused_turn(agent, result: dict) -> None:
@@ -1170,6 +1193,8 @@ def _complete_turn_payload(session: dict, st: _TurnRun, status_note: str | None,
             payload["partial"] = True
         if _error_surface:
             payload["error_surface"] = _error_surface
+            from hermes_cli.provider_auth_monitor import notify_auth_surface_failure
+            notify_auth_surface_failure(_error_surface)
     if st.terminal_callback is not None:
         st.receipt_attempted = True
         st.terminal_callback({
@@ -1296,8 +1321,7 @@ def _run_prompt_submit(
     display_metadata: dict | None = None, image_paths: list[str] | None = None,
     queued_prompt_generation: int | None = None,
     terminal_callback: Callable[[dict[str, Any]], None] | None = None,
-    turn_author: dict | None = None, report_ownership_refusal: bool = True) -> bool:
-    # Every dispatch binds the session's own row (session_key, real source) before the turn writes:
+    turn_author: dict | None = None, report_ownership_refusal: bool = True, goal_reply: Any = None) -> bool:
     # the synthesized turns that enter here directly (crash auto-continue, queued-prompt drain,
     # wake-ups) bypass prompt.submit's persist, and a row-less turn is otherwise materialized by
     # the token-accounting guard as an anonymous session (#111999).
@@ -1336,9 +1360,19 @@ def _run_prompt_submit(
     # frames are the same here and in a compute-host child; dropped in run_body's finally.
     from tui_gateway.stream_segments import SESSION_KEY, TurnSegments  # bound functions run in server's globals
     session[SESSION_KEY] = segments = TurnSegments()
+    start_text = session.pop("_start_user_text", None)
     if not muted:
-        _emit("message.start", sid)
-
+        from gateway.session_display import tui_start_user_prompt_payload
+        synthesized = session.get("_notif_turn_claim") is not None and queued_prompt_generation is None
+        start_fields = (
+            {}
+            if synthesized
+            else tui_start_user_prompt_payload(
+                text if start_text is None else start_text,
+                images, display_kind, display_metadata,
+            )
+        )
+        _emit("message.start", sid, start_fields or None)
     def run_body():
         # RPC-dispatcher ContextVars do not follow onto this thread: rebind the transport
         # before any tool can commission a child (delegate_task captures it as authority).
@@ -1362,7 +1396,8 @@ def _run_prompt_submit(
             prompt, run_message, persist_run_message, cols, streamer = prepared
             _invoke_agent(
                 sid, session, st, prompt, run_message, streamer, images, display_kind,
-                display_metadata, turn_author, text, persist_run_message=persist_run_message)
+                display_metadata, turn_author, text, persist_run_message=persist_run_message,
+                wire_turn_id=segments.turn_id)
             status_note = _absorb_turn_result(
                 sid, session, st, text, display_kind, display_metadata)
             payload, raw, status = _complete_turn_payload(session, st, status_note, cols)
@@ -1371,7 +1406,9 @@ def _run_prompt_submit(
                 from tui_gateway.free_tier_task_done import note_task_done
                 note_task_done(session, st.result, st.agent, display_kind)
             _emit("message.complete", sid, payload)
-            goal_followup = _goal_followup_after_turn(sid, session, st.result, status, raw)
+            goal_followup = _goal_followup_after_turn(
+                sid, session, st.result, status, raw,
+                user_message=goal_reply)
             if status == "complete":
                 _after_complete_turn(sid, session, st, raw)
             # Goal judge + loop tick evaluation mutate persisted state AFTER message.complete: publish the

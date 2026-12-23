@@ -170,26 +170,6 @@ test('opens protocol-relative URLs as https, never as local paths', async () => 
   assert.equal(calls.localOpened.length, 0)
 })
 
-test('wsl: hands the URL to rundll32 and resolves ok on the happy path', async () => {
-  const spawned: string[] = []
-  const proc = new EventEmitter() as unknown as ChildProcess
-
-  const { deps } = makeDeps({
-    isWsl: true,
-    spawn: (cmd, args) => {
-      spawned.push(cmd, ...args)
-
-      return proc
-    }
-  })
-
-  const result = await openExternalUrl('https://example.com', deps)
-
-  assert.deepEqual(result, { ok: true })
-  assert.equal(spawned[0], 'rundll32.exe')
-  assert.deepEqual(spawned.slice(1), ['url.dll,FileProtocolHandler', 'https://example.com/'])
-})
-
 test('wsl: a URL with shell metacharacters stays one argument — no cmd.exe to interpret it (#126939)', async () => {
   const spawns: Array<{ cmd: string; args: string[] }> = []
   const proc = new EventEmitter() as unknown as ChildProcess

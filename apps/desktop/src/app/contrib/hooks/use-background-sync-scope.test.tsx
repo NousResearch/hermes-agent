@@ -1230,4 +1230,69 @@ describe('HADESK-357 scoped change-notice routing in Desktop', () => {
 
     unmount()
   })
+
+  it('uses a 5 min session.active_list backstop while idle and coalesces 2s sessions.changed bursts (leading + trailing)', async () => {
+    vi.setSystemTime(100_000)
+    vi.spyOn(window.document, 'visibilityState', 'get').mockReturnValue('visible')
+    vi.spyOn(window.document, 'hasFocus').mockReturnValue(true)
+    $changeEventsAvailable.set(true)
+    const noop = vi.fn(async () => undefined)
+    const requestGateway = vi.fn(
+      async (_method: string, _params?: Record<string, unknown>) => ({ sessions: [] }) as never
+    )
+    mockState.getSession.mockResolvedValue(makeSession({ id: 's-def-1', last_active: 1000, started_at: 1000 }))
+
+    const activeListCalls = () => requestGateway.mock.calls.filter(([m]) => m === 'session.active_list').length
+
+    const { unmount } = renderHook(() =>
+      useBackgroundSync({
+        activeConnectionId: 'local',
+        activeGatewayProfile: 'default',
+        activeIsMessaging: false,
+        activeSessionId: 'rt-1',
+        activeStoredSessionId: 's-def-1',
+        freshDraftReady: false,
+        gatewayState: 'open',
+        refreshActiveTranscript: noop,
+        refreshCronJobs: noop,
+        refreshCurrentModel: noop,
+        refreshHermesConfig: noop,
+        refreshMessagingSessions: noop,
+        refreshSessions: noop,
+        requestGateway,
+        updateSessionState: vi.fn()
+      })
+    )
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0)
+    })
+    requestGateway.mockClear()
+
+    // 5 idle minutes -> 1 backstop call (was 10 at 30s).
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5 * 60_000)
+    })
+    expect(activeListCalls()).toBe(1)
+
+    // 30 sessions.changed ticks (1 every 2s for 60s): first runs immediately, rest coalesce to 5s gap (~12-13, not 30).
+    requestGateway.mockClear()
+    for (let i = 1; i <= 30; i++) {
+      await act(async () => {
+        notifySessionsChanged(
+          {
+            broadcast_id: `burst-${i}`,
+            changes: [{ profile: 'default', seq: i, session_ids: ['s-def-1'], tree_changed: false }],
+            profiles: ['default']
+          },
+          { connectionId: 'local', replayEpoch: 'ep-burst' }
+        )
+        await vi.advanceTimersByTimeAsync(2_000)
+      })
+    }
+    expect(activeListCalls()).toBeGreaterThanOrEqual(11)
+    expect(activeListCalls()).toBeLessThanOrEqual(14)
+
+    unmount()
+  })
 })

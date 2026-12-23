@@ -830,10 +830,15 @@ const ACTIVE_MESSAGING_SESSION_BACKSTOP_INTERVAL_MS = 30_000
 // alarming (and clicking the row appeared to "fix" it by touching the live
 // session). This snapshot is small and already polled at 1.5s by the TUI.
 const LIVE_SESSION_STATUS_POLL_INTERVAL_MS = 1_500
-// With change events the snapshot re-pulls on every sessions.changed tick, so
-// the interval only covers the degraded-socket edge the stream can't replay
-// (see rehydrateLiveSessionStatuses) — 30s is plenty for that.
-const LIVE_SESSION_STATUS_BACKSTOP_INTERVAL_MS = 30_000
+// With change events the snapshot re-pulls on `sessions.changed` (leading-edge,
+// then coalesced during bursts), so the interval only covers the degraded-socket
+// edge the stream can't replay (see rehydrateLiveSessionStatuses) — matching
+// `CRON_BACKSTOP_INTERVAL_MS` instead of polling every 30 s while idle.
+export const LIVE_SESSION_STATUS_BACKSTOP_INTERVAL_MS = 5 * 60_000
+// Minimum gap between consecutive `sessions.changed`-triggered `session.active_list`
+// snapshots during bursts (e.g. many subagents flushing every 2 s). The first
+// tick still runs immediately; trailing ticks inside the gap collapse into one.
+export const LIVE_SESSION_STATUS_TICK_GAP_MS = 5_000
 // A typing burst keeps the composer's contentEditable input handling on the
 // same renderer main thread as the list refresh above (#95033): with a large
 // session store, one refresh pass can block keystroke echo long enough that
@@ -1537,11 +1542,46 @@ export function useBackgroundSync({
       }
     }
 
+    let lastTickRefreshAt = -Infinity
+    let tickTimer: null | number = null
+
+    const scheduleTickRefresh = () => {
+      if (cancelled) {
+        return
+      }
+
+      const now = Date.now()
+      const since = now - lastTickRefreshAt
+
+      if (since >= LIVE_SESSION_STATUS_TICK_GAP_MS) {
+        if (tickTimer !== null) {
+          window.clearTimeout(tickTimer)
+          tickTimer = null
+        }
+
+        lastTickRefreshAt = now
+        void refreshLiveStatuses()
+
+        return
+      }
+
+      if (tickTimer === null) {
+        tickTimer = window.setTimeout(() => {
+          tickTimer = null
+
+          if (!cancelled) {
+            lastTickRefreshAt = Date.now()
+            void refreshLiveStatuses()
+          }
+        }, LIVE_SESSION_STATUS_TICK_GAP_MS - since)
+      }
+    }
+
     const unsubscribe = $sessionsChangeTick.listen(tick => {
       const notice = sessionsChangeNoticeForTick(tick)
 
       if (sessionsNoticeMatchesOwner(notice, activeConnectionId, activeGatewayProfile)) {
-        void refreshLiveStatuses()
+        scheduleTickRefresh()
       }
     })
 
@@ -1554,6 +1594,12 @@ export function useBackgroundSync({
 
     return () => {
       cancelled = true
+
+      if (tickTimer !== null) {
+        window.clearTimeout(tickTimer)
+        tickTimer = null
+      }
+
       unsubscribe()
       dispose()
     }

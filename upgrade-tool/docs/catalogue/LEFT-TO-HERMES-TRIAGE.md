@@ -2,7 +2,7 @@
 
 ## 1. Summary
 
-The upgrade tool can do all the work in 12 cases and part in 11 more. Another 25 cases concern damaged, inaccessible or contradictory data. In 31 cases it can only explain what remains. Including unfinished parts and one committed-save outcome, there are 43 possible warnings: 19 differences or possible differences from an ordinary update, and 24 that also apply to an ordinary update. These counts describe situations, not messages every installation sees. S22 warns about the narrowed scan of S10 damaged input; it is not a second damage category.
+The upgrade tool can do all the work in 12 cases and part in 11 more. Another 25 cases concern damaged, inaccessible or contradictory data. In 34 cases it can only explain what remains. Including unfinished parts and three committed-save outcomes (C57, G29, Q08), there are 48 possible warnings: 20 differences or possible differences from an ordinary update, and 28 that also apply to an ordinary update. These counts describe situations, not messages every installation sees. S22 warns about the narrowed scan of S10 damaged input; it is not a second damage category.
 
 A long jump is not equivalent to opening the oldest files with the newest program. Each intermediate version must apply its own rules before replacing a version number, ownership record or one-time flag. An upgrade from 0.22.0 still passes through 0.22.2 before 0.22.1. It cannot retroactively run earlier steps that had already disappeared.
 
@@ -10,23 +10,25 @@ The columns count complete fixes, partial fixes, input problems, warning-only ca
 
 |Area|Full|Part|Input|Warning only|All warnings|Different|What you may notice|IDs|
 |---|---|---|---|---|---|---|---|---|
-|Configuration|4|3|1|0|4|3|Settings and installed plugins are recognized locally; some browser and tool choices can depend on the old launch.|C12 C21 C34 C45 C49 C52 C55 C57 C01|
+|Configuration|4|3|1|1|5|4|Settings and installed plugins are recognized locally; some browser and tool choices can depend on the old launch.|C12 C21 C34 C45 C49 C52 C55 C57 C58 C01|
 |Credentials|2|4|4|5|9|2|Profile inheritance and sign-in records use local proof; a missing account binding may need a fresh sign-in.|A01 A02 A03 A08 A09 A12 A19 A26 A28 A29 A30 D03 H12 H13 H30|
-|Plugins and skills|2|1|1|4|5|2|Stock skill history is available; cloud sync and old client drafts are not reconstructed.|H05 H06 H07 H09 H14 H15 H29 D06|
+|Plugins and skills|2|1|1|5|6|2|Stock skill history is available; cloud sync and old client drafts are not reconstructed.|H05 H06 H07 H08 H09 H14 H15 H29 D06|
 |Scheduling|1|1|4|5|6|1|The current clock fixes schedule entries, not missed sends or earlier alerts.|J06 J07 J09 J10 J11 J14 J16 J17 J19 J20 J21|
-|Messaging gateway|0|2|0|1|3|3|Known routes move; uncertain plugin routes keep their old ownership.|G04 G09 G28|
+|Messaging gateway|0|2|0|1|4|3|Known routes move; uncertain plugin routes keep their old ownership.|G04 G09 G28 G29|
 |Rooms|2|0|3|0|0|0|The same computer can move its rooms but cannot prove a lost former identity.|G11 G12 G13 G15 H22|
 |Kanban|1|0|2|3|3|3|Previously parked tasks can regain timers; unresolved worker conversations and externally pinned boards get warnings but no offline rewrite.|K01 K06 K10 S01 K13 K14 K15|
-|Conversation store|0|0|7|4|4|2|Broken records stay isolated; contradictory version rows hold only their store, and partial API image correspondence runs one tagged sweep.|S04 S06 S07 S09 S10 S11 S21 S22 S23 Q01 Q06|
+|Conversation store|0|0|7|5|6|2|Broken records stay isolated; contradictory version rows hold only their store, and partial API image correspondence runs one tagged sweep.|S04 S06 S07 S09 S10 S11 S21 S22 S23 Q01 Q06 Q08 Q09|
 |Search index|0|0|2|1|1|0|The retired tokenizer is not needed for final search; damaged indexes may need repair.|F04 F05 F06|
 |Memory providers and other stores|0|0|1|8|8|3|Provider files stay local; old cloud transfers will not run automatically.|O09 O10 O11 O12 O13 O14 O15 O16 O18|
-|Total|12|11|25|31|43|19|||
+|Total|12|11|25|34|48|20|||
 
 **Left for Hermes — updater snapshots (decided 2026-12-12).** The tool neither creates nor prunes pre-update quick snapshots or full ZIPs; later explicit readers still accept retained copies. No old-format conversion is lost and no notice is owed. See [WRITERS](WRITERS.md#updater-pre-update-snapshots--writer-inventory-and-exclusion).
 
 **O01:** From 0.22.1, the whole response constructor data unit runs on every recognized existing store, including dormant request-profile stores; D2 still gates creation and chmod to a modeled START. `put`/`get` mutations remain live. No new notice or input problem.
 
 **D1 recount (2026-12-12):** no counted residual is fully eliminated by an unambiguous eager row. Dormant recognized display sessions, extant topic families and partial verification ledgers are new work, not additional kinds of warning or repairs of damaged inputs. Round 12: O01 is widened, but not a counted residual or new notice; `jobs-redact` was already pulled in when masks are known, and its unresolved J13 case is unchanged. Pool allocation/save guards change no counted classification. Counts remain unchanged.
+
+**Registry recount (2026-12-22):** the totals now equal the 48 rows of [PASSES §4](PASSES.md#4-notices), 28 of kind (a) and 20 of kind (b). Added: H08, C58 and Q09 as warning-only cases, and G29 and Q08, which like C57 are committed outcomes and no cases of their own.
 
 ## Scoped audit reports (not §4 notices)
 
@@ -1201,6 +1203,7 @@ Kind (b) means a difference from ordinary update. Most are conditional on the ol
 |A28|Nonempty WhatsApp session tree at the retained path and no confirmed successor migration|WhatsApp session files were retained. Check the linked device in the client.|
 |A29|Retired Copilot cache exists and Copilot remains selected without a known current grant|The old Copilot cache is not used. Sign in again if prompted.|
 |D03|Only a persisted installation-side Desktop failure report for an unreadable legacy secret; without one no offline predicate|Desktop could not transfer a saved secret. Unlock the system store and enter it again.|
+|H08|Eligible active legacy exporter lines: a nonblank legacy assignment, a true ATIF or ATOF enable and an empty or absent selector (exact-key parse)|Relay exporter settings were not converted. Run hermes migrate relay with the Relay plugin installed.|
 |H09|Blank selector plus generated Relay file and migrated legacy lines, or eligible active legacy lines with that blank selector|The Relay exporter file may not be selected. Set HERMES_NEMO_RELAY_PLUGINS_TOML to the intended file.|
 |H29|Retired Meet active pointer present with a nonempty meeting reference|The old meeting cannot be resumed from its saved pointer. Start a new meeting if needed.|
 |D06|Only installation-side explicit client diagnostic of rejected aggregate entries; otherwise suppress|Some Desktop drafts could not be recovered. Check saved conversations.|
@@ -1219,7 +1222,13 @@ Kind (b) means a difference from ordinary update. Most are conditional on the ol
 
 |J21|Still-queued old-format Bot Chat mail object with nonempty string id, home and content, a string profile (including empty), present sequence, and object job; no matching canonical admission or definitive refusal receipt under cron §3 J21|An older queued Bot Chat result now waits for a live owner of its chat. The former local fallback sender is no longer available.|
 
+|G29|Save-result only: the update summary's unlink of the root `.multiplex_opt_out_rewritten` marker committed|gateway.multiplex_profiles: false is retired and was rewritten to true; one gateway per host serves every profile. A per-profile gateway is `gateway.standalone: true` in that profile's config (temporary shim) or `--force`.|
+
 |C57|Save-result only: committed #52 conversion reported removal of the stored backend-off selector|Browser automation was off under the stored backend setting. That setting was removed. To keep browsing off, disable the `browser` toolset in `hermes tools`.|
+
+|Q09|POSIX modes, no `state.db` to open, and the file-creation umask removes owner read from SQLite's 0644 (umask with 0400), so the fresh store keeps owner read (Q09)|The file-creation umask removes owner read. The new session database was created with owner read kept; review the umask.|
+
+|Q08|Save-result only: a committed state-open open whose release would publish `cache/schema_columns.json` without owner read, so the file is not written (full condition in PASSES §4)|The file-creation umask removes owner read. The session schema cache file was not written; Hermes rebuilds it in memory. Review the umask.|
 
 ### (b) Differences from a real update (conditional unless directly proved)
 
@@ -1228,6 +1237,7 @@ Kind (b) means a difference from ordinary update. Most are conditional on the ol
 |C45|Eligible explicit list with no static witness but an unresolved plugin key and no recorded decline|A plugin tool list could not be checked. Review Connections for that platform.|Set platform_toolsets for the affected platform to include connections if intended; see §2.|
 |C52|Undecided destination with relative profile or executable needing unknown cwd, or locally recorded unresolved reference to a launch-only value|Browser settings were not fully transferred. Check the browser profile and executable before use. Remaining config migrations were left for Hermes to run at startup.|Set browser.user_data_dir and browser.executable_path to original absolute paths, and browser.engine when needed.|
 |C55|Pre-split eligible row with unresolved referenced credential or overlay that can flip the use test after all vetoes|Use of a former built-in integration could not be verified. Check its plugin settings.|No automatic reconstruction; restore the corresponding browser.cloud_provider or platform settings and review the plugin.|
+|C58|A forced run admits a home whose raw `config.yaml` has an explicit supported stamp syntax with an integer value below 33|The `config.yaml` version stamp is older than the supported floor (33). The config was left unchanged.|The whole ladder and stamp advance are withheld. Hermes 1.0.2 admits explicit stamps of at least 12; below that it refuses too.|
 |A09|Distinct candidate stores with matching forkable OAuth material for a provider whose single-use declaration cannot be established|A plugin sign-in could not be reconciled. Check both profiles before refreshing.|No guaranteed historical merge command. Load the original provider and verify both sign-ins before using either.|
 |H13|Anonymous state lacks claim key, qualifying conversation and compatible shared state exist but possible local launch selections disagree|Earlier guest eligibility could not be confirmed. Check the original Desktop account.|No 1.0.2 grandfather command. Retain the original account; do not edit the trial marker.|
 |H07|Sync configured with local sync state and pending manifest adoption indicator or recorded outstanding remote choices; no success evidence|Cloud skill choices could not be recovered. Check installed skills against the original account.|No 1.0.2 core manifest-adoption command; manually restore choices from the original account.|
@@ -1249,7 +1259,7 @@ The target reads `platform_toolsets` at `v1.0.2:hermes_cli/config_migrations.py:
 
 ## 6. Unknowns
 
-- **Actual differences per user: UNKNOWN.** No installation or historical launches were examined. A prior environment, original cwd, service profile, enabled registry and cloud response cannot be reconstructed from their absence. A contemporaneous launch record or successful service receipt would decide. The 15 count is an upper set of difference types, not a claim about successful remote execution.
+- **Actual differences per user: UNKNOWN.** No installation or historical launches were examined. A prior environment, original cwd, service profile, enabled registry and cloud response cannot be reconstructed from their absence. A contemporaneous launch record or successful service receipt would decide. The 20 count is an upper set of difference types, not a claim about successful remote execution.
 - **Silent client-only cases:** no verified installation-side diagnostic for D03 or D06, or universal pending marker for H07 or O16. The predicates are deliberately non-firing absent explicit proof. A documented client export or durable provider receipt is needed; do not inspect live client state. For provider uploads local presence alone cannot prove non-delivery.
 - **Successor compatibility: UNKNOWN** for the extracted adapters, old session stores and vendor databases. Obtain the exact successor reader and a documented format/receipt contract. Never execute it to probe eligibility.
 - **Machine and stock prerequisites:** machine markers here are Hermes files, not OS secrets. Register their destinations explicitly; if external marker staging is not authorized, H12/H30 cannot be published as specified. Matching bundled resources and target-specific scheduler semantics must be available offline. Prove parity with tagged package manifests, path/hash fixtures and timezone transition fixtures; no downloaded content or executing skill bodies.

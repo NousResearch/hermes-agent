@@ -27,7 +27,10 @@ TARGETS = ("0.23.0", "0.22.7", "0.22.6")
 
 def migration(before: str, after: str) -> Migration:
     only = Registry(plan.PLANS, plan.PASSES, {"state-open": BINDING}, VARIANTS)
-    return Migration(before, after, only.steps(after), holds=HOLDS[after], notices=registry.notices(after))
+    # Only this pass runs, so only its own notices are judged: another pass's row reports work that is not
+    # done here (H08: the golden homes hold legacy Relay exporter lines).
+    rows = tuple(n for n in registry.notices(after) if plan.NOTICES[n.id][1] == "state-open")
+    return Migration(before, after, only.steps(after), holds=HOLDS[after], notices=rows)
 
 
 @pytest.mark.parametrize("lineage,before,after", [p for t in TARGETS for p in harness.pairs(t)])

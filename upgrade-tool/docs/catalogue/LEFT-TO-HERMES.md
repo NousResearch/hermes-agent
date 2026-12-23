@@ -1534,6 +1534,10 @@ Evidence: `v1.0.2:tui_gateway/methods_projects.py:303` · `v1.0.2:persistence/sq
 
 **LOST** · A proved multiplex-served named profile can retain pending, attempting or failed replies in its own ledger. From 0.21.5 the gateway reads its process-home ledger. A real separate launch can still read the profile’s ledger; never move rows or spend attempts offline.
 
+### G29 — Retired multiplex opt-out
+
+**NOTICE (a), save-result** · The update summary prints the retired opt-out lines once, after it unlinked the root marker. Nothing is left to do for the data. Report only a committed removal; no preimage-only or rollback notice. See gateway §3 (multiplex-consume-notice) and PASSES §4.
+
 ### K13 — Narrowed TUI reclaim
 
 **LOST** · The final live session poll still reclaims reachable marked descendants. A stored subscription reached only by the older preferred walk stays under its exact original ID. Only the ordinary explicit-slug poll’s available, local SQLite family supplies a witness; no owner election or cursor change.

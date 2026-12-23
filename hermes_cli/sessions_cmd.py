@@ -491,6 +491,12 @@ def _cmd_export(args, *, persistence=None):
         if _too_large():
             return 1
         return [_redact(to_legacy_export_dict(s)) for s in persistence.maintenance.export_all(None, **projection)]
+    # Only the md/qmd transcript export verifies before deleting; any other path would export and keep the
+    # session while exiting 0, so refuse the flag there before writing anything.
+    if getattr(args, "delete_after_verified", False) and (getattr(args, "only", None)
+                                                          or args.format not in ("md", "qmd")):
+        print("--delete-after-verified is only supported with --format md or qmd (without --only) and --session-id.")
+        return 1
     if getattr(args, "only", None):
         return _export_flat("only", args, _collect_sessions)
     if args.format == "trace":

@@ -62,3 +62,37 @@ def test_computer_use_gets_device_only_when_the_users_computer_has_the_driver():
                if t["function"]["name"] == "computer_use")
     with_driver, _ = _agent({**DEVICE, "computer_use": True}, toolsets)
     assert _props(with_driver.tools, "computer_use")["device"]["enum"] == ["agent", "user"]
+
+
+def test_session_pin_follows_desktop_computer_use_on_a_headless_host():
+    """The same chat can gain and lose a Desktop driver without any registry or toolset change."""
+    from agent import tool_snapshot
+    from tools.registry import registry
+    from tools.toolsets import agent_tool_surface, tool_selection_key
+
+    pins = {}
+    store = SimpleNamespace(update_session_tool_names=pins.__setitem__)
+
+    def build(device):
+        # Start with the host's terminal only, independent of drivers installed on the test machine.
+        agent, host_tools = _agent(device, ("terminal",))
+        agent.enabled_toolsets.append("computer_use")
+        agent.tools = agent_tool_surface(agent, host_tools)
+        agent.valid_tool_names = set(tool_snapshot.agent_tool_names(agent))
+        agent._tool_snapshot_generation = registry._generation
+        agent._tool_snapshot_selection = tool_selection_key(agent.enabled_toolsets, None)
+        agent._session_db = store
+        return agent
+
+    mobile = build(None)
+    tool_snapshot.persist_agent_tool_names(mobile)
+    desktop = build({**DEVICE, "computer_use": True})
+    tool_snapshot.restore_agent_tool_prefix(desktop, pins[mobile.session_id])
+    assert "computer_use" in desktop.valid_tool_names
+    assert _props(desktop.tools, "computer_use")["device"]["enum"] == ["agent", "user"]
+    assert "computer_use" in {t["function"]["name"] for t in pins[desktop.session_id]["tools"]}
+
+    detached = build(None)
+    tool_snapshot.restore_agent_tool_prefix(detached, pins[desktop.session_id])
+    assert "computer_use" not in detached.valid_tool_names
+    assert "device" not in _props(detached.tools, "terminal")

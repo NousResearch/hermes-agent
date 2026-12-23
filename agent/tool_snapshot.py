@@ -9,7 +9,7 @@ from collections import OrderedDict
 from typing import Optional
 
 from agent import agent_init_session, delegation_backends
-from tools.user_device.schema import apply_device_parameter
+from tools.user_device.schema import apply_device_parameter, is_device_computer_use
 
 logger = logging.getLogger("tools.mcp.client")
 
@@ -445,7 +445,10 @@ def restore_agent_tool_prefix(agent, saved) -> bool:
     fresh_defs = _agent_tool_defs(agent)
     fresh = {_def_name(t): t for t in fresh_defs}
     registered_names = {entry.name for entry in registry.get_all_entries()}
-    carried = {_def_name(d) for d in pinned_defs if _def_name(d) not in fresh and _def_name(d) in registered_names}
+    # Desktop can attach or detach without changing the registry or toolset selection.
+    # Follow the fresh surface for device-backed computer_use in both directions.
+    carried = {_def_name(d) for d in pinned_defs if _def_name(d) not in fresh
+               and _def_name(d) in registered_names and not is_device_computer_use(d)}
     carried &= _config_permitted_names(agent) if carried else set()
     pinned_here, held = _pin_restore_held(agent, registered_names)
     if pinned_here:  # same conversation: the synthesized bridge keeps its slot, as in _merge_preserving_prefix
@@ -453,7 +456,8 @@ def restore_agent_tool_prefix(agent, saved) -> bool:
         carried |= {_def_name(d) for d in pinned_defs if _def_name(d) in BRIDGE_TOOL_NAMES}
     merged = [d for d in pinned_defs if _def_name(d) in fresh or _def_name(d) in carried]
     pinned_names = {_def_name(d) for d in merged}
-    merged.extend(t for t in fresh_defs if _def_name(t) not in pinned_names and _def_name(t) not in held)
+    merged.extend(t for t in fresh_defs if _def_name(t) not in pinned_names
+                  and (_def_name(t) not in held or is_device_computer_use(t)))
     merged = _drop_gated_carried_tools(merged, carried)
     merged_names = {_def_name(t) for t in merged}
     _reinject_authorized_dynamic_tools(agent, merged, merged_names)

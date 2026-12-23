@@ -72,6 +72,7 @@ export function parseLazyChunkRefs(js: string): string[] {
 export interface RendererBundleDeps {
   readFileSync?: (file: string, encoding: 'utf8') => string
   existsSync?: (file: string) => boolean
+  readdirSync?: (dir: string) => string[]
 }
 
 /** The readable `index.html` candidates, deduped, in order. Probed by reading, never by stat:
@@ -189,7 +190,32 @@ export function missingRendererAssets(indexPath: string, deps: RendererBundleDep
   const manifestRefs = manifestAssetRefs(indexPath, bootRefs, readFileSync)
 
   if (manifestRefs !== null) {
-    return manifestRefs.filter(ref => !existsSync(path.join(dir, ref)))
+    const canReaddir = typeof deps.readdirSync === 'function' || deps.existsSync === undefined
+
+    if (!canReaddir) {
+      return manifestRefs.filter(ref => !existsSync(path.join(dir, ref)))
+    }
+
+    const listDir = deps.readdirSync ?? (target => fs.readdirSync(target))
+    const listings = new Map<string, Set<string> | null>()
+
+    return manifestRefs.filter(ref => {
+      const full = path.join(dir, ref)
+      const parent = path.dirname(full)
+      let names = listings.get(parent)
+
+      if (names === undefined) {
+        try {
+          names = new Set(listDir(parent))
+        } catch {
+          names = null
+        }
+
+        listings.set(parent, names)
+      }
+
+      return names ? !names.has(path.basename(full)) : !existsSync(full)
+    })
   }
 
   const missing: string[] = []

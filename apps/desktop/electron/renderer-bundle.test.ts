@@ -276,3 +276,47 @@ test('missingRendererAssets: walks transitive map-deps without looping on cycles
 
   assert.deepEqual(missingRendererAssets(INDEX_PATH, deps), ['assets/level-two-bbb.js'])
 })
+
+test('missingRendererAssets: uses one readdirSync per manifest directory instead of per-file existsSync', () => {
+  const manifest: Record<string, unknown> = {
+    'index.html': { file: 'assets/index-a1b2c3.js', isEntry: true, imports: [], css: [], assets: [] }
+  }
+  const present = ['index-a1b2c3.js']
+
+  for (let i = 0; i < 40; i++) {
+    const name = `chunk-${i}.js`
+    manifest[`src/c${i}.ts`] = { file: `assets/${name}` }
+    if (i !== 17) {
+      present.push(name)
+    }
+  }
+
+  let readdirCalls = 0
+  let existsCalls = 0
+  const files: Record<string, string> = {
+    [INDEX_PATH]: GRAPH_INDEX_HTML,
+    [path.join(INDEX_DIR, 'renderer-manifest.json')]: JSON.stringify(manifest)
+  }
+
+  const missing = missingRendererAssets(INDEX_PATH, {
+    readFileSync: file => {
+      if (!(file in files)) {
+        throw new Error('ENOENT')
+      }
+
+      return files[file]
+    },
+    readdirSync: () => {
+      readdirCalls += 1
+      return present
+    },
+    existsSync: () => {
+      existsCalls += 1
+      return false
+    }
+  })
+
+  assert.deepEqual(missing, ['assets/chunk-17.js'])
+  assert.equal(readdirCalls, 1)
+  assert.equal(existsCalls, 0)
+})

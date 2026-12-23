@@ -287,6 +287,10 @@ export const jaOverrides = {
       accessReadWriteBody: folder => `読み取り/書き込み: ${folder}`,
       networkTitle: 'サイトへのアクセスが必要です',
       networkTitleNamed: session => `サイトへのアクセスが必要です — ${session}`,
+      scheduleTitle: 'Hermes がジョブをスケジュールしようとしています',
+      scheduleTitleNamed: session => `Hermes がジョブをスケジュールしようとしています — ${session}`,
+      scheduleEditTitle: 'Hermes がスケジュール済みジョブを変更しようとしています',
+      scheduleEditTitleNamed: session => `Hermes がスケジュール済みジョブを変更しようとしています — ${session}`,
       allowAction: '許可',
       denyAction: '拒否',
       inputTitle: '入力が必要です',
@@ -4140,6 +4144,28 @@ export const jaOverrides = {
         prefixedDone: (prefix, action) => `${prefix} ${action}`,
         runningPrefixedTool: (prefix, action) => `${prefix} ${action}を実行中`,
         runningTool: action => `${action}を実行中`
+      },
+      cronRow: {
+        savedNotScheduled: '保存済みですが、スケジュール登録に失敗しました',
+        running: 'ジョブを設定中',
+        leftOut: name => `「${name}」は対象外`,
+        leftOutUnnamed: 'ジョブは対象外',
+        proposed: name => `「${name}」を提案`,
+        proposedUnnamed: 'ジョブを提案',
+        done: {
+          create: name => `「${name}」を設定しました`,
+          update: name => `「${name}」を更新しました`,
+          remove: name => `「${name}」を削除しました`,
+          pause: name => `「${name}」を一時停止しました`,
+          resume: name => `「${name}」を再開しました`
+        },
+        unnamed: {
+          create: 'ジョブを設定しました',
+          update: 'ジョブを更新しました',
+          remove: 'ジョブを削除しました',
+          pause: 'ジョブを一時停止しました',
+          resume: 'ジョブを再開しました'
+        }
       },
       titles: {
         browser_click: {

@@ -461,6 +461,8 @@ hermes gateway restart --detach         # reload public_url & OAuth registration
 hermes webapp --status                  # confirm: Serving at ...
 ```
 
+After changing Serve routes (here or for another app on the same host), confirm port 443 still proxies to `http://127.0.0.1:9120`. Hermes Mobile connects to the bare `https://<machine>.<tailnet>.ts.net` address, so a port-443 route that points at another local port makes the app time out. `hermes doctor` reports a port-443 route that does not reach the Webapp, and a `gateway.room_link_url` that does not reach the API server.
+
 Because `webapp.public_url` is a non-loopback HTTPS origin, the sign-in gate engages automatically while `webapp.host` stays private on `127.0.0.1`.
 
 :::danger[Never use `tailscale funnel` for private access]

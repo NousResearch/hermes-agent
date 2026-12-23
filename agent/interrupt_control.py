@@ -280,15 +280,28 @@ def reconcile_steer_tickets(agent) -> dict:
     return states
 
 
+def _submission_metadata(parts: list[SteerPart]) -> dict:
+    """The row metadata naming every acknowledged send in *parts*, ``{}`` without one."""
+    ids = [part.submission for part in parts if part.submission]
+    return {"submission_id": ids[0], **({"submission_ids": ids} if len(ids) > 1 else {})} if ids else {}
+
+
+def name_leftover_row(agent, text: Any, row: dict) -> None:
+    """Stamp the row of the turn the steers a finished turn left over became (``_drain_leftover_steer``).
+    Only the very next turn can be it, and only one that runs those words and names no send of its own."""
+    words, metadata = vars(agent).pop("_steer_leftover_named", None) or (None, None)
+    own = row.get("display_metadata") or {}
+    if metadata and isinstance(text, str) and text.strip() == words and "submission_id" not in own:
+        row["display_metadata"] = {**own, **metadata}
+
+
 def _stage_drained_row(agent, drain_attr: str, expected_text: str, row: dict) -> None:
     with _ic_lock(agent, "_pending_steer_lock"):
         drained, parts = vars(agent).get(drain_attr, (None, None))
         if drained != expected_text or not parts:
             return
-        if submissions := [part.submission for part in parts if part.submission]:
-            row["display_metadata"] = {
-                **(row.get("display_metadata") or {}), "submission_id": submissions[0],
-                **({"submission_ids": submissions} if len(submissions) > 1 else {})}
+        if named := _submission_metadata(parts):
+            row["display_metadata"] = {**(row.get("display_metadata") or {}), **named}
         if any(part.ticket is not None for part in parts):
             seq = vars(agent).get("_steer_stage_seq", 0) + 1
             vars(agent)["_steer_stage_seq"] = seq
@@ -783,7 +796,10 @@ class InterruptControlMixin:
             _set_steer_parts(self, [part for part in parts if part.ticket is not None])
         leftover = [part for part in parts if part.ticket is None]
         self._steer_leftover_voices = [part.voice for part in leftover]  # voice_turn_route.note_leftover_aside
-        return "\n".join(part.text for part in leftover) or None
+        text = "\n".join(part.text for part in leftover) or None
+        if text:  # an empty drain after it must not unname the hand-back
+            self._steer_leftover_named = (text.strip(), _submission_metadata(leftover))
+        return text
 
     def steer_evidence(self, ticket) -> Optional[str]:
         """What a drained ticketed steer reached: ``consumed`` (a model response came back after it was

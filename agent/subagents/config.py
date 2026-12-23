@@ -91,8 +91,8 @@ def _get_oneshot_max_children() -> int:
 
 
 def _get_prefix_stagger_seconds() -> float:
-    """delegation.prefix_stagger_seconds: longest a batch sibling waits for the first child's response to start so
-    its request reads the shared prompt cache (0 = off, the default). See agent/subagents/prefix_gate.py."""
+    """delegation.prefix_stagger_seconds: longest a batch sibling waits for its cache group's first child's
+    response to start so its request reads the shared prompt cache (0 = off, the default). See agent/subagents/prefix_gate.py."""
     return _knob(
         "prefix_stagger_seconds", lambda v: min(60.0, max(0.0, float(v))), 0.0,
         "delegation.prefix_stagger_seconds=%r is not a number; the prompt-cache warm-up wait is off",

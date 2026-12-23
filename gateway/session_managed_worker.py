@@ -16,7 +16,7 @@ import sys
 import time
 
 from agent.managed_worker import (
-    ACTIVITY_FRAME, APPROVAL_FRAME_FIELDS, accept_result, activity_interval, encode_frame, read_frame,
+    ACTIVITY_FRAME, APPROVAL_FRAME_FIELDS, UNWATCHED_WITHDRAW, accept_result, activity_interval, encode_frame, read_frame,
 )
 from approval import preapproved
 from gateway.session_worker_reservation import owner_worker_subject, reserve_admission_worker
@@ -100,7 +100,7 @@ def _bootstrap(authority, ref, row, policy, scope, text=None):
     # its committed payload) and never a person's; a `chat -q` a Hermes turn ran says so itself.
     card = policy.kanban_json is not None
     automation_kind = _automation_kind(row)
-    request = dict(json.loads(policy.request_json), turn_v1={
+    request: dict[str, object] = dict(json.loads(policy.request_json), turn_v1={
         **({'automation_kind': automation_kind} if automation_kind else {}),
         'finite': row['payload'].get('finite', False) or card, 'unattended': row['payload'].get('unattended') is True,
         'yolo': _session_yolo(authority, live.route, policy),
@@ -116,6 +116,8 @@ def _bootstrap(authority, ref, row, policy, scope, text=None):
     request['activity_frames_v1'] = {'interval': activity_interval(_float_env("HERMES_AGENT_TIMEOUT", 1800))}
     # This owner stores the worker's tool.dispatch receipts; the worker records one before each handler.
     request['tool_dispatch_v1'] = {'before_handler': True}
+    # This owner shows the chat what a turn-end job card saved (``_schedule_outcome_frame``).
+    request['schedule_outcome_v1'] = True
     config = _worker_config(authority, policy)
     hydrated = replace(policy, toolsets=policy.current_toolsets(config), config_json=json.dumps(config),
                        request_json=json.dumps(request), terminal_json=json.dumps(terminal),
@@ -355,11 +357,12 @@ class ManagedWorker:
             raise AuthorityRefusal('runtime_draining')
         self.control({'type': 'stop'})
 
-    def respond(self, kind, prompt_id, value):
+    def respond(self, kind, prompt_id, value, include=None):
         # A handed-off worker reads its next owner's controls: the prompt stays pending for that owner.
         if self.handed_off:
             raise AuthorityRefusal('runtime_draining')
-        self.control({'type': kind, 'prompt_id': prompt_id, 'value': value})
+        self.control({'type': kind, 'prompt_id': prompt_id, 'value': value,
+                      **({'include': include} if include is not None else {})})
 
     def send(self, frame):
         with self.write_lock:
@@ -474,6 +477,21 @@ def interrupt_managed(authority, actor, ref, generation):
     return True
 
 
+def _unwatched_job_card(live, row, data) -> bool:
+    """A worker's job card (``kind`` schedule/schedule_edit) for a LOCAL turn its viewer did not submit (a
+    teammate bot's message, a relayed or background delivery), with no attached subscriber holding
+    ``session:approve``: the owner-side form of ``approval.context.is_unwatched_local_turn``."""
+    from gateway.config import Platform  # health: allow PLC0415 -- config loads with the gateway, after this module
+    from gateway.platforms.base_exec_approval import SCHEDULE_KINDS  # health: allow PLC0415 -- platform base loads late
+    from gateway.session_operator import is_viewer_input  # health: allow PLC0415 -- operator imports this module
+    if data.get('kind') not in SCHEDULE_KINDS or getattr(getattr(live, 'source', None), 'platform', None) != Platform.LOCAL:
+        return False
+    if is_viewer_input(row):
+        return False
+    with live.event_stream.lock:
+        return not any('session:approve' in member.capabilities for member in live.subscribers.values())
+
+
 def _prompt_frame(authority, ref, row, worker, frame):
     live = authority.sessions[ref.session_id]
     controls = live.controls
@@ -505,6 +523,14 @@ def _prompt_frame(authority, ref, row, worker, frame):
         prompt_id = frame['prompt_id']
     if not isinstance(prompt_id, str) or not prompt_id or prompt_id in controls.pending:
         raise AuthorityRefusal('invalid_worker_frame')
+    if kind == 'approval' and _unwatched_job_card(live, row, data):
+        # The worker cannot see who is watching (its turn runs outside this process's admission), so the
+        # owner decides at receipt: a job card in a local chat whose turn nobody there sent, with nobody
+        # able to answer, is withdrawn at once. Never an approval and never a user deny: the worker's
+        # tool hears that nobody could answer, and the chat is not held for the approval timeout.
+        logger.info('managed worker job card %s withdrawn: nobody in session %s can answer it', prompt_id, ref.session_id)
+        worker.control({'type': 'approval', 'prompt_id': prompt_id, 'value': UNWATCHED_WITHDRAW})
+        return True
     controls.remote_responders[prompt_id] = worker.respond
     if kind == 'approval':
         authority.register_approval(ref.session_id, row['generation'], live.route, data)
@@ -512,6 +538,23 @@ def _prompt_frame(authority, ref, row, worker, frame):
         entry = SimpleNamespace(clarify_id=prompt_id, question=frame['question'], choices=frame['choices'],
                                 multi_select=frame['multi_select'], event=threading.Event())
         authority.register_clarify(ref.session_id, row['generation'], entry)
+    return True
+
+
+def _schedule_outcome_frame(authority, ref, row, frame):
+    """What a worker's turn-end job card saved or left out, published to this chat's own viewers as an
+    in-process turn publishes it: ``status.update`` (Desktop's transcript line) and ``agent.print`` (the
+    classic CLI). A messaging chat's answer already gets a reply. False for any other frame."""
+    if frame.get('type') != 'schedule_outcome' or set(frame) != {'type', 'text'} or not isinstance(frame['text'], str):
+        return False
+    from gateway.config import Platform  # health: allow PLC0415 -- config loads with the gateway, after this module
+    from gateway.session_detached import detached_route_of  # health: allow PLC0415 -- loads with the gateway
+    from tools.cronjob_turn_proposals import OUTCOME_STATUS_KIND  # health: allow PLC0415 -- tools load late
+    source = authority.sessions[ref.session_id].source
+    if getattr(source, 'platform', None) == Platform.LOCAL or detached_route_of(source) is not None:
+        for event, payload in (('agent.print', {'text': frame['text']}),
+                               ('status.update', {'kind': OUTCOME_STATUS_KIND, 'text': frame['text']})):
+            authority.publish_execution(ref.session_id, row['generation'], event, payload)
     return True
 
 
@@ -1038,6 +1081,8 @@ async def _pump(authority, ref, row, worker, process, scope):
             authority.publish_execution(ref.session_id, row['generation'], 'message.delta', {'text': frame['text']})
             continue
         if publish_worker_tool_event(authority, ref.session_id, row['generation'], frame):
+            continue
+        if _schedule_outcome_frame(authority, ref, row, frame):
             continue
         if kind == 'result' and set(frame) == {'type', 'result'} and accepted is None:
             try:

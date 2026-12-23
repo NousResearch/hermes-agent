@@ -1058,7 +1058,7 @@ class AIAgent(
         # them.
         client = getattr(self, "client", None)
         if client is not None:
-            from agent.turn_usage import retire_moa_facade
+            from agent.moa_accounting import retire_moa_facade
             retire_moa_facade(self, client, None)
             close_fn(client)
             self.client = None

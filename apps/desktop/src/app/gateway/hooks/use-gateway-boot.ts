@@ -8,6 +8,7 @@ import {
   probeGatewayLiveness,
   reconnectBackoffDelayMs
 } from '@hermes/shared'
+import { batch } from 'nanostores'
 import { useEffect, useRef, useState } from 'react'
 
 import { canonicalOwnerProfile } from '@/api/canonical-protocol'
@@ -1720,7 +1721,7 @@ export function useGatewayBoot({
         }
 
         if (currentProfileSelectionRevision() === selectionRevision) {
-          publish(conn)
+          batch(() => { $activeGatewayProfile.set(primaryProfile); publish(conn) })
         }
 
         recordPrimaryConnection(conn, primaryProfile)

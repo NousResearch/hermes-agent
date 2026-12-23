@@ -196,7 +196,7 @@ def _start(
             return None, err
         # The fence's owner is the parent's conversation (its compression-chain root), not its current segment: a
         # continue after the parent compacted, and the scheduler's stand-in on the dispatch-time segment, are one owner.
-        from agent.subagents.registry import durable_owner_id, profile_home
+        from agent.subagents.owner_identity import durable_owner_id, profile_home
         try:
             owner = durable_owner_id(getattr(parent_agent, "session_id", None), parent_agent, store=db, strict=True)
         except Exception:  # health: allow BLE001 -- fail closed before persisting an unverified fence owner

@@ -17,6 +17,7 @@ PAGES = {
     "commands": "Commands and RPC",
     "services": "Profile services and media",
     "models": "Model providers and CLI logins",
+    "gemini": "Gemini helpers",
     "context": "Context engines",
     "memory": "Memory providers",
     "terminal": "Terminal environments",
@@ -161,6 +162,8 @@ def class_signature(name: str, cls: griffe.Class) -> str:
             return name + "(\n    " + ",\n    ".join(args) + ",\n)"
         return f"{name}({', '.join(args)})"
     bases = [str(base) for base in cls.bases if not str(base).startswith("_")]
+    if "TypedDict" in bases and str(cls.keywords.get("total")) == "False":
+        bases.append("total=False")  # without it every key reads as required
     if "dataclass" not in cls.labels and cls.signature(name=name):
         return cls.signature(name=name)
     decorators = [
@@ -231,7 +234,8 @@ def generate() -> dict[str, str]:
     if not isinstance(sdk, griffe.Module):
         raise ValueError("Expected the hermes_sdk package")
     # Native provider classes and their inherited methods live outside the SDK package.
-    for package in ("agent", "providers", "gateway", "hermes_cli", "cron", "tools.computer_use.backend"):
+    for package in ("agent", "providers", "gateway", "hermes_cli", "cron", "hermes_dir_acl",
+                    "tools.computer_use.backend"):
         loader.load(package, try_relative_path=False)
     modules = exports(sdk)
     pages = {key: {} for key in PAGES}

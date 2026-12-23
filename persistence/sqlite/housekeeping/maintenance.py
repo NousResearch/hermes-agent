@@ -832,21 +832,27 @@ def _change_window(
     conn: sqlite3.Connection, fields: tuple[str, ...], available: set[str], named_ids: Collection[str],
     since_revision: Optional[int], max_rows: int, max_outside: int,
 ) -> Optional[SessionChangeWindow]:
-    columns = ", ".join(fields)
+    has_branch_col = "model_config" in available
+    branch_expr = ", CASE WHEN json_valid(model_config) AND json_extract(model_config, '$._branched_from') IS NOT NULL THEN 1 ELSE 0 END" if has_branch_col else ""
+    branch_idx = len(fields) if has_branch_col else None
+    columns = ", ".join(fields) + branch_expr
     revision = _journal_revision(conn)
     # Plain tuples for the fingerprinted reads: the pool's Row factory costs a conversion per row.
     tuples = conn.cursor()
     tuples.row_factory = None
     # Index-only existence probe at OFFSET max_rows: does the table outgrow the window?
     if conn.execute("SELECT 1 FROM sessions LIMIT 1 OFFSET ?", (max_rows,)).fetchone() is None:
-        return SessionChangeWindow(session_fingerprints(tuples.execute(f"SELECT {columns} FROM sessions"), fields), {}, False, revision)
+        return SessionChangeWindow(
+            session_fingerprints(tuples.execute(f"SELECT {columns} FROM sessions"), fields, branch_idx=branch_idx),
+            {}, False, revision,
+        )
     if not {"last_activity_at", "started_at"} <= available:
         return None  # Legacy store without the activity index columns: no stable window to diff.
     # Walks idx_sessions_effective_activity, so only the window's rows are read and hashed.
     rows = session_fingerprints(tuples.execute(
         f"SELECT {columns} FROM sessions ORDER BY COALESCE(last_activity_at, started_at) DESC, started_at DESC LIMIT ?",
         (max_rows,),
-    ), fields)
+    ), fields, branch_idx=branch_idx)
     # A row that left the window is usually just older than newer activity, not deleted; a journaled
     # row outside it is a write the window cannot see.
     touched = _journaled_ids(conn, since_revision, revision)
@@ -858,8 +864,7 @@ def _change_window(
         chunk = missing[start:start + _OUTSIDE_IDS_PER_QUERY]
         outside.update(session_fingerprints(tuples.execute(
             f"SELECT {columns} FROM sessions WHERE id IN ({', '.join('?' * len(chunk))})", chunk,
-        ), fields))
+        ), fields, branch_idx=branch_idx))
     return SessionChangeWindow(rows, outside, True, revision, touched)
-
 
 register_repository("maintenance", SQLiteSessionMaintenance)

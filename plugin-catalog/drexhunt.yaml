@@ -1,0 +1,19 @@
+name: drexhunt
+title: drexhunt
+repo: https://github.com/nace-ai/drexhunt
+sha: "32ee1cee06e76b734ed991413660de4c22a14088"
+subdir: hermes
+description: "Code search by Drex, Nace's decision model: a drexhunt tool takes a question in words (where something happens, or where a change would go) and returns the few places in the repository that answer, each with the lines to read. Needs the drexhunt command (uv tool install drexhunt), which the tool runs in the session's workspace (ctx.session_cwd()) with a minimal environment: PATH, HOME, locale, temporary folder, certificate and proxy settings, and the drexhunt settings from the profile. Disclosure — each search runs the separately installed drexhunt command in the session's workspace and sends Nace's API at console.nace.ai the question and what it judges along the way (folder and file summaries, names of classes and functions, and the text of the parts it opens), billed to your SYSTEM1_API_KEY, which is read through Hermes's scoped secret API. Hermes does not ask before each search. In a git repository it leaves out git-ignored files; in any other folder it can read every text file there. Files whose names start with a dot are skipped. Requests also tell Nace that the search came from Hermes. The index stays on your machine, in a git-ignored .intern/ folder inside the folder searched. On a session's first turn it adds three lines telling the model when to use the tool. No daemon, telemetry or self-updater."
+maintainer: nace-ai
+tier: community
+category: tools
+requires_hermes: ">=0.22.3"
+docs_url: https://github.com/nace-ai/drexhunt
+version: "0.5.3"
+readme: false
+platforms: [linux, macos]
+capabilities:
+  provides_tools: [drexhunt]
+  provides_hooks: [pre_llm_call]
+  provides_middleware: []
+  requires_env: [SYSTEM1_API_KEY]

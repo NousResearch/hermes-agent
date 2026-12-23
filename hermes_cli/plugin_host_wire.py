@@ -75,7 +75,7 @@ _REMOTE_EXCEPTIONS["HostCallableReleased"] = HostCallableReleased
 
 # Hermes exceptions a plugin catches by class across the host boundary, carrying their ``reason``:
 # imported when one arrives (this module imports nothing from hermes_cli). Each takes
-# ``(message, reason=...)``.
+# ``(message, reason=...)``. A plugin's own class of the same name is not one of these.
 _REASONED_EXCEPTIONS = {"PluginClientRequestError": ("hermes_cli.plugin_rpc", "PluginClientRequestError"),
                         "OAuthError": ("hermes_sdk.services", "OAuthError"),
                         "HttpError": ("hermes_sdk.services", "HttpError")}
@@ -86,7 +86,9 @@ def error_payload(exc: BaseException) -> dict[str, Any]:
     (so a ``json.JSONDecodeError`` is still caught by ``except ValueError`` on the other side).
     ``RuntimeError`` is never a base: ``PluginHostError`` already is one and keeps the class name."""
     payload: dict[str, Any] = {"type": type(exc).__name__, "message": str(exc)}
-    if payload["type"] in _REASONED_EXCEPTIONS:
+    reasoned = _REASONED_EXCEPTIONS.get(payload["type"])
+    if reasoned in {(c.__module__, c.__name__) for c in type(exc).__mro__}:
+        payload["module"] = reasoned[0]
         payload["reason"] = str(getattr(exc, "reason", "") or "")
     base = next((c.__name__ for c in type(exc).__mro__
                  if c.__name__ in _REMOTE_EXCEPTIONS and c is not RuntimeError), None)
@@ -100,8 +102,8 @@ def raise_remote(error: dict[str, Any]) -> None:
     back as that base, its own class name kept in the message."""
     type_name = str(error.get("type") or "")
     message = str(error.get("message") or "")
-    if type_name in _REASONED_EXCEPTIONS:
-        module, attr = _REASONED_EXCEPTIONS[type_name]
+    module, attr = _REASONED_EXCEPTIONS.get(type_name, ("", ""))
+    if module and error.get("module") == module:
         raise getattr(importlib.import_module(module), attr)(message, reason=str(error.get("reason") or "failed"))
     cls = _REMOTE_EXCEPTIONS.get(type_name)
     if cls is not None:
@@ -145,11 +147,16 @@ _WIRE_TAGS = frozenset({"__record__", "__bytes__", "__opaque__", "__callable__",
                         _PLAIN_DICT})
 
 
+# A value that contains itself stops here. An SDK event may nest 64 levels in one field
+# (``hermes_sdk.projection.MAX_DEPTH``), and the argument list, record and field map around it add a few more.
+_MAX_DEPTH = 80
+
+
 def encode(value: Any, refs: Optional[Callable[[Any], Optional[dict]]] = None, _depth: int = 0) -> Any:
     """JSON-safe form of ``value``; ``refs`` may turn callables/objects into reference dicts."""
     if value is None or isinstance(value, (bool, int, float, str)):
         return value
-    if _depth > 64:
+    if _depth > _MAX_DEPTH:
         return {"__opaque__": type(value).__name__, "repr": "<too deep>"}
     if isinstance(value, enum.Enum):
         return encode(value.value, refs, _depth + 1)
@@ -423,6 +430,10 @@ class Channel:
                 self._pending.pop(request_id, None)
             self._contexts.pop(request_id, None)
             self._threads.pop(request_id, None)
+
+    def notify(self, method: str) -> None:
+        """Tell the peer something about the request being served here. No reply is sent."""
+        self._send({"method": method, "params": {}, "origin": _SERVING.get()})
 
     def _send(self, message: dict[str, Any]) -> None:
         data = (json.dumps(message, separators=(",", ":"), allow_nan=True) + "\n").encode("utf-8")

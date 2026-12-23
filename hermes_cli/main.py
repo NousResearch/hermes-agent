@@ -963,11 +963,9 @@ def _confirm_startup_expensive_model_override(args) -> None:
         return
 
     try:
+        from hermes_cli.cli_typeahead import ask_startup_question
         from hermes_cli.config import load_config
-        from hermes_cli.model_selection_guards import (
-            combined_message,
-            selection_warnings,
-        )
+        from hermes_cli.model_selection_guards import combined_message, selection_warnings
     except Exception as exc:
         logger.warning("startup model cost guard unavailable: %s", exc)
         return
@@ -1033,7 +1031,7 @@ def _confirm_startup_expensive_model_override(args) -> None:
 
     sys.stderr.write(message + "\n")
     try:
-        reply = input("Use this model for this invocation? [y/N] ").strip().lower()
+        reply = ask_startup_question("Use this model for this invocation? [y/N] ").strip().lower()
     except (EOFError, KeyboardInterrupt):
         reply = ""
     if reply not in {"y", "yes"}:
@@ -2804,12 +2802,8 @@ def _try_termux_fast_cli_launch() -> bool:
         _print_version_info(check_updates=True)
         return True
 
-    first = _first_positional_argv()
-    has_oneshot = any(
-        arg == "-z" or arg == "--oneshot" or arg.startswith("--oneshot=")
-        for arg in argv
-    )
-    if not has_oneshot and first not in {None, "chat"}:
+    # Any other command owns its options: a plugin command may declare its own ``-z``.
+    if _first_positional_argv() not in {None, "chat"}:
         return False
 
     parser = _light_chat_parser()

@@ -280,12 +280,25 @@ function CanonicalRoomView({ binding: initialBinding, visible, onBack, onReplace
   const [settingsOpen, setSettingsOpen] = useState(false)
   const startRename = useRef<() => void>(null)
   const menuAction = useValue($roomMenuAction)
+  const [pendingAction, setPendingAction] = useState<typeof menuAction>(null)
+  const [fresh, setFresh] = useState(false)
+  const roomKey = canonicalGroupKey(binding, binding.roomId)
   useEffect(() => {
-    if (!visible || !menuAction || menuAction.key !== canonicalGroupKey(binding, binding.roomId)) {return}
-    if (!state?.room || busy || (menuAction.action === 'rename' && methods === undefined)) {return}
-    if ($roomMenuAction.get() !== menuAction) {return}
+    if (!visible) {setFresh(false)}
+    if (!visible || (menuAction && menuAction.key !== roomKey)) {
+      setPendingAction(null)
+      return
+    }
+    if (!menuAction || $roomMenuAction.get() !== menuAction) {return}
+    // The navigation timeout must not limit a successful room's gateway read.
     $roomMenuAction.set(null)
-    const settings = menuAction.action === 'settings'
+    setPendingAction(menuAction)
+  }, [menuAction, roomKey, visible])
+  useEffect(() => {
+    if (!visible || menuAction || !pendingAction || pendingAction.key !== roomKey) {return}
+    if (!fresh || !state?.room || busy || (pendingAction.action === 'rename' && methods === undefined)) {return}
+    setPendingAction(null)
+    const settings = pendingAction.action === 'settings'
     if (settings ? state.context == null : !offersGroupMethod(methods, 'groups.rename')) {
       setError(`${settings ? labels.roomSettings : labels.rename}: ${labels.statusUnavailable}`)
     } else if (settings) {
@@ -293,7 +306,7 @@ function CanonicalRoomView({ binding: initialBinding, visible, onBack, onReplace
     } else {
       startRename.current?.()
     }
-  }, [binding, busy, labels, menuAction, methods, state, visible])
+  }, [busy, fresh, labels, menuAction, methods, pendingAction, roomKey, state, visible])
   const scroller = useStickToBottom()
   // An intent handed back for editing (nothing of it admitted): the next Send replaces it.
   const editing = useRef<string | null>(null)
@@ -436,6 +449,7 @@ function CanonicalRoomView({ binding: initialBinding, visible, onBack, onReplace
       applied.current = { epoch, log }
       changeEvents.current = snapshot.change_events === true
       setState(snapshot)
+      if (pollTimer.current) {setFresh(true)}
 
       // The stop notice tells people to use Retry or Discard on kept turns: it stays while any wait.
       if (snapshot.driver_status && !snapshot.driver_status.working && !snapshot.driver_status.counts?.stopping &&

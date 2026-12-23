@@ -153,12 +153,14 @@ interface OverlapWalkState {
 
 function collectOlderPages(state: OverlapWalkState, refreshedTail: ChatMessage[]): ChatMessage[] {
   return state.olderPages.reduce<ChatMessage[]>((held, olderPage) => {
-    // Offset paging can refetch rows the walk already holds after new rows land.
-    // Keep unpersisted rows (no durable id) and preserve supplied transcript order
-    // (compaction can re-save a prompt under a newer rowId ahead of its answer).
+    // Offset paging can refetch rows the walk already holds — or even shift forward
+    // past held's end after concurrent inserts. Only rows strictly before the first
+    // shared durable row belong ahead of `held`, preserving supplied transcript order
+    // (including compaction re-saved prompts) without prepending newer suffix rows.
     const heldRowIds = durableRowIds(held)
-    const page = olderPage.filter(message => message.rowId === undefined || !heldRowIds.has(message.rowId))
-    const joined = joinBoundaryToolResults(page, held)
+    const firstShared = olderPage.findIndex(message => message.rowId !== undefined && heldRowIds.has(message.rowId))
+    const prefix = firstShared >= 0 ? olderPage.slice(0, firstShared) : olderPage
+    const joined = joinBoundaryToolResults(prefix, held)
 
     return [...joined.existing, ...joined.newerPage]
   }, refreshedTail)

@@ -533,6 +533,24 @@ describe('extendRefreshPageToOverlap', () => {
     expect(extended.slice(-2).map(message => message.rowId)).toEqual([100, 101])
   })
 
+  it('does not prepend newer suffix rows when concurrent inserts push an offset page forward', async () => {
+    const previous = [chat('earlier', 1), chat('prompt', 2)]
+    const readOlderPage = vi
+      .fn<() => Promise<ChatMessage[] | null>>()
+      .mockResolvedValueOnce([chat('mid-a', 50), chat('mid-b', 51)])
+      .mockResolvedValueOnce([chat('mid-b', 51), chat('newer-from-drift', 52)])
+      .mockResolvedValueOnce([chat('earlier-again', 1), chat('prompt-again', 2)])
+
+    const extended = await extendRefreshPageToOverlap(
+      [chat('new-tool', 100), chat('new-reply', 101)],
+      previous,
+      readOlderPage
+    )
+
+    expect(readOlderPage).toHaveBeenCalledTimes(3)
+    expect(extended.map(message => message.rowId)).toEqual([1, 2, 50, 51, 100, 101])
+  })
+
   it('stops on a page that repeats every durable row it already read', async () => {
     const previous = [chat('earlier', 1)]
     const repeated = [chat('drifted', 50)]

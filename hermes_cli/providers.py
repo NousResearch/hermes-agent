@@ -373,9 +373,7 @@ def get_label(provider_id: str) -> str:
     if canonical in _LABEL_OVERRIDES:
         return _LABEL_OVERRIDES[canonical]
     pdef = get_provider(canonical)
-    if pdef:
-        return pdef.name
-    return "xAI" if canonical == "xai" else canonical
+    return pdef.name if pdef else canonical
 
 
 def is_aggregator(provider: str) -> bool:

@@ -59,16 +59,53 @@ Public imports from `hermes_sdk` and its submodules.
 
 ## [Model providers and CLI logins](./models.md)
 
-[`AccountUsage`](./models.md#account-usage), [`AcpOptions`](./models.md#acp-options),
-[`ApiEndpoint`](./models.md#api-endpoint), [`AsyncCompletions`](./models.md#async-completions),
+[`DEFAULT_OAUTH_TIMEOUT_SECONDS`](./models.md#default-oauth-timeout-seconds),
+[`POOL_SOURCE`](./models.md#pool-source), [`AccountUsage`](./models.md#account-usage),
+[`AcpOptions`](./models.md#acp-options), [`ApiEndpoint`](./models.md#api-endpoint),
+[`AsyncCompletions`](./models.md#async-completions), [`AuthError`](./models.md#auth-error),
 [`CallUsage`](./models.md#call-usage), [`ClientFactory`](./models.md#client-factory),
 [`ClientOptions`](./models.md#client-options), [`Completions`](./models.md#completions),
-[`ExternalLogin`](./models.md#external-login), [`ExternalLogins`](./models.md#external-logins),
-[`ExternalProcess`](./models.md#external-process), [`LoginState`](./models.md#login-state),
-[`ModelFacts`](./models.md#model-facts), [`ModelRoute`](./models.md#model-route),
-[`ProcessClient`](./models.md#process-client), [`ProviderRow`](./models.md#provider-row),
+[`CostBreakdown`](./models.md#cost-breakdown), [`ExternalLogin`](./models.md#external-login),
+[`ExternalLogins`](./models.md#external-logins), [`ExternalProcess`](./models.md#external-process),
+[`LoginState`](./models.md#login-state), [`ModelFacts`](./models.md#model-facts),
+[`ModelRoute`](./models.md#model-route), [`OAuthLoginCancelled`](./models.md#oauth-login-cancelled),
+[`OAuthPKCEConfig`](./models.md#oauth-pkceconfig), [`ProcessClient`](./models.md#process-client),
+[`ProviderRow`](./models.md#provider-row), [`ReasoningEffort`](./models.md#reasoning-effort),
 [`RequestContext`](./models.md#request-context), [`UsageCost`](./models.md#usage-cost),
-[`UsageWindow`](./models.md#usage-window)
+[`UsageWindow`](./models.md#usage-window), [`clamp_effort`](./models.md#clamp_effort),
+[`default_httpx_verify`](./models.md#default_httpx_verify), [`login`](./models.md#login),
+[`make_user_dir`](./models.md#make_user_dir),
+[`parse_retry_after_seconds`](./models.md#parse_retry_after_seconds),
+[`provider_http_client`](./models.md#provider_http_client),
+[`read_streaming_error_body`](./models.md#read_streaming_error_body),
+[`start_pkce_session`](./models.md#start_pkce_session)
+
+## [Gemini helpers](./gemini.md)
+
+[`DEFAULT_GEMINI_BASE_URL`](./gemini.md#default-gemini-base-url),
+[`GEMINI_DEFAULT_MAX_OUTPUT_TOKENS`](./gemini.md#gemini-default-max-output-tokens),
+[`OUTPUT_BUDGET_HOP_TOKENS`](./gemini.md#output-budget-hop-tokens),
+[`VERTEX_EXPRESS_BASE_URL`](./gemini.md#vertex-express-base-url),
+[`bare_gemini_model_id`](./gemini.md#bare_gemini_model_id),
+[`build_gemini_thinking_config`](./gemini.md#build_gemini_thinking_config),
+[`effective_gemini_max_output_tokens`](./gemini.md#effective_gemini_max_output_tokens),
+[`gemini_accepts_parameters_json_schema`](./gemini.md#gemini_accepts_parameters_json_schema),
+[`gemini_requires_tool_call_ids`](./gemini.md#gemini_requires_tool_call_ids),
+[`gemini_sampling_deprecated`](./gemini.md#gemini_sampling_deprecated),
+[`gemini_thinking_config`](./gemini.md#gemini_thinking_config),
+[`gemini_top_thinking_level`](./gemini.md#gemini_top_thinking_level),
+[`gemini_uses_thinking_level`](./gemini.md#gemini_uses_thinking_level),
+[`gemini_version`](./gemini.md#gemini_version),
+[`is_gemini_openai_compat_base_url`](./gemini.md#is_gemini_openai_compat_base_url),
+[`is_gemini_studio_base_url`](./gemini.md#is_gemini_studio_base_url),
+[`is_native_gemini_base_url`](./gemini.md#is_native_gemini_base_url),
+[`is_vertex_express_base_url`](./gemini.md#is_vertex_express_base_url),
+[`normalize_gemini_base_url`](./gemini.md#normalize_gemini_base_url),
+[`normalize_gemini_thinking_config`](./gemini.md#normalize_gemini_thinking_config),
+[`output_budget_hops`](./gemini.md#output_budget_hops),
+[`output_budget_stale_multiplier`](./gemini.md#output_budget_stale_multiplier),
+[`snake_case_gemini_thinking_config`](./gemini.md#snake_case_gemini_thinking_config),
+[`thinking_requests_output_headroom`](./gemini.md#thinking_requests_output_headroom)
 
 ## [Context engines](./context.md)
 

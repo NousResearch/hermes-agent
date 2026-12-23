@@ -229,12 +229,23 @@ def same_source_link(owner: Optional[str], row: dict) -> Optional[dict]:
     return {"name": same["name"], "repo": source.split("#", 1)[0], "tier": same["tier"], "pin": pin, "sha": sha}
 
 
+def _stored_catalog_name(row: dict) -> Optional[str]:
+    """The name in the record's catalog block, else (no block) the PM-era field, as :func:`read_catalog_sidecar`
+    reads it. A hand-edited value that is not text names nothing."""
+    block = row.get("catalog")
+    name = block.get("name") if isinstance(block, dict) else row.get("catalog_name")
+    return name if isinstance(name, str) and name.strip() else None
+
+
+def installed_catalog_name(plugin_dir: Path) -> Optional[str]:
+    """Catalog entry name the installer recorded for *plugin_dir*, without migrating an older record."""
+    return _stored_catalog_name(_install_record(plugin_dir) or {})
+
+
 def recorded_catalog_name(owner: str, row: dict) -> Optional[str]:
     """Catalog entry name of one raw install record, without writing it: its catalog block, the PM-era
     top-level field, or the same-source link a pinned clone recorded before installs linked it."""
-    block = row.get("catalog")
-    name = (block.get("name") if isinstance(block, dict) else None) or row.get("catalog_name")
-    return name or (same_source_link(owner, row) or {}).get("name")
+    return _stored_catalog_name(row) or row.get("catalog_name") or (same_source_link(owner, row) or {}).get("name")
 
 
 def _adopt_handoff_install(plugin_dir: Path, record: dict) -> Optional[dict]:

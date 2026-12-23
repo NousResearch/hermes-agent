@@ -28,7 +28,8 @@ from hermes_constants import get_hermes_home, profile_name_for_home
 from tools.connectors.contract import Actor, SettleReason, TargetState
 from tools.connectors.mcp import _fail, _move
 from tools.connectors.operation import ConnectionOperation, IllegalTransition, Target
-from tools.skill_revocation import SkillRevoked, installed_notice, match_installed, refresh, revocations
+from tools.skill_revocation import (SkillRevoked, installed_notice, match_installed, refresh, refuse_install,
+                                    revocations)
 
 logger = logging.getLogger(__name__)
 
@@ -108,6 +109,7 @@ class HostInstaller:
             is_short_name, short_name_refusal, unsearched_short_name_refusal,
         )
 
+        refuse_install(identifier)  # before an excluded registry's "not found"
         by_name = is_short_name(identifier)
         refused = ""
         with skills_hub_http_session():

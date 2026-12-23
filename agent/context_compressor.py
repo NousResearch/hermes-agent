@@ -1664,8 +1664,11 @@ def _result_failure_suffix(content: str) -> str:
     """`` FAILED: <error>`` for any tool payload with a top-level ``error`` / ``success: false``, else ``""``.
     Without the outcome in the stub a failed call compresses into the same line as a success and the
     post-compaction agent reports the success or chases the stub text as the error (#112710,
-    #131244). Bounded to one line so the stub stays a stub."""
-    return _payload_failure_suffix(_json_dict(content))
+    #131244). Bounded to one line so the stub stays a stub. A payload read from under an appended note
+    is marked without its text, which may be an external tool's."""
+    if payload := _json_dict(content):
+        return _payload_failure_suffix(payload)
+    return _failure_suffix(None) if _payload_failure_suffix(_result_dict(content)) else ""
 
 
 def _payload_failure_suffix(payload: dict) -> str:
@@ -1777,13 +1780,25 @@ def _json_dict(text: Any) -> dict:
     return parsed if isinstance(parsed, dict) else {}
 
 
+def _result_dict(content: str) -> dict:
+    """Read a result followed by failure guidance, not arbitrary bracketed text."""
+    body, marker, note = content.partition("\n\n[Tool loop ")
+    if marker and note.endswith("]") and note.startswith((
+        "warning: repeated_exact_failure_warning; count=",
+        "warning: same_tool_failure_warning; count=",
+        "hard stop: same_tool_failure_halt; count=",
+    )):
+        return _json_dict(body)
+    return _json_dict(content)
+
+
 def _summarize_refused_tool_result(tool_name: str, args: dict, content: str) -> str | None:
     """Summary for a call an approval or write guard refused (``BLOCKED: ...`` / ``status``
     ``blocked``/``pending_approval``), else None. The per-tool summarizers describe the call as done
     ("ran ...", "wrote to ..."), which would turn a user's denial into a record of the action and
     drop the "do not retry" instruction. Strictly below _PRUNE_MIN_CHARS, like the clarify summary,
     so later prune passes keep it."""
-    payload = _json_dict(content)
+    payload = _result_dict(content)
     status = payload.get("status")
     error = payload.get("error") if isinstance(payload.get("error"), str) else ""
     if not error and content.lstrip().startswith("BLOCKED"):

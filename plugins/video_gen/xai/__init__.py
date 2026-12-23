@@ -14,6 +14,7 @@ import base64
 import json
 import logging
 import mimetypes
+import time
 import uuid
 from contextlib import closing
 from pathlib import Path
@@ -40,6 +41,8 @@ MAX_REFERENCE_IMAGES = 7
 
 _REMOTE_PREFIXES = ("http://", "https://")
 _TERMINAL_POLL_STATUSES = {"done", "failed", "error", "expired", "cancelled"}
+# Poll answers that say nothing about the job itself: it is still rendering (and billed), so ask again.
+_RETRYABLE_POLL_STATUSES = {408, 409, 425, 429, 500, 502, 503, 504}
 _IMAGE_TO_VIDEO_COMPAT_MODEL_IDS = {"grok-imagine-video-1.5-preview", "grok-imagine-video-1.5-2026-05-30"}
 _AUTH_REQUIRED_MSG = ("No xAI credentials found. Sign in via `hermes auth add xai-oauth` "
                       "(SuperGrok / Premium+) or set XAI_API_KEY from https://console.x.ai/.")
@@ -266,6 +269,20 @@ async def _mutate_xai_video_async(*, api_key: str, base_url: str, prompt: str, v
                                            aspect_ratio=DEFAULT_ASPECT_RATIO, duration=duration)
 
 
+async def _poll_xai_video(client: Any, url: str, headers: dict[str, str]) -> dict[str, Any]:
+    """One status poll. ``{}`` when it failed without saying anything about the job (dropped connection, 429, 5xx),
+    so the caller asks again; a permanent refusal raises."""
+    try:
+        response = await client.get(url, headers=headers, timeout=30)
+    except httpx.TransportError as exc:
+        logger.debug("xAI video poll failed, asking again: %s", exc)
+        return {}
+    if response.status_code in _RETRYABLE_POLL_STATUSES:
+        return {}
+    response.raise_for_status()
+    return response.json()
+
+
 async def _submit_xai_video_payload(api_key: str, base_url: str, endpoint: str, payload: dict[str, Any], *, modality: str, operation: str,
                                     aspect_ratio: str, duration: int, resolution: Optional[str] = None) -> dict[str, Any]:
     """POST ``payload`` to ``/videos/{endpoint}``, poll ``/videos/{request_id}`` to a terminal status, shape the response."""
@@ -294,16 +311,14 @@ async def _submit_xai_video_payload(api_key: str, base_url: str, endpoint: str, 
         request_id = response.json().get("request_id")
         if not request_id:
             raise RuntimeError("xAI video response did not include request_id")
-        elapsed, status, body = 0.0, "queued", {}
-        while elapsed < DEFAULT_TIMEOUT_SECONDS:
-            response = await client.get(f"{base_url}/videos/{request_id}", headers=headers, timeout=30)
-            response.raise_for_status()
-            body = response.json()
+        status, body = "queued", {}
+        deadline = time.monotonic() + DEFAULT_TIMEOUT_SECONDS
+        while time.monotonic() < deadline:
+            body = await _poll_xai_video(client, f"{base_url}/videos/{request_id}", headers)
             status = (body.get("status") or "").lower()
             if status in _TERMINAL_POLL_STATUSES:
                 break
             await asyncio.sleep(DEFAULT_POLL_INTERVAL_SECONDS)
-            elapsed += DEFAULT_POLL_INTERVAL_SECONDS
         else:
             return _xai_error(f"Timed out waiting for xAI video request after {DEFAULT_TIMEOUT_SECONDS}s", "timeout", prompt,
                               model=resolved_model)

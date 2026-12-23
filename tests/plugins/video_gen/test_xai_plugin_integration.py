@@ -11,6 +11,7 @@ import asyncio
 import json
 from typing import Any, Dict, List, Optional
 
+import httpx
 import pytest
 
 from agent import video_gen_registry
@@ -168,3 +169,38 @@ class TestXAIClamping:
         provider, captured = xai_provider
         provider.generate("x", aspect_ratio="21:9")
         assert _last_post(captured)["json"]["aspect_ratio"] == "16:9"
+
+
+class TestXAIPolling:
+    @staticmethod
+    def _first_poll_answers(monkeypatch, answer) -> list[str]:
+        """The first poll gets ``answer`` (raised when it is an exception), later ones the finished job."""
+        polls: list[str] = []
+        finished = _FakeAsyncClient.get
+
+        async def get(self, url, headers=None, timeout=None):
+            polls.append(url)
+            if len(polls) > 1:
+                return await finished(self, url, headers=headers, timeout=timeout)
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+
+        monkeypatch.setattr(_FakeAsyncClient, "get", get)
+        return polls
+
+    @pytest.mark.parametrize("answer", [
+        _FakeResponse(429), _FakeResponse(502), httpx.ReadTimeout("slow"), httpx.RemoteProtocolError("dropped"),
+    ], ids=["429", "502", "timeout", "dropped"])
+    def test_a_failed_poll_does_not_fail_the_job_that_is_still_rendering(self, xai_provider, monkeypatch, answer):
+        provider, captured = xai_provider
+        polls = self._first_poll_answers(monkeypatch, answer)
+        result = provider.generate("a dog on a skateboard")
+        assert result["success"], result
+        assert len(captured["client"].posts) == 1 and len(polls) == 2
+
+    def test_a_refused_poll_fails_at_once(self, xai_provider, monkeypatch):
+        provider, _captured = xai_provider
+        polls = self._first_poll_answers(monkeypatch, _FakeResponse(401))
+        result = provider.generate("a dog on a skateboard")
+        assert not result["success"] and len(polls) == 1

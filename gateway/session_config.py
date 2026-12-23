@@ -231,8 +231,12 @@ async def model_options(connection, ref, params):
 
     def discover():
         from gateway.run import _profile_runtime_scope
-        from hermes_cli.inventory import build_model_options_payload, session_picker_context
-        with _profile_runtime_scope(Path(connection.authority.profile_id)):
+        from hermes_cli.inventory import build_model_options_payload, cached_build_model_options, session_picker_context
+        home = Path(connection.authority.profile_id)
+        with _profile_runtime_scope(home):
             ctx = session_picker_context(agent, policy=policy, session_requested=bool(ref.session_id))
-            return build_model_options_payload(ctx, **{k: params[k] for k in flags & params.keys()})
+            return cached_build_model_options(
+                ctx, profile_home=home, session_id=ref.session_id or '',
+                builder=build_model_options_payload,
+                **{k: params[k] for k in flags & params.keys()})
     return await asyncio.to_thread(discover)

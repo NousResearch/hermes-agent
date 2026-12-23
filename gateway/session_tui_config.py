@@ -221,6 +221,8 @@ async def config_set(connection, ref, params):
         connection.authority.sessions[ref.session_id].tool_progress_mode = result['tool_progress']
     if key == 'skin':
         await _broadcast_skin(connection)
+    from hermes_cli.inventory import invalidate_model_options_cache
+    invalidate_model_options_cache()
     return {'key': key, **result}
 
 

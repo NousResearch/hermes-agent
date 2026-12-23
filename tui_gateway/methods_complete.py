@@ -337,13 +337,13 @@ def _(rid, params: dict) -> dict:
     skew = _model_skew_err(rid)
     if skew is not None:
         return skew
-    from hermes_cli.inventory import build_model_options_payload
+    from hermes_cli.inventory import build_model_options_payload, cached_build_model_options
+    from hermes_constants import get_hermes_home
     session = _sessions.get(params.get("session_id")) if params.get("session_id") else None
     if session and params.get("profile"):
         # An explicit profile takes precedence in _profile_scoped. Never carry a different
         # session owner's retained credential into its worker or cache.
         from pathlib import Path
-        from hermes_constants import get_hermes_home
         if Path(session.get("profile_home") or _launch_home()).resolve() != Path(get_hermes_home()).resolve():
             return _err(rid, 4064, "Session and requested profile do not match")
     agent = session.get("agent") if session else None
@@ -352,8 +352,11 @@ def _(rid, params: dict) -> dict:
         ctx = session_picker_context(None, session_requested=True, fallback_model=_resolve_model())
     else:
         ctx = _model_picker_context(agent)
-    return _ok(rid, build_model_options_payload(
+    return _ok(rid, cached_build_model_options(
         ctx,
+        profile_home=get_hermes_home(),
+        session_id=str(params.get("session_id") or ""),
+        builder=build_model_options_payload,
         explicit_only=bool(params.get("explicit_only")),
         picker_usage=params.get("picker_usage") is True,
         include_unconfigured=bool(params.get("include_unconfigured")), refresh=bool(params.get("refresh"))))
@@ -398,7 +401,8 @@ def _(rid, params: dict) -> dict:
     from hermes_cli.free_tier_bootstrap import reconcile_record
     reconcile_record()
     # Shared inventory builder (lock-step with model.options / dashboard); picker_hints carries `authenticated`.
-    from hermes_cli.inventory import build_models_payload
+    from hermes_cli.inventory import build_models_payload, invalidate_model_options_cache
+    invalidate_model_options_cache()
     # Uncapped, as model.options: the refreshed row replaces the full one in the picker (#129260).
     payload = build_models_payload(_model_picker_context(_session_agent(params)), picker_hints=True)
     provider_data = next((p for p in payload["providers"] if p["slug"] == slug), None)

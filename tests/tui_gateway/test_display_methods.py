@@ -386,3 +386,33 @@ def test_switch_sandbox_image_decides_only_a_pending_switch(monkeypatch, tmp_pat
     assert decided == [(switch, False)]
     assert resp["result"]["docker_image"] == "nousresearch/hermes-sandbox:desktop"
     assert resp["result"]["running"] is False and "lease" in resp["result"]
+
+
+def test_display_status_caches_idle_and_invalidates_on_lease_change(monkeypatch, tmp_path, _fresh_lease):
+    from bots.desktop import runtime
+    from tui_gateway import methods_display, server
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setattr(runtime, "state_dir", lambda: tmp_path)
+    methods_display._invalidate_display_status_cache()
+    calls = 0
+
+    def fake_status(profile=None):
+        nonlocal calls
+        calls += 1
+        return runtime.DesktopStatus(
+            profile="default", supported=True, installed=True, missing=[], running=False, pid=None,
+            display=None, socket=None, geometry="1280x800", install_command=None, browser=None,
+        )
+
+    monkeypatch.setattr(runtime, "status", fake_status)
+    monkeypatch.setattr(server, "_broadcast_global_event", lambda *a, **k: None)
+    first = _call(server, "display.status", {})["result"]
+    second = _call(server, "display.status", {})["result"]
+    assert calls == 1
+    assert first["lease"]["holder"] == second["lease"]["holder"] == _fresh_lease.AGENT
+
+    _fresh_lease.acquire("viewer-cache-test")
+    third = _call(server, "display.status", {})["result"]
+    assert calls == 2
+    assert third["lease"]["holder"] == _fresh_lease.HUMAN

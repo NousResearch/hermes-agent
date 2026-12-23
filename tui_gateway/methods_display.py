@@ -14,7 +14,9 @@ Bodies are rebound onto server.py's globals (method_ctx.bind_module) and referen
 """
 
 import logging
+import os
 import threading
+import time
 import weakref
 
 from .method_ctx import HandlerRegistry, bind_module
@@ -26,13 +28,48 @@ _profile_scoped = _registry.profile_scoped
 
 _DISPLAY_ERR = 5300
 _lease_listener_installed = threading.Event()
+# display_status_fast_cache: cache idle Bot Desktop status snapshots briefly so
+# multi-profile roster/open bursts don't repeat placement/binary/memory probes.
+_DISPLAY_STATUS_CACHE_LOCK = threading.Lock()
+_DISPLAY_STATUS_TTL_S = 3.0
+_DISPLAY_STATUS_CACHE: dict[str, tuple[float, tuple, dict]] = {}
+
+
+def _invalidate_display_status_cache(profile_key: str | None = None) -> None:
+    with _DISPLAY_STATUS_CACHE_LOCK:
+        if profile_key is None:
+            _DISPLAY_STATUS_CACHE.clear()
+        else:
+            _DISPLAY_STATUS_CACHE.pop(profile_key, None)
+
+
+def _launcher_pid_stamp(runtime_mod) -> tuple | None:
+    pid_path = runtime_mod.state_dir() / "launcher.pid"
+    try:
+        st = os.stat(pid_path)
+    except FileNotFoundError:
+        return None
+    except OSError:
+        return ("err",)
+    return (st.st_ino, st.st_size, st.st_mtime_ns)
 
 
 def _display_snapshot() -> dict:
     from hermes_constants import hermes_home_key
     from bots.desktop import lease as _bd_lease, runtime as _bd_runtime
+    profile_key = hermes_home_key()
+    lease_view = _bd_lease.public_view(_bd_lease.get())
+    key = (_launcher_pid_stamp(_bd_runtime), id(_bd_runtime.status), lease_view.get("epoch"), lease_view.get("holder"))
+    with _DISPLAY_STATUS_CACHE_LOCK:
+        cached = _DISPLAY_STATUS_CACHE.get(profile_key)
+        if cached is not None and cached[1] == key and (time.monotonic() - cached[0]) < _DISPLAY_STATUS_TTL_S:
+            return {**cached[2], "lease": lease_view}
     st = _bd_runtime.status()
-    return {**st.as_dict(), "lease": _bd_lease.public_view(_bd_lease.get()), "profile_key": hermes_home_key()}
+    snap = {**st.as_dict(), "lease": lease_view, "profile_key": profile_key}
+    if not snap.get("running"):
+        with _DISPLAY_STATUS_CACHE_LOCK:
+            _DISPLAY_STATUS_CACHE[profile_key] = (time.monotonic(), key, dict(snap))
+    return snap
 
 
 def _install_lease_listener() -> None:
@@ -42,6 +79,7 @@ def _install_lease_listener() -> None:
     from bots.desktop import lease as _bd_lease
 
     def _on_change(profile_key: str, lease) -> None:
+        _invalidate_display_status_cache(profile_key)
         _broadcast_global_event("display.lease", {"profile_key": profile_key, "lease": _bd_lease.public_view(lease)})
     _bd_lease.on_change(_on_change)
     _lease_listener_installed.set()  # only once the subscription exists, or a failed import would silence every client
@@ -85,6 +123,7 @@ def _(rid, params: dict) -> dict:
     from bots.desktop import runtime as _bd_runtime
     try:
         _bd_runtime.start()
+        _invalidate_display_status_cache()
         return _ok(rid, _display_snapshot())
     except Exception as e:
         return _err(rid, _DISPLAY_ERR, str(e))
@@ -104,6 +143,7 @@ def _(rid, params: dict) -> dict:
                     data={"code": "viewer_mismatch"})
     try:
         stopped = _bd_runtime.stop()
+        _invalidate_display_status_cache()
         return _ok(rid, {**_display_snapshot(), "stopped": stopped})
     except Exception as e:
         return _err(rid, _DISPLAY_ERR, str(e))
@@ -252,6 +292,7 @@ def _(rid, params: dict) -> dict:
     # the human who just took it.
     _bd_runtime.touch_activity()
     lease = _bd_lease.acquire(viewer_id, reason=str(params.get("reason") or ""))
+    _invalidate_display_status_cache()
     return _ok(rid, {"lease": _bd_lease.public_view(lease)})
 
 
@@ -269,6 +310,7 @@ def _(rid, params: dict) -> dict:
     if viewer_id is None and lease.holder == _bd_lease.HUMAN:
         return _err(rid, _DISPLAY_ERR, "viewer_id required to release another viewer's lease (or pass force: true)",
                     data={"code": "viewer_mismatch"})
+    _invalidate_display_status_cache()
     return _ok(rid, {"lease": _bd_lease.public_view(lease)})
 
 

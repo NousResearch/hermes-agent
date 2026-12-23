@@ -3,10 +3,14 @@
 
 from __future__ import annotations
 
+import json
 import logging
+import os
+import time
 from contextvars import copy_context
 from dataclasses import dataclass, field, replace
-from threading import Lock, Thread, current_thread
+from pathlib import Path
+from threading import Lock, Semaphore, Thread, current_thread
 from typing import Any, Optional
 from datetime import UTC
 
@@ -285,6 +289,95 @@ def build_model_options_payload(
         _prewarm_pricing_async(warm_rows, current_provider=ctx.current_provider,
                                current_base_url=ctx.current_base_url)
     return payload
+
+
+# model_options_cache_and_cap: on a ~100-profile fleet, concurrent model.options
+# calls thrash CPython's GIL via sync_plugin_provider_registry + deepcopy, pushing
+# every profile's model.options to 18-30s+ and starving session.list/display.status.
+# Serialize uncached builds (Semaphore(1)) and cache JSON snapshots for 15s keyed
+# by profile, session, flags, active model/provider, file stamps, and builder id.
+_MODEL_OPTIONS_BUILD_SEM = Semaphore(1)
+_MODEL_OPTIONS_CACHE_LOCK = Lock()
+_MODEL_OPTIONS_TTL_S = 15.0
+_MODEL_OPTIONS_GEN = 0
+_MODEL_OPTIONS_CACHE: dict[tuple[Any, ...], tuple[float, str]] = {}
+
+
+def invalidate_model_options_cache() -> None:
+    """Drop cached ``model.options`` payloads after config or credential mutations."""
+    global _MODEL_OPTIONS_GEN
+    with _MODEL_OPTIONS_CACHE_LOCK:
+        _MODEL_OPTIONS_GEN += 1
+        _MODEL_OPTIONS_CACHE.clear()
+
+
+def _model_options_stamp(profile_home: Path) -> tuple[Any, ...] | None:
+    from hermes_constants import get_default_hermes_root
+    default_home = get_default_hermes_root()
+    paths = (
+        profile_home / "config.yaml",
+        profile_home / ".env",
+        profile_home / "auth.json",
+        default_home / "config.yaml",
+        default_home / "auth.json",
+    )
+    parts: list[Any] = []
+    for candidate in paths:
+        try:
+            st = os.stat(candidate)
+        except FileNotFoundError:
+            parts.append(None)
+        except OSError:
+            return None
+        else:
+            parts.append((st.st_ino, st.st_size, st.st_mtime_ns))
+    return tuple(parts)
+
+
+def cached_build_model_options(
+    ctx: ConfigContext, *, profile_home: Path, session_id: str = "",
+    explicit_only: bool = False, include_unconfigured: bool = False,
+    refresh: bool = False, picker_usage: bool = False, builder=None,
+) -> dict:
+    """TTL-cached, GIL-safe wrapper around :func:`build_model_options_payload`."""
+    fn = builder or build_model_options_payload
+    refresh = bool(refresh)
+    picker_usage = bool(picker_usage)
+    if picker_usage:
+        return fn(ctx, explicit_only=bool(explicit_only), include_unconfigured=bool(include_unconfigured),
+                  refresh=refresh, picker_usage=True)
+    stamp = None if refresh else _model_options_stamp(Path(profile_home))
+    cache_key = (
+        str(profile_home), session_id or "", bool(explicit_only), bool(include_unconfigured),
+        getattr(ctx, "current_provider", ""), getattr(ctx, "current_model", ""), getattr(ctx, "current_base_url", ""),
+        stamp, id(fn),
+    )
+    use_cache = not refresh and stamp is not None
+    if use_cache:
+        with _MODEL_OPTIONS_CACHE_LOCK:
+            cached = _MODEL_OPTIONS_CACHE.get(cache_key)
+            if cached is not None and (time.monotonic() - cached[0]) < _MODEL_OPTIONS_TTL_S:
+                return json.loads(cached[1])
+    with _MODEL_OPTIONS_BUILD_SEM:
+        if use_cache:
+            with _MODEL_OPTIONS_CACHE_LOCK:
+                cached = _MODEL_OPTIONS_CACHE.get(cache_key)
+                if cached is not None and (time.monotonic() - cached[0]) < _MODEL_OPTIONS_TTL_S:
+                    return json.loads(cached[1])
+        with _MODEL_OPTIONS_CACHE_LOCK:
+            gen = _MODEL_OPTIONS_GEN
+        payload = fn(ctx, explicit_only=bool(explicit_only), include_unconfigured=bool(include_unconfigured),
+                     refresh=refresh, picker_usage=False)
+        if use_cache:
+            try:
+                encoded = json.dumps(payload)
+            except TypeError:
+                encoded = None
+            if encoded is not None:
+                with _MODEL_OPTIONS_CACHE_LOCK:
+                    if gen == _MODEL_OPTIONS_GEN:
+                        _MODEL_OPTIONS_CACHE[cache_key] = (time.monotonic(), encoded)
+        return payload
 
 
 def _apply_limits(rows: list[dict]) -> None:

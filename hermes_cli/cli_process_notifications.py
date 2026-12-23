@@ -68,13 +68,13 @@ class CLIProcessNotificationsMixin:
                 pending = TimelineNotification(text, heartbeat_display_text(event), HEARTBEAT_DISPLAY_KIND)
             elif (kind := WAKE_NOTICE_KINDS.get(evt_type)) is not None:
                 pending = TimelineNotification(text, kind.title(event), kind.display_kind)
-            else:
-                pending = TimelineNotification.for_delegation(text, event) if evt_type == "async_delegation" else text
+            elif evt_type == "async_delegation":
+                pending = TimelineNotification.for_delegation(text, event)
+            else:  # a single watch match or watch notice: typed, so no surface paints it as the user's words
                 from agent.notification_presentation import diagnostic_process_event
-                if diagnostic_process_event(event) and not isinstance(pending, TimelineNotification):
-                    pending = TimelineNotification(text, text, "internal_notification", "diagnostic")
-            from hermes_cli.cli_loops_mixin import AutomaticPrompt
-            self._pending_input.put(AutomaticPrompt(pending) if type(pending) is str else pending)
+                pending = TimelineNotification(text, text, "internal_notification",
+                                               "diagnostic" if diagnostic_process_event(event) else "result")
+            self._pending_input.put(pending)
 
     def _tui_unwrap_input(self, user_input):
         """Unwrap ``_VoiceInputMessage`` / ``_SeededQueryMessage`` -> ``(text_or_tuple, is_voice_input, is_seeded_query)``."""

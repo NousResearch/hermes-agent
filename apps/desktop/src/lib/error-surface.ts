@@ -615,17 +615,24 @@ function stripBlindRetryActions(actions: ErrorCardActions): ErrorCardActions {
   return kept[1] ? { primary: kept[0], secondary: kept[1] } : { primary: kept[0] ?? null }
 }
 
+function authCardActions(surface: ErrorSurface): ErrorCardActions {
+  if (!isOAuthReauthSurface(surface)) {
+    return { primary: 'update_api_key', secondary: 'retry' }
+  }
+
+  // An external renewal needs a retry, not a new grant. Signing in to Hermes is optional.
+  return surface.code === 'claude_code_refresh_blocked'
+    ? { primary: 'retry', secondary: 'sign_in_again' }
+    : { primary: 'sign_in_again', secondary: 'retry' }
+}
+
 function rawErrorCardActions(surface: ErrorSurface | null | undefined): ErrorCardActions {
   if (!surface) {
     return { primary: 'retry' }
   }
 
-  // Fixing the credential changes the outcome, so Retry stays as the follow-up click.
   if (surface.layer === 'auth') {
-    return {
-      primary: surface.authKind === 'oauth' && surface.provider ? 'sign_in_again' : 'update_api_key',
-      secondary: 'retry'
-    }
+    return authCardActions(surface)
   }
 
   const key = errorCardKey(surface)

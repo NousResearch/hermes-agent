@@ -300,6 +300,25 @@ target release, which passes exist and which slots each has.
   the blocked result. Use the plain hold, or keep the dependent work from running inside the
   pass, until this note is removed.
 
+## SQLite rebuild diagnostics
+
+When the engine refuses a SQLite rebuild, use the `VerificationError` reason, store, table and
+SQLite FK ordinal (where available) to inspect the two schemas and images. The error does not print
+row data. `new-foreign-key-violation` means an unmatched key has no exact before credit, exceeds its
+before count, or cannot use a before occurrence because a relevant before constraint matched. Check
+parent data, referenced column order and whether the copy changed storage class or value bytes.
+`absent-referenced-table` is the same failure when the final parent is absent; look for inbound
+references retargeted to a temporary table you dropped. `invalid-foreign-key-schema` means SQLite
+rejected the schema, a finding could not be resolved, or a required lineage endpoint was missing or
+invalid. `unprojectable-foreign-key` means there is a final finding, translation succeeded, but
+SQLite cannot use the projected parent key in the before schema.
+
+For renames that must carry existing orphan credit, declare one-to-one `StoreLineage(before_table,
+final_table, ((before_column, final_column), ...))` using real endpoints, not temporary rename
+names. An undeclared name maps to itself only when it is unclaimed. Clean renames need no
+declaration. Lineage translates names only; it does not establish row identity or make changed key
+values exact.
+
 ## AUTHOR: what to deliver
 
 For each pass you own, for the targets the delegation names: the pass module, its memory module,

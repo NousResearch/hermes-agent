@@ -95,7 +95,7 @@ H = each-home (including root); R = installation root, not the current launch pr
 
 Split-use evidence belongs to config-first-stamp, config-rung-52 and config-rung-55, not an independent installation or save.
 
-Credentials owns `nous-grandfather-welcome-guest`; home-layout owns the coupled OS-user marker slots in the same pass.
+Credentials owns `nous-grandfather-welcome-guest`; home-layout owns the root first-install latch and external marker checks in the same pass.
 
 |Datum (H = each-home; R = root)|First release (F = 0.20.0)|Owner / evidence|
 |---|---|---|
@@ -142,7 +142,7 @@ Unless overridden: scope H, no liveness/locks to reproduce, no nondeterministic 
 |0.20.0|1.0.2|Ensure private durable directories.|`v2026.8.3:hermes_cli/config.py:867–934`|
 
 1. Test the original inputs and each member’s level before staging. Treat locks as stale; report unknown inputs instead of substituting defaults.
-2. Ensure only the durable home, cron, sessions, memories, hooks, pairing and skills directories. Respect shared policy and managed provisioning failures. Do not create logs or media caches.
+2. Ensure the release's whole skeleton: cron, sessions, logs, logs/curator, memories, pairing, hooks, image_cache, audio_cache and skills (owner ruling D2, 2026-12-16); the runtime directories (logs, logs/curator, image_cache, audio_cache) are created empty, as the release creates them. Respect shared policy and managed provisioning failures. A held home below a subtree ACL grant is excluded from it (D7); an entry whose DACL cannot be read, written or parsed losslessly is reported once as an `acl-grant` notice and never fails or strands the commit (D4; the release only warns, `v0.22.3:hermes_cli/hermes_dir_acl.py:275-310`).
 3. Reopen and verify the specified content, mode and any indexes. The output itself is the completion marker, not an installation version. Compare generated times or IDs by format and stability on reread, not by fixture value.
 
 Fixture: with the stated trigger and no output, expect the matching image from FRESH.md §3 (Files and directories) and no second write. Without the trigger expect no creation. This absorbs the FRESH.md §2 inventory entry for `.`. Verify the spans with `git show TAG:hermes_cli/config.py` at the cited generators.
@@ -384,13 +384,26 @@ Preserve undecidable rows and their dependent proof. Report `home-layout-intro-o
 
 Fixture: with the stated trigger and no output, expect the matching image from FRESH.md §3 (Files and directories) and no second write. Without the trigger expect no creation. This absorbs the FRESH.md §2 inventory entry for `install_id`. Verify the spans with `git show TAG:hermes_cli/web_server.py` at the cited generators.
 
+### onboarding-latch-first-install
+
+**Inputs.** Root raw and effective config, live profiles, `.env`, auth stores and messages. Assume no outside marker or other installation. `v0.22.0:hermes_cli/onboarding_run.py:32-67`, `v0.22.0:hermes_cli/install_state.py:92-102,324-479`.
+
+Before settlement, unless effective `onboarding.run` is boolean or the root shows use (raw false, live named profile, non-auto provider, user key, login/manual credential, any message or unreadable evidence), set root `config.yaml` `onboarding.run: true` by raw atomic save, retaining comments. Report the external reservation once; never write it (Q6). Rerun leaves explicit values alone.
+
+|First|Last|Delta|Source|
+|---|---|---|---|
+|0.22.0|0.22.2|Local Desktop serve; not the gateway starts at 0.22.1, 0.22.3 or 0.22.4.|v0.22.0:hermes_cli/free_tier_bootstrap.py:202-215|
+|0.22.5|0.23.5|First accepted local Desktop connection supplies the activity gate; target-specific key catalogue.|v0.22.5:tui_gateway/methods_onboarding.py:108-127|
+|0.23.6|1.0.0|Use uninterpolated dotenv bindings.|v0.23.6:agent/secret_scope.py:351-355|
+|1.0.1|1.0.2|Stamp newly created config only.|v1.0.2:hermes_cli/onboarding_run.py:77-115|
+
 ### welcome-settle-reservation
 
 **Inputs (H30).** Installation data: serve bootstrap context, reservation markers, profile/root Nous records and shared guest projection. Release constants: strict boolean. Machine facts: user home and platform. `v0.22.4:hermes_cli/welcome_trial.py:115` · `v0.22.5:hermes_cli/welcome_trial.py:111` · `v1.0.2:hermes_cli/free_tier_bootstrap.py:234` · `v1.0.2:hermes_cli/welcome_trial.py:142` · `v0.22.0:hermes_cli/welcome_trial.py:115` · `v1.0.2:hermes_cli/welcome_trial.py:152`. `v0.22.0:hermes_cli/install_state.py:145-164` · `v0.22.0:hermes_platform/resolver/known_dirs.py:36` · `v1.0.2:hermes_cli/install_state.py:145-164` · `v1.0.2:hermes_cli/welcome_trial.py:142-156`.
 
 At serve bootstrap from 0.22.0 through 1.0.2, settle before any grandfather check. This slot does not require the Desktop-only gate. Resolve current guest state only from the actual home or an agreeing set of candidates; a qualifying shared guest suffices independently.
 
-Treat this as a Hermes-owned installation marker, not generic permission to modify OS state. Register the real external destination in the overlay and rollback manifest as a specifically authorized overlay participant; if not supportable, stop before the coupled claim. Copy `v0.22.0:hermes_platform/resolver/known_dirs.py:36-45` and target expansion order: Windows LOCALAPPDATA/Nous Research/.machine plus read-only MSIX matches, macOS user Library/Application Support/Nous Research/.machine, otherwise available XDG_STATE_HOME/nous-research/.machine then user .local/state/nous-research/.machine. Expand platform variables and the user home; drop unresolved patterns and sort glob hits. On Windows the secondary pattern is `%LOCALAPPDATA%/Packages/NousResearch*_*/LocalCache/Local/Nous Research/.machine`. Read candidates as UTF-8-sig JSON subject to the 1 MiB cap. Create parents and use `atomic_json_write` only for the first resolved path, if any (`v0.22.0:hermes_cli/install_state.py:29,207–217,466–469`, `v1.0.2:hermes_cli/install_state.py:207–217,466–472`). Strip process cache invalidation. Do not query a credential store. The primary empty JSON object is the completed output, not proof of a historical grant. `v0.22.4:hermes_cli/install_state.py:109-112`, `v1.0.2:hermes_cli/install_state.py:145-164`.
+Q6: the OS-user marker is external and never read or written offline. Stock: absent; no interrupted reservation to settle. The following describes the release only (`v0.22.0:hermes_cli/install_state.py:145-168,207-217`).
 
 1. Read `trial_reserved` across the target’s marker locations. A missing, unreadable or malformed marker does not itself establish a reservation (`v0.22.0:hermes_cli/install_state.py:164–168`). A guest is a mapping with `auth_method == "anonymous"`. Resolve current Nous state from the profile then the root per provider, testing the shared projection independently (`v0.22.0:hermes_cli/anon_auth.py:46,169–171,188–194,202`, `v0.22.0:hermes_cli/auth.py:826–844`, `v1.0.2:hermes_cli/auth.py:806–824`). Require exactly `{"trial":"reserved"}` at some candidate and `welcome_claim is True` on the current or shared guest. Write `{}` to the primary only. Test a false or absent key, no reservation, and a qualifying shared guest. Do not mint a grant or contact a service.
 
@@ -406,9 +419,9 @@ No notice for an absent reservation or an unstamped guest. If selection is unres
 
 **Inputs (H12).** Installation data: successful local claim and marker. Release constants: marker locations. Machine facts: user home and platform. `v0.22.4:hermes_cli/welcome_trial.py:132` · `v1.0.2:hermes_cli/anon_auth.py:632` · `v0.22.5:hermes_cli/welcome_trial.py:111` · `v1.0.2:hermes_cli/free_tier_bootstrap.py:234`. `v0.22.0:hermes_platform/resolver/known_dirs.py:36` · `v0.22.4:hermes_cli/install_state.py:109-112` · `v0.22.4:hermes_cli/install_state.py:149-161` · `v0.22.4:hermes_cli/welcome_trial.py:136-150`.
 
-From 0.22.0 through 0.22.4, consume the positive H13 transition in this same pass. Reuse the primary marker writer and transaction defined under `welcome-settle-reservation`.
+H12 is the mandatory success tail of H13. Under Q6 and ruling A, withhold both auth writes and the external marker together; report one determinate withheld claim, not a second marker notice. Release behaviour:
 
-1. Use the root-coordinated OS-user marker resolved by `welcome-settle-reservation`. Require a successful grandfather transition in this invocation; never infer it from a guest flag alone. Write `{}` only to the primary, even over a reservation. A failed H13 causes no H12 write and does not reverse an independently completed H30. Test both outcomes with an existing reservation. From 0.22.5 only settlement remains.
+1. Use the root-coordinated OS-user marker resolved by `welcome-settle-reservation`. Require a successful grandfather transition in this invocation; never infer it from a guest flag alone. Write `{}` only to the primary, even over a reservation. A failed H13 causes no H12 write and does not reverse an independently completed H30. Test both outcomes with an existing reservation. From 0.22.5 grandfathering is absent.
 
 |First|Last|Delta|Source|
 |---|---|---|---|
@@ -426,7 +439,7 @@ From 0.21.0 through 1.0.2 this is the sole shared publisher for root `install_id
 
 1. One physical default root, install_id, not each profile. Demand only, not blanket new IDs. Validate and publish as follows; never treat new identity as old authority. Test absent, uppercase valid, bad UTF-8, BOM and malformed hex. No log salt merely for opening a room: the separate logging helper runs on log demand only.
 
-2. Under staged publication re-read root/install_id as stripped lower-case, match `^[0-9a-f]{32}$`. A valid value is returned even on a read-only root without rewriting. FileNotFound or decodable malformed text → mint once after second read; I/O or Unicode error → unavailable, no overwrite. Use UUID4 hex plus LF and the target private mode. Validate the staged replacement by rereading it; verify the committed result as well. Failure gives no ephemeral identity; stop authority-dependent work. Preserve lock-file convention `.install_id.lock` (POSIX empty, Windows initial NUL when empty), no stale holder as identity. Compare equality across homes, not generated bytes. Existing matching ID suppresses mint. `v1.0.2:hermes_cli/install_identity.py:23-84`. No unrelated request for `log_hash_salt` (`v1.0.2:gateway/platforms/helpers.py:502-536`).
+2. Under staged publication re-read root/install_id as stripped lower-case, match `^[0-9a-f]{32}$`. A valid value is returned even on a read-only root without rewriting. FileNotFound or decodable malformed text → mint once after second read; I/O or Unicode error → unavailable, no overwrite. Use UUID4 hex plus LF and the target private mode. Validate the staged replacement by rereading it; verify the committed result as well: the pass flags `install_id` for the engine's verify-after-publish check (`HomeView.verify_published`), so the commit hashes the published file after its rename and compares it with the staged fingerprint before the operation is acknowledged (a mismatch fails the commit). Other operations are not re-hashed after publish. Failure gives no ephemeral identity; stop authority-dependent work. Preserve lock-file convention `.install_id.lock` (POSIX empty, Windows initial NUL when empty), no stale holder as identity. Compare equality across homes, not generated bytes. Existing matching ID suppresses mint. `v1.0.2:hermes_cli/install_identity.py:23-84`. No unrelated request for `log_hash_salt` (`v1.0.2:gateway/platforms/helpers.py:502-536`).
 
 |First|Last|Delta|Source|
 |---|---|---|---|
@@ -448,19 +461,19 @@ No notice for a nondemanded ID. Report unavailable identity as a dependency erro
 
 ### models-create-root
 
-- Datum / scope: `models/` / root. Trigger: Enabled local runtime reaches directory creation or a supported move needs its destination.
-- Introduced: 0.21.1. Last carried: 1.0.2. Needed: the trigger is proved and a directory required at this point is missing. A clock change alone never qualifies.
-- Fresh content and generator: FRESH.md §3, Files and directories. Resolve enabled runtime first and ensure needed parents before eligible moves.
+- Datum / scope: `models/` / root. Trigger: the `models_dir().mkdir(parents=True, exist_ok=True)` of an enabled local runtime's start (`local_runtime.enabled` of the starting home). An unforced start reaches it only after `staged_models()` found a servable model in that directory (`v2026.9.7:hermes_cli/local_runtime/bootstrap.py:79–81,188–190,233–235`; `v0.21.6` same file `:136–138,419,455`; `v1.0.2` `:137–139,427,463`), so the directory exists there already: a **formal no-op**, nothing is created offline. A forced start is a request of the Local Models pane or the CLI, not a start of the data.
+- Introduced: 0.21.1. Last carried: 1.0.2. Needed: never (the routine has no offline work). The directories adoption needs (`models/`, `models/assets/`, 0.21.6..) are made by `models-adopt-profile-ggufs` with `mkdir(parents=True, exist_ok=True)` inside its per-file try, before the rename (`v0.21.6:hermes_cli/local_runtime/bootstrap.py:109–130`); they belong to that datum, not to this one.
+- Fresh content and generator: FRESH.md §3, Files and directories (the mode `models-adopt-profile-ggufs` gives a directory it makes).
 
 |First|Last|Behaviour|Source|
 |---|---|---|---|
-|0.21.1|1.0.2|Ensure the model directory on actual use.|`v2026.9.7:hermes_cli/local_runtime/bootstrap.py:181–234`|
+|0.21.1|1.0.2|Ensure the model directory on actual use: reached only with a staged model in it (formal no-op).|`v2026.9.7:hermes_cli/local_runtime/bootstrap.py:181–234`|
 
 1. Test the original inputs and each member’s level before staging. Treat locks as stale; report unknown inputs instead of substituting defaults.
-2. Create only required directories, including assets only when needed. Evaluate the original candidates before staging: a move needs its parent before publication, whereas the separate engine path can return before mkdir when nothing is staged. Enabling the runtime alone is not enough. Never download or generate a preset (`v1.0.2:hermes_cli/local_runtime/bootstrap.py:114–121,422–427,462–463`).
-3. Reopen and verify the specified content, mode and any indexes. The output itself is the completion marker, not an installation version. Compare generated times or IDs by format and stability on reread, not by fixture value.
+2. Create nothing: enabling the runtime alone is not enough, and a start with nothing staged returns before the mkdir. Never download or generate a preset (`v1.0.2:hermes_cli/local_runtime/bootstrap.py:114–121,422–427,462–463`).
+3. Nothing to verify: no output of this routine exists.
 
-Fixture: with the stated trigger and no output, expect the matching image from FRESH.md §3 (Files and directories) and no second write. Without the trigger expect no creation. This absorbs the FRESH.md §2 inventory entry for `models/`. Verify the spans with `git show TAG:hermes_cli/local_runtime/bootstrap.py` at the cited generators.
+Fixture: an enabled runtime with no `models/` and nothing to adopt: no creation, the step is skipped. An enabled runtime with an adoptable profile GGUF: `models/` (and `models/assets/` when an asset moves) are created by `models-adopt-profile-ggufs`. Without the trigger expect no creation. This absorbs the FRESH.md §2 inventory entry for `models/`. Verify the spans with `git show TAG:hermes_cli/local_runtime/bootstrap.py` at the cited generators.
 
 ### models-adopt-profile-ggufs
 
@@ -505,7 +518,7 @@ Fixture: with the stated trigger and no output, expect the matching image from F
 1. Source build/update retries: `left-core-preserve-scope`, `left-core-record-existing-install` (same preimage, registry order). Catalog lookup on already-installed plugins: `plugins-nest-catalog-record` where invoked. H05 pending. With an authoritative target name inventory and proved package decisions, run only the independent subtraction: `skills-clean-bundled-provenance` on the active home then the applicable profile sweep. `v1.0.2:hermes_cli/{source_build.py:297–310,left_core_migration/migrate.py:273–326,515–549,update_cmd_maint.py:1290–1300}`.
 2. Config pass (coordinate original stamp with config catalogue): config-owned `config-rung-38`, `config-rung-41`, config-owned split-use helper (first stamp, 52/55); from 1.0.1 apply successful deferred effects before YAML commit. Then `plugins-record-settled-defaults`, then post-update notices including `relay-convert-exporters` after dotenv handling. `v1.0.2:hermes_cli/{config_migrations.py:560,607–635,update_cmd_maint.py:1196–1204,1300–1320,relay_plugin_migrate.py:232}`.
 3. Independent home/store starts: `soul-replace-stock`; historic `skills-import-sync-state`; `checkpoints-archive-legacy` before `checkpoints-refresh-excludes`. Dashboard: `achievements-relocate-snapshot`, `achievements-relocate-checkpoint`, `achievements-relocate-state` (actual calls on access; this is a valid linearization, not a mandatory cross-file barrier).
-4. Desktop: `desktop-lift-profile-plugins`; historic `setup-adopt-named-profile`, `setup-latch-returning-user` belong at their respective onboarding/guest starts. Before state opens run `install-create-id` through 0.20.6 or `install-publish-identity` thereafter on a proved lookup. After auth and state opens, run `welcome-settle-reservation` first, then the credentials grandfather check where carried, then `welcome-mark-machine` only on success. Enabled runtime: `models-create-root` then `models-adopt-profile-ggufs` **before** preset generation. Separate surfaces do not have a global Hermes scheduler ordering.
+4. Desktop: `desktop-lift-profile-plugins`; historic `setup-adopt-named-profile`, `setup-latch-returning-user` belong at their respective onboarding/guest starts. Before state opens run `install-create-id` through 0.20.6 or `install-publish-identity` thereafter on a proved lookup. After auth and state opens, run `onboarding-latch-first-install` where carried, then `welcome-settle-reservation`, then the credentials grandfather check where carried, then `welcome-mark-machine` only on success. Enabled runtime: `models-create-root` then `models-adopt-profile-ggufs` **before** preset generation. Separate surfaces do not have a global Hermes scheduler ordering.
 5. `skills-create-index` performs no offline write (F2=A). After `gateway-create-directory` run `bootstrap-record-result` only for real results.
 
 Cross-area prerequisites (base = target state declarations before their deferred indexes; a dependency never authorizes creating an unused store):
@@ -540,6 +553,7 @@ Cross-area prerequisites (base = target state declarations before their deferred
 |skills-clean-bundled-provenance|0.20.0|0.20.0|0.20.0|0.20.0|0.20.5|0.20.5|0.20.5|0.21.1|0.21.1|0.21.1|0.21.1|0.21.1|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|
 |home-create-skeleton|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|
 |install-create-id||||0.20.4|0.20.4|0.20.4|||||||||||||||||||||||||||
+|onboarding-latch-first-install|||||||||||||||0.22.0|0.22.0||||0.22.5|0.22.5|0.22.5|0.22.5|0.22.5|0.22.5|0.22.5|0.22.5|0.22.5|0.23.6|0.23.6|1.0.1|1.0.1|
 |welcome-settle-reservation|||||||||||||||0.22.0|0.22.0|0.22.0|0.22.0|0.22.0|0.22.0|0.22.0|0.22.0|0.22.0|0.22.0|0.22.0|0.22.0|0.22.0|0.22.0|0.22.0|0.22.0|0.22.0|0.22.0|
 |welcome-mark-machine|||||||||||||||0.22.0|0.22.0|0.22.0|0.22.0|0.22.0||||||||||||||
 |install-publish-identity|||||||0.21.0|0.21.1|0.21.1|0.21.3|0.21.4|0.21.4|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|

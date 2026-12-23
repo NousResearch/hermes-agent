@@ -77,9 +77,47 @@ installation under the writer lock and actively test writability before changing
    `.hermes-upgrade-*/backup/`. `finalize` permanently removes the backups. After that `rollback`
    refuses with “No retained baseline; rollback is unavailable after finalize.”
 
+Directory permission grants take effect before the operations that need them, restrictions
+afterward. The plan checks permissions for rename parents, directories being moved or
+deleted, and subtrees needed for a copy or seal. If those permissions are insufficient,
+the migration refuses before recording commit intent.
+
+A store's recovery files (`-wal`, `-shm`, `-journal`) are the ones beside the database file itself,
+also when a link names it from inside the home. They must be regular files; the tool reads nothing
+through a link there and reports the store instead. A store reached through a link, or under several
+names on Windows, is left alone while a recovery file beside another name may hold changes that are not
+in the database. Ordinary data writes follow links even outside the home; replacing one ordinary
+hard-link name separates that name. Moves and removals operate on the link entry, not its target.
+Readers, writers, and forensic copies see the same staged family. An independently changed
+recovery member is refused; a byte-identical replacement is accepted. A forensic copy with
+recovery members cannot be moved or removed by its main name alone.
+
+A migration may not leave more unmatched foreign-key values than the original store had. A value that
+was already unmatched stays accepted only while its stored type and bytes are unchanged, and only if
+every original foreign key on the same columns (or on some of them) left it unmatched too. Renamed
+tables and columns that carry such values must be declared; any declaration is validated. Each pass
+still checks that its rebuild preserves the rows it intends to keep.
+
+New rollback fingerprints distinguish exact symlink text (for example `./target` from `target`).
+Undo restores the original moved entry when still available. When it needs the fallback copy,
+it restores bytes, mode, link text and supported timestamps, not the original inode.
+File copies preserve logical bytes; on filesystems without reflinks the fallback may allocate
+the full logical size of a sparse file.
+
 A migration that cannot repair a staged file or store can abandon that edit and keep its
 separately staged diagnostic backup. The original, including any SQLite recovery sidecars,
-is not replaced by the failed repair.
+is not replaced by the failed repair. A recovery pass can retain an unopened, byte-for-byte
+forensic copy of the full store family and try repair on a separate staged candidate. A
+promoted candidate still has to pass verification before the original is replaced. A failed
+promotion leaves the prior staged store usable, including its committed WAL rows. A forensic
+copy follows the main file to its actual recovery sidecars and refuses a source with an open
+staged writer rather than copying an unstable family. A store
+family that the effective user cannot write in place is refused before staging. An unused
+sidecar (for example an empty `-wal` beside a DELETE-mode database) does not by itself block
+an upgrade. A migration can tighten a sidecar's permissions before opening the store; if the
+store keeps that sidecar, the tightened mode is retained. The engine refuses independently
+changed recovery bytes or removal of a sidecar needed for recovery. This does not change the
+rules for files that the release replaces by rename.
 
 ### Machine output
 

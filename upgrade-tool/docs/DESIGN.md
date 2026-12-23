@@ -153,6 +153,10 @@ to a path that is, or passes through, a symlink changes the real file and leaves
 also when the real file is outside the home (a profile's `.env` linked to the root's, a
 `config.yaml` linked into a dotfiles checkout). `remove` and `move` act on the link itself. Two
 paths that resolve to the same real file share one staged copy and one commit operation.
+A store linked out of the home is upgraded in place like any other file; one rule decides which
+linked or multiply named stores are left alone (`engine/home.py` `linked_fault`). A same-device shard needed for an outside target survives until
+rollback or finalize. Replacing one name of an ordinary hard-linked file separates that name
+from its siblings, as Hermes’s rename-based save does.
 
 When a real location is on another filesystem than `<root>`, or outside the installation, its stage
 and backup live in `.hermes-upgrade-<id>/` next to the real file, so every rename stays on one
@@ -173,7 +177,33 @@ installation through an overlay:
   staged file. A step never receives a writable handle to an original.
 - Creating, deleting and moving are recorded in the overlay and happen at commit.
 
-Originals are never opened for writing. A store is staged by copying its main file and its
+Originals are never opened for writing. The main and its `-wal`, `-shm` and `-journal` are one
+logical family for `store`, `store_reader` and `copy_store`. The members are the entries SQLite uses
+beside the file the store path leads to, inside or outside the home. Where SQLite resolves links
+(everywhere but Windows), a nonempty `-wal` or `-journal` beside a link to the store refuses it; on
+Windows a store reached through a link, a junction or a second name is refused while any companion
+exists. A member must be a regular file: SQLite does not follow a link there, so nothing is recovered
+through one. The `-wal` and `-shm` of a store in rollback mode are not used by SQLite; they stay where
+they are and must be unchanged at commit. The overlay supplies visible members even when the main has
+already been staged. Once SQLite owns a private writer, its sidecars are adjacent to the private
+main. A forensic copy takes every present member and refuses an open staged writer, and an unopened
+copy with sidecars cannot be split by moving or removing its main alone.
+
+`StoreFamilyError.path` is home-relative, and `reason` is one of:
+
+| Reason | Meaning |
+|---|---|
+| `out-of-scope` | A member is not a regular file, or the store path leads to nothing addressable (a link loop, engine state). This is not absence. |
+| `member-changed` | An independent edit changes, adds or removes participating recovery data, or would split a copied family. A byte-identical replacement is accepted regardless of provenance. |
+| `member-readonly` | SQLite needs write access to this recovery member. `StoreMemberReadOnlyError` also derives from `sqlite3.OperationalError`. |
+| `writer-open` | A raw family operation would consume the family of an open writer. |
+| `checkpoint-failed` | A staged writer has an open transaction, or its private WAL cannot be checkpointed. |
+
+A WAL-mode main requires write access to the WAL even when it is empty; a DELETE-mode main
+does not. Existing writable WAL and SHM may permit SQLite writes without directory write
+access, but the engine separately requires the permissions needed to publish by rename.
+
+A store is staged by copying its main file and its
 `-wal`, `-shm` and `-journal` sidecars byte for byte (everything is stopped, so the copy is
 consistent); SQLite then opens the staged copy and performs any pending WAL or hot-journal recovery
 there. Committing a store removes all of the original's sidecars together with replacing its main
@@ -229,11 +259,29 @@ The exact signatures of everything a migration may use are in
 | `REPLACE path` | original → backup, staged → original | new → stage, backup → original |
 | `CREATE path` | staged → original (path did not exist) | new → stage |
 | `DELETE path` | original → backup | backup → original |
-| `MOVE a → b` | rename original a to b (b did not exist) | rename back |
+| `MOVE a → b` | retain a fallback copy for a baseline entry, then rename a to b | rename the original back if available; otherwise restore the retained copy |
+| `CHMOD path` | apply journaled mode to the identified entry | restore its previous mode |
 
-Every operation is a sequence of same-filesystem renames and is idempotent: replaying it inspects
-which of original, backup and staged exist (and their hashes) and performs only what is missing.
-A store's `REPLACE` also issues `DELETE` for its original sidecars.
+Publication uses same-filesystem renames, journaled permission changes, and durable copies where
+a fallback is needed. Replay checks the journal position and the existing paths, images and
+identities before repeating an unfinished operation.
+A store's `REPLACE` also issues `DELETE` for its original sidecars. Journal prerequisite directory
+permission grants before dependent renames and restrictions afterward. A mixed change uses an
+intermediate mode with the old and granted permissions, and may add temporary owner read
+access for syncing directories. Grants apply to directories explicitly re-moded by the step;
+unusable untouched directories are not opened implicitly. Check directory identity and mode
+on replay. Before intent, check the ordered plan for access to rename parents and to a directory
+whose parent changes, including when it is deleted into the backup area. Verify readable
+subtrees required for copying or sealing; refuse unusable plans with `CommitAccessError`.
+Once a workspace copy is no longer needed, the engine can open its directories for cleanup.
+Old `CHMOD` records without `grant` keep their original interpretation.
+
+For a directory whose final mode would prevent descendant reads, record the expected subtree
+image before intent. Compare the published subtree with that image while it is still accessible;
+restore any copied timestamps before sealing. On forward recovery reopen any seal that may already
+have taken effect, verify again, and re-seal. A request that would block access to the upgrade
+workspace or a live staging shard is refused. Directory metadata is not evidence of descendant
+content.
 
 ### 4.5 Recovery
 
@@ -245,7 +293,10 @@ Run at the start of every command that changes anything, before preflight:
   `recover --rollback` undoes the applied operations instead.
 - `UNDO_INTENT` without `UNDO_DONE`: replay the undo.
 
-After recovery the installation is exactly the pre-state or the post-state of that migration.
+Completion installs the post-state; undo keeps the original entries where they are still
+available. Renaming a child may change its parent’s directory timestamps. A retained fallback
+copy can restore the bytes and metadata, not the original inode. Recovery refuses unexpected
+identities or unverifiable data instead of treating them as a completed operation.
 
 ### 4.6 Retained backups, rollback, finalize
 
@@ -257,8 +308,63 @@ pre-image, its own backup of that path is deleted after `TXN_COMMITTED` (journal
 `rollback` returns the installation to the baseline in one journaled undo (`UNDO_INTENT`, idempotent
 operations, `UNDO_DONE`): pre-images are restored, created paths removed, moves reversed.
 `TXN_COMMITTED` records size and SHA-256 of every path the tool wrote; `rollback` refuses, unless
-forced, when one of them has changed since (Hermes ran on the upgraded data). `finalize` deletes the
-baseline and writes `FINALIZED`.
+forced, when one of them has changed since (Hermes ran on the upgraded data). This
+obligation belongs to the path and follows it through later moves, even when an application has replaced
+the file. A file without owner read is compared under a journaled temporary owner-read grant with the
+last content verified for that path; unforced rollback refuses when they differ or cannot be compared. `finalize` deletes the
+baseline and writes `FINALIZED`. New link images hash the exact `os.readlink()` spelling; directory
+images distinguish the recursive interpretation. Older images still use their original normalized
+comparison. If a later edit consumes a moved entry, retain the original inode rather than pruning it in
+favor of a copy. A fallback copy preserves bytes, modes, literal link text and timestamps
+where the platform supports them, but cannot preserve inode identity. An older development
+journal whose writer already pruned the original can restore only the copy it retained.
+
+Ordinary rollback retains descendant fingerprints even under a restrictive directory. It records
+its temporary access changes before opening seals, checks the committed fingerprints, and restores
+committed modes on refusal. An interrupted access check without undo intent is cancelled by
+restoring the seals; after undo intent, recovery follows the inverse operations. An old metadata-only
+image cannot prove descendant integrity and is refused by ordinary rollback.
+
+An empty-directory removal (`HomeView.rmdir`) is published by `os.rmdir` itself; its `OP_DONE`
+records whether the removal was refused. A refused removal changed nothing: it is no baseline
+operation, never covers a later transaction's pre-image and is not pruned. Its pre-image is a record,
+not the directory: rollback recreates the directory with mode, access and modification times, owner
+and group, every extended attribute and, on Windows, the DACL and the settable attributes (read-only,
+hidden, system, archive, not-content-indexed). Bound: the recreated directory has a new inode, change
+time and creation time (no process can set them), and Linux inode flags (`chattr`) are not captured.
+Metadata the record cannot give back is refused before the commit intent, the directory is left and
+the run reports one `directory-kept` notice: an owner or group this process cannot restore, an
+extended attribute outside `user.*` and the POSIX ACLs unless root (an SELinux label included),
+BSD/macOS system flags unless root, any extended attribute or extended ACL on macOS (detected only),
+and on Windows an owner other than a new directory's, a named data stream or another attribute.
+If the metadata changes so between verification and publication, the removal is refused there.
+
+A file written in place (`HomeView.write_in_place`) keeps its inode, recorded as `identity` (device and
+inode number) when staged. Until finalize, every later write to that inode, through any of its names and
+in the same or a later migration, is in place too; within one migration all its names share one staged
+image, so publication, the committed fingerprint and recovery see the last write. Rollback writes the
+first pre-image back into that one inode (owner ruling DP9 = A); a backup that holds a name of such an
+inode (a later removal or replacement of it) is kept until that undo has run, so every name is
+re-linked to it. Only the recorded identity decides: another file that later stands at the same path is
+replaced as usual. A store on such a file is refused before the commit intent.
+
+A `MOVE` of a baseline entry keeps a byte copy and journals the entry's inode. Rollback renames the
+entry itself back; every later edit below the destination was undone from its own pre-image before.
+Only a forced rollback writes the copy's content into the renamed-back inode; the copy itself is used
+when the inode is gone. An in-place pre-image is superseded only by an earlier pre-image of the same
+inode.
+
+**Open findings (2026-12-23).** Undo and recovery after an interrupted run, combined with edits by a
+user or another program, are being redesigned: the undo of every operation will be decided from one
+ownership ledger instead of path and inode history. Until then these review findings stay open on this
+branch: EG2-04-COMPOSE-REPLACE-SUBTREE (a file without owner read, replaced by another program below a
+moved directory that can be searched but not listed, was missed by the unforced rollback's comparison);
+DP9f (recovery after an interrupted cleanup of a moved directory's copy could lose entries); DP9g (an
+in-place write refreshed the fingerprint of a directory that held an unrelated edit); DP9h (a forced
+rollback of a moved directory could write into an unrelated hard-linked file); DP9i (a hard-linked name
+that was moved and removed before the first in-place write came back as a separate file). The reviewers'
+examples hold on the merged code (`tests/engine/test_open_findings.py`), but other combinations of the
+same kind have not been reviewed.
 
 ### 4.7 External files
 
@@ -309,7 +415,7 @@ class Step:
     needed: Callable[[StepContext], bool]    # read-only
     apply: Callable[[StepContext], None]
     verify: Callable[[StepContext], None] | None = None   # raises VerificationError
-    datum: str | None = None                 # home-relative path this step changes, for the level rule
+    datum: str | None = None                 # evidence key for the level rule; need not be a physical path
 
 @dataclass(frozen=True, slots=True)
 class Migration:
@@ -324,7 +430,9 @@ A `Notice(id, scope, kind, message, applies)` reports owed work that no step is 
 example a plugin install the target release performs). The engine evaluates `applies` for every
 home in scope after the migration's steps and adds an owed entry when it is true. A notice that
 must name rows sets `entries` instead: a read-only function of the step context that yields
-`(kind, message)` pairs. A notice never makes a migration needed and is not counted as a step.
+`(kind, message)` pairs or `(kind, message, member_key)` triples. Keyed notices keep a
+non-rendered identity on `Owed`, so distinct members with the same wording are not deduplicated.
+A notice never makes a migration needed and is not counted as a step.
 Owed entries are written into the commit intent, so a run that crashes after the commit point
 still reports them when it is recovered; messages never contain secrets or data bytes.
 
@@ -335,22 +443,31 @@ still reports them when it is recovered; messages never contain secrets or data 
 | `home`, `root`, `homes` | `HomeView` objects |
 | `home.exists(rel)`, `home.read_bytes(rel)`, `home.read_text(rel)`, `home.iterdir(rel)`, `home.glob(pattern)` | overlay reads |
 | `home.writable(rel) -> Path` | staged copy of a file (copied on first call), for in-place edits |
-| `home.create(rel) -> Path` | staged path for a file that does not exist yet |
+| `home.create(rel, follow_symlinks=True) -> Path` | stage a new file; with `False`, address the leaf entry itself |
 | `home.write_bytes(rel, data)`, `home.write_text(rel, text)` | replace or create |
-| `home.remove(rel)`, `home.move(src, dst)` | recorded, applied at commit |
+| `home.remove(rel)`, `home.move(src, dst)` | act on leaf entries, not their referents; applied at commit |
 | `home.discard(rel)` | abandon the staged file or store at `rel`; the original shows again (section 4.2) |
-| `home.copy(src, dst)` | verbatim copy of a file to a new path; exempt from the parse check below |
+| `home.copy(src, dst, preserve_metadata=False, source_home=None)` | verbatim copy to a new path; opt in to copy2-style metadata and select another view of the same transaction |
+| `home.fingerprint(rel)` | stream the visible regular file and return `(size, lowercase SHA-256)`; only missing/non-file returns `None`; read errors propagate |
 | `home.copy_text(src, dst, encoding=, newline=)` | copy as text the way a release does (decode, drop the byte-order mark, chosen line ends); exempt from the parse check, verified as exactly that transformation |
 | `home.mkdir(rel, mode=, exist_ok=)` | create an empty directory at commit; never changes an existing one |
 | `home.chmod(rel, mode)` | set the permission bits of an existing file or directory at commit; rollback restores them |
 | `home.info(rel, follow_symlinks=)` | read-only metadata (`EntryInfo`: kind, mode, owner, identity, size, times, link target) as the overlay shows it |
 | `home.location(rel)` | the real absolute path of an entry, for comparing with paths recorded in the data; never for I/O |
-| `home.store(rel) -> sqlite3.Connection` | connection to the staged copy of a store; the engine owns closing and checkpointing |
+| `home.store(rel, raw=False, lineage=()) -> sqlite3.Connection` | staged writer; `raw` skips first-open normalization, not final verification; `lineage` is described below |
+| `home.copy_store(src, dst)` | unopened forensic family copy to an absent destination |
+| `home.promote_store(src, dst)` | checkpoint a staged candidate and atomically switch the destination overlay mapping without changing its retained pre-image |
 | `home.store_reader(rel) -> sqlite3.Connection` | read-only connection, usable in `needed` and markers |
 | `home.store_exists(rel)` | without staging it |
 | `ctx.progress(done, total)` | sub-step progress |
 | `ctx.owe(kind, message)` | work left to Hermes itself (needs release files or network); listed in the final report |
 | `ctx.evidence` | detection results (section 6), for steps that must tell a later release's data apart |
+
+To replace a link with a regular file, call `remove(rel)` then `create(rel, follow_symlinks=False)`
+in the same transaction. File metadata copies preserve the staged mode and recorded nanosecond
+atime/mtime through publication and replay, where supported. The stream fallback can allocate the
+full logical size of a sparse file when reflinks are unavailable. `Evidence.path_admissible(home,
+path)` is a physical floor/ceiling check independent of the datum level and migration target.
 
 Rules for steps:
 
@@ -402,12 +519,34 @@ Rules for steps:
 
 `engine` builds step units (a `root` step is one unit, an `each-home` step one unit per home),
 skips units whose `needed` is false (they still count as completed), runs `apply`, then all `verify`
-hooks, then the engine's own verification, then commits. The engine verifies that a migration made
-nothing worse: `integrity_check` on every staged store; `foreign_key_check`, failing only on
-violations the original store did not have; and a parse check on every staged YAML or JSON file
-(YAML read as Hermes reads it, duplicate keys allowed), skipped for a file whose original did not
-parse and for verbatim copies. A store whose original already fails `integrity_check` stops the run
-with an error that names it as damaged before the upgrade.
+hooks, then the engine's own verification, then commits. The verification makes sure that a
+migration made nothing worse.
+
+Before committing, the engine checks staged SQLite stores with `integrity_check` and
+`foreign_key_check`. It refuses any increase in unmatched complete keys for a final foreign-key
+constraint beyond what the before data can account for. An occurrence in the before image supplies
+credit only if it was unmatched under the projected final constraint and under every original
+foreign-key constraint on the translated child table whose child-column set is equal to or a subset
+of the translated final child-column set. Original supersets do not apply. If there are no
+qualifying original constraints, only the projection applies.
+
+Credit is a multiset of exact stored key values, not row identity. Every component must have the
+same SQLite storage class and payload in both images; no collation folding or affinity conversion is
+used to count credit. Within each image SQLite affinity and collation still decide whether the key
+matches a parent. A key with any NULL component is exempt. An absent parent matches no complete key.
+A final constraint with no SQLite finding needs no projection. If there is a finding but the
+translated parent columns cannot legally serve as a before key, the engine refuses. A projected
+implicit key keeps the before primary-key index and its collations if translation preserves the
+ordered index key; otherwise it uses the explicit translated columns.
+
+A declared lineage maps final table and column names to before names one-to-one. An undeclared name
+maps to itself only if that before name is unclaimed. Clean renames need no lineage; any supplied
+lineage is validated. The engine also checks staged YAML and JSON as the application would parse
+them, except for verbatim copies and already unparseable originals. An original SQLite store that
+fails `integrity_check` is reported as already damaged.
+
+Lineage is consumed during verification, not replay. The engine does not verify row fidelity, which is
+each pass's responsibility.
 
 ## 6. Detection
 

@@ -84,7 +84,7 @@ I = installation data, including Hermes-owned marker files. R = constants and ru
 |C52|LOST|PARTIAL|I scoped dotenv, YAML, PM layout; R conversion keys; M home and platform; U old cwd or launch-only values|Unresolved PATH keeps stamp below 52 and leaves later rungs of that home owed; a proved PM-contained executable is skipped without debt.|
 |C55|BLOCKS|PARTIAL|I pre-stamp YAML, gateway JSON and dotenv; R platform rows; U managed or launch-only settings|Only affirmative use may survive the split as a use mark.|
 |C01|BLOCKS|INPUT-ERROR|I YAML and newest good copy; R read guard|A fallback is not the document to migrate.|
-|A01|BLOCKS|PARTIAL|I profile roster, tombstones, root dotenv; R identity rules; U creation era|A missing file does not date a profile.|
+|A01|BLOCKS|RETIRED|I profile roster, tombstones, root dotenv; R identity rules|Owner ruling F5=B: the target's own sweep decides; the creation era is not an input.|
 |A02|BLOCKS|INPUT-ERROR|I dotenv bytes; R decoder; U managed backend|An encoding repair differs from a denied read.|
 |A03|BLOCKS|INPUT-ERROR|I auth envelope; R legacy formats|Parse failures and I/O errors take different paths.|
 |A08|LOST|PARTIAL|I root/profile grants and singletons; R old matching order; U era|Only a proved early conversion may use the broad fallback.|
@@ -222,9 +222,11 @@ Readers and boundaries: `v1.0.2:hermes_cli/config.py:1912` · `v1.0.2:hermes_cli
 
 ### A01 — Undated missing profile dotenv
 
-**PARTIAL** · `credentials.md:47–59,490; P1120` · F–0.22.5. I profile roster, tombstones, root dotenv; R identity rules; U creation era. A missing file does not date a profile.
+**RETIRED** (was PARTIAL) · `credentials.md:47–59,490; P1120` · F–0.22.5. I profile roster, tombstones, root dotenv; R identity rules.
 
-Residual: Eligible absent destination, root source present and competing admissible eras give different content or eligibility. Avoid an irreversible era choice even if a later reader would accept the result.
+Retired by owner ruling F5=B (2026-12-16): the target's own sweep decides; no era contest and no notice.
+
+Residual: none under F5=B. Competing admissible eras may give different content or eligibility; the target's own sweep is taken, as a real update at that target would do.
 
 Readers and boundaries: `v0.22.5:hermes_cli/profiles.py:1557` · `v0.22.6:hermes_cli/profiles.py:1481` · `v1.0.2:hermes_cli/profiles.py:1489` · `v1.0.2:hermes_cli/update_cmd_maint.py:1096`. `v2026.8.3:hermes_cli/profiles.py:1229-1278` · `v2026.8.31:hermes_cli/profiles.py:1419-1470` · `v2026.9.21:hermes_cli/profiles.py:333-350` · `v0.23.4:hermes_cli/profiles.py:485-511`.
 
@@ -803,9 +805,9 @@ Use the tagged `record_core_use` on the same candidate, before stamp. No second 
 
 ### A01 — `dotenv-seed-profile`
 
-**Owner:** credentials.md · **Pass and position:** seed-profile-env only slot before dotenv-start and config effects. **Sources:** §2 A01.
+**Owner:** credentials.md · **Pass and position:** seed-profile-env only slot before dotenv-start and config effects. **Sources:** §2 A01 (retired: the routine stays, its hold does not).
 
-1. Roster evaluated in situ, path aliases by physical identity, source bytes before sanitation. For competing undatable variants publish only common outcomes; never place a placeholder over a possible pending copy. Test a missing profile file with root bytes in last copy and first header releases: copy2 versus literal header; existing empty file survives both.
+1. Roster evaluated in situ, path aliases by physical identity, source bytes before sanitation. The target's own sweep decides eligibility and content (owner ruling F5=B, 2026-12-16): no common-outcome rule between undatable variants, no hold and no notice (A01 retired). Test a missing profile file with root bytes in last copy and first header releases: copy2 versus literal header; existing empty file survives both.
 
 `dotenv-seed-profile` cells: `0.20.0 0.20.0 0.20.0 0.20.0 0.20.0 0.20.0 0.21.0 0.21.0 0.21.0 0.21.0 0.21.4 0.21.4 0.21.4 0.21.4 0.21.4 0.21.4 0.21.4 0.21.4 0.21.4 0.21.4 0.22.6 0.22.6 0.22.6 0.22.6 0.22.6 0.22.6 0.23.4 0.23.4 0.23.4 0.23.4 0.23.4 0.23.4`
 
@@ -1196,7 +1198,6 @@ Kind (b) means a difference from ordinary update. Most are conditional on the ol
 
 |ID|Read-only condition|Final notice|
 |---|---|---|
-|A01|Eligible absent destination, root source present and competing admissible eras give different content or eligibility|Profile settings were not copied. Verify the starting version and the profile’s original settings.|
 |A08|Unmatched distinct OAuth candidates where the 0.21.1 fallback alone would discard one and eligibility cannot be dated|Two sign-ins were preserved. Verify which account each profile should use.|
 |A19|Configured MCP client with tokens, no valid issuer proof and malformed binding or colliding basename|A saved MCP sign-in could not be verified. Reconnect that server before use.|
 |A26|Known extracted adapter has retained grant or approval data and no verified successor import receipt|Integration sign-in data was preserved. Check access with the replacement plugin.|

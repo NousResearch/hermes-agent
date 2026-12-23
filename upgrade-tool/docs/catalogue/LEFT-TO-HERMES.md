@@ -22,7 +22,7 @@
 | C53 | Still missing browser config | real launch | STILL-WORKS-IF | Keep file absent and unmanaged, with original dotenv, until stamp_missing_config runs. |
 | C55 | Split-use proof #52/#55 | effective pre-split use | BLOCKS | A new stamp can erase the only evidence of eligibility. |
 | C56 | Real failed config rung | fixed input | STILL-WORKS-IF | Retain unstamped status or stop at the last successful prefix, not 57. |
-| A01 | Undated missing profile dotenv | trusted source era | BLOCKS | Header creation can permanently prevent the old inheritance path. |
+| A01 | Undated missing profile dotenv | none (retired, F5=B) | RETIRED | Owner ruling F5=B: the target's own sweep decides; no hold and no notice. |
 | A02 | Unreadable or managed dotenv | original backend or valid encoding | BLOCKS | Startup independently repairs BOM UTF-16 and NULs, not UTF-32 or invalid encodings. |
 | A03 | Corrupt auth envelope | repair and authority | BLOCKS | Read can preserve corrupt bytes but cannot reconstruct credentials. |
 | A04 | Clone/restore grant hygiene | real clone | STILL-WORKS | Clone/restore checks singleton, flat pool and blocks when creating a copy. |
@@ -348,9 +348,11 @@ Evidence: `v1.0.2:hermes_cli/config.py:1186` · `v1.0.2:hermes_cli/config_migrat
 
 ### A01 — Undated missing profile dotenv
 
-**BLOCKS** · `credentials.md:47–59,490; P1120` · F–0.22.5 · gateway / first applicable home or store open. Needs: trusted source era.
+**RETIRED** (was BLOCKS) · `credentials.md:47–59,490; P1120` · F–0.22.5 · gateway / first applicable home or store open. Needs: nothing (F5=B).
 
-backfill_profile_envs is update work, not boot. At 0.22.6 it switches from copying root to a header; existing files always win. Missing inherited settings change #49/#52, split-use and pool-reconcile-seeds. A header can permanently suppress the old copy. See the A01 hold in §4.
+Retired by owner ruling F5=B (2026-12-16): the target's own sweep decides; no era contest, no hold and no `credentials-profile-settings` notice.
+
+backfill_profile_envs is update work, not boot. At 0.22.6 it switches from copying root to a header; existing files always win. Missing inherited settings change #49/#52, split-use and pool-reconcile-seeds. A header can permanently suppress the old copy; under F5=B that is the target's own result, not a hold (§4 and §5 carry no active A01 handling).
 
 Evidence: `v0.22.5:hermes_cli/profiles.py:1557` · `v0.22.6:hermes_cli/profiles.py:1481` · `v1.0.2:hermes_cli/profiles.py:1489` · `v1.0.2:hermes_cli/update_cmd_maint.py:1096`.
 
@@ -1992,7 +1994,7 @@ Before a destructive or gate-closing step, compute dependency holds across files
 | C01 | Isolate the whole unreadable mapping. Run only passes shown independent of it. Do not advance its stamp or seed a replacement. | Repair YAML before dependent passes; do not promote a backup implicitly. |
 | C12 | Translate literal known entries; freeze only the unresolved owner, including its legacy key, suppressions and candidates. Stop before a whole-map save that would erase it. | Withhold ambiguous pool adoption and report provider mapping unresolved; review legacy provider names and addresses. |
 | C55 | Evaluate use before stamp or external effects. Carry proved use only. Where stamping destroys the only evidence, withhold that stamp and dependent scope/receipt writes; if inseparable stop the pair. Never mark Labs by absence. | Verify original split-feature use, install and set scope manually if proof was unavailable. |
-| A01 | Do not let the header writer occupy an unresolved old pathname. Establish historical roster, inherited source and target era first. Do not skip copying in a proved old variant. | Resolve the profile secret source before dependent conversions; no root credentials were copied by inference. |
+| A01 | Retired by owner ruling F5=B (2026-12-16): no hold. The target's own sweep decides eligibility and content (credentials.md `dotenv-seed-profile`); no era is established first. | None: no `credentials-profile-settings` notice. |
 | A02 | Keep the raw file. Run safe encoding repairs first. Exclude dependent keys from both writers and removals, including TOML activation. Stop if a joint rewrite cannot preserve them. | Recover the original profile environment before dependent edits. |
 | A03 | Do not treat corruption as empty. Exclude all participating stores from join, winner selection and pruning until repaired. Preserve bytes independently of any diagnostic sidecar. | Repair the unreadable credential store before grant or pool work; preserve its original copy. |
 | A09 | Freeze only the affected provider across root, profile and singleton files. Do not prune or generate a clean signature. Revisit owner seeds after resolution. | Verify provider ownership before consolidating or removing borrowed credentials. |
@@ -2042,7 +2044,7 @@ Observe container intent and bootstrap eligibility first. Open authoritative sta
 | C53 | Still missing browser config | Retry: real launch. Keep file absent and unmanaged, with original dotenv, until stamp_missing_config runs. |
 | C55 | Split-use proof #52/#55 | Hold: effective pre-split use. See §4. |
 | C56 | Real failed config rung | Retry: fixed input. Retain unstamped status or stop at the last successful prefix, not 57. |
-| A01 | Undated missing profile dotenv | Hold: trusted source era. See §4. |
+| A01 | Undated missing profile dotenv | Use: the target's own sweep decides (owner ruling F5=B); no hold, no notice. |
 | A02 | Unreadable or managed dotenv | Hold: original backend or valid encoding. See §4. |
 | A03 | Corrupt auth envelope | Hold: repair and authority. See §4. |
 | A06 | Nous mirror | Retry: shareable identity and actual shared path. Keep distinct source and mirror, no broadcast of guest or invented current login. |
@@ -2264,7 +2266,7 @@ Observe container intent and bootstrap eligibility first. Open authoritative sta
 | C53 | Still missing browser config | Retry: real launch. Keep file absent and unmanaged, with original dotenv, until stamp_missing_config runs. |
 | C55 | Split-use proof #52/#55 | Hold: effective pre-split use. See §4. |
 | C56 | Real failed config rung | Retry: fixed input. Retain unstamped status or stop at the last successful prefix, not 57. |
-| A01 | Undated missing profile dotenv | Hold: trusted source era. See §4. |
+| A01 | Undated missing profile dotenv | Use: the target's own sweep decides (owner ruling F5=B); no hold, no notice. |
 | A02 | Unreadable or managed dotenv | Hold: original backend or valid encoding. See §4. |
 | A03 | Corrupt auth envelope | Hold: repair and authority. See §4. |
 | A06 | Nous mirror | Retry: shareable identity and actual shared path. Keep distinct source and mirror, no broadcast of guest or invented current login. |

@@ -5,7 +5,7 @@
  * through the `hermes:speech:ledger:*` handlers and the `speechLedger` preload
  * bridge. Those are three separate wirings that must agree:
  *
- *   1. `ipcMain.handle` for cursor / commit / bind / claim
+ *   1. `ipcMain.handle` for cursor / commit / bind / claim / release
  *   2. a synchronous "is it wired?" answer the preload can read
  *   3. `contextBridge` exposing `speechLedger` ONLY when (1) is true
  *
@@ -38,6 +38,7 @@ export const CURSOR_CHANNEL = 'hermes:speech:ledger:cursor'
 export const COMMIT_CHANNEL = 'hermes:speech:ledger:commit'
 export const BIND_CHANNEL = 'hermes:speech:ledger:bind'
 export const CLAIM_CHANNEL = 'hermes:speech:ledger:claim'
+export const RELEASE_CHANNEL = 'hermes:speech:ledger:release'
 export const HALT_CHANNEL = 'hermes:speech:ledger:halt'
 export const ORPHANS_CHANNEL = 'hermes:speech:ledger:orphans'
 export const PLAYED_CHANNEL = 'hermes:speech:ledger:played'
@@ -47,10 +48,53 @@ export const SPEECH_LEDGER_CHANNELS = [
   COMMIT_CHANNEL,
   BIND_CHANNEL,
   CLAIM_CHANNEL,
+  RELEASE_CHANNEL,
   HALT_CHANNEL,
   ORPHANS_CHANNEL,
   PLAYED_CHANNEL
 ] as const
+
+/** The part of a page's `webContents` that says when the page is gone. */
+interface PageLifetime {
+  on(event: string, listener: () => void): unknown
+}
+
+/** A reload, a crash and a closed window all end the page without a word from it. */
+const PAGE_GONE = ['did-navigate', 'render-process-gone', 'destroyed'] as const
+
+/** Remembers which claimants live in which page, and releases their claims when that page is gone:
+ *  the page that replaces it would otherwise wait out the claim's lifetime. */
+function claimantTracker(ledger: SpeechLedger) {
+  const byPage = new WeakMap<object, Set<string>>()
+
+  return (sender: PageLifetime | undefined, windowId: string): void => {
+    if (!sender) {
+      return
+    }
+
+    const known = byPage.get(sender)
+
+    if (known) {
+      known.add(windowId)
+
+      return
+    }
+
+    const claimants = new Set([windowId])
+
+    byPage.set(sender, claimants)
+
+    for (const event of PAGE_GONE) {
+      sender.on(event, () => {
+        for (const claimant of claimants) {
+          void ledger.release?.(claimant)
+        }
+
+        claimants.clear()
+      })
+    }
+  }
+}
 
 /**
  * Register every ledger handler, atomically.
@@ -70,6 +114,8 @@ export function wireSpeechLedger(
   ipc.on(SPEECH_LEDGER_AVAILABLE_CHANNEL, event => {
     event.returnValue = wired
   })
+
+  const track = claimantTracker(ledger)
 
   const handlers: Array<[string, (event: unknown, arg?: unknown) => unknown]> = [
     [CURSOR_CHANNEL, (_event, turnId) => ledger.cursor(String(turnId ?? ''))],
@@ -98,11 +144,24 @@ export function wireSpeechLedger(
     ],
     [
       CLAIM_CHANNEL,
-      (_event, request) => {
+      (event, request) => {
         const turnId = String((request as { turnId?: unknown })?.turnId ?? '')
         const windowId = String((request as { windowId?: unknown })?.windowId ?? '')
 
+        track((event as { sender?: PageLifetime } | undefined)?.sender, windowId)
+
         return ledger.claim(turnId, windowId)
+      }
+    ],
+    [
+      RELEASE_CHANNEL,
+      async (_event, request) => {
+        const turnId = String((request as { turnId?: unknown })?.turnId ?? '')
+        const windowId = String((request as { windowId?: unknown })?.windowId ?? '')
+
+        await ledger.release?.(windowId, turnId)
+
+        return { ok: true }
       }
     ],
     [

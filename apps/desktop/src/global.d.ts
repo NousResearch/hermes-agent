@@ -163,6 +163,7 @@ declare global {
         commit: (entry: SpanCommit) => Promise<{ ok: boolean }>
         bind: (request: { pendingTurnId: string; turnId: string }) => Promise<{ ok: boolean }>
         claim: (request: { turnId: string; windowId: string }) => Promise<boolean>
+        release?: (request: { turnId: string; windowId: string }) => Promise<{ ok: boolean }>
         halt: (turnId: string) => Promise<{ ok: boolean }>
         orphans?: (withinMs: number) => Promise<OrphanTurn[]>
         played?: (withinMs: number) => Promise<PlayedSpan[]>

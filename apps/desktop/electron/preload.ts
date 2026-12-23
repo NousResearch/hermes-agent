@@ -149,6 +149,8 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
             ipcRenderer.invoke('hermes:speech:ledger:bind', request),
           claim: (request: { turnId: string; windowId: string }): Promise<boolean> =>
             ipcRenderer.invoke('hermes:speech:ledger:claim', request),
+          release: (request: { turnId: string; windowId: string }): Promise<{ ok: boolean }> =>
+            ipcRenderer.invoke('hermes:speech:ledger:release', request),
           halt: (turnId: string): Promise<{ ok: boolean }> => ipcRenderer.invoke('hermes:speech:ledger:halt', turnId),
           orphans: (withinMs: number): Promise<OrphanTurn[]> =>
             ipcRenderer.invoke('hermes:speech:ledger:orphans', withinMs),

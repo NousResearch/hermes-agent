@@ -15,9 +15,11 @@ import {
   playSpeechText,
   prefetchSpeechSpan,
   rekeySpeechPrefetch,
+  stopVoicePlayback,
   voicePlaybackStopToken
 } from '@/lib/voice-playback'
 import { whilePlaybackPaused } from '@/lib/voice-playback-output'
+import { audioTrace } from '@/lib/voice-playback-trace'
 import { $voicePlaybackPaused } from '@/store/voice-playback'
 
 import type { SinkSpan, SpeechSinkPort } from './types'
@@ -80,15 +82,21 @@ export function createVoicePlaybackSink(options: VoiceSinkOptions): SpeechSinkPo
   // One prefetch buffer per (turn, span): `playSpan` consumes exactly the one warmed for it.
   const prefetchKeyOf = (span: SinkSpan) => `${span.turnId}:${span.seq}`
 
+  /** The turn whose clip another window took over (see `cutSpan`). */
+  let cutTurn: string | null = null
+
   return {
     async playSpan(span) {
+      cutTurn = null
+
       const stopsBefore = voicePlaybackStopToken()
-      const stopped = () => voicePlaybackStopToken() !== stopsBefore
+      const stopped = () => voicePlaybackStopToken() !== stopsBefore || cutTurn === span.turnId
 
       // Paused: a new clip waits for Resume (the clip already playing is suspended in place).
       if (
         !(await whilePlaybackPaused(stopped)) ||
-        !(await waitForTurn(span.turnId, stopped))
+        !(await waitForTurn(span.turnId, stopped)) ||
+        stopped()
       ) {
         return { outcome: 'interrupted', started: false }
       }
@@ -96,23 +104,43 @@ export function createVoicePlaybackSink(options: VoiceSinkOptions): SpeechSinkPo
       // Held for the whole clip, then a short grace.
       holdTurn(span.turnId, CLIP_HOLD_MS)
 
-      const played = await play(span.text, {
-        ...options.playback(),
-        queued: true,
-        // Labels this turn's audio in the trace; the ledger, not this id, decides what may play.
-        utterance: span.turnId,
-        // Consume the audio warmed for THIS span while the previous one played, if any.
-        prefetchKey: prefetchKeyOf(span)
-      })
+      let played = false
+      let heard = false
 
-      // A finished reply's last clip has no next clip to wait for.
-      holdTurn(span.turnId, span.last || voicePlaybackStopToken() !== stopsBefore ? 0 : TURN_HOLD_MS)
-
-      if (voicePlaybackStopToken() !== stopsBefore) {
-        return { outcome: 'interrupted', started: played }
+      try {
+        played = await play(span.text, {
+          ...options.playback(),
+          queued: true,
+          // Labels this turn's audio in the trace; the ledger, not this id, decides what may play.
+          utterance: span.turnId,
+          onFirstAudio: () => {
+            heard = true
+          },
+          // Consume the audio warmed for THIS span while the previous one played, if any.
+          prefetchKey: prefetchKeyOf(span)
+        })
+      } catch (error) {
+        // Every way to play it failed (playback has already told the user why): a miss the core
+        // retries, unless part of the clip was already heard.
+        audioTrace('span:error', `turn=${span.turnId} seq=${span.seq} ${String(error)}`)
+      } finally {
+        // A finished reply's last clip has no next clip to wait for.
+        holdTurn(span.turnId, span.last || stopped() ? 0 : TURN_HOLD_MS)
       }
 
-      return { outcome: played ? 'ended' : 'failed', started: played }
+      if (stopped()) {
+        return { outcome: 'interrupted', started: played || heard }
+      }
+
+      return { outcome: played ? 'ended' : 'failed', started: played || heard }
+    },
+    cutSpan(turnId) {
+      cutTurn = turnId
+
+      // Only the turn that holds the speaker is sounding; one still waiting for it just gives up.
+      if (heldTurn?.turnId === turnId) {
+        stopVoicePlayback('claim-lost')
+      }
     },
     prefetchSpan(span) {
       prefetch(span.text, {

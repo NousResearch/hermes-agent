@@ -63,6 +63,8 @@ export interface SpanCommit {
   before?: string[]
   /** Ids of the units this span consumed (see `Unit.id` in content-cursor.ts). */
   units?: string[]
+  /** The chat it was played in: weak evidence only, since a session id changes on a restart. */
+  sessionId?: string
 }
 
 /** One consumed span, as the cursor hands it back (see `LedgerCursor.heardSpans`). */
@@ -81,6 +83,8 @@ export interface SpeechLedger {
   /** Single-speaker guard for one turn: the first `windowId` to claim it wins, peers get false.
    *  Every call from the owner renews the claim, so it cannot expire to a peer mid-turn. */
   claim(turnId: TurnId, windowId: string): Promise<boolean>
+  /** Give up `windowId`'s claim on a turn, so another pane need not wait for it to expire. Optional. */
+  release?(windowId: string, turnId: TurnId): Promise<void>
   /** Retire this turn, durably. Required, so a ledger cannot silently fail to persist a Stop. */
   halt(turnId: TurnId): Promise<void>
   /** Provisional (`live-`) turns that spoke within `withinMs` and were never bound to a durable id
@@ -96,6 +100,7 @@ export interface PlayedSpan {
   seq: number
   text: string
   at: number
+  sessionId?: string
 }
 
 /** See `SpeechLedger.orphans`: `firstText` is the turn's first played span. */
@@ -132,6 +137,8 @@ export interface SpanAttempt {
 /** Plays spans. Production wraps voice-playback.ts; tests inject a fake. */
 export interface SpeechSinkPort {
   playSpan(span: SinkSpan): Promise<SpanAttempt>
+  /** Optional: another window took this turn, so cut its clip (or the wait for one) now. */
+  cutSpan?(turnId: TurnId): void
   /** Optional: start synthesizing a later span while an earlier one plays. Produces no audible
    *  output and touches neither the ledger nor the speaker slot. */
   prefetchSpan?(span: SinkSpan): void

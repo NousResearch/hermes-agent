@@ -16,6 +16,7 @@
  *
  */
 
+import { randomUuid } from '@hermes/shared'
 import { useStore } from '@nanostores/react'
 import { useEffect, useMemo, useRef } from 'react'
 
@@ -268,16 +269,17 @@ function owningUserId(messages: Parameters<typeof selectTurnToSpeak>[0], assista
   return messages.slice(0, Math.max(at, 0)).findLast(message => message.role === 'user')?.id ?? '-'
 }
 
-/** ONE speaker identity per app window: a pane that remounts (session switch) reclaims its own
- *  turns at once instead of waiting out the claim its previous mount left behind. */
-const WINDOW_ID = `renderer-${Math.random().toString(36).slice(2)}`
+/** ONE speaker identity per mounted pane: the same chat in two split zones is two readers of one
+ *  reply, and only one may speak it. A pane that stops showing a chat releases its claims, so the pane
+ *  that shows it next does not wait for them to expire. */
+const newPaneId = () => `pane-${randomUuid()}`
 
 /** Re-drive delay for a sync that left words unread. */
 const RETRY_MS = 1500
-/** A claim held by another pane frees on renewal stop + TTL; poll it more gently. */
-const DENIED_RETRY_MS = 5000
+/** A claim held by another pane frees when that pane finishes, leaves or dies. */
+const DENIED_RETRY_MS = 2000
 /** Re-drives allowed without the transcript changing, so a sync that never settles cannot loop. A new
- *  snapshot resets the budget. 40 covers a claim's lifetime at DENIED_RETRY_MS. */
+ *  snapshot resets the budget. A refused claim does not count: it always frees or expires. */
 const MAX_IDLE_RETRIES = 40
 
 export function useAutoSpeakReplies({ conversationActive, sessionId, turnBusy = false }: AutoSpeakRepliesParams): void {
@@ -343,11 +345,12 @@ export function useAutoSpeakReplies({ conversationActive, sessionId, turnBusy = 
         yieldTurn: () => latest.current.conversationActive,
         // A background tab waits until it is shown, and so does a chat switched away from in this pane.
         standBy: turnSession =>
-          !latest.current.enabled ||
+          // Read from the store: a pane that unmounted mid-reply sees no more renders.
+          !$autoSpeakReplies.get() ||
           !latest.current.visible ||
           turnSession !== latest.current.sessionId,
         identityScope: () => identityScopeOf(latest.current),
-        windowId: WINDOW_ID
+        windowId: newPaneId()
       }),
     []
   )
@@ -361,6 +364,18 @@ export function useAutoSpeakReplies({ conversationActive, sessionId, turnBusy = 
     }
   }, [core, enabled])
 
+  // An unmounted pane finishes the reply it is reading and starts nothing more: its snapshot is frozen.
+  const pane = useMemo(() => ({ mounted: true }), [])
+
+  useEffect(() => {
+    pane.mounted = true
+
+    return () => void (pane.mounted = false)
+  }, [pane])
+
+  // Leaving a chat (another tab, another session, switched off, closed) hands its claims over.
+  useEffect(() => () => core.release(), [core, enabled, sessionId, visible])
+
   // Serialized drive: one sync at a time; a request while one runs re-runs it once more, and
   // every run reads the newest snapshot.
   //
@@ -373,13 +388,13 @@ export function useAutoSpeakReplies({ conversationActive, sessionId, turnBusy = 
     let idleRetries = 0
     let snapshot: unknown = null
 
-    const retryIn = (ms: number): void => {
+    const retryIn = (ms: number, counted = true): void => {
       if (latest.current.messages !== snapshot) {
         snapshot = latest.current.messages
         idleRetries = 0
       }
 
-      if (idleRetries >= MAX_IDLE_RETRIES) {
+      if (counted && idleRetries >= MAX_IDLE_RETRIES) {
         if (idleRetries === MAX_IDLE_RETRIES) {
           idleRetries += 1
           // Not a failure: a long tool run leaves the transcript unchanged, and its next snapshot
@@ -391,7 +406,7 @@ export function useAutoSpeakReplies({ conversationActive, sessionId, turnBusy = 
       }
 
       if (retry === null) {
-        idleRetries += 1
+        idleRetries += counted ? 1 : 0
         retry = setTimeout(() => {
           retry = null
           void run()
@@ -419,6 +434,8 @@ export function useAutoSpeakReplies({ conversationActive, sessionId, turnBusy = 
       }
     }
 
+    const onScreen = () => pane.mounted && latest.current.visible
+
     const run = async (): Promise<void> => {
       if (running) {
         queued = true
@@ -431,7 +448,7 @@ export function useAutoSpeakReplies({ conversationActive, sessionId, turnBusy = 
         retry = null
       }
 
-      if (!latest.current.enabled || !latest.current.visible) {
+      if (!latest.current.enabled || !onScreen()) {
         return
       }
 
@@ -479,8 +496,8 @@ export function useAutoSpeakReplies({ conversationActive, sessionId, turnBusy = 
           for (const [index, speech] of turns.entries()) {
             noteText(current.messages, speech)
 
-            if (!latest.current.visible) {
-              break // hidden mid-pass: the rest waits for the tab to be shown
+            if (!onScreen()) {
+              break // closed or hidden mid-pass: the rest waits for the tab to be shown
             }
 
             // Final-only: the live turn stays silent until it ends; then only its final reply reads.
@@ -507,7 +524,7 @@ export function useAutoSpeakReplies({ conversationActive, sessionId, turnBusy = 
 
             if (outcome.denied) {
               reportSilent(outcome.turnId ?? speech.id, 'claim-denied')
-              retryIn(DENIED_RETRY_MS)
+              retryIn(DENIED_RETRY_MS, false)
 
               break // keep the order: later turns wait for this one
             }
@@ -535,7 +552,7 @@ export function useAutoSpeakReplies({ conversationActive, sessionId, turnBusy = 
     }
 
     return run
-  }, [core, gate, reportSilent])
+  }, [core, gate, pane, reportSilent])
 
   useEffect(() => {
     // Every snapshot feeds the gate — even while read-aloud is off — so the baseline is the

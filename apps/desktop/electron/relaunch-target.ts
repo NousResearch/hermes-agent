@@ -345,6 +345,47 @@ export function removeAppImageRollbackMarker(backupPath: string): boolean {
   return unlinkRegularFile(rollbackRequestedMarkerPath(backupPath))
 }
 
+function openPendingAppImageRollbackMarker(
+  execPath: string,
+  env: NodeJS.ProcessEnv,
+  platform: NodeJS.Platform,
+  exclusive: boolean
+): string | null {
+  if (platform !== 'linux') {
+    return null
+  }
+
+  const candidate = resolvePendingAppImageRollback(execPath, env, env[APPIMAGE_ROLLBACK_BACKUP_ENV])
+
+  if (!candidate) {
+    return null
+  }
+
+  try {
+    const backupStat = fs.lstatSync(candidate, { throwIfNoEntry: false })
+
+    if (!backupStat?.isFile()) {
+      return null
+    }
+
+    const flags =
+      fs.constants.O_CREAT |
+      fs.constants.O_WRONLY |
+      fs.constants.O_NOFOLLOW |
+      fs.constants.O_NONBLOCK |
+      (exclusive ? fs.constants.O_EXCL : 0)
+    const fd = fs.openSync(rollbackRequestedMarkerPath(candidate), flags, 0o600)
+
+    try {
+      return fs.fstatSync(fd).isFile() ? candidate : null
+    } finally {
+      fs.closeSync(fd)
+    }
+  } catch {
+    return null
+  }
+}
+
 /**
  * Create a sibling `.rollback-requested` marker next to the pending rollback backup on Linux so the
  * launch supervisor pauses its timeout while a compatibility-refusal dialog awaits dismissal.
@@ -355,33 +396,35 @@ export function markPendingAppImageRollbackRequested(
   env: NodeJS.ProcessEnv = process.env,
   platform: NodeJS.Platform = process.platform
 ): boolean {
-  if (platform !== 'linux') {
-    return false
+  return openPendingAppImageRollbackMarker(execPath, env, platform, false) !== null
+}
+
+/**
+ * Temporarily create the sibling `.rollback-requested` marker while a supervised Linux startup
+ * prompt awaits user input. The returned callback removes the regular marker only when this call
+ * created it, so a refusal marker created before the dialog stays until exit and the bounded
+ * supervisor timeout resumes as soon as an interactive prompt closes.
+ */
+export function pausePendingAppImageRollbackTimeout(
+  execPath: string = process.execPath,
+  env: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform
+): () => void {
+  const backupPath = openPendingAppImageRollbackMarker(execPath, env, platform, true)
+
+  if (!backupPath) {
+    return () => undefined
   }
 
-  const candidate = resolvePendingAppImageRollback(execPath, env, env[APPIMAGE_ROLLBACK_BACKUP_ENV])
+  let released = false
 
-  if (!candidate) {
-    return false
-  }
-
-  try {
-    const backupStat = fs.lstatSync(candidate, { throwIfNoEntry: false })
-
-    if (!backupStat?.isFile()) {
-      return false
+  return () => {
+    if (released) {
+      return
     }
 
-    const flags = fs.constants.O_CREAT | fs.constants.O_WRONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK
-    const fd = fs.openSync(rollbackRequestedMarkerPath(candidate), flags, 0o600)
-
-    try {
-      return fs.fstatSync(fd).isFile()
-    } finally {
-      fs.closeSync(fd)
-    }
-  } catch {
-    return false
+    released = true
+    removeAppImageRollbackMarker(backupPath)
   }
 }
 

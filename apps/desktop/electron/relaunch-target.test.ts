@@ -12,6 +12,7 @@ import {
   markPendingAppImageRollbackRequested,
   mountFreeEnv,
   ownAppImage,
+  pausePendingAppImageRollbackTimeout,
   spawnRelaunch
 } from './relaunch-target'
 
@@ -546,6 +547,75 @@ describe('markPendingAppImageRollbackRequested', () => {
       fs.rmSync(root, { recursive: true, force: true })
     }
   })
+
+  it.skipIf(process.platform !== 'linux')(
+    'pausePendingAppImageRollbackTimeout creates and removes only its own regular marker',
+    () => {
+      const root = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-rb-pause-'))
+      const apps = path.join(root, 'apps')
+      const mount = path.join(root, '.mount_HermesAb12')
+      const image = path.join(apps, 'Hermes.AppImage')
+      const exe = path.join(mount, 'hermes')
+      const validName = '.Hermes.AppImage.hermes-rollback-12345678-1234-1234-1234-123456789abc'
+      const backup = path.join(apps, validName)
+      const marker = `${backup}.rollback-requested`
+      const victim = path.join(root, 'victim')
+      const env: NodeJS.ProcessEnv = { APPDIR: mount, APPIMAGE: image, [APPIMAGE_ROLLBACK_BACKUP_ENV]: validName }
+
+      try {
+        fs.mkdirSync(apps, { recursive: true })
+        fs.writeFileSync(image, 'app')
+        fs.writeFileSync(backup, 'backup')
+        fs.writeFileSync(victim, 'victim')
+
+        const release = pausePendingAppImageRollbackTimeout(exe, env, 'linux')
+        const stat = fs.lstatSync(marker)
+        expect(stat.isFile()).toBe(true)
+        expect(stat.mode & 0o777).toBe(0o600)
+        expect(env[APPIMAGE_ROLLBACK_BACKUP_ENV]).toBe(validName)
+        release()
+        expect(fs.existsSync(marker)).toBe(false)
+        // Idempotent second release does not remove a later marker created after release.
+        expect(markPendingAppImageRollbackRequested(exe, env, 'linux')).toBe(true)
+        release()
+        expect(fs.lstatSync(marker).isFile()).toBe(true)
+
+        // Pre-existing refusal marker stays intact when pause releases.
+        const releaseExisting = pausePendingAppImageRollbackTimeout(exe, env, 'linux')
+        releaseExisting()
+        expect(fs.lstatSync(marker).isFile()).toBe(true)
+        fs.unlinkSync(marker)
+
+        // Symlink marker is never followed or unlinked, and non-Linux is a no-op.
+        fs.symlinkSync(victim, marker)
+        const releaseSym = pausePendingAppImageRollbackTimeout(exe, env, 'linux')
+        releaseSym()
+        expect(fs.lstatSync(marker).isSymbolicLink()).toBe(true)
+        expect(fs.readFileSync(victim, 'utf8')).toBe('victim')
+        fs.unlinkSync(marker)
+
+        const releaseMac = pausePendingAppImageRollbackTimeout(exe, env, 'darwin')
+        expect(fs.existsSync(marker)).toBe(false)
+        releaseMac()
+
+        // If marker is replaced by a symlink while paused, release refuses to unlink it.
+        const releaseSwapped = pausePendingAppImageRollbackTimeout(exe, env, 'linux')
+        fs.unlinkSync(marker)
+        fs.symlinkSync(victim, marker)
+        releaseSwapped()
+        expect(fs.lstatSync(marker).isSymbolicLink()).toBe(true)
+        fs.unlinkSync(marker)
+
+        // Missing backup is a no-op without throwing.
+        fs.unlinkSync(backup)
+        const releaseMissing = pausePendingAppImageRollbackTimeout(exe, env, 'linux')
+        expect(fs.existsSync(marker)).toBe(false)
+        releaseMissing()
+      } finally {
+        fs.rmSync(root, { recursive: true, force: true })
+      }
+    }
+  )
 })
 
 describe('mountFreeEnv', () => {

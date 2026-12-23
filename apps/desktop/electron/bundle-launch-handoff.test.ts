@@ -1481,4 +1481,244 @@ describe('bundle-launch-handoff D7b state-compat wiring', () => {
       }
     }
   )
+
+  it.skipIf(process.platform !== 'linux')(
+    'pauses rollback timeout only while preceding upgrade and migration dialogs are open, keeping refusal marker until exit',
+    async () => {
+      const root = makeTempDir()
+      const userDataDir = path.join(root, 'user-data')
+      const hermesHome = path.join(root, '.hermes')
+      const resourcesPath = path.join(root, 'resources')
+      const payloadRoot = path.join(resourcesPath, 'agent-payload')
+      const storePython = path.join(payloadRoot, 'tools', 'python', 'bin', 'python3')
+      const xdg = path.join(root, 'xdg')
+      const emptyXdg = path.join(root, 'empty-xdg')
+      fs.mkdirSync(path.dirname(storePython), { recursive: true })
+      fs.mkdirSync(path.join(payloadRoot, 'bin'), { recursive: true })
+      fs.writeFileSync(path.join(payloadRoot, 'bin', 'hermes'), '#!/bin/sh\nexit 0\n', { mode: 0o755 })
+      fs.mkdirSync(userDataDir, { recursive: true })
+      fs.mkdirSync(hermesHome, { recursive: true })
+      fs.mkdirSync(emptyXdg, { recursive: true })
+
+      const storeRoot = payloadCopiesRoot({ ...process.env, XDG_DATA_HOME: xdg }, os.homedir())
+      const oldAppImage = path.join(root, 'Hermes-0.24.0.AppImage')
+      fs.writeFileSync(oldAppImage, 'old')
+      fs.mkdirSync(path.join(storeRoot, '0.24.0-old', 'agent-payload'), { recursive: true })
+      fs.writeFileSync(
+        path.join(storeRoot, '0.24.0-old', 'complete.json'),
+        JSON.stringify({ key: '0.24.0-old', version: '0.24.0', appImagePath: oldAppImage, channel: 'stable' })
+      )
+
+      const backupName = '.Hermes-0.24.0.AppImage.hermes-rollback-12345678-1234-1234-1234-123456789abc'
+      const backupPath = path.join(root, backupName)
+      const markerPath = `${backupPath}.rollback-requested`
+      fs.writeFileSync(backupPath, 'backup')
+
+      const origEnv = {
+        APPDIR: process.env.APPDIR,
+        APPIMAGE: process.env.APPIMAGE,
+        HERMES_APPIMAGE_ROLLBACK_BACKUP: process.env.HERMES_APPIMAGE_ROLLBACK_BACKUP,
+        XDG_DATA_HOME: process.env.XDG_DATA_HOME,
+        CI: process.env.CI,
+        GITHUB_ACTIONS: process.env.GITHUB_ACTIONS,
+        HERMES_DESKTOP_SKIP_QUIT_CONFIRM: process.env.HERMES_DESKTOP_SKIP_QUIT_CONFIRM,
+        HERMES_DESKTOP_USER_DATA_DIR: process.env.HERMES_DESKTOP_USER_DATA_DIR
+      }
+      process.env.APPDIR = path.dirname(process.execPath)
+      process.env.APPIMAGE = oldAppImage
+      process.env.HERMES_APPIMAGE_ROLLBACK_BACKUP = backupName
+      process.env.XDG_DATA_HOME = xdg
+      delete process.env.CI
+      delete process.env.GITHUB_ACTIONS
+      delete process.env.HERMES_DESKTOP_SKIP_QUIT_CONFIRM
+      delete process.env.HERMES_DESKTOP_USER_DATA_DIR
+
+      const stamp = makeStableStamp({
+        runtime: {
+          repoDir: 'hermes-agent',
+          toolsDir: 'tools',
+          storePython: 'tools/python/bin/python3',
+          sitePackages: 'venv/lib/python3/site-packages',
+          commands: { hermes: 'bin/hermes' }
+        }
+      })
+      const okCompat = async () => ({
+        ok: true as const,
+        status: 'compatible' as const,
+        targetVersion: '0.25.0',
+        profilesChecked: 1,
+        reason: 'ok'
+      })
+
+      try {
+        // 1. Linux upgrade confirmation dialog pauses while open and clears marker on dismissal.
+        const upgradeObserved: boolean[] = []
+        const secondaryExit = vi.fn()
+        const upgradeDialog = {
+          showMessageBox: vi.fn(async () => {
+            upgradeObserved.push(fs.lstatSync(markerPath, { throwIfNoEntry: false })?.isFile() === true)
+
+            return { response: 1, checkboxChecked: false }
+          })
+        }
+        await runSecondaryBundleHandoff({
+          app: {
+            getPath: () => userDataDir,
+            getVersion: () => '0.25.0',
+            isInApplicationsFolder: () => true,
+            moveToApplicationsFolder: () => false,
+            exit: secondaryExit
+          } as never,
+          dialog: upgradeDialog as never,
+          appName: 'Hermes Agent',
+          isPackaged: true,
+          installStamp: stamp,
+          hermesHome,
+          resourcesPath,
+          checkStateCompat: okCompat,
+          log: () => undefined
+        })
+        expect(upgradeObserved).toEqual([true])
+        expect(fs.existsSync(markerPath)).toBe(false)
+        expect(secondaryExit).toHaveBeenLastCalledWith(0)
+
+        // 2. Source migration downgrade warning and live-work prompt each pause while open, clear
+        //    before the next CLI call, and the subsequent state-compat refusal keeps the marker until exit(4).
+        const markerLog = path.join(root, 'marker-during-cli.log')
+        const inspectFile = path.join(root, 'inspect-risk.json')
+        const liveWorkFile = path.join(root, 'migrate-live.json')
+        const refusedFile = path.join(root, 'migrate-refused.json')
+        const baseExec = {
+          source_root: path.join(root, 'src'),
+          deleted_checkout: false,
+          stopped_pids: [],
+          removed_services: [],
+          reregistered_services: [],
+          removed_shims: [],
+          removed_gui_leftovers: [],
+          removed_runtime_trees: [],
+          pruned_config_keys: [],
+          cleaned_path_entries: [],
+          live_work_units: [],
+          warnings: [],
+          error: null
+        }
+        fs.writeFileSync(
+          inspectFile,
+          JSON.stringify({
+            found: true,
+            source_root: path.join(root, 'src'),
+            detected_via: ['shim'],
+            hermes_home: hermesHome,
+            git: {
+              is_git_repo: true,
+              is_worktree: false,
+              is_clean: true,
+              has_unpushed_commits: false,
+              origin_url: null,
+              is_official_origin: true,
+              branch: 'main',
+              commit: '1234567',
+              commit_date: 1700000000,
+              version: '0.26.0',
+              is_default_managed_path: true,
+              safe_to_delete: true,
+              keep_reasons: []
+            },
+            downgrade_risk: {
+              newer_than_bundle: true,
+              schema_newer: false,
+              source_version: '0.26.0',
+              bundle_version: '0.25.0',
+              source_schema_version: 1,
+              bundle_schema_version: 1,
+              reasons: ['source version is newer'],
+              warning: 'newer source'
+            },
+            running_gateway_pids: [],
+            live_work_units: [],
+            services: [],
+            cli_shims: [],
+            dangling_shims: [],
+            gui_leftovers: [],
+            stale_install_keys: [],
+            can_delete_checkout: true,
+            warnings: []
+          })
+        )
+        fs.writeFileSync(
+          liveWorkFile,
+          JSON.stringify({ ...baseExec, ok: false, status: 'live_work_blocked', live_work_units: ['cron:daily'] })
+        )
+        fs.writeFileSync(
+          refusedFile,
+          JSON.stringify({
+            ...baseExec,
+            ok: false,
+            status: 'refused',
+            stop_class: 'state_compat_unverified',
+            error: 'locked during migrate'
+          })
+        )
+        fs.writeFileSync(
+          storePython,
+          `#!/bin/sh
+has=0
+if [ -e "${markerPath}" ]; then has=1; fi
+case " $* " in
+  *" inspect "*) echo "inspect:$has" >> "${markerLog}"; cat "${inspectFile}" ;;
+  *" --force-stop "*) echo "migrate-force:$has" >> "${markerLog}"; cat "${refusedFile}" ;;
+  *) echo "migrate:$has" >> "${markerLog}"; cat "${liveWorkFile}" ;;
+esac
+`,
+          { mode: 0o755 }
+        )
+
+        process.env.XDG_DATA_HOME = emptyXdg
+        const migExit = vi.fn()
+        const migObserved: boolean[] = []
+        const migRes = await runBundleLaunchGuards({
+          app: {
+            getPath: () => userDataDir,
+            getVersion: () => '0.25.0',
+            isInApplicationsFolder: () => true,
+            moveToApplicationsFolder: () => false,
+            exit: migExit
+          } as never,
+          dialog: {
+            showMessageBox: vi.fn(async () => {
+              migObserved.push(fs.lstatSync(markerPath, { throwIfNoEntry: false })?.isFile() === true)
+
+              return { response: 0, checkboxChecked: false }
+            })
+          } as never,
+          appName: 'Hermes Agent',
+          isPackaged: true,
+          installStamp: stamp,
+          hermesHome,
+          resourcesPath,
+          checkStateCompat: okCompat,
+          log: () => undefined
+        })
+        expect(migObserved).toEqual([true, true, true])
+        expect(fs.readFileSync(markerLog, 'utf8').trim().split('\n')).toEqual([
+          'inspect:0',
+          'migrate:0',
+          'migrate-force:0'
+        ])
+        expect(migRes.sourceMigrationResult).toMatchObject({ action: 'exit', reason: 'state-compat-blocked' })
+        expect(migExit).toHaveBeenLastCalledWith(4)
+        expect(fs.lstatSync(markerPath, { throwIfNoEntry: false })?.isFile()).toBe(true)
+        expect(fs.existsSync(backupPath)).toBe(true)
+      } finally {
+        for (const [k, v] of Object.entries(origEnv)) {
+          if (v === undefined) {
+            delete process.env[k]
+          } else {
+            process.env[k] = v
+          }
+        }
+      }
+    }
+  )
 })

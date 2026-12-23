@@ -58,7 +58,8 @@ import {
   APPIMAGE_ROLLBACK_BACKUP_ENV,
   cleanupPendingAppImageRollback,
   mountFreeEnv,
-  ownAppImage
+  ownAppImage,
+  pausePendingAppImageRollbackTimeout
 } from './relaunch-target'
 import { removeStaleSingletonLock } from './singleton-lock'
 import {
@@ -507,6 +508,20 @@ function createMacGuardOptions(
   }
 }
 
+function wrapDialogWithRollbackPause(dialog: Pick<Dialog, 'showMessageBox'>): Pick<Dialog, 'showMessageBox'> {
+  return {
+    showMessageBox: (async (...args: Parameters<Dialog['showMessageBox']>) => {
+      const release = pausePendingAppImageRollbackTimeout(process.execPath, process.env, process.platform)
+
+      try {
+        return await Reflect.apply(dialog.showMessageBox, dialog, args)
+      } finally {
+        release()
+      }
+    }) as Dialog['showMessageBox']
+  }
+}
+
 function createLinuxGuardOptions(
   deps: SecondaryBundleHandoffDeps,
   opts: { homeDir: string; userDataDir: string; plan: PayloadCopyPlan | null; isSecondaryHandoff: boolean }
@@ -515,7 +530,7 @@ function createLinuxGuardOptions(
   const runningBuildKey = plan?.key ?? (deps.installStamp ? payloadCopyKey(deps.installStamp) : null)
 
   return {
-    dialog: deps.dialog,
+    dialog: wrapDialogWithRollbackPause(deps.dialog),
     appName: deps.appName,
     isPackaged: deps.isPackaged,
     installStamp: deps.installStamp,
@@ -867,7 +882,7 @@ export async function runBundleLaunchGuards(deps: BundleLaunchGuardsDeps): Promi
 
   if (inspectPayload) {
     sourceMigrationResult = await guardSourceToBundleMigration({
-      dialog: deps.dialog,
+      dialog: wrapDialogWithRollbackPause(deps.dialog),
       appName: deps.appName,
       isPackaged: deps.isPackaged,
       installStamp: deps.installStamp,

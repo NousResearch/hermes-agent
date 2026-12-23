@@ -146,7 +146,9 @@ VALID_HOOKS: set[str] = {
     "on_skill_lifecycle", "subagent_start", "subagent_stop",
     # pre_gateway_dispatch: once per incoming MessageEvent, after the internal-event guard, BEFORE
     # auth/pairing and dispatch. Kwargs: event, gateway, session_store. Return {"action": "skip",
-    # "reason"} -> drop; {"action": "rewrite", "text"} -> replace event.text; "allow"/None -> normal.
+    # "reason"} -> drop; {"action": "rewrite", "text"} -> replace event.text; {"action": "route",
+    # "thread_id"} (optional "text") -> override event.source.thread_id without modifying auth fields;
+    # "allow"/None -> normal.
     "pre_gateway_dispatch", "post_gateway_admission",  # post_*: fail-open consume, gateway/run_inbound_consumer.py
     # agent_loop_stopped: an agent turn was interrupted mid-run (/stop, or the running-agent
     # fast-path of /new; see gateway/run.py::_interrupt_and_clear_session). Kwargs: session_key,
@@ -226,11 +228,19 @@ VALID_HOOKS: set[str] = {
     # Return {"action": "skip_skills"} to skip a skill-only review or run a memory/combined one
     # memory-only (skill_manage undispatchable). Fail-open.
     "pre_background_review",
+    # pre_prompt_submit: once per normal user-typed prompt.submit, BEFORE session lookup/append
+    # (skipped for hidden/internal/hosted/relay/queued/rewind submits). Kwargs: session_id, text,
+    # surface, profile. Return None / {"action": "allow"}, {"action": "route", "session_id": "<sid>"},
+    # or {"action": "route", "new_session": True, "title": "<optional>"}. First valid "route" wins;
+    # fail-open on error.
+    "pre_prompt_submit",
 }
 
 # Hooks whose directive the shell-hook response parser has no channel for. VALID_HOOKS doubles as
 # the shell-hook allow-list, so these are refused loudly instead of having output silently ignored.
-SHELL_UNSUPPORTED_HOOKS: set[str] = {"transform_api_error_classification", "pre_background_review", "llm_http_response"}
+SHELL_UNSUPPORTED_HOOKS: set[str] = {
+    "transform_api_error_classification", "pre_background_review", "llm_http_response", "pre_prompt_submit",
+}
 
 _env_enabled = env_var_enabled  # imported by plugins/memory
 

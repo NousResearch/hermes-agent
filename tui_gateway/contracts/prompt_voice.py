@@ -82,6 +82,8 @@ class PromptSubmitResult(Result):
     survivor_user_row_ids: list[int | None] | None = None
     survivor_row_id_map: dict[str, int | None] | None = None
     turn_isolation: bool | None = None
+    # Set when a pre_prompt_submit hook routed this submit to a different or newly created session.
+    routed_session_id: str | None = None
     # RT-37: the gateway's durable ledger held work for this session, so the prompt was admitted into
     # the OWNER's FIFO (``status: queued``) and runs there after the current turn; nothing runs here.
     admission_id: str | None = None

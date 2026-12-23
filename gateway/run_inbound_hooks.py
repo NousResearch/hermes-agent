@@ -134,11 +134,14 @@ class GatewayInboundHooksMixin:
     async def _hm_pre_gateway_dispatch_hook(
         self, event: MessageEvent, source: SessionSource
     ) -> Optional[MessageEvent]:
-        """Run the ``pre_gateway_dispatch`` plugin hook; None = drop, else the (maybe rewritten) event.
+        """Run the ``pre_gateway_dispatch`` plugin hook; None = drop, else the (maybe rewritten/routed) event.
         Results: ``{"action": "skip"}`` → drop; ``{"action": "rewrite", "text"}`` → replace ``event.text``;
-        ``allow``/None → normal dispatch. On the messaging path it runs BEFORE auth so plugins can handle
-        unauthorized senders; on the producer path (webhook/relay, ``admit_producer``) it runs AFTER the
-        delivery's authorization, which preparing its payload performs, so it never sees a refused sender.
+        ``{"action": "route", "thread_id", ...}`` → override ``event.source.thread_id`` (and optionally
+        ``event.text``) without touching authorization fields (``platform``, ``chat_id``, ``chat_type``,
+        ``user_id``, ``profile``); ``allow``/None → normal dispatch. On the messaging path it runs BEFORE auth
+        so plugins can handle unauthorized senders; on the producer path (webhook/relay, ``admit_producer``)
+        it runs AFTER the delivery's authorization, which preparing its payload performs, so it never sees a
+        refused sender.
 
         Once per inbound message, at ingress (here, or ``admit_producer`` for webhook/relay), never
         while an admitted row EXECUTES: a messaging turn already passed it before its commit, and a
@@ -183,6 +186,34 @@ class GatewayInboundHooksMixin:
                         rewritten._rewritten_from = event  # accept_interrupt reaches the adapter's event
                         _carry_replied_voice_answer(event, rewritten, _new_text)
                         event = rewritten
+                break
+            if _action == "route":
+                _raw_thread_id = _result.get("thread_id")
+                if not isinstance(_raw_thread_id, str) or not _raw_thread_id.strip():
+                    logger.debug(
+                        "pre_gateway_dispatch route ignored: invalid thread_id=%r", _raw_thread_id
+                    )
+                    continue
+                _thread_id = _raw_thread_id.strip()
+                _new_source = dataclasses.replace(event.source, thread_id=_thread_id)
+                _new_text = _result.get("text")
+                _has_text = isinstance(_new_text, str)
+                if getattr(event, "_busy_observed", False):
+                    event.source = _new_source
+                    if _has_text:
+                        _carry_replied_voice_answer(event, event, _new_text)
+                        event.text = _new_text
+                else:
+                    from gateway.session_ingress_context import carry_callback
+                    _updates: dict = {"source": _new_source}
+                    if _has_text:
+                        _updates["text"] = _new_text
+                    routed = dataclasses.replace(event, **_updates)
+                    carry_callback(event, routed)
+                    routed._rewritten_from = event
+                    if _has_text:
+                        _carry_replied_voice_answer(event, routed, _new_text)
+                    event = routed
                 break
             if _action == "allow":
                 break

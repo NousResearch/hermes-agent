@@ -1136,10 +1136,8 @@ def _dedupe_display_generations(holder: StoreHolder, rows, *, drop_removed: bool
     *drop_removed*: *rows* also hold the removed rows (``active=0, compacted=0``: rewound, or replaced by a
     newer copy) and ``compacted``. A message whose newest copy is removed is not shown, so a rewind in a
     compression child never brings back the parent's copy. Copies share the ``message_uid`` or, across
-    segments, the display key (``DigestCopies``; a micro-compaction merge also stands for the rows it absorbed). *first_ids* gets each kept row's id ->
-    its message's first durable row id, a removed copy's included (a carried tail's superseded original):
-    the key no compaction or rotation moves. *members* gets, per logical message (a hidden one included), the
-    ids of every row folded into it."""
+    segments, the display key (``DigestCopies``). *first_ids* maps each shown id to its earliest copy,
+    including removed ones. *members* records all folded row ids, including for hidden messages."""
     seen: dict[tuple[Any, ...], Any] = {}
     first_id: dict[tuple[Any, ...], int] = {}
     uid_key: dict[Any, tuple[Any, ...]] = {}  # message_uid -> the display key of its first copy
@@ -1156,6 +1154,8 @@ def _dedupe_display_generations(holder: StoreHolder, rows, *, drop_removed: bool
         # 30k-row resume ~0.17 s, RT-39). No removed row at all: nothing can hide a copy.
         removed_ts = {row["timestamp"] for row in rows if not row["active"] and not row["compacted"]}
         drop_removed = bool(removed_ts)
+        if drop_removed and uid_groups.lineage:
+            digest_copies.reserve_carried(rows, uid_groups.key, removed_ts)
     for row in rows:
         copies, key = None, None
         if drop_removed:

@@ -18,8 +18,16 @@ class DigestCopies:
 
     def __init__(self, removed: dict[Any, bool]) -> None:
         self.removed = removed
+        self.segments: dict[str, set[Any]] = {}
         self.numbers: dict[bytes, dict[str, int]] = {}  # digest -> uid -> which equal message it is
         self.taken: dict[tuple[Any, bytes], set[int]] = {}
+
+    def reserve_carried(self, rows, key, timestamps) -> None:
+        # A carried uid has priority over a same-second lookalike appearing earlier in the child.
+        self.segments = {}
+        for row in rows:
+            if row["message_uid"] and row["timestamp"] in timestamps:
+                self.segments.setdefault(row["message_uid"], set()).add(key(row)[0])
 
     def __call__(self, digest: bytes, segment: Any, uid: Any, gone: bool) -> list[Any]:
         """The identities the row is matched by. A row without a uid cannot be told from any equal row, so it
@@ -31,7 +39,10 @@ class DigestCopies:
         numbers = self.numbers.setdefault(digest, {})
         taken = self.taken.setdefault((segment, digest), set())
         if uid not in numbers:
-            numbers[uid] = next(n for n in count() if n not in taken)
+            destinations = self.segments.get(uid, {segment})
+            numbers[uid] = next(n for n in count() if all(n not in self.taken.get((s, digest), ()) for s in destinations))
+            for s in destinations:
+                self.taken.setdefault((s, digest), set()).add(numbers[uid])
         taken.add(numbers[uid])
         nth = ("nth", digest, numbers[uid])
         return [nth] if gone else [nth, unidentified]

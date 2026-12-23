@@ -10,7 +10,7 @@ import json
 import sqlite3
 
 from persistence.authority.admissions import ActiveReplace, CarrierRewind, RetryRewriteRefused, SteerTransfers
-from persistence.core.errors import AuthorityRefusal
+from persistence.core.errors import AuthorityRefusal, PermanentStoreError
 from session_rules.api_payloads import compacted_api_payload
 from session_rules.automation import folded_payload
 
@@ -88,7 +88,10 @@ def _fold_queued(conn, admission_id, session_id, skip):
     if row is None or any(other[0] not in skip for other in later):
         raise AuthorityRefusal('stale_generation')
     _replace_queued(conn, admission_id, session_id)
-    payload = folded_payload(json.loads(row[1]))
+    try:
+        payload = folded_payload(json.loads(row[1]))
+    except (TypeError, ValueError, AttributeError) as exc:  # corrupt, or not a JSON object
+        raise PermanentStoreError(f"queued admission payload is corrupt: {exc!r}") from exc
     conn.execute('UPDATE session_admissions SET payload_json=? WHERE admission_id=?',
                  (_sqlite_payload_json(payload), admission_id))
 

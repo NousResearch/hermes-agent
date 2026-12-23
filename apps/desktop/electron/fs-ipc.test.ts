@@ -236,6 +236,15 @@ describe('hermes:fs:rename', () => {
     expect(fs.readFileSync(path.join(dir, 'b.txt'), 'utf8')).toBe('b.txt')
   })
 
+  // Same file id, different names: the id must not pass for "this is the file being renamed".
+  it.runIf(ignoresCase)('refuses the name of a hard link to the same file, spelled in another case', async () => {
+    const dir = folder('a.txt')
+    fs.linkSync(path.join(dir, 'a.txt'), path.join(dir, 'b.txt'))
+
+    await expect(rename(path.join(dir, 'a.txt'), 'B.txt')).rejects.toThrow('already exists')
+    expect(fs.readdirSync(dir).sort()).toEqual(['a.txt', 'b.txt'])
+  })
+
   // The same inode under both names is two entries here, so renaming would drop one.
   it.skipIf(ignoresCase)('refuses a hard link that differs only by case', async () => {
     const dir = folder('a.txt')

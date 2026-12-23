@@ -144,6 +144,12 @@ export async function renameTargetTaken(source: string, destination: string): Pr
     return false
   }
 
+  // File ids alone cannot decide it: Windows ids are rounded to a JS number and can collide, and two
+  // hard links share one. Any name that differs by more than letter case is another entry.
+  if (path.basename(source).toLowerCase() !== path.basename(destination).toLowerCase()) {
+    return true
+  }
+
   const from = await lstatOrNull(source)
 
   if (!from || !sameFile(from, taken)) {

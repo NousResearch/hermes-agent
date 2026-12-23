@@ -1,0 +1,19 @@
+name: atsprep
+title: ATSPrep
+repo: https://github.com/Devabubakar/atsprep-skills
+sha: 33e11f32557eab7660b7709b85874a14afc86613
+subdir: agent-plugin
+version: "1.2.0"
+description: "Resume and job-search tools through ATSPrep's hosted MCP server (Streamable HTTP at https://atsprep.com/mcp, no account, no keys): check a resume for ATS problems, match and tailor it to a job post, draft cover and resignation letters, practise interview answers, and review a LinkedIn headline and About section. Bundles five workflow skills. Agent Plugins v1 package (plugin.json + mcp.json + skills/), configuration only. Disclosure: every tool call goes to atsprep.com with the resume, job post or answer the user shares. Resume bullets are scored, and four tools draft wording, with open models on Cloudflare Workers AI. Resume text is not stored; the server logs the tool name, result and duration, keeps score labels under a one-way hash of the line, and counts a hashed IP address for daily limits. All tools are read-only. The tool set is served by that server at runtime and is not covered by the pinned sha."
+maintainer: ATSPrep
+tier: community
+category: tools
+docs_url: https://atsprep.com/mcp
+requires_hermes: ">=0.21.6"
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import logging
 import threading
+from dataclasses import replace
 from typing import Any, Callable, Optional
 
 from hermes_constants import get_hermes_home
@@ -123,7 +124,8 @@ def sync_from_config(load_cfg: Callable[[], dict[str, Any]]) -> None:
             # In-memory consent ends with the hook's config entry, so a removed-and-re-added hook asks again.
             configured = {(home_key, spec.event, spec.command) for spec in specs}
             _launch_consent.difference_update({c for c in _launch_consent if c[0] == home_key and c not in configured})
-            keep = {_key(home_key, spec) for spec in wanted}
+            keep = {_key(home_key, spec): spec for spec in reversed(wanted)}  # first entry wins
+            _refresh_settings(manager, keep)
             stale = {k for k in _registered if k[0] == home_key and k not in keep}
             _registered.difference_update(stale)
             for event in {k[1] for k in stale}:
@@ -177,6 +179,18 @@ def _hook_specs(cfg: Optional[dict[str, Any]]) -> tuple[Optional[list[ShellHookS
 def _key(home_key: str, spec: ShellHookSpec) -> tuple[str, str, Optional[str], str, bool]:
     # The mode is part of the identity: switching async_rewake re-registers the hook at the next sync.
     return (home_key, spec.event, spec.matcher, spec.command, spec.async_rewake)
+
+
+def _refresh_settings(manager: Any, wanted: dict) -> None:
+    """Refresh approved callbacks in place without changing dispatch order or in-flight decisions."""
+    for event in {key[1] for key in wanted}:
+        for cb in manager._hooks.get(event, []):
+            spec = wanted.get(getattr(cb, "shell_hook_key", None))
+            if spec is None or not spec._valid_fail_closed:
+                continue  # a malformed edit must not disarm a previously fail-closed guard
+            old = cb.shell_hook_spec
+            if (old.timeout, old.fail_closed) != (spec.timeout, spec.fail_closed):
+                cb.shell_hook_spec = replace(old, timeout=spec.timeout, fail_closed=spec.fail_closed)
 
 
 def _wire(manager: Any, home_key: str, specs: list[ShellHookSpec]) -> list[ShellHookSpec]:

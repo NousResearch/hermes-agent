@@ -199,7 +199,8 @@ def _send(fork: Any, capture: SideQuestionCapture, prompt: str, audit: _Audit,
 
     turn_id = f"{capture.turn_id}:{SIDE_QUESTION_ORIGIN}"
     task_id = str(uuid.uuid4())
-    api_request_id = f"{turn_id}:api:1"
+    # Separate command leases can ask different questions about the same parent turn.
+    api_request_id = f"{turn_id}:{task_id}:api:1"
     # Turn state a fork that never ran a turn lacks: the per-turn counters the request phases
     # read, the replay-canonicalization clock (build_api_messages), the ids middleware and relay
     # key on, and a non-streaming transport.

@@ -12,6 +12,7 @@ from __future__ import annotations
 import copy
 import json
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
@@ -526,3 +527,48 @@ def test_provider_error_returns_none_without_fallback(provider, issued):
     assert redeem_side_question(issued[-1], SIDE_PROMPT, plugin_id="next-prompt") is None
     assert len(provider.requests) == sent + 1
     assert all(r.get("model") != "fallback/model" for r in provider.requests)
+
+
+@pytest.mark.parametrize("fails", [False, True], ids=["success", "error"])
+def test_same_turn_command_side_questions_have_distinct_hook_pairs(provider, issued, monkeypatch, fails):
+    from hermes_cli import plugins as plugins_mod
+    from hermes_cli.plugins import PluginContext, PluginManager, PluginManifest
+
+    parent = _make_parent()
+    _run_parent_turn(parent, provider, tool_round=False)
+    tokens = [side_question_lease.issue_command_token(parent) for _ in range(2)]
+    assert all(tokens) and tokens[0] != tokens[1]
+    manager = PluginManager()
+    monkeypatch.setattr(plugins_mod, "_plugin_manager", manager)
+    monkeypatch.setattr(plugins_mod, "_plugin_managers_by_home", {})
+    ctx = PluginContext(PluginManifest(name="side-observer", source="user"), manager)
+    entered, release = threading.Event(), threading.Event()
+    pre, post = [], []
+
+    def on_pre(**payload):
+        pre.append(payload)
+        if len(pre) == 1:
+            entered.set()
+            assert release.wait(10)
+
+    ctx.register_hook("pre_auxiliary_call", on_pre)
+    ctx.register_hook("post_auxiliary_call", lambda **payload: post.append(payload))
+    provider.replies += [RuntimeError("synthetic provider failure") if fails else _response("ok", usage=_usage())
+                         for _ in range(2)]
+    expected = None if fails else "ok"
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        first = pool.submit(redeem_side_question, tokens[0], SIDE_PROMPT, plugin_id="next-prompt")
+        try:
+            assert entered.wait(10)
+            assert redeem_side_question(tokens[1], SIDE_PROMPT, plugin_id="next-prompt") == expected
+            assert len(pre) == 2
+            assert pre[0]["api_request_id"] != pre[1]["api_request_id"]
+        finally:
+            release.set()
+            assert first.result(timeout=10) == expected
+
+    assert len(post) == 2
+    assert {p["api_request_id"] for p in pre} == {p["api_request_id"] for p in post}
+    assert all(bool(p["error"]) == fails for p in post)
+    assert all(p["aux_task"] == "plugin_side_question" and p["plugin_id"] == "next-prompt" for p in pre + post)
+    assert len(provider.requests) == 3  # one parent request and two isolated side requests

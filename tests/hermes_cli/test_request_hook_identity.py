@@ -1,4 +1,4 @@
-"""Concurrent provider attempts must not collapse into the same hook gate."""
+"""Concurrent logical requests must not collapse into the same hook gate."""
 import threading
 from concurrent.futures import ThreadPoolExecutor
 
@@ -12,7 +12,7 @@ from hermes_cli.plugins import PluginManager
     "pre_auxiliary_call", "post_auxiliary_call",
 ])
 @pytest.mark.parametrize("with_request_id", [True, False])
-def test_distinct_provider_attempts_run_concurrently(hook_name, with_request_id):
+def test_distinct_logical_requests_run_concurrently(hook_name, with_request_id):
     manager = PluginManager()
     entered = threading.Event()
     release = threading.Event()

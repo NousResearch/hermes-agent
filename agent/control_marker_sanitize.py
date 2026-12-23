@@ -43,9 +43,9 @@ _CONTROL_MARKER_PATTERN = (
 _CONTROL_MARKER_RE = re.compile(_CONTROL_MARKER_PATTERN, re.IGNORECASE)
 _LEADING_SENTINELS_RE = re.compile(rf"^(?:\s*(?:{_CONTROL_MARKER_PATTERN})\s*)+", re.IGNORECASE)
 
-# Standalone bare role-framing line outside a fenced code block (e.g. `user`, `assistant:`, `SYSTEM`).
+# Standalone bare role-framing line outside a closed fenced code block (e.g. `user`, `assistant:`, `SYSTEM`).
 _BARE_ROLE_LINE_RE = re.compile(
-    r"^([ \t]*)(?:system|user|assistant|developer|tool|human|model)[ \t]*:?[ \t]*$",
+    r"^([ \t\u00a0]*)(?:system|user|assistant|developer|tool|human|model)[ \t\u00a0]*:?[ \t\u00a0]*$",
     re.IGNORECASE,
 )
 
@@ -54,9 +54,21 @@ _FENCE_OPEN_BACKTICK_RE = re.compile(r"^[ \t]{0,3}(`{3,})[^`]*$")
 _FENCE_OPEN_TILDE_RE = re.compile(r"^[ \t]{0,3}(~{3,}).*$")
 _FENCE_CLOSE_RE = re.compile(r"^[ \t]{0,3}(`{3,}|~{3,})[ \t]*$")
 
+# Single-character line endings split by Python's str.splitlines(keepends=True) (plus "\r\n").
+_SINGLE_CHAR_LINE_ENDINGS = (
+    "\n",
+    "\r",
+    "\x0b",
+    "\x0c",
+    "\x1c",
+    "\x1d",
+    "\x1e",
+    "\x85",
+    "\u2028",
+    "\u2029",
+)
+
 _TEXT_PART_TYPES = frozenset({"text", "input_text", "output_text"})
-# Two passes suffice for any nested ASCII-inside-DeepSeek token; 4 adds safety margin while staying O(n).
-_MAX_NEUTRALIZE_PASSES = 4
 
 
 def _has_format_controls(text: str) -> bool:
@@ -98,13 +110,16 @@ def _neutralize_once(text: str) -> str:
 def neutralize_control_markers(text: str) -> str:
     """Neutralize all raw LLM sentinel/control tokens in ``text`` (idempotent).
 
-    Leaves normal code, Markdown, HTML/XML tags, JSON syntax, and line-number
-    prefixes (e.g. ``1|line``) untouched.
+    Leaves normal code, Markdown, normal HTML/XML tags other than
+    ``<think>``/``<tool_call>``, JSON syntax, and line-number prefixes
+    (e.g. ``1|line``) untouched.
     """
     if not isinstance(text, str) or not text or "<" not in text:
         return text
     current = text
-    for _ in range(_MAX_NEUTRALIZE_PASSES):
+    # Each productive pass strictly decreases the count of '<' by at least 1,
+    # guaranteeing O(n) termination at the true fixed point for arbitrary nesting depth.
+    for _ in range(text.count("<") + 1):
         updated = _neutralize_once(current)
         if updated == current:
             return current
@@ -171,7 +186,9 @@ def strip_leading_control_sentinels(text: str) -> str:
     if not isinstance(text, str) or not text or "<" not in text:
         return text
     current = text
-    for _ in range(_MAX_NEUTRALIZE_PASSES):
+    # Each productive pass removes at least one '<' sentinel, guaranteeing
+    # O(n) convergence to the true fixed point for arbitrary stacking/nesting depth.
+    for _ in range(text.count("<") + 1):
         updated = _strip_leading_once(current)
         if updated == current:
             return current
@@ -184,7 +201,7 @@ def strip_leading_control_sentinels(text: str) -> str:
 def _split_line_ending(line: str) -> tuple[str, str]:
     if line.endswith("\r\n"):
         return line[:-2], "\r\n"
-    if line.endswith(("\n", "\r")):
+    if line.endswith(_SINGLE_CHAR_LINE_ENDINGS):
         return line[:-1], line[-1]
     return line, ""
 
@@ -197,46 +214,76 @@ def _fence_opener(body: str) -> tuple[str, int] | None:
     return marker[0], len(marker)
 
 
-def _is_fence_closer(body: str, fence_char: str, fence_len: int) -> bool:
+def _fence_closer(body: str) -> tuple[str, int] | None:
     match = _FENCE_CLOSE_RE.match(body)
     if match is None:
-        return False
+        return None
     marker = match.group(1)
-    return marker[0] == fence_char and len(marker) >= fence_len
+    return marker[0], len(marker)
+
+
+def _find_fence_closer(
+    closers: list[tuple[str, int] | None], start: int, fence_char: str, fence_len: int
+) -> int:
+    for j in range(start, len(closers)):
+        closer = closers[j]
+        if closer is not None and closer[0] == fence_char and closer[1] >= fence_len:
+            return j
+    return -1
+
+
+def _closed_fence_line_mask(bodies: list[str]) -> list[bool]:
+    """Return a per-line mask that is True only inside properly closed CommonMark fences."""
+    n = len(bodies)
+    in_closed = [False] * n
+    closers = [_fence_closer(body) for body in bodies]
+    suffix_max: dict[str, list[int]] = {"`": [0] * (n + 1), "~": [0] * (n + 1)}
+    for idx in range(n - 1, -1, -1):
+        closer = closers[idx]
+        for ch in ("`", "~"):
+            cur = closer[1] if closer is not None and closer[0] == ch else 0
+            suffix_max[ch][idx] = max(suffix_max[ch][idx + 1], cur)
+    i = 0
+    while i < n:
+        opener = _fence_opener(bodies[i])
+        if opener is None or suffix_max[opener[0]][i + 1] < opener[1]:
+            i += 1
+            continue
+        fchar, flen = opener
+        close_idx = _find_fence_closer(closers, i + 1, fchar, flen)
+        if close_idx < 0:
+            i += 1
+            continue
+        in_closed[i : close_idx + 1] = [True] * (close_idx - i + 1)
+        i = close_idx + 1
+    return in_closed
 
 
 def neutralize_memory_entry(text: str) -> str:
-    """Neutralize control tokens everywhere and contain bare role-marker lines outside code fences.
+    """Neutralize control tokens everywhere and contain bare role-marker lines outside closed code fences.
 
     Raw sentinel tokens are neutralized everywhere (tokenizers interpret them
     even inside Markdown code fences). Standalone bare role-marker lines
-    (``user``, ``assistant:``, ``SYSTEM``, ...) outside fenced code blocks are
-    blockquote-prefixed (``> ``) so they cannot mimic conversation role turns,
-    while pre-existing fenced code blocks are preserved verbatim. Idempotent.
+    (``user``, ``assistant:``, ``SYSTEM``, ...) outside properly closed
+    CommonMark fenced code blocks are blockquote-prefixed (``> ``) so they
+    cannot mimic conversation role turns, while closed fenced code blocks are
+    preserved verbatim. Unclosed fence openers are treated as normal text so
+    an injected opener cannot hide subsequent bare role lines. Idempotent.
     """
     if not isinstance(text, str) or not text:
         return text
     neutralized = neutralize_control_markers(text)
-    fence_char: str | None = None
-    fence_len = 0
+    lines = neutralized.splitlines(keepends=True)
+    parts = [_split_line_ending(line) for line in lines]
+    in_closed_fence = _closed_fence_line_mask([body for body, _ in parts])
     out: list[str] = []
-    for line in neutralized.splitlines(keepends=True):
-        body, ending = _split_line_ending(line)
-        if fence_char is not None:
-            if _is_fence_closer(body, fence_char, fence_len):
-                fence_char, fence_len = None, 0
-            out.append(line)
-            continue
-        opener = _fence_opener(body)
-        if opener is not None:
-            fence_char, fence_len = opener
-            out.append(line)
-            continue
-        role_match = _BARE_ROLE_LINE_RE.match(body)
-        if role_match is not None:
-            indent = role_match.group(1)
-            out.append(f"{indent}> {body[len(indent):]}{ending}")
-            continue
+    for line, (body, ending), is_fenced in zip(lines, parts, in_closed_fence):
+        if not is_fenced:
+            role_match = _BARE_ROLE_LINE_RE.match(body)
+            if role_match is not None:
+                indent = role_match.group(1)
+                out.append(f"{indent}> {body[len(indent):]}{ending}")
+                continue
         out.append(line)
     return "".join(out)
 

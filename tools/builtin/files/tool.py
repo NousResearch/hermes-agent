@@ -1016,6 +1016,7 @@ def write_file_tool(path: str, content: str, task_id: str = "default",
     (unadvertised in the schema; the mirror rejection error teaches it — the
     cross-PROFILE guard it was named for no longer exists).
     """
+    path = strip_leading_control_sentinels(path)
     # write_file checks the binary-document guard before the mirror guard.
     err = (_check_sensitive_path(path, task_id)
            or _check_binary_document_write(path, task_id)
@@ -1111,6 +1112,10 @@ def _collect_v4a_header_paths(patch: str) -> tuple[list[str], list[str], list[st
     return paths, content_paths, entry_paths
 
 
+def _strip_optional_path(path: str | None) -> str | None:
+    return strip_leading_control_sentinels(path) if isinstance(path, str) else path
+
+
 def patch_tool(mode: str | None = None, path: str | None = None, old_string: str | None = None,
                new_string: str | None = None, replace_all: bool = False, patch: str | None = None,
                task_id: str = "default", cross_profile: bool = False,
@@ -1122,6 +1127,7 @@ def patch_tool(mode: str | None = None, path: str | None = None, old_string: str
     carries both shapes, and ``cross_profile`` has ``write_file``'s semantics (mirror-guard
     bypass only).
     """
+    path = _strip_optional_path(path)
     shape = patch_shape({"mode": mode, "path": path, "old_string": old_string, "patch": patch})
     if shape is None:
         return tool_error(PATCH_SHAPE_ERROR)

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { graftRefreshedTailOntoBackfill } from '@/app/chat/transcript-backfill'
+import { graftRefreshedTailOntoBackfill, mergeOlderTranscriptPage } from '@/app/chat/transcript-backfill'
 import { type ChatMessage, type ChatMessagePart, textPart, toChatMessages } from '@/lib/chat-messages'
 
 import { bindAcceptedCorrection } from './optimistic-user-dedup'
@@ -136,5 +136,31 @@ describe('a message sent mid-turn and its stored row', () => {
       expect(merge(first)).toEqual([first[1].id, 'user-2-b'])
       expect(merge(second)).toEqual([second[1].id, second[2].id])
     }
+  })
+
+  it('keeps the send id a bubble learns while a refresh is out', () => {
+    const start = [...stored(priorReply), bubble('user-1-a')]
+    const next = preserveLocalPendingTurnMessages(stored(priorReply), start)
+    const shown = overlayConcurrentMessageChanges(next, start, accepted(start, 'user-1-a', SUB))
+
+    expect(shown.at(-1)).toMatchObject({ id: 'user-1-a', submissionId: SUB })
+  })
+
+  it('is found by its send id when an older page loads and when a tail is grafted on', () => {
+    const live = (send: string) => accepted([bubble('user-1-a'), stream(textPart('checked'))], 'user-1-a', send)
+    const newer = stored({ id: 200, role: 'assistant', content: 'newer', timestamp: 200 })
+    const paged = (send: string) => userIds(mergeOlderTranscriptPage([...newer, ...live(send)], stored(priorReply, prompt())))
+
+    expect(paged(SUB)).toHaveLength(1)
+    expect(paged(REPEAT_SUB)).toContain('user-1-a')
+
+    const [call, result] = round(91, 'call-1')
+    const reply = { id: 93, role: 'assistant', content: 'done', timestamp: 93 }
+    const answer = { id: 102, role: 'assistant', content: 'checked', timestamp: 102 }
+    const screen = [...stored({ ...call, content: 'checking' }, result, reply, priorReply), ...live(SUB)]
+    const grafted = graftRefreshedTailOntoBackfill(stored(reply, priorReply, prompt(), answer), screen)
+
+    // Neither the bubble nor the streamed copy of the stored answer stays behind.
+    expect(grafted.filter(message => message.rowId === undefined)).toEqual([])
   })
 })

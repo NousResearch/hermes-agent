@@ -22,6 +22,7 @@ import {
   dropReceiptTurnsThePageHolds,
   swapPageRowsCutByTheBoundaryForLiveCopy
 } from '@/app/chat/transcript-receipt-turns'
+import { optimisticSend } from '@/app/session/hooks/use-session-actions/optimistic-user-dedup'
 import { transcriptRowIds } from '@/app/session/hooks/use-session-actions/pending-turn-identity'
 import { getOlderSessionMessages, getSessionMessages, type ProfileScope } from '@/hermes'
 import { type ChatMessage, chatMessageText, heldSubmissionIds, toChatMessages } from '@/lib/chat-messages'
@@ -107,7 +108,7 @@ function retiredOptimisticUserIndices(existing: ChatMessage[], olderPage: ChatMe
   }
 
   existing.forEach((message, index) => {
-    if (message.role === 'user' && message.rowId === undefined && storedSubmissions.has(message.id)) {
+    if (message.role === 'user' && message.rowId === undefined && storedSubmissions.has(optimisticSend(message))) {
       retired.add(index)
     }
   })
@@ -474,7 +475,7 @@ interface StoredRowSlot {
  *  follow-ups in order. */
 function withoutLiveTurnsThePageStores(trailing: ChatMessage[], page: ChatMessage[]): ChatMessage[] {
   const stored = new Set(page.flatMap(message => heldSubmissionIds(message).map(id => `user-${id}`)))
-  const start = trailing.findIndex(message => message.role === 'user' && stored.has(message.id))
+  const start = trailing.findIndex(message => message.role === 'user' && stored.has(optimisticSend(message)))
 
   return start < 0 ? trailing : trailing.slice(0, start)
 }

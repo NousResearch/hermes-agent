@@ -211,7 +211,7 @@ function isOptimisticUserMessage(message: ChatMessage): boolean {
 
 /** The send an unstored bubble shows, as `user-<submissionId>`. A mid-turn correction's bubble is painted
  *  before the gateway names it, so it keeps its screen id and learns its `submissionId` on acceptance. */
-const optimisticSend = (message: ChatMessage): string =>
+export const optimisticSend = (message: ChatMessage): string =>
   isOptimisticUserMessage(message) && message.rowId === undefined && message.submissionId
     ? `user-${message.submissionId}`
     : message.id

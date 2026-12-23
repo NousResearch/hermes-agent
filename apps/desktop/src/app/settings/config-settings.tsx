@@ -603,6 +603,10 @@ function ConfigSettingsInner({
   })
 
   useEffect(() => {
+    if (activeSectionId !== 'voice') {
+      return
+    }
+
     let cancelled = false
 
     getElevenLabsVoices(requestScope)
@@ -623,7 +627,7 @@ function ConfigSettingsInner({
 
     return () => void (cancelled = true)
     // scopeProfile is constant per mount (the inner component is keyed on it).
-  }, [requestScope])
+  }, [activeSectionId, requestScope])
 
   // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- autosave bookkeeping refs, not an atom mirror
   useEffect(() => {

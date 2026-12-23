@@ -985,4 +985,18 @@ describe('Advanced sub-view tabs', () => {
     expect(await screen.findByRole('switch', CHECKPOINTS)).toBeTruthy()
     expect(screen.queryByRole('tablist')).toBeNull()
   })
+
+  it('fetches ElevenLabs voices only on the Voice section', async () => {
+    $shellChoice.set(true)
+    getHermesConfigRecord.mockResolvedValue({ checkpoints: { enabled: false } })
+    getElevenLabsVoices.mockClear()
+
+    const safety = renderConfigSettings('safety')
+    expect(await screen.findByRole('switch', CHECKPOINTS)).toBeTruthy()
+    expect(getElevenLabsVoices).not.toHaveBeenCalled()
+    safety.unmount()
+
+    renderConfigSettings('voice')
+    await waitFor(() => expect(getElevenLabsVoices).toHaveBeenCalledTimes(1))
+  })
 })

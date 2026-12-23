@@ -479,6 +479,18 @@ function withoutLiveTurnsThePageStores(trailing: ChatMessage[], page: ChatMessag
   return start < 0 ? trailing : trailing.slice(0, start)
 }
 
+/** Without a named final row, partial/live bubbles may still hold an uncommitted suffix. */
+function isAddressedByItsFinalRow(message: ChatMessage): boolean {
+  if (message.pending || message.interim || message.error) {
+    return false
+  }
+
+  return (
+    message.persistedTurn?.final_assistant_row_id !== undefined ||
+    (message.durableComplete !== false && message.persistedTurn?.complete !== false)
+  )
+}
+
 /**
  * Stored-id merge for a page that overlaps the window but does not anchor in
  * front of it. A row with no stored id travels with the next stored row after
@@ -564,14 +576,9 @@ function mergeOverlappingTail(previous: ChatMessage[], refreshedTail: ChatMessag
       // A completed live reply is addressed by its final row; hydration can
       // fold that row into an earlier tool bubble. Give both the fold's slot,
       // so the fresh copy replaces the live one without losing its leading rows.
-      // Without a named final row, partial/live bubbles may still hold an uncommitted suffix.
       const covered =
         !fresh &&
-        !message.pending &&
-        !message.interim &&
-        !message.error &&
-        (message.persistedTurn?.final_assistant_row_id !== undefined ||
-          (message.durableComplete !== false && message.persistedTurn?.complete !== false)) &&
+        isAddressedByItsFinalRow(message) &&
         folded?.role === message.role &&
         sourceIds.every(id => refreshedBySource.get(id) === folded)
 

@@ -12,9 +12,9 @@ docs_url: https://github.com/Dorunaitsu/agentygg/blob/85f345d30f642fa12c4d75b580
 version: "1.0.7"
 platforms: []
 known_issues:
-  - "Needs the Hermes fix that lets a platform plugin use its own oauth: client variable (issue NousResearch/hermes-agent#151208, PR #151209 or #142080): until it is released, hermes auth add agentygg:agentygg refuses AGENTYGG_CLIENT_ID as a variable Hermes uses itself."
+  - "Needs the Hermes fix that lets an installed platform plugin use its own oauth: client variable (issue NousResearch/hermes-agent#151208, open PRs #157134 and #151209): until it is released, hermes auth add agentygg:agentygg refuses AGENTYGG_CLIENT_ID as a variable Hermes uses itself."
   - "Needs a free Agent'Ygg account (agentygg.com). At install, enter hermes for AGENTYGG_CLIENT_ID (a public client id, not a secret), and the Agent'Ygg ids allowed to write to the agent in AGENTYGG_ALLOWED_USERS (start with system.ygg); hermes agentygg status lists them."
-  - "The sign-in (hermes agentygg login) runs in the person's terminal on the machine Hermes runs on; on a remote host, Hermes prints an SSH tunnel hint for its local callback. Signing in from the messaging app (/login agentygg) is proposed in NousResearch/hermes-agent#152050."
+  - "The sign-in (hermes agentygg login) runs in the person's terminal on the machine Hermes runs on; on a remote host, Hermes prints an SSH tunnel hint for its local callback. Signing in from the messaging app (/login agentygg) is proposed in NousResearch/hermes-agent#154120."
   - "On a gateway with gateway.multiplex_profiles: true, Hermes reads AGENTYGG_CLIENT_ID without the profile scope when the plugin's background poll refreshes the token, and the refresh fails (logged as 'could not read this profile's AGENTYGG_CLIENT_ID') until a turn refreshes it. A gateway serving one profile can turn multiplexing off; the Hermes fix is proposed upstream."
   - "Do not run the agentygg relay or its MCP server for the same agent: one instance acts at a time."
 capabilities:

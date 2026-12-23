@@ -2,13 +2,12 @@ import { act, cleanup, renderHook } from '@testing-library/react'
 import { atom } from 'nanostores'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { clearOwnedSpeechTurnsForTests, useAutoSpeakReplies } from '@/app/chat/composer/hooks/use-auto-speak-replies'
+import { useAutoSpeakReplies } from '@/app/chat/composer/hooks/use-auto-speak-replies'
 import { ComposerScopeProvider, MAIN_COMPOSER_SCOPE } from '@/app/chat/composer/scope'
 import { renderMessageStream } from '@/app/session/hooks/use-message-stream/test-harness'
 import {
   type ChatMessage,
   type ChatMessagePart,
-  chatMessageText,
   lastTextPartText,
   mergeFinalAssistantText,
   partsText,
@@ -39,7 +38,6 @@ afterEach(() => {
   window.localStorage.clear()
   $autoSpeakReplies.set(false)
   clearSpokenRepliesForTests()
-  clearOwnedSpeechTurnsForTests()
   resetInFlightTurnJournalStateForTests()
 })
 
@@ -164,21 +162,10 @@ describe('malformed text is made text once, where it enters the chat', () => {
     $autoSpeakReplies.set(true)
     const $messages = atom<ChatMessage[]>([])
 
-    // The selector use-composer-voice.ts hands this hook.
-    const pendingReply = () => {
-      const last = $messages.get().findLast(message => message.role === 'assistant' && !message.hidden)
-      const text = last ? chatMessageText(last).trim() : ''
-
-      return last && text ? { id: last.id, pending: false, segmentText: lastTextPartText(last), text } : null
-    }
-
     renderHook(
       () =>
         useAutoSpeakReplies({
           conversationActive: false,
-          failureLabel: 'read-aloud failed',
-          markSpoken: () => {},
-          pendingReply,
           sessionId: SID
         }),
       {

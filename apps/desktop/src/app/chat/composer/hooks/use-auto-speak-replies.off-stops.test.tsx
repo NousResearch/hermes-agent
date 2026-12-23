@@ -8,57 +8,51 @@ import { atom } from 'nanostores'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { assistantTextPart, type ChatMessage } from '@/lib/chat-messages'
-import { clearSpokenRepliesForTests } from '@/lib/spoken-reply'
-import { playSpeechText, stopVoicePlayback } from '@/lib/voice-playback'
+import { clearHeldTurnForTests } from '@/lib/speech-delivery/sink'
+import { haltVoicePlayback, playSpeechText } from '@/lib/voice-playback'
+import type * as VoicePlayback from '@/lib/voice-playback'
 import { setVoicePlaybackState } from '@/store/voice-playback'
 import { $autoSpeakReplies } from '@/store/voice-prefs'
 
 import { ComposerScopeProvider, MAIN_COMPOSER_SCOPE } from '../scope'
 
-import { clearOwnedSpeechTurnsForTests, useAutoSpeakReplies } from './use-auto-speak-replies'
+import { useAutoSpeakReplies } from './use-auto-speak-replies'
 
-vi.mock('@/lib/voice-playback', () => ({
+vi.mock('@/lib/voice-playback', async importOriginal => ({
+  ...(await importOriginal<typeof VoicePlayback>()),
+  haltVoicePlayback: vi.fn(),
   playSpeechText: vi.fn(),
-  stopVoicePlayback: vi.fn()
+  prefetchSpeechSpan: vi.fn()
 }))
 
 const IDLE = { audioElement: null, messageId: null, sequence: 0, source: null, status: 'idle' as const }
 
-function reply(id: string): ChatMessage {
-  return { id, parts: [assistantTextPart('a long answer being read')], role: 'assistant' }
+let row = 0
+
+function turn(id: string): ChatMessage[] {
+  row += 1
+
+  return [
+    { id: `u-${id}`, parts: [assistantTextPart('question')], role: 'user', rowId: 7000 + row },
+    { id, parts: [assistantTextPart('A long answer that is being read right now.')], role: 'assistant' }
+  ]
 }
 
 function mountReading() {
   const $messages = atom<ChatMessage[]>([])
-  let spoken: string | null = null
 
-  vi.mocked(playSpeechText).mockImplementation(async (_text, options) => {
+  // The clip plays until the test ends: the switch is flipped while it is being read.
+  vi.mocked(playSpeechText).mockImplementation((_text, options) => {
     setVoicePlaybackState({ ...IDLE, messageId: options?.messageId ?? null, source: 'read-aloud', status: 'speaking' })
 
-    return true
+    return new Promise<boolean>(() => {})
   })
 
-  renderHook(
-    () =>
-      useAutoSpeakReplies({
-        conversationActive: false,
-        failureLabel: 'read-aloud failed',
-        markSpoken: () => {
-          spoken = $messages.get().at(-1)?.id ?? null
-        },
-        pendingReply: () => {
-          const last = $messages.get().at(-1)
-
-          return last && last.id !== spoken ? { id: last.id, pending: false, text: 'a long answer being read' } : null
-        },
-        sessionId: 'session-off'
-      }),
-    {
-      wrapper: ({ children }) => (
-        <ComposerScopeProvider value={{ ...MAIN_COMPOSER_SCOPE, $messages }}>{children}</ComposerScopeProvider>
-      )
-    }
-  )
+  renderHook(() => useAutoSpeakReplies({ conversationActive: false, sessionId: 'session-off' }), {
+    wrapper: ({ children }) => (
+      <ComposerScopeProvider value={{ ...MAIN_COMPOSER_SCOPE, $messages }}>{children}</ComposerScopeProvider>
+    )
+  })
 
   return $messages
 }
@@ -66,8 +60,7 @@ function mountReading() {
 describe('turning read-aloud off stops the reply being read', () => {
   afterEach(() => {
     cleanup()
-    clearSpokenRepliesForTests()
-    clearOwnedSpeechTurnsForTests()
+    clearHeldTurnForTests()
     $autoSpeakReplies.set(false)
     setVoicePlaybackState({ ...IDLE })
     vi.clearAllMocks()
@@ -88,13 +81,13 @@ describe('turning read-aloud off stops the reply being read', () => {
     $autoSpeakReplies.set(true)
     const $messages = mountReading()
 
-    act(() => $messages.set([reply('r1')]))
+    act(() => $messages.set(turn('r1')))
     await waitFor(() => expect(playSpeechText).toHaveBeenCalledTimes(1))
 
     act(turnOff)
 
     expect($autoSpeakReplies.get()).toBe(false)
-    expect(stopVoicePlayback).toHaveBeenCalledTimes(1)
+    expect(haltVoicePlayback).toHaveBeenCalledTimes(1)
   })
 
   it('leaves a reply the user started from its own button playing', async () => {
@@ -106,6 +99,6 @@ describe('turning read-aloud off stops the reply being read', () => {
 
     act(() => $autoSpeakReplies.set(false))
 
-    expect(stopVoicePlayback).not.toHaveBeenCalled()
+    expect(haltVoicePlayback).not.toHaveBeenCalled()
   })
 })

@@ -12,12 +12,7 @@ import { sanitizeComposerInput } from '@/lib/composer-input-sanitize'
 import { isMediaAttachmentKind } from '@/lib/media-attachments'
 import { setMutableRef } from '@/lib/mutable-ref'
 import { warnIfTooManyPromptImages } from '@/lib/prompt-image-limit'
-import {
-  isVoicePlaybackActive,
-  markVoicePlaybackInterrupted,
-  stopVoicePlayback,
-  takeVoicePlaybackInterrupted
-} from '@/lib/voice-playback'
+import { interruptVoiceChatReply, takeVoicePlaybackInterrupted } from '@/lib/voice-playback'
 import {
   $composerAttachments,
   type ComposerAttachment,
@@ -67,6 +62,7 @@ import { routeTargetFromToken, sessionContextDrift } from '../session-context-dr
 import type { CreateBackendSessionForSend } from '../use-session-actions/create-overrides'
 import { resolveSessionOwner, resolveSessionProfile } from '../use-session-actions/utils'
 
+import { bindSubmittedRow } from './bind-submitted-row'
 import { withFailedSendCard } from './failed-send-card'
 import {
   adoptPreparedSubmission,
@@ -572,7 +568,7 @@ export function rebindPaneToResumedRuntime({
 
 /** The prompt submit pipeline, extracted from usePromptActions. */
 /** Canonical admission receipt; `user_row_id` binds the optimistic bubble to its durable row. */
-type SubmitReceipt = Pick<PromptSubmitResult, 'forwarded' | 'user_row_id'> & {
+type SubmitReceipt = Pick<PromptSubmitResult, 'forwarded' | 'user_message_uid' | 'user_row_id'> & {
   admission_id?: string
   submission_id?: string
   session_id?: string
@@ -699,14 +695,6 @@ async function libraryChipsStopSend(
 /** A queue drain for a session other than the one on screen. */
 const drainsBackgroundSession = (options: SubmitTextOptions | undefined, selectedStoredSessionId: null | string) =>
   Boolean(options?.fromQueue && options.storedSessionId && options.storedSessionId !== selectedStoredSessionId)
-
-/** Typing barge-in: a new send silences any in-flight spoken reply. */
-function silenceSpokenReply(): void {
-  if (isVoicePlaybackActive()) {
-    markVoicePlaybackInterrupted()
-    stopVoicePlayback()
-  }
-}
 
 /** The prompt text: the attachments' refs, then what the user typed (terminal fences are already
  *  frozen into it), else a question for media sent alone. */
@@ -909,7 +897,7 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
         return false
       }
 
-      silenceSpokenReply()
+      interruptVoiceChatReply() // typing barge-in; read-aloud keeps reading
 
       if (opensDeferredOnboarding(options, activeSessionIdRef.current)) {
         return false
@@ -1872,20 +1860,9 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
               // The worker may finish before this acknowledgement arrives. Bind
               // only this send's optimistic occurrence; never reset live state or
               // assume the newest user row still belongs to this RPC.
-              updateSessionState(receiptSessionId, state => {
-                const index = state.messages.findIndex(
-                  message => message.id === optimisticId && message.role === 'user'
-                )
-
-                if (index < 0 || state.messages[index].rowId === rowId) {
-                  return state
-                }
-
-                return {
-                  ...state,
-                  messages: state.messages.map((message, i) => (i === index ? { ...message, rowId } : message))
-                }
-              })
+              updateSessionState(receiptSessionId, state =>
+                bindSubmittedRow(state, optimisticId, rowId, result?.user_message_uid)
+              )
             }
 
             return true

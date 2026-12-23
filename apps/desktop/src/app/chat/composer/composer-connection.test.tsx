@@ -1,17 +1,23 @@
 // @vitest-environment jsdom
+import { AssistantRuntimeProvider, type ThreadMessageLike, useAui, useExternalStoreRuntime } from '@assistant-ui/react'
 import { act, cleanup, fireEvent, render, renderHook, screen } from '@testing-library/react'
+import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { I18nProvider } from '@/i18n/context'
 import { $backendTransitions } from '@/store/backend-transition'
 import { $desktopBoot, completeDesktopBoot } from '@/store/boot'
+import { addComposerAttachment, clearComposerAttachments } from '@/store/composer'
 import { $resumeExhaustedSessionId, setGatewayState } from '@/store/session'
+import { $shellChoice } from '@/store/shell-variant'
 
 import { useChatConnectionStatus } from '../connection-status'
 
 import { ComposerConnectionNotice, ComposerStartingNotice } from './connection-notice'
 import { useComposerConnection } from './hooks/use-composer-connection'
 import { refusesExternalSubmit } from './hooks/use-composer-submit'
+
+import { ChatBar } from './index'
 
 beforeEach(() => {
   completeDesktopBoot()
@@ -21,6 +27,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup()
   vi.useRealTimers()
+  clearComposerAttachments()
   $backendTransitions.set({})
   $resumeExhaustedSessionId.set(null)
   setGatewayState('open')
@@ -239,5 +246,78 @@ describe('ComposerStartingNotice', () => {
 
     act(() => $desktopBoot.set({ ...$desktopBoot.get(), error: 'failed', running: false }))
     expect(screen.queryByRole('status')).toBeNull()
+  })
+
+  it('shows Starting Hermes once with an attachment alone and switches to the notice once text is typed', async () => {
+    vi.useFakeTimers()
+    $shellChoice.set(true)
+    setGatewayState('connecting')
+    $desktopBoot.set({ ...$desktopBoot.get(), error: null, running: true })
+
+    let setText!: (value: string) => void
+
+    function Harness() {
+      const aui = useAui()
+      setText = value => aui.composer().setText(value)
+
+      return (
+        <ChatBar
+          busy={false}
+          disabled
+          gateway={null}
+          onCancel={vi.fn()}
+          onSubmit={vi.fn(async () => true)}
+          sessionId={null}
+          state={{
+            model: { canSwitch: false, model: '', provider: '' },
+            tools: { enabled: false, label: '' },
+            voice: { active: false, enabled: true }
+          }}
+        />
+      )
+    }
+
+    function Wrapper() {
+      const runtime = useExternalStoreRuntime<ThreadMessageLike>({
+        convertMessage: message => message,
+        isRunning: false,
+        messages: [],
+        onNew: async () => undefined
+      })
+
+      return (
+        <AssistantRuntimeProvider runtime={runtime}>
+          <MemoryRouter>
+            <I18nProvider configClient={null} initialLocale="en">
+              <Harness />
+            </I18nProvider>
+          </MemoryRouter>
+        </AssistantRuntimeProvider>
+      )
+    }
+
+    const { container } = render(<Wrapper />)
+    await act(() => vi.advanceTimersByTimeAsync(1_100))
+
+    const startingCopy = () =>
+      [
+        ...container.querySelectorAll(
+          '[data-slot="portal-composer-placeholder"],[data-slot="composer-connection-notice"]'
+        )
+      ].map(element => element.textContent)
+
+    expect(startingCopy()).toEqual(['Starting Hermes...'])
+
+    await act(async () => {
+      addComposerAttachment({ id: 'att-1', kind: 'file', label: 'note.txt', path: '/project/note.txt' })
+    })
+    expect(startingCopy()).toEqual(['Starting Hermes...'])
+    expect(container.querySelector('[data-slot="composer-connection-notice"]')).toBeNull()
+
+    await act(async () => {
+      setText('hello')
+    })
+    expect(startingCopy()).toEqual(['Starting Hermes...'])
+    expect(container.querySelector('[data-slot="composer-connection-notice"]')).not.toBeNull()
   })
 })

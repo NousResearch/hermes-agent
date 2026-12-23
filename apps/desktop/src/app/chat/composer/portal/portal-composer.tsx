@@ -14,6 +14,7 @@ import { $interfaceMode } from '@/store/interface-mode'
 import { AttachmentList } from '../attachments'
 import { COMPOSER_AREAS } from '../contrib'
 import { ModelPill } from '../model-pill'
+import { NewChatSlot } from '../new-chat-slot'
 import { ReasoningPill } from '../reasoning-pill'
 import { type ComposerScope, useComposerScope } from '../scope'
 
@@ -247,6 +248,7 @@ export function PortalComposer(props: PortalComposerProps) {
             onPickImages={onPickImages}
           />
           <ContribSlot area={COMPOSER_AREAS.leading} />
+          <NewChatSlot />
         </div>
       <div
         className={cn('portal-composer-field')}

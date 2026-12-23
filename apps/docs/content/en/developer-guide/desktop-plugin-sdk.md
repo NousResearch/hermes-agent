@@ -891,6 +891,31 @@ apply while at least one registered provider requests each option:
   archive action. It never overrides a user binding or an explicitly cleared
   shortcut and disappears with the contribution.
 
+### Unsent chat destination
+
+A `COMPOSER_AREAS.newChat` (`composer.newChat`) data contribution renders after
+the `+` menu while a composer holds a chat with no messages, in the main chat
+and in tabs. It leaves on the first send:
+
+```tsx
+const destination: ComposerNewChatContribution = {
+  render: ({ agents, agentId, move, pending }) => (
+    <select disabled={pending} onChange={event => move(event.target.value)} value={agentId ?? ''}>
+      {agents.map(agent => (
+        <option disabled={!agent.available} key={agent.id} value={agent.id}>{agent.label}</option>
+      ))}
+    </select>
+  )
+}
+ctx.register({ id: 'destination', area: COMPOSER_AREAS.newChat, data: destination })
+```
+
+`ComposerNewChatProps` provides the reachable and unreachable `agents`, each with
+its `projects`, plus the current `agentId` and `projectId`. `move(agentId, projectId?)`
+restarts the chat there and keeps the typed text and attachments; omit `projectId`
+for no project. A tab already has a session on one agent, so Desktop opens a
+replacement in the same position and reports `pending` until it is ready.
+
 ### Busy composer and message delivery
 
 A `COMPOSER_AREAS.followUp` (`composer.followUp`) data contribution renders

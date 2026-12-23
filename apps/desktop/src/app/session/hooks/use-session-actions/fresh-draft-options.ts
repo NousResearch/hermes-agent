@@ -1,5 +1,7 @@
 import { revealTreePane } from '@/components/pane-shell/tree/store'
+import type { AgentProfileRoute } from '@/store/profile'
 import type { NewChatWorkspaceTarget } from '@/store/session'
+import type { SessionTileWorkspaceScope } from '@/store/session-states'
 
 export interface FreshSessionDraftOptions {
   /** The rail already owns this draft request; do not supersede its activation. */
@@ -12,6 +14,20 @@ export interface FreshSessionDraftOptions {
   /** `/new <name>`: the title the draft's session takes on its first send. */
   title?: string
   workspaceTarget?: NewChatWorkspaceTarget
+}
+
+export interface NewSessionTileOptions {
+  anchor?: string
+  before?: null | string
+  cwd?: null | string
+  /** Bind the create to the armed project New chat (`$pendingPortalProjectForNewChat`). */
+  claimPendingProject?: boolean
+  listed?: boolean
+  /** Runs with the new stored id before its tab mounts. */
+  onCreated?: (storedSessionId: string) => void
+  profile?: string
+  route?: AgentProfileRoute | null
+  workspaceScope?: SessionTileWorkspaceScope
 }
 
 export function revealWorkspaceOnFreshDraft(options: FreshSessionDraftOptions): void {

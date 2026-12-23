@@ -1,6 +1,8 @@
 import { atom } from 'nanostores'
+import { useCallback, useEffect } from 'react'
 
 import type { useSessionActions } from '@/app/session/hooks/use-session-actions'
+import { $newSessionTabAction } from '@/components/pane-shell/tree/store'
 import { $workspaceMode, $workspaceNewSessionTarget, $workspaceOwnerKey } from '@/components/pane-shell/workspace-scope'
 import { type AgentProfileRoute, normalizeProfileKey } from '@/store/profile'
 
@@ -9,6 +11,9 @@ import { frontUntouchedDraftTab } from './reuse-draft-tab'
 
 type OpenNewSessionTile = ReturnType<typeof useSessionActions>['openNewSessionTile']
 type TabTarget = Parameters<NewSessionSplitHandler>[1]
+
+/** The wired tile create, for surfaces below the wiring (the unsent chat's agent and project controls). */
+export const $openNewSessionTile = atom<null | OpenNewSessionTile>(null)
 
 /** The tab-strip "+" / ⌘T create, which has no explicit owner. */
 const DEFAULT_TAB_KEY = 'default'
@@ -117,4 +122,22 @@ export function openNewSessionTabFor(openNewSessionTile: OpenNewSessionTile, tar
   }
 
   singleFlight(newSessionTabKey(target), create)
+}
+
+/** Publish the tab actions to surfaces the wiring does not render: the strip's "+" (null hides the
+ *  glyph) and the composer. Returns the "+" action, which ⌘T shares. */
+export function useNewSessionTabActions(openNewSessionTile: OpenNewSessionTile): () => void {
+  const openTab = useCallback(() => openNewSessionTab(openNewSessionTile), [openNewSessionTile])
+
+  useEffect(() => {
+    $newSessionTabAction.set(openTab)
+    $openNewSessionTile.set(openNewSessionTile)
+
+    return () => {
+      $newSessionTabAction.set(null)
+      $openNewSessionTile.set(null)
+    }
+  }, [openNewSessionTile, openTab])
+
+  return openTab
 }

@@ -22,6 +22,7 @@ import {
   rewriteSystemdBundlePayloadPaths
 } from './bundle-process-handoff'
 import type { InstallStamp } from './install-stamp'
+import { bundledPayload } from './payload-backend'
 
 const tempDirs: string[] = []
 
@@ -1689,6 +1690,230 @@ esac
         expect(migExit).toHaveBeenLastCalledWith(4)
         expect(fs.lstatSync(markerPath, { throwIfNoEntry: false })?.isFile()).toBe(true)
         expect(fs.existsSync(backupPath)).toBe(true)
+      } finally {
+        for (const [k, v] of Object.entries(origEnv)) {
+          if (v === undefined) {
+            delete process.env[k]
+          } else {
+            process.env[k] = v
+          }
+        }
+      }
+    }
+  )
+
+  it.skipIf(process.platform !== 'linux')(
+    'runBundleLaunchGuards gates supervised Canary CLI link replacement before clearing rollback backup',
+    async () => {
+      const root = makeTempDir()
+      const home = path.join(root, 'home')
+      const binDir = path.join(home, '.local', 'bin')
+      const store = path.join(root, 'bundles')
+      const oldBin = path.join(store, '0.24.0-canary', 'agent-payload', 'bin')
+      const newResources = path.join(store, '0.25.0-canary')
+      const newBin = path.join(newResources, 'agent-payload', 'bin')
+      const appImage = path.join(root, 'Hermes-Canary.AppImage')
+      const backupName = '.Hermes-Canary.AppImage.hermes-rollback-12345678-1234-1234-1234-123456789abc'
+      const backupPath = path.join(root, backupName)
+      const markerPath = `${backupPath}.rollback-requested`
+      fs.mkdirSync(binDir, { recursive: true })
+      fs.mkdirSync(oldBin, { recursive: true })
+      fs.mkdirSync(newBin, { recursive: true })
+      fs.writeFileSync(path.join(oldBin, 'hermes'), '#!/bin/sh\nexit 0\n', { mode: 0o755 })
+      fs.writeFileSync(path.join(newBin, 'hermes'), '#!/bin/sh\nexit 0\n', { mode: 0o755 })
+      fs.symlinkSync(path.join(oldBin, 'hermes'), path.join(binDir, 'hermes'))
+      fs.writeFileSync(appImage, 'canary')
+      fs.writeFileSync(backupPath, 'backup')
+
+      const canaryStamp = makeStableStamp({
+        tag: 'v0.25.0-canary.20261221T000000Z',
+        baseVersion: '0.25.0',
+        displayVersion: '0.25.0-canary.20261221T000000Z',
+        runtime: {
+          repoDir: 'hermes-agent',
+          toolsDir: 'tools',
+          storePython: 'tools/python/bin/python3',
+          sitePackages: 'venv/lib/python3/site-packages',
+          commands: { hermes: 'bin/hermes' }
+        }
+      })
+
+      const origEnv = {
+        HOME: process.env.HOME,
+        APPDIR: process.env.APPDIR,
+        APPIMAGE: process.env.APPIMAGE,
+        HERMES_APPIMAGE_ROLLBACK_BACKUP: process.env.HERMES_APPIMAGE_ROLLBACK_BACKUP
+      }
+      process.env.HOME = home
+      process.env.APPDIR = path.dirname(process.execPath)
+      process.env.APPIMAGE = appImage
+      process.env.HERMES_APPIMAGE_ROLLBACK_BACKUP = backupName
+
+      try {
+        const exit = vi.fn()
+        let markerDuringDialog = false
+        const blocked = await runBundleLaunchGuards({
+          app: {
+            getPath: () => root,
+            getVersion: () => '0.25.0',
+            isInApplicationsFolder: () => true,
+            moveToApplicationsFolder: () => false,
+            exit
+          } as never,
+          dialog: {
+            showMessageBox: vi.fn(async () => {
+              markerDuringDialog = fs.lstatSync(markerPath, { throwIfNoEntry: false })?.isFile() === true
+
+              return { response: 0, checkboxChecked: false }
+            })
+          } as never,
+          appName: 'Hermes Agent Canary',
+          isPackaged: true,
+          installStamp: canaryStamp,
+          hermesHome: path.join(home, '.hermes'),
+          resourcesPath: newResources,
+          checkStateCompat: async () => ({
+            ok: false,
+            stopClass: 'incompatible_saved_state',
+            status: 'incompatible_downgrade',
+            reason: 'state blocked',
+            explanation: { message: 'Hermes kept your install', detail: 'detail' },
+            blockedProfiles: []
+          }),
+          log: () => undefined
+        })
+        expect(blocked.shouldStopStartup).toBe(true)
+        expect(blocked.suppressCliProvision).toBe(true)
+        expect(markerDuringDialog).toBe(true)
+        expect(exit).toHaveBeenLastCalledWith(4)
+        expect(fs.existsSync(backupPath)).toBe(true)
+        expect(fs.readlinkSync(path.join(binDir, 'hermes'))).toBe(path.join(oldBin, 'hermes'))
+        expect(process.env.HERMES_APPIMAGE_ROLLBACK_BACKUP).toBe(backupName)
+
+        // Compatible Canary passes and cleans up the backup and marker.
+        const exitCount = exit.mock.calls.length
+        const ok = await runBundleLaunchGuards({
+          app: {
+            getPath: () => root,
+            getVersion: () => '0.25.0',
+            isInApplicationsFolder: () => true,
+            moveToApplicationsFolder: () => false,
+            exit
+          } as never,
+          dialog: { showMessageBox: vi.fn() } as never,
+          appName: 'Hermes Agent Canary',
+          isPackaged: true,
+          installStamp: canaryStamp,
+          hermesHome: path.join(home, '.hermes'),
+          resourcesPath: newResources,
+          checkStateCompat: async () => ({
+            ok: true,
+            status: 'compatible',
+            targetVersion: '0.25.0',
+            profilesChecked: 1,
+            reason: 'ok'
+          }),
+          log: () => undefined
+        })
+        expect(ok.shouldStopStartup).toBe(false)
+        expect(exit).toHaveBeenCalledTimes(exitCount)
+        expect(fs.existsSync(backupPath)).toBe(false)
+        expect(fs.existsSync(markerPath)).toBe(false)
+        expect(fs.readlinkSync(path.join(binDir, 'hermes'))).toBe(path.join(newBin, 'hermes'))
+        expect(process.env.HERMES_APPIMAGE_ROLLBACK_BACKUP).toBeUndefined()
+      } finally {
+        for (const [k, v] of Object.entries(origEnv)) {
+          if (v === undefined) {
+            delete process.env[k]
+          } else {
+            process.env[k] = v
+          }
+        }
+      }
+    }
+  )
+
+  it.skipIf(process.platform !== 'linux')(
+    'runBundleLaunchGuards checks the runnable durable payload rather than an executable mount before clearing rollback backup',
+    async () => {
+      const root = makeTempDir()
+      const home = path.join(root, 'home')
+      const binDir = path.join(home, '.local', 'bin')
+      const store = path.join(root, 'bundles')
+      const oldHermes = path.join(store, '0.24.0-canary', 'agent-payload', 'bin', 'hermes')
+      const mountResources = path.join(root, 'mount', 'resources')
+      const mountHermes = path.join(mountResources, 'agent-payload', 'bin', 'hermes')
+      const mountCalled = path.join(root, 'mount-called')
+      const durableResources = path.join(store, '0.25.0-canary')
+      const durableHermes = path.join(durableResources, 'agent-payload', 'bin', 'hermes')
+      const appImage = path.join(root, 'Hermes-Canary.AppImage')
+      const backupName = '.Hermes-Canary.AppImage.hermes-rollback-12345678-1234-1234-1234-123456789abd'
+      const backupPath = path.join(root, backupName)
+      const markerPath = `${backupPath}.rollback-requested`
+      const okJson = JSON.stringify({
+        schema: 1,
+        compatible: true,
+        status: 'compatible',
+        stop_class: null,
+        target: { state: 'ok', version: '0.25.0', schema_version: 35, features: [], error: null },
+        profiles: [{ profile: 'default', home: path.join(home, '.hermes'), db_path: path.join(home, '.hermes', 'state.db'), status: 'compatible', compatible: true, blocking_features: [], reason: 'ok' }],
+        reason: 'ok'
+      })
+      for (const dir of [binDir, path.dirname(oldHermes), path.dirname(mountHermes), path.dirname(durableHermes)]) {
+        fs.mkdirSync(dir, { recursive: true })
+      }
+      fs.writeFileSync(oldHermes, '#!/bin/sh\nexit 0\n', { mode: 0o755 })
+      fs.writeFileSync(mountHermes, `#!/bin/sh\n: > "${mountCalled}"\nprintf '%s\\n' '${okJson}'\n`, { mode: 0o755 })
+      fs.writeFileSync(durableHermes, `#!/bin/sh\nprintf '%s\\n' '${okJson}'\n`, { mode: 0o644 })
+      fs.symlinkSync(oldHermes, path.join(binDir, 'hermes'))
+      fs.writeFileSync(appImage, 'canary')
+      fs.writeFileSync(backupPath, 'backup')
+
+      const canaryStamp = makeStableStamp({
+        tag: 'v0.25.0-canary.20261221T000000Z',
+        baseVersion: '0.25.0',
+        displayVersion: '0.25.0-canary.20261221T000000Z',
+        runtime: { repoDir: 'hermes-agent', toolsDir: 'tools', storePython: 'tools/python/bin/python3', sitePackages: 'venv/lib/python3/site-packages', commands: { hermes: 'bin/hermes' } }
+      })
+      const origEnv = { HOME: process.env.HOME, APPDIR: process.env.APPDIR, APPIMAGE: process.env.APPIMAGE, HERMES_APPIMAGE_ROLLBACK_BACKUP: process.env.HERMES_APPIMAGE_ROLLBACK_BACKUP }
+      Object.assign(process.env, { HOME: home, APPDIR: path.dirname(process.execPath), APPIMAGE: appImage, HERMES_APPIMAGE_ROLLBACK_BACKUP: backupName })
+
+      try {
+        const exit = vi.fn()
+        let markerDuringDialog = false
+        const baseDeps = {
+          app: { getPath: () => root, getVersion: () => '0.25.0', isInApplicationsFolder: () => true, moveToApplicationsFolder: () => false, exit } as never,
+          dialog: {
+            showMessageBox: vi.fn(async () => {
+              markerDuringDialog = fs.lstatSync(markerPath, { throwIfNoEntry: false })?.isFile() === true
+
+              return { response: 0, checkboxChecked: false }
+            })
+          } as never,
+          appName: 'Hermes Agent Canary',
+          isPackaged: true,
+          installStamp: canaryStamp,
+          hermesHome: path.join(home, '.hermes'),
+          resourcesPath: mountResources,
+          resolveRunnablePayload: async () => bundledPayload(durableResources, canaryStamp),
+          log: () => undefined
+        }
+        const blocked = await runBundleLaunchGuards(baseDeps)
+        expect(blocked.shouldStopStartup).toBe(true)
+        expect(markerDuringDialog).toBe(true)
+        expect(exit).toHaveBeenLastCalledWith(4)
+        expect(fs.existsSync(mountCalled)).toBe(false)
+        expect(fs.existsSync(backupPath)).toBe(true)
+        expect(fs.readlinkSync(path.join(binDir, 'hermes'))).toBe(oldHermes)
+
+        fs.chmodSync(durableHermes, 0o755)
+        const ok = await runBundleLaunchGuards(baseDeps)
+        expect(ok.shouldStopStartup).toBe(false)
+        expect(exit).toHaveBeenCalledTimes(1)
+        expect(fs.existsSync(mountCalled)).toBe(false)
+        expect(fs.existsSync(backupPath)).toBe(false)
+        expect(fs.existsSync(markerPath)).toBe(false)
+        expect(fs.readlinkSync(path.join(binDir, 'hermes'))).toBe(durableHermes)
       } finally {
         for (const [k, v] of Object.entries(origEnv)) {
           if (v === undefined) {

@@ -769,6 +769,16 @@ function cutsReplyItReplaces(page: ChatMessage[], previous: ChatMessage[]): bool
   )
 }
 
+/** The oldest send the window has no stored id for. */
+function oldestUnsavedSend(previous: ChatMessage[]): string | undefined {
+  return previous.find(message => message.role === 'user' && message.rowId === undefined)?.id
+}
+
+/** Whether the page holds the stored copy of `send`. */
+function holdsStoredSend(page: ChatMessage[], send: string | undefined): boolean {
+  return page.some(message => heldSubmissionIds(message).some(id => `user-${id}` === send))
+}
+
 /**
  * A refresh begins at the newest persisted row. A tool-heavy turn can fill
  * that page entirely, putting its first durable row after the rendered
@@ -798,12 +808,10 @@ export async function extendRefreshPageToOverlap(
   const sharesPrevious = (messages: ChatMessage[]) =>
     messages.some(message => message.rowId !== undefined && previousRowIds.has(message.rowId))
 
-  // The oldest send still without a stored id. A page that starts inside that send's own turn draws its
-  // answer without its prompt, so the window's prompt would land below it: read back to the stored copy.
-  const send = previous.find(message => message.role === 'user' && message.rowId === undefined)?.id
-
-  const holdsSend = (messages: ChatMessage[]) =>
-    send === undefined || messages.some(message => heldSubmissionIds(message).some(id => `user-${id}` === send))
+  // A page that starts inside an unsaved send's own turn draws its answer without its prompt, so the
+  // window's prompt would land below it: read back to the stored copy.
+  const send = oldestUnsavedSend(previous)
+  const placesSend = (page: ChatMessage[]) => send === undefined || holdsStoredSend(page, send)
 
   let shared = sharesPrevious(refreshedTail)
   // The shortest read that overlaps the window; kept when no older page holds the send either.
@@ -811,7 +819,7 @@ export async function extendRefreshPageToOverlap(
   // The shortest read that holds the send, for a window no page overlaps (a new segment renumbers every row).
   let sendOnly: ChatMessage[] | undefined
 
-  if (overlap && holdsSend(refreshedTail)) {
+  if (overlap && placesSend(refreshedTail)) {
     return overlap
   }
 
@@ -835,14 +843,14 @@ export async function extendRefreshPageToOverlap(
     extended = [...older, ...extended]
     shared ||= sharesPrevious(older)
 
-    if (send !== undefined && holdsSend(older)) {
+    if (holdsStoredSend(older, send)) {
       sendOnly ??= extended
     }
 
     if (shared && !cutsReplyItReplaces(extended, previous)) {
       overlap ??= extended
 
-      if (holdsSend(extended)) {
+      if (placesSend(extended)) {
         return extended
       }
     }

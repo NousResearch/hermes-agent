@@ -15,7 +15,7 @@ import time
 from contextvars import ContextVar
 from datetime import datetime, timezone, UTC
 from weakref import WeakValueDictionary
-from typing import Any, Awaitable, Callable, Dict, Iterator, List, Optional, Set
+from typing import Any, Awaitable, Callable, Coroutine, Dict, Iterator, List, Optional, Set
 from hermes_cli import setup_platforms
 
 logger = logging.getLogger(__name__)
@@ -157,7 +157,7 @@ from gateway.authz_mixin import _coerce_allow_set
 from agent.i18n import get_language, t
 from gateway.config import Platform, PlatformConfig
 from gateway.platforms.base import (
-    BasePlatformAdapter, ExecApprovalPrompt, SendResult, unauthorized_action_notice,
+    BasePlatformAdapter, ExecApprovalPrompt, SendResult, unauthorized_action_notice, approval_expired_text, approval_kind_scope, ea_t,
     cache_image_from_bytes_async, cache_audio_from_bytes_async, cache_video_from_bytes_async, resolve_proxy_url, safe_proxy_url_for_log, describe_proxy_error, SUPPORTED_VIDEO_TYPES,
     SUPPORTED_DOCUMENT_TYPES, SUPPORTED_IMAGE_DOCUMENT_TYPES, _TEXT_INJECT_EXTENSIONS, utf16_len, env_proxy_for_redaction,
 )
@@ -613,6 +613,7 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         self._choice_picker_state: dict[str, dict] = {}
         self._approval_state: dict[int, str] = {}  # message_id → session_key
         self._approval_request_ids: dict[int, str] = {}  # message_id → approval.gate request id
+        self._approval_kinds: dict[int, str] = {}  # message_id → the card's kind
         self._slash_confirm_state: dict[str, str] = {}  # confirm_id → session_key
         self._clarify_state: dict[str, ClarifyPrompt] = {}  # clarify_id → prompt bound to its sent message
         self._clarify_multi: dict[str, set[int]] = {}  # clarify_id → checked indices (multi-select only)
@@ -2732,20 +2733,19 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         app.add_handler(InlineQueryHandler(self._handle_inline_query))
         # gateway_platform_event observer: group 99 observes alongside, never displaces, core handlers.
         app.add_handler(TypeHandler(Update, self._on_platform_update), group=99)
-        # Everything appended above is core; a late plugin re-wire must land BEFORE these (#87770).
         if isinstance(table := getattr(app, "handlers", None), dict):  # re-read: PTB swaps the dict per new group
             self._core_handler_ids = {id(h) for hs in table.values() for h in hs if id(h) not in prior}
 
+    def button_handler(self, callback: Callable[..., Coroutine[Any, Any, None]], pattern: str) -> object:
+        if CallbackQueryHandler is None:
+            raise RuntimeError("Telegram callback handlers are unavailable")
+        return CallbackQueryHandler(callback, pattern=pattern)
+
     def _wire_plugin_handlers(self, native: Any = None) -> None:
-        """PTB dispatches the FIRST matching handler per group and core registers catch-alls
-        (``filters.COMMAND``, ``CallbackQueryHandler``), so a plugin handler appended after connect
-        would never fire. Move whatever a late factory added ahead of the first core handler of its
-        group, keeping the plugin handlers' own relative order."""
+        """PTB dispatches the first match per group. Keep late plugin handlers ahead of core catch-alls."""
         handlers = getattr(native, "handlers", None)
-        core_ids = getattr(self, "_core_handler_ids", None)
-        if not isinstance(handlers, dict) or not core_ids:
-            super()._wire_plugin_handlers(native)  # first wire runs before core registers: nothing to hoist
-            return
+        if not isinstance(handlers, dict) or not (core_ids := getattr(self, "_core_handler_ids", None)):
+            return super()._wire_plugin_handlers(native)
         before = {g: list(hs) for g, hs in handlers.items()}
         super()._wire_plugin_handlers(native)
         for group, current in handlers.items():
@@ -3827,12 +3827,11 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         return await self._send_prompt(
             "send_update_prompt", chat_id, metadata, build, thread_id=self._metadata_thread_id(metadata), reply_to_mode=self._reply_to_mode)
 
-    # Template attrs for the shared _format_exec_approval core (HTML mode). Properties, not class
-    # constants: the wording comes from the catalog for the language active at send time, and the
-    # translated text is HTML-escaped BEFORE the <b> wrapper (a stray ``&``/``<`` would break the card).
+    # Template attrs for the shared _format_exec_approval core (HTML mode). Properties: the wording is read per send, in the
+    # active language and approval kind, and HTML-escaped BEFORE the <b> wrapper (a stray ``&``/``<`` would break the card).
     @property
     def _EA_HEADER(self) -> str:
-        return f"⚠️ <b>{_html.escape(t('gateway.exec_approval.header'))}</b>\n\n"
+        return f"⚠️ <b>{_html.escape(ea_t('gateway.exec_approval.header'))}</b>\n\n"
 
     _EA_CODE_OPEN = "<pre>"
     _EA_CODE_CLOSE = "</pre>\n\n"
@@ -3856,7 +3855,7 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
     @property
     def _EA_ACTION_LABELS(self) -> dict[str, str]:
         # Shorter than the base wording on purpose: two buttons share a row on mobile.
-        return {choice: t(f"platform.telegram.approval.action_{choice}") for choice in ("once", "session", "always", "deny")}
+        return {choice: ea_t(f"platform.telegram.approval.action_{choice}") for choice in ("once", "session", "always", "deny")}
 
     async def _send_exec_approval_prompt(self, prompt: ExecApprovalPrompt) -> SendResult:
         """Inline-keyboard approval prompt; buttons call ``resolve_gateway_approval()`` like the
@@ -3874,6 +3873,7 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
                 self._approval_state[approval_id] = prompt.session_key
                 if prompt.request_id:
                     self._approval_request_ids[approval_id] = prompt.request_id
+                self._approval_kinds[approval_id] = prompt.kind
             return prompt.text, InlineKeyboardMarkup(self._rows_of_two(buttons)), on_sent
         return await self._send_prompt(
             "send_exec_approval", prompt.chat_id, prompt.metadata, build, parse_mode=ParseMode.HTML,
@@ -4406,16 +4406,15 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         except Exception as exc:
             logger.error("Failed to resolve gateway approval from Telegram button: %s", exc)
             count = 0
-        if count:
-            label_key = {"once": "resolved_once", "session": "resolved_session", "always": "resolved_always", "deny": "resolved_deny"}.get(
-                choice, "resolved_generic")
-            label = t(f"platform.telegram.approval.{label_key}")
-            edit_text = t("platform.telegram.approval.resolved_by_user", label=label, user=user_display)
-        else:
-            label = t("platform.telegram.approval.expired")
-            edit_text = t("platform.telegram.approval.expired_detail", label=label)
-        await answer_callback(query, label[:_TOAST_LIMIT])
-        await edit_keeping_prompt(self, query, edit_text)
+        with approval_kind_scope(self._approval_kinds.pop(approval_id, "command")):  # the tap runs outside the send's binding
+            if count:
+                label = t("platform.telegram.approval." + {"once": "resolved_once", "session": "resolved_session", "always": "resolved_always", "deny": "resolved_deny"}.get(choice, "resolved_generic"))
+                edit_text = t("platform.telegram.approval.resolved_by_user", label=label, user=user_display)
+            else:
+                label = t("platform.telegram.approval.expired")
+                edit_text = approval_expired_text("platform.telegram.approval.expired_detail", label=label)
+            await answer_callback(query, label[:_TOAST_LIMIT])
+            await edit_keeping_prompt(self, query, edit_text)
         # Typing was paused when the approval was sent; the text /approve and /deny paths resume it too.
         if count and cb["chat_id"] is not None:
             self.resume_typing_for_chat(str(cb["chat_id"]))

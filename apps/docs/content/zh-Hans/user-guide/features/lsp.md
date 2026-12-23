@@ -6,7 +6,11 @@ description: "真实语言服务器（pyright、gopls、rust-analyzer 等）接�
 
 # 语言服务器协议（LSP）
 
-Hermes 以后台子进程方式运行完整的语言服务器——pyright、gopls、rust-analyzer、
+**默认关闭。** 升级到配置版本 60 时，即使之前已启用，Hermes 也会一次性关闭语言服务器，并将自动下载改为手动下载。已安装的程序和服务器配置会保留。运行 `hermes config set lsp.enabled true` 后重启 Hermes 即可重新启用。若需自动下载，请另行运行 `hermes config set lsp.install_strategy auto`。
+
+即使启用后，Hermes 也不会把用户主目录及其上级目录、Hermes 主目录、缓存目录或共享临时目录当作项目。临时目录下的独立仓库仍可使用。
+
+启用后，Hermes 以后台子进程方式运行完整的语言服务器——pyright、gopls、rust-analyzer、
 typescript-language-server、clangd 以及约 20 个其他服务器——并将其语义诊断结果
 接入 `write_file` 和 `patch` 所使用的写后 lint 检查。当 agent 编辑文件时，
 它能精确看到该次编辑引入的错误——不仅是语法错误，还包括语言服务器检测到的
@@ -161,13 +165,13 @@ hermes lsp which <id>      # 打印解析后的二进制路径
 
 ## 配置
 
-默认配置适用于典型场景；若二进制文件已在 PATH 上，无需任何设置。
+运行 `hermes config set lsp.enabled true` 启用语言服务器，重启正在运行的 Hermes 进程使设置生效。
 
 ```yaml
 # config.yaml
 lsp:
   # 主开关。禁用后跳过整个子系统——不会启动任何服务器，不会运行后台事件循环。
-  enabled: true
+  enabled: false
 
   # 每次写入后等待诊断结果的方式。
   wait_mode: document      # "document" 或 "full"

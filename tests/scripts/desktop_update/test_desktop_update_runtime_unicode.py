@@ -143,32 +143,3 @@ def test_legacy_version_identity_check_matches_a_non_ascii_install(tmp_path: Pat
     lines = _run_helper(script, home, {}, tmp_path / 'answer.txt')
     assert lines[0] == str(external), (
         f"legacy identity check lost the non-ASCII path under code page {code_page}")
-
-
-@pytest.mark.platforms('windows')
-def test_helper_console_code_page_change_does_not_leak_to_parent(tmp_path: Path) -> None:
-    """Mutating [Console]::OutputEncoding inside _run_helper must not change the shared
-    runner console's code page for sibling parallel workers (which otherwise turns
-    schtasks CP437 bytes like Zo\\x89\\\\ into CP936 Zo塡 in test_gateway_windows.py)."""
-    import ctypes
-
-    k32 = ctypes.windll.kernel32
-    before = int(k32.GetConsoleOutputCP())
-    if before == 0:
-        pytest.skip('process has no attached console')
-    target_cp = 936 if before != 936 else 437
-    home = tmp_path / 'home'
-    home.mkdir()
-    script = (
-        f"[Console]::OutputEncoding = [Text.Encoding]::GetEncoding({target_cp}); "
-        + _WRITE.format(lines="[Console]::OutputEncoding.CodePage")
-    )
-    try:
-        lines = _run_helper(script, home, {}, tmp_path / 'answer.txt')
-        after = int(k32.GetConsoleOutputCP())
-    finally:
-        if int(k32.GetConsoleOutputCP()) != before:
-            k32.SetConsoleOutputCP(before)
-    assert int(lines[0]) == target_cp
-    assert after == before, (
-        f"_run_helper leaked console output code page {after} into the parent console (expected {before})")

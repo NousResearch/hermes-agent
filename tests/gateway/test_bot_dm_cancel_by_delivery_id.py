@@ -51,3 +51,45 @@ async def test_cancel_after_a_transient_failure_withdraws_the_retry_for_good(bot
     assert answer == {'delivery_id': KEY, 'status': 'cancelled', 'receipt_status': 'cancelled'}
     assert [row['request_id'] for row in _admissions(bot)] == ['bot:' + KEY]  # the retry never ran
     assert (await asyncio.to_thread(read_delivery_result, bot.home, KEY))['status'] == 'cancelled'
+
+
+@pytest.mark.asyncio
+async def test_cancel_after_the_turn_returned_reports_finished_not_stopping(bot, monkeypatch):
+    """A cancel whose Stop lands after the delivery's turn already returned (its answer stored, only
+    settlement left) stopped nothing: it answers ``finished``, never ``stopping``."""
+    from bots.live_delivery import read_delivery_result
+    from gateway import session_settlement_recovery
+    from gateway.session_bot import deliver
+    from gateway.session_bot_cancel import cancel
+    from gateway.session_controls import AuthorityConnection
+    from dataclasses import replace
+    # The chat owner's connection, with the control capability a Stop needs (as a live client's has).
+    connection = AuthorityConnection(bot.authority, object(), {'user_id': 'owner'})
+    owner = bot.connection.actor
+    connection.actor = replace(owner, capabilities=owner.capabilities | {'session:control'})
+    real_settle = session_settlement_recovery.settle_with_retry
+    returned, proceed = asyncio.Event(), asyncio.Event()
+
+    async def answered(authority, ref, row):  # as a real turn: its result is stored once it returned
+        authority.pending_results[row['admission_id']] = {
+            'result': {'final_response': 'pong', 'messages': []}, 'usage': {}}
+        return 'pong'
+
+    async def parked_settle(*args, **kwargs):
+        if not returned.is_set():
+            returned.set()
+            await asyncio.wait_for(proceed.wait(), 10)
+        return await real_settle(*args, **kwargs)
+
+    monkeypatch.setattr('gateway.session_finite.execute_finite_admission', answered)
+    monkeypatch.setattr(session_settlement_recovery, 'settle_with_retry', parked_settle)
+    delivering = asyncio.create_task(deliver(connection, dict(id=KEY, profile='default', message='ping', author=AUTHOR)))
+    try:
+        await asyncio.wait_for(returned.wait(), 10)
+        answer = await cancel(connection, dict(id=KEY, profile='default', author_id='bot:scribe'))
+        assert answer['status'] == 'finished'
+    finally:
+        proceed.set()
+        await asyncio.wait_for(delivering, 10)
+    await _settle_quietly(bot)
+    assert (await asyncio.to_thread(read_delivery_result, bot.home, KEY))['status'] != 'cancelled'

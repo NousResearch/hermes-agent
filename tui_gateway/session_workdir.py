@@ -727,8 +727,9 @@ def _persist_branch_seed(session: dict) -> None:
         return
     from agent.message_metadata import message_identity
     from agent.transcript_repair import sync_flushed_message_markers
+    from session_rules.recovery import without_projected_orphans
     with session["history_lock"]:  # message_identity stamps the live dicts
-        live = list(session.get("history") or [])
+        live = without_projected_orphans(list(session.get("history") or []))
         seed = [{"role": msg.get("role", "user"), **{f: msg.get(f) for f in _WORKDIR_SEED_FIELDS},
                  **message_identity(msg)} for msg in live]
     if not seed:
@@ -814,8 +815,9 @@ def _write_submit_user_row(session: dict, text: Any, display_kind: str | None,
     staged = stamp_message_timestamp({"role": "user", "content": text})
     if display_kind:
         staged["display_kind"] = display_kind
-    if accept_metadata or display_metadata:
-        staged["display_metadata"] = {**(accept_metadata or {}), **(display_metadata or {})}
+    from session_rules.display_kinds import declare_user_presentation
+    if metadata := declare_user_presentation(display_kind, {**(accept_metadata or {}), **(display_metadata or {})}):
+        staged["display_metadata"] = metadata
     with _session_db(session) as db, _persistence_for(db) as persistence:
         if persistence is None:
             return None

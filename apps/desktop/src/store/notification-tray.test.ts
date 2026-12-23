@@ -66,6 +66,17 @@ it('takes a cleared item out of the tray until it announces something else', () 
   expect([...tray.$unseen.get()]).toEqual(['update'])
 })
 
+it('drops a dismissed item from the bell at once, before its action is read', () => {
+  const update = item('update', { news: '1.2.0' })
+  const tray = createNotificationTray([update])
+
+  expect([...tray.$unseen.get()]).toEqual(['update'])
+
+  tray.clear('update')
+  expect(tray.$unseen.get().size).toBe(0)
+  expect(tray.$listed.get()).toEqual([])
+})
+
 it('keeps what was cleared across a reload of the page', async () => {
   createNotificationTray([item('update', { news: '1.2.0' })]).clear('update')
 

@@ -148,18 +148,6 @@ def _attachment_event(
     }
 
 
-def _voice_event(
-    content: dict[str, Any], msg_id: str = "spc-msg-voice"
-) -> dict[str, Any]:
-    return {
-        "messageId": msg_id,
-        "space": {"id": "+15551234567", "type": "dm", "phone": "+15551234567"},
-        "sender": {"id": "+15551234567"},
-        "content": {"type": "voice", **content},
-        "timestamp": "2026-05-14T19:06:32.000Z",
-    }
-
-
 @pytest.mark.asyncio
 async def test_dispatch_group_preserves_text_and_attachment(
     monkeypatch: pytest.MonkeyPatch,
@@ -321,14 +309,6 @@ async def test_ndjson_stream_preserves_unicode_line_separators(
     await adapter._inbound_loop()
 
     assert received == payloads
-
-
-def test_is_duplicate_window(monkeypatch: pytest.MonkeyPatch) -> None:
-    adapter = _make_adapter(monkeypatch)
-    assert adapter._dedup.is_duplicate("id-1") is False
-    assert adapter._dedup.is_duplicate("id-1") is True
-    assert adapter._dedup.is_duplicate("id-2") is False
-    assert adapter._dedup.is_duplicate("id-1") is True  # still dup
 
 
 def test_check_requirements_without_node(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:

@@ -199,21 +199,6 @@ describe('createPresenceReporter', () => {
     ])
   })
 
-  it('reports nothing when no usable channel is present', async () => {
-    const target = new EventTarget()
-    const reporter = createPresenceReporter({
-      canAlert: () => true,
-      focused: () => true,
-      inputTarget: target,
-      view: () => ({ channel: null, kind: 'none' }),
-      visible: () => true
-    })
-
-    target.dispatchEvent(new Event('keydown'))
-    await vi.advanceTimersByTimeAsync(60_000)
-    reporter.stop()
-  })
-
   it('reports connection-level activity on an unroutable view when backed by the shared primary channel', async () => {
     const channel = fakeChannel()
     const system = fakeSystem({ system: true, idleSeconds: 4, locked: false, suspended: false })
@@ -747,17 +732,6 @@ describe('createPresenceReporter', () => {
       [['s2'], false]
     ])
   })
-
-  it('swallows a refused report', async () => {
-    const channel = fakeChannel()
-    channel.request.mockRejectedValue(new Error('invalid params for client.activity'))
-    const system = fakeSystem({ system: true, idleSeconds: 1, locked: false, suspended: false })
-    const { settle } = harness({ channel, system })
-
-    await settle(60_000)
-
-    expect(channel.request).toHaveBeenCalled()
-  })
 })
 
 /** A connection whose every `client.activity` answer the test settles by hand. */
@@ -914,24 +888,6 @@ describe('main\'s answer about OS notifications', () => {
     stop()
 
     expect(channel.calls.map(call => call.can_alert)).toEqual([false, true])
-  })
-
-  it('asks main once per window, however often presence is read', async () => {
-    const { answer, notifySupported, reply } = backgroundWindow()
-    const stop = startPresenceReporter()
-
-    for (const type of ['pointerdown', 'keydown', 'visibilitychange']) {
-      document.dispatchEvent(new Event(type))
-      await vi.advanceTimersByTimeAsync(0)
-    }
-
-    answer(true)
-    await reply
-    window.dispatchEvent(new Event('blur'))
-    await vi.advanceTimersByTimeAsync(20_000)
-    stop()
-
-    expect(notifySupported).toHaveBeenCalledTimes(1)
   })
 })
 

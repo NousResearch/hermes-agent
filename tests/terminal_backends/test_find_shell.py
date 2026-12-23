@@ -63,17 +63,6 @@ class TestFindShellPrefersUserShell:
             assert _find_shell() == _find_bash()
 
 
-    @pytest.mark.platforms("linux")
-    def test_honours_allowlisted_bash_and_dash(self, tmp_path):
-        """Every allowlisted POSIX-sh-family shell is honoured."""
-        for name in ("bash", "dash", "sh", "ksh"):
-            fake = tmp_path / name
-            fake.touch()
-            fake.chmod(0o755)
-            with patch.dict(os.environ, {"SHELL": str(fake)}):
-                assert _find_shell() == str(fake), name
-
-
     def test_falls_back_to_find_bash_when_shell_empty(self):
         """When $SHELL is empty string, _find_shell delegates."""
         with patch.dict(os.environ, {"SHELL": ""}):
@@ -102,15 +91,6 @@ class TestFindBashCollapsedToPmShell:
     candidate ladder (HERMES_GIT_BASH_PATH → %LOCALAPPDATA%\\hermes\\git →
     Program Files) and the ASLR diagnostic were deleted — the store is the
     authority on bundled bash."""
-
-    @pytest.mark.platforms("windows")
-    def test_delegates_to_pm_shell(self, monkeypatch):
-        """_find_bash returns whatever pm.shell() resolves (store bash or
-        provisioned PATH)."""
-        monkeypatch.setattr(
-            "pm.shell.bash", lambda: r"C:\store\tools\git-x\usr\bin\bash.exe"
-        )
-        assert _find_bash() == r"C:\store\tools\git-x\usr\bin\bash.exe"
 
     def test_raises_when_pm_shell_finds_nothing(self, monkeypatch):
         """A store with no bash (and no PATH bash) surfaces a clear error

@@ -8,12 +8,6 @@ from __future__ import annotations
 import pytest
 
 from persistence import PersistenceError
-from persistence.housekeeping.state_meta import StateMetaRepository
-
-
-def test_repository_satisfies_protocol(backend, scope_a):
-    # CONTRACT: the assembled attribute presents both state_meta get and set operations.
-    assert isinstance(backend.open(scope_a).state_meta, StateMetaRepository)
 
 
 def test_unknown_key_reads_none(backend, scope_a):

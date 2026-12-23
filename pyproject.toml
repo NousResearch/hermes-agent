@@ -147,7 +147,11 @@ dependencies = [
   # wrapper over it). Pure Python, and its pins match Pillow/websockets above,
   # so it rides in the main venv and every install, Desktop bundle included,
   # ships it without a separate tool environment.
-  "browser-harness==0.1.13; python_version >= '3.14'",
+  "browser-harness==0.1.16; python_version >= '3.14'",
+  # JavaScript plans for the default computer_use tool. Default installs
+  # don't necessarily select [computer-use]. Match the published abi3 wheels
+  # on Hermes targets; exclude Linux-reporting Android as for Relay below.
+  "quickjs-ng==0.18.0.2; python_version >= '3.14' and implementation_name == 'cpython' and ((sys_platform == 'darwin' and platform_machine == 'arm64') or (sys_platform == 'linux' and (platform_machine == 'x86_64' or platform_machine == 'aarch64') and 'android' not in platform_release) or (sys_platform == 'win32' and platform_machine == 'AMD64'))",
   # .gitignore-aware file matching for desktop build stamp.
   "pathspec==1.1.1; python_version >= '3.14'",
   "fastapi>=0.104.0,<1; python_version >= '3.14'",
@@ -216,7 +220,7 @@ dependencies = [
   # Hence the ``sys_platform == 'win32'`` marker: the dep (and its portalocker
   # / pywin32 tree) ships only where it's actually used.
   "concurrent-log-handler==0.9.31; sys_platform == 'win32' and python_version >= '3.14'",
-  # First-party lifecycle and shared-metrics runtime. Relay 0.11 is the supported
+  # First-party lifecycle and shared-metrics runtime. Relay 1.0 is the supported
   # native runtime and provider-codec baseline. Managed calls pass request and
   # response data through this native module in-process; shared metrics installs
   # no network exporter and consumes only its bounded projection. This marker
@@ -230,7 +234,7 @@ dependencies = [
   # 738 CPython reports sys_platform == 'android' and never matched.) Pre-GKI
   # devices can still slip through; they get the same resolution failure as
   # before, worked around by installing with `--no-deps` or an older release.
-  "nemo-relay>=0.11,<0.12; ((sys_platform == 'darwin' and platform_machine == 'arm64') or (sys_platform == 'linux' and platform_machine == 'x86_64' and 'android' not in platform_release) or (sys_platform == 'linux' and platform_machine == 'aarch64' and 'android' not in platform_release) or (sys_platform == 'win32' and platform_machine == 'AMD64') or (sys_platform == 'win32' and platform_machine == 'ARM64')) and python_version >= '3.14'",]
+  "nemo-relay>=1.0,<2; ((sys_platform == 'darwin' and platform_machine == 'arm64') or (sys_platform == 'linux' and platform_machine == 'x86_64' and 'android' not in platform_release) or (sys_platform == 'linux' and platform_machine == 'aarch64' and 'android' not in platform_release) or (sys_platform == 'win32' and platform_machine == 'AMD64') or (sys_platform == 'win32' and platform_machine == 'ARM64')) and python_version >= '3.14'",]
 
 [project.optional-dependencies]
 # High-performance event loop — uvloop replaces the stdlib asyncio loop with
@@ -666,6 +670,8 @@ kittentts = "(platform_machine != 'ARM64' or sys_platform != 'win32') and (platf
 piper = "(platform_machine != 'ARM64' or sys_platform != 'win32') and (platform_machine != 'x86_64' or sys_platform != 'darwin') and sys_platform != 'android'"
 
 [tool.uv]
+# PEP 508 cannot distinguish all libc and ABI variants. Never compile the JS engine.
+no-build-package = ["quickjs-ng"]
 # uv otherwise enables the dev group by default, including in payload builds.
 default-groups = []
 # 3.11 is an install bridge for pre-PM updaters, never a runtime, so the lock
@@ -687,17 +693,9 @@ override-dependencies = [
   # replace that requirement too, not only the vendor's upper bound.
   # Remove this line when alibabacloud-tea-openapi lifts the cap.
   "cryptography==50.0.2",
-  # browser-harness 0.1.13 (core dependency, latest release) pins
-  # pillow==12.3.0 exactly, which holds Pillow below 13.0.0, the first
-  # release fixing GHSA-8g5g-8vmr-9782, GHSA-w889-685w-c8fh and the rest of
-  # the 13.0.0 advisory set. browser-harness only opens, converts, composes
-  # and draws images (Image.open/new/convert, ImageDraw, ImageFont,
-  # ImageOps.contain), none of which changed in 13. Keep this exact version
-  # equal to the direct dependency (uv overrides replace that requirement
-  # too). PM's install-time `uv pip check` accepts the resulting mismatch
-  # because uv.lock records this override (pm/pip_check.py).
-  # Remove this line when browser-harness allows Pillow 13. Plugin workspaces
-  # inherit [tool.uv], so a plugin requiring pillow<13 also gets 13.0.0.
+  # browser-harness now agrees with the direct Pillow pin. Keep the override
+  # for plugin workspaces that inherit [tool.uv] but still require pillow<13.
+  # Match the direct pin: uv overrides replace that requirement too.
   "Pillow==13.0.0",
   # misaki[en] (pulled by [kittentts]) lists spacy-curated-transformers.
   # The newest release that fits spacy 3.8 (2.x needs thinc 9), 0.3.1, caps
@@ -732,6 +730,8 @@ include = [
   "tools.*",
   "hermes_cli",
   "hermes_cli.*",
+  "hermes_sdk",
+  "hermes_sdk.*",
   "gateway",
   "gateway.*",
   "tui_gateway",
@@ -772,6 +772,7 @@ include = [
 ]
 
 [tool.setuptools.package-data]
+hermes_sdk = ["py.typed"]
 hermes_cli = [
   "observability/schemas/*.json",
   "data/*.json",
@@ -794,7 +795,7 @@ plugins = ["**/plugin.yaml", "**/plugin.yml", "config_backends/remote/vendor/**/
 # pm/lock.json is the runtime pin table (uv/python/tool versions + sha256s).
 # Without it a sealed wheel installs the pm package but has no pins to
 # realize — the pm store would be empty.
-pm = ["lock.json", "artifact-mirror.json", "pyproject.toml", "uv.lock"]
+pm = ["lock.json", "artifact-mirror.json", "signed-artifacts.json", "pyproject.toml", "uv.lock"]
 # Bot Desktop starts Xvnc + Xfce through a shell launcher and seeds the wallpaper; both are read
 # via Path(__file__).parent in bots/desktop/runtime.py and vanish from sealed wheels otherwise.
 bots = ["desktop/launcher.sh", "desktop/wallpaper.png"]

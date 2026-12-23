@@ -750,6 +750,40 @@ def _build_tool_trace(messages: Any) -> list[dict[str, Any]]:
                 tool_trace[-1].update(result_meta)  # no tool_call_id: pair with the latest call
     return tool_trace
 
+def _check_receipts(child: Any, result: dict[str, Any]) -> dict[str, Any]:
+    """``{"checks": ...}``: what the child ran and how it ended, from its tool results rather than its summary.
+    A transcript this cannot read costs the receipt, never the child's result."""
+    from agent.subagents.receipts import build_receipts
+
+    try:
+        messages, prior = result.get("messages") or [], getattr(child, "_delegate_continue_history", None)
+        since = 0
+        if prior:  # a continue replays the earlier run first; compaction may have rewritten it, then nothing is current
+            start = result.get("current_turn_user_idx")
+            if type(start) is not int or not 0 <= start < len(messages) or messages[start].get("role") != "user":
+                start = len(prior) if messages[:len(prior)] == prior else len(messages)
+            since = start
+        checks = build_receipts(messages, since)
+    except Exception:
+        logger.debug("check receipts skipped for a malformed child transcript", exc_info=True)
+        return {}
+    return {"checks": checks} if checks else {}
+
+
+def _mark_fenced_attempt(entry: dict[str, Any], session_id: Optional[str]) -> None:
+    """A run that tried a fenced call (one that may already have run before a restart) is reported as blocked even
+    when the child then wrote an ordinary summary: the outcome comes from the refusals, never from the prose."""
+    from agent.subagents.effect_fence import release, take_refusals
+    try:
+        if tools := take_refusals(session_id):
+            entry["effect_fence"] = {"outcome": "blocked_by_effect_fence", "refused_tools": tools}
+            if entry["status"] == "completed":
+                entry["status"], entry["exit_reason"] = "blocked", "blocked_by_effect_fence"
+    finally:
+        if session_id:
+            release(session_id)
+
+
 def _build_result_entry(
     child: Any, result: dict[str, Any], task_index: int, duration: float, schema: _SchemaOutcome,
 ) -> dict[str, Any]:
@@ -825,10 +859,12 @@ def _build_result_entry(
     }
     # Model-visible per-delegation spend (unlike _child_cost_usd above).
     entry["cost_usd"] = round(entry["_child_cost_usd"], 6)
+    entry.update(_check_receipts(child, result))
     entry["cost_status"] = _cost_status if isinstance(_cost_status, str) and _cost_status else "unknown"
     _route = _route_report(child)
     if _route is not None:
         entry["route"] = _route
+    _mark_fenced_attempt(entry, getattr(child, "session_id", None))
     if status == "failed":
         entry["error"] = result.get("error", "Subagent did not produce a response.")
         # Classified reason from the child loop (e.g. "rate_limit", "billing")
@@ -1355,6 +1391,9 @@ class _ChildRun:
         # All session/task cleanup must finish before the same IDs can be reused by continue.
         def finish():
             self.close_resources()
+            if _child_sid := getattr(child, "session_id", None):
+                from agent.subagents.effect_fence import release as _release_fence  # health: allow PLC0415 -- worker-exit teardown beside resumable import
+                _release_fence(_child_sid)
             with _quiet("Durable subagent stop record failed: %s"):
                 from agent.subagents.resumable import record_stop, release_unstarted
                 record_stop(self, self.final_entry)

@@ -145,11 +145,19 @@ def _run_under_progress_timeout(
         # caller-visible state only via the returned value of an ADMITTED commit (the host discards results
         # on timeout/cancel); durable SessionDB mutation is already gated behind the commit fence inside
         # compress_context.
-        snapshot = copy.deepcopy(messages)
+        from agent.turn_identity_projection import WorkerSnapshot
+
+        snapshot = WorkerSnapshot(copy.deepcopy(messages))
         result_msgs, result_prompt = run(
             fence, target_messages=snapshot, same_turn_fallback_recovery=same_turn_fallback_recovery
         )
-        return (messages if result_msgs is snapshot else result_msgs), result_prompt
+        if result_msgs is not snapshot:
+            return result_msgs, result_prompt
+        # Rows are written only inside an admitted commit, which the host waits for: a rotation that aborted
+        # after flushing the parent leaves their identity on the snapshot, and the live list must not write them again.
+        from agent.transcript_repair import carry_flushed_identity
+        carry_flushed_identity(messages, snapshot)
+        return messages, result_prompt
 
     # The stall-fallback retry is the same recovery attempt as the stalled primary, but the cancelled primary
     # worker records its stall_interrupted cooldown while unwinding — racing the retry's automatic gate

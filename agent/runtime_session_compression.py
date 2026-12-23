@@ -112,13 +112,16 @@ class RuntimeSessionCompressionMixin:
     def publish_compression_child(self, *, parent_session_id, child_session_id, source, messages,
             model=None, model_config=None, system_prompt=None, cwd=None, profile_name=None,
             compression_lock_holder=None, require_compression_lease=True, require_lease_refresh=False,
-            lease_ttl_seconds=300.0, watermark=None, watermark_ceiling=None):
+            lease_ttl_seconds=300.0, watermark=None, watermark_ceiling=None,
+            excluded_tail_ids=None, excluded_tail_uids=None):
         self._session(parent_session_id)
         result = self._apply('compression.publish', dict(child_session_id=child_session_id, source=source,
             messages=_handoff_rows(messages), model=model, model_config=model_config, system_prompt=system_prompt,
             cwd=cwd, profile_name=profile_name, compression_lock_holder=compression_lock_holder,
             require_compression_lease=require_compression_lease, require_lease_refresh=require_lease_refresh,
-            lease_ttl_seconds=lease_ttl_seconds, watermark=watermark, watermark_ceiling=watermark_ceiling))
+            lease_ttl_seconds=lease_ttl_seconds, watermark=watermark, watermark_ceiling=watermark_ceiling,
+            **({'excluded_tail_ids': list(excluded_tail_ids)} if excluded_tail_ids is not None else {}),
+            **({'excluded_tail_uids': list(excluded_tail_uids)} if excluded_tail_uids is not None else {})))
         from agent.runtime_session_store import apply_row_annotations
         apply_row_annotations(messages, result['annotations'])
 

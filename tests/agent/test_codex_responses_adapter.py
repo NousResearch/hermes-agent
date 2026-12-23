@@ -494,20 +494,6 @@ def test_normalize_codex_response_treats_summary_only_reasoning_as_incomplete():
 
 
 # ---------------------------------------------------------------------------
-# Server-side built-in tool calls (xAI native web_search, code interpreter,
-# etc.) come back as discrete ``*_call`` output items that xAI's
-# /v1/responses surface routinely leaves at ``status="in_progress"`` even
-# when the overall ``response.status == "completed"``.  These must NOT mark
-# the turn incomplete — otherwise grok-composer-2.5-fast research queries
-# (which invoke server-side web_search) get misclassified as
-# ``finish_reason="incomplete"`` and burn 3 fruitless continuation retries
-# before failing with "Codex response remained incomplete after 3
-# continuation attempts".  Observed live against grok-composer-2.5-fast on
-# SuperGrok OAuth (2026-06).
-# ---------------------------------------------------------------------------
-
-
-# ---------------------------------------------------------------------------
 # Replayed assistant message items with an oversized server-assigned ``id``
 # (Codex issues 400+ char base64 blobs) must never reach the API — the
 # Responses endpoint caps input[].id at 64 chars and rejects the whole
@@ -1012,17 +998,6 @@ def test_preflight_passes_native_web_search_tool_through():
     assert any(t.get("type") == "function" and t.get("name") == "read_file" for t in tools)
 
 
-# ---------------------------------------------------------------------------
-# _format_responses_error — adapted from anomalyco/opencode#28757.
-# Provider failures should surface BOTH the code (rate_limit_exceeded /
-# context_length_exceeded / internal_error / server_error) and the message,
-# so consumers can tell rate limits apart from context-length failures and
-# both apart from generic stream drops.
-# ---------------------------------------------------------------------------
-
-
-
-
 def _final_text_response(text):
     return SimpleNamespace(
         status="completed", incomplete_details=None, output_text=text,
@@ -1089,31 +1064,6 @@ def test_normalize_codex_response_failed_includes_code_in_error():
     with pytest.raises(RuntimeError, match=r"^rate_limit_exceeded: Slow down$"):
         _normalize_codex_response(response)
 
-
-# ---------------------------------------------------------------------------
-# Reasoning-channel answer salvage (xAI grok) — grok-4.x on the xAI
-# /v1/responses surface sometimes emits its final answer inside the
-# reasoning item, delimited by grok's internal "<response>" tag, with no
-# ``message`` output item at all.  Because those reasoning items carry no
-# encrypted_content, the interim message replays as nothing and every
-# continuation request is byte-identical — the turn burns 3 retries and
-# fails even though the answer was produced.  Observed live with grok-4.20
-# on xai-oauth (2026-07-13).
-# ---------------------------------------------------------------------------
-
-
-def _xai_reasoning_only_response(reasoning_text):
-    return SimpleNamespace(
-        status="completed",
-        output=[
-            SimpleNamespace(
-                type="reasoning",
-                id="rs_1",
-                encrypted_content=None,
-                summary=[SimpleNamespace(text=reasoning_text)],
-            )
-        ],
-    )
 
 def test_codex_preflight_passes_text_verbosity_through():
     """The preflight whitelist must let the Responses ``text`` block reach the wire (#20203).

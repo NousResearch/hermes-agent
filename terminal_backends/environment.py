@@ -410,21 +410,33 @@ class BaseEnvironment(LongLivedProcessMixin, ABC):
             snap_tmp_template=self._quote_shell_path((snap or self._snapshot_path) + _SNAP_TMP_SUFFIX),
             cwd_marker=self._cwd_marker)
 
-    def init_session(self):
+    def init_session(self, *, move_session: bool = True, timeout: int | None = None):
         """Capture the login shell environment into the snapshot file (once, after construction).
         On success ``_snapshot_ready`` is set so commands source the snapshot instead of running
         under ``bash -l``. On failure, fall back to ``bash -l`` per command — unless a non-login
-        probe shows login bash itself is dead, in which case prefer ``bash -c``."""
+        probe shows login bash itself is dead, in which case prefer ``bash -c``.
+
+        ``move_session=False`` keeps deferred startup from mutating ``self.cwd`` before
+        ``execute()`` decides whether a deleted directory fails (126) or falls back.
+        Transient interrupts/timeouts record ``_init_session_transient_result`` without
+        probing non-login bash so deferred startup can retry on the next command."""
+        self._init_session_transient_result = None
+        eff_timeout = min(self._snapshot_timeout, timeout) if timeout is not None else self._snapshot_timeout
         bootstrap = _snapshot_bootstrap_script(
             excluded_names=self._snapshot_excluded_passthrough_names(), **self._secret_dump_args(),
             **self._snapshot_script_kwargs(self.cwd))
         try:
-            proc = self._run_bash(bootstrap, login=True, timeout=self._snapshot_timeout)
-            result = self._wait_for_process(proc, timeout=self._snapshot_timeout)
+            proc = self._run_bash(bootstrap, login=True, timeout=eff_timeout)
+            result = self._wait_for_process(proc, timeout=eff_timeout)
+            if result.get("hermes_interrupted") or result.get("hermes_timed_out"):
+                self._snapshot_ready = False
+                self._init_session_transient_result = result
+                return
             if int(result.get("returncode") or 0) != 0:
                 raise RuntimeError(f"snapshot bootstrap failed with exit code {result.get('returncode')}")
             self._snapshot_ready = True
-            self._update_cwd(result)
+            if move_session:
+                self._update_cwd(result)
             logger.info("Session snapshot created (session=%s, cwd=%s)", self._session_id, self.cwd)
         except Exception as exc:
             self._snapshot_ready = False
@@ -686,6 +698,12 @@ class BaseEnvironment(LongLivedProcessMixin, ABC):
         """Hook before each command. Remote backends (SSH, Modal, Daytona)
         trigger their FileSyncManager here; bind-mount backends and Local don't."""
 
+    def _before_execute_for_timeout(self, timeout: int) -> dict | None:
+        """Timeout-aware wrapper around ``_before_execute``. Returns an early result dict
+        if deferred startup was interrupted or timed out so ``execute`` skips spawning."""
+        self._before_execute()
+        return None
+
     def _mark_recreated(self) -> None:
         """Flag that the live container/sandbox was replaced while serving the
         current command. ``execute`` folds the flag into the result as
@@ -732,7 +750,10 @@ class BaseEnvironment(LongLivedProcessMixin, ABC):
         instead (exit 126), because a file op's relative path would silently resolve against the
         ancestor and read or write a different file.
         """
-        self._before_execute()
+        effective_timeout = timeout or self.timeout
+        early = self._before_execute_for_timeout(effective_timeout)
+        if early is not None:
+            return early
 
         exec_command, sudo_stdin = self._prepare_command(command)
         # Guard against the `A && B &` subshell-wait trap by default; callers
@@ -740,7 +761,6 @@ class BaseEnvironment(LongLivedProcessMixin, ABC):
         if rewrite_compound_background:
             from terminal_backends.sudo import _rewrite_compound_background
             exec_command = _rewrite_compound_background(exec_command)
-        effective_timeout = timeout or self.timeout
         exec_command = fill_timeout_token(exec_command, effective_timeout)
         # An explicit ``cwd`` (the session's recorded cd state) can be just as dead as
         # ``self.cwd``; resolving only the latter left every call exiting 126 at ``cd``.

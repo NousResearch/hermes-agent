@@ -577,3 +577,66 @@ def test_remote_msys_shaped_executable_is_not_rewritten_as_controller_path():
     assert result.files
     assert "'/c/remote-tools/rg' --files" in rg_commands[0]
     assert "C:/remote-tools/rg" not in rg_commands[0]
+
+
+def test_multiline_crlf_pattern_quantifiers_nested_classes_and_verbose_mode():
+    import re
+    from tools.builtin.files.search import _multiline_crlf_pattern
+
+    # Quantifiers bind to the whole (?:\r?\n) ending and reject lone \r.
+    p_plus = _multiline_crlf_pattern(r"foo\n+bar")
+    assert re.search(p_plus, "foo\r\n\r\nbar")
+    assert re.search(p_plus, "foo\n\nbar")
+    assert not re.search(p_plus, "foo\rbar")
+
+    p_rep = _multiline_crlf_pattern(r"a\n{2}b")
+    assert re.search(p_rep, "a\r\n\r\nb")
+    assert not re.search(p_rep, "a\r\nb")
+
+    p_opt = _multiline_crlf_pattern(r"a\n?b")
+    assert not re.search(p_opt, "a\rb")
+    assert re.search(p_opt, "a\r\nb") and re.search(p_opt, "ab")
+
+    # Nested and POSIX character classes stay untouched (never inject \r? inside [...]).
+    assert _multiline_crlf_pattern(r"[[:alpha:]\n]x") == r"[[:alpha:]\n]x"
+    assert _multiline_crlf_pattern(r"[a[b]\n]x") == r"[a[b]\n]x"
+
+    # Verbose (?x) formatting newlines and # comments stay intact; escaped \n still matches CRLF.
+    verbose_pat = _multiline_crlf_pattern("(?x)a # start\n\\n{2}b")
+    assert verbose_pat == "(?x)a # start\n(?:\\r?\\n){2}b"
+    assert re.search(verbose_pat, "a\n\nb")
+    assert re.search(verbose_pat, "a\r\n\r\nb")
+
+    scoped_verbose = _multiline_crlf_pattern("(?ix:a # c\n\\n+)b")
+    assert scoped_verbose == "(?ix:a # c\n(?:\\r?\\n)+)b"
+    assert re.search(scoped_verbose, "A\r\n\r\nb")
+
+
+@pytest.mark.platforms("windows")
+def test_dead_session_cwd_grep_and_find_fallbacks_still_search_absolute_path(tmp_path, monkeypatch):
+    import shutil
+    gone = tmp_path / "gone_cwd"
+    gone.mkdir()
+    target = tmp_path / "target"
+    target.mkdir()
+    hidden = target / ".hidden_root"
+    hidden.mkdir()
+    (target / "needle.txt").write_text("DEAD_CWD_GREP_HIT\n", encoding="utf-8")
+    (hidden / "hidden.txt").write_text("DEAD_CWD_PRUNED_HIT\n", encoding="utf-8")
+
+    env = LocalEnvironment(cwd=str(gone), timeout=30)
+    try:
+        ops = ShellFileOperations(env)
+        monkeypatch.setattr(ops.shell, "resolve_command", lambda cmd: None if cmd == "rg" else cmd)
+        shutil.rmtree(gone)
+
+        res_grep = ops.search("DEAD_CWD_GREP_HIT", path=str(target), target="content")
+        assert not res_grep.error and res_grep.total_count == 1, res_grep
+
+        res_pruned = ops.search("DEAD_CWD_PRUNED_HIT", path=str(hidden), target="content")
+        assert not res_pruned.error and res_pruned.total_count == 1, res_pruned
+
+        res_find = ops.search("*.txt", path=str(target), target="files")
+        assert not res_find.error and any("needle.txt" in f for f in res_find.files), res_find
+    finally:
+        env.cleanup()

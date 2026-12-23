@@ -736,6 +736,11 @@ export function preserveLocalPendingTurnMessages(
       continue
     }
 
+    // The page holds the final row this settled reply's receipt names: it owns the reply.
+    if (message.pending !== true && storedRowIds.has(message.persistedTurn?.final_assistant_row_id ?? -1)) {
+      continue
+    }
+
     // A turn that compressed mid-flight earns only a partial receipt, which
     // cannot vouch for the whole bubble. Once the store has moved past every
     // row it names and holds none of them, a later compaction rewrote the turn.

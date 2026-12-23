@@ -361,3 +361,40 @@ describe.each(Object.entries(compositions))('a truncated tool turn through %s', 
     }
   })
 })
+
+describe.each(Object.entries(compositions))('a woken turn whose opening row compaction summarized, through %s', (_label, refresh) => {
+  // The receipt can name only the rows the turn produced after the cut. The live bubble drew every step.
+  const live: ChatMessage = {
+    id: 'assistant-stream-1',
+    role: 'assistant',
+    pending: false,
+    rowId: 34,
+    durableComplete: false,
+    persistedTurn: { complete: false, row_ids: [30, 31, 32, 33, 34], final_assistant_row_id: 34 },
+    parts: [liveCall('call-1'), liveCall('call-2'), liveCall('call-3'), { type: 'text', text: 'notes tidied', sourceRowId: 34 }]
+  }
+
+  const steps = [narration(30, 'next one', 'call-2'), tool(31, 'call-2'), narration(32, 'last one', 'call-3'), tool(33, 'call-3')]
+  const later = [user(35, 'thanks, again?'), answer(36, 'notes tidied')]
+
+  it.each([
+    ['before the next prompt', []],
+    ['after the next turn settled', toChatMessages(later)]
+  ])('draws its reply once and above later turns when first refreshed %s', (_when, tail) => {
+    const page = toChatMessages([...steps, answer(34, 'notes tidied'), ...later])
+    let window = [...toChatMessages(history), live, ...tail]
+
+    for (let read = 0; read < 2; read += 1) {
+      window = refresh(page, window)
+
+      // The later turn answered in the same words, and both replies stay.
+      expect(window.slice(-3).map(message => message.role)).toEqual(['assistant', 'user', 'assistant'])
+      expect(chatMessageText(window.at(-3)!)).toContain('notes tidied')
+      expect(count(window, 'notes tidied')).toBe(2)
+    }
+  })
+
+  it('keeps the reply while the page does not hold its final row', () => {
+    expect(refresh(toChatMessages(steps), [...toChatMessages(history), live]).at(-1)?.id).toBe('assistant-stream-1')
+  })
+})

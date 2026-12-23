@@ -1249,6 +1249,8 @@ gateway:
         allow_cjk_rich_messages: false
 ```
 
+`rich_messages: always` sends **every** reply as a Rich Message, ordinary prose included, for those who prefer how rich messages look on their client (on mobile they render wider than MarkdownV2 messages). The same checks still apply per message: the size cap, the Telegram Desktop crash/garble shapes, the CJK opt-in above, and the MarkdownV2 fallback on rejection. A reply too long for one rich message keeps the regular long-reply handling, and the streaming preview of an ordinary reply still renders formatted. The trade-off is the one described above: rich messages are harder to copy as plain text.
+
 This setting is for client-rendering/copy compatibility; Hermes already falls back automatically when Telegram rejects the rich API call. `rich_drafts` controls whether the DM streaming preview *renders* rich (`sendRichMessageDraft`) and stays off by default because Telegram Desktop/macOS can visually overlay rich draft frames until the chat redraws; with it off, the preview streams plain and the final still arrives as a native Rich Message.
 
 The same setting applies to sends made outside the gateway process: `hermes send`, the `send_message` tool, and cron deliveries that fall back to the standalone sender take the rich path under the same rules. They also escape the `(1/2)` chunk marker on long messages, and treat only Telegram's own HTML tags (`<b>`, `<a>`, `<code>`, ...) as HTML. A `<details>` block or an angle-bracket placeholder therefore keeps its Markdown formatting. A message the Bot API still rejects as HTML is retried as MarkdownV2 before falling back to plain text. Two or more photos sent together arrive as a native album (`sendMediaGroup`, 10 per album).

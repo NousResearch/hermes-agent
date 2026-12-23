@@ -421,8 +421,8 @@ class ProviderProfile:
     def account_usage_policy(self) -> Mapping[str, Any] | None:
         """How surfaces fetch and display this provider's account usage (see :class:`AccountUsagePolicy`).
 
-        None (the default) keeps the built-in behavior: background cache refresh, a chip only when
-        nearly spent. Return a plain ``dict``; unknown keys and bad values are ignored.
+        None (the default) keeps the built-in behavior: background cache refresh and a chip in
+        the model picker. Return a plain ``dict``; unknown keys and bad values are ignored.
         """
         return None
 

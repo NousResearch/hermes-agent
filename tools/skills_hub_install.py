@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 from agent.skill_utils import is_excluded_skill_path
 from tools.skills_guard import ScanResult, content_hash
 from tools.skills_hub_github import GitHubAuth
+from tools.skills_hub_search import unsearched_source_notice
 from tools.skills_hub_models import (
     SkillBundle, SkillSource, _normalize_lock_install_path, _validate_bundle_rel_path,
     _validate_install_parent_path, _validate_skill_name,
@@ -376,6 +377,9 @@ def check_for_skill_updates(
             # bundle could never be applied, so skip the network cost entirely
             # instead of re-paying it on every update run (#104291).
             results.append({**row, "status": "orphaned"})
+            continue
+        if notice := unsearched_source_notice(source_name):
+            results.append({**row, "status": "source_unsearched", "reason": notice})
             continue
         matching = [src for src in sources if _source_matches(src, source_name)]
         recorded = (entry.get("metadata") or {}).get("source_revision", "")

@@ -1,10 +1,19 @@
 // Runs one `device.exec` script on this computer: `bash -c` (`-lc` for a login
 // shell), stdin piped in, stdout+stderr combined into one tail-capped buffer, a
 // hard timeout, and a cancel that ends the whole process tree (POSIX: the
-// child's process group; Windows: `taskkill /T /F`). The tree is killed only on
+// child's process group; Windows: a private job). The tree is killed only on
 // timeout or cancel: a script that backgrounds a job (`server &`, a nohup wrapper)
 // returns when the shell exits, and the job keeps running.
-import { execFile, spawn } from 'node:child_process'
+import { type ChildProcess, spawn } from 'node:child_process'
+import { resolve } from 'node:path'
+
+import { shellPath } from './descriptor'
+
+let deviceRipgrep: (() => string | null) | undefined
+
+export function setDeviceRipgrep(resolve: (() => string | null) | undefined): void {
+  deviceRipgrep = resolve
+}
 
 /** The last this many bytes of output are kept; earlier output is dropped and `truncated` set. */
 export const DEVICE_EXEC_OUTPUT_CAP = 1024 * 1024
@@ -91,29 +100,45 @@ class TailBuffer {
   }
 }
 
-function killTree(pid: number | undefined, isWindows: boolean) {
-  if (!pid) {
+function killTree(child: ChildProcess, isWindows: boolean) {
+  if (!child.pid) {
     return
   }
 
   if (isWindows) {
-    execFile('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true }, () => undefined)
+    // The host owns the only job handle. PID traversal misses MSYS children
+    // whose intermediate parent has already exited.
+    child.kill()
 
     return
   }
 
   try {
-    process.kill(-pid, 'SIGKILL')
+    process.kill(-child.pid, 'SIGKILL')
   } catch {
     // Group already gone.
   }
 }
 
-export function runDeviceExec(spec: DeviceExecSpec): RunningDeviceExec {
-  const output = new TailBuffer(spec.outputCap ?? DEVICE_EXEC_OUTPUT_CAP)
-  const args = [spec.login ? '-lc' : '-c', scriptFor(spec)]
+// The bundled main entry and its chunks live at dist/ depth.
+function windowsExecHost(): string {
+  return resolve(import.meta.dirname, 'native', `win32-${process.arch}`, 'device-exec-host.exe').replace(
+    /\.asar(?=[/\\])/g,
+    '.asar.unpacked'
+  )
+}
 
-  const child = spawn(spec.shell, args, {
+export function runDeviceExec(spec: DeviceExecSpec, host?: string): RunningDeviceExec {
+  const output = new TailBuffer(spec.outputCap ?? DEVICE_EXEC_OUTPUT_CAP)
+  // A device session sources a PATH snapshot. Bind just rg for this invocation, never a directory of commands.
+  const rg = deviceRipgrep?.()
+  const prefix = rg
+    ? `_hermes_rg=${quote(shellPath(rg, process.platform))}\nrg() { [ -n "\${_hermes_rg-}" ] || return 127; "$_hermes_rg" "$@"; }\n`
+    : ''
+  const args = [spec.login ? '-lc' : '-c', prefix + scriptFor(spec)]
+
+  const executable = spec.isWindows ? (host ?? windowsExecHost()) : spec.shell
+  const child = spawn(executable, spec.isWindows ? [spec.shell, ...args] : args, {
     cwd: spec.spawnCwd,
     detached: !spec.isWindows,
     env: spec.env,
@@ -130,7 +155,7 @@ export function runDeviceExec(spec: DeviceExecSpec): RunningDeviceExec {
     }
 
     ended = { code, note }
-    killTree(child.pid, spec.isWindows)
+    killTree(child, spec.isWindows)
   }
 
   const done = new Promise<DeviceExecOutcome>(resolve => {

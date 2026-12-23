@@ -99,19 +99,38 @@ class HostInstaller:
             return dashboard_install_plugin("", force=force, enable=enable, catalog_name=name, ref=ref, on_step=on_step)
 
     def skill_meta(self, identifier: str) -> Optional[dict[str, Any]]:
-        """The first hub source that knows the identifier; metadata only, no bundle download."""
-        from hermes_cli.skills_hub import _sources
+        """The first hub source that may look up and knows the identifier; metadata only, no bundle download.
+        Raises with the full identifier when a short name only names a skill of an unsearched registry."""
+        from hermes_cli.skills_hub import _exact_name_hits, _sources  # health: allow PLC0415 -- the skills hub (~100 ms) loads for skill rows only
         from tools.skills_hub import skills_hub_http_session
+        from tools.skills_hub_search import (  # health: allow PLC0415 -- same
+            is_short_name, short_name_refusal, unsearched_short_name_refusal,
+        )
 
+        by_name = is_short_name(identifier)
+        refused = ""
         with skills_hub_http_session():
-            for source in _sources():
+            sources = _sources(identifier)
+            for source in sources:
                 try:
                     meta = source.inspect(identifier)
                 except Exception:
                     continue
                 if meta is not None:
+                    if by_name and (refusal := short_name_refusal(meta)):
+                        refused = refused or refusal
+                        continue
                     return {"name": meta.name, "description": meta.description, "source": meta.source,
                             "identifier": meta.identifier or identifier}
+            if by_name:
+                from tools.skills_hub_search import unified_search  # health: allow PLC0415 -- short-name fallback
+                hits = _exact_name_hits(unified_search(identifier, sources, limit=20), identifier)
+                if len(hits) == 1 and not short_name_refusal(hits[0]):
+                    meta = hits[0]
+                    return {"name": meta.name, "description": meta.description, "source": meta.source,
+                            "identifier": meta.identifier or identifier}
+                if refused or (refusal := unsearched_short_name_refusal(identifier, sources)):
+                    raise LookupError(refused or refusal)
         return None
 
     def install_skill(self, identifier: str, *, force: bool, source: Optional[str] = None) -> dict[str, Any]:

@@ -66,9 +66,9 @@ class _OwnerLookupError(RuntimeError):
 
 
 def _owner_of(parent_agent: Any, *, strict: bool = False) -> str:
-    """Root of the calling session's compression chain (shared with ``registry.durable_owner_id``);
+    """Root of the calling session's compression chain (shared with ``owner_identity.durable_owner_id``);
     when ``strict=True``, a transient store failure raises ``_OwnerLookupError`` so admission fails closed."""
-    from agent.subagents.registry import durable_owner_id
+    from agent.subagents.owner_identity import durable_owner_id
 
     sid = str(getattr(parent_agent, "session_id", "") or "")
     if not sid:
@@ -349,7 +349,7 @@ def admit(parent_agent: Any, request_id: Optional[str], payload: dict[str, Any],
     No request id (an internal caller) means no identity: every call runs."""
     if not request_id:
         return run(None)
-    from agent.subagents.registry import profile_home
+    from agent.subagents.owner_identity import profile_home
     try:
         owner = _owner_of(parent_agent, strict=True)
     except _OwnerLookupError:
@@ -390,7 +390,7 @@ def held_request_ids(parent_agent: Any, tool_calls: Any) -> Optional[set[str]]:
             ids.append(cid)
     if not ids:
         return set()
-    from agent.subagents.registry import profile_home
+    from agent.subagents.owner_identity import profile_home
     try:
         owner = _owner_of(parent_agent, strict=True)
     except _OwnerLookupError:

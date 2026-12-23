@@ -726,7 +726,7 @@ def _rebuild_primary_client(agent, rt: dict[str, Any], *, reason: str) -> None:
         _build_anthropic_client_from_runtime(agent, rt)
     else:
         agent.client = agent._create_openai_client(dict(rt["client_kwargs"]), reason=reason, shared=True)
-    from agent.turn_usage import retire_moa_facade
+    from agent.moa_accounting import retire_moa_facade
     retire_moa_facade(agent, old_client, getattr(agent, "client", None))
 
 
@@ -1922,7 +1922,7 @@ def switch_model(
     if hasattr(agent, "context_compressor") and agent.context_compressor:
         _update_switch_compressor(agent, custom_providers, effective_context_length, snapshot)
     # Switch is now committed (past all rollback points): retire any outgoing MoA facade once.
-    from agent.turn_usage import retire_moa_facade
+    from agent.moa_accounting import retire_moa_facade
     retire_moa_facade(agent, snapshot.get("client"), getattr(agent, "client", None), model=old_model)
     # Re-read the per-model reasoning_effort override so it applies immediately (per-model > global;
     # YAML False = disabled).
@@ -1977,18 +1977,22 @@ def invoke_tool(agent, function_name: str, function_args: dict, effective_task_i
     no display logic. Used by the concurrent path; the sequential path keeps its own inline
     invocation for display."""
     from agent.inline_tool_executors import (
-        InlineToolContext, apply_transform_tool_result, emit_on_tool_start, emit_terminal_post_tool_call,
+        InlineToolContext, apply_transform_tool_result, block_tool_call, emit_on_tool_start, emit_terminal_post_tool_call,
         resolve_invoke_tool_executor, tool_hook_ids,
     )
     if not isinstance(function_args, dict):
         function_args = {}
     hook_ids = tool_hook_ids(agent, effective_task_id, tool_call_id)
     _tool_middleware_trace = list(tool_request_middleware_trace or [])
+    from hermes_cli.middleware import SdkMiddlewareError, apply_tool_request_middleware
     try:
-        from hermes_cli.middleware import apply_tool_request_middleware
         if not skip_tool_request_middleware:
             _tool_request_mw = apply_tool_request_middleware(function_name, function_args, **hook_ids)
             function_args, _tool_middleware_trace = _tool_request_mw.payload, _tool_request_mw.trace
+    except SdkMiddlewareError as refusal:
+        return block_tool_call(
+            agent, str(refusal), "invalid_arguments", details={"error_type": "invalid_arguments"}, function_name=function_name,
+            function_args=function_args, effective_task_id=effective_task_id, tool_call_id=tool_call_id, middleware_trace=_tool_middleware_trace)
     except Exception as _mw_err:
         logger.debug("tool_request middleware error: %s", _mw_err)
     block_message: Optional[str] = None
@@ -1999,13 +2003,9 @@ def invoke_tool(agent, function_name: str, function_args: dict, effective_task_i
                 agent, function_name, function_args, effective_task_id, tool_call_id, _tool_middleware_trace)
         approved = ApprovalSnapshot.of(function_name, function_args, effects_seen)
     if block_message is not None:
-        result = json.dumps({"error": block_message}, ensure_ascii=False)
-        emit_terminal_post_tool_call(
-            agent, function_name=function_name, function_args=function_args, result=result,
-            effective_task_id=effective_task_id, tool_call_id=tool_call_id, status="blocked",
-            error_type="plugin_block", error_message=block_message, middleware_trace=_tool_middleware_trace,
-        )
-        return result
+        return block_tool_call(
+            agent, block_message, "plugin_block", function_name=function_name, function_args=function_args,
+            effective_task_id=effective_task_id, tool_call_id=tool_call_id, middleware_trace=_tool_middleware_trace)
     tool_start_time = time.monotonic()
     inline_executor = resolve_invoke_tool_executor(agent, function_name)
     if inline_executor is not None:

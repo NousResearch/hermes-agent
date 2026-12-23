@@ -32,7 +32,8 @@ from agent.file_safety import get_write_denied_error
 from tools.builtin.files.models import (
     ExecuteResult, PatchResult, ReadResult, SearchResult, WriteResult,
     _UTF8_BOM, _detect_line_ending, _has_bom, _normalize_line_endings,
-    _strip_bom, _strip_terminal_fence_leaks, filename_match_key, normalize_read_pagination)
+    _strip_bom, _strip_terminal_fence_leaks, filename_match_key, normalize_read_pagination,
+    page_chunks, settle_tail, skip_dense_prefix, tail_offset, tail_start)
 from tools.builtin.files.lint import LINTERS_INPROC, Linter, _FAIL_CLOSED_INPROC_EXTS
 from tools.builtin.files.search import Searcher, _bundled_rg
 from tools.builtin.files.v4a import OperationType, apply_v4a_operations, parse_v4a_patch
@@ -1138,7 +1139,28 @@ class ShellFileOperations(FileOperations):
     def _native_path(self, path: str) -> str:
         return self.shell.native_path(path)
 
-    def _read_file_native(self, path: str, offset: int, limit: int) -> ReadResult:
+    @staticmethod
+    def _page_stat(fh, path_stat, tail):
+        # Ordinary reads stream to EOF. Only tails need a boundary tied to the open handle.
+        return path_stat if tail is None else os.fstat(fh.fileno())
+
+    def _native_binary_page(self, path, sample, offset, limit, file_size, tail):
+        if not (has_binary_extension(path) or self._is_likely_binary_bytes(sample)):
+            return None
+        if tail is not None:  # Non-text tails use the ordinary counted path.
+            return ReadResult(is_binary=True)
+        return self._read_binary_file(path, offset, limit, file_size, sample)
+
+    def read_tail(self, path: str, lines: int, limit: int) -> tuple[int, ReadResult]:
+        """Read a bounded native tail when possible, otherwise count and settle as on remote shells."""
+        if self._native_read_enabled():
+            result = self._read_file_native(self._expand_path(path), 1, limit, tail=lines)
+            if result._tail_offset is not None:
+                return result._tail_offset, result
+        offset = tail_offset(self, path, lines, 1)
+        return settle_tail(self, path, lines, offset, limit, self.read_file(path, offset, limit))
+
+    def _read_file_native(self, path: str, offset: int, limit: int, tail: Optional[int] = None) -> ReadResult:
         """``read_file`` without a shell — same contract as the shell path, byte for
         byte. ``os.stat`` is the ``[ -f ]`` guard (a stat, never an open, so FIFOs and
         devices are refused before anything touches them); the first 1000 bytes drive
@@ -1147,7 +1169,9 @@ class ShellFileOperations(FileOperations):
         newline-terminated) then decoded with errors="replace" like the transport.
         One chunked pass counts lines and collects the page, so neither the file nor
         a pathological line is ever held whole. ``path`` is already expanded; any
-        unexpected OSError hands over to the shell path."""
+        unexpected OSError hands over to the shell path. ``tail`` replaces ``offset`` with
+        the last N lines of the bytes present at open; a result without ``_tail_offset``
+        means that tail could not be read here."""
         import stat as _stat
 
         full = path if os.path.isabs(path) else os.path.join(
@@ -1180,26 +1204,25 @@ class ShellFileOperations(FileOperations):
         try:
             with open(full, "rb") as fh:
                 sample = fh.read(1000)
-                ext_binary = has_binary_extension(path)
-                if ext_binary or self._is_likely_binary_bytes(sample):
-                    return self._read_binary_file(path, offset, limit, file_size, sample)
-                fh.seek(0)
-                while True:
-                    chunk = fh.read(1 << 20)
-                    if not chunk:
-                        break
+                st = self._page_stat(fh, st, tail)
+                file_size = st.st_size
+                binary = self._native_binary_page(path, sample, offset, limit, file_size, tail)
+                if binary is not None:
+                    return binary
+                for prefix, chunk in page_chunks(fh, file_size, tail, sample):
                     digest.update(chunk)
                     last_byte = chunk[-1:]
+                    if prefix:
+                        total_lines += chunk.count(b"\n")
+                        lineno = total_lines + 1
+                        offset, end_line = lineno, lineno + limit - 1
+                        continue
                     pos, n = 0, len(chunk)
-                    # Sample density before paying for a full count: find() is
-                    # cheaper for sparse records. Only the exact count may skip.
-                    if lineno < offset and chunk.count(b"\n", 0, 4096) >= 8:
-                        cnt = chunk.count(b"\n")
-                        if lineno + cnt < offset:
-                            total_lines += cnt
-                            lineno += cnt
-                            have_partial = not chunk.endswith(b"\n")
-                            continue
+                    if cnt := skip_dense_prefix(chunk, offset - lineno):
+                        total_lines += cnt
+                        lineno += cnt
+                        have_partial = not chunk.endswith(b"\n")
+                        continue
                     while pos < n:
                         if lineno > end_line:
                             # Count the unread suffix in bulk, including the chunk
@@ -1224,6 +1247,8 @@ class ShellFileOperations(FileOperations):
                         pos = nl + 1
         except OSError:
             return self._read_file_sequential(path, offset, limit)
+        except EOFError:  # truncated under the read; fall back to the counted path
+            return ReadResult()
         if have_partial and offset <= lineno <= end_line:
             # ``sed`` prints a final line that lacks a newline; ``cut`` adds one.
             page.append(bytes(kept) + b"\n")
@@ -1233,6 +1258,9 @@ class ShellFileOperations(FileOperations):
             read_output, offset=offset, end_line=end_line, total_lines=total_lines,
             file_size=file_size,
             file_ends_with_newline=(last_byte == b"\n") if file_size else None)
+        if tail is not None and tail_start(result.total_lines, tail, 1) != offset:
+            return ReadResult()  # Line count changed after locating the suffix; retry via the counted path.
+        result._tail_offset = offset if tail is not None else None
         result._snapshot = (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns, digest.digest())
         return result
 

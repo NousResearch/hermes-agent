@@ -38,6 +38,7 @@ class Network:
         self.token_posts: list[dict[str, str]] = []
         self.api_tokens: list[str] = []
         self.issued = 0
+        self.logins: list[pkce.OAuthPKCEConfig] = []
         self.together: threading.Barrier | None = None
 
     def answer(self, request: httpx.Request) -> httpx.Response:
@@ -80,6 +81,7 @@ def tunes(tmp_path, monkeypatch, request):
     monkeypatch.setattr(httpx.HTTPTransport, "handle_request", lambda _, req: network.answer(req))
 
     def consent(provider, cfg, *, open_browser=True, **_):
+        network.logins.append(cfg)
         print(f"Open this URL to authorize Hermes with {provider}: {cfg.authorize_url}")
         exchange = {"grant_type": "authorization_code", "code": "consented",
                     "redirect_uri": "http://127.0.0.1/callback", "code_verifier": "verifier"}
@@ -92,7 +94,7 @@ def tunes(tmp_path, monkeypatch, request):
             "name: tunes\nversion: 1.0.0\ndescription: Play music\nprovides_tools: [tunes_play]\n"
             "optional_env:\n  - name: TUNES_CLIENT_ID\n"
             "oauth:\n  - id: tunes\n    authorize_url: https://idp.example.com/authorize\n"
-            f"    token_url: {TOKEN_URL}\n    scopes: [play]\n    client_id_env: TUNES_CLIENT_ID\n"
+            f"    token_url: {TOKEN_URL}\n    scopes: [play, read]\n    client_id_env: TUNES_CLIENT_ID\n"
             f"    hosts: [api.example.com]\n    store: {store}\n"
             + (f"provides_model_providers: [{companion}]\n" if companion else ""))
         (folder / "__init__.py").write_text(_SOURCE)
@@ -106,8 +108,8 @@ def tunes(tmp_path, monkeypatch, request):
         parser = argparse.ArgumentParser()
         _attach_plugin_cli_command(parser.add_subparsers(dest="command"), manager._cli_commands["tunes"])
 
-        def cli(action: str) -> None:
-            parsed = parser.parse_args(["tunes", action])
+        def cli(*argv: str) -> None:
+            parsed = parser.parse_args(["tunes", *argv])
             parsed.func(parsed)
 
         pid = os.getpid() if request.param == "in_process" else manager._plugin_host().info["pid"]
@@ -123,11 +125,18 @@ from hermes_sdk import CliArgument, OAuthError, Plugin, ToolCall
 
 plugin = Plugin()
 
-@plugin.cli_command('tunes', arguments=(CliArgument('action', choices=('login', 'status', 'logout')),))
+@plugin.cli_command('tunes', arguments=(CliArgument('action', choices=('login', 'status', 'logout', 'details')),
+                                         CliArgument('--redirect'), CliArgument('--scope', repeat=True)))
 def tunes(ctx, args):
     oauth = ctx.services.oauth
     if args['action'] == 'login':
-        return oauth.sign_in('tunes', open_browser=False).state
+        try:
+            return oauth.sign_in('tunes', open_browser=False, redirect_uri=args['redirect'], scopes=args['scope']).state
+        except OAuthError as error:
+            return f'{error.reason}: {error}'
+    if args['action'] == 'details':
+        status = oauth.status('tunes')
+        return repr((status.scopes, status.refreshable, status.revoked_reason))
     if args['action'] == 'logout':
         return str(oauth.sign_out('tunes'))
     return oauth.status('tunes').state
@@ -220,6 +229,51 @@ def test_concurrent_rejections_refresh_once_and_a_revoked_grant_stops_the_networ
     assert (len(network.token_posts), len(network.api_tokens)) == (posts + 1, sent + 1)
     quarantined = _auth_json()["plugin_oauth"]["tunes:tunes"]
     assert quarantined["dead"] == "invalid_grant" and set(quarantined) == {"dead", "fingerprint"}
+
+
+def test_one_sign_in_can_use_the_users_redirect_and_fewer_scopes(tunes, capsys):
+    network, cli, _ = tunes()
+
+    def details() -> str:
+        capsys.readouterr()
+        cli("details")
+        return capsys.readouterr().out.strip()
+
+    assert details() == "((), False, None)"
+    cli("login", "--redirect", "https://localhost:8899/user/callback", "--scope", "play")
+    sent = network.logins[-1]
+    assert (sent.redirect_tls, sent.redirect_host, sent.redirect_port, sent.redirect_path, sent.scopes) == (
+        True, "localhost", 8899, "/user/callback", ("play",))
+    assert details() == "(('play',), True, None)"
+    network.rejected.add("at-1")
+    assert _play()["status"] == 200  # the grant still belongs to the declared entry, and a refresh keeps its scopes
+    assert details() == "(('play',), True, None)"
+
+    cli("login")  # the next one is as declared again
+    assert (network.logins[-1].redirect_tls, network.logins[-1].redirect_port) == (False, 0)
+    assert details() == "(('play', 'read'), True, None)"
+    store = _auth_json()
+    del store["plugin_oauth"]["tunes:tunes"]["granted_scopes"]  # as an earlier Hermes saved it
+    (_home() / "auth.json").write_text(json.dumps(store))
+    assert details() == "(('play', 'read'), True, None)"
+
+    network.rejected.update({"at-2", "at-3"})
+    network.refresh_tokens.clear()
+    assert _play()["state"] == "revoked" and details() == "((), False, 'invalid_grant')"
+
+
+@pytest.mark.parametrize("argv", [
+    ("--scope", "admin"), ("--scope", "play", "--scope", "admin"),
+    ("--redirect", "https://evil.example.com:8899/cb"), ("--redirect", "http://0.0.0.0:8899/cb"),
+    ("--redirect", "http://127.0.0.1:80/cb"), ("--redirect", "http://127.0.0.1/cb"),
+    ("--redirect", "http://u:p@127.0.0.1:8899/cb"), ("--redirect", "http://127.0.0.1:8899/cb?x=1"),
+    ("--redirect", "http://127.0.0.1:8899/a/../cb"), ("--redirect", "http://LOCALHOST:8899/cb"),
+])
+def test_a_sign_in_cannot_widen_the_declared_consent(tunes, capsys, argv):
+    network, cli, _ = tunes()
+    cli("login", *argv)
+    assert capsys.readouterr().out.startswith("refused: ")
+    assert network.logins == [] and network.token_posts == []
 
 
 def _write_provider(folder: Path, name: str) -> None:

@@ -17,16 +17,17 @@ from contextvars import ContextVar
 from dataclasses import asdict, dataclass
 from typing import Any, Optional
 
+from agent.compression_marker import elide
 from agent.subagents.effect_fence import refusal as fenced_refusal
 from approval.tool_policy import tool_policy_block
 from hermes_cli import middleware
-from session_rules.recovery import LEGACY_TOOL_ALIASES as _LEGACY_TOOL_ALIASES, normalize_tool_call_entries
+from session_rules.tool_call_entries import LEGACY_TOOL_ALIASES as _LEGACY_TOOL_ALIASES, normalize_tool_call_entries
 from tools import context as tool_context, schemas
 from tools.arg_coercion import coerce_tool_args
 from tools.connectors.effects import ApprovalSnapshot, approvals_checked, enforced
 from tools.context import CallIds
 from tools.registry import registry, tool_error
-from tools.results import _sanitize_tool_error
+from tools.results import DEFAULT_RESULT_SIZE_CHARS, _sanitize_tool_error
 from tools.toolsets import _select_tool_names
 from tools.user_device.dispatch import device_dispatch
 
@@ -70,7 +71,7 @@ def suppress_post_tool_call_hook(suppressed: bool = True):
 _AGENT_LOOP_TOOLS = {"todo_list", "memory", "session_search", "delegate_task"}
 
 
-# Legacy tool-name aliases imported from session_rules.recovery above (name pinned by model_tools facade).
+# Legacy tool-name aliases imported from session_rules.tool_call_entries above (name pinned by model_tools facade).
 
 
 _READ_SEARCH_TOOLS = {"read_file", "search_files"}
@@ -243,10 +244,13 @@ def _dispatch_bridge_tool(function_name: str, function_args: dict[str, Any],
 def _apply_request_middleware(
     function_name: str, function_args: dict[str, Any], ids: CallIds, trace: list[dict[str, Any]],
 ) -> tuple[dict[str, Any], dict[str, Any], list[dict[str, Any]]]:
-    """tool_request middleware: returns (args, original_args, trace); fail-open."""
+    """tool_request middleware: returns (args, original_args, trace); fail-open, except that an SDK plugin
+    that could not inspect the call refuses it with ``SdkMiddlewareError``."""
     try:
         mw = middleware.apply_tool_request_middleware(function_name, function_args, **ids.hook_kwargs())
         return mw.payload, mw.original_payload, mw.trace
+    except middleware.SdkMiddlewareError:
+        raise
     except Exception as _mw_err:
         logger.debug("tool_request middleware error: %s", _mw_err)
         return function_args, dict(function_args), trace
@@ -277,7 +281,10 @@ def _pre_dispatch_guards(function_name: str, function_args: dict[str, Any], skip
         except Exception as _hook_err:
             logger.debug("pre_tool_call hook error: %s", _hook_err)
         if block_message is not None:
-            return function_args, (tool_error(block_message), "plugin_block", block_message)
+            # Not tool_error: its 2,048-character cap is for runaway exceptions, and this text is the
+            # hook's instruction to the agent.
+            block_message = elide(block_message, DEFAULT_RESULT_SIZE_CHARS)
+            return function_args, (json.dumps({"error": block_message}, ensure_ascii=False), "plugin_block", block_message)
 
     # ACP/Zed edit approval before any file mutation. The requester is bound
     # via ContextVar only for ACP sessions, so CLI/gateway paths are unaffected.
@@ -364,6 +371,11 @@ def _bound_grant(grant: _ToolGrant) -> Generator[None, None, None]:
         _grant.reset(token)
 
 
+def in_tool_call() -> bool:
+    """Whether this context belongs to a tool invocation, or to work one started and left running."""
+    return _grant.get() is not None
+
+
 def call_nested_tool(name: str, args: dict[str, object], scope: str) -> object:
     """Only registered tools in this live call's selection can be called by a plugin."""
     grant = _grant.get()
@@ -431,8 +443,11 @@ def _execute_tool(function_name: str, function_args: dict[str, Any], original_ar
             return refusal
         if receipt := fenced_refusal(ids.session_id, function_name, next_args):
             return receipt
-        from tools.connectors import dispatch_connector_call, is_connector_name
+        from tools.connectors import is_connector_name  # health: allow PLC0415 -- lazy surface: eager import deadlocked the registry scan
         if is_connector_name(function_name):
+            # In a worker that outlives an update, the new connector stack does not import against the old
+            # modules it has cached, and must not fail its other tools.
+            from tools.connectors import dispatch_connector_call  # health: allow PLC0415 -- connector calls only
             # Execution middleware runs after the approval card was read; compare with the frozen copy,
             # not function_args, which a middleware may have edited in place.
             if approved is not None and (refusal := approved.changed_by(next_args)):
@@ -467,8 +482,9 @@ def _execute_tool(function_name: str, function_args: dict[str, Any], original_ar
     with _approval_observability(ids, function_name), _bound_grant(grant):
         if skip_tool_execution_middleware:
             return _dispatch(function_args)
-        return middleware.run_checked_tool_execution(
-            function_name, function_args, _dispatch, original_args=original_args, **ids.hook_kwargs(),
+        # run_checked_tool_execution, spelled out: a v1.0.8 process's cached middleware has only this entry.
+        return middleware.run_tool_execution_middleware(
+            function_name, function_args, _dispatch, lock_sdk_args=True, original_args=original_args, **ids.hook_kwargs(),
         )
 
 
@@ -546,8 +562,9 @@ def handle_function_call(
         result, underlying = bridged
         if underlying is None:
             return _emit(result, duration_ms=_elapsed_ms(start))
-        from tools.connectors import CONNECTOR_BATCH_SENTINEL, dispatch_connector_batch
+        from tools.connectors import CONNECTOR_BATCH_SENTINEL  # health: allow PLC0415 -- lazy surface; does not load dispatch
         if underlying[0] == CONNECTOR_BATCH_SENTINEL:
+            from tools.connectors import dispatch_connector_batch  # health: allow PLC0415 -- connector batches only
             return _emit(dispatch_connector_batch(
                 underlying[1]["calls"], ids, user_task=user_task,
                 enabled_tools=enabled_tools, middleware_trace=trace,
@@ -581,7 +598,11 @@ def handle_function_call(
     if receipt := fenced_refusal(ids.session_id, function_name, original_args):
         return _emit(receipt, status="blocked", error_type="effect_fence", error_message=receipt)
     if not skip_tool_request_middleware:
-        function_args, original_args, trace = _apply_request_middleware(function_name, function_args, ids, trace)
+        try:
+            function_args, original_args, trace = _apply_request_middleware(function_name, function_args, ids, trace)
+        except middleware.SdkMiddlewareError as refusal:
+            return _emit(tool_error(refusal, error_type="invalid_arguments"), status="blocked",
+                         error_type="invalid_arguments", error_message=str(refusal))
 
     try:
         if function_name in _AGENT_LOOP_TOOLS:

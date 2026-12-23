@@ -403,6 +403,8 @@ it('lets input through to the app the moment it is ready, and is gone within a q
 
     await act(async () => setGatewayState('open'))
     expect(container.firstElementChild?.className).toContain('pointer-events-none')
+    expect(container.firstElementChild?.getAttribute('aria-hidden')).toBe('true')
+    expect(container.firstElementChild?.hasAttribute('inert')).toBe(true)
 
     await act(async () => vi.advanceTimersByTime(250))
     expect(container.firstElementChild).toBeNull()

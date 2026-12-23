@@ -1568,4 +1568,18 @@ describe('purgeInFlightTurnJournals', () => {
     expect(window.localStorage.getItem(sessionStorageKey('stored-1'))).toBeNull()
     expect(readInFlightTurnJournal('stored-1')).toBeNull()
   })
+
+  it('checks the legacy v1 migration key only once when no legacy store exists', () => {
+    expect(readInFlightTurnJournal('stored-a')).toBeNull()
+
+    const getSpy = vi.spyOn(window.localStorage, 'getItem')
+    expect(readInFlightTurnJournal('stored-b')).toBeNull()
+    expect(readInFlightTurnJournal('stored-c')).toBeNull()
+    expect(readInFlightTurnJournal('stored-d')).toBeNull()
+
+    const migrationReads = getSpy.mock.calls.filter(([key]) => key === MIGRATION_KEY || key === STORAGE_KEY)
+    expect(migrationReads).toHaveLength(0)
+
+    getSpy.mockRestore()
+  })
 })

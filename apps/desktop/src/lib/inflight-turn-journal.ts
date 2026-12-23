@@ -14,6 +14,13 @@ import {
   withoutCoveredAssistantPrefix,
   withoutPageTruncatedCoveredPrefix
 } from '@/lib/chat-messages/coverage'
+import {
+  LEGACY_MIGRATION_KEY,
+  LEGACY_STORAGE_KEY,
+  markLegacyMigrationChecked,
+  readUnmigratedLegacyStore,
+  resetLegacyMigrationCheckForTests
+} from '@/lib/inflight-turn-journal-legacy'
 import { isLiveTailReplyId } from '@/lib/spoken-reply'
 import { scheduleStreamWork } from '@/lib/stream-work-clock'
 
@@ -33,9 +40,7 @@ import { scheduleStreamWork } from '@/lib/stream-work-clock'
  * Best-effort by design: storage failures must never break chat streaming.
  */
 
-const LEGACY_STORAGE_KEY = 'hermes.desktop.inflightTurnJournal.v1'
 const STORAGE_PREFIX = 'hermes.desktop.inflightTurnJournal.v2:'
-const LEGACY_MIGRATION_KEY = 'hermes.desktop.inflightTurnJournal.v2.migrated'
 const DISCARDED_SNAPSHOT_RAW = '0'
 const STORE_VERSION = 1
 const MAX_SESSION_STORE_CHARS = 4 * 1024 * 1024
@@ -561,11 +566,7 @@ function boundedMessages(messages: ChatMessage[]): ChatMessage[] | null {
 }
 
 function migrateLegacyStore(store: Storage): void {
-  if (readRaw(store, LEGACY_MIGRATION_KEY) !== null) {
-    return
-  }
-
-  const raw = readRaw(store, LEGACY_STORAGE_KEY)
+  const raw = readUnmigratedLegacyStore(store)
 
   if (raw === null) {
     return
@@ -576,6 +577,8 @@ function migrateLegacyStore(store: Storage): void {
   if (!writeRaw(store, LEGACY_MIGRATION_KEY, '1')) {
     return
   }
+
+  markLegacyMigrationChecked()
 
   // Release the multi-megabyte aggregate before allocating per-session v2
   // entries. The captured string remains available for this one migration.
@@ -1610,6 +1613,7 @@ export function resetInFlightTurnJournalStateForTests(): void {
   persistTimers.clear()
   persistLatest.clear()
   sessionStoreSwept = false
+  resetLegacyMigrationCheckForTests()
 }
 
 // An overdue write runs inside the session-state commit, before the new state is published, and

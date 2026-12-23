@@ -12,10 +12,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Skeleton } from '@/components/ui/skeleton'
 import { Switch } from '@/components/ui/switch'
 import {
-  getAuxiliaryModels,
-  getGlobalModelInfo,
   getGlobalModelOptions,
-  getMoaModels,
   getRecommendedDefaultModel,
   profileScopeKey,
   saveHermesConfig,
@@ -44,6 +41,10 @@ import {
 import { composerServiceTier } from '@/lib/model-status-label'
 import { offeredEfforts } from '@/lib/reasoning-effort'
 import { cn } from '@/lib/utils'
+import { $activeConnectionId } from '@/store/connections'
+
+import { fetchAllModelSettingsParts, fetchAuxiliaryFallback, initialModelSettingsState, mergeModelSettingsSnapshot, modelSettingsCacheKey, modelSettingsSlot, type ModelSettingsSnapshot, useModelSettingsHydration } from './model-settings-cache'
+export { prefetchModelSettings } from './model-settings-cache'
 import { $customModels, withCustomModels } from '@/store/custom-models'
 import { setMainModelAssignment } from '@/store/model-assignment'
 import { notify, notifyError, readableError } from '@/store/notifications'
@@ -817,29 +818,27 @@ export function ModelSettings({
 }: ModelSettingsProps) {
   const scopeProfile = useSettingsRequestScope(requestedProfile)
   const editsActiveAgent = useSettingsEditsActiveAgent(requestedProfile)
+  const queryClient = useQueryClient()
+  const slot = modelSettingsSlot(useStore($activeConnectionId), scopeProfile)
+  const cacheKey = useMemo(() => modelSettingsCacheKey(slot), [slot])
+  const seed = initialModelSettingsState(queryClient.getQueryData<ModelSettingsSnapshot>(cacheKey))
   const { t } = useI18n()
   const m = t.settings.model
-  const showMain = subpage === undefined || subpage === 'main'
-  const showAuxiliary = subpage === undefined || subpage === 'auxiliary'
-  const showMoa = subpage === undefined || subpage === 'moa'
-  const [loading, setLoading] = useState(true)
+  const showMain = subpage === undefined || subpage === 'main', showAuxiliary = subpage === undefined || subpage === 'auxiliary', showMoa = subpage === undefined || subpage === 'moa'
+  const [loading, setLoading] = useState(seed.loading)
   const [error, setError] = useState('')
   const [skewRestart, setSkewRestart] = useState(false)
   const [restartingBackend, setRestartingBackend] = useState(false)
-  const [mainModel, setMainModel] = useState<{ model: string; provider: string } | null>(null)
-  const [catalogProviders, setCatalogProviders] = useState<ModelOptionProvider[]>([])
-  // Slugs typed into any picker ride along as rows of their provider, so a
-  // model added from the composer is selectable here too.
+  const [mainModel, setMainModel] = useState<{ model: string; provider: string } | null>(seed.mainModel), [catalogProviders, setCatalogProviders] = useState<ModelOptionProvider[]>(seed.catalogProviders)
   const customModels = useStore($customModels)
   const providers = useMemo(() => withCustomModels(catalogProviders, customModels), [catalogProviders, customModels])
   const moaPendingSave = useRef<(() => void) | null>(null)
   const moaRead = moaStatusReady(showMoa, loading, mainModel)
   const { reloadStatus: reloadMoaStatus, slotRow: moaSlotRow } = useMoaSlotRows(moaRead, scopeProfile, agentLayout, moaPendingSave)
-  const [selectedProvider, setSelectedProvider] = useState('')
-  const [selectedModel, setSelectedModel] = useState('')
-  const [auxiliary, setAuxiliary] = useState<AuxiliaryModelsResponse | null>(null)
-  const [moa, setMoa] = useState<MoaConfigResponse | null>(null)
-  const [selectedMoaPreset, setSelectedMoaPreset] = useState('')
+  const [selectedProvider, setSelectedProvider] = useState(seed.selectedProvider)
+  const [selectedModel, setSelectedModel] = useState(seed.selectedModel)
+  const [auxiliary, setAuxiliary] = useState<AuxiliaryModelsResponse | null>(seed.auxiliary), [moa, setMoa] = useState<MoaConfigResponse | null>(seed.moa)
+  const [selectedMoaPreset, setSelectedMoaPreset] = useState(seed.selectedMoaPreset)
   const [newMoaPresetName, setNewMoaPresetName] = useState('')
   // agent.* defaults round-trip through the shared config cache (read → write
   // back the whole record), so a save here shows in the MCP/model surfaces.
@@ -883,23 +882,14 @@ export function ModelSettings({
   )
 
   const refresh = useCallback(
-    async ({ replaceSelection = false }: { replaceSelection?: boolean } = {}) => {
+    async ({ force = false, invalidateConfig = false, replaceSelection = false }: { force?: boolean; invalidateConfig?: boolean; replaceSelection?: boolean } = {}) => {
       const epoch = profileEpoch.current
       setLoading(true)
       setError('')
       setSkewRestart(false)
-
       try {
-        // Degrade per call: a hung /api/model/info (its context-length probe
-        // hits the configured provider, which can be unreachable) must not
-        // block the config-backed sections — auxiliary and MOA are fast
-        // config-file reads — behind a single all-or-nothing Promise.all.
-        const [modelInfoResult, modelOptionsResult, auxiliaryModelsResult, moaModelsResult] = await Promise.allSettled([
-          getGlobalModelInfo(scopeProfile),
-          getGlobalModelOptions(undefined, scopeProfile),
-          getAuxiliaryModels(scopeProfile),
-          getMoaModels(scopeProfile)
-        ])
+        const [modelInfoResult, modelOptionsResult, auxiliaryModelsResult, moaModelsResult] =
+          await fetchAllModelSettingsParts(queryClient, slot, scopeProfile, force, showAuxiliary, showMoa)
 
         if (profileEpoch.current !== epoch) {
           return
@@ -919,7 +909,9 @@ export function ModelSettings({
 
         const modelInfo = settledValue(modelInfoResult)
         const modelOptions = settledValue(modelOptionsResult)
-        const auxiliaryModels = settledValue(auxiliaryModelsResult)
+        const auxiliaryModels = await fetchAuxiliaryFallback(queryClient, slot, scopeProfile, force, modelInfo, showAuxiliary, settledValue(auxiliaryModelsResult))
+        if (profileEpoch.current !== epoch) {return}
+
         // MOA has always been optional-on-failure; keep it out of the banner.
         const moaModels = moaModelsResult.status === 'fulfilled' ? moaModelsResult.value : null
         // The main assignment also lives in the auxiliary config read, so the
@@ -942,20 +934,17 @@ export function ModelSettings({
           setCatalogProviders(modelOptions.providers || [])
         }
 
-        setAuxiliary(auxiliaryModels)
-        setMoa(moaModels)
-
-        if (moaModels) {
-          setSelectedMoaPreset(prev => (prev && moaModels.presets[prev] ? prev : moaModels.default_preset))
-        }
+        if (showAuxiliary || auxiliaryModels !== null) {setAuxiliary(auxiliaryModels)}
+        if (showMoa) { setMoa(moaModels); if (moaModels) {setSelectedMoaPreset(prev => (prev && moaModels.presets[prev] ? prev : moaModels.default_preset))} }
+        queryClient.setQueryData<ModelSettingsSnapshot>(cacheKey, prev =>
+          mergeModelSettingsSnapshot(prev, { auxiliaryModels, modelOptions, moaModels, resolvedMain, showAuxiliary, showMoa })
+        )
 
         if (failures.length > 0) {
           setCaughtError(new Error(failures.join('; ')), m.loadFailed)
         }
 
-        // The config record loads via its own shared query; a model switch can
-        // change it server-side (aux slots), so nudge that cache to refetch.
-        void invalidateHermesConfig(scopeProfile)
+        if (invalidateConfig) {void invalidateHermesConfig(scopeProfile)}
       } catch (err) {
         if (profileEpoch.current === epoch) {
           setCaughtError(err, m.loadFailed)
@@ -966,8 +955,10 @@ export function ModelSettings({
         }
       }
     },
-    [m.loadFailed, scopeProfile, setCaughtError]
+    [cacheKey, m.loadFailed, queryClient, scopeProfile, setCaughtError, showAuxiliary, showMoa, slot]
   )
+
+  useModelSettingsHydration(slot, seed, profileEpoch, { setAuxiliary, setCatalogProviders, setLoading, setMainModel, setMoa, setSelectedMoaPreset, setSelectedModel, setSelectedProvider })
 
   useEffect(() => {
     void refresh()
@@ -983,7 +974,7 @@ export function ModelSettings({
     setSelectedProvider('')
     setSelectedModel('')
     setApiKeyDraft('')
-    void refresh({ replaceSelection: true })
+    void refresh({ force: true, replaceSelection: true })
     reloadMoaStatus()
   })
 
@@ -1352,7 +1343,7 @@ export function ModelSettings({
         onMainModelChanged?.(provider, model)
       }
 
-      await refresh()
+      await refresh({ force: true, invalidateConfig: true })
     } catch (err) {
       setCaughtError(err, m.loadFailed)
     } finally {
@@ -1391,7 +1382,7 @@ export function ModelSettings({
 
       try {
         await setModelAssignment({ ...route, scope: 'auxiliary', task }, scopeProfile)
-        await refresh()
+        await refresh({ force: true, invalidateConfig: true })
       } catch (err) {
         setCaughtError(err, m.loadFailed)
       } finally {
@@ -1423,7 +1414,7 @@ export function ModelSettings({
           scopeProfile
         )
         setEditingAuxTask(null)
-        await refresh()
+        await refresh({ force: true, invalidateConfig: true })
       } catch (err) {
         setCaughtError(err, m.loadFailed)
       } finally {
@@ -1467,7 +1458,7 @@ export function ModelSettings({
         scopeProfile
       )
       setSwitchStaleAux([])
-      await refresh()
+      await refresh({ force: true, invalidateConfig: true })
     } catch (err) {
       setCaughtError(err, m.loadFailed)
     } finally {
@@ -1484,7 +1475,7 @@ export function ModelSettings({
       await window.hermesDesktop?.recycleBackend?.(
         typeof scopeProfile === 'object' ? (scopeProfile?.profile ?? undefined) : scopeProfile
       )
-      await refresh({ replaceSelection: true })
+      await refresh({ force: true, invalidateConfig: true, replaceSelection: true })
     } catch (err) {
       setCaughtError(err, m.restartFailed)
     } finally {
@@ -1853,7 +1844,7 @@ export function ModelSettings({
         {subpage === 'moa' && !loading && (!moa || !currentMoaPreset) && (
           <PanelEmpty
             action={
-              <Button onClick={() => void refresh()} size="sm">
+              <Button onClick={() => void refresh({ force: true, invalidateConfig: true })} size="sm">
                 {t.skills.refresh}
               </Button>
             }

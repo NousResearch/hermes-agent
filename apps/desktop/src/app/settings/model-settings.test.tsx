@@ -1392,3 +1392,67 @@ describe('ModelSettings code-skew 503', () => {
     await waitFor(() => expect(getGlobalModelOptions.mock.calls.length).toBeGreaterThan(1))
   })
 })
+
+describe('ModelSettings SWR caching and config invalidation', () => {
+  it('paints the cached snapshot on remount without flashing a skeleton and still revalidates', async () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const first = render(
+      <MemoryRouter>
+        <QueryClientProvider client={client}>
+          <ModelSettings />
+        </QueryClientProvider>
+      </MemoryRouter>
+    )
+
+    await waitFor(() => expect(getGlobalModelInfo).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(first.container.querySelector('[data-slot="skeleton"]')).toBeNull())
+    first.unmount()
+
+    // Hang the second fetch and confirm the remount paints cached data instead of a skeleton.
+    getGlobalModelInfo.mockReturnValueOnce(new Promise(() => {}))
+    const second = render(
+      <MemoryRouter>
+        <QueryClientProvider client={client}>
+          <ModelSettings />
+        </QueryClientProvider>
+      </MemoryRouter>
+    )
+
+    expect(second.container.querySelector('[data-slot="skeleton"]')).toBeNull()
+    await waitFor(() => expect(getGlobalModelInfo).toHaveBeenCalledTimes(2))
+    client.clear()
+  })
+
+  it('skips auxiliary and MoA fetches when rendering an unrelated subpage', async () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(
+      <MemoryRouter>
+        <QueryClientProvider client={client}>
+          <ModelSettings subpage="main" />
+        </QueryClientProvider>
+      </MemoryRouter>
+    )
+
+    await waitFor(() => expect(getGlobalModelInfo).toHaveBeenCalledTimes(1))
+    await new Promise(resolve => setTimeout(resolve, 20))
+    expect(getAuxiliaryModels).not.toHaveBeenCalled()
+    expect(getMoaModels).not.toHaveBeenCalled()
+    client.clear()
+  })
+
+  it('does not refetch GET /api/config a second time on initial mount', async () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(
+      <MemoryRouter>
+        <QueryClientProvider client={client}>
+          <ModelSettings />
+        </QueryClientProvider>
+      </MemoryRouter>
+    )
+
+    await waitFor(() => expect(getGlobalModelInfo).toHaveBeenCalledTimes(1))
+    await new Promise(resolve => setTimeout(resolve, 30))
+    expect(getHermesConfigRecord).toHaveBeenCalledTimes(1)
+    client.clear()
+  })
+})

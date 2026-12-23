@@ -71,7 +71,7 @@ import { LiveVoiceAccess } from './live-voice-access'
 import { MemoryConnect } from './memory/connect'
 import { MemoryLayersSlot } from './memory/memory-layers'
 import { ProviderConfigPanel } from './memory/provider-config-panel'
-import { ModelSettings, ModelSettingsSkeleton } from './model-settings'
+import { ModelSettings, ModelSettingsSkeleton, prefetchModelSettings } from './model-settings'
 import {
   AdvancedGlobalLinks,
   fallbackBadgeForProfile,
@@ -767,6 +767,17 @@ function ConfigSettingsInner({
 
   const { showModelSettings, showDesktopSettings, showAttachments, portalSafety, showSharedMetrics } =
     useConfigSectionVisibility({ activeSectionId, agentModel, subpage, hasOwner: Boolean(owner) })
+  const activeConnectionId = useStore($activeConnectionId)
+
+  // On a cold Models open, start ModelSettings' reads alongside config/schema
+  // instead of waiting for `!config || !schema` to clear before mounting it.
+  // One-shot per mount; ConfigSettingsInner is keyed on scopeProfile.
+  useEffect(() => {
+    if (showModelSettings && (!config || !schema)) {
+      return prefetchModelSettings(queryClient, requestScope, agentModel ? undefined : subpage, activeConnectionId)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- intentional mount-only prefetch handoff
+  }, [])
 
   // Deep-link target from the command palette (?field=<key>): the row can be
   // inside a folded disclosure, on another sub-page the route is switching to,

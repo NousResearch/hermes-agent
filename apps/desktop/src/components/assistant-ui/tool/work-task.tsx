@@ -129,7 +129,7 @@ export const WorkTaskRow = memo(function WorkTaskRow({ task }: { task: WorkTaskR
 /** A run of delegated children, in dispatch order. A settled row keeps its place as its status changes. */
 export const WorkTaskList = memo(function WorkTaskList({ tasks }: { tasks: readonly WorkTaskRowModel[] }): ReactNode {
   return (
-    <ul className="grid min-w-0 gap-1" data-slot="aui_work-task-list">
+    <ul className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-1" data-slot="aui_work-task-list">
       {tasks.map(task => (
         <WorkTaskRow key={task.id} task={task} />
       ))}

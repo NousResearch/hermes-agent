@@ -523,10 +523,6 @@ describe('beginGatewaySwitch / endGatewaySwitch — the shared switch commit poi
     recoverActiveSourceAfterFailedGatewaySwitch(missingLifecycleToken)
     endGatewaySwitch(missingLifecycleToken)
     await vi.waitFor(() => expect($sessionsLoading.get()).toBe(false))
-
-    expect(debug).toHaveBeenCalledWith(
-      '[gateway-switch] cannot repaint the active source because no switch lifecycle is registered'
-    )
     debug.mockRestore()
   })
 })

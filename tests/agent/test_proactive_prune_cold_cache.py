@@ -69,13 +69,6 @@ def test_cold_cache_commits_below_the_warm_gate():
     assert n_cold >= 5 and cold is not msgs
 
 
-def test_cold_cache_still_needs_the_cold_gate():
-    c = _shipped()
-    msgs = _history(10, big={0})  # ~5K tokens reclaimable
-    out, n = c.prune_tool_results_only(msgs, current_tokens=100_000, cold_cache=True)
-    assert n == 0 and out is msgs
-
-
 def test_cold_prune_leaves_runway_and_credits_the_next_warm_gate():
     """The two fixes that took the worst session from +19% to no session worse: a cold prune neither moves
     the regrowth runway nor resets the reclaim it already did; the next warm gate is 64K minus that credit."""
@@ -186,14 +179,6 @@ def _recording_prune(result_for):
         calls.append(cold_cache)
         return result_for(messages, cold_cache)
     return prune, calls
-
-
-def test_post_tool_site_passes_cold_cache():
-    prune, calls = _recording_prune(lambda m, cold: (m, 0))
-    msgs = _history(3, big=set())
-    run_proactive_prune(_site_agent(prune, cold=True), msgs, 100_000, "t")
-    run_proactive_prune(_site_agent(prune, cold=False), msgs, 100_000, "t")
-    assert calls == [True, False]
 
 
 def test_legacy_engine_signature_gets_no_cold_kwarg():

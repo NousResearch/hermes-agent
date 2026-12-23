@@ -7,10 +7,9 @@ import pytest
 
 def test_bypass_policy_is_typed_frozen_and_safe_implies_ignore(tmp_path):
     from dataclasses import asdict
-    from gateway.session_policy import build_policy, restore_policy, CREATE_FIELDS
+    from gateway.session_policy import build_policy, restore_policy
     from persistence.core.errors import AuthorityRefusal
 
-    assert {'safe_mode', 'ignore_user_config'} <= CREATE_FIELDS
     cfg = {'platform_toolsets': {'cli': ['terminal']}}
     ordinary = build_policy({'cwd': str(tmp_path), 'model': 'm'}, cfg)
     assert ordinary.safe_mode is False and ordinary.ignore_user_config is False

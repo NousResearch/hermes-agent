@@ -2662,6 +2662,7 @@
     "notifications.errors.restartHermesFailed",
     "notifications.errors.rpcOutOfSync",
     "notifications.errors.storageFailure",
+    "notifications.errors.tooLarge",
     "notifications.hide",
     "notifications.installMethodUnsupportedTitle",
     "notifications.mcp.disable",

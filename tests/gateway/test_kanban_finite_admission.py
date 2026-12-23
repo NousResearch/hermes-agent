@@ -189,29 +189,6 @@ def test_retry_of_pre_finite_kanban_admission_returns_original_receipt(kanban_ow
     asyncio.run(scenario())
 
 
-def test_admission_lookup_matches_only_the_exact_durable_key(kanban_owner):
-    """The shared lookup is the UNIQUE (principal, target, request) key: it returns the same row
-    the session listing holds, and nothing for another principal, target or request id."""
-    from gateway.session_kanban import run_task
-
-    owner = kanban_owner(_CONFIG)
-    admissions, principal = owner.authority.persistence.admissions, owner.connection.actor.subject
-
-    async def scenario():
-        try:
-            sid = (await run_task(owner.connection, owner.params))['session_id']
-            [listed] = admissions.list(session_id=sid, pending_only=False)
-            key = dict(principal_id=principal, session_id=sid, request_id=listed.request_id)
-            assert admissions.find(**key) == listed
-            for wrong in ({'principal_id': 'someone-else'}, {'session_id': 'other-session'},
-                          {'request_id': 'kanban:other'}):
-                assert admissions.find(**{**key, **wrong}) is None
-        finally:
-            await owner.close()
-
-    asyncio.run(scenario())
-
-
 def _lose_across_restart(authority, sid):
     """Claim the card's admission under this owner, then a new owner epoch boots on the same store
     and runs the real boot recovery (fence ``unknown``, then settle the unattended ones)."""

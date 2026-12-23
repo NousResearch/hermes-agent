@@ -153,8 +153,9 @@ async def _render(adapter, config, payload, event_type, route_name):
         if not keep:
             return None, payload
         payload = transformed or payload
-    prompt = (render_mcp_event_prompt(adapter, config, payload, event_type, route_name)
-              or adapter._render_prompt(config.get('prompt', ''), payload, event_type, route_name))
+    reader = 'chat' if config.get('deliver_only') else 'agent'
+    prompt = (render_mcp_event_prompt(adapter, config, payload, event_type, route_name, reader)
+              or adapter._render_prompt(config.get('prompt', ''), payload, event_type, route_name, reader=reader))
     if config.get('skills'):
         prompt = adapter._apply_skills(prompt, config['skills'])
     return prompt, payload

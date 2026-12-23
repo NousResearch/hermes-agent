@@ -43,15 +43,21 @@ describe('SectionNameDialog Agents directory copy', () => {
     title: 'Add section',
     name: 'Section name',
     create: 'Create section',
-    helper:
-      "Organize agents under a heading, like Clients. After you create it, use an agent's menu to move it here."
+    helper: "Organize agents under a heading, like Clients. After you create it, use an agent's menu to move it here."
   }
 
   function mount() {
     const onOpenChange = vi.fn()
     const onSubmit = vi.fn()
     render(
-      <SectionNameDialog copy={copy} initialName="" mode="create" onOpenChange={onOpenChange} onSubmit={onSubmit} open />
+      <SectionNameDialog
+        copy={copy}
+        initialName=""
+        mode="create"
+        onOpenChange={onOpenChange}
+        onSubmit={onSubmit}
+        open
+      />
     )
 
     return { input: screen.getByLabelText(copy.name), onOpenChange, onSubmit }

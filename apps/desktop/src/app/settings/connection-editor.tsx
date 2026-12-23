@@ -67,7 +67,9 @@ export function ConnectionEditorFields({
   if (light && addingCloud) {
     return (
       <LightPortalConnect onApplied={onCancel}>
-        <Button onClick={onCancel} size="sm" variant="ghost">{s.cancel}</Button>
+        <Button onClick={onCancel} size="sm" variant="ghost">
+          {s.cancel}
+        </Button>
       </LightPortalConnect>
     )
   }
@@ -104,9 +106,7 @@ export function ConnectionEditorFields({
       </div>
       <p className="text-xs text-muted-foreground">{kindMeta[editor.kind].desc}</p>
       {!editor.id && hasLocal && !kindLocked ? <p className="text-xs text-muted-foreground">{s.localAddHint}</p> : null}
-      {addingCloud && !cloud ? (
-        <p className="text-xs text-muted-foreground">{s.cloudAddHint}</p>
-      ) : null}
+      {addingCloud && !cloud ? <p className="text-xs text-muted-foreground">{s.cloudAddHint}</p> : null}
 
       {cloudSignIn && cloud ? (
         <CloudEditorNotice load={cloud.load} onCancel={onCancel} />

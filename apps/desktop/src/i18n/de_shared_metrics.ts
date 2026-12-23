@@ -5,12 +5,14 @@ export const deSharedMetrics = {
     'Hermes kann zählen, wie Sie es nutzen: Sitzungsdauer, welche Modelle und Tools laufen und wann etwas fehlschlägt. Ihre Nachrichten, Dateien, Pfade oder Fehlertexte werden nie aufgezeichnet.',
   whatIsCollected: 'Was gezählt wird',
   collectedActivity: 'Sitzungen: Dauer, Ergebnis, Fehlertyp, aktive Zeit pro Tag',
-  collectedModels: 'Modelle, Token-Summen, Welcome- oder Portal-Routen, erneute Versuche und Ausweichrouten. Außerdem: Auslöser von Installationen, unterbrochene Aufgaben und Übertragungsstatus der Metriken',
+  collectedModels:
+    'Modelle, Token-Summen, Welcome- oder Portal-Routen, erneute Versuche und Ausweichrouten. Außerdem: Auslöser von Installationen, unterbrochene Aufgaben und Übertragungsstatus der Metriken',
   collectedNames:
     'Funktionen: genutzte integrierte Tools, Befehle und App-Bereiche sowie geänderte oder abgeschaltete Einstellungen. Tägliches Layout: klassische oder neue Oberfläche, gespeicherter Seitenleistenstil sowie Dichte der Oberfläche und der Sitzungsliste (einschließlich Standardwerten)',
   collectedMilestones:
     'Einrichtung: welche Schritte abgeschlossen sind, Anbieterverbindungen, wie viele Skills, Plugins und Jobs',
-  collectedReliability: 'App-Zustand: Abstürze, Start- und Antwortgeschwindigkeit, Updates, Messaging-Verbindungen, wie viele Gateways welcher Art du verbindest, wie sie sich anmelden und starten und ob die Verbindung klappt',
+  collectedReliability:
+    'App-Zustand: Abstürze, Start- und Antwortgeschwindigkeit, Updates, Messaging-Verbindungen, wie viele Gateways welcher Art du verbindest, wie sie sich anmelden und starten und ob die Verbindung klappt',
   collectedUsage:
     'Agentenqualität: verfehlte Bearbeitungen, fehlerhafte Tool-Aufrufe, festgefahrene Schleifen, Kosten pro Aufgabe',
   collectedMachine: 'Gerät: Betriebssystem, RAM-Bereich, GPU-Typ, Hermes-Version, Nutzung lokaler Modelle',

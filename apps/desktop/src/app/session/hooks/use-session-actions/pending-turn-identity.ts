@@ -107,6 +107,7 @@ export function placePreservedTurnRows(page: ChatMessage[], previous: ChatMessag
   }
 
   const replies = repliesByTextRow(page)
+  const newestRow = Math.max(...page.flatMap(transcriptRowIds))
   const trailing = new Set(kept)
   const before = new Map<ChatMessage, ChatMessage[]>()
   let waiting: ChatMessage[] = []
@@ -137,7 +138,11 @@ export function placePreservedTurnRows(page: ChatMessage[], previous: ChatMessag
 
       if (reply) {
         before.set(reply, [...(before.get(reply) ?? []), ...waiting])
+      }
 
+      // An answer older than the page and missing from it took its whole turn off
+      // screen: its segments go too, or they trail below every newer turn.
+      if (reply || (finalId !== undefined && finalId < newestRow)) {
         for (const segment of waiting) {
           trailing.delete(segment)
         }

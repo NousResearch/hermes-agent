@@ -169,6 +169,17 @@ async def _probe_lock(runner: Any, session_key: str) -> CompressionLockRead:
     return await read(session_key)
 
 
+async def confirmed_holder(runner: Any, key: str, holder: str, remaining: float) -> bool:
+    if remaining <= 0 or not is_in_place_fenced(holder):
+        return False
+    try:
+        async with asyncio.timeout(min(remaining, _DECISION_TIMEOUT_SECONDS)):
+            read = await _probe_lock(runner, key)
+    except TimeoutError:
+        return False
+    return read.active and read.holder == holder and is_in_place_fenced(holder)
+
+
 async def compression_active_for_decision(runner: Any, session_key: str) -> bool | None:
     """Only False permits interruption or hygiene. None means a timeout, not a confirmed lock."""
     token = DECISION_PROBE.set(True)

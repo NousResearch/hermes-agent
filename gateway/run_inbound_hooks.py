@@ -120,6 +120,12 @@ class GatewayInboundHooksMixin:
             consumed, reply = await self._hm_post_admission_consume(event, source, session_key)
             if consumed:
                 return True, reply
+        # A detached attempt can only defer this check to the freshly loaded history.
+        from agent.compression_lock_attestation import is_in_place_fenced
+        holder = vars(self).get("_detached_hygiene", {}).get(session_key)
+        if is_in_place_fenced(holder):
+            vars(event)["_pending_hygiene_holder"] = holder
+            return False, None
         if not await hold_for_inflight_compression(self, session_key, run_generation):
             return True, None
         return False, None

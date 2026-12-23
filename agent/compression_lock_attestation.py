@@ -19,7 +19,12 @@ the wall clock is stepped back.
 from __future__ import annotations
 
 import time
+from contextvars import ContextVar
 from typing import NamedTuple
+
+# Set only for a turn proceeding with an uncompressed snapshot. The final request
+# may include tools, attachments or a route change invisible at gateway admission.
+deferred_session: ContextVar[str | None] = ContextVar("deferred_session", default=None)
 
 
 class LeaseBound(NamedTuple):

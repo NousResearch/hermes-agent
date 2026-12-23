@@ -971,6 +971,10 @@ class GatewayTurnPrepareMixin:
             history = await self._hmwa_run_session_hygiene(
                 event, source, session_entry, session_key, history, _quick_key, run_generation,
             )
+            if history is None:
+                self._clear_session_env(_session_env_tokens)
+                from gateway.session_results import record_unexecuted_failure
+                return record_unexecuted_failure(t("gateway.busy.another_turn_running")), _session_env_tokens
         except TranscriptReadError:
             self._clear_session_env(_session_env_tokens)
             from gateway.session_results import record_unexecuted_failure

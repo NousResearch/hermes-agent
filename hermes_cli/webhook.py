@@ -153,10 +153,10 @@ def _get_webhook_base_url() -> str:
     return f"http://{display_host}:{wh.get('port', 8644)}"
 
 
-def _route_url(name: str, route: dict) -> str:
+def _route_url(name: str, route: dict, base_url: str | None = None) -> str:
     profile = route.get("profile", "default")
     prefix = f"/p/{profile}" if profile != "default" else ""
-    return f"{_get_webhook_base_url()}{prefix}/webhooks/{name}"
+    return f"{base_url or _get_webhook_base_url()}{prefix}/webhooks/{name}"
 
 
 def _setup_hint() -> str:
@@ -407,6 +407,7 @@ def _cmd_list(args):
         return
 
     print(f"\n  {len(subs)} webhook subscription(s):\n")
+    base_url = _get_webhook_base_url()  # once: each call resolves the whole gateway config
     for name, route in subs.items():
         events = ", ".join(route.get("events", [])) or "(all)"
         deliver = route.get("deliver", "log")
@@ -422,7 +423,7 @@ def _cmd_list(args):
         if desc:
             print(f"    {desc}")
         profile = route.get("profile", "default")
-        print(f"    URL:     {_route_url(name, route)}")
+        print(f"    URL:     {_route_url(name, route, base_url)}")
         print(f"    Profile: {profile}")
         print(f"    Events:  {events}")
         print(f"    Deliver: {deliver}")

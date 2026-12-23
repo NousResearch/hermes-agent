@@ -33,7 +33,7 @@ from tools.builtin.files.models import (
     ExecuteResult, PatchResult, ReadResult, SearchResult, WriteResult,
     _UTF8_BOM, _detect_line_ending, _has_bom, _normalize_line_endings,
     _strip_bom, _strip_terminal_fence_leaks, filename_match_key, normalize_read_pagination,
-    page_chunks, skip_dense_prefix, tail_start)
+    page_chunks, settle_tail, skip_dense_prefix, tail_offset, tail_start)
 from tools.builtin.files.lint import LINTERS_INPROC, Linter, _FAIL_CLOSED_INPROC_EXTS
 from tools.builtin.files.search import Searcher, _bundled_rg
 from tools.builtin.files.v4a import OperationType, apply_v4a_operations, parse_v4a_patch
@@ -1151,16 +1151,14 @@ class ShellFileOperations(FileOperations):
             return ReadResult(is_binary=True)
         return self._read_binary_file(path, offset, limit, file_size, sample)
 
-    def read_tail(self, path: str, lines: int, limit: int) -> Optional[tuple[int, ReadResult]]:
-        """``(offset, page)`` for the last ``lines`` lines, from one bounded snapshot of a local text file,
-        so a log that keeps growing still answers. None = not answerable natively: count, then read."""
-        path = self._expand_path(path)
-        if not self._native_read_enabled() or not os.path.isfile(os.path.join(self.shell.cwd, path)):
-            return None
-        result = self._read_file_native(path, 1, limit, tail=lines)
-        if getattr(result, "_snapshot", None) is None:
-            return None
-        return tail_start(result.total_lines, lines, 1), result
+    def read_tail(self, path: str, lines: int, limit: int) -> tuple[int, ReadResult]:
+        """Read a bounded native tail when possible, otherwise count and settle as on remote shells."""
+        if self._native_read_enabled():
+            result = self._read_file_native(self._expand_path(path), 1, limit, tail=lines)
+            if result._tail_offset is not None:
+                return result._tail_offset, result
+        offset = tail_offset(self, path, lines, 1)
+        return settle_tail(self, path, lines, offset, limit, self.read_file(path, offset, limit))
 
     def _read_file_native(self, path: str, offset: int, limit: int, tail: Optional[int] = None) -> ReadResult:
         """``read_file`` without a shell — same contract as the shell path, byte for
@@ -1172,7 +1170,7 @@ class ShellFileOperations(FileOperations):
         One chunked pass counts lines and collects the page, so neither the file nor
         a pathological line is ever held whole. ``path`` is already expanded; any
         unexpected OSError hands over to the shell path. ``tail`` replaces ``offset`` with
-        the last N lines of the bytes present at open; a result without ``_snapshot``
+        the last N lines of the bytes present at open; a result without ``_tail_offset``
         means that tail could not be read here."""
         import stat as _stat
 
@@ -1206,11 +1204,11 @@ class ShellFileOperations(FileOperations):
         try:
             with open(full, "rb") as fh:
                 sample = fh.read(1000)
+                st = self._page_stat(fh, st, tail)
+                file_size = st.st_size
                 binary = self._native_binary_page(path, sample, offset, limit, file_size, tail)
                 if binary is not None:
                     return binary
-                st = self._page_stat(fh, st, tail)
-                file_size = st.st_size
                 for prefix, chunk in page_chunks(fh, file_size, tail, sample):
                     digest.update(chunk)
                     last_byte = chunk[-1:]
@@ -1262,6 +1260,7 @@ class ShellFileOperations(FileOperations):
             file_ends_with_newline=(last_byte == b"\n") if file_size else None)
         if tail is not None and tail_start(result.total_lines, tail, 1) != offset:
             return ReadResult()  # Line count changed after locating the suffix; retry via the counted path.
+        result._tail_offset = offset if tail is not None else None
         result._snapshot = (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns, digest.digest())
         return result
 

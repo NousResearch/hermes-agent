@@ -205,6 +205,7 @@ def test_native_deep_page_skips_whole_chunks_and_matches_shell(tmp_path):
             assert got[True] == got[False], (path.name, offset)
 
 
+@pytest.mark.platforms("posix")
 def test_tail_of_a_log_that_grows_after_every_scan_still_answers(tmp_path, monkeypatch):
     _bind_local(monkeypatch, tmp_path)
     log = tmp_path / "live.log"
@@ -223,6 +224,7 @@ def test_tail_of_a_log_that_grows_after_every_scan_still_answers(tmp_path, monke
     assert got["total_lines"] == 20 and not got.get("truncated")
 
 
+@pytest.mark.platforms("posix")
 @pytest.mark.parametrize("replacement", [b"aaaa\nxx\ny\n", b"aaaaa\nx\n\n\n", b"replacement\nlog\nregrew\n"])
 def test_tail_relocates_after_rewrite(tmp_path, monkeypatch, replacement):
     from tools.builtin.files import models
@@ -243,6 +245,24 @@ def test_tail_relocates_after_rewrite(tmp_path, monkeypatch, replacement):
     assert result["content"] == f"{len(lines)-1}|{lines[-2]}\n{len(lines)}|{lines[-1]}"
 
 
+@pytest.mark.platforms("posix")
+def test_small_tail_accepts_append_after_sampling(tmp_path, monkeypatch):
+    _bind_local(monkeypatch, tmp_path)
+    log = tmp_path / "tiny.log"
+    log.write_bytes(b"a\nb\nc\n")
+    original = ShellFileOperations._page_stat
+
+    def append_after_sample(*args):
+        with log.open("ab") as stream:
+            stream.write(b"d\n")
+        return original(*args)
+
+    monkeypatch.setattr(ShellFileOperations, "_page_stat", staticmethod(append_after_sample))
+    result = _j(read_file_tool(str(log), offset=-2, task_id="short-log"))
+    assert result.get("content") == "3|c\n4|d"
+
+
+@pytest.mark.platforms("posix")
 def test_tail_dedup_after_append(tmp_path, monkeypatch):
     _bind_local(monkeypatch, tmp_path)
     log = tmp_path / "append.log"
@@ -262,6 +282,7 @@ def test_tail_dedup_after_append(tmp_path, monkeypatch):
     assert result["content"] == "2|b\n3|c\n4|d"
 
 
+@pytest.mark.platforms("posix")
 def test_native_tail_matches_counted_read(tmp_path, monkeypatch):
     """The one-snapshot tail returns what counting and then reading that offset returns."""
     mib = 1 << 20

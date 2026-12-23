@@ -35,6 +35,7 @@ class ReadResult:
     not_found: bool = False
     similar_files: list[str] = field(default_factory=list)
     _snapshot: Optional[tuple] = None
+    _tail_offset: Optional[int] = None  # set only for a completed native tail, never a fallback
     # sha256 of the exact on-disk bytes ``read_file_raw`` decoded (BOM included).
     _content_sha256: Optional[str] = None
     # read_file_raw refused the file for exceeding its size cap: it exists, but no content came back.
@@ -575,8 +576,7 @@ def skip_dense_prefix(chunk: bytes, remaining: int) -> int:
 
 def page_chunks(fh, size: int, tail: int | None, sample: bytes):
     """Yield (prefix, bytes); never cross the tail start or read past the captured tail size."""
-    if tail is not None and len(sample) < min(size, 1000):
-        raise EOFError("size changed during sampling")
+    # A short sample followed by an append is valid: compare only the bytes we observed.
     prefix = tail_start_byte(fh, size, tail) if tail is not None else 0
     fh.seek(0)
     while tail is None or size > 0:

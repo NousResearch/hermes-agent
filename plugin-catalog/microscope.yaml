@@ -1,27 +1,33 @@
 name: microscope
 title: Microscope Memory
 repo: https://github.com/silentnoisehun/microscope-memory
-sha: 0be25f20e8cde7a46f894a7b2ecdcd00603b3717
+sha: 09003ee68e3b1941c1b1ad9aaf620453b35bc9b7
 subdir: integrations/hermes
 version: "0.2.0"
 description: >-
   Living local memory home for a Hermes agent: layered memory, corrections kept beside the
   original, a hard rule that a dream is never fact, candle embeddings mandatory, and a
   pre-configured daemon (heartbeat/consolidation/reflection/dream/backup) so memory lives
-  between conversations. Disclosure: fully local, no network calls, no telemetry, no stored
-  credentials, no self-updater. The provider runs the local microscope-mem binary as a
-  subprocess (MCP stdio) and reads/writes only its own empty home directory; the optional
-  daemon is a long-running background process the user installs explicitly. The binary is
-  obtained separately from the Microscope Memory repo; each agent gets its own empty home.
+  between conversations. Disclosure: local, no telemetry, no stored credentials, no
+  self-updater; the one network call is the first-use download of the pinned candle
+  embedding model (sentence-transformers/all-MiniLM-L6-v2 at revision
+  1110a243fdf4706b3f48f1d95db1a4f5529b4d41) from Hugging Face, after which embedding runs
+  fully on-machine and memory content never leaves it. The provider runs the local
+  microscope-mem binary as a subprocess (MCP stdio) with a small environment (PATH, HOME,
+  locale, Hugging Face cache settings, MICROSCOPE_CONFIG) and reads/writes only its own
+  home directory; backup/export tools write only into that home's backups/exports folders.
+  The optional daemon is a long-running background process the user installs explicitly.
+  The binary is obtained separately from the Microscope Memory repo; each agent gets its
+  own empty home.
 maintainer: silentnoisehun
 tier: community
 category: memory
-docs_url: https://github.com/silentnoisehun/microscope-memory/blob/0be25f20e8cde7a46f894a7b2ecdcd00603b3717/integrations/hermes/README.md
+docs_url: https://github.com/silentnoisehun/microscope-memory/blob/09003ee68e3b1941c1b1ad9aaf620453b35bc9b7/integrations/hermes/README.md
 readme: true
 platforms: []
 capabilities:
-  provides_tools: []
-  provides_hooks: []
+  provides_tools: [microscope_remember, microscope_recall, microscope_correct, microscope_dream, microscope_status, microscope_health, microscope_backup, microscope_export]
+  provides_hooks: [prefetch, sync_turn, on_memory_write, on_session_end, on_pre_compress]
   provides_middleware: []
   requires_env: []
 known_issues:

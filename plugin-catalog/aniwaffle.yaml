@@ -1,0 +1,24 @@
+name: aniwaffle
+title: Aniwaffle
+repo: https://github.com/NaryaAI/hermes-aniwaffle
+sha: 9f83b912fd7951590f973f01cd19bb406960efd3
+description: "Aniwaffle text-to-speech as a Hermes voice provider (tts.provider: aniwaffle): Japanese-first, anime-style voices that also speak English and act on inline emotion (<happy>…</happy>), delivery (<whispering>…</whispering>) and sound ([laughing]) tags. Voice mode streams each sentence as PCM over a WebSocket; whole replies are written as WAV, which Hermes delivers as Opus voice notes when ffmpeg is installed. Text is cleaned before it is sent, so a mistyped tag does not leave a reply silent. Voice, model, base URL and sample rate are configurable. No new Python dependencies. Disclosure — sends the text being spoken, the voice ID, the model and your ANIWAFFLE_API_KEY (Authorization: Bearer) to aniwaffle.com, or to the https base_url you set; speech is billed to the key's Aniwaffle workspace, and Aniwaffle can keep generated audio in the workspace's history; generated audio is written to Hermes's audio cache; list_voices() reads the workspace's voice list from the same host; the text and the key are not logged; no tools, hooks or middleware, no shell commands or background processes, no telemetry."
+maintainer: NaryaAI
+tier: community
+category: voice
+requires_hermes: ">=0.21.6"
+docs_url: https://github.com/NaryaAI/hermes-aniwaffle#readme
+version: "0.1.0"
+readme: true
+platforms: []
+known_issues:
+  - "Aniwaffle's Free plan accepts at most 500 characters per request, while Hermes sends a plugin provider up to 4,000; on that plan set tts.aniwaffle.max_text_length to 450."
+  - "In voice mode Hermes cuts English replies into sentences before the provider sees them, so an emotion span covering several sentences colors only the first one."
+  - "Hermes plays and delivers speech in mono, so Waffle Stereo positioning does not reach the listener."
+  - "Under plugins.isolation: host, voice mode speaks each sentence as a whole file instead of streaming it."
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env:
+    - ANIWAFFLE_API_KEY

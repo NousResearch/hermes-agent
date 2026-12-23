@@ -93,7 +93,7 @@ import {
   transcriptBackfillAvailable
 } from './transcript-backfill'
 import { advanceSessionTranscriptWindow, type SessionWindowMemo } from './transcript-window'
-import { useChatAgentScope } from './use-chat-agent-scope'
+import { useChatAgentScope, useResumedChatOwner } from './use-chat-agent-scope'
 import { useChatBarState } from './use-chat-bar-state'
 import { chatOwnerRoute } from './use-chat-owner'
 import { useTranscriptRetention } from './use-transcript-retention'
@@ -262,10 +262,15 @@ export function ChatRuntimeBoundary({
   // agent. Publish that chat's owner as a matched pair for naming and voice
   // playback; a tile's scope already names its owner and is kept as is.
   const parentScope = useComposerScope()
-  const chatScope = useChatAgentScope(storedId, parentScope, {
-    connectionId: ownerConnection,
-    profile: ownerProfile
-  })
+  const resumedOwner = useResumedChatOwner(runtimeId, storedId)
+
+  const chatScope = useChatAgentScope(
+    storedId,
+    parentScope,
+    { connectionId: ownerConnection, profile: ownerProfile },
+    routeOwner ? undefined : resumedOwner
+  )
+
   const composerScope = useMemo(
     () => (sessionKey ? { ...chatScope, sessionKey } : chatScope),
     [chatScope, sessionKey]

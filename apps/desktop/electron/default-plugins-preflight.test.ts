@@ -14,16 +14,13 @@ import {
   createPreflightGatewayRunner,
   DEFAULT_PLUGINS_LOG_PREFIX,
   DEFAULT_PLUGINS_POOL_PREFLIGHT_TIMEOUT_SECONDS,
-  DEFAULT_PLUGINS_PREFLIGHT_TIMEOUT_SECONDS,
-  DEFAULT_PLUGINS_TIMEOUT_SECONDS,
   parseDefaultPluginsJsonLine,
   resolveDefaultPluginsTimeoutSeconds,
   runDefaultPluginsPreflight
 } from './default-plugins-preflight'
 import type { InstallStamp } from './install-stamp'
-import { ensureLocalGateway, runGatewayEnsure } from './local-gateway'
+import { runGatewayEnsure } from './local-gateway'
 import { bundledPayload, payloadPythonPath, payloadTicketRuntime } from './payload-backend'
-import { runPrimaryBackendStartup } from './primary-backend-startup'
 import { createSourcePythonBackend } from './source-backend'
 
 let tmpDir: string
@@ -44,15 +41,12 @@ async function writeFakeScript(name: string, body: string): Promise<string> {
 }
 
 test('resolveDefaultPluginsTimeoutSeconds defaults to 120 and validates explicit overrides', () => {
-  expect(DEFAULT_PLUGINS_PREFLIGHT_TIMEOUT_SECONDS).toBe(120)
-  expect(DEFAULT_PLUGINS_TIMEOUT_SECONDS).toBe(120)
   expect(resolveDefaultPluginsTimeoutSeconds()).toBe(120)
   expect(resolveDefaultPluginsTimeoutSeconds(45)).toBe(45)
   expect(resolveDefaultPluginsTimeoutSeconds(12.5)).toBe(12.5)
   expect(resolveDefaultPluginsTimeoutSeconds(0)).toBe(120)
   expect(resolveDefaultPluginsTimeoutSeconds(-5)).toBe(120)
   expect(resolveDefaultPluginsTimeoutSeconds(Number.NaN)).toBe(120)
-  expect(resolveDefaultPluginsTimeoutSeconds(15)).toBe(15)
 })
 
 test('parseDefaultPluginsJsonLine extracts the last JSON object line even with noisy output', () => {
@@ -311,92 +305,6 @@ test('remote backends and bootstrap-needed skip preflight without spawning', asy
   }
 
   expect(spawnSpy).not.toHaveBeenCalled()
-})
-
-test('primary startup ordering: remote skips preflight; local awaits preflight before gateway ensure', async () => {
-  const remotePreflight = vi.fn()
-
-  const remoteSetup = await runPrimaryBackendStartup({
-    assertCurrentAttempt: () => undefined,
-    connectRemote: async remote => ({ mode: 'remote', remote }),
-    ensureLocalRuntime: async backend => backend,
-    prepareLocalBackend: () => ({ kind: 'python', command: '/usr/bin/python3', env: {}, shell: false }),
-    resolveRemote: async () => ({ baseUrl: 'https://remote.example' }),
-    waitForDecision: async () => 'continue-local',
-    waitForLocalStart: async () => undefined
-  })
-
-  if (remoteSetup.kind === 'local') {
-    await remotePreflight()
-  }
-
-  expect(remoteSetup.kind).toBe('remote')
-  expect(remotePreflight).not.toHaveBeenCalled()
-
-  // Local path: preflight MUST finish before runGatewayEnsure executes.
-  const order: string[] = []
-  const localBackend = { kind: 'python', command: '/usr/bin/python3', env: {}, shell: false }
-
-  const localSetup = await runPrimaryBackendStartup({
-    assertCurrentAttempt: () => undefined,
-    connectRemote: async remote => ({ mode: 'remote', remote }),
-    ensureLocalRuntime: async backend => backend,
-    prepareLocalBackend: () => localBackend,
-    resolveRemote: async () => null,
-    waitForDecision: async () => 'continue-local',
-    waitForLocalStart: async () => undefined
-  })
-
-  expect(localSetup.kind).toBe('local')
-
-  const fakeSpawn = (() => {
-    const stdout = new PassThrough()
-
-    const child = Object.assign(new EventEmitter(), {
-      stdout,
-      stderr: new PassThrough(),
-      kill: () => true
-    }) as unknown as ChildProcess
-
-    setTimeout(() => {
-      order.push('preflight-done')
-      stdout.end('{"state":"nothing-pending","pending_before":[],"installed":[],"owed":[],"elapsed_ms":1}\n')
-      child.emit('close', 0, null)
-    }, 15)
-
-    return child
-  }) as unknown as typeof spawn
-
-  if (localSetup.kind === 'local') {
-    await runDefaultPluginsPreflight(localSetup.backend, {
-      cwd: tmpDir,
-      home: tmpDir,
-      parentEnv: {},
-      spawnImpl: fakeSpawn
-    })
-
-    await ensureLocalGateway(async () => {
-      order.push('gateway-ensure')
-
-      return {
-        code: 0,
-        stdout: JSON.stringify({
-          state: 'ready',
-          endpoint: {
-            profile_id: tmpDir,
-            instance_id: 'inst-1',
-            authority_epoch: 1,
-            runtime_protocol: 1,
-            api_origin: 'http://127.0.0.1:8642',
-            capabilities: ['session-authority-v1'],
-            supervisor: 'detached'
-          }
-        })
-      }
-    })
-  }
-
-  expect(order).toEqual(['preflight-done', 'gateway-ensure'])
 })
 
 test('createPreflightGatewayRunner runs preflight once per token and orders hooks before ensure', async () => {

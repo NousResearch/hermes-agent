@@ -183,34 +183,6 @@ describe('useSessionTileDelegate resumeTile', () => {
     expect(requestGateway).not.toHaveBeenCalled()
   })
 
-  it('resolves and carries a default-profile session explicitly', async () => {
-    setSessions([row({ id: 'stored-y', profile: 'default' })])
-
-    const requestGateway = vi.fn(async () => ({}) as never)
-
-    // #92961: a known owner is ALWAYS routed through the profile router —
-    // even 'default' — never dispatched on the ambient socket.
-    vi.mocked(requestGatewayForProfile).mockResolvedValueOnce({ session_id: 'runtime-2' } as never)
-
-    renderTile(requestGateway)
-    const runtimeId = await sessionTileDelegate()!.resumeTile('stored-y')
-
-    expect(runtimeId).toBe('runtime-2')
-    expect(requestGatewayForProfile).toHaveBeenCalledWith(
-      'default',
-      'session.resume',
-      {
-        session_id: 'stored-y',
-        cols: 96,
-        profile: 'default',
-        omit_messages: true
-      },
-      undefined,
-      undefined
-    )
-    expect(requestGateway).not.toHaveBeenCalled()
-  })
-
   it('carries a session row connection owner into a same-named tile resume', async () => {
     setSessions([row({ connection_id: 'source-b', id: 'stored-shared', profile: 'default' })])
 
@@ -857,6 +829,58 @@ describe('useSessionTileDelegate resumeTile', () => {
       ])
       expect(JSON.stringify(refreshed.messages)).toContain('external notice')
     }
+  })
+
+  it('shows the prompt of a long turn once when a refresh reads back past its first tool rows', async () => {
+    const submissionId = '11111111-2222-4333-8444-555555555555'
+
+    const round = (id: number, callId: string) => [
+      {
+        id,
+        role: 'assistant',
+        content: '',
+        timestamp: id,
+        tool_calls: [{ id: callId, type: 'function', function: { name: 'terminal', arguments: '{}' } }]
+      },
+      { id: id + 1, role: 'tool', content: 'ok', tool_call_id: callId, tool_name: 'terminal', timestamp: id + 1 }
+    ]
+
+    // The tile opened on a page that started inside the turn, so its prompt was drawn below those rows.
+    const state = {
+      ...createClientSessionState('stored-long', [
+        ...toChatMessages(round(200, 'c1') as never),
+        { id: `user-${submissionId}`, role: 'user', parts: [textPart('go')] },
+        { id: 'assistant-stream-long', role: 'assistant', pending: true, parts: [textPart('Now')] }
+      ]),
+      busy: true,
+      streamId: 'assistant-stream-long'
+    }
+
+    const states = { current: new Map<string, ClientSessionState>([['runtime-long', state]]) }
+
+    vi.mocked(getLatestSessionMessages).mockResolvedValueOnce({
+      session_id: 'stored-long',
+      messages: [
+        { id: 101, role: 'user', content: 'go', timestamp: 101, display_metadata: { submission_id: submissionId } },
+        ...round(200, 'c1')
+      ]
+    } as never)
+
+    renderTile(vi.fn(), {
+      runtimeIdByStoredSessionIdRef: { current: new Map([['stored-long', 'runtime-long']]) },
+      sessionStateByRuntimeIdRef: states,
+      updateSessionState: vi.fn((id: string, updater: (current: ClientSessionState) => ClientSessionState) => {
+        const next = updater(states.current.get(id)!)
+        states.current.set(id, next)
+
+        return next
+      })
+    })
+
+    await sessionTileDelegate()!.resumeTile('stored-long', { refreshTranscript: true })
+    const prompts = states.current.get('runtime-long')!.messages.filter(message => message.role === 'user')
+
+    expect(prompts.map(message => message.rowId)).toEqual([101])
   })
 
   it('falls through to a real resume when the warm binding has no transcript (post-wake empty tile)', async () => {

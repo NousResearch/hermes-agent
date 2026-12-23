@@ -10,11 +10,19 @@ if TYPE_CHECKING:
 CLI_LOGIN_DIRS = "cli-logins"
 
 
-def model_manifest(directory: Path) -> "PluginManifest":
-    from hermes_cli.plugins_manifest import parse_manifest_file
+def model_manifest(directory: Path, installed: Path | None = None) -> "PluginManifest":
+    """*directory*'s manifest. A package its parent plugin lists under ``provides_model_providers`` is keyed
+    ``<plugin>/<dir>``, as provider discovery labels it: its own ``name`` may be another plugin's.
+    *installed*: where the package is installed, when *directory* is a copy of it."""
+    from hermes_cli.plugins_manifest import companion_providers, parse_manifest_file
+    from pm.plugin_declarations import native_manifest_file, read_native_manifest
     from .manifest import _manifest
 
-    manifest = parse_manifest_file(_manifest(directory), directory, "user", "")
+    parent = (installed or directory).parent
+    owner = native_manifest_file(parent)
+    declared = read_native_manifest(owner).get("provides_model_providers") if owner else None
+    prefix = parent.name if directory.name in companion_providers(declared, parent) else ""
+    manifest = parse_manifest_file(_manifest(directory), directory, "user", prefix)
     if manifest is None or manifest.kind != "model-provider":
         raise ValueError("Expected a model-provider manifest")
     return manifest
@@ -42,6 +50,8 @@ class ModelHost(Protocol):
 
     def login_dir(self) -> Path: ...
 
+    def cli_prefix(self) -> str: ...
+
     def owner_setting(self, key: str) -> tuple[object, ...]: ...
 
     def process_env(self, keep: tuple[str, ...]) -> dict[str, str]: ...
@@ -54,12 +64,20 @@ class ProfileModelHost:
         self._manifest = manifest
 
     def login_dir(self) -> Path:
+        from hermes_cli.plugins_state import _plugin_data_namespace
         from hermes_constants import get_hermes_home
 
-        return get_hermes_home() / CLI_LOGIN_DIRS / self._manifest.name
+        key = self._manifest.key  # the package's own name, unless scoped to the plugin that ships it
+        folder = _plugin_data_namespace(key, "") if "/" in key or "\\" in key else key
+        return get_hermes_home() / CLI_LOGIN_DIRS / folder
+
+    def cli_prefix(self) -> str:
+        from hermes_constants import profile_cli_selector
+
+        return f"hermes {profile_cli_selector()}".rstrip()
 
     def owner_setting(self, key: str) -> tuple[object, ...]:
-        return owner_setting(self._manifest.name, key)
+        return owner_setting(self._manifest.key, key)
 
     def process_env(self, keep: tuple[str, ...]) -> dict[str, str]:
         return process_env(keep, self._manifest)

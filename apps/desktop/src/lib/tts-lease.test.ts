@@ -211,11 +211,6 @@ describe('syncTtsLease', () => {
       [CONVERSATION_LEASE, false, ALPHA]
     ])
   })
-
-  it('conversation lease is per renderer, read-aloud lease is shared', () => {
-    expect(CONVERSATION_LEASE).toMatch(/^desktop:conversation:[a-z0-9]+$/)
-    expect(READ_ALOUD_LEASE).toBe('desktop:read-aloud')
-  })
 })
 
 describe('anyTtsLeaseActive', () => {

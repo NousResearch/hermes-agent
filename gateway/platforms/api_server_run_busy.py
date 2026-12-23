@@ -18,7 +18,7 @@ import asyncio
 import hmac
 import logging
 
-from gateway.platforms.api_server_authority_runs import _authority, run_admission, run_projection
+from gateway.platforms.api_server_authority_runs import _authority, interrupt_claim, run_admission, run_projection
 from gateway.platforms.api_server_store import authority_store
 from gateway.session_authority import admission_row
 from gateway.session_contract import SessionActor, SessionRef
@@ -85,18 +85,7 @@ def _api_run_actor(authority, run_id: str) -> SessionActor:
 
 
 async def _interrupt(adapter, authority, ref, row, head, launch):
-    generation = head["generation"]
-    stopped = False
-
-    def _note_stopped():
-        nonlocal stopped
-        stopped = generation in (
-            authority.delivered_stops.get(ref.session_id),
-            authority.pending_stops.get(ref.session_id),
-        )
-
-    await authority.interrupt(_api_run_actor(authority, launch.run_id), ref, generation, on_stopped=_note_stopped)
-    if not stopped:
+    if not await interrupt_claim(authority, _api_run_actor(authority, launch.run_id), ref, head["generation"]):
         return None  # head already finished naturally (idle / post-return); fall back to durable row
     adapter._stopping_run_ids.add(head["request_id"])  # as /stop marks the run it interrupts
     return "interrupted"  # the head's own run settles ``cancelled``; this one runs after it

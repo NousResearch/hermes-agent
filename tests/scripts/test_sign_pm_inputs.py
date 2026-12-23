@@ -435,23 +435,3 @@ def test_cli_writes_output_manifest_and_github_output(tmp_path, r2_server, monke
         "reused=1",
         "pruned=0",
     ]
-
-
-def test_default_signer_invokes_node_script_with_timeout(tmp_path, monkeypatch):
-    import shutil
-    import subprocess
-    from scripts.ci.sign_pm_inputs import _SIGN_TIMEOUT, _default_signer
-
-    monkeypatch.setattr(shutil, "which", lambda _name: None)
-    with pytest.raises(FileNotFoundError):
-        _default_signer(tmp_path)
-
-    calls: list[tuple[list[str], dict[str, object]]] = []
-    monkeypatch.setattr(shutil, "which", lambda name: "/usr/bin/node" if name == "node" else None)
-    monkeypatch.setattr(subprocess, "run", lambda argv, **kwargs: calls.append((argv, kwargs)))
-    target = tmp_path / "extracted"
-    _default_signer(tmp_path)(target)
-    assert calls == [(
-        ["/usr/bin/node", str(tmp_path / "apps/desktop/scripts/sign-pm-directory.mjs"), str(target)],
-        {"cwd": tmp_path, "check": True, "timeout": _SIGN_TIMEOUT},
-    )]

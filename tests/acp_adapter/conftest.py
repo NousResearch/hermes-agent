@@ -16,7 +16,6 @@ real-wire ACP test files, which receive them by name.
 """
 
 import json
-import os
 from pathlib import Path
 import signal
 import subprocess
@@ -76,21 +75,6 @@ def daemon(tmp_path, model_peer, request):
                OPENAI_API_KEY="loopback-only", OPENAI_BASE_URL=model_url,
                HERMES_ACP_SKIP_CONFIGURED_MCP="1")
     command = [sys.executable, "-m", "gateway.run"]
-    if getattr(request, 'param', None) == 'proposed-acp-descriptor':
-        # API-owner handoff only: execution/create/policy stay unmodified. This
-        # fixture explicitly distinguishes the proposed advert from shipped HEAD.
-        command = [sys.executable, '-c', '''
-from gateway.session_controls import AuthorityConnection
-original = AuthorityConnection.describe
-async def describe(self, ref, params):
-    result = await original(self, ref, params)
-    result['session_create']['sources'].append('acp')
-    result['capabilities'].append('acp-editor-policy-v1')
-    return result
-AuthorityConnection.describe = describe
-import runpy
-runpy.run_module('gateway.run', run_name='__main__')
-''']
     log_path = tmp_path / "gateway.log"
     with log_path.open("w") as log:
         process = subprocess.Popen(command, cwd=root, env=env,

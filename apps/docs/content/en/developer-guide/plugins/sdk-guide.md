@@ -98,10 +98,20 @@ Install the directory using the [plugin installation guide](./index.md). Ask Her
   - `@plugin.rpc("voice.name")` serves an RPC method as `plugin.reply-note.voice.name`.
 
 For model calls, Hermes repairs string-encoded integers and arrays when the schema
-requires those types. Strict field validation still runs. An optional argument editor
-skips a call whose arguments cannot fit the JSON event format. A decision hook
-still refuses an unrepresentable call. An editor that returns no change leaves the
-normal tool refusal and status intact.
+requires those types. Strict field validation still runs. An editor that returns no
+change leaves the normal tool refusal and status intact. An event must be finite JSON
+data with at most 64 levels of nesting and 1,000,000 values. If Hermes cannot build one,
+an argument editor, a decision hook or `middleware.tool_request` refuses the tool call,
+`tool.transform_result`, `terminal.transform_output` and `model.output` replace the tool
+result, command output or reply with a notice that names the plugin, `turn.before_start`
+blocks the turn and `middleware.llm_request` stops the request. No later SDK transform on
+the same hook runs on withheld output; a separate downstream hook (such as
+`tool.transform_result` after `terminal.transform_output`) still runs on the notice. A
+reply held with `hold_stream=True` follows the hold rules above instead. Gateway and
+observing hooks are skipped with one warning. For synchronous hook dispatch that runs
+under a timeout, the same applies when Hermes cannot deliver the event in time, and
+`plugins.hook_callback_timeout` counts from the moment the plugin has its event. A
+middleware replacement that is not valid event data also refuses the tool call or request.
 
 `@plugin.tool(summary="Search the web")` sets the short registry label. Keep the full
 model-facing instructions in the function docstring. Without a summary the registry
@@ -160,6 +170,11 @@ For a non-JSON tool result, `next_call()` returns a `Forward` with `lossy=True`
 and a bounded text preview in `value`. Return that same `Forward` to preserve the
 original result, or use `middleware.Return` to withhold it.
 
+In a model request, `logit_bias` token IDs are strings, and Bedrock Converse image bytes and
+redacted reasoning are base64 strings. Keep or replace them as base64. Hermes decodes them
+before sending, and refuses the request if a replacement is not valid base64. Without a
+replacement, the original request is sent unchanged.
+
 Legacy output transforms see the original input. Their first usable answer feeds
 SDK transforms, which run in registration order. If only a legacy plugin holds
 the stream, the first nonempty reply still wins across all subscribers.
@@ -193,7 +208,7 @@ For diagnostics, `ctx.services.has_provider("transcription", "reader")` asks the
 
 Import provider base classes from `hermes_sdk.providers`. Pass an instance to `plugin.provider(instance)` for speech synthesis, transcription, image or video generation, browser, terminal, web search, delegation, context engines and references. A model package declares `kind: model-provider` and publishes `ModelProvider` or `ProviderProfile` instances. Use `plugin.memory(factory)` to give each memory manager a fresh instance. Memory selection and shutdown belong to the memory manager. If a package also needs general plugin discovery, declare `kind: standalone` explicitly and enable that package.
 
-`plugin.platform(Platform(name, label, available, create, cards=False))` registers a gateway transport.
+`plugin.platform(Platform(name="relay", label="Relay", available=available, create=create))` registers a gateway transport.
 The gateway calls `create(services)` for each adapter. Return a `PlatformAdapter` that
 sends `Outbound` messages and returns a `Receipt`. Its `connect` method receives
 `dispatch` and `report_failure`. Keep them for this connection only. Await
@@ -259,7 +274,7 @@ Keep integrations that require these operations on their existing native contrac
 
 ### Ship a model provider with another plugin
 
-List the direct child directory under `provides_model_providers: [route]` in the parent manifest. Give `route/plugin.yaml` its own `kind: model-provider` and declare the `ProviderProfile` in `route/__init__.py`. Hermes loads it in place. Disabling or removing the parent withdraws the profile from new lookups and removes its cached extraction. Do not copy the folder into another plugin directory.
+List the direct child directory under `provides_model_providers: [route]` in the parent manifest. Give `route/plugin.yaml` its own `kind: model-provider` and declare the `ProviderProfile` in `route/__init__.py`. Hermes loads it in place. Disabling or removing the parent withdraws the profile from new lookups and removes its cached extraction. Do not copy the folder into another plugin directory. The companion's data directory, login folder and `plugins.entries.<id>.settings` belong to `<plugin folder>/route`, not to the `name` in `route/plugin.yaml`.
 
 ## Add a CLI subcommand
 

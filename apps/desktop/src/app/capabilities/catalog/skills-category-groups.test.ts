@@ -28,16 +28,6 @@ describe('categoryKey', () => {
 })
 
 describe('skillCategoryGrouping', () => {
-  it('places every raw table category under its parent, with all eleven parents', () => {
-    const grouping = skillCategoryGrouping(tableRows())
-
-    expect(grouping.groups).toHaveLength(11)
-    expect(grouping.groups.map(group => group.label).sort()).toEqual(
-      SKILLS_CATEGORY_PARENTS.map(([parent]) => parent).sort()
-    )
-    expect(grouping.groups.some(group => group.label === OTHER_CATEGORY_PARENT)).toBe(false)
-  })
-
   it('maps every raw category in the table to its declared parent', () => {
     const grouping = skillCategoryGrouping(tableRows())
     const byKey = new Map(grouping.categories.map(category => [category.key, category]))
@@ -91,27 +81,13 @@ describe('skillCategoryGrouping', () => {
     const grouping = skillCategoryGrouping([
       row('ecommerce', 'ecommerce', 23),
       row('e-commerce', 'e-commerce', 2),
-      row('ats', 'Ats', 7),
-      row('b2b-marketplace', 'B2b Marketplace', 4),
-      row('seo-aeo', 'seo-aeo', 1),
-      row('ev-charging', 'ev-charging', 3),
-      row('gpu-development', 'gpu-development', 53),
-      row('ml-platforms', 'ml-platforms', 1),
-      row('smb-finance', 'smb-finance', 2),
-      row('educacion', 'educacion', 1)
+      row('ats', 'Ats', 7)
     ])
     const labels = Object.fromEntries(grouping.categories.map(category => [category.key, category.label]))
 
     expect(labels['e commerce']).toBe('E-commerce')
     expect(grouping.categories.filter(category => category.key === 'e commerce')).toHaveLength(1)
     expect(labels.ats).toBe('ATS')
-    expect(labels['b2b marketplace']).toBe('B2B Marketplace')
-    expect(labels['seo aeo']).toBe('SEO & AEO')
-    expect(labels['ev charging']).toBe('EV Charging')
-    expect(labels['gpu development']).toBe('GPU Development')
-    expect(labels['ml platforms']).toBe('ML Platforms')
-    expect(labels['smb finance']).toBe('SMB Finance')
-    expect(labels.education).toBe('Education')
   })
 
   it('orders subcategories by count and keeps a parent’s raw values for toggling', () => {

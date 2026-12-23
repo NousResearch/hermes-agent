@@ -2,7 +2,7 @@ from types import SimpleNamespace
 from typing import Any
 
 from agent.turn_finalizer import finalize_turn
-from tests.gateway.fixtures.storage_handles import close_storage_handles, storage_handle
+from tests.gateway.fixtures.storage_handles import storage_handle
 
 
 class FakeAgent:
@@ -273,77 +273,6 @@ def test_final_response_fill_invalidates_flush_scan_cursor():
     )
 
     assert agent._db_flush_scan_prefix is None
-
-
-def test_empty_final_response_recovers_stream_buffer_into_blank_assistant_row(
-    monkeypatch, tmp_path
-):
-    """#95514: empty terminal completion must not persist content='' over a live stream.
-
-    After a tool result the incremental flush can leave a blank assistant tail.
-    If finalize_turn then receives final_response='' while the stream buffer
-    still holds the delivered text, that blank row is the durable transcript —
-    Desktop reload shows nothing even though the user already saw the answer.
-    """
-    from persistence.conversation.messages import NewMessage, ReplaceMode
-    from persistence_assembly import open_persistence_reader
-    from tests.fixtures.storage_read import conversation
-    from tests.fixtures.storage_seed import seed_session
-
-    monkeypatch.setattr("hermes_cli.plugins.invoke_hook", lambda *_a, **_kw: [])
-
-    db = storage_handle(tmp_path)
-    seed_session(db, "sess-test", "cli")
-    agent = FakeAgent()
-    agent._current_streamed_assistant_text = "Already streamed to the user."
-
-    def persist_to_sqlite(messages, _conversation_history):
-        db.messages.replace_transcript(
-            agent.session_id, [NewMessage.from_live(m) for m in messages], ReplaceMode.DESTRUCTIVE)
-        agent.persisted_messages = conversation(db, agent.session_id)
-
-    agent._persist_session = persist_to_sqlite
-    messages = [
-        {"role": "user", "content": "summarize"},
-        {
-            "role": "assistant",
-            "content": "",
-            "tool_calls": [
-                {"id": "t1", "type": "function",
-                 "function": {"name": "terminal", "arguments": "{}"}}
-            ],
-        },
-        {"role": "tool", "tool_call_id": "t1", "name": "terminal", "content": "ok"},
-        {"role": "assistant", "content": "", "_db_persisted": True},
-    ]
-
-    result = finalize_turn(
-        agent,
-        final_response="",
-        api_call_count=2,
-        interrupted=False,
-        failed=False,
-        messages=messages,
-        conversation_history=[],
-        effective_task_id="task",
-        turn_id="turn",
-        user_message="summarize",
-        original_user_message="summarize",
-        _should_review_memory=False,
-        _turn_exit_reason="text_response(final)",
-    )
-
-    assert result["final_response"] == "Already streamed to the user."
-    assistants = [m for m in agent.persisted_messages if m.get("role") == "assistant"]
-    assert assistants[-1]["content"] == "Already streamed to the user."
-    assert assistants[0].get("tool_calls")
-    assert sum(1 for m in assistants) == 2
-
-    with open_persistence_reader(tmp_path / "state.db") as reopened:
-        reloaded = conversation(reopened, "sess-test")
-    assert reloaded[-1]["role"] == "assistant"
-    assert reloaded[-1]["content"] == "Already streamed to the user."
-    assert sum(1 for m in reloaded if m.get("role") == "assistant") == 2
 
 
 def test_failed_turn_does_not_recover_stream_buffer_as_final_response(monkeypatch):

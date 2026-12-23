@@ -34,6 +34,8 @@ VALID_MIDDLEWARE: set[str] = {
     TOOL_REQUEST_MIDDLEWARE, TOOL_EXECUTION_MIDDLEWARE, LLM_REQUEST_MIDDLEWARE, LLM_EXECUTION_MIDDLEWARE,
 }
 
+_MODEL_KINDS = (LLM_REQUEST_MIDDLEWARE, LLM_EXECUTION_MIDDLEWARE)
+
 
 @dataclass
 class RequestMiddlewareResult:
@@ -99,7 +101,7 @@ class RequestBlocked(Exception):
 
 
 class SdkMiddlewareError(Exception):
-    """An SDK execution wrapper failed before forwarding; fail closed without provider retry."""
+    """An SDK plugin failed before forwarding, or could not inspect a request; fail closed without provider retry."""
 
     def __init__(self, message: str, *, plugin_id: str = "") -> None:
         super().__init__(message)
@@ -186,44 +188,21 @@ def run_tool_execution_middleware(
 def run_checked_tool_execution(
     tool_name: str, args: dict[str, Any], next_call: Callable[[dict[str, Any]], Any], **context: Any,
 ) -> Any:
-    """Execution wrappers can short-circuit but must not change an already checked request."""
-    from hermes_cli.plugin_sdk.delivery import SdkCallback
-    from hermes_cli.plugins import _delivery_manager
-    from tools.registry import tool_error
+    """Run an authorized call. An SDK wrapper can short-circuit it but not change its arguments;
+    native wrappers keep ``next_call(modified_args)`` whichever other plugins are enabled."""
+    return run_tool_execution_middleware(tool_name, args, next_call, lock_sdk_args=True, **context)
 
-    manager = _delivery_manager()
-    wrappers = context.pop("wrappers", None)
-    if wrappers is None:
-        wrappers = list(manager._middleware.get(TOOL_EXECUTION_MIDDLEWARE, ()))
-    if not wrappers:
-        return run_tool_execution_middleware(tool_name, args, next_call, wrappers=wrappers, **context)
-    # Keep legacy forwarding unchanged unless an SDK wrapper or SDK pre_tool_call policy participates.
-    has_sdk_wrapper = any(isinstance(cb, SdkMiddleware) for cb in wrappers)
-    has_sdk_policy = manager.has_hook("pre_tool_call") and any(
-        isinstance(cb, SdkCallback) and cb.is_policy for cb in getattr(manager, "_hooks", {}).get("pre_tool_call", ())
-    )
-    if not has_sdk_wrapper and not has_sdk_policy:
-        return run_tool_execution_middleware(tool_name, args, next_call, wrappers=wrappers, **context)
+
+def _args_fingerprint(args: Any) -> str:
+    # Python equality considers True, 1 and 1.0 equal; the tool's schema does not.
+    return json.dumps(args, allow_nan=False, sort_keys=True)
+
+
+def _args_changed(proposed: Any, fingerprint: str) -> bool:
     try:
-        checked = deepcopy(args)
-        # Python equality considers True, 1 and 1.0 equal; the tool's schema does not.
-        fingerprint = json.dumps(checked, allow_nan=False, sort_keys=True)
-    except (ValueError, TypeError) as exc:
-        return tool_error(
-            f"Tool arguments must be JSON-serializable: {exc}",
-            error_type="invalid_arguments",
-        )
-
-    def dispatch(proposed: dict[str, Any]) -> Any:
-        try:
-            proposed_fingerprint = json.dumps(proposed, allow_nan=False, sort_keys=True)
-        except (ValueError, TypeError):
-            return tool_error("Tool arguments changed after authorization; make edits in tool_request instead")
-        if proposed_fingerprint != fingerprint:
-            return tool_error("Tool arguments changed after authorization; make edits in tool_request instead")
-        return next_call(checked)
-
-    return run_tool_execution_middleware(tool_name, args, dispatch, wrappers=wrappers, **context)
+        return _args_fingerprint(proposed) != fingerprint
+    except (ValueError, TypeError):
+        return True
 
 
 class _DownstreamExecutionError(Exception):
@@ -236,7 +215,7 @@ class _DownstreamExecutionError(Exception):
 
 
 def _run_execution_chain(kind: str, terminal_call: Callable[[Any], Any], *,
-                         wrappers: list[Callable] | None = None, **kwargs: Any) -> Any:
+                         wrappers: list[Callable] | None = None, lock_sdk_args: bool = False, **kwargs: Any) -> Any:
     from hermes_cli.plugins import _delivery_manager
     from hermes_cli.plugins_dispatch import PluginDispatchMixin
 
@@ -251,6 +230,17 @@ def _run_execution_chain(kind: str, terminal_call: Callable[[Any], Any], *,
             return terminal_call(payload)
 
         callback = callbacks[index]
+        fingerprint: str | None = None
+        checked = payload
+        if lock_sdk_args and isinstance(callback, SdkMiddleware):
+            from tools.registry import tool_error
+
+            try:
+                # The wrapper gets its own copy, so editing it in place cannot change what is forwarded.
+                checked, payload = deepcopy(payload), deepcopy(payload)
+                fingerprint = _args_fingerprint(payload)
+            except (ValueError, TypeError) as exc:
+                return tool_error(f"Tool arguments must be JSON-serializable: {exc}", error_type="invalid_arguments")
         next_called = False
         next_succeeded = False
         next_result: Any = None
@@ -267,7 +257,13 @@ def _run_execution_chain(kind: str, terminal_call: Callable[[Any], Any], *,
                 )
             next_called = True
             try:
-                next_result = call_at(index + 1, payload if next_payload is None else next_payload)
+                if fingerprint is None:
+                    next_result = call_at(index + 1, payload if next_payload is None else next_payload)
+                elif next_payload is not None and _args_changed(next_payload, fingerprint):
+                    next_result = tool_error(
+                        "Tool arguments changed after authorization; make edits in tool_request instead")
+                else:
+                    next_result = call_at(index + 1, checked)
                 next_succeeded = True
                 return next_result
             except Exception as exc:
@@ -417,30 +413,57 @@ class SdkMiddleware:
         from hermes_sdk.middleware import ModelRequest, _TARGETS
 
         target = _TARGETS[self.kind]
-        key = "request" if self.kind in (LLM_REQUEST_MIDDLEWARE, LLM_EXECUTION_MIDDLEWARE) else "args"
+        key = "request" if self.kind in _MODEL_KINDS else "args"
         current = payload[key]
         if key == "request":
-            from hermes_cli.plugin_sdk.model import reasoning_view
+            from hermes_cli.plugin_sdk.model import reasoning_view, request_view
             from hermes_sdk.projection import route_locality
 
             payload.update(reasoning_view(current))
             payload["route_locality"] = route_locality(payload.get("base_url"))
             payload["has_private_fields"] = bool(current.keys() - _MODEL_INPUTS)
             for field_name in (key, "original_request"):
-                payload[field_name] = {k: v for k, v in payload[field_name].items() if k in _MODEL_INPUTS}
-        event = project(target.event, payload)
+                payload[field_name] = request_view(
+                    {k: v for k, v in payload[field_name].items() if k in _MODEL_INPUTS})
+        try:
+            event = project(target.event, payload)
+        except (TypeError, ValueError) as exc:
+            if target.execution:
+                raise
+            raise self._refusal(f"could not inspect it: {exc}") from exc
         if target.execution:
             return self._execute(event, key, current, payload["next_call"])
         rewrite = self.apply(event)
         if rewrite is not None:
+            if "uninspectable" in rewrite:
+                raise self._refusal(f"could not inspect it: {rewrite['uninspectable']}")
+            if "unrepresentable" in rewrite:
+                raise self._refusal(f"returned an unusable change: {rewrite['unrepresentable']}")
             if self.kind == LLM_REQUEST_MIDDLEWARE and "blocked" in rewrite:
                 raise RequestBlocked(rewrite["blocked"])
             route = event if isinstance(event, ModelRequest) else None
-            rewrite[key] = _replace_input(key, current, rewrite[key], route=route, namespace=self.namespace)
+            rewrite[key] = self._replacement(key, current, rewrite[key], route=route)
             if route is not None and "effort_edit" in rewrite:
                 from hermes_cli.plugin_sdk.model import apply_effort
                 apply_effort(rewrite[key], rewrite.pop("effort_edit"), current)
         return rewrite
+
+    def _replacement(self, key: str, current: dict, proposed: Any, *, route: ModelRequest | None = None) -> dict:
+        replaced = _replace_input(key, current, proposed, route=route, namespace=self.namespace)
+        if key != "request":
+            return replaced
+        from hermes_cli.plugin_sdk.model import restore_blobs
+
+        try:
+            return restore_blobs(replaced)
+        except ValueError as exc:
+            raise self._refusal(f"returned an unusable change: {exc}") from exc
+
+    def _refusal(self, reason: str) -> SdkMiddlewareError:
+        """The payload must not go ahead unchecked. The text is constant so that repeats are logged once."""
+        what = "model request was not sent" if self.kind in _MODEL_KINDS else "tool call was not run"
+        plugin = f"plugin '{self.plugin_id}'" if self.plugin_id else "a plugin"
+        return SdkMiddlewareError(f"The {what} because {plugin} {reason}", plugin_id=self.plugin_id)
 
     def _execute(self, event: Any, key: str, current: dict, downstream: Callable) -> Any:
         # The provider may return None, a stream or a live SDK object. Only the
@@ -451,7 +474,7 @@ class SdkMiddleware:
 
         def advance(replacement: Any = None) -> dict:
             nonlocal failure, original
-            proposed = None if replacement is None else _replace_input(key, current, replacement)
+            proposed = None if replacement is None else self._replacement(key, current, replacement)
             try:
                 original = downstream(proposed)
             except _DownstreamExecutionError as exc:
@@ -518,7 +541,12 @@ def _handler(activation: Activation, wrapper: Wrapper) -> Callable:
 
     def apply(event: Any, *, next_call: Callable | None = None) -> dict | None:
         if isinstance(event, dict):
-            event = wrapper.target.event(**event)
+            try:
+                event = wrapper.target.event(**event)
+            except (TypeError, ValueError) as exc:
+                if wrapper.target.execution:
+                    raise  # an execution wrapper that fails before forwarding already stops the call
+                return {"uninspectable": str(exc)}
         ctx = MiddlewareContext(activation.ctx.plugin_id, activation.session(event.session_id or ""), activation.services)
         if next_call is not None:
             return _invoke_wrapper(wrapper.callback, ctx, event, next_call)
@@ -529,14 +557,19 @@ def _handler(activation: Activation, wrapper: Wrapper) -> Callable:
             message = answer.message.strip() if isinstance(answer.message, str) else ""
             return {"blocked": message or "Request blocked by plugin"}
         if type(answer) is ReplaceArgs and wrapper.target.name == TOOL_REQUEST_MIDDLEWARE:
-            edit = {"args": thaw(answer.args)}
+            key, replacement = "args", answer.args
         elif type(answer) is ReplaceRequest and wrapper.target.name == LLM_REQUEST_MIDDLEWARE:
-            edit = {"request": thaw(answer.request)}
+            key, replacement = "request", answer.request
+        else:
+            raise TypeError("Expected the matching middleware rewrite or None")
+        try:
+            edit = {key: thaw(replacement)}
+        except (TypeError, ValueError) as exc:
+            return {"unrepresentable": str(exc)}  # an exception would lose its type on the plugin host wire
+        if type(answer) is ReplaceRequest:
             if answer.reasoning is not None:
                 change = answer.reasoning
                 edit["effort_edit"] = {"carrier": change.carrier, "effort": change.effort, "enabled": change.enabled}
-        else:
-            raise TypeError("Expected the matching middleware rewrite or None")
         for key, value in (("source", answer.source), ("reason", answer.reason), ("name", answer.name)):
             if value is not None:
                 if type(value) is not str:

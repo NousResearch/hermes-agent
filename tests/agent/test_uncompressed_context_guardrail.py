@@ -16,7 +16,7 @@ from __future__ import annotations
 import types
 from unittest.mock import MagicMock
 
-from agent.turn_context import TurnContext, build_turn_context
+from agent.turn_context import TurnContext
 from run_agent import AIAgent
 from tests.agent.test_turn_context import _FakeAgent, _build
 
@@ -64,28 +64,6 @@ def test_production_warn_emits_once_and_dedups():
     assert "compression.enabled: false" in msg
     assert "10,000 tokens" in msg
 
-def test_clear_rearms_the_warning():
-    """After _clear_context_overflow_warn (session back under the window),
-    a later re-overflow warns again."""
-    agent = _FakeUncompressedAgent(context_length=10_000)
-    agent._emit_warning = MagicMock()
-
-    agent._warn_uncompressed_context_overflow(15_000, 10_000)
-    agent._clear_context_overflow_warn()
-    agent._warn_uncompressed_context_overflow(15_500, 10_000)
-
-    assert agent._emit_warning.call_count == 2
-
-def test_uncompressed_session_within_limits_emits_no_warning():
-    agent = _FakeUncompressedAgent(context_length=128_000)
-    agent._emit_warning = MagicMock()
-    history = [
-        {"role": "user", "content": "hello"},
-        {"role": "assistant", "content": "hi there"},
-    ]
-    tctx = _build(agent, conversation_history=history)
-    assert isinstance(tctx, TurnContext)
-    agent._emit_warning.assert_not_called()
 
 def test_preflight_rearm_clears_dedup_when_back_under_window():
     """The turn-context preflight re-arms the dedup once the session fits

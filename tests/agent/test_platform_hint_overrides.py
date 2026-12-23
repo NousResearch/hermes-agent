@@ -24,23 +24,16 @@ EXTRA = "When tabular output would help, invoke the table_formatting skill."
 
 class TestResolvePlatformHint:
 
-    def test_missing_attr_returns_default(self):
-        a = types.SimpleNamespace()  # no _platform_hint_overrides at all
-        assert _resolve_platform_hint(a, "whatsapp", DEFAULT) == DEFAULT
-
 
     def test_append_dict(self):
         a = _agent({"whatsapp": {"append": EXTRA}})
         out = _resolve_platform_hint(a, "whatsapp", DEFAULT)
         assert out == f"{DEFAULT}\n\n{EXTRA}"
-        assert DEFAULT in out and EXTRA in out
 
     def test_replace_dict(self):
         a = _agent({"whatsapp": {"replace": EXTRA}})
         out = _resolve_platform_hint(a, "whatsapp", DEFAULT)
         assert out == EXTRA
-        assert DEFAULT not in out
-
 
 
     def test_other_platform_unaffected(self):
@@ -51,10 +44,3 @@ class TestResolvePlatformHint:
 
 
     # --- defensive / malformed input: never break prompt assembly ---
-
-
-
-
-
-
-

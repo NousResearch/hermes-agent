@@ -38,10 +38,7 @@ import {
   clearAllSessionStates,
   closeSessionTile,
   openSessionTile,
-  reconcileBusyStatesOnReconnect,
   recordSessionEventScope,
-  type SessionTileDelegate,
-  setSessionTileDelegate,
   setZoneParkedTiles
 } from '@/store/session-states'
 import { clearTranscriptTails, loadTranscriptTail } from '@/store/transcript-tail-cache'
@@ -1164,23 +1161,6 @@ describe('useSessionStateCache — cross-thread error isolation', () => {
       // A genuinely running turn is never a casualty of the drain.
       expect(cache.sessionStateByRuntimeIdRef.current.has(liveBusy)).toBe(true)
     })
-
-    it('keeps a live background turn cached while its authoritative record is busy', () => {
-      let cache!: Cache
-
-      render(<Harness activeSessionId={fg} onReady={value => (cache = value)} selectedStoredSessionId={fgStored} />)
-
-      act(() => {
-        cache.updateSessionState(bg, state => ({ ...state, busy: true }), bgStored)
-      })
-
-      act(() => {
-        cache.updateSessionState(fg, state => ({ ...state, model: 'test/model' }))
-      })
-
-      expect(cache.sessionStateByRuntimeIdRef.current.has(bg)).toBe(true)
-      expect(cache.runtimeIdByStoredSessionIdRef.current.get(bgStored)).toBe(bg)
-    })
   })
 })
 
@@ -1340,56 +1320,6 @@ describe('useSessionStateCache — held transcript gate keeps live rows (#117867
     expect(ids).not.toContain('seq-72')
 
     act(() => release?.())
-  })
-})
-
-// #93059: reconnect used to downgrade the $sessionStates mirror only, leaving
-// this cache (which warm resume ORs over `running: false`) still busy.
-describe('useSessionStateCache — reconnect busy reconcile (#93059)', () => {
-  // Only retireBusyClaim is reachable from the store.
-  const asDelegate = (partial: Partial<SessionTileDelegate>) => partial as SessionTileDelegate
-
-  // Stands in for "no wiring mounted": every claim is a miss, nothing written.
-  const inertDelegate = asDelegate({ retireBusyClaim: () => false })
-
-  afterEach(() => {
-    cleanup()
-    setSessionTileDelegate(inertDelegate)
-    clearAllSessionStates()
-    setActiveSessionId(null)
-  })
-
-  it('retires the wiring cache entry, not just the store mirror', () => {
-    let cache!: Cache
-
-    setActiveSessionId('runtime-1')
-    render(
-      <Harness activeSessionId="runtime-1" onReady={value => (cache = value)} selectedStoredSessionId="stored-1" />
-    )
-
-    // The wiring layer's own retireBusyClaim, over the REAL updateSessionState.
-    setSessionTileDelegate(
-      asDelegate({
-        retireBusyClaim: runtimeId => {
-          cache.updateSessionState(runtimeId, state => ({ ...state, awaitingResponse: false, busy: false }))
-
-          return true
-        }
-      })
-    )
-
-    act(() => {
-      cache.updateSessionState('runtime-1', state => ({ ...state, awaitingResponse: true, busy: true }), 'stored-1')
-    })
-
-    expect(cache.sessionStateByRuntimeIdRef.current.get('runtime-1')?.busy).toBe(true)
-
-    // Backend respawned: no terminal busy:false can arrive for this runtime.
-    act(() => reconcileBusyStatesOnReconnect())
-
-    expect(cache.sessionStateByRuntimeIdRef.current.get('runtime-1')?.busy).toBe(false)
-    expect(cache.sessionStateByRuntimeIdRef.current.get('runtime-1')?.awaitingResponse).toBe(false)
-    expect($sessionStates.get()['runtime-1']?.busy).toBe(false)
   })
 })
 

@@ -29,16 +29,19 @@ has nobody to deliver to: the call is a logged no-op.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from types import ModuleType
 from typing import TYPE_CHECKING, Any, Callable, Literal, Optional, Protocol
 
 if TYPE_CHECKING:
     from fastapi import APIRouter
+    from hermes_cli.plugin_sdk.dashboard import DashboardHost
     from hermes_cli.plugins import PluginManager
+    from hermes_sdk import Services
 
 logger = logging.getLogger(__name__)
 
@@ -69,6 +72,38 @@ class SessionSummary:
 @dataclass(frozen=True, slots=True)
 class DashboardServices:
     plugin_id: str
+    _host: DashboardHost | None = field(default=None, repr=False, compare=False)
+
+    def _require_host(self) -> DashboardHost:
+        if self._host is None:
+            raise RuntimeError("Only a mounted dashboard backend has plugin services")
+        return self._host
+
+    @property
+    def services(self) -> Services:
+        """This plugin's own ``Services``, for the profile of the current request.
+
+        Read it inside a request handler. The result stays bound to that profile, so a background task or
+        thread may keep using it after the response. Like any plugin's services it stops working, with
+        ``RuntimeError``, once the plugin is reloaded or disabled there. Raises ``RuntimeError`` when the
+        plugin is not active in the requesting profile. A ``plugin.json`` package may read the secrets its
+        ``config_schema`` declares and save the ones marked ``required``."""
+        return self._require_host().services()
+
+    def reconcile_platforms(self) -> None:
+        """Start, restart or stop this plugin's own gateway platforms after their settings changed.
+
+        Applies to the current request's profile and leaves every other platform alone. Waits for the gateway
+        for a few seconds; called on an event loop (an ``async def`` handler) it returns at once and the change
+        is applied in the background. Does nothing when no gateway serves the profile. Raises ``RuntimeError``
+        when the plugin is not active in the requesting profile."""
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            wait = True
+        else:
+            wait = False  # the gateway may need this very loop to answer
+        self._require_host().reconcile_platforms(wait=wait)
 
     def recent_sessions(self, limit: int = 20) -> tuple[SessionSummary, ...]:
         """List visible sessions under the request's profile, not the profile that imported the router."""
@@ -100,7 +135,7 @@ class DashboardBackend(Protocol):
     def build_router(self, services: DashboardServices) -> APIRouter: ...
 
 
-def dashboard_router(module: ModuleType, plugin_id: str) -> APIRouter:
+def dashboard_router(module: ModuleType, plugin_id: str, host: DashboardHost | None = None) -> APIRouter:
     """Accept a backend factory or a legacy router, never both."""
     from fastapi import APIRouter
 
@@ -109,7 +144,7 @@ def dashboard_router(module: ModuleType, plugin_id: str) -> APIRouter:
     if backend is not None:
         if router is not None:
             raise ValueError("Export either dashboard_backend or router")
-        router = backend.build_router(DashboardServices(plugin_id))
+        router = backend.build_router(DashboardServices(plugin_id, host))
     if not isinstance(router, APIRouter):
         raise TypeError("Expected a dashboard APIRouter")
     return router

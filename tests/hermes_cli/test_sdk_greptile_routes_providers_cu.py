@@ -111,9 +111,11 @@ def test_dispatcher_checks_the_key_first_and_keeps_built_in_routes():
 
     async def exercise() -> None:
         dispatcher = install_plugin_route_dispatcher(app, api)
+        assert install_plugin_route_dispatcher(app, api) is dispatcher
         app.router.add_get("/plugins/status", built_in)
         async with TestClient(TestServer(app)) as client:
             assert app.frozen and install_plugin_route_dispatcher(app, api) is dispatcher
+            assert len(app.middlewares) == 1
             _route("POST", "/x", "post")(app, api)
             _route("PUT", "/x", "put")(app, api)
             for path in ("/plugins/kit/x", "/plugins/kit/missing"):
@@ -155,6 +157,126 @@ def test_retired_routes_leave_method_negotiation_without_another_mount():
             assert await answer("GET") == await answer("PUT") == (404, None)
 
     asyncio.run(exercise())
+
+
+def _native(method: str, path: str, text: str = "native"):
+    """A ``register_platform_handler("api_server", ...)`` factory adding its own aiohttp route."""
+    async def handle(_request: web.Request) -> web.Response:
+        return web.Response(text=text)
+
+    return lambda app, _adapter: app.router.add_route(method, path, handle)
+
+
+def _served(monkeypatch, factories: list, check) -> None:
+    """Run ``check(answer)`` against a real API server whose plugins registered ``factories`` in order."""
+    port = unused_port()
+    api = APIServerAdapter(PlatformConfig(enabled=True, extra={"key": _KEY, "host": "127.0.0.1", "port": port}))
+    monkeypatch.setattr(api, "_wire_plugin_handlers", lambda app: [factory(app, api) for factory in factories])
+
+    async def exercise() -> None:
+        assert await api.connect()
+        try:
+            async with ClientSession(f"http://127.0.0.1:{port}") as client:
+
+                async def answer(method: str, path: str, key: bool = False) -> tuple[int, str | None, str]:
+                    async with client.request(method, path, headers=_AUTH if key else {}) as reply:
+                        return reply.status, reply.headers.get("Allow"), await reply.text()
+
+                await check(answer)
+        finally:
+            await api.disconnect()
+
+    asyncio.run(exercise())
+
+
+def test_native_plugins_wildcard_keeps_the_whole_prefix(monkeypatch):
+    async def check(answer):
+        assert await answer("GET", "/plugins/any/thing") == (200, None, "native")
+        assert (await answer("GET", "/health"))[0] == 200
+
+    _served(monkeypatch, [_native("*", "/plugins/{tail:.*}")], check)
+
+
+@pytest.mark.parametrize("sdk", ["absent", "before", "after"])
+def test_native_routes_under_plugins_answer_wrong_methods_themselves(monkeypatch, sdk):
+    native = [_native("POST", "/plugins/legacy/hook"), _native("GET", "/plugins/legacy/hello"),
+              _native("HEAD", "/plugins/legacy/hello"), _native("POST", "/plugins/{name}/hook", "dynamic")]
+    live = _route("GET", "/x", "sdk")
+    factories = {"absent": native, "before": [live, *native], "after": [*native, live]}[sdk]
+
+    async def check(answer):
+        assert await answer("POST", "/plugins/legacy/hook") == (200, None, "native")
+        assert (await answer("GET", "/plugins/legacy/hook"))[:2] == (405, "POST")
+        assert (await answer("POST", "/plugins/legacy/hello", key=True))[:2] == (405, "GET,HEAD")
+        assert await answer("POST", "/plugins/foo/hook") == (200, None, "dynamic")
+        assert (await answer("GET", "/plugins/kit/x"))[0] == 401
+        assert (await answer("GET", "/plugins/kit/x", key=True))[0] == (404 if sdk == "absent" else 200)
+        if sdk != "absent":
+            assert (await answer("PUT", "/plugins/kit/x", key=True))[:2] == (405, "GET")
+            live.retire()
+            assert (await answer("GET", "/plugins/kit/x", key=True))[0] == 404
+
+    _served(monkeypatch, factories, check)
+
+
+def test_native_and_plugin_methods_share_a_path(monkeypatch):
+    live = _route("GET", "/hook", "sdk")
+
+    async def check(answer):
+        assert await answer("POST", "/plugins/kit/hook") == (200, None, "native")
+        assert (await answer("GET", "/plugins/kit/hook"))[0] == 401
+        assert await answer("GET", "/plugins/kit/hook", key=True) == (200, None, "sdk:")
+        assert (await answer("PUT", "/plugins/kit/hook"))[:2] == (405, "POST")
+        assert (await answer("PUT", "/plugins/kit/hook", key=True))[:2] == (405, "GET,POST")
+        live.retire()
+        assert (await answer("GET", "/plugins/kit/hook", key=True))[:2] == (405, "POST")
+
+    _served(monkeypatch, [live, _native("POST", "/plugins/{name}/hook")], check)
+
+
+def test_root_catch_all_gets_only_what_no_plugin_route_serves(monkeypatch):
+    live = _route("GET", "/x", "sdk")
+
+    async def check(answer):
+        assert (await answer("GET", "/plugins/kit/x"))[0] == 401
+        assert await answer("GET", "/plugins/kit/x", key=True) == (200, None, "sdk:")
+        assert await answer("GET", "/plugins/other") == (200, None, "native")
+        live.retire()
+        assert await answer("GET", "/plugins/kit/x") == (200, None, "native")
+
+    _served(monkeypatch, [_native("*", "/{tail:.*}"), live], check)
+
+
+def test_native_sub_application_keeps_its_prefix(monkeypatch):
+    def mount(app, _adapter):
+        child = web.Application()
+        _native("GET", "/page")(child, None)
+        app.add_subapp("/plugins/legacy", child)
+
+    async def check(answer):
+        assert await answer("GET", "/plugins/legacy/page") == (200, None, "native")
+        assert (await answer("POST", "/plugins/legacy/page"))[:2] == (405, "GET")
+        assert (await answer("GET", "/plugins/legacy/missing"))[0] == 404
+        assert await answer("GET", "/plugins/kit/x", key=True) == (200, None, "sdk:")
+
+    _served(monkeypatch, [mount, _route("GET", "/x", "sdk")], check)
+
+
+@pytest.mark.parametrize("sdk_first", [True, False])
+def test_native_middleware_wraps_plugin_routes_in_either_load_order(monkeypatch, sdk_first):
+    def wrap(app, _adapter):
+        @web.middleware
+        async def wrapped(request, handler):
+            reply = await handler(request)
+            return web.Response(status=reply.status, text=f"wrapped:{reply.text}")
+
+        app.middlewares.append(wrapped)
+
+    async def check(answer):
+        assert await answer("GET", "/plugins/kit/x", key=True) == (200, None, "wrapped:SDK:")
+
+    live = _route("GET", "/x", "SDK")
+    _served(monkeypatch, [live, wrap] if sdk_first else [wrap, live], check)
 
 
 _PROVIDER = """

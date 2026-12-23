@@ -3,7 +3,7 @@
 DISTINCT from ``hermes_cli.config.is_managed()`` / ``HERMES_MANAGED`` (a coarse package-manager
 write-lock that blocks all mutation); this layer injects specific immutable values. The two are
 independent and may coexist. v1 enforcement is filesystem permissions only (see
-``docs/design/managed-scope.md`` §7); ``get_managed_dir()`` is the single seam for adding
+``docs/design/managed-scope.md`` §7); ``_managed_dir_candidate()`` is the single seam for adding
 macOS / Windows native locations later.
 """
 from __future__ import annotations
@@ -59,22 +59,22 @@ def get_managed_dir() -> Optional[Path]:
     (``default_managed_dir``: none on Windows). A missing directory resolves to None — the common
     case, so it must be cheap + side-effect-free.
     """
+    path = _managed_dir_candidate()
+    return path if path is not None and path.is_dir() else None
+
+
+def _managed_dir_candidate() -> Optional[Path]:
     override = os.environ.get("HERMES_MANAGED_DIR", "").strip()
     if override:
-        p = Path(override)
-    elif _under_pytest() or _DEFAULT_MANAGED_DIR is None:
-        return None
-    else:
-        p = _DEFAULT_MANAGED_DIR
-    return p if p.is_dir() else None
+        return Path(override)
+    return None if _under_pytest() else _DEFAULT_MANAGED_DIR
 
 
 def _raise_if_managed_dir_unreadable() -> None:
     """For strict loads that found no scope: ``Path.is_dir`` also says False when the stat fails,
     which must not read as "no managed scope"."""
-    override = os.environ.get("HERMES_MANAGED_DIR", "").strip()
-    path = Path(override) if override else _DEFAULT_MANAGED_DIR
-    if path is None or (not override and _under_pytest()):
+    path = _managed_dir_candidate()
+    if path is None:
         return
     try:
         path.stat()
@@ -142,14 +142,24 @@ def _load_managed_file(name: str, cache: dict[str, tuple], parse, *, strict: boo
     return {}
 
 
-def load_managed_config(*, strict: bool = False) -> dict:
+def load_managed_config(*, strict: bool = False, fresh: bool = False) -> dict:
     """Parsed managed config.yaml, or {} when absent/malformed (fail-open). Always {} under a config
     backend that takes config and locks from elsewhere (remote mode, D18; boot warns about the file).
-    *strict* raises on an unreadable or malformed file instead of returning {}."""
-    from hermes_cli.config_backend import get_config_backend
+    *strict* raises on an unreadable or malformed file instead of returning {}.
+    A fresh policy read also bypasses cached parses and refuses dangling links."""
+    from hermes_cli.config_backend import FileBackend, get_config_backend, read_policy_layer
 
     if not get_config_backend().honors_managed_config():
         return {}
+    if fresh:
+        directory = _managed_dir_candidate()
+        if directory is None:
+            return {}
+        try:
+            directory.lstat()  # A dangling managed link is still a configured entry.
+        except FileNotFoundError:
+            return {}
+        return read_policy_layer(FileBackend(), directory)
     return _load_managed_file("config.yaml", _CONFIG_CACHE, _parse_managed_config, strict=strict)
 
 
@@ -180,6 +190,16 @@ def promote_bare_models(config: dict, managed: dict) -> tuple[dict, dict]:
     return config, managed
 
 
+def merge_managed_config(config: dict, managed: dict, *, expand: bool = True) -> dict:
+    """Apply the exact managed snapshot the caller read."""
+    if not managed:
+        return config
+    # Imported lazily to avoid an import cycle (config imports managed_scope).
+    from hermes_cli.config import _deep_merge, _expand_env_vars, _normalize_root_model_keys
+    normalized = _normalize_root_model_keys(_expand_env_vars(managed) if expand else managed)
+    return _deep_merge(*promote_bare_models(config, normalized))
+
+
 def apply_managed_overlay(config: dict, *, strict: bool = False, expand: bool = True) -> dict:
     """Overlay administrator-pinned config values on top of an already-built dict.
 
@@ -192,13 +212,7 @@ def apply_managed_overlay(config: dict, *, strict: bool = False, expand: bool = 
     that must retain the original templates in both layers.
     """
     try:
-        managed = load_managed_config(strict=strict)
-        if not managed:
-            return config
-        # Imported lazily to avoid an import cycle (config imports managed_scope).
-        from hermes_cli.config import _deep_merge, _expand_env_vars, _normalize_root_model_keys
-        normalized = _normalize_root_model_keys(_expand_env_vars(managed) if expand else managed)
-        return _deep_merge(*promote_bare_models(config, normalized))
+        return merge_managed_config(config, load_managed_config(strict=strict), expand=expand)
     except Exception:
         if strict:
             raise

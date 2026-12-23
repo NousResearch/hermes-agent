@@ -7,7 +7,7 @@ and logs ONE actionable line when updates exist. ``plugins.auto_apply``
 (default on; ``hermes plugins auto-update off`` opts out) then applies
 catalog and tracked git updates through cmd_update's scan/consent
 pipeline; anything that needs a decision is skipped and surfaced, and
-the user is told once what was updated or needs review.
+``plugins.auto_update_notifications`` controls the next-turn notices.
 
 Pure, injectable clock/check/update seams for hermetic tests.
 """
@@ -17,8 +17,9 @@ from __future__ import annotations
 import logging
 import threading
 import time
+from fnmatch import fnmatchcase
 from pathlib import Path
-from typing import Callable, Optional
+from typing import Callable, Literal, Optional
 
 from utils import is_truthy_value
 
@@ -265,19 +266,69 @@ def _short(rev: str) -> str:
     return rev[:8] if len(rev) >= 40 else rev
 
 
-def _notice_lines(outcomes: list[dict], already_told: dict) -> list[tuple[Optional[dict], str]]:
+NoticeMode = Literal["all", "actionable", "off"]
+
+
+def auto_update_notifications(home: Path, config_get: Callable | None = None) -> NoticeMode:
+    """Withhold maintenance details if we cannot establish the profile's notification policy."""
+    from agent.safe_worker_policy import worker_config_snapshot
+    from hermes_yaml import YAMLError
+    from hermes_cli.config_backend import ConfigBackendUnavailable, user_config_ignored
+    from hermes_cli.config_effective import load_policy_config
+
+    log = logging.getLogger(__name__)
+    try:
+        if config_get is None:
+            # A frozen session snapshot cannot establish the current profile preference.
+            if user_config_ignored() or worker_config_snapshot() is not None:
+                return "off"
+            config = load_policy_config(home)
+            plugins = config.get("plugins", {})
+            if not isinstance(plugins, dict):
+                raise TypeError("plugins must be a mapping")
+            value = plugins.get("auto_update_notifications", "all")
+        else:
+            value = config_get("plugins", "auto_update_notifications")
+            if value is None:
+                return "all"
+    except (OSError, ValueError, TypeError, KeyError, RuntimeError, ConfigBackendUnavailable, YAMLError):
+        log.warning("Cannot read plugins.auto_update_notifications. Check the profile configuration. "
+                    "Automatic plugin notices are off.")
+        return "off"
+    if value in ("all", "actionable", "off"):
+        return value
+    log.warning('Invalid plugins.auto_update_notifications. Use all, actionable or "off" (quoted). '
+                'Automatic plugin notices are off.')
+    return "off"
+
+
+_UPDATED = "✓ Plugins updated automatically: {names}. Turn this off with `hermes plugins auto-update off`."
+
+
+def withhold_auto_update_notice(message: str, mode: NoticeMode) -> bool:
+    """The shared queue stores plain strings, including notices kept before a mode change."""
+    if mode == "all":
+        return False
+    if fnmatchcase(message, _UPDATED.format(names="*")):
+        return True
+    return mode == "off" and any(fnmatchcase(message, template.format(name="*", detail="*"))
+                                  for template in (*_TOLD_ONCE.values(), _LEGACY_FAILURE))
+
+
+def _notice_lines(outcomes: list[dict], already_told: dict, mode: NoticeMode) -> list[tuple[Optional[dict], str]]:
     """What the user is told about one auto-apply pass, as ``(outcome told once or None, line)``: every
     update applied, and each review or failure not already reported for that same target revision (a
     pending review is not repeated every day)."""
-    updated = [o for o in outcomes if o["status"] == "updated"]
+    if mode == "off":
+        return []
+    updated = [o for o in outcomes if o["status"] == "updated"] if mode == "all" else []
     pending = [o for o in outcomes if o["status"] in _TOLD_ONCE
                and already_told.get(o["name"]) != [o["status"], o["latest"]]]
     lines: list[tuple[Optional[dict], str]] = []
     if updated:
         names = ", ".join(f"{o['name']} ({_short(o['current'])} → {_short(o['latest'])})"
                           if o["current"] and o["latest"] else o["name"] for o in updated)
-        lines.append((None, f"✓ Plugins updated automatically: {names}. "
-                            "Turn this off with `hermes plugins auto-update off`."))
+        lines.append((None, _UPDATED.format(names=names)))
     for o in pending:
         lines.append((o, _TOLD_ONCE[o["status"]].format(name=o["name"], detail=_clip(o["detail"]))))
     return lines
@@ -295,34 +346,32 @@ _TOLD_ONCE = {
 }
 
 
+# Earlier versions queued failures with the same wording as a pre-apply refusal.
+_LEGACY_FAILURE = ("Plugin update for {name} could not be applied; nothing was changed. "
+                   "Run `hermes plugins update {name}` in a terminal. ({detail})")
+
+
 def _clip(detail: str, limit: int = 200) -> str:
     return detail if len(detail) <= limit else detail[: limit - 1] + "…"
 
 
-def _report_auto_apply(outcomes: list[dict], log) -> None:
-    """Tell the user, once, on the next turn someone sees (CLI, TUI, Desktop or chat): the gateway's log
-    is the only other trace of an unattended update. Never raises."""
+def _report_auto_apply(outcomes: list[dict], log, config_get: Callable | None) -> None:
+    """Queue eligible notices for the next visible turn and remember only queued warnings."""
     import json
 
-    from utils import atomic_write_text
+    from hermes_cli.left_core_migration import keep_startup_notice
+    from hermes_constants import get_hermes_home
+    from utils import atomic_write_text, read_json_or_empty
 
     try:
         path = _markers_dir() / "auto-apply.json"
-        try:
-            told = json.loads(path.read_text(encoding="utf-8-sig"))
-        except (OSError, ValueError):
-            told = {}
-        told = told if isinstance(told, dict) else {}
-        from hermes_cli.left_core_migration import keep_startup_notice
-
-        kept = set()
-        for outcome, line in _notice_lines(outcomes, told):
+        told = read_json_or_empty(path)
+        mode = auto_update_notifications(get_hermes_home(), config_get)
+        for outcome, line in _notice_lines(outcomes, told, mode):
             if keep_startup_notice(line) and outcome is not None:
-                kept.add(outcome["name"])
-        for o in outcomes:  # a review whose notice could not be queued is not marked told: next pass retries
-            if o["name"] in kept:
-                told[o["name"]] = [o["status"], o["latest"]]
-            elif o["status"] not in _TOLD_ONCE:
+                told[outcome["name"]] = [outcome["status"], outcome["latest"]]
+        for o in outcomes:
+            if o["status"] not in _TOLD_ONCE:
                 told.pop(o["name"], None)
         atomic_write_text(path, json.dumps(told, indent=2) + "\n")
     except Exception:
@@ -387,7 +436,8 @@ def _run_check_locked(
     # widened plugin, new dependencies or a too-new requires_hermes without a terminal. Pinned/manual/
     # drift/pip are never auto-applied (their update_available is False/None or their class excludes it).
     if apply_updates_fn and updates and auto_apply_enabled(config_get):
-        _report_auto_apply(_auto_apply(updates, checked_installs, apply_updates_fn, log, plugins_dir), log)
+        outcomes = _auto_apply(updates, checked_installs, apply_updates_fn, log, plugins_dir)
+        _report_auto_apply(outcomes, log, config_get)
 
     # stamp the marker AFTER a completed run (even a failed one — a
     # failing check retrying every tick would hammer the network)

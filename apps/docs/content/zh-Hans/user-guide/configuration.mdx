@@ -1224,6 +1224,22 @@ tts:
 
 **速度回退层次：** provider 特定速度（例如 `tts.edge.speed`）→ 全局 `tts.speed` → `1.0` 默认值。设置全局 `tts.speed` 以在所有 provider 上应用统一速度，或按 provider 覆盖以进行精细控制。
 
+## 插件自动更新提示
+
+在当前配置文件的 `config.yaml` 中设置 `plugins.auto_update_notifications`，控制所有界面的[插件更新提示](./features/plugins.md)。
+
+```yaml
+plugins:
+  auto_update_notifications: "off"
+```
+
+- `all`（默认）报告成功的更新和问题。
+- `actionable` 隐藏成功消息，仍会显示审阅请求、Hermes 升级要求和失败详情。
+- `"off"` 隐藏全部插件自动更新提示，管理员仍可查看 gateway 日志和更新记录。
+
+请给 `"off"` 加引号以免 YAML 将其解析为布尔值。无效值（包括布尔值）会记录警告并隐藏这些提示。
+已入队的提示会保留到设置允许时再显示。此设置不影响 `plugins.auto_apply` 或 `plugins.auto_update_check_hours`。
+
 ## 显示设置
 
 ```yaml

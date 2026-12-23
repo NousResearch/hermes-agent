@@ -80,6 +80,9 @@ plugins:
   # unattended through the same scan and consent checks as `hermes plugins update`; updates that
   # need your consent are skipped and reported. To turn this off (`hermes plugins auto-update off`):
   # auto_apply: false
+  # Notices across this profile: all (default), actionable (skip successes) or "off"
+  # (hide automatic update details from chats). Quote "off". Updates still run.
+  # auto_update_notifications: actionable
 
 # =============================================================================
 # Model Configuration

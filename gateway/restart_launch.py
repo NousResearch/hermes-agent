@@ -18,7 +18,8 @@ import sys
 logger = logging.getLogger("gateway.run")
 
 # Windows has no bash/setsid chain: a tiny detached Python watcher waits for the gateway PID to
-# exit (bounded), then spawns ``hermes gateway restart``.
+# exit (bounded), then spawns ``hermes gateway restart`` (with ``--keep-elevation`` when this
+# gateway's starter chose its elevated token; the watcher inherits that token).
 _WINDOWS_RESTART_WATCHER = """
 import os, subprocess, sys, time
 from hermes_cli._subprocess_compat import windows_detach_flags_without_breakaway
@@ -159,11 +160,13 @@ def spawn_windows_restart_watcher(hermes_cmd, current_pid: int, restart_after_s:
     from hermes_cli._launchers import runtime_command
 
     watcher_python = plan.watcher_python
+    from hermes_cli.gateway_windows_unelevated import KEEP_ELEVATION_FLAG, kept_elevation
+    restart_args = ["gateway", "restart", *([KEEP_ELEVATION_FLAG] if kept_elevation() else [])]
     # Console python (NOT pythonw.exe) under CREATE_NO_WINDOW: the watcher owns one hidden console its
     # `hermes gateway restart` child inherits; a console-less watcher makes every descendant allocate a
     # visible conhost (#54220/#56747).
     watcher_argv = runtime_command(Path(plan.project_root),
-        [str(current_pid), str(restart_after_s), *plan.command, "gateway", "restart"],
+        [str(current_pid), str(restart_after_s), *plan.command, *restart_args],
         code=_WINDOWS_RESTART_WATCHER, python=watcher_python)
     popen_kwargs = dict(stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=watcher_env)
     # Break away from the parent CLI's job object or be reaped when the CLI exits; a job without

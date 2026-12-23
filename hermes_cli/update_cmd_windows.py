@@ -1168,6 +1168,9 @@ def _pause_windows_gateways_for_update(*, force: bool = False) -> dict | None:
                         service_profiles={str(s.name): str(s.profile) for s in service_gateways})
     with _abort_on_error("Could not record the gateways this update pauses"):
         pause_record.record_pause(intended, adopted, claims)
+        # Each gateway's chosen elevation, by this pause's identity, read while it still runs.
+        from hermes_cli.gateway_windows_unelevated import remember_paused_elevation, resuming_paused_elevation
+        remember_paused_elevation(intended)
         # Intent alone is not a stop. Only committed socket dispatches and issued legacy markers
         # leave live restart debt; a crash in the read-only wait leaves every sibling serving.
         pause_record.mark_stop_requested(
@@ -1185,7 +1188,9 @@ def _pause_windows_gateways_for_update(*, force: bool = False) -> dict | None:
     running_profiles = set(profiles) | {str(p.profile) for p in profile_processes.values()} | {str(s.profile) for s in service_gateways}
     _record_attested_cold_start_profiles(token, running_profiles)
     try:
-        token = _pause_windows_gateway_services(service_gateways, token, profiles, unmapped)
+        # An SCM stop failure rolls ordinary gateways back before finish_pause attaches the identity.
+        with resuming_paused_elevation(intended):
+            token = _pause_windows_gateway_services(service_gateways, token, profiles, unmapped)
     except ServicePauseFailed as exc:
         if not exc.rollback_failures:  # everything stopped was restarted in-line
             pause_record.abandon_pause(intended, adopted)
@@ -1656,6 +1661,9 @@ def _unmapped_ready_filter(entry: dict, taken: set):
     # home through today's sticky ``active_profile`` (a selector-less argv; on Windows any argv), so a host's
     # replacement may read as its recorded home or the root.
     from hermes_constants import get_default_hermes_root
+    from hermes_cli.gateway_windows_unelevated import replacement_argv
+    # The replay's own argv: ``--keep-elevation`` added or dropped exactly as the watcher did.
+    argv = replacement_argv(old, argv)
     tail = (pin_host_profile_selector(argv) if host else argv)[1:]
     if "home" in entry:
         homes: list[str] | None = [str(home)] if home else []
@@ -1877,11 +1885,13 @@ def _resume_paused_set(token: dict) -> None:
     profiles = dict(token.get("profiles") or {})
     unmapped = list(token.get("unmapped") or [])
     if profiles or any(u.get("argv") for u in unmapped):
-        launched, launched_unmapped = _relaunch_paused_gateways(profiles, unmapped)
-        if launched or launched_unmapped:
-            attempt(lambda: _verify_relaunched_gateways_alive(token, launched, launched_unmapped))
-        else:
-            token["relaunched_profiles"] = []
+        from hermes_cli.gateway_windows_unelevated import resuming_paused_elevation
+        with resuming_paused_elevation(token):  # each keeps the elevation it chose before this pause
+            launched, launched_unmapped = _relaunch_paused_gateways(profiles, unmapped)
+            if launched or launched_unmapped:
+                attempt(lambda: _verify_relaunched_gateways_alive(token, launched, launched_unmapped))
+            else:
+                token["relaunched_profiles"] = []
         not_launched = sorted(set(profiles) - set(launched)) + [
             f"pid {u.get('pid')}" for u in unmapped if u not in launched_unmapped]
         if not_launched:

@@ -830,16 +830,15 @@ def _spawn_detached(script_path: Path | None = None, home: Path | None = None) -
     gets reaped when the shell exits. Flags: CREATE_NEW_PROCESS_GROUP (no Ctrl+C from our group),
     CREATE_NO_WINDOW (hidden console descendants inherit, so nothing flashes — #54220/#56747; the old
     DETACHED_PROCESS made every descendant spawn flash), CREATE_BREAKAWAY_FROM_JOB
-    (escape a parent Job Object — some Windows Terminal versions wrap children in one).
-
-    With ``CREATE_NO_WINDOW`` the gateway gets its OWN hidden console instead of inheriting ours, so it
-    survives our shell closing, and every console-subsystem descendant it spawns inherits that hidden
-    console instead of flashing a visible one (#54220/#56747 — this is why we don't use console-less
-    pythonw.exe here). Combined with CREATE_NEW_PROCESS_GROUP + DEVNULL stdin + a fresh env, the resulting
-    process is independent of whichever shell started it.
+    (escape a parent Job Object — some Windows Terminal versions wrap children in one). Its OWN hidden
+    console survives our shell closing and is inherited by every console descendant (why not pythonw.exe);
+    with DEVNULL stdin and a fresh env it is independent of whichever shell started it.
     """
     _assert_windows()
     argv, working_dir, env_overlay = _build_gateway_argv(home)
+    from hermes_cli.gateway_windows_unelevated import keep_elevation_args, standard_only_env  # restart's choice
+    argv += keep_elevation_args()
+    env_overlay.update(standard_only_env())
     from terminal_backends.local import gateway_child_env
     # home=None is this process's own gateway, not a forced jump to the default root.
     # gateway_child_env overlays that home's secrets instead of os.environ.copy().
@@ -1967,9 +1966,12 @@ def _mark_planned_restart() -> None:
 def restart() -> None:
     """Stop then start. Waits for the old gateway to be authoritatively gone first; otherwise
     ``start()``'s "already running" guard sees the draining process and no-ops, and nothing
-    replaces it when it exits (a silent outage). Fails loudly on either side."""
+    replaces it when it exits (a silent outage). Fails loudly on either side. The replacement keeps
+    the elevation of the gateway it replaces, never the caller's (gateway_windows_unelevated)."""
     _assert_windows()
-
+    from gateway.status import get_running_pid
+    from hermes_cli.gateway_windows_unelevated import keeping_elevation, live_restart_keeps_elevation
+    keep_elevation = live_restart_keeps_elevation(_collect_gateway_stop_pids(get_running_pid()))
     stop()
 
     if not _wait_for_gateway_absent(timeout_s=30.0):
@@ -1985,7 +1987,8 @@ def restart() -> None:
 
     _wait_for_api_server_port_free()
     _mark_planned_restart()
-    start()
+    with keeping_elevation(keep_elevation):
+        start()
 
     if not _wait_for_gateway_ready(timeout_s=15.0):
         raise RuntimeError(

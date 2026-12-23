@@ -92,7 +92,16 @@ def _fake_psutil_tree(tree, venv_exe, worker_exe, dead=None):
             # Parents of workers are the launchers under test.
             return venv_exe if self.pid % 2 == 0 else worker_exe
 
-    mod = types.SimpleNamespace(Process=FakeProc)
+        def cmdline(self):
+            return [self.exe(), "-m", "hermes_cli.main", "gateway", "run"]
+
+        def environ(self):
+            return {}
+
+    class Error(Exception):
+        """``psutil.Error``: the base every psutil lookup failure derives from."""
+
+    mod = types.SimpleNamespace(Process=FakeProc, Error=Error)
     return mod
 
 

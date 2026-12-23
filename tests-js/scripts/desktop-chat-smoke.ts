@@ -245,6 +245,9 @@ async function probeDiscoveryState(page: Page): Promise<DiscoveryProbeState> {
   }, GUIDANCE_LEDGER_KEY)
 }
 
+/** The splash check decided against this launch; waiting longer cannot change that. */
+export class SplashVerdictError extends Error {}
+
 /**
  * Wait until the renderer has mounted, classify classic vs redesigned Portal from the rendered DOM
  * (never an unrendered `boot.html`), and on Portal ensure discovery splashes (`first-time` or
@@ -315,7 +318,7 @@ export async function settleDiscoverySplash(
   ).toBe('done')
 
   if (fatalError) {
-    throw new Error(fatalError)
+    throw new SplashVerdictError(fatalError)
   }
 
   return lastState
@@ -331,13 +334,15 @@ interface BootWindow extends Window {
 /** Playwright's poll gives up early when its next interval (up to 1 s) would pass the timeout. */
 const POLL_EARLY_EXIT_MS = 2_000
 
-/** Null when the page or its preload cannot answer (an older desktop, a closing window). */
+/** Null when the page or its preload cannot answer with a numeric progress (an older desktop, a closing window). */
 async function readBootReport(page: Page): Promise<BootReport | null> {
   return page.evaluate(async (): Promise<BootReport | null> => {
     // SAFETY: the desktop preload owns this bridge; a missing method reads as "no report".
     const report = await (window as BootWindow).hermesDesktop?.getBootProgress?.()
 
-    return report ? { phase: report.phase, progress: report.progress, error: report.error } : null
+    return report && Number.isFinite(report.progress)
+      ? { phase: report.phase, progress: report.progress, error: report.error }
+      : null
   }).catch((): null => null)
 }
 
@@ -386,8 +391,10 @@ export async function whileBootAdvances<T>(
       try {
         return await attempt(Math.max(1, until - Date.now()))
       } catch (error) {
-        // A verdict well before the deadline is a real failure, not a slow boot.
-        if (Date.now() >= until - POLL_EARLY_EXIT_MS && deadline() > until) { continue }
+        const verdict = error instanceof SplashVerdictError || (error as Error).cause instanceof SplashVerdictError
+
+        // A splash verdict, or any failure well before the deadline, is real and not a slow boot.
+        if (!verdict && Date.now() >= until - POLL_EARLY_EXIT_MS && deadline() > until) { continue }
 
         // TypeScript cannot see the sampler's assignment.
         const report = last as BootReport | null
@@ -449,7 +456,7 @@ export async function waitForChatReady(
     throw new Error(`${(error as Error).message} -- composer not interactable `
       + `(composer-root=${await root.count()}, contenteditable=${await root.locator('[contenteditable]').count()}, `
       + `${formatDiscoveryState(latestDiscovery)}): `
-      + await composerDiagnostics(root))
+      + await composerDiagnostics(root), { cause: error })
   }
 
   return composer

@@ -78,8 +78,12 @@ Register an instance or a factory receiving this activation's Services.
 Use `model_provider` for a model package's narrower ModelServices and `memory` for
 session-owned memory. An instance that implements `__call__` remains an instance.
 
+Hermes refuses some providers by install source or plugin isolation, which stops the whole
+plugin from loading. With `optional=True` it logs a warning, skips that provider and loads the
+rest. An error raised by the factory itself still stops the plugin.
+
 ```python
-Plugin.provider(instance: Provider | ProviderFactory) -> None
+Plugin.provider(instance: Provider | ProviderFactory, *, optional: bool = False) -> None
 ```
 
 ### Plugin.providers [#plugin-providers]
@@ -96,6 +100,14 @@ Provider factories in registration order.
 
 ```python
 Plugin.provider_factories: tuple[ProviderFactory, ...]
+```
+
+### Plugin.optional_providers [#plugin-optional-providers]
+
+The provider instances and factories declared with `optional=True`.
+
+```python
+Plugin.optional_providers: tuple[Provider | ProviderFactory, ...]
 ```
 
 ### Plugin.model_provider [#plugin-model-provider]
@@ -173,9 +185,13 @@ Declare a local CLI action. Hermes parses only the declared arguments before dis
 A name with spaces declares a subcommand: `"fish speak"` runs as
 `hermes fish speak`. The handler receives the options declared on each
 parent command as well. A command with subcommands takes only options.
+Each of `aliases` is one word that also works in place of the last word of `name`:
+`"fish list"` with `aliases=("ls",)` also runs as `hermes fish ls`.
+Hermes skips an alias of a top-level command, with a warning, when Hermes or another
+plugin already uses that name. Another plugin's command of that name replaces the alias.
 
 ```python
-Plugin.cli_command(name: str, description: str = '', *, arguments: tuple[CliArgument, ...] = ()) -> Callable[[CliHandler], CliHandler]
+Plugin.cli_command(name: str, description: str = '', *, arguments: tuple[CliArgument, ...] = (), aliases: Sequence[str] = ()) -> Callable[[CliHandler], CliHandler]
 ```
 
 See [`CliArgument`](./commands.md#cli-argument).
@@ -534,8 +550,10 @@ Handler = Callable[[HookContext, _Event], _Answer]
 RpcHandler = Callable[[RpcContext, Mapping[str, object]], object]
 _SHORT_OPTION = re.compile('-[A-Za-z]')
 _HOST_SHORT_OPTIONS = frozenset({'-h', '-p', '-c', '-r'})
+_HOST_OPTIONS = _HOST_SHORT_OPTIONS | {'--help', '--profile', '--continue', '--resume'}
 CliScalar = str | int | float | bool
 CliValue = CliScalar | tuple[CliScalar, ...] | None
+CliStyle = Literal['info', 'success', 'warning', 'error', 'header']
 SlashHandler = Callable[[CommandContext, str], str | None | Awaitable[str | None]]
 CliHandler = Callable[[CliContext, Mapping[str, CliValue]], str | CliResult | None]
 IdleHandler = Callable[[Services, 'IdleTaskRun'], str | None]

@@ -23,6 +23,7 @@ import { explainUpdateStop } from './update-stop-remedy'
 
 const REPO_ROOT = path.resolve(import.meta.dirname, '../../..')
 const tempDirs: string[] = []
+const trackedPidFiles: string[] = []
 
 function makeTempDir(prefix = 'hermes-state-compat-'): string {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix))
@@ -31,7 +32,58 @@ function makeTempDir(prefix = 'hermes-state-compat-'): string {
   return dir
 }
 
+function trackPidFile(pidFile: string): string {
+  trackedPidFiles.push(pidFile)
+
+  return pidFile
+}
+
+function isPidAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0)
+
+    return true
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'EPERM'
+  }
+}
+
+async function waitForPidExit(pid: number, timeoutMs = 2_000): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs
+
+  while (Date.now() < deadline) {
+    if (!isPidAlive(pid)) {
+      return true
+    }
+
+    await new Promise(resolve => setTimeout(resolve, 25))
+  }
+
+  return !isPidAlive(pid)
+}
+
+function readTrackedPid(pidFile: string): number {
+  const pid = Number(fs.readFileSync(pidFile, 'utf8').trim())
+  expect(Number.isInteger(pid) && pid > 0).toBe(true)
+
+  return pid
+}
+
 afterEach(() => {
+  while (trackedPidFiles.length > 0) {
+    const pidFile = trackedPidFiles.pop()!
+
+    try {
+      const pid = Number(fs.readFileSync(pidFile, 'utf8').trim())
+
+      if (Number.isInteger(pid) && pid > 0) {
+        process.kill(pid, 'SIGKILL')
+      }
+    } catch {
+      // Missing file or already exited.
+    }
+  }
+
   while (tempDirs.length > 0) {
     fs.rmSync(tempDirs.pop()!, { recursive: true, force: true })
   }
@@ -413,6 +465,145 @@ describe('defaultRunStateCompatCommand real subprocesses', () => {
     expect(overflow.error?.message).toContain('1024')
     expect(parseStateCompatOutput(overflow).ok).toBe(false)
   })
+
+  it.skipIf(process.platform === 'win32')(
+    'settles on timeout and kills a grandchild holding stdout/stderr open',
+    async () => {
+      const dir = makeTempDir('hermes-compat-gc-')
+      const pidFile = trackPidFile(path.join(dir, 'gc.pid'))
+      const launcher = [
+        '(exec sleep 30) &',
+        'gp=$!',
+        `printf '%s' "$gp" > ${JSON.stringify(`${pidFile}.tmp`)} && mv ${JSON.stringify(`${pidFile}.tmp`)} ${JSON.stringify(pidFile)}`,
+        'exit 0'
+      ].join('\n')
+
+      const started = Date.now()
+      const result = await checkStateCompat({
+        command: '/bin/sh',
+        args: ['-c', launcher],
+        hermesHome: dir,
+        timeoutMs: 300
+      })
+      const elapsed = Date.now() - started
+
+      expect(result.ok).toBe(false)
+
+      if (!result.ok) {
+        expect(result.stopClass).toBe('state_compat_unverified')
+        expect(result.reason).toContain('timed out')
+      }
+
+      expect(elapsed).toBeLessThan(10_000)
+      const gcPid = readTrackedPid(pidFile)
+      expect(await waitForPidExit(gcPid)).toBe(true)
+    },
+    12_000
+  )
+
+  it.skipIf(process.platform === 'win32')(
+    'escalates to SIGKILL when launcher and grandchild ignore SIGTERM while holding stdio open',
+    async () => {
+      const dir = makeTempDir('hermes-compat-gc-ign-')
+      const pidFile = trackPidFile(path.join(dir, 'gc.pid'))
+      const launcher = [
+        "trap '' TERM",
+        "(trap '' TERM; exec sleep 30) &",
+        'gp=$!',
+        `printf '%s' "$gp" > ${JSON.stringify(`${pidFile}.tmp`)} && mv ${JSON.stringify(`${pidFile}.tmp`)} ${JSON.stringify(pidFile)}`,
+        'exec sleep 30'
+      ].join('\n')
+
+      const started = Date.now()
+      const result = await checkStateCompat({
+        command: '/bin/sh',
+        args: ['-c', launcher],
+        hermesHome: dir,
+        timeoutMs: 300
+      })
+      const elapsed = Date.now() - started
+
+      expect(result.ok).toBe(false)
+
+      if (!result.ok) {
+        expect(result.stopClass).toBe('state_compat_unverified')
+        expect(result.reason).toContain('timed out')
+      }
+
+      expect(elapsed).toBeLessThan(10_000)
+      const gcPid = readTrackedPid(pidFile)
+      expect(await waitForPidExit(gcPid)).toBe(true)
+    },
+    12_000
+  )
+
+  it.skipIf(process.platform === 'win32')(
+    'settles on timeout even when a detached grandchild escapes the process group and keeps stdio open',
+    async () => {
+      const dir = makeTempDir('hermes-compat-gc-detached-')
+      const pidFile = trackPidFile(path.join(dir, 'gc.pid'))
+      const script = [
+        'const fs = require("node:fs");',
+        'const { spawn } = require("node:child_process");',
+        'const gc = spawn("sleep", ["30"], { detached: true, stdio: ["ignore", "inherit", "inherit"] });',
+        `fs.writeFileSync(${JSON.stringify(`${pidFile}.tmp`)}, String(gc.pid));`,
+        `fs.renameSync(${JSON.stringify(`${pidFile}.tmp`)}, ${JSON.stringify(pidFile)});`,
+        'gc.unref();',
+        'process.exit(0);'
+      ].join(' ')
+
+      const started = Date.now()
+      const result = await checkStateCompat({
+        command: process.execPath,
+        args: ['-e', script],
+        hermesHome: dir,
+        timeoutMs: 500
+      })
+      const elapsed = Date.now() - started
+
+      expect(result.ok).toBe(false)
+
+      if (!result.ok) {
+        expect(result.stopClass).toBe('state_compat_unverified')
+        expect(result.reason).toContain('timed out')
+      }
+
+      expect(elapsed).toBeLessThan(10_000)
+      readTrackedPid(pidFile)
+    },
+    12_000
+  )
+
+  it.skipIf(process.platform === 'win32')(
+    'settles on stdout overflow without hanging when a grandchild holds stdout open',
+    async () => {
+      const dir = makeTempDir('hermes-compat-gc-overflow-')
+      const pidFile = trackPidFile(path.join(dir, 'gc.pid'))
+      const script = [
+        'const fs = require("node:fs");',
+        'const { spawn } = require("node:child_process");',
+        'const gc = spawn("sleep", ["30"], { stdio: ["ignore", "inherit", "inherit"] });',
+        `fs.writeFileSync(${JSON.stringify(`${pidFile}.tmp`)}, String(gc.pid));`,
+        `fs.renameSync(${JSON.stringify(`${pidFile}.tmp`)}, ${JSON.stringify(pidFile)});`,
+        'process.stdout.write("a".repeat(4096), () => process.exit(0));'
+      ].join(' ')
+
+      const started = Date.now()
+      const overflow = await defaultRunStateCompatCommand(process.execPath, ['-e', script], {
+        env: process.env,
+        timeoutMs: 5_000,
+        maxBuffer: 1024
+      })
+      const elapsed = Date.now() - started
+
+      expect(overflow.timedOut).toBe(false)
+      expect(overflow.error?.message).toContain('1024')
+      expect(elapsed).toBeLessThan(4_000)
+      const gcPid = readTrackedPid(pidFile)
+      expect(await waitForPidExit(gcPid)).toBe(true)
+    },
+    10_000
+  )
 
   it('runs real hermes update --check-state-compat via HERMES_PYTHON against compatible and incompatible state.db', async () => {
     const python = process.env.HERMES_PYTHON

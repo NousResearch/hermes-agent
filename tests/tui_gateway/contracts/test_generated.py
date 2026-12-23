@@ -89,6 +89,8 @@ def emitted_event_names() -> set[str]:
     names.update(_LOCAL_VIEWER_PUBLISH.findall(_read(REPO / current_path("gateway/local_viewer_events.py"))))
     for sender in ("gateway/session_completion_notes.py", "gateway/session_prompt_suggestion.py"):
         names.update(_NOTE_PUBLISH.findall(_read(REPO / current_path(sender))))
+    names.update(re.findall(r"event_type=['\"]([a-z_][a-z0-9_.]*)['\"]",
+                            _read(REPO / current_path("gateway/session_append.py"))))
     return names
 
 

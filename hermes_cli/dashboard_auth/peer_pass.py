@@ -30,7 +30,8 @@ PEER_PREFIX = "/api/peer/"
 #: provider that mints passes is registered. The issuer mints passes only for agents reporting it,
 #: because an agent without this route reads a pass as a dashboard sign-in. Raise it when what a
 #: pass may carry changes, so agents on the older contract stop getting the new passes.
-PEER_ACCESS_CONTRACT = 1
+#: 1: ``agents:message`` and ``agents:control``. 2: also ``agents:files``.
+PEER_ACCESS_CONTRACT = 2
 
 
 def is_peer_path(path: str) -> bool:

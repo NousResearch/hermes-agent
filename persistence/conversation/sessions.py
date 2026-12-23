@@ -16,6 +16,7 @@ from typing import Any, Mapping, Optional, Protocol, Sequence, TypeAlias, runtim
 from ..authority.vocabulary import OwnerRule
 from ..core.errors import Conflict, TransientStoreError
 from ..core.identity import JsonValue, SessionId
+from .search import SenderScope
 
 __all__ = [
     "ACTIVITY_DESCRIPTION_MAX",
@@ -48,6 +49,7 @@ __all__ = [
     "SKILL_SCAFFOLD_PREFIX",
     "YOLO_KEY",
     "ArchiveChange",
+    "BotChatHead",
     "CanonicalTitleLocked",
     "CronRunEntry",
     "CronRunIdentity",
@@ -609,13 +611,15 @@ class SessionListEntry:
 
 @dataclass(frozen=True, slots=True)
 class SessionListRow:
-    """The picker columns of one row."""
+    """The picker and identity columns of one row, read without waiting for queued usage (no token column)."""
 
     session_id: SessionId
     source: str
     title: Optional[str]
     started_at: float
     ended_at: Optional[float]
+    end_reason: Optional[str]
+    parent_session_id: Optional[SessionId]
     message_count: int
     model: Optional[str]
     hidden: bool
@@ -693,8 +697,34 @@ class SessionEdge:
 
 
 @dataclass(frozen=True, slots=True)
+class BotChatHead:
+    """The FIFO that owns the turn and the physical transcript producers pin.
+
+    The title selects a member, not necessarily the owner. Only the receipt
+    proves membership. Readers inside a transaction supply its own lookups.
+    """
+
+    owner: SessionId
+    tip: SessionId
+
+    @classmethod
+    def resolve(cls, session_id, lineage_owner, current_segments) -> BotChatHead:
+        owner = lineage_owner(session_id)
+        return cls(owner, current_segments([owner]).get(owner, session_id))
+
+    def matches(self, other: BotChatHead) -> bool:
+        # Unbound legacy compression segments only share the tip.
+        return self.owner == other.owner or self.tip == other.tip
+
+    @staticmethod
+    def display_title(root_title, end_reason, tip_title) -> str:
+        # Legacy compression summaries expose the continuation's title.
+        return (tip_title if end_reason == END_REASON_COMPRESSION else root_title) or ""
+
+
+@dataclass(frozen=True, slots=True)
 class RosterSession:
-    """A roster conversation: the row, its compression tip (``resolved_id``), the tip's title, the root's title, the tip's latest dialogue line (80 characters then ``...``), and the tip's stamps and message count."""
+    """A roster conversation: the row, its compression tip (the receipt target for a bound Bot Chat, ``resolved_id``), the display title, the root's title, the tip's latest dialogue line (80 characters then ``...``), and the tip's stamps and message count."""
 
     id: SessionId
     resolved_id: SessionId
@@ -753,6 +783,8 @@ class RecentBrowseQuery:
     timeout_seconds: float = 3.0
     candidate_limit: Optional[int] = None
     lineage_limit: Optional[int] = None
+    #: Only sessions this :class:`~persistence.conversation.search.SenderScope` admits; ``None`` = no limit.
+    sender_scope: Optional[SenderScope] = None
 
     def __post_init__(self) -> None:
         limit = max(1, int(self.limit))
@@ -1114,10 +1146,6 @@ class SessionRepository(Protocol):
         """Stamp an owner on rows whose owner is unset or blank; returns how many. ``stamp`` is the owner to write (stripped; blank stamps nothing); ``None`` stamps the store's own profile, so a store with no owner stamps nothing."""
         ...
 
-    def backfill_acp_session_cwds(self) -> int:
-        """Copy ``model_config.cwd`` into the cwd of ``acp`` rows that lack one; returns how many."""
-        ...
-
     def retag_worker_sessions(self, workspaces_root: str) -> int:
         """Retag ``cli`` rows at or under the root as ``kanban`` once per root (state-meta gate); returns how many."""
         ...
@@ -1257,7 +1285,7 @@ class SessionRepository(Protocol):
         ...
 
     def list_row(self, session_id: SessionId) -> Optional[SessionListRow]:
-        """The picker columns of one row."""
+        """The picker and identity columns of one row; never waits on the usage writer, so a turn reads it on its critical path."""
         ...
 
     def summary(self, session_id: SessionId, *, compact_rows: bool = False) -> Optional[SessionListEntry]:

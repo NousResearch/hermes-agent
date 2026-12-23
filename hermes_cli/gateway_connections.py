@@ -21,14 +21,15 @@ Each set carries the ``baseUrl`` it was issued by: a set read for an entry that 
 reads as signed out, and a registry write that removes an entry or changes its ``url``/``authMode``
 drops that entry's set.
 
-The fields only the Cloud machine sync writes (:data:`SERVER_FIELDS`) never come from a client: a
-save drops them from the payload and an edit keeps the stored row's. :func:`mutate_registry` is the
+Cloud sync and native Portal identities (:data:`SERVER_FIELDS`) never come from a client save:
+an edit keeps the stored row's identity only at the same address. :func:`mutate_registry` is the
 sync's own writer.
 """
 
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import time
 from contextlib import contextmanager
@@ -67,6 +68,7 @@ __all__ = [
     "dial_snapshot",
     "drop_tokens",
     "find_connection",
+    "local_machine_display_name",
     "mutate_registry",
     "public_registry",
     "read_registry",
@@ -95,8 +97,10 @@ _REGISTRY_KEYS = (
 #: ``quarantinedOverflow``: quarantined entries past the normalizer's cap that Desktop's import merged
 #: in; carried verbatim so no quarantined user data is lost (``importNotices`` names it).
 _CARRIED_KEYS = ("importedFrom", "importNotices", "quarantinedOverflow")
-#: Written only by the machine sync (``cloud_agents.sync``): never taken from a client's save.
-SERVER_FIELDS = ("cloudAccountId", "cloudMachineId", "autoDiscovered")
+#: Written by machine sync or native Portal selection, never taken from a client's save.
+SERVER_FIELDS = (
+    "cloudAccountId", "cloudMachineId", "autoDiscovered", "cloudSelfAccountId", "cloudSelfLabel", "portalAgentId",
+)
 
 
 def _root(root: Optional[Path]) -> Path:
@@ -276,11 +280,13 @@ def _incoming_headers(raw: dict, existing: Any) -> dict:
 
 
 def _server_fields(entry: dict, existing: Optional[dict]) -> dict:
-    """*entry* with the machine-sync fields of the row it edits: none for a new row, and none when
+    """*entry* with the Cloud identity of the row it edits: none for a new row, and none when
     the edit moves the row to another address (it is no longer that machine's: the next listing
     must not move it back)."""
     moved = existing is not None and entry.get("url") != existing.get("url")
     kept = {} if moved else {k: existing[k] for k in SERVER_FIELDS if existing and k in existing}
+    if entry["kind"] != "cloud":
+        kept.pop("portalAgentId", None)
     return {**{k: v for k, v in entry.items() if k not in SERVER_FIELDS}, **kept}
 
 
@@ -467,3 +473,36 @@ def drop_tokens(connection_ids: list[str], root: Optional[Path] = None, *,
             doc["tokens"].pop(connection_id, None)
         doc["revision"] += 1
         _replace(path, doc, corrupt, still_ours)
+
+
+_MACHINE_GENERIC_LABELS = frozenset({"this device", "this computer", "hermes host", "hermes machine", "local", "localhost"})
+
+
+def local_machine_display_name(root: Optional[Path] = None) -> str:
+    """The saved local connection's real machine name (a Cloud host's name), or "".
+
+    Presentation-only: an untitled ``default`` profile reads as "Spark" on the machine named
+    Spark, while profile.yaml is never written and an explicit display_name/bot_title still wins.
+    """
+    path = store_path(root)
+    if not path.is_file():
+        return ""
+    try:
+        registry = read_registry(path)
+    except (ConnectionStoreError, ConnectionStoreBusy):
+        return ""
+    local = next((c for c in registry["connections"] if c["id"] == "local"), None)
+    label = str((local or {}).get("label") or "").strip()
+    if not label or label.casefold() in _MACHINE_GENERIC_LABELS:
+        return ""
+    if (
+        re.match(r"^[a-z][a-z0-9+.-]*://", label, re.IGNORECASE)
+        or re.fullmatch(r"\d{1,3}(?:\.\d{1,3}){3}", label)
+        or re.fullmatch(r"[^\s/:]+:\d{1,5}", label)
+        or re.fullmatch(r"[^\s]+@[^\s]+", label)
+        or re.fullmatch(r"[^\s]+\.[^\s]+", label)
+    ):
+        return ""
+    if label.startswith("[") and "]" in label:
+        return ""
+    return "" if re.fullmatch(r"[0-9a-f:]+(?:%[0-9a-z._-]+)?", label, re.IGNORECASE) and ":" in label else label

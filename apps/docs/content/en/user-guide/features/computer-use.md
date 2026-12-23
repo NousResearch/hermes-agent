@@ -5,11 +5,10 @@ sidebar_position: 16
 
 # Computer Use
 
-Hermes Agent can drive your desktop — clicking, typing, scrolling,
-dragging — in the **background** on **macOS, Windows, and Linux**. Your
-cursor doesn't move, keyboard focus doesn't change, and your virtual
-desktops / Spaces don't switch on you. You and the agent co-work on the
-same machine.
+Hermes Agent can click, type, scroll and drag on **macOS, Windows and Linux**.
+Notebook programs use the foreground by default and can move your pointer
+or change focus. Individual actions try background delivery first, which
+lets you keep working when the application supports it.
 
 Unlike most computer-use integrations, this works with **any tool-capable
 model** — Claude, GPT, Gemini, or an open model on a local
@@ -38,6 +37,105 @@ real OS cursor.
 For the underlying contract — *why* background mode matters, the
 no-foreground invariant, click-dispatch internals — see
 **[cua.ai/docs/explanation/the-no-foreground-contract](https://cua.ai/docs/explanation/the-no-foreground-contract)**.
+
+## Working through a sequence
+
+Hermes can group up to 16 ordinary inputs on one captured window with
+`action: "run_steps"`. Each step has an `action` and its normal arguments.
+The device, window and delivery mode belong to the whole call. Hermes checks
+all the steps and requests the usual permissions **before** the first input.
+A refusal or failed input stops the sequence. Earlier inputs are not rolled
+back. Check the screen before continuing; never replay the whole sequence
+just because the last step failed.
+
+### Desktop notebook
+
+For a dedicated local session, start `hermes chat -t computer_use`. In a fresh
+interactive session with one unambiguous device, Hermes can include the first
+window image with your first message. If you do not want an opening screenshot,
+use a regular chat instead. Mixed sessions, resumed chats, and one-shot queries
+wait for an explicit tool call. On supported drivers the model gets the
+notebook directly in a dedicated session, without searching for tools first.
+In that mode the model sends each group of inputs as one JavaScript program.
+Program inputs use the foreground by default, so they can move focus or the
+pointer. Binding a window requests permission to raise it. Regular chats keep
+both individual actions (background first) and the notebook. An explicit
+background request stays in the background; Hermes never escalates it silently.
+You don't need a special launch flag. In a regular chat, Hermes loads the
+computer-use tool on demand and can use the same notebook alongside other tools.
+Local sessions with notebook support skip the driver's window-change wait after
+each input, including individual inputs. Check the fresh observation after each
+cell and allow for loading screens. Connected devices and the shared macOS
+daemon retain their own timing. An explicit
+`CUA_DRIVER_WINDOW_CHANGE_TIMEOUT_MS` takes precedence.
+
+On supported installations `computer_use` can run short JavaScript programs.
+The notebook starts with `shot()` and returns an updated screenshot, window
+list and current target after each program by default. Each group of actions uses one observation and goes through the same checks.
+A live program can read updated controls on the same window between groups:
+
+```js
+live(function* () {
+  const more = find(/^Show details$/)
+  if (more.length !== 1) return
+  press(more[0].index)
+  yield refresh()
+  emit(find(/^Status/).map(row => row.label))
+})
+```
+
+Each `yield refresh()` runs the preceding inputs, then refreshes `ax`, `tree`
+and `find` without a model round trip. Use at most four refreshes and 16 inputs
+in total. If a later group stops, earlier actions still count. Never replay them.
+
+For a control that appears asynchronously in the same window, use
+`yield refresh("Next")` instead of guessing a sleep duration. Hermes asks the
+installed driver to wait for the text (1.5-second sampling budget), then checks
+for one exact label in a fresh, complete control list. This spends one of the
+four reads. Missing or duplicate labels, incomplete scans, unsupported drivers
+and changed windows stop the program. Inspect the receipt instead of repeating
+earlier clicks. A label does not prove a control is enabled.
+
+Keep a window reference with `var editor = bindApp()`. In a later cell,
+`editor.press("Save")` by itself looks up a unique exact label in that same
+window. Use `parent_index` and `depth` when supplied to understand groups.
+Do not keep numeric indices across reads, even if nothing appears to change.
+
+On Linux X11 and supported local Windows installations, a directly owned
+dialog can become the next observation. Windows requires the original window
+to be disabled and its modal dialog active on the same application thread.
+When it closes and focus returns to the verified parent, the notebook observes
+that parent again without discarding committed variables. Queued input is
+never redirected into a new window. Inspect the new observation before acting.
+
+For example, the model can define a helper in one call and reuse it in another:
+
+```js
+function buttons() { return find(/button/i).map(e => [e.index, e.label]) }
+emit(buttons())
+```
+
+```js
+emit(buttons().filter(([index, label]) => label.includes("Save")))
+```
+
+- `windows` lists native windows. `target` identifies the captured window.
+  Use `bind(pid, window_id)` alone to select a listed window and see it
+  before acting. Foreground binding also requests permission to raise it.
+- `elements` (also `ax`) and `tree` describe the last capture. Missing
+  controls may just mean an incomplete accessibility tree. Use `click(x,y)`
+  on the screenshot when needed. `press(index)` must be the first input
+  because indices are valid only for that capture.
+- `key`, `type`, `double`, `drag`, `scroll`, `wait(ms)` and `step` queue
+  actions. `verify(/saved/i)` looks for matches on the **next** capture.
+  Check the resulting app state; matching text alone does not prove delivery.
+- Functions and `var` declarations live in this notebook. Keep small JSON
+  notes in `state` across successful calls. A script failure discards pending
+  inputs and can reset the JavaScript environment. Human takeover or a
+  backend restart invalidates the old notebook. Never store secrets in it.
+- JavaScript has no host bindings for files, network, processes or driver
+  access. Each queued input still uses Hermes permissions. Existing single
+  actions work without the JavaScript runtime.
 
 ## Which machine it drives
 
@@ -103,17 +201,14 @@ platform-appropriate prereqs:
 
 | Platform | Prereqs |
 |---|---|
-| **macOS** | System Settings → Privacy & Security → **Accessibility** + **Screen Recording**. Grant the identity named by `hermes computer-use doctor` (CuaDriver, `com.trycua.driver`, in every permission mode — the driver daemon always launches through `CuaDriver.app`). |
+| **macOS** | System Settings → Privacy & Security → **Accessibility** + **Screen & System Audio Recording** (named **Screen Recording** on macOS 14 and earlier). Grant the identity named by `hermes computer-use doctor` (CuaDriver, `com.trycua.driver`, in every permission mode — the driver daemon always launches through `CuaDriver.app`). |
 | **Windows** | None at install time. If you're driving over SSH (not RDP / console), you need the autostart pattern — see [cua.ai/docs/how-to-guides/driver/windows-ssh](https://cua.ai/docs/how-to-guides/driver/windows-ssh) for the Session 0 ↔ Session 1+ proxy. |
 | **Linux** | A reachable display server: `DISPLAY` set for X11, or `XDG_SESSION_TYPE=wayland`. Wayland sessions need an XWayland bridge for capture. AT-SPI must be on (default on GNOME/KDE/Xfce). |
 
-Then start a session with the toolset enabled:
-
-```
-hermes -t computer_use chat
-```
-
-or add `computer_use` to your enabled toolsets in `~/.hermes/config.yaml`.
+In a regular chat with `computer_use` enabled, ask Hermes to use the desktop.
+If your profile excludes it, add `computer_use` to your enabled toolsets in
+`~/.hermes/config.yaml`. Only use `hermes chat -t computer_use` if you want
+a dedicated desktop session without the other toolsets.
 
 ## Permission modes and logged-in browser profiles
 
@@ -165,6 +260,16 @@ source (unsigned), opt in explicitly:
 computer_use:
   allow_unsigned_driver: true   # local driver development only
 ```
+
+In the default (standard) mode the driver's own verbs (`mcp`, `permissions
+status`, `permissions grant`) start a shared daemon when none is running, and
+the driver hardcodes `/Applications/CuaDriver.app` for that. Hermes installs
+its pinned bundle under `~/.hermes/tools/`, so before the `computer_use`
+session, `hermes computer-use doctor`, the permissions status check and
+`hermes computer-use permissions grant`, it starts that daemon from the pinned
+`CuaDriver.app` itself (same signature check, at most 15 seconds). No
+`/Applications` copy is needed, and a different-version one there is not
+used.
 
 Each MCP transport owns a private lifecycle session inside its runtime. A
 public session name is only a label for cursor identity and session-scoped

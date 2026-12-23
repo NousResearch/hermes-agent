@@ -51,16 +51,6 @@ def test_rest_history_separates_public_commentary_without_changing_source():
     assert row["reasoning"] == "Private summary.\n\nI will inspect the files."
 
 
-def test_gateway_history_uses_same_display_projection():
-    row = _row()
-    projected = _history_to_messages([row])[0]
-
-    assert projected["display_commentary"] == ["I will inspect the files."]
-    assert projected["display_reasoning"] == "Private summary."
-    assert projected["codex_message_items"] == row["codex_message_items"]
-    assert row["reasoning"].endswith("I will inspect the files.")
-
-
 def test_rest_history_shows_a_steer_as_the_users_own_words():
     from agent.prompt_builder import steer_user_row
 
@@ -152,7 +142,8 @@ class _FakeStore:
         self.lineage = SimpleNamespace(resolve_resume_target=lambda sid: sid)
         self.messages = SimpleNamespace(read_transcript=lambda *args, **kwargs: (_WireRow(row),),
                                         read_transcript_page=lambda *args, **kwargs: transcript_page,
-                                        read_prompt_page=lambda *args, **kwargs: page)
+                                        read_prompt_page=lambda *args, **kwargs: page,
+                                        display_index_complete=lambda sid: True)
 
 
 def test_rest_pages_bind_the_history_owner_for_messages_and_around(

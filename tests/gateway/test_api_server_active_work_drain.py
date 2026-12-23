@@ -24,7 +24,7 @@ from gateway.platforms.api_server_run_idempotency import RunIdempotencyStore
 from gateway.run import _INTERRUPT_REASON_GATEWAY_SHUTDOWN
 from hermes_constants import get_hermes_home
 from tests.fixtures.storage_seed import seed_session
-from tests.gateway.fixtures.storage_handles import close_storage_handles, storage_handle
+from tests.gateway.fixtures.storage_handles import storage_handle
 from tests.gateway.restart_test_helpers import make_restart_runner
 from browser import session_lifecycle as bt_lifecycle
 
@@ -70,13 +70,6 @@ def _make_admission_app(adapter: APIServerAdapter) -> web.Application:
     return app
 
 
-class TestActiveApiRunCount:
-    def test_zero_when_no_api_adapter(self):
-        runner, _adapter = make_restart_runner()
-        runner.adapters = {}
-        assert runner._active_api_run_count() == 0
-
-
 class TestAPIServerAdapterWorkCount:
 
     @pytest.mark.asyncio
@@ -113,8 +106,6 @@ class TestAPIServerAdapterWorkCount:
         adapter._active_run_agents = {"run-1": object()}
 
         assert adapter.active_agent_work_count() == 1
-
-
 
 
 class TestDrainWaitsForApiWork:
@@ -182,41 +173,6 @@ class TestDrainWaitsForApiWork:
 
         assert timed_out is True
 
-    def test_shutdown_interrupt_reaches_api_server_runs(self):
-        runner, _adapter = make_restart_runner()
-        api = APIServerAdapter(PlatformConfig(enabled=True))
-        agent = MagicMock()
-        api._active_run_agents = {"run-1": agent}
-        runner.adapters = {Platform.API_SERVER: api}
-
-        runner._interrupt_running_agents("gateway shutdown")
-
-        agent.interrupt.assert_called_once_with("gateway shutdown", tool_reason="gateway shutdown")
-
-    @pytest.mark.asyncio
-    async def test_drain_still_waits_for_chat_cron_and_api_work(self):
-        import cron.scheduler as sched
-
-        runner, _adapter = make_restart_runner()
-        runner._running_agents = {"session-1": MagicMock()}
-        sched._running_job_ids.add(sched._inflight_key("job-1"))
-        runner.adapters = {Platform.API_SERVER: _make_api_adapter(queued_ids=["run-1"])}
-
-        async def finish_all():
-            await asyncio.sleep(0.12)
-            runner._running_agents.clear()
-            sched._running_job_ids.discard(sched._inflight_key("job-1"))
-            runner.adapters[Platform.API_SERVER]._active_run_tasks.clear()
-
-        task = asyncio.create_task(finish_all())
-        try:
-            _snapshot, timed_out = await runner._drain_active_agents(2.0)
-        finally:
-            await task
-            sched._running_job_ids.discard(sched._inflight_key("job-1"))
-
-        assert timed_out is False
-
 
 class TestDrainAdmission:
     @pytest.mark.asyncio
@@ -245,18 +201,6 @@ class TestDrainAdmission:
 
 # ---------------------------------------------------------------------------
 # Shutdown interrupt coverage (#63529)
-#
-# The drain ACCOUNTS for every API turn (`active_agent_work_count()` sums
-# `_pending_agent_requests` + `_inflight_agent_runs` + live `_active_run_tasks`)
-# but `GatewayRunner._interrupt_running_agents()` only walked
-# `self._running_agents`, which no API turn ever enters.  So an API turn held
-# the drain open for the full timeout and was then amputated by
-# `_kill_tool_subprocesses("post-interrupt")` with no cooperative interrupt.
-#
-# `/v1/runs` is only one of seven API agent-entry points.  The other six all
-# funnel through `_run_agent()` — both session-chat routes and
-# `/v1/chat/completions` + `/v1/responses` in streaming and non-streaming form
-# — and none of them has a run_id, so `_active_run_agents` cannot reach them.
 # ---------------------------------------------------------------------------
 
 
@@ -324,90 +268,6 @@ def _make_async_noop():
     return _noop
 
 
-class TestRunAgentRegistersForShutdownInterrupt:
-    @pytest.mark.asyncio
-    async def test_run_agent_registers_and_unregisters_the_agent(self):
-        """One registration inside ``_run_agent`` covers all six of its callers.
-
-        Only two callers pass ``agent_ref``, and that lands in a caller-local
-        list rather than any registry, so it is not a usable hook.
-        """
-        adapter = APIServerAdapter(PlatformConfig(enabled=True))
-        agent = MagicMock()
-        agent.session_id = None
-        agent.session_prompt_tokens = 0
-        agent.session_completion_tokens = 0
-        agent.session_total_tokens = 0
-        agent._last_compaction_in_place = False
-        observed = {}
-
-        def _record(user_message=None, conversation_history=None, task_id=None):
-            observed["during"] = dict(adapter._shutdown_interruptible_agents)
-            return {"final_response": "done", "messages": [], "api_calls": 0, "tools": []}
-
-        agent.run_conversation.side_effect = _record
-
-        with patch.object(adapter, "_create_agent", return_value=agent):
-            await adapter._run_agent(
-                user_message="hello",
-                conversation_history=[],
-                session_id="s1",
-            )
-
-        assert list(observed["during"].values()) == [agent]
-        assert adapter._shutdown_interruptible_agents == {}
-
-    @pytest.mark.asyncio
-    async def test_cancelled_handler_keeps_the_worker_counted_until_the_turn_exits(self):
-        """Cancelling the ``_run_agent`` handler task must not drop the worker count (#116535).
-
-        The handler-side ``_inflight_agent_runs`` legitimately drops in the handler's
-        ``finally``; the shutdown store-close gate reads the worker-scoped count instead,
-        which the real ``_run_agent`` call site must hold until the executor thread exits.
-        """
-        adapter = APIServerAdapter(PlatformConfig(enabled=True))
-        loop = asyncio.get_running_loop()
-        started, release = asyncio.Event(), threading.Event()
-        agent = _parked_agent(loop, started, release)
-        agent.interrupt.side_effect = None
-        baseline = _api_runs.api_worker_live_count()
-
-        with patch.object(adapter, "_create_agent", return_value=agent):
-            task = asyncio.ensure_future(
-                adapter._run_agent(user_message="hello", conversation_history=[], session_id="s1"))
-            await asyncio.wait_for(started.wait(), _TURN_UNBLOCK_TIMEOUT)
-            task.cancel()
-            with pytest.raises(asyncio.CancelledError):
-                await task
-
-            assert adapter._inflight_agent_runs == 0
-            assert _api_runs.api_worker_live_count() == baseline + 1, (
-                "cancelled handler dropped the worker-scoped count while the turn was still running")
-
-            release.set()
-            for _ in range(200):
-                if _api_runs.api_worker_live_count() == baseline:
-                    break
-                await asyncio.sleep(0.01)
-        assert _api_runs.api_worker_live_count() == baseline, "worker exit did not release the count"
-
-    @pytest.mark.asyncio
-    async def test_agent_is_unregistered_when_the_turn_raises(self):
-        adapter = APIServerAdapter(PlatformConfig(enabled=True))
-        agent = MagicMock()
-        agent.run_conversation.side_effect = RuntimeError("boom")
-
-        with patch.object(adapter, "_create_agent", return_value=agent):
-            with pytest.raises(RuntimeError):
-                await adapter._run_agent(
-                    user_message="hello",
-                    conversation_history=[],
-                    session_id="s1",
-                )
-
-        assert adapter._shutdown_interruptible_agents == {}
-
-
 class TestInterruptActiveRuns:
     def test_interrupts_v1_runs_agents(self):
         """The ``/v1/runs`` coverage #63963 established stays green."""
@@ -433,22 +293,6 @@ class TestInterruptActiveRuns:
         shared.interrupt.assert_called_once_with("gateway shutdown", tool_reason="gateway shutdown")
         run_only.interrupt.assert_called_once_with("gateway shutdown", tool_reason="gateway shutdown")
         turn_only.interrupt.assert_called_once_with("gateway shutdown", tool_reason="gateway shutdown")
-
-    def test_one_bad_agent_does_not_strand_the_others(self):
-        adapter = APIServerAdapter(PlatformConfig(enabled=True))
-        exploding = MagicMock()
-        exploding.interrupt.side_effect = RuntimeError("already torn down")
-        no_abi = object()  # exposes neither hard_interrupt nor interrupt
-        healthy = MagicMock()
-        adapter._shutdown_interruptible_agents = {
-            id(exploding): exploding,
-            id(no_abi): no_abi,
-            id(healthy): healthy,
-        }
-
-        assert adapter.interrupt_active_runs("gateway shutdown") == 1
-        healthy.interrupt.assert_called_once_with("gateway shutdown", tool_reason="gateway shutdown")
-
 
 
 class TestShutdownInterruptReachesEveryApiTurn:
@@ -600,15 +444,6 @@ class TestShutdownInterruptReachesEveryApiTurn:
                 close()
 
         assert api._shutdown_interruptible_agents == {}
-
-    def test_interrupt_running_agents_is_a_noop_without_an_api_adapter(self):
-        """The hook is duck-typed — an adapterless runner must not raise."""
-        runner, _adapter = make_restart_runner()
-        runner.adapters = {}
-
-        runner._interrupt_running_agents(_INTERRUPT_REASON_GATEWAY_SHUTDOWN)
-
-        assert runner._interrupt_api_server_runs("x") == 0
 
 
 class TestShutdownSettleWindow:

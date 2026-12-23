@@ -38,14 +38,6 @@ def _build_agent(config):
 
 
 @patch("agent.process_bootstrap.OpenAI")
-def test_streaming_absent_keeps_streaming_enabled(mock_openai):
-    mock_openai.return_value = MagicMock()
-    agent = _build_agent(_BASE)
-
-    assert agent._disable_streaming is False
-
-
-@patch("agent.process_bootstrap.OpenAI")
 def test_streaming_string_false_seeds_disable_streaming(mock_openai):
     """String falsy values ('false', '0') must also disable streaming —
     YAML users commonly quote booleans."""

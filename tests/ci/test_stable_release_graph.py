@@ -100,7 +100,6 @@ def test_release_reuses_whole_ci_and_docker_before_publication():
     assert required <= ancestors(jobs, "acceptance")
     # B3: stable calls one build group at a time; win32-bundle uses its own 2-job workflow
     # and the Linux groups use desktop-release-linux.yml instead of spawning 31-job graphs.
-    assert "candidates" not in jobs
     for name, group in (("candidates-darwin-arm64", "darwin-arm64"),
                         ("candidates-win32-arm64", "win32-arm64"),
                         ("candidates-win32-x64", "win32-x64"),
@@ -155,8 +154,6 @@ def test_release_reuses_whole_ci_and_docker_before_publication():
         assert "stage-linux-evidence" not in ancestors(jobs, gated), gated
     # B4: each install arm starts from its own receipt, and the manifest is
     # written after every candidate build and native smoke.
-    for name in ("transitions", "macos-packaged"):
-        assert name not in jobs
     assert set(jobs["candidate-manifest"]["needs"]) == \
         {"admit", *candidate_calls, *smoke_calls}
     for receipt, call, packaged, matrix, planner in (
@@ -197,7 +194,6 @@ def test_release_reuses_whole_ci_and_docker_before_publication():
     for held in ("publish-canary", "publish-commit"):
         assert "acceptance" in direct_needs(jobs, held), held
     assert {"publish-docker", "publish-bundles", "publication"} <= ancestors(jobs, "complete")
-    assert "promote-docker" not in jobs and "promote-bundles" not in jobs
     # The gates must run to judge a failed or skipped prerequisite, not skip with it.
     for name in ("acceptance", "publication", "complete"):
         failed = {need: {"result": "failure"} for need in ancestors(jobs, name)}
@@ -527,12 +523,26 @@ def test_a_skipped_upgrade_arm_never_skips_a_gated_publish_job():
                 f"{name} skips whenever an upgrade arm skips")
 
 
+# Report-only lanes: they run on a release but must never hold one.
+ADVISORY_CI_JOBS = frozenset({"e2e-desktop-perf"})
+
+
 def test_all_applicable_ci_jobs_are_aggregated():
     jobs = workflow("ci.yaml")["jobs"]
     checks = {name for name, job in jobs.items() if "uses" in job}
-    assert checks <= set(jobs["all-checks-pass"]["needs"])
-    assert "e2e-desktop" not in jobs
+    assert checks - ADVISORY_CI_JOBS <= set(jobs["all-checks-pass"]["needs"])
     assert "workflow_call" in workflow("ci.yaml")["on"]
+
+
+def test_an_advisory_ci_job_can_never_fail_a_release():
+    """Not in the gate, and every job it runs is continue-on-error, so the called workflow (and
+    with it stable-release's `ci` result, which acceptance reads) stays green on a red perf run."""
+    jobs = workflow("ci.yaml")["jobs"]
+    for name in ADVISORY_CI_JOBS:
+        assert name not in jobs["all-checks-pass"]["needs"], name
+        called = workflow(jobs[name]["uses"].removeprefix("./.github/workflows/"))
+        for job_name, job in called["jobs"].items():
+            assert str(job.get("continue-on-error")).lower() == "true", f"{name}: {job_name} can fail the caller"
 
 
 def test_claim_custody_and_final_payload_identity_reach_every_privileged_phase():
@@ -604,7 +614,6 @@ def test_claim_custody_and_final_payload_identity_reach_every_privileged_phase()
     render = next(i for i, step in enumerate(complete) if step.get("name", "").startswith("Render the admitted"))
     reconcile = next(i for i, step in enumerate(complete) if step.get("name", "").startswith("Reconcile ordered"))
     assert validation < render < reconcile
-    assert not any("Create the final tag" in step.get("name", "") for step in complete)
 
 
 def test_docker_dev_stamp_checkout_has_release_history():
@@ -622,7 +631,6 @@ def test_release_gates_extract_consumer_facing_versions():
     )
     assert "cargo metadata" in bootstrap
     assert "tauri.conf.json" in bootstrap
-    assert "uv build --wheel --sdist" not in bootstrap
 
     docker = workflow("docker.yml")["jobs"]
     image_check = next(
@@ -656,7 +664,6 @@ def test_versioned_docker_images_belong_to_one_attempt():
 
 def test_packaged_stamp_writers_receive_versions_without_rewriting_python_metadata():
     docker_steps = workflow("docker.yml")["jobs"]["build"]["steps"]
-    assert not any(step.get("name") == "Stamp release build context" for step in docker_steps)
     write = next(step["run"] for step in docker_steps if step.get("name") == "Write install stamp")
     assert "--base-version" in write and "--display-version" in write
 

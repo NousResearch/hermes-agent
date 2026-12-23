@@ -640,6 +640,10 @@ class CoordinationRepository(SubagentLedger, Protocol):
         """State ``failed``, ``updated_at`` now, ``last_error`` ``error[:500]`` or NULL."""
         ...
 
+    def mark_obligation_abandoned(self, *, obligation_id: str, error: str = '') -> None:
+        """State ``abandoned`` (terminal: no sweep claims it, retention prunes it), ``updated_at`` now, ``last_error`` ``error[:500]`` or NULL."""
+        ...
+
     def release_runtime_obligation_claim(self, *, obligation_id: str, error: str = '', owner: OwnerStamp) -> bool:
         """An ``attempting`` row stamped exactly to ``owner`` returns to ``failed`` with one attempt refunded (not below 0) and the error; ``owner.started_at`` None is False with no store access."""
         ...
@@ -664,6 +668,14 @@ class CoordinationRepository(SubagentLedger, Protocol):
 
     def list_active_turn_lease_ids(self) -> tuple[SessionId, ...]:
         """Conversation ids holding a live (unexpired, live-holder) turn lease; never raises."""
+        ...
+
+    def list_unexpired_turn_lease_holders(self, *, now: float) -> Optional[tuple[str, ...]]:
+        """One read: the holder of every turn lease with ``expires_at`` after ``now``, whatever its process state (the caller judges liveness); None when the store has no turn-lease table (the read never creates one; a writable handle's own open may create the schema). A store failure raises."""
+        ...
+
+    def list_active_delegation_owners(self) -> Optional[tuple[RecordedOwner, ...]]:
+        """One read: the owner stamp of every delegation in ``running``, ``stalling`` or ``finalizing``, NULLs kept, whatever its process state (the caller judges liveness); None when the store has no delegation ledger table (the read never creates one; a writable handle's own open may create the schema). A store failure raises."""
         ...
 
     def get_handoff(self, *, session_id: SessionId) -> Optional[HandoffState]:

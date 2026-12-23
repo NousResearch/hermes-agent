@@ -61,7 +61,11 @@ def test_existing_split_is_folded_before_paging_but_repeats_and_edits_survive(tm
     assert [m["content"] for m in display] == expected
     assert [m["content"] for m in model] == ["check", "done", "check"]
     archive_and_compact(db, "s", [{"role": "user", "content": "edited", "timestamp": 1, "message_uid": "a" * 32}])
-    assert [m["content"].strip() for m in get_messages(db, "s", include_compacted=True)] == [*expected, "edited"]
+    # The original and edit remain on disk. With the SAME uid, the edit is the actionable
+    # version of the first prompt, not a second prompt at the end of the page (#155151).
+    assert [m["content"] for m in get_messages(db, "s", include_inactive=True)] == [
+        "check\n", "working", "check", "done", "check", "edited"]
+    assert [m["content"].strip() for m in get_messages(db, "s", include_compacted=True)] == ["edited", *expected[1:]]
 
 def test_read_only_history_with_unindexed_slots_pages_the_original_once(tmp_path):
     path = tmp_path / "state.db"

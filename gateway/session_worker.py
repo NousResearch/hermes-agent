@@ -4,6 +4,7 @@ Only explicit local compute registrations are enabled here. A delegated child is
 the owner on its parent's receipt stream (gateway/session_worker_child.py), never registered.
 """
 import os
+import threading
 from dataclasses import asdict
 
 from persistence.authority.vocabulary import admission_fingerprint
@@ -11,6 +12,33 @@ from gateway.session_persistence import authority_persistence
 from persistence.core.errors import AuthorityRefusal
 
 _SCOPE = {'profile_id', 'session_id', 'execution_id', 'generation', 'pid', 'birth', 'secret'}
+
+# worker.persist entries this owner process is applying now, by (profile, execution, generation,
+# sequence). Tracked in the applying thread itself, so a commit that outlives the worker's RPC wait
+# (and its dropped connection) still counts as in flight until it returns (#150588).
+_IN_FLIGHT: set[tuple] = set()
+_IN_FLIGHT_LOCK = threading.Lock()
+
+
+def _flight_key(profile_id, params, sequence):
+    return (profile_id, params['execution_id'], params['generation'], sequence)
+
+
+def persist_tracked(persistence, key, **kwargs):
+    """Apply one receipt with *key* marked in flight for as long as the owner works on it."""
+    with _IN_FLIGHT_LOCK:
+        _IN_FLIGHT.add(key)
+    try:
+        return persistence.worker_executions.persist_operation(**kwargs)
+    finally:
+        with _IN_FLIGHT_LOCK:
+            _IN_FLIGHT.discard(key)
+
+
+def receipt_in_flight(key) -> bool:
+    """``receipt.status``: read-only, never a receipt. Whether the owner is still applying the entry."""
+    with _IN_FLIGHT_LOCK:
+        return key in _IN_FLIGHT
 
 
 def _claim(connection, ref, params):
@@ -79,12 +107,24 @@ async def worker_request(connection, ref, params, *, operation):
             epoch=authority.epoch, **scope, kind='compute', adoption_secret=claim, require_idle=True))
     if 'worker:adopt' not in connection.actor.capabilities:
         raise AuthorityRefusal('permission_denied')
+    if operation == 'persist' and params['operation'] == 'receipt.status':
+        # A worker whose wait for a long write ran out asks before resending: never a receipt.
+        target = params['payload'].get('sequence') if isinstance(params['payload'], dict) else None
+        if type(target) is not int:
+            raise AuthorityRefusal('invalid_params')
+        await authority_persistence(authority).aio.call(
+            _verify, connection, ref, {key: params[key] for key in _SCOPE}, claim)
+        return {'in_flight': receipt_in_flight(_flight_key(authority.profile_id, params, target))}
     await authority_persistence(authority).aio.call(_verify, connection, ref, params, claim)
     require_serving(authority)
     if operation == 'adopt':
         return asdict(await authority_persistence(authority).aio.worker_executions.adopt(
-            epoch=authority.epoch, **scope, adoption_secret=claim)) | {'dispatch_receipts': True}
-    result = await authority_persistence(authority).aio.worker_executions.persist_operation(
+            epoch=authority.epoch, **scope, adoption_secret=claim)) | {
+                'dispatch_receipts': True, 'publish_excluded_tail_ids': True,
+                'compaction_prompt': True,
+            }
+    result = await authority_persistence(authority).aio.call(
+        persist_tracked, authority_persistence(authority), _flight_key(authority.profile_id, params, params['sequence']),
         epoch=params['epoch'], **scope, sequence=params['sequence'], operation=params['operation'],
         payload=params['payload'])
     if params['operation'] == 'execution.finish':

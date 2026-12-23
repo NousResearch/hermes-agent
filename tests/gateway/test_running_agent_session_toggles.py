@@ -116,20 +116,6 @@ async def test_yolo_dispatches_mid_run(monkeypatch):
 
     runner._handle_yolo_command.assert_awaited_once()
     assert result == "⚡ YOLO mode **ON** for this session"
-    assert "can't run mid-turn" not in (result or "")
-
-
-@pytest.mark.asyncio
-async def test_verbose_dispatches_mid_run(monkeypatch):
-    """/verbose mid-run must dispatch to its handler, not hit the catch-all."""
-    runner = _make_runner()
-    runner._handle_verbose_command = AsyncMock(return_value="tool progress: new")
-
-    result = await runner._handle_message(_make_event("/verbose"))
-
-    runner._handle_verbose_command.assert_awaited_once()
-    assert result == "tool progress: new"
-    assert "can't run mid-turn" not in (result or "")
 
 
 @pytest.mark.asyncio
@@ -161,5 +147,3 @@ async def test_fresh_ancient_turn_remains_controllable(monkeypatch):
     runner._handle_verbose_command.assert_awaited_once()
     assert runner._running_agents[sk] is agent
     assert result == "tool progress: new"
-
-

@@ -33,6 +33,7 @@ import { HERMES_CLOUD_MANAGED, isHermesCloudUrl } from '../../shared/src/hermes-
 import {
   cloudMachineLink,
   type CloudMachineLink,
+  cloudSelfFields,
   disconnectedCloudMachinesField,
   normalizeDisconnectedCloudMachines
 } from './cloud-machines-types'
@@ -45,6 +46,7 @@ import {
   normalizeSshConfig,
   normAuthMode
 } from './connection-config'
+import type { RosterProfileMetadata } from './connection-registry-profile-metadata'
 import { matchingConnectionId, type StoredRoute } from './connection-route-identity'
 
 export const REGISTRY_VERSION = 2
@@ -94,9 +96,14 @@ export interface RegistryConnection {
    *  bearer's audience still comes from that account's listing (cloud-gateway-machines.ts). */
   cloudAccountId?: string
   cloudMachineId?: string
+  /** Native Portal choice, not a gateway-synced account link. A dashboard URL can be reused. */
+  portalAgentId?: string
   /** True for a row the gateway's machine sync saved itself (removed with its account); a
    *  row the user saved by hand and the sync adopted keeps this unset. */
   autoDiscovered?: boolean
+  /** Server-owned auto-label provenance stored atomically on the `local` row by cloud_agents.sync. */
+  cloudSelfAccountId?: string
+  cloudSelfLabel?: string
 }
 
 const SSH_OWNERSHIP_ID_RE = /^[0-9a-f]{32}$/
@@ -735,58 +742,6 @@ export interface RosterAgent {
   profileMetadata?: RosterProfileMetadata
 }
 
-export interface RosterProfileMetadata {
-  display_name?: string
-  description?: string
-  title?: string
-  ui_meta?: Record<string, unknown>
-  has_avatar?: boolean
-}
-
-/** Project credential-free `/api/profiles` fields into the metadata carried by
- * the cross-connection roster. Empty strings are meaningful: they clear stale
- * renderer values from a prior enumeration. */
-export function profileMetadataFromApiProfiles(profiles: unknown[]): Record<string, RosterProfileMetadata> {
-  return Object.fromEntries(
-    profiles
-      .map(profile => {
-        const record = profile && typeof profile === 'object' ? (profile as Record<string, unknown>) : {}
-        const name = String(record.name || '').trim()
-
-        if (!name) {
-          return null
-        }
-
-        const metadata: RosterProfileMetadata = {}
-
-        if (typeof record.display_name === 'string' && record.display_name.trim()) {
-          metadata.display_name = record.display_name.trim()
-        }
-
-        // `/api/profiles` names the Bot Mode title `bot_title`. Carry it even
-        // when empty so a refreshed remote row can clear stale renderer state.
-        if (typeof record.bot_title === 'string') {
-          metadata.title = record.bot_title.trim()
-        }
-
-        if (typeof record.description === 'string') {
-          metadata.description = record.description.trim()
-        }
-
-        if (record.ui_meta && typeof record.ui_meta === 'object') {
-          metadata.ui_meta = record.ui_meta as Record<string, unknown>
-        }
-
-        if (typeof record.has_avatar === 'boolean') {
-          metadata.has_avatar = record.has_avatar
-        }
-
-        return [name, metadata] as const
-      })
-      .filter((entry): entry is readonly [string, RosterProfileMetadata] => Boolean(entry))
-  )
-}
-
 /**
  * Roster enumeration skips undialed sources (connect-on-demand) and reports
  * unreachable ones with `profiles: null`. Reuse the last successful profile
@@ -882,6 +837,27 @@ export function parseRemoteProfileListing(text: string): string[] {
   return ['default', ...[...names].filter(name => name !== 'default').sort()]
 }
 
+/** The remote profile a source's `profile` scope actually runs: a pinned
+ *  `remoteProfile` wins for every scope (see managedSshConfig). */
+function servedProfile(connection: RegistryConnection, profile: string): string {
+  return connection.remoteProfile || profile
+}
+
+/**
+ * The roster rows a source contributes. A source pinned to one remote profile
+ * serves only that profile, yet its inventory lists every profile on the host;
+ * each extra row would route onto the same bot (and hand its title/hidden
+ * writes to it). A pinned source is ONE agent, under its stable `default`
+ * scope — the identity its undialed seed and primary reuse already use.
+ */
+function sourceProfiles(connection: RegistryConnection, profiles: ConnectionAgents['profiles']): string[] {
+  if (!profiles?.length) {
+    return []
+  }
+
+  return connection.remoteProfile ? ['default'] : profiles
+}
+
 /**
  * Flatten per-connection profile enumerations into the union roster, applying
  * the duplicate-handle rule ONCE across all sources. Pure so the disambiguation
@@ -909,9 +885,10 @@ export function buildAgentRoster(
   let order = 0
 
   for (const { connection, installId, profiles, profileMetadata } of enumerations) {
-    for (const profile of profiles || []) {
+    for (const profile of sourceProfiles(connection, profiles)) {
       const name = String(profile || '').trim() || 'default'
       const key = `${connection.id}\0${name}`
+      const metadata = profileMetadata?.[servedProfile(connection, name)]
 
       if (!identities.has(key)) {
         identities.set(key, {
@@ -919,7 +896,7 @@ export function buildAgentRoster(
           installId,
           order,
           profile: name,
-          ...(profileMetadata?.[name] ? { profileMetadata: profileMetadata[name] } : {})
+          ...(metadata ? { profileMetadata: metadata } : {})
         })
       }
     }
@@ -929,15 +906,20 @@ export function buildAgentRoster(
 
   // Backend-identity collapse: two connections reporting the same install_id
   // are the SAME physical install registered under two addresses, so their
-  // (install, profile) rows are one bot, not two. Connections without an id
-  // (older backends, undialed ssh) keep a per-connection key — no collapse.
+  // (install, backend profile) rows are one bot, not two — keyed by the profile
+  // the backend serves, so two sources pinned to different remote profiles of
+  // one host stay two bots. Connections without an id (older backends,
+  // undialed ssh) keep a per-connection key — no collapse.
   const backends = new Map<
     string,
     { connection: RegistryConnection; order: number; profile: string; profileMetadata?: RosterProfileMetadata }[]
   >()
 
   for (const { connection, installId, order: rank, profile, profileMetadata } of identities.values()) {
-    const key = installId ? `id:${installId}\0${profile}` : `conn:${connection.id}\0${profile}`
+    const key = installId
+      ? `id:${installId}\0${servedProfile(connection, profile)}`
+      : `conn:${connection.id}\0${profile}`
+
     const group = backends.get(key)
 
     if (group) {
@@ -966,7 +948,7 @@ export function buildAgentRoster(
       connectionKind: connection.kind,
       connectionLabel: connection.label,
       profile,
-      targetProfile: connection.remoteProfile || profile,
+      targetProfile: servedProfile(connection, profile),
       handle: agentHandle(profile, connection.label, (counts.get(profile) || 0) > 1),
       ...(profileMetadata ? { profileMetadata } : {})
     })
@@ -1305,12 +1287,9 @@ export function mergeConnectionInput(input: ConnectionInput, existing?: null | R
 }
 
 /**
- * True when an edit changes how a connection is DIALED — endpoint, auth, or
- * ssh routing fields — as opposed to a cosmetic label rename. Callers use
- * this to decide whether live pooled backends / renderer sockets for the
- * connection must be recycled after a save: a label-only edit keeps traffic
- * flowing, while a url/token/host change means everything currently open
- * points at the OLD target and must be torn down and re-dialed.
+ * An endpoint, auth, Cloud binding or SSH routing change means pooled backends
+ * and renderer sockets still point at the old target, even if the URL was
+ * reused. A label or display name edit alone keeps traffic flowing.
  */
 export function connectionDialFieldsChanged(before: RegistryConnection, after: RegistryConnection): boolean {
   if (before.kind !== after.kind) {
@@ -1321,6 +1300,9 @@ export function connectionDialFieldsChanged(before: RegistryConnection, after: R
     'url',
     'authMode',
     'org',
+    'cloudAccountId',
+    'cloudMachineId',
+    'portalAgentId',
     'host',
     'user',
     'port',
@@ -1353,21 +1335,16 @@ function localEntry(label = 'This device'): RegistryConnection {
   return { id: LOCAL_CONNECTION_ID, kind: 'local', label }
 }
 
-/**
- * Coerce arbitrary parsed JSON into a valid registry: version stamped, a
- * local entry guaranteed, labels de-duplicated defensively (suffix, never
- * drop), primary always pointing at an existing entry. A hand-edited or
- * corrupt file degrades to a minimal local-only registry rather than
- * throwing at boot.
- */
-/** The machine-sync fields a remote/cloud row carries (absent when malformed). */
+/** Native Portal selections identify a machine without claiming gateway sync ownership. */
 export function cloudMachineFields(
-  entry: Record<string, unknown>
-): Pick<RegistryConnection, 'autoDiscovered' | 'cloudAccountId' | 'cloudMachineId'> {
+  entry: Record<string, unknown> | RegistryConnection
+): Pick<RegistryConnection, 'autoDiscovered' | 'cloudAccountId' | 'cloudMachineId' | 'portalAgentId'> {
   const link = cloudMachineLink(entry)
 
   if (!link) {
-    return {}
+    const id = entry.kind === 'cloud' && typeof entry.portalAgentId === 'string' && entry.portalAgentId.trim()
+
+    return id ? { portalAgentId: id } : {}
   }
 
   return {
@@ -1377,6 +1354,7 @@ export function cloudMachineFields(
   }
 }
 
+/** Repair loaded registries: always keep local, unique labels and a valid primary. */
 export function normalizeRegistry(raw: unknown): ConnectionRegistry {
   const parsed = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {}
   const rawConnections = Array.isArray(parsed.connections) ? parsed.connections : []
@@ -1463,7 +1441,7 @@ export function normalizeRegistry(raw: unknown): ConnectionRegistry {
       seenLabels.add(labelKey(label))
       seenIds.add(id)
 
-      const clean: RegistryConnection = { id, kind, label }
+      const clean: RegistryConnection = { id, kind, label, ...cloudSelfFields(kind, entry) }
 
       if (kind === 'remote' || kind === 'cloud') {
         const url = String(entry.url || '').trim()
@@ -1767,21 +1745,28 @@ export function setLastUsedConnection(registry: ConnectionRegistry, id: string):
   return { ...registry, lastUsed: id }
 }
 
+function registeredGateway(registry: ConnectionRegistry, url: string) {
+  return registry.connections.find(connection => {
+    if (connection.kind !== 'remote' && connection.kind !== 'cloud') {
+      return false
+    }
+
+    try {
+      return normalizeRemoteBaseUrl(connection.url) === url
+    } catch {
+      return false
+    }
+  })
+}
+
 /**
- * Reconcile a successfully-coerced global v1 connection config into the v2
- * registry. Settings still writes connection.json for compatibility, but an
- * Apply must publish the same primary identity to connections.json in the
- * same transaction or the live remote descriptor has no connectionId.
- *
- * Remote-shaped entries are matched by normalized URL across remote/cloud so
- * changing provenance never duplicates a gateway. Existing identity and
- * user-chosen label win; a Cloud name upgrades only the default host label. Switching to
- * local keeps registered remotes available while moving primary/last-used
- * back to This device.
+ * Apply must publish the same primary in both registry versions or the live descriptor loses its id.
+ * Match remote/cloud by normalized URL, preserving custom labels. Local keeps remotes available.
  */
 export function reconcileAppliedGlobalConnection(
   registry: ConnectionRegistry,
-  config: Record<string, any>
+  config: Record<string, any>,
+  confirmedMachineId?: string
 ): ConnectionRegistry {
   const mode = config?.mode
 
@@ -1798,17 +1783,7 @@ export function reconcileAppliedGlobalConnection(
   const block = config.remote && typeof config.remote === 'object' ? config.remote : {}
   const url = normalizeRemoteBaseUrl(block.url)
 
-  const existing = registry.connections.find(connection => {
-    if (connection.kind !== 'remote' && connection.kind !== 'cloud') {
-      return false
-    }
-
-    try {
-      return normalizeRemoteBaseUrl(connection.url) === url
-    } catch {
-      return false
-    }
-  })
+  const existing = registeredGateway(registry, url)
 
   const kind: ConnectionKind = mode === 'cloud' ? 'cloud' : 'remote'
 
@@ -1837,6 +1812,14 @@ export function reconcileAppliedGlobalConnection(
     },
     registry
   )
+
+  // A Portal pick can reuse a gateway-synced row. Keep its ownership only
+  // when discovery confirms the same machine at this URL, not a replacement.
+  if (confirmedMachineId && existing?.cloudMachineId === confirmedMachineId) {
+    Object.assign(entry, cloudMachineFields(existing))
+  } else if (confirmedMachineId) {
+    entry.portalAgentId = confirmedMachineId
+  }
 
   return {
     ...upsertConnection(registry, entry),
@@ -1970,19 +1953,7 @@ export function reconcileRegistryDrift(
     return unchanged
   }
 
-  const alreadyRegistered = registry.connections.some(connection => {
-    if (connection.kind !== 'remote' && connection.kind !== 'cloud') {
-      return false
-    }
-
-    try {
-      return normalizeRemoteBaseUrl(connection.url) === url
-    } catch {
-      return false
-    }
-  })
-
-  if (alreadyRegistered) {
+  if (registeredGateway(registry, url)) {
     return unchanged
   }
 

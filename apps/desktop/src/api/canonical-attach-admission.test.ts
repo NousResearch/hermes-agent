@@ -32,9 +32,10 @@ const verbs = [
 const fakeOwner = async (method: string, result: unknown, owner: string) => {
   const server = await listen()
   const frames: FixtureFrame[] = []
-  const state = { connection: 0 }
+  const state: { connection: number; socket?: FixtureSocket } = { connection: 0 }
   server.on('connection', (socket: FixtureSocket) => {
     const dial = ++state.connection
+    state.socket = socket
 
     socket.on('message', bytes => {
       const frame: FixtureFrame = JSON.parse(bytes.toString())
@@ -139,6 +140,44 @@ test('a segment id is sent as the owner id its resume returned, once per socket'
       ['session.resume', 'segment-2'],
       ['image.attach_bytes', 'local-owner']
     ])
+  } finally {
+    await shut(client, server)
+  }
+})
+
+// The gateway parks every subscription an archived chat had (gateway/session_viewer_close.py park_viewers)
+// until it is resumed. Its id is no longer attached here, so using the reopened chat resumes it on this socket first.
+test('an archived chat is resumed again before its next request', async () => {
+  const image = { content_base64: 'aGk=', filename: 'shot.png' }
+  const { server, frames, sent, state } = await fakeOwner('image.attach_bytes', staged, 'local-owner')
+  const client = new HermesGateway()
+  const updated: unknown[] = []
+  client.onEvent(event => { if ((event.type as string) === 'session.updated') { updated.push(event.payload) } })
+
+  const send = (session_id: string) =>
+    client.request('image.attach_bytes', { session_id, profile: 'alpha', ...image })
+
+  const update = async (archived: boolean) => {
+    const seen = updated.length
+    state.socket!.send(JSON.stringify({ jsonrpc: '2.0', method: 'event', params: {
+      type: 'session.updated', session_id: 'local-owner', replay_epoch: '1', seq: seen + 1,
+      payload: { session_id: 'local-owner', operation: 'sidebar', archived } } }))
+    await expect.poll(() => updated.length).toBe(seen + 1)
+    frames.length = 0
+  }
+
+  try {
+    await client.connect(publicUrl(server))
+    await send('segment-2')
+    await update(false)
+    await send('segment-2')
+    expect(sent().map(frame => frame.method)).toEqual(['image.attach_bytes'])
+
+    for (const id of ['segment-2', 'local-owner']) {
+      await update(true)
+      await send(id)
+      expect(sent().map(frame => frame.method)).toEqual(['session.resume', 'image.attach_bytes'])
+    }
   } finally {
     await shut(client, server)
   }

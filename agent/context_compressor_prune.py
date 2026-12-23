@@ -24,11 +24,99 @@ logger = logging.getLogger("agent.context_compressor")
 _COLD_CACHE_MIN_RECLAIM_TOKENS = 16_000
 
 
+def _json_dict(text: Any) -> dict:
+    """Parse ``text`` as a JSON object; ``{}`` for empty, invalid, non-object, too-deep or oversized-integer input."""
+    try:
+        parsed = json.loads(text) if text else {}
+    except (ValueError, TypeError, RecursionError):
+        return {}
+    return parsed if isinstance(parsed, dict) else {}
+
+
+def _result_dict(content: str) -> dict:
+    """Read a result followed by failure guidance, not arbitrary bracketed text."""
+    body, marker, note = content.partition("\n\n[Tool loop ")
+    if marker and re.fullmatch(
+        r"(?:warning: (?:repeated_exact_failure_warning|same_tool_failure_warning)|hard stop: same_tool_failure_halt)"
+        r"; count=[0-9]+; .+\]", note.partition("\n\n")[0],
+    ):
+        return _json_dict(body)
+    return _json_dict(content)
+
+
+def _failure_suffix(reason: Any, label: str = "FAILED") -> str:
+    """`` FAILED: <reason>`` on one line, or `` FAILED`` when the payload carries no message."""
+    preview = " ".join(str(reason).split())[:80] if reason else ""
+    return f" {label}: {preview}" if preview else f" {label}"
+
+
+def _result_failure_suffix(content: str) -> str:
+    """`` FAILED: <error>`` for any tool payload with a top-level ``error`` / ``success: false``, else ``""``.
+    Without the outcome in the stub a failed call compresses into the same line as a success and the
+    post-compaction agent reports the success or chases the stub text as the error (#112710,
+    #131244). Bounded to one line so the stub stays a stub. A payload read from under an appended note
+    is marked without its text, which may be an external tool's."""
+    if payload := _json_dict(content):
+        return _payload_failure_suffix(payload)
+    return _failure_suffix(None) if _payload_failure_suffix(_result_dict(content)) else ""
+
+
+def _payload_failure_suffix(payload: dict) -> str:
+    """``_result_failure_suffix`` for an already-parsed payload."""
+    error = payload.get("error")
+    if not error and payload.get("success") is not False:
+        return ""
+    return _failure_suffix(error)
+
+
 def _cc():
     """The origin module, resolved lazily: avoids the import cycle and keeps tests that patch
     ``agent.context_compressor.X`` effective (attributes are read at call time)."""
     from agent import context_compressor
     return context_compressor
+
+
+def excerpt_running_turn(rows: list[dict[str, Any]], engine: Any) -> None:
+    """Shrink a UID-less engine's restored tool round, not its ask, call IDs or loaded skills.
+
+    Apply the engine's threshold to the aggregate: many modest results can fill the
+    window together. Keep the newest output whole once the round fits the budget.
+    """
+    tools = [i for i, row in enumerate(rows) if isinstance(row, dict) and row.get("role") == "tool"
+             and isinstance(row.get("content"), str)]
+    size = sum(len(rows[i]["content"]) for i in tools)
+    configured = getattr(engine, "proactive_prune_min_result_chars", None)
+    budget = configured if isinstance(configured, int) and configured > 0 else 8000
+    if size <= budget:
+        return
+    cc = _cc()
+    calls = cc._tool_calls_by_id(rows)
+    protected = cc._collect_protected_skill_names(rows, 0)
+    from agent.compression_marker import ELISION_MARKER_MAX_LEN, elide_middle
+
+    # A full unread stub per call can itself overflow a wide parallel round.
+    # Keep both ends even at the expense of the target when markers alone won't fit.
+    share = budget // len(tools)
+    edge = max(1, (share - ELISION_MARKER_MAX_LEN) // 2)
+    for i in tools:
+        original = rows[i]
+        body = original["content"]
+        name, args = calls.get(original.get("tool_call_id", ""), ("unknown", ""))
+        if cc._is_protected_skill_row(name, args, protected) or not cc._is_demotable_text(body, 0):
+            continue
+        if len(body) <= share:
+            continue
+        excerpt = body if is_unread_excerpt(original) else unread_excerpt_stub(name, args, body)
+        if len(excerpt) > share:
+            excerpt = elide_middle(body, edge, edge)
+        if len(excerpt) >= len(body):
+            continue
+        rows[i] = {**original, "content": excerpt}
+        mark_unread_excerpt(rows[i])
+        rows[i].pop("api_content", None)
+        size -= len(body) - len(excerpt)
+        if size <= budget:
+            break
 
 
 def _search_fields(content: str) -> dict:
@@ -151,7 +239,7 @@ def tool_output_text(tool_name: str, content: str) -> str:
         return content
     try:
         parsed = json.loads(content)
-    except (ValueError, TypeError):
+    except (ValueError, TypeError, RecursionError):
         return content
     if not isinstance(parsed, dict):
         return content

@@ -9,6 +9,7 @@ import { stubMenuDomApis } from '@/test/jsdom'
 import { PANE_TOGGLE_REVEAL_EVENT } from '../..'
 import { usePaneGroup, usePaneLifecycle, usePaneVisible } from '../../pane-visibility'
 import { group, type LayoutNode, split } from '../model'
+import { setTreePaneParked, startTreePaneOffscreen } from '../parked-panes'
 import {
   $activeTreeGroup,
   $collapsedTreeSides,
@@ -190,6 +191,31 @@ it('keeps a live body continuously connected across replacement IDs, ancestry an
   expect(mounts.get('live')).toBe(1)
   expect(unmounts.get('live') ?? 0).toBe(0)
   expect(disconnected).not.toContain(page)
+})
+
+it('starts only the body asked for off screen, hidden and laid out, and shows that same body later', () => {
+  setTreePaneParked('restored', true)
+  registerPane('restored')
+  startTreePaneOffscreen('live')
+  registerPane('live')
+  registerPane('plain', false)
+  setTree(group(['plain'], { id: 'chat' }))
+  render(<LayoutTreeRoot />)
+
+  const page = guest()!
+  const host = page.closest<HTMLElement>('[data-pane-host]')!
+  expect(page.dataset.visible).toBe('false')
+  expect(host.hasAttribute('inert')).toBe(true)
+  expect(host.style.width).toContain('1280px')
+  // A restored tab parked before it was ever shown still waits to be shown.
+  expect(guest('restored')).toBeNull()
+
+  act(() => setTreePaneParked('live', false))
+  setTree(group(['live'], { id: 'shown' }))
+  expect(guest()).toBe(page)
+  expect(page.dataset.visible).toBe('true')
+  expect(mounts.get('live')).toBe(1)
+  act(() => setTreePaneParked('restored', false))
 })
 
 it('marks a hidden keep-alive host with data-pane-hidden and clears it when active', () => {

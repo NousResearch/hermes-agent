@@ -397,6 +397,25 @@ describe('preview tiles mirror the visible session tabs', () => {
     expect(tree.treePanesWithPrefix('preview-tile:')).toEqual([`preview-tile:${ids[0]}`])
   })
 
+  it('starts a page opened for a chat off screen without showing it, and docks it on return', async () => {
+    const { preview, session, tree } = await setup()
+    const { registry } = await import('@/contrib/registry')
+    const { $offscreenStartPanes, isTreePaneParked } = await import('@/components/pane-shell/tree/parked-panes')
+
+    session.$selectedStoredSessionId.set('sess-front')
+    preview.openPreview(browserTarget('https://bg.example'), 'sess-back')
+    const pane = `preview-tile:${preview.$previewTabs.get()[0]!.id}`
+
+    expect(registry.getArea('panes').some(entry => entry.id === pane)).toBe(true)
+    expect($offscreenStartPanes.get().has(pane)).toBe(true)
+    expect(tree.treePanesWithPrefix('preview-tile:')).toEqual([])
+
+    session.$selectedStoredSessionId.set('sess-back')
+    expect(tree.treePanesWithPrefix('preview-tile:')).toEqual([pane])
+    expect(isTreePaneParked(pane)).toBe(false)
+    expect($offscreenStartPanes.get().has(pane)).toBe(false)
+  })
+
   it('brings a session back with its previews beside the chat, not stacked over it', async () => {
     const { model, preview, session, tree } = await setup()
 

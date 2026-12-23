@@ -925,8 +925,9 @@ class WebhookAdapter(BasePlatformAdapter):
         if outcome == "duplicate":
             return web.json_response({"status": "duplicate", "delivery_id": delivery_id}, status=200)
         if outcome == "queued":
-            return web.json_response({"status": "queued", "route": route_name, "event": event_type,
-                                      "delivery_id": delivery_id}, status=202)
+            return web.json_response(  # ty: ignore[missing-union-attribute]
+                {"status": "queued", "route": route_name, "event": event_type, "delivery_id": delivery_id},
+                status=202)
         if outcome == "queue_full":
             return _json_error("single-flight queue is full; retry this delivery", 429)
         return web.json_response({"status": "accepted", "route": route_name, "event": event_type,
@@ -978,10 +979,10 @@ class WebhookAdapter(BasePlatformAdapter):
         return _WebhookDeliveryIdentity.from_parts(
             profile, route_name, f"single-flight|{entity}|gen:{generation}").session_chat_id
 
-    def _sf_lane(self, route_name: str, route_config: dict, profile, payload: Any, event_type: str):
+    def _sf_lane(self, route_name: str, route_config: Optional[dict], profile, payload: Any, event_type: str):
         """The entity's single-flight lane, or None: flag off, or ``coalesce.key`` did not resolve —
         an event that cannot name its entity keeps its own per-delivery session unchanged."""
-        if route_config.get("single_flight") is not True:
+        if not isinstance(route_config, dict) or route_config.get("single_flight") is not True:
             return None
         coalesce = route_config.get("coalesce")
         key = coalesce.get("key") if isinstance(coalesce, dict) else None
@@ -1091,21 +1092,23 @@ class WebhookAdapter(BasePlatformAdapter):
                 await self._deliver_to(snapshot_destination(self, self._delivery_info.get(session_chat_id)),
                                        session_chat_id, reply)
             return "accepted"
+        sf_gen, sf_idle = None, 0.0
         if lane is not None:
             # Mark live BEFORE returning so the very next event for this entity parks; the row's
             # settlement drops it again (``_finalize_delivery`` → ``SingleFlight.settled``).
-            event._sf_gen = self._single_flight.admitted(lane, session_chat_id, receipt.ref.session_id)
-            event._sf_idle_seconds = lane.idle_seconds
+            sf_gen = self._single_flight.admitted(lane, session_chat_id, receipt.ref.session_id)
+            sf_idle = lane.idle_seconds
             logger.info("[webhook] delivery %s admitted into single-flight session %s (lane=%s)",
                         delivery_id, receipt.ref.session_id, lane.key)
         from gateway.session_authorities import active_authority, authority_for_profile_id
         runner = self._message_handler.__self__
         authority = authority_for_profile_id(runner, receipt.ref.profile_id) or active_authority(runner)
-        task = asyncio.create_task(self._finalize_delivery(event, authority, receipt))
+        task = asyncio.create_task(self._finalize_delivery(event, authority, receipt,
+                                                           sf_gen=sf_gen, sf_idle=sf_idle))
         self._track_background_task(task)
         return "accepted"
 
-    async def _finalize_delivery(self, event, authority, receipt):
+    async def _finalize_delivery(self, event, authority, receipt, *, sf_gen=None, sf_idle=0.0):
         from dataclasses import asdict
         from gateway.platforms.api_server_store import authority_store
         try:
@@ -1116,19 +1119,17 @@ class WebhookAdapter(BasePlatformAdapter):
                     asyncio.get_running_loop().create_future())
                 await asyncio.shield(waiter)
                 row = admissions.get(admission_id=receipt.admission_id)
-            gen = getattr(event, '_sf_gen', None)
-            if gen is not None:
+            if sf_gen is not None:
                 # The lane drains FIRST — a parked event is admitted while this task sleeps out the
                 # idle window — then a stale close is a no-op: end_after_settlement requires every
                 # admission terminal on this generation, and the late admission has neither.
-                self._single_flight.settled(gen)
+                self._single_flight.settled(sf_gen)
             event._webhook_receipt = (authority, authority._receipt(asdict(row)))
-            idle = getattr(event, '_sf_idle_seconds', 0.0)
-            if idle:
+            if sf_idle:
                 # single_flight: hold the entity session open for the reuse window, so an event that
                 # lands within ``single_flight_idle_seconds`` of the last turn joins it instead of
                 # paying a fresh session.
-                await asyncio.sleep(idle)
+                await asyncio.sleep(sf_idle)
             await self._end_webhook_session(event, event.source.chat_id)
         except Exception:
             logger.exception("[webhook] Could not finalize admitted delivery %s", receipt.admission_id)

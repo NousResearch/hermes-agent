@@ -114,7 +114,7 @@ async def test_other_entity_gets_its_own_session():
 @pytest.mark.asyncio
 async def test_idle_window_reuses_then_expires_into_a_new_session():
     """(c) Inside ``single_flight_idle_seconds`` an event joins the open session; past it, a new one."""
-    adapter = WebhookAdapter(_config(single_flight_idle_seconds=60))
+    adapter = WebhookAdapter(_config(single_flight_idle_seconds=5))
     app = web.Application()
     mount_authority(app, adapter)
     app.router.add_post('/webhooks/{route_name}', adapter._handle_webhook)
@@ -244,7 +244,13 @@ async def test_full_queue_refuses_and_releases(monkeypatch):
         assert (await queued.json())['status'] == 'queued'
         full = await _post(client, _body(1, 'third'), 'wake-a3')
         assert full.status == 429, await full.text()
-        # Released: the same delivery id is not a duplicate — it queues again.
+        # The queue is still full while wake-a2 holds the only slot — a resend is refused again,
+        # never answered "duplicate" (the receipt was released).
+        assert (await _post(client, _body(1, 'third'), 'wake-a3')).status == 429
+        await _settle(authority, _rows(authority)[0]['target_session_id'])
+        assert await async_wait_until(lambda: len(_rows(authority)) == 2, timeout=10,
+                                      what='the parked admission to commit')
+        # Slot drained: the same delivery id parks instead of answering "duplicate".
         resent = await _post(client, _body(1, 'third'), 'wake-a3')
         assert resent.status == 202
         assert (await resent.json())['status'] == 'queued'

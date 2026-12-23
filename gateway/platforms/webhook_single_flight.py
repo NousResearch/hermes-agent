@@ -34,7 +34,7 @@ import logging
 import time
 from collections import deque
 from dataclasses import dataclass, field
-from typing import Any, Awaitable, Callable, Deque, Optional
+from typing import Any, Awaitable, Callable, Optional
 
 logger = logging.getLogger(__name__)
 
@@ -94,7 +94,7 @@ class SingleFlightLane:
     mint_args: tuple
     generation: int = 0
     idle_seconds: float = DEFAULT_IDLE_SECONDS
-    parked: Deque[ParkedEvent] = field(default_factory=deque)
+    parked: deque[ParkedEvent] = field(default_factory=deque)
     gens: dict[str, GenState] = field(default_factory=dict)
     pump: Optional[asyncio.Task] = None
 
@@ -182,7 +182,7 @@ class SingleFlight:
                 deadline = lane.parked[0].deadline
                 try:
                     await asyncio.wait_for(gen.drained.wait(), timeout=max(0.0, deadline - self._clock()))
-                except asyncio.TimeoutError:
+                except TimeoutError:
                     lane.generation += 1
                     lane.chat_id = self._mint(lane.mint_args, lane.generation)
                     logger.info("[webhook] single-flight parked batch on %s exceeded its wait bound — "
@@ -192,7 +192,8 @@ class SingleFlight:
                 await self._admit(lane, item)
         finally:
             lane.pump = None
-            if lane.parked:
+            task = asyncio.current_task()
+            if lane.parked and not (task is not None and task.cancelling()):
                 self._start_pump(lane)
 
     async def flush(self) -> None:

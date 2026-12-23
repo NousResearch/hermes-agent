@@ -152,7 +152,8 @@ def _cover_unseen_rows(agent: Any, lease: Any, messages: list, in_place: bool) -
     and would drop the row or copy the input twice. The in-place commit takes the exact ids it covers and
     re-appends every other row, so this pass commits in place whatever the configured mode, and the next pass
     is back to it. Held rows are named by row id or ``message_uid``; rows a repair folded into a held dict
-    follow that dict's own row. ``safe`` is False when a row's owner cannot be told: compaction is put off."""
+    follow that dict's own row. A finished exchange is not kept unread: a rotating pass adopts it as before.
+    ``safe`` is False when a row's owner cannot be told: compaction is put off."""
     saved_sid, saved_row = vars(agent).get("_input_saved_for_compaction") or (None, None)
     if saved_sid is None or saved_sid != lease.sid or lease.db is None:
         return in_place, True
@@ -192,6 +193,11 @@ def _cover_unseen_rows(agent: Any, lease: Any, messages: list, in_place: bool) -
         held.update(behind if len(behind) == count else [r for r in below if r < newest])
     if below[-1] in held:
         return in_place, True
+    if not in_place:
+        roles = [m.get("role") for m in rows if m.get("_row_id") in uids and newest < m["_row_id"] < saved_row
+                 and m["_row_id"] not in held]
+        if "user" in roles and "assistant" in roles[roles.index("user"):]:
+            return False, True  # a turn another surface finished: ``_adopt_grown_durable_parent`` reads it in order
     lease.covered_ids = sorted(row_id for row_id in uids if row_id in held)
     return True, True
 

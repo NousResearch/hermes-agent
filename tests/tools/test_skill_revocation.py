@@ -881,3 +881,60 @@ def test_update_command_exits_non_zero_when_only_a_revoked_skill_is_installed(ho
     _revoke(home, LISTED)
     assert cli_hub.skills_command(Namespace(skills_action="update", name=None, force=False)) == 1
     assert REASON in capsys.readouterr().out
+
+
+# ── The download's time limit ────────────────────────────────────────────────
+
+def _response(chunks, redirect=False):
+    request = httpx.Request("GET", "https://hermes-assets.nousresearch.com/api/revoked-skills.json")
+    response = httpx.Response(302 if redirect else 200, request=request,
+                              headers={"location": str(request.url)} if redirect else {})
+    if redirect:
+        response.next_request = request
+    response.iter_raw = chunks
+    context = MagicMock()
+    context.__enter__.return_value = response
+    context.__exit__.return_value = False
+    return context
+
+
+@pytest.mark.parametrize("step", ["next address", "redirect", "body start", "body end"])
+def test_no_step_of_the_list_download_runs_past_its_limit(home, monkeypatch, online, step):
+    now, asked = [1000.0], []
+    monkeypatch.setattr(online.module.time, "monotonic", lambda: now[0])
+    body = json.dumps({"revoked": [LISTED]}).encode()
+
+    def chunks():
+        yield body
+        if step == "body end":
+            now[0] += 11
+
+    def stream(_method, url, **_kw):
+        asked.append(url)
+        if step != "body end":
+            now[0] += 11  # the answer to the first request arrives after the limit
+        if step == "next address":
+            raise httpx.ConnectTimeout("slow")
+        return _response(chunks, redirect=step == "redirect")
+
+    monkeypatch.setattr(httpx, "stream", stream)
+    online.module.refresh()
+
+    assert len(asked) == 1 and "evil/pack" not in _listed_repos(online)
+
+
+def test_a_read_that_stalls_does_not_hold_the_caller_past_the_limit(home, monkeypatch, online):
+    release = threading.Event()
+
+    def chunks():
+        release.wait(30)
+        yield b""
+
+    monkeypatch.setattr(httpx, "stream", lambda *_a, **_k: _response(chunks))
+    monkeypatch.setattr(online.module, "_DOWNLOAD_SECONDS", 0.3)
+    started = time.monotonic()
+    try:
+        online.module.refresh()
+        assert time.monotonic() - started < 10
+    finally:
+        release.set()

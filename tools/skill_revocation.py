@@ -150,8 +150,7 @@ def refresh(home: Optional[Path] = None, *, max_age: float = INSTALL_REFRESH_SEC
         try:
             import httpx  # health: allow PLC0415 -- skill listing imports this module and never fetches
 
-            rows = _rows(json.loads(plugin_catalog.download_published_json(
-                httpx, LIVE_URLS, _check_payload, _DOWNLOAD_SECONDS)))
+            rows = _rows(json.loads(_download(httpx)))
             entries = [entry for entry in map(_parse_row, rows) if entry]
             if not all(map(_is_intact, rows)):  # a damaged row may be one we already know: keep what we have
                 entries = list(dict.fromkeys(entries + _read(saved)))
@@ -161,6 +160,29 @@ def refresh(home: Optional[Path] = None, *, max_age: float = INSTALL_REFRESH_SEC
         except Exception:
             logger.debug("Revoked skills list: fetch failed, using the saved copy", exc_info=True)
             _fetch_failed_until = time.monotonic() + _FAILURE_SECONDS
+
+
+def _download(httpx: Any) -> bytes:
+    """The published list, or ``TimeoutError`` after ``_DOWNLOAD_SECONDS``: httpx limits each connect and
+    read on its own, and name resolution not at all, so the wait is bounded here."""
+    done: list[tuple[Optional[bytes], Optional[Exception]]] = []
+
+    def run() -> None:
+        try:
+            done.append((plugin_catalog.download_published_json(
+                httpx, LIVE_URLS, _check_payload, _DOWNLOAD_SECONDS), None))
+        except Exception as exc:
+            done.append((None, exc))
+
+    worker = spawn_context_thread(run, name="revoked-skills-download")
+    worker.start()
+    worker.join(_DOWNLOAD_SECONDS)
+    if not done:
+        raise TimeoutError(f"revoked skills list download exceeded {_DOWNLOAD_SECONDS:g}s")
+    body, failure = done[0]
+    if failure is not None:
+        raise failure
+    return body
 
 
 def refresh_in_background(home: Optional[Path] = None) -> None:

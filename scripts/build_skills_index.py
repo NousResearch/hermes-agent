@@ -91,7 +91,7 @@ def main():
 
     all_skills: list[dict] = []
 
-    # Publication is deliberately narrower than the interactive CLI source router.
+    # Hermes refuses skills.sh and ClawHub, so neither registry is crawled or published.
     SOURCE_LIMITS = {
         "lobehub": 100_000,
         "browse-sh": 5_000,

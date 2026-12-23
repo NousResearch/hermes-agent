@@ -1,6 +1,6 @@
 name: netapi
 repo: https://github.com/coderockers/hermes-plugin-netapi
-sha: 2d2f2d5a621ed1140e03526e3e8d5cfdf1d78b1f
+sha: 3ed425f1618ca5cf18b5882cf6dc8d5e0fed0c9f
 description: >-
   Domain and IP data from NetAPI: compromised-list and adult-list checks for a domain or IP, a search of domains
   registered in the last 1-7 days, Top 1M rank and list, popular websites by country, TLD, registrar and DNS

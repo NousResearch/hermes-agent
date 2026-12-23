@@ -110,10 +110,18 @@ def _archive(step: Step, payload: dict[str, Any]) -> dict[str, Any]:
 
 def _check_publication(step: Step, payload: dict[str, Any]) -> dict[str, Any]:
     """The publish payload checks, in order; returns the child's model config with the parent's lineage markers."""
-    require_fields(payload, _PUBLISH_FIELDS)
+    require_fields(payload, _PUBLISH_FIELDS, optional=("excluded_tail_ids", "excluded_tail_uids"))
     text(payload["child_session_id"])
     text(payload["compression_lock_holder"])
     _watermarks(payload)
+    excluded_tail_ids = payload.get("excluded_tail_ids")
+    if excluded_tail_ids is not None and (not isinstance(excluded_tail_ids, list)
+                                          or any(type(i) is not int or not (1 <= i <= 0x7FFFFFFFFFFFFFFF) for i in excluded_tail_ids)):
+        refuse("invalid_params")
+    excluded_tail_uids = payload.get("excluded_tail_uids")
+    if excluded_tail_uids is not None and (not isinstance(excluded_tail_uids, list)
+                                           or any(not isinstance(u, str) or not u for u in excluded_tail_uids)):
+        refuse("invalid_params")
     if payload["require_compression_lease"] is not True or type(payload["require_lease_refresh"]) is not bool:
         refuse("invalid_params")
     if not 0.1 <= number(payload["lease_ttl_seconds"]) <= 3600:
@@ -172,13 +180,17 @@ def _publish(step: Step, payload: dict[str, Any]) -> dict[str, Any]:
     if worker is None:
         raise stale_generation("session", sid)
     watermark, ceiling = payload["watermark"], payload["watermark_ceiling"]
+    excluded = payload.get("excluded_tail_ids")
+    excluded_uids = payload.get("excluded_tail_uids")
     stamps = step.store.lineage.publish_compression_child(
         SessionId(sid), CompressionChild(session_id=SessionId(child), source=payload["source"], model=payload["model"], model_config=config,
                                          system_prompt=payload["system_prompt"], cwd=payload["cwd"], profile_name=payload["profile_name"]),
         [new_message(m) for m in payload["messages"]], compression_lock_holder=payload["compression_lock_holder"],
         require_compression_lease=payload["require_compression_lease"], require_lease_refresh=payload["require_lease_refresh"],
         lease_ttl_seconds=payload["lease_ttl_seconds"], watermark=None if watermark is None else MessageId(watermark),
-        watermark_ceiling=None if ceiling is None else MessageId(ceiling))
+        watermark_ceiling=None if ceiling is None else MessageId(ceiling),
+        excluded_tail_ids=None if excluded is None else tuple(MessageId(i) for i in excluded),
+        excluded_tail_uids=None if excluded_uids is None else tuple(excluded_uids))
     advance_local_target(step.store, step.scope, step.authority, step.tables, sid, child)
     _move_automation(step.tables.setdefault("state_meta", {}), sid, child)
     session_runtime(step.authority, child)["generation"] = worker["generation"]

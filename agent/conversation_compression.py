@@ -3125,17 +3125,12 @@ def _publish_rotated_compaction(
     store = agent_interface(agent)
     if _parent_deliberately_ended(agent._session_db, old_session_id, store):
         raise RuntimeError(f"Compression parent already ended: {old_session_id}")
-    # Foreign-tail ceiling: the flush below writes OUR rows (already in handoff);
-    # rows above the lease watermark (lease start, or the newest adopted-snapshot row) up to this MAX(id)
-    # are foreign appends.
-    # No trustworthy ceiling means the clone could duplicate the handoff: skip tail preservation this rotation.
-    _foreign_tail_ceiling = None
-    with contextlib.suppress(Exception):
-        _foreign_tail_ceiling = _active_watermark(store, agent._session_db, agent.session_id)
+    from agent.conversation_compression_archive import prepare_rotation_tail, rotation_tail_terms
+    supports_exclusions, own_uids, pre_flush_ceiling = prepare_rotation_tail(
+        messages, lambda: _active_watermark(store, agent._session_db, agent.session_id), agent._session_db)
     with contextlib.suppress(Exception):  # best-effort — don't block compression on a flush error
         agent._flush_messages_to_session_db(messages, conversation_history=persisted_history)
-    # Publish closure + child + handoff in one transaction so no reader sees an empty child. Child stays on the
-    # parent's profile ("default" persists as NULL) and keeps a live /yolo; publish COALESCEs from the parent row.
+    # Publish closure + child + handoff in one transaction so no reader sees an empty child; child keeps parent profile and live /yolo.
     _profile_for_child = None
     with contextlib.suppress(Exception):
         from hermes_cli.profiles import get_active_profile_name
@@ -3154,8 +3149,11 @@ def _publish_rotated_compaction(
     lease_terms = dict(
         compression_lock_holder=lease.holder, require_compression_lease=lease.holder is not None,
         require_lease_refresh=lease.holder is not None, lease_ttl_seconds=lease.ttl,
-        watermark=(lease.watermark if _foreign_tail_ceiling is not None else None),
-        watermark_ceiling=_foreign_tail_ceiling,
+        **rotation_tail_terms(
+            messages, compressed, watermark=lease.watermark,
+            pre_flush_ceiling=pre_flush_ceiling, excluded_tail_uids=own_uids,
+            supports_exclusions=supports_exclusions,
+        ),
     )
     from session_rules.recovery import without_projected_orphans
     durable = without_projected_orphans(compressed)

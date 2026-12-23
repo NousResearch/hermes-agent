@@ -1131,6 +1131,7 @@ def _step_stops(payload: dict[str, Any]) -> bool:
 def _send_step(backend, step, fence, session_id, capture_after):
     if step["action"] == "move" or "path" in step:
         target = backend._last_target
+        bound = _input_target(backend) if capture_after else None
 
         def gesture_fence():
             fence()
@@ -1141,7 +1142,7 @@ def _send_step(backend, step, fence, session_id, capture_after):
         backend.notebook.invalidate()
         res = (backend.move_cursor(*step["coordinate"]) if step["action"] == "move"
                else backend.drag_path(step["path"], gesture_fence))
-        return _maybe_follow_capture(backend, res, capture_after, fence, session_id=session_id)
+        return _maybe_follow_capture(backend, res, capture_after, fence, session_id=session_id, bound=bound)
     return _dispatch(backend, step["action"], {**step, "capture_after": capture_after},
                      fence=fence, session_id=session_id)
 
@@ -1280,6 +1281,7 @@ def _dispatch(backend: ComputerUseBackend, action: str, args: dict[str, Any], fe
     # handlers forward their kwargs to the backend verbatim, so the lease fence and the dedup session key ride
     # only on read handlers (delivery kwargs would leak into backend input calls, and vice versa). Input reaches
     # the fence through ``backend.input_fence`` for this call only: its pre-input reads can outlast the lease.
+    bound = _input_target(backend) if spec.input and args.get("capture_after") else None
     if spec.input:
         backend.input_fence = fence
     try:
@@ -1289,7 +1291,7 @@ def _dispatch(backend: ComputerUseBackend, action: str, args: dict[str, Any], fe
         if spec.input:
             backend.input_fence = None
     return res if isinstance(res, (str, dict)) else _maybe_follow_capture(backend, res, bool(args.get("capture_after")), fence,
-                                                                         session_id=session_id)
+                                                                         session_id=session_id, bound=bound)
 
 # ── Response shaping ────────────────────────────────────────────────────────
 def _classify_action_result(res: ActionResult) -> dict[str, Any]:
@@ -1517,16 +1519,21 @@ def _capture_response(cap: CaptureResult, max_elements: int = _DEFAULT_MAX_ELEME
     return _text_capture_payload(v, "\n".join(lines), extra)
 
 def _maybe_follow_capture(backend: ComputerUseBackend, res: ActionResult, do_capture: bool,
-                          fence: Callable[[], None] = lambda: None, session_id: Optional[str] = None) -> Any:
+                          fence: Callable[[], None] = lambda: None, session_id: Optional[str] = None,
+                          bound: Optional[InputTarget] = None) -> Any:
     # No follow-up capture after a failed action: a normal-looking screenshot would suggest success.
     if not do_capture or not res.ok:
         return _text_response(res)
     try:
         # Recapture the exact window when known: on Linux several unrelated windows may share an app name, so
         # app-only recapture can switch targets.
-        target = _input_target(backend)
+        # ``bound`` is that window as it was BEFORE the input: a driver reconnect clears the live target, and
+        # falling back to the frontmost window would show, and arm, one that never received the input.
+        current = _input_target(backend)
+        target = bound if bound and current["pid"] is None else current
         if target["pid"] is not None and target["window_id"] is not None:
-            cap = backend.capture(mode=_capture_after_mode(), pid=target["pid"], window_id=target["window_id"])
+            lost = {"app": target["app"]} if current["pid"] is None else {}
+            cap = backend.capture(mode=_capture_after_mode(), pid=target["pid"], window_id=target["window_id"], **lost)
         else:
             cap = backend.capture(mode=_capture_after_mode(), app=target["app"])
     except Exception as e:

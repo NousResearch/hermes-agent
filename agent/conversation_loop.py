@@ -308,12 +308,12 @@ def _join_truncated_parts(parts: list[tuple[str, bool]]) -> str:
     joined = ""
     previous_was_partial_stub = False
     for part, is_partial_stub in parts:
-        if previous_was_partial_stub and joined and part:
-            # Overlap can't exceed len(part): scan only that tail of ``joined``.
-            part = part[_continuation_overlap_length(joined[-len(part):], part):]
-        if joined and not joined[-1].isspace() and part and not part[0].isspace():
+        # Overlap can't exceed len(part): scan only that tail of ``joined``.
+        overlap = _continuation_overlap_length(joined[-len(part):], part) if previous_was_partial_stub else 0
+        # Resent text already shows what follows the cut; a newline there would split a word or code.
+        if not overlap and joined and not joined[-1].isspace() and part and not part[0].isspace():
             joined += "\n"
-        joined += part
+        joined += part[overlap:]
         previous_was_partial_stub = is_partial_stub
     return joined
 

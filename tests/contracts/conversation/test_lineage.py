@@ -1222,3 +1222,27 @@ def test_counters_unknown_session_reads_default_and_writes_nothing(backend, scop
     store_a.lineage.set_compression_fallback_streak(SessionId("cp-ctr-iso"), 7)
     # CONTRACT: scope isolation.
     assert store_b.lineage.compression_fallback_streak(SessionId("cp-ctr-iso")) == 0
+
+
+def test_publish_compression_child_excluded_tail_ids_keeps_foreign_appends(backend, scope_a):
+    """CONTRACT: excluded_tail_ids skips only the named own rows above watermark while cloning foreign appends."""
+    store = backend.open(scope_a)
+    parent, child = SessionId("cp-excl-parent"), SessionId("cp-excl-child")
+    store.sessions.create(_new(parent))
+    store.messages.append(parent, _msg("before-watermark"))
+    watermark = store.messages.active_watermark(parent).last_active
+    assert watermark is not None
+    store.messages.append(parent, _msg("foreign-before"))
+    own_flushed = store.messages.append(parent, _msg("own-flushed"))
+    store.messages.append(parent, _msg("foreign-after"))
+    holder = store.coordination.try_acquire_compression_lock(session_id=parent, holder="holder-excl", ttl_seconds=60.0)
+    assert holder
+    store.lineage.publish_compression_child(
+        parent, _child(child), [_msg("summary"), _msg("own-flushed")],
+        compression_lock_holder="holder-excl", watermark=watermark,
+        excluded_tail_ids=(own_flushed,),
+    )
+    contents = [m.content for m in store.messages.read_conversation(child)]
+    assert contents == ["summary", "own-flushed", "foreign-before", "foreign-after"]
+    child_row = store.sessions.get(child)
+    assert child_row is not None and child_row.message_count == 4

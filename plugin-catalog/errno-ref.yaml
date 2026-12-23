@@ -9,6 +9,7 @@ category: tools
 requires_hermes: ">=0.21.5"
 docs_url: https://github.com/olric3015/hermes-plugins/tree/main/errno-ref
 version: "1.0.0"
+image: https://raw.githubusercontent.com/olric3015/hermes-plugins/a31db4dd1ec2baec17efed038f005f439c014f06/docs/errno-ref-card.png
 platforms: []
 capabilities:
   provides_tools: []

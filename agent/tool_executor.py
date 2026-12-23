@@ -643,7 +643,8 @@ def _run_with_activity_heartbeat(agent, function_name: str, fn):
 
 def _pre_tool_block(agent, ref: _ToolCallRef):
     """Run ``pre_tool_call`` plugin hooks; returns ``(block_message, final_args)`` with any
-    hook-modified args applied. Hook failures never block."""
+    hook-modified args applied. Hook failures never block, but warn: a guard that errored must not look
+    like a guard that allowed the call."""
     try:
         from hermes_cli.plugins import _dispatch_pre_tool_call_hooks
 
@@ -654,7 +655,8 @@ def _pre_tool_block(agent, ref: _ToolCallRef):
             middleware_trace=list(ref.trace),
         )
         return block_msg, (ref.args if modified_args is None else modified_args)
-    except Exception:
+    except Exception as exc:
+        logger.warning("pre_tool_call hooks failed for %s, call not blocked: %s", ref.name, exc, exc_info=True)
         return None, ref.args
 
 

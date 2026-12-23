@@ -280,7 +280,9 @@ def _pre_dispatch_guards(function_name: str, function_args: dict[str, Any], skip
         except Exception as _hook_err:
             logger.debug("pre_tool_call hook error: %s", _hook_err)
         if block_message is not None:
-            return function_args, (tool_error(block_message), "plugin_block", block_message)
+            # Not tool_error: its 2,048-character cap is for runaway exceptions, and this text is the
+            # hook's instruction to the agent.
+            return function_args, (json.dumps({"error": block_message}, ensure_ascii=False), "plugin_block", block_message)
 
     # ACP/Zed edit approval before any file mutation. The requester is bound
     # via ContextVar only for ACP sessions, so CLI/gateway paths are unaffected.

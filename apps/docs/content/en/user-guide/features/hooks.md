@@ -2199,7 +2199,7 @@ Except for `pre_tool_call` exit code 2 described below, malformed JSON, ordinary
 A `pre_tool_call` hook that exits with code **2** blocks the tool call even when its stdout carries no block JSON. The block message is resolved in priority order:
 
 1. stdout block JSON (`reason` / `message`), when present;
-2. the first 400 characters of stderr;
+2. stderr, whole up to 100,000 characters (the same limit as a tool result; a longer reason is cut with a visible marker);
 3. a generic `"Blocked by shell hook."` default.
 
 So the simplest possible blocking hook is:

@@ -112,9 +112,10 @@ class VisionMessagePrepMixin:
         if is_data_url:
             try:
                 vision_source, cleanup_path = self._materialize_data_url_for_vision(vision_source)
-            except Exception as e:
-                # Fail this image, not the request. Not cached: a full disk can clear, and retrying is free.
-                return f"[The {role_label} attached an image. Image analysis failed: {e}]"
+            except (OSError, ValueError) as exc:
+                # Do not cache local failures or pass temporary file paths to the model.
+                reason = exc.strerror if isinstance(exc, OSError) and exc.strerror else "could not prepare the inline image"
+                return f"[The {role_label} attached an image. Image analysis failed locally: {reason}.]"
             if not vision_source:
                 # Only the size guard returns an empty source. It counts base64; people see file size (3/4).
                 limit_mib = VisionMessagePrepMixin._MAX_DATA_URL_BASE64_BYTES * 3 // 4 // 1024 ** 2

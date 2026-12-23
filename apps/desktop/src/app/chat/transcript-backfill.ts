@@ -564,14 +564,14 @@ function mergeOverlappingTail(previous: ChatMessage[], refreshedTail: ChatMessag
       // A completed live reply is addressed by its final row; hydration can
       // fold that row into an earlier tool bubble. Give both the fold's slot,
       // so the fresh copy replaces the live one without losing its leading rows.
-      // Partial/live bubbles may still hold an uncommitted suffix.
+      // Without a named final row, partial/live bubbles may still hold an uncommitted suffix.
       const covered =
         !fresh &&
         !message.pending &&
         !message.interim &&
         !message.error &&
-        message.durableComplete !== false &&
-        message.persistedTurn?.complete !== false &&
+        (message.persistedTurn?.final_assistant_row_id !== undefined ||
+          (message.durableComplete !== false && message.persistedTurn?.complete !== false)) &&
         folded?.role === message.role &&
         sourceIds.every(id => refreshedBySource.get(id) === folded)
 

@@ -897,10 +897,10 @@ See [`ChatInfo`](./platform.md#chat-info).
 
 ### ToolsetTransport.toolsets_for_chat [#toolset-transport-toolsets-for-chat]
 
-Name the toolsets this chat may use. `None` keeps the platform's own toolsets, an empty sequence allows no tools, and `chat_type` is the type its messages arrived with, such as `dm` or `group`.
+Name the toolsets this chat may use. `None` keeps the platform's own toolsets, an empty answer allows no tools, and `chat_type` is the type its messages arrived with, such as `dm` or `group`.
 
 ```python
-ToolsetTransport.toolsets_for_chat(chat_id: str, chat_type: str) -> Sequence[str] | None
+ToolsetTransport.toolsets_for_chat(chat_id: str, chat_type: str) -> list[str] | tuple[str, ...] | set[str] | frozenset[str] | None
 ```
 
 ## TypingTransport [#typing-transport]

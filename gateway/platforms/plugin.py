@@ -348,8 +348,8 @@ class ToolsetAdapter(PluginAdapter):
         self.limiter = transport
 
     def allowed_toolsets(self, source: "SessionSource") -> frozenset[str] | None:
-        """The transport's answer for ``source``'s chat; one that fails or is not a sequence of
-        names allows none."""
+        """The transport's answer for ``source``'s chat; one that fails or is not a list, tuple or
+        set of names allows none."""
         try:
             names = self.limiter.toolsets_for_chat(source.chat_id, source.chat_type)
         except Exception as exc:  # health: allow BLE001 -- plugin code: any failure closes the chat's tools
@@ -359,8 +359,8 @@ class ToolsetAdapter(PluginAdapter):
         if names is None:
             return None
         if not isinstance(names, (list, tuple, set, frozenset)) or not all(isinstance(name, str) for name in names):
-            logger.warning("Platform %s must name a chat's toolsets in a sequence of strings; the turn gets no tools",
-                           self.platform.value)
+            logger.warning("Platform %s must name a chat's toolsets in a list, tuple or set of "
+                           "strings; the turn gets no tools", self.platform.value)
             return frozenset()
         return frozenset(names)
 

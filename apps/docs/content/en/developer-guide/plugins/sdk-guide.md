@@ -254,8 +254,8 @@ The contract:
 - Hermes asks off the event loop and takes the answer synchronously, with no timeout: answer from
   memory, guard shared state, return promptly — a method that never returns blocks its turn, and
   enough of them block other chats on the shared executor — and keep the answer stable, because a
-  change rebuilds the conversation's prompt. An `async def` answer works under host isolation but
-  fails closed in-process; declare the method synchronous.
+  change rebuilds the conversation's prompt. Declare the method with a plain `def`: an `async def`
+  method gives the turn no tools.
 
 The limit covers the chat's own turns, `/background`, its subagents (a child recorded with no
 tools resumes with none) and the cold reviewers `/review` and `/refine` dispatch. What it does

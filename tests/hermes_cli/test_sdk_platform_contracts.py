@@ -283,12 +283,7 @@ class Rooms:
         return ChatInfo("Room", "group")
 
     def toolsets_for_chat(self, chat_id, chat_type):
-        if chat_id == "async":
-            return self._async_answer()
         return ["file"] if chat_type == "dm" else ANSWERS[chat_id]
-
-    async def _async_answer(self):
-        return ["web"]
 
 
 plugin.platform(Platform(name="rooms", label="Rooms", available=lambda: True, create=Rooms,
@@ -397,6 +392,11 @@ class Permissive:
         return getattr(self._inner, name)
 
 
+class AsyncAnswer(_Base):
+    async def toolsets_for_chat(self, chat_id, chat_type):
+        return ["web"]
+
+
 plugin.platform(Platform(name="noinfo", label="NoInfo", available=lambda: True, create=NoInfo,
                          limits_chats=True))
 plugin.platform(Platform(name="wrap", label="Wrap", available=lambda: True, create=Wrap,
@@ -411,6 +411,8 @@ plugin.platform(Platform(name="plain-proxy", label="PlainProxy", available=lambd
                          create=PlainProxy))
 plugin.platform(Platform(name="permissive", label="Permissive", available=lambda: True,
                          create=Permissive))
+plugin.platform(Platform(name="async-answer", label="AsyncAnswer", available=lambda: True,
+                         create=AsyncAnswer, limits_chats=True))
 '''
 
 
@@ -1192,12 +1194,6 @@ def test_chat_toolsets_only_narrow_what_the_platform_resolved(load):
     assert resolve("rooms", "plain", "dm") == ["file"]
     for closed in ("quiet", "text", "mixed", "mapping", "unknown chat, so the transport raises"):
         assert resolve("rooms", closed) == [], closed
-    # An ``async def`` answer works under host isolation (the host loop awaits it) but fails
-    # closed in-process; the guide tells plugin authors to declare the method synchronous.
-    if plugins.get_plugin_manager()._running_plugin_host() is not None:
-        assert resolve("rooms", "async") == ["web"]
-    else:
-        assert resolve("rooms", "async") == []
     assert get_tool_definitions(enabled_toolsets=[], quiet_mode=True) == []
     # A transport without the method is never asked, whatever its sibling answers.
     assert resolve("plain", "quiet") == sorted({"web", "file", "desk", "beacon"})
@@ -1248,6 +1244,17 @@ def test_a_declared_complete_transport_limits_and_non_using_ones_build(load):
     source = adapter.build_source(chat_id="any", chat_type="group", user_id="ann")
     assert runner._resolve_enabled_toolsets_for_source(
         {"platform_toolsets": {"noinfo": ["web", "file"]}}, source, "noinfo") == []
+
+    # A real ``async def`` answer is never awaited, so it is an answer that "returns something
+    # else" and the turn gets no tools in both modes. The method names web on purpose: an awaited
+    # answer would resolve to ["web"], so this assertion pins that nothing awaits it.
+    adapter = platform_registry.create_adapter("async-answer", PlatformConfig(enabled=True))
+    assert adapter is not None
+    runner = object.__new__(GatewayRunner)
+    runner._delivery_adapter_for = lambda source: adapter
+    source = adapter.build_source(chat_id="any", chat_type="group", user_id="ann")
+    assert runner._resolve_enabled_toolsets_for_source(
+        {"platform_toolsets": {"async-answer": ["web", "file"]}}, source, "async-answer") == []
 
     # A transport that uses no chat limit builds whatever its base shape: one missing a base
     # member, one delegating through __getattr__, and one whose delegated method is reachable

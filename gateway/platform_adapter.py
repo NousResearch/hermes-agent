@@ -1,6 +1,6 @@
 """One gateway connection. The transport supplies events, never a session or an authorization verdict."""
 
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Literal, Protocol, runtime_checkable
@@ -309,9 +309,10 @@ class ToolsetTransport(PlatformAdapter, Protocol):
     """Limits the toolsets of each chat. The platform declares ``limits_chats=True``; Hermes checks
     this method on the transport when it builds the adapter."""
 
-    def toolsets_for_chat(self, chat_id: str, chat_type: str) -> Sequence[str] | None:
+    def toolsets_for_chat(self, chat_id: str, chat_type: str
+                          ) -> list[str] | tuple[str, ...] | set[str] | frozenset[str] | None:
         """Name the toolsets this chat may use. `None` keeps the platform's own toolsets, an empty
-        sequence allows no tools, and `chat_type` is the type its messages arrived with, such as
+        answer allows no tools, and `chat_type` is the type its messages arrived with, such as
         `dm` or `group`.
 
         A limit only narrows the toolsets the platform resolved to; name plugin toolsets and MCP

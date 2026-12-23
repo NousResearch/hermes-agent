@@ -48,6 +48,7 @@ SIGNAL_MAX_ATTACHMENT_SIZE = 100 * 1024 * 1024  # 100 MB
 MAX_MESSAGE_LENGTH = 8000  # Signal message size limit
 SSE_RETRY_DELAY_INITIAL = 2.0
 SSE_RETRY_DELAY_MAX = 60.0
+SSE_RETRY_RESET_AFTER = 30.0  # seconds on a valid stream, even if the account is quiet
 HEALTH_CHECK_INTERVAL = 30.0  # seconds between health checks
 HEALTH_CHECK_STALE_THRESHOLD = 120.0  # seconds without SSE activity before concern
 
@@ -299,12 +300,18 @@ class SignalAdapter(BasePlatformAdapter):
         url = f"{self.http_url}/api/v1/events?account={quote(self.account, safe='')}"
         backoff = SSE_RETRY_DELAY_INITIAL
         while self._running:
+            connected_at = None
             try:
                 logger.debug("Signal SSE: connecting to %s", url)
                 async with self.client.stream("GET", url, headers={"Accept": "text/event-stream"},
                                               timeout=None) as response:
+                    if response.status_code != 200:
+                        raise httpx.HTTPError(f"Unexpected event stream status {response.status_code}")
+                    media_type = response.headers.get("content-type", "").partition(";")[0]
+                    if media_type.strip().lower() != "text/event-stream":
+                        raise httpx.HTTPError("Expected a text/event-stream response")
                     self._sse_response = response
-                    backoff = SSE_RETRY_DELAY_INITIAL  # Reset on successful connection
+                    connected_at = time.monotonic()
                     self._last_sse_activity = time.time()
                     logger.info("Signal SSE: connected")
                     buffer = ""
@@ -320,14 +327,20 @@ class SignalAdapter(BasePlatformAdapter):
                 break
             except httpx.HTTPError as e:
                 if self._running:
-                    logger.warning("Signal SSE: HTTP error: %s (reconnecting in %.0fs)", e, backoff)
+                    logger.warning("Signal SSE: HTTP error: %s", e)
             except Exception as e:
                 if self._running:
-                    logger.warning("Signal SSE: error: %s (reconnecting in %.0fs)", e, backoff)
+                    logger.warning("Signal SSE: error: %s", e)
+            finally:
+                self._sse_response = None
             if self._running:
-                await asyncio.sleep(backoff + backoff * 0.2 * random.random())  # 20% jitter vs thundering herd
+                # A daemon can accept a subscription and immediately close it on every attempt.
+                if connected_at is not None and time.monotonic() - connected_at >= SSE_RETRY_RESET_AFTER:
+                    backoff = SSE_RETRY_DELAY_INITIAL
+                delay = backoff + backoff * 0.2 * random.random()  # 20% jitter vs thundering herd
+                logger.debug("Signal SSE: reconnecting in %.1fs", delay)
+                await asyncio.sleep(delay)
                 backoff = min(backoff * 2, SSE_RETRY_DELAY_MAX)
-        self._sse_response = None
 
     async def _health_monitor(self) -> None:
         """Monitor SSE connection health and force reconnect if stale."""

@@ -19,6 +19,206 @@ import pytest
 from hermes_constants import apply_scratch_tmp_env, get_scratch_dir, prune_scratch_dir
 
 
+def test_boot_hook_and_prompt_hand_the_prune_to_one_child(scratch_prune_spawns, tmp_path, monkeypatch):
+    """The boot hook returns with TMPDIR pointing at a scratch dir that already exists and
+    starts exactly one prune process, for that dir; the prompt build starts no other. A routed
+    caller's process prunes the routed home's dir, never the launch home's."""
+    import hermes_constants as constants
+    from agent.prompt_builder import _local_host_hints
+
+    monkeypatch.setattr(constants, "_scratch_pruned_roots", set())
+    home = tmp_path / "launch"
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    scratch = home / "cache" / "scratch"
+    env = {"HERMES_HOME": str(home)}
+    assert apply_scratch_tmp_env(env) is True
+    hints = _local_host_hints()
+    assert env["TMPDIR"] == str(scratch) and scratch.is_dir()
+    assert f"Scratch directory: {scratch} (TMPDIR points here" in hints[0]
+    assert scratch_prune_spawns == [scratch]
+
+    monkeypatch.setattr(constants, "_scratch_pruned_roots", set())  # the routed caller's own process
+    routed = tmp_path / "routed"
+    token = constants.set_hermes_home_override(routed)
+    try:
+        assert get_scratch_dir() == routed / "cache" / "scratch"
+    finally:
+        constants.reset_hermes_home_override(token)
+    assert scratch_prune_spawns == [scratch, routed / "cache" / "scratch"]
+
+
+def test_the_process_gate_keeps_its_chance_when_the_hour_is_not_up(scratch_prune_spawns, tmp_path, monkeypatch):
+    """A process that first asks inside the hour the last pass stamped keeps its chance.
+
+    Spending the once-per-process gate before the hour check meant a gateway restarted minutes
+    after a prune never pruned for the rest of its life (5 days and 18 MB of leftovers in the
+    observation that prompted this test). The first call must leave the door open, and the call
+    after the hour must walk through it.
+    """
+    import hermes_constants as constants
+
+    monkeypatch.setattr(constants, "_scratch_pruned_roots", set(), raising=False)
+    home = tmp_path / "home"
+    scratch = get_scratch_dir(home, prune=False)
+    stamp = scratch / ".last_prune"
+    stamp.write_text("")
+    recent = time.time() - 30 * 60
+    os.utime(stamp, (recent, recent))
+
+    get_scratch_dir(home)  # inside the hour: nothing to prune, and nothing spent
+    assert scratch_prune_spawns == []
+
+    elapsed = time.time() - 2 * 3600
+    os.utime(stamp, (elapsed, elapsed))
+    get_scratch_dir(home)  # the hour is up: the chance is still there
+    assert scratch_prune_spawns == [scratch]
+
+
+def _idle_entry(scratch: Path, name: str) -> Path:
+    entry = scratch / name
+    (entry / "sub").mkdir(parents=True)
+    (entry / "sub" / "out.log").write_text("old output", encoding="utf-8")
+    ancient = time.time() - 30 * 3600
+    for path in (entry / "sub" / "out.log", entry / "sub", entry):
+        os.utime(path, (ancient, ancient))
+    return entry
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("running_service", [False, True], ids=["booting", "running-service"])
+def test_prune_leaves_no_zombie_with_a_launcher_that_never_spawns_again(tmp_path, running_service):
+    """A long-lived launcher must not need another Popen to reap its completed prune, whether the
+    pass was handed to init (a booting process) or kept and waited for (a running service)."""
+    scratch = get_scratch_dir(tmp_path, prune=False)
+    doomed = _idle_entry(scratch, "idle")
+    launcher = """
+import sys
+from pathlib import Path
+import psutil
+from hermes_constants_scratch_detach import spawn_prune
+from tests.waiting import wait_until
+
+scratch, doomed = map(Path, sys.argv[1:3])
+log_file = scratch.parent.parent / "logs" / "scratch-prune.log"
+spawn_prune(scratch, running_service=sys.argv[3] == "True")
+wait_until(lambda: log_file.exists() and f"removed {str(doomed)!r} (" in
+           log_file.read_text(encoding="utf-8-sig"), timeout=60, what="the idle entry removal")
+
+def child_states():
+    states = []
+    for child in psutil.Process().children():
+        try:
+            states.append(child.status())
+        except psutil.NoSuchProcess:  # collected between the listing and this read
+            pass
+    return states
+
+wait_until(lambda: all(state == psutil.STATUS_ZOMBIE for state in child_states()),
+           timeout=60, what="the prune child exiting")
+# A finished child is a zombie for an instant before it is collected: bounded, never forever.
+wait_until(lambda: not child_states(), timeout=15, what="the completed prune child being collected, it is still a zombie")
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", launcher, str(scratch), str(doomed), str(running_service)],
+        cwd=Path(__file__).resolve().parents[1],
+        env={**os.environ, "HERMES_HOME": str(tmp_path)},
+        capture_output=True, text=True, timeout=150, check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    assert not doomed.exists()
+
+
+@pytest.mark.platforms("posix")
+def test_a_launcher_that_replaces_itself_right_after_a_boot_pass_keeps_no_zombie(tmp_path):
+    """The container case: `hermes gateway run` starts the boot-time pass and at once replaces
+    itself with `sleep infinity`. A thread cannot wait across that replacement and `sleep` never
+    collects a child, so the pass must not be this process's child when it ends."""
+    scratch = get_scratch_dir(tmp_path, prune=False)
+    doomed = _idle_entry(scratch, "idle")
+    log_file = tmp_path / "logs" / "scratch-prune.log"
+    launcher = ("import os, sys; from pathlib import Path; "
+                "from hermes_constants_scratch_detach import spawn_prune; "
+                "spawn_prune(Path(sys.argv[1])); os.execvp('sleep', ['sleep', '600'])")
+    with open(tmp_path / "launcher.err", "wb") as err:
+        proc = subprocess.Popen([sys.executable, "-c", launcher, str(scratch)],
+                                cwd=Path(__file__).resolve().parents[1],
+                                env={**os.environ, "HERMES_HOME": str(tmp_path)},
+                                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=err)
+    try:
+        replaced = psutil.Process(proc.pid)
+        wait_until(lambda: proc.poll() is not None or replaced.name() == "sleep", timeout=60,
+                   what="the launcher replacing itself with sleep")
+        assert proc.poll() is None, (tmp_path / "launcher.err").read_text(encoding="utf-8", errors="replace")
+        wait_until(lambda: log_file.exists() and f"removed {str(doomed)!r} (" in
+                   log_file.read_text(encoding="utf-8-sig"), timeout=60, what="the idle entry removal")
+        # The pass ends a moment after its removal line. Left as a child of `sleep` it stays there for good.
+        wait_until(lambda: not replaced.children(), timeout=15,
+                   what="the finished pass leaving the replaced launcher's children, it is a zombie there")
+        assert proc.poll() is None and not doomed.exists()
+    finally:
+        proc.kill()
+        proc.wait()
+
+
+def test_a_short_lived_process_still_completes_its_due_prune(tmp_path):
+    """A `hermes` command that exits right after boot still gets its pass: the detached child
+    removes the idle entry of the (routed) home the command resolved, after the command is gone,
+    and leaves the launch home alone. Red on a daemon-thread prune, which dies with the command.
+    The user's shell stays the pass's own even when everything between it and the pass exited
+    first: a shell working inside an idle entry is neither signalled nor has its entry removed."""
+    launch, routed = tmp_path / "launch", tmp_path / "routed"
+    kept = _idle_entry(get_scratch_dir(launch, prune=False), "launch-lane")
+    doomed = _idle_entry(get_scratch_dir(routed, prune=False), "routed-lane")
+    shell_entry = _idle_entry(get_scratch_dir(routed, prune=False), "shell-lane")
+    repo = Path(__file__).resolve().parents[1]
+    launcher = ("import sys; sys.path.insert(0, sys.argv[1]); from pathlib import Path; import hermes_constants as h; "
+                "h.set_hermes_home_override(Path(sys.argv[2])); h.get_scratch_dir()")
+    # shell (cwd in an idle entry, stays) -> wrapper (exits once the launcher does) -> launcher
+    run = "import subprocess, sys; subprocess.run(sys.argv[1:], cwd={!r}, stdin=subprocess.DEVNULL, check=True)"
+    wrapper = [sys.executable, "-c", run.format(str(tmp_path)), sys.executable, "-c", launcher, str(repo), str(routed)]
+    shell = [sys.executable, "-c", run.format(str(tmp_path)) + "; import time; time.sleep(120)", *wrapper]
+    env = {**os.environ, "HERMES_HOME": str(launch)}
+    user_shell = subprocess.Popen(shell, env=env, cwd=shell_entry / "sub", stdin=subprocess.DEVNULL)
+    log_file = routed / "logs" / "scratch-prune.log"
+
+    def removal_logged():  # the record follows the rmtree, so wait for it, not for the path
+        return log_file.exists() and f"removed {str(doomed)!r} (" in log_file.read_text(encoding="utf-8-sig")
+
+    try:
+        wait_until(removal_logged, timeout=60, what="the detached prune removing the idle entry")
+        assert not doomed.exists() and kept.exists() and shell_entry.exists()
+        assert user_shell.poll() is None, "the user's shell was signalled"
+        log = log_file.read_text(encoding="utf-8-sig")
+        assert f"kept {str(shell_entry)!r} — live Hermes process pid={user_shell.pid}" in log, log
+    finally:
+        user_shell.kill()
+        user_shell.wait(timeout=30)
+
+
+@pytest.mark.platforms("linux")  # /proc starttime and prctl(PR_SET_NAME)
+def test_launcher_ancestry_stamp_is_boot_relative_even_for_a_non_utf8_name(tmp_path):
+    """The ancestry stamp the detached pass compares is the kernel's start tick, never a
+    wall-clock birth that a clock step moves: a process whose name was cut mid-UTF-8 (comm is
+    15 bytes) still gets its tick, and is recognised as itself. A wall-clock fallback there
+    disowned the user's shell after a clock step and the pass killed it."""
+    import hermes_constants_scratch as rules
+
+    ready = tmp_path / "ready"
+    child = subprocess.Popen([sys.executable, "-c", (
+        "import ctypes, sys, time; ctypes.CDLL(None).prctl(15, ctypes.c_char_p(bytes.fromhex(sys.argv[1])), 0, 0, 0); "
+        "open(sys.argv[2], 'w').close(); time.sleep(60)"), "c3a9" * 7 + "c3", str(ready)], stdin=subprocess.DEVNULL)
+    try:
+        wait_until(ready.exists, timeout=30, what="the child renaming itself")
+        stat = Path(f"/proc/{child.pid}/stat").read_bytes()
+        assert b"\xc3)" in stat  # the name really is invalid UTF-8
+        stamp = rules._birth_stamp(psutil.Process(child.pid))
+        assert stamp == float(int(stat.rsplit(b")", 1)[1].split()[19]))
+        assert rules._same_birth(psutil.Process(child.pid), stamp)
+    finally:
+        child.kill()
+        child.wait(timeout=30)
+
+
 def test_scratch_env_follows_home_and_respects_user_tmpdir(tmp_path):
     """Unset temp vars → scratch of env HERMES_HOME; a Hermes-exported value re-derives for a routed
     home; a user/OS-set value (macOS ``/var/folders``, ``%TEMP%``) is never touched."""
@@ -37,6 +237,53 @@ def test_scratch_env_follows_home_and_respects_user_tmpdir(tmp_path):
     assert apply_scratch_tmp_env(user_env) is False
     assert user_env["TMPDIR"] == "/var/folders/zz" and "HERMES_SCRATCH_DIR" not in user_env
     assert "TMP" not in user_env  # a partially user-set triple is left exactly as found
+
+
+@pytest.mark.platforms("posix")
+def test_boot_hook_still_prunes_when_a_user_tmpdir_wins(scratch_prune_spawns, tmp_path, monkeypatch):
+    """A boot env that already carries a temp value still gets its scratch root pruned.
+
+    macOS exports ``TMPDIR=/var/folders/...`` to every process, so the boot hook leaves the
+    temp vars alone. Stopping there left the 24h cleanup without a trigger on such a host:
+    nothing else on the boot path asks for the scratch dir.
+    """
+    import hermes_constants as hc
+
+    monkeypatch.setattr(hc, "_scratch_pruned_roots", set(), raising=False)
+    home, user_tmp = tmp_path / "home", str(tmp_path / "user-tmp")
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    for key in ("TMPDIR", "TMP", "TEMP"):
+        monkeypatch.setenv(key, user_tmp)
+    monkeypatch.delenv("HERMES_SCRATCH_DIR", raising=False)
+
+    assert hc.export_scratch_tmp_env() is False
+    assert scratch_prune_spawns == [] and not home.exists()  # no scratch dir yet: nothing is created
+
+    scratch = get_scratch_dir(home, prune=False)
+    assert hc.export_scratch_tmp_env() is False
+    assert os.environ["TMPDIR"] == user_tmp  # the user's value still wins for the temp vars
+    assert scratch_prune_spawns == [scratch]
+
+
+@pytest.mark.platforms("windows")
+def test_boot_hook_starts_no_pass_on_windows(scratch_prune_spawns, tmp_path, monkeypatch):
+    """Windows refuses to rename or delete a folder while a process holds a file in it, and a
+    prune pass holds one in the home for as long as it runs. A helper booted for a profile (a
+    plugin host, a profile hook) is often followed at once by a rename or delete of that profile,
+    so a boot starts no pass there, however stale the stamp; sessions and the gateway still do.
+    """
+    import hermes_constants as hc
+
+    monkeypatch.setattr(hc, "_scratch_pruned_roots", set(), raising=False)
+    home = tmp_path / "home"
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    for key in ("TMPDIR", "TMP", "TEMP"):  # the OS sets TEMP and TMP for every Windows process
+        monkeypatch.setenv(key, str(tmp_path / "os-temp"))
+    monkeypatch.delenv("HERMES_SCRATCH_DIR", raising=False)
+    scratch = get_scratch_dir(home, prune=False)
+
+    assert hc.export_scratch_tmp_env() is False
+    assert scratch_prune_spawns == [] and not (scratch / ".last_prune").exists()
 
 
 def test_bootstrap_import_exports_scratch_to_process_and_children(tmp_path):
@@ -275,6 +522,32 @@ def test_prune_reaps_process_living_in_idle_entry_and_spares_live_tree(tmp_path)
         assert not idle.parent.exists() and live.exists()
     finally:
         for proc in (doomed, spared):
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait(timeout=10)
+
+
+@pytest.mark.platforms("posix")  # Windows cannot delete a directory a process works in
+def test_prune_spares_a_deleted_cwd_inside_a_live_entry_and_reaps_one_whose_entry_is_gone(tmp_path):
+    """A deleted cwd is an orphan only when its whole entry is gone. A live entry's job may
+    delete its own working dir (a concurrent pytest run's tmp_path under the shared runner
+    root); TERMing it from another run's prune made that job's tracked exit a false -1."""
+    scratch = get_scratch_dir(tmp_path, prune=False)
+    live_sub, gone_sub = scratch / "live-lane" / "wt", scratch / "gone-lane" / "wt"
+    for path in (live_sub, gone_sub):
+        path.mkdir(parents=True)
+    (scratch / "live-lane" / "log").write_text("still writing", encoding="utf-8")
+    sleeper = [sys.executable, "-c", "import time; time.sleep(60)"]
+    spared = subprocess.Popen(sleeper, cwd=str(live_sub), stdin=subprocess.DEVNULL)
+    orphan = subprocess.Popen(sleeper, cwd=str(gone_sub), stdin=subprocess.DEVNULL)
+    shutil.rmtree(live_sub)
+    shutil.rmtree(gone_sub.parent)
+    try:
+        assert prune_scratch_dir(scratch) == 0
+        assert orphan.wait(timeout=10) is not None
+        assert spared.poll() is None
+    finally:
+        for proc in (spared, orphan):
             if proc.poll() is None:
                 proc.kill()
                 proc.wait(timeout=10)
@@ -589,7 +862,7 @@ def test_prune_keeps_entry_a_registered_hermes_process_works_in_but_reaps_orphan
     process registry's ``processes.json``) is never reaped, and the idle entry it works in is
     kept with an audit line. The orphaned grandchild of a registered shell that already exited
     is no longer Hermes' — it is still reaped and its entry removed. Red on the cwd-only reap."""
-    from tools.process_registry import ProcessRegistry
+    from terminal_backends.process_registry import ProcessRegistry
 
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     scratch = get_scratch_dir(tmp_path, prune=False)
@@ -649,7 +922,7 @@ def test_prune_owner_lookup_survives_symlinked_scratch_and_drops_orphaned_mcp_he
     symlink onto another disk, and an MCP helper whose recorded spawner died is an orphan again
     (reaped, entry removed) while a live background worker keeps its entry."""
     from hermes_cli import process_identity
-    from tools.process_registry import ProcessRegistry
+    from terminal_backends.process_registry import ProcessRegistry
 
     home = tmp_path / "home"
     home.mkdir()

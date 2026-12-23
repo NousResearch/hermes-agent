@@ -112,6 +112,20 @@ def test_stdlib_fallback_reads_the_real_lock_like_tomllib(monkeypatch):
     assert with_tomllib, "Hermes's lock declares overrides; an empty read means the parser missed them"
 
 
+@pytest.fixture(scope="module")
+def _module_tool_store(tmp_path_factory):
+    return tmp_path_factory.mktemp("pm-tools")
+
+
+@pytest.fixture(autouse=True)
+def _shared_tool_store(_module_tool_store, monkeypatch):
+    """One PM tool store per module. A build provisions the locked uv/Python toolchain into the
+    store, which each test's isolated home would otherwise download and unpack again; the
+    module's first build still provisions it cold. Set before any project env is copied from
+    ``os.environ``, so build children resolve the same store."""
+    monkeypatch.setenv("HERMES_RUNTIME_DIR", str(_module_tool_store))
+
+
 @pytest.fixture
 def overridden_project(tmp_path):
     """A real project whose dependency pins shared-dep==1.0, overridden to 2.0."""
@@ -149,6 +163,7 @@ def _overridden_project(tmp_path, overridden, extra_wheels=(), extra_dependencie
     return source, env
 
 
+@pytest.mark.allow_network  # a real build provisions the locked Python toolchain
 @pytest.mark.parametrize("color", [{}, {"FORCE_COLOR": "1", "CLICOLOR_FORCE": "1"}], ids=["plain", "forced-color"])
 def test_build_accepts_the_override_and_check_still_rejects_what_it_does_not_cover(overridden_project, tmp_path, color):
     from pm import build_environment
@@ -178,6 +193,7 @@ def test_build_accepts_the_override_and_check_still_rejects_what_it_does_not_cov
         environment.check(stale)
 
 
+@pytest.mark.allow_network  # a real build provisions the locked Python toolchain
 def test_requirements_builds_from_an_overridden_lock_apply_its_overrides(overridden_project, tmp_path):
     """Termux and the PM runtime install the lock's export with `uv pip install`, which
     re-resolves: without the lock's overrides it rejects the graph the lock resolved."""
@@ -208,6 +224,7 @@ def test_requirements_builds_from_an_overridden_lock_apply_its_overrides(overrid
     environment.install_wheelhouse(source, wheels)
 
 
+@pytest.mark.allow_network  # a real build provisions the locked Python toolchain
 def test_streamed_check_still_sees_failures_ahead_of_a_long_expected_report(tmp_path):
     """Interactive builds stream uv output and keep only its tail. An unrelated failure
     reported before 2,000+ characters of override-covered lines must still fail the check."""

@@ -5,7 +5,10 @@ answer lands later on the parent session as ``background.complete`` / ``btw.comp
 canonical owner answered ``unknown_method``, so Ink refused both commands on the shared gateway.
 """
 import asyncio
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import sqlite3
+import threading
 
 import pytest
 
@@ -56,6 +59,66 @@ def test_background_prompt_runs_a_detached_agent_and_reports_on_the_session(tmp_
                 resumed = (await rpc(ws, 'session.resume', session_id=sid))['result']
                 assert not resumed['messages'], resumed['messages']
         asyncio.run(probe())
+
+
+class DelegatingModel(BaseHTTPRequestHandler):
+    """The /bg prompt delegates in the background; the child answers CHILD_DONE; the parent's
+    follow-up reports whether the tool result carried the child's answer or a detached dispatch."""
+
+    def log_message(self, *args):
+        pass
+
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+        last = (body.get('messages') or [{}])[-1]
+        message = {'role': 'assistant', 'content': 'CHILD_DONE'}
+        if last.get('role') == 'tool':
+            message['content'] = 'JOINED' if 'CHILD_DONE' in str(last.get('content')) else 'DETACHED'
+        elif 'DELEGATE_BG' in str(last.get('content')):
+            message = {'role': 'assistant', 'content': None, 'tool_calls': [{
+                'id': 'bg-delegate', 'type': 'function', 'function': {
+                    'name': 'delegate_task', 'arguments': json.dumps({'goal': 'CHILD_GOAL', 'background': True})}}]}
+        finish = 'tool_calls' if message.get('tool_calls') else 'stop'
+        payload = json.dumps({'id': 'bg', 'choices': [{'index': 0, 'message': message, 'finish_reason': finish}],
+                              'usage': {'prompt_tokens': 10, 'completion_tokens': 5, 'total_tokens': 15}}).encode()
+        kind = 'application/json'
+        if body.get('stream'):
+            delta = dict(message, tool_calls=[dict(c, index=0) for c in message.get('tool_calls') or []] or None)
+            payload = ('data: ' + json.dumps({'id': 'bg', 'choices': [{'index': 0, 'delta': delta,
+                       'finish_reason': finish}]}) + '\n\ndata: [DONE]\n\n').encode()
+            kind = 'text/event-stream'
+        self.send_response(200)
+        self.send_header('Content-Type', kind)
+        self.send_header('Content-Length', str(len(payload)))
+        self.end_headers()
+        self.wfile.write(payload)
+
+
+@pytest.mark.platforms("linux")
+def test_background_prompt_joins_its_background_delegation(tmp_path):
+    """#140569: a /bg task replies once and its bg_* session never gets another turn, so a
+    background delegate_task inside it must join in the run, not leave an undrained ledger row."""
+    model = ThreadingHTTPServer(('127.0.0.1', 0), DelegatingModel)
+    threading.Thread(target=model.serve_forever, daemon=True).start()
+    url = f'http://127.0.0.1:{model.server_port}/v1'
+    try:
+        with owner(tmp_path, {'model': {'provider': 'custom', 'default': 'bg-fixture', 'base_url': url}}) as (
+                home, _peer, desc):
+            async def probe():
+                async with websocket(home, desc) as ws:
+                    sid = (await rpc(ws, 'session.create', request_id='bgd', source='tui',
+                                     toolsets=['delegation']))['result']['session_id']
+                    reply, event = await call_and_await_event(ws, 'prompt.background', 'background.complete',
+                                                              session_id=sid, text='DELEGATE_BG')
+                    assert event['payload']['text'] == 'JOINED', (reply, event)
+            asyncio.run(probe())
+            with sqlite3.connect(f'file:{home / "state.db"}?mode=ro', uri=True) as db:
+                tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+                detached = list(db.execute('SELECT * FROM async_delegations')) if 'async_delegations' in tables else []
+            assert not detached, detached
+    finally:
+        model.shutdown()
+        model.server_close()
 
 
 @pytest.mark.platforms("linux")
@@ -122,6 +185,62 @@ def test_preview_restart_runs_a_hidden_terminal_agent_and_reports_on_the_session
                     assert denied.get('error', {}).get('message') == reason, denied
                 assert [r[0] for r in admissions(home)] == ['warm']
                 assert (await rpc(ws, 'session.resume', session_id=sid))['result']['messages'] == before
+        asyncio.run(probe())
+
+
+PNG_B64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl2nL8AAAAASUVORK5CYII='
+
+
+def _image_seen(requests, marker):
+    """Check the actual PNG bytes in the model request, not a mention of a path or tool."""
+    return any(marker in json.dumps(r['messages']) and f'data:image/png;base64,{PNG_B64}' in json.dumps(r['messages'])
+               for r in requests)
+
+
+@pytest.mark.platforms("linux")
+def test_side_verbs_deliver_explicit_attachments_and_never_take_the_staged_queue(tmp_path):
+    """Desktop sends /bg and /btw with ``attachments: [{path, mime}]`` (``prompt.submit``'s shape):
+    the named upload is captured like /steer's and reaches the side agent's model request; an
+    unstaged path, a bad shape or a missing file is refused, and nothing joins the parent FIFO."""
+    import base64
+    from pathlib import Path
+    config = {'agent': {'image_input_mode': 'native'},
+              'providers': {'custom': {'models': {'controls-fixture': {'supports_vision': True}}}}}
+    with owner(tmp_path, config=config) as (home, peer, desc):
+        async def probe():
+            async with websocket(home, desc) as ws:
+                sid = (await rpc(ws, 'session.create', request_id='att', source='tui', toolsets=[]))['result']['session_id']
+                upload = (await rpc(ws, 'image.attach_bytes', session_id=sid, filename='side.png',
+                                    content_base64=PNG_B64))['result']
+                path = Path(upload['path'])
+                files = [{'path': str(path), 'mime': 'image/png'}]
+                # A fresh chat has no cached agent. Its side question still gets the image.
+                receipt, cold = await call_and_await_event(ws, 'prompt.btw', 'btw.complete',
+                                                      session_id=sid, text='COLD_WITH_IMAGE', attachments=files)
+                assert cold and _image_seen(peer.requests, 'COLD_WITH_IMAGE'), (receipt, cold, peer.requests)
+                await rpc(ws, 'prompt.submit', session_id=sid, input_id='warm', text='WARM_TURN')
+                await settled(home)
+                reply, event = await call_and_await_event(ws, 'prompt.background', 'background.complete',
+                                                          session_id=sid, text='BG_WITH_IMAGE', attachments=files)
+                assert event and event['payload']['text'] == 'CONTROL_ACK', (reply, event)
+                assert _image_seen(peer.requests, 'BG_WITH_IMAGE'), peer.requests
+                reply, event = await call_and_await_event(ws, 'prompt.btw', 'btw.complete',
+                                                          session_id=sid, text='BTW_WITH_IMAGE', attachments=files)
+                assert event and event['payload']['question'] == 'BTW_WITH_IMAGE', (reply, event)
+                assert _image_seen(peer.requests, 'BTW_WITH_IMAGE'), peer.requests
+                # A plain side verb never picks up the staged upload.
+                peer.requests.clear()
+                await call_and_await_event(ws, 'prompt.background', 'background.complete',
+                                           session_id=sid, text='BG_PLAIN')
+                assert not _image_seen(peer.requests, 'BG_PLAIN'), peer.requests
+                outside = tmp_path / 'outside.png'
+                outside.write_bytes(base64.b64decode(PNG_B64))
+                for bad in ([{'path': str(outside), 'mime': 'image/png'}], [{'path': str(path), 'mime': 'text/plain'}],
+                            [{'path': str(path)}], [], [{'path': str(path.with_name('gone.png')), 'mime': 'image/png'}]):
+                    for method in ('prompt.background', 'prompt.btw'):
+                        denied = await rpc(ws, method, session_id=sid, text='x', attachments=bad)
+                        assert denied.get('error', {}).get('message') == 'invalid_params', (method, bad, denied)
+                assert [r[0] for r in admissions(home)] == ['warm']
         asyncio.run(probe())
 
 

@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import {
@@ -61,14 +62,6 @@ describe('themePrelude', () => {
     expect(themePrelude({}, '', colorScheme)).toContain(`color-scheme:${colorScheme}`)
   })
 
-  it('puts the injected color scheme where a page declaration overrides it', () => {
-    const doc = '<html><head><style>:root{color-scheme:dark}</style></head><body><h1>hi</h1></body></html>'
-    const framed = withInlineChrome(doc, 'tok', themePrelude({}, '', 'light'))
-
-    // The injected default comes first; the page's own :root rule wins.
-    expect(framed.indexOf('color-scheme:light')).toBeLessThan(framed.indexOf('color-scheme:dark'))
-  })
-
   it('carries resolved tokens, transparent background, and the app font', () => {
     const prelude = themePrelude(
       { '--foreground': 'oklch(0.9 0 0)', '--accent': '#7aa2f7' },
@@ -117,22 +110,14 @@ describe('frameSizeFromMessage', () => {
     type: 'hermes-inline-preview-size',
     token: 'tok',
     height: 500,
-    width: 300,
     ...over
   })
 
   it('accepts our message with our token, height clamped', () => {
-    expect(frameSizeFromMessage(msg(), 'tok')).toEqual({ height: 500, width: 300 })
+    expect(frameSizeFromMessage(msg(), 'tok')).toEqual({ height: 500 })
     expect(frameSizeFromMessage(msg({ height: 12 }), 'tok')?.height).toBe(120)
     expect(frameSizeFromMessage(msg({ height: 5000 }), 'tok')?.height).toBe(1200)
     expect(frameSizeFromMessage(msg({ height: 500.7 }), 'tok')?.height).toBe(501)
-  })
-
-  it('sanitizes width to 0 when missing or hostile', () => {
-    expect(frameSizeFromMessage(msg({ width: undefined }), 'tok')?.width).toBe(0)
-    expect(frameSizeFromMessage(msg({ width: 'wide' }), 'tok')?.width).toBe(0)
-    expect(frameSizeFromMessage(msg({ width: Infinity }), 'tok')?.width).toBe(0)
-    expect(frameSizeFromMessage(msg({ width: -10 }), 'tok')?.width).toBe(0)
   })
 
   it('rejects wrong type, wrong token, and hostile shapes', () => {

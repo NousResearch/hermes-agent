@@ -1,0 +1,22 @@
+name: model-forge-providers
+title: Model Forge Providers
+repo: https://github.com/mr-pewpy/model-forge
+sha: 542320fa4212a1c5649d10dc22df2ee8c203eb4d
+subdir: model-forge-providers
+description: "Curated local & LAN model-provider profiles for Model Forge (Strata, Project Maya) — run Hermes chat on local MoE engines with keyless /model routing, auto-discovered endpoints, and vision/reasoning capabilities. Companion package for the Model Forge plugin. Lists served models by probing the /v1/models listing of engine endpoints you configure (environment override, Model Forge settings, custom_providers entries) and writes model config only after your interactive pick. Disclosure — sends prompts and requests to user-configured endpoints; no third-party network calls, no shell commands, no stored credentials, no telemetry."
+maintainer: mr-pewpy
+tier: community
+category: models
+version: "2.2.0"
+requires_hermes: ">=0.23.0"
+docs_url: "https://github.com/mr-pewpy/model-forge/blob/main/model-forge-providers/README.md"
+image: "https://raw.githubusercontent.com/mr-pewpy/model-forge/542320fa4212a1c5649d10dc22df2ee8c203eb4d/docs/assets/model-forge-providers-banner.png"
+screenshots:
+  - "https://raw.githubusercontent.com/mr-pewpy/model-forge/542320fa4212a1c5649d10dc22df2ee8c203eb4d/docs/assets/screenshot-quickstart.png"
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

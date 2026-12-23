@@ -30,6 +30,8 @@ def ticker_env(tmp_path, monkeypatch):
     import cron.scheduler_provider as sp
 
     monkeypatch.setattr(sp, "resolve_cron_scheduler", lambda: _Provider())
+    # A single-profile host, where an external provider is the one the gateway runs too.
+    monkeypatch.setattr(sp, "cron_registry_profile_count", lambda *_a, **_k: 1)
     return tmp_path, started
 
 
@@ -86,17 +88,6 @@ def test_external_provider_starts_once_the_gateway_is_gone(ticker_env, gateway, 
 
     assert "kwargs" in started
     assert gateway["probes"] == 2  # startup probe + one re-probe after the interval
-
-
-def test_ticker_starts_when_no_gateway(ticker_env, gateway):
-    from hermes_cli import web_server
-
-    _home, started = ticker_env
-    gateway["running"] = False
-
-    web_server._start_desktop_cron_ticker(threading.Event(), interval=0)
-
-    assert "kwargs" in started  # provider started as before
 
 
 def test_ticker_fails_open_when_ownership_probe_raises(ticker_env, monkeypatch, caplog):

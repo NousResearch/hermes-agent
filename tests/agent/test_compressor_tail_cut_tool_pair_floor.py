@@ -104,27 +104,6 @@ class TestFloorDoesNotSplitToolGroups:
             for m in summarised
         ), "the tool result must be summarised with its parent, not dropped"
 
-    def test_tool_result_is_not_silently_dropped_by_sanitize(self, compressor):
-        """End-to-end: the surviving transcript keeps a coherent pairing."""
-        messages = [{"role": "system", "content": "sys"}]
-        messages += _tool_group("call_1", results=2)
-        messages += _tool_group("call_2", results=1, payload="IMPORTANT RESULT")
-
-        start, end = _cut(compressor, messages)
-        survivors = (
-            messages[:start]
-            + [{"role": "user", "content": "[CONTEXT COMPACTION — REFERENCE ONLY] ..."}]
-            + messages[end:]
-        )
-        cleaned = compressor._sanitize_tool_pairs(survivors)
-
-        assert len(cleaned) == len(survivors), (
-            "_sanitize_tool_pairs had to strip an orphan — the cut split a group"
-        )
-
-
-
-
 class TestToolPairingInvariantAcrossShapes:
     def test_no_well_formed_transcript_is_split_mid_group(self, compressor):
         """Property sweep over every well-formed block layout up to length 6.

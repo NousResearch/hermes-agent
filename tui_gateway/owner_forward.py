@@ -193,6 +193,22 @@ class _Relay:
             self.listed = listed
             self.emit("session.info", self.sid, {"stored_session_id": self.key, "pending_submissions": listed})
 
+    async def _batched(self, client, params: dict, admission_id: str) -> bool:
+        """Whether the turn that just completed under another admission ran this one too. The owner runs
+        queued notices and this prompt as one execution (``gateway.session_queue_batch``) whose frames
+        name only the batch's head, so no completion naming this prompt follows. The generation tells
+        that turn from one that ran ahead of it."""
+        from hermes_cli.gateway_client import GatewayClientError
+        try:
+            receipt = await client.rpc("prompt.receipt", session_id=params.get("session_id") or self.key,
+                                       admission_id=admission_id)
+        except (GatewayClientError, TimeoutError) as exc:
+            logger.debug("prompt.receipt for %s failed: %s", admission_id, exc)
+            return False
+        generation = receipt.get("execution_generation")
+        return (receipt.get("status") == "terminal" and generation is not None
+                and generation == params.get("execution_generation"))
+
     async def _relay(self, client, admission_id: str) -> None:
         settled = False
         try:
@@ -211,10 +227,11 @@ class _Relay:
                     if params.get("type") == "session.info":
                         self._pending(params, admission_id)
                         continue
-                    if params.get("admission_id") != admission_id:
-                        continue
                     event_type = params.get("type")
                     if event_type not in _RELAYED:
+                        continue
+                    if params.get("admission_id") != admission_id and not (
+                            event_type == "message.complete" and await self._batched(client, params, admission_id)):
                         continue
                     payload = _payload_for(event_type, params.get("payload"))
                     if payload is None:

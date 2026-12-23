@@ -136,6 +136,84 @@ def test_desktop_prompt_during_a_gateway_turn_runs_after_it_in_the_owner_fifo(mo
         db.close()
 
 
+def test_a_forwarded_prompt_run_in_one_turn_with_a_notice_still_completes(monkeypatch, tmp_path):
+    """The owner merges queued notices and this prompt into one execution
+    (``gateway.session_queue_batch``) whose frames name only the head, the notice. The Desktop must
+    still get the reply when that turn ends, not wait out ``RELAY_TIMEOUT_S``; the bot turn that ended
+    before it settles nothing here."""
+    from gateway import session_queue_batch
+    from gateway.config import Platform
+    from gateway.session_authority import admission_row
+    from gateway.session_contract import SessionRef
+    from gateway.session_settlement_recovery import commit_and_publish
+    db = open_persistence(profile_scope(home=tmp_path))
+    sid, key, turns, emitted = _legacy(monkeypatch, db)
+    try:
+        seed_session(db, key, "test")
+        epoch = db.runtime.begin_epoch(instance_id="gateway")
+        db.admissions.admit(epoch=epoch, principal_id="bot", session_id=key, request_id="dm-1",
+                            payload={"text": "a message_agent DM"})
+        bot = admission_row(db.admissions.claim(epoch=epoch, session_id=key))
+        db.admissions.admit(epoch=epoch, principal_id="automation:x", session_id=key, request_id="n", payload={
+            "text": "[ASYNC DELEGATION BATCH COMPLETE]", "local_automation_v1": {
+                "identity": '["async_delegation","d",""]', "display_kind": "async_delegation_complete",
+                "display_text": "Delegation finished"}})
+        authority = _owner(monkeypatch, db, key, epoch)
+        reply = server.handle_request({"id": "p", "method": "prompt.submit",
+                                       "params": {"session_id": sid, "text": "my own question"}})
+        assert reply["result"]["forwarded"] is True, reply
+        ref, live = SessionRef("owned", key), authority.sessions[key]
+
+        def run(row, text):
+            authority._stamp_claim(ref, live, row)
+            with live.event_stream.lock:
+                authority.executing.pop(key, None)
+            commit_and_publish(authority, live, ref, row, text, "completed", None, {})
+
+        run(bot, "THE BOT'S ANSWER")
+
+        async def valid(*_args, **_kw):
+            return None
+        monkeypatch.setattr(session_queue_batch, "_validate", valid)
+        local = SimpleNamespace(source=SimpleNamespace(platform=Platform.LOCAL), held_requests=set(),
+                                hold_successors={}, subscribers={"viewer": 1}, parked=set())
+        queued = [admission_row(r) for r in db.admissions.list(session_id=key)]
+        batch = asyncio.run(session_queue_batch.ready_batch(None, None, local, queued))
+        assert [r["admission_id"] for r in batch][1:] == [reply["result"]["admission_id"]]  # behind the notice
+        claimed = db.admissions.claim(epoch=epoch, session_id=key, head=batch[0]["admission_id"],
+                                      batch=(batch[1]["admission_id"],))
+        run(session_queue_batch.compile_claim(admission_row(claimed), batch), "THE ANSWER")
+
+        wait_until(lambda: any(e == "message.complete" for e, *_ in emitted), timeout=10)
+        assert [p for e, s, p in emitted if s == sid and e == "message.complete"] == [
+            {"text": "THE ANSWER", "status": "complete"}]
+        assert turns == []
+    finally:
+        (server._sessions.pop(sid, None) or {})["_finalized"] = True  # let a stuck relay go
+        db.close()
+
+
+def test_a_turn_run_ahead_never_answers_for_a_forwarded_prompt_already_settled():
+    """A relay reading behind: the prompt's own turn (generation 2) ended before the relay read the
+    completion of the turn ahead of it (generation 1). Its receipt is terminal, the reply is not that one."""
+    from tui_gateway import owner_forward
+    emitted = []
+    relay = owner_forward._Relay("ui", {}, "key", None, None, "hi", lambda *a: emitted.append(a))
+
+    async def scenario():
+        async def rpc(_method, **_params):
+            return {"status": "terminal", "outcome": "completed", "execution_generation": 2}
+        client = SimpleNamespace(events=asyncio.Queue(), rpc=rpc)
+        for admission, generation, text in (("ahead", 1, "THEIRS"), ("mine", 2, "MINE")):
+            client.events.put_nowait({"params": {
+                "type": "message.complete", "session_id": "key", "admission_id": admission,
+                "execution_generation": generation, "payload": {"text": text, "status": "complete"}}})
+        await asyncio.wait_for(relay._relay(client, "mine"), 5)
+
+    asyncio.run(scenario())
+    assert emitted == [("message.complete", "ui", {"text": "MINE", "status": "complete"})]
+
+
 def test_outcome_unknown_work_is_still_refused_and_never_forwarded(monkeypatch, tmp_path):
     """Only Discard resolves an ``unknown`` admission: a prompt is never queued past it."""
     db = open_persistence(profile_scope(home=tmp_path))

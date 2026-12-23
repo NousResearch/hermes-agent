@@ -1613,7 +1613,24 @@ export const ruOverrides = {
         signinsImported: count => `Встроенный браузер вошёл с cookie из профиля браузера: ${count}.`,
         signinsRemote:
           'Этот бэкенд работает на другом компьютере, поэтому его профиль браузера не импортируется во встроенный браузер.',
-        signinsFailed: 'Не удалось импортировать входы во встроенный браузер'
+        signinsFailed: 'Не удалось импортировать входы во встроенный браузер',
+        picker: {
+          browserLabel: 'Браузер',
+          browserDescription: 'Установленный браузер, входы которого использует агент.',
+          profileLabel: 'Профиль браузера',
+          profileDescription: 'Профиль в этом браузере. Его cookie определяют, под какими учётными записями работает агент.',
+          systemDefault: 'Системный по умолчанию',
+          systemDefaultNamed: (browser: string) => `Системный по умолчанию (${browser})`,
+          lastUsed: 'Последний использованный',
+          lastUsedNamed: (profile: string) => `Последний использованный (${profile})`,
+          notInstalled: 'Не установлен',
+          noProfile: 'Ни разу не открывался',
+          failedLoad: 'Не удалось получить список браузеров на этом компьютере',
+          browsingAs: (target: string) => `Работает как ${target}`
+        },
+        prompt: {
+          bulletTarget: (target: string) => `Используется ${target}. Это можно изменить в настройках в любое время.`
+        }
       },
       loadingConfig: 'Загрузка конфигурации',
       savedTitle: 'Учётные данные сохранены',

@@ -2659,12 +2659,27 @@ export const deOverrides = {
         signinsRemote:
           'Dieses Backend läuft auf einem anderen Rechner, daher wird sein Browserprofil nicht in den In-App-Browser importiert.',
         signinsFailed: 'Anmeldungen konnten nicht in den In-App-Browser importiert werden',
+        picker: {
+          browserLabel: 'Browser',
+          browserDescription: 'Der installierte Browser, dessen Anmeldungen der Agent verwendet.',
+          profileLabel: 'Browserprofil',
+          profileDescription: 'Das Profil in diesem Browser. Seine Cookies bestimmen, als wer der Agent angemeldet ist.',
+          systemDefault: 'Systemstandard',
+          systemDefaultNamed: (browser: string) => `Systemstandard (${browser})`,
+          lastUsed: 'Zuletzt verwendet',
+          lastUsedNamed: (profile: string) => `Zuletzt verwendet (${profile})`,
+          notInstalled: 'Nicht installiert',
+          noProfile: 'Nie geöffnet',
+          failedLoad: 'Die Browser auf diesem Rechner konnten nicht aufgelistet werden',
+          browsingAs: (target: string) => `Browst als ${target}`
+        },
         prompt: {
           title: 'Auf Ihren Websites angemeldet bleiben',
           body: 'Lassen Sie Hermes mit einem Schnappschuss Ihres Standard-Browserprofils browsen, damit Websites bereits angemeldet öffnen, für den Agenten und im In-App-Browser.',
           bulletSnapshot: 'Cookies und Anmeldungen werden in einen verwalteten Schnappschuss kopiert.',
           bulletLiveProfile: 'Ihr Live-Browserprofil wird nie direkt geöffnet.',
           bulletLocal: 'Nichts verlässt diesen Computer.',
+          bulletTarget: (target: string) => `Verwendet ${target}. Jederzeit in den Einstellungen änderbar.`,
           dontShowAgain: 'Nicht mehr anzeigen',
           notNow: 'Jetzt nicht',
           enable: 'Mein Profil verwenden'

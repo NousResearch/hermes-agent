@@ -1625,12 +1625,27 @@ export const jaOverrides = {
         signinsRemote:
           'このバックエンドは別のマシンで動作しているため、そのブラウザプロファイルはアプリ内ブラウザにインポートされません。',
         signinsFailed: 'アプリ内ブラウザにログイン情報をインポートできませんでした',
+        picker: {
+          browserLabel: 'ブラウザ',
+          browserDescription: 'エージェントがログイン情報を使用する、インストール済みのブラウザ。',
+          profileLabel: 'ブラウザプロファイル',
+          profileDescription: 'そのブラウザ内のプロファイル。Cookie によって、エージェントがどのアカウントでログインするかが決まります。',
+          systemDefault: 'システムの既定',
+          systemDefaultNamed: (browser: string) => `システムの既定（${browser}）`,
+          lastUsed: '最後に使用',
+          lastUsedNamed: (profile: string) => `最後に使用（${profile}）`,
+          notInstalled: '未インストール',
+          noProfile: '未起動',
+          failedLoad: 'このマシンのブラウザを一覧表示できませんでした',
+          browsingAs: (target: string) => `${target} としてブラウジング`
+        },
         prompt: {
           title: 'サイトにログインしたまま利用',
           body: 'Hermes が既定ブラウザプロファイルのスナップショットでブラウジングできるようにすると、エージェントでもアプリ内ブラウザでも、サイトはログイン済みの状態で開きます。',
           bulletSnapshot: 'Cookie とログイン情報は管理されたスナップショットにコピーされます。',
           bulletLiveProfile: '実際のブラウザプロファイルが直接開かれることはありません。',
           bulletLocal: 'データがこのコンピュータの外に出ることはありません。',
+          bulletTarget: (target: string) => `${target} を使用します。設定でいつでも変更できます。`,
           dontShowAgain: '今後表示しない',
           notNow: '今はしない',
           enable: 'プロファイルを使用'

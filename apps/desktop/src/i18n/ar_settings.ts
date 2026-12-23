@@ -1222,7 +1222,24 @@ export const arSettings = {
         signinsImported: count =>
           `تم تسجيل الدخول إلى المتصفح المدمج باستخدام ${count} من ملفات تعريف الارتباط من ملف متصفحك.`,
         signinsRemote: 'تعمل هذه الواجهة الخلفية على جهاز آخر، لذا لا يُستورد ملف متصفحها إلى المتصفح المدمج.',
-        signinsFailed: 'تعذر استيراد تسجيلات الدخول إلى المتصفح المدمج'
+        signinsFailed: 'تعذر استيراد تسجيلات الدخول إلى المتصفح المدمج',
+        picker: {
+          browserLabel: 'المتصفح',
+          browserDescription: 'المتصفح المثبّت الذي يستخدم الوكيل عمليات تسجيل الدخول منه.',
+          profileLabel: 'ملف تعريف المتصفح',
+          profileDescription: 'ملف التعريف داخل ذلك المتصفح. تحدد ملفات تعريف الارتباط فيه الحسابات التي يستخدمها الوكيل.',
+          systemDefault: 'افتراضي النظام',
+          systemDefaultNamed: (browser: string) => `افتراضي النظام (${browser})`,
+          lastUsed: 'آخر استخدام',
+          lastUsedNamed: (profile: string) => `آخر استخدام (${profile})`,
+          notInstalled: 'غير مثبّت',
+          noProfile: 'لم يُفتح قط',
+          failedLoad: 'تعذّر عرض المتصفحات على هذا الجهاز',
+          browsingAs: (target: string) => `يتصفح باسم ${target}`
+        },
+        prompt: {
+          bulletTarget: (target: string) => `يستخدم ${target}. يمكنك تغييره من الإعدادات في أي وقت.`
+        }
       },
       loadingConfig: 'جار تحميل الإعدادات',
       savedTitle: 'تم حفظ بيانات الاعتماد',

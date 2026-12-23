@@ -1884,7 +1884,22 @@ export const zhHantSettings = {
         signinsImported: count => `已使用瀏覽器設定檔中的 ${count} 個 Cookie 登入應用程式內瀏覽器。`,
         signinsRemote: '此後端在另一台機器上執行，因此不會將其瀏覽器設定檔匯入應用程式內瀏覽器。',
         signinsFailed: '無法將登入資訊匯入應用程式內瀏覽器',
+        picker: {
+          browserLabel: '瀏覽器',
+          browserDescription: '代理要使用哪個已安裝瀏覽器的登入資訊。',
+          profileLabel: '瀏覽器設定檔',
+          profileDescription: '該瀏覽器中的設定檔。其 Cookie 決定代理以哪些帳號登入。',
+          systemDefault: '系統預設',
+          systemDefaultNamed: (browser: string) => `系統預設（${browser}）`,
+          lastUsed: '上次使用',
+          lastUsedNamed: (profile: string) => `上次使用（${profile}）`,
+          notInstalled: '未安裝',
+          noProfile: '從未開啟',
+          failedLoad: '無法列出這台電腦上的瀏覽器',
+          browsingAs: (target: string) => `以 ${target} 身分瀏覽`
+        },
         prompt: {
+          bulletTarget: (target: string) => `使用 ${target}。可隨時在設定中變更。`,
           title: '讓網站保持登入狀態',
           body: '讓 Hermes 使用預設瀏覽器設定檔的快照進行瀏覽，無論是代理還是應用程式內瀏覽器，網站開啟時即已登入。',
           bulletSnapshot: 'Cookie 與登入資訊會複製到受管理的快照中。',

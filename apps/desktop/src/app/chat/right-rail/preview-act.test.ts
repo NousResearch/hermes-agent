@@ -5,7 +5,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { isMacPlatform } from '@/lib/platform'
 import { $rightRailActiveTabId } from '@/store/layout'
-import { closeRightRail, openPreview, type PreviewTarget } from '@/store/preview'
+import { $previewTabs, closeRightRail, openPreview, type PreviewTarget } from '@/store/preview'
+import { $selectedStoredSessionId } from '@/store/session'
 
 import { actOnActivePreview } from './preview-act'
 import { registerPreviewInput } from './preview-input'
@@ -499,6 +500,68 @@ describe('actOnActivePreview (drive_preview tool)', () => {
     // Electron's wheel delta is wheelDelta-signed, so scrolling DOWN is negative.
     expect(wheels.every(event => event.deltaY < 0)).toBe(true)
     expect(scripted).toBe(false)
+  })
+
+  /** A page owned by chat `sessionId`, whose target and scroll anchor sit at `point`. */
+  const withChatPage = (sessionId: string, point: { x: number; y: number }) => {
+    openPreview(urlTarget(`https://${sessionId}.example`), sessionId)
+    const tabId = $previewTabs.get().find(tab => tab.sessionId === sessionId)!.id
+    const focus = vi.fn()
+    const send = vi.fn()
+
+    cleanups.push(
+      registerPreviewScriptRunner(tabId, async code => {
+        if (code.includes('scrollHeight')) {
+          return JSON.stringify({ page: 700, point, span: 4_000, success: true })
+        }
+
+        return code.includes('"kind":"locate"')
+          ? JSON.stringify({ acted: 'looking at button "Save"', point, success: true, tag: 'INPUT' })
+          : JSON.stringify({ elements: [], hit: { tag: 'BUTTON', trusted: true }, success: true })
+      }),
+      registerPreviewInput(tabId, { focus, send })
+    )
+
+    return {
+      act: (action: Parameters<typeof actOnActivePreview>[0]) =>
+        actOnActivePreview(action, undefined, { runtimeId: `rt-${sessionId}`, sessionId }),
+      focus,
+      sent: (type: string) => send.mock.calls.map(([event]) => event).filter(event => event.type === type)
+    }
+  }
+
+  it('keeps one pointer per page while two chats act at the same time', async () => {
+    const a = withChatPage('chat-a', { x: 10, y: 20 })
+    const b = withChatPage('chat-b', { x: 700, y: 500 })
+
+    await a.act({ kind: 'hover', ref: '@e1' })
+    await Promise.all([a.act({ kind: 'scroll' }), b.act({ kind: 'hover', ref: '@e1' })])
+    const wheels = a.sent('mouseWheel')
+    expect(wheels.length).toBeGreaterThan(1)
+    expect(wheels.filter(event => event.x !== 10 || event.y !== 20)).toEqual([])
+
+    // A page nobody has pointed at yet scrolls over its own anchor, not over a spot from another page.
+    const c = withChatPage('chat-c', { x: 300, y: 200 })
+    await c.act({ kind: 'scroll' })
+    expect(c.sent('mouseWheel')[0]).toMatchObject({ x: 300, y: 200 })
+  })
+
+  it('takes the keyboard for the page only while its chat is in front', async () => {
+    const page = withChatPage('chat-a', { x: 10, y: 20 })
+    const press = { key: 'Enter', kind: 'press', ref: '@e1' }
+
+    try {
+      $selectedStoredSessionId.set('chat-front')
+      expect(await page.act(press)).toMatchObject({ success: true })
+      expect(page.sent('keyDown')).toHaveLength(1)
+      expect(page.focus).not.toHaveBeenCalled()
+
+      $selectedStoredSessionId.set('chat-a')
+      await page.act(press)
+      expect(page.focus).toHaveBeenCalledTimes(1)
+    } finally {
+      $selectedStoredSessionId.set(null)
+    }
   })
 
   it('says so plainly when the page has nothing to scroll', async () => {

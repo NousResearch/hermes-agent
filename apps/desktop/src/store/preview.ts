@@ -503,6 +503,18 @@ function agentReach(
   return { offscreen: !inFront, ownOnly: !inFront && !isPrimary }
 }
 
+/** True when an agent's request comes from a chat that is not in front.
+ *  Omitted owner = a request that names no chat, taken as the one in front. */
+export function isOffscreenRequest(owner?: PreviewOwner): boolean {
+  if (owner === undefined) {
+    return false
+  }
+
+  const { runtimeId, sessionId } = ownerIdentity(owner)
+
+  return agentReach(sessionId, runtimeId).offscreen
+}
+
 /** The tab `owner`'s session last had in front while it is NOT the focused
  *  one. Null for the focused session: what is on screen says that. */
 export function offscreenFrontTabId(owner: PreviewOwner): RightRailTabId | null {

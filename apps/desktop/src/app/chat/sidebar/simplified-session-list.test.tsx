@@ -249,7 +249,7 @@ describe('the settled row mark', () => {
 
     expect(mark.getAttribute('data-state')).toBe('delegating')
     expect(mark.getAttribute('aria-hidden')).toBe('true')
-    expect(mark.querySelector('[data-glyph="orbit"]')).not.toBeNull()
+    expect(mark.querySelector('[data-glyph="orbit"].portal-indicator-orbit')).not.toBeNull()
     expect(row.querySelector('[data-slot="session-meta"]')?.textContent).toBe('2 running')
     expect(within(row).getByRole('button', { name: 'Waiting on subagents, 2 running' })).toBeTruthy()
 
@@ -381,7 +381,8 @@ describe('active running indicators (HADESK-284)', () => {
     ).not.toBeNull()
     expect(waitRow.querySelector('[data-slot="session-meta"]')?.textContent).toBe('Needs you')
 
-    expect(bgRow.querySelector('.portal-row-mark[data-state="background"] [data-glyph="orbit"]')).not.toBeNull()
+    const ring = bgRow.querySelector('.portal-row-mark[data-state="background"] [data-glyph="orbit"]')!
+    expect(ring.classList.contains('portal-indicator-orbit')).toBe(false)
     expect(bgRow.querySelector('[data-slot="session-meta"]')?.textContent).toBe('Script running')
 
     // A running row's accessible name repeats its status label; a waiting one says what every

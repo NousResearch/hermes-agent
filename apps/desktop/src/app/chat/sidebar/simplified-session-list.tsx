@@ -635,10 +635,72 @@ function useRowMenuPlacement() {
   return { onOpenChange, placement, triggerRef }
 }
 
+function sameRowAgeBucket(row: SessionInfo, prevNow: number, nextNow: number): boolean {
+  if (prevNow === nextNow) {
+    return true
+  }
+
+  const ts = (row.last_active || row.started_at) * 1000
+  const a = coarseElapsed(prevNow - ts)
+  const b = coarseElapsed(nextNow - ts)
+
+  return a.unit === b.unit && (a.unit === 'second' || a.value === b.value)
+}
+
+const SESSION_ROW_DIRECT_KEYS = [
+  'row',
+  'selected',
+  'surface',
+  'sortable',
+  'onMove',
+  'branchParent',
+  'branchDepth',
+  'searchContextParent',
+  'searching',
+  'markArchived',
+  'showAgent',
+  'agentDetails',
+  'onResumeSession',
+  'onDeleteSession',
+  'onArchiveSession',
+  'onBranchSession',
+  'onUpdate'
+] as const
+
+function sessionRowMetaEqual(prev: SessionRowProps, next: SessionRowProps, row: SessionRowProps['row']): boolean {
+  const key = sessionRowKey(row)
+
+  if (
+    prev.pinnedIds.has(key) !== next.pinnedIds.has(key) ||
+    prev.ambiguousIds.has(row.id) !== next.ambiguousIds.has(row.id) ||
+    Boolean(prev.pinPending?.(row)) !== Boolean(next.pinPending?.(row)) ||
+    prev.branchTags?.get(row.id) !== next.branchTags?.get(row.id)
+  ) {
+    return false
+  }
+
+  return !(next.showAgent && next.agentDetails !== false && prev.agentLabel?.(row) !== next.agentLabel?.(row))
+}
+
+/** Exported for render-boundary unit tests. */
+export function sessionRowPropsEqual(prev: SessionRowProps, next: SessionRowProps): boolean {
+  if (!SESSION_ROW_DIRECT_KEYS.every(key => prev[key] === next[key])) {
+    return false
+  }
+
+  if (prev.row.provisional) {
+    return true
+  }
+
+  const row = next.row
+
+  return sessionRowMetaEqual(prev, next, row) && sameRowAgeBucket(row, prev.now, next.now)
+}
+
 /** A row of a list the user can arrange: dragged by the row itself, or moved with Alt+Up/Down. */
 const SortableSessionRow = memo(function SortableSessionRow(props: SessionRowProps) {
   return <SessionRow {...props} sortable={useSortableBindings(sessionRowKey(props.row))} />
-})
+}, sessionRowPropsEqual)
 
 /**
  * Esc, for a row that is the handle of two drags at once (HADESK-167).
@@ -1056,7 +1118,7 @@ const SessionRow = memo(function SessionRow(props: SessionRowProps) {
   ) : (
     <StoredSessionRow {...props} />
   )
-})
+}, sessionRowPropsEqual)
 
 /** Who owns the focused chat: the profile and connection a row must match to read as selected. */
 function focusedOwner(activeSessionId: string | null) {
@@ -1113,18 +1175,66 @@ function useFocusedOwner(activeSessionId: string | null) {
     (row.connection_id || scopeConnection) === connection
 }
 
-/** Live age labels refresh each minute while the list shows them. */
+const minuteClockListeners = new Set<(now: number) => void>()
+let minuteClockTimer: number | null = null
+let minuteClockVisCleanup: (() => void) | null = null
+
+function emitMinuteClock() {
+  const now = Date.now()
+
+  for (const listener of minuteClockListeners) {
+    listener(now)
+  }
+}
+
+function syncMinuteClockTimer() {
+  const hidden = typeof document !== 'undefined' && document.visibilityState === 'hidden'
+  const shouldRun = minuteClockListeners.size > 0 && !hidden
+
+  if (shouldRun && minuteClockTimer === null) {
+    minuteClockTimer = window.setInterval(emitMinuteClock, 60_000)
+  } else if (!shouldRun && minuteClockTimer !== null) {
+    window.clearInterval(minuteClockTimer)
+    minuteClockTimer = null
+  }
+}
+
+/** Live age labels refresh each minute while visible; one shared timer serves every mounted list. */
 function useMinuteClock(enabled: boolean) {
   const [now, setNow] = useState(Date.now)
 
   useEffect(() => {
-    if (!enabled) {
+    if (!enabled || typeof window === 'undefined') {
       return
     }
 
-    const timer = window.setInterval(() => setNow(Date.now()), 60_000)
+    minuteClockListeners.add(setNow)
 
-    return () => window.clearInterval(timer)
+    if (minuteClockListeners.size === 1 && typeof document !== 'undefined') {
+      const onVisibility = () => {
+        if (document.visibilityState !== 'hidden') {
+          emitMinuteClock()
+        }
+
+        syncMinuteClockTimer()
+      }
+
+      document.addEventListener('visibilitychange', onVisibility)
+      minuteClockVisCleanup = () => document.removeEventListener('visibilitychange', onVisibility)
+    }
+
+    syncMinuteClockTimer()
+
+    return () => {
+      minuteClockListeners.delete(setNow)
+
+      if (minuteClockListeners.size === 0 && minuteClockVisCleanup) {
+        minuteClockVisCleanup()
+        minuteClockVisCleanup = null
+      }
+
+      syncMinuteClockTimer()
+    }
   }, [enabled])
 
   return now
@@ -1316,6 +1426,30 @@ export function SimplifiedSessionList({
     target: () => queryVisible<HTMLElement>(UNPIN_DROP_SELECTOR)
   }
 
+  const handlersRef = useRef({
+    onArchiveSession: props.onArchiveSession,
+    onBranchSession: props.onBranchSession,
+    onDeleteSession: props.onDeleteSession,
+    onResumeSession: props.onResumeSession,
+    onUpdate: props.onUpdate
+  })
+  handlersRef.current = {
+    onArchiveSession: props.onArchiveSession,
+    onBranchSession: props.onBranchSession,
+    onDeleteSession: props.onDeleteSession,
+    onResumeSession: props.onResumeSession,
+    onUpdate: props.onUpdate
+  }
+  const stableHandlers = useRef({
+    onArchiveSession: (id: string, session?: SessionInfo) => handlersRef.current.onArchiveSession(id, session),
+    onBranchSession: (id: string, profile?: string, session?: SessionInfo) =>
+      handlersRef.current.onBranchSession(id, profile, session),
+    onDeleteSession: (id: string, session?: SessionInfo) => handlersRef.current.onDeleteSession(id, session),
+    onResumeSession: (id: string, row?: SessionInfo) => handlersRef.current.onResumeSession(id, row),
+    onUpdate: (row: SessionInfo, field: 'pinned' | 'unread', value: boolean) =>
+      handlersRef.current.onUpdate(row, field, value)
+  }).current
+
   const lists = partitionClusters(shown).map((clusters, part) => {
     const keys = clusters.map(cluster => sessionRowKey(cluster.parent))
     // Draft rows are selectable but never arrangeable: they have no persisted
@@ -1340,13 +1474,26 @@ export function SimplifiedSessionList({
       const Row = rowSortable ? SortableSessionRow : SessionRow
       const parentRow = (
         <Row
-          {...props}
+          agentDetails={props.agentDetails}
+          agentLabel={props.agentLabel}
+          ambiguousIds={props.ambiguousIds}
+          branchTags={props.branchTags}
           key={parentKey}
+          markArchived={props.markArchived}
           now={now}
+          onArchiveSession={stableHandlers.onArchiveSession}
+          onBranchSession={stableHandlers.onBranchSession}
+          onDeleteSession={stableHandlers.onDeleteSession}
           onMove={rowSortable ? moveRow : undefined}
+          onResumeSession={stableHandlers.onResumeSession}
+          onUpdate={stableHandlers.onUpdate}
+          pinnedIds={props.pinnedIds}
+          pinPending={props.pinPending}
           row={cluster.parent}
           searchContextParent={cluster.searchContextParent}
+          searching={props.searching}
           selected={isRowSelected(cluster.parent)}
+          showAgent={props.showAgent}
           surface={surface}
         />
       )
@@ -1369,13 +1516,26 @@ export function SimplifiedSessionList({
           <div className="portal-branch-list" data-slot="portal-branch-list">
             {visible.map(branch => (
               <SessionRow
-                {...props}
+                agentDetails={props.agentDetails}
+                agentLabel={props.agentLabel}
+                ambiguousIds={props.ambiguousIds}
                 branchDepth={cluster.nesting.get(branch.id)?.depth}
                 branchParent={cluster.nesting.get(branch.id)?.parent ?? cluster.parent}
+                branchTags={props.branchTags}
                 key={sessionRowKey(branch)}
+                markArchived={props.markArchived}
                 now={now}
+                onArchiveSession={stableHandlers.onArchiveSession}
+                onBranchSession={stableHandlers.onBranchSession}
+                onDeleteSession={stableHandlers.onDeleteSession}
+                onResumeSession={stableHandlers.onResumeSession}
+                onUpdate={stableHandlers.onUpdate}
+                pinnedIds={props.pinnedIds}
+                pinPending={props.pinPending}
                 row={branch}
+                searching={props.searching}
                 selected={isSelected(branch)}
+                showAgent={props.showAgent}
                 surface={surface}
               />
             ))}

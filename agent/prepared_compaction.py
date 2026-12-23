@@ -213,14 +213,22 @@ def defer_for_running_prepared(
     if provider_overflow:
         return False
     compressor = getattr(agent, "context_compressor", None)
-    prepared = getattr(compressor, "_prepared", None)
+    prepared = getattr(compressor, "prepared_compaction", None)
     if not isinstance(prepared, PreparedCompaction):
         return False
     session_id = getattr(compressor, "_session_id", None) or getattr(agent, "session_id", None)
     if not isinstance(session_id, str) or not session_id:
         return False
-    pending = prepared.matching_running_pass(messages, session_id)
+    plan_fn = getattr(compressor, "_plan_compaction_window", None)
+    if callable(plan_fn):
+        working, _pruned, start, _end = plan_fn(messages)
+    else:
+        working, start = messages, 0
+    pending = prepared.matching_running_pass(working, session_id, start)
     if not isinstance(pending, _PendingPass):
+        return False
+    tail_cut_fn = getattr(compressor, "_user_leading_tail_cut", None)
+    if callable(tail_cut_fn) and tail_cut_fn(working, start, pending.window.compress_end) != pending.window.compress_end:
         return False
     from agent.conversation_compression_deadline import request_exceeds_model_window
 
@@ -237,7 +245,7 @@ def defer_for_running_prepared(
         or request_exceeds_model_window(agent, request_tokens + reserve) is not False
     ):
         return False
-    agent._deferred_prepared_pass = (str(session_id), pending)
+    agent._deferred_prepared_pass = (session_id, pending)
     return True
 
 
@@ -249,7 +257,7 @@ def is_deferred_prepared_active(agent: Any) -> bool:
         return False
     sid, pending = marker
     compressor = getattr(agent, "context_compressor", None)
-    prepared = getattr(compressor, "_prepared", None)
+    prepared = getattr(compressor, "prepared_compaction", None)
     if (
         isinstance(sid, str)
         and sid == getattr(agent, "session_id", None)
@@ -493,11 +501,11 @@ class PreparedCompaction:
             _record("auto_disabled", reason="provider_context")
 
     def matching_running_pass(
-        self, messages: list[dict[str, Any]], session_id: str,
+        self, messages: list[dict[str, Any]], session_id: str, start: int,
     ) -> Optional[_PendingPass]:
-        """Read-only peek: return the actively running pass when it matches *messages* and
-        no completed summary is ready to splice yet. Never clears ``_entry`` or cancels
-        ``_pending``."""
+        """Read-only peek: return the actively running pass when it matches *messages* at
+        planned *start* and no completed summary is ready to splice yet. Never clears
+        ``_entry`` or cancels ``_pending``."""
         if self._needs_provider_context or not session_id:
             return None
         with self._lock:
@@ -506,7 +514,7 @@ class PreparedCompaction:
             return None
         if pending.done.is_set() or pending.cancelled.is_set():
             return None
-        if _mismatch(pending.window, messages, session_id, pending.window.compress_start) is not None:
+        if _mismatch(pending.window, messages, session_id, start) is not None:
             return None
         return pending
 

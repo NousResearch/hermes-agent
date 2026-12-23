@@ -31,7 +31,8 @@ def reference_handoff_would_drive_next_model_call(messages: Optional[list[dict[s
             last_driving_handoff = index
     if last_driving_handoff < 0:
         return False
-    for message in messages[last_driving_handoff + 1 :]:
+    following = messages[last_driving_handoff + 1 :]
+    for message in following:
         if not isinstance(message, dict):
             continue
         role = message.get("role")
@@ -41,4 +42,5 @@ def reference_handoff_would_drive_next_model_call(messages: Optional[list[dict[s
             or (is_compaction_summary_message(message) and _handoff_carries_live_user_content(message))
         ):
             return False
-    return True
+    # A machinery wake still owed its reply drives the call; an answered one leaves only the handoff.
+    return ContextCompressor._find_inflight_user_task(following) is None

@@ -4231,10 +4231,10 @@ Write only the summary body. Do not include any preamble or prefix."""
             # No handoff was emitted — nothing reordered the instruction.
             return compressed
 
-        for msg in compressed[carrier_idx + 1:]:
-            if self._is_real_user_turn(msg):
-                # A real request already follows the summary.
-                return compressed
+        following = compressed[carrier_idx + 1:]
+        if any(map(self._is_real_user_turn, following)) or live_wake_index(following) >= 0:
+            # The live request already follows the summary.
+            return compressed
 
         carrier = compressed[carrier_idx]
         carrier_text = _content_text_for_contains(carrier.get("content"))

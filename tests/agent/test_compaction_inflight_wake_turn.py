@@ -16,7 +16,8 @@ from typing import Any
 from unittest.mock import MagicMock, patch
 
 from agent.completion_notices.rendering import format_process_notification
-from agent.context_compressor import _SUMMARY_END_MARKER, SUMMARY_PREFIX, ContextCompressor
+from agent.context_compressor import _INFLIGHT_TASK_REPLAY_HEADER, _SUMMARY_END_MARKER, SUMMARY_PREFIX, ContextCompressor
+from session_rules.turns import stamp_message_uid
 
 HUMAN_ASK = "HUMAN_ASK_sentinel_please_study_all_lessons"
 OLD_WAKE = "[kanban] Task t_old completed. OLD_WAKE_sentinel"
@@ -57,6 +58,17 @@ def _text(message: dict[str, Any]) -> str:
     return content if isinstance(content, str) else str(content)
 
 
+def _compress(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    with patch("agent.context_compressor.get_model_context_length", return_value=100_000):
+        compressor = ContextCompressor(model="test", quiet_mode=True, protect_first_n=2, protect_last_n=2)
+    compressor.tail_token_budget = 500
+    response = MagicMock()
+    response.choices = [MagicMock()]
+    response.choices[0].message.content = "## Summary\nRead many files for the live task."
+    with patch("agent.context_compressor.call_llm", return_value=response):
+        return compressor.compress(messages, current_tokens=200_000, force=True)
+
+
 def test_live_wake_is_the_inflight_task():
     picked = ContextCompressor._find_inflight_user_task(_transcript())
     assert picked is not None and LIVE_WAKE in _text(picked)
@@ -90,14 +102,7 @@ def test_stale_wake_never_beats_a_newer_human_ask():
 
 
 def test_compress_restates_the_live_wake_not_an_older_row():
-    with patch("agent.context_compressor.get_model_context_length", return_value=100_000):
-        compressor = ContextCompressor(model="test", quiet_mode=True, protect_first_n=2, protect_last_n=2)
-    compressor.tail_token_budget = 500
-    response = MagicMock()
-    response.choices = [MagicMock()]
-    response.choices[0].message.content = "## Summary\nRead many files for the live task."
-    with patch("agent.context_compressor.call_llm", return_value=response):
-        compressed = compressor.compress(_transcript(), current_tokens=200_000, force=True)
+    compressed = _compress(_transcript())
 
     idx = max(i for i, m in enumerate(compressed)
               if SUMMARY_PREFIX[:60] in _text(m) or _SUMMARY_END_MARKER in _text(m))
@@ -117,3 +122,17 @@ def test_live_wake_survives_later_synthetic_todo_snapshot():
     messages.extend(_tool_pairs(1, start=40))
     picked = ContextCompressor._find_inflight_user_task(messages)
     assert picked is not None and LIVE_WAKE in _text(picked)
+
+
+def test_wake_kept_by_a_turn_start_compaction_stays_the_last_request():
+    """The wake keeps its place and no older request is restated beside it."""
+    messages = [
+        *_transcript()[:3], *_tool_pairs(40), {"role": "assistant", "content": "All studied.", "finish_reason": "stop"},
+        _wake(LIVE_PROCESS_WAKE),
+    ]
+    for row in messages:
+        stamp_message_uid(row)
+    compressed = _compress(messages)
+
+    assert compressed[-1]["content"] == LIVE_PROCESS_WAKE
+    assert not any(_INFLIGHT_TASK_REPLAY_HEADER in _text(m) for m in compressed)

@@ -225,6 +225,14 @@ class TestSkipGuardRestoresRealUser:
         ]
         assert _should_skip_model_call_for_reference_handoff(messages, None) is True
 
+    def test_wake_kept_after_handoff_reaches_the_model_until_answered(self):
+        """The row that started the turn is a notification: the handoff is not the sole active turn (#160755)."""
+        for text in ("[kanban] Task t_1 completed.", "[IMPORTANT: Background process proc_1 completed normally]"):
+            messages = [_merged_assistant_carrier(), {"role": "user", "content": text, "display_kind": "internal_notification"}]
+            assert _should_skip_model_call_for_reference_handoff(messages, text) is False
+            messages.append({"role": "assistant", "content": "[SILENT]", "finish_reason": "stop"})
+            assert _should_skip_model_call_for_reference_handoff(messages, None) is True
+
 
 class TestUserOriginatedTurnPredicate:
     def test_standalone_handoff_not_user_originated_even_with_has_user_turn(self):

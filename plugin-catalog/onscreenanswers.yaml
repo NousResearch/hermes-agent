@@ -1,0 +1,26 @@
+name: onscreenanswers
+title: OnScreenAnswers
+repo: https://github.com/synthentica/onscreenanswers-plugin
+sha: fa5880f5553b542b2c5239589c24689cc5c97fe5
+version: "2.0.0"
+description: >-
+  Practise job interviews one question at a time, prepare from a job posting and compare
+  two attempts with feedback on clarity, relevance and evidence. Includes the
+  interview-practice skill and a portable Agent Plugins v1 configuration. Hermes
+  connects to https://onscreenanswers.com/mcp over Streamable HTTP without an
+  account or API key. The three remote tools receive a topic or short coaching
+  summaries, questions and ratings. Their implementation is outside the pinned
+  package. Cloudflare sees the connecting IP. The service counts calls by tool
+  and month without user identifiers. No client telemetry, audio or purchases.
+maintainer: synthentica
+tier: community
+category: tools
+docs_url: https://github.com/synthentica/onscreenanswers-plugin/tree/fa5880f5553b542b2c5239589c24689cc5c97fe5#readme
+requires_hermes: ">=0.21.6"
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

@@ -670,9 +670,14 @@ class WorkerExecution(OpenModel):
 
 class WorkerAdoption(WorkerExecution):
     """The adopted execution plus what this owner supports: ``dispatch_receipts`` means an occupied-ID
-    ``delegation.dispatch`` refusal is recorded as a replayable receipt (``refusal_receipt``)."""
+    ``delegation.dispatch`` refusal is recorded as a replayable receipt (``refusal_receipt``);
+    ``publish_excluded_tail_ids`` means ``compression.publish`` accepts ``excluded_tail_ids``;
+    ``compaction_prompt`` means ``compression.archive`` accepts ``system_prompt`` and commits it with the
+    transcript. An owner predating any of them omits it."""
 
     dispatch_receipts: bool
+    publish_excluded_tail_ids: bool = False
+    compaction_prompt: bool = False
 
 
 canonical_method("worker.register", params=WorkerRegisterParams, result=WorkerExecution,

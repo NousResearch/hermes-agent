@@ -35,7 +35,7 @@ import {
 import { MessageHoverTime } from '@/components/assistant-ui/thread/message-hover-time'
 import { MESSAGE_PARTS_COMPONENTS } from '@/components/assistant-ui/thread/message-parts'
 import { ReactionPicker } from '@/components/assistant-ui/thread/message-reactions'
-import { ResponseMessageIds } from '@/components/assistant-ui/thread/response-group'
+import { answersDeliveredResult, ResponseMessageIds } from '@/components/assistant-ui/thread/response-group'
 import { useResponseHover } from '@/components/assistant-ui/thread/response-hover'
 import { ResponseLoadingIndicator, TurnActivityIndicator } from '@/components/assistant-ui/thread/status'
 import { threadMessageIndex } from '@/components/assistant-ui/thread/thread-message-index'
@@ -45,6 +45,7 @@ import { useMessageReactions, useTapbackDoubleClick } from '@/components/assista
 import { AGENT_MESSAGE_RE } from '@/components/assistant-ui/thread/user-message'
 import { startReplyToMessage } from '@/components/assistant-ui/thread/user-reply-header'
 import { isApprovalActivity, isCurrentTurnMessage } from '@/components/assistant-ui/tool/approval-activity'
+import { CronUndoOnReply } from '@/components/assistant-ui/tool/cron-undo'
 import { ToolDrawerAutoRetract } from '@/components/assistant-ui/tool/tool-step'
 import { TooltipIconButton } from '@/components/assistant-ui/tooltip-icon-button'
 import { formatElapsed } from '@/components/chat/activity-timer'
@@ -374,6 +375,7 @@ const AssistantMessageBody: FC<AssistantMessageProps & { collapsedNotice?: null 
             <StoppedNotice />
             <AssistantStatusSlot />
             <AssistantPreviewEmbeds />
+            <ReplyCronUndo />
             <MessagePrimitive.Error>
               <ErrorCard onDismiss={onDismissError ? () => onDismissError(messageId) : undefined} />
             </MessagePrimitive.Error>
@@ -569,6 +571,13 @@ const AssistantPreviewEmbeds: FC = () => {
  * stack a wall of stale cards down the transcript. Sending the next message
  * retires it — the working tree it describes is already history by then.
  */
+/** Undo for each job this reply saved without a card, under its text: the tool rows fold away. */
+const ReplyCronUndo: FC = () => {
+  const parts = useAuiState(s => s.message.content)
+
+  return <CronUndoOnReply parts={parts} />
+}
+
 const SettledChangedFiles: FC = () => {
   const settledParts = useAuiState(s => {
     const isLastMessage = s.thread.messages[s.thread.messages.length - 1]?.id === s.message.id
@@ -1199,14 +1208,19 @@ const ErrorDetailsBlock: FC<{ errorText: string; hidden: boolean; id: string; su
   )
 }
 
+/** False on a reply to a delivered result: its turn has no prompt of the user's to resend. */
+const useCanRerunTurn = () => useAuiState(s => !answersDeliveredResult(s.thread.messages, s.message.id))
+
 const ErrorCardActionRow: FC<{ surface?: ErrorSurface }> = ({ surface }) => {
   const inRouter = useInRouterContext()
   const remote = useOwnerRemote()
-  const actions = errorCardActions(surface)
+  const canRerun = useCanRerunTurn()
+  const actions = errorCardActions(surface, canRerun)
   // A remote disk has no folder on this machine to open: Retry is the action
   // left once the user frees space there, so it takes the primary slot.
   const folderActionHidden = remote && actions.primary === 'open_hermes_folder'
-  const primary = folderActionHidden ? (actions.secondary ?? (surface?.toolsMayHaveRun ? null : 'retry')) : actions.primary
+  const retryFallback = canRerun && !surface?.toolsMayHaveRun ? 'retry' : null
+  const primary = folderActionHidden ? (actions.secondary ?? retryFallback) : actions.primary
   const secondary = folderActionHidden ? undefined : actions.secondary
 
   return (
@@ -1525,7 +1539,8 @@ const AssistantActionBar: FC<MessageActionProps & { durationS?: number }> = ({
   const replyRowId = useAuiState(state => state.message.metadata?.custom?.rowId as number | undefined)
   const surface = useErrorSurface()
   const { reload: reloadMessage, disabled: actionBarReloadDisabled } = useActionBarReload()
-  const reloadDisabled = actionBarReloadDisabled || surface?.toolsMayHaveRun === true
+  const canRerun = useCanRerunTurn()
+  const reloadDisabled = actionBarReloadDisabled || !canRerun || surface?.toolsMayHaveRun === true
   const touch = useStore($touchPointer)
 
   const startReply = () => {

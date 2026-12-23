@@ -513,12 +513,15 @@ class AuthorityConnection:
             _log_refusal(getattr(self.actor, 'profile_id', None), method, exc)
             return {'jsonrpc': '2.0', 'id': rid, 'error': {
                 'code': 4001, 'message': exc.reason, 'data': _refusal_data(exc)}}
-        from gateway.session_presence import touch
+        from gateway.session_presence import INPUT_METHODS, touch
         try:
             touch(self, method, params)  # the user's own input, even when the request is then refused
         except Exception:  # health: allow BLE001 -- observing input never fails the request
             logger.debug('presence touch failed for %s', method, exc_info=True)
         ref = SessionRef(self.actor.profile_id, params.get('session_id', ''))
+        if method in INPUT_METHODS:
+            from gateway.session_viewer_close import unpark_viewers
+            unpark_viewers(self.authority, ref.session_id, self.actor)
         from tui_gateway.contracts.registry import (
             CANONICAL_METHODS, METHODS, canonical_param_problems, check_params_accepted, check_result,
             unknown_method_message,
@@ -1369,10 +1372,11 @@ class AuthorityConnection:
             logging.getLogger(__name__).debug('dropping response for %s id=%r', what, frame.get('id'))
 
     async def respond(self, ref, params):
-        if set(params) != {"session_id", "execution_generation", "prompt_id", "choice"}:
+        base = {"session_id", "execution_generation", "prompt_id", "choice"}
+        if set(params) not in (base, base | {"include"}):
             raise AuthorityRefusal("invalid_params")
-        return await self.authority.respond(self.actor, ref, params["execution_generation"],
-                                            params["prompt_id"], {"choice": params["choice"]})
+        answer = {"choice": params["choice"], **({"include": params["include"]} if "include" in params else {})}
+        return await self.authority.respond(self.actor, ref, params["execution_generation"], params["prompt_id"], answer)
 
     async def respond_clarify(self, ref, params):
         if set(params) != {"session_id", "execution_generation", "prompt_id", "answer"}:

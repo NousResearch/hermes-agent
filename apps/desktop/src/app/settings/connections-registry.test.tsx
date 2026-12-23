@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ConfirmHost } from '@/components/confirm-host'
 import type { DesktopConnectionsRegistry } from '@/global'
 import { en } from '@/i18n/en'
+import { settleConfirm } from '@/store/confirm'
 import { _resetFleetRosterForTests, refreshFleetRoster } from '@/store/fleet-roster'
 import { $machineVersions } from '@/store/machine-versions'
 import { $notifications } from '@/store/notifications'
@@ -96,9 +97,10 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  cleanup()
+  settleConfirm(false)
   $shellChoice.set(null)
   $connection.set(null)
-  cleanup()
   vi.clearAllMocks()
 })
 
@@ -363,6 +365,20 @@ describe('ConnectionsRegistrySection', () => {
 
     await waitFor(() => expect(save).toHaveBeenCalledTimes(1))
     expect(save.mock.calls[0][0]).toMatchObject({ agentExec: false, id: 'rtx' })
+  })
+
+  it('offers the Portal picker instead of Local or a dashboard URL when adding a Cloud agent on Light', async () => {
+    list.mockResolvedValue({ ...registry, primary: 'homelab', connections: [registry.connections[1]] })
+    const cloud = { status: async () => ({ signedIn: true }), discover: async () => ({ agents: [] }) }
+    Object.assign(window.hermesDesktop!, { remoteOnlyBackend: true, cloud })
+    render(<ConnectionsRegistrySection />)
+    fireEvent.click(await screen.findByText('Add connection'))
+    expect(screen.queryByRole('button', { name: 'Local' })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Hermes Cloud' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in with Nous Portal' }))
+    expect(await screen.findByText('No cloud machines yet')).toBeTruthy()
+    expect(screen.queryByPlaceholderText('http://homelab.lan:9119')).toBeNull()
+    expect(save).not.toHaveBeenCalled()
   })
 
   it('disables Local on create while the managed entry exists', async () => {

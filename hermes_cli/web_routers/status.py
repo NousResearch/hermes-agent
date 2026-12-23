@@ -550,13 +550,14 @@ def _fts_rebuild_status() -> Optional[dict[str, Any]]:
 
 
 #: What the gateway's Webapp answers a caller who has not signed in: liveness, version and the
-#: sign-in shape (the native-app login probe and uptime checks read nothing else). Profile names,
+#: sign-in shape (the native-app login probe and uptime checks read nothing else), and whether it
+#: takes peer passes, which their issuer asks before it mints one. Profile names,
 #: the install id and host figures wait for sign-in, since a Webapp on a wildcard bind is reachable
 #: by everyone on the network. The standalone dashboard keeps its public body: Hermes Cloud reads
 #: the profile list there without a session (#60585).
 _WEBAPP_SIGNED_OUT_STATUS_KEYS = frozenset({
     "version", "release_date", "gateway_running", "gateway_state", "overall", "components",
-    "auth_required", "auth_providers", "auth_flows", "bound_host", "auth_provider_issuers"})
+    "auth_required", "auth_providers", "auth_flows", "peer_access", "bound_host", "auth_provider_issuers"})
 
 
 async def _status_caller_verified(request: Request) -> bool:

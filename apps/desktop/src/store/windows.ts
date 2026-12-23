@@ -173,6 +173,43 @@ export function windowConnectionOverride(): null | string {
   }
 }
 
+const RESTARTED = 'restarted'
+
+/** This window restarted on one gateway (restartOnConnection), so its launch preference has no say. */
+export function isRestartedWindow(): boolean {
+  return new URLSearchParams(window.location.search).get(RESTARTED) === '1'
+}
+
+/** Reload this window without the gateway it was opened on. */
+export const reloadWithoutLaunchRoute = (): void => restartWindow(null)
+
+/** Reload this window on *connectionId*, on the profile every gateway has. */
+export const restartOnConnection = (connectionId: string): void => restartWindow(connectionId)
+
+/** Electron keeps its own record of the window's gateway, and a profile-less boot follows it, so set
+ *  that along with the address. `location.replace`, as a native window is file://. */
+function restartWindow(connectionId: null | string): void {
+  window.hermesDesktop?.setActiveConnectionRoute?.(
+    connectionId ? { connectionId, profile: 'default', registryScoped: true } : null
+  )
+  const url = new URL(window.location.href)
+
+  for (const param of ['profile', 'connectionId', 'profileWindow', RESTARTED]) {
+    url.searchParams.delete(param)
+  }
+
+  if (connectionId || (window.hermesDesktop?.remoteOnlyBackend && isMainWindow())) {
+    url.searchParams.set(RESTARTED, '1')
+  }
+
+  // Replacing an address that already ends in a #route with itself never leaves the page.
+  if (url.href === window.location.href) {
+    window.location.reload()
+  } else {
+    window.location.replace(url)
+  }
+}
+
 // Explicit (connectionId, profile) owner route carried by a secondary session
 // pop-out URL (`?win=secondary&connectionId=<id>&profile=<profile>`). Cache-free
 // like windowProfileOverride() so tests and location changes stay honest.

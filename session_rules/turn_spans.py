@@ -7,7 +7,7 @@ from __future__ import annotations
 from typing import Any, Mapping, Optional
 
 from session_rules.turns import (
-    ABSORBED_MESSAGE_UIDS, MERGED_TURN_PREFIX, MERGED_TURN_SPANS, drop_stale_api_content, message_uid_or_none, uid_list,
+    ABSORBED_MESSAGE_UIDS, MERGED_DURABLE_ROWS, MERGED_TURN_PREFIX, MERGED_TURN_SPANS, drop_stale_api_content, message_uid_or_none, uid_list,
 )
 
 
@@ -32,6 +32,16 @@ def constituents(message: Mapping[str, Any], content: str) -> list[list]:
         return [list(span) for span in message[MERGED_TURN_SPANS]]
     opaque = uid_list(message.get(ABSORBED_MESSAGE_UIDS)) or MERGED_TURN_PREFIX in message
     return [[None if opaque else message_uid_or_none(message), len(content)]]
+
+
+def holds_only_durable_turns(message: Mapping[str, Any]) -> bool:
+    """True for a fold of user turns that were each already stored under their own uid. The repair stamps the row
+    count and the layout; the count goes when an unsaved turn is folded in, so by identity nothing here is unsaved."""
+    width = message.get(MERGED_DURABLE_ROWS)
+    if type(width) is not int or width < 2 or _span_texts(message, message.get("content")) is None:
+        return False
+    uids = [span[0] for span in message[MERGED_TURN_SPANS]]
+    return all(uids) and len(set(uids)) == len(uids) == width
 
 
 def splice_turn_constituent(message: Mapping[str, Any], content: Any, replacement: Any,

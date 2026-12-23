@@ -2149,10 +2149,8 @@ export function useSessionActions({
         )
 
         void mergeLateHistory({
-          first: prefetchPromise, late: historyLate, runtimeId: resumed.session_id, scope: sessionRestScope, updateSessionState,
-          // No route check: a visit to Settings leaves the chat selected and bound.
-          isCurrent: () => resumeRequestRef.current === requestId && activeSessionIdRef.current === resumed.session_id,
-          lineageRootId: stored?._lineage_root_id ?? null, storedSessionId
+          first: prefetchPromise, late: historyLate, runtimeId: resumed.session_id, scope: sessionRestScope, storedSessionId, updateSessionState,
+          isCurrent: () => resumeRequestRef.current === requestId && activeSessionIdRef.current === resumed.session_id, lineageRootId: stored?._lineage_root_id ?? null
         })
       } catch (err) {
         if (!isCurrentResume()) {

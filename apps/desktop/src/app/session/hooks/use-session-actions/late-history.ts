@@ -72,14 +72,31 @@ export function paintedWithLiveTurn(painted: ChatMessage[], resumed: SessionResu
 
 const promptText = (message: ChatMessage) => chatMessageText(message).replace(/\s+/g, ' ').trim()
 
-/** Where the running turn's unstored rows start on screen, or null when its prompt is not the first of them. */
-function runningTurn(state: ClientSessionState | undefined) {
+interface RunningTurn {
+  /** The stored row that ended the turn before this one, for a turn that put no prompt on screen. */
+  after: null | number
+  key: string
+  prompt: ChatMessage | null
+  start: number
+}
+
+/** The running turn's unstored rows and what places them on a page: their prompt or, for a turn without one on screen
+ *  (a /goal follow-up), the reply before it. That reply must have finished here, after the bind: everything stored up
+ *  to it is history, while a reply already painted at the bind says nothing about the turns missed since. */
+function runningTurn(state: ClientSessionState | undefined, boundIds: ReadonlySet<string>): null | RunningTurn {
   const messages = state?.messages ?? []
   const start = messages.findLastIndex(message => message.rowId !== undefined) + 1
-  const prompt = messages.slice(start).find(message => message.role !== 'system')
+  const first = messages.slice(start).find(message => message.role !== 'system')
+  const prompt = first?.role === 'user' ? first : null
+  const last = messages[start - 1]
 
-  return state && prompt?.role === 'user'
-    ? { key: JSON.stringify([prompt.id, state.turnStartedAt, state.transcriptAuthorityEpoch]), prompt, start }
+  const after =
+    !prompt && last?.durableComplete && !boundIds.has(last.id)
+      ? Math.max(...[last.rowId, ...last.parts.map(part => ('sourceRowId' in part ? part.sourceRowId : 0))].map(id => id ?? 0))
+      : null
+
+  return state && (prompt || after)
+    ? { after, key: JSON.stringify([prompt?.id ?? after, state.turnStartedAt, state.transcriptAuthorityEpoch]), prompt, start }
     : null
 }
 
@@ -88,8 +105,12 @@ function runningTurn(state: ClientSessionState | undefined) {
 function rowsBeforeTurn(
   page: ChatMessage[],
   { messages, turnStartedAt }: ClientSessionState,
-  { prompt, start }: { prompt: ChatMessage; start: number }
+  { after, prompt, start }: RunningTurn
 ) {
+  if (!prompt) {
+    return page.filter(message => message.rowId !== undefined && message.rowId <= (after ?? 0))
+  }
+
   const shown = new Set(messages.slice(0, start).map(message => message.rowId))
   const samePrompt = (message: ChatMessage) => message.role === 'user' && promptText(message) === promptText(prompt)
   const stored = page.flatMap((message, index) => (samePrompt(message) && !shown.has(message.rowId) ? [index] : []))
@@ -107,7 +128,8 @@ function rowsBeforeTurn(
 
 interface LateHistory {
   first: HistoryRead | null
-  /** The same resume still owns the view and its runtime is still the bound one. */
+  /** The same resume still owns the view and its runtime is still the bound one. Not a route check: a visit to
+   *  Settings leaves the chat selected and bound. */
   isCurrent: () => boolean
   late: boolean
   lineageRootId: null | string
@@ -117,24 +139,21 @@ interface LateHistory {
   updateSessionState: ActiveTranscriptRefreshDeps['updateSessionState']
 }
 
-/** Merge a page around a turn that keeps running: that turn's rows stay exactly as streamed. `unaligned` means the
- *  page cannot be split at the running turn, so only an idle chat can take it. */
+/** Merge a page around a turn that keeps running: that turn's rows stay exactly as streamed. `unaligned` means a
+ *  page cannot be split at this turn, so the next turn or an idle chat has to take it. */
 async function mergeBesideRunningTurn(
   { isCurrent, runtimeId, scope, updateSessionState }: LateHistory,
-  storedSessionId: string
+  storedSessionId: string,
+  boundIds: ReadonlySet<string>,
+  turn: RunningTurn
 ): Promise<'merged' | 'stale' | 'unaligned'> {
-  const atRead = $sessionStates.get()[runtimeId]
-  const turn = runningTurn(atRead)
-
-  if (!atRead || !turn) {
-    return 'unaligned'
-  }
+  const shownAtRead = $sessionStates.get()[runtimeId]?.messages ?? []
 
   const page = await getLatestSessionMessages(storedSessionId, scope)
   const older = olderPageReader(storedSessionId, scope, page)
-  const rows = await extendRefreshPageToOverlap(toChatMessages(page.messages), atRead.messages, older)
+  const rows = await extendRefreshPageToOverlap(toChatMessages(page.messages), shownAtRead, older)
   const now = $sessionStates.get()[runtimeId]
-  const current = runningTurn(now)
+  const current = runningTurn(now, boundIds)
 
   if (!isCurrent() || !now || !tileRuntimeOwnsLiveState(runtimeId) || current?.key !== turn.key) {
     return 'stale'
@@ -166,22 +185,24 @@ export async function mergeLateHistory(history: LateHistory): Promise<void> {
     return
   }
 
+  const boundIds = new Set($sessionStates.get()[runtimeId]?.messages.map(message => message.id))
   await first?.catch(() => null)
 
-  let aligned = true
+  let unalignedTurn = ''
 
   for (let attempt = 0; isCurrent(); attempt += 1) {
     // Compaction can move the bound runtime to a new stored id while a read is out.
     const storedSessionId = $sessionStates.get()[runtimeId]?.storedSessionId ?? history.storedSessionId
+    const turn = runningTurn($sessionStates.get()[runtimeId], boundIds)
     let merged = false
 
     if (!tileRuntimeOwnsLiveState(runtimeId)) {
       const target = { runtimeSessionId: runtimeId, storedProfile: scope, storedSessionId }
       merged = await hydrateStoredSessionTranscript({ ...target, attempts: 1, updateSessionState })
-    } else if (aligned) {
-      const outcome = await mergeBesideRunningTurn(history, storedSessionId).catch(() => 'stale')
+    } else if (turn && turn.key !== unalignedTurn) {
+      const outcome = await mergeBesideRunningTurn(history, storedSessionId, boundIds, turn).catch(() => 'stale')
       merged = outcome === 'merged'
-      aligned = outcome !== 'unaligned'
+      unalignedTurn = outcome === 'unaligned' ? turn.key : unalignedTurn
     }
 
     if (merged) {

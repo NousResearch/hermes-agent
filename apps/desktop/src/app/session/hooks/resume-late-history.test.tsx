@@ -320,6 +320,80 @@ it.each(interleavings)(
   }
 )
 
+// A /goal follow-up starts right after the last reply and puts no prompt on screen. The history has to land while
+// such turns keep running, beside a reply that stays one row.
+it.each([
+  { start: 3_000 },
+  { start: 6_000 }
+])('merges the history while /goal turns run back to back from $start ms', async ({ start }) => {
+  vi.useFakeTimers()
+  const stored = [...history, ...newerRows]
+  vi.mocked(getLatestSessionMessages).mockImplementation(() => {
+    const page = { session_id: storedId, messages: [...stored] }
+
+    return new Promise(resolve => setTimeout(() => resolve(page), 5_000))
+  })
+  setMessages(toChatMessages(history))
+  const hook = mount(async () => resumed(false))
+  const length = 12_000
+  const turns = 5
+  const at: Record<number, () => void> = {}
+
+  const reply = (turn: number, settled: object): ChatMessage => ({
+    id: `assistant-stream-${turn}`,
+    role: 'assistant',
+    parts: [{ type: 'text', text: `reply ${turn}` }],
+    pending: true,
+    ...settled
+  })
+
+  for (let turn = 0; turn < turns; turn += 1) {
+    const begin = start + turn * length
+
+    at[begin] = () => {
+      stored.push(row(10 + turn * 10, 'user', `goal prompt ${turn}`))
+      hook.result.current.updateSessionState('runtime-1', state => ({
+        ...state,
+        busy: true,
+        turnLive: true,
+        turnStartedAt: Date.now(),
+        // The previous reply settles in the same tick: the chat is never seen idle.
+        messages: [
+          ...state.messages.map(message =>
+            message.id === `assistant-stream-${turn - 1}`
+              ? reply(turn - 1, { durableComplete: true, pending: false, rowId: turn * 10 + 1 })
+              : message
+          ),
+          reply(turn, {})
+        ]
+      }))
+    }
+
+    // Stored while it is still streaming here: a page must not bring a second copy of the running reply.
+    at[begin + 200] = () => stored.push(row(turn * 10 + 11, 'assistant', `reply ${turn}`))
+  }
+
+  const seen = new Set<string>()
+  act(() => void hook.result.current.resumeSession(storedId, true))
+
+  for (let now = 0; now < start + turns * length - 200; now += 100) {
+    await act(async () => {
+      at[now]?.()
+      await vi.advanceTimersByTimeAsync(100)
+    })
+    const shown = texts()
+    expect(new Set(shown).size, `a row twice at ${now}: ${shown.join(' | ')}`).toBe(shown.length)
+    expect([...seen].filter(text => !shown.includes(text)), `rows lost at ${now}`).toEqual([])
+    shown.forEach(text => seen.add(text))
+  }
+
+  // Still running, so nothing but a merge beside the live turn can have brought the missed rows.
+  const finished = texts().slice(4, -1)
+  expect(texts().slice(0, 4)).toEqual(['hello', 'hi there', 'missed prompt', 'missed reply'])
+  expect(texts().at(-1)).toBe('reply 4')
+  expect(finished.filter(text => text.startsWith('reply'))).toEqual(['reply 0', 'reply 1', 'reply 2', 'reply 3'])
+})
+
 it('stops reading and leaves the other chat alone once another chat is selected', async () => {
   vi.useFakeTimers()
   const read = vi.mocked(getLatestSessionMessages)

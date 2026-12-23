@@ -247,7 +247,8 @@ def reconcile_pending(*, allow_connect=True):
     from hermes_constants import get_hermes_home
     from hermes_cli.gateway_client import connect_gateway
     from cron.executions import FIRER_FINISHED_STATES, execution_owner_live, get_execution
-    from cron.jobs import get_job, pause_job
+    from cron.jobs import (FIRE_CLAIM_TTL_SECONDS, _claim_is_live, _fire_job_lock, _hermes_now,
+                           get_job, pause_job)
     from cron.scheduler import (_RunDelivery, _FireOwnership, _apply_agent_failure_marker,
                                 _fire_secret_scope, _save_compose_deliver)
     from cron.scheduler_bookkeeping import fail_empty_response, finish_completed_run
@@ -309,18 +310,25 @@ def reconcile_pending(*, allow_connect=True):
             # blank answer are failures, whichever process books them.
             success, error, declared = _apply_agent_failure_marker(job, success, error, answer)
             delivery = _RunDelivery(job, success, error, agent_declared=declared)
-            # The canonical receipt supplies the result; a dead scheduler's fire claim does not
-            # authorize replay and must not prevent finishing its durable bookkeeping.
-            fence = _FireOwnership(dict(job, fire_claim=None))
-            # The fire body resolves delivery inside the firing profile's secret scope
-            # (_install_fire_secret_scope); recovery runs on the tick path, which installs none, so
-            # the recovery tail must bind the same scope itself: the delivery lookup reads
-            # <PLATFORM>_HOME_CHANNEL through get_secret and fails closed under multiplexing (#151918).
-            with _fire_secret_scope():
-                _save_compose_deliver(delivery, fence, answer, output, adapters=None, loop=None,
-                                     verbose=False, execution_token=None)
-                fail_empty_response(delivery, answer)
-            if finish_completed_run(delivery, None, params['request_id'], recovered=True):
-                _lift_pause(params['job_id'], record.get('pause_recorded'))
+            # This settlement is not owner-fenced: it clears whatever fire claim the job holds. Keep the
+            # job's fire fence through the tail so no fire can claim mid-way, and leave the receipt for
+            # a later tick while a newer run's claim is live, or that run loses its result (#152296).
+            with _fire_job_lock(params['job_id']) as acquired:
+                claim = (get_job(params['job_id']) or {}).get('fire_claim')
+                if not acquired or _claim_is_live(claim, _hermes_now(), FIRE_CLAIM_TTL_SECONDS):
+                    continue
+                # The canonical receipt supplies the result; a dead scheduler's fire claim does not
+                # authorize replay and must not prevent finishing its durable bookkeeping.
+                fence = _FireOwnership(dict(job, fire_claim=None))
+                # The fire body resolves delivery inside the firing profile's secret scope
+                # (_install_fire_secret_scope); recovery runs on the tick path, which installs none, so
+                # the recovery tail must bind the same scope itself: the delivery lookup reads
+                # <PLATFORM>_HOME_CHANNEL through get_secret and fails closed under multiplexing (#151918).
+                with _fire_secret_scope():
+                    _save_compose_deliver(delivery, fence, answer, output, adapters=None, loop=None,
+                                         verbose=False, execution_token=None)
+                    fail_empty_response(delivery, answer)
+                if finish_completed_run(delivery, None, params['request_id'], recovered=True):
+                    _lift_pause(params['job_id'], record.get('pause_recorded'))
         except Exception:
             logging.getLogger(__name__).warning('Cron receipt recovery deferred: %s', journal, exc_info=True)

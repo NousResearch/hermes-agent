@@ -68,9 +68,94 @@ def test_retirement_matches_validate_feeds_semantics():
     assert gate.is_retired({"source": " Skills.SH ", "identifier": "x"})
     assert gate.is_retired({"source": "github", "installIdentifier": "ClawHub/repo"})
     assert gate.is_retired({"source": "github", "identifier": "clawhub/repo"})
-    assert not gate.is_retired({"source": "github", "identifier": "clawhub-adjacent/repo"})
-    assert not gate.is_retired({"source": "official", "identifier": "skill"})
-    assert not gate.is_retired("not-a-dict")
+    # Both identifier and installIdentifier are checked independently.
+    assert gate.is_retired({"source": "github", "identifier": "clawhub/bad", "installIdentifier": "github/safe"})
+    assert gate.is_retired({"source": "github", "identifier": "skills-sh/o/r/s", "installIdentifier": ""})
+    assert gate.is_retired({"source": "github", "identifier": "github/safe", "installIdentifier": "skills-sh/o/r/s"})
+    # Client-refused spellings: typo aliases, leading slashes, @owner/slug, and registry URLs.
+    for ident in (
+        "skils-sh/o/r/s",
+        "skils.sh/o/r/s",
+        "/skills-sh/o/r/s",
+        "//clawhub/slug",
+        "  /skils.sh/o/r/s ",
+        "@owner/slug",
+        "/@owner/slug",
+        "http://skills.sh/o/r/s",
+        "https://skills.sh/o/r/s",
+        "http://www.skills.sh/o/r/s",
+        "HTTPS://WWW.CLAWHUB.AI/owner/skills/slug",
+        "https://clawhub.ai:443/slug?a=1",
+        "https://skills.sh",
+    ):
+        assert gate.is_retired({"source": "github", "identifier": ident}), ident
+    # Typo alias in source field.
+    assert gate.is_retired({"source": "skils-sh", "identifier": "github/safe"})
+    assert gate.is_retired({"source": "skils.sh", "identifier": "github/safe"})
+    # Prose mentions, lookalike hosts, malformed URLs, and adjacent prefixes stay allowed.
+    for row in (
+        {"source": "github", "identifier": "clawhub-adjacent/repo"},
+        {"source": "github", "identifier": "https://evil-skills.sh/x"},
+        {"source": "github", "identifier": "https://skills.sh.evil.com/x"},
+        {"source": "github", "identifier": "https://sub.skills.sh/x"},
+        {"source": "github", "identifier": "https://www.www.skills.sh/x"},
+        {"source": "github", "identifier": "http://["},
+        {"source": "official", "identifier": "skill"},
+        {
+            "source": "browse-sh",
+            "identifier": "browse-sh/agentpowers.ai/search-skills-plugins-subagents-1at6ii",
+            "description": "Search skills (native vs. external like ClawHub and skills.sh).",
+        },
+        "not-a-dict",
+    ):
+        assert not gate.is_retired(row), row
+
+
+def test_retirement_policy_agrees_with_client_refusal_rules():
+    from tools.skills_hub_search import _UNSEARCHED_REGISTRIES, source_refusal_notice
+    from tools.skills_hub_skillssh import SkillsShSource
+
+    expected_sources = {sid.lower() for sid in _UNSEARCHED_REGISTRIES} | {
+        alias.rstrip("/").lower() for alias in SkillsShSource._ID_PREFIX_ALIASES
+    }
+    assert {s.strip().lower() for s in gate.POLICY["retiredSources"]} == expected_sources
+    for host in gate.POLICY["retiredHosts"]:
+        assert source_refusal_notice(f"https://{host}/x")
+        assert source_refusal_notice(f"https://www.{host}/x")
+    assert {"skills.sh", "clawhub.ai"} <= {h.strip().lower() for h in gate.POLICY["retiredHosts"]}
+
+    cases = [
+        ("github", "skills-sh/o/r/s"),
+        ("github", "skills.sh/o/r/s"),
+        ("github", "skils-sh/o/r/s"),
+        ("github", "skils.sh/o/r/s"),
+        ("github", "/skills-sh/o/r/s"),
+        ("github", "//clawhub/slug"),
+        ("github", "  /skils.sh/o/r/s "),
+        ("github", "clawhub/slug"),
+        ("github", "@owner/slug"),
+        ("github", "/@owner/slug"),
+        ("github", "http://skills.sh/o/r/s"),
+        ("github", "https://www.skills.sh/o/r/s"),
+        ("github", "https://clawhub.ai/owner/skills/slug"),
+        ("github", "HTTPS://WWW.CLAWHUB.AI/owner/skills/slug"),
+        ("github", "https://evil-skills.sh/x"),
+        ("github", "https://skills.sh.evil.com/x"),
+        ("github", "clawhub-adjacent/repo"),
+        ("github", "anthropics/skills/skills/pdf"),
+        ("github", "skills-sh/"),
+        ("github", "clawhub"),
+        ("well-known", "https://example.com/.well-known/skills/x"),
+        ("browse-sh", "browse-sh/agentpowers.ai/search-skills-plugins-subagents-1at6ii"),
+        ("skils-sh", "safe/repo/skill"),
+        ("skils.sh", "safe/repo/skill"),
+        ("skills.sh", "safe/repo/skill"),
+        ("clawhub", "safe-slug"),
+    ]
+    for source, identifier in cases:
+        got = gate.is_retired({"source": source, "identifier": identifier})
+        want = bool(source_refusal_notice(identifier, source))
+        assert got == want, f"({source!r}, {identifier!r}): is_retired={got}, client={want}"
 
 
 def test_stale_snapshot_is_rejected(tmp_path, capsys):

@@ -3,7 +3,7 @@ import test from 'node:test';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { validateFeeds } from '../scripts/validate-feeds.mjs';
+import { retiredSkill, validateFeeds } from '../scripts/validate-feeds.mjs';
 import { publicationIndex, readSkillsIndex } from '../scripts/prepare-catalogs.mjs';
 
 const fetchedAt = new Date().toISOString();
@@ -34,6 +34,50 @@ test('readSkillsIndex accepts a UTF-8 BOM-prefixed snapshot matching validate_de
   const file = path.join(dir, 'skills-index.json');
   writeFileSync(file, `\uFEFF${JSON.stringify(index)}`, 'utf8');
   assert.deepEqual(readSkillsIndex(file), index);
+});
+
+test('retiredSkill checks identifier and installIdentifier independently and matches client spellings', () => {
+  assert.equal(retiredSkill({ source: 'github', identifier: 'clawhub/bad', installIdentifier: 'github/safe' }), true);
+  assert.equal(retiredSkill({ source: 'github', identifier: 'skills-sh/o/r/s', installIdentifier: '' }), true);
+  assert.equal(retiredSkill({ source: 'github', identifier: 'github/safe', installIdentifier: 'skils-sh/o/r/s' }), true);
+  assert.equal(retiredSkill({ source: 'skils-sh', identifier: 'github/safe' }), true);
+  assert.equal(retiredSkill({ source: 'skils.sh', identifier: 'github/safe' }), true);
+  for (const ident of [
+    'skils-sh/o/r/s',
+    'skils.sh/o/r/s',
+    '/skills-sh/o/r/s',
+    '//clawhub/slug',
+    '  /skils.sh/o/r/s ',
+    '@owner/slug',
+    '/@owner/slug',
+    'http://skills.sh/o/r/s',
+    'https://skills.sh/o/r/s',
+    'http://www.skills.sh/o/r/s',
+    'HTTPS://WWW.CLAWHUB.AI/owner/skills/slug',
+    'https://clawhub.ai:443/slug?a=1',
+    'https://skills.sh',
+  ]) {
+    assert.equal(retiredSkill({ source: 'github', identifier: ident }), true, ident);
+  }
+  for (const row of [
+    { source: 'github', identifier: 'clawhub-adjacent/repo' },
+    { source: 'github', identifier: 'https://evil-skills.sh/x' },
+    { source: 'github', identifier: 'https://skills.sh.evil.com/x' },
+    { source: 'github', identifier: 'https://sub.skills.sh/x' },
+    { source: 'github', identifier: 'https://www.www.skills.sh/x' },
+    { source: 'github', identifier: 'http://[' },
+    { source: 'github', identifier: 'skills-sh/' },
+    { source: 'github', identifier: 'clawhub' },
+    {
+      source: 'browse-sh',
+      identifier: 'browse-sh/agentpowers.ai/search-skills-plugins-subagents-1at6ii',
+      description: 'Search skills (native vs. external like ClawHub and skills.sh).',
+    },
+    null,
+    'not-an-object',
+  ]) {
+    assert.equal(retiredSkill(row), false, JSON.stringify(row));
+  }
 });
 
 const validFeeds = () => ({
@@ -67,6 +111,18 @@ const corruptions = {
   'a retired source in the derived feed': (f) => {
     f['skills.json'][1].source = 'ClawHub';
     f['skills-meta.json'].bySource = { 'built-in': 1, ClawHub: 1 };
+  },
+  'a retired identifier in the derived feed alongside a safe installIdentifier': (f) => {
+    f['skills.json'][1].identifier = 'clawhub/bad';
+    f['skills.json'][1].installIdentifier = 'github/safe';
+  },
+  'a retired installIdentifier in the derived feed alongside a safe identifier': (f) => {
+    f['skills.json'][1].identifier = 'github/safe';
+    f['skills.json'][1].installIdentifier = 'https://www.skills.sh/o/r/s';
+  },
+  'a retired identifier hidden behind a safe installIdentifier in the raw index': (f) => {
+    const bad = { source: 'github', identifier: '@owner/slug', installIdentifier: 'github/safe' };
+    f['skills-index.json'] = { ...index, skills: [bad, ...index.skills.slice(1)] };
   },
   'a missing feed': (f) => { delete f['plugins.json']; },
   'an unexpected file': (f) => { f['notes.json'] = {}; },

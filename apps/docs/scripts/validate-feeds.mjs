@@ -11,7 +11,13 @@ const counts = z.record(text, z.int().nonnegative());
 const timestamp = z.iso.datetime({ offset: true });
 const tiers = ['official', 'verified', 'community'];
 const feeds = {
-  'skills.json': z.array(z.object({ name: text, category: text, source: text })),
+  'skills.json': z.array(z.object({
+    name: text,
+    category: text,
+    source: text,
+    identifier: z.unknown().optional(),
+    installIdentifier: z.unknown().optional(),
+  })),
   'skills-meta.json': z.object({
     totalSkills: z.int(), localSkills: z.int(), externalSkills: z.int(), bySource: counts,
     indexSkillCount: z.int().optional(), indexGeneratedAt: z.string().optional(),
@@ -64,12 +70,36 @@ function tally(rows, key, initial = []) {
   return Object.fromEntries([...initial, ...Object.keys(groups)].map(name => [name, groups[name]?.length ?? 0]));
 }
 
-const retiredSources = new Set(policy.retiredSources);
+const retiredSources = new Set(policy.retiredSources.map(source => source.trim().toLowerCase()));
+const retiredHosts = new Set(policy.retiredHosts.map(host => host.trim().toLowerCase()));
+
+function isRetiredSource(value) {
+  return typeof value === 'string' && retiredSources.has(value.trim().toLowerCase());
+}
+
+function isRetiredIdentifier(value) {
+  if (typeof value !== 'string') return false;
+  const text = value.replace(/^[/ \t\r\n]+|[/ \t\r\n]+$/g, '');
+  if (!text) return false;
+  if (text.startsWith('@')) return true;
+  const lowered = text.toLowerCase();
+  if (lowered.startsWith('http://') || lowered.startsWith('https://')) {
+    try {
+      const host = new URL(text).hostname.toLowerCase().replace(/^www\./, '');
+      return retiredHosts.has(host);
+    } catch {
+      return false;
+    }
+  }
+  const slash = lowered.indexOf('/');
+  return slash !== -1 && retiredSources.has(lowered.slice(0, slash).trim());
+}
 
 export function retiredSkill(row) {
-  const retired = value => typeof value === 'string' && retiredSources.has(value.trim().toLowerCase());
-  const target = row?.installIdentifier ?? row?.identifier;
-  return retired(row?.source) || (typeof target === 'string' && target.includes('/') && retired(target.split('/', 1)[0]));
+  if (!row || typeof row !== 'object') return false;
+  return isRetiredSource(row.source)
+    || isRetiredIdentifier(row.identifier)
+    || isRetiredIdentifier(row.installIdentifier);
 }
 
 function checkSkills(dir) {

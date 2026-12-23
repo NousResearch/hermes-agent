@@ -45,6 +45,7 @@ import { useMessageReactions, useTapbackDoubleClick } from '@/components/assista
 import { AGENT_MESSAGE_RE } from '@/components/assistant-ui/thread/user-message'
 import { startReplyToMessage } from '@/components/assistant-ui/thread/user-reply-header'
 import { isApprovalActivity, isCurrentTurnMessage } from '@/components/assistant-ui/tool/approval-activity'
+import { CronUndoOnReply } from '@/components/assistant-ui/tool/cron-undo'
 import { ToolDrawerAutoRetract } from '@/components/assistant-ui/tool/tool-step'
 import { TooltipIconButton } from '@/components/assistant-ui/tooltip-icon-button'
 import { formatElapsed } from '@/components/chat/activity-timer'
@@ -374,6 +375,7 @@ const AssistantMessageBody: FC<AssistantMessageProps & { collapsedNotice?: null 
             <StoppedNotice />
             <AssistantStatusSlot />
             <AssistantPreviewEmbeds />
+            <ReplyCronUndo />
             <MessagePrimitive.Error>
               <ErrorCard onDismiss={onDismissError ? () => onDismissError(messageId) : undefined} />
             </MessagePrimitive.Error>
@@ -569,6 +571,13 @@ const AssistantPreviewEmbeds: FC = () => {
  * stack a wall of stale cards down the transcript. Sending the next message
  * retires it — the working tree it describes is already history by then.
  */
+/** Undo for each job this reply saved without a card, under its text: the tool rows fold away. */
+const ReplyCronUndo: FC = () => {
+  const parts = useAuiState(s => s.message.content)
+
+  return <CronUndoOnReply parts={parts} />
+}
+
 const SettledChangedFiles: FC = () => {
   const settledParts = useAuiState(s => {
     const isLastMessage = s.thread.messages[s.thread.messages.length - 1]?.id === s.message.id

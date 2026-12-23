@@ -6,9 +6,13 @@ coerce_tool_args() fixes these type mismatches by comparing argument values
 against the tool's JSON Schema before dispatch.
 """
 
+import json
 from unittest.mock import patch
 
+import pytest
+
 import tools.schemas
+from model_tools import handle_function_call
 from tools.arg_coercion import (
     coerce_tool_args,
     _coerce_value,
@@ -70,6 +74,34 @@ class TestCoerceValue:
 
 class TestCoerceToolArgs:
     """Integration tests for coerce_tool_args using the tool registry."""
+
+    def test_drops_unset_placeholders_only_where_schema_rejects_them(self):
+        """``""``/``null``/``{}`` at an optional field whose type cannot hold it means "unset", so the
+        handler default applies. A required field, or a schema that may accept the value, keeps it."""
+        props = {
+            "limit": {"type": "integer"}, "flag": {"type": "boolean"}, "ratio": {"type": ["number", "null"]},
+            "notify": {"anyOf": [{"type": "boolean"}, {"type": "array"}]}, "count": {"$ref": "#/$defs/Count"},
+            "need": {"type": "integer"}, "path": {"type": "string"}, "either": {"type": ["integer", "string"]},
+            "mode": {"type": "string", "enum": ["a", None]}, "cfg": {"type": "object"},
+        }
+        schema = {"parameters": {"type": "object", "properties": props, "required": ["need"],
+                                 "$defs": {"Count": {"type": "integer"}}}}
+        with patch("tools.arg_coercion.registry.get_schema", return_value=schema):
+            blank = coerce_tool_args("test_tool", dict.fromkeys(props, ""))
+            null = coerce_tool_args("test_tool", dict.fromkeys(props))
+            empty = coerce_tool_args("test_tool", {"limit": {}, "cfg": {}})
+        assert blank == {"need": "", "path": "", "either": "", "mode": "", "cfg": ""}
+        assert null == {"ratio": None, "notify": None, "need": None, "either": None, "mode": None}
+        assert empty == {"cfg": {}}
+
+    @pytest.mark.parametrize("unset", ["", None])
+    def test_search_files_runs_with_every_optional_number_unset(self, tmp_path, unset):
+        """Live symptom: ``context: ""`` failed the whole search with ``'>' not supported between
+        instances of 'str' and 'int'``."""
+        (tmp_path / "a.txt").write_text("needle\n", encoding="utf-8")
+        out = handle_function_call("search_files", {
+            "pattern": "needle", "path": str(tmp_path), "limit": unset, "offset": unset, "context": unset})
+        assert "error" not in json.loads(out) and "needle" in out
 
     def test_real_read_file_schema(self):
         """Test against the actual read_file schema from the registry."""
@@ -156,6 +188,18 @@ class TestCoerceToolArgsNested:
             args = {"items": ['{"id": "1", "content": "x"}']}
             result = coerce_tool_args("test_tool", args)
             assert result["items"] == [{"id": "1", "content": "x"}]
+
+    def test_nested_scalar_strings_coerced_to_item_schema(self):
+        """``"2"`` inside a container follows the same rule as a top-level ``"2"``."""
+        schema = {"parameters": {"type": "object", "properties": {
+            "items": {"type": "array", "items": {"type": "object", "properties": {
+                "count": {"type": "integer"}, "size": {"type": ["integer", "null"]}, "label": {"type": "string"}}}},
+            "flags": {"type": "array", "items": {"type": "boolean"}},
+        }}}
+        with patch("tools.arg_coercion.registry.get_schema", return_value=schema):
+            result = coerce_tool_args("test_tool", {
+                "items": [{"count": "2", "size": "3", "label": "4"}], "flags": ["true", "no"]})
+        assert result == {"items": [{"count": 2, "size": 3, "label": "4"}], "flags": [True, "no"]}
 
     def test_object_arg_referenced_via_defs_is_parsed(self):
         schema = {

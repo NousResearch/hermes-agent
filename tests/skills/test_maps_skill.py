@@ -40,6 +40,15 @@ def test_nearby_limit_keeps_the_nearest_places(capsys):
     assert out["results"][0]["name"] == "next door"
 
 
+def test_bbox_limit_keeps_the_places_nearest_the_center(capsys):
+    far = [{"type": "node", "id": i, "lat": 0.9, "lon": 0.9, "tags": {"name": f"far {i}"}} for i in range(1, 6)]
+    central = {"type": "way", "id": 99, "center": {"lat": 0.5, "lon": 0.5}, "tags": {"name": "central"}}
+    with mock.patch.object(maps_client, "http_post", _overpass([*far, central])):
+        out = _run(capsys, ["bbox", "0", "0", "1", "1", "cafe", "--limit", "2"])
+    assert out["count"] == 2
+    assert out["results"][0]["name"] == "central"
+
+
 @pytest.mark.parametrize("seconds, expected", [(19800, "+05:30"), (-12600, "-03:30"), (-1800, "-00:30"), (0, "+00:00")])
 def test_timezone_offset_from_timeapi_seconds(capsys, seconds, expected):
     # The live TimeAPI offset object: a signed total in several units, with no hours or minutes.

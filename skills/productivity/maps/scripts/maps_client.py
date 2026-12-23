@@ -390,11 +390,12 @@ def build_overpass_nearby(tag_key, tag_val, lat, lon, radius,
     )
 
 
-def build_overpass_bbox(tag_key, tag_val, south, west, north, east, limit,
+def build_overpass_bbox(tag_key, tag_val, south, west, north, east,
                         religion=None, tag_pairs=None):
     """Build an Overpass QL query for POIs within a bounding box.
 
-    See ``build_overpass_nearby`` for ``tag_pairs`` semantics.
+    See ``build_overpass_nearby`` for ``tag_pairs`` semantics and why
+    the query has no result cap.
     """
     pairs = tag_pairs if tag_pairs else [(tag_key, tag_val)]
     religion_filter = ""
@@ -416,7 +417,7 @@ def build_overpass_bbox(tag_key, tag_val, south, west, north, east, limit,
         f'(\n'
         f'{body}\n'
         f');\n'
-        f'out center {limit};\n'
+        'out center;\n'
     )
 
 
@@ -993,7 +994,7 @@ def cmd_bbox(args):
     tag_pairs = _tags_for(category)
     religion = RELIGION_FILTER.get(category)
     query = build_overpass_bbox(None, None, south, west, north, east,
-                                limit, religion=religion, tag_pairs=tag_pairs)
+                                religion=religion, tag_pairs=tag_pairs)
 
     raw = overpass_query(query)
 
@@ -1003,7 +1004,7 @@ def cmd_bbox(args):
     center_lat = (south + north) / 2
     center_lon = (west + east) / 2
     places = parse_overpass_elements(elements, ref_lat=center_lat,
-                                     ref_lon=center_lon)
+                                     ref_lon=center_lon)[:limit]
 
     for p in places:
         p["category"] = category

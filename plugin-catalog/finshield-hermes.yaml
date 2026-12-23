@@ -1,7 +1,7 @@
 name: finshield-hermes
 title: FinShield Sandbox for Hermes
 repo: https://github.com/finogeeks/finsafe
-sha: edb67df25008624660eb0986e729c9886ea32d1d
+sha: 666a253bb98e617f6393c5f957989cddc0995f37
 subdir: integrations/hermes/windows
 description: Protect private files and limit unwanted file changes, system operations and desktop interference in Hermes Desktop with configured Windows sandbox permissions. Set up protection and view its status in Hermes. Windows x64 only.
 maintainer: finogeeks
@@ -10,7 +10,7 @@ category: desktop
 requires_hermes: ">=0.23.1"
 version: "0.12.9"
 platforms: [windows]
-docs_url: https://github.com/finogeeks/finsafe/blob/edb67df25008624660eb0986e729c9886ea32d1d/integrations/hermes/windows/README.md
+docs_url: https://github.com/finogeeks/finsafe/blob/666a253bb98e617f6393c5f957989cddc0995f37/integrations/hermes/windows/README.md
 readme: true
 known_issues:
   - Windows x64 only. Network access control requires FinShield Personal; this plugin does not configure it.

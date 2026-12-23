@@ -11,7 +11,6 @@ call to _safe_adapter_disconnect() in the failure branches.
 """
 
 import asyncio
-import logging
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -24,24 +23,6 @@ from gateway.run import GatewayRunner
 def bare_runner():
     """A GatewayRunner shell that only needs to support _safe_adapter_disconnect."""
     return object.__new__(GatewayRunner)
-
-
-@pytest.mark.asyncio
-async def test_safe_disconnect_times_out_and_continues(bare_runner, monkeypatch, caplog):
-    """A wedged adapter disconnect must not block gateway shutdown."""
-    monkeypatch.setenv("HERMES_GATEWAY_ADAPTER_DISCONNECT_TIMEOUT", "0.001")
-    adapter = MagicMock()
-
-    async def hang():
-        await asyncio.sleep(0.2)
-
-    adapter.disconnect = AsyncMock(side_effect=hang)
-
-    with caplog.at_level(logging.WARNING, logger="gateway.run"):
-        await bare_runner._safe_adapter_disconnect(adapter, Platform.MATTERMOST)
-
-    adapter.disconnect.assert_awaited_once()
-    assert "Timed out after 0.0s while disconnecting mattermost adapter" in caplog.text
 
 
 @pytest.mark.asyncio

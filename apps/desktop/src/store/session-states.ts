@@ -1307,7 +1307,7 @@ function persistTiles() {
   writeJson(TILES_KEY, Object.keys(tilesByProfile).length === 0 ? null : tilesByProfile)
 }
 
-function saveTiles(tiles: SessionTile[]) {
+export function saveTiles(tiles: SessionTile[]) {
   const stored = tiles.map(toStoredTile)
   const sessionTiles = stored.filter(tile => tile.workspaceMode !== 'bots')
   const botTiles = stored.filter(tile => tile.workspaceMode === 'bots')
@@ -2044,10 +2044,10 @@ export interface SessionTileDelegate {
    *  `refreshTranscript` forces a REST merge even when a warm cached
    *  transcript already exists — reopen-after-idle must not paint the
    *  snapshot that was current when the panel last had a socket.
-   *  `authoritativeSnapshot` forces a message-bearing gateway resume. */
+   *  `authoritativeSnapshot` forces a message-bearing gateway resume; `fresh` replaces a stalled one. */
   resumeTile(
     storedSessionId: string,
-    options?: { authoritativeSnapshot?: boolean; refreshTranscript?: boolean; requireTranscript?: boolean }
+    options?: { authoritativeSnapshot?: boolean; fresh?: boolean; refreshTranscript?: boolean; requireTranscript?: boolean }
   ): Promise<string>
   /** Retire one runtime's busy/awaiting claim through the wiring cache
    *  (updateSessionState), so cache, focused view, busyRef, and tile mirrors
@@ -2215,14 +2215,9 @@ export function nextSessionTileForWorkspace(): null | string {
   return nextWorkspaceSession($layoutTree.get(), $sessionTiles.get())
 }
 
-/** If a session is already ON SCREEN — an open tile OR the one loaded in main —
- *  front its tab (and focus its zone) and report WHICH. A sidebar click on an
- *  already-open chat JUMPS to its tab instead of reloading it; `null` means the
- *  caller must load it into main. Covers the two dead clicks: an open tile, and
- *  the main session while focus sits on a tile (route unchanged → no reload).
- *  Callers that own the router need the `'main'` vs `'tile'` distinction: a
- *  `'main'` hit only reaches the screen if the workspace pane is actually
- *  showing the chat, whereas a tile renders in its own pane regardless. */
+/** Front an existing chat and focus its group. A 'main' hit still needs navigation
+ *  if a page covers the workspace. A tile is independent of the route; on a miss
+ *  the caller chooses where to open the chat. */
 export function focusOpenSession(
   storedSessionId: string,
   workspaceScope: SessionTileWorkspaceScope = { workspaceMode: 'sessions' }
@@ -2435,7 +2430,10 @@ export function closeSessionTile(storedSessionId: string) {
   }
 
   saveTiles($sessionTiles.get().filter(t => t.storedSessionId !== storedSessionId))
+  evictClosedTile(tile)
+}
 
+export function evictClosedTile(tile: SessionTile | undefined) {
   // A settled session may never publish again, so the publish-time eviction
   // in publishSessionState can't reach it — drop its cached state here. A
   // BUSY one stays: its turn keeps streaming in the background, the sidebar

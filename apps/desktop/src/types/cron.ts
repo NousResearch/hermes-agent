@@ -5,6 +5,8 @@ export interface CronJob {
   context_from?: null | string[]
   deliver?: null | string
   enabled: boolean
+  /** Configured to use an external scheduler; whether that holds the next run is not known here. */
+  external_scheduler?: boolean
   /** Consecutive failed runs, reset by a success. */
   failure_streak?: number
   id: string

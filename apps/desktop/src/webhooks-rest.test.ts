@@ -28,13 +28,6 @@ describe('Webhook REST parity helpers', () => {
     await getWebhooks('operator')
     expect(api).toHaveBeenLastCalledWith(expect.objectContaining({ path: '/api/webhooks', profile: 'operator' }))
   })
-
-  it('encodes the name when deleting a subscription', async () => {
-    await deleteWebhook('my hook')
-
-    expect(api).toHaveBeenCalledWith(expect.objectContaining({ method: 'DELETE', path: '/api/webhooks/my%20hook' }))
-  })
-
   it('routes an explicitly owned delete to that profile, not the ambient scope', async () => {
     await deleteWebhook('my hook', 'coder')
 

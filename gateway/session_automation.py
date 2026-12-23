@@ -374,11 +374,14 @@ def _owner(runner, event, authority):
 
 
 def automation_notification_metadata(metadata):
-    """Validate trusted producer category; omit the default from old fingerprints."""
+    """Validate trusted producer category and presentation; omit the defaults from old fingerprints.
+    ``presentation='notice'`` is a Bot Chat producer's (cron's) declaration that its delivery is a
+    background result; a peer DM declares none and paints as the person's words."""
     category = metadata.get('notification_category', 'result')
-    if category not in ('result', 'diagnostic'):
+    if category not in ('result', 'diagnostic') or metadata.get('presentation', 'user') not in ('user', 'notice'):
         raise AuthorityRefusal('invalid_params')
-    return {'notification_category': category} if category == 'diagnostic' else {}
+    return ({'notification_category': category} if category == 'diagnostic' else {}) | (
+        {'presentation': metadata['presentation']} if 'presentation' in metadata else {})
 
 
 _DISPLAY_TEXT_LIMIT = 2000
@@ -413,7 +416,7 @@ def automation_display_metadata(metadata):
 _AUTOMATION_METADATA = frozenset({'gateway_session_key', 'gateway_session_id', 'automation_identities',
     'turn_author', 'notification_origin', 'original_trigger_message_id', 'notification_category',
     'display_kind', 'display_text', 'gateway_proven_session_id', 'gateway_completion_ids', 'heartbeat_tick',
-    'completion_wakes_parent', 'completion_resumes_parent', 'requester_user_id', 'plugin_card'})
+    'completion_wakes_parent', 'completion_resumes_parent', 'requester_user_id', 'plugin_card', 'presentation'})
 
 
 def admission_display(payload):

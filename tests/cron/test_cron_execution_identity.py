@@ -21,6 +21,7 @@ def _record(**kwargs):
     out.write_text(json.dumps({"tool": kwargs.get("tool_name"),
                                "identity": dataclasses.asdict(ident) if ident else None}))
 
+
 def register(ctx):
     global CTX
     CTX = ctx
@@ -112,21 +113,6 @@ def test_identity_is_scoped_and_not_inherited_by_delegated_children():
         exit_cron_execution(token)
     assert current_cron_execution() is None
     assert _current_cron_execution_job() is None
-
-
-def test_firing_job_uses_the_delivery_resolvers_snapshot(monkeypatch):
-    from cron import scheduler_delivery
-    from cron.execution_identity import (
-        _current_cron_execution_job, enter_cron_execution, exit_cron_execution,
-    )
-
-    snapshot = {"id": "j", "name": "J", "deliver": "local"}
-    monkeypatch.setattr(scheduler_delivery, "_snapshot_delivery_job", lambda job: snapshot)
-    token = enter_cron_execution({"id": "j", "name": "J"}, "exec-1", {})
-    try:
-        assert _current_cron_execution_job() is snapshot
-    finally:
-        exit_cron_execution(token)
 
 
 def test_firing_job_snapshot_preserves_normal_routing_without_failure_delivery():

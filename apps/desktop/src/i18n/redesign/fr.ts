@@ -431,7 +431,7 @@ export const frRedesign: RedesignOverlay = {
       fileReadMaxChars: 'Nombre maximal de caractères que l’agent peut lire dans une demande de fichier.',
       'approvals.mode': 'Comment l’agent gère les commandes nécessitant une approbation explicite.',
       'voice.voiceChatMode':
-        'chained : reconnaissance vocale → agent → synthèse vocale avec les fournisseurs ci-dessous. gpt-live : un modèle vocal OpenAI full-duplex (gpt-live-1.1) écoute et parle, et confie chaque vraie demande à l’agent — le modèle que vous avez sélectionné répond avec l’ensemble des outils. Nécessite une clé API OpenAI ; la couche vocale est facturée 0,05 $ par minute.',
+        'chained : reconnaissance vocale → agent → synthèse vocale avec les fournisseurs ci-dessous. gpt-live : un modèle vocal OpenAI full-duplex écoute et parle, et confie chaque vraie demande à l’agent — le modèle que vous avez sélectionné répond avec l’ensemble des outils. Nécessite une clé API OpenAI ; la couche vocale est facturée 0,05 $ par minute.',
       'voice.gptLive.instructions':
         'Phrases supplémentaires pour la personnalité vocale en direct (ton, rythme, langue). L’agent conserve ses propres instructions système.',
       'display.personality': 'Style par défaut de l’assistant pour les nouvelles discussions.',
@@ -945,6 +945,21 @@ export const frRedesign: RedesignOverlay = {
         'Serveur enregistré, mais le rechargement des outils MCP a échoué — ils seront chargés dans la prochaine discussion'
     },
     tool: {
+      cronRow: {
+        running: 'Configuration d’une routine en cours',
+        leftOutUnnamed: 'Routine écartée',
+        done: {
+          create: name => `« ${name} » configurée`,
+          update: name => `« ${name} » mise à jour`
+        },
+        unnamed: {
+          create: 'Routine configurée',
+          update: 'Routine mise à jour',
+          remove: 'Routine supprimée',
+          pause: 'Routine en pause',
+          resume: 'Routine reprise'
+        }
+      },
       titles: {
         cronjob: {
           done: 'Routine',

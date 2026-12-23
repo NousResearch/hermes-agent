@@ -293,7 +293,7 @@ async def _mutate_session(authority, actor, ref, params, *, commit_lock=None, ow
                               'session:create' in actor.capabilities)
         history = ImportControl(writer, imported_ids) if operation == 'import' else ClaimHistory(writer)
     return await write_mutation(authority, ref, params, editor_servers, principal_id=actor.subject, history=history,
-                                commit_lock=commit_lock)
+                                commit_lock=commit_lock, owner=owner)
 
 
 def _runtime_owns_authority(authority) -> bool:
@@ -310,11 +310,13 @@ def _runtime_owns_authority(authority) -> bool:
     return getattr(runner, 'session_authority', None) is authority
 
 
-async def write_mutation(authority, ref, params, editor_servers, *, principal_id, history=None, commit_lock=None):
+async def write_mutation(authority, ref, params, editor_servers, *, principal_id, history=None, commit_lock=None,
+                         owner=None):
     """The writer phase of ``session.mutate``, and of the admission-start editor MCP re-freeze
     (``refreeze_editor_mcp``): fenced prepare, the receipt commit, then its runtime projections.
     The caller authorized the change and holds the session's locks; this takes neither. *history* is the
-    history-control write the receipt transaction runs (a cold-history claim or an import's binding)."""
+    history-control write the receipt transaction runs (a cold-history claim or an import's binding).
+    *owner*: ``_owner_ref``'s answer, the live session whose viewers an archive parks."""
     from persistence.authority.admissions import GateRefusal
     from persistence.authority.runtime import LocalSnapshot, MutationOutcome, PreparedMutation, parse_mutation
     operation = params['operation']
@@ -411,6 +413,14 @@ async def write_mutation(authority, ref, params, editor_servers, *, principal_id
                     # session; a refused commit only releases a one-off engine.
                     from gateway.session_mutation_compress import finish_compress_engine
                     await finish_compress_engine(authority, prepared, result if applied else None)
+        if applied and operation in {'archive', 'sidebar'} and 'archived' in params['payload']:
+            # First, with no await since the commit: no result may find the archived chat still viewed. An
+            # exact retry parks nobody, since the user may have reopened the chat meanwhile.
+            from gateway.session_viewer_close import park_viewers, unpark_viewers
+            if params['payload']['archived']:
+                park_viewers(authority, (owner or ref).session_id, announce=owner not in (None, ref))
+            else:
+                unpark_viewers(authority, (owner or ref).session_id)
         try:
             await _project_result(authority, ref, live, params, result, editor_servers, applied=applied)
         finally:

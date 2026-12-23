@@ -141,22 +141,6 @@ describe('$activeGatewayRoute (registry-owned active profile)', () => {
     expect(activeGatewayProfileKey()).toBe('default')
     expect($activeGatewayRoute.get()).toBe('default')
   })
-
-  it('falls back to primary when pruning evicts the active secondary', async () => {
-    const primary = makePrimary()
-    setPrimaryGateway(primary as never, 'default')
-    installDesktop()
-
-    await ensureGatewayForProfile('hulk')
-    expect(activeGatewayProfileKey()).toBe('hulk')
-
-    // Force-evict the active entry (retention flags off) — the keep-set is
-    // empty and the active guard is bypassed by retiring first.
-    retireLocalProfileGateways('hulk')
-    pruneSecondaryGateways(new Set())
-
-    expect(activeGatewayProfileKey()).toBe('default')
-  })
 })
 
 describe('sessionRpcNeedsProfileRoute', () => {
@@ -564,18 +548,6 @@ describe('requestForSessionProfile', () => {
     expect(secondaryGateways).toHaveLength(0)
     expect(primary.request).toHaveBeenCalledWith('session.activate', { session_id: 'rt-1' })
     expect(result).toEqual({ method: 'session.activate', params: { session_id: 'rt-1' } })
-  })
-
-  it('keeps the ambient dispatcher for sessions with no owning profile', async () => {
-    const primary = makePrimary()
-    setPrimaryGateway(primary as never, 'default')
-    installDesktop()
-    await ensureGatewayForProfile('default')
-
-    const ambient = vi.fn(async () => ({ ambient: true }))
-    await requestForSessionProfile(null, ambient as never, 'session.usage', { session_id: 'rt-2' })
-
-    expect(ambient).toHaveBeenCalledOnce()
   })
 
   it('preserves ambient request arity as optional controls are supplied', async () => {

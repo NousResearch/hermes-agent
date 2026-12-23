@@ -36,9 +36,9 @@ from tools.mcp.schema import (
     _MCP_HARD_RESULT_CAP_CHARS, _cache_mcp_audio_block, _cache_mcp_image_block, _mcp_result_with_native_images,
     _render_mcp_dropped_block_notice, _render_mcp_resource_block, _strip_reserved_meta_keys,
     _truncate_mcp_text_result)
+from tools.mcp.call_failures import _TOOL_CALL_REJECTIONS, _http_rejection_detail, _mcp_call_failed_message
 from tools.mcp.errors import (
-    _TOOL_CALL_STATUSES, _auth_error_detail, _is_auth_error, _is_session_expired_error, _is_ts_session_gate_error,
-    _mcp_call_failed_message)
+    _TOOL_CALL_STATUSES, _auth_error_detail, _is_auth_error, _is_session_expired_error, _is_ts_session_gate_error)
 from tools.mcp.errors import liveness_for
 from tools.mcp.policy import (
     RetrySafety,
@@ -395,7 +395,8 @@ def _run_admitted(server_name: str, server: Any, call, tool_timeout: float):
 
 
 def _dispatch(server_name: str, server: Any, op: str, call, tool_timeout: float, recoverers,
-              on_final_failure: Callable[[BaseException], None], record_outcome: bool = False) -> str:
+              on_final_failure: Callable[[BaseException], None], record_outcome: bool = False,
+              rejections: Optional[dict] = None) -> str:
     """Mark the call started on *server* (doubles may lack ``mark_tool_call``), run coroutine function *call*
     on the MCP loop and, on failure, walk ``recoverers`` (``(server_name, exc, retry_call, op) -> Optional[str]``,
     None = not its kind; order matters). Unrecovered exceptions go through ``on_final_failure`` and become the
@@ -417,7 +418,8 @@ def _dispatch(server_name: str, server: Any, op: str, call, tool_timeout: float,
             if recovered is not None:
                 return recovered
         on_final_failure(exc)
-        return tool_error(_mcp_call_failed_message(exc))
+        rejection = next(reversed(rejections.values()), None) if rejections else None
+        return tool_error(_mcp_call_failed_message(exc, rejection))
 
 
 @asynccontextmanager
@@ -759,12 +761,15 @@ def _make_tool_handler(server_name: str, tool_name: str, tool_timeout: float, *,
         turn_callbacks = capture_thread_callbacks()
 
         statuses: dict = {}
+        rejections: dict = {}
         reached_server = False
 
         async def _call():
             nonlocal reached_server
             statuses.clear()
+            rejections.clear()
             _TOOL_CALL_STATUSES.set(statuses)
+            _TOOL_CALL_REJECTIONS.set(rejections)
             async with _tool_call_scope(server, parallel, turn_callbacks), _track_inflight_rpc(
                     server, server_name, op, retry_safe=read_only):
                 _check_call_admission(server)
@@ -784,7 +789,9 @@ def _make_tool_handler(server_name: str, tool_name: str, tool_timeout: float, *,
 
         def _on_failure(exc):
             _models._bump_server_error(server_name)
-            logger.error("MCP tool %s/%s call failed: %s", server_name, tool_name, exc)
+            rejection = next(reversed(rejections.values()), None) if rejections else None
+            logger.error("MCP tool %s/%s call failed: %s%s", server_name, tool_name, exc,
+                         _http_rejection_detail(exc, rejection))
 
         session_expired = partial(
             _handle_session_expired_and_retry,
@@ -797,7 +804,7 @@ def _make_tool_handler(server_name: str, tool_name: str, tool_timeout: float, *,
             text = _dispatch(
                 server_name, server, op, _call, tool_timeout,
                 (_handle_stdio_child_exited_and_retry, auth, session_expired),
-                _on_failure, record_outcome=True)
+                _on_failure, record_outcome=True, rejections=rejections)
         finally:
             if not reached_server:
                 for charge in booked:
@@ -820,20 +827,28 @@ def _make_utility_handler(op: str, log_label: str, rpc, render, required: Option
                 return tool_error(f"Missing required parameter '{required}'")
 
             statuses: dict = {}
+            rejections: dict = {}
 
             async def _call():
                 statuses.clear()
+                rejections.clear()
                 _TOOL_CALL_STATUSES.set(statuses)
+                _TOOL_CALL_REJECTIONS.set(rejections)
                 async with server._rpc_lock:
                     _check_call_admission(server)
                     result = await rpc(server.session, args, server_name)
                 return json.dumps(render(result, server_name), ensure_ascii=False)
             auth = partial(_handle_auth_error_and_retry, swallowed_401=partial(_claim_tool_call_401, statuses))
             session_expired = partial(_handle_session_expired_and_retry, swallowed_404=partial(_claim_tool_call_404, statuses))
+
+            def _on_failure(exc):
+                rejection = next(reversed(rejections.values()), None) if rejections else None
+                logger.error("MCP %s/%s failed: %s%s", server_name, log_label, exc,
+                             _http_rejection_detail(exc, rejection))
+
             return _dispatch(
                 server_name, server, op, _call, tool_timeout,
-                (auth, session_expired),
-                lambda exc: logger.error("MCP %s/%s failed: %s", server_name, log_label, exc))
+                (auth, session_expired), _on_failure, rejections=rejections)
         return _handler
     return _factory
 

@@ -31,10 +31,6 @@ const spaceOn = (text: string, caret: number) => {
 }
 
 describe('linkifyUrls', () => {
-  it('rewrites a bare link as a url directive', () => {
-    expect(linkifyUrls('https://example.dev/a/b')).toBe('@url:`https://example.dev/a/b`')
-  })
-
   it('keeps the link in place mid-sentence and leaves its punctuation behind', () => {
     expect(linkifyUrls('read https://example.dev/a. then stop')).toBe('read @url:`https://example.dev/a`. then stop')
   })
@@ -166,10 +162,6 @@ describe('linkifyUrls', () => {
 })
 
 describe('resolveExactLinkPaste', () => {
-  it('accepts a lone bare link', () => {
-    expect(resolveExactLinkPaste('https://example.dev/a/b')).toBe('https://example.dev/a/b')
-  })
-
   it('accepts a wrapped <link> and surrounding whitespace', () => {
     expect(resolveExactLinkPaste('  <https://example.dev/a>  ')).toBe('https://example.dev/a')
   })

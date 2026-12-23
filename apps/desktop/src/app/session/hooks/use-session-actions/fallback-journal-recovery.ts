@@ -1,4 +1,4 @@
-import { getOlderSessionMessages, type ProfileScope } from '@/hermes'
+import { fetchStoredTranscriptAcrossBackends, getOlderSessionMessages, type ProfileScope } from '@/hermes'
 import { type ChatMessage, heldSubmissionIds, toChatMessages } from '@/lib/chat-messages'
 import {
   type InFlightRecoveryResult,
@@ -6,11 +6,12 @@ import {
   journalFallbackAnchors,
   recoverInFlightTurnJournal
 } from '@/lib/inflight-turn-journal'
+import { setMessages } from '@/store/session'
 import { tailStateFromPage, type TranscriptTailState } from '@/store/transcript-tail'
 import type { SessionMessagesResponse } from '@/types/hermes'
 
 import { chatMessageArraysEquivalent } from './message-equivalence'
-import { missingSourceHistory } from './resume-reconcile'
+import { missingSourceHistory, reconcileAuthoritativeMessages } from './resume-reconcile'
 
 const FALLBACK_OLDER_PAGE_LIMIT = 4
 
@@ -129,6 +130,23 @@ export function paintFallbackRecovery(
   if (shouldPaintSnapshot(currentMessages(), recovered.messages, source)) {
     setMessages(recovered.messages)
   }
+
+  return true
+}
+
+/** No backend is known to own the chat: paint its history read-only from whichever registered backend has it. */
+export async function paintStoredTranscriptFromAnyBackend(
+  storedSessionId: string,
+  isCurrent: () => boolean,
+  shownMessages: () => ChatMessage[]
+): Promise<boolean> {
+  const stored = await fetchStoredTranscriptAcrossBackends(storedSessionId).catch(() => null)
+
+  if (!isCurrent() || !stored?.messages.length) {
+    return false
+  }
+
+  setMessages(reconcileAuthoritativeMessages(stored.messages, shownMessages()))
 
   return true
 }

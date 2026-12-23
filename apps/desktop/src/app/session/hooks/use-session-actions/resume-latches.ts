@@ -2,6 +2,7 @@ import { atom } from 'nanostores'
 
 import { clearNotifications, notifyError } from '@/store/notifications'
 import { setResumeExhaustedSessionId, setResumeFailedSessionId, setResumeReattachSessionId } from '@/store/session'
+import type { SessionMessagesResponse } from '@/types/hermes'
 
 export interface ResumeAttemptOptions {
   authoritativeSnapshot?: boolean
@@ -9,6 +10,8 @@ export interface ResumeAttemptOptions {
   reattach?: boolean
   // Replace a resume flight that stopped answering instead of joining it.
   fresh?: boolean
+  // The history page a late read already brought (late-history.ts): merge it instead of reading again.
+  landedPage?: SessionMessagesResponse
 }
 
 /**

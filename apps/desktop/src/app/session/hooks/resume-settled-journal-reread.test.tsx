@@ -518,8 +518,11 @@ it.each([
   })
 
   expect(getLatestSessionMessages).toHaveBeenCalled()
-  expect($messages.get()).toEqual(painted)
-  expect($resumeFailedSessionId.get()).toBe(storedId)
+  expect($messages.get().slice(0, painted.length)).toEqual(painted)
+  expect($messages.get().slice(painted.length).map(chatMessageText)).toEqual(live ? ['New question', 'Partial answer'] : [])
+  // The resume answered, so the chat is live; its history read keeps retrying behind it.
+  expect($activeSessionId.get()).toBe(runtimeId)
+  expect($resumeFailedSessionId.get()).toBeNull()
 })
 
 const execution = (admission: string) => ({ admission_id: admission, authority_epoch: 7, execution_generation: 2 })

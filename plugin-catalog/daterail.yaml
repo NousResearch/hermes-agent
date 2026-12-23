@@ -1,0 +1,16 @@
+name: daterail
+repo: https://github.com/DateRailCalendar/daterail-hermes-plugin
+sha: d5e163718cca3d68d8cd250451db7389f49ce9b0
+description: 'Add, change, list and remove gigs in a DateRail agenda (daterail.com) from plain chat text, with a preview and an explicit yes before anything is saved or deleted; also follower counts. Portable Agent Plugins v1 package: the DateRail MCP server (Streamable HTTP) plus the daterail-gigs skill.'
+maintainer: DateRailCalendar
+tier: community
+category: tools
+docs_url: https://daterail.com/developers#hermes
+version: "1.0.0"
+title: DateRail
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

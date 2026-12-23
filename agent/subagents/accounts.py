@@ -20,7 +20,7 @@ def account_routes(tasks, routes, config, parent):
         try:
             provider = route.creds.get("provider") or getattr(parent, "provider", None)
             allowed = _allowed(config, provider)
-            if not allowed or route.profile_home is not None:
+            if not isinstance(provider, str) or not allowed or route.profile_home is not None:
                 raise AccountError("Account selection is not enabled for this delegated route.")
             selected = _match(list_accounts(provider), task["account"])
             if selected not in allowed:

@@ -36,6 +36,6 @@ def build_model_parser(subparsers, *, cmd_model: Callable) -> None:
     model_parser.set_defaults(func=cmd_model)
     from hermes_cli.model_accounts import command
     accounts = model_parser.add_subparsers().add_parser("accounts", help="Manage named provider accounts")
-    accounts.add_argument("account_args", nargs="+", metavar="ARG",
-                          help="PROVIDER [list | use NAME | rename ID NAME | add-key NAME | add-login NAME]")
+    accounts.add_argument("account_args", nargs="*", metavar="ARG",
+                          help="[PROVIDER] (default: the configured provider) [list | use NAME | rename ID NAME | add-key NAME | add-login NAME]")
     accounts.set_defaults(func=command)

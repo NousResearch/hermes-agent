@@ -214,3 +214,31 @@ def test_model_accounts_cli_and_slash(rows, capsys):
     assert "Work Plan" in output and "row1" in output and "fixture-key" not in output
     cli._handle_model_switch('/model accounts openrouter use auto')
     assert accounts.default_id("openrouter") is None
+
+
+def test_model_accounts_without_arguments_lists_the_configured_provider(rows, capsys):
+    """`hermes model accounts` and `/model accounts` are documented as interchangeable."""
+    import argparse
+    from hermes_cli.config import load_config, save_config
+    from hermes_cli.subcommands.model import build_model_parser
+    parser = argparse.ArgumentParser()
+    build_model_parser(parser.add_subparsers(), cmd_model=lambda _: pytest.fail("ordinary model picker"))
+    args = parser.parse_args(["model", "accounts"])
+    with pytest.raises(SystemExit, match="PROVIDER"):  # nothing configured: usage, not a traceback
+        args.func(args)
+    config = load_config()
+    config["model"] = {"provider": "openrouter", "default": "test/model"}
+    save_config(config)
+    args.func(args)
+    output = capsys.readouterr().out
+    assert "openrouter accounts" in output and "Key 1" in output and "fixture-key" not in output
+
+
+def test_delegated_account_without_a_provider_is_refused(rows):
+    from types import SimpleNamespace
+    from agent.subagents.accounts import account_routes
+    from agent.subagents.routes import TaskRoute
+    route = TaskRoute(creds={"provider": None}, routing_cfg={})
+    routed = account_routes([{"account": "row1"}], [route], {"allowed_accounts": {"openrouter": ["row1"]}},
+                            SimpleNamespace(provider=None))
+    assert "not enabled" in routed[0].error

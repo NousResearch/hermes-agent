@@ -1665,6 +1665,35 @@ describe('device-code poll expiry', () => {
     }
   }
 
+  it('shows the backend warning of an approved sign-in and stays quiet without one', async () => {
+    const notifySpy = vi.spyOn(notifications, 'notify')
+    const repeated = 'this login is the same OpenAI account as openai-codex credential #1'
+    let warning: null | string = repeated
+    installApiMock(async ({ path }: { path: string }) => {
+      if (path === '/api/providers/oauth/nous/start') {
+        return deviceStart(60)
+      }
+
+      if (path.startsWith('/api/providers/oauth/nous/poll/device-sess-1')) {
+        return { status: 'approved', warning }
+      }
+
+      throw new Error(`unexpected api path: ${path}`)
+    })
+    const warned = () => notifySpy.mock.calls.filter(([input]) => input.message === repeated)
+
+    const { startProviderOAuth } = await import('./onboarding')
+    await startProviderOAuth(deviceCodeProvider(), onboardingContext(emptyOpenRouterGateway()))
+    await vi.waitFor(() => expect(warned()).toHaveLength(1))
+    expect(warned()[0][0].kind).toBe('warning')
+
+    warning = null
+    await startProviderOAuth(deviceCodeProvider(), onboardingContext(emptyOpenRouterGateway()))
+    await vi.waitFor(() => expect($desktopOnboarding.get().flow.status).not.toBe('polling'))
+    expect(warned()).toHaveLength(1)
+    notifySpy.mockRestore()
+  })
+
   it('lapses to an error with actionable guidance when the window expires still pending', async () => {
     vi.useFakeTimers()
     installApiMock(async ({ path }: { path: string }) => {

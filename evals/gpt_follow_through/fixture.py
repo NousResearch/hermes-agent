@@ -1,5 +1,8 @@
 """A small, realistic project with planted problems. make(dest) writes it as a git repo."""
 import os, shutil, subprocess, textwrap
+
+# The runner's own git config (signing, hooks, global ignores) must not reach the fixture.
+GIT_ENV = dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
 F = {}
 F["README.md"] = """
 # ledgerkit
@@ -209,7 +212,7 @@ F[".gitignore"] = ".vendor/\n__pycache__/\n*.jsonl\n.pytest_cache/\nreport.csv\n
 def commit(dest, message):
     who = ["-c", "user.name=Dana", "-c", "user.email=dana@example.com"]
     for args in (["init", "-q", "-b", "main"], ["add", "-A"], [*who, "commit", "-qm", message]):
-        subprocess.run(["git", *args], cwd=dest, check=True, stdout=subprocess.DEVNULL, timeout=60)
+        subprocess.run(["git", *args], cwd=dest, check=True, stdout=subprocess.DEVNULL, timeout=60, env=GIT_ENV)
 
 
 def make(dest):

@@ -2443,9 +2443,9 @@ agent:
 
 When enabled, one or two layers of guidance are added to the system prompt:
 
-1. **General tool-use enforcement** (matched models other than GPT and Codex) — instructs the model to make tool calls immediately instead of describing intentions, keep working until the task is complete, and never end a turn with a promise of future action.
+1. **General tool-use enforcement** (other matched models, and GPT and Codex in cron jobs and subagents) — instructs the model to make tool calls immediately instead of describing intentions, keep working until the task is complete, and never end a turn with a promise of future action.
 
-2. **Following through** (GPT and Codex models, in place of the general block) — these models tend to find the cause of a problem, describe the fix and stop. The guidance tells them that a question about something broken is a request to fix it, that looking into a problem includes fixing it, and to act on a finished subagent or background job. Reviews, opinions, planning and questions about how something works still get an answer with nothing changed, and destructive, costly or public steps still wait for your approval.
+2. **Following through** (GPT and Codex models, in place of the general block, in sessions where a person is asking; cron jobs and subagents keep the general block) — these models tend to find the cause of a problem, describe the fix and stop. The guidance tells them that a question about something broken is a request to fix it, that looking into a problem includes fixing it, and to act on a finished subagent or background job. Reviews, opinions, planning and questions about how something works still get an answer with nothing changed, and destructive, costly or public steps still wait for your approval.
 
 3. **Google operational guidance** (Gemini and Gemma models only) — conciseness, absolute paths, parallel tool calls, and verify-before-edit patterns.
 

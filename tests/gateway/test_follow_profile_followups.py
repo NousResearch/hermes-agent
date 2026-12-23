@@ -409,3 +409,55 @@ async def test_follow_session_keeps_cached_mcp_secrets_when_the_profile_is_missi
     finally:
         await owner.close()
         store.close_all_db_handles()
+
+
+@pytest.mark.asyncio
+async def test_managed_worker_bootstrap_carries_one_profile_route_even_when_the_profile_moves_mid_read(home, monkeypatch):
+    """The worker's model, endpoint and key are the profile's current ones for a following session, all from
+    one read; a pick that still holds and a session that does not follow keep their own model."""
+    import os
+    from gateway import run, session_managed_worker as smw
+    from gateway.session_policy import policy_for_source, restore_policy
+
+    managed = {'gateway': {'managed_workers': True}}
+    _profile(home, 'old', 1, 'k-old', **managed)
+    store, runner, authority, owner = _owner(home)
+    try:
+        policies = {}
+        for name, extra in (('follow', {'follow_profile_config': True}),
+                            ('pick', {'follow_profile_config': True, 'model': 'picked'}), ('frozen', {'model': 'fixed'})):
+            created = await owner.dispatch({'id': name, 'method': 'session.create', 'params': {
+                'request_id': name, 'source': 'cli', 'cwd': str(home), 'toolsets': [], 'provider': 'custom',
+                'base_url': 'http://127.0.0.1:1/v1', **extra}})
+            assert 'result' in created, created
+            sid = created['result']['session_id']
+            policies[name] = sid, policy_for_source(runner, authority.sessions[sid].source)
+
+        def route(name):
+            sid, policy = policies[name]
+            scope = {'profile_id': str(home), 'session_id': sid, 'execution_id': 'e1', 'generation': 1,
+                     'pid': os.getpid(), 'birth': 0, 'secret': 's', 'epoch': 1}
+            frame = smw._bootstrap(authority, SimpleNamespace(session_id=sid), {'payload': {'text': 'hi'}}, policy, scope)
+            child = restore_policy(frame['policy'])
+            return child.model, child.base_url, frame['api_key'] or child.config()['model'].get('api_key')
+
+        _profile(home, 'old', 1, 'k-rotated', **managed)
+        assert route('pick') == ('picked', 'http://127.0.0.1:1/v1', 'k-rotated')
+        _profile(home, 'a', 2, 'k-a', **managed)
+        assert route('follow') == route('pick') == ('a', 'http://127.0.0.1:2/v1', 'k-a')
+        assert route('frozen') == ('fixed', 'http://127.0.0.1:1/v1', 'k-old')
+
+        real, reads = run._load_gateway_config, []
+        def moves_after_first_read(path=None):
+            config = real(path)
+            if not reads:
+                _profile(home, 'b', 3, 'k-b', **managed)
+            reads.append(path)
+            return config
+        monkeypatch.setattr(run, '_load_gateway_config', moves_after_first_read)
+        assert route('follow') == ('a', 'http://127.0.0.1:2/v1', 'k-a')
+        assert route('follow') == ('b', 'http://127.0.0.1:3/v1', 'k-b')
+        assert reads
+    finally:
+        await owner.close()
+        store.close_all_db_handles()

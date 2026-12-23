@@ -6,12 +6,14 @@
 import * as fs from 'node:fs'
 import * as path from 'node:path'
 
-import type { App } from 'electron'
+import type { App, Dialog } from 'electron'
 
 import type { RelaunchWaiterHandle } from './relaunch-waiter'
 
 export interface PendingRelaunchMarker {
   schemaVersion: 1
+  /** Exact verified macOS build, including canary metadata. */
+  targetVersion?: string
   /** Version of the app that wrote the marker (pre-update). */
   fromVersion: string
   /** Wall-clock ms when the update was triggered. */
@@ -34,10 +36,11 @@ export const PENDING_RELAUNCH_FILENAME = MARKER_FILENAME
 export function writePendingRelaunch(
   app: Pick<App, 'getPath'>,
   fromVersion: string,
-  writeFile: (file: string, contents: string) => void = (f: string, c: string): void => fs.writeFileSync(f, c)
+  writeFile: (file: string, contents: string) => void = (f: string, c: string): void => fs.writeFileSync(f, c),
+  targetVersion?: string
 ): boolean {
   try {
-    const marker: PendingRelaunchMarker = { schemaVersion: 1, fromVersion, startedAt: Date.now() }
+    const marker: PendingRelaunchMarker = { schemaVersion: 1, fromVersion, targetVersion, startedAt: Date.now() }
     writeFile(markerPath(app), JSON.stringify(marker))
 
     return true
@@ -126,8 +129,34 @@ export async function registerUpdateRelaunch(
 export interface ConsumedRelaunch {
   /** True when this launch IS the post-update relaunch (new version). */
   wasUpdateRelaunch: boolean
+  failedTarget?: string
   /** The version the update started from, when the marker was present. */
   fromVersion?: string
+}
+
+/** The OS installer can fail after the previous process has exited. Never block startup. */
+export async function reportFailedMacUpdate(
+  current: string,
+  target: string,
+  dialog: Pick<Dialog, 'showMessageBox'>,
+  openUpdates: () => void,
+  log: (message: string) => void
+): Promise<void> {
+  log(`[updates] macOS install did not land: ${current} -> ${target}`)
+  try {
+    const { response } = await dialog.showMessageBox({
+      type: 'warning',
+      message: 'Hermes didn’t finish updating',
+      detail: `You’re still running ${current}. Open Updates to try again. If it keeps failing, download the latest disk image from the official Hermes site and reinstall the app.`,
+      buttons: ['Open Updates', 'Not Now'],
+      cancelId: 1
+    })
+    if (response === 0) {
+      openUpdates()
+    }
+  } catch (error) {
+    log(`[updates] Could not show update warning: ${error}`)
+  }
 }
 
 export interface RelaunchFsDeps {
@@ -140,7 +169,7 @@ export interface RelaunchFsDeps {
  * First-run hook: detect + consume the pending-relaunch marker. Returns
  * wasUpdateRelaunch=true only when the CURRENT version differs from the
  * marker's fromVersion — the same version means the update never landed
- * (cancelled/failed OS install), so the marker is deleted and no toast fires.
+ * (cancelled/failed OS install). Only a known, distinct target warrants a warning.
  */
 export function consumePendingRelaunch(
   app: Pick<App, 'getPath'>,
@@ -158,10 +187,14 @@ export function consumePendingRelaunch(
   }
 
   let fromVersion: string | undefined
+  let targetVersion: string | undefined
 
   try {
     const raw = JSON.parse(readFileSync(file)) as PendingRelaunchMarker
     fromVersion = typeof raw.fromVersion === 'string' ? raw.fromVersion : undefined
+    if (raw.schemaVersion === 1 && typeof raw.targetVersion === 'string' && raw.targetVersion) {
+      targetVersion = raw.targetVersion
+    }
   } catch {
     fromVersion = undefined
   }
@@ -170,7 +203,18 @@ export function consumePendingRelaunch(
   try {
     unlinkSync(file)
   } catch {
-    // Best-effort cleanup; a leftover marker is re-consumed harmlessly.
+    // Only the launch that consumes the marker may show a macOS warning.
+    if (targetVersion) {
+      return { wasUpdateRelaunch: false }
+    }
+  }
+
+  if (targetVersion && fromVersion) {
+    if (currentVersion === fromVersion && targetVersion !== fromVersion) {
+      return { wasUpdateRelaunch: false, fromVersion, failedTarget: targetVersion }
+    }
+
+    return { wasUpdateRelaunch: currentVersion === targetVersion && currentVersion !== fromVersion, fromVersion }
   }
 
   return { wasUpdateRelaunch: fromVersion !== undefined && fromVersion !== currentVersion, fromVersion }

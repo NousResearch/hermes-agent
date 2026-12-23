@@ -330,6 +330,36 @@ class TestPluginLlmFacade:
         assert captured["max_tokens"] == 128
         assert captured["timeout"] == 10.0
 
+    @pytest.mark.parametrize(("content", "reasoning", "text"), [
+        (None, {"reasoning_content": "the summary"}, "the summary"),
+        ("", {"reasoning": "the summary"}, "the summary"),
+        (" kept as sent ", {"reasoning": "thinking"}, " kept as sent "),
+        ([{"type": "refusal"}], {"reasoning": "thinking"}, ""),
+        (None, {}, ""),
+    ])
+    def test_a_reasoning_only_reply_is_the_text_of_a_plain_completion(self, content, reasoning, text):
+        response = _fake_response(content)
+        vars(response.choices[0].message).update(reasoning)
+
+        async def acall(**_kwargs):
+            return "auto", "default", response
+
+        llm = make_plugin_llm_for_test(
+            plugin_id="my-plugin", policy=_TrustPolicy(plugin_id="my-plugin"),
+            sync_caller=lambda **_kwargs: ("auto", "default", response), async_caller=acall)
+        messages = [{"role": "user", "content": "hi"}]
+        assert llm.complete(messages).text == asyncio.run(llm.acomplete(messages)).text == text
+
+    def test_reasoning_never_answers_a_structured_call(self):
+        response = _fake_response(None)
+        response.choices[0].message.reasoning = '```json\n{"draft": 1}\n```'
+        llm = make_plugin_llm_for_test(
+            plugin_id="my-plugin", policy=_TrustPolicy(plugin_id="my-plugin"),
+            sync_caller=lambda **_kwargs: ("auto", "default", response))
+        result = llm.complete_structured(
+            instructions="Extract", input=[PluginLlmTextInput(text="x")], json_schema={"required": ["final"]})
+        assert (result.text, result.parsed, result.content_type) == ("", None, "text")
+
     def test_complete_structured_returns_parsed_json(self):
         def fake_caller(**_kwargs):
             return "openai", "gpt-4o", _fake_response(

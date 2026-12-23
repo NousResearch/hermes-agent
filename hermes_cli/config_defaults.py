@@ -2041,12 +2041,12 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "gateway": {  # Gateway settings (messaging platforms: Telegram, Discord, Slack, ...).
         "unmanaged_idle_exit_seconds": 600,  # client-auto-started gateway only; 0 disables
         "api_port": 0,  # native clients' private loopback listener; 0 = ephemeral, pin it for an OS sandbox
+        "room_link_url": None,  # public HTTPS endpoint for cross-machine Group Chat RoomLink members (gateway/config.py)
         # Seconds a SIGTERM-interrupted agent unwinds before teardown (short: service stop budgets).
         "signal_interrupt_grace_timeout": 1,
         "service_install_choice": None,  # null | install | decline; never authorizes ordinary launch installation.
-        # Durable delivery-obligation ledger: final responses are recorded in state.db around the platform send; a
-        # gateway that died between finalize and platform ACK redelivers on next boot (ambiguous cases carry a
-        # "recovered reply — may be a duplicate" marker; at-least-once). Disable to lose in-flight final responses.
+        # Durable delivery-obligation ledger: final responses are recorded in state.db around the platform send;
+        # a gateway that died before the platform ACK redelivers on next boot ("recovered reply — may be a duplicate").
         "delivery_ledger": True,
         # Seconds the gateway waits for a single messaging platform to finish connecting during startup (and
         # on reconnect). Discord in particular can blow past the old fixed 30s when an account has many

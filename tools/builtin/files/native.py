@@ -1,8 +1,8 @@
-"""In-process write primitives for the local POSIX backend.
+"""In-process write primitives for the host backend.
 
 ``write_file`` asked the backend shell three questions per write (pre-write probe, atomic write,
-sha256 verification): three ``bash`` spawns, ~100 ms on a warm host before any real work.  On the
-local POSIX backend the file is on this host, so ``ShellFileOperations`` answers them here instead,
+sha256 verification): three ``bash`` spawns, ~100 ms on a warm host before any real work.  On a host
+backend the file is on this host, so ``ShellFileOperations`` answers them here instead,
 under the same gate as the native read path (``_native_read_enabled``; ``HERMES_NATIVE_FILE_READ=0``
 turns both off).  Semantics mirror the shell scripts they replace; anything they cannot answer
 (a FIFO, a device, an unexpected error) returns None and the caller takes the shell path.
@@ -76,8 +76,10 @@ def atomic_write(path: str, data: bytes) -> Optional[str]:
         if mode is not None:
             try:
                 os.fchmod(fd, mode)  # before any content: the bytes never sit in a wider file
-            except OSError:
-                pass  # best effort, as in the shell script (the temp then stays 0o600)
+            except (OSError, AttributeError):
+                # AttributeError: Windows has no os.fchmod (mode is a read-only bit there, the ACL
+                # is inherited from an identical temp's directory); best effort as in the shell script.
+                pass
         with open(fd, "wb") as fh:
             fh.write(data)
         os.replace(tmp, target)

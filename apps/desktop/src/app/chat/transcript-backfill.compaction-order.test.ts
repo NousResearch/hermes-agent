@@ -95,3 +95,15 @@ it('keeps the page that places an unsaved request when older paging ends before 
   // instead of dropping it for the bare refreshed tail.
   expect(texts(page)).toEqual(['long', 'long answer'])
 })
+
+it('keeps a compaction re-saved prompt ahead of its answer when overlapping offset pages merge', async () => {
+  const carrier = row(30, 'user', 'long', { display_metadata: '{"submission_id":"send-long"}' })
+  const answer = row(21, 'assistant', 'long answer')
+  const newest = toChatMessages([answer, ...later])
+  const overlappingOlder = toChatMessages([...history, carrier, answer, later[0]])
+
+  const page = await extendRefreshPageToOverlap(newest, window, async () => overlappingOlder)
+
+  expect(page.map(message => message.rowId)).toEqual([10, 11, 30, 21, 40, 41])
+  expect(texts(page)).toEqual(['first', 'first answer', 'long', 'long answer', 'later', 'later answer'])
+})

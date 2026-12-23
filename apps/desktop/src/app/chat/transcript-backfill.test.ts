@@ -510,12 +510,12 @@ describe('extendRefreshPageToOverlap', () => {
   // previous page's even though the window advanced; only a page that carries
   // no new row is a true repeat. Stopping on the repeated id dropped reaching
   // pages and the painted tail they would have reconnected.
-  it('keeps walking when offset drift repeats a page minimum row id but the next page still overlaps', async () => {
+  it('keeps walking when offset drift overlaps an already-read row and deduplicates in transcript order', async () => {
     const previous = [chat('earlier', 1), chat('prompt', 2)]
     const readOlderPage = vi
       .fn<() => Promise<ChatMessage[] | null>>()
-      .mockResolvedValueOnce([chat('drifted-a', 50), chat('drifted-b', 51)])
-      .mockResolvedValueOnce([chat('drifted-a', 50), chat('drifted-c', 52)])
+      .mockResolvedValueOnce([chat('drifted-b', 50), chat('drifted-c', 51)])
+      .mockResolvedValueOnce([chat('drifted-a', 49), chat('drifted-b', 50)])
       .mockResolvedValueOnce([chat('earlier-again', 1), chat('prompt-again', 2)])
 
     const extended = await extendRefreshPageToOverlap(
@@ -527,8 +527,8 @@ describe('extendRefreshPageToOverlap', () => {
     expect(readOlderPage).toHaveBeenCalledTimes(3)
     // Walking the drift page reached the painted rows instead of stopping at it.
     expect(extended.slice(0, 2).map(message => message.rowId)).toEqual([1, 2])
-    // Re-fetched rows keep a single copy and durable ids stay in row order.
-    expect(extended.map(message => message.rowId)).toEqual([1, 2, 50, 51, 52, 100, 101])
+    // Overlapped rows keep a single copy in supplied transcript order.
+    expect(extended.map(message => message.rowId)).toEqual([1, 2, 49, 50, 51, 100, 101])
     expect(new Set(extended.map(message => message.rowId)).size).toBe(extended.length)
     expect(extended.slice(-2).map(message => message.rowId)).toEqual([100, 101])
   })

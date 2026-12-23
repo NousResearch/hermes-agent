@@ -101,6 +101,9 @@ const NAVIGATED =
 const UNANSWERED =
   'The page did not answer in time, so no input was sent. Call elements to see whether it is still the same page.'
 
+/** Nothing was sent: the chat went away while its page was waking. */
+const CHAT_CLOSED = 'The chat was closed before the action started.'
+
 /** A page used through another chat's pin stopped being shared mid-action. */
 const NO_LONGER_SHARED =
   'Stopped: this page belongs to another chat and is no longer shared with this one, because the user moved to another chat or unpinned it. Input already sent stays. Open a page of your own to go on.'
@@ -788,11 +791,13 @@ async function driveScroll(
 /** Run one action against the page of the ACTIVE tab among those `owner`
  *  (the requesting session's stored id; omitted = the focused session) may
  *  see. `kind` is a bare string: the verb arrives off the wire, and the
- *  history ones never reach the in-page engine. */
+ *  history ones never reach the in-page engine. `mayStart` is asked once the
+ *  page is awake, since the chat can be closed while it wakes. */
 export async function actOnActivePreview(
   action: Omit<PreviewActAction, 'kind'> & { kind: string },
   signal?: AbortSignal,
-  owner?: PreviewOwner
+  owner?: PreviewOwner,
+  mayStart: () => boolean = () => true
 ): Promise<PreviewActResult> {
   const nav = NAV_ACTIONS.find(verb => verb === action.kind)
 
@@ -867,10 +872,10 @@ export async function actOnActivePreview(
       return await perform()
     }
 
-    return await runner.withActivity(() => {
+    return await runner.withActivity(async () => {
       clearTimeout(timeout)
 
-      return perform()
+      return mayStart() ? perform() : { error: CHAT_CLOSED, success: false }
     }, activitySignal)
   } catch (error) {
     return { error: error instanceof Error ? error.message : String(error), success: false }

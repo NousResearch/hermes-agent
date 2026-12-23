@@ -5,7 +5,14 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { isMacPlatform } from '@/lib/platform'
 import { $rightRailActiveTabId } from '@/store/layout'
-import { $previewTabs, adoptPendingRuntimeTabs, closeRightRail, openPreview, type PreviewTarget, setPreviewTabPinned } from '@/store/preview'
+import {
+  $previewTabs,
+  adoptPendingRuntimeTabs,
+  closeRightRail,
+  openPreview,
+  type PreviewTarget,
+  setPreviewTabPinned
+} from '@/store/preview'
 import { $selectedStoredSessionId } from '@/store/session'
 
 import { actOnActivePreview } from './preview-act'

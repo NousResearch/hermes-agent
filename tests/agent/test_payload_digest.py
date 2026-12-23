@@ -1,0 +1,393 @@
+"""Tests for agent/payload_digest.py and its tools/results.py persistence seam."""
+
+from __future__ import annotations
+
+import itertools
+import json
+from unittest.mock import patch
+
+import pytest
+
+from agent.delegation_context import delegated_child_context
+from agent.payload_digest import (
+    DEFAULT_DIGEST_CHUNK_CHARS,
+    DEFAULT_DIGEST_MAX_CHUNKS,
+    DEFAULT_DIGEST_MAX_DEPTH,
+    DEFAULT_DIGEST_MAX_TURNS,
+    DEFAULT_DIGEST_THRESHOLD_CHARS,
+    DigestPolicy,
+    PayloadClassification,
+    build_digest_brief,
+    classify_payload,
+    effective_threshold_chars,
+    extract_structure_outline,
+    format_large_payload_guidance,
+    load_digest_policy,
+    plan_digest_chunks,
+)
+from tools.results import (
+    PERSISTED_OUTPUT_CLOSING_TAG,
+    PERSISTED_OUTPUT_TAG,
+    extract_persisted_path,
+    maybe_persist_tool_result,
+)
+
+
+# ── Policy loading ─────────────────────────────────────────────────────
+
+
+class TestDigestPolicy:
+    def test_defaults(self):
+        with patch("hermes_cli.config.load_config_readonly", return_value={}):
+            pol = load_digest_policy()
+        assert pol == DigestPolicy(
+            mode="suggest",
+            threshold_chars=DEFAULT_DIGEST_THRESHOLD_CHARS,
+            chunk_chars=DEFAULT_DIGEST_CHUNK_CHARS,
+            max_chunks=DEFAULT_DIGEST_MAX_CHUNKS,
+            max_turns=DEFAULT_DIGEST_MAX_TURNS,
+            max_depth=DEFAULT_DIGEST_MAX_DEPTH,
+        )
+
+    def test_reads_custom_config(self):
+        cfg = {
+            "payload_digest": {
+                "mode": "auto",
+                "threshold_chars": 150_000,
+                "chunk_chars": 60_000,
+                "max_chunks": 8,
+                "max_turns": 4,
+                "max_depth": 1,
+            }
+        }
+        with patch("hermes_cli.config.load_config_readonly", return_value=cfg):
+            pol = load_digest_policy()
+        assert pol.mode == "auto"
+        assert pol.threshold_chars == 150_000
+        assert pol.chunk_chars == 60_000
+        assert pol.max_chunks == 8
+        assert pol.max_turns == 4
+        assert pol.max_depth == 1
+
+    def test_fail_open_on_invalid_or_raising_config(self):
+        bad_cfg = {
+            "payload_digest": {
+                "mode": "bogus",
+                "threshold_chars": -10,
+                "chunk_chars": True,
+                "max_chunks": "nope",
+                "max_turns": 0,
+                "max_depth": -1,
+            }
+        }
+        with patch("hermes_cli.config.load_config_readonly", return_value=bad_cfg):
+            pol = load_digest_policy()
+        assert pol == DigestPolicy()
+
+        with patch("hermes_cli.config.load_config_readonly", side_effect=RuntimeError("boom")):
+            assert load_digest_policy() == DigestPolicy()
+
+
+# ── Classification across windows & non-recursion ──────────────────────
+
+
+class TestClassifyPayload:
+    @pytest.mark.parametrize(
+        ("context_length", "expected_threshold"),
+        [
+            (32_000, 51_200),
+            (128_000, 200_000),
+            (200_000, 200_000),
+            (1_000_000, 200_000),
+            (None, 200_000),
+        ],
+    )
+    def test_effective_threshold_scaling(self, context_length, expected_threshold):
+        assert effective_threshold_chars(context_length, DigestPolicy()) == expected_threshold
+
+    @pytest.mark.parametrize(
+        ("window", "inline_sz", "spill_sz", "digest_sz"),
+        [
+            (32_000, 10_000, 30_000, 60_000),
+            (128_000, 50_000, 120_000, 210_000),
+            (200_000, 80_000, 150_000, 220_000),
+            (1_000_000, 80_000, 150_000, 250_000),
+        ],
+    )
+    def test_tiers_across_context_windows(self, window, inline_sz, spill_sz, digest_sz):
+        pol = DigestPolicy(mode="suggest")
+        assert classify_payload(inline_sz, context_length=window, policy=pol) == "inline"
+        assert classify_payload(spill_sz, context_length=window, policy=pol) == "spill_and_page"
+        assert classify_payload(digest_sz, context_length=window, policy=pol) == "digest_recommended"
+
+    def test_tight_remaining_room_lowers_thresholds(self):
+        pol = DigestPolicy(mode="suggest")
+        # 128K window with 115K used -> 13K tokens (~52K chars) left.
+        result = classify_payload(40_000, context_length=128_000, used_tokens=115_000, policy=pol)
+        assert result == PayloadClassification.DIGEST_RECOMMENDED
+
+    def test_mode_off_caps_at_spill_and_page(self):
+        pol = DigestPolicy(mode="off")
+        assert classify_payload(500_000, context_length=200_000, policy=pol) == "spill_and_page"
+        assert classify_payload(10_000, context_length=200_000, policy=pol) == "inline"
+
+    def test_non_recursion_explicit_subagent_flag(self):
+        pol = DigestPolicy(mode="suggest")
+        assert (
+            classify_payload(500_000, context_length=200_000, is_subagent=True, policy=pol)
+            == "spill_and_page"
+        )
+
+    def test_non_recursion_inside_delegated_child_context(self):
+        pol = DigestPolicy(mode="auto")
+        with delegated_child_context("child-sess-1"):
+            assert (
+                classify_payload(500_000, context_length=200_000, policy=pol)
+                == "spill_and_page"
+            )
+
+    def test_max_depth_zero_disables_digestion(self):
+        pol = DigestPolicy(mode="suggest", max_depth=0)
+        assert classify_payload(500_000, context_length=200_000, policy=pol) == "spill_and_page"
+
+
+# ── Structure-aware TOC extractor ──────────────────────────────────────
+
+
+class TestExtractStructureOutline:
+    def test_markdown_outline_line_numbers_and_fence_skip(self):
+        md = "\n".join([
+            "# System Design",
+            "Intro text.",
+            "```markdown",
+            "# Fake Heading Inside Code Fence",
+            "```",
+            "## Architecture",
+            "Details here.",
+            "### Storage Layer",
+            "More details.",
+        ])
+        outline = extract_structure_outline(md, path="design.md")
+        assert "Outline (markdown," in outline
+        assert "- L1: # System Design" in outline
+        assert "- L6: ## Architecture" in outline
+        assert "- L8: ### Storage Layer" in outline
+        assert "Fake Heading" not in outline
+
+    def test_json_object_and_array_outlines(self):
+        payload = json.dumps({
+            "status": "ok",
+            "items": [{"id": i} for i in range(42)],
+            "meta": {"page": 1, "total": 42},
+            "notes": "x" * 500,
+        })
+        outline = extract_structure_outline(payload, path="response.json")
+        assert "Outline (json object, 4 top-level keys" in outline
+        assert "- items: array[42]" in outline
+        assert "- meta: object{2 keys}" in outline
+        assert "- notes: string(500 chars)" in outline
+
+        arr_payload = json.dumps([{"id": 1, "name": "a"}, {"id": 2, "name": "b"}])
+        arr_outline = extract_structure_outline(arr_payload, path="rows.json")
+        assert "Outline (json array, 2 items" in arr_outline
+        assert "item[0] keys: id, name" in arr_outline
+
+    def test_python_and_js_code_outlines(self):
+        py_src = "\n".join([
+            "import os",
+            "",
+            "class DigestRunner:",
+            "    def run(self):",
+            "        pass",
+            "",
+            "async def fetch_chunk(path: str):",
+            "    return path",
+        ])
+        py_outline = extract_structure_outline(py_src, path="runner.py")
+        assert "Outline (code," in py_outline
+        assert "- L3: class DigestRunner:" in py_outline
+        assert "- L4: def run(self):" in py_outline
+        assert "- L7: async def fetch_chunk(path: str):" in py_outline
+
+        js_src = "\n".join([
+            "export class Store {}",
+            "export async function loadData() {}",
+            "function helper() {}",
+        ])
+        js_outline = extract_structure_outline(js_src, path="store.ts")
+        assert "- L1: export class Store {}" in js_outline
+        assert "- L2: export async function loadData() {}" in js_outline
+        assert "- L3: function helper() {}" in js_outline
+
+    def test_log_outline_counts_errors_warnings_and_timestamps(self):
+        log_text = "\n".join([
+            "2026-12-23T10:00:00Z INFO starting worker",
+            "2026-12-23T10:01:12Z WARNING retrying upstream",
+            "2026-12-23T10:02:05Z ERROR connection refused",
+            "2026-12-23T10:05:30Z ERROR timeout waiting for ack",
+        ])
+        outline = extract_structure_outline(log_text, path="worker.log")
+        assert "Outline (text/log, 4 lines):" in outline
+        assert "errors: 2, warnings: 1" in outline
+        assert "L3, L4" in outline
+        assert "2026-12-23T10:00:00Z .. 2026-12-23T10:05:30Z" in outline
+
+    def test_outline_strictly_bounded_by_max_chars_and_max_entries(self):
+        md = "\n".join(f"## Section Number {i} With A Fairly Long Descriptive Title" for i in range(1, 80))
+        outline = extract_structure_outline(md, path="big.md", max_entries=10, max_chars=260)
+        assert len(outline) <= 260
+        assert "more)" in outline
+
+    def test_outline_empty_and_multimb_safe(self):
+        assert extract_structure_outline("") == ""
+        huge = ("# Heading\n" + ("a" * 100 + "\n") * 12_000)
+        assert len(huge) > 1_048_576
+        outline = extract_structure_outline(huge, path="huge.md", max_chars=400)
+        assert len(outline) <= 400
+        assert "L1: # Heading" in outline
+
+
+# ── Line-boundary chunk planner ────────────────────────────────────────
+
+
+class TestPlanDigestChunks:
+    def test_exact_line_continuity_and_char_totals(self):
+        lines = [f"line-{i:04d}: " + ("x" * 40) + "\n" for i in range(1, 101)]
+        text = "".join(lines)
+        chunks = plan_digest_chunks(text, chunk_chars=1_000, max_chunks=20)
+        assert len(chunks) > 1
+        assert chunks[0].start_line == 1
+        assert chunks[-1].end_line == 100
+        for prev, nxt in itertools.pairwise(chunks):
+            assert nxt.start_line == prev.end_line + 1
+        assert sum(c.char_count for c in chunks) == len(text)
+        assert all(c.covered_chunks == len(chunks) == c.total_chunks for c in chunks)
+
+    def test_max_chunks_cap_preserves_total_coverage_metadata(self):
+        text = "\n".join(f"row {i} " + ("z" * 90) for i in range(100))
+        chunks = plan_digest_chunks(text, chunk_chars=500, max_chunks=3)
+        assert len(chunks) == 3
+        assert chunks[0].covered_chunks == 3
+        assert chunks[0].total_chunks > 3
+        assert chunks[-1].index == 3
+
+    def test_oversized_single_line_kept_intact(self):
+        text = ("a" * 5_000) + "\nshort\n"
+        chunks = plan_digest_chunks(text, chunk_chars=1_000, max_chunks=10)
+        assert len(chunks) == 2
+        assert chunks[0].start_line == 1 and chunks[0].end_line == 1
+        assert chunks[1].start_line == 2 and chunks[1].end_line == 2
+
+    def test_reads_from_file_path(self, tmp_path):
+        f = tmp_path / "sample.txt"
+        f.write_text("alpha\nbeta\ngamma\ndelta\n", encoding="utf-8")
+        chunks = plan_digest_chunks(f, chunk_chars=12, max_chunks=10)
+        assert chunks[0].start_line == 1
+        assert chunks[-1].end_line == 4
+        assert plan_digest_chunks("") == []
+
+
+# ── Digest brief contract ──────────────────────────────────────────────
+
+
+class TestBuildDigestBrief:
+    def test_brief_enforces_confinement_locators_coverage_and_stop_conditions(self, tmp_path):
+        spill = str(tmp_path / "big_report.md")
+        text = "\n".join(f"line {i}: " + ("b" * 80) for i in range(120))
+        pol = DigestPolicy(chunk_chars=2_000, max_chunks=3, max_turns=5, max_depth=1)
+        chunks = plan_digest_chunks(text, chunk_chars=pol.chunk_chars, max_chunks=pol.max_chunks)
+
+        brief = build_digest_brief(spill, goal="Find all SLA breaches", chunks=chunks, policy=pol)
+        assert brief["read_only"] is True
+        assert brief["spill_path"] == spill
+        assert brief["max_turns"] == 5
+        assert brief["max_depth"] == 1
+        assert brief["coverage"]["covered_chunks"] == 3
+        assert brief["coverage"]["total_chunks"] > 3
+        assert "Find all SLA breaches" in brief["goal"]
+
+        ctx = brief["context"]
+        assert "READ-ONLY confinement" in ctx
+        assert spill in ctx
+        assert f"{spill}:<start>-<end>" in ctx
+        assert "path:start-end" in ctx
+        assert f"/{brief['coverage']['total_chunks']} chunks" in ctx
+        assert "at most 5 turns" in ctx
+        assert "max_depth=1" in ctx
+        assert "Only the first 3/" in ctx
+
+
+# ── Guidance & tools/results.py integration ────────────────────────────
+
+
+class TestResultsPersistenceIntegration:
+    def test_format_guidance_empty_below_threshold(self):
+        small = "hello\n" * 1_000
+        assert format_large_payload_guidance("/path/to/spill.txt", small) == ""
+
+    def test_normal_spill_is_untouched(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+        normal_spill = ("normal line of output\n" * 6_000)  # ~132K chars: >100K spill, <200K digest
+        assert 100_000 < len(normal_spill) < 200_000
+
+        with patch("hermes_cli.config.load_config_readonly", return_value={}):
+            result = maybe_persist_tool_result(normal_spill, "web_extract", "tc_normal_1")
+
+        assert PERSISTED_OUTPUT_TAG in result
+        assert PERSISTED_OUTPUT_CLOSING_TAG in result
+        assert extract_persisted_path(result) is not None
+        assert "Large payload navigation" not in result
+        assert "Outline (" not in result
+
+    def test_massive_spill_appends_toc_and_digest_guidance(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+        massive_md = (
+            "# Incident Report\n"
+            "## Timeline\n"
+            + ("2026-12-23T12:00:00Z event detail line\n" * 6_000)
+            + "## Root Cause\n"
+            + "Summary line.\n"
+        )
+        assert len(massive_md) > 200_000
+
+        with patch("hermes_cli.config.load_config_readonly", return_value={}):
+            result = maybe_persist_tool_result(massive_md, "web_extract", "tc_massive_1")
+
+        saved_path = extract_persisted_path(result)
+        assert saved_path is not None
+        assert "Outline (markdown," in result
+        assert "- L1: # Incident Report" in result
+        assert "- L2: ## Timeline" in result
+        assert "Large payload navigation" in result
+        assert "delegate_task" in result
+        assert f"{saved_path}:<start>-<end>" in result
+        assert "Preview (first " in result
+
+    def test_massive_spill_suppressed_inside_delegated_subagent(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+        massive_md = "# Massive\n" + ("payload line\n" * 20_000)
+        assert len(massive_md) > 200_000
+
+        with (
+            patch("hermes_cli.config.load_config_readonly", return_value={}),
+            delegated_child_context("child-subagent-1"),
+        ):
+            result = maybe_persist_tool_result(massive_md, "web_extract", "tc_child_1")
+
+        assert PERSISTED_OUTPUT_TAG in result
+        assert extract_persisted_path(result) is not None
+        assert "Large payload navigation" not in result
+        assert "Outline (" not in result
+
+    def test_massive_spill_suppressed_when_mode_off(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+        massive_md = "# Massive\n" + ("payload line\n" * 20_000)
+
+        with patch(
+            "hermes_cli.config.load_config_readonly",
+            return_value={"payload_digest": {"mode": "off"}},
+        ):
+            result = maybe_persist_tool_result(massive_md, "web_extract", "tc_off_1")
+
+        assert PERSISTED_OUTPUT_TAG in result
+        assert "Large payload navigation" not in result

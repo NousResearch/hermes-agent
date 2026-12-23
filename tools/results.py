@@ -43,6 +43,7 @@ from typing import Any, Dict, NamedTuple
 from uuid import uuid4
 
 from agent.model_metadata import CHARS_PER_TOKEN
+from agent.payload_digest import format_large_payload_guidance
 from session_rules.recovery import NO_EFFECT_TOOL_NAMES, tool_may_have_side_effect
 from agent.redaction.exact_stream import redact_exact_values
 from hermes_constants import hermes_home_key
@@ -1097,11 +1098,20 @@ def _write_to_sandbox(content: str, remote_path: str, env) -> bool:
     return False
 
 
+def _large_payload_guidance(file_path: str, text: str) -> str:
+    """Return optional TOC + digest guidance for massive spilled outputs; fail-open."""
+    try:
+        return format_large_payload_guidance(file_path, text)
+    except Exception:  # health: allow BLE001 -- optional guidance must never break persistence
+        return ""
+
+
 def _build_persisted_message(preview: str, has_more: bool, original_size: int,
-                             file_path: str) -> str:
+                             file_path: str, *, extra_guidance: str = "") -> str:
     """Build the <persisted-output> replacement block."""
     size_kb = original_size / 1024
     size_str = f"{size_kb / 1024:.1f} MB" if size_kb >= 1024 else f"{size_kb:.1f} KB"
+    guidance_block = f"\n\n{extra_guidance}" if extra_guidance else ""
     return (
         f"{PERSISTED_OUTPUT_TAG}\n"
         f"This tool result was too large ({original_size:,} characters, {size_str}).\n"
@@ -1111,7 +1121,8 @@ def _build_persisted_message(preview: str, has_more: bool, original_size: int,
         "process it with execute_code — do NOT re-request the same data from the "
         "remote API; the archive is kept while this session's transcript references "
         "it. If it is missing, inspect the current state before retrying — the call "
-        "that produced it may already have taken effect.\n\n"
+        "that produced it may already have taken effect."
+        f"{guidance_block}\n\n"
         f"Preview (first {len(preview)} chars):\n"
         + preview + ("\n..." if has_more else "")
         + f"\n{PERSISTED_OUTPUT_CLOSING_TAG}")
@@ -1149,7 +1160,10 @@ def maybe_persist_tool_result(content: str, tool_name: str, tool_use_id: str, en
     def _persisted(path: str, host_suffix: str = "") -> str:
         logger.info("Persisted large tool result: %s (%s, %d chars -> %s%s)",
                     tool_name, tool_use_id, len(persisted_content), path, host_suffix)
-        return _build_persisted_message(preview, has_more, len(persisted_content), path)
+        guidance = _large_payload_guidance(path, persisted_content)
+        return _build_persisted_message(
+            preview, has_more, len(persisted_content), path, extra_guidance=guidance,
+        )
 
     if (hosted_path := _persist_hosted(persisted_content, tool_use_id, env)) is not None:
         return _persisted(hosted_path) if hosted_path else _inline_truncated(preview, tool_name, content)

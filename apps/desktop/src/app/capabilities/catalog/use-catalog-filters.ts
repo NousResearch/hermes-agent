@@ -104,7 +104,11 @@ export function useCatalogFilters(_kind: CatalogKind, onChange: () => void) {
  *  leaves the rail together with its selection, so the list does not stay
  *  narrowed to a source that no longer exists. Derived during render from the
  *  previously offered set, so there is no effect and no extra frame. */
-export function useSourceRetirement(sources: Record<string, string> | undefined, selected: string[], drop: (ids: string[]) => void) {
+export function useSourceRetirement(
+  sources: Record<string, string> | undefined,
+  selected: string[],
+  drop: (ids: string[]) => void
+) {
   const offered = Object.keys(sources ?? {})
   const offeredKey = offered.join('\n')
   const [knownKey, setKnownKey] = useState(offeredKey)

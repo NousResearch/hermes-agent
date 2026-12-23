@@ -215,9 +215,15 @@ def _collect_profile_gateway_topology() -> dict[str, Any]:
     gateways: list[dict[str, Any]] = []
     profile_platforms: dict[str, dict] = {}
     multiplex = False
+    default_served: set[str] = set()
     standalone_reason: Optional[str] = None
     for name, home in homes:
         try:
+            # A profile listed in the running default multiplexer's served_profiles with no
+            # gateway.pid of its own cannot have a standalone gateway; skip the ~200 uncached
+            # resolve_gateway_liveness probes on a 100-profile fleet.
+            if name != "default" and name in default_served and not (home / "gateway.pid").exists():
+                continue
             # A served profile's liveness is the multiplexer's: listing it here showed one phantom
             # gateway per served profile beside the host.
             if not (_check_gateway_running(home) if name == "default" else _has_own_gateway(home)):
@@ -231,6 +237,7 @@ def _collect_profile_gateway_topology() -> dict[str, Any]:
         served = [str(p) for p in ((runtime or {}).get("served_profiles") or [])]
         if name == "default" and len(served) > 1:
             multiplex = True
+            default_served = set(served)
         if runtime and runtime.get("multiplex_standalone_reason"):
             standalone_reason = str(runtime["multiplex_standalone_reason"])
         plats = (runtime or {}).get("platforms")
@@ -270,9 +277,11 @@ def _collect_profile_gateway_topology() -> dict[str, Any]:
 # gets gateway.ready. A short TTL cache with a collapse lock keeps the scan to one per window.
 # The cache remembers which collector produced the entry: tests monkeypatch
 # _collect_profile_gateway_topology per case, and a swapped collector is a miss (no reset hook).
+# topology_cache_ttl_30s: on a ~100-profile multiplexed fleet, rescanning every 10s
+# creates needless GIL pressure during Desktop startup bursts.
 _TOPOLOGY_CACHE: dict[str, Any] = {"ts": 0.0, "data": None, "fn": None}
 _TOPOLOGY_CACHE_LOCK = threading.Lock()
-_TOPOLOGY_CACHE_TTL = 10.0
+_TOPOLOGY_CACHE_TTL = 30.0
 
 
 def _topology_cache_get(fn: Any) -> Optional[dict[str, Any]]:

@@ -6,6 +6,7 @@ Extracted from ``hermes_cli.web_server``; app state and helpers are late-bound t
 """
 
 import concurrent.futures
+import copy
 import importlib
 import logging
 import re
@@ -14,6 +15,7 @@ import os
 import sys
 import threading
 import time
+import weakref
 from fastapi import APIRouter
 from hermes_cli.web_deps import LateState, late
 from hermes_cli.web_server_gateway import _display_system_platform
@@ -663,25 +665,45 @@ def _webapp_caller_signed_out(request: Request, verified: bool) -> bool:
             and bool(getattr(request.app.state, "auth_required", False)))
 
 
-@router.get("/api/status")
-async def get_status(profile: Optional[str] = None,
-                     request: Request = None):  # type: ignore[assignment]  # None when awaited in-process
-    """Public machine-level liveness probe (``PUBLIC_API_PATHS``): version, gateway state,
-    active session count and the auth-gate shape — no bodies, no session content, no secrets.
+# status_endpoint_coalesce_cache: coalesce concurrent /api/status polls and cache
+# responses for 2s keyed by profile, auth state, file stamps, and dependency ids so
+# Desktop reconnect bursts cannot saturate port 9120 and trigger primary re-attach.
+_STATUS_CACHE_TTL_S = 2.0
+_STATUS_CACHE_LOCK = threading.Lock()
+_STATUS_CACHE: dict[tuple[Any, ...], tuple[float, dict[str, Any]]] = {}
+_STATUS_PENDING: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, dict[tuple[Any, ...], asyncio.Task]] = weakref.WeakKeyDictionary()
 
-    ``?profile=`` (dashboard management switcher) uses the config-only contextvar scope, NOT
-    _profile_scope: this handler awaits the remote health probe, and _profile_scope holds a
-    process-wide lock that must never be held across an await.
-    """
+
+def invalidate_status_cache() -> None:
+    with _STATUS_CACHE_LOCK:
+        _STATUS_CACHE.clear()
+
+
+def _status_file_stamp(home: Path) -> tuple[Any, ...] | None:
+    parts: list[Any] = []
+    for candidate in (home / "config.yaml", home / "gateway_state.json"):
+        try:
+            st = os.stat(candidate)
+        except FileNotFoundError:
+            parts.append(None)
+        except OSError:
+            return None
+        else:
+            parts.append((st.st_ino, st.st_size, st.st_mtime_ns))
+    return tuple(parts)
+
+
+async def _compute_status(
+    *,
+    profile_dir: Optional[Path],
+    requested_profile: str,
+    verified: bool,
+    signed_out: bool,
+    request: Optional[Request],
+) -> dict[str, Any]:
     from hermes_cli.web_server import _GATEWAY_HEALTH_URL
-    verified = await _status_caller_verified(request)
-    signed_out = _webapp_caller_signed_out(request, verified)
     status_scope = None
-    # A signed-out caller's ``?profile=`` is ignored: an unknown name's 404 would tell it which exist.
-    requested_profile = "" if signed_out else (profile or "").strip()
-    profile_dir: Optional[Path] = None
     if requested_profile and requested_profile.lower() != "current":
-        profile_dir = _resolve_profile_dir(requested_profile)
         status_scope = _config_profile_scope(requested_profile)
         status_scope.__enter__()
 
@@ -690,7 +712,7 @@ async def get_status(profile: Optional[str] = None,
         gateway = await _resolve_gateway_status(profile_dir, _GATEWAY_HEALTH_URL)
         gateway_running, gateway_state = gateway["gateway_running"], gateway["gateway_state"]
 
-        # Topology (cached, TTL 10s) is fetched before the platform rollup so per-profile
+        # Topology (cached, TTL 30s) is fetched before the platform rollup so per-profile
         # gateway failures fold into the machine-level view (see
         # _merge_profile_gateway_platforms); a ``?profile=`` request is left unmerged.
         topology = await run_in_threadpool(_collect_profile_gateway_topology_cached)
@@ -834,6 +856,72 @@ async def get_status(profile: Optional[str] = None,
     finally:
         if status_scope is not None:
             status_scope.__exit__(*sys.exc_info())
+
+
+@router.get("/api/status")
+async def get_status(profile: Optional[str] = None,
+                     request: Request = None):  # type: ignore[assignment]  # None when awaited in-process
+    """Public machine-level liveness probe (``PUBLIC_API_PATHS``): version, gateway state,
+    active session count and the auth-gate shape — no bodies, no session content, no secrets.
+
+    ``?profile=`` (dashboard management switcher) uses the config-only contextvar scope, NOT
+    _profile_scope: this handler awaits the remote health probe, and _profile_scope holds a
+    process-wide lock that must never be held across an await.
+    """
+    verified = await _status_caller_verified(request)
+    signed_out = _webapp_caller_signed_out(request, verified)
+    # A signed-out caller's ``?profile=`` is ignored: an unknown name's 404 would tell it which exist.
+    requested_profile = "" if signed_out else (profile or "").strip()
+    profile_dir: Optional[Path] = None
+    if requested_profile and requested_profile.lower() != "current":
+        profile_dir = _resolve_profile_dir(requested_profile)
+
+    effective_home = profile_dir or get_hermes_home()
+    file_stamp = _status_file_stamp(effective_home)
+    try:
+        rt = read_runtime_status(path=profile_dir / "gateway_state.json") if profile_dir else read_runtime_status()
+        rt_snap = (
+            (rt.get("gateway_state"), rt.get("desired_state"), rt.get("updated_at"),
+             rt.get("exit_reason"), rt.get("pid"))
+            if isinstance(rt, dict) else None
+        )
+    except Exception:
+        rt_snap = None
+    cache_key = (
+        str(effective_home), requested_profile, verified, signed_out,
+        bool(getattr(app.state, "auth_required", False)),
+        file_stamp, rt_snap,
+        id(_resolve_gateway_status), id(_status_local_reads), id(_collect_profile_gateway_topology_cached),
+    )
+    use_ttl = request is not None and file_stamp is not None
+    if use_ttl:
+        with _STATUS_CACHE_LOCK:
+            cached = _STATUS_CACHE.get(cache_key)
+            if cached is not None and (time.monotonic() - cached[0]) < _STATUS_CACHE_TTL_S:
+                return copy.deepcopy(cached[1])
+
+    loop = asyncio.get_running_loop()
+    pending = _STATUS_PENDING.setdefault(loop, {})
+    task = pending.get(cache_key)
+    if task is None:
+        async def _run():
+            try:
+                result = await _compute_status(
+                    profile_dir=profile_dir, requested_profile=requested_profile,
+                    verified=verified, signed_out=signed_out, request=request,
+                )
+                if use_ttl:
+                    with _STATUS_CACHE_LOCK:
+                        _STATUS_CACHE[cache_key] = (time.monotonic(), copy.deepcopy(result))
+                return result
+            finally:
+                pending.pop(cache_key, None)
+                if not pending:
+                    _STATUS_PENDING.pop(loop, None)
+        task = loop.create_task(_run())
+        pending[cache_key] = task
+        task.add_done_callback(lambda done: None if done.cancelled() else done.exception())
+    return copy.deepcopy(await asyncio.shield(task))
 
 
 @router.get("/api/system/stats")

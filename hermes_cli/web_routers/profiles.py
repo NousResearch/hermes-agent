@@ -990,9 +990,43 @@ def post_profiles_sessions_pull_requests(body: SessionPrScanBody, profile: Optio
     return {"pull_requests": found, "scanned": wanted}
 
 
+# profiles_list_ttl_cache: coalesce_read only dedupes overlapping calls (0s TTL), so
+# Desktop reconnect bursts re-parsed 100 profiles (233 YAML reads / 1.5M calls) per poll.
+_PROFILES_LIST_TTL_S = 5.0
+_PROFILES_LIST_CACHE_LOCK = threading.Lock()
+_PROFILES_LIST_GEN = 0
+_PROFILES_LIST_CACHE: dict[tuple[Any, ...], tuple[float, dict[str, Any]]] = {}
+
+
+def invalidate_profiles_list_cache() -> None:
+    """Drop cached ``/api/profiles`` responses after profile create/rename/delete/meta edits."""
+    global _PROFILES_LIST_GEN
+    with _PROFILES_LIST_CACHE_LOCK:
+        _PROFILES_LIST_GEN += 1
+        _PROFILES_LIST_CACHE.clear()
+
+
+def _profiles_dir_mtime_ns() -> int | None:
+    from hermes_constants import get_hermes_home
+    try:
+        return (get_hermes_home() / "profiles").stat().st_mtime_ns
+    except FileNotFoundError:
+        return None
+    except OSError:
+        return -1
+
+
 @functools.partial(coalesced_read, thread_runner=lambda func: run_in_threadpool(func))
 def _read_profiles():
     from hermes_cli import profiles as profiles_mod
+    from hermes_constants import get_hermes_home
+    from hermes_cli.isolated_scope import isolated_launch_profile
+    cache_key = (str(get_hermes_home()), isolated_launch_profile(), _profiles_dir_mtime_ns())
+    with _PROFILES_LIST_CACHE_LOCK:
+        cached = _PROFILES_LIST_CACHE.get(cache_key)
+        if cached is not None and (time.monotonic() - cached[0]) < _PROFILES_LIST_TTL_S:
+            return copy.deepcopy(cached[1])
+        gen = _PROFILES_LIST_GEN
     try:
         # Polled by the Desktop on every focus/roster tick: never walk skill trees in-request.
         profiles = [_profile_to_dict(p) for p in profiles_mod.list_profiles(lazy_skill_count=True)]
@@ -1007,8 +1041,12 @@ def _read_profiles():
     except Exception:
         _log.exception("GET /api/profiles failed; falling back to profile directory scan")
         profiles = _fallback_profile_dicts(profiles_mod)
-    return {"profiles": scope_to_launch_profile(profiles, lambda row: row.get("name")),
-            "unfinished_deletes": scope_to_launch_profile(_unfinished_delete_rows(), lambda row: row["name"])}
+    payload = {"profiles": scope_to_launch_profile(profiles, lambda row: row.get("name")),
+               "unfinished_deletes": scope_to_launch_profile(_unfinished_delete_rows(), lambda row: row["name"])}
+    with _PROFILES_LIST_CACHE_LOCK:
+        if gen == _PROFILES_LIST_GEN and cache_key[2] != -1:
+            _PROFILES_LIST_CACHE[cache_key] = (time.monotonic(), copy.deepcopy(payload))
+    return payload
 
 
 def _unfinished_delete_rows() -> list[dict[str, str]]:
@@ -1058,6 +1096,7 @@ async def create_profile_endpoint(body: ProfileCreate):
         # socket, and on the gateway's own listener (the Webapp) that socket answers on this loop.
         result = await asyncio.to_thread(provision_profile, request)
     path = result.path
+    invalidate_profiles_list_cache()
 
     # Hub installs spawn async, scoped via `-p <name>` (a fresh subprocess re-binds
     # skills_hub.SKILLS_DIR at import). PIDs go back for the UI to poll.
@@ -1160,6 +1199,7 @@ async def rename_profile_endpoint(name: str, body: ProfileRename):
         # Stops a running gateway (10 s poll), renames the directory, lets the profile's memory
         # provider re-key its state and regenerates the wrapper script.
         path = await run_in_threadpool(profiles_mod.rename_profile, name, body.new_name)
+    invalidate_profiles_list_cache()
     # For the default profile the rename lands as a presentation-only display_name; the
     # canonical id ("default") is always returned so callers keying on `name` stay correct.
     try:
@@ -1187,8 +1227,10 @@ async def delete_profile_endpoint(name: str):
             # loop that parks every request past the desktop's 10 s WebSocket ready-probe.
             path = await run_in_threadpool(profiles_mod.delete_profile, name, yes=True)
     except ProfileIdentitySettlementPending as exc:
+        invalidate_profiles_list_cache()
         return {"ok": True, "path": str(exc.path), "identity_settled": False,
                 "settlement_pending": True, "retry_command": exc.retry_command}
+    invalidate_profiles_list_cache()
     return {"ok": True, "path": str(path)}
 
 
@@ -1240,6 +1282,7 @@ async def update_profile_description_endpoint(name: str, body: ProfileDescriptio
                          not_found=(), bad_request=()):
         await run_in_threadpool(
             profiles_mod.write_profile_meta, profile_dir, description=text, description_auto=False)
+    invalidate_profiles_list_cache()
     return {"ok": True, "description": text, "description_auto": False}
 
 
@@ -1256,6 +1299,7 @@ async def update_profile_model_endpoint(name: str, body: ProfileModelUpdate):
     with _profile_errors("PUT /api/profiles/%s/model failed", name,
                          not_found=(), bad_request=(ModelAssignmentRejected,)):
         await run_in_threadpool(_write_profile_model, profile_dir, provider, model)
+    invalidate_profiles_list_cache()
     return {"ok": True, "provider": provider, "model": model}
 
 
@@ -1285,6 +1329,8 @@ async def describe_profile_auto_endpoint(name: str, body: ProfileDescribeAuto):
                          not_found=(), bad_request=()):
         # A synchronous LLM round-trip with a 60 s ceiling; on the loop it stalls everything.
         outcome = await run_in_threadpool(_run)
+    if outcome.ok:
+        invalidate_profiles_list_cache()
     # description_auto mirrors ok: a failed sweep leaves any existing description untouched.
     return {"ok": bool(outcome.ok), "reason": outcome.reason, "description": outcome.description,
             "description_auto": bool(outcome.ok)}
@@ -1381,6 +1427,7 @@ async def import_profile_endpoint(body: ProfileImport):
                          bad_request=(ValueError, FileExistsError)):
         profile_dir = await run_in_threadpool(
             profiles_mod.import_profile, archive, name=(body.name or "").strip() or None)
+    invalidate_profiles_list_cache()
 
     imported = profile_dir.name
 

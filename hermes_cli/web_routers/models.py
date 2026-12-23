@@ -7,8 +7,12 @@ Extracted from ``hermes_cli.web_server``; helpers/state that tests monkeypatch o
 import asyncio
 import concurrent.futures
 import contextvars
+import copy
 import logging
-from typing import Optional
+import os
+import threading
+import time
+from typing import Any, Optional
 
 from fastapi import APIRouter, HTTPException
 
@@ -121,13 +125,40 @@ def _bounded_context_length_probe(model: str, model_cfg, base_url: str, provider
         pool.shutdown(wait=False)
 
 
+# model_info_ttl_cache: read config under lock-free _config_profile_scope instead of
+# global _SKILLS_PROFILE_LOCK, and cache probe+capability results for 30s keyed by
+# (home, config.yaml stat, model, provider, base_url, config_ctx).
+_MODEL_INFO_CACHE_TTL_S = 30.0
+_MODEL_INFO_CACHE_LOCK = threading.Lock()
+_MODEL_INFO_CACHE: dict[tuple[Any, ...], tuple[float, dict[str, Any]]] = {}
+
+
+def invalidate_model_info_cache() -> None:
+    with _MODEL_INFO_CACHE_LOCK:
+        _MODEL_INFO_CACHE.clear()
+
+
+def _config_yaml_stat(home) -> tuple[Any, ...] | None:
+    try:
+        st = os.stat(home / "config.yaml")
+    except FileNotFoundError:
+        return None
+    except OSError:
+        return ("err",)
+    return (st.st_ino, st.st_size, st.st_mtime_ns)
+
+
 @router.get("/api/model/info")
 def get_model_info(profile: Optional[str] = None):
     """Resolved metadata for the model a new session runs on: auto-detected vs configured
     context length (so the UI can show "Auto-detected: 200K" beside the
     override) plus models.dev capabilities when available."""
     try:
-        model_cfg = _load_config_scoped(profile).get("model", "")
+        from hermes_constants import get_hermes_home
+        with _config_profile_scope(profile):
+            effective_home = get_hermes_home()
+            cfg_stat = _config_yaml_stat(effective_home)
+            model_cfg = load_config().get("model", "")
         model_name, provider = _main_model_fields(model_cfg)
         base_url = model_cfg.get("base_url", "") if isinstance(model_cfg, dict) else ""
         if _free_tier_pins_main_model(profile):
@@ -137,6 +168,17 @@ def get_model_info(profile: Optional[str] = None):
 
         if not model_name:
             return dict(_EMPTY_MODEL_INFO, provider=provider)
+
+        cache_key = (
+            str(effective_home), cfg_stat, model_name, provider, base_url,
+            config_ctx if isinstance(config_ctx, int) else None,
+            id(_bounded_context_length_probe),
+        )
+        if cfg_stat != ("err",):
+            with _MODEL_INFO_CACHE_LOCK:
+                cached = _MODEL_INFO_CACHE.get(cache_key)
+                if cached is not None and (time.monotonic() - cached[0]) < _MODEL_INFO_CACHE_TTL_S:
+                    return copy.deepcopy(cached[1])
 
         try:
             # config_context_length=None: ignore the override — we want the auto value.
@@ -157,12 +199,16 @@ def get_model_info(profile: Optional[str] = None):
         except Exception:
             pass
 
-        return {
+        result = {
             "model": model_name, "provider": provider, "auto_context_length": auto_ctx,
             "config_context_length": config_ctx_int,
             "effective_context_length": config_ctx_int or auto_ctx,  # what the agent actually uses
             "capabilities": caps,
         }
+        if cfg_stat != ("err",):
+            with _MODEL_INFO_CACHE_LOCK:
+                _MODEL_INFO_CACHE[cache_key] = (time.monotonic(), copy.deepcopy(result))
+        return result
     except HTTPException:
         # Unknown/invalid profile must surface as 404, not degrade into a
         # 200 with empty model info (which would render as "no model set").

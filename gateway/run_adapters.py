@@ -1162,20 +1162,28 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
             recover_left_core_in, profile_home, hydrate_secrets=False)
         if installed:
             self._note_profile_installs(profile_name, installed)
-        with _profile_runtime_scope(profile_home, hydrate_secrets=False):
-            profile_runtime_cfg = _load_gateway_config()
-            from hermes_cli.plugins import discover_plugins, get_plugin_manager
-            discover_plugins()
-            self._subscribe_plugin_rewire(get_plugin_manager(), profile_name, profile_home)
-            # This profile's `hooks:` block: start() registered before any profile scope existed.
-            self._register_config_hooks(
-                "shell-hook/webhook registration failed for profile '%s'", profile_name, level=logging.WARNING,
-            )
-            # A rescan never swaps a served profile's config for the env-only fallback of an unreadable
-            # YAML: it raises, and the profile keeps the last good one (run_platform_reconcile).
-            rescan = profile_name in (getattr(self, "_profile_configs", None) or {})
-            profile_cfg = load_platform_config_strict() if rescan else load_gateway_config()
-            violation = _own_policy_open_startup_violation(profile_cfg)
+        # secondary_profile_load_off_loop: config load, plugin discovery, and hook registration
+        # do seconds of synchronous I/O/imports per profile; running them on the asyncio loop
+        # freezes REST/WS/ticket handlers for 10-24s per bot on a 100-profile fleet restart.
+        def _load_scoped():
+            with _profile_runtime_scope(profile_home, hydrate_secrets=False):
+                runtime_cfg = _load_gateway_config()
+                from hermes_cli.plugins import discover_plugins, get_plugin_manager
+                discover_plugins()
+                pm = get_plugin_manager()
+                # This profile's `hooks:` block: start() registered before any profile scope existed.
+                self._register_config_hooks(
+                    "shell-hook/webhook registration failed for profile '%s'", profile_name, level=logging.WARNING,
+                )
+                # A rescan never swaps a served profile's config for the env-only fallback of an unreadable
+                # YAML: it raises, and the profile keeps the last good one (run_platform_reconcile).
+                rescan = profile_name in (getattr(self, "_profile_configs", None) or {})
+                cfg = load_platform_config_strict() if rescan else load_gateway_config()
+                open_violation = _own_policy_open_startup_violation(cfg)
+            return runtime_cfg, pm, cfg, open_violation
+
+        profile_runtime_cfg, plugin_manager, profile_cfg, violation = await asyncio.to_thread(_load_scoped)
+        self._subscribe_plugin_rewire(plugin_manager, profile_name, profile_home)
         self._snapshot_profile_busy_modes(profile_name, profile_runtime_cfg)
         if violation:
             raise MultiplexConfigError(

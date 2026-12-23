@@ -294,3 +294,33 @@ def test_a_rolled_back_write_returns_its_overflow_batch(store, clock):
     assert store._overflow_lost == 0
     store.record_counter("hermes.client.active", {}, RESOURCE)
     assert _overflow_total(store) == 5
+
+
+def test_malformed_dimensions_do_not_hide_later_activity(store, clock, caplog):
+    store.record_client_active(RESOURCE)
+    with store._write() as connection:
+        connection.execute("UPDATE counter_aggregates SET dimensions_json = '{broken'")
+    clock[0] += timedelta(days=2)
+    store.record_client_active(RESOURCE)
+    assert [r["period_start"] for r in store.counter_snapshot()] == ["2026-12-03"]
+    [path] = store.create_and_export_package()
+    assert json.loads(path.read_text())["period_start"].startswith("2026-12-03")
+    assert store.create_and_export_package() == []
+    assert "dimensions_json" in caplog.text
+    assert "{broken" not in caplog.text
+
+
+def test_malformed_package_does_not_block_pending_exports(store, clock, caplog):
+    store.record_client_active(RESOURCE)
+    first = store._create_package()
+    with store._write() as connection:
+        connection.execute("UPDATE package_outbox SET payload_json = '{broken'")
+    clock[0] += timedelta(days=2)
+    store.record_client_active(RESOURCE)
+    [path] = store.create_and_export_package()
+    assert json.loads(path.read_text())["period_start"].startswith("2026-12-03")
+    with store._connection() as connection:
+        row = connection.execute("SELECT exported_at FROM package_outbox WHERE package_id = ?", (first["package_id"],)).fetchone()
+    assert row["exported_at"] is None
+    assert "payload_json" in caplog.text
+    assert "{broken" not in caplog.text

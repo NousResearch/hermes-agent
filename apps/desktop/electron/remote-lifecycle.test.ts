@@ -45,9 +45,9 @@ import {
   validateRemotePath,
   writeLockfile
 } from './remote-lifecycle'
+import type { SshConnection } from './ssh-connection'
 import { shellExec } from './remote-ssh-exec.test-helpers'
 import { REMOTE_MARKER_GATE_PY } from './remote-update-marker-programs'
-import type { SshConnection } from './ssh-connection'
 
 const OWNERSHIP_ID = '0123456789abcdef0123456789abcdef'
 const SPAWN_NONCE = '0123456789abcdef'

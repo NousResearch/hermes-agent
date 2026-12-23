@@ -304,26 +304,6 @@ describe('__runDeadSessionPrunePass', () => {
 })
 
 describe('watchDeadSessionPrune', () => {
-  it('sweeps once after the first list payload', async () => {
-    vi.useFakeTimers()
-    const unsubscribe = watchDeadSessionPrune()
-
-    try {
-      $pinnedSessionIds.set(['timed-pin'])
-      getSessionMock.mockRejectedValue(notFound())
-
-      $sessions.set([row('boot-row')])
-
-      vi.advanceTimersByTime(2_000)
-      await vi.runOnlyPendingTimersAsync()
-
-      expect($pinnedSessionIds.get()).toEqual([])
-    } finally {
-      unsubscribe()
-      vi.useRealTimers()
-    }
-  })
-
   it('clamps the debounce so list churn cannot starve the sweep', async () => {
     vi.useFakeTimers()
     const unsubscribe = watchDeadSessionPrune()

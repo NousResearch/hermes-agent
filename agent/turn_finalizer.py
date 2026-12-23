@@ -174,8 +174,15 @@ def _resolve_budget_fallback(
                     "— requesting summary...", diagnostic=True,
                 )
             _summary_start = time.time()
+            _pre_summary_len = len(messages)
             try:
+                from agent.interrupt_control import note_model_dispatch, note_model_response
+                # The summary request carries ``messages`` (including any staged steer) directly through
+                # ``_interruptible_api_call`` without ``perform_api_call``: close staging before dispatch.
+                note_model_dispatch(agent)
                 final_response = agent._handle_max_iterations(messages, api_call_count)
+                if len(messages) > _pre_summary_len and messages[-1].get("role") == "assistant":
+                    note_model_response(agent)
             except InterruptedError:
                 # The turn ends interrupted, so the pending interrupt message is returned
                 # for requeue instead of being cleared behind a fallback summary. A redirect
@@ -415,28 +422,6 @@ def _log_turn_exit(agent, messages, final_response, api_call_count, _turn_exit_r
         )
     else:
         logger.info(_diag_msg, *_diag_args)
-
-
-def _append_file_mutation_footer(agent, final_response, logger):
-    """Append the verifier advisory when ``write_file`` / ``patch`` calls failed and were
-    never superseded by a successful write to the same path (surfaces over-claiming)."""
-    try:
-        # File-mutation verifier footer. This catches the specific case — reported by Ben Eng
-        # (#15524-adjacent) — where a model issues a batch of parallel patches, half of them fail with
-        # "Could not find old_string", and the model summarises the turn claiming every file was edited. The
-        # user then has to manually run ``git status`` to catch the lie. With this footer the truth is
-        # surfaced on every turn, so over-claiming is structurally impossible past the model. Gate: only
-        # applied when a real text response exists for this turn and the user didn't interrupt.
-        # Empty/interrupted turns already have other surface text that shouldn't be augmented.
-        _failed = getattr(agent, "_turn_failed_file_mutations", None) or {}
-        if _failed and agent._file_mutation_verifier_enabled():
-            _failed = agent._file_mutations_still_failed(_failed)
-            footer = agent._format_file_mutation_failure_footer(_failed)
-            if footer:
-                final_response = final_response.rstrip() + "\n\n" + footer
-    except Exception as _ver_err:
-        logger.debug("file-mutation verifier footer failed: %s", _ver_err)
-    return final_response
 
 
 def render_exit_explanation(agent, turn_exit_reason) -> str:
@@ -696,6 +681,14 @@ def _settle_leftover_steer(agent, result) -> bool:
     return user_stop
 
 
+def _restore_unsubmitted_corrections(agent, messages, interrupted) -> None:
+    # Any turn exit (interrupt, budget, preflight break, or normal finish) that lands after a steer
+    # or redirect drain but before a model request carries it must return the correction unread so
+    # the owner's settlement runs it once and it never stays orphaned in the transcript.
+    from agent.interrupt_control import take_back_undispatched_steers
+    take_back_undispatched_steers(agent, messages)
+
+
 def finalize_turn(
     agent, *, final_response, api_call_count, interrupted, failed, messages, conversation_history,
     effective_task_id, turn_id, user_message, original_user_message, _should_review_memory,
@@ -717,6 +710,8 @@ def finalize_turn(
         _pending_verification_response_previewed=_pending_verification_response_previewed,
         logger=logger,
     )
+
+    _restore_unsubmitted_corrections(agent, messages, interrupted)
 
     # A non-interrupted turn that fell out of the loop after a tool result, with no
     # follow-up assistant text, is the Desktop/TUI "silent stop" (#55316, #54756): the
@@ -835,8 +830,6 @@ def finalize_turn(
     _log_turn_exit(agent, messages, final_response, api_call_count, _turn_exit_reason, interrupted, logger)
 
     # Response transforms apply only to real, uninterrupted responses.
-    if final_response and not interrupted:
-        final_response = _append_file_mutation_footer(agent, final_response, logger)
     if not interrupted:
         final_response = _explain_abnormal_exit(
             agent, final_response, _turn_exit_reason, preserved_verification_fallback, logger,
@@ -978,7 +971,7 @@ def finalize_turn(
     # Memory provider on_session_end()/shutdown_all() are NOT called here:
     # run_conversation() runs once per message; CLI/gateway own session-end cleanup.
     if not getattr(agent, "_persist_disabled", False):
-        from agent.turn_observer_lifecycle import mark_turn_finished, turn_failure_fields
+        from agent.turn_observer_lifecycle import mark_turn_finished, turn_conversation_id, turn_failure_fields
         mark_turn_finished(agent, turn_id)
         _invoke_hook_safely(
             "on_session_end", logger,
@@ -991,6 +984,7 @@ def finalize_turn(
             turn_exit_reason=_turn_exit_reason,
             model=agent.model,
             platform=_platform,
+            conversation_id=turn_conversation_id(agent),
             **turn_failure_fields(result, interrupted=interrupted),
         )
 

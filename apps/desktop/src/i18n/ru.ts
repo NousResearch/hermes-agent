@@ -186,6 +186,7 @@ export const ruOverrides = {
       methodNotAllowed:
         'Бэкенд приложения отклонил запрос (405 Method Not Allowed). Попробуйте перезапустить Hermes Desktop.',
       microphonePermission: 'Доступ к микрофону запрещён.',
+      tooLarge: 'Сообщение об ошибке слишком большое, чтобы его показать.',
       errorPage: (status: null | number) =>
         status === null
           ? 'Сервер вернул ошибку. Попробуйте ещё раз.'
@@ -266,6 +267,10 @@ export const ruOverrides = {
       accessReadWriteBody: folder => `Чтение и запись: ${folder}`,
       networkTitle: 'Нужен доступ к сайту',
       networkTitleNamed: session => `Нужен доступ к сайту — ${session}`,
+      scheduleTitle: 'Hermes хочет запланировать задание',
+      scheduleTitleNamed: session => `Hermes хочет запланировать задание — ${session}`,
+      scheduleEditTitle: 'Hermes хочет изменить запланированное задание',
+      scheduleEditTitleNamed: session => `Hermes хочет изменить запланированное задание — ${session}`,
       allowAction: 'Разрешить',
       denyAction: 'Запретить',
       inputTitle: 'Требуется ввод',
@@ -1358,6 +1363,7 @@ export const ruOverrides = {
       connectedTo: (baseUrl, version) => `Подключено к ${baseUrl}${version ? ` · Hermes ${version}` : ''}`,
       reachableTitle: 'Удалённый шлюз доступен',
       signedOutTitle: 'Вы вышли',
+      signOutUnconfirmed: 'Локальный сеанс завершён. Завершение удалённого сеанса не подтверждено.',
       signedOutMessage: 'Сессия удалённого шлюза сброшена.',
       failedLoad: 'Не удалось загрузить настройки шлюза',
       signInFailed: 'Не удалось войти',
@@ -3139,6 +3145,16 @@ export const ruOverrides = {
     workerReadFailed: 'Не удалось прочитать сохранённые данные.',
     restoreImageDraft: 'Восстановить черновик с изображением',
     queueCancelFailed: 'Не удалось удалить ход из очереди',
+    steerAnsweredTitle: 'Исправление дошло до агента',
+    steerAnsweredBody: 'Соединение прервалось, но Hermes сообщает, что агент получил ваше исправление и ответил после него до завершения хода. Повторно оно не отправлялось — проверьте по ответу, подействовало ли оно.',
+    steerUnansweredTitle: 'Исправление отправлено, ответа нет',
+    steerUnansweredBody: 'Ваше исправление отправлено, но ход завершился до ответа агента. Повторно оно не отправлялось — проверьте, подействовало ли оно, прежде чем повторять.',
+    steerUnknownTitle: 'Не удалось подтвердить исправление',
+    steerUnknownBody: 'Соединение прервалось до того, как Hermes подтвердил ваше исправление, и доставку проверить нельзя. Повторно оно не отправлялось — проверьте чат, прежде чем повторять.',
+    steerRanSeparatelyTitle: 'Отправлено отдельным сообщением',
+    steerRanSeparatelyBody: 'Соединение прервалось до того, как Hermes направил ваше исправление в текущий ход, поэтому очередь выполнила его отдельным ходом. Оно доставлено и повторно не отправляется — ответ в чате.',
+    steerRanSeparatelyFailedTitle: 'Отправлено отдельным сообщением, с ошибкой',
+    steerRanSeparatelyFailedBody: 'Соединение прервалось до того, как Hermes направил ваше исправление в текущий ход, поэтому очередь выполнила его отдельным ходом, и этот ход завершился ошибкой. Оно доставлено и повторно не отправляется — посмотрите ошибку в чате.',
     queueLostDiscard: 'Отбросить',
     queueLostDiscardTip:
       'Шлюз перезапустился посреди хода и не может его завершить. Отбросьте его, чтобы очередь продолжилась.',
@@ -4240,6 +4256,10 @@ export const ruOverrides = {
       statusDone: 'Готово',
       resultUnavailable: 'Результат недоступен',
       resultInterrupted: 'Прервано',
+      connectorOutcome: {
+        unknown: 'Результат неизвестен',
+        unknownDetail: 'Ответ не пришёл, поэтому действие, возможно, уже выполнено в приложении. Если оно что-то там меняет, проверьте это, прежде чем повторять.'
+      },
       memoryWriteNoted: 'Запись в память отмечена',
       previewSummary: size => `Предпросмотр (всего ${size})`,
       previewSummaryUnknown: 'Показан предпросмотр',
@@ -4271,6 +4291,28 @@ export const ruOverrides = {
         prefixedDone: (prefix, action) => `${prefix} ${action}`,
         runningPrefixedTool: (prefix, action) => `Выполняется: ${prefix.toLowerCase()} ${action.toLowerCase()}`,
         runningTool: action => `Выполняется: ${action.toLowerCase()}`
+      },
+      cronRow: {
+        savedNotScheduled: 'Сохранено, но не запланировано',
+        running: 'Планирую задачу',
+        leftOut: name => `Не выбрано: «${name}»`,
+        leftOutUnnamed: 'Задача не выбрана',
+        proposed: name => `Предложено: «${name}»`,
+        proposedUnnamed: 'Задача предложена',
+        done: {
+          create: name => `Запланировано: «${name}»`,
+          update: name => `Обновлено: «${name}»`,
+          remove: name => `Удалено: «${name}»`,
+          pause: name => `Приостановлено: «${name}»`,
+          resume: name => `Возобновлено: «${name}»`
+        },
+        unnamed: {
+          create: 'Задача запланирована',
+          update: 'Задача обновлена',
+          remove: 'Задача удалена',
+          pause: 'Задача приостановлена',
+          resume: 'Задача возобновлена'
+        }
       },
       titles: {
         browser_click: {

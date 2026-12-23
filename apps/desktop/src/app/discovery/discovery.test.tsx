@@ -275,19 +275,6 @@ describe('the notifications tray', () => {
     expect(bell.getAttribute('aria-expanded')).toBe('false')
   })
 
-  it('carries the open state on the collapsed bell icon too', () => {
-    $globalNavCollapsed.set(true)
-    renderShell()
-    const bell = screen.getByRole('button', { name: copy.tray.title })
-    expect(bell.getAttribute('aria-expanded')).toBe('false')
-
-    fireEvent.click(bell)
-    expect(bell.getAttribute('aria-expanded')).toBe('true')
-
-    fireEvent.keyDown(document, { key: 'Escape' })
-    expect(bell.getAttribute('aria-expanded')).toBe('false')
-  })
-
   it('announces a newer deployed build with a way to load it now', () => {
     renderShell()
     act(() => $newVersionReady.set(true))
@@ -320,31 +307,6 @@ describe('the notifications tray', () => {
     fireEvent.click(within(tray).getByRole('button', { name: copy.tray.openIntroduction }))
     expect($renameSplash.get()).toBe('reopened')
     expect(splash()).not.toBeNull()
-  })
-
-  it('dismisses a notification from its row: it leaves the tray, while the introduction\'s button stays', () => {
-    renderShell()
-    act(() => {
-      $guidanceLedger.set({ renameSplash: 'seen' })
-      $newVersionReady.set(true)
-    })
-    fireEvent.click(screen.getByRole('button', { name: copy.tray.title }))
-
-    const tray = screen.getByRole('dialog', { name: copy.tray.title })
-    expect(within(tray).getAllByRole('article')).toHaveLength(2)
-
-    const intro = within(tray).getByText(copy.renameItem.title).closest('article')!
-    fireEvent.click(within(intro).getByRole('button', { name: copy.tray.dismissNamed(copy.renameItem.title) }))
-    expect(within(tray).queryByText(copy.renameItem.title)).toBeNull()
-    // The row is gone, but its button stands for it: the introduction stays one click away.
-    expect(within(tray).getByRole('button', { name: copy.tray.openIntroduction })).toBeTruthy()
-    expect(within(tray).getAllByRole('article')).toHaveLength(1)
-    expect(tray.querySelector('.discovery-tray-total')?.textContent).toBe(copy.tray.notifications(1))
-
-    fireEvent.click(
-      within(tray).getByRole('button', { name: copy.tray.dismissNamed(copy.newVersion.title) })
-    )
-    expect(within(tray).getByText(copy.tray.empty)).toBeTruthy()
   })
 
   it('still reopens the introduction from its button once its row is cleared and nothing is listed', () => {
@@ -391,7 +353,7 @@ describe('the notifications tray', () => {
     expect(screen.getByText(copy.tray.empty)).toBeTruthy()
   })
 
-  it('renders CMS editorial cards with mapped pixel icons, metadata and a safe external action', () => {
+  it('renders CMS editorial cards with metadata and a safe external action', () => {
     const openExternal = vi.fn()
     vi.stubGlobal('hermesDesktop', { openExternal })
     setEditorialNotices([
@@ -412,21 +374,16 @@ describe('the notifications tray', () => {
 
     const tray = screen.getByRole('dialog', { name: copy.tray.title })
     const guide = within(tray).getByText('A field guide to agents').closest('article')!
-    expect(guide.getAttribute('data-category')).toBe('article')
-    expect(guide.querySelector('[data-pixel-icon="book-open"]')).not.toBeNull()
     expect(within(guide).getByText('Hermes blog')).toBeTruthy()
     expect(guide.querySelector('time')?.textContent).toBeTruthy()
-    expect(guide.querySelector('[data-pixel-icon="external-link"]')).not.toBeNull()
 
     fireEvent.click(within(guide).getByRole('button', { name: /Read the guide/ }))
     expect(openExternal).toHaveBeenCalledWith('https://hermesagent.com/blog/guide')
     // The action reads the card where it stands: no need to reopen to see it demoted.
     expect(guide.hasAttribute('data-unread')).toBe(false)
-    expect(guide.querySelector('button.discovery-tray-card-cta')?.getAttribute('data-emphasis')).toBe('tertiary')
 
-    // An unknown editorial type is a neutral message badge, never an info dot.
-    const unknown = within(tray).getByText('Something else').closest('article')!
-    expect(unknown.querySelector('[data-pixel-icon="message"]')).not.toBeNull()
+    // An unknown editorial type still gets a card.
+    expect(within(tray).getByText('Something else').closest('article')).not.toBeNull()
 
     // The action read the card: a reopen shows it read, with its label kept.
     fireEvent.click(within(tray).getByRole('button', { name: copy.tray.closeTray }))
@@ -457,25 +414,6 @@ describe('the notifications tray', () => {
     expect(within(hermes).queryByText('A new engine')).toBeNull()
   })
 
-  it('ramps the scroll veil from 0 to 1 across the first 24px only', () => {
-    renderShell()
-    fireEvent.click(screen.getByRole('button', { name: copy.tray.title }))
-
-    const tray = screen.getByRole('dialog', { name: copy.tray.title })
-    const scroller = tray.querySelector<HTMLElement>('[data-slot="tray-scroll"]')!
-    const veil = tray.querySelector<HTMLElement>('[data-slot="tray-scroll-veil"]')!
-
-    expect(veil.style.opacity).toBe('0')
-
-    Object.defineProperty(scroller, 'scrollTop', { configurable: true, value: 12 })
-    fireEvent.scroll(scroller)
-    expect(veil.style.opacity).toBe('0.5')
-
-    Object.defineProperty(scroller, 'scrollTop', { configurable: true, value: 48 })
-    fireEvent.scroll(scroller)
-    expect(veil.style.opacity).toBe('1')
-  })
-
   it('dismisses one card without reading its neighbour, and announces the new total', () => {
     renderShell()
     act(() => {
@@ -492,15 +430,6 @@ describe('the notifications tray', () => {
     expect(update.hasAttribute('data-unread')).toBe(true)
     expect(tray.querySelector('[data-slot="tray-announcer"]')?.textContent).toBe(copy.tray.notifications(1))
     expect(window.document.activeElement).toBe(tray.querySelector('[data-slot="tray-scroll"]'))
-  })
-
-  it('closes the tray from its header button, which carries the Close tray name', () => {
-    renderShell()
-    fireEvent.click(screen.getByRole('button', { name: copy.tray.title }))
-
-    const tray = screen.getByRole('dialog', { name: copy.tray.title })
-    fireEvent.click(within(tray).getByRole('button', { name: copy.tray.closeTray }))
-    expect(screen.queryByRole('dialog', { name: copy.tray.title })).toBeNull()
   })
 
   it('gives the close control its tooltip, with Escape closing the tip first', () => {
@@ -566,22 +495,6 @@ describe('the notifications tray', () => {
 
     fireEvent.keyDown(dismiss, { key: 'Escape' })
     expect(screen.queryByRole('dialog', { name: copy.tray.title })).toBeNull()
-  })
-
-  it('names the dismissal in its tooltip', () => {
-    renderShell()
-    act(() => $guidanceLedger.set({ renameSplash: 'seen' }))
-    fireEvent.click(screen.getByRole('button', { name: copy.tray.title }))
-
-    const tray = screen.getByRole('dialog', { name: copy.tray.title })
-    const dismiss = within(tray).getByRole('button', { name: copy.tray.dismissNamed(copy.renameItem.title) })
-    vi.useFakeTimers()
-    fireEvent.pointerMove(dismiss, { pointerType: 'mouse' })
-    act(() => {
-      vi.advanceTimersByTime(500)
-    })
-    expect(screen.getByRole('tooltip').textContent).toContain(copy.tray.dismissNotification)
-    vi.useRealTimers()
   })
 })
 

@@ -1,10 +1,12 @@
 """Behavior contracts and Hypothesis state machine for FileLedger and write/patch staleness."""
 
+import base64
 import json
 import os
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from types import SimpleNamespace
 
 import pytest
 from hypothesis import settings
@@ -13,6 +15,7 @@ from hypothesis.stateful import Bundle, RuleBasedStateMachine, invariant, rule
 
 from terminal_backends.local import LocalEnvironment
 from tools.builtin.files import state as file_state, tool as file_tools, tracking as file_tools_read_tracking
+from tools.builtin.files.models import ReadResult
 from tools.builtin.files.operations import ShellFileOperations
 from tools.builtin.files.state import UNKNOWN, FileLedger, Refusal, Version
 from tools.builtin.files.tool import (
@@ -441,3 +444,39 @@ def test_module_level_compat_wrappers_for_child_run_consumers(tmp_path):
         assert file_state.check_stale("parent", target) is not None
         assert "child" in file_state.writes_since("parent", t0, [target])
 
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("on_host", [False, True])
+def test_document_read_fingerprints_only_a_host_file(tmp_path, monkeypatch, on_host):
+    """A document read through a sandbox must not open or fingerprint the file this host has at the same path."""
+    _bind_local(monkeypatch, tmp_path)
+    if not on_host:
+        monkeypatch.setenv("TERMINAL_ENV", "docker")
+    raw = json.dumps({"cells": [{"cell_type": "markdown", "metadata": {}, "source": ["served text"]}],
+                      "metadata": {}, "nbformat": 4, "nbformat_minor": 5}).encode()
+    doc = tmp_path / "doc.ipynb"
+    doc.write_bytes(raw)
+
+    class Ops:
+        env = SimpleNamespace(uses_host_filesystem=on_host)
+
+        def read_file_bytes(self, path, max_bytes=None):
+            return ReadResult(base64_content=base64.b64encode(raw).decode(), file_size=len(raw))
+
+    monkeypatch.setattr(file_tools, "_get_file_ops", lambda task_id="default": Ops())
+    opened = []
+    real_open = os.open
+
+    def recording_open(path, *args, **kwargs):
+        opened.append(str(path))
+        return real_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", recording_open)
+    task = f"doc-read-{on_host}"
+    out = json.loads(read_file_tool(str(doc), task_id=task))
+
+    assert "served text" in out["content"], out
+    assert (str(doc) in opened) is on_host
+    # Only a host fingerprint can disagree with another version of the file.
+    verdict = file_state.get_ledger().decide(task, str(doc), Version("other"), whole_file=True)
+    assert (verdict is not None) is on_host

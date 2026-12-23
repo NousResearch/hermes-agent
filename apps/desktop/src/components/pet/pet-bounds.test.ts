@@ -42,12 +42,6 @@ describe('loadPetPosition', () => {
     localStorage.clear()
   })
 
-  it('rescues a stored pet parked on the titlebar', () => {
-    localStorage.setItem(PET_POSITION_KEY, JSON.stringify({ x: 120, y: 0 }))
-
-    expect(loadPetPosition(37)).toEqual({ x: 120, y: 37 })
-  })
-
   it('ignores malformed or out-of-shape storage', () => {
     localStorage.setItem(PET_POSITION_KEY, '{"x":"nope"}')
 

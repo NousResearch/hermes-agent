@@ -20,16 +20,20 @@ import uuid
 from collections import namedtuple
 from functools import partial
 from types import SimpleNamespace
-from typing import Any, Callable, Dict, Generator, List, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Callable, Dict, Generator, List, Optional, Tuple
 from hermes_dir_acl import make_user_dir
 from hermes_constants import get_hermes_home_override
 
 from agent.image_eviction_policy import image_dimensions_from_bytes
 from approval import preapproved
 from tools.computer_use import observation, program
-from tools.computer_use.backend import MAC_EMPTY_CAPTURE_HINT, ActionResult, CaptureResult, ComputerUseBackend, UIElement
+from tools.computer_use.backend import ActionResult, CaptureResult, ComputerUseBackend, UIElement
+from tools.computer_use.capture_hints import MAC_EMPTY_CAPTURE_HINT
 from tools.computer_use.cua_backend_parse import _parse_key_combo, _positive_int
 from tools.computer_use.notebook import Dialog, Notebook, binding, lookup
+
+if TYPE_CHECKING:
+    from tools.computer_use.backend import InputTarget
 
 logger = logging.getLogger(__name__)
 
@@ -174,10 +178,16 @@ def _batch_steps(args: dict[str, Any]) -> list[dict[str, Any]] | str:
         merged.append({**step, **{k: args[k] for k in _BATCH_SHARED_KEYS if args.get(k) is not None}})
     return merged
 
+def _input_target(backend: ComputerUseBackend) -> InputTarget:
+    if isinstance(backend, ComputerUseBackend):
+        return backend.input_target()
+    return ComputerUseBackend.input_target(backend)
+
+
 def _input_target_mismatch(backend, requested_app: str) -> Optional[str]:
     """Current sticky-target app when it provably differs from *requested_app*: both known and neither a substring
     of the other ('Google-chrome' vs 'chrome'). Unknown target -> None (fail open; the verify ladder catches it)."""
-    last_app = getattr(backend, "_last_app", None)
+    last_app = _input_target(backend).get("app")
     current, wanted = (last_app or "").strip().lower(), requested_app.strip().lower()
     return None if not current or not wanted or wanted in current or current in wanted else last_app
 
@@ -188,7 +198,7 @@ def _input_target_id_refusal(backend, action: str, args: dict[str, Any]) -> Opti
     decides only otherwise. An id counts when it is a positive integer (int or numeric string): a zero-filled
     placeholder, a malformed id or an unknown sticky id proves nothing -> None (fail open like app=; a backend
     with no target refuses the input itself)."""
-    current = getattr(backend, "_last_target", None) or {}
+    current = _input_target(backend)
     wanted = {k: v for k in ("pid", "window_id") if (v := _positive_int(args.get(k))) is not None}
     known = {k: v for k in wanted if (v := _positive_int(current.get(k))) is not None}
     decider = "window_id" if "window_id" in known else "pid"
@@ -1121,6 +1131,7 @@ def _step_stops(payload: dict[str, Any]) -> bool:
 def _send_step(backend, step, fence, session_id, capture_after):
     if step["action"] == "move" or "path" in step:
         target = backend._last_target
+        bound = _input_target(backend) if capture_after else None
 
         def gesture_fence():
             fence()
@@ -1131,7 +1142,7 @@ def _send_step(backend, step, fence, session_id, capture_after):
         backend.notebook.invalidate()
         res = (backend.move_cursor(*step["coordinate"]) if step["action"] == "move"
                else backend.drag_path(step["path"], gesture_fence))
-        return _maybe_follow_capture(backend, res, capture_after, fence, session_id=session_id)
+        return _maybe_follow_capture(backend, res, capture_after, fence, session_id=session_id, bound=bound)
     return _dispatch(backend, step["action"], {**step, "capture_after": capture_after},
                      fence=fence, session_id=session_id)
 
@@ -1270,6 +1281,7 @@ def _dispatch(backend: ComputerUseBackend, action: str, args: dict[str, Any], fe
     # handlers forward their kwargs to the backend verbatim, so the lease fence and the dedup session key ride
     # only on read handlers (delivery kwargs would leak into backend input calls, and vice versa). Input reaches
     # the fence through ``backend.input_fence`` for this call only: its pre-input reads can outlast the lease.
+    bound = _input_target(backend) if spec.input and args.get("capture_after") else None
     if spec.input:
         backend.input_fence = fence
     try:
@@ -1279,7 +1291,7 @@ def _dispatch(backend: ComputerUseBackend, action: str, args: dict[str, Any], fe
         if spec.input:
             backend.input_fence = None
     return res if isinstance(res, (str, dict)) else _maybe_follow_capture(backend, res, bool(args.get("capture_after")), fence,
-                                                                         session_id=session_id)
+                                                                         session_id=session_id, bound=bound)
 
 # ── Response shaping ────────────────────────────────────────────────────────
 def _classify_action_result(res: ActionResult) -> dict[str, Any]:
@@ -1507,16 +1519,23 @@ def _capture_response(cap: CaptureResult, max_elements: int = _DEFAULT_MAX_ELEME
     return _text_capture_payload(v, "\n".join(lines), extra)
 
 def _maybe_follow_capture(backend: ComputerUseBackend, res: ActionResult, do_capture: bool,
-                          fence: Callable[[], None] = lambda: None, session_id: Optional[str] = None) -> Any:
+                          fence: Callable[[], None] = lambda: None, session_id: Optional[str] = None,
+                          bound: Optional[InputTarget] = None) -> Any:
     # No follow-up capture after a failed action: a normal-looking screenshot would suggest success.
     if not do_capture or not res.ok:
         return _text_response(res)
     try:
         # Recapture the exact window when known: on Linux several unrelated windows may share an app name, so
         # app-only recapture can switch targets.
-        exact = {k: (getattr(backend, "_last_target", None) or {}).get(k) for k in ("pid", "window_id")}
-        cap = backend.capture(mode=_capture_after_mode(), **(exact if None not in exact.values()
-                                                            else {"app": getattr(backend, "_last_app", None)}))
+        # ``bound`` is that window as it was BEFORE the input: a driver reconnect clears the live target, and
+        # falling back to the frontmost window would show, and arm, one that never received the input.
+        current = _input_target(backend)
+        target = bound if bound and current["pid"] is None else current
+        if target["pid"] is not None and target["window_id"] is not None:
+            lost = {"app": target["app"]} if current["pid"] is None else {}
+            cap = backend.capture(mode=_capture_after_mode(), pid=target["pid"], window_id=target["window_id"], **lost)
+        else:
+            cap = backend.capture(mode=_capture_after_mode(), app=target["app"])
     except Exception as e:
         logger.warning("follow-up capture failed: %s", e)
         return _text_response(res)

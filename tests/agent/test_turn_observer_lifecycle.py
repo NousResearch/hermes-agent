@@ -31,7 +31,6 @@ def _agent():
         "session_completion_tokens", "session_total_tokens", "session_estimated_cost_usd",
     ):
         setattr(agent, token_key, 0)
-    agent._file_mutation_verifier_enabled = lambda: False
     agent._turn_completion_explainer_enabled = lambda: False
     agent._format_turn_completion_explanation = lambda *a, **k: ""
     agent._handle_max_iterations = lambda *a, **k: ""

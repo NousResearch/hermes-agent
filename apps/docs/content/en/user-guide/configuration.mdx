@@ -429,6 +429,24 @@ never matched and no PID file has to survive the crash. Treat it as a best-effor
 rather than a guarantee: an unreachable systemd manager or an unnameable unit means no stop
 at all, and the reaper enqueues the stop instead of waiting for it.
 
+#### Memory limits for commands and workers
+
+Background commands, cron workers and kanban workers may each use the machine's RAM minus a
+reserve of 2 GiB or 10%, whichever is larger; on hosts with less than 4 GiB the limit is half
+of RAM. That is about 6 GiB on an 8 GiB host, 14 GiB on 16 GiB and 115 GiB on 128 GiB. If the
+gateway itself, or a slice or container around it, has a lower cgroup v2 `MemoryMax`, that
+lower limit applies. Foreground commands have no limit of their own.
+
+The limit is per worker, so several at once can still fill the machine. For that case every
+command and worker started in its own scope is marked as the first thing the kernel should
+kill (`oom_score_adj` 1000, set with `choom` from util-linux), so the gateway keeps running.
+If `choom` is missing or refused, commands run normally and the gateway logs one warning.
+Programs a command leaves running, such as `tmux`, a dev server or a browser, keep that mark. To
+clear it for one of them, run `choom -n 200 -p <pid>`.
+
+To give background workers less, set `TERMINAL_LOCAL_MEMORY_MAX_MB` (a whole number of MiB, at
+least 64) in the `.env` file. It can only lower the limit, never raise it.
+
 #### `terminal.home_mode`
 
 | Mode | Host installs | Containers | Tradeoff |
@@ -2514,6 +2532,10 @@ agent:
 
 Legitimately slow work is not penalized: streaming responses, tool heartbeats (every 30s while a tool runs), and approval waits all keep touching the clock, so only a turn making *zero* progress for the full bound fires the watchdog. Invalid values (a typo, `NaN`, `Inf`, non-positive `poll_s`) log a warning and fall back to the defaults — they never crash startup or silently disable the watchdog. A fired abort reports the stall as it begins recovery, and publishes the definitive aborted/lease-stopped outcome only once the interrupt has actually committed.
 
+If you steered a queued message into the turn before it stalled, the abort notice reports each one by its queue ID instead of a blanket "retry your message": **read by the model** (a model response came back after it was sent; do not resend), **sent but unanswered** (no response came back, but the correction may already be in the chat history; do not resend it. Check what changed before continuing), **could not be confirmed** (no delivery evidence; check before resending), or **not yet read** (it goes back to its place in the queue and runs once on its own). "Read" only means a response came back, not that the model acted on it. A delivered correction never re-runs, and a resend is offered only when the turn held no correction; if the check itself fails, the notice says so and offers no resend.
+
+A client that lost the acknowledgement for a steered queued message can reconcile it after reconnecting: `prompt.receipt` for that admission answers `outcome: "interrupted"` with an optional `steer_evidence` of `consumed`, `needs_confirmation` or `unknown`, kept durably by admission ID. Retrying `prompt.steer_queued` for it is still refused with `admission_started`, now with `field: "admission_id"` and a `detail` naming the same evidence (`steer_evidence=<state>: ...`), so it never runs twice.
+
 ## TTS Configuration
 
 ```yaml
@@ -2602,7 +2624,6 @@ display:
     fields: ["model", "context_pct", "cwd"]
   status_bar:             # CLI/TUI: choose which status-bar fields are visible
     fields: []            # empty = show the default set; see below
-  file_mutation_verifier: true    # Append an advisory footer when write_file/patch calls failed this turn
   credits_notices: true   # Nous credits status-bar notices (usage bands, grant-spent, depleted). false = silence them; /usage still works
   cli_rebuild_scrollback_on_redraw: false  # Classic CLI: also wipe terminal scrollback (CSI 3J) on /redraw / Ctrl+L / width-change resize recovery. Enable when a terminal/tmux stack stamps stale prompt chrome into scrollback on maximize/restore.
   language: en            # UI language for static messages (approval prompts, some gateway replies). en | zh | zh-hant | ja | de | es | fr | tr | uk | af | ko | it | ga | pt | ru | hu
@@ -2621,7 +2642,7 @@ The tally is observed from the tool-progress feed the CLI already receives, so i
 - Wall time is the turn's real duration (`2m05s` past the one-minute mark).
 - Tool calls are grouped by verb (`edited`, `read`, `ran`, `searched`, …) with correct pluralisation; plugin/MCP tools without a curated verb collapse into `called N tools`.
 - `+X -Y` line deltas appear only when the tool result already reports a diff (currently `patch`). Hermes never shells out to git to compute them, so a `write_file` edit is counted without a delta.
-- **Failed tool calls are not counted** — a denied write never renders as a successful edit (see the [file-mutation verifier](#file-mutation-verifier) for the complementary warning).
+- **Failed tool calls are not counted** — a denied write never renders as a successful edit.
 - Long turns cap at four verb segments plus a `+N more` tail so the line never wraps.
 - A fast turn with no tool calls prints nothing at all.
 
@@ -2634,37 +2655,6 @@ The tally is observed from the tool-progress feed the CLI already receives, so i
 The count is per-turn (session totals are baselined at turn start) and updates as each API call in the turn reports usage. Nothing renders before the first usage report lands, so you never see a misleading `↓ 0 tok`.
 
 Both keys are display-only and CLI-only: they are suppressed in quiet mode, when `display.tool_progress` is `off`, in single-query/`-Q` batch runs, and in gateway/messaging surfaces (those use `display.runtime_footer` instead). Set either key to `false` to turn it off.
-
-### File-mutation verifier
-
-When `display.file_mutation_verifier` is `true` (default), Hermes appends a one-line advisory to the assistant's final response whenever a `write_file` or `patch` call failed during the turn and the target file was neither written successfully afterwards (under any spelling of its path) nor otherwise changed on disk before the turn ended. This catches the "batch of parallel patches, half silently fail, model summarises success" class of over-claim without requiring you to manually run `git status` after every edit.
-
-Example footer:
-
-```
-⚠️ File-mutation verifier: 3 file edit(s) FAILED this turn despite any wording above that may suggest otherwise. Run `git status` or `read_file` to confirm what actually landed.
-  • concepts/automatic-organization.md — [patch] Could not find match for old_string
-  • concepts/lora.md — [patch] Could not find match for old_string
-  • concepts/rag-pipeline.md — [patch] Could not find match for old_string
-```
-
-Set `file_mutation_verifier: false` (or `HERMES_FILE_MUTATION_VERIFIER=0`) to suppress the footer. The verifier only fires when real failures are outstanding at turn end — a model that retries a failed patch and succeeds within the same turn will not trigger it for that file.
-
-**Trust the verifier over the model's summary.** The footer means the listed edit calls **failed** and Hermes saw no later change to those files, even if the assistant's closing message says the task is done. It only tracks `write_file`/`patch` receipts plus a modification-time check at turn end, so run `git status` or `read_file` to confirm what actually landed. Common causes:
-
-- **Write denied** — path is on the credential denylist or outside `HERMES_WRITE_SAFE_ROOT` (see [File write safety](./security.md#file-write-safety))
-- **Patch mismatch** — `old_string` did not match the file on disk
-- **Syntax gate** — candidate content failed JSON/YAML/TOML validation before write
-
-Example footer when writes are blocked:
-
-```
-⚠️ File-mutation verifier: 2 file edit(s) FAILED this turn despite any wording above that may suggest otherwise. Run `git status` or `read_file` to confirm what actually landed.
-  • ~/.hermes/cron/jobs.json — [patch] Write denied: '…' is outside HERMES_WRITE_SAFE_ROOT (/path/to/project)
-  • ~/.hermes/scripts/monitor.py — [write_file] Write denied: '…' is outside HERMES_WRITE_SAFE_ROOT (/path/to/project)
-```
-
-If writes to Hermes state (cron jobs, skills, scripts under `~/.hermes/`) are failing, check whether `HERMES_WRITE_SAFE_ROOT` is set in your environment. For cron changes, use the `cronjob_manage` tool or `hermes cron edit` instead of patching `jobs.json` directly.
 
 ### UI language for static messages
 
@@ -3469,7 +3459,7 @@ delegation:
   #       sort: throughput
   max_iterations: null                      # Tool-calling turns per child; null = unlimited (default), same values as agent.max_turns, a positive int caps.
   max_concurrent_children: 10               # Parallel children per batch and concurrent background units (floor 1, no ceiling).
-  prefix_stagger_seconds: 0                 # Prompt-cache warm-up for batches: siblings start when the first child's response starts streaming; N (max 60) only caps that wait, it is not a fixed stagger. 0 = off.
+  prefix_stagger_seconds: 0                 # Prompt-cache warm-up for batches: siblings start when their cache group's first child's response starts streaming; N (max 60) only caps that wait, it is not a fixed stagger. 0 = off.
   worktree_isolation: false                 # Give each child its own git worktree branched from HEAD (local backend + git repos only; inspired by Muse Code). See Subagent Delegation → Worktree Isolation.
   max_spawn_depth: 1                        # Delegation tree depth cap (floor 1, no ceiling). 1 = flat (default): parent spawns leaves that cannot delegate. 2 = orchestrator children can spawn leaf grandchildren. 3 = three levels.
   orchestrator_enabled: true                # Global kill switch. When false, every child is a leaf regardless of max_spawn_depth.
@@ -3513,7 +3503,7 @@ The delegation provider uses the same credential resolution as CLI/gateway start
 
 **Child process notifications:** background processes started by subagents route their completion/watch notifications to the parent conversation, but those are **suppressed** there by default — the child's consolidated result is the deliverable. Set `delegation.surface_child_process_notifications: true` to deliver them (with subagent attribution). Delegation results themselves are never suppressed. See [Subagent Delegation → Child background-process notifications](features/delegation.md#child-background-process-notifications).
 
-**Prompt-cache warm-up for batches:** siblings in one `tasks` batch send the same tools and system-prompt scaffold; only the first user message differs (it carries each task's `context` and goal). Started together, each child's first request misses the provider's prompt cache and pays the full prefix. With `prefix_stagger_seconds: N` the first child starts at once and the siblings on its provider/model wait until its first response starts streaming (by then its request has written the cache), until it finishes, or N seconds, whichever comes first. N is a cap on that one wait, not a spacing between children: siblings normally start about one time-to-first-token after the leader, whatever N is. The cost is roughly one time-to-first-token added to the batch; routes Hermes does not prompt-cache (most non-Anthropic models) and siblings routed to a different model start without waiting. The leader is always the batch's first task: when task 0 is on an uncached or different route, the batch is not gated even if later tasks share a cached route, and a one-task unit (e.g. under `independent_completions`) never waits. Off (`0`) by default.
+**Prompt-cache warm-up for batches:** siblings in one `tasks` batch send the same tools and system-prompt scaffold; only the first user message differs (it carries each task's `context` and goal). Started together, each child's first request misses the provider's prompt cache and pays the full prefix. With `prefix_stagger_seconds: N` the batch is split into cache-sharing groups: children with the same provider, endpoint, model, API mode, profile, credential, system prompt and tool names (a scheduling heuristic, not a guarantee that two requests hit one cache entry). A token-provider credential (`key_cmd`, MiniMax OAuth) is compared by its stable identity (the command, or the profile's MiniMax login), never by minting a token; any other callable credential groups only children that hold the same one. A child whose credential pool has more than one entry joins no group, because which key it uses is decided only when it starts. The first child of each group starts at once, and the rest of that group wait until its first response starts streaming (by then its request has written the cache), until it finishes, or N seconds, whichever comes first. Each group waits only on its own first child, so two groups on different models start together, an uncached first task no longer switches gating off for the others, and a child on another profile never waits on this one. N is a cap on that one wait, not a spacing between children: followers normally start about one time-to-first-token after their group's first child, whatever N is. Routes Hermes does not prompt-cache (most non-Anthropic models) and groups of one start without waiting; a one-task unit (e.g. under `independent_completions`) never waits. Requests are unchanged; only their start time moves. Off (`0`) by default.
 
 ## Clarify
 

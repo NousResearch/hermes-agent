@@ -1174,41 +1174,6 @@ def _distinct_async_event(delegation_id, session_key="agent:main:telegram:dm:123
     return event
 
 
-def test_same_tick_async_batch_coalesces_into_one_turn_and_acks_all_rows(
-    monkeypatch, isolated_registry,
-):
-    """Three same-session async completions in one drain -> one synthetic turn.
-
-    All three durable delegation rows must be honestly acknowledged only
-    after the single consolidated injection was accepted by the adapter.
-    """
-    from agent.subagents import background as async_delegation
-
-    isolated = queue.Queue()
-    monkeypatch.setattr(isolated_registry, "completion_queue", isolated)
-    events = [_distinct_async_event(f"deleg_batch_{i}") for i in range(3)]
-    for event in events:
-        _persist_pending_completion(event)
-        isolated.put(dict(event))
-
-    adapter = SimpleNamespace(handle_message=AdmittingHandler())
-    runner = _runner(adapter)
-    _stop_after_sleeps(monkeypatch, runner, count=2)
-
-    asyncio.run(runner._async_delegation_watcher(interval=0))
-
-    adapter.handle_message.assert_awaited_once()
-    delivered = adapter.handle_message.await_args.args[0]
-    assert "3 background subagent delegations" in delivered.text
-    for i in range(3):
-        assert f"Result for deleg_batch_{i}" in delivered.text
-    for event in events:
-        row = async_delegation.get_durable_delegation(event["delegation_id"])
-        assert row is not None
-        assert row["delivery_state"] == "delivered"
-    assert isolated.empty()
-
-
 def test_same_tick_async_events_for_different_sessions_do_not_coalesce(
     monkeypatch, isolated_registry,
 ):

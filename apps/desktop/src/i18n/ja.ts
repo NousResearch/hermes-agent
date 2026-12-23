@@ -205,6 +205,7 @@ export const jaOverrides = {
       methodNotAllowed:
         'デスクトップバックエンドがそのリクエストを拒否しました (405 Method Not Allowed)。Hermes Desktop を再起動してください。',
       microphonePermission: 'マイクのアクセス許可が拒否されました。',
+      tooLarge: 'エラーメッセージが大きすぎるため表示できません。',
       errorPage: (status: null | number) =>
         status === null
           ? 'サーバーがエラーを返しました。もう一度お試しください。'
@@ -286,6 +287,10 @@ export const jaOverrides = {
       accessReadWriteBody: folder => `読み取り/書き込み: ${folder}`,
       networkTitle: 'サイトへのアクセスが必要です',
       networkTitleNamed: session => `サイトへのアクセスが必要です — ${session}`,
+      scheduleTitle: 'Hermes がジョブをスケジュールしようとしています',
+      scheduleTitleNamed: session => `Hermes がジョブをスケジュールしようとしています — ${session}`,
+      scheduleEditTitle: 'Hermes がスケジュール済みジョブを変更しようとしています',
+      scheduleEditTitleNamed: session => `Hermes がスケジュール済みジョブを変更しようとしています — ${session}`,
       allowAction: '許可',
       denyAction: '拒否',
       inputTitle: '入力が必要です',
@@ -1309,6 +1314,7 @@ export const jaOverrides = {
       connectedTo: (baseUrl, version) => `${baseUrl}${version ? ` · Hermes ${version}` : ''} に接続しました`,
       reachableTitle: 'リモートゲートウェイに到達可能',
       signedOutTitle: 'サインアウトしました',
+      signOutUnconfirmed: 'ローカルでサインアウトしました。リモートでのサインアウトは確認できませんでした。',
       signedOutMessage: 'リモートゲートウェイセッションをクリアしました。',
       failedLoad: 'ゲートウェイ設定の読み込みに失敗しました',
       signInFailed: 'サインインに失敗しました',
@@ -2922,6 +2928,16 @@ export const jaOverrides = {
     workerReadFailed: '保存された進捗を読み取れませんでした。',
     restoreImageDraft: '画像の下書きを復元',
     queueCancelFailed: 'キュー内のターンを削除できませんでした',
+    steerAnsweredTitle: '修正はエージェントに届きました',
+    steerAnsweredBody: '接続が切れましたが、Hermes によるとエージェントは修正を受け取り、ターン終了前にその後で応答しました。再送はしていません。応答を見て反映されたか確認してください。',
+    steerUnansweredTitle: '修正を送信しましたが応答がありません',
+    steerUnansweredBody: '修正は送信されましたが、エージェントが応答する前にターンが終了しました。再送はしていません。繰り返す前に反映されたか確認してください。',
+    steerUnknownTitle: '修正を確認できませんでした',
+    steerUnknownBody: 'Hermes が修正を確認する前に接続が切れたため、配信を確認できません。再送はしていません。繰り返す前にチャットを確認してください。',
+    steerRanSeparatelyTitle: '個別のメッセージとして送信しました',
+    steerRanSeparatelyBody: 'Hermes が修正を実行中のターンに反映する前に接続が切れたため、キューはそれを個別のターンとして実行しました。配信済みのため再送はしません。応答はチャットにあります。',
+    steerRanSeparatelyFailedTitle: '個別のメッセージとして送信しましたが失敗しました',
+    steerRanSeparatelyFailedBody: 'Hermes が修正を実行中のターンに反映する前に接続が切れたため、キューはそれを個別のターンとして実行しましたが、そのターンはエラーで終了しました。配信済みのため再送はしません。チャットでエラーを確認してください。',
     queueLostDiscard: '破棄',
     queueLostDiscardTip:
       'ターン中にゲートウェイが再起動したため完了できません。破棄すると後続のキュー済みターンが実行されます。',
@@ -4093,6 +4109,10 @@ export const jaOverrides = {
       statusDone: '完了',
       resultUnavailable: '結果を取得できません',
       resultInterrupted: '中断されました',
+      connectorOutcome: {
+        unknown: '結果不明',
+        unknownDetail: '応答が返ってこなかったため、アプリではすでに実行されている可能性があります。アプリ内の内容を変更する操作なら、再試行する前にアプリで確認してください。'
+      },
       memoryWriteNoted: 'メモリへの書き込みを記録',
       previewSummary: size => `プレビューを表示中（合計 ${size}）`,
       previewSummaryUnknown: 'プレビューを表示中',
@@ -4124,6 +4144,28 @@ export const jaOverrides = {
         prefixedDone: (prefix, action) => `${prefix} ${action}`,
         runningPrefixedTool: (prefix, action) => `${prefix} ${action}を実行中`,
         runningTool: action => `${action}を実行中`
+      },
+      cronRow: {
+        savedNotScheduled: '保存済みですが、スケジュール登録に失敗しました',
+        running: 'ジョブを設定中',
+        leftOut: name => `「${name}」は対象外`,
+        leftOutUnnamed: 'ジョブは対象外',
+        proposed: name => `「${name}」を提案`,
+        proposedUnnamed: 'ジョブを提案',
+        done: {
+          create: name => `「${name}」を設定しました`,
+          update: name => `「${name}」を更新しました`,
+          remove: name => `「${name}」を削除しました`,
+          pause: name => `「${name}」を一時停止しました`,
+          resume: name => `「${name}」を再開しました`
+        },
+        unnamed: {
+          create: 'ジョブを設定しました',
+          update: 'ジョブを更新しました',
+          remove: 'ジョブを削除しました',
+          pause: 'ジョブを一時停止しました',
+          resume: 'ジョブを再開しました'
+        }
       },
       titles: {
         browser_click: {

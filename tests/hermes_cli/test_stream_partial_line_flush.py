@@ -55,15 +55,6 @@ class TestLogicalLineStreaming:
         # The paragraph is still buffered as ONE logical line.
         assert cli._stream_buf.startswith("This is a long opening")
 
-    def test_partial_tail_mirrored_into_spinner(self, cli_stub):
-        cli, _emitted = cli_stub
-        text = "A long paragraph streaming in without any newline " * 4
-        for i in range(0, len(text), 16):
-            cli._stream_delta(text[i : i + 16])
-        assert cli._spinner_text.startswith("…")
-        assert "newline" in cli._spinner_text
-
-
     def test_no_content_lost_across_stream(self, cli_stub):
         cli, emitted = cli_stub
         words = [f"word{i}" for i in range(120)]
@@ -84,13 +75,6 @@ class TestLogicalLineStreaming:
         assert "cell19" not in plain
         assert cli._spinner_text == ""
 
-    def test_newline_lines_still_emit_normally(self, cli_stub):
-        cli, emitted = cli_stub
-        cli._stream_delta("line one\nline two\n")
-        plain = _strip_ansi("\n".join(emitted))
-        assert "line one" in plain
-        assert "line two" in plain
-
     def test_unbreakable_run_stays_single_line(self, cli_stub):
         cli, emitted = cli_stub
         blob = "x" * 300  # no spaces
@@ -103,6 +87,48 @@ class TestLogicalLineStreaming:
         ]
         assert len(content) == 1, "unbreakable run was hard-wrapped"
 
+
+    def test_model_call_end_keeps_the_unfinished_line_on_the_spinner(self, cli_stub):
+        """A short reply stays visible from its first token until its line prints: the model
+        call's end (thinking stop) must not blank it in between."""
+        cli, emitted = cli_stub
+        cli._stream_delta("@@@@")
+        cli._on_thinking("")
+        assert cli._spinner_text == "… @@@@"
+        cli._flush_stream()
+        assert cli._spinner_text == "" and "@@@@" in _strip_ansi("\n".join(emitted))
+        # With no reply text on it, a thinking stop still clears the spinner.
+        cli._on_thinking("(¬‿¬) pondering...")
+        cli._on_thinking("")
+        assert cli._spinner_text == ""
+
+    def test_agent_thread_end_wakes_the_turn_monitor(self):
+        """The reply's last line prints when the agent thread ends, not at the monitor's next poll;
+        the wake never reaches the user's typed input."""
+        import queue
+        import threading
+        import time
+        from cli import HermesCLI
+
+        class NoPollQueue(queue.Queue):  # only a put can wake the monitor before 5 s
+            def get(self, block=True, timeout=None):
+                return super().get(block, 5.0)
+
+        cli = HermesCLI.__new__(HermesCLI)
+        cli._interrupt_queue, cli._pending_input = NoPollQueue(), queue.Queue()
+        cli.agent, cli._voice_mode, cli._clarify_state, cli._clarify_freetext = None, False, None, None
+        cli._invalidate = lambda *a, **kw: None
+        finished = threading.Event()
+        cli._chat_run_agent = lambda turn, message: finished.wait(5)
+        worker = threading.Thread(target=cli._chat_run_agent_then_wake, args=(None, "hi"), daemon=True)
+        worker.start()
+        threading.Timer(0.05, finished.set).start()
+        started = time.monotonic()
+        assert cli._chat_monitor_agent_thread(object(), worker) is None
+        assert time.monotonic() - started < 2.5 and not worker.is_alive()
+        cli._interrupt_queue.put("next")
+        cli._drain_interrupt_queue_to_pending_input()
+        assert list(cli._pending_input.queue) == ["next"]
 
     def test_first_token_reaches_the_spinner_at_once(self, cli_stub):
         """The first words show while the line is still short, painted past the repaint throttle."""

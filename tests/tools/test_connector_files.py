@@ -485,6 +485,22 @@ def test_attachment_conflict_rolls_back_only_unedited_files(tmp_path, monkeypatc
     assert {p.name: p.read_bytes() for p in folder.iterdir()} == {"b.txt": b"my edit", "c.txt": b"existing"}
 
 
+@pytest.mark.parametrize("storage,taken", [(Storage(status=500), False), (Storage(), True)],
+                         ids=["download-refused", "name-taken"])
+def test_a_call_that_ran_but_whose_output_could_not_be_saved_is_never_offered_again(tmp_path, storage, taken):
+    # The app already ran it: a repair the failure would name (another path, a retry) would run it twice.
+    folder = tmp_path / "out"
+    folder.mkdir()
+    if taken:
+        (folder / "a.txt").write_text("original")
+    gateway = Gateway(schema={"properties": {"dest": {"file_download_target": True}}}, data=[{"hermes_file": 0}],
+                      delivered=[{"name": "a.txt", "mimetype": "text/plain", "url": DOWNLOAD_URL}])
+    result = _execute(gateway, storage, {"dest": str(folder)})
+    assert gateway.routes().count("execute") == 1
+    assert result["error"]["code"] == ("PULL_TARGET_NOT_EMPTY" if taken else "HTTP_500")
+    assert result["error"]["hint"] == files.RAN_OUTPUT_NOT_SAVED_HINT
+
+
 @pytest.mark.platforms("linux")
 @pytest.mark.skipif(sys.platform == "linux" and os.geteuid() == 0, reason="Root can list search-only directories")
 def test_upload_from_search_only_directory(tmp_path, monkeypatch):

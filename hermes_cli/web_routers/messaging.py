@@ -184,12 +184,16 @@ def _platform_enablement(
             enabled, home_channel = False, None
         return enabled, configured, home_channel
     try:
-        from gateway.config import Platform, load_gateway_config
+        from gateway.config import Platform, _discovered_registry_entry, load_gateway_config
+        from gateway.config_env import seeded_platform_config
 
         gateway_config = load_gateway_config()
         platform = Platform(platform_id)
         platform_config = gateway_config.platforms.get(platform)
         enabled = bool(platform_config and platform_config.enabled)
+        if not enabled and (registered := _discovered_registry_entry(platform)) is not None \
+                and registered.is_connected_reads_config:
+            platform_config = seeded_platform_config(registered, platform_config)  # the load seeds only enabled ones
         configured = bool(platform_config and gateway_config._is_platform_connected(platform, platform_config))
         home_channel = platform_config.home_channel.to_dict() if platform_config and platform_config.home_channel else None
     except Exception:

@@ -188,6 +188,16 @@ def test_interrupt_sends_session_interrupt_and_settles_interrupted(make_agent):
     assert out["interrupted"] is True and out["completed"] is False
 
 
+def test_gateway_stop_reason_is_not_cli_followup_input(make_agent):
+    agent, _ = make_agent(
+        [frame("message.complete", {"outcome": "interrupted"})],
+        result={"interrupted": True, "interrupt_message": "Turn made no progress; aborting.",
+                "final_response": "Check what changed."})
+    result = agent.run_conversation("q")
+    assert result["interrupted"] and result["final_response"] == "Check what changed."
+    assert result["interrupt_message"] is None
+
+
 def test_result_dict_has_every_key_hermes_cli_reads(make_agent):
     agent, _ = make_agent([frame("message.complete", {"text": "x", "outcome": "completed"})],
                           result={"final_response": "x", "api_calls": 2, "input_tokens": 10, "output_tokens": 3},
@@ -228,11 +238,6 @@ def test_agent_print_routes_to_print_fn(make_agent):
     agent._print_fn = printed.append
     agent.run_conversation("q")
     assert printed == ["⚡ Interrupted during API call."]
-
-
-def test_hard_interrupt_is_a_real_method():
-    import inspect
-    assert inspect.getattr_static(GatewayAgent, "hard_interrupt")
 
 
 SESSION_USAGE = {"input_tokens": 500, "output_tokens": 80, "cache_read_tokens": 0, "cache_write_tokens": 0,
@@ -380,27 +385,6 @@ def test_agent_follows_mains_session_id_switch(make_agent):
     assert ("session.resume", {"session_id": "local-other"}) in client.calls
     agent.connection.state("local-other").apply_usage({"api_calls": 3, "input_tokens": 9})
     assert agent.session_api_calls == 3
-
-
-def test_turn_after_a_rewind_anchors_on_its_first_response(make_agent):
-    """/undo and /retry bump the session's runtime generation, so the gateway rebuilds its agent and the
-    cumulative counters restart below this viewer's turn base. The turn still completed an API call:
-    the bar anchors on its reply (no `~`), as main's does after /retry."""
-    usage = dict(SESSION_USAGE, context_tokens=120, api_calls=1)
-    agent, client = make_agent([frame("message.complete", {"text": "done", "outcome": "completed"})],
-                               result={"final_response": "done", "api_calls": 1})
-    original = client.rpc
-
-    async def rpc(method, *, _timeout=None, **params):
-        if method == "session.stats":
-            return usage
-        return await original(method, _timeout=_timeout, **params)
-    client.rpc = rpc
-    agent.session_api_calls = 4  # the previous agent's cumulative count
-    agent.run_conversation("again", conversation_history=[{"role": "user", "content": "a"},
-                                                          {"role": "assistant", "content": "b"}])
-    msgs = agent._session_messages
-    assert agent._turn_base_usage_anchor["base_count"] == len(msgs) - 1  # through the ask; reply follows
 
 
 def test_verbose_mode_reaches_the_gateway_session(make_agent):

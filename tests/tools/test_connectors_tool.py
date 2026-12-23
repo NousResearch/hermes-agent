@@ -114,12 +114,6 @@ def test_mcp_status_query_ignores_separators_and_checks_fields_independently():
             assert [r["name"] for r in out] == expected, query
 
 
-
-
-
-
-
-
 def test_connect_without_connectors_is_a_usage_error():
     out = json.loads(
         manage_connections({"action": "connect"}, client_factory=FakeClient)
@@ -172,8 +166,6 @@ def test_mcp_actions_belong_to_mcp_targets_only():
 # ---------------------------------------------------------------------------
 
 
-
-
 # ---------------------------------------------------------------------------
 # reachability: a registered tool nobody enables is a tool nobody can call
 # ---------------------------------------------------------------------------
@@ -204,7 +196,6 @@ def _session_tool_names(enabled_toolsets, *, connectors, disabled_toolsets=None)
     return {d["function"]["name"] for d in defs}
 
 
-
 def test_cli_session_gets_the_tool_outside_a_code_workspace(tmp_path, monkeypatch):
     """The path a plain `hermes` run takes: _get_platform_tools, no git cwd."""
     from tools.toolsets import _get_platform_tools
@@ -214,8 +205,6 @@ def test_cli_session_gets_the_tool_outside_a_code_workspace(tmp_path, monkeypatc
 
     assert "connections" in enabled
     assert "manage_connections" in _session_tool_names(enabled, connectors=True)
-
-
 
 
 def test_tui_and_desktop_sessions_get_the_tool(monkeypatch):

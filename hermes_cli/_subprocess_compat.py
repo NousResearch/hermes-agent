@@ -855,7 +855,9 @@ def _workspace_git(env: Mapping[str, str]) -> tuple[str, tuple[int, int, int]] |
         return None
     developer_dir = env.get("DEVELOPER_DIR", "")
     # macOS's /usr/bin/git shim follows xcode-select, which can change without touching the shim.
-    if resolver and not developer_dir and os.path.realpath(git) == os.path.realpath(resolver.APPLE_GIT_STUB):
+    # Elsewhere /usr/bin/git is the real binary, keyed by its own stat like any other path.
+    if (resolver and not developer_dir and sys.platform == "darwin"
+            and os.path.realpath(git) == os.path.realpath(resolver.APPLE_GIT_STUB)):
         version = _read_git_version(git, env)
         return (git, version) if version else None
     key = (git, stat.st_mtime_ns, stat.st_ino, developer_dir)

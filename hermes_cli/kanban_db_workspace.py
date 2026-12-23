@@ -108,7 +108,9 @@ def _conn_uses_path(
             other_key = _path_key(Path(other).expanduser().resolve(strict=False))
         except OSError:
             continue
-        if other_key == key:
+        # Recursive cleanup also removes a live task's directory below this one.
+        # Use path components so a sibling such as work-2 does not pin work.
+        if Path(other_key).is_relative_to(key):
             return True
     return False
 
@@ -163,7 +165,8 @@ def _workspace_in_use_by_other(
 
     ``gc``, completion and deferred parent cleanup used to ``rmtree`` a shared
     ``workspace_path`` as soon as one of its tasks went terminal. Compare the
-    resolved path: a row may store ``~`` or a symlinked spelling.
+    resolved paths for equality or a live descendant: a row may store
+    ``~`` or a symlinked spelling.
 
     The connection covers one board. A ready task on a named board can point
     at the same directory. If that set of databases cannot be read, refuse

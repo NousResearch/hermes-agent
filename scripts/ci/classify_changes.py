@@ -31,7 +31,8 @@ Lanes:
 * ``frontend``    — TS typecheck matrix + desktop build, and the WhatsApp
   bridge's ``node --test`` suites.
 * ``site``        — docs app (Next.js server build) + generated skill docs and the plugin SDK
-  reference, including the core files it renders (``_SDK_DOC_SOURCES``).
+  reference, including the core files it renders (``_SDK_DOC_SOURCES``), and the published
+  revoked skills list.
 * ``scan``        — supply-chain scan (Python files, .pth, setup hooks).
 * ``deps``        — pyproject.toml dependency bounds check.
 * ``uv_lock``     — ``PM lock check``. Re-resolves the whole graph against
@@ -148,7 +149,8 @@ _DOCKER_META = ("docker/", ".hadolint.yaml", "Dockerfile", ".dockerignore") # do
 _DOCKER_LINT = "scripts/ci/lint_docker.sh"
 _NIX_PATHS = ("nix/",) # nix files
 _NIX_FILES = {"flake.nix", "flake.lock"} # base nix files
-_SITE = ("apps/docs/", "website/", "skills/", "optional-skills/", "hermes_sdk/")
+# The revoked skills list is published as a docs feed: only the site lane runs the feed validation the deploy runs.
+_SITE = ("apps/docs/", "website/", "skills/", "optional-skills/", "hermes_sdk/", "hermes_cli/data/revoked-skills.json")
 # Sources outside hermes_sdk/ that apps/docs/scripts/generate-sdk-docs.py renders into the SDK
 # reference: the module list, and the files defining the classes and types the SDK re-exports.
 # The site lane is the only one that checks the generated pages for drift.

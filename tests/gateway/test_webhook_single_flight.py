@@ -208,6 +208,43 @@ async def test_unresolved_key_dispatches_immediately():
 
 
 @pytest.mark.asyncio
+async def test_two_routes_same_entity_get_separate_sessions():
+    """Two ``single_flight`` routes on one profile resolving the same entity key get separate
+    lanes: a live run on route A does not park route B's event, and each lands in its own
+    session (the lane key is (profile, route, entity))."""
+    route = {'prompt': 'wake for issue {issue.number}',
+             'coalesce': {'key': '{issue.number}', 'window_seconds': 0.02, 'max_wait_seconds': 300},
+             'single_flight': True, 'single_flight_idle_seconds': 0.2}
+    adapter = WebhookAdapter(PlatformConfig(enabled=True, extra={'secret': SECRET, 'routes': {
+        'first': dict(route), 'second': dict(route)}}))
+    app = web.Application()
+    mount_authority(app, adapter)
+    app.router.add_post('/webhooks/{route_name}', adapter._handle_webhook)
+    async with TestClient(TestServer(app)) as client:
+        body = _body(1)
+        first = await client.post('/webhooks/first', data=body,
+                                  headers=standard_webhook_headers(SECRET, 'wake-f1', body))
+        assert (await first.json())['status'] == 'coalesced'
+        authority = _authority(adapter)
+        assert await async_wait_until(lambda: len(_rows(authority)) == 1, timeout=10,
+                                      what="the first route's admission to commit")
+        # Route B's lane is idle even though route A's run for the same entity is live — a
+        # shared lane key would answer ``queued`` here and share the session.
+        second = await client.post('/webhooks/second', data=body,
+                                   headers=standard_webhook_headers(SECRET, 'wake-s1', body))
+        assert second.status == 202
+        assert (await second.json())['status'] == 'coalesced'
+        assert await async_wait_until(lambda: len(_rows(authority)) == 2, timeout=10,
+                                      what="the second route's admission to commit")
+        rows = _rows(authority)
+        assert rows[0]['target_session_id'] != rows[1]['target_session_id']
+        assert _chat_id(rows[0]) == _WebhookDeliveryIdentity.from_parts(
+            None, 'first', 'single-flight|first|1|gen:0').session_chat_id
+        assert _chat_id(rows[1]) == _WebhookDeliveryIdentity.from_parts(
+            None, 'second', 'single-flight|second|1|gen:0').session_chat_id
+
+
+@pytest.mark.asyncio
 async def test_flag_off_keeps_per_delivery_sessions():
     """(f) Without ``single_flight`` each delivery still gets its own session."""
     adapter = WebhookAdapter(PlatformConfig(enabled=True, extra={'secret': SECRET, 'routes': {

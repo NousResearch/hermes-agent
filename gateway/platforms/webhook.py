@@ -992,7 +992,7 @@ class WebhookAdapter(BasePlatformAdapter):
         if entity is None:
             return None
         idle = float(route_config.get("single_flight_idle_seconds", DEFAULT_IDLE_SECONDS))
-        return self._single_flight.lane(f"{profile or 'default'}|{entity}",
+        return self._single_flight.lane(f"{profile or 'default'}|{route_name}|{entity}",
                                         mint_args=(profile, route_name, entity), idle_seconds=idle)
 
     async def _admit_agent_run(self, payload: Any, prompt: str, delivery_id: str, now: float, *, route_config: dict,

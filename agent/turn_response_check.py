@@ -19,6 +19,7 @@ from agent.prompt_cache_lifecycle import start_prompt_cache_warming
 from agent.provider_outage_budget import note_model_response
 from agent.transports.chat_completions import is_metered_empty_completion
 from agent.turn_api_call import stop_thinking_spinner
+from agent.turn_context import note_completed_api_call
 from agent.turn_failure_copy import invalid_response_failure_reason, provider_label_for, site_copy, stamp_failure
 from agent.turn_retry_state import RouteAttemptTally
 from agent.turn_truncation import handle_content_policy_refusal, recover_from_truncation
@@ -153,6 +154,7 @@ def check_api_response(
         )
 
     api_duration = time.time() - api_start_time
+    note_completed_api_call(agent, api_duration)
 
     # Silent stop: the response box / tool messages that follow are more informative.
     thinking_spinner = stop_thinking_spinner(agent, thinking_spinner)

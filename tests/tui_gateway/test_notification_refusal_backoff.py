@@ -28,7 +28,7 @@ def test_canonical_busy_notification_backs_off_without_consuming_work(monkeypatc
         monkeypatch.setattr(server, "_emit", lambda *args: emitted.append(args))
         waits = []
         monkeypatch.setattr(server, "time", SimpleNamespace(sleep=waits.append, time=lambda: 1))
-        session = {"history_lock": threading.RLock(), "session_key": key, "running": False}
+        session = {"history_lock": threading.RLock(), "session_key": key, "running": False, "agent": object()}
         registry = SimpleNamespace(completion_queue=queue.Queue())
         monkeypatch.setattr("terminal_backends.process_registry.process_registry", registry)
         monkeypatch.setattr("agent.subagents.background.claim_event_delivery", lambda *a: "")
@@ -80,7 +80,30 @@ def test_a_refusal_that_is_not_requeued_does_not_delay_the_poller(monkeypatch):
     waits = []
     monkeypatch.setattr(server, "time", SimpleNamespace(sleep=waits.append, time=lambda: 1))
     monkeypatch.setattr(server, "_run_prompt_submit", lambda *a, **k: False)
-    session = {"history_lock": threading.RLock(), "running": False}
+    session = {"history_lock": threading.RLock(), "running": False, "agent": object()}
     assert server._notif_claim_turn(session)  # every caller claims first; the refusal releases that claim
     assert server._notif_submit("r", "ui", session, "tick", "loop wakeup send failed") is False
     assert session["running"] is False and not waits
+
+
+def test_kanban_refusal_retains_one_batch_without_error_frames(monkeypatch):
+    """A refused kanban batch waits for the next poll: no ownership-refusal frame per retry, no copies."""
+    notices, attempts, frames = [["finished"]], [], []
+    session = {"history_lock": threading.RLock(), "running": False, "agent": object()}
+    monkeypatch.setattr(server, "_collect_kanban_notifications", lambda _: notices.pop(0) if notices else [])
+    monkeypatch.setattr(server, "_emit", lambda *args: frames.append(args))
+    def refuse(*args):
+        attempts.append(args)
+        return "gateway owns the chat"
+    monkeypatch.setattr(server, "_ensure_active_session_slot", refuse)
+    for _ in range(4):
+        server._notif_poll_kanban("ui", session)
+        assert session["running"] is False and session["_kanban_pending"] == ["finished"]
+    assert len(attempts) == 4
+    assert [frame[0] for frame in frames] == ["status.update"]  # the arrival notice only
+    assert "_notif_refusal_delay" not in session  # the delegation poller's backoff is not advanced
+    delivered = []
+    monkeypatch.setattr(server, "_run_prompt_submit", lambda *args, **kwargs: delivered.append(args[3]) or True)
+    server._notif_poll_kanban("ui", session)
+    server._notif_poll_kanban("ui", session)
+    assert delivered == ["finished"] and session["_kanban_pending"] == []

@@ -27,7 +27,7 @@ OTHER_KEY = "unrelated-session-key"
 
 def _session(key: str) -> dict:
     return {"session_key": key, "history_lock": threading.RLock(), "running": False, "history": [],
-            "agent": None, "profile_home": "", "_finalized": False}
+            "agent": SimpleNamespace(), "profile_home": "", "_finalized": False}
 
 
 def _completion(process_id: str = "proc_owner1", key: str = OWNER_KEY) -> dict:

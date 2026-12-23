@@ -1152,15 +1152,19 @@ def session_search(query: str = "", role_filter: str | None = None, limit: int |
             scope = _sender_recall_scope(config, persistence, current_session_id)
         if scope is not None and profile and str(profile).strip():
             return tool_error(f"profile '{profile}': not available from this chat", success=False)
-        # Cross-profile: swap in the named profile's store (read-only) for every shape;
-        # current-lineage guards key off ids that won't collide, so they stay inert.
+        # Swap in the named profile's store (read-only) for every shape. Another profile's sessions are
+        # never the caller's live context, so its current-lineage guards stay off; the caller's own
+        # profile named explicitly (its ``@session:`` links do) is still the caller's own history.
         try:
             profile_store = _resolve_profile_db(profile, handles) if profile else None
         except Exception as e:
             logging.debug("session_search: cannot open profile %r", profile, exc_info=True)
             return tool_error(f"profile '{profile}': {e}", success=False)
         if profile_store is not None:
-            persistence, current_session_id = profile_store, None
+            from hermes_cli.profiles import profile_matches_home  # health: allow PLC0415 -- avoid 31 ms CLI import on ordinary searches
+            persistence = profile_store
+            if not profile_matches_home(str(profile)):
+                current_session_id = None
         if persistence is None:
             persistence = _quiet(_open_own, None, "session store unavailable for session_search")
             if persistence is None:

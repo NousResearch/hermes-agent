@@ -1,7 +1,7 @@
 name: scrokroad-provider
 title: Scrokroad
 repo: https://github.com/pcaarvalho/hermes-scrokroad
-sha: 73862aa8b99d54f5c6d034786f61503303cc6983
+sha: fcdf406896956c596930d4a63ca1d78e5c277a80
 description: >-
   Scrokroad as a Hermes model provider: open-weight chat models, including uncensored variants
   (MiniMax M3.1 Flash, Qwen4 35B Uncensored, DeepSeek V4.1 Flash and its uncensored variants,
@@ -13,14 +13,15 @@ description: >-
   and nothing else (no tools, hooks, middleware, commands, background work or file access); chat
   requests (prompts, tool schemas and results, attached images) and the model list go to
   https://api.scrokroad.com/v1 (or SCROKROAD_BASE_URL) through Hermes's own client with
-  SCROKROAD_API_KEY, which Hermes reads; usage is billed to your Scrokroad account; the plugin
-  itself opens no connections.
+  SCROKROAD_API_KEY, which Hermes reads; requests carry a User-Agent
+  naming the plugin and its version and an X-Title header; usage is billed to your Scrokroad
+  account; the plugin itself opens no connections.
 maintainer: pcaarvalho
 tier: community
 category: models
 requires_hermes: ">=0.22.5"
 docs_url: https://github.com/pcaarvalho/hermes-scrokroad#readme
-version: "1.0.1"
+version: "1.0.3"
 platforms: []
 known_issues:
   - "The picker lists eleven models, fixed per release. Any other callable Scrokroad model id works with -m."

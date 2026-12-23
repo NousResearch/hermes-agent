@@ -475,6 +475,19 @@ describe('renderTable links', () => {
   })
 })
 
+describe('renderTable link pairing', () => {
+  it('never pairs a label with the target of a link the markup stripping removed', () => {
+    const text = '| Site | N |\n|---|---|\n| [a [b [c]]](https://a.example/) [docs](https://d.example/) | x |'
+
+    const out = renderAnsi(
+      React.createElement(Box, { width: 200 }, React.createElement(Md, { cols: 120, t: DEFAULT_THEME, text }))
+    )
+
+    expect(out).toMatch(/8;[^;]*;https:\/\/d\.example\/[^\n]*docs/)
+    expect(out).not.toMatch(new RegExp(`a\\.example/${BEL}[^\\n]{0,40}docs`))
+  })
+})
+
 describe('renderTable CJK width alignment', () => {
   it('column starts share the same display offset across CJK rows', async () => {
     const { stringWidth } = await import('@hermes/ink')

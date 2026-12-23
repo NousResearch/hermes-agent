@@ -218,7 +218,8 @@ const linkRun = (url: string, label: string) => `\x1b]8;;${url}\x07${label}\x1b]
 const tableCell = (raw: string): { text: string; urls: (string | undefined)[] } => {
   const targets: string[] = []
 
-  // ESC marks both ends of a label while the rest of the markup is stripped; none can come from the reply.
+  // `ESC <index>;label ESC` marks a link while the rest of the markup is stripped; no ESC can come from the reply.
+  // The index travels along because stripping may drop a whole marked link.
   const marked = raw.replaceAll('\x1b', '').replace(TABLE_LINK_RE, (match, label, href, auto, bare) => {
     if (match.startsWith('`')) {
       return match
@@ -226,14 +227,20 @@ const tableCell = (raw: string): { text: string; urls: (string | undefined)[] } 
 
     targets.push(sanitizeTerminalText(normalizeExternalUrl(href ?? auto ?? bare)))
 
-    return `\x1b${authoredLabel(label) ?? urlAsText(targets.at(-1)!)}\x1b`
+    return `\x1b${targets.length - 1};${authoredLabel(label) ?? urlAsText(targets.at(-1)!)}\x1b`
   })
 
-  const parts = stripInlineMarkup(marked).split('\x1b')
+  const parts = stripInlineMarkup(marked)
+    .split('\x1b')
+    .map((part, i) => {
+      const [, index, label] = (i % 2 && /^(\d+);([^]*)$/.exec(part)) || []
+
+      return { text: label ?? part, url: index ? targets[Number(index)] : undefined }
+    })
 
   return {
-    text: parts.join(''),
-    urls: parts.flatMap((part, i) => Array<string | undefined>(part.replace(/\s/g, '').length).fill(i % 2 ? targets[(i - 1) / 2] : undefined))
+    text: parts.map(part => part.text).join(''),
+    urls: parts.flatMap(({ text, url }) => Array<string | undefined>(text.replace(/\s/g, '').length).fill(url))
   }
 }
 

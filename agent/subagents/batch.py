@@ -178,14 +178,19 @@ def _release_refused_child(batch: _Batch, child: Any, why: str, *, admission_fai
         child._delegate_claim = None
     _release_unstarted_child(batch.parent_agent, child, why, admission_failed=admission_failed)
 
-def _run_gated(batch: _Batch, gate: Any, honor_parent_interrupt: bool, i: int, task: dict[str, Any],
+def _run_gated(batch: _Batch, gate: Any, honor_parent_interrupt: bool, run: Any, i: int, task: dict[str, Any],
                child: Any) -> dict[str, Any]:
-    """``batch.run_child`` behind the prompt-cache warm-up gate; a child stopped while it waited never starts.
-    A detached (background) unit ignores the parent's turn interrupt, so only the child's own stop skips it."""
+    """``run`` behind the prompt-cache warm-up gate; a child stopped while it waited never starts. A follower waits
+    for its leader BEFORE it asks the call's wave gate for a slot (``run`` is the waved start), so followers never
+    hold the slots their leaders need, and a leader the wave gate refuses still opens its cohort (``gate.run``'s
+    finally). A detached (background) unit ignores the parent's turn interrupt, so only the child's own stop skips it."""
     parent = batch.parent_agent if honor_parent_interrupt else None
-    entry = gate.run(child, lambda: batch.run_child(i, task, child), parent=parent)
+    entry = gate.run(child, lambda: run(i, task, child), parent=parent)
     if entry is not None:
         return entry
+    if batch.waves is not None:
+        # Stopped during the cache wait: the wave gate's own stop check refuses it and releases it exactly once.
+        return run(i, task, child)
     why = "Stopped while waiting for the batch's shared prompt cache"
     _release_unstarted_child(batch.parent_agent, child, why)
     return _fabricated_entry(i, "interrupted", why, child)
@@ -249,9 +254,11 @@ def _run_children_parallel(batch: _Batch, results: list, *, honor_parent_interru
         from agent.subagents.config import _get_prefix_stagger_seconds
         from agent.subagents.prefix_gate import PrefixCacheGate
         gate = PrefixCacheGate.for_children(batch.children, _get_prefix_stagger_seconds())
-        run = batch.run_child if gate is None else partial(_run_gated, batch, gate, honor_parent_interrupt)
+        run = batch.run_child
         if batch.waves is not None:
             run = partial(_run_waved, batch, run, honor_parent_interrupt)
+        if gate is not None:  # outermost: a cache follower takes no slot while it waits for its leader
+            run = partial(_run_gated, batch, gate, honor_parent_interrupt, run)
         futures = {executor.submit(contextvars.copy_context().run, run, i, t, child): i for i, t, child in batch.children}
         pending = set(futures)
         while pending:
@@ -353,14 +360,15 @@ def _execute_and_aggregate(batch: _Batch, *, honor_parent_interrupt: bool = True
         combined["fail_fast"] = trigger
     return combined
 
-def _never_started_unit(batch: _Batch, why: str) -> dict:
-    """A detached unit handed out whose runner never ran (its scheduler refused the delayed start): its children
-    get the unstarted teardown, and each task a keyed, not-started error so the unit's completion still reports it."""
+def _never_started_unit(batch: _Batch, why: str, status: str = "error") -> dict:
+    """A detached unit handed out whose runner never ran: its children get the unstarted teardown, and each task a
+    keyed, not-started entry so the unit's completion still reports it. *status*: ``error`` when its scheduler
+    refused the delayed start, ``cancelled`` when a stop withdrew it while it waited for a slot."""
     from agent.subagents.live_log import update_manifest_statuses
     results = []
     for i, _, child in batch.children:
         _release_unstarted_child(batch.parent_agent, child, why)
-        entry = {**_fabricated_entry(i, "error", why, child), "not_started": True}
+        entry = {**_fabricated_entry(i, status, why, child), "not_started": True}
         _stamp_key(batch, entry)
         results.append(entry)
     with _quiet("Manifest update for a never-started unit failed", exc_info=True):
@@ -599,7 +607,7 @@ def _unit_fields(unit: _Batch, unit_id: Optional[str], call_task_indexes: Option
                           if i < len(unit.live_writers) and unit.live_writers[i] is not None
                           and unit.live_writers[i].path is not None},
         task_keys={str(i): t["key"] for i, t, _ in unit.children if t.get("key")},
-        progress_fn=_progress,
+        progress_fn=_progress, children=tuple(child_agents),
     )
 
 
@@ -841,6 +849,34 @@ def _run_batch(batch: _Batch, background: bool) -> str:
         batch.task_list, subagents=len(batch.children), depth=getattr(batch.parent_agent, "_delegate_depth", 0) + 1,
     )
     _register_queued(batch)
-    if batch.detached_only or (background and not session_joins_delegation(batch.parent_agent)):
-        return _dispatch_background(batch)
-    return json.dumps(_execute_and_aggregate(batch), ensure_ascii=False)
+    try:
+        if batch.detached_only or (background and not session_joins_delegation(batch.parent_agent)):
+            return _dispatch_background(batch)
+        return json.dumps(_execute_and_aggregate(batch), ensure_ascii=False)
+    except BaseException:
+        _release_unlaunched_children(batch)
+        raise
+
+
+def _release_unlaunched_children(batch: _Batch) -> None:
+    """The launch itself raised (no thread, a failed unit preparation): release every child still listed queued that
+    no runner took, matched by object identity, so the live list never keeps tasks that will not run. A child handed to
+    a background runner or already started re-registered itself (running) or released itself."""
+    from agent.subagents.registry import _active_subagents, _active_subagents_lock
+    for _, _, child in batch.children:
+        sid = getattr(child, "_subagent_id", None)
+        with _active_subagents_lock:
+            record = _active_subagents.get(sid) if isinstance(sid, str) else None
+            queued = (record is not None and record.get("agent") is child and record.get("status") == "queued"
+                      and not record.get("start_claimed") and not _handed_off(child))
+        if queued:
+            with _quiet("Could not release a subagent whose launch failed", exc_info=True):
+                _release_unstarted_child(batch.parent_agent, child, "The delegation could not be launched")
+
+
+def _handed_off(child: Any) -> bool:
+    """True while a live background unit owns *child* (its runner will start or release it)."""
+    from agent.subagents.background import _LIVE_STATES, _records, _records_lock
+    with _records_lock:
+        return any(r.get("status") in _LIVE_STATES and any(c is child for c in r.get("_children") or ())
+                   for r in _records.values())

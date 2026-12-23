@@ -381,12 +381,21 @@ def _notify_memory_manager(results, task_list, child_by_index, parent_agent) -> 
             pass
 
 class _CostLedger:
-    """What one child has already been charged to its parent's session cost."""
+    """What one child has already been charged to its parent's session cost, and which session that is."""
 
-    __slots__ = ("charged", "parent")
+    __slots__ = ("charged", "epoch", "parent")
 
-    def __init__(self, parent: Any) -> None:
-        self.parent, self.charged = parent, 0.0
+    def __init__(self, parent: Any, epoch: Optional[int]) -> None:
+        self.parent, self.charged, self.epoch = parent, 0.0, epoch
+
+
+def session_reset_epoch(agent: Any) -> Optional[int]:
+    """The agent's session generation (``_session_reset_epoch``; a reset bumps it), or None when it has none."""
+    try:
+        epoch = vars(agent).get("_session_reset_epoch", 0)
+    except TypeError:
+        return None
+    return epoch if isinstance(epoch, int) and not isinstance(epoch, bool) else None
 
 
 _COST_LEDGER_LOCK = threading.Lock()
@@ -407,7 +416,10 @@ def settle_child_cost(child: Any, parent_agent: Any = None, floor: Any = 0.0) ->
         if not isinstance(ledger, _CostLedger):
             if parent_agent is None:
                 return
-            ledger = _CostLedger(parent_agent)
+            # The session the child was dispatched for, not whichever one the parent represents at this join.
+            dispatched = getattr(child, "_delegate_parent_epoch", None)
+            epoch = dispatched if isinstance(dispatched, int) and not isinstance(dispatched, bool) else None
+            ledger = _CostLedger(parent_agent, epoch)
             try:
                 child._delegate_cost_ledger = ledger
             except Exception:
@@ -417,7 +429,7 @@ def settle_child_cost(child: Any, parent_agent: Any = None, floor: Any = 0.0) ->
                     float(accrued) if isinstance(accrued, (int, float)) else 0.0)
         delta, ledger.charged = total - ledger.charged, max(total, ledger.charged)
     if delta > 0.0:
-        _rollup_children_cost(ledger.parent, delta)
+        _rollup_children_cost(ledger.parent, delta, epoch=ledger.epoch)
 
 
 def _fire_subagent_stop_hooks(results, child_by_index, parent_agent) -> None:
@@ -446,21 +458,24 @@ def _fire_subagent_stop_hooks(results, child_by_index, parent_agent) -> None:
         except Exception:
             logger.debug("subagent_stop hook invocation failed", exc_info=True)
 
-def _rollup_children_cost(parent_agent, children_cost_total: float) -> None:
+def _rollup_children_cost(parent_agent, children_cost_total: float, *, epoch: Optional[int] = None) -> None:
     """Fold the children's spend into the parent's session cost (source/status
-    only set when the parent had none of its own)."""
+    only set when the parent had none of its own). *epoch*: the parent session the spend belongs to; once the
+    parent has reset to another session nothing is charged (the reset already closed that session's totals)."""
     if children_cost_total <= 0.0:
         return
     try:
         from agent.prompt_cache_lifecycle import session_totals_lock
 
-        with session_totals_lock(parent_agent):  # a keep-alive's reply adds to the same total under it
+        with session_totals_lock(parent_agent):  # a keep-alive's reply (and a reset) changes the totals under it
+            if epoch is not None and session_reset_epoch(parent_agent) not in (None, epoch):
+                return
             current = float(getattr(parent_agent, "session_estimated_cost_usd", 0.0) or 0.0)
             parent_agent.session_estimated_cost_usd = current + children_cost_total
-        if getattr(parent_agent, "session_cost_source", "none") in {None, "", "none"}:
-            parent_agent.session_cost_source = "subagent"
-        if getattr(parent_agent, "session_cost_status", "unknown") in {None, "", "unknown"}:
-            parent_agent.session_cost_status = "estimated"
+            if getattr(parent_agent, "session_cost_source", "none") in {None, "", "none"}:
+                parent_agent.session_cost_source = "subagent"
+            if getattr(parent_agent, "session_cost_status", "unknown") in {None, "", "unknown"}:
+                parent_agent.session_cost_status = "estimated"
     except Exception:
         logger.debug("Subagent cost rollup failed", exc_info=True)
 

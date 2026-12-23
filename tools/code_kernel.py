@@ -41,6 +41,7 @@ from agent import deadline as agent_deadline
 from agent.delegation_context import current_delegation_id, is_delegated_child_context
 from tools.code_execution_rpc import RpcLog, dispatch_sandbox_call
 from tools.context import prompt_callback_accessors
+from tools.results import head_tail_split, truncation_notice
 from tools.terminal_tool_result import _cwd_fallback_note
 
 logger = logging.getLogger(__name__)
@@ -202,6 +203,8 @@ def run_cell(request, execution_count):
     _scan_edited_modules(False)  # modules this cell imported are watched from now on
     stdout_text, stdout_clipped = _clip(out.getvalue())
     stderr_text, stderr_clipped = _clip(err.getvalue())
+    if stderr_clipped:
+        stderr_text += "\\n\\n... [OUTPUT TRUNCATED - %d chars of stderr omitted] ...\\n" % (len(err.getvalue()) - _CAPTURE_LIMIT)
     return {
         "stale_modules": stale_modules,
         "id": request.get("id", ""), "status": status,
@@ -407,21 +410,32 @@ class CellAuthority:
 
 
 class _BoundedBuffer:
-    """Byte chunks capped at a total size; ``drain`` returns text and resets."""
+    """Raw fd bytes: whole up to a cap, past it the first 40% and the newest 60% around a notice of
+    what is missing; ``drain`` returns text and resets."""
 
     def __init__(self):
-        self.chunks: list[bytes] = []
-        self.total = 0
+        self.lock = threading.Lock()
+        self.head, self.tail, self.omitted = bytearray(), bytearray(), 0
 
     def append(self, data: bytes, cap: int) -> None:
-        keep = data[: max(0, cap - self.total)]
-        if keep:
-            self.chunks.append(keep)
-            self.total += len(keep)
+        head_cap, tail_cap = head_tail_split(cap)
+        with self.lock:
+            room = head_cap - len(self.head)
+            self.head += data[:room]
+            self.tail += data[room:]
+            excess = len(self.tail) - tail_cap
+            if excess > 0:
+                del self.tail[:excess]
+                self.omitted += excess
 
     def drain(self) -> str:
-        chunks, self.chunks, self.total = self.chunks, [], 0
-        return b"".join(chunks).decode("utf-8", errors="replace")
+        with self.lock:
+            head, tail, omitted = self.head, self.tail, self.omitted
+            self.head, self.tail, self.omitted = bytearray(), bytearray(), 0
+        notice = b""
+        if omitted:
+            notice = truncation_notice(omitted, omitted + len(head) + len(tail), unit="bytes").encode()
+        return (head + notice + tail).decode("utf-8", errors="replace")
 
 
 def _kill_process_group(proc) -> None:
@@ -701,13 +715,14 @@ def _rpc_forever(kernel: SessionKernel, max_tool_calls: int,
 
 def _stdout_reader(kernel: SessionKernel) -> None:
     """Split the child's stdout into protocol frames and raw passthrough."""
-    from tools.code_execution_tool import MAX_STDOUT_BYTES
     assert kernel.proc is not None and kernel.proc.stdout is not None
     stream = kernel.proc.stdout
     read1 = getattr(stream, "read1", stream.read)
     marker = ("\n" + kernel.sentinel + " ").encode("utf-8")
     def raw(data: bytes) -> None:
-        kernel.raw.append(data, MAX_STDOUT_BYTES)
+        # The spill cap, not the inline one: _truncate_stdout_text then sees the real size, says so
+        # and saves the full text.
+        kernel.raw.append(data, _RUNNER_SPILL_CHARS)
     buf = b""
     while True:
         # read1 returns as soon as any bytes arrive; a plain read(n) on a BufferedReader

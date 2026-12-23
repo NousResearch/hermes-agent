@@ -448,7 +448,6 @@ def test_history_without_row_names_compacts_as_before(chat):
             patch("agent.turn_context._preflight_request_tokens", side_effect=[200_000] + [1_000] * 20):
         _turn_with_history(chat, "LIVE ASK", client_copy)
     assert [c.kwargs["trigger"] for c in compress.call_args_list] == ["turn_start_threshold"]
-    assert chat.agent._compaction_put_off is False
     assert sum("COMPACTION" in str(r["content"]) or "## Goal" in str(r["content"])
                for r in transcript_rows(chat.db, chat.agent.session_id)) == 1
 

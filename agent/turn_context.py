@@ -183,12 +183,33 @@ def consume_gateway_turn_context_notes(agent: Any) -> str:
     return _pop_turn_note(agent, "_gateway_turn_context_notes")
 
 
+def _compressed_session_ids(agent: Any) -> list[str]:
+    """The ids this conversation had before compression rotated it to the current one, oldest first."""
+    session_id = _str_attr(agent, "session_id")
+    memo = getattr(agent, "_compressed_ids_memo", None)
+    if isinstance(memo, tuple) and memo[0] == session_id:
+        return memo[1]
+    from agent.agent_init_session import agent_interface
+    from agent.prompt_cache_scope import compression_lineage
+    from agent.runtime_session_store import call_off_event_loop
+    lineage = call_off_event_loop(compression_lineage, session_id, getattr(agent, "_session_db", None),
+                                  persistence=agent_interface(agent))
+    if not lineage or session_id not in lineage:
+        return []  # no store, or the walk failed: not memoized, so a later turn asks again
+    earlier = lineage[:lineage.index(session_id)]
+    agent._compressed_ids_memo = (session_id, earlier)
+    return earlier
+
+
 def consume_cron_session_notes(agent: Any, *earlier_ids: str) -> str:
     """Pop what happened to this chat's jobs since its last turn: the turn-end card's answer, a job
-    removed with Undo (``cron/session_notes.py``), under its current session id and any id it had at
-    turn start (turn-start compression can rotate it)."""
-    from cron.session_notes import pop_session_notes
+    removed with Undo (``cron/session_notes.py``). They are queued under the id the chat had when the card
+    was proposed or the job saved, so every id compression has since rotated away is read too, beside the
+    id at turn start. The lineage is looked up only while another session's note is waiting."""
+    from cron.session_notes import pop_session_notes, sessions_with_notes
     ids = dict.fromkeys(i for i in (*earlier_ids, _str_attr(agent, "session_id")) if i)
+    if ids and sessions_with_notes().difference(ids):
+        ids = dict.fromkeys((*_compressed_session_ids(agent), *ids))
     notes = []
     for session_id in ids:
         try:

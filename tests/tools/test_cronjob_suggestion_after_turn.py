@@ -465,3 +465,36 @@ def test_a_steer_the_turn_never_read_runs_next_instead_of_waiting_behind_a_card(
         gate.unregister_gateway_notify("chat")
         gate.clear_session("chat")
         next(gen, None)
+
+
+def test_an_answer_after_compression_rotated_the_chat_reaches_that_conversation_once(chat, tmp_path):
+    """``compression.in_place: false``: the card outlives rotations, and its note is queued under the old id."""
+    from agent.turn_context import consume_cron_session_notes
+    from approval import gate
+    from cron.session_notes import _path
+    from tests.agent.test_compression_rotation_state import _build_agent_with_db, _msgs
+    from tests.fixtures.storage_seed import seed_session
+    from tests.gateway.fixtures.storage_handles import storage_handle
+    db = storage_handle(tmp_path / "store")
+    seed_session(db, "sess-chat", "telegram")
+    agent = _build_agent_with_db(db, "sess-chat", platform="telegram")
+    chat.turn(*_TWO)
+    chat.hooks[0]()
+    card = wait_until(lambda: chat.shown and chat.shown[0], what="the card under the reply")
+    for _ in range(2):
+        before = agent.session_id
+        agent._compress_context(_msgs(), "sys", approx_tokens=120_000)
+        assert agent.session_id != before
+    seed_session(db, "branch", "telegram", parent_session_id="sess-chat", model_config={"_branched_from": "sess-chat"})
+    seed_session(db, "after-new", "telegram", parent_session_id="sess-chat", model_config={"_reset_from": "sess-chat"})
+    seed_session(db, "stranger", "telegram")
+
+    def reader(session_id):
+        return SimpleNamespace(session_id=session_id, _session_db=db, persistence=db)
+    assert consume_cron_session_notes(agent) == ""  # a turn before the answer
+    gate.resolve_gateway_approval("chat", "once", request_id=card["request_id"], include=[2])
+    wait_until(lambda: _path().exists(), what="the answer's note")
+    assert [consume_cron_session_notes(reader(sid)) for sid in ("branch", "after-new", "stranger")] == ["", "", ""]
+    note = consume_cron_session_notes(agent)
+    assert 'saved "Pack"' in note and 'left out "Check-in"' in note
+    assert consume_cron_session_notes(agent) == ""

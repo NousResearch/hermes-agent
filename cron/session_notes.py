@@ -57,6 +57,11 @@ def add_session_note(session_id: str, note: str) -> None:
         _write(path, data)
 
 
+def sessions_with_notes() -> set[str]:
+    """The session ids that have a note queued."""
+    return set(_read(_path()))
+
+
 def pop_session_notes(session_id: str) -> str:
     """Every note queued for ``session_id``, oldest first, removed from the store; "" when none."""
     if not session_id or not _path().exists():

@@ -449,3 +449,97 @@ def test_fail_open_upstream_may_translate_terminal_failure(plugin_ctx):
 
     assert run_tool_execution_middleware("terminal", {"x": 1}, terminal) == "translated"
 
+
+_BOTH_MATCH_SECRET = "sk-live-BOTH-MATCH-SECRET"
+
+
+def _register_sdk_middleware(plugin_ctx, kind, fn, *, fail_closed: bool):
+    from hermes_cli.middleware import SdkMiddleware
+
+    plugin_ctx.register_middleware(kind, SdkMiddleware(kind, fn), fail_closed=fail_closed)
+
+
+def test_sdk_fail_closed_plain_error_becomes_middleware_error_and_hides_text(plugin_ctx):
+    from hermes_cli.middleware import LLM_EXECUTION_MIDDLEWARE, run_llm_execution_middleware
+
+    def boom(_event, *, next_call=None):
+        raise RuntimeError(_BOTH_MATCH_SECRET)
+
+    _register_sdk_middleware(plugin_ctx, LLM_EXECUTION_MIDDLEWARE, boom, fail_closed=True)
+    called = []
+    with pytest.raises(MiddlewareError) as ei:
+        run_llm_execution_middleware(
+            {"model": "m"}, lambda payload: called.append(payload) or "sent",
+        )
+    assert called == []
+    assert _BOTH_MATCH_SECRET not in str(ei.value)
+    assert type(ei.value) is MiddlewareError
+
+
+def test_sdk_fail_closed_request_blocked_is_not_rewritten(plugin_ctx):
+    from hermes_cli.middleware import LLM_EXECUTION_MIDDLEWARE, RequestBlocked, run_llm_execution_middleware
+
+    def boom(_event, *, next_call=None):
+        raise RequestBlocked("policy-nope")
+
+    _register_sdk_middleware(plugin_ctx, LLM_EXECUTION_MIDDLEWARE, boom, fail_closed=True)
+    called = []
+    with pytest.raises(RequestBlocked, match="policy-nope"):
+        run_llm_execution_middleware(
+            {"model": "m"}, lambda payload: called.append(payload) or "sent",
+        )
+    assert called == []
+
+
+def test_sdk_fail_closed_sdk_middleware_error_is_not_rewritten(plugin_ctx):
+    from hermes_cli.middleware import (
+        LLM_EXECUTION_MIDDLEWARE,
+        SdkMiddlewareError,
+        run_llm_execution_middleware,
+    )
+
+    def boom(_event, *, next_call=None):
+        raise SdkMiddlewareError("plugin refusal stays", plugin_id="guard")
+
+    _register_sdk_middleware(plugin_ctx, LLM_EXECUTION_MIDDLEWARE, boom, fail_closed=True)
+    called = []
+    with pytest.raises(SdkMiddlewareError, match="plugin refusal stays") as ei:
+        run_llm_execution_middleware(
+            {"model": "m"}, lambda payload: called.append(payload) or "sent",
+        )
+    assert called == []
+    assert ei.value.plugin_id == "guard"
+
+
+def test_sdk_fail_open_llm_plain_error_stays_sdk_middleware_error(plugin_ctx):
+    from hermes_cli.middleware import LLM_EXECUTION_MIDDLEWARE, SdkMiddlewareError, run_llm_execution_middleware
+
+    def boom(_event, *, next_call=None):
+        raise RuntimeError("kaboom")
+
+    _register_sdk_middleware(plugin_ctx, LLM_EXECUTION_MIDDLEWARE, boom, fail_closed=False)
+    called = []
+    with pytest.raises(SdkMiddlewareError, match="kaboom") as ei:
+        run_llm_execution_middleware(
+            {"model": "m"}, lambda payload: called.append(payload) or "sent",
+        )
+    assert called == []
+    assert ei.value.plugin_id == "mw_test"
+
+
+def test_sdk_fail_closed_tool_hides_plain_text(plugin_ctx):
+    from hermes_cli.middleware import TOOL_EXECUTION_MIDDLEWARE, run_tool_execution_middleware
+
+    def boom(_event, *, next_call=None):
+        raise ValueError(_BOTH_MATCH_SECRET)
+
+    _register_sdk_middleware(plugin_ctx, TOOL_EXECUTION_MIDDLEWARE, boom, fail_closed=True)
+    called = []
+    with pytest.raises(MiddlewareError) as ei:
+        run_tool_execution_middleware(
+            "t", {}, lambda payload: called.append(payload) or "ran",
+        )
+    assert called == []
+    assert _BOTH_MATCH_SECRET not in str(ei.value)
+    assert "ValueError" in str(ei.value)
+

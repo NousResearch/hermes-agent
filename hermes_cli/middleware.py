@@ -343,6 +343,8 @@ def _run_execution_chain(kind: str, terminal_call: Callable[[Any], Any], *,
             manager._report_hook_failure(kind, callback, call_kwargs, exc, surface="Middleware")
             if next_succeeded:
                 return next_result
+            if isinstance(exc, (RequestBlocked, SdkMiddlewareError)):
+                raise
             if _callback_is_fail_closed(manager, kind, callback):
                 raise _fail_closed_middleware_error(manager, kind, callback, exc) from exc
             if next_called or isinstance(callback, SdkMiddleware):

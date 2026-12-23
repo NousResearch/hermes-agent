@@ -4,6 +4,8 @@ import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod';
 
+import policy from '../../../scripts/ci/skills-index-policy.json' with { type: 'json' };
+
 const text = z.string().min(1);
 const counts = z.record(text, z.int().nonnegative());
 const timestamp = z.iso.datetime({ offset: true });
@@ -62,8 +64,17 @@ function tally(rows, key, initial = []) {
   return Object.fromEntries([...initial, ...Object.keys(groups)].map(name => [name, groups[name]?.length ?? 0]));
 }
 
+const retiredSources = new Set(policy.retiredSources);
+
+export function retiredSkill(row) {
+  const retired = value => typeof value === 'string' && retiredSources.has(value.trim().toLowerCase());
+  const target = row?.installIdentifier ?? row?.identifier;
+  return retired(row?.source) || (typeof target === 'string' && target.includes('/') && retired(target.split('/', 1)[0]));
+}
+
 function checkSkills(dir) {
   const skills = readFeed(dir, 'skills.json');
+  if (skills.some(retiredSkill)) throw new Error('skills.json contains a retired registry');
   const meta = readFeed(dir, 'skills-meta.json');
   if (meta.totalSkills !== skills.length || meta.localSkills + meta.externalSkills !== skills.length) {
     throw new Error('api/skills-meta.json totalSkills or local/external counts disagree with skills.json');
@@ -77,7 +88,8 @@ function checkSkills(dir) {
 const indexEntry = z.object({ source: text, identifier: text });
 
 function validateIndex(index, meta) {
-  if (index.skills.length < 1500) throw new Error('skills-index.json contains fewer than 1500 skills');
+  if (index.skills.some(retiredSkill)) throw new Error('skills-index.json contains a retired registry');
+  if (index.skills.length < policy.minTotal) throw new Error(`skills-index.json contains fewer than ${policy.minTotal} skills`);
   const invalid = index.skills.findIndex(entry => !indexEntry.safeParse(entry).success);
   if (invalid !== -1) throw new Error(`skills-index.json entry ${invalid} lacks a source or identifier`);
   if (Date.now() - Date.parse(index.generated_at) > 26 * 3600000) throw new Error('skills-index.json is older than 26 hours');

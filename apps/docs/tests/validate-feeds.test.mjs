@@ -4,6 +4,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { validateFeeds } from '../scripts/validate-feeds.mjs';
+import { publicationIndex } from '../scripts/prepare-catalogs.mjs';
 
 const fetchedAt = new Date().toISOString();
 // The published feed is a copy of this file, so the real list must satisfy the publishing gate.
@@ -17,6 +18,15 @@ const index = {
   generated_at: fetchedAt,
   skills: Array.from({ length: 1500 }, (_, i) => ({ source: i ? 'official' : 'github', identifier: `skill-${i}` })),
 };
+
+test('reused indexes drop retired sources without refreshing timestamps or losing fields', () => {
+  const removed = ['skills.sh', 'skills-sh', 'ClawHub'].map(source => ({ source, identifier: 'same' }));
+  removed.push({ source: 'github', identifier: 'clawhub/example' });
+  const skills = [...index.skills, ...removed];
+  const snapshot = { ...index, skills, skill_count: skills.length, version: 1 };
+  assert.deepEqual(publicationIndex(snapshot), { ...index, version: 1 });
+  assert.throws(() => publicationIndex({ ...snapshot, skill_count: 1 }), /skill_count/);
+});
 
 const validFeeds = () => ({
   'skills.json': [
@@ -42,6 +52,14 @@ const validFeeds = () => ({
 
 const stale = new Date(Date.now() - 27 * 3600000).toISOString();
 const corruptions = {
+  'a retired source in the raw index': (f) => {
+    const skills = [{ ...index.skills[0], source: 'skills-sh' }, ...index.skills.slice(1)];
+    f['skills-index.json'] = { ...index, skills };
+  },
+  'a retired source in the derived feed': (f) => {
+    f['skills.json'][1].source = 'ClawHub';
+    f['skills-meta.json'].bySource = { 'built-in': 1, ClawHub: 1 };
+  },
   'a missing feed': (f) => { delete f['plugins.json']; },
   'an unexpected file': (f) => { f['notes.json'] = {}; },
   'invalid JSON': () => ({ 'skills.json': '[{' }),

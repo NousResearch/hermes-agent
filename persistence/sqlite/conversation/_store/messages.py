@@ -884,8 +884,7 @@ def _archive_and_compact_on_conn(
         model_config_patch: Optional[dict[str, Any]] = None, watermark: Optional[int] = None,
         lock_holder: Optional[str] = None, tail_count: int = 0,
         carried_messages: Optional[list[dict[str, Any]]] = None,
-        covered_ids: Optional[list[int]] = None,
-        unresolved_held: Optional[list[dict[str, Any]]] = None,
+        covered_ids: Optional[list[int]] = None, unresolved_held: Optional[list[dict[str, Any]]] = None,
         held_for_cas: Optional[list[dict[str, Any]]] = None, system_prompt: Optional[str] = None) -> int:
     """:meth:`archive_and_compact` on the caller's write transaction (never commits). The owner
     and the worker/canonical-mutation verbs share this one body so they cannot drift."""

@@ -245,7 +245,7 @@ export function ComposerStatusStack({ onSubmit, queue, sessionId }: ComposerStat
   const snapshot = controlEntry?.snapshot
   const hasControlContent = actionSessionId
     ? controlEntry?.error || snapshot?.goal || snapshot?.loop || snapshot?.heartbeat
-    : snapshot?.goal && snapshot.goal.status !== 'done'
+    : snapshot?.goal
 
   if (controlEntry && hasControlContent) {
     sections.push({

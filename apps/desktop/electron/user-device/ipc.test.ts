@@ -4,24 +4,56 @@ import path from 'node:path'
 
 import { afterAll, describe, expect, it, vi } from 'vitest'
 
+import type { UserDeviceState } from '../../../shared/src/user-device'
+
+import type { UserDeviceBridge } from './bridge-types'
+import type { DeviceExecOutcome, RunningDeviceExec } from './executor'
+
 const electron = vi.hoisted(() => ({
+  exposeInMainWorld: vi.fn(),
   handlers: new Map<string, (...args: unknown[]) => unknown>(),
+  light: false,
   userData: ''
 }))
 
+vi.mock('../install-stamp', () => ({ isLightVariant: () => electron.light }))
+
+// Keep each command pending until the real authority cancels it. IPC tests run without packaged helpers.
+vi.mock('./executor', () => ({
+  setDeviceRipgrep: () => undefined,
+  runDeviceExec(): RunningDeviceExec {
+    const { promise, resolve } = Promise.withResolvers<DeviceExecOutcome>()
+
+    return {
+      cancel: () => resolve({ exit_code: 130, output: '[Command cancelled]', truncated: false }),
+      done: promise
+    }
+  }
+}))
+
 vi.mock('electron', () => ({
-  app: { getPath: () => electron.userData, getVersion: () => '0.0.0' },
-  BrowserWindow: { getAllWindows: () => [] },
+  app: { getName: () => 'Hermes Light', getPath: () => electron.userData, getVersion: () => '0.0.0' },
+  BrowserWindow: { fromWebContents: (webContents: unknown) => ({ webContents }), getAllWindows: () => [] },
+  contextBridge: { exposeInMainWorld: electron.exposeInMainWorld },
+  ipcRenderer: {
+    invoke: async (channel: string, ...args: unknown[]) => electron.handlers.get(channel)!({}, ...args),
+    on: () => undefined,
+    sendSync: () => ({})
+  },
   ipcMain: {
     handle: (channel: string, handler: (...args: unknown[]) => unknown) => electron.handlers.set(channel, handler)
   }
 }))
 
+import { CLOUD_BINDING_MAX_AGE_MS, createCloudAgentAuth, createCloudAgentRegistry } from '../cloud-agent-auth'
+import { AGENT_URL, memoryIo } from '../cloud-agent-auth.test-helpers'
 import { evictConnectionCaches } from '../connection-caches'
+import { normalizeRemoteBaseUrl } from '../connection-config'
+import { LightTools } from '../light-tools'
 
 import type { DescriptorHost } from './descriptor'
 import { deviceExecEnv, registerUserDeviceIpc } from './ipc'
-import { USER_DEVICE_SETTINGS_FILE } from './settings'
+import { deviceTarget, LIGHT_USER_DEVICE_SETTINGS_FILE, USER_DEVICE_SETTINGS_FILE } from './settings'
 
 describe('deviceExecEnv', () => {
   it("keeps the user's shell env but never the app's credentials or settings", () => {
@@ -126,7 +158,9 @@ describe('an older build\'s saved settings', () => {
       })
     )
 
-    const api = registerUserDeviceIpc({ findOnPath: () => null, hermesHome: dir, host, rememberLog: () => undefined })
+    const start = () =>
+      registerUserDeviceIpc({ findOnPath: () => null, hermesHome: dir, host, rememberLog: () => undefined })
+    const api = start()
     const call = (channel: string, ...args: unknown[]) => electron.handlers.get(`hermes:user-device:${channel}`)!({}, ...args)
     const authorize = (profile: string) =>
       call('authorize', { device_id: 'device-cccc-3333', profile, session_id: 's1', summary: 'ls', tool: 'terminal' }, {
@@ -134,11 +168,292 @@ describe('an older build\'s saved settings', () => {
         profile
       })
 
-    expect(call('state')).toEqual(expect.objectContaining({ agents: { [key('quiet')]: 'off' } }))
+    expect(call('state')).toEqual(expect.objectContaining({ defaultMode: 'unset', agents: { [key('quiet')]: 'off' } }))
     expect(authorize('asker')).toEqual({ ok: true, result: { denied: true, reason: 'not allowed yet' } })
     expect(authorize('always')).toEqual({ ok: true, result: { denied: true, reason: 'not allowed yet' } })
     expect(authorize('quiet')).toEqual({ ok: true, result: { denied: true, reason: 'off' } })
 
+    call('set-mode', { connectionId: 'spark', profile: 'always' }, 'on')
+    api.dispose()
+    const restarted = start()
+
+    expect(authorize('always')).toMatchObject({ ok: true, result: { scope: 'session' } })
+    expect(authorize('quiet')).toEqual({ ok: true, result: { denied: true, reason: 'off' } })
+    expect(authorize('asker')).toEqual({ ok: true, result: { denied: true, reason: 'not allowed yet' } })
+    restarted.dispose()
+  })
+})
+
+describe('Lite device consent', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'user-device-lite-'))
+
+  afterAll(() => {
+    electron.light = false
+    fs.rmSync(dir, { force: true, recursive: true })
+  })
+
+  it('finds a downloaded tool, and stops offering it as soon as it is removed', async () => {
+    electron.userData = path.join(dir, 'tools')
+    electron.light = true
+    vi.stubEnv('LOCALAPPDATA', '')
+    const folder = path.join(electron.userData, 'light-tools', 'cua-driver-0.0.1')
+    fs.mkdirSync(folder, { recursive: true })
+    fs.writeFileSync(path.join(folder, 'cua-driver'), '')
+    const api = registerUserDeviceIpc({
+      findOnPath: () => null,
+      hermesHome: electron.userData,
+      rememberLog: () => undefined
+    })
+    const state = () => electron.handlers.get('hermes:user-device:state')!() as UserDeviceState
+    const sender = { mainFrame: {} }
+
+    try {
+      expect(state().descriptor.computer_use).toBe(true)
+      await electron.handlers.get('hermes:light-tools')!({ sender, senderFrame: sender.mainFrame }, 'remove')
+      expect(state().descriptor.computer_use).toBe(false)
+      expect(fs.existsSync(folder)).toBe(false)
+    } finally {
+      api.dispose()
+      vi.unstubAllEnvs()
+    }
+  })
+
+  it('readies the Git this build carries when access is turned on, and once per run while it stays on', () => {
+    electron.userData = path.join(dir, 'unpack')
+    electron.light = true
+    fs.mkdirSync(electron.userData)
+    const unpack = vi.spyOn(LightTools.prototype, 'unpackBundled').mockResolvedValue(true)
+    const agent = { connectionId: 'spark', profile: 'coder' }
+    const row = { id: 'spark', kind: 'remote' as const, label: 'Spark', url: 'https://spark.test' }
+    const start = () =>
+      registerUserDeviceIpc({
+        findOnPath: () => null,
+        hermesHome: electron.userData,
+        readConnections: () => [row],
+        rememberLog: () => undefined
+      })
+    const call = (channel: string, ...args: unknown[]) =>
+      electron.handlers.get(`hermes:user-device:${channel}`)!({}, ...args)
+
+    let api = start()
+    call('state')
+    expect(unpack).not.toHaveBeenCalled()
+    call('set-mode', agent, 'on', deviceTarget(row))
+    call('state')
+    expect(unpack).toHaveBeenCalledOnce()
+    api.dispose()
+
+    unpack.mockClear()
+    api = start()
+    call('state')
+    call('state')
+    expect(unpack).toHaveBeenCalledOnce()
+    call('set-mode', agent, 'off')
+    expect(unpack).toHaveBeenCalledOnce()
+    api.dispose()
+    unpack.mockRestore()
+  })
+
+  it('asks for a refresh instead of opting in a replacement gateway under the displayed id', async () => {
+    electron.userData = path.join(dir, 'repointed')
+    electron.light = true
+    await import('../preload')
+    const desktop = electron.exposeInMainWorld.mock.calls.find(([name]) => name === 'hermesDesktop')![1]
+    const bridge: UserDeviceBridge = desktop.userDevice
+    const agent = { connectionId: 'spark', profile: 'coder' }
+    const row = {
+      id: 'spark',
+      kind: 'remote' as const,
+      label: 'Spark',
+      url: 'https://spark.test',
+      cloudAccountId: 'team',
+      cloudMachineId: 'first'
+    }
+    const api = registerUserDeviceIpc({
+      findOnPath: () => null,
+      hermesHome: electron.userData,
+      host,
+      readConnections: () => [row],
+      rememberLog: () => undefined
+    })
+    const file = path.join(electron.userData, LIGHT_USER_DEVICE_SETTINGS_FILE)
+    const before = fs.readFileSync(file, 'utf8')
+    const displayed = deviceTarget(row)
+
+    try {
+      row.url = 'https://replacement.test'
+      await expect(bridge.setMode(agent, 'on', displayed)).rejects.toThrow(/refresh/i)
+      row.url = 'https://spark.test'
+      row.cloudMachineId = 'second'
+      await expect(bridge.setMode(agent, 'on', displayed)).rejects.toThrow(/refresh/i)
+      await expect(bridge.setMode(agent, 'on')).rejects.toThrow(/refresh/i)
+      expect(await bridge.state()).toMatchObject({ agents: {} })
+      expect(fs.readFileSync(file, 'utf8')).toBe(before)
+
+      const enabled = await bridge.setMode(agent, 'on', deviceTarget(row))
+      const params = {
+        device_id: enabled.descriptor.device_id,
+        profile: 'coder',
+        session_id: 's1',
+        summary: 'ls',
+        tool: 'terminal'
+      }
+
+      expect(enabled).toMatchObject({ agents: { '["spark","coder"]': 'on' } })
+      expect(await bridge.authorize(params, agent)).toMatchObject({ ok: true, result: { scope: 'session' } })
+      row.url = 'https://replacement.test'
+      expect(await bridge.authorize(params, agent, true)).toEqual({ ok: true, result: { denied: true, reason: 'off' } })
+    } finally {
+      api.dispose()
+    }
+  })
+
+  it('revokes consent when automatic Portal rediscovery replaces the agent without editing the saved row', async () => {
+    electron.userData = path.join(dir, 'rediscovery')
+    electron.light = true
+    const disk = memoryIo()
+    const agent = { connectionId: 'spark', profile: 'coder' }
+    const row = { id: 'spark', kind: 'cloud' as const, label: 'Spark', url: AGENT_URL, portalAgentId: 'first' }
+    const start = (portal: ReturnType<typeof createCloudAgentRegistry>) =>
+      registerUserDeviceIpc({
+        findOnPath: () => null,
+        hermesHome: electron.userData,
+        host,
+        portal,
+        readConnections: () => [row],
+        rememberLog: () => undefined
+      })
+    const call = (channel: string, ...args: unknown[]) =>
+      electron.handlers.get(`hermes:user-device:${channel}`)!({}, ...args)
+    const enable = () => call('set-mode', agent, 'on', deviceTarget(row))
+    const first = createCloudAgentRegistry(disk.io, normalizeRemoteBaseUrl)
+
+    first.replaceAll({ [normalizeRemoteBaseUrl(AGENT_URL)]: { agentId: 'first', confirmedAt: 1 } })
+    const initial = start(first)
+
+    expect(enable()).toMatchObject({ agents: { '["spark","coder"]': 'on' } })
+    initial.dispose()
+
+    const registry = createCloudAgentRegistry(disk.io, normalizeRemoteBaseUrl)
+    const auth = createCloudAgentAuth({
+      normalizeBaseUrl: normalizeRemoteBaseUrl,
+      registry,
+      nowMs: () => CLOUD_BINDING_MAX_AGE_MS + 2,
+      discoverAgents: async () => [{ id: 'second', dashboardUrl: AGENT_URL }],
+      exchangeForAgent: vi.fn(),
+      storeAgentTokens: vi.fn(),
+      clearAgentTokens: vi.fn(),
+      listStoredTokenUrls: () => [],
+      loadStoredTokens: () => null,
+      clearPortalSession: vi.fn()
+    })
+    const restarted = start(registry)
+
+    try {
+      expect(call('state')).toMatchObject({ agents: { '["spark","coder"]': 'on' } })
+      await expect(auth.confirmedAgentIdFor(AGENT_URL)).resolves.toBe('second')
+      // Revoked on discovery itself, before any subsequent IPC or explicit selection.
+      const file = path.join(electron.userData, LIGHT_USER_DEVICE_SETTINGS_FILE)
+
+      expect(JSON.parse(fs.readFileSync(file, 'utf8')).agents).toEqual({})
+      expect(enable).toThrow(/pick|select/i)
+      row.portalAgentId = 'second'
+      expect(call('state')).toMatchObject({ agents: {} })
+      expect(enable()).toMatchObject({ agents: { '["spark","coder"]': 'on' } })
+    } finally {
+      restarted.dispose()
+    }
+  })
+
+  it('persists only explicit opt-ins and revokes a running command and its grant immediately', async () => {
+    electron.userData = dir
+    electron.light = true
+    const agent = { connectionId: 'spark', profile: 'coder' }
+    const legacy = JSON.stringify({
+      agents: { '["spark","coder"]': 'always', '["spark","other"]': 'on' },
+      deviceId: 'device-full'
+    })
+    const full = path.join(dir, USER_DEVICE_SETTINGS_FILE)
+
+    fs.writeFileSync(full, legacy)
+    const row = { id: 'spark', kind: 'remote' as const, label: 'Spark', url: 'https://spark.test' }
+    const displayed = deviceTarget(row)
+    const start = () =>
+      registerUserDeviceIpc({
+        findOnPath: () => null,
+        hermesHome: dir,
+        host: () => ({ ...host(), home: dir }),
+        readConnections: () => [row],
+        rememberLog: () => undefined
+      })
+    let api = start()
+    const call = (channel: string, ...args: unknown[]) =>
+      electron.handlers.get(`hermes:user-device:${channel}`)!({}, ...args)
+    const {
+      descriptor: { device_id }
+    } = call('state') as { descriptor: { device_id: string } }
+    const params = { device_id, session_id: 'chat', summary: 'ls', tool: 'terminal' }
+    const authorize = (profile: null | string, connectionId: null | string = 'spark') =>
+      call('authorize', { ...params, profile }, { ...agent, connectionId })
+    const denied = { ok: true, result: { denied: true, reason: 'off' } }
+
+    expect(authorize('coder')).toEqual(denied)
+    expect(authorize('other')).toEqual(denied)
+    expect(call('authorize', { ...params, profile: 'coder' }, agent, true)).toEqual(denied)
+    expect(call('set-mode', agent, 'on', displayed)).toMatchObject({
+      defaultMode: 'off',
+      agents: { '["spark","coder"]': 'on' }
+    })
+    api.dispose()
+    api = start()
+    expect(authorize('sibling')).toEqual(denied)
+    expect(call('authorize', { ...params, profile: 'sibling' }, agent, true)).toEqual(denied)
+    expect(authorize('coder', 'other')).toEqual(denied)
+    expect(authorize(null)).toEqual(denied)
+    expect(() => call('set-mode', { ...agent, connectionId: null }, 'on', displayed)).toThrow(/refresh/i)
+    expect(authorize('coder', null)).toEqual(denied)
+    const {
+      result: { grant }
+    } = authorize('coder') as { result: { grant: string } }
+    const exec = (command: string) =>
+      call('exec', { ...params, command, exec_id: command, grant, profile: 'coder' }, agent)
+    const running = exec('sleep 30')
+
+    expect(call('set-mode', agent, 'off')).toMatchObject({ agents: {} })
+    expect(await running).toMatchObject({ ok: true, result: { exit_code: 130 } })
+    expect(authorize('coder')).toEqual(denied)
+    call('set-mode', agent, 'on', displayed)
+    expect(await exec('echo after')).toMatchObject({ ok: false, code: 4403 })
+    evictConnectionCaches('spark')
+    api.dispose()
+    api = start()
+    expect(authorize('coder')).toEqual(denied)
+    expect(fs.readFileSync(full, 'utf8')).toBe(legacy)
+
+    // Another writer can repoint a saved id while Lite is closed, without a live eviction.
+    call('set-mode', agent, 'on', displayed)
+    api.dispose()
+    row.url = 'https://another.test'
+    api = start()
+    expect(call('state')).toEqual(expect.objectContaining({ agents: {} }))
+    expect(authorize('coder')).toEqual(denied)
+    expect(() => call('set-mode', { ...agent, connectionId: 'gone' }, 'on', displayed)).toThrow(/refresh/i)
+    expect(call('state')).toMatchObject({ agents: {} })
+
+    // An invalidated grant must not come back if the old endpoint returns later.
+    api.dispose()
+    row.url = 'https://spark.test'
+    api = start()
+    expect(authorize('coder')).toEqual(denied)
+
+    // Revocation still takes effect in memory if the disk becomes unwritable.
+    call('set-mode', agent, 'on', displayed)
+    const file = path.join(dir, LIGHT_USER_DEVICE_SETTINGS_FILE)
+
+    fs.rmSync(file)
+    fs.mkdirSync(file)
+    expect(() => call('set-mode', agent, 'off')).toThrow()
+    expect(authorize('coder')).toEqual(denied)
     api.dispose()
   })
 })
@@ -153,7 +468,6 @@ describe('a removed connection', () => {
     electron.userData = dir
     fs.writeFileSync(path.join(dir, USER_DEVICE_SETTINGS_FILE), JSON.stringify({ deviceId: DEVICE }))
 
-    // Commands run in the home it reports: one that exists here.
     const api = registerUserDeviceIpc({
       findOnPath: () => null,
       hermesHome: dir,

@@ -287,6 +287,9 @@ def _fan_out(
         ): src.source_id()
         for src in active
     }
+    # Merged in source order, not completion order: the dedupe keeps the first copy of an
+    # identifier on a trust tie, which must not depend on which source answered first.
+    finished: dict[Any, list[SkillMeta]] = {}
     try:
         for fut in as_completed(futures, timeout=remaining):
             try:
@@ -297,7 +300,7 @@ def _fan_out(
                     # every caller (CLI, TUI gateway, dashboard) sees one rule.
                     results = _filter_results_by_provider(results, provider_filter)
                 source_counts[sid] = len(results)
-                all_results.extend(results)
+                finished[fut] = results
                 if on_source_done:
                     on_source_done(sid, len(results))
             except Exception:
@@ -308,6 +311,8 @@ def _fan_out(
         if late:
             logger.debug("Skills browse timed out waiting for: %s", ", ".join(late))
     finally:
+        for fut in futures:
+            all_results.extend(finished.get(fut, ()))
         pool.shutdown(wait=False, cancel_futures=True)
 
 

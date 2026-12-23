@@ -32,7 +32,8 @@ from gateway.platforms._shared import (
 )
 
 from .attachment_notes import undelivered_attachment_note
-from .cards import card_spec_to_cards_v2, format_message as _format_message
+from .cards import PLATFORM_HINT, card_spec_to_cards_v2, format_message as _format_message
+from .setup_files import upload_refused_notice
 
 
 def _adc_would_borrow_foreign_credentials() -> bool:
@@ -1678,6 +1679,12 @@ class GoogleChatAdapter(BasePlatformAdapter):
         """``execute()`` kwargs: the bot's client needs its own http per call, a user client carries one."""
         return {} if identity else {"http": self._new_authed_http()}
 
+    async def _retire_typing_card_for_file(self, chat_id: str, caption: Optional[str], metadata: Any) -> None:
+        try:
+            await self._consume_typing_card_with_text(chat_id, self.format_message(caption or "") or " ", metadata)
+        except Exception as exc:
+            logger.debug("[GoogleChat] _send_file pre-patch typing-card failed", exc_info=not _proxy_error(exc))
+
     async def _send_file(
         self, chat_id: str, path: str, caption: Optional[str], mime_hint: Optional[str],
         thread_id: Optional[str] = None, override_filename: Optional[str] = None, metadata: Any = None,
@@ -1697,7 +1704,9 @@ class GoogleChatAdapter(BasePlatformAdapter):
         chat_api, identity = await self._acquire_user_chat_api(sender or None)
         # The user's grant when there is one, else (or when it is refused) the bot's own upload. Google allows
         # that only for private apps, in spaces of their organization without external users.
-        uploaders = ([(chat_api, identity)] if chat_api is not None else []) + [(self._chat_api, None)]
+        uploaders = [(api, who) for api, who in ((chat_api, identity), (self._chat_api, None)) if api is not None]
+        if chat_api is not None:
+            await self._retire_typing_card_for_file(chat_id, caption, metadata)
         uploader: Any = self._chat_api
         upload_resp: dict[str, Any] = {}
         for uploader, identity in uploaders:
@@ -1709,21 +1718,19 @@ class GoogleChatAdapter(BasePlatformAdapter):
                 break
             except HttpError as exc:
                 status = _http_status(exc)
-                if identity is None:
-                    if status not in {400, 401, 403, 404}:
-                        return SendResult(success=False, error=_exc_text(exc))
-                    logger.warning("[GoogleChat] bot upload refused (status=%s): %s", status, _exc_text(exc))
-                    return await self._post_attachment_fallback(chat_id, path, filename, caption, thread_id)
-                if status not in {401, 403}:
+                if identity is not None and status not in {400, 401, 403, 404}:
                     return SendResult(success=False, error=_exc_text(exc))
-                logger.warning(
-                    "[GoogleChat] media.upload auth failure for identity=%s (token revoked or scope missing) — "
-                    "trying the bot's own upload. Status=%s", identity, status)
-                self._invalidate_user_creds(identity)
-        try:
-            await self._consume_typing_card_with_text(chat_id, self.format_message(caption or "") or " ", metadata)
-        except Exception as exc:
-            logger.debug("[GoogleChat] _send_file pre-patch typing-card failed", exc_info=not _proxy_error(exc))
+                logger.warning("[GoogleChat] media.upload auth failure for identity=%s, status=%s: %s",
+                               identity or "the bot", status, _exc_text(exc))
+                if status in {401, 403}:  # token revoked or scope missing
+                    self._invalidate_user_creds(identity)
+            except Exception as exc:
+                if identity is not None:
+                    raise
+                logger.warning("[GoogleChat] bot upload failed: %s", _exc_text(exc), exc_info=not _proxy_error(exc))
+        else:
+            return await self._post_attachment_fallback(chat_id, path, filename, caption, thread_id)
+        await self._retire_typing_card_for_file(chat_id, caption, metadata)  # no-op once retired
         attachment_ref = upload_resp.get("attachmentDataRef")
         if not attachment_ref:
             return SendResult(success=False, error="upload returned no attachmentDataRef")
@@ -1743,12 +1750,7 @@ class GoogleChatAdapter(BasePlatformAdapter):
                                         thread_id: Optional[str]) -> SendResult:
         """Post the ``/setup-files`` notice (plus host path) when native delivery is
         unavailable. Always returns ``success=False``."""
-        notice = "\n".join([
-            t("platform.google_chat.attachment_fallback.header", filename=filename),
-            t("platform.google_chat.attachment_fallback.explain"),
-            t("platform.google_chat.attachment_fallback.activate"),
-            t("platform.google_chat.attachment_fallback.host_path", path=path),
-        ])
+        notice = upload_refused_notice(filename, path)
         body = self.warning_text(f"{caption}\n{notice}" if caption else notice, caption or "")
         try:
             if body:
@@ -1757,7 +1759,7 @@ class GoogleChatAdapter(BasePlatformAdapter):
             logger.debug("[GoogleChat] attachment fallback notice send failed", exc_info=not _proxy_error(exc))
             body = ""
         return SendResult(
-            success=False, error="google_chat: native attachment refused for the bot — run /setup-files in chat",
+            success=False, error="google_chat: native attachment requires user OAuth here — run /setup-files in chat",
             raw_response={"failure_notice_sent" if notice in body else "caption_sent": True} if body else None)
 
     async def get_chat_info(self, chat_id: str) -> dict[str, Any]:
@@ -1993,18 +1995,5 @@ def register(ctx) -> None:
         max_message_length=4000,
         emoji="💬",
         allow_update_command=True,
-        platform_hint=(
-            "You are on Google Chat. Limited markdown subset is rendered: *bold*, _italic_, ~strike~, `code`. "
-            "No headings or lists. Message size limit: 4000 characters; longer responses are split across multiple "
-            "messages. You are in a space (DM or group). Images render inline; audio, video, and document attachments "
-            "render as download cards (no native voice/video UI). To send files, include MEDIA:/absolute/path/to/file "
-            "in your response. If Google refuses the bot's upload, a text notice with the host path is posted instead "
-            "and the user can run /setup-files once in their own DM. Do NOT generate interactive "
-            "Card v2 buttons — Google Chat interactivity is not yet supported by this gateway; ask for typed "
-            "confirmations instead. While you are generating a response, a 'Hermes is thinking…' marker message "
-            "appears in the space and is deleted once your response is ready. You do NOT have access to Google "
-            "Chat-specific APIs — you cannot search space history, list space members, or manage spaces. Do not "
-            "promise to perform these actions; explain that you can only read messages sent directly to you and "
-            "respond in the same space/thread."
-        ),
+        platform_hint=PLATFORM_HINT,
     )

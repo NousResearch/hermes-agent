@@ -28,6 +28,22 @@ _INVISIBLE_RE = re.compile(
     "]"
 )
 
+# What the agent is told about writing for Google Chat.
+PLATFORM_HINT = (
+    "You are on Google Chat. Limited markdown subset is rendered: *bold*, _italic_, ~strike~, `code`. "
+    "No headings or lists. Message size limit: 4000 characters; longer responses are split across multiple "
+    "messages. You are in a space (DM or group). Images render inline; audio, video, and document attachments "
+    "render as download cards (no native voice/video UI). To send files, include MEDIA:/absolute/path/to/file "
+    "in your response. If Google refuses the bot's upload, a text notice with the host path is posted instead "
+    "and the user can run /setup-files once in their own DM. Do NOT generate interactive "
+    "Card v2 buttons — Google Chat interactivity is not yet supported by this gateway; ask for typed "
+    "confirmations instead. While you are generating a response, a 'Hermes is thinking…' marker message "
+    "appears in the space and is deleted once your response is ready. You do NOT have access to Google "
+    "Chat-specific APIs — you cannot search space history, list space members, or manage spaces. Do not "
+    "promise to perform these actions; explain that you can only read messages sent directly to you and "
+    "respond in the same space/thread."
+)
+
 
 def format_message(content: str) -> str:
     """Convert standard Markdown to Google Chat's dialect.

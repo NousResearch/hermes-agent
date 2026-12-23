@@ -1,6 +1,6 @@
 name: lancedb-suite
 repo: https://github.com/3L0935/hermes-lancedb-memory-suite
-sha: d67ed2245357d729618a2b57871f1a1f240a3bed
+sha: c8aa6232d03c662736a0274d6acafd0d047c4064
 subdir: "plugin"
 description: Local-first extended memory for Hermes - a LanceDB store the agent searches on demand, next to MEMORY.md / USER.md. Strict write contract, evidence-gated hybrid search, typed relations, conflict tracking. Ships its memory-writing, operating-manual and guided-setup skills. Requires local Ollama + nomic-embed-text.
 maintainer: 3L0935

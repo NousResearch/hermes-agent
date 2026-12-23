@@ -1295,4 +1295,84 @@ describe('HADESK-357 scoped change-notice routing in Desktop', () => {
 
     unmount()
   })
+
+  it('refreshes session.active_list, sessions, cron, projects, and active transcript on power resume', async () => {
+    vi.setSystemTime(100_000)
+    vi.spyOn(window.document, 'visibilityState', 'get').mockReturnValue('visible')
+    vi.spyOn(window.document, 'hasFocus').mockReturnValue(true)
+    $changeEventsAvailable.set(true)
+    const wakes = new Set<() => void>()
+    const prevDesktop = window.hermesDesktop
+    Object.defineProperty(window, 'hermesDesktop', {
+      configurable: true,
+      value: {
+        onPowerResume: (cb: () => void) => {
+          wakes.add(cb)
+
+          return () => wakes.delete(cb)
+        }
+      }
+    })
+    const refreshActiveTranscript = vi.fn(async () => undefined)
+    const refreshCronJobs = vi.fn(async () => undefined)
+    const refreshCurrentModel = vi.fn(async () => undefined)
+    const refreshSessions = vi.fn(async () => undefined)
+    const noop = vi.fn(async () => undefined)
+    const requestGateway = vi.fn(
+      async (_method: string, _params?: Record<string, unknown>) => ({ sessions: [] }) as never
+    )
+
+    try {
+      const { unmount } = renderHook(() =>
+        useBackgroundSync({
+          activeConnectionId: 'local',
+          activeGatewayProfile: 'default',
+          activeIsMessaging: false,
+          activeSessionId: 'rt-1',
+          activeStoredSessionId: 's-def-1',
+          freshDraftReady: false,
+          gatewayState: 'open',
+          refreshActiveTranscript,
+          refreshCronJobs,
+          refreshCurrentModel,
+          refreshHermesConfig: noop,
+          refreshMessagingSessions: noop,
+          refreshSessions,
+          requestGateway,
+          updateSessionState: vi.fn()
+        })
+      )
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0)
+      })
+      requestGateway.mockClear()
+      refreshActiveTranscript.mockClear()
+      refreshCronJobs.mockClear()
+      refreshCurrentModel.mockClear()
+      refreshSessions.mockClear()
+      mockState.refreshProjects.mockClear()
+      mockState.refreshProjectTree.mockClear()
+
+      expect(wakes.size).toBeGreaterThanOrEqual(4)
+      act(() => {
+        for (const cb of wakes) {
+          cb()
+        }
+      })
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0)
+      })
+
+      expect(requestGateway.mock.calls.some(([m]) => m === 'session.active_list')).toBe(true)
+      expect(refreshCronJobs).toHaveBeenCalledTimes(1)
+      expect(refreshSessions).toHaveBeenCalledTimes(1)
+      expect(refreshCurrentModel).toHaveBeenCalledTimes(1)
+      expect(refreshActiveTranscript).toHaveBeenCalledTimes(1)
+      expect(mockState.refreshProjects).toHaveBeenCalledTimes(1)
+      expect(mockState.refreshProjectTree).toHaveBeenCalledTimes(1)
+      unmount()
+    } finally {
+      Object.defineProperty(window, 'hermesDesktop', { configurable: true, value: prevDesktop })
+    }
+  })
 })

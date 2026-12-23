@@ -249,7 +249,14 @@ export function FloatingPet() {
       startTimer()
     }
 
+    const onPowerResume = () => {
+      if (!cancelled) {
+        void pull()
+      }
+    }
+
     const stopBattery = $onBattery.listen(restartTimerIfViewed)
+    const stopPower = window.hermesDesktop?.onPowerResume?.(onPowerResume)
     window.addEventListener('focus', syncViewed)
     window.addEventListener('blur', syncViewed)
     document.addEventListener('visibilitychange', syncViewed)
@@ -275,6 +282,7 @@ export function FloatingPet() {
     return () => {
       cancelled = true
       stopBattery()
+      stopPower?.()
       window.removeEventListener('focus', syncViewed)
       window.removeEventListener('blur', syncViewed)
       document.removeEventListener('visibilitychange', syncViewed)

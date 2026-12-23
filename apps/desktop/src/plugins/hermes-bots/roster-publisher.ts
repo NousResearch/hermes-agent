@@ -3,10 +3,10 @@ import { QueryObserver } from '@tanstack/react-query'
 
 import {
   $botMeta,
+  ROSTER_FOCUS_MIN_GAP_MS,
   ROSTER_POLL_BACKSTOP_MS,
   ROSTER_SESSION_CHANGE_DEBOUNCE_MS,
   ROSTER_SESSION_CHANGE_GAP_MS,
-  ROSTER_STALE_MS,
   rosterQueryOptions,
   rosterWindowIsViewed
 } from './data'
@@ -59,22 +59,21 @@ export function startRosterPublisher(): () => void {
 
   const syncViewed = () => {
     const next = rosterWindowIsViewed()
+    const changed = next !== viewed
 
-    if (next === viewed) {
-      return
+    if (changed) {
+      viewed = next
+      observer.setOptions(optionsFor(host.state.connectionId.get()))
     }
-
-    viewed = next
-    observer.setOptions(optionsFor(host.state.connectionId.get()))
 
     if (viewed && host.state.gateway.get() === 'open') {
       const updatedAt = observer.getCurrentResult().dataUpdatedAt
 
-      if (dirtyWhileAway || Date.now() - updatedAt >= ROSTER_STALE_MS) {
+      if (dirtyWhileAway || Date.now() - updatedAt >= ROSTER_FOCUS_MIN_GAP_MS) {
         dirtyWhileAway = false
         void observer.refetch()
       }
-    } else if (!viewed && sessionTimer !== null) {
+    } else if (changed && !viewed && sessionTimer !== null) {
       clearTimeout(sessionTimer)
       sessionTimer = null
       dirtyWhileAway = true
@@ -131,10 +130,20 @@ export function startRosterPublisher(): () => void {
         })
       : null
 
+  const onPowerResume = () => {
+    if (host.state.gateway.get() === 'open') {
+      dirtyWhileAway = false
+      void observer.refetch()
+    }
+  }
+
+  let stopPower: (() => void) | undefined
+
   if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     window.addEventListener('focus', syncViewed)
     window.addEventListener('blur', syncViewed)
     document.addEventListener('visibilitychange', syncViewed)
+    stopPower = window.hermesDesktop?.onPowerResume?.(onPowerResume)
   }
 
   return () => {
@@ -144,6 +153,7 @@ export function startRosterPublisher(): () => void {
     }
 
     stopSessionsChanged?.()
+    stopPower?.()
 
     if (typeof window !== 'undefined' && typeof document !== 'undefined') {
       window.removeEventListener('focus', syncViewed)

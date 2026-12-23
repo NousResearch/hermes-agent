@@ -251,10 +251,16 @@ export function useTipRotation(copy: Translations['tips']) {
     offerUpdate()
     syncTimers()
 
+    const onPowerResume = () => {
+      offerUpdate()
+      syncTimers()
+    }
+
     window.addEventListener('keydown', noteTyping, true)
     window.addEventListener('blur', onBlur)
     window.addEventListener('focus', onFocus)
     document.addEventListener('visibilitychange', onVisibility)
+    const stopPower = window.hermesDesktop?.onPowerResume?.(onPowerResume)
 
     return () => {
       disposed = true
@@ -263,6 +269,7 @@ export function useTipRotation(copy: Translations['tips']) {
       unbindLocalModels()
       unbindActiveTip()
       unbindTours()
+      stopPower?.()
 
       if (timer !== undefined) {
         window.clearInterval(timer)

@@ -235,11 +235,9 @@ function useReconcileRosterOwner(
   }, [data, error, selectionHydrated, roster, sourceSnapshot, allMeta])
 }
 
-export function BotsPane() {
-  const { t } = useI18n()
-  const b = useBots()
-  const paneVisible = useValue($botsPaneVisible)
+function useRosterWindowViewed(): boolean {
   const [windowViewed, setWindowViewed] = useState(rosterWindowIsViewed)
+
   useEffect(() => {
     const sync = () => setWindowViewed(rosterWindowIsViewed())
 
@@ -254,11 +252,13 @@ export function BotsPane() {
       document.removeEventListener('visibilitychange', sync)
     }
   }, [])
-  const { data, error, isLoading, refetch } = useRoster({
-    pollMs: paneVisible && windowViewed ? ROSTER_POLL_VISIBLE_MS : false
-  })
+
+  return windowViewed
+}
+
+function useRosterSessionChangeRefetch(active: boolean, refetch: () => Promise<unknown>) {
   useEffect(() => {
-    if (!paneVisible || !windowViewed || typeof host.onEvent !== 'function') {
+    if (!active || typeof host.onEvent !== 'function') {
       return
     }
 
@@ -287,7 +287,41 @@ export function BotsPane() {
         clearTimeout(timer)
       }
     }
-  }, [paneVisible, refetch, windowViewed])
+  }, [active, refetch])
+}
+
+function useRosterWakeAndOpenRefetch(gatewayUp: boolean, paneVisible: boolean, refetch: () => Promise<unknown>) {
+  useEffect(() => {
+    if (gatewayUp && paneVisible) {
+      void refetch()
+    }
+  }, [gatewayUp, paneVisible, refetch])
+
+  useEffect(() => {
+    if (!gatewayUp || !paneVisible || typeof window === 'undefined') {
+      return
+    }
+
+    return window.hermesDesktop?.onPowerResume?.(() => {
+      void refetch()
+    })
+  }, [gatewayUp, paneVisible, refetch])
+}
+
+function useRosterActive(paneVisible: boolean): { active: boolean; pollMs: false | number } {
+  const windowViewed = useRosterWindowViewed()
+  const active = paneVisible && windowViewed
+
+  return { active, pollMs: active ? ROSTER_POLL_VISIBLE_MS : false }
+}
+
+export function BotsPane() {
+  const { t } = useI18n()
+  const b = useBots()
+  const paneVisible = useValue($botsPaneVisible)
+  const { active, pollMs } = useRosterActive(paneVisible)
+  const { data, error, isLoading, refetch } = useRoster({ pollMs })
+  useRosterSessionChangeRefetch(active, refetch)
   const gatewayState = useValue(host.state.gateway)
   const gatewayUp = gatewayState === 'open'
 
@@ -333,13 +367,9 @@ export function BotsPane() {
   const selectionHydrated = useValue($selectedRosterHydrated)
   const selectedRosterKey = useValue($selectedRosterKey)
 
-  // The socket opening (boot, SSH reconnect, sleep/wake) is the signal to
-  // retry immediately instead of waiting out the poll interval.
-  useEffect(() => {
-    if (gatewayUp) {
-      void refetch()
-    }
-  }, [gatewayUp, refetch])
+  // The socket opening (boot, SSH reconnect), opening/revealing the Bots pane,
+  // or waking from sleep refreshes immediately instead of waiting out the poll.
+  useRosterWakeAndOpenRefetch(gatewayUp, paneVisible, refetch)
   const allMeta = useValue($botMeta)
 
   // Resilience (@wesleysimplicio, #13): a failed refresh must not erase a

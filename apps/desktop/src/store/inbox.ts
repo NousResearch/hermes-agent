@@ -66,6 +66,7 @@ const TICK_COALESCE_MS = 1_500
 // Cap back-to-back tick-driven inbox reads during sustained bursts (e.g. many
 // unknown subagent ids), while keeping the first cron finish at TICK_COALESCE_MS.
 export const INBOX_TICK_MIN_GAP_MS = 5_000
+const INBOX_FOCUS_MIN_GAP_MS = 5_000
 // Older backends broadcast no change events: poll slowly instead.
 const BACKSTOP_POLL_MS = 60_000
 
@@ -342,6 +343,7 @@ export function watchInbox({ announce: raiseAlerts = true }: { announce?: boolea
   let tickTimer: null | ReturnType<typeof setTimeout> = null
   let pollTimer: null | ReturnType<typeof setInterval> = null
   let lastTickRefreshAt = -Infinity
+  let lastReturnRefreshAt = -Infinity
 
   const open = () => $gatewayState.get() === 'open'
 
@@ -390,7 +392,11 @@ export function watchInbox({ announce: raiseAlerts = true }: { announce?: boolea
     // for it then fails the scope check instead of painting or announcing.
     enterScope(currentScope().scope)
     syncPoll()
-    refreshIfOpen()
+
+    if (open()) {
+      lastReturnRefreshAt = Date.now()
+      void refreshInbox()
+    }
   }
 
   const unsubscribers = [
@@ -401,10 +407,44 @@ export function watchInbox({ announce: raiseAlerts = true }: { announce?: boolea
     $sessionsChangeTick.listen(onTick)
   ]
 
+  const onReturn = () => {
+    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+      return
+    }
+
+    const now = Date.now()
+
+    if (now - lastReturnRefreshAt < INBOX_FOCUS_MIN_GAP_MS) {
+      return
+    }
+
+    lastReturnRefreshAt = now
+    refreshIfOpen()
+  }
+
+  const onPowerResume = () => {
+    lastReturnRefreshAt = Date.now()
+    refreshIfOpen()
+  }
+
+  let stopPower: (() => void) | undefined
+
+  if (typeof window !== 'undefined' && typeof document !== 'undefined') {
+    window.addEventListener('focus', onReturn)
+    document.addEventListener('visibilitychange', onReturn)
+    stopPower = window.hermesDesktop?.onPowerResume?.(onPowerResume)
+  }
+
   onScopeOrState()
 
   return () => {
     unsubscribers.forEach(unsubscribe => unsubscribe())
+
+    if (typeof window !== 'undefined' && typeof document !== 'undefined') {
+      window.removeEventListener('focus', onReturn)
+      document.removeEventListener('visibilitychange', onReturn)
+      stopPower?.()
+    }
 
     if (tickTimer !== null) {
       clearTimeout(tickTimer)

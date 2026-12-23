@@ -285,4 +285,37 @@ describe('F1: idle subagent.list polling in Advanced mode', () => {
     })
     expect(subagentListCalls() - beforeSilence).toBeGreaterThanOrEqual(2)
   })
+
+  it('refreshes subagent.list immediately on power resume and when visibility returns', async () => {
+    let wake: (() => void) | undefined
+    const prevDesktop = window.hermesDesktop
+    Object.defineProperty(window, 'hermesDesktop', {
+      configurable: true,
+      value: { onPowerResume: (cb: () => void) => ((wake = cb), () => (wake = undefined)) }
+    })
+    try {
+      renderStack()
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0)
+      })
+      const baseCalls = subagentListCalls()
+
+      act(() => wake?.())
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0)
+      })
+      expect(subagentListCalls()).toBe(baseCalls + 1)
+
+      vi.spyOn(window.document, 'visibilityState', 'get').mockReturnValue('visible')
+      act(() => {
+        window.document.dispatchEvent(new Event('visibilitychange'))
+      })
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0)
+      })
+      expect(subagentListCalls()).toBe(baseCalls + 2)
+    } finally {
+      Object.defineProperty(window, 'hermesDesktop', { configurable: true, value: prevDesktop })
+    }
+  })
 })

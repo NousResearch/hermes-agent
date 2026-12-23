@@ -396,5 +396,26 @@ describe('useLiveWorkRoster', () => {
     })
     await tick(0)
     expect(h.request).toHaveBeenCalledTimes(1)
+
+    // Power resume refreshes immediately even inside the 5 s focus cooldown.
+    let wake: (() => void) | undefined
+    const prevDesktop = window.hermesDesktop
+    Object.defineProperty(window, 'hermesDesktop', {
+      configurable: true,
+      value: { onPowerResume: (cb: () => void) => ((wake = cb), () => (wake = undefined)) }
+    })
+    try {
+      cleanup()
+      h.request.mockClear()
+      renderHook(() => useLiveWorkRoster())
+      await tick(0)
+      h.request.mockClear()
+      await tick(500)
+      act(() => wake?.())
+      await tick(0)
+      expect(h.request).toHaveBeenCalledTimes(1)
+    } finally {
+      Object.defineProperty(window, 'hermesDesktop', { configurable: true, value: prevDesktop })
+    }
   })
 })

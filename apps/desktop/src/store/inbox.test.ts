@@ -281,4 +281,58 @@ describe('inbox store', () => {
       vi.useRealTimers()
     }
   })
+
+  it('refreshes inbox on focus (past 5 s cooldown) and immediately on power resume', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(100_000)
+    const winListeners = new Map<string, Set<() => void>>()
+    const docListeners = new Map<string, Set<() => void>>()
+    let wake: (() => void) | undefined
+    vi.stubGlobal('window', {
+      addEventListener: (t: string, fn: () => void) => winListeners.set(t, (winListeners.get(t) ?? new Set()).add(fn)),
+      removeEventListener: (t: string, fn: () => void) => winListeners.get(t)?.delete(fn),
+      hermesDesktop: { onPowerResume: (cb: () => void) => ((wake = cb), () => (wake = undefined)) }
+    })
+    vi.stubGlobal('document', {
+      visibilityState: 'visible',
+      addEventListener: (t: string, fn: () => void) => docListeners.set(t, (docListeners.get(t) ?? new Set()).add(fn)),
+      removeEventListener: (t: string, fn: () => void) => docListeners.get(t)?.delete(fn)
+    })
+
+    serveList([item('inbox-1')])
+    $gatewayState.set('open')
+    const stop = watchInbox({ announce: false })
+    try {
+      await vi.advanceTimersByTimeAsync(0)
+      requestGatewayForAgent.mockClear()
+
+      // Inside 5 s cooldown: focus is ignored.
+      await vi.advanceTimersByTimeAsync(2_000)
+      for (const fn of winListeners.get('focus') ?? []) {
+        fn()
+      }
+      await vi.advanceTimersByTimeAsync(0)
+      expect(requestGatewayForAgent).not.toHaveBeenCalled()
+
+      // Past 5 s cooldown: focus refreshes.
+      serveList([item('inbox-1')])
+      await vi.advanceTimersByTimeAsync(4_000)
+      for (const fn of winListeners.get('focus') ?? []) {
+        fn()
+      }
+      await vi.advanceTimersByTimeAsync(0)
+      expect(requestGatewayForAgent).toHaveBeenCalledTimes(1)
+
+      // Power resume refreshes immediately inside cooldown.
+      serveList([item('inbox-1')])
+      await vi.advanceTimersByTimeAsync(500)
+      wake?.()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(requestGatewayForAgent).toHaveBeenCalledTimes(2)
+    } finally {
+      stop()
+      vi.unstubAllGlobals()
+      vi.useRealTimers()
+    }
+  })
 })

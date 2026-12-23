@@ -101,11 +101,21 @@ export function useSubagentSnapshot(sessionId: string | null, poll = true, store
       void refresh()
     }
 
+    const retryOnVisible = () => {
+      if (document.visibilityState === 'visible') {
+        retry()
+      }
+    }
+
     window.addEventListener('focus', retry)
+    document.addEventListener('visibilitychange', retryOnVisible)
+    const stopPower = window.hermesDesktop?.onPowerResume?.(retry)
 
     return () => {
       state.gen += 1
       window.removeEventListener('focus', retry)
+      document.removeEventListener('visibilitychange', retryOnVisible)
+      stopPower?.()
     }
   }, [sessionId, gatewayState, paneVisible, refresh])
 

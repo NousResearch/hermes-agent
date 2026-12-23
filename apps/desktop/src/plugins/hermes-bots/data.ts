@@ -15,18 +15,8 @@ import { botsText } from './i18n'
 import { defaultBotMachineName, displayName } from './labels'
 import { findQualifiedMentionBot } from './mention-match'
 import { hydrateRemoteRoster, rosterRevision } from './remote-roster'
-import {
-  aliasIdentityFor,
-  beginAliasRouteIndex,
-  botConnectionRoute,
-  botRosterMeta,
-  botRouteKey,
-  botWorkspaceOwnerKey,
-  indexAliasRoutes,
-  requestForBot,
-  resolveBotConnectionRoute,
-  setBotsWorkspaceOwner
-} from './routing'
+import { ROSTER_POLL_VISIBLE_MS, ROSTER_STALE_MS, type RosterQueryOptions, rosterRefetchInterval } from './roster-poll-config'
+import { aliasIdentityFor, beginAliasRouteIndex, botConnectionRoute, botRosterMeta, botRouteKey, botWorkspaceOwnerKey, indexAliasRoutes, requestForBot, resolveBotConnectionRoute, setBotsWorkspaceOwner } from './routing'
 import { rpcMethodMissing } from './rpc-errors'
 import { getPluginCtx, ID, isRelayedBrowserSecondaryWindow } from './shared'
 import type {
@@ -40,20 +30,8 @@ import type {
   SessionPreview
 } from './types'
 
+export { ROSTER_ERROR_BACKOFF_MAX_MS, ROSTER_FOCUS_MIN_GAP_MS, ROSTER_POLL_BACKSTOP_MS, ROSTER_POLL_VISIBLE_MS, ROSTER_SESSION_CHANGE_DEBOUNCE_MS, ROSTER_SESSION_CHANGE_GAP_MS, ROSTER_STALE_MS, type RosterQueryOptions, rosterWindowIsViewed } from './roster-poll-config'
 export const ROSTER_KEY = [ID, 'roster']
-/** Active Bots-pane backstop when the window is viewed; `sessions.changed` carries
- *  live preview/canonical-session updates inside a few seconds, and local mutations
- *  invalidate `ROSTER_KEY` immediately. */
-export const ROSTER_POLL_VISIBLE_MS = 30_000
-/** Headless background publisher backstop when no Bots pane is mounted. */
-export const ROSTER_POLL_BACKSTOP_MS = 120_000
-/** Window-focus catch-up floor and TanStack freshness window. */
-export const ROSTER_STALE_MS = 15_000
-/** Cap exponential backoff when `profiles.list` fails against an overloaded gateway. */
-export const ROSTER_ERROR_BACKOFF_MAX_MS = 300_000
-/** Coalesce bursty `sessions.changed` notifications (e.g. many running subagents). */
-export const ROSTER_SESSION_CHANGE_DEBOUNCE_MS = 2_000
-export const ROSTER_SESSION_CHANGE_GAP_MS = 30_000
 // Bounded retries. `retry: true` keeps React Query in isLoading until the
 // first success, so a stalled profiles.list (live state.db write lock, SSH
 // flap) leaves the Bots sidebar on a spinner with no error card. The
@@ -1136,19 +1114,7 @@ async function reconcileBotMeta(rows: RosterRow[], fetchedAt: number, checkOwner
   )
 }
 
-export interface RosterQueryOptions {
-  /** Base polling interval in ms, or `false` for passive/hidden observers that
-   *  read the shared cache without driving their own timer. */
-  pollMs?: false | number
-}
-
-export function rosterWindowIsViewed(): boolean {
-  return typeof document === 'undefined' || (document.visibilityState === 'visible' && document.hasFocus())
-}
-
-/** The live roster query for one connection: the Bots pane's `useRoster` and the headless
- *  publisher (`roster-publisher.ts`) observe the same cache entry, with error backoff and
- *  caller-scoped polling (`pollMs: false` when hidden, unfocused, or passive). */
+/** The live roster query for one connection with caller-scoped polling and error backoff. */
 export function rosterQueryOptions(activeConnectionId: null | string | undefined, options?: RosterQueryOptions) {
   const basePollMs = options?.pollMs === undefined ? ROSTER_POLL_VISIBLE_MS : options.pollMs
 
@@ -1169,13 +1135,7 @@ export function rosterQueryOptions(activeConnectionId: null | string | undefined
         },
         signal
       ),
-    refetchInterval:
-      basePollMs === false
-        ? (false as const)
-        : (query: { state: { errorUpdateCount: number; status: string } }) =>
-            query.state.status === 'error'
-              ? Math.min(ROSTER_ERROR_BACKOFF_MAX_MS, basePollMs * 2 ** Math.max(0, query.state.errorUpdateCount - 1))
-              : basePollMs,
+    refetchInterval: rosterRefetchInterval(basePollMs),
     refetchOnWindowFocus: true,
     staleTime: ROSTER_STALE_MS,
     retry: ROSTER_QUERY_RETRY,

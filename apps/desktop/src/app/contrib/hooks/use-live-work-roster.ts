@@ -412,9 +412,20 @@ export function useLiveWorkRoster() {
       startTimer()
     }
 
+    const onPowerResume = () => {
+      if (cancelled) {
+        return
+      }
+
+      lastHydrate = Date.now()
+      backoff.clear()
+      refresh(true)
+    }
+
     window.addEventListener('focus', syncViewed)
     window.addEventListener('blur', syncViewed)
     document.addEventListener('visibilitychange', syncViewed)
+    const unsubscribePower = window.hermesDesktop?.onPowerResume?.(onPowerResume)
 
     return () => {
       cancelled = true
@@ -428,6 +439,7 @@ export function useLiveWorkRoster() {
       window.removeEventListener('focus', syncViewed)
       window.removeEventListener('blur', syncViewed)
       document.removeEventListener('visibilitychange', syncViewed)
+      unsubscribePower?.()
       unsubscribers.forEach(unsubscribe => unsubscribe())
       $liveWorkRosterRoutes.set({})
     }

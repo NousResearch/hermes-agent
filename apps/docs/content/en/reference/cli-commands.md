@@ -1585,12 +1585,13 @@ Common examples:
 ```bash
 hermes skills browse
 hermes skills browse --source official
-hermes skills search react --source skills-sh
+hermes skills search react
+hermes skills search airbnb --source browse-sh
 hermes skills search https://mintlify.com/docs --source well-known
 hermes skills inspect official/security/1password
-hermes skills inspect skills-sh/vercel-labs/json-render/json-render-react
+hermes skills inspect anthropics/skills/pdf
 hermes skills install official/mcp/fastmcp
-hermes skills install skills-sh/anthropics/skills/pdf --force
+hermes skills install anthropics/skills/pdf --force
 hermes skills install https://sharethis.chat/SKILL.md                     # Direct URL (+ referenced support files)
 hermes skills install https://example.com/SKILL.md --name my-skill        # Override name when frontmatter has none
 hermes skills check
@@ -1607,7 +1608,7 @@ Notes:
 - If the destination contains a skill the Hub does not manage, installation fails even with `--yes`. Move the directory first, or use `--force` to replace it and all its files.
 - `--force` can override non-dangerous policy blocks for third-party/community skills.
 - `--force` does not override a `dangerous` scan verdict.
-- `--source skills-sh` searches the public `skills.sh` directory.
+- `--source skills-sh` and `--source clawhub` are refused: Hermes no longer sources skills from the `skills.sh` directory or ClawHub (search, browse, install, inspect, and updates all refuse with a notice). Use plain GitHub `owner/repo/skill` identifiers instead — the same repos that published to those registries install via the `github` source.
 - `--source well-known` lets you point Hermes at a site exposing `/.well-known/skills/index.json`.
 - `--source browse-sh` searches [browse.sh](https://browse.sh)'s catalog of 200+ site-specific browser-automation skills. Identifiers look like `browse-sh/airbnb.com/search-listings-ddgioa`.
 - Passing an `http(s)://…/*.md` URL installs `SKILL.md` plus explicitly referenced files under `references/`, `templates/`, `scripts/`, `assets/`, and `examples/`. When frontmatter has no `name:` and the URL slug isn't a valid identifier, an interactive terminal prompts for a name; non-interactive surfaces (`/skills install` inside the TUI, gateway platforms) require `--name <x>` instead.

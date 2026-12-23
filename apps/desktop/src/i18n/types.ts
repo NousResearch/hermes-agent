@@ -3282,6 +3282,8 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     attach: string
     queued: (count: number) => string
     queuedPaused: (count: number) => string
+    queuedAutomatic: (count: number) => string
+    queueAutomaticNote: string
     attachmentOnly: string
     emptyTurn: string
     hiddenQueued: string
@@ -3686,6 +3688,11 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     viewDocs: string
     installTo: string
     retryAfterRun: string
+    chooseCloudAgents: string
+    runLocally: string
+    fullDesktopDownload: string
+    remoteAccessOff: string
+    changeCloudAccount: string
     setupChoiceTitle: string
     setupChoiceDesc: string
     setupChoiceDescLocal: string

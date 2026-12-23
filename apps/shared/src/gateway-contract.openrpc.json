@@ -9662,6 +9662,18 @@
             ],
             "default": null,
             "title": "Delivered"
+          },
+          "submission_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Submission Id"
           }
         },
         "required": [
@@ -14130,6 +14142,11 @@
           "device_bridge_connections": {
             "default": false,
             "title": "Device Bridge Connections",
+            "type": "boolean"
+          },
+          "device_bridge_allowlist": {
+            "default": false,
+            "title": "Device Bridge Allowlist",
             "type": "boolean"
           }
         },
@@ -28108,7 +28125,7 @@
       },
       "MessageStartPayload": {
         "additionalProperties": false,
-        "description": "``message.start``. Empty from the TUI gateway's emitters and for an ordinary admission;\n``gateway/session_authority._stamp_claim`` adds an automation admission's async-result card\n(``session_automation.admission_display``: a background-process completion) and its model\ntext, so a viewer that did not submit the turn paints the same header the submitter would.",
+        "description": "``message.start``. Automation admissions carry their async-result card\n(``session_automation.admission_display``); visible human admissions carry their public\nprompt fields (``session_display.start_user_prompt_payload``) so peer viewers watching an\nopen session render messages sent from another client (e.g. Mobile \u2192 Desktop) live.",
         "properties": {
           "display_kind": {
             "anyOf": [
@@ -28169,6 +28186,69 @@
             ],
             "default": null,
             "title": "Turn Id"
+          },
+          "user_text": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "User Text"
+          },
+          "user_attachment_refs": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "User Attachment Refs"
+          },
+          "user_submission_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "User Submission Id"
+          },
+          "user_prompt_deferred": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "User Prompt Deferred"
+          },
+          "user_prompt_batch": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "User Prompt Batch"
           }
         },
         "title": "MessageStartPayload",
@@ -53867,6 +53947,23 @@
             "title": "Off Profiles",
             "type": "array"
           },
+          "on_profiles": {
+            "anyOf": [
+              {
+                "items": {
+                  "maxLength": 128,
+                  "type": "string"
+                },
+                "maxItems": 512,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "On Profiles"
+          },
           "connection_id": {
             "default": "",
             "maxLength": 128,
@@ -53893,7 +53990,7 @@
       },
       "UserDeviceOff": {
         "additionalProperties": false,
-        "description": "The Desktop's \"Execution on this computer\" setting is Off: only the install id, never the machine's\nfacts (hostname, user, home, OS), so a backend learns \"turned off\" and nothing about the computer. It\nwithdraws the device from a session that already had it (its calls get the turned-off error, its tools\nand prompt stay) and never gives it to one that did not. ``device: null`` still means Off for a\nconnection that declared before.",
+        "description": "The Desktop's \"Execution on this computer\" setting is Off: only the install and optional connection\nids, never the machine's facts (hostname, user, home, OS). It\nwithdraws the device from a session that already had it (its calls get the turned-off error, its tools\nand prompt stay) and never gives it to one that did not. ``device: null`` still means Off for a\nconnection that declared before.",
         "properties": {
           "device_id": {
             "maxLength": 64,
@@ -53905,6 +54002,12 @@
           "mode": {
             "const": "off",
             "title": "Mode",
+            "type": "string"
+          },
+          "connection_id": {
+            "default": "",
+            "maxLength": 128,
+            "title": "Connection Id",
             "type": "string"
           }
         },
@@ -56165,7 +56268,7 @@
       },
       "WorkerAdoption": {
         "additionalProperties": true,
-        "description": "The adopted execution plus what this owner supports: ``dispatch_receipts`` means an occupied-ID\n``delegation.dispatch`` refusal is recorded as a replayable receipt (``refusal_receipt``).",
+        "description": "The adopted execution plus what this owner supports: ``dispatch_receipts`` means an occupied-ID\n``delegation.dispatch`` refusal is recorded as a replayable receipt (``refusal_receipt``);\n``publish_excluded_tail_ids`` means ``compression.publish`` accepts ``excluded_tail_ids``;\n``compaction_prompt`` means ``compression.archive`` accepts ``system_prompt`` and commits it with the\ntranscript. An owner predating any of them omits it.",
         "properties": {
           "execution_id": {
             "title": "Execution Id",
@@ -56197,6 +56300,16 @@
           },
           "dispatch_receipts": {
             "title": "Dispatch Receipts",
+            "type": "boolean"
+          },
+          "publish_excluded_tail_ids": {
+            "default": false,
+            "title": "Publish Excluded Tail Ids",
+            "type": "boolean"
+          },
+          "compaction_prompt": {
+            "default": false,
+            "title": "Compaction Prompt",
             "type": "boolean"
           }
         },
@@ -58290,7 +58403,7 @@
     },
     {
       "name": "message.start",
-      "summary": "A turn began streaming; an automation turn carries its async-result card.",
+      "summary": "A turn began streaming; carries either an automation card or public human prompt fields for peer viewers.",
       "params": [
         {
           "name": "payload",

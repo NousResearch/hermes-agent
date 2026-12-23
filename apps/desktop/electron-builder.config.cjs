@@ -135,10 +135,9 @@ module.exports = {
       ],
   extraMetadata: {
     name: appNamePascal,
-    // Electron bootstrap reads package.productName before main.ts. Keep the
-    // shipped stable default, but isolate nonstable userData from first access.
-    // A stable-branded channel has no token and keeps stable's userData.
-    ...((channelRequest && token) || appNamePascal !== artifactNamePascal ? { productName: displayName } : {}),
+    // Electron reads productName before main.ts pins userData. Only stable
+    // full Desktop (including Store and stable branding) should use Hermes.
+    ...(light || (channelRequest && token) || appNamePascal !== artifactNamePascal ? { productName: displayName } : {}),
     desktopName: appId
   },
   directories: {
@@ -285,7 +284,9 @@ module.exports = {
     extraResources: [
       { from: 'scripts/update-relaunch-waiter.ps1', to: 'update-relaunch-waiter.ps1' },
       { from: 'scripts/stage-msix-update.ps1', to: 'stage-msix-update.ps1' },
-      ...(autoUpdateFeed ? [{ from: 'build/Update.appinstaller', to: 'Update.appinstaller' }] : [])
+      ...(autoUpdateFeed ? [{ from: 'build/Update.appinstaller', to: 'Update.appinstaller' }] : []),
+      // Still packed: Light unpacks it outside the app folder (electron/light-tools.ts).
+      ...(light ? [{ from: 'build/portable-git.sfx', to: 'portable-git.sfx' }] : [])
     ],
     ...windowsSigning()
   },

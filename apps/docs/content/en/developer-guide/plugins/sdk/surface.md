@@ -173,7 +173,7 @@ Bounded text rendered once for a new session, after memory.
 `from hermes_sdk.surface import SystemPromptSection`
 
 ```python
-SystemPromptSection(id: str, content: PromptContent, max_chars: int)
+SystemPromptSection(id: str, content: PromptContent, max_chars: int | None)
 ```
 
 See [`PromptContent`](./surface.md#prompt-content).

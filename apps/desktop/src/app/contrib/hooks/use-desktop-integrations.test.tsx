@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { onComposerInsertRequest } from '@/app/chat/composer/focus'
 import { registerTerminalContextMenu } from '@/app/right-sidebar/terminal/terminal-context-menu'
+import { markSessionCreatedThisRun } from '@/app/session/hooks/use-session-actions/created-this-run'
 import { group } from '@/components/pane-shell/tree/model'
 import { $layoutTree } from '@/components/pane-shell/tree/store'
 import { setApiRequestConnection, setApiRequestProfile } from '@/hermes'
@@ -779,6 +780,38 @@ describe('useDesktopIntegrations', () => {
     const workChat = () => session({ connection_id: 'local', id: 'work-chat', profile: 'work' })
     const defaultChat = () => session({ connection_id: 'local', id: 'default-chat', profile: 'default' })
     const focusedKey = () => `hermes.desktop.lastFocusedChat${activeConnectionScopeSuffix()}`
+
+    it('remembers a newly sent chat when the user quits before startup reads settle', () => {
+      const id = 'first-send-during-boot'
+      const row = session({ connection_id: 'remote', id, profile: 'default' })
+      const view = render()
+      act(() => {
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }))
+      })
+      markSessionCreatedThisRun(id)
+      setSessionOwnerHint(id, { connectionId: 'remote', profile: 'default' })
+      const route = {
+        activeProfile: 'default',
+        locationPathname: sessionRoute(id),
+        profileReady: false,
+        resumeExhaustedSessionId: null,
+        resumeLastSession: true,
+        routedSessionId: id
+      }
+
+      // A same-id row from a different gateway must not become the launch target.
+      view.rerender({ ...route, sessions: [{ ...row, connection_id: 'other' }] })
+      expect(window.localStorage.getItem(focusedKey())).toBeNull()
+      expect(window.localStorage.getItem('hermes.desktop.lastSessionId.profile.default')).toBeNull()
+      view.rerender({ ...route, sessions: [row] })
+      expect(navigate).not.toHaveBeenCalled()
+      view.unmount()
+
+      _resetSessionOwnerHintsForTests()
+      render({ profileReady: true, sessions: [row] })
+      expect(navigate).toHaveBeenCalledWith(sessionRoute(id), { replace: true })
+      expect(getSessionOwnerHint(id)).toMatchObject({ connectionId: 'remote', profile: 'default' })
+    })
 
     it("reopens another agent's chat through that agent's route after a relaunch", () => {
       const sessions = [defaultChat(), workChat()]

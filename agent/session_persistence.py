@@ -422,7 +422,9 @@ def _reserve_batch_uids(agent, rows: list[dict], messages: list[dict]) -> None:
     tool_batch = any(row["role"] == "tool" or (row["role"] == "assistant" and row["tool_calls"]) for row in rows)
     staged_user = getattr(agent, "_issued_turn_user_uid", None)
     # Turn start can flush accepted input alone, before the first tool request. Only reserve
-    # those user rows we own: a caller-supplied uid alone does not establish a retry.
+    # those user rows we own (a minted uid or a supplied one the turn adopted from
+    # ``persist_user_message_uid``): a row carrying some other caller-supplied uid alone does
+    # not establish a retry.
     for row, msg in zip(rows, messages):
         uid = row.get(MESSAGE_UID)
         owned_user = row["role"] == "user" and staged_user == (agent.session_id, uid)
@@ -490,6 +492,34 @@ def _db_flush_write(agent, batch_rows: list[dict[str, Any]], batch_msgs: list[di
         # the live transcript so forks/compaction built from memory carry one checkpoint too. Markers stay:
         # the rows are durable exactly as the dicts now read.
         drop_shadowed_checkpoints(messages)
+
+
+def _settle_unacknowledged_input(agent) -> bool:
+    """Learn what became of an early input write that raised (``save_input_before_compaction``) before anything
+    is written over it. The row may be there without its acknowledgement, and by now the live dict may carry
+    injected context, so a plain retry would no longer match it and would add a second row. Reads only: a row
+    under the input's uid is adopted by address, so the flush that follows rewrites it in place; no such row
+    means the flush inserts it. False while the store cannot answer: the outcome is unknown, write nothing."""
+    pending = getattr(agent, "_unsettled_input", None)
+    if pending is None:
+        return True
+    from agent.agent_init_session import agent_interface
+    (session_id, msg), store = pending, agent_interface(agent)
+    if store is not None and session_id == agent.session_id and not msg.get(_DB_PERSISTED_MARKER):
+        uid = message_uid_or_none(msg)
+        try:
+            row_id = next((int(r.id) for r in store.messages.read_transcript(session_id)
+                           if r.role == "user" and r.message_uid == uid), None)
+            if row_id is not None:
+                msg["_row_id"] = row_id
+                # Addressed but without a version: the store hands back the row's snapshot and writes nothing.
+                _db_flush_write(agent, [_db_flush_row(agent, msg, True)], [msg], [msg])
+                msg.pop(_DB_PERSISTED_MARKER, None)  # the flush compares it with the row and carries what changed
+        except Exception as exc:  # health: allow BLE001 -- unknown stays unknown; the next flush asks again
+            logger.warning("outcome of the input write is still unknown for session=%s: %s", session_id, exc)
+            return False
+    agent._unsettled_input = None
+    return True
 
 
 def _db_flush_adopt_compression_tip(agent) -> bool:
@@ -697,6 +727,8 @@ class SessionPersistenceMixin:
         try:
             if not self._session_db_created:  # retry row creation if the earlier attempt failed transiently
                 self._ensure_db_session()
+            if not _settle_unacknowledged_input(self):
+                return False
             # getattr: object.__new__ test agents flush without running AIAgent init.
             replay = getattr(self, "_session_row_replay_pending", None) == self.session_id
             batch_rows, batch_msgs = _db_flush_collect(self, messages, conversation_history, replay)

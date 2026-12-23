@@ -75,6 +75,10 @@ def bind_services(
         names, active = ctx.sdk_profiles()
         return Profiles(tuple(names), active)
 
+    def cli_prefix() -> str:
+        check()
+        return str(ctx.sessions.cli_prefix())
+
     def process_role():
         check()
         return ctx.process_role()
@@ -95,4 +99,5 @@ def bind_services(
         mcp=_Mcp(ctx, check), host_settings=_HostSettings(ctx, check), _skills=skills,
         state=_StateAdapter(ctx, check), events=_Events(ctx, check),
         _legacy_directory=legacy_data_dir, _curated_memory=curated_memory,
+        _cli_prefix=cli_prefix,
     )

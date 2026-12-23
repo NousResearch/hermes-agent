@@ -27,8 +27,7 @@ _LogicalCall = tuple[relay_runtime.RelayTurnContext, Any, str]
 # close must not hang the worker thread or hold the runtime lease forever.
 _ACLOSE_TIMEOUT = 10.0
 
-# Bound for waiting on a cancelled ``asyncio.to_thread`` chunk reader to unwind
-# after ``shutdown(SHUT_RDWR)`` before ``raw_stream.close()`` releases its FD.
+# Bound for a chunk reader to unwind once its socket was shut down (normally milliseconds).
 _READER_UNWIND_TIMEOUT = 2.0
 
 
@@ -309,59 +308,29 @@ def _aclose_on_loop(loop: asyncio.AbstractEventLoop, stream: Any) -> bool:
     return True
 
 
-def _socket_from_raw_stream(raw_stream: Any) -> Any:
-    """Return the raw socket behind a provider stream (OpenAI/Anthropic/httpx), or None."""
-    if raw_stream is None:
-        return None
-    from agent.agent_runtime_helpers import _socket_from_response
-    response = getattr(raw_stream, "response", None)
-    if response is not None:
-        sock = _socket_from_response(response)
-        if sock is not None:
-            return sock
-    return _socket_from_response(raw_stream)
-
-
-def _shutdown_raw_stream_socket(raw_stream: Any) -> bool:
-    """Abort any blocked socket read on ``raw_stream`` via ``shutdown(SHUT_RDWR)`` (never ``close()``).
-    Returns True when a socket was found and shut down."""
-    try:
-        sock = _socket_from_raw_stream(raw_stream)
-        if sock is None:
-            return False
-        from agent.agent_runtime_helpers import _shutdown_socket
-        _shutdown_socket(sock)
-        return True
-    except Exception:
-        logger.debug("Relay provider stream socket shutdown failed", exc_info=True)
-        return False
-
-
 def _next_provider_chunk(
-    callback: Callable[..., Any],
-    raw_iterator: Any,
-    *,
-    started: threading.Event | None = None,
-    done: threading.Event | None = None,
-    cancelled: threading.Event | None = None,
+    callback: Callable[..., Any], raw_iterator: Any, reader_idle: threading.Event,
 ) -> tuple[Any, bool]:
     """Read one synchronous provider chunk without leaking StopIteration through a Future."""
-    if started is not None:
-        started.set()
+    reader_idle.clear()  # on this thread: a queued read that gets cancelled never runs, so it stays idle
     try:
-        if cancelled is not None and cancelled.is_set():
-            return None, True
         return callback(next, raw_iterator), False
     except StopIteration:
         return None, True
-    except Exception:
-        if cancelled is not None and cancelled.is_set():
-            logger.debug("Ignoring provider chunk read error after stream abort", exc_info=True)
-            return None, True
-        raise
     finally:
-        if done is not None:
-            done.set()
+        reader_idle.set()
+
+
+def _shutdown_stream_socket(raw_stream: Any) -> bool:
+    """Wake the thread reading ``raw_stream`` by shutting down (never closing) its socket.
+    False when it has none to shut down (a plain generator, a non-httpx SDK)."""
+    from agent.agent_runtime_helpers import _shutdown_socket
+    from agent.auxiliary_stream_watchdog import _stream_socket
+    sock = _stream_socket(raw_stream)
+    if sock is None:
+        return False
+    _shutdown_socket(sock)
+    return True
 
 
 class ManagedLlmStream(Iterator[Any]):
@@ -393,10 +362,8 @@ class ManagedLlmStream(Iterator[Any]):
         self._completed_response_predicate = completed_response_predicate
         self._raw_chunks: list[tuple[Any, Any]] = []
         self._prefetched_chunks: list[Any] = []
-        self._reader_cancelled = threading.Event()
-        self._reader_started: threading.Event | None = None
-        self._reader_done: threading.Event | None = None
-        self._raw_stream_closed = False
+        self._reader_idle = threading.Event()  # cleared while a worker thread reads the provider stream
+        self._reader_idle.set()
         attempt = _ManagedAttempt.resolve(session_id, request, metadata, name=name, model_name=model_name)
         if attempt is None:
             self._start_unmanaged(request)
@@ -416,46 +383,23 @@ class ManagedLlmStream(Iterator[Any]):
             self._on_stream_created(raw_stream)
         self._stream = iter(raw_stream)
 
-    def _abort_provider_stream(self) -> bool:
-        """Stop queued thread-pool reads and shut down any active provider socket."""
-        self._reader_cancelled.set()
-        return _shutdown_raw_stream_socket(self._raw_stream_resource)
-
-    def _close_managed_raw_stream(
-        self,
-        raw_stream: Any,
-        run_callback: Callable[..., Any] | None = None,
-    ) -> None:
-        """Unblock an active socket reader and close ``raw_stream`` at most once."""
-        if raw_stream is None or self._raw_stream_closed:
+    def _close_raw_stream(self, close: Callable[[], Any]) -> None:
+        """Close the managed provider stream, never under its own reader. That frees the FD number the
+        reader's TLS read still polls; once another socket takes it the read spins forever (#174256)."""
+        if (
+            not self._reader_idle.is_set() and _shutdown_stream_socket(self._raw_stream_resource)
+            and not self._reader_idle.wait(_READER_UNWIND_TIMEOUT)
+        ):
+            logger.warning("Provider stream reader still busy %ss after its socket was shut down; leaving it unclosed",
+                           _READER_UNWIND_TIMEOUT)
             return
-        self._raw_stream_closed = True
-        if self._raw_stream_resource is raw_stream:
-            self._raw_stream_resource = None
-        self._reader_cancelled.set()
-        started, done = self._reader_started, self._reader_done
-        reader_in_flight = (
-            started is not None and done is not None
-            and started.is_set() and not done.is_set()
-        )
-        if reader_in_flight:
-            if _shutdown_raw_stream_socket(raw_stream) and not done.wait(timeout=_READER_UNWIND_TIMEOUT):
-                logger.warning(
-                    "Relay provider stream reader did not unwind within %ss after socket shutdown; "
-                    "skipping raw stream close to avoid closing an in-use socket FD",
-                    _READER_UNWIND_TIMEOUT,
-                )
-                return
-        close = getattr(raw_stream, "close", None)
-        if callable(close):
-            try:
-                if run_callback is not None:
-                    run_callback(close)
-                else:
-                    close()
-            except BaseException as exc:
-                self._close_error = exc
-                raise
+        close()
+
+    def _stop_reader(self) -> None:
+        """Wake a reader that Relay's own close did not reach."""
+        raw_stream, self._raw_stream_resource = self._raw_stream_resource, None
+        if not self._reader_idle.is_set():
+            _shutdown_stream_socket(raw_stream)
 
     async def _provider_stream(self, attempt: _ManagedAttempt, next_request: Any):
         """Relay's provider callback: run the factory and yield JSON-encoded chunks."""
@@ -476,12 +420,8 @@ class ManagedLlmStream(Iterator[Any]):
                 # Off the loop: Relay pulls the next provider chunk before it hands over the
                 # current one, so a blocking read here withholds each chunk until the provider
                 # sends the next. Text vanishes for every provider pause and a steer aborts it.
-                reader_started = self._reader_started = threading.Event()
-                reader_done = self._reader_done = threading.Event()
                 chunk, exhausted = await asyncio.to_thread(
-                    _next_provider_chunk, run_callback, raw_iterator,
-                    started=reader_started, done=reader_done, cancelled=self._reader_cancelled,
-                )
+                    _next_provider_chunk, run_callback, raw_iterator, self._reader_idle)
                 if exhausted:
                     break
                 if self._accept_chunk is not None and not run_callback(self._accept_chunk, chunk):
@@ -489,13 +429,18 @@ class ManagedLlmStream(Iterator[Any]):
                 encoded_chunk = _jsonable(chunk)
                 self._raw_chunks.append((encoded_chunk, chunk))
                 yield encoded_chunk
-            if not self._reader_cancelled.is_set():
-                self._provider_completed = True
+            self._provider_completed = True
         except BaseException as exc:
             self._callback_error = exc
             raise
         finally:
-            self._close_managed_raw_stream(raw_stream, run_callback)
+            close = getattr(raw_stream, "close", None)
+            if callable(close):
+                try:
+                    self._close_raw_stream(partial(run_callback, close))
+                except BaseException as exc:
+                    self._close_error = exc
+                    raise
 
     def _relay_finalizer(self, attempt: _ManagedAttempt) -> Any:
         # Relay may call this while unwinding a provider-stream failure; keep the original
@@ -535,13 +480,11 @@ class ManagedLlmStream(Iterator[Any]):
                 return
             try:
                 if self._loop is not None:
-                    if not self._provider_completed:
-                        self._abort_provider_stream()
+                    self._stop_reader()
                     self._finish_logical("cancelled" if _is_cancellation(exc) else "failed", error=exc)
                     self._loop.close()
             finally:
                 self._loop = None
-                self._raw_stream_resource = None
                 self._release_runtime_lease()
             raise
 
@@ -650,8 +593,6 @@ class ManagedLlmStream(Iterator[Any]):
         """Switch a failed Relay stream to its undelivered provider chunks."""
         pending = [raw for _encoded, raw in self._raw_chunks]
         self._raw_chunks.clear()
-        if not self._provider_completed:
-            self._abort_provider_stream()
         loop, relay_stream = self._loop, self._stream
         self._loop, self._stream, self._raw_stream_resource, self._accept_chunk = None, iter(pending), None, None
         try:
@@ -696,20 +637,11 @@ class ManagedLlmStream(Iterator[Any]):
             if loop is None:
                 self._close_provider_resources()
             else:
-                if not self._provider_completed:
-                    self._abort_provider_stream()
                 try:
                     close_loop = _aclose_on_loop(loop, self._stream)
                 except Exception as exc:
                     self._keep_first_close_error(exc)
-                finally:
-                    remaining = self._raw_stream_resource
-                    if remaining is not None:
-                        try:
-                            self._close_managed_raw_stream(remaining)
-                        except Exception as exc:
-                            self._keep_first_close_error(exc)
-                            logger.debug("Provider stream cleanup failed", exc_info=True)
+                self._stop_reader()
             self._finish_logical(logical_outcome, error)
             if close_loop:
                 loop.close()

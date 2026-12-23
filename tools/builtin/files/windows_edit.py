@@ -66,9 +66,10 @@ def _plain_chain(path: Path, *, directory: bool) -> bool:
     for part in (*reversed(path.parents), path):
         info = part.lstat()
         blocked = stat.FILE_ATTRIBUTE_REPARSE_POINT | stat.FILE_ATTRIBUTE_OFFLINE
-        if part != Path(path.anchor):  # The drive root itself commonly has SYSTEM set.
-            # MSYS emulated links can be SYSTEM files or READONLY shortcuts. Check
-            # both on every lookup: a shortcut can replace a previously admitted file.
+        if not stat.S_ISDIR(info.st_mode):
+            # MSYS emulated links can be SYSTEM files or READONLY shortcuts, never directories
+            # (C:\Users itself is READONLY). Check both on every lookup: a shortcut can replace
+            # a previously admitted file.
             blocked |= stat.FILE_ATTRIBUTE_SYSTEM | stat.FILE_ATTRIBUTE_READONLY
         mode_ok = stat.S_ISREG(info.st_mode) if part == path and not directory else stat.S_ISDIR(info.st_mode)
         if not mode_ok or info.st_file_attributes & blocked:

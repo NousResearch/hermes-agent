@@ -1,5 +1,6 @@
 """Windows local editing I/O regressions for #160925."""
 
+import ctypes
 import json
 import ntpath
 import stat
@@ -215,6 +216,29 @@ def test_windows_write_new_then_overwrite_never_starts_the_shell(tmp_path, local
     assert path.read_bytes() == b"\xef\xbb\xbfnew\r\nlines\r\n"
     assert rounds == []
     assert not list(tmp_path.glob(".hermes-tmp.*"))
+
+
+@pytest.mark.platforms("windows")
+@pytest.mark.parametrize("flag", [stat.FILE_ATTRIBUTE_READONLY, stat.FILE_ATTRIBUTE_SYSTEM])
+def test_windows_edit_under_a_flagged_directory_never_starts_the_shell(
+    tmp_path, local_rounds, flag, native_edit_available,
+):
+    # C:\Users is READONLY on a stock Windows, and so is any folder with a desktop.ini.
+    _, rounds = local_rounds
+    folder = tmp_path / "flagged"
+    folder.mkdir()
+    path = folder / "edit.txt"
+    path.write_bytes(b"old value\n")
+    set_attributes = ctypes.windll.kernel32.SetFileAttributesW
+    assert set_attributes(str(folder), flag)
+    try:
+        assert folder.stat().st_file_attributes & flag
+        result = _patch(path, tmp_path.name, "replace")
+    finally:
+        set_attributes(str(folder), stat.FILE_ATTRIBUTE_NORMAL)
+    assert result.get("success"), result
+    assert path.read_bytes() == b"new value\n"
+    _assert_edit_rounds(rounds, "new value\n", native_edit_available)
 
 
 @pytest.mark.platforms("windows")

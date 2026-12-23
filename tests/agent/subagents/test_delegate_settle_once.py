@@ -182,7 +182,7 @@ def test_cache_followers_wait_for_their_leader_without_holding_its_slot(monkeypa
 
     def late_leaders(self, unit, i, child, parent):
         if i in (0, 1):
-            time.sleep(0.3)
+            time.sleep(0.3)  # health: allow HX013 -- the scenario: leaders reach the slot gate after their followers
         return acquire(self, unit, i, child, parent)
 
     monkeypatch.setattr(WaveGate, "_acquire", late_leaders)

@@ -26,11 +26,23 @@ export function withoutCarriedLocalTurnRows(next: ChatMessage[], previous: ChatM
             message.id.startsWith('assistant-stream-') ||
             (index === previous.length - 1 &&
               message.rowId === undefined &&
+              // Stored rows rendered without a row id keep their generated
+              // timestamp-index-role id; they are server rows, not local.
+              !/^\d+-\d+-assistant$/.test(message.id) &&
               !message.hidden &&
               !message.interim &&
               chatMessageText(message).trim() !== '')))
     )
   )
+
+  // A page that brings no row the cached window lacks only re-laid the same
+  // rows (an unchanged refresh); the carried rows are still its whole tail,
+  // so stripping them would erase the only copy the reconciliation can match.
+  const previousIds = new Set(previous.map(message => message.id))
+
+  if (!next.some(message => !previousIds.has(message.id))) {
+    return next
+  }
 
   const authoritative = next.filter(message => !carried.has(message))
 

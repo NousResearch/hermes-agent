@@ -48,7 +48,7 @@ from hermes_cli.plugins_cmd_listing import (
     _filter_plugin_entries, _literal, cmd_list, cmd_show,
 )
 from hermes_cli.plugins_cmd_remove import (
-    _remove_plugin_core, cmd_remove, dashboard_remove_user_plugin,
+    _marker_names, _remove_plugin_core, cmd_remove, dashboard_remove_user_plugin,
 )
 from hermes_cli.plugins_cmd_toggle import (
     _discover_context_engines, _persist_plugin_selection, _provider_categories, _run_composite_fallback,
@@ -147,24 +147,6 @@ def _refuse_while_running_profiles(name: str, aliases: set, *, action: str) -> N
         which = f"profile{'s' if len(marked) > 1 else ''} {', '.join(map(repr, marked))}"
         raise PluginRunsProfile(f"Cannot {action} plugin '{name}' while it is running {which} elsewhere. "
                                 f"Turn it off for {which} first, or pass --force.")
-
-
-def _marker_folder_names(path) -> set:
-    """What a marker may call the plugin at *path* because of where it is installed: the folder's name, the
-    link's when it is one, and the catalog entry it was installed as. Reads only."""
-    from hermes_cli.plugins_cmd_catalog import installed_catalog_name
-    folders = (Path(path), Path(path).resolve())
-    return {name for folder in folders for name in (folder.name, installed_catalog_name(folder)) if name}
-
-
-def _marker_names(key: str, entries: list) -> set:
-    """Every name a marker may hold for the plugin *key*. Wider than :func:`_plugin_aliases`, whose names
-    are deleted from config lists, where another plugin's entry could share a folder or catalog name."""
-    names = _plugin_aliases(key, entries)
-    for entry in entries:
-        if entry[5] == key and entry[3] != "entrypoint":  # an entry point has no folder
-            names |= _marker_folder_names(entry[4])
-    return names
 
 
 def _console():

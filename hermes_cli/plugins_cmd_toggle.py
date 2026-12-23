@@ -143,8 +143,12 @@ def _persist_plugin_selection(plugin_keys, chosen, disabled, initial, *, expecte
     entries = _pc()._discover_all_plugins()
     for key in turned_on:  # the kill list, judged as `plugins enable` and the dashboard toggle judge it
         _pc()._refuse_recalled_entry(next((entry for entry in entries if entry[5] == key), None))
-    for key in () if force else turned_off:
-        _pc()._refuse_while_running_profiles(key, _pc()._marker_names(key, entries), action="disable")
+    if turned_off and not force:
+        from hermes_cli.plugins_cmd_remove import _marker_names
+        from hermes_cli.plugins_discovery import collect_directory_manifests
+        manifests = collect_directory_manifests()
+        for key in turned_off:
+            _pc()._refuse_while_running_profiles(key, _marker_names(key, entries, manifests), action="disable")
     for keys, enable in ((turned_on, True), (turned_off, False)):
         for key in keys:
             _pc()._apply_activation(new_enabled, new_disabled, key, _pc()._plugin_aliases(key, entries), enable=enable)

@@ -393,17 +393,26 @@ def profiles_run_by_plugin(names: Collection[str], home: str | Path, *, whole_ro
     """The marked profiles, sorted, whose marker names a plugin known as one of *names*.
 
     With *whole_root*, or when *home* is the default profile's, every profile of *home*'s root is
-    asked about; else only the profile whose home *home* is. A marker that cannot be read names no
-    plugin, so it is no plugin's here.
+    asked about; else every marker that covers *home*, as :func:`run_elsewhere_for_home` reads it
+    but not only the first: under a name its path carries, or another name of the same root that
+    leads to the same directory. A marker that cannot be read names no plugin, so it is no
+    plugin's here, and it hides no other marker.
     """
     home = Path(os.path.expanduser(home))
-    entries = [run_elsewhere_for_home(home)]
-    for profile, root in _home_readings(home):
-        if whole_root or profile == "default":
-            folder = run_elsewhere_dir(root)
-            entries += [_read_entry(folder, name) for name in _read_folder(folder).names]
-    return sorted({entry.profile for entry in entries
-                   if entry is not None and entry.plugin is not None and entry.plugin.strip() in names})
+    readings = _home_readings(home)
+    target = _home_target(str(home))
+    marked: set[str] = set()
+    for root in {root for _profile, root in readings}:
+        folder = run_elsewhere_dir(root)
+        for name in _read_folder(folder).names:
+            if not (whole_root or ("default", root) in readings or (name, root) in readings):
+                other = str(root) if name == "default" else os.path.join(root, "profiles", name)
+                if not _is_directory(target) or _home_target(other) != target:
+                    continue
+            plugin = _read_entry(folder, name).plugin
+            if plugin is not None and plugin.strip() in names:
+                marked.add(name)
+    return sorted(marked)
 
 
 def without_profiles_run_elsewhere(profiles: list[tuple[str, Path]]) -> list[tuple[str, Path]]:

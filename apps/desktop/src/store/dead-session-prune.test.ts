@@ -215,6 +215,23 @@ describe('__runDeadSessionPrunePass', () => {
     expect($pinnedSessionIds.get()).toEqual(['covered', 'root-covered'])
   })
 
+  it.each([undefined, 'work'])('defers when the profile list empties during the %s lookup', async during => {
+    $sessions.set([row('unrelated')])
+    $pinnedSessionIds.set(['kept-pin'])
+    // A connection change without a cached list clears it and does not reset the sweep.
+    getSessionMock.mockImplementation(async (_id, profileName) => {
+      if (profileName === during) {
+        $profiles.set([])
+      }
+
+      throw notFound()
+    })
+
+    await __runDeadSessionPrunePass()
+
+    expect($pinnedSessionIds.get()).toEqual(['kept-pin'])
+  })
+
   it('defers when the profile list is not loaded yet', async () => {
     $sessions.set([row('unrelated')])
     $profiles.set([])

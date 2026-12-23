@@ -103,7 +103,8 @@ async function sessionVerdict(id: string): Promise<Verdict> {
     }
   }
 
-  return 'dead'
+  // A connection change can empty the list while a lookup is pending; those 404s prove nothing.
+  return $profiles.get().length === 0 ? 'unknown' : 'dead'
 }
 
 /** Stored ids no loaded sidebar row covers — the only ids that can be dead. */

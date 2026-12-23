@@ -20,6 +20,7 @@ from contextlib import ExitStack
 from pathlib import Path, PurePath, PurePosixPath
 from typing import Any, Optional
 
+from agent.control_marker_sanitize import strip_leading_control_sentinels
 from agent.file_safety import get_nt_namespace_error, get_read_block_error, is_blocked_device_path
 from tools.results import GUARDRAIL_REFUSAL_KEY
 from tools.user_device.routes import current_machine_shell
@@ -687,6 +688,8 @@ def read_file_tool(path: str, offset: int = 1, limit: int = DEFAULT_READ_LIMIT, 
         offset, limit = normalize_read_pagination(offset, limit)
         tail, limit = tail_request(raw_offset, limit)
 
+        path = strip_leading_control_sentinels(path)
+
         # On the RAW model-supplied string, before any expanduser()/resolve():
         # on Windows resolving \??\UNC\host\share already sends SMB auth (NTLM
         # leak); on POSIX the task-base join would anchor the prefix as a
@@ -1013,6 +1016,7 @@ def write_file_tool(path: str, content: str, task_id: str = "default",
     (unadvertised in the schema; the mirror rejection error teaches it — the
     cross-PROFILE guard it was named for no longer exists).
     """
+    path = strip_leading_control_sentinels(path)
     # write_file checks the binary-document guard before the mirror guard.
     err = (_check_sensitive_path(path, task_id)
            or _check_binary_document_write(path, task_id)
@@ -1108,6 +1112,10 @@ def _collect_v4a_header_paths(patch: str) -> tuple[list[str], list[str], list[st
     return paths, content_paths, entry_paths
 
 
+def _strip_optional_path(path: str | None) -> str | None:
+    return strip_leading_control_sentinels(path) if isinstance(path, str) else path
+
+
 def patch_tool(mode: str | None = None, path: str | None = None, old_string: str | None = None,
                new_string: str | None = None, replace_all: bool = False, patch: str | None = None,
                task_id: str = "default", cross_profile: bool = False,
@@ -1119,6 +1127,7 @@ def patch_tool(mode: str | None = None, path: str | None = None, old_string: str
     carries both shapes, and ``cross_profile`` has ``write_file``'s semantics (mirror-guard
     bypass only).
     """
+    path = _strip_optional_path(path)
     shape = patch_shape({"mode": mode, "path": path, "old_string": old_string, "patch": patch})
     if shape is None:
         return tool_error(PATCH_SHAPE_ERROR)
@@ -1226,6 +1235,8 @@ def search_tool(pattern: str, target: str = "content", path: str = ".",
         # Negative context searches like 0; normalize so the repeat key agrees.
         if isinstance(context, int) and context < 0:
             context = 0
+
+        path = strip_leading_control_sentinels(path)
 
         # Only include options that affect the result for this search mode.
         shape = (output_mode, context if output_mode == "content" else 0) if target == "content" else None

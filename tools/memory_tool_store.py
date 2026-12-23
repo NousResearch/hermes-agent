@@ -13,6 +13,7 @@ from contextvars import ContextVar
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+from agent.control_marker_sanitize import neutralize_memory_entry
 from utils import atomic_write_text
 from approval.threat_patterns import first_threat_message as _first_threat_message
 
@@ -175,6 +176,9 @@ def _patch_entry(entry: str, old_text: str, new_text: str) -> tuple[Optional[str
         return None, f"Patch is a no-op: '{old_text}' -> '{new_text}' leaves the entry unchanged.", "invalid_args"
     if scan_error := _scan_memory_content(patched):
         return None, scan_error, "scan_blocked"
+    patched = neutralize_memory_entry(patched)
+    if patched == entry:
+        return None, f"Patch is a no-op: '{old_text}' -> '{new_text}' leaves the entry unchanged.", "invalid_args"
     return patched, "", "none"
 
 
@@ -254,7 +258,7 @@ class MemoryStore:
             # Strict scope, same as writes; empty / already-blocked entries pass through.
             findings = scan_for_threats(entry, scope="strict") if entry and not entry.startswith("[BLOCKED:") else None
             if not findings:
-                return entry
+                return neutralize_memory_entry(entry)
             logger.warning("Memory entry from %s blocked at load time: %s", filename, ", ".join(findings))
             return (f"[BLOCKED: {filename} entry contained threat pattern(s): {', '.join(findings)}. "
                     f"Removed from system prompt; use memory(action=remove, target='{_store_target(filename)}') "
@@ -436,6 +440,7 @@ class MemoryStore:
             return _error("Content cannot be empty.", "missing_content")
         if scan_error := _scan_memory_content(content):
             return _error(scan_error, "scan_blocked")
+        content = neutralize_memory_entry(content)
 
         def _add(entries, limit):
             if content in entries:
@@ -459,6 +464,7 @@ class MemoryStore:
             return _error("new_content cannot be empty. Use 'remove' to delete entries.", "missing_content")
         if scan_error := _scan_memory_content(new_content):
             return _error(scan_error, "scan_blocked")
+        new_content = neutralize_memory_entry(new_content)
         return self._edit(target, old_text.strip(), new_content, matched_entry)
 
     def patch(self, target: str, old_text: str, new_text: str,
@@ -631,6 +637,8 @@ class MemoryStore:
                 content, old_text = op.get("content") or op.get("new_text") or "", op.get("old_text") or ""
                 if act != "patch":  # whole-entry actions; a patch span keeps its whitespace
                     content, old_text = content.strip(), old_text.strip()
+                if act in ("add", "replace") and content:
+                    content = neutralize_memory_entry(content)
                 if act == "add" and content and content in working:
                     unchanged.append(i + 1)
                 msg, previous_content, failure_class, after = self._apply_batch_op(
@@ -660,7 +668,11 @@ class MemoryStore:
                          or (len(ops) == 1 and working == entries))
             if grows and new_total > limit:
                 if len(ops) == 1 and ops[0].get("action") == "add":  # the advertised single add
-                    return self._add_overflow(target, (ops[0].get("content") or ops[0].get("new_text") or "").strip(), limit)
+                    return self._add_overflow(
+                        target,
+                        neutralize_memory_entry((ops[0].get("content") or ops[0].get("new_text") or "").strip()),
+                        limit,
+                    )
                 return self._batch_failure(target, (
                     f"Applying all {len(operations)} operations {_over_limit(new_total, limit)} more. Add "
                     f"removes or shortening patches of other stale entries to the same batch, then retry."),

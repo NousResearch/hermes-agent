@@ -16,6 +16,7 @@ from dataclasses import dataclass
 from typing import Any, Dict, List, Optional
 
 from agent import turn_retry_receipt
+from agent.control_marker_sanitize import neutralize_tool_result_content
 from agent.message_metadata import append_message
 from agent.message_sanitization import (
     _set_provider_tool_id,
@@ -58,7 +59,7 @@ def _append_tool_error_results(messages, tool_calls, content_for) -> None:
             "role": "tool",
             "name": tc.function.name,
             "tool_call_id": coalesce_tool_call_id(tc),
-            "content": content_for(tc),
+            "content": neutralize_tool_result_content(content_for(tc)),
         })
 
 

@@ -12,6 +12,7 @@ from dataclasses import dataclass
 import logging
 from typing import Any, Dict, Optional, Tuple
 
+from agent.control_marker_sanitize import neutralize_tool_result_content
 from agent.message_metadata import append_message
 from session_rules.turns import coalesce_tool_call_id
 from agent.turn_preflight import compress_after_tool_results
@@ -123,8 +124,8 @@ def run_tool_round(
                 "role": "tool",
                 "name": tc.function.name,
                 "tool_call_id": coalesce_tool_call_id(tc),
-                "content": _invalid_tool_name_error_content(
-                    tc.function.name, agent.valid_tool_names
+                "content": neutralize_tool_result_content(
+                    _invalid_tool_name_error_content(tc.function.name, agent.valid_tool_names)
                 ),
             })
         assistant_message.tool_calls = [

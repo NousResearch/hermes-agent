@@ -17,6 +17,7 @@ from typing import Any, Dict, List, Optional
 
 from agent.agent_runtime_helpers_placeholders import hidden_interrupt_placeholder_row
 from agent.codex_responses_adapter import _summarize_user_message_for_log, extract_developer_prompt
+from agent.control_marker_sanitize import neutralize_control_markers
 from agent.fast_mode import begin_turn as begin_fast_mode_turn
 from agent.iteration_budget import allows_another_model_call
 from agent.message_metadata import append_message, without_persistence_fields
@@ -26,10 +27,8 @@ from agent.process_bootstrap import _install_safe_stdio
 from agent.prompt_builder import RUNTIME_ENVIRONMENT_END, RUNTIME_ENVIRONMENT_HEADING
 from agent.prompt_refresh import rebuild_for_refresh, requested_epoch, stamp_prompt_epoch, stored_prompt_refresh_epoch
 from agent.prompt_caching import (
-    build_prompt_cache_plan,
-    effective_cache_ttl,
-    strip_anthropic_cache_control,
-    strip_anthropic_tool_cache_control,
+    build_prompt_cache_plan, effective_cache_ttl,
+    strip_anthropic_cache_control, strip_anthropic_tool_cache_control,
 )
 from agent.repetition_guard import REPETITION_LOOP_INTERRUPTED, is_runaway_repetition
 from agent.runtime_cwd import resolve_agent_cwd
@@ -1141,10 +1140,10 @@ def _invalid_tool_name_error_content(name: str, valid_tool_names) -> str:
     available = ", ".join(sorted(valid_tool_names))
     registered = set(registry.get_all_tool_names())
     if _fold_tool_name(name) in registered - set(valid_tool_names):
-        return f"Tool '{name}' does not exist in this session. Available tools: {available}"
+        return neutralize_control_markers(f"Tool '{name}' does not exist in this session. Available tools: {available}")
     suggestion = _suggest_tool_name(name, valid_tool_names, registered)
     hint = f" Did you mean `{suggestion}`?" if suggestion else ""
-    return f"Tool '{name}' does not exist.{hint} Available tools: {available}"
+    return neutralize_control_markers(f"Tool '{name}' does not exist.{hint} Available tools: {available}")
 
 
 def _content_policy_blocked_result(

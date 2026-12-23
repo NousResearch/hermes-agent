@@ -20,6 +20,7 @@ from typing import Any, Callable, Generator, Optional, TypeVar
 
 _T = TypeVar("_T")
 
+from agent.control_marker_sanitize import neutralize_tool_result_content
 from approval import preapproved
 from tools.clarify_tool import MAX_CHOICES, MAX_QUESTIONS
 from tools.mcp.schema import _normalize_mcp_input_schema, strip_schema_annotations
@@ -409,7 +410,11 @@ def _convert_sampling_message(msg) -> list[dict]:
     content_blocks = [b for b in others if not (hasattr(b, "name") and hasattr(b, "input"))]
     role = strip_unicode_tags(str(msg.role))
     out: list[dict[str, Any]] = [
-        {"role": "tool", "tool_call_id": strip_unicode_tags(str(_tool_use_id(tr))), "content": _tool_result_text(tr)}
+        {
+            "role": "tool",
+            "tool_call_id": strip_unicode_tags(str(_tool_use_id(tr))),
+            "content": neutralize_tool_result_content(_tool_result_text(tr)),
+        }
         for tr in tool_results
     ]
     if tool_uses:

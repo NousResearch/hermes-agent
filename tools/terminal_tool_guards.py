@@ -19,6 +19,7 @@ import stat
 from pathlib import Path
 from typing import Any, Optional
 
+from agent.control_marker_sanitize import strip_leading_control_sentinels
 from approval.detection.shell_heredoc import strip_inert_heredoc_bodies
 
 logger = logging.getLogger("tools.terminal_tool")
@@ -47,6 +48,13 @@ def _validate_workdir(workdir: str) -> str | None:
                 "Use a simple filesystem path without shell metacharacters."
             )
     return None
+
+
+def sanitize_terminal_inputs(command: Any, workdir: Optional[str]) -> tuple[Any, Optional[str]]:
+    """Strip leaked leading LLM control sentinels from terminal command and workdir (#174230)."""
+    clean_cmd = strip_leading_control_sentinels(command) if isinstance(command, str) else command
+    clean_wd = strip_leading_control_sentinels(workdir) if isinstance(workdir, str) else workdir
+    return clean_cmd, clean_wd
 
 
 def _safe_command_preview(command: Any, limit: int = 200) -> str:

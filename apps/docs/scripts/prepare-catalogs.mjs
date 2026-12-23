@@ -10,6 +10,10 @@ const api = join(docs, 'public/api');
 const cache = join(docs, '.cache');
 const catalogs = join(cache, 'catalogs');
 
+export function readSkillsIndex(file) {
+  return JSON.parse(readFileSync(file, 'utf8').replace(/^\uFEFF/, ''));
+}
+
 // A deploy can reuse an artifact or the live index from before a source was
 // retired. Filter the staged raw feed too: the CLI and assets mirror consume it.
 export function publicationIndex(index) {
@@ -21,7 +25,7 @@ export function publicationIndex(index) {
 }
 
 function extract(input, dir) {
-  const index = JSON.parse(readFileSync(join(input, 'skills-index.json'), 'utf8'));
+  const index = readSkillsIndex(join(input, 'skills-index.json'));
   writeFileSync(join(dir, 'skills-index.json'), JSON.stringify(publicationIndex(index)));
   copyFileSync(join(input, 'plugin-stars.json'), join(dir, 'plugin-stars.json'));
   copyFileSync(join(api, 'model-catalog.json'), join(dir, 'model-catalog.json'));

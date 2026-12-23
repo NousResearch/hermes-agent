@@ -14,7 +14,7 @@ Exit codes: 0 = snapshot usable; non-zero = try the next input / crawl.
 
 import json
 import sys
-from datetime import datetime, timedelta, timezone, UTC
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 POLICY = json.loads(Path(__file__).with_name("skills-index-policy.json").read_text(encoding="utf-8-sig"))
@@ -42,6 +42,10 @@ def validate(path, min_generated_at=""):
     skills = data.get("skills") if isinstance(data, dict) else None
     if not isinstance(skills, list):
         print("skills index too small: missing", file=sys.stderr)
+        return 1
+    skill_count = data.get("skill_count")
+    if isinstance(skill_count, bool) or not isinstance(skill_count, int) or skill_count != len(skills):
+        print("skills-index.json skill_count disagrees with skills", file=sys.stderr)
         return 1
     retained = [row for row in skills if not is_retired(row)]
     if len(retained) < POLICY["minTotal"]:

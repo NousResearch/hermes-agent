@@ -33,10 +33,8 @@ from agent.display import (
     tool_row_emoji as _tool_row_emoji,
 )
 from agent.interrupt_control import _REASON_USER_INTERRUPT, cancellation_cause, cancellation_metadata, interrupt_skip_wording
-from session_rules.turns import coalesce_tool_call_id
 from agent.onboarding import observe_tool_result as observe_onboarding_result
-from agent import plugin_live_notes, session_worktrees
-from agent import turn_tool_tally
+from agent import plugin_live_notes, session_worktrees, todo_activity, todo_reminders, turn_tool_tally
 from agent.lsp import deferred as lsp_deferred
 from agent.prompt_cache_scope import conversation_id
 from agent.inline_tool_executors import (
@@ -54,7 +52,7 @@ from agent.tool_dispatch_helpers import (
     _refused_request_result, _release_post_claim, _append_subdir_hint_to_multimodal, _plan_tool_batch_segments, _pruned_arguments_block,
     make_tool_result_message, untrusted_bridge_entry,
 )
-from session_rules.turns import _is_multimodal_tool_result, _multimodal_text_summary
+from session_rules.turns import _is_multimodal_tool_result, _multimodal_text_summary, coalesce_tool_call_id
 from terminal_backends.lifecycle import get_active_env
 from tools.arg_coercion import coerce_tool_args
 from tools.connectors.dispatch_facts import DispatchFacts, collect_dispatch_facts
@@ -65,8 +63,8 @@ from tools.results import (
     maybe_persist_tool_result,
     enforce_turn_budget,
     extract_persisted_path,
+    BudgetConfig, DEFAULT_BUDGET, budget_for_context_window,
 )
-from tools.results import BudgetConfig, DEFAULT_BUDGET, budget_for_context_window
 from hermes_cli.observability.shared_metrics_efficiency import note_tool_result, record_tool_batch
 
 
@@ -1135,6 +1133,7 @@ def _commit_tool_result(
                 )
             except Exception as _ver_err:
                 logging.debug("file-mutation verifier record failed: %s", _ver_err)
+            todo_activity.record_tool_result(agent, function_name, function_args, function_result, is_error)
         if agent.verbose_logging:
             logging.debug("Tool %s completed in %.2fs", function_name, tool_duration)
             _log_result = verbose_text(function_result)
@@ -1257,6 +1256,7 @@ def _finalize_tool_batch(agent, messages: list, effective_task_id: str, num_tool
     record_tool_batch(agent, batch, contents_before)
     release_replaced_skill_views(effective_task_id, batch, contents_before)
     agent._apply_pending_steer_to_tool_results(messages, num_tools)
+    todo_reminders.apply_mid_run_nudge_to_tool_results(agent, messages, num_tools)  # after the steer
 
 
 def _tool_progress_enabled(agent) -> bool:

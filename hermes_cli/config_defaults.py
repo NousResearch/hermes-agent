@@ -6,6 +6,7 @@ docs of config.yaml.
 
 from typing import Any
 from hermes_cli.config_defaults_auxiliary import _aux
+from hermes_cli.config_defaults_turn_loops import GOALS_DEFAULTS, LOOPS_DEFAULTS, TODO_DEFAULTS
 from hermes_cli.config_defaults_voice import VOICE_DEFAULTS
 from hermes_cli.config_schema import (
     AttachmentsSection,
@@ -1334,23 +1335,10 @@ DEFAULT_CONFIG: dict[str, Any] = {
     # Ephemeral prefill messages file — JSON list of {role, content} dicts injected at the start of
     # every API call for few-shot priming. Never saved to sessions/logs/trajectories.
     "prefill_messages_file": "",
-    # Goals — persistent cross-turn /goal loop: after each turn an aux-model judge checks if the
-    # goal is satisfied, else a continuation prompt re-enters the session until done, budget
-    # exhausted, or paused. Judge failures fail OPEN; the budget is the backstop.
-    "goals": {
-        # Max continuation turns before auto-pause (/goal resume) — guards against judge false
-        # negatives and unbounded spend.
-        "max_turns": 250,
-    },
-    # Loops — /loop re-runs a prompt or slash command on a cadence in-session. Fixed interval fires
-    # on the user's clock; self-paced (no interval) starts at the floor and backs off exponentially
-    # while replies stop changing.
-    "loops": {
-        "min_interval_seconds": 30,  # smallest fixed interval; tighter cadences raised to it
-        "max_ticks": 100,  # auto-pause after this many wakeups unless --times set; 0 = unlimited
-        "self_paced_floor_seconds": 60,  # Self-paced cadence bounds (seconds).
-        "self_paced_ceiling_seconds": 900,
-    },
+    # Session continuation loops (todo reminders, /goal, /loop): hermes_cli/config_defaults_turn_loops.py
+    "todo": TODO_DEFAULTS,
+    "goals": GOALS_DEFAULTS,
+    "loops": LOOPS_DEFAULTS,
     # Mixture of Agents — named presets used by /moa. A preset is an execution mode around the main
     # model, not a model itself: references + aggregator synthesize private guidance before each
     # main-model iteration.

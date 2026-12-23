@@ -377,6 +377,7 @@ def _serve_video_read(agent, args: dict, ctx: InlineToolContext) -> Any:
 _RAW_INLINE_TOOL_EXECUTORS: dict[str, InlineToolExecutor] = {
     "todo_list": _tool(
         "tools.todo_tool", "todo_tool", ("todos", "todos"), ("merge", "merge", False),
+        ("op", "op"), ("task", "task"), ("items", "items"), ("parent", "parent"),
         store=lambda agent, ctx: agent._todo_store,
     ),
     # Bot Mode teammate DM is injected, not registered: only a canonical Bot

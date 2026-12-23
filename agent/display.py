@@ -404,8 +404,20 @@ def _preview_process_manage(args: dict, _max_len: int) -> str | None:
     return " ".join(p for p in parts if p) or None
 
 
+def _todo_op_count(args: dict) -> int | None:
+    """Items a targeted todo ``op`` touches (None for a list write/read or ``view``)."""
+    op = args.get("op")
+    if not isinstance(op, str) or op.strip().lower() in ("", "view"):
+        return None
+    target = args.get("items") if op.strip().lower() == "append" else args.get("task")
+    return len(target) if isinstance(target, list) else 1
+
+
 def _preview_todo_list(args: dict, _max_len: int) -> str:
     todos_arg = args.get("todos")
+    op_count = _todo_op_count(args)
+    if op_count is not None:
+        return t("display.preview.todo_tasks", verb=t("display.preview.todo_verb_updating"), count=op_count)
     verb = t("display.preview.todo_verb_updating" if args.get("merge", False) else "display.preview.todo_verb_planning")
     return t("display.preview.todo_reading") if todos_arg is None else t("display.preview.todo_tasks", verb=verb, count=len(todos_arg))
 
@@ -1213,7 +1225,11 @@ def _cute_todo_list(a: dict, result) -> str:
     except Exception:
         pass
     progress = t("display.cute.todo_progress", done=done, total=total)
-    if todos_arg is None:
+    op_count = _todo_op_count(a)
+    if op_count is not None:
+        detail = (t("display.cute.todo_update_progress", done=done, total=total) if total > 0
+                  else t("display.cute.todo_update_count", count=op_count))
+    elif todos_arg is None:
         detail = progress if total > 0 else t("display.cute.todo_reading")
     elif a.get("merge", False):
         detail = (t("display.cute.todo_update_progress", done=done, total=total) if total > 0 and done > 0

@@ -695,6 +695,11 @@ def _more(items: list, shown: int, unit: str = "") -> list[str]:
 
 
 def _start_todo(args: Args) -> str:
+    op = args.get("op")
+    if isinstance(op, str) and op.strip().lower() not in ("", "view") and not isinstance(args.get("todos"), list):
+        target = args.get("items") if op.strip().lower() == "append" else args.get("task")
+        names = target if isinstance(target, list) else [target]
+        return f"Todo {op.strip().lower()}: " + ", ".join(str(n) for n in names if n)
     if not isinstance(items := args.get("todos"), list):
         return "Reading todo list"
     lines = ["Updating todo list", ""]

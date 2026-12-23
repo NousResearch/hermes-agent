@@ -7,6 +7,8 @@ import json
 from typing import Any, Dict, List, Optional
 
 VALID_STATUSES = {"pending", "in_progress", "completed", "cancelled"}
+# Targeted operations (TodoStore.apply_op); writing ``todos`` stays the way to lay out a plan.
+TODO_OPS = ("start", "done", "drop", "append", "view")
 # The list is re-read after every compression (format_for_injection), so unbounded
 # content/count would defeat the compression it rides through. Caps apply equally to
 # model-authored items and caller-replayed API history.
@@ -95,6 +97,65 @@ class TodoStore:
 
     def read(self) -> list[dict[str, str]]:
         return [item.copy() for item in self._items]
+
+    def apply_op(self, op: Any, task: Any = None, items: Any = None,
+                 parent: Any = None) -> tuple[list[dict[str, str]], list[str]]:
+        """One targeted change without re-sending the list -> ``(full list, errors)``.
+
+        ``start`` one item, ``done``/``drop`` one or more, ``append`` new pending items, ``view``.
+        ``task`` names items by id or exact text. Any error changes nothing (a retry never meets a
+        half-applied list). After ``done``/``drop`` with nothing in progress, the first pending
+        item (list order) starts."""
+        op = str(op or "").strip().lower()
+        if op not in TODO_OPS:
+            return self.read(), [f"Unknown op {op!r}; use one of {', '.join(TODO_OPS)}"]
+        if op == "view":
+            return self.read(), []
+        working, errors = self.read(), []
+        if op == "append":
+            texts = _string_list(items)
+            parent_id = str(parent or "").strip()
+            if not texts:
+                return self.read(), ["append needs items: a list of task texts"]
+            if parent_id and parent_id not in {i["id"] for i in working}:
+                return self.read(), [f"Parent {parent_id!r} not found"]
+            seen_text, used_ids = {i["content"] for i in working}, {i["id"] for i in working}
+            for text in texts:
+                content = self._cap_content(text)
+                if content in seen_text:
+                    errors.append(f"Task {content!r} already exists")
+                    continue
+                new_id = _next_free_id(used_ids)
+                used_ids.add(new_id)
+                seen_text.add(content)
+                working.append({"id": new_id, "content": content, "status": "pending",
+                                **({"parent": parent_id} if parent_id else {})})
+        else:
+            targets = _string_list(task)
+            if not targets:
+                errors.append(f"{op} needs task: an item id or its exact text")
+            elif op == "start" and len(targets) > 1:
+                errors.append("start takes a single task: only one item can be in progress")
+            hits = []
+            for target in targets:
+                hit, err = _resolve_item(working, target)
+                errors.extend([err] if err else [])
+                hits.extend([hit] if hit is not None else [])
+            if not errors:
+                if op == "start":
+                    for item in working:
+                        if item["status"] == "in_progress":
+                            item["status"] = "pending"
+                    hits[0]["status"] = "in_progress"
+                else:
+                    for item in hits:
+                        item["status"] = "completed" if op == "done" else "cancelled"
+                    _start_first_pending(working)
+        if errors:
+            if any(e.endswith("not found") and e.startswith("Task ") for e in errors):
+                errors.append(_open_items_hint(self._items))
+            return self.read(), errors
+        return self.write(working), []
 
     def has_items(self) -> bool:
         return bool(self._items)
@@ -215,12 +276,63 @@ class TodoStore:
         return normalized
 
 
+def _string_list(value: Any) -> list[str]:
+    """A string or list of strings, blanks dropped."""
+    values = [value] if isinstance(value, (str, int)) else value if isinstance(value, list) else []
+    return [str(v).strip() for v in values if isinstance(v, (str, int)) and str(v).strip()]
+
+
+def _resolve_item(items: list[dict[str, str]], target: str) -> tuple[Optional[dict[str, str]], Optional[str]]:
+    """Find an item by id, then by exact text; ambiguous text must use the id."""
+    for item in items:
+        if item["id"] == target:
+            return item, None
+    matches = [item for item in items if item["content"] == target]
+    if len(matches) == 1:
+        return matches[0], None
+    if matches:
+        return None, f"Task {target!r} matches several items ({', '.join(m['id'] for m in matches)}); use the id"
+    return None, f"Task {target!r} not found"
+
+
+def _start_first_pending(items: list[dict[str, str]]) -> None:
+    """Keep one item in progress: start the first pending one if none is."""
+    if not any(item["status"] == "in_progress" for item in items):
+        first = next((item for item in items if item["status"] == "pending"), None)
+        if first is not None:
+            first["status"] = "in_progress"
+
+
+def _next_free_id(used: set) -> str:
+    numbers = [int(i) for i in used if str(i).isdigit()]
+    candidate = (max(numbers) + 1) if numbers else len(used) + 1
+    while str(candidate) in used:
+        candidate += 1
+    return str(candidate)
+
+
+def _open_items_hint(items: list[dict[str, str]]) -> str:
+    still_open = [i for i in items if i["status"] in _ACTIVE_STATUSES]
+    if not still_open:
+        return "Open items: none."
+    return "Open items: " + "; ".join(f"{i['id']}: {i['content']}" for i in still_open)
+
+
 def todo_tool(todos: Optional[list[dict[str, Any]]] = None, merge: bool = False,
-              store: Optional[TodoStore] = None) -> str:
-    """Write ``todos`` (replace, or ``merge`` by id) or read when None -> list + summary JSON."""
+              store: Optional[TodoStore] = None, op: Optional[str] = None, task: Any = None,
+              items: Any = None, parent: Optional[str] = None) -> str:
+    """Write ``todos`` (replace, or ``merge`` by id), apply one ``op`` (start/done/drop/append/view),
+    or read when neither is given -> list + summary JSON."""
     if store is None:
         return tool_error("TodoStore not initialized")
     omitted = 0
+    if isinstance(op, str) and op.strip():
+        if todos is not None:
+            return tool_error("Send either todos (whole list) or op (one change), not both")
+        listed, errors = store.apply_op(op, task=task, items=items, parent=parent)
+        if errors:
+            return tool_error("; ".join(errors))
+        return _list_result(store, listed)
     if todos is None:
         items = store.read()
     else:
@@ -230,6 +342,10 @@ def todo_tool(todos: Optional[list[dict[str, Any]]] = None, merge: bool = False,
             items, omitted = store.write_with_overflow(todos, merge)
         except ValueError as e:
             return tool_error(str(e))
+    return _list_result(store, items, omitted)
+
+
+def _list_result(store: TodoStore, items: list[dict[str, str]], omitted: int = 0) -> str:
     summary = {"total": len(items)}
     for status in ("pending", "in_progress", "completed", "cancelled"):
         summary[status] = sum(1 for i in items if i["status"] == status)
@@ -241,7 +357,9 @@ def todo_tool(todos: Optional[list[dict[str, Any]]] = None, merge: bool = False,
             "note": f"The list holds {MAX_TODO_ITEMS} items including finished ones. Check which tasks are "
                     "missing. Group related work or omit finished tasks, then replace the list with merge=false.",
         }
-    result.update(todos=items, revision=store.snapshot()["revision"], summary=summary)
+    active = next((i for i in items if i["status"] == "in_progress"), None)
+    result.update(todos=items, revision=store.snapshot()["revision"], summary=summary,
+                  active={"id": active["id"], "content": active["content"]} if active else None)
     # On a full list the removed separator spaces more than pay for the notice,
     # so it cannot push an otherwise restorable snapshot past MAX_TODO_RESULT_CHARS.
     return json.dumps(result, ensure_ascii=False, separators=(",", ":") if omitted else None)
@@ -263,11 +381,16 @@ TODO_SCHEMA = {
         "For 'all N items' tasks, enumerate every instance as its own checklist "
         "item so none are silently dropped. "
         "Call with no parameters to read the current list.\n"
+        "Write todos to lay out or replace the plan; use op to change one "
+        "thing (done, start, drop, append) without re-sending the list. "
+        "Never spend a response on todo_list alone: send it beside your next "
+        "real tool call.\n"
         "List order is priority. Only ONE item in_progress at a time. "
         "Break large phases into subtasks via parent. "
         "Mark an item completed only after the work is verified done, never "
-        "based on intent. If something fails, cancel it and add a revised "
-        "item. Always returns the full current list."
+        "based on intent, and right away, not in a batch at the end. If "
+        "something fails, cancel it and add a revised item. Always returns "
+        "the full current list."
     ),
     "parameters": {
         "type": "object",
@@ -304,7 +427,28 @@ TODO_SCHEMA = {
                     "false: replace the entire list with a fresh plan."
                 ),
                 "default": False
-            }
+            },
+            "op": {
+                "type": "string",
+                "enum": list(TODO_OPS),
+                "description": (
+                    "Change one thing instead of writing todos: start or done/drop a task, append "
+                    "items, or view. done/drop starts the next pending item."
+                ),
+            },
+            "task": {
+                "description": "For start/done/drop: an item id or its exact text; done/drop also take a list.",
+                "anyOf": [{"type": "string"}, {"type": "array", "items": {"type": "string"}}],
+            },
+            "items": {
+                "type": "array",
+                "items": {"type": "string"},
+                "description": "For append: new task texts, added as pending.",
+            },
+            "parent": {
+                "type": "string",
+                "description": "For append: id of the item the new tasks nest under.",
+            },
         },
         "required": []
     }
@@ -362,5 +506,6 @@ from tools.registry import registry, tool_error
 registry.register(
     name="todo_list", toolset="todo", schema=TODO_SCHEMA, check_fn=check_todo_requirements,
     handler=lambda args, **kw: todo_tool(
-        todos=args.get("todos"), merge=args.get("merge", False), store=kw.get("store")),
+        todos=args.get("todos"), merge=args.get("merge", False), store=kw.get("store"),
+        op=args.get("op"), task=args.get("task"), items=args.get("items"), parent=args.get("parent")),
     emoji="📋")

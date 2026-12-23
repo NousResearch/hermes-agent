@@ -809,6 +809,11 @@ def _reset_per_turn_agent_state(agent: Any) -> None:
     for name, value in _PER_TURN_RESET_STATE:
         setattr(agent, name, value)
     agent._turn_file_mutation_paths = set()
+    from agent.todo_activity import get_activity
+    from agent.todo_reminders import reset_turn as _reset_todo_reminders
+
+    get_activity(agent).reset()
+    _reset_todo_reminders(agent)
     agent._tool_guardrails.reset_for_turn()
     _reset_consol = getattr(agent._memory_store, "reset_consolidation_failures", None)
     if callable(_reset_consol):
@@ -1673,6 +1678,14 @@ def build_turn_context(
         conversation_history=conversation_history, blocks=_blocks,
     )
     plugin_block_message = _blocks[0] if _blocks else ""  # first veto wins
+    # Opt-in plan-first note (todo.eager: suggest) on a session's first task.
+    from agent.todo_reminders import eager_plan_note
+
+    _plan_note = eager_plan_note(agent, original_user_message, is_first_turn=(not bool(conversation_history)))
+    if _plan_note and not plugin_block_message:
+        plugin_user_context = (
+            plugin_user_context + "\n\n" + _plan_note if plugin_user_context else _plan_note
+        )
     turn_start_session_id = _str_attr(agent, "session_id")  # compaction may rotate it
     try:
         compaction = CompactionOutcome(

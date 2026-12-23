@@ -50,6 +50,7 @@ logger = logging.getLogger(__name__)
 
 from hermes_time import now as _hermes_now
 from hermes_time import get_timezone
+from hermes_cli.config_backend import ConfigBackendUnavailable
 from hermes_cli.observability.shared_metrics_gateway import record_cron_missed
 from utils import atomic_replace, atomic_write_text, fsync_directory, mkstemp_beside
 
@@ -1965,6 +1966,9 @@ def list_jobs(include_disabled: bool = False, include_paused: bool = False) -> l
 
         ids = [job.get("id", "") for job in jobs]
         latest, live = latest_executions(ids), live_executions(ids)
+    except ConfigBackendUnavailable:
+        # Optional execution metadata must not hide otherwise readable jobs.
+        latest, live = {}, {}
     except Exception:
         latest, live = {}, {}
     for job in jobs:

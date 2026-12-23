@@ -202,12 +202,13 @@ def _uses_external_scheduler(heartbeat_age: Optional[float]) -> bool:
     Never loads the provider: listing jobs must not run plugin code or reach its service."""
     from cron.scheduler_provider import cron_registry_profile_count
     from hermes_cli.config import cfg_get, load_config
+    from hermes_cli.config_backend import ConfigBackendUnavailable
     from hermes_cli.cron import _ticker_age_is_fresh
     from plugins.cron_providers import _BUILTIN_PROVIDER_NAMES
     try:
         name = str(cfg_get(load_config(), "cron", "provider", default="") or "").strip()
-    except (OSError, ValueError, TypeError, AttributeError):
-        _log.debug("Could not read cron.provider; assuming the built-in scheduler", exc_info=True)
+    except (ConfigBackendUnavailable, OSError, ValueError, TypeError, AttributeError):
+        _log.debug("Could not determine cron.provider for the jobs list", exc_info=True)
         return False  # resolve_cron_scheduler() runs the built-in ticker here too
     return (name not in _BUILTIN_PROVIDER_NAMES and not _ticker_age_is_fresh(heartbeat_age)
             and cron_registry_profile_count() <= 1)

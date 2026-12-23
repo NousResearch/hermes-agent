@@ -327,6 +327,7 @@ describe('the Routines page', () => {
     fireEvent.click(screen.getByRole('button', { name: /Flight price monitor/ }))
 
     expect(screen.queryAllByText(copy.externalSchedulerHint)).toHaveLength(lines)
+    expect(screen.queryByText(/will try again/i)).toBeNull()
   })
 
   it('opens the routine a link picked, and lands on the list when Routines is visited again later', async () => {

@@ -139,6 +139,30 @@ def _publish_json_excl(path: Path, record: dict[str, Any]) -> None:
         _status._unlink_quietly(temporary)
 
 
+def _remove_dead_scoped_lock(path: Path) -> None:
+    """Remove a dead owner's leftover, never the live lock a racing starter put in its place since
+    the caller read it. The flock is on the leftover's own inode, so of N starters taking over the
+    same one, the first removes it and the rest find the path naming another file and leave it."""
+    try:
+        import fcntl
+        with open(path, "rb") as leftover:
+            fcntl.flock(leftover, fcntl.LOCK_EX)
+            if os.path.samestat(os.fstat(leftover.fileno()), os.stat(path)):
+                record = _status._read_json_file(path)
+                if record is None or _scoped_lock_record_is_stale(record, _status._pid_from_record(record)):
+                    os.unlink(path)
+        return
+    except FileNotFoundError:
+        return  # another starter removed it; the exclusive create decides
+    except (ImportError, OSError):
+        pass
+    # Windows, or a mount without flock: one rename wins, but a live lock published since can go with it.
+    with contextlib.suppress(OSError):
+        tombstone = path.with_name(path.name + ".stale")
+        os.replace(path, tombstone)
+        _status._unlink_quietly(tombstone)
+
+
 def release_scoped_lock(scope: str, identity: str) -> None:
     """Release a scope lock owned by this PID. No start_time equality check: on-disk null vs a live
     fingerprint would wedge reconnects."""

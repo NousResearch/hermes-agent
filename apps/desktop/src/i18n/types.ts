@@ -3530,6 +3530,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       revert: string
       revertAll: string
       revertConfirm: string
+      revertFolderConfirm: string
       revertAllConfirm: string
       revertAllCount: (count: number, newFolders: number) => string
       listTruncated: (shown: number, total: number) => string

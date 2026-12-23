@@ -1849,7 +1849,7 @@ def run_conversation(
     from tools.cronjob_turn_proposals import turn_job_proposals
 
     preload_turn_completion_modules()
-    agent._hold_silence_reply = hold_silence_reply is True
+    agent._hold_silence_reply, agent._silence_hold_lifted = hold_silence_reply is True, False
     begin_turn_steering(agent)
     turn_tool_tally.reset(agent)
     agent._voice_review_reasoning = None

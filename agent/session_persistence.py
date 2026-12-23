@@ -17,6 +17,7 @@ from session_rules.checkpoints import newest_checkpoint_carrier
 from session_rules.turns import user_originated_turn_view, sanitize_context
 from agent.lazy_forward import forward as _forward, forward_static as _forward_static
 
+from agent.reply_delivery import reply_admission, row_awaits_verdict
 from agent.trajectory import save_trajectory as _save_trajectory_to_file
 from agent.message_metadata import (
     ABSORBED_MESSAGE_UIDS, DB_ROW_SNAPSHOT, MERGED_TURN_PREFIX, MESSAGE_UID, REPAIR_BOOKKEEPING_FIELDS,
@@ -371,11 +372,10 @@ def _db_flush_collect(agent, messages: list[dict], conversation_history: Optiona
         # would store the others twice. Left unmarked: its ``_row_id`` does not name every row it stands for.
         if not replay_history and holds_only_durable_turns(msg):
             continue
-        if (getattr(agent, "_hold_silence_reply", False) is True and not is_history
-                and msg.get("role") == "assistant" and msg.get("display_kind") is None):
+        if (not is_history and msg.get("role") == "assistant" and msg.get("display_kind") is None
+                and row_awaits_verdict(agent, msg)):
             # Own blank tool tails too: their later content-only CAS repair cannot
             # change presentation metadata. Never claim a redactor's hidden row.
-            from agent.reply_delivery import reply_admission
             msg["display_kind"] = "hidden"
             msg["display_metadata"] = {**(msg.get("display_metadata") or {}),
                                        "pending_silence_turn": agent._current_turn_id,

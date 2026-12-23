@@ -517,6 +517,8 @@ class StreamTransportMixin:
         if not result.success:
             if await self._uncertain_send_fully_shown(result):
                 return self._hold_ambiguous_first_send(text, raw_text, finalize=finalize)
+            # When a known part of it landed, got_done then sends only the unseen tail.
+            self._adopt_partial_head(result, text)  # ty: ignore[missing-attribute]
             self._edit_supported = False
             return False
         self._already_sent = True
@@ -612,6 +614,18 @@ class StreamTransportMixin:
         self._edit_supported = False
         self._already_sent = True
 
+    @staticmethod
+    def _edit_landed_partly(result, text: str) -> bool:
+        """True when a failed edit reports that only part of ``text`` replaced the message, so what the
+        message showed before is gone. The reported prefix decides; without one, any delivered id does."""
+        raw = getattr(result, "raw_response", None)
+        if not (isinstance(raw, dict) and raw.get("partial_overflow")):
+            return False
+        prefix = raw.get("delivered_prefix")
+        if isinstance(prefix, str) and prefix:
+            return prefix != text
+        return bool(raw.get("delivered_message_ids") or getattr(result, "continuation_message_ids", ()))
+
     async def _on_edit_failure(self, result, text: str, *, finalize: bool, is_turn_final: bool,
                                ) -> bool:
         """Classify a failed edit: partial overflow, flood backoff, or fallback mode.  Always
@@ -633,7 +647,7 @@ class StreamTransportMixin:
             self._edit_supported = False
             return False
         turn_final = finalize and is_turn_final
-        if (turn_final and self.cfg.cursor and self._last_sent_text.endswith(self.cfg.cursor)
+        if (turn_final and not self._edit_landed_partly(result, text) and self.cfg.cursor and self._last_sent_text.endswith(self.cfg.cursor)
                 and self._visible_prefix() == text):
             # Cosmetic final edit was rate-limited but the full answer is already on
             # screen (cursor stuck): mark delivered so the gateway doesn't send it
@@ -655,6 +669,11 @@ class StreamTransportMixin:
             # and when that part was the last one nothing is resent (``_fallback_when_nothing_unseen``).
             if raw_response.get("delivery_uncertain"):
                 self._delivery_uncertain = self._preview_uncertain = True
+            if finalize and raw_response.get("ambiguous"):
+                # The final edit may have replaced the whole message: count ``text`` as shown, so its tail
+                # is not posted beside it. The ledger's marked redelivery covers an edit that never landed.
+                # A preview edit is no such case: its unconfirmed text stays unseen for the fallback send.
+                self._last_sent_text, delivered_prefix = text, None
             if isinstance(delivered_prefix, str) and delivered_prefix:
                 self._last_sent_text = delivered_prefix
                 self._fallback_preserve_partial_messages = text.startswith(delivered_prefix)

@@ -80,8 +80,8 @@ export type ChatMessage = {
   scheduledReport?: ScheduledReportContent
   /** Result body only; the system text remains the compact completion label. */
   asyncResult?: string
-  /** How the result renders: verbatim, as a process (`process`, with the terminal glyph) or not (`log`). */
-  asyncResultKind?: 'log' | 'process'
+  /** How the result renders: verbatim, as a process (`process`, with the terminal glyph), a delegation (`delegation`), or a log (`log`). */
+  asyncResultKind?: 'delegation' | 'log' | 'process'
   /** A process notice stored as a plain user row before producers declared presentation. */
   legacyProcessNotice?: true
   /** A plugin's card (`ctx.post_card`): the directive its Desktop half renders. */
@@ -211,6 +211,7 @@ export type GatewayEventPayload = {
   /** message.start of an automation admission: its async-result card's kind
    *  (gateway/session_automation.admission_display), a visible row in history. */
   display_kind?: string
+  display_text?: string
   cwd?: string
   branch?: string
   terminal_backend?: string

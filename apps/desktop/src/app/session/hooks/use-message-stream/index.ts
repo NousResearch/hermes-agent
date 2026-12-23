@@ -15,6 +15,7 @@ import {
   hasUnresolvedToolCall,
   hiddenTurnMark,
   isRedeliveredToolEvent,
+  isTurnPrompt,
   mergeFinalAssistantText,
   normalizeWs,
   partsText,
@@ -117,7 +118,7 @@ function continuesInterim(finalText: string, existingText: string) {
 function lastTurnPrompt(state: ClientSessionState, sessionId: string) {
   const responding = state.streamId || state.heartbeatSettledStreamId || state.sawAssistantPayload || state.interimBoundaryPending
   return state.messages.findLastIndex(
-    message => message.role === 'user' && !(responding && message.id === `user-queued-${sessionId}`)
+    message => isTurnPrompt(message) && !(responding && message.id === `user-queued-${sessionId}`)
   )
 }
 
@@ -892,7 +893,7 @@ export function useMessageStream({
           const opensTurn = hiddenTurnMark(state, nextMessages)
           const lastUserIndex = opensTurn.afterHiddenPrompt
             ? nextMessages.length
-            : nextMessages.findLastIndex(message => message.role === 'user')
+            : nextMessages.findLastIndex(isTurnPrompt)
           const normalizedText = authoritativeText.replace(/\s+/g, ' ').trim()
 
           const prevSameText = nextMessages.findLast(

@@ -599,7 +599,7 @@ function asyncResultField(message: SessionMessage, content: unknown): Pick<ChatM
   return message.display_kind === 'async_delegation_complete' || message.display_kind === 'process_complete'
     ? {
         asyncResult: asyncResultBody(displayContentForMessage(message.role, message.content || content)),
-        ...(message.display_kind === 'process_complete' ? { asyncResultKind: 'process' as const } : {})
+        asyncResultKind: message.display_kind === 'process_complete' ? ('process' as const) : ('delegation' as const)
       }
     : {}
 }

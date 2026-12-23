@@ -49,3 +49,14 @@ it('keeps self-contained colour functions', () => {
   writeBootPalette(functional)
   expect(readBootPalette()).toEqual(functional)
 })
+
+it('skips redundant setItem and removeItem when the stored palette is unchanged', () => {
+  const setSpy = vi.spyOn(window.localStorage, 'setItem')
+  const removeSpy = vi.spyOn(window.localStorage, 'removeItem')
+  writeBootPalette(palette)
+  writeBootPalette({ ...palette })
+  expect(setSpy).toHaveBeenCalledTimes(1)
+  writeBootPalette({ ...palette, foreground: ' ' })
+  writeBootPalette({ ...palette, foreground: ' ' })
+  expect(removeSpy).toHaveBeenCalledTimes(1)
+})

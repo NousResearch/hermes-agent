@@ -489,4 +489,28 @@ describe('ThemeProvider boot-failure palette', () => {
     expect(window.localStorage.getItem('hermes-boot-palette')).toBeNull()
     expect(window.localStorage.getItem('hermes-boot-background')).not.toBeNull()
   })
+
+  it('skips re-applying CSS and rewriting hermes-boot-* on unrelated registryVersion bumps', async () => {
+    const { $registryVersion } = await import('@/contrib/registry')
+    const setItem = vi.spyOn(window.localStorage, 'setItem')
+    const setProperty = vi.spyOn(window.document.documentElement.style, 'setProperty')
+    render(
+      <ThemeProvider>
+        <ThemeProbe onReady={() => undefined} />
+      </ThemeProvider>
+    )
+    const bootWritesBefore = setItem.mock.calls.filter(([k]) => String(k).startsWith('hermes-boot-')).length
+    expect(bootWritesBefore).toBeGreaterThanOrEqual(2)
+    const propsBefore = setProperty.mock.calls.length
+
+    for (let i = 0; i < 20; i += 1) {
+      act(() => $registryVersion.set($registryVersion.get() + 1))
+    }
+
+    const bootWritesAfter = setItem.mock.calls.filter(([k]) => String(k).startsWith('hermes-boot-')).length
+    expect(bootWritesAfter).toBe(bootWritesBefore)
+    expect(setProperty.mock.calls.length).toBe(propsBefore)
+    setItem.mockRestore()
+    setProperty.mockRestore()
+  })
 })

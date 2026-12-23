@@ -15,8 +15,12 @@ export interface BootPalette {
 export function writeBootPalette(palette: BootPalette): void {
   try {
     if (Object.values(palette).every(value => value.trim() !== '' && !/var\(/i.test(value))) {
-      localStorage.setItem(KEY, JSON.stringify(palette))
-    } else {
+      const serialized = JSON.stringify(palette)
+
+      if (localStorage.getItem(KEY) !== serialized) {
+        localStorage.setItem(KEY, serialized)
+      }
+    } else if (localStorage.getItem(KEY) !== null) {
       localStorage.removeItem(KEY)
     }
   } catch {

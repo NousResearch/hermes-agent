@@ -357,6 +357,12 @@ function holdTransitionsThroughModeSwitch(root: HTMLElement, rendered: 'dark' | 
   requestAnimationFrame(() => requestAnimationFrame(() => delete root.dataset.themeSwitching))
 }
 
+function writeBootStorageKey(key: string, value: string): void {
+  if (window.localStorage.getItem(key) !== value) {
+    window.localStorage.setItem(key, value)
+  }
+}
+
 function applyTheme(theme: DesktopTheme, mode: 'light' | 'dark', chatFontFamily = $chatFontFamily.get()) {
   if (typeof document === 'undefined') {
     return
@@ -461,10 +467,11 @@ function applyTheme(theme: DesktopTheme, mode: 'light' | 'dark', chatFontFamily 
 
   // Raw (non-JSON) keys read by the inline pre-paint script in index.html —
   // they let a brand-new window paint the themed background on its very first
-  // frame, before this module has even loaded.
+  // frame, before this module has even loaded. Only write when changed so
+  // repeated applies do not trigger needless storage flushes.
   try {
-    window.localStorage.setItem('hermes-boot-background', chromeBg)
-    window.localStorage.setItem('hermes-boot-color-scheme', rendered)
+    writeBootStorageKey('hermes-boot-background', chromeBg)
+    writeBootStorageKey('hermes-boot-color-scheme', rendered)
   } catch {
     // Storage may be unavailable (private mode / quota); the inline script
     // falls back to prefers-color-scheme.
@@ -596,7 +603,7 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
 
   const portalShell = usePortalShell()
 
-  const availableThemes = useMemo(
+  const derivedAvailableThemes = useMemo(
     () =>
       listAllThemes()
         .filter(({ name }) => skinInShell(name, portalShell))
@@ -609,6 +616,9 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [portalShell, userThemes, backendThemes, registryVersion]
   )
+  const availableThemesKey = useMemo(() => JSON.stringify(derivedAvailableThemes), [derivedAvailableThemes])
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- `availableThemesKey` captures the full list snapshot
+  const availableThemes = useMemo(() => derivedAvailableThemes, [availableThemesKey])
 
   const [themeName, setThemeNameState] = useState<null | string>(() =>
     typeof window === 'undefined' ? null : skinPref.stored(BOOT_PROFILE_KEY)
@@ -672,7 +682,7 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
   const paintedName = preview ? preview.name : committedName
   const paintedMode = preview ? preview.mode : resolvedMode
 
-  const activeTheme = useMemo(
+  const derivedTheme = useMemo(
     () => deriveTheme(paintedName, paintedMode),
     // deriveTheme resolves its seed through the merged registry, so the theme
     // stores are its reactivity too — an in-place palette edit of the ACTIVE
@@ -681,6 +691,13 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [paintedName, paintedMode, userThemes, backendThemes, backendCustomCSS, registryVersion]
   )
+
+  // Keep the theme reference stable across unrelated global `$registryVersion` bumps
+  // (e.g. plugin contributions registered on chat switches) so `applyTheme` does not
+  // reapply every CSS custom property, IPC the titlebar, or re-check boot storage.
+  const derivedThemeKey = useMemo(() => JSON.stringify(derivedTheme), [derivedTheme])
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- `derivedThemeKey` captures the full derived theme snapshot
+  const activeTheme = useMemo(() => derivedTheme, [derivedThemeKey])
 
   // Unsaved accent preview (dev picker, onboarding accent card). `null` returns
   // the theme untouched.

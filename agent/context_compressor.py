@@ -44,6 +44,7 @@ from agent.context_compressor_summary import (
 )
 from agent.context_compressor_sampling import SummaryInputSamplingMixin
 from agent.context_compressor_prompt_rules import EPISTEMIC_STANCE_RULE, UNVERIFIED_HYPOTHESES_SECTION, _today_for_prompt
+from agent import context_compressor_chronology as chronology
 from agent.context_compressor_typed_input import TYPED_TURNS_POINTER, typed_summary_messages
 from agent.conversation_compression_scaffolding import HOOK_WAKE_PREFIX, is_user_role_scaffolding
 from agent.context_compressor_tail import (
@@ -840,17 +841,10 @@ def _build_verbatim_user_section(turns: list[dict[str, Any]]) -> str:
             break  # no room for marker + content: a marker-only quote would overshoot the budget
         text = elide(text, min(_LEAN_USER_MESSAGE_MAX_CHARS, remaining))
         quoted.update(text.splitlines())  # only lines that survived the cap count as quoted
-        collected.append("> " + text.replace("\n", "\n> "))
+        note = f"{chronology.OLD_QUOTE_LABEL}\n" if chronology.is_before_summary(msg) else ""
+        collected.append(note + "> " + text.replace("\n", "\n> "))
         used += len(text)
-    if not collected:
-        return ""
-    return (
-        "\n\n" + _LEAN_USER_MESSAGES_HEADING + "\n"
-        + "\n\n".join(collected)
-        + "\n(Every real user message from the compacted region, quoted "
-        "verbatim. These are the user's actual words and override any "
-        "paraphrase of them above.)"
-    )
+    return chronology.format_user_quotes(_LEAN_USER_MESSAGES_HEADING, collected)
 
 
 def _build_recovery_footer(session_id: str, region_len: int) -> str:
@@ -3420,7 +3414,8 @@ Summary generation was unavailable, so this is a best-effort deterministic fallb
         ))[:_MAX_PRUNED_SKILL_MARKERS]
         # Lean mode even-samples oversized input (one bounded request, never a second).
         if getattr(self, "tail_mode", "lean") == "lean":
-            records = self._serialize_records_for_summary(turns_to_summarize)
+            records = chronology.label_records_before_summary(
+                turns_to_summarize, self._serialize_records_for_summary(turns_to_summarize))
             slices: list = []
             content_to_summarize, coverage = self._sample_summary_records(records, slices)
             self._record_summary_input_coverage(coverage)
@@ -3434,7 +3429,10 @@ Summary generation was unavailable, so this is a best-effort deterministic fallb
             content_to_summarize = TYPED_TURNS_POINTER
         else:
             typed_turns = []
-            content_to_summarize = self._bound_summary_input(self._serialize_for_summary(turns_to_summarize))
+            content_to_summarize = self._bound_summary_input("\n\n".join(chronology.label_records_before_summary(
+                turns_to_summarize, self._serialize_records_for_summary(turns_to_summarize))))
+        if any(map(chronology.is_before_summary, turns_to_summarize)):
+            content_to_summarize += "\n\n" + chronology.BEFORE_SUMMARY_RULE
         has_user_turn = getattr(self, "_summary_has_user_turn", None)
         if has_user_turn is None:
             has_user_turn = self._transcript_has_real_user_turn(turns_to_summarize)
@@ -3450,7 +3448,8 @@ Summary generation was unavailable, so this is a best-effort deterministic fallb
             summary = _redact_compaction_text(content.strip())
             # Restore any [SKILL_PRUNED] marker the summarizer paraphrased away (#32106).
             summary = _reinject_pruned_skill_markers(summary, _pruned_skill_names)
-            summary = self._ground_historical_task_snapshot(summary, turns_to_summarize)
+            summary = self._ground_historical_task_snapshot(
+                summary, [m for m in turns_to_summarize if not chronology.is_before_summary(m)])
             summary = self._augment_summary_lean(summary, turns_to_summarize)
             self._validate_summary_user_provenance(summary, has_user_turn)
             # A detached stale attempt must not publish its late summary onto shared compressor state:
@@ -4510,6 +4509,7 @@ Write only the summary body. Do not include any preamble or prefix."""
         # Reload may join the summary to a tool batch. Keep its calls with their results in the tail.
         keeps_calls = summary_idx >= compress_end and bool(messages[summary_idx].get("tool_calls"))
         window = [_window_row(i, messages[i]) for i in range(compress_start, summary_idx)]
+        window = chronology.mark_rows_before_summary(window, messages[summary_idx])
         if not keeps_calls:
             window.append(_window_row(summary_idx, messages[summary_idx]))
         scan.turns_to_summarize = [row for row in window if row is not None] + messages[summary_idx + 1:compress_end]

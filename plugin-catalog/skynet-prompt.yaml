@@ -1,11 +1,12 @@
 name: skynet-prompt
 title: Skynet Prompt
 repo: https://github.com/Skynet-Club/skynet-prompt
-sha: d1cda7c303c8153d101bcde2b2fed7277b3820d8
+sha: 7cb20d8ac20897e060e5dcf7a239fef864ea8dc0
 subdir: hermes-plugin
 description: >-
-  A bilingual prompt picker for the Hermes Desktop composer, with 106 bundled
-  prompts across 10 scenes including Align. Open it with `;;` / `；；`,
+  A bilingual prompt picker for the Hermes Desktop composer, with 105 bundled
+  prompts across 10 scenes including Align. Version 1.1.1 drops one prompt whose
+  text embedded a host login and password (105 remain). Open it with `;;` / `；；`,
   Ctrl+Alt+P, or the command palette. Tab switches languages; Enter inserts the
   Chinese text at the caret without sending it. The optional Manage prompts
   button opens the shared loopback admin in the browser. Disclosure: the picker
@@ -24,12 +25,12 @@ maintainer: Skynet-Club
 tier: community
 category: desktop
 requires_hermes: ">=1.0.0"
-version: "1.1.0"
-docs_url: https://github.com/Skynet-Club/skynet-prompt/tree/d1cda7c303c8153d101bcde2b2fed7277b3820d8/hermes-plugin
+version: "1.1.1"
+docs_url: https://github.com/Skynet-Club/skynet-prompt/tree/7cb20d8ac20897e060e5dcf7a239fef864ea8dc0/hermes-plugin
 readme: true
 platforms: []
 screenshots:
-  - https://raw.githubusercontent.com/Skynet-Club/skynet-prompt/d1cda7c303c8153d101bcde2b2fed7277b3820d8/hermes-plugin/assets/screenshot.png
+  - https://raw.githubusercontent.com/Skynet-Club/skynet-prompt/7cb20d8ac20897e060e5dcf7a239fef864ea8dc0/hermes-plugin/assets/screenshot.png
 known_issues:
   - Requires Hermes Desktop. Enable the plugin in Settings → Plugins after installation.
   - Inserted text is always Chinese, even in English view.

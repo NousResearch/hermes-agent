@@ -482,6 +482,27 @@ function rememberActiveTab(sessionId: null | string, tabId: RightRailTabId | nul
   }
 }
 
+/** How far an agent's open or close may reach. `runtimeId` is the runtime that
+ *  asked; null/undefined = the user's own gesture, which is never off screen.
+ *  `offscreen`: another chat is in front, so the change must not move, reveal
+ *  or select anything there. `ownOnly`: it is a chat tab, which then also
+ *  leaves other chats' pinned pages alone (the primary chat still shares them). */
+function agentReach(
+  sessionId: null | string,
+  runtimeId: null | string | undefined
+): { offscreen: boolean; ownOnly: boolean } {
+  if (runtimeId == null) {
+    return { offscreen: false, ownOnly: false }
+  }
+
+  const owner = currentSessionId(sessionId)
+  const isPrimaryRuntime = runtimeId === $activeSessionId.get()
+  const inFront = owner === currentSessionId($focusedStoredSessionId.get()) && (owner !== null || isPrimaryRuntime)
+  const isPrimary = isPrimaryRuntime || (owner !== null && owner === currentSessionId($selectedStoredSessionId.get()))
+
+  return { offscreen: !inFront, ownOnly: !inFront && !isPrimary }
+}
+
 /** The tab `owner`'s session last had in front while it is NOT the focused
  *  one. Null for the focused session: what is on screen says that. */
 export function offscreenFrontTabId(owner: PreviewOwner): RightRailTabId | null {
@@ -1053,11 +1074,22 @@ export function isPreviewTargetRetargeted(target: PreviewTarget): boolean {
   return retargetedOldTargets.has(target)
 }
 
-/** True while a background metadata rewrite (such as retargeting an open file
- *  tab after an in-place rename) is updating `$previewTabs` without intending
+/** True while a background rewrite (retargeting an open file tab after an
+ *  in-place rename, an agent's open or close in a chat off screen) is updating `$previewTabs` without intending
  *  to steal focus away from the active pane (e.g. the File Browser). */
 export function isSilentPreviewTabUpdate(): boolean {
   return silentPreviewTabUpdate
+}
+
+/** Run a tab write, `silent` when it is not about the chat on screen. */
+function updateTabs(silent: boolean, write: () => void) {
+  silentPreviewTabUpdate = silent
+
+  try {
+    write()
+  } finally {
+    silentPreviewTabUpdate = false
+  }
 }
 
 let previewSelectionHeld = false
@@ -1454,8 +1486,8 @@ export function openPreview(
   requestedOwner: null | string = $focusedStoredSessionId.get(),
   /** The runtime asking: an ownerless tab is handed to it once its stored id
    *  binds. An agent event passes its own session id; anything else is the
-   *  primary's runtime. */
-  runtimeId: null | string = $activeSessionId.get(),
+   *  user's own gesture, on the primary's runtime. */
+  agentRuntimeId?: null | string,
   /** The asking agent's profile, when it is not the chat on screen: only that
    *  profile's pins may be reused. Omitted = the viewed profile. */
   profile?: null | string,
@@ -1466,18 +1498,14 @@ export function openPreview(
   // Stamp the tip, not an alias: the alias map is memory-only, so a tab
   // stamped with a rotated-away id would be orphaned by the next relaunch.
   const owner = currentSessionId(requestedOwner)
+  const runtimeId = agentRuntimeId === undefined ? $activeSessionId.get() : agentRuntimeId
+  const { offscreen, ownOnly } = agentReach(owner, agentRuntimeId)
   const current = $previewTabs.get()
   const focusedOwner = currentSessionId($focusedStoredSessionId.get())
 
   // Reuse never crosses runtimes: with no stored id yet, the runtime decides
   // which ownerless tabs are this opener's (its own pending ones, or the
-  // draft's when it is the draft on screen). A chat tab in the background
-  // leaves other chats' pinned pages alone: it could not act on them anyway.
-  const ownOnly =
-    owner === null
-      ? runtimeId !== $activeSessionId.get()
-      : owner !== focusedOwner && owner !== currentSessionId($selectedStoredSessionId.get())
-
+  // draft's when it is the draft on screen).
   const visible = bucketTabsFor(
     current,
     ownerIdentity({ ownOnly, profile, runtimeId: owner === null ? runtimeId : null, sessionId: owner }),
@@ -1487,7 +1515,7 @@ export function openPreview(
 
   const existing =
     target.kind === 'url'
-      ? browserTabFor(visible, $rightRailActiveTabId.get())
+      ? browserTabFor(visible, offscreen ? offscreenFrontTabId(owner) : $rightRailActiveTabId.get())
       : target.kind === 'file'
         ? fileTabFor(visible, target)
         : current.find(tab => tab.id === previewTabId(target))
@@ -1519,6 +1547,7 @@ export function openPreview(
   // dismissed side panes are back in place to receive it. Background owners
   // (a tile's tab, a hidden session) never open someone else's side.
   if (
+    !offscreen &&
     (Boolean(existing?.pinned) || owner === focusedOwner) &&
     $portalShell.get() &&
     !$narrowViewport.get()
@@ -1530,11 +1559,12 @@ export function openPreview(
   // selection before `id` is selected (a stale one while a non-preview tab is in
   // front), and that pass must not become the new tab's opener.
   holdTabOpeners(() => {
-    $previewTabs.set(existing ? current.map(item => (item === existing ? tab : item)) : [...current, tab])
+    updateTabs(offscreen, () => {
+      $previewTabs.set(existing ? current.map(item => (item === existing ? tab : item)) : [...current, tab])
+      setPendingRuntime(id, tab.sessionId == null && !tab.pinned ? runtimeId : null)
+    })
 
-    setPendingRuntime(id, tab.sessionId == null && !tab.pinned ? runtimeId : null)
-
-    if (!$visiblePreviewTabs.get().some(item => item.id === id)) {
+    if (offscreen || !$visiblePreviewTabs.get().some(item => item.id === id)) {
       rememberActiveTab(owner, id)
       $offscreenPreviewOpen.set({ id })
 
@@ -1843,17 +1873,17 @@ function dockedTabs(tabs: readonly PreviewTab[]): PreviewTab[] {
  *  ones included), never another profile's pin, never a pin the agent did not
  *  name. */
 export function closeAgentPreview(owner: PreviewOwner, candidates: string[]): void {
-  const visible = bucketTabsFor($previewTabs.get(), ownerIdentity(owner), viewKey, viewKey)
+  const who = ownerIdentity(owner)
+  const { offscreen, ownOnly } = agentReach(who.sessionId, who.runtimeId)
+  const visible = bucketTabsFor($previewTabs.get(), { ...who, ownOnly }, viewKey, viewKey)
 
-  if (candidates.length > 0) {
-    if (!closeBrowserMatchingLiveUrlIn(visible, candidates)) {
+  updateTabs(offscreen, () => {
+    if (candidates.length === 0) {
+      closeRightRailTabs(new Set(visible.filter(tab => !tab.pinned).map(tab => tab.id)))
+    } else if (!closeBrowserMatchingLiveUrlIn(visible, candidates)) {
       closePreviewMatchingTabs(dockedTabs(visible), candidates)
     }
-
-    return
-  }
-
-  closeRightRailTabs(new Set(visible.filter(tab => !tab.pinned).map(tab => tab.id)))
+  })
 }
 
 /** Artifact tabs can't outlive the registry they read from, so clearing it

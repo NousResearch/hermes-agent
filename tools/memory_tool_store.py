@@ -26,6 +26,26 @@ MEMORY_BLOCK_HEADERS = {
 ENTRY_DELIMITER = "\n§\n"
 
 
+def _disk_text(text: str) -> str:
+    """Match universal newline decoding before final deduplication and budgeting."""
+    return text.replace("\r\n", "\n").replace("\r", "\n")
+
+
+def _final_entries(entries: list[str]) -> list[str]:
+    return list(dict.fromkeys(map(_disk_text, entries)))
+
+
+def _separator_error(entries: list[str]) -> Optional[dict[str, Any]]:
+    # Disk reads normalize CRLF and bare CR. A patch can also assemble the
+    # separator across the boundary of its replacement and existing text.
+    # The joining newline can itself complete a separator in the prior entry.
+    normalized = list(map(_disk_text, entries))
+    if entries and ENTRY_DELIMITER.join(normalized).split(ENTRY_DELIMITER) != normalized:
+        return _error("A line containing only § is the memory entry separator. "
+                      "Use separate add operations or keep § inline. Nothing saved.", "invalid_args")
+    return None
+
+
 def _scan_memory_content(content: str) -> Optional[str]:
     """Error string if *content* matches injection/exfil patterns. Strict scope:
     memory enters the system prompt, so a poisoned entry persists across sessions."""
@@ -164,13 +184,20 @@ def _span_occurrences(text: str, span: str) -> int:
     return sum(text.startswith(span, i) for i in range(len(text) - len(span) + 1))
 
 
-def _patch_entry(entry: str, old_text: str, new_text: str) -> tuple[Optional[str], str, str]:
+def _patch_entry(entry: str, old_text: str, new_text: str, *, singleton: bool) -> tuple[Optional[str], str, str]:
     """``(patched entry, "", "none")``, or ``(None, error, failure class)`` when the span occurs more
     than once in the entry, the edit changes nothing, or the patched entry fails the threat scan.
     Single and batch patches both go through here, so they share one rule."""
     if (count := _span_occurrences(entry, old_text)) > 1:
         return None, _repeated_span_message(old_text, count), "ambiguous"
+    if not count:
+        return None, ("No exact match for old_text in the selected entry. Copy the exact span from the "
+                      "current entry, including spaces, line breaks and punctuation, then retry."), "no_match"
     patched = entry.replace(old_text, new_text, 1)
+    if singleton:
+        # Match _parse_entries at the entry boundary, never trim a literal
+        # span or an intermediate value another operation may select.
+        patched = _disk_text(patched.strip())
     if patched == entry:
         return None, f"Patch is a no-op: '{old_text}' -> '{new_text}' leaves the entry unchanged.", "invalid_args"
     if scan_error := _scan_memory_content(patched):
@@ -408,6 +435,8 @@ class MemoryStore:
                 if oversized and result.get("success") is False and FAILURE_CLASS.get() == "over_budget":
                     return _drift_error(path, self._drift_backup(target, raw))
                 return result
+            if error := _separator_error(result[0]):
+                return error
             extra_fields = dict(result[2]) if len(result) > 2 else {}
             # An oversized entry is either free text appended without a delimiter or an entry written before the limit was lowered. Pruning is the way
             # back under a lowered limit, so a write that only deletes entries proceeds; one that
@@ -431,7 +460,7 @@ class MemoryStore:
 
     def add(self, target: str, content: str) -> dict[str, Any]:
         """Append a new entry. Returns error if it would exceed the char limit."""
-        content = content.strip()
+        content = _disk_text(content.strip())
         if not content:
             return _error("Content cannot be empty.", "missing_content")
         if scan_error := _scan_memory_content(content):
@@ -482,10 +511,11 @@ class MemoryStore:
             if isinstance(idx, dict):
                 return idx
             before = entries[idx]
-            after, message, failure_class = _patch_entry(before, old_text, new_text)
+            after, message, failure_class = _patch_entry(before, old_text, new_text, singleton=True)
             if after is None:
                 return _error(message, failure_class)
             patched = entries[:idx] + [after] + entries[idx + 1:]
+            patched = _final_entries(patched)
             new_total = len(ENTRY_DELIMITER.join(patched))
             if new_total > limit:
                 return self._failure_with_entries(target, (
@@ -519,12 +549,32 @@ class MemoryStore:
             return self._consolidation_failure(_no_match_error(entries, old_text, verb, current_entries=entries))
         return idx
 
-    def resolve_entry(self, target: str, old_text: str, verb: str) -> dict[str, Any]:
-        """``{"success": True, "matched_entry": <full entry>}`` for the entry *old_text* selects
-        now, read under the lock, or the error the direct edit would return."""
+    def resolve_entry(self, target: str, old_text: str, verb: str, *, content: Optional[str] = None) -> dict[str, Any]:
+        """Pin a single selection and check entry boundaries, not the eventual budget.
+
+        An earlier queued removal can free space before this write is approved.
+        """
+        if verb in ("add", "replace") and content and (error := _scan_memory_content(content)):
+            return _error(error, "scan_blocked")
+
         def _resolve(entries, limit):
-            idx = self._locate(entries, old_text.strip(), verb)
-            return idx if isinstance(idx, dict) else {"success": True, "matched_entry": entries[idx]}
+            matched = None
+            if verb != "add":
+                selector = old_text if verb == "patch" else old_text.strip()
+                idx = self._locate(entries, selector, verb)
+                if isinstance(idx, dict):
+                    return idx
+                matched = entries[idx]
+            if content is not None and verb != "remove":
+                working = list(entries)
+                message, _, failure, _ = self._apply_batch_op(
+                    working, verb, content if verb == "patch" else content.strip(), old_text, "Memory",
+                    matched, singleton=True)
+                if message:
+                    return _error(message, failure)
+                if error := _separator_error(_final_entries(working)):
+                    return error
+            return {"success": True, "matched_entry": matched}
         return self._mutate(target, _resolve, skip_drift=True)
 
     def _edit(self, target: str, old_text: str, new_content: Optional[str],
@@ -537,6 +587,7 @@ class MemoryStore:
             replaced = entries[:idx] + ([] if new_content is None else [new_content]) + entries[idx + 1:]
             if new_content is None:
                 return replaced, "Entry removed.", {"removed_entry": entries[idx]}
+            replaced = _final_entries(replaced)
             new_total = len(ENTRY_DELIMITER.join(replaced))
             if new_total > limit:
                 return self._failure_with_entries(target, (
@@ -548,7 +599,8 @@ class MemoryStore:
 
     @staticmethod
     def _apply_batch_op(working: list[str], act: str, content: str, old_text: str, pos: str,
-                        matched_entry: Optional[str] = None) -> tuple[Optional[str], Any, str, Optional[str]]:
+                        matched_entry: Optional[str] = None, *,
+                        singleton: bool) -> tuple[Optional[str], Any, str, Optional[str]]:
         """Apply one batch op to *working*; return ``(error message, previous content, failure class,
         patched entry)`` — on a zero-match error the second value is that op's ``closest_entries``
         instead, and the fourth is the entry a patch produced (None for every other op).
@@ -588,7 +640,7 @@ class MemoryStore:
         if act != "patch":
             working[idx:idx + 1] = [content] if act == "replace" else []
             return None, previous_content, "none", None
-        patched, message, failure_class = _patch_entry(previous_content, old_text, content)
+        patched, message, failure_class = _patch_entry(previous_content, old_text, content, singleton=singleton)
         if patched is None:
             return f"{pos}: {message}", None, failure_class, None
         working[idx:idx + 1] = [patched]
@@ -631,11 +683,14 @@ class MemoryStore:
                 content, old_text = op.get("content") or op.get("new_text") or "", op.get("old_text") or ""
                 if act != "patch":  # whole-entry actions; a patch span keeps its whitespace
                     content, old_text = content.strip(), old_text.strip()
+                    # Only a singleton has no later selector that needs the literal spelling.
+                    if len(ops) == 1:
+                        content = _disk_text(content)
                 if act == "add" and content and content in working:
                     unchanged.append(i + 1)
                 msg, previous_content, failure_class, after = self._apply_batch_op(
                     working, act, content, old_text, f"Operation {i + 1} ({act or 'unknown'})",
-                    op.get("matched_entry"))
+                    op.get("matched_entry"), singleton=len(ops) == 1)
                 if msg:  # a failed op's second value is its closest_entries (or None)
                     return self._batch_failure(target, msg, failure_class, closest_entries=previous_content)
                 matched.append(previous_content)
@@ -653,6 +708,8 @@ class MemoryStore:
                     f"previously non-empty store. Keep at least one entry — merge overlapping "
                     f"entries into a shorter one instead of removing the last one. To delete the "
                     f"final entry deliberately, remove it alone in a one-item batch."), "would_empty")
+            # Match reload order only after every op has seen the full working list.
+            working = _final_entries(working)
             new_total = len(ENTRY_DELIMITER.join(working))  # budget check against the FINAL state only
             # A remove-only batch or a lone duplicate add never grows the store, so like the
             # legacy remove/add it is not refused for excess left by a lowered cap.
@@ -660,13 +717,13 @@ class MemoryStore:
                          or (len(ops) == 1 and working == entries))
             if grows and new_total > limit:
                 if len(ops) == 1 and ops[0].get("action") == "add":  # the advertised single add
-                    return self._add_overflow(target, (ops[0].get("content") or ops[0].get("new_text") or "").strip(), limit)
+                    return self._add_overflow(target, content, limit)
                 return self._batch_failure(target, (
                     f"Applying all {len(operations)} operations {_over_limit(new_total, limit)} more. Add "
                     f"removes or shortening patches of other stale entries to the same batch, then retry."),
                     "over_budget")
             if not commit:
-                return {"success": True, "matched_entries": matched}
+                return _separator_error(working) or {"success": True, "matched_entries": matched}
             # op index -> full entry text its replace/remove selected (#117952), 1-based to
             # match the "Operation N" error numbering the model sees for failed ops.
             replaced, removed, patched = {}, {}, {}

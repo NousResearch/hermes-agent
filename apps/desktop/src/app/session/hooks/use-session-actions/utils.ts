@@ -87,6 +87,7 @@ import {
   liveOptimisticUserRun,
   optimisticUserPersistedOnPage,
   refusedPromptCounterparts,
+  unstoredLiveRows,
   withoutStoredOptimisticPrompts
 } from './optimistic-user-dedup'
 import {
@@ -957,10 +958,9 @@ export function appendLiveSessionProjection(messages: ChatMessage[], projection:
   })
 
   if (inflightUser && !inflightUserAlreadyPersisted) {
-    // Project the prompt through the same conversion history uses, so the live
-    // bubble matches its persisted twin: attachment refs lift into the chip row,
-    // and a synthetic starting prompt (process_complete, hidden, …) takes the
-    // display typing its row will get (#112144) — `hidden` yields nothing.
+    // Project the prompt through the same conversion history uses, so the live bubble matches its
+    // persisted twin: attachment refs lift into the chip row, and a synthetic starting prompt
+    // (process_complete, hidden, …) takes its row's display typing (#112144); `hidden` yields nothing.
     const displayKind = projection.inflight?.display_kind
 
     const typed = toChatMessages([
@@ -974,7 +974,7 @@ export function appendLiveSessionProjection(messages: ChatMessage[], projection:
       }
     ])
 
-    projected.push(...typed.map(message => ({ ...message, id: `user-inflight-${sessionId}` })))
+    projected.push(...unstoredLiveRows(messages, typed, projection.turn_started_at, `user-inflight-${sessionId}`))
   }
 
   // Keep a pending assistant boundary even before the first delta when a

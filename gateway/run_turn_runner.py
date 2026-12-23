@@ -230,7 +230,7 @@ def _resolution_failure_reply(exc: Exception, platform: Platform) -> tuple[str, 
     """``(chat text, failure_reason, retryable)`` for a model/credential resolution failure before the turn."""
     from agent.error_classifier import FailoverReason
     from hermes_cli.auth import AuthError, is_rate_limited_auth_error
-    from hermes_cli.auth_constants import CLI_LOGIN_REFUSAL_CODES
+    from hermes_cli.auth_constants import CLAUDE_CODE_REFRESH_BLOCKED, CLAUDE_CODE_RENEWAL_MESSAGE, CLI_LOGIN_REFUSAL_CODES
     from hermes_cli.runtime_provider_custom import LocalRuntimeUnavailableError
     from persistence.core.errors import AuthorityRefusal
     auth_permanent = FailoverReason.auth_permanent.value
@@ -238,6 +238,8 @@ def _resolution_failure_reply(exc: Exception, platform: Platform) -> tuple[str, 
         # The chosen model is configured; its local server is down. Not a credential verdict, so
         # the client must not offer "Update API key" or sign-in: the sentence names the fix.
         return f"⚠️ {exc}", exc.error_code, exc.retryable
+    if any(isinstance(link, AuthError) and link.code == CLAUDE_CODE_REFRESH_BLOCKED for link in _cause_chain(exc)):
+        return f"⚠️ {CLAUDE_CODE_RENEWAL_MESSAGE}", CLAUDE_CODE_REFRESH_BLOCKED, False
     if any(isinstance(link, AuthError) and link.code == "invalid_provider" for link in _cause_chain(exc)):
         # The chat names a provider that is no longer registered (a renamed or removed custom
         # provider kept in a session pin): pick another model, no key or sign-in can fix it (#151085).
@@ -335,6 +337,20 @@ def _observed_turn_persist_message(run_message, override, live_text):
             and isinstance(live_text, str) and str(first.get("text", "")).startswith(live_text)):
         return [{**first, "text": override + first["text"][len(live_text):]}, *run_message[1:]]
     return run_message
+
+def _apply_claude_code_refusal_if_applicable(result: object, agent: object, refused: bool) -> None:
+    """Rewrite an Anthropic auth failure when a Keychain size refusal blocked refresh during this turn."""
+    if not (refused and isinstance(result, dict) and result.get("failed")):
+        return
+    if result.get("failure_reason") not in ("auth", "auth_permanent"):
+        return
+    active_provider = str(getattr(agent, "provider", "") or result.get("provider") or "").strip().lower()
+    if active_provider != "anthropic":
+        return
+    from hermes_cli.auth_constants import CLAUDE_CODE_REFRESH_BLOCKED
+    result["failure_reason"] = CLAUDE_CODE_REFRESH_BLOCKED
+    result["failure_retryable"] = False
+
 
 class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
     """Per-turn collaborator carrying ``GatewayRunner._run_agent_inner``'s tool-progress callbacks."""
@@ -1320,7 +1336,10 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
                 try:
                     if turn_abandoned(ctx):  # history and attachment preparation can outlive the turn
                         raise TurnAbandoned(ctx.session_key)
-                    result = agent.run_conversation(api_message, **kwargs)
+                    from agent.anthropic_credentials import capture_claude_code_refusal
+                    with capture_claude_code_refusal() as claude_refused:
+                        result = agent.run_conversation(api_message, **kwargs)
+                        _apply_claude_code_refusal_if_applicable(result, agent, claude_refused())
                 finally:
                     agent._silence_marker_needs_reply = False
             if captured is not None:

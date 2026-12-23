@@ -58,7 +58,7 @@ from hermes_cli.config_read_errors import (
     _CONFIG_PARSE_FAILURES, EmptyConfigRead, FailedConfigRead,
     _mark_empty_read_saved, _refuse_empty_read_overwrite, _refuse_failed_read, _refuse_overwrite,
     _warn_config_parse_failure, _yaml_error_details, _yaml_error_location, section_mapping)
-from hermes_cli.config_store import ConfigLayer, ConfigStore, OnReadError, _merge_user_config_into, copy_config
+from hermes_cli.config_store import ConfigLayer, ConfigStore, OnReadError, _merge_user_config_into, copy_config, private_default_read
 from hermes_cli.profile_env import invalidate_env_file_cache, load_env_file
 
 logger = logging.getLogger(__name__)
@@ -1852,9 +1852,9 @@ def apply_terminal_config_to_env(
 
 def _load_config_cache_sig(config_path: Path, *, ignore_user: bool = False) -> tuple[Optional[tuple[Any, ...]], Optional[tuple[Any, ...]]]:
     """Return ``(user_sig, cache_sig)`` for ``_LOAD_CONFIG_CACHE`` (racy-clean guarded, see ``config_cache_version``).
-    The managed config file's signature is folded in (zeros = none) so editing it invalidates
-    the merged result. ``cache_sig`` is None only when neither file exists (nothing to cache on),
-    except for *ignore_user* (the ``--ignore-user-config`` defaults view), signed by the managed file alone."""
+    The managed config file's signature is folded in (zeros = none) so editing it invalidates the merged
+    result; neither file existing signs as ``_NO_CONFIG_SIG`` (cached defaults, #133709). *ignore_user*
+    (the ``--ignore-user-config`` defaults view) is signed by the managed file alone."""
     try:
         user_sig: Optional[tuple[Any, ...]] = None if ignore_user else config_cache_version(config_path)
     except FileNotFoundError:
@@ -1866,8 +1866,6 @@ def _load_config_cache_sig(config_path: Path, *, ignore_user: bool = False) -> t
         managed_sig = (0, 0, 0, 0, "")
     if ignore_user:
         return None, (0, 0, 0, 0, "", *managed_sig)
-    if user_sig is None and managed_sig == (0, 0, 0, 0, ""):
-        return None, None
     return user_sig, (*(user_sig or (0, 0, 0, 0, "")), *managed_sig)
 
 
@@ -1929,8 +1927,7 @@ def _merge_managed_overlay(expanded: dict[str, Any]) -> tuple[dict[str, Any], An
 
 
 def _load_config_cache_hit(path_key: str, cache_sig: Any) -> Optional[dict[str, Any]]:
-    """Cached expanded config for ``path_key`` when ``cache_sig`` and every referenced ``${VAR}``
-    still match, else ``None`` (shared by the lock-free fast path and locked re-check)."""
+    """Return a hit only while the file signature and referenced environment values match."""
     payload = versioned_cache_entry(_LOAD_CONFIG_CACHE, path_key, cache_sig)
     if payload is None:
         return None
@@ -1954,12 +1951,8 @@ def _usable_load_hit(path_key: str, cache_sig: Any, fail_closed: bool) -> Option
 
 @one_override_scope_per_read
 def _load_config_impl(
-    *,
-    want_deepcopy: bool,
-    config_path: Optional[Path] = None,
-    backup: bool = True,
-    allow_backup: Optional[bool] = None,
-    fail_closed: bool = False,
+    *, want_deepcopy: bool, config_path: Optional[Path] = None, backup: bool = True,
+    allow_backup: Optional[bool] = None, fail_closed: bool = False,
 ) -> dict[str, Any]:
     explicit = config_path is not None
     write_backup = backup if allow_backup is None else allow_backup
@@ -1974,7 +1967,9 @@ def _load_config_impl(
         if fast_key in _LOAD_CONFIG_CACHE:
             _, fast_sig = _load_config_cache_sig(fast_path, ignore_user=ignored)
             if (hit := _usable_load_hit(fast_key, fast_sig, fail_closed)) is not None:
-                return copy_config(hit) if want_deepcopy else hit
+                if not (private := private_default_read(hit, fast_sig)) or explicit:
+                    return copy_config(hit) if want_deepcopy or private else hit
+                # The active home's no-file defaults: the locked path checks/creates the home and notes its policy.
     except Exception:
         pass
 
@@ -1985,7 +1980,9 @@ def _load_config_impl(
         path_key = f"{target_path}\0ignored" if ignored else str(target_path)
         user_sig, cache_sig = _load_config_cache_sig(target_path, ignore_user=ignored)
         if (hit := _usable_load_hit(path_key, cache_sig, fail_closed)) is not None:
-            return copy_config(hit) if want_deepcopy else hit
+            if (private := private_default_read(hit, cache_sig)) and not explicit:
+                _note_policy("note_config_policy", (hit.get("security") or {}).get("redact_secrets"))
+            return copy_config(hit) if want_deepcopy or private else hit
         config, user_config = copy.deepcopy(DEFAULT_CONFIG), {}
         if user_sig is not None:
             try:
@@ -2015,9 +2012,7 @@ def _load_config_impl(
             if managed_config:
                 _env_ref_snapshot(managed_config, env_snapshot)
             _LOAD_CONFIG_CACHE[path_key] = (*cache_sig, cached_copy, env_snapshot)
-            return expanded if want_deepcopy else cached_copy
-        if cache_sig is None and backup:
-            _LOAD_CONFIG_CACHE.pop(path_key, None)
+            return expanded if want_deepcopy or private_default_read(expanded, cache_sig) else cached_copy
         return expanded
 
 

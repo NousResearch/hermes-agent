@@ -1230,4 +1230,70 @@ describe('HADESK-357 scoped change-notice routing in Desktop', () => {
 
     unmount()
   })
+
+  it('recovers missed projects.changed on focus after 60 s cooldown and on 5 min visible backstop', async () => {
+    const requestGateway = vi.fn().mockResolvedValue({ sessions: [] })
+    const { unmount } = renderHook(() =>
+      useBackgroundSync({
+        activeConnectionId: 'local',
+        activeGatewayProfile: 'default',
+        activeIsMessaging: false,
+        activeSessionId: null,
+        activeStoredSessionId: null,
+        freshDraftReady: false,
+        gatewayState: 'open',
+        refreshActiveTranscript: noop,
+        refreshCronJobs: noop,
+        refreshCurrentModel: noop,
+        refreshHermesConfig: noop,
+        refreshMessagingSessions: noop,
+        refreshSessions: noop,
+        requestGateway,
+        updateSessionState: vi.fn()
+      })
+    )
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0)
+    })
+    mockState.refreshProjects.mockClear()
+    mockState.refreshProjectTree.mockClear()
+
+    // Focus inside the 60 s cooldown does not pull projects.list/projects.tree.
+    await act(async () => {
+      vi.advanceTimersByTime(10_000)
+      window.dispatchEvent(new Event('focus'))
+    })
+    expect(mockState.refreshProjects).not.toHaveBeenCalled()
+    expect(mockState.refreshProjectTree).not.toHaveBeenCalled()
+
+    // Focus after 60 s cooldown refreshes both once.
+    await act(async () => {
+      vi.advanceTimersByTime(55_000)
+      window.dispatchEvent(new Event('focus'))
+    })
+    expect(mockState.refreshProjects).toHaveBeenCalledTimes(1)
+    expect(mockState.refreshProjectTree).toHaveBeenCalledTimes(1)
+
+    // A live projects.changed resets the cooldown/backstop timer.
+    mockState.refreshProjects.mockClear()
+    mockState.refreshProjectTree.mockClear()
+    await act(async () => {
+      vi.advanceTimersByTime(30_000)
+      notifyProjectsChanged({ broadcast_id: 'p-1', profiles: ['default'] }, { connectionId: 'local', replayEpoch: 'ep-1' })
+      vi.advanceTimersByTime(35_000)
+      window.dispatchEvent(new Event('focus'))
+    })
+    expect(mockState.refreshProjects).toHaveBeenCalledTimes(1)
+    expect(mockState.refreshProjectTree).toHaveBeenCalledTimes(1)
+
+    // 5 min visible backstop refreshes if nothing moved since the last sync.
+    mockState.refreshProjects.mockClear()
+    mockState.refreshProjectTree.mockClear()
+    await act(async () => {
+      vi.advanceTimersByTime(5 * 60_000)
+    })
+    expect(mockState.refreshProjects).toHaveBeenCalledTimes(1)
+    expect(mockState.refreshProjectTree).toHaveBeenCalledTimes(1)
+    unmount()
+  })
 })

@@ -1,16 +1,19 @@
 import { useCallback } from 'react'
 
 import { getApiRequestProfile } from '@/api/client'
+import { mutateSessionHttp } from '@/api/sessions'
+import { archiveEnabled } from '@/app/chat/sidebar/sidebar-actions'
 import type { SessionInfo } from '@/hermes'
 import { setSessionArchived } from '@/hermes'
 import { translateNow, useI18n } from '@/i18n'
-import { forgetArchivedSession, rememberArchivedSession, undoArchiveEntry } from '@/store/archive-undo'
+import { connectionScopeSuffix } from '@/lib/connection-scoped'
+import { type ArchiveUndoEntry, forgetArchivedSession, rememberArchivedSession, undoArchiveEntry } from '@/store/archive-undo'
 import { currentGatewaySwitchToken, isCurrentGatewaySwitch } from '@/store/gateway-switch'
-import { $pinnedSessionIds } from '@/store/layout'
+import { $pinnedSessionIds, pinSession } from '@/store/layout'
 import { clearNotifications, notify, notifyError } from '@/store/notifications'
-import { readPinIntents, withoutPinIntent } from '@/store/pinned-sessions'
-import { $profiles } from '@/store/profile'
-import { sessionPinId } from '@/store/session'
+import { readPinIntents, restoreInactivePin, withoutPinIntent } from '@/store/pinned-sessions'
+import { $profiles, resolveActiveSourceOwnerRoute } from '@/store/profile'
+import { $connection, sessionPinId } from '@/store/session'
 import { capturePinEdits, forgetPinSyncState } from '@/store/session-pin-sync'
 import {
   beginSessionMutation,
@@ -82,6 +85,25 @@ function archiveOwnerIsAmbiguous(
   )
 }
 
+/** Where Undo puts the pin back, when a plugin opted into it. The view may have moved on by then. */
+function undoPin(
+  archived: SessionInfo | undefined,
+  id: string,
+  index: number,
+  profile: string | undefined
+): ArchiveUndoEntry['pin'] {
+  if (!archiveEnabled('undo') || (index < 0 && !archived?.pinned)) {
+    return undefined
+  }
+
+  return {
+    id,
+    index,
+    scope: connectionScopeSuffix($connection.get(), false),
+    owner: sessionOwnerRouteFromRow(archived) ?? resolveActiveSourceOwnerRoute(profile || 'default') ?? profile
+  }
+}
+
 /** Undo the optimistic hide when the archive RPC failed (or was superseded). */
 function rollbackArchivedLocally(
   archived: SessionInfo | undefined,
@@ -115,7 +137,7 @@ export function useArchiveActions({
   // Like Settings → Archived Chats: flip the flag off, drop the archived-view
   // row, and resurface the session in the sidebar without a full refresh.
   const unarchiveSession = useCallback(
-    async (storedSessionId: string, ownerRow?: SessionInfo) => {
+    async (storedSessionId: string, ownerRow?: SessionInfo, pin?: ArchiveUndoEntry['pin']) => {
       const switchToken = currentGatewaySwitchToken()
       const archived = ownerRow ?? $archivedSessions.get().find(s => sessionMatchesStoredId(s, storedSessionId))
       const profile = archived?.profile?.trim() || (await resolveSessionProfile(storedSessionId))
@@ -127,7 +149,18 @@ export function useArchiveActions({
       }
 
       try {
-        await setSessionArchived(storedSessionId, false, sessionOwnerRouteFromRow(archived) ?? profile)
+        if (pin) {
+          // Archive unpins on the server. Restore both fields before publishing the row to pin sync.
+          await mutateSessionHttp(storedSessionId, 'PATCH', { archived: false, pinned: true }, pin.owner)
+          if (pin.scope !== connectionScopeSuffix($connection.get(), false)) {
+            if (pin.index >= 0) {
+              restoreInactivePin(pin.scope, pin.id, pin.index)
+            }
+            return true
+          }
+        } else {
+          await setSessionArchived(storedSessionId, false, sessionOwnerRouteFromRow(archived) ?? profile)
+        }
 
         if (!isCurrentGatewaySwitch(switchToken)) {
           return false
@@ -150,7 +183,10 @@ export function useArchiveActions({
           // and re-list through the slice router so a messaging/cron row lands
           // back in its own list, not the sessions one.
           untombstoneSessions([storedSessionId, archived.id, archived._lineage_root_id], archived)
-          restoreListedSession({ ...archived, archived: false, ...(profile ? { profile } : {}) })
+          restoreListedSession({ ...archived, archived: false, ...(pin && { pinned: true }), ...(profile ? { profile } : {}) })
+        }
+        if (pin && pin.index >= 0) {
+          withoutPinIntent(() => pinSession(pin.id, pin.index))
         }
 
         // Clear the archive toast only once the restore landed: a temporary
@@ -200,6 +236,8 @@ export function useArchiveActions({
       // Pins are keyed on the durable lineage-root id; the stored id may be the
       // live tip after compression. Drop both so the pin can't linger.
       const archivedPinId = archived ? sessionPinId(archived) : storedSessionId
+      const pinIndex = previousPinned.findIndex(id => id === archivedPinId || id === storedSessionId)
+      const pin = undoPin(archived, archivedPinId, pinIndex, profile)
       const archivedIds = [storedSessionId, archived?.id, archived?._lineage_root_id]
 
       const archiveRoute = sessionOwnerRouteFromRow(archived)
@@ -261,7 +299,7 @@ export function useArchiveActions({
         // ⌘Z both pop this entry and run the ordinary unarchive path. The
         // handle pins the toast to this exact archive request, so a later
         // same-id archive on another connection cannot hijack it.
-        const handle = rememberArchivedSession({ row: archived, sessionId: storedSessionId })
+        const handle = rememberArchivedSession({ row: archived, sessionId: storedSessionId, pin })
 
         notify({
           action: {

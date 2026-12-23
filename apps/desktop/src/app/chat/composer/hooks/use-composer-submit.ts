@@ -36,6 +36,7 @@ import { $setupGuideOnboarding } from '@/store/shell-policy'
 
 import { interruptAttachment } from '../busy-submit-state'
 import { cloneAttachments, type QueueEditState } from '../composer-utils'
+import type { ComposerFollowUpAction } from '../contrib'
 import { onComposerSubmitRequest } from '../focus'
 import { pathifyRefs } from '../path-refs'
 import { queueableReplyPause } from '../paused-reply'
@@ -518,13 +519,7 @@ export function useComposerSubmit({
 
   // Returns false when the submit was refused and must not refocus the input.
   const submitWhileBusy = (text: string, payloadPresent: boolean, blockingPrompt: boolean) => {
-    // Slash commands should execute immediately even while the agent is
-    // busy — they're client-side operations (/yolo, /skin, /new, /help,
-    // etc.) or self-contained gateway RPCs (/status, /compress).  onSubmit
-    // routes them to executeSlashCommand, which has its own per-command
-    // busy guard for commands that genuinely need an idle session (skill
-    // /send directives).  Queuing them would make every slash command wait
-    // for the current turn to finish, which is how the TUI never behaves.
+    // Slash commands dispatch immediately; executeSlashCommand owns the per-command busy guard.
     if (isSlashCommandText(text)) {
       if (attachments.length) {
         sendDraftNow(text)
@@ -681,14 +676,7 @@ export function useComposerSubmit({
     refocusAfterSend(editorHadFocus)
   }
 
-  // Source the text from the DOM editor, not React state. The AUI composer
-  // state (`draft`) and the derived `hasComposerPayload` lag the DOM by a
-  // render, so on fast typing or IME composition the final keystroke(s) may
-  // not have synced yet — reading state here drops the message (Enter looks
-  // like it does nothing; typing a trailing space only "fixes" it because the
-  // extra input event forces a state sync). draftRef is updated on every
-  // input event; refresh it from the editor once more to also cover an
-  // in-flight keystroke that hasn't fired its input event yet.
+  // Fast typing or IME can put the DOM a frame ahead of both AUI and draftRef.
   const readDraftText = () => {
     const editor = editorRef.current
 
@@ -930,5 +918,32 @@ export function useComposerSubmit({
     refocusAfterSend(editorHadFocus)
   }
 
-  return { dispatchSubmit, queueDraft, steerDraft, submitDraft }
+  const sendFollowUp = (action: ComposerFollowUpAction) => {
+    const text = readDraftText()
+    if (isSlashCommandText(text) || (!text.trim() && !attachments.length) || staysInComposer(text, true)) {
+      return
+    }
+
+    if (action === 'queue') {
+      queueDraft()
+    } else if (action === 'aside') {
+      if (!text.trim()) {
+        return
+      }
+      const command = `/btw ${text.trim()}`
+      const focused = editorHasFocus()
+      if (!refusedDuringSetup(command) && submitWhileBusy(command, true, false)) {
+        refocusAfterSend(focused)
+      }
+    } else if (!hasBlockingPromptRequest(sessionId) && !isReplyPaused(activeQueueSessionKey, sessionId)) {
+      if (action === 'interrupt' && attachments.length) {
+        // Only offered for a native interrupt send. Keep upload, retry and queue ownership in submitDraft.
+        submitDraft()
+      } else {
+        steerDraft(action)
+      }
+    }
+  }
+
+  return { dispatchSubmit, queueDraft, sendFollowUp, steerDraft, submitDraft }
 }

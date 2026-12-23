@@ -137,6 +137,9 @@ export type ChatMessage = {
   /** Something said to Voice Chat while a task ran (`display_metadata.voice_aside`): the mid-turn
    *  steer row, or the turn its leftover became. It continues that voice turn; it is not a new prompt. */
   voiceAside?: true
+  followUp?: 'steer' | 'redirect' | 'queue' | 'mixed' | 'btw'
+  correctionId?: string
+  applied?: true
   /** Backend transcript rows this message represents — the hydration fold
    *  merges a turn's tool rows into the assistant message they belong to, so a
    *  message is not one backend row. The older-page offset (transcript-tail) is
@@ -234,6 +237,7 @@ export type GatewayEventPayload = {
   // clarify.request
   request_id?: string
   question?: string
+  correction_ids?: string[]
   // btw.complete / background.complete — id of the side/background task
   task_id?: string
   questions?: unknown

@@ -923,10 +923,8 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
 
       const optimisticId = `user-${submissionId}`
 
-      // What the bubble shows. A `/skill` send carries the whole expanded
-      // skill body as its text — model-facing scaffolding — so the dispatcher
-      // hands us the invocation to render instead. Everything else shows what
-      // was typed.
+      // Show the invocation, not the expanded, model-facing `/skill` body.
+      // Everything else shows what was typed.
       const bubbleText = bubbleOverride ?? visibleText
       // Keep the user-send boundary stable when later ref resolution rewrites
       // the optimistic bubble in place.
@@ -937,6 +935,9 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
         role: 'user',
         parts: [textPart(bubbleText || (attachmentRefs.length ? '' : attachments.map(a => a.label).join(', ')))],
         timestamp: submittedAt,
+        ...('interrupt_admission_id' in delivery
+          ? { followUp: 'redirect' as const }
+          : (options?.fromQueue || queueAdmission) && { followUp: 'queue' as const }),
         attachmentRefs,
         // Said aloud as an aside's follow-up: the row the backend stores carries the same flag.
         ...(options?.voiceAside && { voiceAside: true as const }),

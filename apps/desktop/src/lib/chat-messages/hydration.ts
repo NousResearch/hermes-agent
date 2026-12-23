@@ -448,16 +448,24 @@ function promptSubmission(message: SessionMessage): Pick<ChatMessage, 'submissio
 // `session_rules/turns.py::VOICE_ASIDE_DISPLAY_METADATA_KEY`.
 // `display_metadata.reply_to` (HADESK-838): the quote a user turn replied to, stored so the
 // header renders after reload and compaction even though the original may be gone.
-function replyToField(message: SessionMessage): Pick<ChatMessage, 'replyTo'> {
-  const replyTo = message.role === 'user' ? parseReplyTo(parseDisplayMetadata(message.display_metadata)?.reply_to) : undefined
+function promptPresentation(message: SessionMessage): Pick<ChatMessage, 'replyTo' | 'voiceAside' | 'followUp' | 'applied'> {
+  if (message.role !== 'user') {
+    return {}
+  }
 
-  return replyTo ? { replyTo } : {}
-}
+  const meta = parseDisplayMetadata(message.display_metadata)
+  const replyTo = parseReplyTo(meta?.reply_to)
+  const mode = meta?.follow_up
+  const followUp = mode === 'redirect' || mode === 'queue' || mode === 'mixed' || mode === 'steer'
+    ? mode
+    : message.display_kind === 'steer' ? 'steer' : undefined
 
-function voiceAsideField(message: SessionMessage): Pick<ChatMessage, 'voiceAside'> {
-  return message.role === 'user' && parseDisplayMetadata(message.display_metadata)?.voice_aside === true
-    ? { voiceAside: true }
-    : {}
+  return {
+    ...(replyTo && { replyTo }),
+    ...(meta?.voice_aside === true && { voiceAside: true }),
+    ...(followUp && { followUp }),
+    ...(followUp && followUp !== 'queue' && meta?.applied === true && { applied: true })
+  }
 }
 
 function messageInterrupted(metadata: SessionMessage['display_metadata']): boolean {
@@ -984,8 +992,7 @@ export function toChatMessages(messages: SessionMessage[]): ChatMessage[] {
       timestamp: earliestTimestamp(message.timestamp, ...parts.map(part => part.timestamp)),
       ...(rowId !== undefined ? { rowId } : {}),
       ...promptSubmission(message),
-      ...replyToField(message),
-      ...voiceAsideField(message),
+      ...promptPresentation(message),
       ...(pendingAbsorbedRows > 0 ? { serverRowSpan: pendingAbsorbedRows + 1 } : {}),
       ...(reactions.length ? { reactions } : {}),
       ...(message.role === 'assistant' && messageInterrupted(message.display_metadata) ? { interrupted: true } : {}),

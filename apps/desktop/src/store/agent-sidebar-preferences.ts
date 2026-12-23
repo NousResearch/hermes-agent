@@ -10,10 +10,18 @@ export interface AgentSidebarOwner {
 }
 
 /** Presentation identity uses the backend target profile, never its display name. */
-export function agentSidebarKey(owner: AgentSidebarOwner): string {
+export function canonicalSidebarOwner(owner: AgentSidebarOwner): AgentSidebarOwner {
   const connection = owner.connectionId?.trim()
 
-  return JSON.stringify([!connection || connection === 'local' ? null : connection, owner.profile.trim() || 'default'])
+  return {
+    connectionId: !connection || connection === 'local' ? null : connection,
+    profile: owner.profile.trim() || 'default'
+  }
+}
+
+export function agentSidebarKey(owner: AgentSidebarOwner): string {
+  const { connectionId, profile } = canonicalSidebarOwner(owner)
+  return JSON.stringify([connectionId, profile])
 }
 
 export const $hiddenSidebarAgents = persistentAtom('hermes.desktop.hiddenSidebarAgents.v1', [], Codecs.stringArray)
@@ -149,10 +157,31 @@ export function setSidebarAgentHidden(owner: AgentSidebarOwner, hidden: boolean)
   }
 }
 
+type OwnerListener = (from: AgentSidebarOwner, to: AgentSidebarOwner | null) => void
+const ownerListeners = new Set<OwnerListener>()
+
+/** Explicit identity changes only. A temporarily absent machine is not a deletion. */
+export function onSidebarOwnerChange(listener: OwnerListener): () => void {
+  ownerListeners.add(listener)
+
+  return () => void ownerListeners.delete(listener)
+}
+
+function notifyOwnerChange(from: AgentSidebarOwner, to: AgentSidebarOwner | null) {
+  for (const listener of ownerListeners) {
+    try {
+      listener(canonicalSidebarOwner(from), to && canonicalSidebarOwner(to))
+    } catch (error) {
+      console.error('[plugins] sidebar owner listener failed', error)
+    }
+  }
+}
+
 export function dropAgentSidebarPreferences(owner: AgentSidebarOwner): void {
   setSidebarAgentHidden(owner, false)
   rekeyAgentEntries(agentSidebarKey(owner))
   dropPortalAgentAvatar(owner.profile, owner.connectionId)
+  notifyOwnerChange(owner, null)
 }
 
 export function migrateAgentSidebarPreferences(owner: AgentSidebarOwner, profile: string): void {
@@ -171,4 +200,5 @@ export function migrateAgentSidebarPreferences(owner: AgentSidebarOwner, profile
 
   rekeyAgentEntries(from, to)
   rekeyPortalAgentAvatar(owner.profile, profile, owner.connectionId)
+  notifyOwnerChange(owner, { ...owner, profile })
 }

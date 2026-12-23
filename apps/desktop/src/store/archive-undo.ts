@@ -1,6 +1,7 @@
 import { atom } from 'nanostores'
 
 import type { SessionInfo } from '@/hermes'
+import type { SessionOwnerScope } from '@/store/session-request-router'
 
 /** Opaque, monotonic per-archive handle (see ArchiveUndoEntry.handle). */
 export type ArchiveUndoHandle = number
@@ -13,6 +14,7 @@ export interface ArchiveUndoEntry {
   /** The row that was archived, if one was available: its connection/profile
    *  names the copy this entry refers to. */
   row?: SessionInfo
+  pin?: { id: string; index: number; scope: string; owner: SessionOwnerScope }
   sessionId: string
 }
 
@@ -74,7 +76,7 @@ function forgetArchivedHandle(handle: ArchiveUndoHandle): void {
   publish()
 }
 
-export type ArchiveRestore = (sessionId: string, row?: SessionInfo) => unknown
+export type ArchiveRestore = (sessionId: string, row?: SessionInfo, pin?: ArchiveUndoEntry['pin']) => unknown
 
 // The toast and ⌘Z share one operation: a failed restore keeps the entry
 // retryable, and a second request cannot fire while one is in flight. The lock
@@ -101,7 +103,9 @@ export async function undoArchiveEntry(handle: ArchiveUndoHandle, restore: Archi
   undoInFlight = entry
 
   try {
-    const restored = await restore(entry.sessionId, entry.row)
+    const restored = entry.pin
+      ? await restore(entry.sessionId, entry.row, entry.pin)
+      : await restore(entry.sessionId, entry.row)
 
     if (undoInFlight !== entry || restored === false) {
       return false

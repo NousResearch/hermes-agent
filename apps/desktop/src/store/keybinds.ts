@@ -1,5 +1,6 @@
 import { atom, computed } from 'nanostores'
 
+import { archiveChord } from '@/app/chat/sidebar/sidebar-actions'
 import { $registryVersion } from '@/contrib/registry'
 import {
   declareKeybindAvailability,
@@ -139,26 +140,51 @@ declareKeybindAvailability('nav.commandCenter', computed([$portalShell], portal 
 
 /** Live combos for an action: explicit binding → stored override → default. */
 export function bindingsFor(id: string, bindings: KeybindBindings = $bindings.get()): string[] {
-  return bindings[id] ?? storedOverrides[id] ?? [...(keybindAction(id)?.defaults ?? [])]
+  const current = bindings[id] ?? storedOverrides[id] ?? [...(keybindAction(id)?.defaults ?? [])]
+  if (id !== 'session.archive' || current.length || explicitIds.has(id)) {
+    return current
+  }
+
+  // Late opt-in: never persist a plugin's suggestion or shadow another action.
+  const chord = archiveChord()
+  if (!chord) {
+    return current
+  }
+  const taken = keybindActionCatalog().some(action =>
+    action.id !== id && bindingsFor(action.id, bindings).some(combo => canonicalizeCombo(combo) === chord)
+  )
+  return taken ? current : [chord]
 }
+
+// A plugin offer is a live default, never a saved override. Keep the source
+// alongside the combos: an explicit clear and an unbound default both look like [].
+export const $resolvedBindings = computed([$bindings, $registryVersion], bindings => {
+  const resolved = new Map<string, { combos: string[]; overridden: boolean }>()
+
+  for (const { id } of keybindActionCatalog()) {
+    resolved.set(id, { combos: bindingsFor(id, bindings), overridden: explicitIds.has(id) })
+  }
+
+  return resolved
+})
 
 // Reverse lookup combo → action ids for dispatch, in KEYBIND_ACTIONS order.
 // The first action runs; a `passthrough` action that declines hands the chord
 // to the next one. Keys go through `canonicalizeCombo` so a `ctrl+…` binding
 // resolves everywhere. Recomputes on registry mutations so contributed
 // actions dispatch live.
-export const $comboIndex = computed([$bindings, $registryVersion], bindings => {
+export const $comboIndex = computed($resolvedBindings, bindings => {
   const index = new Map<string, string[]>()
 
-  for (const action of keybindActionCatalog()) {
-    for (const combo of bindingsFor(action.id, bindings)) {
+  for (const [id, { combos }] of bindings) {
+    for (const combo of combos) {
       const key = canonicalizeCombo(combo)
       const ids = index.get(key)
 
       if (ids) {
-        ids.push(action.id)
+        ids.push(id)
       } else {
-        index.set(key, [action.id])
+        index.set(key, [id])
       }
     }
   }
@@ -174,7 +200,8 @@ export function setBinding(actionId: string, combos: string[]): void {
   }
 
   // Picking the current default again is a reset, not a pin.
-  if (arraysEqual(combos, [...action.defaults])) {
+  const clearingOffer = actionId === 'session.archive' && !combos.length && archiveChord()
+  if (!clearingOffer && arraysEqual(combos, [...action.defaults])) {
     explicitIds.delete(actionId)
   } else {
     explicitIds.add(actionId)

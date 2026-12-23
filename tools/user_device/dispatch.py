@@ -18,7 +18,7 @@ from typing import Any, Callable
 from terminal_backends.lifecycle import cleanup_vm
 from terminal_backends.process_registry import process_registry
 from tools.context import is_interrupted
-from tools.builtin.files.batch import approval_edits
+from tools.builtin.files.batch import approval_edits, has_batch_edits
 from tools.builtin.files.v4a import PatchShape, patch_shape
 from tools.registry import registry, tool_error
 from tools.terminal_tool import clear_session_cwd, record_session_cwd, register_task_env_overrides, resolve_task_overrides
@@ -59,8 +59,11 @@ def _terminal_call(args: dict) -> tuple[str, str]:
 
 
 def _patch_call(args: dict) -> tuple[str, str]:
-    if args.get("edits") is not None:
-        edits = approval_edits(args)
+    if has_batch_edits(args.get("edits")):
+        try:
+            edits = approval_edits(args)
+        except ValueError as exc:
+            raise _Refused(str(exc)) from exc
         detail = "\n\n".join(
             f"Edit {i} of {len(edits)}\n--- replace ---\n{e['old_string']}\n--- with ---\n{e['new_string']}"
             for i, e in enumerate(edits, 1)

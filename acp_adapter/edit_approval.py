@@ -18,7 +18,7 @@ from itertools import count
 from pathlib import Path
 from typing import Any, Callable
 
-from tools.builtin.files.batch import apply_batch, approval_edits
+from tools.builtin.files.batch import apply_batch, approval_edits, has_batch_edits
 from tools.builtin.files.v4a import PATCH_SHAPE_ERROR, PatchShape, patch_shape
 
 logger = logging.getLogger(__name__)
@@ -73,12 +73,12 @@ def _read_text_if_exists(path: str) -> str | None:
     return None
 
 
-def _required_path(arguments: dict[str, Any], task_id: str = "default") -> str:
+def _required_path(arguments: dict[str, Any]) -> str:
     path = str(arguments.get("path") or "")
     if not path:
         raise ValueError("path required")
     from terminal_backends.workspace_paths import _resolve_path_for_task
-    return str(_resolve_path_for_task(path, task_id))
+    return str(_resolve_path_for_task(path, "default"))
 
 
 def _proposal_for_write_file(arguments: dict[str, Any], local: bool) -> EditProposal:
@@ -90,9 +90,9 @@ def _proposal_for_write_file(arguments: dict[str, Any], local: bool) -> EditProp
     return EditProposal("write_file", path, old_text, str(content), dict(arguments))
 
 
-def _proposal_for_batch(arguments: dict[str, Any], local: bool, task_id: str) -> EditProposal:
+def _proposal_for_batch(arguments: dict[str, Any], local: bool) -> EditProposal:
     edits = approval_edits(arguments)
-    path = _required_path(arguments, task_id)
+    path = _required_path(arguments)
     if not local:
         # Only the backend can resolve the matches. Never read the host's namesake.
         old = "\n\n".join(f"Edit {i}\n{e['old_string']}" for i, e in enumerate(edits, 1))
@@ -174,8 +174,8 @@ def build_edit_proposal(tool_name: str, arguments: dict[str, Any], task_id: str 
         return None
     from agent.display import edit_runs_on_local_backend
     local = edit_runs_on_local_backend(arguments, task_id)
-    if tool_name == "patch" and arguments.get("edits") is not None:
-        return _proposal_for_batch(arguments, local, task_id)
+    if tool_name == "patch" and has_batch_edits(arguments.get("edits")):
+        return _proposal_for_batch(arguments, local)
     return builder(arguments, local)
 
 

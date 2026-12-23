@@ -230,6 +230,44 @@ class TestPreToolCallHook:
         assert "pickle_deserialization" in out["message"]
         assert "SECURITY_GUIDANCE_BLOCK" in out["message"]  # tells user how to disable
 
+    def test_scans_patch_batch_edits_warn_block_path_only_and_malformed(self, monkeypatch):
+        mod = _load_plugin_init()
+        batch_args = {
+            "path": "/tmp/foo.py",
+            "edits": [
+                {"old_string": "a", "new_string": "pickle.load(f1)\n"},
+                {"old_string": "b", "new_string": "pickle.load(f2)\n"},
+            ],
+        }
+        # Warn mode scans edits[].new_string and deduplicates each rule to once per call.
+        monkeypatch.delenv("SECURITY_GUIDANCE_BLOCK", raising=False)
+        warned = mod._on_transform_tool_result(
+            tool_name="patch", args=batch_args, result='{"success": true}'
+        )
+        assert warned is not None
+        assert warned.count("pickle_deserialization") == 1
+
+        # Block mode refuses dangerous patterns inside any batch entry.
+        monkeypatch.setenv("SECURITY_GUIDANCE_BLOCK", "1")
+        blocked = mod._on_pre_tool_call(tool_name="patch", args=batch_args)
+        assert isinstance(blocked, dict) and blocked["action"] == "block"
+        assert "pickle_deserialization" in blocked["message"]
+
+        # Path-only rules fire on batch calls even when new_string is empty (deletion).
+        wf_args = {
+            "path": ".github/workflows/release.yml",
+            "edits": [{"old_string": "old", "new_string": ""}],
+        }
+        wf_blocked = mod._on_pre_tool_call(tool_name="patch", args=wf_args)
+        assert isinstance(wf_blocked, dict) and wf_blocked["action"] == "block"
+        assert "github_actions_workflow" in wf_blocked["message"]
+
+        # Malformed edits (runs pre-validation) never raise.
+        for malformed in ("not-a-list", [None, 123, {"new_string": 42}]):
+            assert mod._on_pre_tool_call(
+                tool_name="patch", args={"path": "/tmp/foo.py", "edits": malformed}
+            ) is None
+
 # ---------------------------------------------------------------------------
 # Bundled-plugin discovery
 # ---------------------------------------------------------------------------

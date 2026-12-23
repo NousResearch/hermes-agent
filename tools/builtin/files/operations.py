@@ -1940,6 +1940,9 @@ class ShellFileOperations(FileOperations):
         write = self.write_file(path, updated, pre_content=original, expected_bytes=data)
         if write.error:
             return PatchResult(error=write.error)
+        verify_error = self._verify_patch_persisted(path, updated)
+        if verify_error is not None:
+            return verify_error
         return PatchResult(
             success=True, diff=self._unified_diff(content, updated, path), files_modified=[path],
             lint=write.lint, lsp_diagnostics=write.lsp_diagnostics,

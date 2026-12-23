@@ -6,15 +6,24 @@ from array import array
 from bisect import bisect_left
 
 
+def has_batch_edits(edits) -> bool:
+    """True when *edits* carries a real batch rather than an empty schema placeholder.
+
+    Models that fill every schema field send unused ``edits`` as ``None``, ``[]``,
+    ``""``, or ``[""]`` (after ``coerce_tool_args`` wraps ``""`` into a list).
+    """
+    return edits not in (None, [], "", [""])
+
+
 def validate_batch(
     edits, *, mode=None, old_string=None, new_string=None, replace_all=False, patch=None
 ):
     if (
-        mode not in (None, "replace")
-        or old_string is not None
-        or new_string is not None
+        mode not in (None, "", "replace")
+        or (old_string is not None and old_string != "")
+        or (new_string is not None and new_string != "")
         or replace_all
-        or patch
+        or (patch is not None and patch != "")
     ):
         raise ValueError("Use edits alone with a path in replace mode.")
     if (
@@ -100,7 +109,11 @@ def apply_batch(content: str, edits: list[dict[str, str]]) -> str:
     for index, edit in enumerate(edits, 1):
         old = edit["old_string"].replace("\r\n", "\n")
         start = normalized.find(old)
-        if start < 0 or normalized.find(old, start + 1) >= 0:
+        if start < 0:
+            raise ValueError(
+                f"Edit {index}: Could not find a match for old_string in the file."
+            )
+        if normalized.find(old, start + 1) >= 0:
             raise ValueError(
                 f"Edit {index} needs exactly one match in the original file."
             )

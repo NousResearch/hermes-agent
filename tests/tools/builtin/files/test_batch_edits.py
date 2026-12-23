@@ -164,3 +164,107 @@ def test_batch_patch_rejects_concurrent_write_during_preparation(tmp_path, monke
     assert not out2.get("success")
     assert "changed during patch preparation" in out2.get("error", "")
     assert path.read_bytes() == b"EXTERNAL\n"
+
+
+def test_blank_placeholder_fields_match_patch_shape_contract(tmp_path, monkeypatch):
+    monkeypatch.setenv("TERMINAL_ENV", "local")
+    path = tmp_path / "placeholders.txt"
+    path.write_bytes(b"alpha\nbeta\ngamma\n")
+    tid = f"blank-{tmp_path.name}"
+
+    # Single edit with blank edits placeholders ([], "", [""]) succeeds.
+    for blank_edits in ([], "", [""]):
+        raw = registry.dispatch("patch", {
+            "path": str(path), "old_string": "alpha", "new_string": "ALPHA", "edits": blank_edits,
+        }, task_id=tid)
+        out = json.loads(raw) if isinstance(raw, str) else raw
+        assert out.get("success"), (blank_edits, out)
+        # Single-edit deletion with new_string="" and blank edits succeeds.
+        raw_del = registry.dispatch("patch", {
+            "path": str(path), "old_string": "ALPHA", "new_string": "", "edits": blank_edits,
+        }, task_id=tid)
+        out_del = json.loads(raw_del) if isinstance(raw_del, str) else raw_del
+        assert out_del.get("success"), (blank_edits, out_del)
+        path.write_bytes(b"alpha\nbeta\ngamma\n")
+
+    # V4A patch with blank edits succeeds.
+    v4a = f"*** Begin Patch\n*** Update File: {path}\n@@\n-alpha\n+V4A\n*** End Patch"
+    raw_v4a = registry.dispatch("patch", {"patch": v4a, "edits": []}, task_id=tid)
+    out_v4a = json.loads(raw_v4a) if isinstance(raw_v4a, str) else raw_v4a
+    assert out_v4a.get("success"), out_v4a
+    assert path.read_text(encoding="utf-8").startswith("V4A\n")
+
+    # Real batch with blank single-edit fields succeeds (and builds an approval proposal).
+    batch_args = {
+        "path": str(path), "edits": [edit("V4A", "ONE"), edit("gamma", "THREE")],
+        "old_string": "", "new_string": "", "mode": "", "patch": "",
+    }
+    proposal = edit_approval.build_edit_proposal("patch", batch_args)
+    assert proposal is not None and "ONE\nbeta\nTHREE\n" == proposal.new_text
+    raw_batch = registry.dispatch("patch", batch_args, task_id=tid)
+    out_batch = json.loads(raw_batch) if isinstance(raw_batch, str) else raw_batch
+    assert out_batch.get("success"), out_batch
+    assert path.read_text(encoding="utf-8") == "ONE\nbeta\nTHREE\n"
+
+    # Path with only blank edits=[] fails cleanly without mutating disk.
+    raw_empty = registry.dispatch("patch", {"path": str(path), "edits": []}, task_id=tid)
+    out_empty = json.loads(raw_empty) if isinstance(raw_empty, str) else raw_empty
+    assert not out_empty.get("success") and "error" in out_empty
+    assert path.read_text(encoding="utf-8") == "ONE\nbeta\nTHREE\n"
+
+
+def test_batch_verifies_persisted_bytes_after_write(tmp_path, monkeypatch):
+    from tools.builtin.files import operations
+
+    monkeypatch.setenv("TERMINAL_ENV", "local")
+    path = tmp_path / "post_write_race.txt"
+    path.write_bytes(b"alpha\nbeta\n")
+    orig_write = operations.ShellFileOperations.write_file
+
+    def clobber_after_write(self, target, content, **kwargs):
+        res = orig_write(self, target, content, **kwargs)
+        path.write_bytes(b"CLOBBERED\n")
+        return res
+
+    monkeypatch.setattr(operations.ShellFileOperations, "write_file", clobber_after_write)
+    raw = registry.dispatch("patch", {
+        "path": str(path), "edits": [edit("alpha", "A"), edit("beta", "B")],
+    }, task_id="post-write-race")
+    out = json.loads(raw) if isinstance(raw, str) else raw
+    assert not out.get("success"), out
+    assert "verification failed" in out.get("error", "").lower()
+
+
+def test_missing_batch_target_triggers_recovery_hints_and_failure_counter(tmp_path, monkeypatch):
+    monkeypatch.setenv("TERMINAL_ENV", "local")
+    path = tmp_path / "hints.txt"
+    path.write_text("alpha\nbeta\nbeta\n", encoding="utf-8")
+    tid = f"batch-hints-{tmp_path.name}"
+
+    # Ambiguous target does not count as missing.
+    ambig = json.loads(registry.dispatch("patch", {
+        "path": str(path), "edits": [edit("beta", "B")],
+    }, task_id=tid))
+    assert not ambig.get("success")
+    assert "Could not find" not in ambig.get("error", "")
+    assert "_hint" not in ambig
+
+    # Three missing-target batches increment the counter and emit the #3 warning.
+    for attempt in range(1, 4):
+        miss = json.loads(registry.dispatch("patch", {
+            "path": str(path), "edits": [edit("missing_token", "X")],
+        }, task_id=tid))
+        assert not miss.get("success")
+        assert "Could not find" in miss.get("error", "")
+        if attempt == 3:
+            assert "failure #3" in miss.get("_hint", "")
+
+    # A successful batch resets the failure counter.
+    ok = json.loads(registry.dispatch("patch", {
+        "path": str(path), "edits": [edit("alpha", "ALPHA")],
+    }, task_id=tid))
+    assert ok.get("success"), ok
+    after_reset = json.loads(registry.dispatch("patch", {
+        "path": str(path), "edits": [edit("missing_token", "X")],
+    }, task_id=tid))
+    assert "failure #3" not in after_reset.get("_hint", "")

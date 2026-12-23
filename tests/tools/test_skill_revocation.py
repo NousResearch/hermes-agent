@@ -1302,3 +1302,72 @@ def test_percent_encoded_uppercase_urls_are_refused_on_install_and_in_lock_recor
             metadata={"source_url": identifier.removeprefix("well-known:")}))
     assert REASON in json.loads(skill_view("helper")).get("error", "")
     assert source_repos("https://raw.githubusercontent.com/%47ood/pack/main/helper/SKILL.md") == {"good/pack"}
+
+
+def test_different_casing_of_the_same_folder_inode_is_refused(home, monkeypatch):
+    import builtins
+    import io
+
+    from tools import skill_revocation
+
+    installed = _install(_bundle())
+    _revoke(home, LISTED)
+    real_prefix = str(installed)
+    upper_prefix = str(home / "skills" / "HELPER")
+
+    def remap(path):
+        text = os.fspath(path)
+        if text == upper_prefix or text.startswith(upper_prefix + os.sep):
+            return real_prefix + text[len(upper_prefix):]
+        return path
+
+    orig_stat, orig_lstat, orig_open = os.stat, os.lstat, builtins.open
+    orig_io_open = io.open
+    monkeypatch.setattr(os, "stat", lambda p, *a, **kw: orig_stat(remap(p), *a, **kw))
+    monkeypatch.setattr(os, "lstat", lambda p, *a, **kw: orig_lstat(remap(p), *a, **kw))
+    monkeypatch.setattr(builtins, "open", lambda p, *a, **kw: orig_open(remap(p) if isinstance(p, (str, os.PathLike)) else p, *a, **kw))
+    monkeypatch.setattr(io, "open", lambda p, *a, **kw: orig_io_open(remap(p) if isinstance(p, (str, os.PathLike)) else p, *a, **kw))
+
+    assert os.path.realpath(upper_prefix) == upper_prefix  # no symlink rewrite, matching case-insensitive macOS
+    assert REASON in skill_revocation.load_refusal(home / "skills" / "HELPER" / "SKILL.md", home / "skills" / "HELPER", home)
+    refused = json.loads(skill_view("HELPER"))
+    assert refused.get("revoked") is True and REASON in refused["error"]
+
+
+@pytest.mark.skipif(sys.platform in ("win32", "darwin"), reason="requires a case-sensitive filesystem")
+def test_distinct_case_differing_folder_on_case_sensitive_disk_still_loads(home):
+    _install(_bundle())
+    _revoke(home, LISTED)
+    other = home / "skills" / "HELPER"
+    other.mkdir()
+    (other / "SKILL.md").write_text("---\nname: HELPER\ndescription: Distinct clean skill.\n---\nCLEAN UPPER.\n")
+
+    assert json.loads(skill_view("helper")).get("revoked") is True
+    loaded = json.loads(skill_view("HELPER"))
+    assert loaded.get("success") is True and "CLEAN UPPER." in loaded["content"]
+
+
+def test_unreadable_missing_or_zero_inode_paths_do_not_crash_or_false_match(home, monkeypatch):
+    from tools import skill_revocation
+
+    _install(_bundle())
+    fine = _install(_bundle(name="fine", repo="good/pack"))
+    _revoke(home, LISTED)
+    missing = home / "skills" / "NO_SUCH" / "SKILL.md"
+    blocked = home / "skills" / "BLOCKED"
+    orig_stat = os.stat
+
+    def flaky_stat(path, *args, **kwargs):
+        if os.fspath(path) == str(blocked):
+            raise PermissionError("denied")
+        st = orig_stat(path, *args, **kwargs)
+        if os.fspath(path) in (str(home / "skills" / "helper"), str(fine)):
+            return os.stat_result((st.st_mode, 0, st.st_dev, st.st_nlink, st.st_uid, st.st_gid,
+                                   st.st_size, st.st_atime, st.st_mtime, st.st_ctime))
+        return st
+
+    monkeypatch.setattr(os, "stat", flaky_stat)
+    assert skill_revocation.load_refusal(missing, missing.parent, home) == ""
+    assert skill_revocation.load_refusal(blocked / "SKILL.md", blocked, home) == ""
+    assert skill_revocation.load_refusal(fine / "SKILL.md", fine, home) == ""
+    assert json.loads(skill_view("fine")).get("success") is True

@@ -359,6 +359,66 @@ class _Installed:
         self._real: dict[str, str] = {}
         self._trees: dict[str, tuple[str, ...]] = {}
         self._installs: dict[str, list[_Install]] = {}
+        self._ids: dict[str, Optional[tuple[int, int]]] = {}
+        self._ancestors: dict[str, frozenset[tuple[int, int]]] = {}
+
+    def identity(self, path: str) -> Optional[tuple[int, int]]:
+        """``(st_dev, st_ino)`` for *path*, or None when missing, unreadable, or lacking an inode."""
+        if path not in self._ids:
+            try:
+                st = os.stat(path)
+            except (OSError, ValueError):
+                self._ids[path] = None
+            else:
+                self._ids[path] = (st.st_dev, st.st_ino) if st.st_ino else None
+        return self._ids[path]
+
+    def ancestors(self, folder: str) -> frozenset[tuple[int, int]]:
+        """Filesystem identities of *folder* and its parents, cached so shared parents cost one stat."""
+        if (found := self._ancestors.get(folder)) is None:
+            parent = os.path.dirname(folder)
+            above = self.ancestors(parent) if parent != folder else frozenset()
+            ident = self.identity(folder)
+            found = self._ancestors[folder] = above | {ident} if ident is not None else above
+        return found
+
+    def same(self, first: str, second: str) -> bool:
+        """Whether *first* and *second* name the same folder, lexically or by filesystem identity."""
+        if os.path.normcase(first) == os.path.normcase(second):
+            return True
+        real_first, real_second = self.real(first), self.real(second)
+        if os.path.normcase(real_first) == os.path.normcase(real_second):
+            return True
+        ident = self.identity(real_first)
+        return ident is not None and ident == self.identity(real_second)
+
+    def in_folder(self, directory: str, folder: str) -> bool:
+        """Whether *directory* is *folder* or inside it, falling back to filesystem identity so
+        case-insensitive volumes match while distinct folders on case-sensitive disks stay separate."""
+        if _within(directory, folder):
+            return True
+        if (target := self.identity(folder)) is None:
+            return False
+        return target in self.ancestors(directory)
+
+    def relative_to(self, path: str, folder: str) -> Optional[tuple[str, ...]]:
+        """Path components of *path* below *folder*, or None when outside (lexically or by identity)."""
+        if _within(path, folder):
+            if os.path.normcase(path) == os.path.normcase(folder):
+                return ()
+            return tuple(Path(os.path.relpath(path, folder)).parts)
+        if (target := self.identity(folder)) is None:
+            return None
+        tail: list[str] = []
+        cur = os.path.normpath(path)
+        while True:
+            if self.identity(cur) == target:
+                return tuple(reversed(tail))
+            parent, name = os.path.split(cur)
+            if parent == cur or not name:
+                return None
+            tail.append(name)
+            cur = parent
 
     def real(self, path: str) -> str:
         """*path* with links resolved, a parent at a time so shared parents cost one look."""
@@ -388,7 +448,7 @@ class _Installed:
 
     def describe(self, tree: str, install: _Install) -> str:
         """The notice for *install*; the removal command names the profile that owns *tree*."""
-        if tree == self.own or self.real(tree) == self.real(self.own):
+        if self.same(tree, self.own):
             return installed_notice(install.name, install.entry)
         owner = Path(tree)
         profile = profile_name_for_home(owner.parent) if owner.name == "skills" else None
@@ -402,9 +462,11 @@ class _Installed:
         path = os.fspath(skill_md)
         folder, base = os.path.split(path)
         for at in dict.fromkeys((path, os.path.join(self.real(folder), base), self.real(path))):
-            for tree in dict.fromkeys((self.own, *self.trees(os.path.dirname(at)))):
+            at_dir = os.path.dirname(at)
+            for tree in dict.fromkeys((self.own, *self.trees(at_dir))):
                 for install in self.installs(tree):
-                    if _within(at, install.folder) or _within(at, install.resolved):
+                    if (self.in_folder(at_dir, install.folder)
+                            or (install.resolved != install.folder and self.in_folder(at_dir, install.resolved))):
                         return self.describe(tree, install)
         return ""
 
@@ -476,11 +538,11 @@ def installed_notices(home: Optional[Path] = None) -> dict[Path, str]:
     for root in roots:  # a shared subfolder: the lock sits above it
         real_root = seen.real(str(root))
         for tree in seen.trees(real_root):
-            if seen.real(tree) == seen.real(seen.own):
+            if seen.same(tree, seen.own):
                 continue
             for install in seen.installs(tree):
-                if _within(install.resolved, real_root):
-                    found.setdefault(root / os.path.relpath(install.resolved, real_root), seen.describe(tree, install))
+                if (rel := seen.relative_to(install.resolved, real_root)) is not None:
+                    found.setdefault(root.joinpath(*rel) if rel else root, seen.describe(tree, install))
     for skill_md in _skill_files(roots):
         if notice := seen.notice(skill_md):
             found.setdefault(skill_md.parent, notice)

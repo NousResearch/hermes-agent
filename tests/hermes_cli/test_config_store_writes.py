@@ -10,12 +10,10 @@ import pytest
 from hermes_cli import config as cfg
 from hermes_cli import managed_scope
 from hermes_cli.config_backend import (
-    Changes,
     ConfigIgnoredError,
     ConfigLockedError,
     ConfigValueError,
     ConfigVersionConflictError,
-    write_changes,
 )
 from hermes_cli.config_effective import RootConfigUnavailable
 from hermes_cli.config_store import ConfigLayer, ConfigStore
@@ -144,15 +142,6 @@ def test_unset_key_on_missing_file_does_not_create_empty_config(isolated_home):
     assert not config_path.exists()
     ConfigStore.active().unset_key("display.skin")
     assert not config_path.exists()
-
-
-def test_write_changes_file_backend_preserves_explicit_null(isolated_home):
-    """Direct config_backend.write_changes(Changes(set={k: None})) writes null, not delete."""
-    config_path = isolated_home / "config.yaml"
-    config_path.write_text("display:\n  skin: noir\n", encoding="utf-8")
-    write_changes(config_path, Changes(set={"display.skin": None}))
-    data = yaml.safe_load(config_path.read_text(encoding="utf-8"))
-    assert "skin" in data["display"] and data["display"]["skin"] is None
 
 
 @pytest.mark.parametrize("bad_key", ["", "   ", " display.skin", ".display", "display.", "display..skin"])

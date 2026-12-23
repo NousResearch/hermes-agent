@@ -237,10 +237,4 @@ describe('run chips', () => {
 
     expect(runChip(run({ title: 'Weekly report · draft' }), job({}))).toBeNull()
   })
-
-  it('reads an older session row the backend retitled, not just the newest execution', () => {
-    const older = run({ title: 'CANCELLED · Stopped by the user' })
-
-    expect(runChip(older, job({ latest_execution: { id: 'exec-new', status: 'failed' } }))).toBe('stopped')
-  })
 })

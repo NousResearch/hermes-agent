@@ -7,6 +7,7 @@ import {
   $approvalModesManaged,
   approvalModeForOwner,
   approvalModeManagedIn,
+  approvalModeRead,
   type ApprovalOwner,
   forgetApprovalModeForOwner,
   reconcileApprovalModeForOwner,
@@ -200,5 +201,18 @@ describe('agent-scoped approval mode cache', () => {
     await pendingStale
 
     expect(approvalModeManagedIn($approvalModesManaged.get(), on('work', 'box'))).toBe(false)
+  })
+
+  it('drops an in-flight first read when a fresh owner disconnects before caches populate', async () => {
+    const owner = on('first-read', 'new-box')
+    const read = deferred<{ managed: boolean; value: string }>()
+    const pending = syncApprovalModeForOwner(() => read.promise, owner)
+
+    forgetApprovalModeForOwner(owner)
+    read.resolve({ value: 'manual', managed: true })
+    await pending
+
+    expect(approvalModeRead($approvalModes.get(), owner)).toBe(false)
+    expect(approvalModeManagedIn($approvalModesManaged.get(), owner)).toBe(false)
   })
 })

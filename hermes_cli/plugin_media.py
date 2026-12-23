@@ -7,12 +7,15 @@ from pathlib import Path
 from typing import Literal
 
 from agent.secret_scope import current_secret_scope_home
+from gateway.platform_adapter import Attachment
 from hermes_constants import hermes_home_key
 from tools.context import is_interrupted, require_host_feature
 
 
 @dataclass(frozen=True, slots=True)
 class SpeechSettings:
+    """The profile's effective speech choices, without credentials."""
+
     transcription_enabled: bool
     transcription_provider: str
     language: str | None
@@ -24,12 +27,16 @@ class SpeechSettings:
 
 @dataclass(frozen=True, slots=True)
 class Transcript:
+    """Transcribed text and the provider that produced it."""
+
     text: str
     provider: str
 
 
 @dataclass(frozen=True, slots=True)
 class SpeechAudio:
+    """Synthesized audio files. A long reply can produce several."""
+
     paths: tuple[str, ...]
     provider: str
     voice_compatible: bool
@@ -37,6 +44,8 @@ class SpeechAudio:
 
 @dataclass(frozen=True, slots=True)
 class NativeImage:
+    """An inline image for the model, with a text summary as fallback."""
+
     text: str
     data_url: str
     summary: str
@@ -148,6 +157,27 @@ class PluginMedia:
         if kind == "video":
             return str(save_url_video(url, require_video_content_type=True))
         raise ValueError("Expected image or video")
+
+    def save_inbound(
+        self, data: bytes, *, filename: str = "", mime_type: str = "",
+        kind: Literal["image", "video", "audio", "document"] | None = None,
+    ) -> Attachment:
+        """Store a received file in the profile's media cache, classified like the built-in
+        platforms' uploads. ``kind`` decides only when the name and type are ambiguous."""
+        self._check()
+        from gateway.platforms.base import cache_media_bytes
+
+        cached = cache_media_bytes(data, filename=filename, mime_type=mime_type, default_kind=kind)
+        if cached is None:
+            raise ValueError("The image could not be read")
+        return Attachment(cached.path, cached.media_type)
+
+    def max_inbound_bytes(self) -> int:
+        """``gateway.max_inbound_media_bytes``, 0 when the user turned the limit off."""
+        self._check()
+        from gateway.platforms.base import get_inbound_media_max_bytes
+
+        return max(0, get_inbound_media_max_bytes())
 
     def accepts_images(self) -> bool:
         """Whether the current model and routing policy allow inline tool-result images."""

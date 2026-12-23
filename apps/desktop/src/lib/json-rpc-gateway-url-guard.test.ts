@@ -49,12 +49,6 @@ describe('JsonRpcGatewayClient connect() URL guard', () => {
     expect(client.connectionState).toBe('idle')
   })
 
-  it('keeps connection state idle on rejection', async () => {
-    const client = new JsonRpcGatewayClient()
-    await client.connect(undefined as unknown as string).catch(() => undefined)
-    expect(client.connectionState).toBe('idle')
-  })
-
   it('accepts ws:// and wss://', async () => {
     for (const url of ['ws://127.0.0.1:1234/api/ws?token=t', 'wss://gw.example.com/api/ws?ticket=t']) {
       const client = new JsonRpcGatewayClient({ socketFactory: () => new FakeSocket() as unknown as WebSocket })

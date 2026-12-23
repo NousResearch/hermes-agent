@@ -346,7 +346,17 @@ describe('approval mode statusbar item', () => {
     )
     expect($notifications.get().some(item => item.id === 'approval-mode:local::work')).toBe(true)
 
-    await selectApprovalModeForOwner(async () => ({ value: 'smart' }), owner, 'smart', labels, copy)
+    let resolveRetry!: (value: unknown) => void
+    const retry = selectApprovalModeForOwner(
+      () => new Promise(resolve => { resolveRetry = resolve }),
+      owner,
+      'smart',
+      labels,
+      copy
+    )
+    reconcileApprovalModeForOwner(owner, 'smart')
+    resolveRetry({ value: 'smart' })
+    await retry
     expect($notifications.get().some(item => item.id === 'approval-mode:local::work')).toBe(false)
   })
 })

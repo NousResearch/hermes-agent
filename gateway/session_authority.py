@@ -8,7 +8,7 @@ from __future__ import annotations
 import asyncio
 import collections
 import contextlib
-from contextvars import ContextVar
+from contextvars import ContextVar, copy_context
 from dataclasses import asdict, dataclass, field
 from functools import partial
 from itertools import count
@@ -22,6 +22,7 @@ from gateway.session_contract import (
     CANONICAL_GATEWAY_PROTOCOL, SUBSCRIPTION_REQUIRED, AdmissionReceipt, PendingAdmission, SessionActor, SessionHandle,
     SessionRef, Submission, SubscriptionSnapshot)
 from gateway.run_inbound_reaped import evict_reaped_agent_off_loop
+from gateway.session_backfills.legacy_rows import backfill_compression_created_sources, backfill_legacy_session_owners
 from gateway.session_events import READ_THEN_LOCK_READS, Overtaken, SessionEvents
 from gateway import session_input_cancel, session_queue_hold
 from gateway.session_live_listing import masked_pending, shown_before_read
@@ -29,13 +30,14 @@ from gateway.session_pending_controls import PendingControls
 from gateway.reply_delivery import reconcile_local_replies
 from gateway.session_persistence import authority_persistence
 from gateway.session_busy_controls import accept_person_input
-from gateway.session_runtime_workers import track_mutation, tracked_write
+from gateway.session_runtime_workers import cancel_turn_warmup, track_mutation, tracked_write
 from gateway.session_producer_lifecycle import drop_producer_turn, mark_producer_admission
 from gateway.user_device_bridge import note_connection as note_device_connection, release_if_not_local
 from agent.stream_diag import TurnTrace, park_turn_trace
 from hermes_cli.observability.shared_metrics_busy import busy_row_settled
 from persistence.authority.admissions import AdmissionHold, GateRefusal
 from persistence.authority.vocabulary import STEERING
+from persistence.core.answering import answers_client
 from persistence.core.errors import STORE_FAILURES, AuthorityRefusal, CorruptStoreError, StoreReplaced
 from storage_errors import is_disk_full_error
 
@@ -205,9 +207,8 @@ class SessionAuthority:
         self.persistence = persistence
         self.epoch = epoch
         self.sessions = {}
-        # gateway.detached_workers: verified survivors waiting for their drain, unverified holds waiting
-        # for their first re-check, the running re-check per hold, and the sessions whose worker handshake
-        # is in flight (set True by a stop a successor follows: the worker is handed on, not Stopped).
+        # Detached workers: survivors awaiting drain, holds awaiting verification, re-checks per hold,
+        # and in-flight handshakes (True on handoff: a successor inherits the worker rather than stopping it).
         self.detached_resume_slots = {}
         self.detached_hold_slots = {}
         self._detached_hold_checks = {}
@@ -446,6 +447,7 @@ class SessionAuthority:
                 raise AuthorityRefusal('not_found') from None
             raise
 
+    @answers_client
     async def attach(self, actor, ref, *, history=True, replay_from=None):
         """Join *ref*'s event stream and snapshot it. ``history=False``: the snapshot carries no transcript
         (``history == ()``), only the physical ``transcript_target``, so the display-row lineage read is
@@ -687,10 +689,8 @@ class SessionAuthority:
                             if not loop.is_closed():
                                 loop.call_soon_threadsafe(lambda: not done.done() and done.set_result(None))
 
-                    import contextvars
-                    ctx = contextvars.copy_context()
                     worker = threading.Thread(  # health: allow HX012 -- track_owner_thread requires thread before start; context copied explicitly
-                        target=ctx.run, args=(_worker,), name=f'pending-retry-{ref.session_id[:12]}', daemon=True)
+                        target=copy_context().run, args=(_worker,), name=f'pending-retry-{ref.session_id[:12]}', daemon=True)
                     track_owner_thread(self, worker)
                     try:
                         worker.start()
@@ -746,6 +746,7 @@ class SessionAuthority:
                 live.pending_retry_local_info = False
 
     def _schedule(self, ref):
+        cancel_turn_warmup(self.runner)
         from gateway.session_retirement import restore_retired
         restore_retired(self, ref.session_id)
         live = self.sessions[ref.session_id]
@@ -788,12 +789,14 @@ class SessionAuthority:
                 waiter.set_exception(AuthorityRefusal(reason))
 
     async def admit_automation(self, adapter, event, identity, replaces=None, fold=None, *, replay=None, coalesce=None):
+        cancel_turn_warmup(self.runner)
         from gateway.session_automation import admit_automation
         return await admit_automation(self, adapter, event, identity, replaces, fold, replay=replay, coalesce=coalesce)
 
     async def admit_native(self, event, *, after_prepare=None):
         """Await current connector policy, then commit before ACK or scheduling execution."""
         from gateway.session_ingress_media import abandon_capture, capture_lease
+        cancel_turn_warmup(self.runner)
         async with self._route_turn(event) as fence:
             with capture_lease(self) as scope:  # captured bytes are held until commit or refusal
                 try:
@@ -807,11 +810,8 @@ class SessionAuthority:
 
     @contextlib.asynccontextmanager
     async def _route_turn(self, event):
-        """One route's inputs commit in the order they entered ``admit_native``: a photo's off-loop
-        capture must not let the chat's next text take the earlier FIFO position. asyncio's Lock is
-        FIFO and a cancelled waiter gives up only its own place, so a later input never overtakes an
-        earlier one still in flight. Other routes never wait; an unroutable event (refused by
-        ``prepare_native``) is not held. Yields the messaging input's fence check (else None)."""
+        """Per-route FIFO: text cannot overtake off-loop photo capture; cancellation drops only its
+        own slot. Unroutable events bypass the lock. Yield the messaging fence check or None."""
         ingress = messaging_admission.get()
         messaging_admission.set(None)  # not inherited by the drain this admission schedules
         try:
@@ -981,8 +981,7 @@ class SessionAuthority:
         return self._receipt(row)
 
     def _schedule_admitted(self, ref, _receipt=None):
-        # tracked_write's ``after``: in the admitting caller's own step (see tracked_write).
-        self._schedule(ref)
+        self._schedule(ref)  # tracked_write's after hook runs in the admitting caller's step.
 
     def _wake_full_fifo(self, ref, exc=None):
         """Schedule a drain when a full FIFO refused new input (#166476); also ``tracked_write``'s
@@ -1053,6 +1052,7 @@ class SessionAuthority:
 
         See ``AdmissionRepository.admit`` for the typed write checks. ``resumes_hold`` marks a
         person's new input: only a fresh commit resumes the queue or interrupts its target."""
+        cancel_turn_warmup(self.runner)
         received = TurnTrace(session_id=request.ref.session_id)  # per-turn hop trace (agent.stream_diag)
         self.authorize(actor, request.ref, 'session:submit')
         if request.interrupt_admission_id:
@@ -1351,18 +1351,18 @@ class SessionAuthority:
         handle = self._handle(ref)
         if handle.execution_generation != generation:
             raise AuthorityRefusal('stale_generation')
-        live, agent = self.sessions[ref.session_id], None
+        live, agent, parent, stopped = self.sessions[ref.session_id], None, None, False
         if handle.execution_state == 'running' and live.handed_off_generation == generation:
             raise AuthorityRefusal('runtime_draining')
         if handle.execution_state == 'running':
             # Latches are written under event_stream.lock BEFORE calling the agent so adoption consumes them.
             with live.event_stream.lock:
                 adopted_generation, agent = self.adopted.get(ref.session_id, (None, None))
-                if adopted_generation != generation:
-                    # Its execution returned and only the settlement is left: nothing to stop, and the route's
-                    # agent may already be the NEXT turn's (own-agent runs install it before their claim).
-                    returned = (live.event_stream.execution.get('execution_generation') == generation
-                                and self.executing.get(ref.session_id) != generation)
+                returned = self._execution_returned(ref, generation)
+                # A returned turn's finished agent is not stopped, only the children it registered
+                # (background reviews, plugin forks), which can outlive its turn.
+                parent = agent if returned and adopted_generation == generation else None
+                if returned or adopted_generation != generation:
                     agent = None if returned else self.agent(ref)
                     if not returned and not self._runs_own_agent(ref):
                         # Accepted for this exact claim before its turn adopted an agent: whatever agent
@@ -1370,14 +1370,18 @@ class SessionAuthority:
                         self.pending_stops[ref.session_id] = generation
                 if agent is not None:
                     self.delivered_stops[ref.session_id] = generation
+                # Read here: once the lock is released the turn's adoption may consume both latches.
+                stopped = generation in (self.delivered_stops.get(ref.session_id), self.pending_stops.get(ref.session_id))
         # Stop hard-cancels this turn (aborts compression too) before hold/await so hold errors never skip Stop.
-        from agent.interrupt_compat import request_hard_interrupt
+        from agent.interrupt_compat import request_children_hard_interrupt, request_hard_interrupt
         from gateway.run_plugin_injection import wake_background_wait
         wake_background_wait(self, ref, person_input=True)  # a Stop never sits out a plugin turn's grace
         if agent is not None:
             request_hard_interrupt(agent)
+        if parent is not None:
+            request_children_hard_interrupt(parent)
         if on_stopped is not None:
-            on_stopped()  # after Stop is latched/delivered, strictly before wait_for_hold_stop awaits
+            on_stopped(stopped)  # delivered/latched for *generation*; strictly before wait_for_hold_stop awaits
         if handle.execution_state == 'running':
             from gateway.session_managed_worker import wait_for_hold_stop
             await wait_for_hold_stop(self, ref.session_id, generation)  # outside the lock: the hold must carry it
@@ -1411,12 +1415,25 @@ class SessionAuthority:
         agent = running.get(running_key(self.runner, live.route, ref.session_id))
         return agent is not None and agent is not _AGENT_PENDING_SENTINEL
 
+    def _execution_returned(self, ref, generation):
+        """This generation's claim has stored its result (``pending_results``, kept until settlement
+        commits), adopted or not: a Stop or steer has no live turn to reach, and the route's agent may
+        already be the NEXT turn's (own-agent runs install it before their claim). Only the code that
+        awaited the worker stores it, once the worker returned; a turn cancelled or failed mid-worker
+        stores none, so its live worker still takes the Stop. Callers hold event_stream.lock."""
+        execution = self.sessions[ref.session_id].event_stream.execution
+        return (execution.get('execution_generation') == generation
+                and execution.get('admission_id') in self.pending_results)
+
     def steer_agent(self, ref, generation, text, voice=None, *, client=None):
         """The agent a steer for this running generation reaches; the caller holds the session's
         event_stream.lock after check_approval_generation. Before the turn adopts its agent the
         resident one is the previous turn's cached agent, which this turn may replace, so *text* is
         latched for the agent this generation adopts (adopt_agent, under the same lock):
-        ``(None, True)``. A claim with no steer seam (cron, managed worker) latches nothing."""
+        ``(None, True)``. A claim with no steer seam (cron, managed worker) latches nothing, nor does
+        a returned one: its agent is done and the route's may be the next turn's (``(None, False)``)."""
+        if self._execution_returned(ref, generation):
+            return None, False
         from gateway.run_plugin_injection import wake_background_wait
         wake_background_wait(self, ref, person_input=True)  # a steer/redirect ends a plugin turn's grace
         adopted_generation, agent = self.adopted.get(ref.session_id, (None, None))
@@ -1905,47 +1922,6 @@ class SessionAuthority:
         if released is not None and not (self.runner._draining or self.retiring):
             with contextlib.suppress(TimeoutError):
                 await asyncio.wait_for(released.wait(), _MARKER_RELEASE_WAIT_S)
-
-
-def backfill_legacy_session_owners(store):
-    """Stamp this store's own profile onto pre-ownership NULL rows (#94724).
-
-    The owner is the only writer while it holds the profile, so the offline REST backfill is
-    refused for as long as it runs; doing it here is what migrates an upgraded install. Idempotent
-    and never overwrites an owner, so every start runs it. A store outside the profile tree has
-    no derivable owner and keeps NULL. *store* is the profile's storage interface handle.
-    """
-    import logging
-    from persistence_assembly import store_location
-    stamp = store.sessions.store_owner()
-    if not stamp:
-        return 0
-    try:
-        stamped = store.sessions.backfill_session_owners(stamp=stamp)
-    except Exception:
-        logging.getLogger(__name__).warning('Legacy session owner backfill failed for %s', store_location(store.scope),
-                                            exc_info=True)
-        return 0
-    if stamped:
-        logging.getLogger(__name__).info('Stamped %d legacy session row(s) with owner profile %r', stamped, stamp)
-    return stamped
-
-
-def backfill_compression_created_sources(store):
-    """List conversations compressed before write-time stamping under their surface again: a chain
-    root without a created_source takes its nearest stamped continuation's. Idempotent and never
-    overwrites a known value, so every start runs it, like the owner backfill above."""
-    import logging
-    from persistence_assembly import store_location
-    try:
-        stamped = store.lineage.stamp_legacy_compression_chains()
-    except Exception:
-        logging.getLogger(__name__).warning('Compression created_source repair failed for %s',
-                                            store_location(store.scope), exc_info=True)
-        return 0
-    if stamped:
-        logging.getLogger(__name__).info('Stamped created_source on %d compressed session row(s)', stamped)
-    return stamped
 
 
 async def initialize_session_authority(runner, *, profile_id, instance_id, persistence=None, register=True):

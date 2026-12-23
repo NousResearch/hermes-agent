@@ -1041,7 +1041,7 @@ def _hud_surface_note(session: dict, voice_context: Any = ...) -> str:
     surface = "voice-live" if voice_context is not None else ("" if surface == "voice-live" else surface)
     direct = getattr(agent, "valid_tool_names", None) or set()
     if surface == "hud":
-        from session_rules.recovery import TOOL_CALL_NAME
+        from session_rules.tool_call_entries import TOOL_CALL_NAME
         if TOOL_CALL_NAME in direct:
             # Tool search defers the desktop tools by default: they stay callable through the
             # tool_call bridge, so the HUD note must count them and name the bridge (main 312f6bc2fd6).

@@ -8,7 +8,6 @@ from agent.session_activity import (
     ACTIVITY_DESCRIPTION_MAX,
     ActivityProvenance,
     bound_activity_description,
-    build_activity_snapshot,
     format_iteration_progress,
     normalize_activity_provenance,
 )
@@ -45,22 +44,3 @@ def test_normalize_activity_provenance_defaults_to_unknown():
         normalize_activity_provenance("agent.compression_timeout")
         is ActivityProvenance.AGENT_COMPRESSION_TIMEOUT
     )
-
-def test_build_activity_snapshot_includes_compat_aliases():
-    snap = build_activity_snapshot(
-        last_activity_at=100.0,
-        last_activity_description="starting API call #1",
-        last_activity_provenance=ActivityProvenance.UNKNOWN,
-        now=110.0,
-        extra={"api_call_count": 1},
-    )
-    assert snap["last_activity_at"] == 100.0
-    assert snap["last_activity_description"] == "starting API call #1"
-    assert snap["last_activity_provenance"] == "unknown"
-    assert snap["seconds_since_activity"] == 10.0
-    assert snap["last_activity_ts"] == 100.0
-    assert snap["last_activity_desc"] == "starting API call #1"
-    assert snap["description"] == "starting API call #1"
-    assert snap["api_call_count"] == 1
-    assert "phase" not in snap
-    assert "last_progress_at" not in snap

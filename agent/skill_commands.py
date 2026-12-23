@@ -12,7 +12,7 @@ from typing import Any, Dict, Mapping, Optional
 from hermes_constants import display_hermes_home
 from agent.prompt_cache_boundary import register_stable_prefix
 from agent.skill_preprocessing import load_skills_config as _load_skills_config, preprocess_skill_content
-from agent.skill_utils import AMBIGUOUS_SKILL_PREFIX
+from agent.skill_utils import AMBIGUOUS_SKILL_PREFIX, can_read_skills
 from session_rules.turns import (
     _AUTO_LOAD_HEADER_RE,
     _AUTO_LOAD_PREFIX,
@@ -75,14 +75,6 @@ AUTO_LOAD_SCAFFOLD_SQL_LIKE = _AUTO_LOAD_PREFIX + "%"
 # message; ``describe_skill_invocation`` cuts there rather than show the body.
 SKILL_EXCERPT_JOINT = "\x1e"
 
-
-
-def _skills_off() -> bool:
-    """Skills read this host's profile skill files: off for a safe worker and in a hosted scope
-    (where they are not the agent's), so nothing below discovers, reads or renders one."""
-    from agent.safe_worker_policy import safe_worker_enabled
-    from tools.context import host_feature_enabled
-    return safe_worker_enabled() or not host_feature_enabled("skills")
 
 
 def slugify_skill_name(name: str) -> str:
@@ -170,7 +162,7 @@ def _resolve_skill_commands_project() -> Optional[str]:
 
 def _load_skill_payload(skill_identifier: str, task_id: str | None = None) -> tuple[dict[str, Any], Path | None, str] | None:
     """Load a skill by name/path and return (loaded_payload, skill_dir, display_name)."""
-    if _skills_off():
+    if not can_read_skills():
         return None
     raw_identifier = (skill_identifier or "").strip()
     if not raw_identifier:
@@ -462,7 +454,7 @@ def scan_skill_commands() -> dict[str, dict[str, Any]]:
     Builds a local map and publishes once at the end: writing straight into the
     global exposed partial results to overlapping scans, which then logged
     bogus "already claimed" collisions against their own incumbents."""
-    if _skills_off():
+    if not can_read_skills():
         return {}
     platform, home, project = (
         _resolve_skill_commands_platform(), _resolve_skill_commands_home(), _resolve_skill_commands_project(),
@@ -658,7 +650,7 @@ def get_skill_commands() -> dict[str, dict[str, Any]]:
 
     See #14536, #88023, #114359, #104849.
     """
-    if _skills_off():
+    if not can_read_skills():
         return {}
     key = (_resolve_skill_commands_platform(), _resolve_skill_commands_home(), _resolve_skill_commands_project())
     with _publish_lock:
@@ -799,7 +791,7 @@ def _merge_interactive_skill_commands(
 def get_interactive_skill_commands() -> dict[str, dict[str, Any]]:
     """Filesystem skills plus profile-scoped plugin skills; never use for
     messaging/native command menus (plugin skills are CLI/TUI/desktop only)."""
-    if _skills_off():
+    if not can_read_skills():
         return {}
     identity = (_resolve_skill_commands_platform(), _resolve_skill_commands_home(), _resolve_skill_commands_project())
     commands = _merge_interactive_skill_commands(get_skill_commands(), get_plugin_skill_commands())
@@ -1010,7 +1002,7 @@ def build_preloaded_skills_prompt(
     ``_load_skill_payload``, bypassing ``get_skill_commands()``'s scan-time disabled filter — mirrors the
     bundle-invocation gate (#59156).
     """
-    if _skills_off():
+    if not can_read_skills():
         return "", [], list(skill_identifiers)
     loaded_names, missing, _disabled, prompt_parts = _load_skill_blocks(
         [(raw or "").strip() for raw in skill_identifiers],
@@ -1041,6 +1033,18 @@ def resolve_auto_load_skills(user_config: dict | None = None) -> list[str]:
     return list(dict.fromkeys(names))
 
 
+def warm_auto_load_lookup() -> None:
+    """Gateway boot: parse the skill names an auto-load lookup compares, for the launch profile. Fills only the
+    content-digest memo (``skills_tool._memo_parse``): the lookup still reads every file, so an edit shows up on
+    the next chat. Loads no skill and records no use."""
+    if not can_read_skills() or not resolve_auto_load_skills():
+        return
+    from agent.skill_utils import iter_skill_index_files
+    from tools.skills_tool import _declared_skill_name, _skills_dir
+    for skill_md in iter_skill_index_files(_skills_dir(), "SKILL.md"):
+        _declared_skill_name(skill_md)
+
+
 def build_auto_load_prompt(
     task_id: str | None = None, user_config: dict | None = None, home_override: Path | None = None,
 ) -> tuple[str, list[str], list[str]]:
@@ -1053,7 +1057,7 @@ def build_auto_load_prompt(
     that lost the HERMES_HOME ContextVar cannot pin the launch profile's skills into another profile's prompt.
     """
     from hermes_constants import reset_hermes_home_override, set_hermes_home_override
-    if _skills_off():
+    if not can_read_skills():
         return "", [], []
     home_token = set_hermes_home_override(str(home_override)) if home_override is not None else None
     try:

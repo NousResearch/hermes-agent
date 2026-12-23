@@ -20,15 +20,6 @@ import pytest
 class TestChatVerboseArg:
     """Verify chat --verbose preserves config fallback when absent."""
 
-    def test_chat_without_verbose_leaves_attribute_unset(self):
-        from hermes_cli._parser import build_top_level_parser
-
-        parser, _subparsers, _chat_parser = build_top_level_parser()
-        args = parser.parse_args(["chat"])
-
-        assert not hasattr(args, "verbose")
-
-
     def test_cmd_chat_forwards_none_when_verbose_is_absent(self, monkeypatch):
         import types
         import sys

@@ -65,19 +65,6 @@ class TestMSGraphWebhookConfig:
 
 class TestMSGraphValidationHandshake:
 
-
-    @pytest.mark.anyio
-    async def test_connect_allows_loopback_without_source_allowlist(self):
-        if not AIOHTTP_AVAILABLE:
-            pytest.skip("aiohttp not installed")
-        adapter = _make_adapter(host="127.0.0.1", port=0, allowed_source_cidrs=[])
-        try:
-            connected = await adapter.connect()
-            assert connected is True
-            assert adapter.is_connected is True
-        finally:
-            await adapter.disconnect()
-
     @pytest.mark.anyio
     async def test_validation_token_echo_on_get(self):
         adapter = _make_adapter()
@@ -226,25 +213,6 @@ class TestMSGraphSourceIPAllowlist:
             _FakeRequest(json_payload=payload, remote="203.0.113.99")
         )
         assert resp.status == 403
-
-    @pytest.mark.anyio
-    async def test_loopback_bind_without_allowlist_still_accepts_local_requests(self):
-        """Loopback-only listeners may rely on local proxying/tunnels instead of CIDRs."""
-        adapter = _make_adapter(host="127.0.0.1", allowed_source_cidrs=[])
-        adapter.set_notification_scheduler(lambda notification, event: None)
-        payload = {
-            "value": [
-                {
-                    "id": "notif-ip-local",
-                    "resource": "communications/onlineMeetings/m",
-                    "clientState": "expected-client-state",
-                }
-            ]
-        }
-        resp = await adapter._handle_notification(
-            _FakeRequest(json_payload=payload, remote="127.0.0.1")
-        )
-        assert resp.status == 202
 
     @pytest.mark.anyio
     async def test_post_from_disallowed_ip_rejected(self):

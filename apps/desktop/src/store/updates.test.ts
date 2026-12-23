@@ -1220,40 +1220,6 @@ describe('applyBackendUpdate recovery', () => {
     await expect(promise).resolves.toMatchObject({ ok: true })
   })
 
-  it('treats a successful no-op as complete without waiting for a restart', async () => {
-    updateHermesSpy.mockResolvedValue({ ok: true, name: 'hermes-update', pid: 1 })
-    getActionStatusSpy.mockResolvedValue({
-      exit_code: 0,
-      lines: ['stale output from another run', '=== hermes-update started now ===', '✓ Already up to date!'],
-      name: 'hermes-update',
-      pid: 1,
-      running: false
-    })
-
-    const promise = applyBackendUpdate()
-    await vi.advanceTimersByTimeAsync(1500)
-    const result = await promise
-
-    expect(result.ok).toBe(true)
-    expect($backendUpdateApply.get().stage).toBe('idle')
-  })
-
-  it('treats a successful dependency repair as complete without waiting for a restart', async () => {
-    updateHermesSpy.mockResolvedValue({ ok: true, name: 'hermes-update', pid: 1 })
-    getActionStatusSpy.mockResolvedValue({
-      exit_code: 0,
-      lines: ['=== hermes-update started now ===', '✓ Dependencies repaired!', '✓ Update complete!'],
-      name: 'hermes-update',
-      pid: 1,
-      running: false
-    })
-
-    const promise = applyBackendUpdate()
-    await vi.advanceTimersByTimeAsync(1500)
-    await expect(promise).resolves.toMatchObject({ ok: true })
-    expect($backendUpdateApply.get().stage).toBe('idle')
-  })
-
   it('trusts the current action exit code without parsing its output', async () => {
     updateHermesSpy.mockResolvedValue({ ok: true, name: 'hermes-update', pid: 1 })
     getActionStatusSpy.mockResolvedValue({

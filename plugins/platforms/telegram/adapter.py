@@ -15,7 +15,7 @@ import time
 from contextvars import ContextVar
 from datetime import datetime, timezone, UTC
 from weakref import WeakValueDictionary
-from typing import Any, Awaitable, Callable, Dict, Iterator, List, Optional, Set
+from typing import Any, Awaitable, Callable, Coroutine, Dict, Iterator, List, Optional, Set
 from hermes_cli import setup_platforms
 
 logger = logging.getLogger(__name__)
@@ -2732,20 +2732,19 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         app.add_handler(InlineQueryHandler(self._handle_inline_query))
         # gateway_platform_event observer: group 99 observes alongside, never displaces, core handlers.
         app.add_handler(TypeHandler(Update, self._on_platform_update), group=99)
-        # Everything appended above is core; a late plugin re-wire must land BEFORE these (#87770).
         if isinstance(table := getattr(app, "handlers", None), dict):  # re-read: PTB swaps the dict per new group
             self._core_handler_ids = {id(h) for hs in table.values() for h in hs if id(h) not in prior}
 
+    def button_handler(self, callback: Callable[..., Coroutine[Any, Any, None]], pattern: str) -> object:
+        if CallbackQueryHandler is None:
+            raise RuntimeError("Telegram callback handlers are unavailable")
+        return CallbackQueryHandler(callback, pattern=pattern)
+
     def _wire_plugin_handlers(self, native: Any = None) -> None:
-        """PTB dispatches the FIRST matching handler per group and core registers catch-alls
-        (``filters.COMMAND``, ``CallbackQueryHandler``), so a plugin handler appended after connect
-        would never fire. Move whatever a late factory added ahead of the first core handler of its
-        group, keeping the plugin handlers' own relative order."""
+        """PTB dispatches the first match per group. Keep late plugin handlers ahead of core catch-alls."""
         handlers = getattr(native, "handlers", None)
-        core_ids = getattr(self, "_core_handler_ids", None)
-        if not isinstance(handlers, dict) or not core_ids:
-            super()._wire_plugin_handlers(native)  # first wire runs before core registers: nothing to hoist
-            return
+        if not isinstance(handlers, dict) or not (core_ids := getattr(self, "_core_handler_ids", None)):
+            return super()._wire_plugin_handlers(native)
         before = {g: list(hs) for g, hs in handlers.items()}
         super()._wire_plugin_handlers(native)
         for group, current in handlers.items():

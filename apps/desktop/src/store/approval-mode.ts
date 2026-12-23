@@ -147,13 +147,13 @@ export function reconcileApprovalModeForOwner(owner: ApprovalOwner, value: unkno
  *  read or write still in flight for it is superseded. */
 export function forgetApprovalModeForOwner(owner: ApprovalOwner): void {
   const key = approvalModeKey(owner)
+  nextRevision(key)
+  nextManagedRevision(key)
 
   if (!(key in $approvalModes.get()) && !(key in $approvalModesManaged.get()) && !confirmedModes.has(key)) {
     return
   }
 
-  nextRevision(key)
-  nextManagedRevision(key)
   confirmedModes.delete(key)
   setApprovalModeManaged(key, false)
   rollBackApprovalMode(key)

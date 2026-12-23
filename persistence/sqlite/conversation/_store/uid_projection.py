@@ -230,8 +230,31 @@ def slot_sql(alias: str) -> str:
             f"AND {_occurrence_sql(alias)} THEN {alias}.id ELSE {alias}.display_order END")
 
 
+def _not_taken_back_sql(conn, alias: str, *, sid: str, by_uid: bool) -> str:
+    """Hide the archived copies of a message whose newest copy a rewind or ``/retry`` removed: the paged twin
+    of ``_dedupe_display_generations(drop_removed=True)``, by ``message_uid`` only. A later visible row that
+    absorbed the uid still stands for the message (an older read-only schema has no such column). *by_uid*: the
+    uid index exists, so each check is a lookup."""
+    merges = conn.execute("SELECT 1 FROM pragma_table_info('messages') WHERE name = 'absorbed_message_uids'").fetchone()
+    absorbed = "0" if merges is None else (
+        f"EXISTS (SELECT 1 FROM messages AS holder WHERE holder.session_id = {alias}.session_id AND holder.id > {alias}.id "
+        "AND (holder.active = 1 OR holder.compacted = 1) AND holder.absorbed_message_uids IS NOT NULL "
+        f"AND instr(holder.absorbed_message_uids, '\"' || {alias}.message_uid || '\"') > 0)")
+    if by_uid:
+        taken = (f"COALESCE((SELECT newest.active IS 0 AND newest.compacted IS 0 FROM messages AS newest "
+                 f"WHERE newest.session_id = {alias}.session_id AND newest.message_uid IS NOT NULL "
+                 f"AND newest.message_uid = {alias}.message_uid ORDER BY newest.id DESC LIMIT 1), 0)")
+    else:
+        taken = (f"{alias}.message_uid IN (SELECT copy.message_uid FROM messages AS copy WHERE copy.session_id = {sid} "
+                 "AND copy.message_uid IS NOT NULL GROUP BY copy.message_uid "
+                 "HAVING MAX(copy.id) = MAX(CASE WHEN copy.active IS 0 AND copy.compacted IS 0 THEN copy.id END))")
+    return (f" AND NOT ({alias}.active = 0 AND COALESCE({alias}.message_uid, '') != '' AND {taken} "
+            f"AND NOT {absorbed})")
+
+
 def uid_admit_sql(conn, alias: str, *, sid: str = "?1", users_only: bool = False, indexed: bool = True) -> str:
-    """Filter keeping the *alias* rows that take a display slot under :func:`choose`.
+    """Filter keeping the *alias* rows that take a display slot under :func:`choose`, less a message the user
+    took back (:func:`_not_taken_back_sql`).
 
     With ``idx_messages_session_any_uid`` each check is an indexed lookup of the row's own uid, so a page costs
     what its rows cost. Without it (an old database opened read-only, or before the deferred build ran) a
@@ -240,19 +263,21 @@ def uid_admit_sql(conn, alias: str, *, sid: str = "?1", users_only: bool = False
     def eligible(name):
         return _occurrence_sql(name) + not_a_later_copy_sql(name, users_only=users_only, indexed=indexed)
 
-    if has_uid_index(conn):
+    by_uid = has_uid_index(conn)
+    kept = _not_taken_back_sql(conn, alias, sid=sid, by_uid=by_uid)
+    if by_uid:
         same = (f"f.session_id = {alias}.session_id AND f.message_uid IS NOT NULL "
                 f"AND f.message_uid = {alias}.message_uid AND {eligible('f')}")
         lives = f"(SELECT COUNT(*) FROM messages AS f WHERE {same} AND f.active = 1)"
         first = f"(SELECT MIN(f.id) FROM messages AS f WHERE {same})"
         return (f" AND (NOT ({_occurrence_sql(alias)}) OR CASE WHEN {lives} > 1 THEN {alias}.active = 1 "
-                f"ELSE {alias}.id = {first} END)")
+                f"ELSE {alias}.id = {first} END){kept}")
     grouped = (f"SELECT f.id FROM messages AS f JOIN (SELECT g.message_uid AS uid, MIN(g.id) AS first, "
                f"SUM(g.active) AS lives FROM messages AS g WHERE g.session_id = {sid} AND {eligible('g')} "
                f"GROUP BY g.message_uid) AS grp ON f.message_uid = grp.uid "
                f"WHERE f.session_id = {sid} AND {_occurrence_sql('f')} "
                f"AND ((grp.lives > 1 AND f.active = 1) OR (grp.lives <= 1 AND f.id = grp.first))")
-    return f" AND (NOT ({_occurrence_sql(alias)}) OR {alias}.id IN ({grouped}))"
+    return f" AND (NOT ({_occurrence_sql(alias)}) OR {alias}.id IN ({grouped})){kept}"
 
 
 def search_timestamp_sql(conn) -> tuple[str, str]:

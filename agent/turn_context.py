@@ -30,6 +30,7 @@ from session_rules.voice_transcripts import VOICE_TRANSCRIPT_METADATA_KEY
 from agent.lsp.deferred import forward_to_agent as forward_lsp_verdicts
 from agent.plugin_live_notes import pop_plugin_notices
 from agent.skills_index_delta import stage_skills_index_note
+from agent.review_signals import memory_review_due
 from agent.stream_diag import turn_trace_mark
 from agent.prompt_refresh import refresh_warm_prompt
 from agent.prompt_cache_lifecycle.tier import maybe_upgrade_cache_tier
@@ -978,16 +979,13 @@ def _hydrate_from_history(agent: Any, conversation_history: Optional[list[Any]])
                 agent._turns_since_memory = prior_user_turns % agent._memory_nudge_interval
 
 
-def _tick_memory_nudge(agent: Any) -> bool:
-    """Advance the turn-based memory nudge counter; ``True`` when the review should fire."""
+def _tick_memory_nudge(agent: Any) -> None:
+    """Count this user turn toward the memory review. The turn's end restarts the counter, so a
+    review due on an interrupted turn stays due."""
     if (agent._memory_nudge_interval > 0
             and "memory" in agent.valid_tool_names
             and agent._memory_store):
         agent._turns_since_memory += 1
-        if agent._turns_since_memory >= agent._memory_nudge_interval:
-            agent._turns_since_memory = 0
-            return True
-    return False
 
 
 def _emit_reaction(agent: Any, original_user_message: Any, display_kind: Optional[str] = None) -> None:
@@ -1547,7 +1545,7 @@ def build_turn_context(
     # None on a synthesized turn (background result, relayed or bot-authored message).
     agent._turn_user_request = (
         None if persist_user_display_kind or (turn_author or {}).get("is_bot") else original_user_message)
-    should_review_memory = _tick_memory_nudge(agent)
+    _tick_memory_nudge(agent)
     _emit_reaction(agent, original_user_message, persist_user_display_kind)
 
     if not agent.quiet_mode:
@@ -1642,7 +1640,7 @@ def build_turn_context(
         user_message=user_message, original_user_message=original_user_message, messages=messages,
         conversation_history=conversation_history, active_system_prompt=active_system_prompt,
         effective_task_id=effective_task_id, turn_id=turn_id,
-        current_turn_user_idx=current_turn_user_idx, should_review_memory=should_review_memory,
+        current_turn_user_idx=current_turn_user_idx, should_review_memory=memory_review_due(agent),
         plugin_user_context=plugin_user_context, plugin_block_message=plugin_block_message,
         ext_prefetch_cache=ext_prefetch_cache, preflight_compression_blocked=compaction.blocked,
         spoken_reply_note=spoken_reply_note,

@@ -1018,17 +1018,17 @@ def _collect_path_mentions(text: str, relevant_files: list[str], *, limit: int =
 
 
 def _collect_paths_from_jsonish(obj: Any, relevant_files: list[str]) -> None:
-    """Harvest path-like values (known keys + inline mentions) from parsed tool arguments."""
-    if isinstance(obj, dict):
-        for key, val in obj.items():
-            if key in {"path", "workdir", "file_path", "output_path"} and isinstance(val, str):
+    stack: list[tuple[Any, Any]] = [(None, obj)]  # Iterative DFS: decoded arguments can exceed the recursion limit.
+    while stack and len(relevant_files) < 12:
+        key, val = stack.pop()
+        if isinstance(val, dict):
+            stack.extend(reversed(val.items()))
+        elif isinstance(val, list):
+            stack.extend((None, item) for item in reversed(val))
+        elif isinstance(val, str):
+            if key in {"path", "workdir", "file_path", "output_path"}:
                 _dedupe_append(relevant_files, val, limit=12)
-            _collect_paths_from_jsonish(val, relevant_files)
-    elif isinstance(obj, list):
-        for val in obj:
-            _collect_paths_from_jsonish(val, relevant_files)
-    elif isinstance(obj, str):
-        _collect_path_mentions(obj, relevant_files)
+            _collect_path_mentions(val, relevant_files)
 
 
 def _compact_fallback_turn(value: Any) -> str:

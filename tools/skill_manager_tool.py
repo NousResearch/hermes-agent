@@ -678,8 +678,8 @@ def _delete_skill(name: str, absorbed_into: Optional[str] = None) -> dict[str, A
 
 def _rmdir_if_empty(parent: Path, stop: Path) -> None:
     with suppress(OSError):  # tidy-up after a removal that already happened: never report it as failed
-        if parent != stop:
-            parent.rmdir()  # only succeeds if still empty
+        if parent != stop and parent.exists() and not any(parent.iterdir()):
+            parent.rmdir()
 
 
 def _write_file(name: str, file_path: str, file_content: str) -> dict[str, Any]:

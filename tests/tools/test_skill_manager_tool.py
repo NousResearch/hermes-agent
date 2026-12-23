@@ -579,6 +579,16 @@ class TestDeleteSkill:
             tidy.assert_called_once()
             assert result["success"] and not target.exists() and target.parent.is_dir()
 
+    def test_cleanup_never_attempts_to_remove_a_nonempty_category(self, tmp_path):
+        with _skill_dir(tmp_path):
+            _create_skill("my-skill", VALID_SKILL_CONTENT, category="devops")
+            sibling = tmp_path / "devops" / "other"
+            sibling.mkdir()
+            with patch.object(Path, "rmdir") as remove:
+                assert _delete_skill("my-skill")["success"]
+            remove.assert_not_called()  # Windows can remove a junction even when its target has children
+            assert sibling.is_dir()
+
     def test_interrupted_deletion_reports_partial_result(self, tmp_path):
         with _skill_dir(tmp_path):
             _create_skill("my-skill", VALID_SKILL_CONTENT)

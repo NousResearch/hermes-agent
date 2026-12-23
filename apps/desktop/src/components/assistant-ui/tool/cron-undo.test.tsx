@@ -3,16 +3,13 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, cleanup, fireEvent, render as renderBare, screen, waitFor } from '@testing-library/react'
 import { atom } from 'nanostores'
 import type { ReactElement } from 'react'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { setApiRequestConnection } from '@/api/client'
 import type * as CronApi from '@/api/cron'
 import type { CronOwnerScope } from '@/api/cron'
 import { ComposerScopeProvider, MAIN_COMPOSER_SCOPE } from '@/app/chat/composer/scope'
-import { $primaryGatewayRoute } from '@/store/gateway-primary-route'
 import { $profiles } from '@/store/profile'
-import { $sessions, _resetSessionOwnerHintsForTests, setConnection } from '@/store/session'
-import { makeSessionInfo } from '@/test/session-info'
 
 const deleteCronJob = vi.fn(async (_id: string, _scope?: CronOwnerScope, _undoSession?: string) => ({ ok: true }))
 
@@ -50,9 +47,6 @@ describe('Undo on a job Hermes saved without a card', () => {
   afterEach(() => {
     cleanup()
     deleteCronJob.mockClear()
-    $sessions.set([])
-    $primaryGatewayRoute.set({ connectionId: null, mode: null })
-    _resetSessionOwnerHintsForTests({ storage: true })
     getCronJobsAs.mockClear()
     getCronJobAs.mockClear()
     queryClient = new QueryClient()
@@ -116,96 +110,18 @@ describe('Undo on a job Hermes saved without a card', () => {
     }
   })
 
-  describe('in a chat its surface names no owner for (archived, or a delegate child, opened by id)', () => {
-    const api = vi.fn(async (_request: { path: string }): Promise<unknown> => ({}))
-    const found = (row: object) => async () => ({ ...makeSessionInfo({ id: 'stored-1' }), ...row })
-    const missing = async () => Promise.reject(new Error('404: {"detail":"Session not found"}'))
-    const rows = ['0a1b2c3d4e5f', 'abcdef012345'].map(id => <CronUndoAction jobId={id} key={id} />) as never
+  it('removes and reads nothing while the chat has no known owner', async () => {
+    $profiles.set([{ name: 'default' }, { name: 'work' }] as never)
 
-    beforeEach(() => {
-      api.mockReset()
-      vi.stubGlobal('hermesDesktop', { api, connections: { list: vi.fn() } })
-      $profiles.set([{ name: 'default' }, { name: 'work' }] as never)
-      $primaryGatewayRoute.set({ connectionId: 'local', mode: 'local' })
-    })
-
-    afterEach(() => {
-      vi.unstubAllGlobals()
-      $profiles.set([])
-      setConnection(null)
-    })
-
-    it.each<[string, object, null | string]>([
-      ['archived', { archived: true, profile: 'work' }, null],
-      ['delegate child', { is_internal_child: true, profile: 'work' }, null],
-      ['archived, on the machine the window is on', { archived: true, profile: 'work' }, 'studio']
-    ])('finds the owner once for every row and removes there: %s', async (_what, row, windowOn) => {
-      if (windowOn) {
-        setConnection({ connectionId: windowOn, mode: 'remote' } as never)
-      }
-
-      api.mockImplementation(found(row))
-      render(rows, {})
-      // Until the owner is known a click could not remove anything.
-      expect(screen.getAllByRole<HTMLButtonElement>('button').every(button => button.disabled)).toBe(true)
-      await waitFor(() => expect(getCronJobsAs).toHaveBeenCalledOnce())
-      fireEvent.click(screen.getAllByRole('button', { name: 'Undo' })[0])
-      await waitFor(() => expect(screen.getByText('Removed')).toBeTruthy())
-
-      const owner = { connectionId: windowOn, profile: 'work' }
-      expect(deleteCronJob).toHaveBeenCalledExactlyOnceWith('0a1b2c3d4e5f', owner, 'stored-1')
-      expect(getCronJobsAs).toHaveBeenCalledExactlyOnceWith(owner)
-      expect(api).toHaveBeenCalledOnce()
-      // Looking it up must not list the chat.
-      expect($sessions.get()).toEqual([])
-    })
-
-    it('stays apart from its copy, mid-delete and after, and looks again on each return', async () => {
-      let land = (_result: { ok: boolean }) => {}
-      deleteCronJob.mockImplementationOnce(() => new Promise(resolve => (land = resolve)))
-      api.mockImplementation(found({ archived: true, profile: 'work' }))
-      const row = <CronUndoAction jobId="0a1b2c3d4e5f" />
-      const button = () => screen.getByRole<HTMLButtonElement>('button', { name: 'Undo' })
-      const view = render(row, {})
-      await waitFor(() => expect(button().disabled).toBe(false))
-      fireEvent.click(button())
-      await waitFor(() => expect(deleteCronJob).toHaveBeenCalledOnce())
-
-      act(() => view.rerender(inChat(row, TILE)))
-      expect(button().disabled).toBe(false)
-      // The lookup is dropped on a timer once nothing shows the chat.
-      await waitFor(() => expect(queryClient.getQueryCache().findAll({ queryKey: ['chat-owner'] })).toHaveLength(0))
-      act(() => view.rerender(inChat(row, {})))
-      await waitFor(() => expect(queryClient.isFetching()).toBe(0))
-      expect(button().disabled).toBe(true)
-      land({ ok: true })
-      await waitFor(() => expect(screen.getByText('Removed')).toBeTruthy())
-      act(() => view.rerender(inChat(row, TILE)))
-      expect(button().disabled).toBe(false)
-      expect(api).toHaveBeenCalledTimes(2)
-    })
-
-    it('removes and reads nothing while nothing holds the chat, then works once it is found', async () => {
-      api.mockImplementation(missing)
+    try {
       render(<CronUndoAction jobId="0a1b2c3d4e5f" />, {})
-      await waitFor(() => expect(screen.getByRole<HTMLButtonElement>('button').disabled).toBe(false))
-      api.mockImplementation(found({ archived: true, profile: 'work' }))
-      fireEvent.click(screen.getByRole('button', { name: 'Undo' }))
-      await waitFor(() => expect(getCronJobsAs).toHaveBeenCalledOnce())
-      expect(deleteCronJob).not.toHaveBeenCalled()
-      fireEvent.click(screen.getByRole('button', { name: 'Undo' }))
-      await waitFor(() => expect(screen.getByText('Removed')).toBeTruthy())
-    })
-
-    it('says so when nothing ever holds the chat', async () => {
-      api.mockImplementation(missing)
-      render(<CronUndoAction jobId="0a1b2c3d4e5f" />, {})
-      await waitFor(() => expect(screen.getByRole<HTMLButtonElement>('button').disabled).toBe(false))
       fireEvent.click(screen.getByRole('button', { name: 'Undo' }))
       await waitFor(() => expect(screen.getByRole('button', { name: 'Could not remove' })).toBeTruthy())
       expect(deleteCronJob).not.toHaveBeenCalled()
       expect(getCronJobsAs).not.toHaveBeenCalled()
-    })
+    } finally {
+      $profiles.set([])
+    }
   })
 
   // Copying a profile to another machine keeps every chat and job id.

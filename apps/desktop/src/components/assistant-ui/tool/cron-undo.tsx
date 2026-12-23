@@ -5,11 +5,11 @@ import type { ResolvedOwner } from '@/api/client'
 import { deleteCronJob, getCronJobAs, getCronJobsAs, isCronJobGone } from '@/api/cron'
 import { useComposerScope } from '@/app/chat/composer/scope'
 import { useSessionView } from '@/app/chat/session-view'
-import { useChatOwnerLookup } from '@/app/chat/use-chat-owner-lookup'
 import { Button } from '@/components/ui/button'
 import { useI18n } from '@/i18n'
 import { toolLabels } from '@/lib/connector-tools'
-import { $primaryGatewayRoute } from '@/store/gateway-primary-route'
+import { $activeGatewayProfile } from '@/store/profile'
+import { ambientGatewayOwnsEverySession } from '@/store/session-owner-resolution'
 
 // Only the cron tool's own result: a tool_call bridge result is the inner tool's output (a web page,
 // an email), so text there must never become a delete button.
@@ -43,60 +43,31 @@ export function cronUndoJobId(toolName: string, result: unknown): string | undef
 /** A chat and its owner, in every cache key: chat and job ids survive copying a profile to another machine. */
 type ChatKey = readonly (null | string)[]
 
-/** "Undo" beside a job Hermes saved without a card: removes that job through the job-remove path
- *  (`DELETE /api/cron/jobs/<id>`) on the gateway and profile that own this row's chat. The owner is the one
- *  the chat's surface publishes, which follows the opened route, so a copy of the chat on another machine
- *  (same chat and job ids) is never mistaken for it. */
-export function CronUndoAction({ jobId }: { jobId: string }) {
-  const storedId = useStore(useSessionView().$storedId)
+/** Where this chat's job requests go: the owner its surface publishes (the opened route, else the owner it
+ *  was resumed with), so a copy of the chat on another machine (same chat and job ids) is never mistaken
+ *  for it. Null while the owner is unknown. */
+function useJobOwner(): null | ResolvedOwner {
   const { connectionId, profile, profileOnly } = useComposerScope()
 
-  if (!profile) {
-    return <LookedUpUndo jobId={jobId} storedId={storedId} />
+  if (profile) {
+    return { connectionId: profileOnly ? null : connectionId || null, profile }
   }
 
-  return (
-    <OwnedUndo
-      jobId={jobId}
-      owner={{ connectionId: profileOnly ? null : connectionId || null, profile }}
-      shownOn={connectionId || null}
-      storedId={storedId}
-    />
-  )
+  // One backend serves everything: older ones leave the profile off their rows.
+  return ambientGatewayOwnsEverySession() ? { connectionId: null, profile: $activeGatewayProfile.get() } : null
 }
 
-/** Undo in a chat whose surface names no owner: an archived chat or a delegate child opened by id. */
-function LookedUpUndo({ jobId, storedId }: { jobId: string; storedId: null | string }) {
-  const { data, isFetching, refetch } = useChatOwnerLookup(storedId)
-  const primary = useStore($primaryGatewayRoute).connectionId
-
-  return (
-    <OwnedUndo
-      jobId={jobId}
-      lookingUp={isFetching}
-      onUnowned={() => void refetch()}
-      owner={data ?? null}
-      shownOn={data?.connectionId ?? primary}
-      storedId={storedId}
-    />
-  )
-}
-
-interface OwnedUndoProps {
-  jobId: string
-  lookingUp?: boolean
-  /** A click found no owner: look again, so the next click can work. */
-  onUnowned?: () => void
-  owner: null | ResolvedOwner
-  /** The connection shown for the owner. Part of a profile-only owner's identity: it moves with the primary. */
-  shownOn: null | string
-  storedId: null | string
-}
-
-/** The click lives in the mutation cache, not the row: a chat closed and reopened mid-delete, or after
+/** "Undo" beside a job Hermes saved without a card: removes that job through the job-remove path
+ *  (`DELETE /api/cron/jobs/<id>`) on the gateway and profile that own this row's chat.
+ *
+ *  The click lives in the mutation cache, not the row: a chat closed and reopened mid-delete, or after
  *  it, still shows what happened. After a restart the owner's job store answers instead. */
-function OwnedUndo({ jobId, lookingUp = false, onUnowned, owner, shownOn, storedId }: OwnedUndoProps) {
+export function CronUndoAction({ jobId }: { jobId: string }) {
   const { t } = useI18n()
+  const storedId = useStore(useSessionView().$storedId)
+  const owner = useJobOwner()
+  // The connection shown for a profile-only owner is part of its identity: it moves with the primary.
+  const shownOn = useComposerScope().connectionId || null
   const chat: ChatKey = [owner?.connectionId ?? null, owner?.profile ?? null, shownOn, storedId]
   const copy = t.assistant.approval.schedule
   const queryClient = useQueryClient()
@@ -106,7 +77,8 @@ function OwnedUndo({ jobId, lookingUp = false, onUnowned, owner, shownOn, stored
 
   // networkMode: a gateway on this machine answers while the computer is offline.
   const undo = useMutation({
-    gcTime: Infinity,
+    // A click that found no owner says nothing about the chat once it is closed.
+    gcTime: owner ? Infinity : 0,
     mutationFn: () => removeForOwner(owner, storedId, jobId),
     mutationKey,
     networkMode: 'always'
@@ -135,16 +107,12 @@ function OwnedUndo({ jobId, lookingUp = false, onUnowned, owner, shownOn, stored
     <Button
       className="h-5 shrink-0 rounded-md px-1.5 text-[length:calc(0.7rem*var(--conversation-meta-scale,1))]"
       data-slot="cron-undo"
-      disabled={lookingUp || last === 'pending'}
+      disabled={last === 'pending'}
       onClick={event => {
         event.stopPropagation()
 
         if (!queryClient.isMutating({ exact: true, mutationKey })) {
           undo.mutate()
-        }
-
-        if (!owner) {
-          onUnowned?.()
         }
       }}
       size="sm"

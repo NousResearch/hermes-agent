@@ -57,6 +57,7 @@ import { hasClosePreviewFlag } from './preview-guest-escape'
 import {
   APPIMAGE_ROLLBACK_BACKUP_ENV,
   cleanupPendingAppImageRollback,
+  markPendingAppImageRollbackRequested,
   mountFreeEnv,
   ownAppImage,
   pausePendingAppImageRollbackTimeout
@@ -72,6 +73,7 @@ import { bundleStampVersion, isStableBundledDesktop } from './stable-bundle-guar
 import {
   checkBundledPayloadStateCompat,
   checkStateCompat,
+  formatStateCompatBlockDetail,
   formatStateCompatBlockSummary,
   STATE_COMPAT_BLOCKED_EXIT,
   type StateCompatCheckResult,
@@ -667,6 +669,107 @@ export function buildBundleMigrationCliArgs(
   return args
 }
 
+async function refuseSupervisedCliReplacement(
+  deps: Pick<BundleLaunchGuardsDeps, 'appName' | 'dialog' | 'log'>,
+  blocked: Extract<StateCompatCheckResult, { ok: false }>
+): Promise<false> {
+  deps.log(
+    `[payload] supervised Linux activation blocked before CLI link switch (${blocked.stopClass}): ${blocked.reason}`
+  )
+  markPendingAppImageRollbackRequested(process.execPath, process.env, process.platform)
+
+  try {
+    await deps.dialog.showMessageBox({
+      type: 'warning',
+      title: deps.appName,
+      message: blocked.explanation.message,
+      detail: formatStateCompatBlockDetail(
+        blocked,
+        `Automatic activation paused. Your existing ${deps.appName} AppImage and CLI links were left active.`
+      ),
+      buttons: ['Quit'],
+      defaultId: 0,
+      cancelId: 0,
+      noLink: true
+    })
+  } catch (dialogError) {
+    deps.log(
+      `[payload] could not display state-compat refusal dialog: ${dialogError instanceof Error ? dialogError.message : String(dialogError)}`
+    )
+  }
+
+  return false
+}
+
+// Supervised non-Stable launches (e.g. Canary) skip the Stable guards above and only hit D7b when
+// backend resolution replaces CLI links. Run the actual runnable-payload CLI replacement gate
+// before deleting the rollback backup so a failure on the durable copy (e.g. EACCES on a noexec
+// XDG_DATA_HOME) still pauses the supervisor timeout and exits 4, and a verified replacement
+// commits the links once via the cached single-flight payload.
+async function verifySupervisedCliReplacementCompat(
+  deps: BundleLaunchGuardsDeps,
+  homeDir: string,
+  linuxPlan: PayloadCopyPlan | null,
+  inspectPayload: PayloadInfo | null,
+  suppressed: boolean
+): Promise<boolean> {
+  if (suppressed || !inspectPayload || !process.env[APPIMAGE_ROLLBACK_BACKUP_ENV]) {
+    return true
+  }
+
+  const binDir = path.join(homeDir, '.local', 'bin')
+
+  if (!deps.resolveRunnablePayload) {
+    const planned = linuxPlan
+      ? bundledPayload(path.join(linuxPlan.root, linuxPlan.key), deps.installStamp)
+      : inspectPayload
+    const mayReplace =
+      (planned &&
+        shouldProvisionBundledCliLinks(planned.root, deps.log) &&
+        wouldReplaceBundledCliLink(planned.commands, binDir)) ||
+      (planned !== inspectPayload &&
+        shouldProvisionBundledCliLinks(inspectPayload.root, deps.log) &&
+        wouldReplaceBundledCliLink(inspectPayload.commands, binDir))
+
+    if (!mayReplace) {
+      return true
+    }
+  }
+
+  let runnable: PayloadInfo | null
+
+  try {
+    runnable = deps.resolveRunnablePayload
+      ? await deps.resolveRunnablePayload(deps.log)
+      : linuxPlan
+        ? await runnableBundledPayload(deps.log)
+        : inspectPayload
+  } catch (error) {
+    return await refuseSupervisedCliReplacement(
+      deps,
+      unverifiedStateCompat(
+        `could not prepare runnable payload before CLI link switch: ${error instanceof Error ? error.message : String(error)}`
+      )
+    )
+  }
+
+  if (!runnable) {
+    return true
+  }
+
+  const blocked = await maybeProvisionBundledCliLinks(runnable, false, deps.log, {
+    hermesHome: deps.hermesHome,
+    binDir,
+    checkStateCompat: () => buildPayloadStateCompatChecker(deps)(runnable.root)
+  })
+
+  if (blocked && !blocked.ok) {
+    return await refuseSupervisedCliReplacement(deps, blocked)
+  }
+
+  return true
+}
+
 // A supervised update needs a failure signal to restore the old image. Ordinary quits and
 // intentional relaunches still exit successfully.
 function activationExitCode(result: LinuxAppImageGuardResult | SourceMigrationGuardResult): number {
@@ -732,6 +835,7 @@ export interface BundleLaunchGuardsDeps {
   hermesHome: string
   resourcesPath: string
   checkStateCompat?: (payloadRoot?: string | null) => Promise<StateCompatCheckResult>
+  resolveRunnablePayload?: (log: (message: string) => void) => Promise<PayloadInfo | null>
   /** Windows: per-user shortcut access for handing off installer-created source shortcuts. */
   shortcuts?: Pick<Shell, 'readShortcutLink' | 'writeShortcutLink'>
   onMacGuardResult?: (result: MacApplicationsGuardResult) => void
@@ -1015,7 +1119,29 @@ export async function runBundleLaunchGuards(deps: BundleLaunchGuardsDeps): Promi
     }
   }
 
+  const finalSuppressCliProvision = suppressCliProvision || sourceMigrationResult?.reason === 'migration-deferred'
+
   if (process.platform === 'linux') {
+    const cliCompatOk = await verifySupervisedCliReplacementCompat(
+      deps,
+      homeDir,
+      linuxPlan,
+      inspectPayload,
+      finalSuppressCliProvision
+    )
+
+    if (!cliCompatOk) {
+      deps.app.exit(STATE_COMPAT_BLOCKED_EXIT)
+
+      return {
+        macGuardResult,
+        linuxGuardResult,
+        sourceMigrationResult,
+        shouldStopStartup: true,
+        suppressCliProvision: true
+      }
+    }
+
     cleanupPendingAppImageRollback()
   }
 
@@ -1026,6 +1152,6 @@ export async function runBundleLaunchGuards(deps: BundleLaunchGuardsDeps): Promi
     linuxGuardResult,
     sourceMigrationResult,
     shouldStopStartup: false,
-    suppressCliProvision: suppressCliProvision || sourceMigrationResult?.reason === 'migration-deferred'
+    suppressCliProvision: finalSuppressCliProvision
   }
 }

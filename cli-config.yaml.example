@@ -626,6 +626,40 @@ terminal:
 #     - ~/code/my-app
 
 # =============================================================================
+# Command Approvals
+# =============================================================================
+# approvals.mode (manual | smart | off), the deny globs and the smart-approval
+# reviewer's policy are documented in the user guide (Configuration → Smart
+# Approvals). The block here lists only the decision-model pre-screen, an
+# optional log-only addition to the approval flow:
+approvals:
+  #   decision_model:                  # Log-only pre-screen: score every flagged terminal command
+                                     # with a decision-model endpoint and append one record per scored
+                                     # call to logs/decision_gate.jsonl. The score never approves or
+                                     # blocks a command; the model's reason is appended to the
+                                     # description of the approval card the pattern layer already
+                                     # raises. Off until enabled is true.
+  #   enabled: false                 # Master switch: no call, no record, no notice until true.
+  #   base_url: ""                   # Endpoint root, e.g. "https://decision.example"; the scorer
+                                     # posts <base_url>/v1/systemone.
+  #   model: ""                      # The endpoint's model tag.
+  #   mode: ""                       # Endpoint mode name, sent in the request when set to a
+                                     # non-empty string; absent, null or not a string = not sent.
+  #   api_key_env: "OLLAMA_API_KEY"  # Environment variable the bearer token is read from at call
+                                     # time; a missing variable means no header.
+  #   auth: "auto"                   # Who may receive the bearer header: "auto" public hosts only
+                                     # (the default), "always" any host, "never" no header.
+  #   pass_threshold: 0.2            # Band edge: a gate score below this is the low band.
+  #   prompt_threshold: 0.5          # Band edge: a gate score at or above this is the high band.
+  #   calibration_notice: false      # One notice per scored command that runs without a prompt,
+                                     # carrying the record id.
+  #   timeout_ms: 2000               # Request window in milliseconds.
+  #   read_prefixes: []               # A command whose every simple segment starts with one of these
+                                     # words (e.g. ["make", "git"]) skips the call.
+  #   policy: []                     # One policy line per rule question, asked alongside the gate
+                                     # question so a score can be explained by its rule.
+
+# =============================================================================
 # Browser Tool Configuration
 # =============================================================================
 browser:

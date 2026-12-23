@@ -489,6 +489,8 @@ class GatewayGoalsMixin:
             with mgr.unless_replaced():  # is_waiting may clear an expired barrier
                 if mgr.is_waiting():
                     return "goal parked on a wait barrier"
+            if mgr.superseded:
+                return "goal changed while wait barrier was checked"
             if count_active_delegations(sid):
                 return "a delegation of this session is still running"
             if row_round and mgr.state.edited_round_key:

@@ -650,7 +650,7 @@ def goal_blocks_loop_tick(session_id: str) -> bool:
         from hermes_cli.goals import GoalManager
 
         mgr = GoalManager(session_id=session_id)
-        return mgr.is_active() and not mgr.is_waiting()
+        return not mgr.is_waiting() and mgr.is_active()
     except Exception:
         return False
 

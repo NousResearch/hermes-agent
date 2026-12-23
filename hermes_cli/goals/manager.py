@@ -26,7 +26,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from hermes_cli._subprocess_compat import noninteractive_git_env
-from hermes_cli.goals import rotation
+from hermes_cli.goals import rotation, wait
 from hermes_cli.goals.progress import PROGRESS_RULES, _truncate, numbered_report, objective_changed_only, progress_prompt, reconcile, report_excerpt
 from hermes_time import safe_strftime
 from session_rules.automation import DEFAULT_MAX_TURNS, goal_round_key
@@ -1207,6 +1207,7 @@ class GoalManager:
         self.session_id = session_id
         self.default_max_turns = int(default_max_turns or DEFAULT_MAX_TURNS)
         self._state: Optional[GoalState] = load_goal(session_id)
+        self._persisted: Optional[dict[str, Any]] = _identity(self._state) if self._state is not None else None
         self._judged: Optional[dict[str, Any]] = None
         self.superseded = False
 
@@ -1224,6 +1225,7 @@ class GoalManager:
         """Re-read state from the DB (another writer, e.g. a tool, moved it; a compression moved it on)."""
         self.session_id = rotation.live_session(_get_session_db(), self.session_id, _meta_key)
         self._state = load_goal(self.session_id)
+        self._persisted = _identity(self._state) if self._state is not None else None
 
     # --- introspection ------------------------------------------------
 
@@ -1300,8 +1302,10 @@ class GoalManager:
             self.superseded = landed is None
             if landed:
                 self.session_id, self._judged = landed, _identity(state)  # a barrier may clear before the verdict is saved
+                self._persisted = self._judged
             return state
         save_goal(self.session_id, state, new_blocker=new_blocker)
+        self._persisted = _identity(state)
         return state
 
     def _require_goal(self, expected_title: str | None = None, expected_created_at: float | None = None) -> GoalState:
@@ -1422,6 +1426,7 @@ class GoalManager:
         self._state.status = "cleared"
         self._save()
         self._state = None
+        self._persisted = None
 
     def mark_done(self, reason: str) -> None:
         if not self._state:
@@ -1654,36 +1659,29 @@ class GoalManager:
         return True
 
     def is_waiting(self, *, resuming: bool = False) -> bool:
-        """True iff a barrier is set AND not yet satisfied. A satisfied barrier is cleared here
-        (lazy auto-clear) so the next evaluation resumes normal judging. A pid/session barrier
-        also expires after ``_MAX_BARRIER_WAIT_S``: a watcher or poller that never exits would
-        otherwise park the goal indefinitely (one run sat 3 h 22 min on a poller that outlived
-        the work it was polling)."""
-        s = self._state
-        if s is None:
-            return False
-        if resuming and count_active_delegations(self.session_id):
-            return True  # a CLI reminder must not run ahead of the results
-        if s.waiting_on_session is not None:
-            still = _session_waiting(s.waiting_on_session)
-        elif s.waiting_on_pid is not None:
-            still = _pid_alive(s.waiting_on_pid)
-        elif s.waiting_until:
-            still = time.time() < s.waiting_until
-            if still and s.waiting_on_delegations > 0:
-                # Set because of live delegations: lift the moment one of them returned.
-                live = count_active_delegations(self.session_id)
-                if live < s.waiting_on_delegations:
-                    still = False
-        else:
-            return False
-        if still and s.waiting_since and s.waiting_until == 0.0 and time.time() - s.waiting_since > _MAX_BARRIER_WAIT_S:
-            logger.info("goal %s: wait barrier on %s exceeded %ds; resuming judging",
-                        self.session_id, s.waiting_on_session or s.waiting_on_pid, _MAX_BARRIER_WAIT_S)
-            still = False
-        if not still:
-            self.stop_waiting()
-        return still
+        """True iff a barrier is set AND not yet satisfied. A satisfied barrier clears lazily only
+        while SQLite still holds the snapshot checked; on conflict, refresh and honor the newer row."""
+        return wait.check_waiting(
+            self, resuming=resuming, session_waiting=_session_waiting, pid_alive=_pid_alive,
+            active_delegations=count_active_delegations, max_barrier_wait_s=_MAX_BARRIER_WAIT_S,
+            get_db=_get_session_db, meta_key=_meta_key, decode=GoalState.from_json,
+            write_goal=_write_goal, save_unconditional=save_goal, snapshot=_identity,
+        )
+
+    def _check_waiting_for_eval(self, state: GoalState) -> Optional[dict[str, Any]]:
+        if self.is_waiting():
+            return self._waiting_decision(self._state or state)
+        current = self._state
+        if current is state:
+            return None
+        if (self._judged is not None and self.superseded) or (
+            current is not None and (current.created_at, current.round) != (state.created_at, state.round)
+        ):
+            return _decision(current.status if current else None, False, None,
+                             "superseded", "the goal changed while its wait barrier was checked", "")
+        if current is None or current.status != "active":
+            return _decision(current.status if current else None, False, None, "inactive", "no active goal", "")
+        return None
 
     # --- the main entry point called after every turn -----------------
 
@@ -1860,8 +1858,9 @@ class GoalManager:
             return _decision(state.status if state else None, False, None, "inactive", "no active goal", "")
 
         # Parked on a live process or an unexpired deadline: quiesce without burning a turn.
-        if self.is_waiting():
-            return self._waiting_decision(state)
+        if wait_decision := self._check_waiting_for_eval(state):
+            return wait_decision
+        state = self._state or state
         del background_processes  # never a /goal input (see docstring)
         live = max(int(active_delegations or 0), count_active_delegations(self.session_id))
         if live > 0:

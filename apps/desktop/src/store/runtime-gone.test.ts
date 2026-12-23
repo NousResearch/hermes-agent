@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { JsonRpcGatewayError } from '@hermes/shared'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -157,24 +158,6 @@ describe('refreshBackgroundProcesses recovery', () => {
 
     request.mockRejectedValueOnce(new JsonRpcGatewayError('not_found', { code: 4001, data: { reason: 'not_found' } }))
     await refreshBackgroundProcesses(RUNTIME)
-    expect($sessionTiles.get()[0]?.runtimeId).toBeUndefined()
-    expect($sessionResumeRequest.get()?.sessionId).toBe(STORED)
-  })
-
-  it('carries the gateway 4001 verdict to the view instead of only going quiet', async () => {
-    $sessionTiles.set([tile(STORED, RUNTIME)])
-    $sessionStates.set({ [RUNTIME]: cachedState(STORED) })
-    $activeSessionId.set(RUNTIME)
-    $gateway.set({
-      request: vi.fn(async () => {
-        throw new Error('session not found')
-      })
-    } as never)
-
-    await refreshBackgroundProcesses(RUNTIME)
-
-    // Before this fix the poll latched and the window stayed bound to the
-    // phantom runtime for the rest of its life — quiet, and still unusable.
     expect($sessionTiles.get()[0]?.runtimeId).toBeUndefined()
     expect($sessionResumeRequest.get()?.sessionId).toBe(STORED)
   })

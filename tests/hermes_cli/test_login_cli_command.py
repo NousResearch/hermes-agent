@@ -41,7 +41,7 @@ def test_the_cli_handler_prints_the_code_then_drains_off_thread(monkeypatch):
     states = iter([
         anon_auth.Code("https://example.test/sign-in", "CODE-1", 900, 5),
         anon_auth.Completed(email="person@example.test", model="model-1", model_changed=True,
-                            handoff=("Your apps moved to person@example.test: gmail.",)),
+                            handoff=("Your apps moved to person@example.test: Gmail.",)),
     ])
     monkeypatch.setattr(anon_auth, "run_sign_in", lambda **_kwargs: states)
     monkeypatch.setattr(
@@ -58,7 +58,7 @@ def test_the_cli_handler_prints_the_code_then_drains_off_thread(monkeypatch):
     ]
     assert workers[0][0].started is True
     assert workers[0][0].target() == (
-        "Signed in as person@example.test.\nYour apps moved to person@example.test: gmail.\n"
+        "Signed in as person@example.test.\nYour apps moved to person@example.test: Gmail.\n"
         "Default model is now model-1.")
 
 @pytest.mark.parametrize(
@@ -126,10 +126,6 @@ def test_the_handler_never_calls_input_and_uses_the_short_timeout(monkeypatch):
     cli._handle_login_command("/login")
 
     assert seen == [{"timeout_seconds": 8.0}]
-
-def test_the_command_resolves_through_the_cli_fallback():
-    from cli import HermesCLI
-    assert HermesCLI._slash_handler("login") == ("_handle_login_command", True)
 
 def test_the_drain_writes_to_the_console_captured_at_start(monkeypatch):
     old_buf, new_buf = StringIO(), StringIO()

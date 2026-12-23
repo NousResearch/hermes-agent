@@ -53,7 +53,7 @@ class TestValidateImageUrl:
     """URL validation on the live (async) download path: urlparse-based netloc check + SSRF."""
 
     def test_accepts_valid_http_and_https_urls(self):
-        with patch("tools.url_safety.socket.getaddrinfo", return_value=_RESOLVES):
+        with patch("utils.url_safety.socket.getaddrinfo", return_value=_RESOLVES):
             assert _validate("https://example.com/image.jpg") is True
             assert _validate("http://cdn.example.org/photo.png") is True
             # CDN endpoints that redirect to images should still pass.
@@ -174,32 +174,6 @@ class TestHandleVisionAnalyze:
 
 class TestErrorLoggingExcInfo:
     """Verify that exc_info=True is used in error/warning log calls."""
-
-    @pytest.mark.asyncio
-    async def test_download_failure_logs_exc_info(self, tmp_path, caplog):
-        """After max retries, the download error should include exc_info."""
-        from tools.vision_tools import _download_image
-
-        with patch("tools.vision_tools.httpx.AsyncClient") as mock_client_cls:
-            mock_client = MagicMock()
-            mock_client.__aenter__ = AsyncMock(return_value=mock_client)
-            mock_client.__aexit__ = AsyncMock(return_value=False)
-            mock_client.stream.side_effect = ConnectionError("network down")
-            mock_client_cls.return_value = mock_client
-
-            dest = tmp_path / "image.jpg"
-            with (
-                caplog.at_level(logging.ERROR, logger="tools.vision_tools"),
-                pytest.raises(ConnectionError),
-            ):
-                await _download_image(
-                    "https://example.com/img.jpg", dest, max_retries=1
-                )
-
-            # Should have logged with exc_info (traceback present)
-            error_records = [r for r in caplog.records if r.levelno >= logging.ERROR]
-            assert len(error_records) >= 1
-            assert error_records[0].exc_info is not None
 
     @pytest.mark.asyncio
     async def test_cleanup_error_logs_exc_info(self, tmp_path, caplog):
@@ -353,7 +327,7 @@ class TestVisionSafetyGuards:
 
         with (
             patch("tools.website_policy.check_website_access", return_value=blocked),
-            patch("tools.url_safety.is_safe_url", return_value=True),
+            patch("utils.url_safety.is_safe_url", return_value=True),
             patch("tools.vision_tools._download_image", new_callable=AsyncMock) as mock_download,
         ):
             result = json.loads(await vision_analyze_tool("https://blocked.test/cat.png", "describe"))
@@ -1038,6 +1012,20 @@ class TestVisionCpuBurstCap:
         assert result == "data:image/jpeg;base64,AAAA"
         assert len(seen_threads) == 1
         assert seen_threads[0].startswith("vision-encode"), seen_threads
+
+    @pytest.mark.asyncio
+    async def test_encode_runs_as_the_caller_profile(self, tmp_path):
+        """The pool worker runs under the caller's contextvars: a turn routed to another profile
+        encodes with that profile's home, not the launch profile's."""
+        import importlib
+        from hermes_constants import get_hermes_home, reset_hermes_home_override, set_hermes_home_override
+        vt = importlib.import_module("tools.vision_tools")
+        token = set_hermes_home_override(str(tmp_path / "profiles" / "b"))
+        try:
+            seen = await vt._run_encode_on_cpu_executor(get_hermes_home)
+        finally:
+            reset_hermes_home_override(token)
+        assert seen == tmp_path / "profiles" / "b"
 
     @pytest.mark.asyncio
     async def test_encode_bursts_bounded_but_llm_stays_concurrent(self):

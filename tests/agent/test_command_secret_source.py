@@ -34,7 +34,6 @@ if str(ROOT) not in sys.path:
 from agent.secret_sources.command import (
     CommandSource,
     _run_helper,
-    unquote_dotenv_value,
 )
 from agent.secret_sources.base import (
     reset_source_environment,
@@ -86,19 +85,6 @@ def _clean_env(monkeypatch):
 
 
 # ---------------------------------------------------------------------------
-# Parsing semantics (pure functions, mirroring the TS parseSecretOutput)
-# ---------------------------------------------------------------------------
-
-
-def test_unquote_strips_one_layer_of_matching_quotes():
-    assert unquote_dotenv_value('"abc"') == "abc"
-    assert unquote_dotenv_value("'abc'") == "abc"
-    assert unquote_dotenv_value('""') == ""
-    assert unquote_dotenv_value('"') == '"'  # lone quote left intact
-    assert unquote_dotenv_value("  plain  ") == "plain"
-
-
-# ---------------------------------------------------------------------------
 # Real-subprocess resolution
 # ---------------------------------------------------------------------------
 
@@ -144,6 +130,38 @@ def test_fetch_parses_dotenv_blob(tmp_path):
     result = CommandSource().fetch({"enabled": True, "command": str(helper)}, tmp_path)
     assert result.error is None
     assert result.secrets == {"CMDTEST_API_KEY": "sk-applied", "CMDTEST_TOKEN": "tok-applied"}
+
+
+def test_parse_dotenv_map_delegates_to_dotenv_parser_without_var_expansion(caplog):
+    import logging
+    from agent.secret_sources.command import _parse_dotenv_map
+
+    blob = (
+        "# comment line\n"
+        "export CMDTEST_API_KEY=\"sk-quoted\"  # trailing comment\r\n"
+        "CMDTEST_ESCAPED=\"line1\\nline2\"\n"
+        "CMDTEST_LITERAL=${HOME}/unchanged\n"
+        "CMDTEST_EMPTY=\n"
+        "BARE_KEY_NO_EQUALS\n"
+        "123_INVALID=ignored\n"
+        "not an assignment line\n"
+    )
+    with caplog.at_level(logging.WARNING):
+        parsed = _parse_dotenv_map(blob)
+    assert parsed == {
+        "CMDTEST_API_KEY": "sk-quoted",
+        "CMDTEST_ESCAPED": "line1\nline2",
+        "CMDTEST_LITERAL": "${HOME}/unchanged",
+        "CMDTEST_EMPTY": "",
+    }
+    assert caplog.records == []
+    # Unterminated double quote skips the malformed line without raising or dropping valid neighbors.
+    assert _parse_dotenv_map('GOOD=ok\nBAD="unterminated\nAFTER=kept\n') == {
+        "GOOD": "ok",
+        "AFTER": "kept",
+    }
+    # A quoted name can carry a trailing newline; that is not an env name.
+    assert _parse_dotenv_map("'NAME\n'=value\nB=1\n") == {"B": "1"}
 
 
 # ---------------------------------------------------------------------------

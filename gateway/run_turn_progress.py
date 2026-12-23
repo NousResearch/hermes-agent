@@ -1026,7 +1026,9 @@ class GatewayTurnProgressMixin:
                     remaining = EDIT_INTERVAL - (time.monotonic() - last_edit_ts)
                     if remaining > 0:
                         await asyncio.sleep(remaining)
-                        continue
+                        # Batch newer lines if available. Otherwise send the held line without waiting for another tool.
+                        if self._agent_interrupted() or not ctx.progress_queue.empty():
+                            continue
                     if not ctx._run_still_current():
                         return
                     if not await self._progress_send_or_edit(st, msg):

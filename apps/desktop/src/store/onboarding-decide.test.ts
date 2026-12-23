@@ -74,9 +74,11 @@ function slowBackend() {
 
 beforeEach(() => {
   vi.useFakeTimers()
+  vi.stubGlobal('hermesDesktop', { localProfile: 'default' })
 })
 
 afterEach(() => {
+  vi.unstubAllGlobals()
   vi.useRealTimers()
 })
 
@@ -90,6 +92,11 @@ describe('the launch due check', () => {
     backend.answer({ eligible: true, run: false })
     await decided
     expect(presence.onboardingWasNotDue()).toBe(true)
+
+    // Local machine's remembered answer never counts when launching onto a remote machine.
+    vi.stubGlobal('hermesDesktop', { localProfile: null })
+    expect(presence.onboardingWasNotDue()).toBe(false)
+    vi.stubGlobal('hermesDesktop', { localProfile: 'default' })
 
     await run.startOnboarding(backend.request, resume, { ensureProfile, rerun: true })
     expect(presence.onboardingWasNotDue()).toBe(false)

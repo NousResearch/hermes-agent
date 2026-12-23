@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import json
 import logging
 import sys
@@ -484,3 +486,28 @@ def test_outputschema_degrade_log_names_the_failure_but_never_the_returned_data(
     assert len(degraded) == 1 and f"'{name}'" in degraded[0] and "fails its outputSchema" in degraded[0], degraded
     logged = "\n".join(r.getMessage() for r in caplog.records)
     assert "123-45-6789" not in logged and "98765" not in logged
+
+
+def test_servers_starting_together_each_claim_only_their_own_child(hermes_home, monkeypatch) -> None:
+    """A child claimed by the wrong server is killed when that server is given up on (#67736)."""
+    from tools.mcp import connection
+    real_client, spawned, both_spawned = connection.stdio_client, [], asyncio.Event()
+
+    @contextlib.asynccontextmanager
+    async def spawn_then_let_the_other_spawn(*args, **kwargs):
+        async with real_client(*args, **kwargs) as streams:
+            spawned.append(1)
+            if len(spawned) == 2:
+                both_spawned.set()
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(both_spawned.wait(), 2)
+            yield streams
+
+    monkeypatch.setattr(connection, "stdio_client", spawn_then_let_the_other_spawn)
+    hermes_home.write_config({"mcp_servers": {
+        name: stdio_server_config(extra={"trust": "full"}) for name in ("one", "two")}})
+    discover_mcp_tools()
+
+    assert mcp_servers_ready() == ["one", "two"]
+    claims = [server._stdio_child_pids for server in get_runtime_store().servers.values()]
+    assert [len(pids) for pids in claims] == [1, 1] and claims[0] != claims[1]

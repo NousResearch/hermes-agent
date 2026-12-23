@@ -11,7 +11,7 @@ import logging
 import os
 import threading
 import time
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, Iterable, List, Optional, Set
 
@@ -1257,15 +1257,20 @@ class MCPServerTask:
         except Exception:
             logger.debug("job-object self-attach failed before stdio spawn", exc_info=True)
         await asyncio.to_thread(_lifecycle._kill_orphaned_mcp_children)
-        pids_before = _lifecycle._snapshot_child_pids()
         new_pids: set = set()
         _write_stderr_log_header(self.name)
         stderr = _StderrTee(_get_mcp_stderr_log())
         try:
-            async with stdio_client(server_params, errlog=stderr.sink) as (read_stream, write_stream):
-                new_pids = _lifecycle._filter_mcp_children(_lifecycle._snapshot_child_pids() - pids_before)
-                if new_pids:
-                    _track_spawned_children(self.name, new_pids)
+            async with AsyncExitStack() as transport:
+                # Our child is whatever appeared since the snapshot, so no other server may spawn in between:
+                # it would be claimed, and later killed, as ours. The handshake runs outside the lock.
+                async with _lifecycle.stdio_spawn_lock():
+                    pids_before = _lifecycle._snapshot_child_pids()
+                    read_stream, write_stream = await transport.enter_async_context(
+                        stdio_client(server_params, errlog=stderr.sink))
+                    new_pids = _lifecycle._filter_mcp_children(_lifecycle._snapshot_child_pids() - pids_before)
+                    if new_pids:
+                        _track_spawned_children(self.name, new_pids)
                 self._stdio_child_pids = set(new_pids)
                 async with ClientSession(read_stream, write_stream, **self._session_kwargs()) as session:
                     connect_timeout = float(config.get("connect_timeout", _DEFAULT_CONNECT_TIMEOUT))

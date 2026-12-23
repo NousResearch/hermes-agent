@@ -16,6 +16,7 @@ from agent.memory_manager_tools import (
     normalize_tool_schema,
     registry_reservation_sets,
 )
+from hermes_cli import left_core_migration, mcp_startup, plugins
 from tools.user_device.schema import apply_device_parameter
 
 logger = logging.getLogger("tools.mcp.client")
@@ -32,6 +33,21 @@ _agent_tools_lock = threading.Lock()
 # it cannot tell a check_fn flip from a registration and appends as before. Bounded, oldest first.
 _PINNED_SNAPSHOTS: "OrderedDict[tuple, tuple]" = OrderedDict()
 _PINNED_SNAPSHOTS_MAX = 4096
+
+
+def settle_tool_sources() -> None:
+    """Before an agent fixes its tools[]: everything that registers tools for this profile has run."""
+    # A feature that left core (Home Assistant) is installed once per process before discovery, so its tools
+    # are in this snapshot; outcomes wait for a turn someone sees (deliver_kept_startup_notices), maybe not ours.
+    left_core_migration.recover_at_startup()
+    # A multiplexed gateway may have switched HERMES_HOME since tools.schemas was imported;
+    # make sure this profile's plugins are discovered before the tool snapshot.
+    try:
+        plugins.discover_plugins()
+    except Exception:
+        logger.warning("Plugin discovery failed during agent setup", exc_info=True)
+    # A gateway serves before its MCP servers have connected.
+    mcp_startup.wait_for_boot_mcp_discovery()
 
 
 def _def_name(tool_def: dict) -> str:

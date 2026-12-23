@@ -930,23 +930,12 @@ async def _start_gateway_listener_and_runner(
 
 
 async def _start_gateway_run_runner(runner, _signal_initiated_shutdown: list) -> Optional[bool]:
-    """Start platforms without waiting for MCP discovery. Returns the exit verdict when the process must end
+    """``runner.start()``, with MCP discovery beside it. Returns the exit verdict when the process must end
     before running mode (start failed, clean exit, aborted startup); None to continue into cron."""
-    from gateway.run import (_discover_gateway_mcp_tools, _resolve_gateway_exit_verdict,
-                             _shutdown_gateway_health_export, _shutdown_mcp_servers_nonblocking)
-    # discover_mcp_tools() blocks up to 120s per configured server. Awaiting it here delays
-    # runner.start() — and with it local/dashboard readiness — behind MCP servers that are slow or
-    # unreachable, which is common when optional servers are multiplexed across profiles. Discover in
-    # a tracked background task instead: late tools still register, and shutdown drains the task.
-    async def _discover_mcp_in_background() -> None:
-        try:
-            await _discover_gateway_mcp_tools(runner.config)
-            logger.info("MCP tool discovery finished in background")
-        except Exception:
-            logger.warning("MCP tool discovery failed in background", exc_info=True)
-
-    runner._retain_background_task(
-        asyncio.create_task(_discover_mcp_in_background(), name="gateway-mcp-discovery"))
+    from gateway.run import (_resolve_gateway_exit_verdict, _shutdown_gateway_health_export,
+                             _shutdown_mcp_servers_nonblocking)
+    from gateway.run_mcp_startup import start_mcp_discovery
+    start_mcp_discovery(runner)
 
     try:
         success = await runner.start()
@@ -1026,7 +1015,7 @@ async def start_gateway(config: Optional[GatewayConfig] = None, replace: bool = 
 async def _boot_platform_baseline(config: Optional[GatewayConfig]):
     """The launch home's platform files just before the start reads its config (none for a caller-supplied
     config, which the platform watcher never reconciles): the runner's watcher compares against these,
-    so an edit landing during the boot that follows (MCP discovery can take minutes) is applied once it
+    so an edit landing during the boot that follows is applied once it
     runs. A failed read leaves it to the runner's own, at its start."""
     if config is not None:
         return None

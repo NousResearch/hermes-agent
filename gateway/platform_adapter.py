@@ -197,7 +197,8 @@ class Receipt:
     """The start of the text that is certainly visible after a failure, exactly as Hermes passed it."""
     permanent: bool = False
     """Whether the platform refused for good, for example a blocked chat. Hermes then neither retries the
-    send nor repeats it as plain text."""
+    send, now or later, nor repeats it as plain text. After a refused preview or edit of a streamed reply it
+    still sends the whole reply once."""
     resume_token: str | None = None
     """What `ResumeTransport.resume` needs to send the missing rest without repeating the start."""
 
@@ -323,8 +324,9 @@ class ResumeTransport(PlatformAdapter, Protocol):
     async def resume(self, chat_id: str, token: str, *, reply_to: str | None) -> Receipt | None:
         """Send what the failed `Receipt` with this `resume_token` left out.
 
-        The receipt covers only this attempt. To be asked again, fail with a `resume_token`. Return
-        `None` when the rest cannot be sent safely; Hermes then keeps the partial failure.
+        The receipt covers only this attempt: Hermes adds its IDs and `delivered_text` to the earlier
+        ones. To be asked again, fail with a `resume_token`. Return `None` when the rest cannot be sent
+        safely; Hermes then keeps the partial failure, as it does when this raises.
         """
         ...
 

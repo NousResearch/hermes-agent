@@ -12,6 +12,7 @@ import inspect
 import logging
 from typing import Any, Callable, Optional
 
+from gateway.dead_targets import refused_for_good
 from gateway.delivery_ledger import flood_wait_seconds, is_flood_error
 from gateway.platforms.base import _SEND_RETRY_INLINE_WAIT_CAP_SECS
 
@@ -29,8 +30,7 @@ TURN_REPLACED = object()
 def _flood_wait(adapter: Any, result: Any) -> Optional[float]:
     """Seconds a flood-refused edit asked to wait, or ``None`` for any other failure. A plugin adapter's typed
     verdict (refused for good, or partly shown with a token to resume from) beats its error text."""
-    raw = getattr(result, "raw_response", None)
-    if isinstance(raw, dict) and raw.get("permanent"):
+    if refused_for_good(result):
         return None
     retry_after = getattr(result, "retry_after", None)
     can_resume = getattr(adapter, "_can_resume", None)
@@ -73,7 +73,7 @@ def owns_reconcilable_preview(consumer: Any, chat_id: str = "", content: Optiona
         return False
     if any(getattr(consumer, flag, False) is True for flag in (
             "_use_native_streaming", "_delivery_ambiguous", "delivery_uncertain", "_preview_uncertain",
-            "_egress_declined")):
+            "_delivery_refused", "_egress_declined")):
         return False
     if content is None:
         return True

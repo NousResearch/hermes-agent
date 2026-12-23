@@ -17,12 +17,9 @@ if TYPE_CHECKING:
 logger = logging.getLogger("hermes_cli.plugins")
 
 
-def required_env_names(manifest: "PluginManifest", declared: Sequence[str] | None) -> list[str]:
-    """``PlatformEntry.required_env``: the platform's own names, each declared in the manifest, else every name in
-    the manifest's ``requires_env``."""
-    if declared is None:
-        names = [item.get("name") if isinstance(item, dict) else item for item in manifest.requires_env]
-        return [name for name in names if isinstance(name, str) and name]
+def required_env_names(manifest: "PluginManifest", declared: Sequence[str]) -> list[str]:
+    """``PlatformEntry.required_env``: the names the platform declares, each also declared in the manifest. The
+    manifest's ``requires_env`` is never copied: it covers the whole plugin, so a name may be a tool's key."""
     for name in declared:
         require_declared_env(manifest, name)
     return list(declared)

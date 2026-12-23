@@ -226,6 +226,8 @@ function withoutMountEntries(env: NodeJS.ProcessEnv, execPath: string): NodeJS.P
 /**
  * A child run from outside this app's AppImage mount (the payload copy) outlives it, so it must not
  * load from it. A mount inherited from a terminal or IDE AppImage is that app's (see ownAppImage).
+ * The runtime's ARGV0 and OWD go too: zsh runs every command under an exported ARGV0 as its argv[0],
+ * which breaks multi-call binaries and version-manager shims.
  */
 export function mountFreeEnv(
   env: NodeJS.ProcessEnv,
@@ -239,7 +241,9 @@ export function mountFreeEnv(
     return env
   }
 
-  return withoutMountEntries(env, execPath)
+  const { ARGV0: _argv0, OWD: _owd, ...cleaned } = withoutMountEntries(env, execPath)
+
+  return cleaned
 }
 
 /**

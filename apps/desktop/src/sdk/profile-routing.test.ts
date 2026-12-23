@@ -1037,6 +1037,43 @@ describe('profile-aware plugin session opens', () => {
     expect($gatewaySwapTarget.get()).toBeNull()
   })
 
+  it('completes a reset Bot Chat whose gateway reply names the logical owner instead of the tip', async () => {
+    vi.mocked(openSessionCore).mockImplementationOnce(() => {
+      setMockAtom($selectedStoredSessionId, 'local-owner')
+      setMockAtom($activeSessionId, 'local-owner')
+      setMockAtom($messages, [{ id: 'history', parts: [], role: 'assistant' }] as never)
+    })
+
+    await host.openSession('reset-tip', {
+      profile: 'hyoseob',
+      aliasStoredSessionIds: ['local-owner'],
+      awaitHydration: true,
+      expectHistory: true,
+      hydrationTimeoutMs: 50
+    })
+
+    expect(setResumeExhaustedSessionId).not.toHaveBeenCalled()
+  })
+
+  it('still times out when the painted chat is neither the tip nor its owner', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    vi.mocked(openSessionCore).mockImplementationOnce(() => {
+      setMockAtom($selectedStoredSessionId, 'someone-else')
+      setMockAtom($activeSessionId, 'runtime-else')
+      setMockAtom($messages, [{ id: 'other', parts: [], role: 'assistant' }] as never)
+    })
+
+    await expect(
+      host.openSession('reset-tip', {
+        profile: 'hyoseob',
+        aliasStoredSessionIds: ['local-owner'],
+        awaitHydration: true,
+        expectHistory: true,
+        hydrationTimeoutMs: 50
+      })
+    ).rejects.toThrow(/timed out loading/i)
+  })
+
   it('retries a Bot Chat hydration timeout once without ever arming the Retry surface (#89617)', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
 

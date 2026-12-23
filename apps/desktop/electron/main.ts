@@ -5817,21 +5817,11 @@ function sendOpenFolderRequested() {
   webContents.send('hermes:open-folder-requested')
 }
 
-// Tell the renderer the machine just woke. Sleep silently drops the
-// renderer's WebSocket to the local backend; the renderer reconnects on this
-// signal so the chat composer doesn't stay stuck on "Starting Hermes...".
+// Tell every renderer window the machine just woke. Sleep silently drops
+// renderer WebSockets or skips change events; each window reconnects and
+// refreshes its slow-backstop state on this signal.
 function sendPowerResume() {
-  if (!mainWindow || mainWindow.isDestroyed()) {
-    return
-  }
-
-  const { webContents } = mainWindow
-
-  if (!webContents || webContents.isDestroyed()) {
-    return
-  }
-
-  webContents.send('hermes:power-resume')
+  sendToEveryWindow(BrowserWindow.getAllWindows(), 'hermes:power-resume', undefined)
 }
 
 let powerResumeRegistered = false

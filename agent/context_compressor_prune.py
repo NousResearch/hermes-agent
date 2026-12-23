@@ -17,7 +17,7 @@ from typing import Any, Optional
 
 from agent.message_metadata import is_unread_excerpt, mark_unread_excerpt
 from persistence.workers.vocabulary import PROACTIVE_PRUNE_COLD_CREDIT_MODEL_CONFIG_KEY, PROACTIVE_PRUNE_REARM_MODEL_CONFIG_KEY
-from tools.results import ARCHIVE_POINTER_SEP, has_archive_pointer
+from tools.results import ARCHIVE_POINTER_SEP, GUARDRAIL_REFUSAL_KEY, has_archive_pointer
 
 logger = logging.getLogger("agent.context_compressor")
 # Reclaim gate on an already-expired provider cache: there is no cache break to amortize.
@@ -135,11 +135,17 @@ _LOOP_APPENDED_OPENERS = tuple(
 )
 
 
+# Every key an executor refusal can carry. A tool that ran adds its own (``bytes_written``, ``output``), so its text is not believed.
+_EXECUTOR_REFUSAL_KEYS = frozenset({"error", "message", "argument_paths", "guardrail", GUARDRAIL_REFUSAL_KEY, "executed"})
+
+
 def _is_native_refusal(tool_name: str, body: Any) -> bool:
     """*body* has the exact shape a built-in tool gives a call it refused to run. Command output and file
     text cannot take it: terminal's guards leave ``output`` empty, the write guards return only ``error``."""
     if not isinstance(body, dict) or not isinstance(error := body.get("error"), str):
         return False
+    if body.get("executed") is False and set(body) <= _EXECUTOR_REFUSAL_KEYS:
+        return True
     if error.startswith("BLOCKED"):
         if set(body) == {"error"}:  # policy, plugin, or write guard
             return True

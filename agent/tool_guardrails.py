@@ -692,7 +692,7 @@ class ToolCallGuardrailController:
 def toolguard_synthetic_result(decision: ToolGuardrailDecision) -> str:
     """Build a synthetic role=tool content string for a blocked or steered tool call. A steer is a
     harness refusal (nothing failed), so failure classifiers never count it."""
-    body: dict[str, Any] = {"error": decision.message, "guardrail": decision.to_metadata()}
+    body: dict[str, Any] = {"error": decision.message, "guardrail": decision.to_metadata(), "executed": False}
     if decision.action == "steer":
         body.update({"error": toolguard_note(decision), GUARDRAIL_REFUSAL_KEY: True})
     return json.dumps(body, ensure_ascii=False)

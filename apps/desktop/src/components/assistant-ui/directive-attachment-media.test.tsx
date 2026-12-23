@@ -1,14 +1,21 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, waitFor } from '@testing-library/react'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { DirectiveContent } from './directive-content'
 
 const desktopWindow = window as unknown as { hermesDesktop?: Window['hermesDesktop'] }
 const PNG = 'data:image/png;base64,iVBORw0KGgo='
 
+beforeEach(() => {
+  // Disable the test setup's inert IntersectionObserver so rendered images load
+  // immediately; lazy viewport gating is covered by directive-image-lazy.test.tsx.
+  vi.stubGlobal('IntersectionObserver', undefined)
+})
+
 afterEach(() => {
   cleanup()
+  vi.unstubAllGlobals()
   delete desktopWindow.hermesDesktop
 })
 

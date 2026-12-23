@@ -456,6 +456,79 @@ describe('Lite device consent', () => {
     expect(authorize('coder')).toEqual(denied)
     api.dispose()
   })
+
+  it('still cancels a running command and releases a grant when the connections store is unreadable', async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'user-device-unreadable-'))
+    const row = { id: 'spark', kind: 'remote' as const, label: 'Spark', url: 'https://spark.test' }
+    let readable = true
+    electron.userData = tmp
+    electron.light = true
+    const api = registerUserDeviceIpc({
+      findOnPath: () => null,
+      hermesHome: tmp,
+      host: () => ({ ...host(), home: tmp }),
+      readConnections: () => {
+        if (!readable) {
+          throw new Error('gateway connections store is unreadable')
+        }
+
+        return [row]
+      },
+      rememberLog: () => undefined
+    })
+
+    try {
+      const call = (channel: string, ...args: unknown[]) =>
+        electron.handlers.get(`hermes:user-device:${channel}`)!({}, ...args)
+      const agent = { connectionId: 'spark', profile: 'coder' }
+      const {
+        descriptor: { device_id }
+      } = call('state') as { descriptor: { device_id: string } }
+
+      call('set-mode', agent, 'on', deviceTarget(row))
+      const {
+        result: { grant }
+      } = call('authorize', { device_id, profile: 'coder', session_id: 'chat' }, agent) as { result: { grant: string } }
+      const running = call(
+        'exec',
+        { command: 'sleep 30', device_id, exec_id: 'e1', grant, profile: 'coder', session_id: 'chat' },
+        agent
+      )
+
+      readable = false
+      expect(() => call('authorize', { device_id, profile: 'coder', session_id: 'chat2' }, agent)).toThrow(/unreadable/)
+      expect(() =>
+        call(
+          'exec',
+          { command: 'echo x', device_id, exec_id: 'e2', grant, profile: 'coder', session_id: 'chat' },
+          agent
+        )
+      ).toThrow(/unreadable/)
+      expect(call('cancel', { device_id, exec_id: 'e1', profile: 'coder', session_id: 'chat' }, agent)).toEqual({
+        ok: true,
+        result: { cancelled: true }
+      })
+      expect(await running).toMatchObject({
+        ok: true,
+        result: { output: expect.stringContaining('[Command cancelled]') }
+      })
+      expect(call('release', { device_id, grant, profile: 'coder', session_id: 'chat' }, agent)).toEqual({
+        ok: true,
+        result: { released: true }
+      })
+      readable = true
+      expect(
+        await call(
+          'exec',
+          { command: 'echo after', device_id, exec_id: 'e3', grant, profile: 'coder', session_id: 'chat' },
+          agent
+        )
+      ).toMatchObject({ code: 4403, ok: false })
+    } finally {
+      api.dispose()
+      fs.rmSync(tmp, { force: true, recursive: true })
+    }
+  })
 })
 
 describe('a removed connection', () => {

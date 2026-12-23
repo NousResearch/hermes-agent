@@ -659,10 +659,10 @@ def _search_rows(persistence, query: str, role_filter: Optional[list[str]], scan
 
 
 def _question_retry(query: str, roles: Optional[list[str]]) -> str | None:
-    # Tool rows use substring search where even lowercase "not" is an exclusion.
-    if "tool" in (roles or ()) or not query.rstrip().endswith("?") or re.search(r'[*"`]|\b(?:AND|OR|NOT)\b|(?:^|\s)-', query):
+    # A stale index uses substring search even for user rows; never erase exclusions.
+    if "tool" in (roles or ()) or not query.rstrip().endswith("?") or re.search(r'[*"`]|\b(?:AND|OR|(?i:not))\b|(?:^|\s)-', query):
         return None
-    cleaned = re.sub(r'(?<=\w)\.(?=\s|\?)|\b(?:or|not)\b', ' ', query)
+    cleaned = re.sub(r'(?<=\w)\.(?=\s|\?)|(?<!\S)or(?=\s)', ' ', query)
     return cleaned if cleaned != query else None
 
 
@@ -738,7 +738,7 @@ def _discover(persistence, query: str, role_filter: Optional[list[str]], limit: 
     # Retry a hit hidden by the asking session, or a plain question that failed before
     # any-term fallback. Never retry a hidden-lineage disclosure or an explicit operator.
     if not seen_sessions and not hidden_rows and relaxed_from is None and not title_result:
-        retry = query if raw_results else _question_retry(query, role_filter)
+        retry = _question_retry(query, role_filter) or (query if raw_results else None)
         if retry and (any_term := _quiet(lambda: persistence.search.any_term_query(retry), None, "any-term rewrite failed")):
             return _discover(persistence, any_term, role_filter, limit, sort, detail, current_session_id,
                              link_profile, after_ts, before_ts, exclude_session_ids, relaxed_from=query, scope=scope)

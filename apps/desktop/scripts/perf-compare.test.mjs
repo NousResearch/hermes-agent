@@ -358,16 +358,28 @@ describe('desktop perf same-VM comparator', () => {
     expect(rows.frame_p99_ms.status).toBe('ok')
   })
 
-  it('flags a genuine uniform +25% scroll p99 shift across paired runs', () => {
+  it('flags a genuine uniform p99 shift across paired scroll runs', () => {
     const run = value => ({ results: [{ metrics: { frame_p99_ms: value }, name: 'scroll' }] })
-    const base = [24.5, 30.5, 23.7]
-    const comparison = comparePairedRuns(
-      base.map(run),
-      base.map(value => run(Math.round(value * 125) / 100))
-    )
+    // The scroll lane's frames sit near 60 ms; a real ~+27% regression is 60 -> 76 ms.
+    const base = [60, 60, 60]
+    const head = [76, 76, 76]
+
+    const comparison = comparePairedRuns(base.map(run), head.map(run))
 
     expect(comparison.regressed).toBe(true)
     expect(comparison.scenarios[0].rows[0].status).toBe('REGRESSED')
+  })
+
+  it('keeps a 12 ms paired scroll p99 delta below the observed-noise floor', () => {
+    const run = value => ({ results: [{ metrics: { frame_p99_ms: value }, name: 'scroll' }] })
+    const base = [60, 61, 59]
+    const head = [72, 73, 71]
+
+    const comparison = comparePairedRuns(base.map(run), head.map(run))
+
+    expect(comparison.regressed).toBe(false)
+    expect(comparison.scenarios[0].rows[0].delta).toBe(12)
+    expect(comparison.scenarios[0].rows[0].status).toBe('ok')
   })
 
   it('flags a real longtasks_over_50 jump but not a single extra task', () => {

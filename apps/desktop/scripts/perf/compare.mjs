@@ -68,13 +68,14 @@ const timingFloorMs = (metric, base) => TIMING_FLOORS_MS[metric] ?? (base >= 100
 
 // `scroll` pools 3 timing sweeps and the workflow pairs its interleaved runs, so a
 // scroll p95/p99 is a far steadier statistic than the single-sweep numbers the global
-// floors above were tuned on. The A/A run behind them (48960993819) predated `scroll`;
-// same-commit scroll A/A p99 swings on one sweep reached ~20-27 ms. With pooled frames
-// and paired deltas cancelling shared VM drift, scroll p95/p99 take a ~4 ms floor, so a
-// real +25% shift from a ~17 ms frame still flags.
+// floors above were tuned on. The A/A run behind them (48960993819) predated `scroll`,
+// where single-sweep same-commit p99 swings reached ~20-27 ms; on unchanged scroll code
+// the paired p99 deltas in CI runs 51269127578 / 51432971873 were still 11.6 and 12.7 ms.
+// These floors sit above that observed paired noise, while a real 60 ms -> 76 ms shift
+// (the lane's typical scroll frame) still flags.
 const SCROLL_TIMING_FLOORS_MS = {
-  frame_p95_ms: 4,
-  frame_p99_ms: 4
+  frame_p95_ms: 12,
+  frame_p99_ms: 15
 }
 
 // Reports round metrics to tenths of a ms; comparing in integer tenths prevents

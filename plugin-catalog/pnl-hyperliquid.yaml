@@ -1,10 +1,10 @@
 name: pnl-hyperliquid
 title: PNL Hyperliquid Traders
 repo: https://github.com/0motionguy/pnl-agent-plugins
-sha: 6b99f0bb4133221b821ab39818fd8de0ad071005
+sha: 4ae462d66be56f6ddd5606dc539b1783c26383aa
 subdir: hermes/pnl-hyperliquid
-version: "0.1.0"
-description: "Ask who is long or short on Hyperliquid, by name. Five read-only tools: named traders on each side of a coin with size, entry, leverage and read time; the leaderboard by perps profit or loss over 24 hours, 7 days or 30 days; one trader's open positions; a comparison of 2 to 5 traders; and the exchange's volume, open interest and active traders by day. No key, no account. Covers only accounts PNL can name. Disclosure: a tool call sends the coin, time window or trader names over HTTPS to pnl.meme, PNL's hosted data server, and to no other host; calls without a key are limited to 30 a minute for each network address, on a daily allowance all keyless callers share. No trading, no signing, no shell, no files, no background process, no telemetry, no credentials. Standard library only. Data, not financial advice."
+version: "0.1.1"
+description: "Ask who is long or short on Hyperliquid, by name. Five read-only tools: named traders on each side of a coin with size, entry, leverage and read time; the leaderboard by perps profit or loss over 24 hours, 7 days or 30 days; one trader's open positions; a comparison of 2 to 5 traders; and the exchange's volume, open interest and active traders by day. No key, no account. Covers only accounts PNL can name. Disclosure: a tool call sends the coin, time window or trader names over HTTPS to pnl.meme, PNL's hosted data server, and to no other host; calls without a key are limited to 30 a minute for each network address, on a daily allowance all keyless callers share; a long or short question for BTC takes about 10 of them, because every holder is read before sorting by size. No trading, no signing, no shell, no files, no background process, no telemetry, no credentials. Standard library only. Data, not financial advice."
 maintainer: 0motionguy
 tier: community
 category: tools

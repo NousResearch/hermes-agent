@@ -4086,7 +4086,8 @@ export const ruOverrides = {
     page: {
       copyPageUrl: 'Копировать URL страницы',
       inspectElement: 'Исследовать элемент'
-    }
+    },
+    searchWeb: text => `Найти "${text}" в Google`
   },
   assistant: {
     thread: {

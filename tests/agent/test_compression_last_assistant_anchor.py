@@ -272,6 +272,34 @@ class TestEngineDropsReplyEndToEnd:
         assert _count_reply(live) == _count_reply(display) == 1
         assert [m.get("content") for m in display].count(large["content"]) == 1
 
+    @pytest.mark.parametrize("overhead", ["system", "tools", "none"])
+    def test_mid_turn_replay_respects_request_headroom(self, tmp_path, overhead):
+        """Half the transcript savings can still put a schema-heavy request over the trigger."""
+        from agent.model_metadata import estimate_request_tokens_rough
+
+        call, report = _tool_chain("previous")
+        call["content"], report["content"] = "Reading the report.", "x" * 9000
+        db, sid, _, agent = _seed(tmp_path, [("user", "q" * 40000), call, report], [], FOLLOWER)
+        seed_messages(db, sid, {"role": "user", "content": FOLLOWER}, *_tool_chain("current"))
+        messages = conversation(db, sid, ConversationRequest(include_row_ids=True))
+        agent.context_compressor.compress.return_value = [
+            {"role": "user", "content": SUMMARY}, *({**m, "_compaction_tail": True} for m in messages[-3:]),
+        ]
+        prompt = agent._cached_system_prompt = "p" * 16000 if overhead == "system" else "sys"
+        schemas = agent.tools = [{"type": "function", "function": {
+            "name": "f", "description": "d" * 16000 if overhead == "tools" else "read",
+        }}]
+        agent.context_compressor.threshold_tokens = 5500
+
+        out = _compress(agent, messages)
+        for rows in (out, conversation(db, sid)):
+            assert estimate_request_tokens_rough(rows, system_prompt=prompt, tools=schemas) < 5500
+            tools = [m["tool_call_id"] for m in rows if m["role"] == "tool"]
+            assert tools == (["previous", "current"] if overhead == "none" else ["current"])
+            assert _count_reply(rows) == 1
+        display = conversation(db, sid, ConversationRequest(view=TranscriptView.DISPLAY))
+        assert [m["tool_call_id"] for m in display if m["role"] == "tool"] == ["previous", "current"]
+
     @pytest.mark.parametrize("fits", [True, False], ids=["whole-batch", "cut-between-results"])
     def test_mid_turn_budget_replays_parallel_results_together(self, tmp_path, fits):
         call, small, other, bulk = _tool_chain("status", "report")

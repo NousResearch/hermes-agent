@@ -18,7 +18,7 @@ from session_rules.turns import (
     tool_call_id_variants,
     tool_result_id_variants,
 )
-from agent.model_metadata import estimate_messages_tokens_rough, message_token_weights
+from agent.model_metadata import estimate_messages_tokens_rough, estimate_request_tokens_rough, message_token_weights
 
 logger = logging.getLogger(__name__)
 
@@ -252,6 +252,7 @@ def _insert_missing_reply_slice(
 
 def _reply_replay_floor(
     messages: list, compressed: list, missing_runs: list[tuple[int, int]], span_end: int, rough_in: int,
+    *, agent: Any, system_message: str,
 ) -> int:
     """Keep at least half the engine's savings when a newer tool loop is in flight (#173645).
 
@@ -261,7 +262,16 @@ def _reply_replay_floor(
     """
     if not any(isinstance(m, dict) and m.get("tool_calls") for m in messages[span_end + 1:]):
         return 0
-    remaining = (rough_in - estimate_messages_tokens_rough(compressed)) // 2
+    # An over-threshold input can save half its excess and still trigger another compaction.
+    # Spend at most half the space left before the trigger, including the current prompt and schemas.
+    ceiling = rough_in
+    threshold = getattr(agent.context_compressor, "threshold_tokens", None) if agent is not None else None
+    if isinstance(threshold, int) and threshold > 0:
+        overhead = estimate_request_tokens_rough(
+            [], system_prompt=agent._cached_system_prompt or system_message, tools=agent.tools or None,
+        )
+        ceiling = min(ceiling, threshold - overhead)
+    remaining = (ceiling - estimate_messages_tokens_rough(compressed)) // 2
     for start, end in reversed(missing_runs):
         weights = list(message_token_weights(messages[start:end]))
         for index in range(end - 1, start - 1, -1):
@@ -272,7 +282,7 @@ def _reply_replay_floor(
 
 
 def _ensure_compressed_keeps_last_assistant_reply(
-    original_messages: list, compressed: list, *, session_id: Optional[str] = None,
+    original_messages: list, compressed: list, *, session_id: Optional[str] = None, agent: Any = None, system_message: str = "",
 ) -> Optional[list[dict]]:
     """Keep all visible rows of the latest delivered assistant reply live across compaction (#118900, #166356).
 
@@ -332,7 +342,9 @@ def _ensure_compressed_keeps_last_assistant_reply(
         return None
 
     rough_in = estimate_messages_tokens_rough(original_messages)
-    floor = _reply_replay_floor(original_messages, compressed, missing_runs, span_end, rough_in)
+    floor = _reply_replay_floor(
+        original_messages, compressed, missing_runs, span_end, rough_in, agent=agent, system_message=system_message,
+    )
     reinserted: list[dict] = []
     for run_start, run_end in reversed(missing_runs):
         if run_end <= floor:

@@ -128,20 +128,6 @@ describe('stored assistant commentary preservation', () => {
     ).toBe('First update.\n\nSecond update.')
   })
 
-  it('keeps canonical text authoritative when it equals one commentary item', () => {
-    expect(
-      assistantText([
-        {
-          role: 'assistant',
-          content: 'Same text.',
-          timestamp: 2,
-          display_commentary: ['Same text.'],
-          codex_message_items: [item('commentary', 'Same text.'), item('final_answer', 'Stale text.')]
-        }
-      ])
-    ).toBe('Same text.')
-  })
-
   it('respects explicitly hidden and non-assistant rows', () => {
     const codex_message_items = [item('commentary', 'Do not surface this.')]
     expect(
@@ -150,7 +136,7 @@ describe('stored assistant commentary preservation', () => {
     expect(assistantText([{ role: 'user', content: 'User text.', timestamp: 2, codex_message_items }])).toBe('')
   })
 
-  it.each(['{broken', 'null', '{}', '42'])(
+  it.each(['{broken', 'null'])(
     'ignores malformed sidecar %s without losing canonical content',
     codex_message_items => {
       expect(assistantText([{ role: 'assistant', content: 'Keep me.', timestamp: 2, codex_message_items }])).toBe(

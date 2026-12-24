@@ -1,0 +1,21 @@
+name: workouter
+title: Workouter - Structured Workouts for Apple Watch
+repo: https://github.com/workouter-co/agent-plugins
+sha: "8afd48e60afb96dc7c928dc7b3602266b93f3bfa"
+subdir: plugins/hermes
+version: "1.0.1"
+description: "Build structured workouts and training plans and send them to Apple Watch with Workouter's hosted OAuth MCP: intervals, tempo runs, EMOMs, circuits, swim sets and strength, with time or distance goals and heart-rate, pace or power alerts. The configuration-only package connects to workouter.co and ships no credentials, code, dependencies, telemetry or background jobs. Disclosure — connects to Workouter's hosted MCP server at workouter.co, which receives your tool arguments (workout descriptions and settings), logs each request (account, client and tool name) and returns your Workouter account data (saved workouts, training plans, weekly allowance, registered watches, delivery status, and your account email in create responses); write-capable tools change account state, including saving a workout, using one slot from your weekly delivery allowance when a workout is first sent to Apple Watch, requesting delivery to your Apple Watch, scheduling plan workouts and emailing a workout link to your own address, and need Hermes approval because the server is marked untrusted (Hermes remembers once, session or always choices); the server's live tool list is controlled by Workouter and can change without a new catalog pin."
+maintainer: workouter-co
+tier: community
+category: tools
+requires_hermes: ">=0.21.6"
+docs_url: https://workouter.co/docs/mcp
+readme: true
+platforms: []
+known_issues:
+  - "Portable MCP does not start OAuth by itself (Hermes #87253). Add mcp_servers.workouter with url https://workouter.co/api/mcp, auth: oauth and trust: untrusted together, then run `hermes mcp login workouter`, as the README shows. The native entry replaces the package's, so keep trust: untrusted in it."
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

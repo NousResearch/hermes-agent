@@ -57,21 +57,39 @@ def _on_screen(adapter) -> dict[str, str]:
 
 
 async def _stream(adapter, *deltas: str, **cfg) -> None:
+    from unittest.mock import patch
+
+    orig_sleep = asyncio.sleep
     consumer = GatewayStreamConsumer(adapter, "chat", StreamConsumerConfig(
-        edit_interval=0.01, buffer_threshold=5, cursor="", **cfg))
-    drains = []
+        edit_interval=cfg.pop("edit_interval", 0.0), buffer_threshold=5, cursor="", **cfg))
+    drain_event = asyncio.Event()
     drain = consumer._drain_queue
-    consumer._drain_queue = lambda: (drains.append(None), drain())[1]
-    task = asyncio.create_task(consumer.run())
-    for delta in deltas:
-        # One delta per tick: the next drain after the one that took this delta starts only
-        # once that tick is over (a held delta reaches no wire, so the wire is no signal).
-        consumer.on_delta(delta)
-        await async_wait_until(lambda: consumer._queue.empty(), timeout=5, what="delta drained")
-        seen = len(drains)
-        await async_wait_until(lambda: len(drains) > seen, timeout=5, what="tick done")
-    consumer.finish()
-    await task
+
+    def _wrapped_drain():
+        tick = drain()
+        drain_event.set()
+        return tick
+
+    consumer._drain_queue = _wrapped_drain
+
+    async def _fast_sleep(_delay: float) -> None:
+        await orig_sleep(0)
+
+    with patch.object(asyncio, "sleep", _fast_sleep):
+        task = asyncio.create_task(consumer.run())
+        for delta in deltas:
+            # One delta per tick: the next drain after the one that took this delta starts only
+            # once that tick is over (a held delta reaches no wire, so the wire is no signal).
+            drain_event.clear()
+            consumer.on_delta(delta)
+            await asyncio.wait_for(drain_event.wait(), timeout=5)
+            while not consumer._queue.empty():
+                drain_event.clear()
+                await asyncio.wait_for(drain_event.wait(), timeout=5)
+            drain_event.clear()
+            await asyncio.wait_for(drain_event.wait(), timeout=5)
+        consumer.finish()
+        await task
 
 
 def _raw_runs(texts, secret: str, width: int = 8) -> list[str]:

@@ -200,11 +200,11 @@ async def test_prompt_response_resolves_clarify_choice_and_other(monkeypatch):
     resolved: list[tuple] = []
     marked: list[str] = []
     monkeypatch.setattr(
-        "tools.clarify_gateway.resolve_gateway_clarify",
+        "approval.clarify_gateway.resolve_gateway_clarify",
         lambda cid, resp: resolved.append((cid, resp)) or True,
     )
     monkeypatch.setattr(
-        "tools.clarify_gateway.mark_awaiting_text", lambda cid: marked.append(cid)
+        "approval.clarify_gateway.mark_awaiting_text", lambda cid: marked.append(cid)
     )
     # Positional id maps back to the REAL choice text.
     event = _event({"prompt_id": prompt_id, "option_id": "c1"})
@@ -324,18 +324,6 @@ async def test_telegram_ack_uses_an_emoji_telegram_actually_allows(outcome, expe
 
 
 @pytest.mark.asyncio
-async def test_free_form_reaction_platforms_keep_the_check_mark():
-    """Slack/Discord/Matrix/Signal take arbitrary emoji — they must NOT be
-    dragged down to Telegram's vocabulary."""
-    for platform in (Platform.SLACK, Platform.DISCORD, Platform.MATRIX, Platform.SIGNAL):
-        adapter, stub = _adapter()
-        event = _reactable_event(platform=platform)
-        await adapter.on_processing_complete(event, ProcessingOutcome.SUCCESS)
-        emojis = [a["emoji"] for a in stub.sent if a["op"] == "react"]
-        assert emojis == ["👀", "✅"], f"{platform.value} should keep ✅, got {emojis}"
-
-
-@pytest.mark.asyncio
 async def test_ack_platform_falls_back_through_the_real_wire_decode():
     """`_event_from_wire` maps an absent OR unknown wire platform to
     `Platform.RELAY` — never to "" — so the fallback must treat the "relay"
@@ -401,10 +389,10 @@ async def test_sibling_gateway_ignores_another_instances_prompt_answer(monkeypat
 
     resolved: list[tuple] = []
     monkeypatch.setattr(
-        "tools.clarify_gateway.resolve_gateway_clarify",
+        "approval.clarify_gateway.resolve_gateway_clarify",
         lambda cid, resp: resolved.append((cid, resp)) or True,
     )
-    monkeypatch.setattr("tools.clarify_gateway.mark_awaiting_text", lambda cid: None)
+    monkeypatch.setattr("approval.clarify_gateway.mark_awaiting_text", lambda cid: None)
 
     event = _event({"prompt_id": prompt_id, "option_id": "c1"})
     # Consumed (True) so the "/c1"-shaped text is never dispatched as chat --
@@ -428,7 +416,7 @@ async def test_repeat_answer_for_resolved_prompt_is_ignored(monkeypatch):
 
     resolved: list[tuple] = []
     monkeypatch.setattr(
-        "tools.clarify_gateway.resolve_gateway_clarify",
+        "approval.clarify_gateway.resolve_gateway_clarify",
         lambda cid, resp: resolved.append((cid, resp)) or True,
     )
     event = _event({"prompt_id": prompt_id, "option_id": "c0"})

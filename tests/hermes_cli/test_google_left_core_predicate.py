@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import pytest
 
-from hermes_cli.left_core_migration import _GOOGLE_PROVIDERS, google_in_use
+from hermes_cli.left_core_migration import google_in_use
+from hermes_cli.left_core_migration.provider_use import _GOOGLE_PROVIDERS
 
 
 @pytest.mark.parametrize("alias", _GOOGLE_PROVIDERS)
@@ -99,3 +100,29 @@ def test_custom_loopback_base_url_prevents_gemini_env_key_trigger(tmp_path):
     (home / ".env").write_text("GEMINI_API_KEY=AQ.real-test-key-value\n", encoding="utf-8")
     (home / "config.yaml").write_text("model:\n  base_url: http://127.0.0.1:8000/v1\n", encoding="utf-8")
     assert google_in_use(home) is False
+
+
+def test_google_left_core_row_registered_and_preserves_openai_compat_exclusion(tmp_path):
+    from hermes_cli.left_core_migration import LEFT_CORE, feature_in_use
+
+    row = next(f for f in LEFT_CORE if f.plugin == "google")
+    assert row.plugin_key == "model-providers/google"
+    assert "google-ai-ultra" in row.providers
+    assert "google-account" in row.providers
+    assert "gemini" in row.providers
+    from terminal_backends.local_env_policy import _left_core_env
+    tier1_secrets = _left_core_env(secrets_only=True)
+    for var in (
+        "HERMES_GOOGLE_OAUTH_ACCESS_TOKEN",
+        "HERMES_GOOGLE_OAUTH_REFRESH_TOKEN",
+        "HERMES_GOOGLE_DPOP_PRIVATE_JWK",
+    ):
+        assert var in tier1_secrets
+
+    home = tmp_path / "openai-compat"
+    home.mkdir()
+    (home / "config.yaml").write_text(
+        "model:\n  provider: custom\n  base_url: https://generativelanguage.googleapis.com/v1beta/openai\n",
+        encoding="utf-8",
+    )
+    assert feature_in_use(row, home) is False

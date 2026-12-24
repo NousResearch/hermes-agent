@@ -86,6 +86,15 @@ def test_run_as_a_script_runs_the_moved_main_with_its_argv(repo, argv):
     assert result.stdout.strip() == "argv ['a', 'b']", result.stderr
 
 
+def test_run_as_a_script_does_not_import_from_the_old_folder(repo):
+    """``python oldpkg/tool.py`` puts ``oldpkg/`` first on ``sys.path``; a folder there named like
+    an installed package must not be imported in its place by the moved module."""
+    _write(repo, {"oldpkg/sibling/__init__.py": "",
+                  "hermes_agent/oldpkg/tool.py": "import importlib.util\nprint(importlib.util.find_spec('sibling'))\n"})
+    result = _run(repo, "oldpkg/tool.py")
+    assert result.stdout.strip() == "None", result.stderr
+
+
 def test_old_name_launch_repairs_a_torn_update_before_importing_hermes_agent(repo):
     # The entry's first import, hermes_bootstrap, repairs a killed update; a merge killed while writing
     # hermes_agent/ must not stop `python -m <old name>` from reaching it.
@@ -190,3 +199,33 @@ def test_startup_list_and_hand_files_fail_only_the_check(repo):
     (repo / "pyproject.toml").write_text('[tool.hermes]\nupdate-startup-files = ["oldtop.py"]\n')
     (repo / "oldtop.py").unlink()
     assert "oldtop.py: hand-written file (required_names kind 'hand') is missing" in _generate(repo, "--check").stdout
+
+
+def test_check_rejects_in_tree_imports_of_moved_and_compat_only_modules(repo):
+    # Top-level, lazy, spaced-dotted, and spaced-relative imports of moved names or COMPAT_ONLY shims
+    # fail --check in production code, while canonical imports and tests/ remain allowed.
+    _write(repo, {
+        "app/bad_top.py": "from oldpkg.tool import VALUE\n",
+        "app/bad_spaced.py": "import oldpkg . tool\n",
+        "app/bad_continued.py": "from hermes_cli \\\n    import plugin_compat\n",
+        "app/bad_lazy.py": "def f():\n    import model_tools\n    return model_tools\n",
+        "agent/bad_rel.py": "from  . import copilot_acp_client\n",
+        "app/good.py": "from hermes_agent.oldpkg.tool import VALUE\n",
+        "tests/test_compat.py": "import oldpkg.tool\nimport model_tools\n",
+    })
+    result = _generate(repo, "--check")
+    assert result.returncode == 1
+    assert "app/bad_top.py:1: imports the old name oldpkg.tool; import hermes_agent.oldpkg.tool instead" in result.stdout
+    assert "app/bad_spaced.py:1: imports the old name oldpkg.tool; import hermes_agent.oldpkg.tool instead" in result.stdout
+    assert "app/bad_continued.py:1: imports hermes_cli.plugin_compat, kept only for releases and plugins" in result.stdout
+    assert "app/bad_lazy.py:2: imports model_tools, kept only for releases and plugins" in result.stdout
+    assert "agent/bad_rel.py:1: imports agent.copilot_acp_client, kept only for releases and plugins" in result.stdout
+    assert "app/good.py" not in result.stdout
+    assert "tests/test_compat.py" not in result.stdout
+
+
+def test_check_accepts_generated_copy_with_relative_sibling_import(repo):
+    _write(repo, {"hermes_agent/oldpkg/data.py": '"""Values for oldpkg."""\nfrom .tool import VALUE\n'})
+    assert _generate(repo).returncode == 0
+    result = _generate(repo, "--check")
+    assert result.returncode == 0, result.stdout

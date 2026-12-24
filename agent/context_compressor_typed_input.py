@@ -30,7 +30,7 @@ def _call_arguments(raw: str) -> str:
     try:
         if isinstance(json.loads(raw), dict):
             return raw
-    except ValueError:
+    except (ValueError, RecursionError):
         pass
     return json.dumps({"arguments": raw}, ensure_ascii=False)
 

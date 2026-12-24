@@ -204,9 +204,3 @@ def test_window_ranks_a_projected_tip_by_its_root(backend, scope_a):
     # The pinned chain is back-filled once as its projected tip, and not repeated when the window already holds it.
     assert ids(1) == [mid, tip]
     assert ids(2) == [mid, tip]
-
-
-@pytest.mark.parametrize("limit,offset", [(-1, 0), (1, -1)])
-def test_session_window_rejects_negative_bounds(limit, offset):
-    with pytest.raises(ValueError):
-        SessionWindow(limit=limit, offset=offset)

@@ -1,4 +1,4 @@
-"""Compatibility module for outside plugins that still import ``hermes_state``; removed in v0.27.0.
+"""Compatibility module for outside plugins that still import ``hermes_state``; removed in v1.3.0.
 
 Session storage sits behind the storage interface (``persistence`` and ``persistence_assembly``). This module forwards
 the names the plugin guide lists under "``hermes_state`` deprecated: use the storage interface" to that interface and
@@ -25,7 +25,7 @@ if _typing.TYPE_CHECKING:
     from pathlib import Path
     from typing import Any, Optional
 
-_REMOVAL_RELEASE = "v0.27.0"
+_REMOVAL_RELEASE = "v1.3.0"
 _MIGRATION_GUIDE = (
     "https://hermes-agent.nousresearch.com/docs/developer-guide/plugins#hermes_state-deprecated-use-the-storage-interface"
 )
@@ -513,13 +513,12 @@ class _SessionDB:
         deleted_ids: "Optional[list]" = None, **filters: "Any",
     ) -> "int":
         from persistence.housekeeping.maintenance import PruneCriteria
-        from session_retention import after_sessions_removed
+        from session_retention import prune_with_cleanup
 
-        outcome = self._store.maintenance.prune_sessions(
-            older_than_days, source, criteria=PruneCriteria(**filters),
-            exclude_active_write_guards=exclude_active_write_guards, media_root=_media_root())
-        after_sessions_removed(self._store, self._store.scope.profile_dir, outcome.deleted_ids, reason="prune",
-                               sessions_dir=sessions_dir)
+        outcome = prune_with_cleanup(
+            self._store, self._store.scope.profile_dir, sessions_dir, older_than_days, source,
+            criteria=PruneCriteria(**filters), exclude_active_write_guards=exclude_active_write_guards,
+            media_root=_media_root())
         if deleted_ids is not None:
             deleted_ids.extend(outcome.deleted_ids)
         return outcome.count

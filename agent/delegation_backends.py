@@ -6,7 +6,7 @@ row), because that schema (a backend's per-task parameters) is cached prompt: a 
 changes nothing in a running chat and applies from its next session (``/new``). ``apply_now`` opts into
 rebuilding the calling session's tools at its next turn instead, so routing and schema switch together there:
 one prompt-cache break, the rule every slash command that changes prompt state follows (``--now``). A task
-carrying parameters its session's backend does not declare is still refused (``tools/delegate_tool_routes.py``).
+carrying parameters its session's backend does not declare is still refused (``agent/subagents/routes.py``).
 
 Session keys are the ``session_key`` a plugin command handler receives: the gateway/TUI route key, or the
 session id on the classic in-process CLI. A turn resolves the same key from its session context, else from the
@@ -65,7 +65,7 @@ def list_backends() -> list[BackendInfo]:
 
 def saved_backend() -> str:
     """``delegation.backend`` as config.yaml has it now: what a tool build reads."""
-    from tools.delegate_tool_config import _load_config
+    from agent.subagents.config import _load_config
     return configured_backend(_load_config())
 
 
@@ -96,7 +96,7 @@ def set_global_backend(name: str, *, session_key: str = "", apply_now: bool = Fa
     install (its config.yaml is not ours to write) and ``ValueError`` (with the reason) for a backend that cannot
     run or an ``apply_now`` without a session, before anything is written."""
     from hermes_cli.config import (
-        atomic_config_write, format_managed_message, get_config_path, is_managed, read_user_config_raw,
+        atomic_config_write, format_managed_message, get_config_path, is_managed, user_config_edit,
     )
     if is_managed():
         raise PermissionError(format_managed_message("set delegation.backend"))
@@ -107,12 +107,12 @@ def set_global_backend(name: str, *, session_key: str = "", apply_now: bool = Fa
     if not info.available:
         raise ValueError(info.reason)
     path = get_config_path()
-    user_config = read_user_config_raw(path)
-    section = user_config.get("delegation")
-    if not isinstance(section, dict):
-        section = user_config["delegation"] = {}
-    section["backend"] = key
-    atomic_config_write(path, user_config)
+    with user_config_edit(path) as user_config:
+        section = user_config.get("delegation")
+        if not isinstance(section, dict):
+            section = user_config["delegation"] = {}
+        section["backend"] = key
+        atomic_config_write(path, user_config)
     if apply_now:
         with _lock:
             _rebuild_requests.add(session_key)
@@ -136,7 +136,7 @@ def apply_requested_tool_rebuild(agent: Any) -> bool:
             return False
         _rebuild_requests.discard(key)
     from hermes_cli.observability.shared_metrics_efficiency import record_cache_break
-    from tools.mcp_tool_agent import refresh_agent_mcp_tools
+    from agent.tool_snapshot import refresh_agent_mcp_tools
     before = getattr(agent, "tools", None)
     refresh_agent_mcp_tools(agent, quiet_mode=True, content_aware=True)  # adopts the saved backend, re-pins a change
     if agent.tools is before:

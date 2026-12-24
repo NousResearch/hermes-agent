@@ -16,7 +16,8 @@ import threading
 import pytest
 
 from persistence.conversation.sessions import SessionRecord
-from tools import approval, code_kernel
+from approval import gate as approval
+from tools import code_kernel
 from tui_gateway import server
 
 SESSION_KEY = "20260907_120000_abcdef"

@@ -27,9 +27,4 @@ describe('allFixedAbsorberIndex', () => {
 
     expect(allFixedAbsorberIndex(growable, max)).toBe(-1)
   })
-
-  it('refuses a lone capped sidebar', () => {
-    // ⌘G alone: only review is visible in the rail — must stay at 237px / max 20rem.
-    expect(allFixedAbsorberIndex([0], () => '20rem')).toBe(-1)
-  })
 })

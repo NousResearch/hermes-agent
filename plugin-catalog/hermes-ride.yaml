@@ -1,0 +1,17 @@
+name: hermes-ride
+repo: https://github.com/martyllmaccs-hash/Hermes-Ride-hackathon
+sha: 0ed1cf769f29d0b1e97ba3e271cb854611cb5939
+version: "0.3.0"
+title: "Hermes-Ride"
+description: "Hands-free voice chat with your Hermes agent from a phone on a motorcycle mount: say the wake word, talk through the helmet headset, and the agent answers with live ride context (speed, lean, braking and acceleration). Disclosure — while the wake gate is open the phone sends microphone audio to ElevenLabs Scribe, or with stt_engine whistle or hermes to your own Hermes host (with hermes, Hermes's own configured stt provider transcribes it, which may be local, e.g. Whisper, or a cloud service); with the optional voice_mode live (off by default) the phone streams microphone audio directly to OpenAI Realtime or an ElevenLabs agent using short-lived credentials minted by the server, and that provider's agent writes the requests Hermes receives as your turns; reply text goes to ElevenLabs TTS unless Hermes's own TTS speaks it; position and motion summaries go to your model provider in each turn's context line and are logged at 1 Hz, plus a 30 Hz motion log without position, under plugin-data/hermes-ride; it serves an HTTP + WebSocket page on RIDE_HOST:RIDE_PORT (default 127.0.0.1:8790) behind RIDE_ACCESS_KEY; holding the phone's reset bar starts /new and answers Hermes's destructive-command confirmation for it, and by default first spends one short model turn posting a ride-summary card in the old session; with stt_engine whistle it runs one long-lived local helper process; tools/fetch_assets.sh (run by the user) builds the wake-word engine locally from checksum-pinned official sherpa-onnx source using Emscripten 4.0.23 and downloads the checksum-pinned model from the official upstream release."
+maintainer: martyllmaccs-hash
+tier: community
+category: voice
+requires_hermes: ">=0.23.0"
+docs_url: https://github.com/martyllmaccs-hash/Hermes-Ride-hackathon
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: [pre_llm_call, pre_tool_call, post_tool_call, post_api_request]
+  provides_middleware: []
+  requires_env: [ELEVENLABS_API_KEY, RIDE_ACCESS_KEY]

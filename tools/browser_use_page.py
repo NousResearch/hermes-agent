@@ -1,6 +1,6 @@
 """Page helpers browser_exec adds to browser-harness: ``page_list``, ``click_ref`` and ``fill_ref``.
 
-``page_list()`` is the page in reading order: its text, and each control on a short line with a ref (``kfd12``). ``click_ref`` and
+``page_list()`` is the page in reading order: its text, and each control on a short line with a ref (``kfdqw12``). ``click_ref`` and
 ``fill_ref`` act on a ref with real mouse and keyboard input and return what changed, so the next step can be
 chosen without reading the page again. Loaded by file path inside the harness process
 (``tools/browser_use_shot.py``), so it imports nothing from Hermes.
@@ -14,6 +14,7 @@ from __future__ import annotations
 import hashlib
 import json
 import time
+from collections.abc import Callable
 from typing import Any
 
 _WORLD = "hermes_page_list"
@@ -27,6 +28,19 @@ _LOAD_S = 10.0        # ... and for a navigation it started
 _NO_CONTEXT = ("Cannot find context", "uniqueContextId not found", "Execution context was destroyed",
                "Inspected target navigated")
 
+# What browser_vault recognises as card and one-time-code fields: copies of the patterns in
+# agent/vault_login_classifier.py, which this process cannot import. A test keeps the two the same.
+_SECRET_WORDS = (
+    r"\b(?:card\s*number|cardnumber|ccnumber|cc\s*num|pan)\b",
+    r"\b(?:cvc|cvv|csc|security\s*code|card\s*code)\b",
+    r"\b(?:exp(?:iry|iration)?\s*month|exp\s*mm|ccmonth)\b",
+    r"\b(?:exp(?:iry|iration)?\s*year|exp\s*yy(?:yy)?|ccyear)\b",
+    r"\b(?:exp(?:iry|iration)?(?:\s*date)?|mm\s*yy|valid\s*thru)\b",
+    r"\b(?:one[\s-]?time|verification|security|auth(?:entication|enticator)?|2fa|two[\s-]?factor|mfa|totp|otp|"
+    r"passcode|sms)\b.*\b(?:code|pin|token)\b|\b(?:otp|totp|2fa|mfa|verification\s*code|passcode)\b",
+    r"\bpass(?:word|code|phrase)\b",
+)
+
 _SETUP_JS = r"""
 (() => {
   if (globalThis.H) return;
@@ -37,7 +51,7 @@ _SETUP_JS = r"""
   const NOTICE = '[role=alert],[role=status],[aria-live=polite],[aria-live=assertive]';
   const INPUT = {checkbox:'checkbox', radio:'radio', range:'slider', number:'spinbutton', search:'searchbox',
     submit:'button', reset:'button', button:'button', image:'button', file:'file', color:'color'};
-  const H = globalThis.H = {tag: 'e', refs: new Map(), ids: new WeakMap(), n: 0, last: new Map(), keys: new Map(), notices: new Set(), at: 0, moved: false};
+  const H = globalThis.H = {tag: 'e', refs: new Map(), ids: new WeakMap(), n: 0, last: new Map(), notices: new Set(), at: 0, moved: false};
   const cut = (s, n) => { s = String(s ?? '').replace(/\s+/g, ' ').trim(); return s.length > n ? s.slice(0, n - 1) + '\u2026' : s; };
   const watched = new WeakSet();
   const watch = root => { if (!watched.has(root)) { watched.add(root);
@@ -82,19 +96,28 @@ _SETUP_JS = r"""
         img && (img.getAttribute('aria-label') || img.alt || img.textContent), el.title, el.alt, el.name])
       if (cut(s, 80)) return cut(s, 80);
     return ''; };
-  // A card number, one-time code or password: browser_vault may have filled it, and its value must not reach the chat.
+  // Everything a page says about a field, joined and uncut: any part of it may be what tells the field's kind.
+  const words = el => {
+    const ids = (el.getAttribute('aria-labelledby') || '').split(/\s+/).filter(Boolean);
+    const all = [el.name, el.id, el.getAttribute('aria-label'), el.placeholder, el.title,
+      ...[...(el.labels || [])].map(l => l.textContent), ...ids.map(id => el.getRootNode().getElementById?.(id)?.textContent)].join(' ');
+    const flat = s => s.toLowerCase().replace(/[^a-z0-9]+/g, ' ');
+    return flat(all) + ' ' + flat(all.replace(/([a-z])([A-Z])/g, '$1 $2')); };
+  // A card number, expiry, code or password: browser_vault may have filled it, and its value must not reach the chat.
   // Output redaction matches exact values; a site that regroups the digits, or cut(), would get past it.
+  const SECRET = SECRET_WORDS.map(w => new RegExp(w));
   const secret = el => el.type === 'password' ||
     /\b(cc-(number|csc|exp|exp-month|exp-year)|one-time-code|(current|new)-password)\b/i.test(el.getAttribute('autocomplete') || '') ||
-    (el.tagName === 'INPUT' && /\b(card ?(number|code)|cc ?num(ber)?|cvc|cvv|csc|security code|pass(word|code|phrase)|one.?time code|otp|(verification|2fa|auth(entication)?) code)\b/i
-      .test([name(el), el.name, el.id].join(' ').replace(/[_-]+/g, ' ').replace(/([a-z])([A-Z])/g, '$1 $2')));
+    (/^(INPUT|SELECT)$/.test(el.tagName) && !/^(checkbox|radio|submit|reset|button|image|file)$/.test(el.type) &&
+      (w => SECRET.some(r => r.test(w)))(words(el)));
   const state = el => { const s = [];
-    if (secret(el)) { if (el.value) s.push('filled'); }
-    else if (el.tagName === 'SELECT') { s.push('= ' + JSON.stringify(cut(el.selectedOptions[0]?.text, 40)));
+    const hide = secret(el);
+    if (hide && el.value) s.push('filled');
+    if (el.tagName === 'SELECT') { if (!hide) s.push('= ' + JSON.stringify(cut(el.selectedOptions[0]?.text, 40)));
       if (el.options.length < 13) s.push('of ' + [...el.options].map(o => cut(o.text, 24)).join(' | '));
       else s.push(el.options.length + ' options'); }
     else if (el.type === 'checkbox' || el.type === 'radio') s.push(el.checked ? 'checked' : 'unchecked');
-    else if (el.tagName === 'TEXTAREA' || (el.tagName === 'INPUT' && !/^(submit|reset|button|image|file)$/.test(el.type))) {
+    else if (!hide && (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT' && !/^(submit|reset|button|image|file)$/.test(el.type))) {
       if (el.value) s.push('= ' + JSON.stringify(cut(el.value, 60)));
       if (/^(date|time|datetime-local|month|week)$/.test(el.type)) s.push(el.type); }
     for (const a of ['checked', 'selected', 'expanded', 'pressed']) {
@@ -115,21 +138,13 @@ _SETUP_JS = r"""
         if (!n && !field(el) && el.querySelector(SEL)) continue;
         if (!el.matches('a,button,input,select,textarea,summary,[role],[contenteditable]') && el.querySelector(SEL)) continue;
         const r = f.getBoundingClientRect();
-        items.push({el, off: el.matches(':disabled') || el.getAttribute('aria-disabled') === 'true', key: role(el) + ' ' + n, line: [role(el), JSON.stringify(n), state(el)].filter(Boolean).join(' '),
+        items.push({el, off: el.matches(':disabled') || el.getAttribute('aria-disabled') === 'true', line: [role(el), JSON.stringify(n), state(el)].filter(Boolean).join(' '),
           near: y + r.bottom > 0 && y + r.top < innerHeight && x + r.right > 0 && x + r.left < innerWidth});
       }
       for (const el of root.querySelectorAll(NOTICE)) { const t = shown(el) && cut(text(el), 200); if (t) notices.add(t); }
     }
-    const count = new Map();
-    for (const i of items) count.set(i.key, (count.get(i.key) || 0) + 1);
-    for (const i of items) {
-      // An app that redraws its page swaps the element for an equal one: it keeps its ref. Only when nothing else
-      // had or has that role and name, so a ref never moves to another row's button.
-      const old = !H.ids.has(i.el) && count.get(i.key) === 1 && H.keys.get(i.key);
-      if (old && !find(old)) { H.ids.set(i.el, old); H.refs.set(old, new WeakRef(i.el)); }
-      i.ref = ref(i.el);
-    }
-    H.keys = new Map(items.filter(i => count.get(i.key) === 1).map(i => [i.key, i.ref]));
+    // A ref names one element for its whole life: an app may redraw another record's button in the same place.
+    for (const i of items) i.ref = ref(i.el);
     return {items, notices, skipped, out};
   };
   const keep = s => { H.last = new Map(s.items.map(i => [i.ref, i.line])); H.notices = s.notices; };
@@ -145,7 +160,9 @@ _SETUP_JS = r"""
       for (let n = walk.nextNode(), last = null; n; n = walk.nextNode()) {
         if (n.nodeType === 1) { if (at.has(n)) { lines.push(at.get(n)); last = null; } continue; }
         const p = n.parentElement, words = cut(n.data, 400);
-        if (!p || !words || !p.checkVisibility({visibilityProperty: true}) || p.closest(SEL)) continue;
+        if (!p || !words || !p.checkVisibility({visibilityProperty: true})) continue;
+        let owner = p; while (owner && !at.has(owner)) owner = owner.parentElement;
+        if (owner) continue;  // on that control's line already
         const label = p.closest('label'); if (label && label.control) continue;
         let block = p; while (block.parentElement && getComputedStyle(block).display.startsWith('inline')) block = block.parentElement;
         if (last && last.block === block) last.line = cut(last.line + ' ' + words, 400);
@@ -176,57 +193,92 @@ _SETUP_JS = r"""
   H.after = max => {
     const old = H.last, seen = H.notices, s = scan(); keep(s);
     const now = new Map(s.items.map(i => [i.ref, i.line]));
+    // An app that redraws swaps controls for equal ones: neither new nor gone to a reader, but their refs are.
+    const added = [...now].filter(([k]) => !old.has(k)), gone = [...old].filter(([k]) => !now.has(k)), redrawn = [];
+    for (const g of [...gone]) {
+      const n = added.findIndex(a => a[1] === g[1]);
+      if (n >= 0) { redrawn.push(added.splice(n, 1)[0]); gone.splice(gone.indexOf(g), 1); }
+    }
+    const row = ([k, v]) => k + ' ' + v;
     const part = a => ({n: a.length, lines: a.slice(0, max)});
     return {notices: [...s.notices].filter(t => !seen.has(t)),
       changed: part([...now].filter(([k, v]) => old.has(k) && old.get(k) !== v).map(([k, v]) => k + ' ' + v)),
-      added: part([...now].filter(([k]) => !old.has(k)).map(([k, v]) => k + ' ' + v)),
-      gone: part([...old].filter(([k]) => !now.has(k)).map(([k, v]) => k + ' ' + v))};
+      added: part(added.map(row)), gone: part(gone.map(row)), redrawn: part(redrawn.map(row))};
   };
-  H.aim = id => {
+  const off = el => el.matches(':disabled') || el.getAttribute('aria-disabled') === 'true';
+  // The element a click at this point of a document reaches, through open shadow roots.
+  const hit = (doc, x, y) => {
+    let el = doc.elementFromPoint(x, y);
+    while (el && el.shadowRoot) { const inner = el.shadowRoot.elementFromPoint(x, y); if (!inner || inner === el) break; el = inner; }
+    return el; };
+  const within = (el, box) => { for (let n = el; n; n = n.parentNode || n.host) if (n === box) return true; return false; };
+  // Where input to this control lands, or why it must not be sent. The one check before every click and fill.
+  const reach = (id, scroll) => {
     const el = find(id); if (!el) return {error: 'stale'};
     const f = face(el); if (!f) return {error: 'hidden'};
-    if (el.matches(':disabled') || el.getAttribute('aria-disabled') === 'true') return {error: 'disabled'};
-    f.scrollIntoView({block: 'center', inline: 'center', behavior: 'instant'});
+    if (off(el)) return {error: 'disabled'};
+    if (scroll) f.scrollIntoView({block: 'center', inline: 'center', behavior: 'instant'});
     // The first line box: the middle of a link that wraps can lie outside it.
-    const box = [...f.getClientRects()].find(r => r.width > 0 && r.height > 0) || f.getBoundingClientRect();
-    const x = box.left + box.width / 2, y = box.top + box.height / 2;
-    let top = f.getRootNode().elementFromPoint(x, y);
-    if (top && !(f.contains(top) || top.contains(f) || [...(top.labels || [])].includes(f) || (el.labels && [...el.labels].some(l => l.contains(top)))))
-      return {error: 'covered', by: cut((top.id ? '#' + top.id + ' ' : '') + (name(top) || top.tagName.toLowerCase()), 80)};
-    let dx = 0, dy = 0;
-    for (let w = f.ownerDocument.defaultView; w && w !== window && w.frameElement; w = w.parent) {
-      const r = w.frameElement.getBoundingClientRect(); dx += r.left + w.frameElement.clientLeft; dy += r.top + w.frameElement.clientTop; }
-    return {x: x + dx, y: y + dy};
+    const box = [...f.getClientRects()].find(r => r.width > 0 && r.height > 0);
+    if (!box) return {error: 'hidden'};
+    let x = box.left + box.width / 2, y = box.top + box.height / 2, doc = f.ownerDocument, top = hit(doc, x, y);
+    const by = e => ({error: 'covered', by: cut((e.id ? '#' + e.id + ' ' : '') + (name(e) || e.tagName.toLowerCase()), 80)});
+    if (!top) return {error: 'hidden'};
+    if (!within(top, f) && ![...(el.labels || [])].some(l => within(top, l))) return by(top);
+    // Out through the frames around it: each may be scaled, and something in the page above may cover it.
+    for (let frame = doc.defaultView.frameElement; frame; frame = doc.defaultView.frameElement) {
+      const r = frame.getBoundingClientRect(), css = getComputedStyle(frame);
+      x = r.left + (frame.clientLeft + parseFloat(css.paddingLeft) + x) * (r.width / frame.offsetWidth);
+      y = r.top + (frame.clientTop + parseFloat(css.paddingTop) + y) * (r.height / frame.offsetHeight);
+      doc = frame.ownerDocument; top = hit(doc, x, y);
+      if (!top) return {error: 'hidden'};
+      if (top !== frame) return by(top);
+    }
+    return {x, y};
   };
-  const fire = el => { for (const t of ['input', 'change']) el.dispatchEvent(new Event(t, {bubbles: true})); };
+  H.aim = reach;
+  const focused = el => { let a = document.activeElement;
+    for (;;) { let inner = a?.shadowRoot?.activeElement;
+      if (!inner && a?.tagName === 'IFRAME') try { inner = a.contentDocument?.activeElement; } catch {}
+      if (!inner) return !!a && within(a, el); a = inner; } };
+  const locked = el => off(el) || el.readOnly;
+  // Page handlers run after this call returns: one that opens a dialog would hold the call until it is answered.
+  const fire = el => setTimeout(() => { for (const t of ['input', 'change']) el.dispatchEvent(new Event(t, {bubbles: true})); }, 0);
   H.fill = (id, value) => {
-    const el = find(id); if (!el) return {error: 'stale'};
-    if (el.matches(':disabled') || el.readOnly) return {error: 'disabled'};
-    if (el.tagName === 'SELECT') {
+    const at = reach(id, true); if (at.error) return at;
+    const el = find(id), select = el.tagName === 'SELECT', input = el.tagName === 'INPUT';
+    if (locked(el)) return {error: 'disabled'};
+    if (input && /^(checkbox|radio|submit|reset|button|image|file)$/.test(el.type)) return {error: 'kind', kind: el.type};
+    if (!field(el) && !el.isContentEditable) return {error: 'kind', kind: role(el)};
+    el.focus();  // its handlers may redraw, lock or rebuild the control: nothing read before this counts
+    if (!el.isConnected) return {error: 'stale'};
+    if (locked(el)) return {error: 'disabled'};
+    if (select) {
       const v = value.trim().toLowerCase(), all = [...el.options];
       const o = all.find(o => o.text.trim().toLowerCase() === v) || all.find(o => o.value.toLowerCase() === v);
       if (!o) return {error: 'option', options: all.slice(0, 40).map(o => cut(o.text, 40))};
-      if (o.disabled) return {error: 'disabled'};
-      el.focus(); el.selectedIndex = o.index; fire(el); return {done: true};
+      if (o.disabled || o.parentElement.disabled) return {error: 'disabled'};
+      el.selectedIndex = o.index; fire(el); return {done: true};
     }
-    if (el.tagName === 'INPUT' && /^(checkbox|radio|submit|reset|button|image|file)$/.test(el.type)) return {error: 'kind', kind: el.type};
-    if (el.tagName === 'INPUT' && /^(date|time|datetime-local|month|week|color|range)$/.test(el.type)) {
+    if (input && /^(date|time|datetime-local|month|week|color|range)$/.test(el.type)) {
       const proto = el.ownerDocument.defaultView.HTMLInputElement.prototype;
-      el.focus(); Object.getOwnPropertyDescriptor(proto, 'value').set.call(el, value); fire(el);
-      return el.value ? {done: true} : {error: 'format', kind: el.type};
+      Object.getOwnPropertyDescriptor(proto, 'value').set.call(el, value); fire(el);
+      return el.value || !value ? {done: true} : {error: 'format', kind: el.type};
     }
-    if (!field(el) && !el.isContentEditable) return {error: 'kind', kind: role(el)};
-    el.scrollIntoView({block: 'center', behavior: 'instant'}); el.focus();
-    if (el.select) el.select(); else { const s = el.ownerDocument.getSelection(); s.selectAllChildren(el); }
+    if (el.select) el.select(); else el.ownerDocument.getSelection().selectAllChildren(el);
     return {type: true, empty: !(el.value ?? el.textContent)};
   };
+  // Asked again right before the keys: they go to whatever has the focus.
+  H.ready = id => { const at = reach(id, false); if (at.error) return at;
+    const el = find(id); return locked(el) ? {error: 'disabled'} : focused(el) ? {} : {error: 'focus'}; };
 })()
 """
 
 _ACT_ERRORS = {
     "stale": "is gone: the page changed. Call page_list() for current refs",
     "hidden": "is not visible. Open whatever contains it first, then call page_list()",
-    "disabled": "is disabled",
+    "disabled": "is disabled or read-only",
+    "focus": "did not keep the focus: the page moved it elsewhere. Nothing was typed; call page_list() to see the page now",
 }
 
 
@@ -246,7 +298,8 @@ class _Page:
             self._h.cdp("Emulation.setFocusEmulationEnabled", enabled=True)
         except RuntimeError:  # an engine without it
             pass
-        self._evaluate(context, _SETUP_JS.replace("tag: 'e'", f"tag: '{_document_tag(frame['loaderId'])}'"))
+        self._evaluate(context, _SETUP_JS.replace("tag: 'e'", f"tag: '{_document_tag(frame['loaderId'])}'")
+                       .replace("SECRET_WORDS", json.dumps(_SECRET_WORDS), 1))
         return context
 
     def _evaluate(self, context: int, expression: str) -> Any:
@@ -289,39 +342,50 @@ class _Page:
     def click_ref(self, ref: str) -> str:
         """Click a ref with the mouse. Returns what changed."""
         before = self._start()
-        aim = self._call("aim", ref)
-        if error := aim.get("error"):
-            if error == "covered":
-                raise RuntimeError(f"{ref} is covered by {aim['by']!r}. Nothing was clicked; close or finish that first")
-            raise RuntimeError(f"{ref} {_ACT_ERRORS[error]}")
-        try:
-            self._h.click_at_xy(aim["x"], aim["y"])
-        except TimeoutError:  # a dialog the click opened holds the mouse event until it is answered
-            if not self._dialog():
-                raise
+        self._checked(ref, self._call("aim", ref, True))
+        time.sleep(0.05)  # scrolling to it may have made the page redraw: look again before the mouse goes there
+        aim = self._checked(ref, self._call("aim", ref, False))
+        self._input(self._h.click_at_xy, aim["x"], aim["y"])
         return self._changes(f"clicked {ref}", before)
 
     def fill_ref(self, ref: str, text: Any) -> str:
         """Replace a field's text, or choose a select's option by its label. Returns what changed."""
         text = str(text)
         before = self._start()
-        target = self._call("fill", ref, text)
-        if error := target.get("error"):
-            if error == "option":
-                raise RuntimeError(f"{ref} has no such option. Options: {' | '.join(target['options'])}")
-            if error == "kind":
-                raise RuntimeError(f"{ref} is a {target['kind']}, not a text field"
-                                   + (": use upload_file()" if target["kind"] == "file" else ": use click_ref()"))
-            if error == "format":
-                raise RuntimeError(f"{ref} did not accept the value: a {target['kind']} field takes the HTML format, "
-                                   "such as 2026-12-31 or 14:30")
-            raise RuntimeError(f"{ref} {_ACT_ERRORS[error]}")
+        target = self._checked(ref, self._call("fill", ref, text))
         if target.get("type"):
-            if not target["empty"]:
-                self._h.press_key("Backspace")
+            self._checked(ref, self._call("ready", ref))
+            # Over the selection, in one step: a page that moves the focus between two would get half of it elsewhere.
             if text:
-                self._h.type_text(text)
+                self._input(self._h.type_text, text)
+            elif not target["empty"]:
+                self._input(self._h.press_key, "Backspace")
         return self._changes(f"filled {ref}", before)
+
+    def _checked(self, ref: str, answer: dict) -> dict:
+        """``answer``, or RuntimeError with the reason nothing was sent to ``ref``."""
+        error = answer.get("error")
+        if not error:
+            return answer
+        if error == "covered":
+            raise RuntimeError(f"{ref} is covered by {answer['by']!r}. Nothing was done; close or finish that first")
+        if error == "option":
+            raise RuntimeError(f"{ref} has no such option. Options: {' | '.join(answer['options'])}")
+        if error == "kind":
+            raise RuntimeError(f"{ref} is a {answer['kind']}, not a text field"
+                               + (": use upload_file()" if answer["kind"] == "file" else ": use click_ref()"))
+        if error == "format":
+            raise RuntimeError(f"{ref} did not accept the value: a {answer['kind']} field takes the HTML format, "
+                               "such as 2026-12-31 or 14:30")
+        raise RuntimeError(f"{ref} {_ACT_ERRORS[error]}")
+
+    def _input(self, send: Callable[..., Any], *args: Any) -> None:
+        """Send one input event. A dialog it opens holds the event until it is answered; _changes reports that."""
+        try:
+            send(*args)
+        except TimeoutError:
+            if not self._dialog():
+                raise
 
     def _start(self) -> dict:
         if dialog := self._dialog():
@@ -342,8 +406,13 @@ class _Page:
         while True:
             if dialog := self._dialog():
                 return f"{did}\n{_dialog_line(dialog)}"
-            now = self._where()
-            quiet = self._call("quiet")
+            try:
+                now = self._where()
+                quiet = self._call("quiet")
+            except TimeoutError:  # one opened just now
+                if dialog := self._dialog():
+                    return f"{did}\n{_dialog_line(dialog)}"
+                raise
             new_document = now["document"] != before["document"]
             # Nothing yet: the page may still be waiting for a timer or a request before it answers.
             idle_ms = _QUIET_MS if quiet["moved"] else _NO_ANSWER_MS
@@ -359,9 +428,9 @@ class _Page:
             return "\n".join([*out, "new page:", self.page_list()])
         changes = self._call("after", _MAX_CHANGES)
         out += [f"notice: {n}" for n in changes["notices"]]
-        for kind in ("changed", "added", "gone"):
+        for kind in ("changed", "added", "gone", "redrawn"):
             part = changes[kind]
-            out += [f"{kind}: {line}" for line in part["lines"]]
+            out += [f"{'new ref' if kind == 'redrawn' else kind}: {line}" for line in part["lines"]]
             if (more := part["n"] - len(part["lines"])) > 0:
                 out.append(f"({more} more {kind}: page_list() shows the page now)")
         if len(out) == 1:
@@ -370,10 +439,10 @@ class _Page:
 
 
 def _document_tag(loader_id: str) -> str:
-    """Three letters that start every ref of one document, so a ref kept from an earlier page is refused as gone
+    """Five letters that start every ref of one document, so a ref kept from an earlier page is refused as gone
     instead of naming another control on this one."""
     n = int.from_bytes(hashlib.sha256(loader_id.encode()).digest()[:4])
-    return "".join(chr(97 + n // 26**i % 26) for i in range(3))
+    return "".join(chr(97 + n // 26**i % 26) for i in range(5))
 
 
 def _dialog_line(dialog: dict) -> str:

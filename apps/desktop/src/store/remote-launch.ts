@@ -9,8 +9,9 @@ import { isBrowserHostedDesktop } from '@/lib/platform'
 import type { RemoteLaunchTarget } from '../../electron/feature-flags'
 
 import { $activeGatewayProfile, normalizeProfileKey } from './profile'
+import { requestRoute } from './recovery-requests'
 import { savedResumeLastSession } from './resume-last-session'
-import { $connection, $gatewayState, $messages, $selectedStoredSessionId, $sessions, setMessages, setSelectedStoredSessionId, setSessions } from './session'
+import { $connection, $gatewayState, $messages, $selectedStoredSessionId, $sessions, getSessionOwnerHints, sessionMatchesStoredId, setMessages, setSelectedStoredSessionId, setSessions } from './session'
 import { markSidebarSnapshotRow } from './sidebar-snapshot'
 import { isMainWindow, relayedWindowOwnerRoute, windowProfileOverride } from './windows'
 
@@ -34,7 +35,9 @@ export interface RemoteLaunchPicture {
 const PICTURE_KEY = 'hermes-desktop-remote-launch-picture-v1'
 const MAX_SESSIONS = 60
 const MAX_MESSAGES = 20
+const MAX_PICTURE_BYTES = 256 * 1024
 const SAVE_DEBOUNCE_MS = 400
+const utf8Bytes = (value: string): number => new TextEncoder().encode(value).length
 const INTERACTIVE_TOOLS = new Set([...QUESTION_CARD_TOOLS, 'setup_mcp', 'ask_user_question', 'approval', 'request_approval', 'sudo_password', 'secret_prompt', 'password_prompt'])
 const normalizeUrl = (url: string): string => url.trim().replace(/\/+$/, '')
 
@@ -96,12 +99,15 @@ function matchesTarget(pic: RemoteLaunchPicture, target: RemoteLaunchTarget): bo
   return (Object.keys(expected) as Array<keyof typeof expected>).every(k => pic[k] === expected[k])
 }
 
+function connMatches(rawConn: string | null | undefined, target: RemoteLaunchTarget): boolean {
+  const conn = (rawConn ?? '').trim()
+  return target.connectionId ? conn === '' || conn === target.connectionId : conn === '' || conn === 'local'
+}
+
 function rowBelongsToTarget(row: SessionInfo, target: RemoteLaunchTarget): boolean {
   if (!row || typeof row !== 'object' || typeof row.id !== 'string' || !row.id) { return false }
   if ((row.profile !== undefined && row.profile !== null && typeof row.profile !== 'string') || (row.connection_id !== undefined && row.connection_id !== null && typeof row.connection_id !== 'string')) { return false }
-  if (normalizeProfileKey(row.profile) !== normalizeProfileKey(target.profile)) { return false }
-  const rowConn = (row.connection_id ?? '').trim()
-  return target.connectionId ? rowConn === '' || rowConn === target.connectionId : rowConn === '' || rowConn === 'local'
+  return normalizeProfileKey(row.profile) === normalizeProfileKey(target.profile) && connMatches(row.connection_id, target)
 }
 
 function connectionMatchesTarget(conn: HermesConnection | null | undefined, target: RemoteLaunchTarget): boolean {
@@ -122,10 +128,29 @@ export function clearRemoteLaunchPicture(abort = false, latch = true): void {
   $remoteLaunchPicture.set(null)
   if (abort && prevPic !== null) {
     if (prevPic.lastSessionId && window.location.hash === `#${sessionRoute(prevPic.lastSessionId)}`) {
-      window.history.replaceState(null, '', '#/')
+      window.location.hash = '#/'
+      window.dispatchEvent(new PopStateEvent('popstate', { state: window.history.state }))
+      requestRoute('/', true)
     }
     setSessions([]); setMessages([]); setSelectedStoredSessionId(null)
   }
+}
+
+function selectedBelongsUniquelyToTarget(selected: string | null, allRows: readonly SessionInfo[], target: RemoteLaunchTarget, profile: string): boolean {
+  if (!selected) { return false }
+  const matches = allRows.filter(row => sessionMatchesStoredId(row, selected))
+  if (matches.length === 0 || matches.some(row => !rowBelongsToTarget(row, target))) { return false }
+  const ids = new Set([selected, ...matches.flatMap(row => [row.id, ...(row._lineage_root_id ? [row._lineage_root_id] : []), ...(row._lineage_ids ?? [])])])
+  const ownerMatches = (rawConn: string | null | undefined) => {
+    const c = (rawConn ?? '').trim()
+    return target.connectionId ? c === target.connectionId : c === '' || c === 'local'
+  }
+  for (const id of ids) {
+    if (!getSessionOwnerHints(id).every(owner => ownerMatches(owner.connectionId) && normalizeProfileKey(owner.targetProfile ?? owner.profile) === profile)) {
+      return false
+    }
+  }
+  return true
 }
 
 export function flushRemoteLaunchPicture(): void {
@@ -136,17 +161,28 @@ export function flushRemoteLaunchPicture(): void {
   const conn = $connection.get()
   const profile = normalizeProfileKey(target.profile)
   if (!connectionMatchesTarget(conn, target) || normalizeProfileKey($activeGatewayProfile.get()) !== profile) { return }
-  const sessions = $sessions.get().filter(row => rowBelongsToTarget(row, target)).slice(0, MAX_SESSIONS)
+  const allRows = $sessions.get()
+  const sessions = allRows.filter(row => rowBelongsToTarget(row, target)).slice(0, MAX_SESSIONS)
   if (sessions.length === 0) { removePictureKey(); return }
   const selected = $selectedStoredSessionId.get()
-  const hasSelected = Boolean(savedResumeLastSession(profile, conn ?? undefined) !== false && selected && sessions.some(row => row.id === selected))
+  const hasSelected = Boolean(
+    selected &&
+    savedResumeLastSession(profile, conn ?? undefined) !== false &&
+    sessions.some(row => row.id === selected) &&
+    selectedBelongsUniquelyToTarget(selected, allRows, target, profile)
+  )
   const picture: RemoteLaunchPicture = {
     ...targetIdentity(target),
     sessions,
     lastSessionId: hasSelected ? selected : null,
     lastMessages: hasSelected ? sanitizeSavedPreviewMessages($messages.get().slice(-MAX_MESSAGES)) : []
   }
-  try { window.localStorage.setItem(PICTURE_KEY, JSON.stringify(picture)) } catch { /* quota/storage unavailable */ }
+  try {
+    const full = JSON.stringify(picture)
+    if (utf8Bytes(full) <= MAX_PICTURE_BYTES) { window.localStorage.setItem(PICTURE_KEY, full); return }
+    const rowsOnly = JSON.stringify({ ...picture, lastMessages: [] })
+    if (utf8Bytes(rowsOnly) <= MAX_PICTURE_BYTES) { window.localStorage.setItem(PICTURE_KEY, rowsOnly) } else { removePictureKey() }
+  } catch { removePictureKey() }
 }
 
 function scheduleSave(): void {

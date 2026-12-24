@@ -3,10 +3,12 @@ import asyncio
 import contextlib
 from contextlib import closing
 from dataclasses import asdict, replace
+import logging
 import threading
 import json
 from pathlib import Path
 import sqlite3
+import time
 
 from persistence.core.errors import AuthorityRefusal
 
@@ -197,8 +199,9 @@ def bind_worker_context(frame):
                     or task.claim_lock != context['claim_lock']):
                 raise AuthorityRefusal('stale_kanban_claim')
             # The dispatcher's spawned worker stays the run's pid (reclaim, timeout and operator
-            # kills target it; ``_watch_submitter`` ties this interpreter's life to it). The bound
-            # interpreter is recorded beside it so a sweep can tell when the attempt is truly gone.
+            # kills target it). The bound interpreter is recorded beside it so a sweep can tell
+            # when the attempt is truly gone, and ``_watch_submitter`` re-proves that binding
+            # instead of tying this interpreter's life to the dispatcher's process.
             from hermes_cli.kanban_db_dispatch import UNVERIFIED_WORKER_FINGERPRINT, _process_fingerprint
             fingerprint = _process_fingerprint(os.getpid()) or UNVERIFIED_WORKER_FINGERPRINT
             kb._append_event(conn, task.id, 'worker_bound', {'pid': os.getpid(), 'claim_lock': context['claim_lock'],
@@ -210,7 +213,7 @@ def bind_worker_context(frame):
     expires = json.loads(claimed[0]).get('expires') if claimed else None
     if isinstance(expires, int) and claimed[1]:
         env['HERMES_KANBAN_CLAIM_TTL_SECONDS'] = str(max(1, expires - int(claimed[1])))
-    _watch_submitter(Path(context['db']), context['run_id'])
+    _watch_submitter(context['db'], context['run_id'], context)
     os.environ.update(env)
     os.chdir(context['workspace'])
 
@@ -218,23 +221,67 @@ def bind_worker_context(frame):
 _TURNS_DONE = threading.Event()
 
 
-def _watch_submitter(db, run_id):
-    """The dispatcher's spawned worker is this attempt's handle: killing it (an operator, a
-    timeout, an OOM kill) must end the attempt, as it did when the worker ran the agent itself.
-    Exiting hard leaves no ``worker_result``, so the dead-worker sweep books this run's crash.
-    The run row is re-read each tick: the dispatcher records the pid only after its spawn returns."""
+def _submitter_loss_ends_attempt(*, claim_live, runtime_elapsed, max_runtime_seconds):
+    """Whether a dispatcher that is gone ends the attempt. Only the board decides: a claim this
+    interpreter no longer holds (an operator reclaim or cancel, a lease that expired) or the run's
+    own ``max_runtime_seconds``. A live claim under its cap means the turn is still authorised, and
+    the note that hired the dispatcher — a lost owner socket, a gateway restart, an OOM kill — is
+    the host's problem, not the card's. A runtime no clock can measure is no reason to end it,
+    exactly as in ``kanban_db_dispatch.enforce_max_runtime``.
+    """
+    if not claim_live:
+        return True
+    if isinstance(max_runtime_seconds, int) and max_runtime_seconds > 0 and runtime_elapsed is not None:
+        return runtime_elapsed >= max_runtime_seconds
+    return False
+
+
+def _watch_submitter(db, run_id, context=None, tick=1.0):
+    """Keep this interpreter's turn tied to the attempt, not to the dispatcher's process.
+
+    The dispatcher's spawned submitter is the run's ``worker_pid``, and it exits 1 on its own
+    ``OWNER_WAIT_S`` silence threshold or on an ``unknown`` receipt — an owner restart, not an order
+    to abandon a turn. So a lost dispatcher ends the attempt only through
+    ``_submitter_loss_ends_attempt``; otherwise the turn finishes and ``_record_worker_result``
+    books its ``worker_result``. Ending hard leaves no result, which is what the dead-worker sweep
+    books as this run's crash.
+
+    ``context`` is the bound worker frame ``bind_worker_context`` was handed: without it there is no
+    claim to re-prove, so a lost dispatcher keeps ending the attempt exactly as before. The run row
+    is re-read each tick: the dispatcher records the pid only after its spawn returns.
+    """
     import os
     from hermes_cli.kanban_db_dispatch import _worker_alive
 
     def watch():
-        with closing(sqlite3.connect(db.resolve().as_uri() + '?mode=ro', uri=True)) as conn:
-            while not _TURNS_DONE.wait(1.0):
+        finished_without_result = False
+        with closing(sqlite3.connect(Path(db).resolve().as_uri() + '?mode=ro', uri=True)) as conn:
+            while not _TURNS_DONE.wait(tick):
                 try:
-                    row = conn.execute('SELECT worker_pid, worker_started_at FROM task_runs WHERE id=?', (run_id,)).fetchone()
+                    row = conn.execute('SELECT worker_pid, worker_started_at, started_at, max_runtime_seconds'
+                                       ' FROM task_runs WHERE id=?', (run_id,)).fetchone()
                 except sqlite3.Error:
                     continue
-                if row and row[0] and row[0] != os.getpid() and not _worker_alive(row[0], row[1]):
+                if not (row and row[0] and row[0] != os.getpid() and not _worker_alive(row[0], row[1])):
+                    continue
+                if context is None:
                     os._exit(1)
+                    return
+                claim_live = _bound_claim_is_live(context)
+                limit = row[3] if isinstance(row[3], int) else context.get('max_runtime_seconds')
+                elapsed = int(time.time()) - int(row[2]) if row[2] else None
+                if _submitter_loss_ends_attempt(claim_live=claim_live, runtime_elapsed=elapsed,
+                                                max_runtime_seconds=limit):
+                    logging.getLogger(__name__).warning(
+                        'kanban: ending run %s attempt (dispatcher pid %s gone, claim live %s, elapsed %s of %s)',
+                        run_id, row[0], claim_live, elapsed, limit)
+                    os._exit(1)
+                    return
+                if not finished_without_result:
+                    finished_without_result = True
+                    logging.getLogger(__name__).warning(
+                        'kanban: dispatcher pid %s is gone for run %s; claim %s still live, finishing the turn',
+                        row[0], run_id, context.get('claim_lock'))
     threading.Thread(target=watch, name='kanban-submitter-watch', daemon=True).start()
 
 

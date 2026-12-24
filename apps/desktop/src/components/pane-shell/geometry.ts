@@ -14,6 +14,7 @@
 import { type RefObject, useLayoutEffect, useState, useSyncExternalStore } from 'react'
 
 import { $layoutTree } from '@/components/pane-shell/tree/store'
+import { onThemeRepaint } from '@/hooks/use-theme-epoch'
 import { browserUiScale, onBrowserZoomSettled } from '@/lib/browser-zoom'
 import { $paneStates } from '@/store/panes'
 import { $connection } from '@/store/session'
@@ -252,19 +253,28 @@ function supportsWorkspaceAnchor(): boolean {
   )
 }
 
+const CUSTOM_CSS_ID = 'hermes-desktop-custom-css'
+const WORKSPACE_EDGE_VAR_RE = /--workspace-(?:left|right)\b/
+
+function customSkinReadsWorkspaceEdges(): boolean {
+  return WORKSPACE_EDGE_VAR_RE.test(document.getElementById(CUSTOM_CSS_ID)?.textContent ?? '')
+}
+
 export function publishWorkspaceGeometry(): () => void {
   const root = document.documentElement
-  const publishEdges = !supportsWorkspaceAnchor()
+  const anchored = supportsWorkspaceAnchor()
+  let publishingEdges = false
   let el: HTMLElement | null = null
   let lastLeft = NaN
   let lastRight = NaN
-
-  const ro = publishEdges ? new ResizeObserver(() => measure()) : null
+  let ro: ResizeObserver | null = null
+  let unsubTree: () => void = () => {}
+  let unsubZoom: () => void = () => {}
 
   const measure = () => {
     // DEFER during a sash drag (see beginSashDrag above) — republished once on
     // release via the onSashDragEnd hook registered below.
-    if (!publishEdges || sashDragging()) {
+    if (!publishingEdges || sashDragging()) {
       return
     }
 
@@ -330,10 +340,39 @@ export function publishWorkspaceGeometry(): () => void {
   // Tree mutations move zones without resizing them (⌘\ flip) — re-measure a
   // frame later, after the DOM committed. RO covers width changes (sash drags,
   // side collapses); window resize covers the rest.
-  const unsubTree = publishEdges ? $layoutTree.listen(() => requestAnimationFrame(measure)) : () => {}
+  const setPublishingEdges = (enabled: boolean) => {
+    if (enabled === publishingEdges) {
+      return
+    }
+
+    publishingEdges = enabled
+
+    if (enabled) {
+      ro = new ResizeObserver(() => measure())
+      unsubTree = $layoutTree.listen(() => requestAnimationFrame(measure))
+      unsubZoom = onBrowserZoomSettled(measure)
+      window.addEventListener('resize', measure)
+      measure()
+    } else {
+      window.removeEventListener('resize', measure)
+      ro?.disconnect()
+      ro = null
+      el = null
+      unsubTree()
+      unsubTree = () => {}
+      unsubZoom()
+      unsubZoom = () => {}
+      lastLeft = NaN
+      lastRight = NaN
+      root.style.removeProperty('--workspace-left')
+      root.style.removeProperty('--workspace-right')
+    }
+  }
+
+  const syncEdgePublishing = () => setPublishingEdges(!anchored || customSkinReadsWorkspaceEdges())
   const unsubPanes = $paneStates.subscribe(publishSidebarWidth)
   const unsubShell = $portalShell.listen(publishSidebarWidth)
-  const unsubZoom = publishEdges ? onBrowserZoomSettled(measure) : () => {}
+  const unsubTheme = anchored ? onThemeRepaint(syncEdgePublishing) : () => {}
   // Drag released → publish the final geometry the deferral above skipped.
   onSashDragEnd = () =>
     requestAnimationFrame(() => {
@@ -341,25 +380,14 @@ export function publishWorkspaceGeometry(): () => void {
       publishSidebarWidth()
     })
 
-  if (publishEdges) {
-    window.addEventListener('resize', measure)
-    measure()
-  }
+  syncEdgePublishing()
 
   return () => {
-    unsubTree()
+    unsubTheme()
     unsubPanes()
     unsubShell()
-    unsubZoom()
     onSashDragEnd = null
-
-    if (publishEdges) {
-      window.removeEventListener('resize', measure)
-      ro?.disconnect()
-      root.style.removeProperty('--workspace-left')
-      root.style.removeProperty('--workspace-right')
-    }
-
+    setPublishingEdges(false)
     root.style.removeProperty('--portal-sidebar-width')
   }
 }

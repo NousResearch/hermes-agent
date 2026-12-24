@@ -683,6 +683,9 @@ def test_default_spawn_runs_the_worker_client_as_the_assignee(kanban_home, monke
         def __init__(self):
             self.pid = 99999
 
+        def poll(self):
+            return None  # still running: the Windows reaper branch polls every live worker
+
     def fake_popen(cmd, **kwargs):
         captured["cmd"] = cmd
         captured["env"] = kwargs.get("env", {})

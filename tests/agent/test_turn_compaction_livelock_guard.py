@@ -219,6 +219,38 @@ def test_paused_turn_skips_prepared_compaction_before_tool_batch(monkeypatch):
     assert prepared == ["tool-batch"]
 
 
+def test_envelopes_refusals_and_small_edit_cycles_scored_accurately():
+    """Wrapped MCP/spilled outputs still pause on re-read; refusal stubs don't reset strikes;
+    negligible-output edit cycles don't add false strikes."""
+    warnings: list[str] = []
+    agent = SimpleNamespace(_emit_warning=warnings.append)
+
+    # 1. Spilled output with changing archive path still pauses on repeated content
+    g1 = TurnCompactionGuard()
+    body = "\n".join(f"stable content line {i:03d} with enough chars" for i in range(10))
+    for i in range(PAUSE_STRIKES + 1):
+        spilled = f"<persisted-output>\nOutput too large.\nFull output saved to: /tmp/call_{i}.txt\n{body}\n</persisted-output>"
+        g1.observe_tool_rows([{"role": "tool", "content": spilled}])
+        g1.note_compaction(agent, elective=True)
+    assert g1.paused
+
+    # 2. Guardrail refusal / dedup stub does not reset strikes
+    g2 = TurnCompactionGuard()
+    g2.observe_tool_rows([{"role": "tool", "content": body}])
+    g2.note_compaction(agent, elective=True)
+    g2.observe_tool_rows([{"role": "tool", "content": body}])
+    g2.observe_tool_rows([{"role": "tool", "content": json.dumps({"guardrail_refusal": True, "error": "blocked #2 " + "z" * 200})}])
+    g2.note_compaction(agent, elective=True)
+    assert g2.strikes == 1
+
+    # 3. Negligible tool-output cycle (< NOVEL_MIN_CHARS, e.g. small write_file) never adds a strike
+    g3 = TurnCompactionGuard()
+    for _ in range(PAUSE_STRIKES + 2):
+        g3.observe_tool_rows([{"role": "tool", "content": json.dumps({"ok": True, "path": "a.py"})}])
+        g3.note_compaction(agent, elective=True)
+    assert g3.strikes == 0 and g3.allows_elective()
+
+
 def test_every_user_turn_builds_a_fresh_guard():
     from agent.conversation_loop import _LoopState
 

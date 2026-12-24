@@ -58,6 +58,33 @@ class PreflightGateVerdict:
     result: Optional[dict[str, Any]] = None
 
 
+def _compaction_committed(agent: Any, result_messages: Any, input_messages: Any) -> bool:
+    """True iff ``_compress_context`` committed a summary (not aborted/unchanged)."""
+    try:
+        status = agent._last_compression_outcome.status
+    except AttributeError:
+        status = None
+    if isinstance(status, str):
+        return status == "committed"
+    return result_messages is not input_messages
+
+
+def _pre_compress_window_or_pause(
+    agent: Any, v: PreflightGateVerdict, compressor: Any, request_pressure_tokens: int,
+    provider_overflow_preflight: bool, turn_compaction_guard: Any, grow_fn: Any,
+) -> Optional[str]:
+    """Grow a managed local window first; otherwise return ``fallthrough`` when this turn's
+    elective compaction is paused (never blocking provider-proven overflow recovery)."""
+    grown = grow_fn(agent, compressor, request_pressure_tokens)
+    if grown:
+        _apply_grown_window(agent, compressor, grown)
+        v.api_call_count = _refund_api_call(agent, v.api_call_count)
+        return "continue"
+    if not provider_overflow_preflight and not turn_compaction_guard.allows_elective():
+        return "fallthrough"
+    return None
+
+
 def run_preflight_compression(
     agent: Any, v: PreflightGateVerdict, *, compressor: Any, request_pressure_tokens: int,
     provider_overflow_preflight: bool, defer_preflight: Any, moa_prepared_request: Any,
@@ -94,7 +121,6 @@ def run_preflight_compression(
         agent.compression_enabled
         and len(v.messages) > 1
         and v.compression_attempts < max_compression_attempts
-        and (provider_overflow_preflight or turn_compaction_guard.allows_elective())
     )
     if _eligible:
         # Aux clamp must land before the first compaction fires on the main-window threshold (#114707).
@@ -120,13 +146,12 @@ def run_preflight_compression(
     ):
         # Managed local runtime: grow the context window before compressing (last
         # resort). Only for a llamacpp provider at the supervised base_url.
-        _grown_window = _maybe_grow_local_window(agent, compressor, request_pressure_tokens)
-        if _grown_window:
-            # Bigger window granted: recalibrate and skip compression this pass. Never
-            # reached the provider — refund like the compression path does.
-            _apply_grown_window(agent, compressor, _grown_window)
-            v.api_call_count = _refund_api_call(agent, v.api_call_count)
-            return _done("continue")
+        _pre_action = _pre_compress_window_or_pause(
+            agent, v, compressor, request_pressure_tokens, provider_overflow_preflight,
+            turn_compaction_guard, _maybe_grow_local_window,
+        )
+        if _pre_action is not None:
+            return _done(_pre_action)
         if moa_prepared_request is not None:
             v.pending_moa_prepared_request = moa_prepared_request
         agent._deferred_prepared_pass = None
@@ -211,7 +236,9 @@ def run_preflight_compression(
             else:
                 _reset_retry_state_after_compaction(agent)
                 turn_compaction_guard.note_compaction(
-                    agent, elective=not provider_overflow_preflight, committed=v.messages is not _pre_api_input
+                    agent,
+                    elective=not provider_overflow_preflight,
+                    committed=_compaction_committed(agent, v.messages, _pre_api_input),
                 )
                 # Re-baseline the flush cursor BEFORE reattaching unpersisted staged steer rows:
                 # in-place compaction returns list(messages), so including staged rows here would
@@ -390,7 +417,7 @@ def compress_after_tool_results(
             reattach_undispatched_steer_rows(messages, _detached_steers)
         if _post_tool_committed:
             turn_compaction_guard.note_compaction(
-                agent, elective=True, committed=messages is not _post_tool_input
+                agent, elective=True, committed=_compaction_committed(agent, messages, _post_tool_input)
             )
             if _should_skip_model_call_for_reference_handoff(messages, user_message):
                 logger.info(

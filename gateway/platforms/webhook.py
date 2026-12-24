@@ -1274,7 +1274,9 @@ class WebhookAdapter(BasePlatformAdapter):
                 if not home:
                     return SendResult(success=False, error=f"No chat_id or home channel for {platform_name}")
                 chat_id = home.chat_id
-            else:
+            elif not profile or profile == (getattr(self.gateway_runner, "_primary_profile_name", None) or "default"):
+                # The gateway keeps a channel list for its own profile only; another profile's file is absent
+                # or left over from when it ran alone, so its routes need an id.
                 chat_id, named_thread = _named_target(platform_name, chat_id)
             thread_id = extra.get("message_thread_id") or extra.get("thread_id") or named_thread  # Telegram forum topics
             # Runtime gate on the FINAL target (payload-rendered chat_id included): a shared-bot

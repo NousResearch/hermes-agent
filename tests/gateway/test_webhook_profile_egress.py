@@ -329,20 +329,22 @@ def test_moved_platform_refusal_keeps_the_whole_install_command_for_a_longest_pr
 
 
 @pytest.mark.asyncio
-async def test_channel_name_resolves_in_the_routed_profile_and_never_guesses(profile_homes):
-    """``chat_id: "#ops"`` posts to that channel's id, as cron and ``hermes send`` do. A name two channels
-    share, or only a prefix of one, reaches the adapter as written instead of picking a channel."""
-    def directory(home, *channels):
-        (home / "channel_directory.json").write_text(json.dumps({"platforms": {"slack": [
-            {"id": cid, "name": name, "type": "channel"} for cid, name in channels]}}), encoding="utf-8")
-
+async def test_channel_name_resolves_and_never_guesses(profile_homes):
+    """``chat_id: "#ops"`` posts to that channel's id. A name that is shared, partial, a person's DM, or already
+    an address (IRC) reaches the adapter as written, as does any name on another profile's route: the gateway
+    keeps no channel list for that profile."""
     home = Path(os.environ["HERMES_HOME"])
-    directory(home, ("C0DEFAULT01", "ops"))
-    directory(home / "profiles" / "sec", ("C0SECOPS001", "ops"), ("C0SECALERT1", "alerts-old"),
-              ("C0SECTWIN01", "twin"), ("C0SECTWIN02", "twin"))
-    target = _target()
-    adapter = _webhook(_Runner({}, {"sec": {Platform.SLACK: target}}, profile_homes))
-    for ref in ("#ops", "alerts", "twin", "C0SECALERT1"):
-        assert (await adapter._deliver_cross_platform(
-            "slack", "hi", {"deliver": "slack", "deliver_extra": {"chat_id": ref}, "profile": "sec"})).success
-    assert [c.args[0] for c in target.send.await_args_list] == ["C0SECOPS001", "alerts", "twin", "C0SECALERT1"]
+    channels = [("C0OPS00001", "ops", "channel"), ("C0ALERTS01", "alerts-old", "channel"),
+                ("C0TWIN0001", "twin", "channel"), ("C0TWIN0002", "twin", "channel"),
+                ("D0PERSON01", "oncall", "dm"), ("#irc", "irc", "group")]
+    listing = json.dumps({"platforms": {"slack": [{"id": i, "name": n, "type": t} for i, n, t in channels]}})
+    for owner in (home, home / "profiles" / "sec"):
+        (owner / "channel_directory.json").write_text(listing, encoding="utf-8")
+    own, other = _target(), _target()
+    adapter = _webhook(_Runner({Platform.SLACK: own}, {"sec": {Platform.SLACK: other}}, profile_homes))
+    refs = ["#ops", "alerts", "twin", "#oncall", "irc", "C0ALERTS01"]
+    for profile, target, expected in ((None, own, ["C0OPS00001", *refs[1:]]), ("sec", other, refs)):
+        for ref in refs:
+            assert (await adapter._deliver_cross_platform(
+                "slack", "hi", {"deliver": "slack", "deliver_extra": {"chat_id": ref}, "profile": profile})).success
+        assert [c.args[0] for c in target.send.await_args_list] == expected

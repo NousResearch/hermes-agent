@@ -469,14 +469,21 @@ def _read_command_write_form(canonical, arg, verdict):
     return verdict == 'refused' and canonical in _READ_COMMANDS and bool(arg.strip())
 
 
+def _interactive_skill(name):
+    """The interactive skill key for *name*, else None. Unknown names stay unknown."""
+    from agent.skill_commands import get_interactive_skill_commands, resolve_slash_key
+    return resolve_slash_key(name, get_interactive_skill_commands())
+
+
 def _admit_command_source(connection, ref, live, verdict, canonical, arg, definition, runner_command):
     """Authorize the session source, then refuse unsupported or nonlocal writes.
 
     Wrong-profile LOCAL fails closed first. History mounts stay read-only. Globally refused
-    and unknown commands keep their own hints. A real write on a messaging-owned session
-    names the owning chat, including the subcommand (``/usage reset``).
+    and unknown commands keep their own hints. A real write or interactive skill on a
+    messaging-owned session names the owning chat; a write form names only its subcommand.
     """
     from gateway.config import Platform
+    from gateway.run import _profile_runtime_scope
     from gateway.session_history_mount import is_history_mount, read_only
     from gateway.session_local import authorize_local_source, refuse_unless_local_command
     local = authorize_local_source(connection.authority.runner, live.source)
@@ -491,9 +498,16 @@ def _admit_command_source(connection, ref, live, verdict, canonical, arg, defini
         _refuse_unsupported(connection, ref, verdict, canonical, arg, definition)
         if local is True:
             return
+    if local is None and definition is None and runner_command is None:
+        with _profile_runtime_scope(Path(connection.authority.profile_id)):
+            skill = _interactive_skill(canonical)
+        if skill is None:
+            raise AuthorityRefusal('unsupported_command')
+        refuse_unless_local_command(connection.authority.runner, live.source, command=skill)
+        return
     if local is None and verdict != 'read' and (
             write_form or verdict == 'control' or definition is not None or runner_command is not None):
-        typed = canonical + (' ' + arg.strip() if arg.strip() else '')
+        typed = canonical + (f' {_first_word(arg)}' if arg.strip() else '')
         refuse_unless_local_command(connection.authority.runner, live.source, command=typed)
 
 

@@ -1,0 +1,139 @@
+"""A user rewind (/undo, /retry) removes tool results, so a repeat skill reference view must serve text again."""
+import json
+import threading
+from types import SimpleNamespace
+
+import pytest
+
+from tests.fixtures.storage_read import conversation, transcript_rows
+from tests.fixtures.storage_seed import seed_messages, seed_session
+from tools.skills_tool import _skill_view_with_bump
+from tools.skills_tool_dedup import reset_skill_view_dedup
+
+NAME, REF = "demo-ref", "references/guide.md"
+TURNS = [{"role": "user", "content": "hello"}, {"role": "assistant", "content": "hi"},
+         {"role": "user", "content": "read guide"}, {"role": "assistant", "content": "read"}]
+
+
+def _view(task):
+    return json.loads(_skill_view_with_bump({"name": NAME, "file_path": REF}, task_id=task))
+
+
+@pytest.fixture
+def skill(tmp_path, monkeypatch):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    d = tmp_path / "skills" / NAME / "references"
+    d.mkdir(parents=True)
+    (d.parent / "SKILL.md").write_text(f"---\nname: {NAME}\ndescription: Demo.\n---\n# Demo\n", encoding="utf-8")
+    (d / "guide.md").write_text("GUIDE TEXT\n", encoding="utf-8")
+    reset_skill_view_dedup()
+    yield tmp_path
+    reset_skill_view_dedup()
+
+
+def _viewed(task):
+    assert "GUIDE TEXT" in _view(task)["content"]
+    assert _view(task)["dedup"] is True
+
+
+@pytest.mark.parametrize("command", ["undo", "retry"])
+def test_cli(skill, command):
+    from tests.hermes_cli.test_cli_init import _make_cli
+    cli = _make_cli()
+    cli._session_db, cli.agent = None, SimpleNamespace(session_id=cli.session_id)
+    cli.conversation_history = list(TURNS)
+    _viewed(cli.session_id)
+    assert cli.undo_last(prefill=False) if command == "undo" else cli.retry_last()
+    assert "GUIDE TEXT" in _view(cli.session_id).get("content", "")
+
+
+@pytest.mark.parametrize("ordinal", [1, -1], ids=["rewound", "refused"])
+def test_tui(skill, ordinal):
+    from persistence_assembly import open_persistence, profile_scope
+    from tui_gateway.server import _rewind_active_session_history
+    with open_persistence(profile_scope(home=skill)) as store:
+        seed_session(store, "s", "cli")
+        seed_messages(store, "s", *TURNS)
+        warm = conversation(store, "s")
+        session = {"agent": SimpleNamespace(_session_messages=warm, session_id="s"), "history": list(warm),
+                   "history_lock": threading.Lock(), "history_version": 0, "session_key": "s"}
+        _viewed("s")
+        if ordinal < 0:  # nothing was removed: the stub is still right
+            with pytest.raises(ValueError):
+                _rewind_active_session_history(session, ordinal)
+            assert _view("s")["dedup"] is True
+        else:
+            _rewind_active_session_history(session, ordinal)
+            assert "GUIDE TEXT" in _view("s").get("content", "")
+
+
+@pytest.mark.asyncio
+async def test_messaging_retry_resets_before_redispatch(skill):
+    from unittest.mock import MagicMock
+    from gateway.config import GatewayConfig
+    from gateway.platforms.event import MessageEvent, MessageType
+    from gateway.run import GatewayRunner
+    from gateway.session import SessionStore
+
+    gw = GatewayRunner.__new__(GatewayRunner)
+    gw.config = GatewayConfig()
+    store = gw.session_store = SessionStore(sessions_dir=skill / "sessions", config=gw.config)
+    try:
+        seed_session(store.persistence, "s", "test")
+        for row in TURNS:
+            store.append_to_transcript("s", row)
+        store.get_or_create_session = MagicMock(return_value=MagicMock(session_id="s"))
+        _viewed("s")
+        _viewed("other")
+
+        async def replay(event):
+            assert event.text == "read guide"
+            assert "GUIDE TEXT" in _view("s").get("content", "")
+            assert _view("other")["dedup"] is True
+            return "resent"
+
+        gw._handle_message = replay
+        event = MessageEvent(text="/retry", message_type=MessageType.TEXT, source=MagicMock())
+        assert await gw._handle_retry_command(event) == "resent"
+    finally:
+        store.close_all_db_handles()
+
+
+def test_messaging_store(skill):
+    from gateway.config import GatewayConfig
+    from gateway.session import SessionStore
+    store = SessionStore(sessions_dir=skill / "sessions", config=GatewayConfig())
+    try:
+        seed_session(store.persistence, "s", "telegram")
+        seed_messages(store.persistence, "s", *TURNS)
+        _viewed("s")
+        assert store.rewind_session("s")["turns_undone"] == 1
+        assert "GUIDE TEXT" in _view("s").get("content", "")
+    finally:
+        store.close_all_db_handles()
+
+
+@pytest.mark.asyncio
+async def test_gateway_mutation(skill):
+    from gateway.session_authority import LiveSession, SessionAuthority
+    from gateway.session_controls import AuthorityConnection
+    from persistence_assembly import open_persistence, profile_scope
+    from tests.gateway.fixtures.storage_handles import storage_handle
+    evicted = []
+    with open_persistence(profile_scope(home=skill)) as db:
+        seed_session(db, "s", "test")
+        seed_messages(db, "s", *TURNS)
+        epoch = db.runtime.begin_epoch(instance_id="owner")
+        authority = SessionAuthority(SimpleNamespace(_draining=False, _evict_cached_agent=evicted.append),
+                                     profile_id="owned", instance_id="owner", epoch=epoch, persistence=storage_handle(skill))
+        authority.sessions["s"] = LiveSession(None, "route")
+        owner = AuthorityConnection(authority, object(), {"user_id": "human"})
+        _viewed("s")
+        try:
+            reply = await owner.dispatch({"id": 1, "method": "session.mutate", "params": {
+                "session_id": "s", "request_id": "rewind", "expected_revision": 0, "expected_generation": 0,
+                "operation": "rewind", "payload": {"target_message_id": transcript_rows(db, "s")[2]["id"]}}})
+        finally:
+            await owner.close()
+    assert reply["result"]["rewound_count"] == 2 and evicted == ["route"]
+    assert "GUIDE TEXT" in _view("s").get("content", "")

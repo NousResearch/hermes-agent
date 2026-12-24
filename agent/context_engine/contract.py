@@ -165,6 +165,21 @@ class TurnSnapshot:
 
 
 @dataclass(frozen=True, slots=True)
+class TurnFinalized:
+    """Authoritative end-of-turn eligibility, delivered AFTER the turn-end
+    settlement consumed any pending Stop. The pre-settlement ``TurnSnapshot`` observation
+    reads a pending Stop live but early: a Stop landing between that read and the settlement
+    is invisible to the snapshot. This event carries the post-settlement truth —
+    ``eligible`` re-runs the durable-success predicate with the settlement's own Stop
+    verdict — and future prepare eligibility reads THIS, never the earlier snapshot.
+    Fail-closed: the defaults are not eligible."""
+
+    turn_id: str | None = None
+    eligible: bool = False
+    settled_user_stop: bool = False
+
+
+@dataclass(frozen=True, slots=True)
 class CompactionStarted:
     """The host is about to call ``compress()`` with ``messages`` for one compaction attempt."""
 
@@ -374,6 +389,14 @@ class ContextEngine(ABC):
 
     def on_turn_snapshot(self, turn: TurnSnapshot) -> None:
         """Observe a finalized turn without holding references into live history."""
+
+    def on_turn_finalized(self, event: TurnFinalized) -> None:
+        """The turn's authoritative eligibility, confirmed after the final settlement.
+
+        Unlike ``on_turn_snapshot`` (observed before the turn-end Stop settlement),
+        ``event`` reflects the real final settled lifecycle: a Stop recognized at settlement
+        disqualifies the turn even when the earlier snapshot read live-pending and saw
+        nothing. Default: ignore."""
 
     def on_compaction_started(self, event: CompactionStarted) -> None:
         """The host is about to call ``compress()``; one ``on_compaction_ended`` follows for the same attempt."""

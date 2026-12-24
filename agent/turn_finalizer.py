@@ -850,6 +850,10 @@ def finalize_turn(
     # Context engine observation hook: the turn finished with the finalized transcript.
     # Fail-open. ``_last_turn_usage`` is the last response's canonical usage dict, or
     # ``None`` on turns that never reached a provider response — by contract.
+    # ``_late_stop_seen`` is the EARLY live pending-Stop read for this observation only; the
+    # authoritative eligibility is confirmed after the settlement below, which may
+    # still consume a Stop this early read missed.
+    _late_stop_seen = _late_user_stop_pending(agent)
     try:
         from agent.conversation_loop import _notify_context_engine_turn_complete
         _notify_context_engine_turn_complete(
@@ -864,7 +868,7 @@ def finalize_turn(
             # non-failed, non-interrupted, non-vetoed, non-stopped turn with the successful
             # text-response exit marker as NOT success.
             saved=saved, vetoed=vetoed, completed=completed,
-            late_user_stop=_late_user_stop_pending(agent),
+            late_user_stop=_late_stop_seen,
         )
     except Exception as exc:
         logger.warning("on_turn_complete notification failed: %s", exc)
@@ -950,6 +954,24 @@ def finalize_turn(
     if interrupted and agent._interrupt_message:
         result["interrupt_message"] = agent._interrupt_message
     stopped = _settle_leftover_steer(agent, result)
+    # Authoritative durable-success eligibility is confirmed HERE — after the
+    # settlement above consumed the pending Stop — never at the pre-settlement snapshot
+    # observation. A Stop that landed after the early ``_late_stop_seen`` read is invisible to
+    # that snapshot but disqualifies the turn here: ``stopped`` is the settlement's own verdict.
+    # The snapshot observation and the legacy hook above stay exactly as they were. Fail-open.
+    try:
+        from agent.context_engine.contract import TurnSnapshot
+        from agent.context_engine.host import confirm_turn_finalization
+        confirm_turn_finalization(
+            getattr(agent, "context_compressor", None), turn_id=turn_id,
+            eligible=TurnSnapshot(
+                (), None, turn_id, effective_task_id, api_call_count, interrupted, failed,
+                _turn_exit_reason, saved, vetoed, completed, _late_stop_seen or stopped,
+            ).is_durable_success,
+            settled_user_stop=stopped,
+        )
+    except Exception as exc:
+        logger.warning("finalized-turn eligibility confirmation failed: %s", exc)
     agent._stream_callback = None  # don't leak into future calls
 
     # A voice turn's model route ends with the turn: memory sync and the background review

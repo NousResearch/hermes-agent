@@ -15,6 +15,7 @@ from .contract import (
     OwnerRole,
     StockCounts,
     StockOperations,
+    TurnFinalized,
     TurnSnapshot,
     message_snapshot,
     row_snapshot,
@@ -216,6 +217,18 @@ def observe_turn(engine: object, messages: Sequence[Mapping[str, object]], usage
         ))
     except Exception:
         logger.warning("context engine failed to observe the completed turn", exc_info=True)
+
+
+def confirm_turn_finalization(engine: object, *, turn_id: str | None = None, eligible: bool = False,
+                              settled_user_stop: bool = False) -> None:
+    """Deliver the post-settlement authoritative eligibility: same fail-open,
+    pay-nothing-unless-overridden shape as ``observe_turn``."""
+    if not _is_engine(engine) or type(engine).on_turn_finalized is ContextEngine.on_turn_finalized:
+        return
+    try:
+        engine.on_turn_finalized(TurnFinalized(turn_id, eligible, settled_user_stop))
+    except Exception:
+        logger.warning("context engine failed to confirm the finalized turn", exc_info=True)
 
 
 @dataclass(frozen=True, slots=True)

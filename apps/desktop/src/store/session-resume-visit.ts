@@ -67,6 +67,28 @@ export function beginResumeVisit(request: SessionResumeRequest, runtimeId?: stri
   $resumeVisit.set({ expiredSequence: $resumeVisit.get().expiredSequence, request, runtimeId })
 }
 
+/** The visit's original chat id for a verified compression tip. Selection can
+ * advance a render before the route effect records the successor; use the
+ * same live proof then, and only the recorded tip once the runtime drops. */
+export function popoutSuccessorAnchor(storedId: string, runtimeId: null | string, route: null | SessionProfileRoute) {
+  const visit = $resumeVisit.get()
+  const request = visit.request
+  if (!request?.ownerRoute || !activePopoutVisit(request.sessionId, route)) {
+    return null
+  }
+
+  if (visit.successorId === storedId) {
+    return request.sessionId
+  }
+
+  const state = runtimeId && visit.runtimeId === runtimeId ? $sessionStates.get()[runtimeId] : null
+  return runtimeId &&
+    state?.storedSessionId === storedId &&
+    sessionOwnerMatchesRoute(state.owner ?? runtimeSessionOwner(runtimeId), request.ownerRoute)
+    ? request.sessionId
+    : null
+}
+
 export function rememberResumeRuntime(
   storedId: string,
   runtimeId: string | undefined,
@@ -87,13 +109,7 @@ export function rememberResumeRuntime(
   // Compression advances the route before the sidebar knows the lineage.
   // Remember only the exact tip proved by this visit's still-bound runtime;
   // the next reconnect can arrive after the runtime has disappeared.
-  const state = $sessionStates.get()[runtimeId]
-  if (
-    visit.runtimeId === runtimeId &&
-    state?.storedSessionId === storedId &&
-    sessionOwnerMatchesRoute(state.owner ?? runtimeSessionOwner(runtimeId), visit.request.ownerRoute) &&
-    activePopoutVisit(visit.request.sessionId, route)
-  ) {
+  if (popoutSuccessorAnchor(storedId, runtimeId, route)) {
     $resumeVisit.set({ ...visit, successorId: storedId })
   } else if (storedId !== visit.request.sessionId && storedId !== visit.successorId) {
     // A warm navigation skips resume dispatch, but still ends this visit.

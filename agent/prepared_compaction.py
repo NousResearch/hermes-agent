@@ -58,7 +58,7 @@ import time
 from dataclasses import dataclass, field, replace
 from typing import Any, Callable, Optional
 
-from agent.conversation_compression_deadline import CompressionClock
+from agent.conversation_compression_deadline import CompressionClock, request_exceeds_model_window
 from agent.model_metadata import estimate_messages_tokens_rough
 from agent.native_compaction import native_compaction_enabled
 from persistence.core.errors import PersistenceError
@@ -197,6 +197,95 @@ def _message_identity(msg: Any) -> _Identity:
 def prefix_identities(messages: list[dict[str, Any]], end: int) -> tuple[_Identity, ...]:
     """Identity of each message in ``messages[:end]``."""
     return tuple(_message_identity(msg) for msg in messages[:end])
+
+
+def defer_for_running_prepared(
+    agent: Any,
+    messages: list[dict[str, Any]],
+    request_tokens: Any,
+    *,
+    provider_overflow: bool = False,
+) -> bool:
+    """Defer synchronous compression wait when a matching prepared pass is still running
+    and the request fits the model window (reusing ``request_exceeds_model_window`` and
+    arming ``_deferred_prepared_pass`` so ``build_request_payload`` re-validates the full
+    assembled wire request via ``deferred_request_fits`` before any send side effect)."""
+    if provider_overflow:
+        return False
+    compressor = getattr(agent, "context_compressor", None)
+    prepared = getattr(compressor, "prepared_compaction", None)
+    if not isinstance(prepared, PreparedCompaction) or not prepared.has_running_pass():
+        return False
+    session_id = getattr(compressor, "_session_id", None) or getattr(agent, "session_id", None)
+    if not isinstance(session_id, str) or not session_id:
+        return False
+    plan_fn = getattr(compressor, "_plan_compaction_window", None)
+    if callable(plan_fn):
+        working, _pruned, start, _end = plan_fn(messages)
+    else:
+        working, start = messages, 0
+    pending = prepared.matching_running_pass(working, session_id, start)
+    if not isinstance(pending, _PendingPass):
+        return False
+    tail_cut_fn = getattr(compressor, "_user_leading_tail_cut", None)
+    if callable(tail_cut_fn) and tail_cut_fn(working, start, pending.window.compress_end) != pending.window.compress_end:
+        return False
+
+    raw_max = getattr(agent, "max_tokens", None)
+    cap_fn = getattr(agent, "_requested_output_cap_from_api_kwargs", None)
+    reserve = 0
+    if isinstance(raw_max, int) and not isinstance(raw_max, bool) and raw_max > 0:
+        cap = cap_fn({"max_tokens": raw_max}) if callable(cap_fn) else raw_max
+        reserve = cap if isinstance(cap, int) and not isinstance(cap, bool) and cap > 0 else 0
+    if (
+        isinstance(request_tokens, bool)
+        or not isinstance(request_tokens, int)
+        or request_tokens < 0
+        or request_exceeds_model_window(agent, request_tokens + reserve) is not False
+    ):
+        return False
+    agent._deferred_prepared_pass = (session_id, pending)
+    return True
+
+
+def has_deferred_prepared_guard(agent: Any) -> bool:
+    """True while the current iteration's retry cycle owes a full-wire fit check because
+    preflight deferred compression for a running prepared pass. Persists across rebuilt
+    retries within the same attempt cycle (even if the background pass finishes mid-cycle)
+    and is cleared at the start of the next preflight decision."""
+    marker = getattr(agent, "_deferred_prepared_pass", None)
+    if not isinstance(marker, tuple) or len(marker) != 2:
+        return False
+    sid, pending = marker
+    if (
+        isinstance(sid, str)
+        and sid == getattr(agent, "session_id", None)
+        and isinstance(pending, _PendingPass)
+    ):
+        return True
+    agent._deferred_prepared_pass = None
+    return False
+
+
+def is_deferred_prepared_active(agent: Any) -> bool:
+    """True only while this session's deferred prepared pass is still actively running;
+    clears the marker automatically once the pass completes, cancels, or session changes."""
+    marker = getattr(agent, "_deferred_prepared_pass", None)
+    if not isinstance(marker, tuple) or len(marker) != 2:
+        return False
+    sid, pending = marker
+    compressor = getattr(agent, "context_compressor", None)
+    prepared = getattr(compressor, "prepared_compaction", None)
+    if (
+        isinstance(sid, str)
+        and sid == getattr(agent, "session_id", None)
+        and isinstance(prepared, PreparedCompaction)
+        and isinstance(pending, _PendingPass)
+        and prepared.is_pass_running(pending)
+    ):
+        return True
+    agent._deferred_prepared_pass = None
+    return False
 
 
 def _mismatch(window: _Window, messages: list[dict[str, Any]], session_id: str, start: int) -> Optional[_Miss]:
@@ -428,6 +517,47 @@ class PreparedCompaction:
             self._needs_provider_context = True
             logger.info("prepared compaction: off for this agent (memory provider supplies compaction context)")
             _record("auto_disabled", reason="provider_context")
+
+    def has_running_pass(self) -> bool:
+        """Fast read-only check before planning a window: True only while an active pass
+        is running and no completed summary is ready to splice yet."""
+        if self._needs_provider_context:
+            return False
+        with self._lock:
+            entry, pending = self._entry, self._pending
+        return (
+            entry is None
+            and pending is not None
+            and not pending.done.is_set()
+            and not pending.cancelled.is_set()
+        )
+
+    def matching_running_pass(
+        self, messages: list[dict[str, Any]], session_id: str, start: int,
+    ) -> Optional[_PendingPass]:
+        """Read-only peek: return the actively running pass when it matches *messages* at
+        planned *start* and no completed summary is ready to splice yet. Never clears
+        ``_entry`` or cancels ``_pending``."""
+        if self._needs_provider_context or not session_id:
+            return None
+        with self._lock:
+            entry, pending = self._entry, self._pending
+        if entry is not None or pending is None:
+            return None
+        if pending.done.is_set() or pending.cancelled.is_set():
+            return None
+        if _mismatch(pending.window, messages, session_id, start) is not None:
+            return None
+        return pending
+
+    def is_pass_running(self, pending: _PendingPass) -> bool:
+        """True only while *pending* is still the active, uncompleted, uncancelled pass."""
+        with self._lock:
+            return (
+                self._pending is pending
+                and not pending.done.is_set()
+                and not pending.cancelled.is_set()
+            )
 
     def take(
         self, messages: list[dict[str, Any]], session_id: str, start: int, *, eligible: bool,

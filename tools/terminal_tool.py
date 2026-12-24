@@ -1645,7 +1645,7 @@ def _refuse_missing_local_workdir(workdir: str, env: Any) -> None:
     from terminal_backends.local import LocalEnvironment
     if not isinstance(env, LocalEnvironment):
         return
-    _, fallback = env._usable_cwd(workdir)
+    _, fallback = LocalEnvironment._usable_cwd(env, workdir)  # existence only, not a sandbox's own move
     if fallback:
         raise _Rejected(_error_json(
             f"workdir {workdir} does not exist or is not accessible; the command did not run. "

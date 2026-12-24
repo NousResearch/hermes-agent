@@ -22,8 +22,9 @@ from pathlib import Path
 
 from terminal_backends.environment import BaseEnvironment, FileFetchError
 from terminal_backends.environment_output import _ThreadedProcessHandle
+from tools.user_device.routes import may_ask_user
 from tools.user_device.routes import (
-    NOT_RUN_PREFIX, DeviceRequestError, DeviceRoute, current_call, renew_standing_grant, route_for_env_key)
+    NOT_RUN_PREFIX, UNANSWERED_PREFIX, DeviceRequestError, DeviceRoute, current_call, renew_standing_grant, route_for_env_key)
 
 _EXEC_GRACE_S = 30
 _CANCEL_TIMEOUT_S = 10
@@ -64,6 +65,8 @@ class DeviceEnvironment(BaseEnvironment):
         # A grant the app forgot (it restarted) is asked for again: by the call itself, or outside any call (a
         # background command's poll) as the route's standing grant.
         renew = call.reauthorize if call is not None and call_grant else partial(renew_standing_grant, route)
+        if not may_ask_user.get():
+            renew = lambda *_: None  # cleanup: no card, neither now nor after a refused grant
         # Asked here, before the command's timer starts (a poll allows seconds, a card waits for the person).
         first_grant = call_grant or route.grants.standing() or renew()
         timeout_s = max(1, min(int(timeout or self.timeout), _MAX_TIMEOUT_S))
@@ -89,7 +92,8 @@ class DeviceEnvironment(BaseEnvironment):
                         continue
                     if exc.code == 4403:
                         route.grants.drop(grant)
-                    return f"{NOT_RUN_PREFIX}: {exc.message}]", _NOT_RUN_EXIT
+                    prefix = UNANSWERED_PREFIX if exc.outcome_unknown else NOT_RUN_PREFIX
+                    return f"{prefix}: {exc.message}]", _NOT_RUN_EXIT
                 output = str(answer.get("output") or "")
                 if answer.get("truncated"):
                     output = "[earlier output was cut by the Hermes Desktop app]\n" + output
@@ -162,7 +166,7 @@ class DeviceEnvironment(BaseEnvironment):
         """True when an ``execute`` result is the app's refusal (or no answer), not the command's own output:
         a background poll that got it never reached the process (``process_registry_env_log.unreachable_tick``)."""
         return result.get("returncode") == _NOT_RUN_EXIT and str(result.get("output") or "").lstrip().startswith(
-            NOT_RUN_PREFIX)
+            (NOT_RUN_PREFIX, UNANSWERED_PREFIX))
 
     def cleanup(self):
         """Nothing to stop on this side: the app owns its processes and kills them with the chat."""
@@ -174,4 +178,6 @@ def build_device_environment(*, cwd: str, timeout: int, task_id: str) -> DeviceE
     route = route_for_env_key(task_id)
     if route is None:
         raise ValueError("The user's computer is not connected to this chat (no device route for this task).")
+    if not may_ask_user.get() and (route.grants.standing() is None or not route.connected()):
+        raise ValueError("The user's computer cannot be reached without asking the user.")
     return DeviceEnvironment(route, cwd, timeout)

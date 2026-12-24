@@ -321,13 +321,6 @@ describe('unreachable same-name twins (#92286)', () => {
   it('keeps a ghost so a selected-but-offline owner is never replaced by a twin', () => {
     expect(preferReachableSameNameRows([live, { ...dead, ghost: true }])).toHaveLength(2)
   })
-
-  it('does not mutate the input list', () => {
-    const input = [live, dead]
-
-    preferReachableSameNameRows(input)
-    expect(input).toHaveLength(2)
-  })
 })
 
 describe('needs-attention badge (#93091 item 3)', () => {

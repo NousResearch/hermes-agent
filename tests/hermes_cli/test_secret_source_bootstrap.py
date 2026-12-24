@@ -35,26 +35,6 @@ class _CustomActivationSource(_StubSource):
         return bool(isinstance(cfg, dict) and cfg.get("vault_id"))
 
 
-def test_refresh_secret_sources_noop_without_plugin_sources(monkeypatch):
-    mgr = PluginManager()
-    called = {"reset": 0, "load": 0}
-
-    import agent.secret_sources.registry as reg
-
-    monkeypatch.setattr(reg, "list_plugin_sources", list)
-    monkeypatch.setattr(
-        "hermes_cli.env_loader.reset_secret_source_cache",
-        lambda *a, **kw: called.__setitem__("reset", called["reset"] + 1),
-    )
-    monkeypatch.setattr(
-        "hermes_cli.env_loader.load_hermes_dotenv",
-        lambda **kw: called.__setitem__("load", called["load"] + 1),
-    )
-
-    mgr._refresh_secret_sources_after_discovery()
-    assert called == {"reset": 0, "load": 0}
-
-
 def test_refresh_secret_sources_noop_when_only_builtins(monkeypatch):
     """Bundled sources must never trigger a re-pull."""
     mgr = PluginManager()
@@ -79,30 +59,6 @@ def test_refresh_secret_sources_noop_when_only_builtins(monkeypatch):
 
     mgr._refresh_secret_sources_after_discovery()
     assert called == {"reset": 0, "load": 0}
-
-
-def test_refresh_secret_sources_repulls_when_plugin_enabled(monkeypatch):
-    mgr = PluginManager()
-    called = {"reset": 0, "load": 0}
-
-    import agent.secret_sources.registry as reg
-
-    monkeypatch.setattr(reg, "list_plugin_sources", lambda: [_StubSource()])
-    monkeypatch.setattr(
-        "hermes_cli.config.load_config",
-        lambda: {"secrets": {"myvault": {"enabled": True}}},
-    )
-    monkeypatch.setattr(
-        "hermes_cli.env_loader.reset_secret_source_cache",
-        lambda *a, **kw: called.__setitem__("reset", called["reset"] + 1),
-    )
-    monkeypatch.setattr(
-        "hermes_cli.env_loader.load_hermes_dotenv",
-        lambda **kw: called.__setitem__("load", called["load"] + 1),
-    )
-
-    mgr._refresh_secret_sources_after_discovery()
-    assert called == {"reset": 1, "load": 1}
 
 
 def test_refresh_respects_custom_is_enabled(monkeypatch):

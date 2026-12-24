@@ -23,7 +23,6 @@ export interface FakeOptions {
   flaky?: number
   /** Answer the import status as failed after reporting the undo point. */
   importFails?: boolean
-  keepHost?: boolean
   /** The source chunk reads that fail first. */
   sourceFlaky?: number
   /** The target loses everything past this offset once, answering 409 offset_gap. */
@@ -33,13 +32,11 @@ export interface FakeOptions {
   messagingOff?: string[]
   /** How many scheduled jobs the cloud agent's finished restore reports it paused. */
   routinesPaused?: number
-  /** How many jobs the source's `hermes backup --routines-paused` reports it paused. */
-  backupPaused?: number
 }
 
 /** Both backends with the contract's routes. */
 export function fakeBackends(archive: Uint8Array, options: FakeOptions = {}) {
-  const { chunk = CHUNK_BYTES, keepHost = true, importFails = false } = options
+  const { chunk = CHUNK_BYTES, importFails = false } = options
   const undoArchive = options.undoArchive === undefined ? '/cloud/pre-transfer.zip' : options.undoArchive
   const calls: Call[] = []
   let failures = options.flaky ?? 0
@@ -113,9 +110,8 @@ export function fakeBackends(archive: Uint8Array, options: FakeOptions = {}) {
 
     const off = !running && side !== 'local' && options.messagingOff ? { messaging_off: options.messagingOff } : {}
     const paused = !running && side !== 'local' && options.routinesPaused ? { routines_paused: options.routinesPaused } : {}
-    const lines = !running && side === 'local' && options.backupPaused ? ['working', `Routines paused: ${options.backupPaused}`] : ['working']
 
-    return { exit_code: running ? null : 0, lines, running, ...undo, ...off, ...paused }
+    return { exit_code: running ? null : 0, lines: ['working'], running, ...undo, ...off, ...paused }
   }
 
   // A copy of agents (lib/agent-transfer-profiles): the source packs, the cloud machine adds them.
@@ -144,7 +140,7 @@ export function fakeBackends(archive: Uint8Array, options: FakeOptions = {}) {
     '/api/ops/import': () => ({ name: 'import', ok: true }),
     '/api/ops/transfer/chunk': targetChunk,
     '/api/ops/transfer/restore': restore,
-    '/api/status': () => (keepHost ? { import_keep_host: 1, profile_import: 1, version: 'x' } : { version: 'old' })
+    '/api/status': () => ({ import_keep_host: 1, profile_import: 1, version: 'x' })
   }
 
   const request: TransferRequestFn = async <T>(owner: TransferEndpoint, req: HermesApiRequest) => {
@@ -161,5 +157,3 @@ export function fakeBackends(archive: Uint8Array, options: FakeOptions = {}) {
 
   return { calls, request, uploads }
 }
-
-export const targetCalls = (calls: Call[]) => calls.filter(c => c.owner === TARGET)

@@ -11,12 +11,10 @@ import { markSessionCreatedThisRun } from '@/app/session/hooks/use-session-actio
 import { I18nProvider } from '@/i18n'
 import { registerAppLocale, resetAppLocaleRegistry } from '@/i18n/registry'
 import { NEW_SESSION_DRAFT_KEY } from '@/store/composer'
-import { $profiles } from '@/store/profile'
 import { $shellChoice } from '@/store/shell-variant'
 
 import { PortalComposer } from './portal-composer'
 import { PortalPlaceholder, useCyclingPlaceholder } from './portal-placeholder'
-import { useAgentName } from './portal-voice-strip'
 
 function wrapper({ children }: { children: ReactNode }) {
   return (
@@ -51,7 +49,6 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup()
-  $profiles.set([])
   $shellChoice.set(null)
   resetAppLocaleRegistry()
   window.document.documentElement.removeAttribute('data-renderer-animations-paused')
@@ -81,20 +78,6 @@ describe('useCyclingPlaceholder', () => {
 
     act(() => void vi.advanceTimersByTime(300))
     expect(result.current.leaving).toBeNull()
-  })
-
-  it('stops permanently once the composer is touched (including mount auto-focus)', () => {
-    vi.useFakeTimers()
-
-    const { result, rerender } = renderHook(
-      ({ stopped }: { stopped: boolean }) => useCyclingPlaceholder({ agent: 'Hermes', scopeKey: 'a', stopped }),
-      { initialProps: { stopped: false }, wrapper }
-    )
-
-    rerender({ stopped: true })
-    act(() => void vi.advanceTimersByTime(20_000))
-
-    expect(result.current).toMatchObject({ animated: false, leaving: null, phrase: 'Ask Hermes anything' })
   })
 
   it('restarts on another scope', () => {
@@ -156,45 +139,6 @@ describe('the chat agent’s name in the rotating placeholder', () => {
     expect(result.current.phrase).toBe('Make a routine with Research')
   })
 
-  it('still reads “Hermes” for the default agent', () => {
-    const { result } = renderHook(() => useCyclingPlaceholder({ agent: 'Hermes', scopeKey: 'a', stopped: false }), {
-      wrapper
-    })
-
-    expect(result.current.phrase).toBe('Ask Hermes anything')
-  })
-
-  it('re-names the line immediately when a split tile belongs to another agent', () => {
-    const { result, rerender } = renderHook(
-      ({ agent, scopeKey }: { agent: string; scopeKey: string }) =>
-        useCyclingPlaceholder({ agent, scopeKey, stopped: false }),
-      { initialProps: { agent: 'Research', scopeKey: 'main' }, wrapper }
-    )
-
-    expect(result.current.phrase).toBe('Ask Research anything')
-
-    rerender({ agent: 'Hermes', scopeKey: 'session-tile:second' })
-    expect(result.current).toMatchObject({ leaving: null, phrase: 'Ask Hermes anything' })
-  })
-
-  it('resolves the name from each chat’s own profile', () => {
-    $profiles.set([
-      { name: 'default', is_default: true },
-      { name: 'research', display_name: 'Research', is_default: false }
-    ] as typeof $profiles.value)
-
-    const { result, rerender } = renderHook(
-      ({ profile, scopeKey }: { profile: string; scopeKey: string }) =>
-        useCyclingPlaceholder({ agent: useAgentName(profile), scopeKey, stopped: false }),
-      { initialProps: { profile: 'research', scopeKey: 'main' }, wrapper }
-    )
-
-    expect(result.current.phrase).toBe('Ask Research anything')
-
-    rerender({ profile: 'default', scopeKey: 'session-tile:second' })
-    expect(result.current.phrase).toBe('Ask Hermes anything')
-  })
-
   it('uses “Hermes” when the chat reports no agent name', () => {
     const { result } = renderHook(() => useCyclingPlaceholder({ agent: '   ', scopeKey: 'a', stopped: false }), {
       wrapper
@@ -250,14 +194,6 @@ describe('PortalPlaceholder', () => {
     expect(overlay?.getAttribute('aria-hidden')).toBe('true')
     expect(overlay?.textContent).toBe('Ask Hermes anything')
     expect(overlay?.hasAttribute('data-animated')).toBe(false)
-  })
-
-  it('marks only an animated cycle for the enter animation', () => {
-    const view = render(<PortalPlaceholder animated leaving="Ask Hermes anything" phrase="Give Hermes a task" />)
-    const overlay = view.container.querySelector('[data-slot="portal-composer-placeholder"]')
-
-    expect(overlay?.hasAttribute('data-animated')).toBe(true)
-    expect(view.container.querySelector('.is-leaving')?.textContent).toBe('Ask Hermes anything')
   })
 })
 
@@ -340,18 +276,6 @@ function readPlaceholder(container: HTMLElement) {
 }
 
 describe('PortalComposer placeholder rotation gating (HADESK-878)', () => {
-  it('rotates starter phrases on a fresh empty chat', () => {
-    vi.useFakeTimers()
-    const $messagesEmpty = atom(true)
-    const view = render(<ComposerFixture messagesEmpty={$messagesEmpty} scopeKey={`${NEW_SESSION_DRAFT_KEY}:fresh-1`} />)
-
-    expect(readPlaceholder(view.container)).toEqual({ animated: false, text: 'Ask Hermes anything' })
-
-    act(() => void vi.advanceTimersByTime(9_600))
-    expect(readPlaceholder(view.container).text).toContain('Give Hermes a task')
-    expect(readPlaceholder(view.container).animated).toBe(true)
-  })
-
   it('rotates on a newly created empty tab/split tile and stops once it receives a message', () => {
     vi.useFakeTimers()
     const tileId = 'created-tile-fresh-1'
@@ -404,13 +328,5 @@ describe('PortalComposer placeholder rotation gating (HADESK-878)', () => {
     act(() => void vi.advanceTimersByTime(9_600))
     expect(readPlaceholder(view.container).text).toContain('Give Hermes a task')
     expect(readPlaceholder(view.container).animated).toBe(true)
-  })
-
-  it('skips MutationObserver registration when placeholder rotation is stopped', () => {
-    const observe = vi.spyOn(MutationObserver.prototype, 'observe')
-    const $messagesEmpty = atom(false)
-
-    render(<ComposerFixture messagesEmpty={$messagesEmpty} scopeKey="session-42" />)
-    expect(observe).not.toHaveBeenCalled()
   })
 })

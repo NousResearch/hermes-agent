@@ -4,7 +4,7 @@ import type { SubmitTextOptions } from '@/app/session/hooks/use-prompt-actions/u
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
 import { useI18n } from '@/i18n'
-import type { SessionControlEntry } from '@/store/session-control'
+import { type SessionControlEntry, visibleControlError } from '@/store/session-control'
 
 import { SessionControlGoalSection } from './session-control-goal'
 import { SessionControlHeartbeatSection } from './session-control-heartbeat'
@@ -14,6 +14,8 @@ export interface SessionControlSectionsProps {
   /** Shown session id; preserves local card state across preview-to-bound
    *  for the same session while resetting it when switching sessions. */
   displaySessionId: string | null
+  /** The chat's owner key (`sessionOwnerKey`): goal dialogs open under it, above this transient card. */
+  ownerKey?: null | string
   entry: SessionControlEntry
   onSubmit?: (value: string, options?: SubmitTextOptions) => Promise<boolean> | boolean
   /** A turn is running: a goal is never stale while it is being worked. */
@@ -24,6 +26,7 @@ export interface SessionControlSectionsProps {
 
 export const SessionControlSections = memo(function SessionControlSections({
   displaySessionId,
+  ownerKey,
   entry,
   onSubmit,
   sessionBusy = false,
@@ -43,7 +46,8 @@ export const SessionControlSections = memo(function SessionControlSections({
 
   // Action failures arrive through onFeedback (which wins below); a store
   // error with no feedback is a read/hydration failure, not a failed action.
-  const storeError = entry.error ? ctrl.controlUnavailable(entry.error) : null
+  const readError = visibleControlError(entry, sessionBusy)
+  const storeError = readError && ctrl.controlUnavailable(readError)
   const displayError = feedbackError ?? (entry.error === dismissedStoreError ? null : storeError)
 
   const handleDismissError = useCallback(() => {
@@ -95,6 +99,7 @@ export const SessionControlSections = memo(function SessionControlSections({
           key={displaySessionId}
           onFeedback={handleFeedback}
           onSubmit={onSubmit}
+          ownerKey={ownerKey ?? displaySessionId ?? ''}
           // A snapshot that is still hydrating or failed to refresh may not be the goal the backend
           // holds now, so it never counts as idle: no one-click clear on what could be stale data.
           sessionBusy={!sessionId || sessionBusy || entry.loading || Boolean(entry.error)}

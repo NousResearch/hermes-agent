@@ -8,12 +8,12 @@ import { $updateStatus } from '@/store/updates'
 
 import { ShellMenuItems } from './shell-menu-items'
 
-function mountShellMenu(primaryOnly = false) {
+function mountShellMenu() {
   return render(
     <MemoryRouter>
       <DropdownMenu open>
         <DropdownMenuContent>
-          <ShellMenuItems kit={DROPDOWN_KIT} primaryOnly={primaryOnly} />
+          <ShellMenuItems kit={DROPDOWN_KIT} />
         </DropdownMenuContent>
       </DropdownMenu>
     </MemoryRouter>
@@ -26,26 +26,11 @@ afterEach(() => {
 })
 
 describe('ShellMenuItems update row (#165407)', () => {
-  it('keeps the window menu to actions for what was clicked: no Update Hermes row', () => {
-    mountShellMenu()
-
-    expect(screen.getByText('New session')).toBeTruthy()
-    expect(screen.getByText('Settings')).toBeTruthy()
-    expect(screen.queryByText('Update Hermes')).toBeNull()
-  })
-
   it('does not add an Update Hermes row when an update is actually waiting', () => {
     $updateStatus.set({ supported: true, updateAvailable: true, behind: 3 })
 
     mountShellMenu()
 
-    expect(screen.queryByText('Update Hermes')).toBeNull()
-  })
-
-  it('does not add an Update Hermes row to the compact (primary-only) shell menu', () => {
-    mountShellMenu(true)
-
-    expect(screen.getByText('New session')).toBeTruthy()
     expect(screen.getByText('Settings')).toBeTruthy()
     expect(screen.queryByText('Update Hermes')).toBeNull()
   })

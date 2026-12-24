@@ -5,6 +5,8 @@ gift-wrapped direct messages (kind 1059), replacing the legacy NIP-04
 (kind 4) scheme.
 """
 
+from __future__ import annotations
+
 import asyncio
 import hashlib
 import json
@@ -14,22 +16,31 @@ from collections import OrderedDict
 from datetime import datetime
 from typing import Any, Dict, List, Optional
 
-from nostr_sdk import (
-    Kind,
-    Keys,
-    Filter,
-    Tag,
-    PublicKey,
-    EventBuilder,
-    Client,
-    NostrSigner,
-    HandleNotification,
-    gift_wrap,
-)
-
 from gateway.platforms.base import BasePlatformAdapter, MessageEvent, SendResult
 from gateway.platforms.base import Platform
 from gateway.session import SessionSource
+
+try:
+    from nostr_sdk import (
+        Kind,
+        Keys,
+        Filter,
+        Tag,
+        PublicKey,
+        EventBuilder,
+        Client,
+        NostrSigner,
+        HandleNotification,
+        gift_wrap,
+    )
+except ImportError:
+    # nostr-sdk is an optional dependency declared in plugin.yaml. Keep the plugin
+    # importable without it so check_nostr_requirements() can report the missing
+    # dependency instead of failing the whole plugin import.
+    Kind = Keys = Filter = Tag = PublicKey = EventBuilder = Client = NostrSigner = gift_wrap = None
+
+    class HandleNotification:  # type: ignore[no-redef]
+        """Stand-in base class when nostr-sdk is not installed."""
 
 logger = logging.getLogger(__name__)
 

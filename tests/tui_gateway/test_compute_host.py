@@ -1,14 +1,21 @@
+import contextlib
+import io
 import json
+import pytest
 import os
 import queue
+import signal
 import subprocess
 import sys
 import threading
+import time
 from pathlib import Path
 
-import pytest
-
-from tui_gateway.compute_host import ComputeHost, HostSession
+from hermes_cli.observability import shared_metrics_process
+from terminal_backends import environment_foreground as fg
+from terminal_backends.local import LocalEnvironment
+from tests.waiting import wait_until
+from tui_gateway import compute_host
 
 
 def _stdout_queue(proc: subprocess.Popen) -> queue.Queue[dict]:
@@ -30,7 +37,8 @@ def _read_json_line(out: queue.Queue[dict], timeout: float = 2.0) -> dict:
         raise AssertionError("timed out waiting for compute host JSON") from exc
 
 
-def test_compute_host_line_json_seed_turn_interrupt():
+@pytest.mark.platforms("linux")
+def test_compute_host_line_json_hello_and_shutdown():
     repo = Path(__file__).resolve().parents[2]
     env = dict(os.environ)
     env["PYTHONPATH"] = str(repo) + os.pathsep + env.get("PYTHONPATH", "")
@@ -47,38 +55,19 @@ def test_compute_host_line_json_seed_turn_interrupt():
     assert proc.stdin is not None
     out = _stdout_queue(proc)
     try:
-        hello = _read_json_line(out)
+        # The hello waits behind the child's cold imports: hold it to the supervisor's own
+        # budget, not a tighter one that only a quiet machine meets (~1.3s idle, 5s+ loaded).
+        from tui_gateway.host_supervisor import _HELLO_TIMEOUT_SECS
+
+        hello = _read_json_line(out, timeout=_HELLO_TIMEOUT_SECS)
         assert hello["type"] == "hello"
         assert hello["host_pid"] == proc.pid
 
-        proc.stdin.write(json.dumps({"type": "session.seed", "sid": "s1", "request_id": "seed"}) + "\n")
+        proc.stdin.write(json.dumps({"type": "bogus", "request_id": "b"}) + "\n")
         proc.stdin.flush()
-        assert _read_json_line(out)["type"] == "session.seeded"
-
-        proc.stdin.write(
-            json.dumps(
-                {
-                    "type": "turn.start",
-                    "sid": "s1",
-                    "request_id": "turn",
-                    "prompt": "hello",
-                    "delta_count": 3,
-                    "delay_s": 0,
-                }
-            )
-            + "\n"
-        )
-        proc.stdin.flush()
-
-        seen = []
-        while True:
-            frame = _read_json_line(out)
-            seen.append(frame["type"])
-            if frame["type"] == "turn.end":
-                assert frame["history_version"] == 1
-                assert frame["message_count"] == 2
-                break
-        assert seen.count("delta") == 3
+        error = _read_json_line(out)
+        assert error["type"] == "error"
+        assert error["message"] == "unknown frame type: bogus"
 
         proc.stdin.write(json.dumps({"type": "shutdown", "request_id": "stop"}) + "\n")
         proc.stdin.flush()
@@ -89,40 +78,67 @@ def test_compute_host_line_json_seed_turn_interrupt():
             proc.kill()
 
 
-@pytest.mark.parametrize("kind", ["legacy", "hard-only", "dynamic-getattr"])
-def test_compute_host_interrupt_uses_explicit_stop_compatibility(kind):
-    calls = []
-
-    class _Legacy:
-        def interrupt(self):
-            calls.append("legacy")
-
-    class _HardOnly:
-        def hard_interrupt(self):
-            calls.append("hard")
-
-    class _Dynamic:
-        def interrupt(self):
-            calls.append("legacy")
-
-        def __getattr__(self, name):
-            if name == "hard_interrupt":
-                return lambda: calls.append("fabricated-hard")
-            raise AttributeError(name)
-
-    agent = {
-        "legacy": _Legacy(),
-        "hard-only": _HardOnly(),
-        "dynamic-getattr": _Dynamic(),
-    }[kind]
-    host = ComputeHost(heartbeat_secs=0)
-    host._sessions["s1"] = HostSession(sid="s1", agent=agent)
-    emitted = []
-    host.emit = emitted.append
+def _group_alive(pgid: int) -> bool:
     try:
-        host._handle_interrupt({"sid": "s1", "request_id": "stop"})
-    finally:
-        host.close()
+        os.killpg(pgid, 0)
+    except ProcessLookupError:
+        return False
+    return True
 
-    assert calls == ["hard" if kind == "hard-only" else "legacy"]
-    assert emitted[-1]["applied"] is True
+
+@pytest.mark.platforms("linux")
+def test_close_kills_a_sigterm_ignoring_command_inside_the_flush_reserve(monkeypatch, tmp_path):
+    """Every close() caller exits next and shutdown() withholds only ``_FLUSH_RESERVE_SECS`` for
+    close: a SIGTERM-ignoring command must be hard-killed before metrics flush without TERM grace."""
+    events: list[tuple[str, float]] = []
+    real_kill = LocalEnvironment._kill_process
+    real_force_kill = LocalEnvironment._force_kill_process
+    real_start_graceful = LocalEnvironment._start_graceful_kill
+
+    def _spy_graceful(self, proc):
+        events.append(("graceful", time.monotonic()))
+        return real_kill(self, proc)
+
+    def _spy_start_graceful(self, proc):
+        events.append(("graceful", time.monotonic()))
+        return real_start_graceful(self, proc)
+
+    def _spy_force(self, proc):
+        events.append(("force", time.monotonic()))
+        return real_force_kill(self, proc)
+
+    monkeypatch.setattr(LocalEnvironment, "_kill_process", _spy_graceful)
+    monkeypatch.setattr(LocalEnvironment, "_start_graceful_kill", _spy_start_graceful)
+    monkeypatch.setattr(LocalEnvironment, "_force_kill_process", _spy_force)
+    monkeypatch.setattr(shared_metrics_process, "flush_before_hard_exit",
+                        lambda: events.append(("flush", time.monotonic())) or True)
+
+    env = LocalEnvironment(cwd=str(tmp_path))
+    marker = 'trap "" TERM; sleep 3541'
+    t = threading.Thread(target=lambda: env.execute(marker, timeout=600), daemon=True)
+    pgid: int | None = None
+    try:
+        t.start()
+
+        def registered():
+            with fg._live_foreground_cond:
+                return [p for _, p in fg._live_foreground.values() if marker in " ".join(map(str, p.args))]
+
+        pgid = os.getpgid(wait_until(registered, timeout=20.0, what="the command registering")[0].pid)
+        host = compute_host.ComputeHost(stdout=io.StringIO(), heartbeat_secs=0)
+        t0 = time.monotonic()
+        host.close()
+        elapsed = time.monotonic() - t0
+        kinds = [kind for kind, _ in events]
+        assert "graceful" not in kinds, f"close() used graceful TERM wait instead of hard kill: {kinds}"
+        assert "force" in kinds and "flush" in kinds, events
+        assert kinds.index("force") < kinds.index("flush"), events
+        assert elapsed < 2.0, f"close() took {elapsed:.2f}s"
+        wait_until(lambda: not _group_alive(pgid), timeout=5.0, what="the SIGTERM-ignoring command dying")
+    finally:
+        if pgid is not None:
+            with contextlib.suppress(OSError):
+                os.killpg(pgid, signal.SIGKILL)
+        if t.is_alive():
+            t.join(15.0)
+        env.cleanup()

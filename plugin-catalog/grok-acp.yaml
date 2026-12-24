@@ -1,0 +1,14 @@
+name: grok-acp
+repo: https://github.com/nicolasdmolina/hermes-grok-acp
+sha: 205362b50246eba51eb083047e8b7e83e001e2e3
+description: 'xAI Grok subscription as a Hermes model provider, driven over ACP stdio. Disclosure — spawns the vendor grok CLI found on PATH (grok agent over ACP stdio, plus grok models / grok login during setup) and drives your existing Grok subscription login; no API key is stored and Hermes provider secrets are stripped from the child environment.'
+maintainer: nicolasdmolina
+tier: community
+category: models
+docs_url: https://github.com/nicolasdmolina/hermes-grok-acp#readme
+version: "0.2.0"
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

@@ -1,3 +1,5 @@
+import { isImeComposing } from './ime'
+
 // Pure logic for the find-in-page bar (⌘F). Kept out of the component so the
 // match-counter projection and the in-bar key routing can be unit-tested
 // without jsdom, a BrowserWindow, or the preload bridge.
@@ -45,6 +47,10 @@ export interface FindBarKeyEvent {
   metaKey?: boolean
   ctrlKey?: boolean
   altKey?: boolean
+  /** IME composition state — bare Enter steps must not fire mid-composition. */
+  isComposing?: boolean
+  keyCode?: number
+  nativeEvent?: { isComposing?: boolean; keyCode?: number }
 }
 
 /**
@@ -63,7 +69,10 @@ export interface FindBarKeyEvent {
  * whatever else may want them instead of being silently swallowed.
  */
 export function findBarKeyAction(event: FindBarKeyEvent, options: { inInput?: boolean } = {}): FindBarKeyAction {
-  if (event.altKey) {
+  // Keys inside an IME composition (CJK input) confirm, cancel or pick its candidates:
+  // a composing Enter stepping matches jumps the viewport, a composing Escape closing
+  // the bar throws away the query being typed.
+  if (event.altKey || isImeComposing(event)) {
     return null
   }
 

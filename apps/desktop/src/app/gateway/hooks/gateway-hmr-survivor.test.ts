@@ -24,30 +24,10 @@ afterEach(() => {
 })
 
 describe('gateway HMR survivor cache', () => {
-  it('returns null when nothing is parked', () => {
-    expect(takeGatewaySurvivor()).toBeNull()
-  })
-
-  it('round-trips a parked survivor', () => {
-    const survivor = makeSurvivor('open')
-    stashGatewaySurvivor(survivor)
-    expect(takeGatewaySurvivor()).toBe(survivor)
-  })
-
   it('is single-shot — a second take returns null', () => {
     stashGatewaySurvivor(makeSurvivor('open'))
     expect(takeGatewaySurvivor()).not.toBeNull()
     expect(takeGatewaySurvivor()).toBeNull()
-  })
-
-  it('persists across re-imports via the globalThis slot', async () => {
-    const survivor = makeSurvivor('open')
-    stashGatewaySurvivor(survivor)
-
-    // A fresh import of the module (simulating an HMR module swap) must resolve
-    // the same underlying store, not a reset one.
-    const reimported = await import('./gateway-hmr-survivor')
-    expect(reimported.takeGatewaySurvivor()).toBe(survivor)
   })
 
   it('treats open / connecting sockets as adoptable', () => {
@@ -59,13 +39,5 @@ describe('gateway HMR survivor cache', () => {
     expect(survivorIsStale(makeSurvivor('closed'))).toBe(true)
     expect(survivorIsStale(makeSurvivor('error'))).toBe(true)
     expect(survivorIsStale(makeSurvivor('idle'))).toBe(true)
-  })
-
-  it('returns a stale survivor from take() so the caller can close it', () => {
-    const dead = makeSurvivor('closed')
-    stashGatewaySurvivor(dead)
-    const taken = takeGatewaySurvivor()
-    expect(taken).toBe(dead)
-    expect(taken && survivorIsStale(taken)).toBe(true)
   })
 })

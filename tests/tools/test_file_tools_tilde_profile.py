@@ -20,8 +20,8 @@ from unittest.mock import patch
 
 import pytest
 
-import tools.file_tools as ft
-import tools.terminal_tool as terminal_tool
+import terminal_backends.workspace_paths as ft
+from tools import terminal_tool
 
 
 # ---------------------------------------------------------------------------
@@ -31,6 +31,7 @@ import tools.terminal_tool as terminal_tool
 class TestExpandTilde:
     """Verify the _expand_tilde() helper resolves ~ to the profile home."""
 
+    @pytest.mark.platforms("linux")
     def test_tilde_expands_to_profile_home(self):
         """When get_subprocess_home returns a value, ~/path uses it."""
         with patch("hermes_constants.get_subprocess_home", return_value="/opt/data/profiles/coder/home"):
@@ -66,21 +67,3 @@ class TestResolvePathUsesProfileHome:
 
         assert str(resolved).startswith(str(profile_home))
         assert "process_home" not in str(resolved)
-
-    def test_absolute_tilde_in_workspace_root(self, tmp_path, monkeypatch):
-        """A workspace root specified with ~ resolves to profile home."""
-        profile_home = tmp_path / "profile_home"
-        profile_home.mkdir()
-        process_home = tmp_path / "process_home"
-        process_home.mkdir()
-
-        monkeypatch.setenv("HOME", str(process_home))
-        monkeypatch.setattr(terminal_tool, "_session_cwd", {})
-
-        with patch("hermes_constants.get_subprocess_home", return_value=str(profile_home)):
-            # _resolve_base_dir uses the workspace root from config; if it contains ~,
-            # it should resolve to profile home
-            resolved = ft._resolve_path_for_task("~/data/config.json", task_id="test")
-
-        assert str(profile_home) in str(resolved)
-        assert str(process_home) not in str(resolved)

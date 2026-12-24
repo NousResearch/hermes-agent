@@ -3838,8 +3838,10 @@ Write only the summary body. Do not include any preamble or prefix."""
         for msg in reversed(messages):
             if msg.get("role") != "user" or not _is_real_user_message(msg):
                 continue
-            human_text = _turns.extract_human_user_text(msg)
-            if _turns.strip_leading_timestamp_prefixes(human_text.lstrip()).lstrip().startswith("[ASYNC DELEGATION"):
+            from session_rules.user_provenance import is_delegation_text
+            verdict = _turns.user_row_provenance(msg)
+            human_text = verdict.human_text
+            if not verdict.explicit_user and is_delegation_text(human_text):
                 continue
             text = _redact_compaction_text(_typed_user_text(human_text).strip())
             if not text:

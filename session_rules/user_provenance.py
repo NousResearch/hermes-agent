@@ -1,11 +1,4 @@
-"""Read-only constituent projection and authoritative provenance owner for user rows (stdlib only).
-
-Splits consecutive-user merge survivors along their recorded ``_merged_turn_provenance``,
-``_merged_turn_spans``, or ``_merged_turn_prefix`` boundaries without mutating the row.
-Explicit producer provenance (``user`` vs ``notice``) is recorded per constituent before
-merge and always takes precedence over text-prefix heuristics; unlabelled legacy rows
-fall back to runtime text classification.
-"""
+"""Project human text from source rows and legacy merge survivors without mutating history."""
 
 from __future__ import annotations
 
@@ -22,8 +15,6 @@ from session_rules.display_kinds import (
 
 MERGED_TURN_PREFIX = "_merged_turn_prefix"
 MERGED_TURN_SPANS = "_merged_turn_spans"
-MERGED_TURN_PROVENANCE = "_merged_turn_provenance"
-_VALID_PROVENANCE_TAGS = frozenset({"user", "notice", "legacy"})
 EXTRA_RUNTIME_USER_PREFIXES = (
     "[System: The active model for this chat has changed to ",
     "Cronjob Response: ",
@@ -53,46 +44,36 @@ def row_provenance_tag(message: Mapping[str, Any]) -> str:
     return "legacy"
 
 
-def _provenance_parts(message: Mapping[str, Any], content: Any) -> Optional[list[tuple[str, str]]]:
-    """Return ``[(text, tag), ...]`` when ``_merged_turn_provenance`` validly tiles *content*."""
-    if not isinstance(content, str):
-        return None
-    entries = message.get(MERGED_TURN_PROVENANCE)
-    if not (isinstance(entries, list) and entries):
-        return None
-    parts: list[tuple[str, str]] = []
-    pos = 0
-    for i, entry in enumerate(entries):
-        if (
-            not (isinstance(entry, list) and len(entry) == 2 and type(entry[0]) is int
-                 and entry[0] >= 0 and isinstance(entry[1], str) and entry[1] in _VALID_PROVENANCE_TAGS)
-            or (i and content[pos:pos + 2] != "\n\n")
-        ):
-            return None
-        pos += 2 if i else 0
-        parts.append((content[pos:pos + entry[0]], entry[1]))
-        pos += entry[0]
-    return parts if pos == len(content) else None
+def is_delegation_text(text: str) -> bool:
+    """Legacy delegation results remain actionable context, not a new task."""
+    from session_rules.timestamps import strip_leading_timestamp_prefixes
+
+    return strip_leading_timestamp_prefixes(text.lstrip()).lstrip().startswith("[ASYNC DELEGATION")
 
 
-def constituent_provenance_entries(message: Mapping[str, Any], content: str) -> list[list[Any]]:
-    """Return ``[[length, tag], ...]`` for *message* before consecutive-user merge."""
-    existing = _provenance_parts(message, content)
-    if existing is not None:
-        return [[len(part), tag] for part, tag in existing]
-    return [[len(content), row_provenance_tag(message)]]
+def can_fold_user_sources(left: dict, right: dict) -> bool:
+    """Keep producer notices out of human history folds, including on store reads.
 
+    A pending todo block belongs to the preceding input, not the reply suffix.
+    Existing model-switch and todo wrappers retain their editable merge contract.
+    """
+    from session_rules.timestamps import strip_leading_timestamp_prefixes
+    from session_rules.turns import TODO_INJECTION_HEADER, is_runtime_user_text
 
-def record_merged_provenance(
-    target: dict[str, Any], prev_content: str, absorbed: Mapping[str, Any], new_content: str,
-) -> None:
-    """Stamp per-constituent authoritative producer provenance on *target* before merge rewrites it."""
-    prov_layout = (constituent_provenance_entries(target, prev_content) if prev_content else []) + (
-        constituent_provenance_entries(absorbed, new_content) if new_content else [])
-    if len(prov_layout) >= 2 or any(tag != "legacy" for _, tag in prov_layout):
-        target[MERGED_TURN_PROVENANCE] = prov_layout
-    else:
-        target.pop(MERGED_TURN_PROVENANCE, None)
+    for row in (left, right):
+        tag = row_provenance_tag(row)
+        if tag == "notice":
+            return (row is left and right.get("_todo_snapshot_synthetic") is True
+                    and row_provenance_tag(right) == "legacy" and MERGED_TURN_PREFIX not in right
+                    and right.get("content", "").startswith(TODO_INJECTION_HEADER))
+        text = strip_leading_timestamp_prefixes(row.get("content", "").lstrip()).strip()
+        if tag == "legacy" and (row.get("display_kind") == "model_switch" or text.startswith(TODO_INJECTION_HEADER)):
+            continue
+        # A declared human can quote a notice literally. Do not lose that declaration
+        # by absorbing the text into an unlabelled survivor.
+        if is_runtime_user_text(text) or is_delegation_text(text):
+            return False
+    return True
 
 
 def reconcile_merged_display_identity(
@@ -100,7 +81,7 @@ def reconcile_merged_display_identity(
 ) -> None:
     """Keep a merged plain user row addressable when a display-marker row precedes it.
 
-    When a display-marker row (e.g. model-switch or notice) merges with a plain user row,
+    When a display-marker row (e.g. model-switch) merges with a plain user row,
     keeping the marker's ``display_kind`` hides the pair from user-turn indexes used for
     rewind/submit addressing. Drop ``display_kind``, carry the plain row's ``_row_id``,
     retire the marker's own id onto ``_absorbed_row_ids``, and stale the persist marker.
@@ -122,19 +103,11 @@ def merged_text_constituents(message: Mapping[str, Any], content: Any) -> Option
     """Return recorded constituent texts of a merged user row, or None when unmerged/malformed."""
     if not isinstance(content, str):
         return None
-    spans = message.get(MERGED_TURN_SPANS)
-    if isinstance(spans, list) and spans:
-        parts, pos = [], 0
-        for i, span in enumerate(spans):
-            if not (isinstance(span, list) and len(span) == 2 and (span[0] is None or isinstance(span[0], str))
-                    and type(span[1]) is int and span[1] >= 0) or (i and content[pos:pos + 2] != "\n\n"):
-                parts = None
-                break
-            pos += 2 if i else 0
-            parts.append(content[pos:pos + span[1]])
-            pos += span[1]
-        if parts is not None and pos == len(content):
-            return parts
+    from session_rules.turn_spans import span_texts
+
+    parts = span_texts(message, content)
+    if parts is not None:
+        return parts
     prefix = message.get(MERGED_TURN_PREFIX)
     if isinstance(prefix, str) and prefix and content.startswith(prefix + "\n\n"):
         return [prefix, content[len(prefix) + 2:]]
@@ -149,30 +122,16 @@ def project_human_constituents(
 ) -> tuple[str, bool, bool]:
     """Return ``(human_text, has_valid_merged_human, has_explicit_user)`` without mutating *message*."""
     content = message.get("content")
-    tagged = _provenance_parts(message, content)
-    if tagged is not None:
-        kept: list[str] = []
-        has_user = False
-        for part, tag in tagged:
-            if not part.strip():
-                continue
-            if tag == "user":
-                kept.append(part)
-                has_user = True
-            elif tag == "legacy" and not is_runtime_text(part):
-                kept.append(part)
-        human_text = "\n\n".join(kept)
-        return human_text, bool(human_text.strip()), has_user
+    tag = row_provenance_tag(message)
+    if tag == "user":
+        return content_to_text(content), False, True
+    if tag == "notice":
+        return "", False, False
     parts = merged_text_constituents(message, content)
     if parts is not None:
         human_text = "\n\n".join(p for p in parts if p.strip() and not is_runtime_text(p))
         return human_text, bool(human_text.strip()), False
-    tag = row_provenance_tag(message)
     raw = content_to_text(content)
-    if tag == "user":
-        return raw, False, True
-    if tag == "notice":
-        return "", False, False
     return ("" if is_runtime_text(raw) else raw), False, False
 
 

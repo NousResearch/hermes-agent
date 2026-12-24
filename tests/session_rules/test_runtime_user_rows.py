@@ -240,15 +240,15 @@ def test_latest_user_task_snapshot_ignores_timestamped_max_iterations_nudge():
 
 
 def test_real_consecutive_user_merge_preserves_followup_without_notice():
-    """Production _merge_consecutive_users joining notice + user keeps only the follow-up."""
+    """Production _merge_consecutive_users keeps legacy notices separate from the follow-up."""
     notice = _WIN_SPACED_TS + "[IMPORTANT: Background process proc_42 exited with code 0]"
     followup = "Deploy the staging migration next"
     merged, count = _merge_consecutive_users([
         {"role": "user", "content": notice, "message_uid": "u-notice"},
         {"role": "user", "content": followup, "message_uid": "u-user"},
     ])
-    assert count == 1 and len(merged) == 1
-    row = merged[0]
+    assert count == 0 and len(merged) == 2
+    row = merged[1]
     assert _is_synthetic_compression_user_turn(row) is False
     assert is_user_role_scaffolding(row) is False
     section = _build_verbatim_user_section([row])
@@ -345,16 +345,15 @@ def test_property_merged_notice_presentation_and_followup_contract(notice_kind, 
         else [notice_a, notice_b]
     )
     merged, count = _merge_consecutive_users(pair)
-    assert count == 1 and len(merged) == 1
-    row = merged[0]
+    assert count == 0 and merged == pair
     expect_human = order != "notice_then_notice"
-    # Authoritative owners always agree.
-    assert _is_synthetic_compression_user_turn(row) is (not expect_human)
-    assert is_user_role_scaffolding(row) is (not expect_human)
-    assert _is_real_user_message(row) is expect_human
-    section = _build_verbatim_user_section([row])
-    snapshot = ContextCompressor._latest_user_task_snapshot([row]) or ""
-    anchors = ContextCompressor(model="m")._fallback_anchors([row])["user_asks"]
+    for row in merged:
+        assert _is_synthetic_compression_user_turn(row) is (row is not human)
+        assert is_user_role_scaffolding(row) is (row is not human)
+        assert _is_real_user_message(row) is (row is human)
+    section = _build_verbatim_user_section(merged)
+    snapshot = ContextCompressor._latest_user_task_snapshot(merged) or ""
+    anchors = ContextCompressor(model="m")._fallback_anchors(merged)["user_asks"]
     if expect_human:
         assert clean_followup in section
         assert clean_followup in snapshot
@@ -425,8 +424,8 @@ def test_merged_formatted_heartbeat_origin_never_leaks_in_either_order():
     human = {"role": "user", "content": "human_followup"}
     for pair in ([hb, human], [human, hb]):
         rows, merged_count = _merge_consecutive_users([r.copy() for r in pair])
-        assert merged_count == 1 and len(rows) == 1
-        row = rows[0]
+        assert merged_count == 0 and rows == pair
+        row = rows[pair.index(human)]
         assert _is_synthetic_compression_user_turn(row) is False
         assert is_user_role_scaffolding(row) is False
         quotes = _build_verbatim_user_section(rows)
@@ -435,24 +434,24 @@ def test_merged_formatted_heartbeat_origin_never_leaks_in_either_order():
         assert "human_followup" in quotes and "job_marker" not in quotes
         assert "human_followup" in snapshot and "job_marker" not in snapshot
         assert any("human_followup" in a for a in anchors) and all("job_marker" not in a for a in anchors)
-    # Two heartbeats merged together remain synthetic with empty quotes.
+    # Two consecutive heartbeats remain synthetic with empty quotes.
     hb_only, hb_count = _merge_consecutive_users([hb.copy(), hb.copy()])
-    assert hb_count == 1 and _is_synthetic_compression_user_turn(hb_only[0]) is True
+    assert hb_count == 0 and all(map(_is_synthetic_compression_user_turn, hb_only))
     assert _build_verbatim_user_section(hb_only) == ""
     # Store-read repair preserves per-constituent provenance on restored in-memory history.
     restored = [hb.copy(), human.copy()]
     repair_message_sequence(None, restored, store_read=True)
-    assert len(restored) == 1
+    assert restored == [hb, human]
     restored_quotes = _build_verbatim_user_section(restored)
     assert "human_followup" in restored_quotes and "job_marker" not in restored_quotes
-    # Store-read repair preserves all constituent boundaries even for three bare legacy rows.
+    # Store-read repair preserves the notice boundary even for three bare legacy rows.
     bare_three = [
         {"role": "user", "content": "[IMPORTANT: Background process p3 exited with code 0]"},
         {"role": "user", "content": "Deploy staging"},
         {"role": "user", "content": "Then run smoke tests"},
     ]
     repair_message_sequence(None, bare_three, store_read=True)
-    assert len(bare_three) == 1
+    assert len(bare_three) == 2
     bare_quotes = _build_verbatim_user_section(bare_three)
     assert "Deploy staging" in bare_quotes and "Then run smoke tests" in bare_quotes
     assert "Background process p3" not in bare_quotes
@@ -478,3 +477,66 @@ def test_declared_user_presentation_preserves_runtime_lookalike_text():
     assert _is_synthetic_compression_user_turn(unlabelled) is True
     assert _build_verbatim_user_section([unlabelled]) == ""
     assert user_originated_turn_view(unlabelled) is None
+
+@pytest.mark.parametrize("notice_first", [True, False])
+@pytest.mark.parametrize("replacement", ["edited", "updated request ☃", "Cronjob Response: literal"])
+def test_source_boundary_survives_edit_and_sqlite_reload(tmp_path, notice_first, replacement):
+    from copy import deepcopy
+    from typing import Any
+    from types import SimpleNamespace
+
+    from agent.agent_runtime_helpers import drop_thinking_only_and_merge_users
+    from agent.micro_compaction import MicroCompactionMixin
+    from agent.session_persistence import SessionPersistenceMixin, _db_flush_row
+    from hermes_state import SessionDB
+
+    notice = {"role": "user", "content": "job_marker", "display_kind": HEARTBEAT_DISPLAY_KIND,
+              "display_metadata": notice_presentation()}
+    prompt = {"role": "user", "content": "prompt", "display_metadata": declare_user_presentation(None, None)}
+    rows = [notice, prompt] if notice_first else [prompt, notice]
+    agent: Any = SimpleNamespace(_persist_user_message_idx=rows.index(prompt), _persist_user_message_override=replacement)
+    expected = [r["content"] if r is notice else replacement for r in rows]
+    repair_message_sequence(agent, rows)
+    SessionPersistenceMixin._apply_persist_user_message_override(agent, rows)
+    assert [r["content"] for r in rows] == expected
+    assert MicroCompactionMixin._merge_adjacent_user_turns(agent, deepcopy(rows)) == rows
+    db = SessionDB(db_path=str(tmp_path / "state.db"))
+    try:
+        db.create_session("case", source="desktop")
+        for row in rows:
+            record = _db_flush_row(agent, row, False)
+            db.append_message("case", **{k: record[k] for k in ("role", "content", "display_kind", "display_metadata")})
+        restored = db.get_messages_as_conversation("case")
+    finally:
+        db.close()
+    repair_message_sequence(None, restored, store_read=True)
+    assert [r["content"] for r in restored] == expected
+    assert [r["content"] for r in restored if user_originated_turn_view(r)] == [replacement]
+    for result in (_build_verbatim_user_section(restored), ContextCompressor._latest_user_task_snapshot(restored)):
+        assert result and result.count(replacement) == 1 and "job_marker" not in result
+    saved = deepcopy(restored)
+    wire = drop_thinking_only_and_merge_users(restored)
+    assert [r["content"] for r in wire] == ["\n\n".join(expected)]
+    assert restored == saved
+
+
+def test_legacy_batches_and_declared_human_copies():
+    from types import SimpleNamespace
+
+    from agent.completion_notices.rendering import ProcessNotificationBatch
+    from gateway.session_automation import _fold_completion
+
+    events = [dict(type="completion", session_id=str(i), command="job_marker", exit_code=0, output="done")
+              for i in (1, 2)]
+    pair = tuple((event, format_process_notification(event) or "") for event in events)
+    incoming = SimpleNamespace(text=pair[1][1], metadata={})
+    _fold_completion(incoming, {"request_id": "one", "payload": {"text": pair[0][1]}}, "two")
+    batch = ProcessNotificationBatch(pair).render(SimpleNamespace(is_completion_consumed=lambda _: False))
+    for body in (incoming.text, batch, "[IMPORTANT: 2 background processes completed for this session.\n...",
+                 "[IMPORTANT: 2 background subagent delegations completed for this session. Treat these results as one ...]"):
+        assert body
+        legacy = {"role": "user", "content": _WIN_SPACED_TS + body}
+        literal = {**legacy, "display_metadata": declare_user_presentation(None, None)}
+        assert not _is_real_user_message(legacy) and not _build_verbatim_user_section([legacy])
+        assert _is_real_user_message(literal) and body.replace("\n", "\n> ") in _build_verbatim_user_section([literal])
+        assert _merge_consecutive_users([legacy, literal])[1] == 0

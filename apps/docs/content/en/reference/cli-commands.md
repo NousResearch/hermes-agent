@@ -755,8 +755,17 @@ hermes usage --json                   # one JSON document on stdout
 |--------|-------------|
 | `--provider NAME` | Provider to query (default: the configured `model.provider`). Supported: `openai-codex`, `anthropic`, `openrouter`. |
 | `--json` | Print one JSON document instead of the human-readable block. |
+| `--all-logins` | Read every saved login in the current profile’s Codex pool. Requires explicit `--provider openai-codex --json`. |
 
-Credentials resolve exactly as they do for `/usage` in a session with no live agent (the auth store, then
+`hermes usage --provider openai-codex --json --all-logins` returns `provider` and an `accounts` array.
+Match by opaque pool entry `id`, never by order or display name. Each entry has `status` (`ok` or
+`unavailable`), `fetched_at` (ISO 8601), and `windows` with `label`, `scope` (`account` for Codex),
+`used_percent` (0–100) and `resets_at` (ISO 8601 or null). An unavailable entry has no windows and
+null `fetched_at`. The batch exits 0 if any entry succeeded, otherwise 1 with the report (an empty
+pool gives `accounts: []`). Invalid flag combinations exit 2. Only persisted profile rows with IDs
+are queried; no global fallback, credential selection, refresh or rotation occurs.
+
+Without `--all-logins`, credentials resolve exactly as they do for `/usage` in a session with no live agent (the auth store, then
 the credential pool); the command never adds or refreshes a credential it would not use for chat. Exit code
 `0` on success; `1` with a single stderr line when nothing could be fetched (stdout stays empty). The line
 names the cause: `no credential is configured for it`, `every configured credential is cooling down or

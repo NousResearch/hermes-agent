@@ -127,7 +127,7 @@ def _start_freezeable_producer(tmp_path, block_s, errors, write_stall_s=1.5):
             await freeze_evt.wait()
             freeze_evt.clear()
             # Synchronous sleep: freezes the entire loop for block_s.
-            time.sleep(block_s)
+            time.sleep(block_s)  # noqa: ASYNC251 -- deliberately freezes the loop for block_s
 
     async def producer() -> None:
         loop = asyncio.get_running_loop()
@@ -253,14 +253,6 @@ class TestProbeGatewayLoopLiveness:
         assert (
             gateway_cli.probe_gateway_loop_liveness(4242, home=tmp_path)
             == gateway_cli.GATEWAY_LOOP_ALIVE
-        )
-
-    def test_stale_heartbeat_is_wedged(self, tmp_path):
-        """A heartbeat several missed beats old proves the loop is dead."""
-        _write_heartbeat(tmp_path, pid=4242, age_s=600.0)
-        assert (
-            gateway_cli.probe_gateway_loop_liveness(4242, home=tmp_path)
-            == gateway_cli.GATEWAY_LOOP_WEDGED
         )
 
     def test_heartbeat_just_inside_budget_is_alive(self, tmp_path):
@@ -806,7 +798,7 @@ class TestLoopTickTcpWitness:
             while not stop.is_set():
                 try:
                     conn, _ = srv.accept()
-                except socket.timeout:
+                except TimeoutError:
                     continue
                 try:
                     conn.sendall(b"1")

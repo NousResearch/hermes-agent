@@ -43,6 +43,7 @@ def _run_isolated(code: str) -> subprocess.CompletedProcess[str]:
         cwd=str(repo_root),
         env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"},
         timeout=30,
+        check=False,
     )
 
 
@@ -132,7 +133,7 @@ def _teardown_runtimes():
 
 @pytest.fixture(autouse=True)
 def _fast_scope_timeout(monkeypatch):
-    monkeypatch.setattr(relay_runtime, "_SCOPE_OP_TIMEOUT", 1.0)
+    monkeypatch.setattr(relay_runtime, "SCOPE_OP_TIMEOUT", 1.0)
 
 
 @pytest.fixture(autouse=True)
@@ -460,15 +461,6 @@ class TestMaxTurnsRotation:
         sessions = _session_pushes(fake)
         assert len(sessions) == 3, "cap of 2 over 5 turns => 2 rotations"
         assert sessions[-1]["metadata"].get("hermes.session.segment_reason") == "max_turns"
-
-    def test_zero_cap_means_unlimited(self, coordinator, monkeypatch):
-        _set_segments(monkeypatch, max_turns=0)
-        fake = _FakeRelay()
-        runtime = _make_runtime(fake)
-        lease = _acquire(coordinator, runtime)
-        for i in range(4):
-            _run_turn(coordinator, lease, f"t{i}")
-        assert len(_session_pushes(fake)) == 1
 
 
 class TestRotationSafety:

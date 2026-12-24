@@ -119,3 +119,46 @@ def test_runtime_retires_thread_when_an_in_place_switch_changes_the_codex_provid
     starts = [p.get("modelProvider") for (m, p) in client.requests if m == "thread/start"]
     assert starts == [None, "my-gateway"]
     assert client.closed == 1
+
+
+def test_runtime_gives_no_approval_callback_when_nobody_can_answer(monkeypatch):
+    """`hermes chat -q` registers the CLI panel callback but nobody answers it: the codex session gets no
+    callback, so exec/apply_patch requests fail closed at once instead of waiting the approval timeout."""
+    from tools.terminal_tool import set_approval_callback
+
+    monkeypatch.setattr(sess_mod, "CodexAppServerClient", lambda **kw: _FakeClient())
+    panel = lambda *args, **kwargs: "once"
+    set_approval_callback(panel)
+    try:
+        interactive = _agent()
+        codex_runtime._ensure_codex_session(interactive)
+        monkeypatch.setenv("HERMES_SINGLE_QUERY_SESSION", "1")
+        single_query = _agent()
+        codex_runtime._ensure_codex_session(single_query)
+    finally:
+        set_approval_callback(None)
+    assert interactive._codex_session._approval_callback is panel
+    assert single_query._codex_session._approval_callback is None
+
+
+def test_only_the_spoken_reply_note_rides_the_codex_turn_input(monkeypatch):
+    """The codex thread takes no api_content sidecar and keeps every input it is sent, so only the
+    spoken-reply note rides it; per-turn pre_llm_call context stays off it, as before, instead of
+    piling up in the thread. ``original_user_message`` stays the words the user sent."""
+    from agent import conversation_loop, turn_recovery
+
+    sent = []
+
+    def _run(**kw):
+        sent.append((kw["user_message"], kw["original_user_message"]))
+        return {"final_response": "ok", "completed": True}
+
+    monkeypatch.setattr(turn_recovery, "activate_codex_app_server_fallback", lambda agent, result: False)
+    agent = SimpleNamespace(_run_codex_app_server_turn=_run)
+    turns = (("[Recalled memory]\n\n[Voice: reply briefly]", "[Voice: reply briefly]"), ("[Recalled memory]", ""), ("", ""))
+    for context, spoken in turns:
+        state = SimpleNamespace(user_message="hi", original_user_message="hi", _plugin_user_context=context,
+                                _spoken_reply_note=spoken, messages=[], effective_task_id="t",
+                                _should_review_memory=False, turn_id=1)
+        conversation_loop._codex_app_server_turn(agent, state)
+    assert sent == [("hi\n\n[Voice: reply briefly]", "hi"), ("hi", "hi"), ("hi", "hi")]

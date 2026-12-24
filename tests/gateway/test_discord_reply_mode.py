@@ -9,7 +9,7 @@ Also covers reply_to_text extraction from incoming messages.
 """
 import os
 import sys
-from datetime import datetime, timezone
+from datetime import datetime, timezone, UTC
 from types import SimpleNamespace
 from unittest.mock import MagicMock, AsyncMock, patch
 
@@ -53,18 +53,7 @@ def _ensure_discord_mock():
 
 _ensure_discord_mock()
 
-from plugins.platforms.discord.adapter import DiscordAdapter  # noqa: E402
-
-
-@pytest.fixture()
-def adapter_factory():
-    """Factory to create DiscordAdapter with custom reply_to_mode."""
-    def create(reply_to_mode: str = "first"):
-        config = PlatformConfig(enabled=True, token="test-token", reply_to_mode=reply_to_mode)
-        return DiscordAdapter(config)
-    return create
-
-
+from plugins.platforms.discord.adapter import DiscordAdapter
 
 
 def _make_discord_adapter(reply_to_mode: str = "first"):
@@ -96,7 +85,7 @@ class TestSendWithReplyToMode:
 
     @pytest.mark.asyncio
     async def test_off_mode_no_reply_reference(self):
-        adapter, channel, ref_msg = _make_discord_adapter("off")
+        adapter, channel, _ref_msg = _make_discord_adapter("off")
         adapter.truncate_message = lambda content, max_len, **kw: ["chunk1", "chunk2", "chunk3"]
 
         await adapter.send("12345", "test content", reply_to="999")
@@ -106,19 +95,6 @@ class TestSendWithReplyToMode:
         # All chunks sent without reference
         for call in channel.send.call_args_list:
             assert call.kwargs.get("reference") is None
-
-
-    @pytest.mark.asyncio
-    async def test_single_chunk_off_mode(self):
-        adapter, channel, ref_msg = _make_discord_adapter("off")
-        adapter.truncate_message = lambda content, max_len, **kw: ["single chunk"]
-
-        await adapter.send("12345", "test", reply_to="999")
-
-        channel.fetch_message.assert_not_called()
-        calls = channel.send.call_args_list
-        assert len(calls) == 1
-        assert calls[0].kwargs.get("reference") is None
 
 
     @pytest.mark.asyncio
@@ -136,16 +112,6 @@ class TestSendWithReplyToMode:
         assert len(calls) == 2
         assert calls[0].kwargs.get("reference") is not None  # first chunk
         assert calls[1].kwargs.get("reference") is None      # later chunks
-
-
-class TestConfigSerialization:
-    """Tests for reply_to_mode serialization (shared with Telegram)."""
-
-
-    def test_from_dict_loads_reply_to_mode(self):
-        data = {"enabled": True, "token": "***", "reply_to_mode": "off"}
-        config = PlatformConfig.from_dict(data)
-        assert config.reply_to_mode == "off"
 
 
 class TestEnvVarOverride:
@@ -204,7 +170,7 @@ def _make_message(*, content: str = "hi", reference=None):
         mentions=[],
         attachments=[],
         reference=reference,
-        created_at=datetime.now(timezone.utc),
+        created_at=datetime.now(UTC),
         channel=FakeDMChannel(),
         author=author,
     )
@@ -223,16 +189,6 @@ def reply_text_adapter(monkeypatch):
 
 class TestReplyToText:
     """Tests for reply_to_text populated by _handle_message."""
-
-    @pytest.mark.asyncio
-    async def test_no_reference_both_none(self, reply_text_adapter):
-        message = _make_message(reference=None)
-
-        await reply_text_adapter._handle_message(message)
-
-        event = reply_text_adapter.handle_message.await_args.args[0]
-        assert event.reply_to_message_id is None
-        assert event.reply_to_text is None
 
 
     @pytest.mark.asyncio

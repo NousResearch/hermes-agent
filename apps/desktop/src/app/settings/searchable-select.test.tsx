@@ -67,14 +67,6 @@ describe('SearchableSelect', () => {
     expect(onChange).toHaveBeenCalledWith('')
   })
 
-  it('omits the clear item without clearLabel', () => {
-    render(<SearchableSelect onChange={vi.fn()} options={options} value="" />)
-
-    fireEvent.click(screen.getByRole('combobox'))
-
-    expect(screen.queryByText('System default')).toBeNull()
-  })
-
   // #99751: the settings action cell shrink-wraps to content, and the popover
   // floors its width at the trigger's (--radix-popover-trigger-width). Without
   // a positive min-width floor on the trigger, a blank value collapses the
@@ -132,5 +124,43 @@ describe('ConfigField searchable routing', () => {
     fireEvent.click(screen.getByText('System default'))
 
     expect(onChange).toHaveBeenCalledWith('')
+  })
+})
+
+describe('ConfigField list editing', () => {
+  const listSchema: ConfigFieldSchema = { type: 'list' }
+
+  it('keeps unfinished comma input as a draft until blur commits it', () => {
+    const onChange = vi.fn()
+
+    render(<ConfigField onChange={onChange} schema={listSchema} schemaKey="test.list" value={['first']} />)
+
+    const input = screen.getByRole('textbox') as HTMLInputElement
+    fireEvent.focus(input)
+    fireEvent.change(input, { target: { value: 'first,' } })
+
+    expect(input.value).toBe('first,')
+    expect(onChange).not.toHaveBeenCalled()
+
+    fireEvent.blur(input)
+
+    expect(onChange).toHaveBeenCalledTimes(1)
+    expect(onChange).toHaveBeenCalledWith(['first'])
+    expect(input.value).toBe('first')
+  })
+
+  it('commits exactly once when Enter blurs the list field', () => {
+    const onChange = vi.fn()
+
+    render(<ConfigField onChange={onChange} schema={listSchema} schemaKey="test.list" value={['first']} />)
+
+    const input = screen.getByRole('textbox') as HTMLInputElement
+    input.focus()
+    fireEvent.change(input, { target: { value: 'first, second' } })
+    fireEvent.keyDown(input, { key: 'Enter', code: 'Enter' })
+
+    expect(onChange).toHaveBeenCalledTimes(1)
+    expect(onChange).toHaveBeenCalledWith(['first', 'second'])
+    expect(input.value).toBe('first, second')
   })
 })

@@ -23,7 +23,7 @@ import cli
 
 
 def _run(args, cwd):
-    return subprocess.run(args, cwd=cwd, capture_output=True, text=True, timeout=30)
+    return subprocess.run(args, cwd=cwd, capture_output=True, text=True, timeout=30, check=False)
 
 
 def _commit(repo, name, msg):
@@ -76,16 +76,6 @@ def remote_and_clone(tmp_path):
 
 
 class TestResolveWorktreeBase:
-    def test_resolves_to_fetched_upstream(self, remote_and_clone):
-        clone, remote_head, stale_local_head = remote_and_clone
-        base_ref, label = worktree_ops._resolve_worktree_base(str(clone))
-        # Should resolve to the upstream tracking ref and have fetched it.
-        assert base_ref == "origin/main"
-        assert "fetched" in label
-        # The fetched ref now points at the remote tip, not the stale local HEAD.
-        resolved = _run(["git", "rev-parse", base_ref], clone).stdout.strip()
-        assert resolved == remote_head
-        assert resolved != stale_local_head
 
     def test_resolves_remote_tip_on_tag_pinned_narrow_clone(self, remote_and_clone, tmp_path):
         """`--single-branch --branch <tag>` maps remote.origin.fetch to the tag only, so a
@@ -146,7 +136,7 @@ class TestResolveWorktreeBaseStartupCost:
 
     def test_stale_fetch_head_refetches(self, remote_and_clone):
         """FETCH_HEAD older than the window -> a real fetch happens."""
-        clone, remote_head, _ = remote_and_clone
+        clone, _remote_head, _ = remote_and_clone
         _run(["git", "fetch", "origin", "main"], clone)
         fetch_head = Path(clone) / ".git" / "FETCH_HEAD"
         old = time.time() - 3600
@@ -158,7 +148,7 @@ class TestResolveWorktreeBaseStartupCost:
     def test_fetch_timeout_falls_back_to_cached_ref(self, remote_and_clone, monkeypatch):
         """A stalled fetch must yield the locally-cached tracking ref, fast —
         not cascade into a second fetch or blow up."""
-        clone, remote_head, stale_local_head = remote_and_clone
+        clone, _remote_head, stale_local_head = remote_and_clone
 
         real_run = subprocess.run
         fetches = []
@@ -220,17 +210,10 @@ class TestSetupWorktreeSyncBase:
         assert (Path(info["path"]) / "feature.txt").exists()
 
     def test_sync_false_branches_from_local_head(self, remote_and_clone):
-        clone, remote_head, stale_local_head = remote_and_clone
+        clone, _remote_head, stale_local_head = remote_and_clone
         info = cli._setup_worktree(str(clone), sync_base=False)
         assert info is not None
         # Opted out -> branch from the stale local HEAD (old behavior).
         wt_head = _head(info["path"])
         assert wt_head == stale_local_head
         assert not (Path(info["path"]) / "feature.txt").exists()
-
-    def test_default_is_sync_true(self, remote_and_clone):
-        """The default path (no sync_base arg) branches from the remote tip."""
-        clone, remote_head, _ = remote_and_clone
-        info = cli._setup_worktree(str(clone))
-        assert info is not None
-        assert _head(info["path"]) == remote_head

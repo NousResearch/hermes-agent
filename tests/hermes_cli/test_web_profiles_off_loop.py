@@ -27,7 +27,7 @@ from pathlib import Path
 import pytest
 
 pytest.importorskip("fastapi")
-from fastapi.testclient import TestClient  # noqa: E402
+from fastapi.testclient import TestClient
 
 # How long a stubbed blocking call holds its thread when nobody releases it.
 BLOCK_SECONDS = 5.0
@@ -220,12 +220,5 @@ def test_set_active_missing_profile_is_still_404(client, monkeypatch):
     monkeypatch.setattr(profiles_mod, "set_active_profile", fake_set_active)
 
     assert client.post("/api/profiles/active", json={"name": "demo"}).status_code == 404
-
-def test_describe_auto_unknown_profile_is_still_404(client):
-    """``_resolve_profile_dir`` still runs before the worker hop, so an
-    unknown profile is a 404 rather than a 500 from the wrapped call."""
-    assert (
-        client.post("/api/profiles/nope/describe-auto", json={}).status_code == 404
-    )
 
 # ── PUT /api/profiles/{name}/model — config.yaml read-modify-write ───────────

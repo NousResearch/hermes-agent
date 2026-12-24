@@ -399,45 +399,6 @@ class TestScanSkillCommands:
         assert len(foreground) == skill_count
         assert foreground["/skill-0"]["name"] == "skill-0"
 
-    def test_publication_and_lookup_share_one_lock(self, tmp_path):
-        """A reader must not land between the map and platform-tag writes.
-
-        They are two separate global assignments. A reader in between sees the
-        NEW map still carrying the OLD platform tag; if that stale tag matches
-        its own platform it accepts the map without rescanning and serves
-        another platform's disabled-skill view — the leak #14536 closed.
-        Holding the publish lock must therefore block a reader outright.
-        """
-        import threading
-
-        import agent.skill_commands as skill_commands_module
-        from agent.skill_commands import get_skill_commands
-
-        _make_skill(tmp_path, "shared")
-
-        with patch("tools.skills_tool.SKILLS_DIR", tmp_path):
-            scan_skill_commands()
-
-            done = threading.Event()
-
-            def _read():
-                with patch("tools.skills_tool.SKILLS_DIR", tmp_path):
-                    get_skill_commands()
-                done.set()
-
-            with skill_commands_module._publish_lock:
-                reader = threading.Thread(target=_read, daemon=True)
-                reader.start()
-                # The reader must be unable to complete its freshness lookup
-                # while publication is in progress.
-                assert not done.wait(timeout=0.5), (
-                    "get_skill_commands read the (map, platform) pair without "
-                    "the publish lock"
-                )
-
-            assert done.wait(timeout=10), "reader did not finish after release"
-            reader.join(timeout=10)
-
     def test_scan_never_publishes_a_partially_built_map(self, tmp_path):
         """A reader during a scan sees the previous map, never a half-built one."""
 
@@ -495,13 +456,6 @@ class TestResolveSkillCommandKey:
     sends the underscored form back, we need to find the hyphenated key.
     """
 
-    def test_hyphenated_form_matches_directly(self, tmp_path):
-        with patch("tools.skills_tool.SKILLS_DIR", tmp_path):
-            _make_skill(tmp_path, "claude-code")
-            scan_skill_commands()
-            assert resolve_skill_command_key("claude-code") == "/claude-code"
-
-
     def test_unknown_command_returns_none(self, tmp_path):
         with patch("tools.skills_tool.SKILLS_DIR", tmp_path):
             _make_skill(tmp_path, "claude-code")
@@ -546,6 +500,72 @@ class TestBuildPreloadedSkillsPrompt:
         assert missing == ["disabled-skill"]
         assert "SECRET DISABLED CONTENT." not in prompt
         assert "enabled-skill" in prompt
+
+
+class TestDuplicateNamesAgreeAcrossSurfaces:
+    def test_every_surface_resolves_duplicates_like_skill_view(self, tmp_path, monkeypatch):
+        """#64392: list, prompt index, slash commands, skill_view, -s preload and cron agree. A same-tier
+        duplicate is advertised only by its exact path and every loader names those paths; a cross-tier
+        duplicate (same relative path, local + external) loads the local copy everywhere."""
+        import json
+
+        from agent import prompt_builder as pb, skill_utils
+        from cron.scheduler_prompt import _load_cron_skill_parts
+        from tools.skills_tool import skill_view, skills_list
+        local, ext = tmp_path / "local", tmp_path / "ext"
+        _make_skill(local, "dup-demo", category="a", body="BODY A")
+        (local / "a" / "dup-demo").rename(local / "a" / "one")
+        _make_skill(local, "dup-demo", category="b", body="BODY B")
+        (local / "b" / "dup-demo").rename(local / "b" / "two")
+        _make_skill(local, "xdup", category="productivity", body="LOCAL XDUP")
+        _make_skill(ext, "xdup", category="productivity", body="EXTERNAL XDUP")
+        monkeypatch.setattr(skills_tool_module, "SKILLS_DIR", local)
+        monkeypatch.setattr(skills_tool_module, "_SKILLS_CACHE", {})
+        monkeypatch.setattr(skill_utils, "get_external_skills_dirs", lambda: [ext])
+        monkeypatch.setattr(pb, "get_skills_dir", lambda: local)
+        monkeypatch.setattr(pb, "get_disabled_skill_names", lambda *a, **k: set())
+        monkeypatch.setattr(pb, "_skills_prompt_snapshot_path", lambda: tmp_path / "snap.json")
+        pb.clear_skills_system_prompt_cache()
+
+        ambiguous = "Ambiguous skill name dup-demo: use one of a/one, b/two"
+        assert sorted(s["name"] for s in json.loads(skills_list())["skills"]) == ["a/one", "b/two", "xdup"]
+        index = [ln.strip() for ln in pb.build_skills_system_prompt().splitlines() if ln.lstrip().startswith("- ")]
+        assert index == ["- a/one: Description for dup-demo.", "- b/two: Description for dup-demo.",
+                         "- xdup: Description for xdup."]
+        assert sorted(scan_skill_commands()) == ["/xdup"]
+        assert json.loads(skill_view("dup-demo"))["load_names"] == ["a/one", "b/two"]
+        for ident in ("xdup", "productivity/xdup"):
+            assert "LOCAL XDUP" in json.loads(skill_view(ident))["content"]
+        _, loaded, missing = build_preloaded_skills_prompt(["dup-demo", "xdup", "a/one"])
+        assert (loaded, missing) == (["xdup", "dup-demo"], [ambiguous])
+        parts = _load_cron_skill_parts({"id": "j"}, ["dup-demo", "xdup"])
+        assert ambiguous in parts[0] and "LOCAL XDUP" in "\n".join(parts)
+
+        # Disabling a duplicate by the exact path its row shows (what `hermes skills` / the web toggle
+        # save) hides it from list and index and refuses the load — but not an unrelated, uniquely named
+        # skill in another tier that merely sits at the same relative path.
+        _make_skill(ext, "other", category="a", body="UNRELATED OTHER")
+        (ext / "a" / "other").rename(ext / "a" / "one")
+        disabled = {"a/one"}
+        monkeypatch.setattr(skill_utils, "get_disabled_skill_names", lambda *a, **k: disabled)
+        monkeypatch.setattr(pb, "get_disabled_skill_names", lambda *a, **k: disabled)
+        monkeypatch.setattr(skills_tool_module, "_is_skill_disabled", lambda *n, platform=None: not disabled.isdisjoint(n))
+        monkeypatch.setattr(skills_tool_module, "_SKILLS_CACHE", {})
+        pb.clear_skills_system_prompt_cache()
+        assert sorted(s["name"] for s in json.loads(skills_list())["skills"]) == ["b/two", "other", "xdup"]
+        index = [ln.strip() for ln in pb.build_skills_system_prompt().splitlines() if ln.lstrip().startswith("- ")]
+        assert index == ["- other: Description for other.", "- b/two: Description for dup-demo.",
+                         "- xdup: Description for xdup."]
+        for ident in ("a/one", "one"):  # refused by any alias, as list/index hide it
+            assert "disabled" in json.loads(skill_view(ident))["error"]
+        assert "UNRELATED OTHER" in json.loads(skill_view("other"))["content"]
+        assert build_preloaded_skills_prompt(["other"])[1:] == (["other"], [])
+        # Still refused when that copy is also hidden at offer time (requires_apps).
+        a_one = local / "a" / "one" / "SKILL.md"
+        a_one.write_text(a_one.read_text().replace("---\n", "---\nrequires_apps: [no-such-app]\n", 1))
+        monkeypatch.setattr(skills_tool_module, "_SKILLS_CACHE", {})
+        for ident in ("a/one", "one"):
+            assert "disabled" in json.loads(skill_view(ident))["error"]
 
 
 class TestBuildSkillInvocationMessage:

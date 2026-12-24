@@ -1,0 +1,19 @@
+name: hireko
+title: Hireko
+repo: https://github.com/Hireko-Harness-Public-Integration/hermes_local_harness_hireko_plugin
+subdir: .hermes-plugin
+sha: 0507e82e6d8d4c62eb74039dcebe135f328bc102
+version: "0.3.2"
+image: https://raw.githubusercontent.com/Hireko-Harness-Public-Integration/hermes_local_harness_hireko_plugin/0507e82e6d8d4c62eb74039dcebe135f328bc102/.hermes-plugin/assets/hireko-image.png
+description: "Find jobs by title or skill, create screening links to share with candidates, and review candidate match scores in Hermes. Disclosure — A helper on your computer sends your recruiting requests and access token to Hireko. You sign in on your company’s Hireko page, and Hireko’s sign-in provider renews your session. The plugin uses a connection limited to your computer for browser sign-in and the optional settings page. Hermes profiles under the same computer account share sign-in tokens stored in the macOS Keychain or a private file."
+maintainer: HireKoAI
+tier: community
+category: tools
+docs_url: https://github.com/Hireko-Harness-Public-Integration/hermes_local_harness_hireko_plugin/tree/0507e82e6d8d4c62eb74039dcebe135f328bc102/.hermes-plugin#readme
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

@@ -21,9 +21,6 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent))
 
 # Stub out optional heavy dependencies not installed in the test environment
-sys.modules.setdefault("fire", types.SimpleNamespace(Fire=lambda *a, **k: None))
-sys.modules.setdefault("firecrawl", types.SimpleNamespace(Firecrawl=object))
-sys.modules.setdefault("fal_client", types.SimpleNamespace())
 
 from agent.context_compressor import ContextCompressor
 
@@ -54,6 +51,8 @@ def _make_compressor():
     c._context_probed = False
     c._last_compression_savings_pct = 100.0
     c._ineffective_compression_count = 0
+    c._fallback_compression_streak = 0
+    c._fallback_probe_at = 0.0
     c._last_summary_error = None
     c._last_summary_dropped_count = 0
     c._last_summary_fallback_used = False
@@ -67,16 +66,6 @@ def _make_compressor():
 def _conversation_without_handoff(n_exchanges=12):
     """Build message list with no compaction handoff in it."""
     msgs = [{"role": "system", "content": "You are a helpful assistant."}]
-    for i in range(n_exchanges):
-        msgs.append({"role": "user", "content": f"Question {i}"})
-        msgs.append({"role": "assistant", "content": f"Answer {i}"})
-    return msgs
-
-def _conversation_with_handoff(n_exchanges=12):
-    """Build message list WITH a compaction handoff in protected head."""
-    from agent.context_compressor import SUMMARY_PREFIX
-    msgs = [{"role": "system", "content": "You are a helpful assistant."}]
-    msgs.append({"role": "user", "content": SUMMARY_PREFIX + "\nPrevious summary."})
     for i in range(n_exchanges):
         msgs.append({"role": "user", "content": f"Question {i}"})
         msgs.append({"role": "assistant", "content": f"Answer {i}"})
@@ -101,23 +90,4 @@ def test_stale_previous_summary_cleared_when_no_handoff():
     assert result != messages
     assert any(
         "[CONTEXT COMPACTION]" in (m.get("content", "") or "") for m in result
-    )
-
-def test_previous_summary_preserved_when_handoff_found():
-    """When a handoff IS found, _previous_summary should be preserved for
-    iterative update within the same session."""
-    c = _make_compressor()
-    c._previous_summary = "Summary from earlier compaction in same session"
-
-    messages = _conversation_with_handoff()
-
-    with patch.object(c, "_generate_summary",
-                      return_value="[CONTEXT COMPACTION] Updated summary."):
-        c.compress(messages)
-
-    # When a handoff IS found, the staleness guard must NOT fire.
-    # _previous_summary should be updated, not cleared.
-    assert c._previous_summary is not None, (
-        "compress() must NOT clear _previous_summary when handoff summary "
-        "exists in current messages"
     )

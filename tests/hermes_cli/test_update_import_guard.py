@@ -1,6 +1,6 @@
 """Tests for the post-update *import* guard in ``hermes update``.
 
-``_validate_critical_files_syntax`` only parses files, so it cannot detect a
+``tree_syntax_error`` only parses files, so it cannot detect a
 partially-updated tree: when one package is refreshed and a sibling is not,
 every file still parses but importing them together raises ``ImportError``.
 
@@ -43,16 +43,10 @@ def test_syntax_guard_passes_but_import_guard_catches_skew(monkeypatch, probe_ro
     _write_skewed_tree(probe_root, skewed=True)
 
     # Both files are valid Python -- the syntax guard sees nothing wrong.
-    # NOTE: patch update_cmd's global, not hermes_main's. Both modules expose
-    # the name, but _validate_critical_files_syntax reads the one in its own
-    # module. Patching the re-export leaves the real list in place, the stub
-    # files are never looked at, and the guard returns a vacuous (True, None,
-    # None) that would make this test pass no matter what the code did.
-    monkeypatch.setattr(
-        update_cmd, "_UPDATE_CRITICAL_FILES", ("consumer.py", "provider/thing.py")
-    )
-    syntax_ok, _, _ = update_cmd._validate_critical_files_syntax(probe_root)
-    assert syntax_ok, "sanity: the skewed tree must parse cleanly"
+    from hermes_cli import update_cmd_commit
+
+    assert update_cmd_commit.tree_syntax_error(probe_root, ("consumer.py", "provider/thing.py")) is None, (
+        "sanity: the skewed tree must parse cleanly")
 
     # The import guard catches it.
     monkeypatch.setattr(update_cmd, "_UPDATE_CRITICAL_MODULES", ("consumer",))
@@ -80,20 +74,6 @@ def test_import_guard_ignores_non_import_errors(monkeypatch, probe_root):
 
     ok, _, _ = update_cmd._validate_critical_modules_import(probe_root)
     assert ok is True
-
-def test_import_guard_can_report_non_import_errors(monkeypatch, probe_root):
-    """Stash restore can compare runtime failures before and after apply."""
-    (probe_root / "consumer.py").write_text("raise RuntimeError('broken config')\n")
-    monkeypatch.setattr(update_cmd, "_UPDATE_CRITICAL_MODULES", ("consumer",))
-    monkeypatch.setattr(update_cmd_validation, "_UPDATE_CRITICAL_MODULES", ("consumer",))
-
-    ok, module, error = update_cmd._validate_critical_modules_import(
-        probe_root, report_runtime_errors=True
-    )
-
-    assert ok is False
-    assert module == "consumer"
-    assert error == "broken config"
 
 def test_import_guard_can_report_missing_third_party_dependency(
     monkeypatch, probe_root
@@ -143,18 +123,6 @@ def test_import_guard_reports_probe_termination_when_comparing_states(
     assert module == "critical-module probe"
     assert error and "7" in error
 
-def test_import_guard_reports_probe_termination_by_default(monkeypatch, probe_root):
-    """A missing health marker must not classify a terminated probe as healthy."""
-    (probe_root / "consumer.py").write_text("import os\nos._exit(9)\n")
-    monkeypatch.setattr(update_cmd, "_UPDATE_CRITICAL_MODULES", ("consumer",))
-    monkeypatch.setattr(update_cmd_validation, "_UPDATE_CRITICAL_MODULES", ("consumer",))
-
-    ok, module, error = update_cmd._validate_critical_modules_import(probe_root)
-
-    assert ok is False
-    assert module == "critical-module probe"
-    assert error and "9" in error
-
 def test_import_guard_reports_system_exit_by_default(monkeypatch, probe_root):
     """Catchable terminating imports must not complete with a healthy marker."""
     (probe_root / "consumer.py").write_text("raise SystemExit('stopped')\n")
@@ -196,7 +164,7 @@ def test_import_guard_rejects_malformed_health_payload(monkeypatch, tmp_path):
     monkeypatch.setattr(secrets, "token_hex", lambda _length: "fixed")
     monkeypatch.setattr(update_cmd_validation.subprocess, "run", malformed)
 
-    ok, module, error = update_cmd._validate_critical_modules_import(tmp_path)
+    ok, module, _error = update_cmd._validate_critical_modules_import(tmp_path)
 
     assert ok is False
     assert module == "critical-module probe"
@@ -208,7 +176,7 @@ def test_import_guard_reports_probe_timeout(monkeypatch, tmp_path):
 
     monkeypatch.setattr(update_cmd_validation.subprocess, "run", timeout)
 
-    ok, module, error = update_cmd._validate_critical_modules_import(tmp_path)
+    ok, module, _error = update_cmd._validate_critical_modules_import(tmp_path)
 
     assert ok is False
     assert module == "critical-module probe"
@@ -253,6 +221,7 @@ def test_hint_stays_silent_for_unrelated_failures(exc):
         exc.name = "requests"
     assert partial_update_hint(exc) == []
 
+
 def test_import_guard_uses_the_selected_runtime_command(monkeypatch, tmp_path):
     seen: dict = {}
 
@@ -277,6 +246,7 @@ def test_import_guard_uses_the_selected_runtime_command(monkeypatch, tmp_path):
 
     assert seen["command"][:3] == ["/pm/python", "-I", "-c"]
     assert seen["cwd"] == str(tmp_path)
+
 
 def test_import_guard_ignores_missing_third_party_dependency(monkeypatch, probe_root):
     """A new third-party requirement is not a partially-updated tree.

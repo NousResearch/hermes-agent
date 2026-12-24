@@ -1,10 +1,10 @@
+import type { ReloadMcpResult } from '@hermes/shared/gateway-events'
 import type {
   BrowserManageResponse,
   CommandsCatalogResponse,
   DelegationPauseResponse,
   ProcessStopResponse,
   ReloadEnvResponse,
-  ReloadMcpResponse,
   RollbackDiffResponse,
   RollbackListResponse,
   RollbackRestoreResponse,
@@ -12,14 +12,20 @@ import type {
   SpawnTreeListResponse,
   SpawnTreeLoadResponse,
   ToolsConfigureResponse
-} from '../../../gatewayTypes.js'
+} from '@hermes/shared/gateway-types'
+
 import { t } from '../../../i18n/runtime.js'
+import { appendTranscriptMessage } from '../../../lib/messages.js'
 import type { PanelSection } from '../../../types.js'
 import { applyDelegationStatus, getDelegationState } from '../../delegationStore.js'
 import { patchOverlayState } from '../../overlayStore.js'
 import { getSpawnHistory, pushDiskSnapshot, setDiffPair, type SpawnSnapshot } from '../../spawnHistoryStore.js'
+import { turnController } from '../../turnController.js'
 import { noSkillsInstalled } from '../../userMessages.js'
-import type { SlashCommand } from '../types.js'
+import { canonicalTools } from '../canonicalSessionCommands.js'
+import type { SlashCommand, SlashRunCtx } from '../types.js'
+
+import { runPluginsUpdateAll } from './pluginsUpdateAll.js'
 
 interface SkillInfo {
   category?: string
@@ -63,13 +69,97 @@ interface SkillsReloadResponse {
   output?: string
 }
 
+/** `/reload mcp [now|always]` (formerly `/reload-mcp`). The gateway parses the typed answer (`answer`)
+ *  and owns the consent gate, so this client keeps no word list of its own. */
+function reloadMcp(arg: string, ctx: SlashRunCtx): void {
+  const answer = (arg || '').trim()
+
+  ctx.gateway
+    .rpc<ReloadMcpResult>('reload.mcp', { session_id: ctx.sid, ...(answer ? { answer } : {}) })
+    .then(
+      ctx.guarded<ReloadMcpResult>(r => {
+        if (r.status === 'confirm_required' || r.status === 'cancelled') {
+          ctx.transcript.sys(r.message || t('slashCmd.ops.reloadMcp.confirmRequired'))
+
+          return
+        }
+
+        if (r.status === 'reloaded') {
+          // The owner's message carries what did not apply (a busy chat keeps its tools, servers that
+          // did not connect, an opt-out that did not save); the reload itself is always confirmed after it.
+          if (r.message) {
+            ctx.transcript.sys(r.message)
+          }
+
+          ctx.transcript.sys(t(r.opted_out ? 'slashCmd.ops.reloadMcp.reloadedAlways' : 'slashCmd.ops.reloadMcp.reloaded'))
+
+          return
+        }
+
+        ctx.transcript.sys(t('slashCmd.ops.reloadMcp.complete'))
+      })
+    )
+    .catch(ctx.guardedErr)
+}
+
+/** `/reload skills` (formerly `/reload-skills`). */
+function reloadSkills(ctx: SlashRunCtx): void {
+  // Bound to the session so the rescan and the refreshed catalog see its
+  // repo's project-local skills, not the launch environment's.
+  const params = ctx.sid ? { session_id: ctx.sid } : {}
+
+  ctx.gateway
+    .rpc<SkillsReloadResponse>('skills.reload', params)
+    .then(
+      ctx.guarded<SkillsReloadResponse>(r => {
+        ctx.transcript.page(
+          r.output || t('slashCmd.ops.reloadSkills.reloaded'),
+          t('slashCmd.ops.reloadSkills.pageTitle')
+        )
+        ctx.gateway
+          .rpc<CommandsCatalogResponse>('commands.catalog', params)
+          .then(
+            ctx.guarded<CommandsCatalogResponse>(catalog => {
+              if (!catalog?.pairs) {
+                return
+              }
+
+              ctx.local.setCatalog({
+                canon: (catalog.canon ?? {}) as Record<string, string>,
+                categories: catalog.categories ?? [],
+                commands: catalog.commands ?? {},
+                pairs: catalog.pairs as [string, string][],
+                retired: catalog.retired ?? {},
+                skillCount: (catalog.skill_count ?? 0) as number,
+                sub: (catalog.sub ?? {}) as Record<string, string[]>
+              })
+            })
+          )
+          .catch(() => {})
+      })
+    )
+    .catch(ctx.guardedErr)
+}
+
 export const opsCommands: SlashCommand[] = [
   {
     help: 'stop background processes',
     name: 'stop',
     run: (_arg, ctx) => {
+      // Registry busy policy `interrupt_then_dispatch` (classic /stop, Desktop /stop): end the
+      // running turn first, then stop this session's processes — session-scoped on the shared
+      // owner, never the legacy registry-wide kill_all (every chat's, every profile's).
+      if (ctx.gateway.gw?.isCanonical && ctx.ui.busy && ctx.sid) {
+        void turnController.interruptTurn({
+          appendMessage: msg => ctx.transcript.setHistoryItems(prev => appendTranscriptMessage(prev, msg)),
+          gw: ctx.gateway.gw,
+          sid: ctx.sid,
+          sys: ctx.transcript.sys
+        }, { userStop: true })
+      }
+
       ctx.gateway
-        .rpc<ProcessStopResponse>('process.stop', {})
+        .rpc<ProcessStopResponse>('process.stop', ctx.sid ? { session_id: ctx.sid } : {})
         .then(
           ctx.guarded<ProcessStopResponse>(r => {
             const killed = Number(r.killed ?? 0)
@@ -83,56 +173,27 @@ export const opsCommands: SlashCommand[] = [
   },
 
   {
-    aliases: ['reload_mcp'],
-    help: 'reload MCP servers in the live session (warns about prompt cache invalidation)',
-    name: 'reload-mcp',
-    run: (arg, ctx) => {
-      // Parse arg: `now` / `always` skip the confirmation gate.
-      // `always` additionally persists approvals.mcp_reload_confirm=false.
-      const a = (arg || '').trim().toLowerCase()
-
-      const params: { session_id: string | null; confirm?: boolean; always?: boolean } = {
-        session_id: ctx.sid
-      }
-
-      if (a === 'now' || a === 'approve' || a === 'once' || a === 'yes') {
-        params.confirm = true
-      } else if (a === 'always') {
-        params.confirm = true
-        params.always = true
-      }
-
-      ctx.gateway
-        .rpc<ReloadMcpResponse>('reload.mcp', params)
-        .then(
-          ctx.guarded<ReloadMcpResponse>(r => {
-            if (r.status === 'confirm_required') {
-              ctx.transcript.sys(r.message || t('slashCmd.ops.reloadMcp.confirmRequired'))
-
-              return
-            }
-
-            if (r.status === 'reloaded') {
-              ctx.transcript.sys(
-                params.always ? t('slashCmd.ops.reloadMcp.reloadedAlways') : t('slashCmd.ops.reloadMcp.reloaded')
-              )
-
-              return
-            }
-
-            ctx.transcript.sys(t('slashCmd.ops.reloadMcp.complete'))
-          })
-        )
-        .catch(ctx.guardedErr)
-    }
-  },
-
-  {
-    help: 're-read ~/.hermes/.env into the running gateway (CLI parity)',
+    help: 'reload .env, or MCP servers / skills: /reload [mcp|skills]',
     name: 'reload',
-    run: (_arg, ctx) => {
+    run: (arg, ctx) => {
+      const [sub = '', ...rest] = arg.trim().split(/\s+/).filter(Boolean)
+      const target = sub.toLowerCase()
+
+      if (target === 'mcp') {
+        return reloadMcp(rest.join(' '), ctx)
+      }
+
+      if (target === 'skills') {
+        return reloadSkills(ctx)
+      }
+
+      if (target) {
+        return ctx.transcript.sys(t('slashCmd.ops.reloadEnv.usage'))
+      }
+
+      // The shared gateway serves `/reload` for one session this client controls.
       ctx.gateway
-        .rpc<ReloadEnvResponse>('reload.env', {})
+        .rpc<ReloadEnvResponse>('reload.env', ctx.gateway.gw?.isCanonical && ctx.sid ? { session_id: ctx.sid } : {})
         .then(
           ctx.guarded<ReloadEnvResponse>(r => {
             const n = Number(r.updated ?? 0)
@@ -147,7 +208,7 @@ export const opsCommands: SlashCommand[] = [
   },
 
   {
-    help: 'manage browser CDP connection [connect|disconnect|status]',
+    help: 'manage the agent browser [connect|disconnect|status]',
     name: 'browser',
     run: (arg, ctx) => {
       const [rawAction = 'status', ...rest] = arg.trim().split(/\s+/).filter(Boolean)
@@ -165,7 +226,11 @@ export const opsCommands: SlashCommand[] = [
       }
 
       ctx.gateway
-        .rpc<BrowserManageResponse>('browser.manage', { action, session_id: sid, ...(url && { url }) })
+        .rpc<BrowserManageResponse>('browser.manage', {
+          action,
+          session_id: sid,
+          ...(url && { url })
+        })
         .then(
           ctx.guarded<BrowserManageResponse>(r => {
             // Without a session we can't subscribe to streamed
@@ -262,11 +327,20 @@ export const opsCommands: SlashCommand[] = [
       }
 
       const hash = first
-      const filePath = rest.join(' ').trim()
+      // Main's --all/--force: a whole-tree restore also reverts hand-edits. A flag, never a path.
+      const isAll = (arg: string) => ['--all', '--force'].includes(arg.toLowerCase())
+
+      const filePath = rest
+        .filter(arg => !isAll(arg))
+        .join(' ')
+        .trim()
+
+      const all = !filePath && rest.some(isAll)
 
       return ctx.gateway
         .rpc<RollbackRestoreResponse>('rollback.restore', {
           ...(filePath ? { file_path: filePath } : {}),
+          ...(all ? { all } : {}),
           hash,
           session_id: ctx.sid
         })
@@ -281,6 +355,20 @@ export const opsCommands: SlashCommand[] = [
             const target = filePath || t('slashCmd.ops.rollback.workspaceTarget')
             const detail = r.reason || r.message || r.restored_to || t('slashCmd.ops.rollback.restoredDetail')
             ctx.transcript.sys(t('slashCmd.ops.rollback.restored', target, detail))
+
+            // What a safe whole-tree restore left alone, as main's CLI lists it: the first five paths.
+            const summarize = (paths: string[]) =>
+              paths.slice(0, 5).join(', ') + (paths.length > 5 ? t('slashCmd.ops.rollback.morePaths', paths.length - 5) : '')
+
+            for (const [key, paths] of [
+              ['keptUserEdits', r.skipped_user_edits],
+              ['keptOversize', r.skipped_oversize],
+              ['failedDeletes', r.failed_deletes]
+            ] as const) {
+              if (paths?.length) {
+                ctx.transcript.sys(t(`slashCmd.ops.rollback.${key}`, summarize(paths)))
+              }
+            }
 
             if ((r.history_removed ?? 0) > 0) {
               ctx.transcript.setHistoryItems(prev => ctx.transcript.trimLastExchange(prev))
@@ -460,47 +548,6 @@ export const opsCommands: SlashCommand[] = [
 
       setDiffPair({ baseline, candidate })
       patchOverlayState({ agents: true, agentsInitialHistoryIndex: 0 })
-    }
-  },
-
-  {
-    aliases: ['reload_skills'],
-    help: 're-scan installed skills in the live TUI gateway',
-    name: 'reload-skills',
-    run: (_arg, ctx) => {
-      // Bound to the session so the rescan and the refreshed catalog see its
-      // repo's project-local skills, not the launch environment's.
-      const params = ctx.sid ? { session_id: ctx.sid } : {}
-
-      ctx.gateway
-        .rpc<SkillsReloadResponse>('skills.reload', params)
-        .then(
-          ctx.guarded<SkillsReloadResponse>(r => {
-            ctx.transcript.page(
-              r.output || t('slashCmd.ops.reloadSkills.reloaded'),
-              t('slashCmd.ops.reloadSkills.pageTitle')
-            )
-            ctx.gateway
-              .rpc<CommandsCatalogResponse>('commands.catalog', params)
-              .then(
-                ctx.guarded<CommandsCatalogResponse>(catalog => {
-                  if (!catalog?.pairs) {
-                    return
-                  }
-
-                  ctx.local.setCatalog({
-                    canon: (catalog.canon ?? {}) as Record<string, string>,
-                    categories: catalog.categories ?? [],
-                    pairs: catalog.pairs as [string, string][],
-                    skillCount: (catalog.skill_count ?? 0) as number,
-                    sub: (catalog.sub ?? {}) as Record<string, string[]>
-                  })
-                })
-              )
-              .catch(() => {})
-          })
-        )
-        .catch(ctx.guardedErr)
     }
   },
 
@@ -698,6 +745,12 @@ export const opsCommands: SlashCommand[] = [
   },
 
   {
+    help: 'manage connector accounts: list, rename, add another, reconnect, remove',
+    name: 'connectors',
+    run: () => patchOverlayState({ connectors: true })
+  },
+
+  {
     help: 'view & toggle plugins (no arg opens the hub; enable/disable <name> for direct toggle)',
     name: 'plugins',
     run: (arg, ctx, cmd) => {
@@ -706,6 +759,10 @@ export const opsCommands: SlashCommand[] = [
       // text slash worker so it stays at parity with `hermes plugins`.
       if (!arg.trim()) {
         return patchOverlayState({ pluginsHub: true })
+      }
+
+      if (arg.trim() === 'update') {
+        return runPluginsUpdateAll(ctx)
       }
 
       ctx.gateway.gw
@@ -730,6 +787,18 @@ export const opsCommands: SlashCommand[] = [
     name: 'tools',
     run: (arg, ctx, cmd) => {
       const [subcommand, ...names] = arg.trim().split(/\s+/).filter(Boolean)
+
+      if (ctx.sid && ctx.gateway.gw?.isCanonical) {
+        // The shared gateway freezes a session's toolsets at launch (the classic CLI refuses the
+        // same change): say so instead of answering enable/disable with the unchanged list.
+        if (subcommand === 'disable' || subcommand === 'enable') {
+          return ctx.transcript.sys(t('canonical.controls.notAvailable', `tools ${subcommand}`))
+        }
+
+        ctx.ran?.()
+
+        return canonicalTools(ctx)
+      }
 
       if (subcommand !== 'disable' && subcommand !== 'enable') {
         ctx.gateway.gw

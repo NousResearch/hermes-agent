@@ -6,7 +6,7 @@ from __future__ import annotations
 import json
 from typing import List, Optional
 
-from tools import write_approval as wa
+from approval import write_approval as wa
 
 
 def _fmt_state(subsystem: str) -> str:
@@ -33,7 +33,7 @@ def _fmt_pending_list(subsystem: str) -> str:
 
 
 def handle_pending_subcommand(
-    subsystem: str, args: List[str], *, memory_store=None, set_mode_fn=None) -> Optional[str]:
+    subsystem: str, args: list[str], *, memory_store=None, set_mode_fn=None) -> Optional[str]:
     """Dispatch a /memory or /skills write-approval subcommand.
 
     ``memory_store`` applies approved memory writes (CLI passes its live store; gateway a freshly
@@ -61,7 +61,7 @@ def _usage(subsystem: str) -> str:
     return f"Usage: /{subsystem} approve|reject <id>  (or 'all')"
 
 
-def _approve(subsystem: str, rest: List[str], memory_store) -> str:
+def _approve(subsystem: str, rest: list[str], memory_store) -> str:
     if not rest:
         return _usage(subsystem)
     target = rest[0]
@@ -76,23 +76,32 @@ def _approve(subsystem: str, rest: List[str], memory_store) -> str:
             return f"No pending {subsystem} write with id '{target}'."
         targets = [rec]
 
-    applied, failed, overwritten, removed = 0, [], [], []
+    applied, failed, overwritten, patched, removed = 0, [], [], [], []
+    warnings = []
     for rec in targets:
         ok, msg, result = _apply_one(subsystem, rec, memory_store)
         if ok:
             wa.discard_pending(subsystem, rec["id"])
             applied += 1
+            if result.get("cron_warning"):
+                warnings.append(f"{rec['id']}: {result['cron_warning']}")
             overwritten.extend(f"  {rec['id']}: {text}" for text in _changed_entries(result, "replaced"))
+            patched.extend(f"  {rec['id']}: {text}" for text in _changed_entries(result, "patched"))
             removed.extend(f"  {rec['id']}: {text}" for text in _changed_entries(result, "removed"))
         else:
             failed.append(f"{rec['id']}: {msg}")
 
     out = [f"Approved {applied} {subsystem} write(s)."]
+    out.extend(warnings)
     if overwritten:
         # A memory 'replace' overwrites the WHOLE matched entry (#117952); the approver
         # is the last person who can notice a clause went missing, so show what was lost.
         out.append("Overwrote entire entry (re-add anything you still need):")
         out.extend(overwritten)
+    if patched:
+        # A patch keeps the rest of the entry, so show it as it was, not as lost text.
+        out.append("Patched entry (as it was before the edit):")
+        out.extend(patched)
     if removed:
         out.append("Removed entry (re-add anything you still need):")
         out.extend(removed)
@@ -102,21 +111,75 @@ def _approve(subsystem: str, rest: List[str], memory_store) -> str:
     return "\n".join(out)
 
 
-def _changed_entries(result: dict, kind: str) -> List[str]:
-    """Full text of every entry a memory replace overwrote (``kind="replaced"``) or remove
-    deleted (``"removed"``), single-op or batch shape."""
+def _changed_entries(result: dict, kind: str) -> list[str]:
+    """Full text of every entry a memory write changed, single-op or batch shape."""
     single = result.get(f"{kind}_entry")
+    if kind == "patched" and single is None:
+        single = result.get("patched_entry_before")
     batch = result.get(f"{kind}_entries") or {}
     return ([single] if single else []) + [batch[k] for k in sorted(batch, key=int)]
 
 
-def _matched_entries(payload) -> List[str]:
+def _matched_entries(payload) -> list[str]:
     """The full entry each staged memory replace/remove is pinned to: the summary shows only
     the old_text search string, and approval applies to this entry, not to that search."""
     from tools.memory_tool import destructive_ops
     return [f"{op['action']}s entry: {op['matched_entry']}" if op.get("matched_entry")
             else f"{op['action']}: unpinned legacy target \u2014 reject and recreate before approving"
             for op in destructive_ops(payload)]
+
+
+def _pending_destination_write(destination: str, current_id: str) -> Optional[str]:
+    """Check the live queue: earlier approvals may have succeeded or rolled back."""
+    from agent.skill_utils import parse_frontmatter
+    from tools.skill_manager_tool import _find_skill
+
+    def normalize(name):
+        return name.strip().replace("\\", "/").rstrip("/")
+
+    # The replay resolver accepts literal display names, including slashes.
+    # Do not rewrite a valid alias into the name of a different skill.
+    target = _find_skill(destination)
+    if not target:
+        destination = normalize(destination)
+        target = _find_skill(destination)
+    directory_match = False
+    if target:
+        from tools.skills_tool import _skills_dir
+        path = target["path"]
+        directory_match = path.name == destination or (
+            path.is_relative_to(_skills_dir()) and path.relative_to(_skills_dir()).as_posix() == destination
+        )
+    for record in wa.list_pending(wa.SKILLS):
+        if record["id"] == current_id:
+            continue
+        payload = record["payload"]
+        for op in payload.get("operations") or [payload]:
+            name = op.get("name") or payload.get("name")
+            if not name:
+                continue
+            # Resolve display-name aliases and distinguish same-named skills
+            # in different categories. A pending create may not resolve yet.
+            if op.get("action") == "create":
+                if category := op.get("category"):
+                    name = f"{category}/{name}"
+                if not directory_match:
+                    metadata, _ = parse_frontmatter((op.get("content") or "")[:4000])
+                    if metadata.get("name") == destination:
+                        return record["id"]
+            found = _find_skill(name)
+            if not found:
+                name = normalize(name)
+                found = _find_skill(name)
+            if name == destination:
+                return record["id"]
+            if target and found:
+                if target["path"].resolve() == found["path"].resolve():
+                    return record["id"]
+            elif "/" not in name or "/" not in destination:
+                if name.rsplit("/", 1)[-1] == destination.rsplit("/", 1)[-1]:
+                    return record["id"]
+    return None
 
 
 def _apply_one(subsystem: str, rec, memory_store):
@@ -130,13 +193,17 @@ def _apply_one(subsystem: str, rec, memory_store):
             result = apply_memory_pending(payload, memory_store)
         else:
             from tools.skill_manager_tool import apply_skill_pending
-            result = json.loads(apply_skill_pending(payload))
+            if payload.get("action") == "delete" and (dest := (payload.get("absorbed_into") or "").strip()):
+                if pending := _pending_destination_write(dest, rec["id"]):
+                    return False, (f"Kept the source skill. Review pending write {pending} to '{dest}', "
+                                   "then verify it covers the source before approving deletion."), {}
+            result = json.loads(apply_skill_pending(payload, origin=rec.get("origin", "foreground")))
         return bool(result.get("success")), result.get("error", ""), result
     except Exception as e:
         return False, str(e), {}
 
 
-def _reject(subsystem: str, rest: List[str]) -> str:
+def _reject(subsystem: str, rest: list[str]) -> str:
     if not rest:
         return _usage(subsystem)
     target = rest[0]
@@ -148,7 +215,7 @@ def _reject(subsystem: str, rest: List[str]) -> str:
     return f"No pending {subsystem} write with id '{target}'."
 
 
-def _diff(rest: List[str]) -> str:
+def _diff(rest: list[str]) -> str:
     if not rest:
         return "Usage: /skills diff <id>"
     rec = wa.get_pending(wa.SKILLS, rest[0])
@@ -162,7 +229,7 @@ _APPROVAL_VALUES = {
     **dict.fromkeys(("off", "false", "no", "0", "disable", "disabled"), False)}
 
 
-def _set_approval(subsystem: str, rest: List[str], set_mode_fn) -> str:
+def _set_approval(subsystem: str, rest: list[str], set_mode_fn) -> str:
     """Turn the approval gate on/off for a subsystem."""
     if not rest:
         return (f"{_fmt_state(subsystem)}\n"
@@ -176,7 +243,8 @@ def _set_approval(subsystem: str, rest: List[str], set_mode_fn) -> str:
         return (f"To change the {subsystem} approval gate, run:\n"
                 f"  hermes config set {subsystem}.write_approval {val}")
     try:
-        set_mode_fn(enabled)
+        if set_mode_fn(enabled) is False:  # the setter already said why
+            return f"{subsystem}.write_approval was not changed."
     except Exception as e:
         return f"Failed to set {subsystem}.write_approval: {e}"
     return f"{subsystem}.write_approval set to '{'on' if enabled else 'off'}'."

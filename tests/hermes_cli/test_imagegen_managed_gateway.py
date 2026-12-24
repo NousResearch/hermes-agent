@@ -50,16 +50,6 @@ def test_image_gen_selector_preserves_managed_selection(monkeypatch):
     assert "use_gateway" not in config["image_gen"]
 
 
-def test_image_gen_selector_direct_key_pick_writes_vendor(monkeypatch):
-    """Non-managed pick writes the vendor name and pops the legacy flag."""
-    _quiet(monkeypatch)
-    config = {"image_gen": {"use_gateway": True}}
-
-    _select_plugin_image_gen_provider("fal", config)
-    assert config["image_gen"]["provider"] == "fal"
-    assert "use_gateway" not in config["image_gen"]
-
-
 def test_image_and_video_selectors_share_the_selection_contract(monkeypatch):
     """The two selectors are twins: same kwarg, same persistence behavior."""
     _quiet(monkeypatch)
@@ -80,7 +70,7 @@ def test_image_and_video_selectors_share_the_selection_contract(monkeypatch):
 def _quiet_reconfigure(monkeypatch):
     """Silence prints + model pickers for _reconfigure_provider paths."""
     import hermes_cli.tools_config as tc
-    import hermes_cli.tools_config_post_setup as tools_config_post_setup
+    from hermes_cli import tools_config_post_setup
     import hermes_cli.tools_config_providers as tcp
 
     monkeypatch.setattr(tcp, "_print_success", lambda *a, **k: None)

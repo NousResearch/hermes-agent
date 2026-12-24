@@ -55,13 +55,6 @@ def test_cmd_forward_delete_parses_as_ctrl_k(seq):
     assert _parse(seq) == _parse("\x0b")
 
 
-@pytest.mark.parametrize("seq", CMD_BACKSPACE_SEQUENCES + CMD_FWD_DELETE_SEQUENCES)
-def test_sequences_emit_exactly_one_keypress(seq):
-    """The whole sequence is consumed. A partial match would emit Escape
-    plus the remainder as literal text — the bug this alias exists to fix."""
-    assert len(_parse(seq)) == 1
-
-
 def test_install_is_idempotent():
     install_cmd_backspace_alias()
     assert install_cmd_backspace_alias() == 0

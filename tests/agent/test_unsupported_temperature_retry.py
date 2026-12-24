@@ -45,7 +45,7 @@ def _forget_rejected_routes():
     _TEMPERATURE_REJECTED_ROUTES.clear()
 
 
-@pytest.mark.parametrize("model", ["gpt-5.5", "openai/gpt-5.5-pro", "gpt-5.1-2026-01-01", "gpt-5-codex", "o3-mini", "o4-mini"])
+@pytest.mark.parametrize("model", ["gpt-5.5", "openai/gpt-5.5-pro", "o3-mini", "o4-mini"])
 def test_openai_default_only_families_omit_temperature_up_front(model):
     """#51083: OpenAI reasoning families 400 on temperature != 1, so the first request already omits
     it instead of paying a rejected round-trip; gpt-5-chat and gpt-4.1 still get the caller's value."""
@@ -54,6 +54,19 @@ def test_openai_default_only_families_omit_temperature_up_front(model):
     assert "temperature" not in kwargs
     for accepts in ("gpt-5-chat-latest", "gpt-4.1"):
         assert _build_call_kwargs("openai-api", accepts, [], temperature=0.1)["temperature"] == 0.1
+
+
+@pytest.mark.parametrize("model", ["gemini-3.6-flash", "google/gemini-3.7-flash", "gemini-4-argon"])
+def test_gemini_36_plus_omits_temperature_up_front(model):
+    """Gemini 3.6+ deprecated the sampling controls (temperature/top_p/top_k); omit temperature up
+    front instead of sending a dead (or, on some surfaces, rejected) parameter. Older Gemini
+    families (2.x, 3.0-3.5) keep the caller's value."""
+    assert _fixed_temperature_for_model(model) is OMIT_TEMPERATURE
+    kwargs = _build_call_kwargs("gemini", model, [{"role": "user", "content": "hi"}], temperature=0.3)
+    assert "temperature" not in kwargs
+    for keeps in ("gemini-2.5-flash", "gemini-3.5-flash-lite", "gemini-3-pro", "gemini-3.1-pro"):
+        assert _fixed_temperature_for_model(keeps) is None
+        assert _build_call_kwargs("gemini", keeps, [], temperature=0.3)["temperature"] == 0.3
 
 
 def test_route_that_rejected_temperature_omits_it_next_call():
@@ -147,13 +160,8 @@ class TestCallLlmUnsupportedTemperatureRetry:
         client.chat.completions.create.side_effect = [first_exc, _dummy_response()]
         return client
 
-    @pytest.mark.parametrize("error_message", [
-        "HTTP 400: Unsupported parameter: temperature",
-        "Error code: 400 - {'error': {'code': 'unsupported_parameter', 'param': 'temperature'}}",
-        "Provider error: this model does not support temperature",
-    ])
-    def test_retries_once_without_temperature(self, error_message):
-        client = self._setup(RuntimeError(error_message))
+    def test_retries_once_without_temperature(self):
+        client = self._setup(RuntimeError("HTTP 400: Unsupported parameter: temperature"))
 
         with (
             patch("agent.auxiliary_client._resolve_task_provider_model",

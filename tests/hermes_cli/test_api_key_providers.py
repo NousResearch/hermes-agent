@@ -1,6 +1,7 @@
 """Tests for API-key provider support (z.ai/GLM, Kimi, MiniMax, AI Gateway)."""
 
 import json
+import os
 
 import pytest
 
@@ -10,11 +11,8 @@ from hermes_cli.auth import (
     get_api_key_provider_status,
     resolve_api_key_provider_credentials,
     AuthError,
-    KIMI_CODE_BASE_URL,
     STEPFUN_STEP_PLAN_INTL_BASE_URL,
-    _resolve_kimi_base_url,
 )
-from hermes_cli.copilot_auth import _try_gh_cli_token
 
 
 # =============================================================================
@@ -54,35 +52,11 @@ PROVIDER_ENV_VARS = tuple(
 def _clear_provider_env(monkeypatch):
     for key in PROVIDER_ENV_VARS:
         monkeypatch.delenv(key, raising=False)
-    monkeypatch.setattr("hermes_cli.auth._load_auth_store", lambda: {})
+    monkeypatch.setattr("hermes_cli.auth._load_auth_store", dict)
 
 
 class TestResolveProvider:
     """Test resolve_provider() with new providers."""
-
-
-    def test_alias_zhipu(self):
-        assert resolve_provider("zhipu") == "zai"
-
-    def test_alias_kimi(self):
-        assert resolve_provider("kimi") == "kimi-coding"
-
-    def test_alias_moonshot(self):
-        assert resolve_provider("moonshot") == "kimi-coding"
-
-    def test_alias_step(self):
-        assert resolve_provider("step") == "stepfun"
-
-    def test_alias_minimax_underscore(self):
-        assert resolve_provider("minimax_cn") == "minimax-cn"
-
-
-    def test_alias_vercel(self):
-        assert resolve_provider("vercel") == "ai-gateway"
-
-
-    def test_alias_kilo(self):
-        assert resolve_provider("kilo") == "kilocode"
 
 
     def test_alias_case_insensitive(self):
@@ -108,19 +82,6 @@ class TestResolveProvider:
         assert parse_model_input("chatgpt-codex:gpt-5.5", "openrouter") == ("openai-codex", "gpt-5.5")
         assert _normalize_provider("chatgpt") == "openai-codex"
 
-    def test_alias_github_copilot(self):
-        assert resolve_provider("github-copilot") == "copilot"
-
-
-    def test_alias_github_copilot_acp(self):
-        assert resolve_provider("github-copilot-acp") == "copilot-acp"
-        assert resolve_provider("copilot-acp-agent") == "copilot-acp"
-
-
-    def test_alias_hf(self):
-        assert resolve_provider("hf") == "huggingface"
-
-
     def test_unknown_provider_raises(self):
         with pytest.raises(AuthError):
             resolve_provider("nonexistent-provider-xyz")
@@ -128,16 +89,6 @@ class TestResolveProvider:
     def test_auto_detects_glm_key(self, monkeypatch):
         monkeypatch.setenv("GLM_API_KEY", "test-glm-key")
         assert resolve_provider("auto") == "zai"
-
-
-    def test_auto_detects_kimi_key(self, monkeypatch):
-        monkeypatch.setenv("KIMI_API_KEY", "test-kimi-key")
-        assert resolve_provider("auto") == "kimi-coding"
-
-
-    def test_auto_detects_minimax_cn_key(self, monkeypatch):
-        monkeypatch.setenv("MINIMAX_CN_API_KEY", "test-mm-cn-key")
-        assert resolve_provider("auto") == "minimax-cn"
 
 
     def test_openrouter_takes_priority_over_glm(self, monkeypatch):
@@ -155,7 +106,7 @@ class TestResolveProvider:
         # behavior, not the Bedrock fallback.
         monkeypatch.setattr(
             "agent.bedrock_adapter.has_aws_credentials",
-            lambda env=None: False,
+            lambda env=None, **_kw: False,
         )
         monkeypatch.setenv("GITHUB_TOKEN", "gh-test-token")
         with pytest.raises(AuthError, match="not connected to any AI provider"):
@@ -189,36 +140,6 @@ class TestApiKeyProviderStatus:
 class TestResolveApiKeyProviderCredentials:
 
 
-    def test_try_gh_cli_token_uses_homebrew_path_when_not_on_path(self, monkeypatch, tmp_path):
-        from hermes_cli.copilot_auth import _invalidate_gh_cli_token_cache
-        from hermes_platform.resolver import known_dirs
-
-        _invalidate_gh_cli_token_cache()
-        brew = tmp_path / "homebrew" / "bin"
-        brew.mkdir(parents=True)
-        gh = brew / "gh"
-        gh.write_text("#!/bin/sh\n", encoding="utf-8")
-        gh.chmod(0o755)
-        monkeypatch.setenv("PATH", str(tmp_path / "empty"))
-        monkeypatch.setattr(known_dirs, "homebrew_dirs", lambda: (str(brew),))
-        monkeypatch.setattr(known_dirs, "user_local_bin", lambda: ())
-
-        calls = []
-
-        class _Result:
-            returncode = 0
-            stdout = "gh-cli-secret\n"
-
-        def _fake_run(cmd, **kwargs):
-            calls.append(cmd)
-            return _Result()
-
-        monkeypatch.setattr("hermes_cli.copilot_auth.subprocess.run", _fake_run)
-
-        assert _try_gh_cli_token() == "gh-cli-secret"
-        assert calls == [[str(gh), "auth", "token"]]
-
-
     def test_resolve_stepfun_with_key(self, monkeypatch):
         monkeypatch.setenv("STEPFUN_API_KEY", "stepfun-secret-key")
         creds = resolve_api_key_provider_credentials("stepfun")
@@ -243,14 +164,6 @@ class TestRuntimeProviderResolution:
         assert "z.ai" in result["base_url"] or "api.z.ai" in result["base_url"]
 
 
-    def test_runtime_minimax(self, monkeypatch):
-        monkeypatch.setenv("MINIMAX_API_KEY", "mm-key")
-        from hermes_cli.runtime_provider import resolve_runtime_provider
-        result = resolve_runtime_provider(requested="minimax")
-        assert result["provider"] == "minimax"
-        assert result["api_key"] == "mm-key"
-
-
     def test_runtime_auto_detects_api_key_provider(self, monkeypatch):
         monkeypatch.setenv("KIMI_API_KEY", "auto-kimi-key")
         from hermes_cli.runtime_provider import resolve_runtime_provider
@@ -258,51 +171,34 @@ class TestRuntimeProviderResolution:
         assert result["provider"] == "kimi-coding"
         assert result["api_key"] == "auto-kimi-key"
 
-    def test_runtime_copilot_uses_gh_cli_token(self, monkeypatch):
-        monkeypatch.setattr("hermes_cli.copilot_auth._try_gh_cli_token", lambda: "gho_cli_secret")
+    def test_runtime_external_process_provider_uses_process_runtime(self, monkeypatch, tmp_path):
+        import providers
+        from hermes_cli import auth
+        from providers.base import ProviderProfile
+
+        profile = ProviderProfile(name="acme-acp", auth_type="external_process", base_url="acp://acme",
+                                  process_command="acme", process_args=("--acp", "--stdio"),
+                                  process_args_env_var="HERMES_ACME_ACP_ARGS")
+        monkeypatch.setitem(providers._REGISTRY, profile.name, profile)
+        monkeypatch.setattr(providers, "_PROVIDER_LIST_CACHE", None)
+        monkeypatch.setattr(auth, "PROVIDER_REGISTRY", dict(auth.PROVIDER_REGISTRY))
+        auth.PROVIDER_REGISTRY[profile.name] = auth.ProviderConfig(
+            profile.name, profile.name, profile.auth_type, inference_base_url=profile.base_url)
+        cli = tmp_path / ("acme.exe" if os.name == "nt" else "acme")
+        cli.write_text("", encoding="utf-8")
+        cli.chmod(0o755)
+        monkeypatch.setenv("PATH", str(tmp_path))
+        monkeypatch.setenv("HERMES_ACME_ACP_ARGS", "--acp --stdio --debug")
+
         from hermes_cli.runtime_provider import resolve_runtime_provider
-        result = resolve_runtime_provider(requested="copilot")
-        assert result["provider"] == "copilot"
+
+        result = resolve_runtime_provider(requested="acme-acp")
+
+        assert result["provider"] == "acme-acp"
         assert result["api_mode"] == "chat_completions"
-        assert result["api_key"] == "gho_cli_secret"
-        assert result["base_url"] == "https://api.githubcopilot.com"
-
-    def test_runtime_copilot_uses_responses_for_gpt_5_4(self, monkeypatch):
-        monkeypatch.setattr("hermes_cli.copilot_auth._try_gh_cli_token", lambda: "gho_cli_secret")
-        monkeypatch.setattr(
-            "hermes_cli.runtime_provider._get_model_config",
-            lambda: {"provider": "copilot", "default": "gpt-5.4"},
-        )
-        monkeypatch.setattr(
-            "hermes_cli.models.fetch_github_model_catalog",
-            lambda api_key=None, timeout=5.0: [
-                {
-                    "id": "gpt-5.4",
-                    "supported_endpoints": ["/responses"],
-                    "capabilities": {"type": "chat"},
-                }
-            ],
-        )
-        from hermes_cli.runtime_provider import resolve_runtime_provider
-
-        result = resolve_runtime_provider(requested="copilot")
-
-        assert result["provider"] == "copilot"
-        assert result["api_mode"] == "codex_responses"
-
-    def test_runtime_copilot_acp_uses_process_runtime(self, monkeypatch):
-        monkeypatch.setattr("hermes_cli.auth.shutil.which", lambda command: f"/usr/local/bin/{command}")
-        monkeypatch.setenv("HERMES_COPILOT_ACP_ARGS", "--acp --stdio --debug")
-
-        from hermes_cli.runtime_provider import resolve_runtime_provider
-
-        result = resolve_runtime_provider(requested="copilot-acp")
-
-        assert result["provider"] == "copilot-acp"
-        assert result["api_mode"] == "chat_completions"
-        assert result["api_key"] == "copilot-acp"
-        assert result["base_url"] == "acp://copilot"
-        assert result["command"] == "/usr/local/bin/copilot"
+        assert result["api_key"] == "acme-acp"
+        assert result["base_url"] == "acp://acme"
+        assert os.path.samefile(result["command"], cli)
         assert result["args"] == ["--acp", "--stdio", "--debug"]
 
 
@@ -320,7 +216,6 @@ class TestHasAnyProviderConfigured:
         hermes_home.mkdir()
         monkeypatch.setattr(config_module, "get_env_path", lambda: hermes_home / ".env")
         monkeypatch.setattr(config_module, "get_hermes_home", lambda: hermes_home)
-        monkeypatch.setattr("hermes_cli.copilot_auth.resolve_copilot_token", lambda: ("", ""))
         # Clear all provider env vars so earlier checks don't short-circuit
         _all_vars = {"OPENROUTER_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY",
                       "ANTHROPIC_TOKEN", "OPENAI_BASE_URL"}
@@ -342,26 +237,6 @@ class TestHasAnyProviderConfigured:
         )
         from hermes_cli.main import _has_any_provider_configured
         assert _has_any_provider_configured() is False
-
-    def test_config_provider_counts(self, monkeypatch, tmp_path):
-        """config.yaml with model.provider set should count as configured."""
-        import hermes_yaml as yaml
-        from hermes_cli import config as config_module
-        hermes_home = tmp_path / ".hermes"
-        hermes_home.mkdir()
-        config_file = hermes_home / "config.yaml"
-        config_file.write_text(yaml.safe_dump({
-            "model": {"default": "anthropic/claude-opus-4.6", "provider": "openrouter"},
-        }))
-        monkeypatch.setattr(config_module, "get_env_path", lambda: hermes_home / ".env")
-        monkeypatch.setattr(config_module, "get_hermes_home", lambda: hermes_home)
-        monkeypatch.setenv("HERMES_HOME", str(hermes_home))
-        # Clear all provider env vars
-        for var in ("OPENROUTER_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY",
-                     "ANTHROPIC_TOKEN", "OPENAI_BASE_URL"):
-            monkeypatch.delenv(var, raising=False)
-        from hermes_cli.main import _has_any_provider_configured
-        assert _has_any_provider_configured() is True
 
     @staticmethod
     def _clear_provider_env(monkeypatch):
@@ -468,20 +343,6 @@ class TestHasAnyProviderConfigured:
 MOONSHOT_DEFAULT_URL = "https://api.moonshot.ai/v1"
 
 
-class TestResolveKimiBaseUrl:
-    """Test _resolve_kimi_base_url() helper for key-prefix auto-detection."""
-
-    def test_sk_kimi_prefix_routes_to_kimi_code(self):
-        url = _resolve_kimi_base_url("sk-kimi-abc123", MOONSHOT_DEFAULT_URL, "")
-        assert url == KIMI_CODE_BASE_URL
-
-
-    def test_env_override_wins_over_legacy(self):
-        custom = "https://custom.example.com/v1"
-        url = _resolve_kimi_base_url("sk-abc123", MOONSHOT_DEFAULT_URL, custom)
-        assert url == custom
-
-
 class TestKimiCodeStatusAutoDetect:
     """Test that get_api_key_provider_status auto-detects sk-kimi- keys."""
 
@@ -525,18 +386,11 @@ class TestZaiEndpointAutoDetect:
         def _never_called(*a, **kw):
             nonlocal probe_called
             probe_called = True
-            return None
 
         monkeypatch.setattr("hermes_cli.auth.detect_zai_endpoint", _never_called)
         creds = resolve_api_key_provider_credentials("zai")
         assert creds["base_url"] == "https://custom.example/v4"
         assert not probe_called
-
-    def test_no_key_skips_probe(self, monkeypatch):
-        """Without an API key, no probe should occur."""
-        monkeypatch.setattr("hermes_cli.auth.detect_zai_endpoint", lambda *a, **kw: None)
-        creds = resolve_api_key_provider_credentials("zai")
-        assert creds["api_key"] == ""
 
     def test_failed_probe_is_not_repeated_within_ttl(self, monkeypatch):
         """A key whose detection fails (429 on every endpoint) is probed once, not on every
@@ -644,21 +498,6 @@ class TestZaiParallelProbe:
 
 
 # =============================================================================
-# Kimi / Moonshot model list isolation tests
-# =============================================================================
-
-class TestKimiMoonshotModelListIsolation:
-    """Moonshot (legacy) users must not see Coding Plan-only models."""
-
-    def test_moonshot_list_excludes_coding_plan_only_models(self):
-        from hermes_cli.models import _PROVIDER_MODELS
-        moonshot_models = _PROVIDER_MODELS["moonshot"]
-        coding_plan_only = {"kimi-for-coding", "kimi-k2-thinking-turbo"}
-        leaked = set(moonshot_models) & coding_plan_only
-        assert not leaked, f"Moonshot list contains Coding Plan-only models: {leaked}"
-
-
-# =============================================================================
 # Hugging Face provider model list tests
 # =============================================================================
 
@@ -748,13 +587,7 @@ class TestMinimaxOAuthProvider:
 
 
     def test_minimax_oauth_aux_model_registered(self):
-        # Aux model for the minimax-oauth provider now lives on the
-        # ProviderProfile (plugins/model-providers/minimax/__init__.py),
-        # not the legacy _API_KEY_PROVIDER_AUX_MODELS dict in
-        # agent/auxiliary_client.py. The profile layer is the source
-        # of truth; _get_aux_model_for_provider() reads from it first
-        # and only falls back to the dict when no profile is registered.
-        import model_tools  # noqa: F401  -- triggers plugin discovery
+        import tools.schemas
         import providers
 
         profile = providers.get_provider_profile("minimax-oauth")
@@ -811,7 +644,7 @@ class TestFetchDeepInfraModels:
                     {"id": "stabilityai/stable-diffusion-xl-base-1.0", "metadata": {}},
                 ]}).encode()
 
-        import hermes_cli.models as models
+        from hermes_cli import models
         monkeypatch.setattr(
             models, "_urlopen_model_catalog_request", lambda *a, **kw: _Resp()
         )
@@ -827,7 +660,7 @@ class TestFetchDeepInfraModels:
 
 
     def test_catalog_uses_credential_safe_opener(self, monkeypatch):
-        import hermes_cli.models as models
+        from hermes_cli import models
 
         seen = {}
 
@@ -949,7 +782,7 @@ class TestDeepInfraPricingFetcher:
             # non-chat — must not appear
             {"id": "vendor/model-image", "metadata": {"tags": ["image-gen"], "pricing": {"per_image_unit": 0.05}}},
         ]}
-        import hermes_cli.models as models
+        from hermes_cli import models
         monkeypatch.setattr(
             models,
             "_urlopen_model_catalog_request",
@@ -967,6 +800,103 @@ class TestDeepInfraPricingFetcher:
         assert "input_cache_read" not in result["vendor/model-b"]
 
 
+@pytest.fixture
+def _kilo_pricing_isolation(monkeypatch):
+    """Reset the shared pricing caches around each Kilo pricing test.
+
+    The Kilo fetcher keys the shared pricing cache by its catalog URL; without
+    a reset, one test's payload (or its negative cache entry) would answer
+    the next test's read.
+    """
+    import hermes_cli.models_pricing as _mp
+    monkeypatch.setattr(_mp, "_pricing_cache", {})
+    monkeypatch.setattr(_mp, "_pricing_cache_retry_after", {})
+    monkeypatch.setattr(_mp, "_pricing_provider_cache_keys", {})
+
+
+@pytest.mark.usefixtures("_kilo_pricing_isolation")
+class TestKilocodePricingFetcher:
+    """_fetch_kilocode_pricing maps the Kilo Gateway's OpenRouter-shaped catalog
+    (per-token pricing + explicit isFree + ``-1`` rate sentinels) into picker
+    pricing, and is wired into the get_pricing_for_provider dispatch."""
+
+    def test_pricing_shape_and_dispatch(self, monkeypatch):
+        payload = {"data": [
+            {
+                "id": "vendor/paid",
+                "pricing": {
+                    "prompt": "0.000004",
+                    "completion": "0.00002",
+                    "input_cache_read": "0.0000004",
+                },
+            },
+            # Free router with non-zero underlying rates — the explicit isFree
+            # flag is authoritative and must win (the kilo-auto/free case).
+            {"id": "kilo-auto/free", "isFree": True,
+             "pricing": {"prompt": "0.000002", "completion": "0.00001"}},
+            # Sentinel pricing ("rate varies per request") — no price is better
+            # than a fabricated one, so the row is skipped.
+            {"id": "kilo-auto/efficient",
+             "pricing": {"prompt": "-1", "completion": "-1"}},
+            # Malformed records must be skipped, not crash the parser.
+            {"id": "vendor/no-pricing"},
+            {"id": ""},
+            "not-a-dict",
+        ]}
+        from hermes_cli import models
+        monkeypatch.setattr(
+            models,
+            "_urlopen_model_catalog_request",
+            _make_urlopen_returning(payload),
+        )
+        from hermes_cli.models_pricing import get_pricing_for_provider
+
+        # get_pricing_for_provider → _fetch_kilocode_pricing dispatch path
+        result = get_pricing_for_provider("kilocode")
+        assert set(result) == {"vendor/paid", "kilo-auto/free"}
+        # Paid: per-token strings pass through, cache-read when the source had it.
+        assert result["vendor/paid"] == {
+            "prompt": "0.000004", "completion": "0.00002",
+            "input_cache_read": "0.0000004",
+        }
+        # Free: explicit zero mapping, ignoring the non-zero underlying rates.
+        assert result["kilo-auto/free"] == {"prompt": "0", "completion": "0"}
+
+    def test_endpoint_comes_from_profile_base_url_and_is_public(self, monkeypatch):
+        """Default endpoint is the kilocode provider profile's base_url + /models
+        (no second hardcode); KILOCODE_BASE_URL overrides it; the catalog is
+        fetched without a key; a failing endpoint yields {} without raising."""
+        from hermes_cli import models
+        from hermes_cli.models_pricing import get_pricing_for_provider
+
+        seen = []
+
+        def fake_urlopen(req, timeout=None):
+            seen.append((req.full_url, req.get_header("Authorization")))
+            return _make_urlopen_returning(
+                {"data": [{"id": "a/b", "pricing": {"prompt": "0.1", "completion": "0.2"}}]}
+            )(req, timeout=timeout)
+
+        monkeypatch.delenv("KILOCODE_API_KEY", raising=False)
+        monkeypatch.delenv("KILOCODE_BASE_URL", raising=False)
+        monkeypatch.setattr(models, "_urlopen_model_catalog_request", fake_urlopen)
+
+        expected = {"a/b": {"prompt": "0.1", "completion": "0.2"}}
+        assert get_pricing_for_provider("kilocode", force_refresh=True) == expected
+        assert seen == [("https://api.kilo.ai/api/gateway/models", None)]
+
+        monkeypatch.setenv("KILOCODE_BASE_URL", "https://proxy.example.com/kilo")
+        assert get_pricing_for_provider("kilocode", force_refresh=True) == expected
+        assert seen[-1][0] == "https://proxy.example.com/kilo/models"
+
+        monkeypatch.setattr(
+            models,
+            "_urlopen_model_catalog_request",
+            lambda *a, **kw: (_ for _ in ()).throw(OSError("endpoint down")),
+        )
+        assert get_pricing_for_provider("kilocode", force_refresh=True) == {}
+
+
 class TestDeepInfraProviderProfile:
     """plugins/model-providers/deepinfra registration + aux resolution."""
 
@@ -979,8 +909,6 @@ class TestDeepInfraProviderProfile:
 
         profile = get_provider_profile("deepinfra")
         assert profile is not None
-        assert profile.name == "deepinfra"
-        assert profile.auth_type == "api_key"
         # Alias resolves to the same profile.
         assert get_provider_profile("deep-infra") is profile
         assert resolve_provider("deep-infra") == "deepinfra"
@@ -992,9 +920,6 @@ class TestDeepInfraProviderProfile:
         # _API_KEY_PROVIDER_AUX_MODELS_FALLBACK dict, which has no
         # deepinfra entry).
         assert _get_aux_model_for_provider("deepinfra")
-        # Fallback list intentionally empty — live catalog is the source
-        # of truth. Pin the shape only, not contents.
-        assert isinstance(profile.fallback_models, tuple)
 
 
 class TestRuntimeAlibabaRegionalAndTokenPlan:

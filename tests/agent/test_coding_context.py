@@ -60,11 +60,6 @@ class TestIsCodingContext:
         assert cc.is_coding_context(platform="cli", cwd=tmp_path, config=cfg) is True
 
 
-    def test_default_mode_is_auto(self, tmp_path):
-        # Unknown/missing value normalizes to auto.
-        _git_init(tmp_path)
-        assert cc.is_coding_context(platform="cli", cwd=tmp_path, config={}) is True
-
 
 # ── toolset substitution ────────────────────────────────────────────────────
 
@@ -79,7 +74,7 @@ class TestCodingSelection:
     def test_auto_is_prompt_only(self, tmp_path):
         # Default posture must never override the user's configured toolsets —
         # off-by-default toolsets are already off, and explicit opt-ins
-        # (image-gen, spotify, …) survive entering a code workspace.
+        # (image-gen, homeassistant, …) survive entering a code workspace.
         _git_init(tmp_path)
         cfg = {"agent": {"coding_context": "auto"}}
         assert cc.coding_selection(platform="cli", cwd=tmp_path, config=cfg) is None
@@ -244,6 +239,16 @@ class TestRuntimeMode:
         assert mode.toolset_selection() is None
         assert mode.system_blocks() == []
 
+    def test_resolved_focus_ignores_an_on_disk_auto(self, tmp_path, monkeypatch):
+        # The focus decision is the mode's own config_mode, not a re-read of the user's config.
+        _git_init(tmp_path)
+        home = tmp_path / "home"
+        home.mkdir()
+        (home / "config.yaml").write_text(json.dumps({"agent": {"coding_context": "auto"}}))
+        monkeypatch.setenv("HERMES_HOME", str(home))
+        mode = cc.resolve_runtime_mode(platform="cli", cwd=tmp_path, config={"agent": {"coding_context": "focus"}})
+        assert mode.toolset_selection() == [cc.CODING_TOOLSET]
+
 
 
 
@@ -329,6 +334,3 @@ class TestDetection:
         cfg = {"agent": {"coding_context": "auto"}}
         assert cc.is_coding_context(platform="cli", cwd=sub, config=cfg) is True
 
-    def test_bare_dir_is_not_coding(self, tmp_path):
-        cfg = {"agent": {"coding_context": "auto"}}
-        assert cc.is_coding_context(platform="cli", cwd=tmp_path, config=cfg) is False

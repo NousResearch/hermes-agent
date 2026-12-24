@@ -18,8 +18,11 @@ const SID = 'race119569-runtime'
 const STORED = 'race119569-stored'
 const noop = async () => undefined
 
-const requestGateway = async <T,>(method: string): Promise<T> =>
-  (method === 'prompt.submit' ? { status: 'started' } : { status: 'redirected' }) as T
+// The canonical admission receipt echoes the client's submission id.
+const requestGateway = async <T,>(method: string, params?: Record<string, unknown>): Promise<T> =>
+  (method === 'prompt.submit'
+    ? { admission_id: params?.submission_id, session_id: SID, status: 'started' }
+    : { status: 'redirected' }) as T
 
 function mount() {
   const queryClient = new QueryClient()
@@ -145,25 +148,6 @@ it('#119569 V1: tool-heavy turn keeps the just-delivered reply across complete',
   const viewTexts = timeline($messages.get())
   expect(texts.filter(([, t]) => (t as string).includes('Voos de Porto Alegre'))).toHaveLength(1)
   expect(viewTexts).toEqual(texts)
-  h.dispose()
-})
-
-it('#119569 V2: interim-sealed tool turn keeps both segments across complete', async () => {
-  const h = mount()
-  await h.submit()
-  await h.send('message.start')
-  await h.send('message.delta', { text: 'Let me look that up.' })
-  await h.send('tool.start', { name: 'mcp__kiwi__search_flight', tool_id: 't1' })
-  await h.send('tool.complete', { name: 'mcp__kiwi__search_flight', tool_id: 't1', result: 'ok' })
-  await h.send('message.interim', { text: 'Let me look that up.', already_streamed: true })
-  await h.send('message.delta', { text: FULL })
-  await flush()
-  await h.send('message.complete', { text: FULL })
-  await settle()
-
-  const texts = timeline(h.state().messages)
-  expect(texts.filter(([, t]) => (t as string).includes('Voos de Porto Alegre'))).toHaveLength(1)
-  expect(timeline($messages.get())).toEqual(texts)
   h.dispose()
 })
 

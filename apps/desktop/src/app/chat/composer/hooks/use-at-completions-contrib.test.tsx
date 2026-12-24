@@ -114,21 +114,29 @@ describe('contributed @ completion sources', () => {
     expect(rows.some(label => label.toLowerCase() === '@default')).toBe(true)
   })
 
-  it('keeps a same-named gateway row that no source claims', async () => {
+  it('keeps a contributed row that declares its own text as a handle', async () => {
     vi.useFakeTimers()
-    // The claim is per-identity: a remote bot listed under its title slug
-    // must not swallow the LOCAL gateway's same-named profile.
-    addSource('bots', q => ('cos'.startsWith(q) ? [{ insert: '@cos-bot', meta: 'Bot · CoS Bot · VPS' }] : []))
+    // A bot whose mention tag IS its profile name claims that same name. The
+    // claim is meant to retire the gateway's twin row, not the declaring row:
+    // filtering both deleted the bot from the picker entirely while it stayed
+    // listed in the Bots pane, and only a profile whose friendly name differed
+    // from its raw name (`default` tagged `hermes`) survived — which is why
+    // this read as "only the default bot is mentionable".
+    addSource('bots', q =>
+      'cur'.startsWith(q) ? [{ insert: '@curio', meta: 'Bot · Curio', handles: ['@curio'] }] : []
+    )
 
     const gateway = gatewayStub([
-      { text: '@default', display: '@default', meta: 'agent profile' },
-      { text: '@file:src/a.md', display: 'a.md', meta: 'file' }
+      { text: '@curio', display: '@curio', meta: 'agent profile' },
+      { text: '@file:src/curio.md', display: 'curio.md', meta: 'file' }
     ])
 
     const { result } = renderHook(() => useAtCompletions({ gateway: gateway as never, sessionId: 's1', cwd: '/repo' }))
 
-    const rows = await searchAndRead(result, 'def')
-    expect(rows.some(label => label.toLowerCase() === '@default')).toBe(true)
+    const rows = await searchAndRead(result, 'cur')
+
+    expect(rows.filter(label => label.toLowerCase() === '@curio')).toEqual(['@curio'])
+    expect(rows.some(label => label.includes('curio.md'))).toBe(true)
   })
 
   it('drops rows when the query does not match the source filter', async () => {

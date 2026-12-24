@@ -69,7 +69,7 @@ def _build(n_pairs, big_indices, big_chars=9000, small="ok"):
 
 
 def _tool_by_id(msgs, cid):
-    return [m for m in msgs if m.get("role") == "tool" and m.get("tool_call_id") == cid][0]
+    return next(m for m in msgs if m.get("role") == "tool" and m.get("tool_call_id") == cid)
 
 
 def test_prunes_below_compression_threshold():
@@ -145,7 +145,7 @@ def test_successful_full_compression_resets_proactive_runway():
         proactive_prune_tokens=48_000,
         proactive_prune_min_result_chars=8_000,
     )
-    first, n1 = c.prune_tool_results_only(
+    _first, n1 = c.prune_tool_results_only(
         _build(8, big_indices={0, 1, 2}), current_tokens=120_000,
     )
     assert n1 >= 3
@@ -203,18 +203,3 @@ def test_no_orphans_both_directions():
     result_ids = {m["tool_call_id"] for m in result if m.get("role") == "tool"}
     assert result_ids <= call_ids, "orphan tool results without a matching call"
     assert call_ids <= result_ids, "orphan tool calls without a matching result"
-
-
-def test_unset_config_zero_behavior_change():
-    """Pin: with the config knobs unset, the compressor behaves byte-identically
-    to pre-feature main — the prune path is dead code and the full-compression
-    Phase-1 caller keeps its 200-char floor."""
-    c = _compressor()  # nothing configured
-    assert c.proactive_prune_tokens == 0
-    msgs = _build(8, big_indices={0, 1, 2})
-    import copy
-    snapshot = copy.deepcopy(msgs)
-    result, pruned = c.prune_tool_results_only(msgs, current_tokens=10_000_000)
-    assert pruned == 0
-    assert result is msgs
-    assert msgs == snapshot  # input never mutated

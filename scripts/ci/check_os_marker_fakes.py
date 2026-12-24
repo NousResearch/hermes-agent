@@ -7,7 +7,7 @@ and then runs ``-m platforms("macos")``. A file whose tests only pass because th
 the interpreter believe it is on macOS (``is_macos`` patched to ``True``,
 ``sys.platform`` set to ``"darwin"``) but that carries no marker is invisible to
 that lane: it is green on Linux over a faked branch and never imported on the
-host it exists for (#111866). Root ``AGENTS.md`` § "Don't fake the host OS" is
+host it exists for (#111866). ``tests/AGENTS.md`` § "Don't fake the host OS" is
 the rule; this check makes a violation a red job instead of a review catch.
 
 Flags, per ``tests/**/test_*.py`` without a whole-word ``platforms("macos")``:
@@ -79,6 +79,8 @@ def find_unmarked_fakes(root: Path, repo_root: Path) -> dict[str, list[tuple[int
                 text = path.read_text(encoding="utf-8-sig", errors="replace")
             except OSError:
                 continue
+            if "is_macos" not in text and "darwin" not in text and "Darwin" not in text:
+                continue
             if marker_pat.search(text):
                 continue
             lines = [
@@ -93,29 +95,37 @@ def find_unmarked_fakes(root: Path, repo_root: Path) -> dict[str, list[tuple[int
     return hits
 
 
-def main(argv: list[str]) -> int:
-    repo_root = Path(__file__).resolve().parents[2]
-    root = Path(argv[1]) if len(argv) > 1 else repo_root / "tests"
+def run_check(root: Path | None = None, repo_root: Path | None = None) -> tuple[int, str]:
+    repo_root = repo_root or Path(__file__).resolve().parents[2]
+    root = root or (repo_root / "tests")
     if not root.is_dir():
-        print(f"error: no such directory: {root}", file=sys.stderr)
-        return 2
+        return 2, f"error: no such directory: {root}"
     hits = find_unmarked_fakes(root, repo_root)
     new = {rel: lines for rel, lines in hits.items() if rel not in _BASELINE}
     stale = sorted(_BASELINE - set(hits))
+    lines_out: list[str] = []
     for rel, lines in sorted(new.items()):
         for n, line in lines:
-            print(f"{rel}:{n}: fakes macOS without @pytest.mark.{MARKER}: {line}")
+            lines_out.append(f"{rel}:{n}: fakes macOS without @pytest.mark.{MARKER}: {line}")
     if new:
-        print(
+        lines_out.append(
             f"\n{len(new)} test file(s) make the interpreter believe it is on macOS but carry no "
-            f"`{MARKER}` marker, so the macOS lane never imports them (AGENTS.md § Don't fake the "
+            f"`{MARKER}` marker, so the macOS lane never imports them (tests/AGENTS.md § Don't fake the "
             f"host OS). Split the macOS arm into its own `@pytest.mark.{MARKER}` test that runs the "
-            f"real branch, or mark `# {OPT_OUT} — <why>` on a host-independent line.",
-            file=sys.stderr,
+            f"real branch, or mark `# {OPT_OUT} — <why>` on a host-independent line."
         )
     for rel in stale:
-        print(f"{rel}: listed in _BASELINE but no longer fakes macOS — remove the entry")
-    return 1 if new or stale else 0
+        lines_out.append(f"{rel}: listed in _BASELINE but no longer fakes macOS — remove the entry")
+    return (1 if new or stale else 0), "\n".join(lines_out)
+
+
+def main(argv: list[str]) -> int:
+    repo_root = Path(__file__).resolve().parents[2]
+    root = Path(argv[1]) if len(argv) > 1 else repo_root / "tests"
+    rc, output = run_check(root, repo_root)
+    if output:
+        print(output, file=sys.stderr if rc == 2 else sys.stdout)
+    return rc
 
 
 if __name__ == "__main__":

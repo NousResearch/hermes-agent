@@ -124,12 +124,14 @@ def _effective_plugin_selection(entries, enabled: set, disabled: set) -> set:
     return {i for i, entry in enumerate(entries) if _entry_status(entry, enabled, disabled, active) == "enabled"}
 
 
-def _persist_plugin_selection(plugin_keys, chosen, disabled, initial, *, expected_config=None) -> tuple[list, list]:
+def _persist_plugin_selection(plugin_keys, chosen, disabled, initial, *, expected_config=None,
+                              force: bool = False) -> tuple[list, list]:
     """Write only the rows flipped this session; returns the ``(turned_on, turned_off)`` keys.
 
     Untouched rows are never persisted, so a never-ticked row is not mistaken for an explicit untick
     and list entries for plugins the picker didn't show survive. Canonical key only, with every alias
-    purged from the opposing list like ``hermes plugins enable/disable`` (#40190).
+    purged from the opposing list like ``hermes plugins enable/disable`` (#40190). An unticked plugin
+    that runs a profile elsewhere raises ``PluginRunsProfile`` with nothing written, unless *force*.
     """
     turned_on = [plugin_keys[i] for i in sorted(chosen - initial)]
     turned_off = [plugin_keys[i] for i in sorted(initial - chosen)]
@@ -139,6 +141,14 @@ def _persist_plugin_selection(plugin_keys, chosen, disabled, initial, *, expecte
         expected_config = _pc()._plugin_selection_version()
     new_enabled, new_disabled = set(_pc()._get_enabled_set()), set(disabled)
     entries = _pc()._discover_all_plugins()
+    for key in turned_on:  # the kill list, judged as `plugins enable` and the dashboard toggle judge it
+        _pc()._refuse_recalled_entry(next((entry for entry in entries if entry[5] == key), None))
+    if turned_off and not force:
+        from hermes_cli.plugins_cmd_remove import _marker_names
+        from hermes_cli.plugins_discovery import collect_directory_manifests
+        manifests = collect_directory_manifests()
+        for key in turned_off:
+            _pc()._refuse_while_running_profiles(key, _marker_names(key, entries, manifests), action="disable")
     for keys, enable in ((turned_on, True), (turned_off, False)):
         for key in keys:
             _pc()._apply_activation(new_enabled, new_disabled, key, _pc()._plugin_aliases(key, entries), enable=enable)
@@ -151,7 +161,7 @@ def _persist_plugin_selection(plugin_keys, chosen, disabled, initial, *, expecte
 
 def _run_composite_ui(curses, plugin_keys, plugin_labels, plugin_selected, disabled, categories, console, *, expected_config=None):
     """Custom curses screen with checkboxes + category action rows."""
-    from hermes_cli.curses_ui import _addnstr, flush_stdin
+    from hermes_cli.curses_ui import _addnstr, flush_stdin, read_key
     chosen = set(plugin_selected)
     n_plugins, n_categories = len(plugin_keys), len(categories)
     total_items = n_plugins + n_categories  # navigable rows (headers/separator are skipped)
@@ -239,7 +249,7 @@ def _run_composite_ui(curses, plugin_keys, plugin_labels, plugin_selected, disab
                 if text:
                     _addnstr(stdscr, y, 0, text, max_x - 1, attr)
             stdscr.refresh()
-            key = stdscr.getch()
+            key = read_key(stdscr)
 
             if key in nav:
                 if total_items > 0:  # (with no rows, every motion leaves cursor at 0)
@@ -264,6 +274,9 @@ def _run_composite_ui(curses, plugin_keys, plugin_labels, plugin_selected, disab
     try:
         turned_on, turned_off = _persist_plugin_selection(plugin_keys, chosen, disabled, plugin_selected,
                                                           expected_config=expected_config)
+    except _pc().PluginOperationError as exc:  # a ticked plugin is on the kill list, an unticked one runs a profile
+        console.print(f"[red]✗[/red] Plugin selection refused, not saved: {exc}")
+        return
     except AdmissionRefused as exc:
         console.print(f"[red]✗[/red] Plugin selection refused, not saved: {exc}")
         console.print(
@@ -332,6 +345,8 @@ def _save_plugin_selection_fallback(plugin_keys, chosen, disabled, initial, *, e
 
     try:
         _persist_plugin_selection(plugin_keys, chosen, disabled, initial, expected_config=expected_config)
+    except _pc().PluginOperationError as exc:  # a ticked plugin is on the kill list, an unticked one runs a profile
+        print(f"  Plugin selection refused, not saved: {exc}")
     except AdmissionRefused as exc:
         print(f"  Plugin selection refused, not saved: {exc}")
         print("  config.yaml and the active environment are unchanged.")

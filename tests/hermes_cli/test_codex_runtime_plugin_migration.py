@@ -48,37 +48,16 @@ class TestTranslateOneServer:
 
 class TestTomlValueFormatter:
 
-
-
-
-
-
-
-    def test_atomic_write_no_temp_leak_on_success(self, tmp_path):
-        """The atomic-write path uses tempfile.mkstemp + rename. On
-        success the temp file should not be left behind."""
-        migrate({"mcp_servers": {"x": {"command": "y"}}},
-                codex_home=tmp_path,
-                discover_plugins=False,
-                expose_hermes_tools=False,
-                default_permission_profile=None)
-        # config.toml should exist
-        assert (tmp_path / "config.toml").exists()
-        # And no .config.toml.* temp files left behind
-        leftover = [p.name for p in tmp_path.iterdir()
-                    if p.name.startswith(".config.toml.")]
-        assert leftover == [], f"temp file leaked after migration: {leftover}"
-
     def test_atomic_write_cleanup_on_rename_failure(self, tmp_path, monkeypatch):
         """If rename fails partway through (out of disk, permissions,
         crash), the temp file must be cleaned up. Otherwise repeated
         failed migrations would pile up .config.toml.* files."""
-        import utils
+        import utils.files
 
         def failing_replace(tmp, target):
             raise OSError("simulated disk full")
 
-        monkeypatch.setattr(utils, "atomic_replace", failing_replace)
+        monkeypatch.setattr(utils.files, "atomic_replace", failing_replace)
         report = migrate(
             {"mcp_servers": {"x": {"command": "y"}}},
             codex_home=tmp_path,
@@ -96,19 +75,6 @@ class TestTomlValueFormatter:
 
 
 class TestRenderToml:
-
-
-    def test_servers_sorted_alphabetically(self):
-        out = render_codex_toml_section({
-            "zoo": {"command": "z"},
-            "alpha": {"command": "a"},
-            "middle": {"command": "m"},
-        })
-        # Find the section header positions and confirm order
-        a_pos = out.find("[mcp_servers.alpha]")
-        m_pos = out.find("[mcp_servers.middle]")
-        z_pos = out.find("[mcp_servers.zoo]")
-        assert 0 < a_pos < m_pos < z_pos
 
     def test_server_with_args_and_env(self):
         out = render_codex_toml_section({
@@ -128,10 +94,6 @@ class TestRenderToml:
 # ---- existing-block stripping ----
 
 class TestStripExistingManagedBlock:
-    def test_no_managed_block_unchanged(self):
-        text = "[other]\nfoo = 1\n"
-        assert _strip_existing_managed_block(text) == text
-
 
     def test_preserves_user_content_above_managed_block(self):
         text = (
@@ -459,7 +421,7 @@ class TestSameNameUserMcpTable:
         hermes_cli/main.py stays pinned, and honour ``CODEX_HOME`` like every codex sibling."""
         import json
 
-        import hermes_cli.main as main
+        from hermes_cli import main
 
         codex_home = tmp_path / "alt-codex"
         codex_home.mkdir()

@@ -10,10 +10,12 @@ from __future__ import annotations
 from dataclasses import replace
 from typing import Any, Dict, Optional
 
+from gateway.session_routing_state import SessionStoreHost
+
 PROMPT_PIN_VERSION = 1
 
 
-def sanitize_prompt_pin(pin: Any) -> Optional[Dict[str, Any]]:
+def sanitize_prompt_pin(pin: Any) -> Optional[dict[str, Any]]:
     """Validated durable snapshot of the exact ephemeral inputs reused by internal turns.
 
     ``redact_pii`` is the ``privacy.redact_pii`` the context bytes were rendered under; a pin
@@ -43,11 +45,11 @@ def sanitize_prompt_pin(pin: Any) -> Optional[Dict[str, Any]]:
     }
 
 
-class SessionPromptPinMixin:
+class SessionPromptPinMixin(SessionStoreHost):
     """Fenced read/write of ``SessionEntry.prompt_pin`` on the routing index."""
 
     def set_prompt_pin(
-        self, session_key: str, pin: Dict[str, Any], *, expected_session_id: Optional[str] = None,
+        self, session_key: str, pin: dict[str, Any], *, expected_session_id: Optional[str] = None,
     ) -> bool:
         """Persist effective prompt inputs without letting a stale turn cross a boundary.
 
@@ -58,22 +60,28 @@ class SessionPromptPinMixin:
         cleaned = sanitize_prompt_pin(pin)
         if cleaned is None:
             return False
-        with self._lock:
-            entry = self._entry_locked(session_key)
-            if entry is None or (expected_session_id is not None and entry.session_id != expected_session_id):
+        def _prepare(entry: Any):
+            if expected_session_id is not None and entry.session_id != expected_session_id:
+                return ("abort", None, None)
+            if entry.prompt_pin == cleaned:
+                return ("noop", None, None)
+            return ("write", replace(entry, prompt_pin=cleaned).to_dict(), None)
+
+        def _publish(current: Any, _state: Any) -> bool:
+            if expected_session_id is not None and current.session_id != expected_session_id:
                 return False
-            if entry.prompt_pin != cleaned:
-                self._save_entry(
-                    session_key, entry_data=replace(entry, prompt_pin=cleaned).to_dict(), lock_held=True)
-                entry.prompt_pin = cleaned
+            current.prompt_pin = cleaned
             return True
+
+        return self._persist_entry_candidate(session_key, _prepare, _publish)
 
     def get_prompt_pin(
         self, session_key: str, *, expected_session_id: Optional[str] = None,
-    ) -> Optional[Dict[str, Any]]:
+    ) -> Optional[dict[str, Any]]:
         """Return the prompt pin only while the route still owns the caller's session."""
+        self._ensure_loaded()
         with self._lock:
-            entry = self._entry_locked(session_key)
+            entry = self._entries.get(session_key)
             if entry is None:
                 return None
             if expected_session_id is not None and entry.session_id != expected_session_id:

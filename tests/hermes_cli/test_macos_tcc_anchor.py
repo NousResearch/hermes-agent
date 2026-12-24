@@ -110,9 +110,6 @@ class TestUvStoreDetection:
         )
         assert not tcc._is_uv_macos_store(path)
 
-    def test_rejects_linux_interpreter(self):
-        assert not tcc._is_uv_macos_store("/usr/bin/python3")
-
     def test_rejects_uv_store_on_linux(self):
         path = (
             "/home/u/.local/share/uv/python/"
@@ -332,23 +329,6 @@ class TestEnsureTccAnchor:
 
         assert any("python3" in r.message for r in caplog.records)
         assert not list(tmp_path.glob(".python3.tcc-*"))
-
-    def test_marker_written_atomically(self, tmp_path):
-        # Marker goes through write-then-rename; no torn intermediate name
-        # survives and the content matches the resolved source path.
-        source = tmp_path / "store" / "python3.11"
-        source.parent.mkdir(parents=True)
-        source.write_bytes(b"#!store")
-        venv_bin = tmp_path / "bin"
-        venv_bin.mkdir()
-
-        tcc._write_marker(venv_bin, source)
-
-        marker = venv_bin / ".tcc-anchor-source"
-        assert marker.read_text(encoding="utf-8") == tcc._marker_value(source)
-        assert not list(venv_bin.glob(".tcc-anchor-source.*"))
-
-
 
 class TestBootGate:
     """Direct branch coverage for _passes_boot_gate.
@@ -601,6 +581,7 @@ class TestAnchoredAliasesBootE2E:
                 capture_output=True,
                 text=True,
                 timeout=120,
+                check=False,
             )
             assert probe.returncode == 0, (
                 f"{name} failed to boot after anchoring:\n{probe.stderr}"

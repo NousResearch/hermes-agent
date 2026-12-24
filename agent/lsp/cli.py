@@ -5,7 +5,9 @@ Handlers live here (not in ``hermes_cli/main.py``) so the LSP module ships self-
 from __future__ import annotations
 
 import argparse
+import os
 import sys
+from typing import Optional
 
 _STATUS_MARKERS = {"installed": "✓", "missing": "·", "manual-only": "?"}
 
@@ -62,20 +64,31 @@ def _all_servers() -> list:
     from hermes_cli.config import load_config_readonly
     try:
         lsp_cfg = load_config_readonly().get("lsp") or {}
-    except Exception:  # noqa: BLE001 — a broken config still lists the built-ins
+    except Exception:
         lsp_cfg = {}
     return [*custom_servers(lsp_cfg.get("servers") if isinstance(lsp_cfg, dict) else None), *SERVERS]
 
 
 def _status_for(server_id: str) -> str:
-    import os
+    """``installed`` / ``missing`` / ``manual-only`` for the cwd, from the install recipe and
+    ``servers.resolve_command`` (staged dir, Hermes-managed tools, PATH; nothing is installed).  It does
+    not read ``lsp.servers.<id>.command`` pins or workspace trust, so the running service can differ."""
     from agent.lsp.install import detect_status
-    from agent.lsp.servers import SERVERS, ServerContext
+    from agent.lsp.servers import SERVERS
     custom = next((s for s in _all_servers() if s.server_id == server_id and s not in SERVERS), None)
     if custom is not None:  # no install recipe: installed iff the configured command resolves
-        cwd = os.getcwd()
-        return "installed" if custom.build_spawn(cwd, ServerContext(cwd, install_strategy="manual")) else "manual-only"
-    return detect_status(_recipe_pkg_for(server_id))
+        return "installed" if _resolved_command(server_id, custom) else "manual-only"
+    status = detect_status(_recipe_pkg_for(server_id))
+    # A server with alternative binaries (emmylua_ls for Lua) is installed when any of them resolves.
+    return "installed" if status != "installed" and _resolved_command(server_id) else status
+
+
+def _resolved_command(server_id: str, srv=None) -> Optional[str]:
+    """The binary ``srv`` (default: the built-in ``server_id``) would start in the cwd right now."""
+    from agent.lsp.servers import SERVERS, resolve_command
+    srv = srv or next((s for s in SERVERS if s.server_id == server_id), None)
+    command = resolve_command(srv, os.getcwd()) if srv is not None else None
+    return command[0] if command else None
 
 
 def _cmd_status(emit_json: bool) -> int:
@@ -96,6 +109,9 @@ def _cmd_status(emit_json: bool) -> int:
         out += [f"  wait_mode:       {info.get('wait_mode')}",
                 f"  wait_timeout:    {info.get('wait_timeout')}s",
                 f"  install_strategy:{info.get('install_strategy')}"]
+        if info.get("install_strategy") != "auto":
+            out.append("    missing servers are not downloaded: run `hermes lsp install <id>`, "
+                       "or set lsp.install_strategy: auto")
         clients = info.get("clients") or []
         out.append(f"  active clients:  {len(clients)}" if clients else "  active clients:  none")
         out += [f"    - {c['server_id']:20s} state={c['state']:10s} root={c['workspace_root']}" for c in clients]
@@ -180,7 +196,7 @@ def _cmd_restart() -> int:
 
 def _cmd_which(server_id: str) -> int:
     from agent.lsp.install import INSTALL_RECIPES, _existing_binary
-    resolved = _existing_binary((INSTALL_RECIPES.get(server_id) or {}).get("bin", server_id))
+    resolved = _existing_binary((INSTALL_RECIPES.get(server_id) or {}).get("bin", server_id)) or _resolved_command(server_id)
     if resolved:
         sys.stdout.write(resolved + "\n")
         return 0

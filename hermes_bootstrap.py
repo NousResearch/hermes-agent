@@ -14,12 +14,14 @@ here may pull in a Hermes package that a project-local directory could shadow.
 """
 
 from __future__ import annotations
+from typing import Any
 
 import errno
 import importlib.abc
 import importlib.util
 import os
 import selectors
+import shutil
 import socket
 import sys
 import time
@@ -99,7 +101,7 @@ def _happy_eyeballs_create_connection(address: tuple[str, int], timeout: float |
         while pending or active:
             now = time.monotonic()
             if deadline is not None and now >= deadline:
-                raise socket.timeout("timed out")
+                raise TimeoutError("timed out")
             if pending and now >= next_launch:
                 try:
                     winner = start_attempt(pending.pop(0))
@@ -215,7 +217,8 @@ def install_happy_eyeballs_socket_connect() -> None:
         return _happy_eyeballs_create_connection(address, effective, source_address=source_address)
 
     _socket_racer._hermes_happy_eyeballs = True  # type: ignore[attr-defined]
-    socket.create_connection = _socket_racer
+    socket_mod: Any = socket
+    socket_mod.create_connection = _socket_racer
 
     urllib3_connection = sys.modules.get(_URLLIB3_CONNECTION_MODULE)
     if urllib3_connection is not None:
@@ -292,6 +295,74 @@ def enable_windows_vt(streams=None) -> bool:
     if not enabled:
         os.environ.setdefault("NO_COLOR", "1")
     return enabled
+
+_NO_CWD_EXE_SEARCH_VAR = "NoDefaultCurrentDirectoryInExePath"
+# Re-import safe: a wrapped ``which`` carries the original so the module never wraps itself.
+_stdlib_which = getattr(shutil.which, "_hermes_stdlib_which", shutil.which)
+
+
+def _which_skipping_cwd(cmd, mode=os.F_OK | os.X_OK, path=None):
+    """``shutil.which`` for Windows Python < 3.12, minus the implicit current-directory entry.
+
+    Python 3.11 always searches the cwd first; 3.12+ skips it when the switch is set. Only
+    that decision changes: an explicit ``.`` or empty ``PATH`` entry, a directory-qualified
+    name, bytes, and a mode without ``X_OK`` behave as in 3.11's own ``which`` (which lacks
+    3.12's other PATHEXT changes).
+    """
+    hit = _stdlib_which(cmd, mode, path)
+    if hit is None or not mode & os.X_OK or os.path.dirname(cmd):
+        return hit
+    as_bytes = isinstance(cmd, bytes)
+    curdir, sep = (os.fsencode(os.curdir), os.fsencode(os.pathsep)) if as_bytes else (os.curdir, os.pathsep)
+    path = os.environ.get("PATH", os.defpath) if path is None else path
+    # A bytes name always comes with bytes curdir, sep and entries; ty cannot follow that pairing.
+    entries = (os.fsencode(path) if as_bytes else os.fsdecode(path)).split(sep)  # ty: ignore[invalid-argument-type, no-matching-overload]
+    names = _which_names(cmd)
+    # 3.11 searches a prepended "." first, so the hit is that implicit entry's exactly when it is
+    # one of the names joined to "."; a literal "." on PATH is listed, and nothing is prepended.
+    if curdir in entries or hit not in [os.path.join(curdir, name) for name in names]:
+        return hit
+    # Walk PATH in order. A trailing "." stops 3.11's prepend and is searched after the entry, so
+    # a hit is the entry's exactly when it is one of the entry's own candidates.
+    for entry in entries:
+        hit = _stdlib_which(cmd, mode, entry + sep + curdir)  # ty: ignore[unsupported-operator]
+        if hit in [os.path.join(entry, name) for name in names]:
+            return hit
+    return None
+
+
+def _which_names(cmd):
+    """The names Python 3.11's Windows ``which`` tries in each directory, in order."""
+    default = shutil._WIN_DEFAULT_PATHEXT  # ty: ignore[missing-attribute]  # private; the 3.11 which reads it
+    exts = [ext for ext in (os.getenv("PATHEXT") or default).split(os.pathsep) if ext]
+    if isinstance(cmd, bytes):
+        exts = [os.fsencode(ext) for ext in exts]
+    if any(cmd.lower().endswith(ext.lower()) for ext in exts):
+        return [cmd]
+    return [cmd + ext for ext in exts]
+
+
+def disable_cwd_executable_search() -> bool:
+    """Windows: stop bare program names resolving through the current directory.
+
+    ``CreateProcess`` and ``cmd.exe`` look for a bare name (``git``, ``rg``, ``node``,
+    ``powershell``) in the parent's cwd BEFORE ``PATH`` unless this variable exists in
+    the process environment (its value is irrelevant — Microsoft's documented switch,
+    ``NeedCurrentDirectoryForExePath``). The agent's cwd is the repo it works in, which
+    anyone who can commit to that repo controls, so a planted ``git.exe`` at its root would
+    run as the user on the next ``git status``. It removes only the implicit cwd lookup
+    (explicit paths and ``PATH`` entries are unchanged) and is deliberately left in child
+    environments; cmd.exe, libuv/Node and Go read it too. ``shutil.which`` honors it from 3.12
+    (via ``NeedCurrentDirectoryForExePath``); 3.11 gets the wrapper above.
+    True only when applied.
+    """
+    if not _IS_WINDOWS:
+        return False
+    os.environ.setdefault(_NO_CWD_EXE_SEARCH_VAR, "1")
+    if sys.version_info < (3, 12) and shutil.which is _stdlib_which:
+        _which_skipping_cwd._hermes_stdlib_which = _stdlib_which  # type: ignore[attr-defined]
+        shutil.which = _which_skipping_cwd
+    return True
 
 
 def suppress_platform_ver_console() -> None:
@@ -412,9 +483,9 @@ def install_never_free_environ() -> None:
             # order on x86-64 (TSO). aarch64 may reorder them, which is theoretical there and
             # matches glibc < 2.41's own plain-store publish; Python has no cheap portable fence.
             gen[0] += 1
-            if hit:
+            if hit and live is not None:
                 live[n] = entry  # replace in place, as glibc does
-            elif not grow:
+            elif not grow and own is not None:
                 own[n + 1] = None  # terminator first, so a walker never runs past the new entry
                 own[n] = entry
             else:
@@ -428,7 +499,50 @@ def install_never_free_environ() -> None:
 
     _putenv._hermes_never_free_environ = True  # type: ignore[attr-defined]
     _unsetenv._hermes_never_free_environ = True  # type: ignore[attr-defined]
-    os.putenv, os.unsetenv = _putenv, _unsetenv
+    os_mod: Any = os
+    os_mod.putenv, os_mod.unsetenv = _putenv, _unsetenv
+
+
+def _drop_zipapp_launcher_from_sys_path() -> None:
+    """Keep a Windows distlib ``.exe`` zipapp launcher off ``sys.path``.
+
+    distlib's ``t64.exe`` runs ``python.exe -I <path>\\hermes.exe``, so
+    CPython adds ``hermes.exe`` to ``sys.path`` as a zip archive. The first
+    ``importlib.metadata`` scan (e.g. ``load_post_move_modules`` during
+    ``hermes update``) then opens ``hermes.exe`` as a ``ZipFile`` inside
+    ``FastPath.__new__``'s unbounded LRU cache — holding a handle without
+    ``FILE_SHARE_DELETE`` until the process exits and blocking every in-place
+    launcher replacement (``WinError 32``), even ``.deleteme`` renames. The
+    zipapp contains only ``__main__.py`` (already executing); nothing imports
+    packages or distribution metadata from it.
+    """
+    loader = getattr(sys.modules.get("__main__"), "__loader__", None)
+    archive = getattr(loader, "archive", None)
+    if not isinstance(archive, str) or not archive.lower().endswith(".exe"):
+        return
+    target = os.path.normcase(os.path.abspath(archive))
+    removed: list[str] = []
+    kept: list[str] = []
+    for entry in sys.path:
+        if not entry:
+            kept.append(entry)
+            continue
+        same = os.path.normcase(os.path.abspath(entry)) == target
+        if not same:
+            try:
+                same = os.path.samefile(entry, archive)
+            except OSError:
+                same = False
+        if same:
+            removed.append(entry)
+        else:
+            kept.append(entry)
+    if not removed:
+        return
+    sys.path[:] = kept
+    for entry in removed:
+        sys.path_importer_cache.pop(entry, None)
+    sys.path_importer_cache.pop(archive, None)
 
 
 def harden_import_path(src_root: str | None = None) -> None:
@@ -440,11 +554,11 @@ def harden_import_path(src_root: str | None = None) -> None:
     absolute path (venv activation, PYTHONPATH), so both are handled: relative forms are
     dropped and the Hermes root is *relocated* to the front, not merely inserted when
     absent. ``src_root`` defaults to this module's directory (the repo root for every
-    shipped entry point), so no spawner env var is required.
+    shipped entry point), never an inherited ``HERMES_PYTHON_SRC_ROOT``: a checkout's dev
+    shell exports that, and an install started from it would import the checkout's code.
     """
-    root = src_root or os.environ.get("HERMES_PYTHON_SRC_ROOT") or os.path.dirname(
-        os.path.abspath(__file__)
-    )
+    _drop_zipapp_launcher_from_sys_path()
+    root = src_root or os.path.dirname(os.path.abspath(__file__))
 
     sys.path[:] = [p for p in sys.path if p not in ("", ".")]
 
@@ -474,6 +588,8 @@ def export_scratch_tmp_env() -> None:
 # import side effect does the right thing.
 apply_windows_utf8_bootstrap()
 enable_windows_vt()
+
+disable_cwd_executable_search()
 suppress_platform_ver_console()
 install_never_free_environ()
 
@@ -506,6 +622,64 @@ def _legacy_post_swap_invocation(argv: list[str]) -> tuple[Path, list[str]] | No
 # editable-installed from a pre-PM tree maps only the top-level packages it knew then:
 # without this, ``pm`` is unimportable and the launch silently skips PM adoption.
 harden_import_path(str(_root))
+
+
+def _settle_interrupted_update() -> None:
+    """Put back the tree a killed ``hermes update`` left half-moved, before PM, launch preparation or
+    any Hermes package imports from it (``hermes_cli._early_recovery``; ``hermes_cli.main`` repeats the
+    call for entries that never reach this module). A killed ZIP swap can leave ``hermes_cli/`` itself
+    moved aside: the journal-driven restore then runs from that moved-aside copy, the code that wrote
+    the journal. Root files are never absent mid-swap (``update_cmd_zip._commit_staged_replacements``)."""
+    try:
+        from hermes_cli import _early_recovery as recovery
+    except ImportError:
+        moved_aside = _root / "hermes_cli.hermes-update-old" / "_early_recovery.py"
+        if not (_root / ".hermes-update-zip-swap").is_file() or not moved_aside.is_file():
+            return  # not a torn update: the imports below report the real damage
+        import types
+
+        # The moved-aside directory stands in as ``hermes_cli`` (its ``__init__`` not run), so the
+        # repair's own ``from hermes_cli import update_lock`` finds the custody code beside it:
+        # without that the restore refuses to repair unguarded. Dropped again unless it relaunches.
+        package = types.ModuleType("hermes_cli")
+        package.__path__ = [str(moved_aside.parent), str(_root / "hermes_cli")]
+        sys.modules["hermes_cli"] = package
+        try:
+            from hermes_cli import _early_recovery as recovery
+
+            if recovery.restore_interrupted_pull(_root):
+                recovery.relaunch_after_restore()
+        finally:
+            # Same atomic-snapshot eviction as plugins_loader._evict_modules: a comprehension
+            # walks the live dict and can race a concurrent import (#132259).
+            for name in list(sys.modules):
+                if name == "hermes_cli" or name.startswith("hermes_cli."):
+                    sys.modules.pop(name, None)
+        return
+    if recovery.restore_interrupted_pull(_root):
+        recovery.relaunch_after_restore()
+
+
+_settle_interrupted_update()
+
+# After the repair above: a merge killed while writing hermes_agent/ must not keep the repair from running.
+from hermes_agent.compat import install as _install_compat
+
+_install_compat()
+
+
+def _pin_launcher_home() -> None:
+    """A minted launcher (``hermes_cli._launchers``) pins ``HERMES_HOME`` to the install's default
+    root. That needs ``hermes_constants`` from the checkout, so the launcher asks for it here, after
+    the repair above: a merge killed while writing ``hermes_constants.py`` must not keep the repair
+    from ever running. The flag name is ``_launchers.PIN_DEFAULT_HOME_FLAG``."""
+    if getattr(sys, "_hermes_pin_default_home", False) and not os.environ.get("HERMES_HOME"):
+        from hermes_constants import get_default_hermes_root
+
+        os.environ["HERMES_HOME"] = str(get_default_hermes_root())
+
+
+_pin_launcher_home()
 
 _legacy_post_swap = _legacy_post_swap_invocation(sys.argv[1:])
 if _legacy_post_swap is not None:
@@ -543,9 +717,10 @@ if not _pm_repair:
                 getattr(_main_spec, "name", None),
             )
             if os.name == "nt":
-                import subprocess
+                # Not a bare subprocess.call: the child must keep the launcher's job (see helper).
+                from hermes_cli.update_lock import call_relaunched
 
-                raise RelaunchExit(subprocess.call(_command))
+                raise RelaunchExit(call_relaunched(_command))
             os.execv(str(_launch_python), _command)
     except Exception as exc:
         if isinstance(exc, PermissionError) and (message := install_state_permission_message(_root, exc)):
@@ -566,7 +741,9 @@ if not _pm_repair:
             print(f"hermes: {message}", file=sys.stderr)
             raise SystemExit(1) from None
         if command_argv(sys.argv[1:])[:1] != ["pm"]:
+            from hermes_cli.venv_sync import unbootable_launch_exit_code
+
             print(f"hermes: {exc}; run `hermes pm repair`", file=sys.stderr)
-            raise SystemExit(1) from None
+            raise SystemExit(unbootable_launch_exit_code(_root)) from None
 install_happy_eyeballs_socket_connect()
 export_scratch_tmp_env()

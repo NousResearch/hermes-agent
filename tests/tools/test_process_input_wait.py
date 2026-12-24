@@ -2,7 +2,8 @@
 
 Invariants: a notify_on_complete PTY session that stops at ``[y/N]`` queues exactly one
 ``input_wait`` notice (no repeat while it stays quiet), answering it lets the process finish with
-its normal completion, and a pipe session (stdin is /dev/null, it cannot be asking) never does.
+its normal completion, and a pipe session (stdin is /dev/null, it cannot be asking) never does. A job that
+keeps printing slowly gets a bounded number, and no notice carries part of a secret.
 """
 import queue
 import time
@@ -61,6 +62,60 @@ def test_pty_prompt_wakes_once_and_answer_completes(tmp_path, monkeypatch):
                        timeout=10)
     completion = [e for e in _drain(registry.completion_queue) if e.get("type") == "completion"]
     assert "got:y" in completion[0]["output"]
+
+
+def _waiting(registry, sid, output, **fields):
+    """A running PTY session of *registry* that printed *output* at time 0; the test moves the clock."""
+    session = pr.ProcessSession(id=sid, command="job", notify_on_complete=True, **fields)
+    session._pty = object()
+    registry._running[sid] = session
+    session.append_output(output)
+    session._last_output_at = 1.0
+    return session
+
+
+def test_quiet_wakes_are_bounded_per_process():
+    registry = ProcessRegistry()
+    busy = _waiting(registry, "busy", "")
+    _waiting(registry, "unwatched", "step", watch_patterns=["x"])._watch_disabled = True
+    sent, now = [], 1.0
+    for _ in range(50):
+        busy.append_output("step done\n")
+        busy._last_output_at = now
+        now += iw.QUIET_SECONDS / 2 + 1
+        registry._scan_input_waits(now)  # not quiet for long enough yet
+        now += iw.QUIET_SECONDS / 2
+        registry._scan_input_waits(now)
+        sent += _input_waits(_drain(registry.completion_queue))
+    assert [e["session_id"] for e in sent] == ["busy"] * 8  # iw.MAX_NOTICES
+    assert [e["last_notice"] for e in sent] == [False] * 7 + [True]
+
+    # A second question inside the cooldown is told late, not lost; many at once are all told.
+    asks = [_waiting(registry, f"ask{i}", "First? [y/N] ") for i in range(20)]
+    registry._scan_input_waits(100.0)
+    assert len(_drain(registry.completion_queue)) == len(asks)
+    asks[0].append_output("y\nSecond? [y/N] ")
+    asks[0]._last_output_at = 101.0
+    registry._scan_input_waits(100.0 + iw.COOLDOWN_SECONDS - 1)
+    assert not _drain(registry.completion_queue)
+    registry._scan_input_waits(100.0 + iw.COOLDOWN_SECONDS)
+    assert [e["prompt"] for e in _drain(registry.completion_queue)] == ["Second? [y/N]"]
+
+    questions = ("Go? [y/N]", "Go (yes/no)", "password:", "Really?", "Go [Y/n/q]")
+    assert all(map(iw.prompt_line, questions))
+    assert not any(map(iw.prompt_line, ("[=====>    ]", " 40%|##  | 4/10 [04:00<06:00, 61.0s/it]")))
+
+
+@pytest.mark.parametrize("secret", [
+    "sk-proj-" + "a1B2c3D4" * 6, "ghp_" + "a1B2c3D4e5" * 4, "Authorization: Bearer " + "a1B2c3D4e5" * 5])
+def test_notice_never_carries_part_of_a_secret(secret):
+    registry = ProcessRegistry()
+    ask, kept = "\nContinue? [y/N]", 20  # the 1500-character cut falls 20 characters before the token's end
+    _waiting(registry, "p", f"{secret}\n{'.' * (iw._TAIL_CHARS - kept - 1 - len(ask))}{ask}")
+    registry._scan_input_waits(100.0)
+    [event] = _drain(registry.completion_queue)
+    assert secret[-8:] not in event["output"]
+    assert event["prompt"] == "Continue? [y/N]" and len(event["output"]) <= iw._TAIL_CHARS
 
 
 @pytest.mark.platforms("posix")

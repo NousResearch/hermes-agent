@@ -51,11 +51,17 @@ The helpers:
 | `wait_for_load()` | Wait for the page to finish loading. |
 | `page_info()` | Summarize the current page state. |
 | `js(expr)` | Evaluate JavaScript and return the value (wrap function bodies as `js('(() => {...})()')`). |
-| `fill_input(selector, text)` | Type into an input. |
+| `page_list(find='')` | The page's visible text and its buttons, links and fields in order, each control with a ref such as `kfd12`. |
+| `click_ref(ref)` | Click a ref with the mouse. Returns what changed: controls, notices, the URL, new tabs, an open dialog. |
+| `fill_ref(ref, text)` | Replace a field's text or pick a select's option by label. Returns what changed. |
+| `fill_input(selector, text)` | Type into an input by CSS selector. |
 | `click_at_xy(x, y)` | Click viewport coordinates. |
 | `capture_screenshot()` | Save a screenshot and print its path. |
-| `cdp('Domain.method', **kwargs)` | Raw CDP — e.g. `cdp('Accessibility.getFullAXTree')` for the accessibility tree, `cdp('DOM.getBoxModel', backendNodeId=n)` for click coordinates. |
+| `cdp('Domain.method', **kwargs)` | Raw CDP, for what the helpers do not cover. |
 | `ensure_real_tab()` | Recover from a stale or internal tab. |
+
+A ref stays valid across calls until the page navigates; one from an earlier page is refused, never
+clicked on something else. Frames from another site are named but not listed.
 
 The model batches a whole sub-procedure (navigate, wait, extract, act) into one
 call instead of spending a call per action:

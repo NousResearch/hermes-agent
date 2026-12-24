@@ -312,9 +312,8 @@ export class HermesGateway extends JsonRpcGatewayClient {
 
     // A lost reply may have committed. Reopen a card only if the authority's
     // snapshot still lists it; never resend an approval from a cached event.
-    // The reply is only used for its attached snapshot fences and open prompts.
     try {
-      await this.request('session.resume', { session_id: sessionId, profile, omit_messages: true })
+      await this.request('session.resume', { session_id: sessionId, profile })
     } catch {
       // A disconnected socket will reconcile its pending prompts on reattach.
     }
@@ -546,9 +545,8 @@ export class HermesGateway extends JsonRpcGatewayClient {
 
     // A new/unknown replay epoch cannot choose between equal stored IDs. One
     // authoritative snapshot per known owner recovers cards and establishes routes.
-    // Messages are discarded here; request metadata and open prompts only.
     const probes = [...this.frameProfiles(sessionId)].map(profile =>
-      this.request('session.resume', { session_id: sessionId, profile, omit_messages: true })
+      this.request('session.resume', { session_id: sessionId, profile })
     )
 
     void Promise.allSettled(probes).then(results => {

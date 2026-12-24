@@ -149,7 +149,7 @@ def _per_model_concurrency(config: dict, model: Optional[str], provider: Optiona
         candidates.append(f"{provider}:{model}")
         if provider.lower().startswith("custom:"):
             candidates.append(f"{provider[7:]}:{model}")
-        else:
+        elif provider.lower() != _RUNTIME_PROVIDER_CUSTOM:
             candidates.append(f"custom:{provider}:{model}")
     candidates.append(model)
     for key in candidates:

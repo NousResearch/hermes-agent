@@ -203,6 +203,8 @@ export class HermesGateway extends JsonRpcGatewayClient {
   private readonly reconciledEpochs = new Set<string>()
   // Frames of an ambiguous (session, epoch) parked until its owner probes settle.
   private readonly parkedFrames = new Map<string, Array<() => void>>()
+  private readonly profilesListInFlight = new Map<string, Promise<unknown>>()
+  private readonly profilesListCache = new Map<string, { includesSessions: boolean; settledAt: number; value: unknown }>()
   private connectionGeneration = 0
 
   override onRequest(handler: ServerRequestHandler): () => void {
@@ -336,6 +338,8 @@ export class HermesGateway extends JsonRpcGatewayClient {
     this.displayProfiles.clear()
     this.reconciledEpochs.clear()
     this.parkedFrames.clear()
+    this.profilesListInFlight.clear()
+    this.profilesListCache.clear()
     this.attached.clear()
     this.resumedAs.clear()
     this.pendingStops.clear()
@@ -654,6 +658,8 @@ export class HermesGateway extends JsonRpcGatewayClient {
     this.displayProfiles.clear()
     this.reconciledEpochs.clear()
     this.parkedFrames.clear()
+    this.profilesListInFlight.clear()
+    this.profilesListCache.clear()
 
     const ready = this.readiness.begin(generation, this.nativeDial)
 
@@ -807,6 +813,53 @@ export class HermesGateway extends JsonRpcGatewayClient {
 
     if (method === 'prompt.resume_queue') {
       this.pendingStops.releaseHold(params.session_id, params.profile)
+    }
+
+    if (
+      method.startsWith('profiles.') &&
+      method !== 'profiles.list' &&
+      method !== 'profiles.get_asset' &&
+      method !== 'profiles.describe'
+    ) {
+      this.profilesListInFlight.clear()
+      this.profilesListCache.clear()
+    }
+
+    if (method === 'profiles.list' && !signal) {
+      const sorted = Object.keys(params)
+        .sort()
+        .map(k => [k, params[k]])
+      const key = `${generation}\u0000${JSON.stringify(sorted)}`
+      const cached = this.profilesListCache.get(key)
+
+      if (cached && Date.now() - cached.settledAt <= 1_000) {
+        return cached.value as T
+      }
+
+      const pending = this.profilesListInFlight.get(key)
+
+      if (pending) {
+        return pending as Promise<T>
+      }
+
+      const includesSessions = params.include_sessions !== false
+      const promise = this.dispatchRequest<T>(method, params, timeoutMs, deadline, generation, signal)
+        .then(value => {
+          if (this.connectionGeneration === generation && this.profilesListInFlight.get(key) === promise) {
+            this.profilesListCache.set(key, { includesSessions, settledAt: Date.now(), value })
+          }
+
+          return value
+        })
+        .finally(() => {
+          if (this.profilesListInFlight.get(key) === promise) {
+            this.profilesListInFlight.delete(key)
+          }
+        })
+
+      this.profilesListInFlight.set(key, promise)
+
+      return promise
     }
 
     if (!boundStop) {
@@ -1343,6 +1396,17 @@ export class HermesGateway extends JsonRpcGatewayClient {
     this.role = role
     registerDeviceDeclarer(this)
     this.onEvent(event => {
+      if ((event.type as string) === 'profiles.changed') {
+        this.profilesListInFlight.clear()
+        this.profilesListCache.clear()
+      } else if ((event.type as string) === 'sessions.changed') {
+        for (const [key, entry] of this.profilesListCache) {
+          if (entry.includesSessions) {
+            this.profilesListCache.delete(key)
+          }
+        }
+      }
+
       if (!this.canonical) {
         return
       }

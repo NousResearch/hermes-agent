@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, type Mock, vi } from 'vitest'
 
-import { hermesApi, setApiRequestConnection } from './client'
+import { hermesApi, HermesGateway, setApiRequestConnection } from './client'
 
 describe('hermesApi in-flight GET coalescing', () => {
   const originalDesktop = window.hermesDesktop
@@ -49,5 +49,35 @@ describe('hermesApi in-flight GET coalescing', () => {
     void hermesApi({ body: { a: 1 }, method: 'POST', path: '/api/config' })
 
     expect(api).toHaveBeenCalledTimes(5)
+  })
+})
+
+describe('HermesGateway profiles.list burst coalescing', () => {
+  it('shares concurrent and <= 1 s settled profiles.list calls, and clears on profiles mutation or expiry', async () => {
+    vi.useFakeTimers()
+    const gw = new HermesGateway()
+    const first = Promise.withResolvers<{ profiles: Array<{ name: string }> }>()
+    const dispatch = vi
+      .spyOn(gw as unknown as { dispatchRequest: (...args: unknown[]) => Promise<unknown> }, 'dispatchRequest')
+      .mockReturnValueOnce(first.promise)
+      .mockResolvedValueOnce({ ok: true })
+      .mockResolvedValueOnce({ profiles: [{ name: 'after' }] })
+
+    const a = gw.request('profiles.list', { include_sessions: false })
+    const b = gw.request('profiles.list', { include_sessions: false })
+    expect(dispatch).toHaveBeenCalledTimes(1)
+    first.resolve({ profiles: [{ name: 'default' }] })
+    expect(await Promise.all([a, b])).toEqual([{ profiles: [{ name: 'default' }] }, { profiles: [{ name: 'default' }] }])
+
+    // Within 1 s, a follow-up identical call reuses the settled response.
+    vi.advanceTimersByTime(600)
+    expect(await gw.request('profiles.list', { include_sessions: false })).toEqual({ profiles: [{ name: 'default' }] })
+    expect(dispatch).toHaveBeenCalledTimes(1)
+
+    // A mutating profiles.* RPC invalidates the cache immediately.
+    await gw.request('profiles.update', { name: 'default' })
+    expect(await gw.request('profiles.list', { include_sessions: false })).toEqual({ profiles: [{ name: 'after' }] })
+    expect(dispatch).toHaveBeenCalledTimes(3)
+    vi.useRealTimers()
   })
 })

@@ -1258,15 +1258,21 @@ def _exit_after_failed_branch_switch(
     if auto_stash_ref is not None:
         _m()._restore_stashed_changes(
             git_cmd, _m().PROJECT_ROOT, auto_stash_ref, prompt_user=False, input_fn=gw_input_fn,
-            checkout_move=_moves_for(_windows_gateway_resume))
+            checkout_move=_moves_for(_windows_gateway_resume), code_updated=False)
     if track_result.args in (_ARM_REFUSED, _REF_MOVED):
         print(f"✗ {detail}.")
         _record_stop("commit_point_refused" if track_result.args is _ARM_REFUSED else "head_moved")
     else:
-        print(f"✗ Branch '{branch}' does not exist locally or on origin.")
-        if detail:
-            print(f"  {detail.splitlines()[0]}")
-        _record_stop(_missing_branch_stop(git_cmd, branch))
+        stop = _missing_branch_stop(git_cmd, branch)
+        if stop == "branch_missing":
+            print(f"✗ Branch '{branch}' does not exist locally or on origin.")
+            reason = detail.splitlines()[:1]
+        else:
+            print(f"✗ Could not switch to '{branch}'.")
+            reason = detail.splitlines()  # git names the files in the way below its first line
+        for line in reason:
+            print(f"  {line}")
+        _record_stop(stop)
     sys.exit(1)
 
 

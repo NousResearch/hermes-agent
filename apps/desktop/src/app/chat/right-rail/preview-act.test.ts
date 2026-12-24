@@ -814,6 +814,63 @@ describe('actOnActivePreview (drive_preview tool)', () => {
     }
   })
 
+  it('types into a field inside an open shadow root once the click focused it', async () => {
+    document.body.innerHTML = '<shop-form></shop-form>'
+    const root = document.querySelector('shop-form')!.attachShadow({ mode: 'open' })
+    root.innerHTML = '<textarea id="comment"></textarea>'
+    const field = root.querySelector('textarea')!
+
+    const rect = vi.spyOn(Element.prototype, 'getBoundingClientRect').mockReturnValue({
+      bottom: 40,
+      height: 40,
+      left: 0,
+      right: 40,
+      top: 0,
+      width: 40,
+      x: 0,
+      y: 0,
+      toJSON: () => ({})
+    })
+
+    const raf = vi.spyOn(window, 'requestAnimationFrame').mockImplementation(callback => {
+      callback(0)
+
+      return 1
+    })
+
+    // Stands in for Chromium: the real click focuses the field and is seen by
+    // the page's pointerdown witness.
+    const send = vi.fn((event: { type: string }) => {
+      if (event.type === 'mouseDown') {
+        field.focus()
+        field.dispatchEvent(new Event('pointerdown', { bubbles: true, composed: true }))
+      }
+    })
+
+    const tabId = openBrowserTab()
+
+    cleanups.push(
+      registerPreviewScriptRunner(tabId, async code => {
+        const raw = new Function('return ' + code)()
+
+        return types.isPromise(raw) ? await raw : raw
+      })
+    )
+    cleanups.push(registerPreviewInput(tabId, { focus: vi.fn(), send }))
+
+    try {
+      const result = await actOnActivePreview({ kind: 'type', selector: '#comment', text: 'hi' })
+
+      expect(result.success).toBe(true)
+      expect(keyEvents(send).filter(event => event.type === 'char')).toHaveLength(2)
+    } finally {
+      raf.mockRestore()
+      rect.mockRestore()
+      document.body.replaceChildren()
+      delete (window as unknown as { __hermesActHolder?: unknown }).__hermesActHolder
+    }
+  })
+
   it('reports history verbs with no pane to drive', async () => {
     expect((await actOnActivePreview({ kind: 'reload' })).error).toContain('open_preview')
   })

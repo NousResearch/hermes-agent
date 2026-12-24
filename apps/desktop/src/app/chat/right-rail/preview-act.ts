@@ -216,6 +216,14 @@ ${preamble()}
 })()`
 }
 
+/** The element that really holds focus, as source for the page scripts:
+ *  `document.activeElement` stops at the host of a shadow root. */
+const FOCUSED_ELEMENT = `(function () {
+  var at = document.activeElement;
+  while (at && at.shadowRoot && at.shadowRoot.activeElement) { at = at.shadowRoot.activeElement; }
+  return at;
+})()`
+
 /** After the locate click: the located editable must itself be
  *  document.activeElement. A click that only mounts the editor leaves focus
  *  on body, and the characters that follow would be page input. */
@@ -224,7 +232,7 @@ function buildFocusProbeScript(): string {
 ${preamble()}
   // hermes-focus-probe
   var aimed = holder.aimed;
-  var active = document.activeElement;
+  var active = ${FOCUSED_ELEMENT};
   var tag = aimed && aimed.tagName ? aimed.tagName : '';
   var editable = !!(aimed && (aimed.isContentEditable === true || tag === 'INPUT' || tag === 'TEXTAREA'));
   var focused = editable && active === aimed;
@@ -366,7 +374,7 @@ ${preamble()}
 function buildFieldStateScript(): string {
   return `(function () {
     try {
-      var el = document.activeElement;
+      var el = ${FOCUSED_ELEMENT};
       if (!el) { return JSON.stringify({ success: true, field: false, len: -1 }); }
       var value = '';
       var hasStart = false;
@@ -456,7 +464,7 @@ async function replaceExisting(
 function buildDirectSetScript(text: string): string {
   return `(function () {
     try {
-      var el = document.activeElement;
+      var el = ${FOCUSED_ELEMENT};
       if (!el) { return JSON.stringify({ success: false, error: 'no focused field' }); }
       var setVal = null;
       if (el.tagName === 'TEXTAREA') { setVal = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set; }

@@ -89,7 +89,7 @@ export function actInPageCore(
   action: PreviewActAction,
   kit: ActKit
 ): PreviewActResult {
-  const { anchorOf, labelOf, selectorFor, stableOf, valueOf } = kit.naming
+  const { anchorOf, deepQuery, labelOf, selectorFor, stableOf, valueOf } = kit.naming
   const { affinity, coin, shifted } = kit.identity
   const { onScreen, visible } = kit.visibility
 
@@ -120,7 +120,8 @@ export function actInPageCore(
     const field: Element[] = []
     const elements: PreviewElement[] = []
 
-    const candidates = doc.querySelectorAll(
+    const candidates = deepQuery(
+      doc,
       'a[href], button, input:not([type="hidden"]), select, textarea, summary, label[for], ' +
         '[role="button"], [role="link"], [role="checkbox"], [role="radio"], [role="tab"], ' +
         '[role="menuitem"], [role="switch"], [role="option"], [role="combobox"], [role="searchbox"], ' +
@@ -276,7 +277,7 @@ export function actInPageCore(
     // the node away and built a new one) or is genuinely new. The pool is only
     // the handles whose element is GONE, which is both the correct candidate
     // set and a small one.
-    const pool = book.filter(bound => !claimed[bound.ref] && !doc.contains(bound.el))
+    const pool = book.filter(bound => !claimed[bound.ref] && !bound.el.isConnected)
 
     for (const i of waiting) {
       const entry = seen.elements[i]
@@ -353,7 +354,7 @@ export function actInPageCore(
         continue
       }
 
-      if (doc.contains(bound.el) && visible(bound.el)) {
+      if (bound.el.isConnected && visible(bound.el)) {
         kept.push(bound)
 
         continue
@@ -413,7 +414,7 @@ export function actInPageCore(
         return { error: 'Unknown element ' + ref + '. Call elements to get current refs.' }
       }
 
-      if (!doc.contains(bound.el)) {
+      if (!bound.el.isConnected) {
         return { error: ref + ' has been removed from the page since the last snapshot. Call elements again.' }
       }
 
@@ -429,7 +430,7 @@ export function actInPageCore(
     let el: Element | null = null
 
     try {
-      el = doc.querySelector(selector)
+      el = doc.querySelector(selector) || deepQuery(doc, selector)[0] || null
     } catch {
       return { error: 'Not a valid CSS selector: ' + selector }
     }

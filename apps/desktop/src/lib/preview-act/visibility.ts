@@ -79,6 +79,21 @@ export function visibilityKit(doc: Document, win: null | Window): VisibilityKit 
     return true
   }
 
+  /** `outer.contains(node)` that also follows slots and shadow hosts. */
+  const holds = (outer: Element, node: Element): boolean => {
+    for (let at: Element | null = node; at; ) {
+      if (at === outer) {
+        return true
+      }
+
+      const root = Node.prototype.getRootNode.call(at) as ShadowRoot
+
+      at = at.assignedSlot || at.parentElement || (root.nodeType === 11 ? root.host : null)
+    }
+
+    return false
+  }
+
   const visible = (el: Element): boolean => {
     if (!shown(el)) {
       return false
@@ -90,8 +105,15 @@ export function visibilityKit(doc: Document, win: null | Window): VisibilityKit 
     // be clicked at all. Disabled controls are deliberately NOT filtered here —
     // they stay in the inventory so the agent is told a button is disabled
     // rather than hunting for one that appears not to exist.
-    if (el.closest('[aria-hidden="true"], [inert]')) {
-      return false
+    // `closest` stops at a shadow root, so ask again from each host.
+    for (let at: Element | null = el; at; ) {
+      if (at.closest('[aria-hidden="true"], [inert]')) {
+        return false
+      }
+
+      const root = Node.prototype.getRootNode.call(at) as ShadowRoot
+
+      at = root.nodeType === 11 ? root.host : null
     }
 
     const rect = el.getBoundingClientRect()
@@ -123,7 +145,11 @@ export function visibilityKit(doc: Document, win: null | Window): VisibilityKit 
     const midX = rect.left + rect.width / 2
     const midY = rect.top + rect.height / 2
 
-    const under = (doc as Document & { elementFromPoint?: (x: number, y: number) => Element | null }).elementFromPoint
+    // Hit-test in the element's own tree: the document answers with the
+    // shadow host for anything inside one, which would read as buried.
+    const scope = el.getRootNode() as Document
+    const hit = typeof scope.elementFromPoint === 'function' ? scope : doc
+    const under = (hit as Document & { elementFromPoint?: (x: number, y: number) => Element | null }).elementFromPoint
 
     if (
       typeof under === 'function' &&
@@ -133,9 +159,9 @@ export function visibilityKit(doc: Document, win: null | Window): VisibilityKit 
       midX < win.innerWidth &&
       midY < win.innerHeight
     ) {
-      const over = under.call(doc, midX, midY)
+      const over = under.call(hit, midX, midY)
 
-      if (!over || !(over === el || el.contains(over) || over.contains(el))) {
+      if (!over || !(over === el || el.contains(over) || over.contains(el) || holds(el, over) || holds(over, el))) {
         return false
       }
     }

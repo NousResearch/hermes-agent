@@ -1225,3 +1225,55 @@ describe('scroll', () => {
     })
   })
 })
+
+describe('open shadow roots', () => {
+  const embed = (inner: string) => {
+    const holder = page('<shop-form></shop-form>')
+    const root = document.querySelector('shop-form')!.attachShadow({ mode: 'open' })
+    root.innerHTML = inner
+
+    return { holder, root }
+  }
+
+  it('lists controls inside an open shadow root and acts on them by ref and selector', () => {
+    const { holder, root } = embed('<input id="mail" type="email" aria-label="Email" />')
+    const [entry] = inventory(holder).elements!
+
+    expect(entry.label).toBe('Email')
+    expect(actInPage(document, holder, { kind: 'type', ref: entry.ref, text: 'a@b.test' }).success).toBe(true)
+    expect(root.querySelector('input')!.value).toBe('a@b.test')
+    expect(actInPage(document, holder, { kind: 'click', selector: '#mail' }).success).toBe(true)
+  })
+
+  it('does not name a shadow element after what a password field beside it holds', () => {
+    const { holder } = embed(
+      '<input id="pw" type="password" aria-label="Password" aria-describedby="hint" />' +
+        '<button id="hint">Sample-Value-42</button>'
+    )
+
+    document.querySelector('shop-form')!.shadowRoot!.querySelector('input')!.value = 'Sample-Value-42'
+
+    expect(JSON.stringify(inventory(holder))).not.toContain('Sample-Value-42')
+  })
+
+  it('keeps a shadow control that the hit test answers with its host or slotted content', () => {
+    const { root } = embed('<button id="send" aria-label="Send"><slot></slot></button>')
+    const host = document.querySelector('shop-form')!
+    host.innerHTML = '<span>Go</span>'
+    const scope = root as unknown as { elementFromPoint: () => Element | null }
+
+    for (const hit of [host, host.firstElementChild]) {
+      scope.elementFromPoint = () => hit
+
+      expect(inventory({}).elements!.map(entry => entry.label)).toContain('Send')
+    }
+  })
+
+  it('still answers a click that removed a control named by aria-labelledby', () => {
+    const holder = page('<span id="t">Dismiss</span><button id="x" aria-labelledby="t"></button>')
+    const button = document.getElementById('x')!
+    button.addEventListener('click', () => button.remove())
+
+    expect(actInPage(document, holder, { kind: 'click', selector: '#x' }).success).toBe(true)
+  })
+})

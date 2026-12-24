@@ -27,6 +27,8 @@ export interface NamingKit {
   anchorOf(el: Element): string
   clamp(text: string, max: number): string
   cssEscape(value: string): string
+  /** `querySelectorAll` that also descends into open shadow roots. */
+  deepQuery: SecretKit['deepQuery']
   /** The accessible name, by the usual ladder, truncated. */
   labelOf(el: Element): string
   /** An `#id` or `[data-testid]`, or empty when the page offers neither. */
@@ -68,7 +70,10 @@ export function namingKit(doc: Document, secrets: SecretKit): NamingKit {
     }
 
     const labelledBy = el.getAttribute('aria-labelledby')
-    const labelled = labelledBy ? doc.getElementById(labelledBy) : null
+    // A click can remove `el` before it is named: a detached subtree has no
+    // `getElementById`, so ask the document then.
+    const root = el.getRootNode() as Document
+    const labelled = labelledBy ? (root.getElementById ? root : doc).getElementById(labelledBy) : null
     const source = labelled || (secret ? null : el)
     const read = source ? secrets.textOf(source) : { text: '', whole: true }
     const text = read.text.trim().replace(/\s+/g, ' ')
@@ -243,5 +248,5 @@ export function namingKit(doc: Document, secrets: SecretKit): NamingKit {
     return ''
   }
 
-  return { anchorOf, clamp, cssEscape, labelOf, selectorFor, slug, stableOf, stemOf, valueOf }
+  return { anchorOf, clamp, cssEscape, deepQuery: secrets.deepQuery, labelOf, selectorFor, slug, stableOf, stemOf, valueOf }
 }

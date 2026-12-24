@@ -17,6 +17,11 @@
  */
 
 export interface SecretKit {
+  /** The element above `node`, stepping from an open shadow tree to its host. */
+  above(node: Node): Element | null
+  /** Every element matching `selector` under `root`, open shadow trees
+   *  included, each tree listed at its host's place. */
+  deepQuery(root: Document | ShadowRoot, selector: string): Element[]
   /** Does `text` contain what secret control `node` currently holds? A page
    *  can mirror what was typed into the control's own attributes. */
   echoes(node: Element, text: string): boolean
@@ -117,11 +122,43 @@ export function secretKit(): SecretKit {
     return false
   }
 
+  const above = (node: Node): Element | null => {
+    if (node.parentElement) {
+      return node.parentElement
+    }
+
+    const root = node.parentNode as null | ShadowRoot
+
+    return root && root.nodeType === 11 ? root.host : null
+  }
+
+  const deepQuery = (root: Document | ShadowRoot, selector: string): Element[] => {
+    const found: Element[] = []
+
+    root.querySelectorAll('*').forEach(el => {
+      if (Element.prototype.matches.call(el, selector)) {
+        found.push(el)
+      }
+
+      // A form answers `shadowRoot` with its control of that name, hence the
+      // node type check.
+      const inner = el.shadowRoot
+
+      if (inner && inner.nodeType === 11) {
+        for (const nested of deepQuery(inner, selector)) {
+          found.push(nested)
+        }
+      }
+    })
+
+    return found
+  }
+
   // The walk stops after a fixed number of nodes, so a huge subtree costs
   // about what reading its `textContent` did. A cut-short text is flagged: it
   // can hold part of a mirrored value that the whole text would give away.
   const textOf = (node: Node): { text: string; whole: boolean } => {
-    for (let up = node.parentElement; up; up = up.parentElement) {
+    for (let up = above(node); up; up = above(up)) {
       if (isSecretControl(up)) {
         return { text: '', whole: true }
       }
@@ -230,9 +267,9 @@ export function secretKit(): SecretKit {
 
         note(made, at, field)
 
-        let up = at.parentElement
+        let up = above(at)
 
-        for (let n = 0; up && n < reach; n++, up = up.parentElement) {
+        for (let n = 0; up && n < reach; n++, up = above(up)) {
           note(around, up, field)
         }
       }
@@ -264,9 +301,12 @@ export function secretKit(): SecretKit {
 
         mark(node.closest('label'), node)
 
+        // Ids are scoped to the tree the field lives in.
+        const home = node.getRootNode() as Document
+
         for (const attr of ['aria-labelledby', 'aria-describedby']) {
           for (const id of (node.getAttribute(attr) || '').split(spaces)) {
-            mark(doc.getElementById(id), node)
+            mark(home.getElementById(id), node)
           }
         }
 
@@ -278,12 +318,12 @@ export function secretKit(): SecretKit {
       // One simple selector at a time: the browser answers each from a fast
       // path that a combined selector list does not get.
       for (const kind of ['input', '[data-secret]', '[autocomplete]']) {
-        doc.querySelectorAll(kind).forEach(take)
+        deepQuery(doc, kind).forEach(take)
       }
 
-      for (const node of guarded.size ? doc.querySelectorAll('output[for]') : none) {
+      for (const node of guarded.size ? deepQuery(doc, 'output[for]') : none) {
         for (const id of (node.getAttribute('for') || '').split(spaces)) {
-          const field = doc.getElementById(id)
+          const field = (node.getRootNode() as Document).getElementById(id)
 
           if (field && guarded.has(field)) {
             mark(node, field)
@@ -304,7 +344,7 @@ export function secretKit(): SecretKit {
       const fields = inner ? (around.get(node) || none).slice() : []
       let up: Element | null = node
 
-      for (let n = 0; up && n < reach; n++, up = up.parentElement) {
+      for (let n = 0; up && n < reach; n++, up = above(up)) {
         for (const field of marked.get(up) || none) {
           if (fields.indexOf(field) === -1) {
             fields.push(field)
@@ -316,5 +356,5 @@ export function secretKit(): SecretKit {
     }
   }
 
-  return { echoes, isSecretControl, looksSecret, repeats, textOf, ties }
+  return { above, deepQuery, echoes, isSecretControl, looksSecret, repeats, textOf, ties }
 }

@@ -71,7 +71,9 @@ def _video_groups(messages: list) -> list[_Group]:
     found = []
     for i, msg in enumerate(messages):
         content = msg.get("content") if isinstance(msg, dict) and msg.get("role") == "user" else None
-        for j in range(len(content)) if isinstance(content, list) else ():
+        if not isinstance(content, list):
+            continue
+        for j in range(len(content)):
             if path := _real_group_path(content, j):
                 rest = itertools.takewhile(lambda p: isinstance(p, dict) and p.get("type") != "text", content[j + 1:])
                 size = len(json.dumps(list(rest), default=str))

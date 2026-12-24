@@ -1,6 +1,6 @@
 import type { MutableRefObject } from 'react'
 
-import { ambientOwnerConnectionId, getApiRequestProfile } from '@/api/client'
+import { getApiRequestProfile } from '@/api/client'
 import { clearLatestSessionMessagesPrefetch } from '@/api/sessions'
 import type { ClientSessionState } from '@/app/types'
 import { purgeInFlightTurnJournals } from '@/lib/inflight-turn-journal'
@@ -9,6 +9,7 @@ import { clearQueuedPrompts } from '@/store/composer-queue'
 import { resetSessionBackground } from '@/store/composer-status'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { $fleetRoster } from '@/store/fleet-roster'
+import { $primaryGatewayRoute } from '@/store/gateway-primary-route'
 import { clearSessionGoal } from '@/store/goals'
 import { $pinnedSessionIds } from '@/store/layout'
 import { clearNotifications } from '@/store/notifications'
@@ -137,6 +138,16 @@ function captureDeletionDraft(
     $activeGatewayProfile.get() === profile
 }
 
+function primaryConnectionOwner(): string {
+  const primary = $primaryGatewayRoute.get()
+
+  return (
+    (primary.mode === 'local' ? 'local' : primary.connectionId?.trim()) ||
+    $fleetRoster.get()?.primaryConnectionId?.trim() ||
+    'local'
+  )
+}
+
 function rowOwner(row: SessionInfo): SessionOwnerScope {
   const route = sessionOwnerRouteFromRow(row)
 
@@ -144,13 +155,12 @@ function rowOwner(row: SessionInfo): SessionOwnerScope {
     return route
   }
 
-  // An untagged row is the window's primary chat: it answers whatever the ambient request reaches,
-  // never "whichever route the delete happens to name". Without this an untagged row and its SSH
-  // alias (one gateway, one install id) read as different owners and each kept the other's delete
-  // from clearing its row and its pin.
+  // An untagged row belongs to the primary gateway (never whichever remote gateway is currently in
+  // front). Without this, deleting a tagged remote twin while that remote is in front would also
+  // clear an untagged local primary row, its pin, and its queued prompts.
   const profile = row.profile?.trim()
 
-  return profile ? { connectionId: ambientOwnerConnectionId() || 'local', profile } : undefined
+  return profile ? { connectionId: primaryConnectionOwner(), profile } : undefined
 }
 
 /** The install id a registry connection reaches, when the roster or the registry knows it. */
@@ -178,16 +188,16 @@ function installIdForConnection(connectionId: string): string | undefined {
   )
 }
 
-/** The route an owner names. A bare profile, or a route with no connection, describes the window's
- *  ambient machine (an untagged primary row), so it resolves there before any install comparison. */
+/** The route an owner names. A bare profile, or a route with no connection, describes the primary
+ *  gateway (an untagged primary row), so it resolves there before any install comparison. */
 function ownerRoute(owner: SessionOwnerScope): SessionOwnerRoute | undefined {
   if (isSessionOwnerRoute(owner)) {
-    return owner.connectionId.trim() ? owner : { ...owner, connectionId: ambientOwnerConnectionId() || 'local' }
+    return owner.connectionId.trim() ? owner : { ...owner, connectionId: primaryConnectionOwner() }
   }
 
   const profile = typeof owner === 'string' ? owner.trim() : ''
 
-  return profile ? { connectionId: ambientOwnerConnectionId() || 'local', profile } : undefined
+  return profile ? { connectionId: primaryConnectionOwner(), profile } : undefined
 }
 
 /** Owner equality for deletion. Two connections saved for ONE gateway (a direct address and an

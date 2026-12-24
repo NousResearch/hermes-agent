@@ -626,3 +626,33 @@ it('settles an ssh unpin against the local copy once the roster folds the routes
   expect($pinnedSessionIds.get()).toEqual([])
   expect(result.current.rows).toEqual([])
 })
+
+it('clears a retained search pin once installIdOf resolves after guard expiry with no other store changes', async () => {
+  vi.useFakeTimers()
+  const refresh = vi.fn()
+  vi.spyOn(sessionsApi, 'mutateSessionHttp').mockResolvedValue({ ok: true })
+  const sshHit = makeSessionInfo({ id: 'older-pin', connection_id: 'ssh', profile: 'default', pinned: false })
+  const localUnpinned = makeSessionInfo({ id: 'older-pin', profile: 'default', pinned: false })
+  $sessions.set([localUnpinned])
+
+  const { result, rerender } = renderHook(
+    ({ resolveInstall }: { resolveInstall: (connectionId: string) => string | undefined }) =>
+      useSimplifiedPinWrites('local', refresh, resolveInstall),
+    { initialProps: { resolveInstall: (_connectionId: string) => undefined as string | undefined } }
+  )
+
+  await act(() => result.current.setPinned(sshHit, true))
+  await act(async () => {
+    vi.advanceTimersByTime(11_000)
+  })
+  expect($simplifiedPinnedRows.get().size).toBe(1)
+
+  // Only the roster resolver updates: now `ssh` and `local` share one install, so the loaded
+  // unpinned local row must immediately clear the stale retained ssh search pin.
+  rerender({
+    resolveInstall: (connectionId: string) =>
+      connectionId === 'ssh' || connectionId === 'local' ? 'gw-shared' : undefined
+  })
+
+  expect($simplifiedPinnedRows.get().size).toBe(0)
+})

@@ -269,7 +269,7 @@ const pending = new Set<string>()
 // our ack — so the ack is not proof the page we're reading is newer than the
 // write. Hold the guard until a page actually CONFIRMS the written value,
 // with a cooldown so a row that never comes back can't fence itself forever.
-const unconfirmed = new Map<string, { at: number; value: boolean }>()
+const unconfirmed = new Map<string, { at: number; profile?: string; value: boolean }>()
 // Marker stamped on rows this module repainted to match a local toggle. They
 // carry OUR intent, not the server's, so they may never confirm (release) a
 // write guard — only a row a real list page delivered can do that. It is an
@@ -323,6 +323,32 @@ function publishUnconfirmed(): void {
   $unconfirmedPinWrites.set(new Set(unconfirmed.keys()))
 }
 
+/** Whether an unconfirmed write guard applies to this row: scoped to the ambient pin-scope gateway
+ *  (including its same-install aliases) and, when recorded, the edited profile, so unpinning a local
+ *  chat never hides a same-ID pinned twin on another machine or profile. */
+export function isUnconfirmedPinWriteForRow(
+  row: SessionInfo,
+  pendingIds: ReadonlySet<string>,
+  installIdOf?: (connectionId: string) => string | undefined
+): boolean {
+  const pinId = sessionPinId(row)
+
+  if (!pendingIds.has(row.id) && !pendingIds.has(pinId)) {
+    return false
+  }
+
+  if (!ownedByPinScopeForInstall(row, installIdOf)) {
+    return false
+  }
+
+  const entry = unconfirmed.get(pinId) ?? unconfirmed.get(row.id)
+
+  if (entry?.profile && normalizeProfileKey(row.profile) !== entry.profile) {
+    return false
+  }
+
+  return true
+}
 /** The machine the primary socket's pool belongs to: `local` for a local primary, else its registry
  *  id. A primary with no id describes no machine, and the ambient request tag answers instead. */
 function primaryConnectionOwner(): string | undefined {
@@ -588,7 +614,7 @@ function writePin(id: string, pinned: boolean, row: SessionInfo | undefined, int
     profile: resolvedProfile,
     value: pinned
   })
-  unconfirmed.set(id, { at: Date.now(), value: pinned })
+  unconfirmed.set(id, { at: Date.now(), profile: normalizeProfileKey(resolvedProfile), value: pinned })
   applyRowPinned(
     id,
     pinned,
@@ -1143,7 +1169,7 @@ export function settleRemotePinWrite(
     for (const id of new Set([...ids, pinId])) {
       pending.delete(id)
       unverified.delete(id)
-      unconfirmed.set(id, { at: Date.now(), value: pinned })
+      unconfirmed.set(id, { at: Date.now(), profile, value: pinned })
 
       inflight.delete(id)
       const edit = intents[id]

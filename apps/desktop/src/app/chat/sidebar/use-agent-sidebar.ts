@@ -40,7 +40,7 @@ import {
   sessionPinId
 } from '@/store/session'
 import { $sessionDotStateById, type SessionDotState } from '@/store/session-dot-state'
-import { $unconfirmedPinWrites } from '@/store/session-pin-sync'
+import { $unconfirmedPinWrites, isUnconfirmedPinWriteForRow } from '@/store/session-pin-sync'
 import { $removedSessionIds } from '@/store/session-removal'
 import { $sessionTiles, sessionOwnerOpenable } from '@/store/session-states'
 import { markSessionUnread } from '@/store/session-unread-remote'
@@ -358,7 +358,9 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
       showArchived
         ? []
         : filterPortalSessions(
-            simplifiedPins(all, pinIds, unconfirmed, pinWrites.value, ambientOwner, installIdOf),
+            simplifiedPins(all, pinIds, unconfirmed, pinWrites.value, ambientOwner, installIdOf, row =>
+              isUnconfirmedPinWriteForRow(row, unconfirmed, installIdOf)
+            ),
             statusFilter,
             dotStates,
             hideMessaging

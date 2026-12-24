@@ -32,7 +32,8 @@ export function simplifiedPins(
   pending: ReadonlySet<string>,
   pinOverride?: (row: SessionInfo) => boolean | undefined,
   ambient = ambientOwnerConnectionId(),
-  installIdOf?: (connectionId: string) => string | undefined
+  installIdOf?: (connectionId: string) => string | undefined,
+  pendingApplies?: (row: SessionInfo) => boolean
 ) {
   const ambiguous = ambiguousSessionIds(rows, ambient, installIdOf)
   // Rank/containment in one pass: a pin drag re-sorts every row, so an indexOf per row is O(S × P).
@@ -52,15 +53,20 @@ export function simplifiedPins(
         return override
       }
 
-      const local = rankById.has(sessionPinId(row)) && !ambiguous.has(row.id)
+      const pinId = sessionPinId(row)
+      const local = rankById.has(pinId) && !ambiguous.has(row.id)
+      const isPending = pendingApplies
+        ? pendingApplies(row)
+        : pending.has(row.id) || pending.has(pinId)
 
-      if (pending.has(row.id) || pending.has(sessionPinId(row))) {
-        return local
+      if (isPending) {
+        // When the caller scoped `pendingApplies` to this row's own gateway/profile,
+        // the local pin set is authoritative even when another machine holds a same-ID twin.
+        return pendingApplies ? rankById.has(pinId) : local
       }
 
       return row.pinned === true || (row.pinned === undefined && local)
     })
-    // `pinIds.length` is the sentinel that keeps every unpinned row after every pinned one.
     .sort(
       (a, b) =>
         (rankById.get(sessionPinId(a)) ?? pinIds.length) - (rankById.get(sessionPinId(b)) ?? pinIds.length)

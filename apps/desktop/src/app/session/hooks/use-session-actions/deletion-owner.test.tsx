@@ -1,6 +1,7 @@
 import { act, cleanup, renderHook, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { $apiRequestScope } from '@/api/client'
 import type { HermesConnection } from '@/global'
 import { deleteSession, getSession, type SessionInfo } from '@/hermes'
 import { textPart } from '@/lib/chat-messages'
@@ -9,6 +10,7 @@ import { clearQueuedPrompts, enqueueQueuedPrompt, getQueuedPrompts } from '@/sto
 import { $backgroundStatusBySession } from '@/store/composer-status'
 import { $fleetRoster } from '@/store/fleet-roster'
 import { requestGatewayForAgent } from '@/store/gateway'
+import { $primaryGatewayRoute } from '@/store/gateway-primary-route'
 import { $pinnedSessionIds } from '@/store/layout'
 import { $notifications, clearNotifications, notify } from '@/store/notifications'
 import { readPendingSubmissions, trackPendingSubmission } from '@/store/pending-submissions'
@@ -936,4 +938,32 @@ describe('bare-id and classic deletes respect the pin journal owner and revision
       updatePinIntent(workOwnedId, null)
     })
   })
+})
+
+it('deleting a tagged remote twin while that remote is in front keeps the untagged local primary row, pin, and queued prompt', async () => {
+  $shellChoice.set('portal')
+  $primaryGatewayRoute.set({ connectionId: null, mode: 'local' })
+  $apiRequestScope.set({ connectionId: 'remote-b', profile: 'default' })
+  $fleetRoster.set({
+    agents: [],
+    primaryConnectionId: 'local',
+    sources: [
+      { connectionId: 'local', installId: 'gw-local', kind: 'local', label: 'Local', reachable: true },
+      { connectionId: 'remote-b', installId: 'gw-remote', kind: 'remote', label: 'Remote', reachable: true }
+    ]
+  })
+  const localRow = { ...row({ connectionId: 'local', profile: 'default' }), connection_id: undefined, id: 'twin-del', pinned: true }
+  const remoteRow = { ...row({ connectionId: 'remote-b', profile: 'default' }), id: 'twin-del', pinned: true }
+  const view = mountDeletion({ connectionId: 'remote-b', profile: 'default' })
+  setSessions([localRow, remoteRow])
+  $pinnedSessionIds.set(['twin-del'])
+  enqueueQueuedPrompt('twin-del', { attachments: [], text: 'keep me queued' })
+
+  await act(() => view.result.current.removeSession('twin-del', remoteRow))
+
+  expect($sessions.get().map(session => session.connection_id)).toEqual([undefined])
+  expect($pinnedSessionIds.get()).toEqual(['twin-del'])
+  expect(getQueuedPrompts('twin-del')).toHaveLength(1)
+  $apiRequestScope.set({ connectionId: null, profile: null })
+  clearQueuedPrompts('twin-del')
 })

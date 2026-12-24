@@ -191,7 +191,7 @@ export function useSimplifiedPinWrites(
     if (next.size !== retained.size) {
       $simplifiedPinnedRows.set(next)
     }
-  }, [sessions, cron, messaging, writes, retained, rowKey, heldKeys])
+  }, [sessions, cron, messaging, writes, retained, rowKey, heldKeys, installIdOf])
 
   const rows = useMemo(
     () =>

@@ -1213,7 +1213,6 @@ export function useBackgroundSync({
 }: BackgroundSyncParams): void {
   useLiveWorkRoster()
   const changeEventsAvailable = useStore($changeEventsAvailable)
-  const cronChangeTick = useStore($cronChangeTick)
   const activeTranscriptRefreshPendingRef = useRef<string | null>(null)
   const activeTranscriptReadRef = useRef<{ sessionKey: string; preservePending: boolean } | null>(null)
   // Tile reconcile state (#93942 slice 1): per-tile sequence guards + transcript
@@ -1599,22 +1598,34 @@ export function useBackgroundSync({
   }, [])
 
   // Keep the cron-jobs section live without a user action (scheduler ticks in
-  // the background). cron.changed (jobs.json moved: CRUD or a scheduler tick's
-  // bookkeeping) drives the refresh; the visible poll is the backstop.
+  // the background). Cron jobs are a distinct API (getCronJobs) decoupled from
+  // refreshSessions(): hydrate once when the gateway opens or the cron scope
+  // callback changes, refresh on cron.changed ticks and OS wake, and keep the
+  // visible poll (which also covers focus return) as the safety backstop.
   useEffect(() => {
     if (gatewayState !== 'open') {
       return
     }
 
-    if (cronChangeTick > 0) {
-      void refreshCronJobs()
+    void refreshCronJobs()
+
+    return $cronChangeTick.listen(tick => {
+      if (tick > 0) {
+        void refreshCronJobs()
+      }
+    })
+  }, [gatewayState, refreshCronJobs])
+
+  useEffect(() => {
+    if (gatewayState !== 'open') {
+      return
     }
 
     return visiblePoll(
       changeEventsAvailable ? CRON_BACKSTOP_INTERVAL_MS : CRON_POLL_INTERVAL_MS,
       () => void refreshCronJobs()
     )
-  }, [changeEventsAvailable, cronChangeTick, gatewayState, refreshCronJobs])
+  }, [changeEventsAvailable, gatewayState, refreshCronJobs])
 
   // projects.changed (projects.db moved: a CLI `hermes projects create`, another
   // window's folder picker, a `set_primary` from the workspace settings) refreshes

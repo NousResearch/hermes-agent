@@ -1082,6 +1082,17 @@ describe('refreshSessions batches slices into one request', () => {
     expect(getCronJobs.mock.calls.map(call => call[0])).toEqual(['work', 'personal'])
     expect($cronJobs.get().map(job => job.id)).toEqual(['personal-job'])
   })
+
+  it('does not fetch cron jobs when refreshSessions runs', async () => {
+    listSidebarSessions.mockResolvedValueOnce(sidebar({ sessions: [row('a')] }))
+    const { result } = renderHook(() => useSessionListActions({ profileScope: '__all__' }))
+
+    await act(async () => {
+      await result.current.refreshSessions()
+    })
+
+    expect(getCronJobs).not.toHaveBeenCalled()
+  })
 })
 
 describe('messaging profile scope', () => {

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { messagePaintWeight, messageStoreWeight, RENDER_WEIGHT_CHARS } from './render-weight'
+import { messageHeightWeight, messagePaintWeight, messageStoreWeight, RENDER_WEIGHT_CHARS } from './render-weight'
 
 const bigResult = (chars: number) => ({
   type: 'tool-call',
@@ -109,5 +109,39 @@ describe('messagePaintWeight', () => {
 
     // One ceiling for the whole message — not one per part.
     expect(messagePaintWeight(parts)).toBeLessThanOrEqual(350)
+  })
+})
+
+describe('messageHeightWeight', () => {
+  it('prices folded file edits as collapsed rows without altering messagePaintWeight', () => {
+    const write = [
+      {
+        args: { content: 'x'.repeat(89_000), path: '/tmp/big.ts' },
+        result: { ok: true },
+        toolCallId: 'c1',
+        toolName: 'write_file',
+        type: 'tool-call'
+      }
+    ]
+    const patch = [{ args: { new_string: 'y'.repeat(89_000) }, toolName: 'patch', type: 'tool-call' }]
+    const edit = [{ args: { content: 'z'.repeat(89_000) }, toolName: 'edit_file', type: 'tool-call' }]
+
+    expect(messagePaintWeight(write)).toBeGreaterThan(100)
+    expect(messageHeightWeight(write)).toBe(1)
+    expect(messageHeightWeight(patch)).toBe(1)
+    expect(messageHeightWeight(edit)).toBe(1)
+  })
+
+  it('prices image/file parts as fixed cards and ignores inline base64 data URLs while keeping prose weight', () => {
+    const bigB64 = 'A'.repeat(89_000)
+    const image = [{ image: `data:image/png;base64,${bigB64}`, type: 'image' }]
+    const file = [{ data: `data:application/pdf;base64,${bigB64}`, type: 'file' }]
+    const inlineText = [{ text: `![shot](data:image/png;base64,${bigB64})`, type: 'text' }]
+    const prose = [{ text: 'word '.repeat(2000), type: 'text' }]
+
+    expect(messageHeightWeight(image)).toBe(6)
+    expect(messageHeightWeight(file)).toBe(6)
+    expect(messageHeightWeight(inlineText)).toBe(2)
+    expect(messageHeightWeight(prose)).toBe(messagePaintWeight(prose))
   })
 })

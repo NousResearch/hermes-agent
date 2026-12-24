@@ -38,7 +38,10 @@ const MAX_MEASURED_MESSAGE_CHARS = 300 * RENDER_WEIGHT_CHARS
 
 const storeWeightCache = new WeakMap<object, number>()
 const paintWeightCache = new WeakMap<object, number>()
+const heightWeightCache = new WeakMap<object, number>()
 const NON_RENDERED_CONTENT_FIELDS = new Set(['id', 'role', 'toolCallId', 'toolName', 'type'])
+const DATA_URI_BASE64 = /^data:[^,]{0,120};base64,/i
+const INLINE_DATA_URI_BASE64 = /data:[^,\s)"']{0,120};base64,[A-Za-z0-9+/=]+/gi
 
 /**
  * What a collapsed row costs the DOM: one line of scaffolding.
@@ -73,7 +76,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
  * whole message rather than reset per part, so a message of many huge parts
  * cannot walk past the ceiling one part at a time.
  */
-function payloadCharacters(roots: readonly unknown[], budget: number): number {
+function payloadCharacters(roots: readonly unknown[], budget: number, ignoreBase64 = false): number {
   const seen = new WeakSet<object>()
   const pending: unknown[] = [...roots]
   let characters = 0
@@ -82,7 +85,13 @@ function payloadCharacters(roots: readonly unknown[], budget: number): number {
     const value = pending.pop()
 
     if (typeof value === 'string') {
-      characters += Math.min(value.length, budget - characters)
+      if (ignoreBase64 && DATA_URI_BASE64.test(value)) {
+        continue
+      }
+
+      const len =
+        ignoreBase64 && value.includes(';base64,') ? value.replace(INLINE_DATA_URI_BASE64, '').length : value.length
+      characters += Math.min(len, budget - characters)
 
       continue
     }
@@ -213,6 +222,74 @@ export function messagePaintWeight(content: unknown): number {
 
   weight = Math.max(1, weight)
   paintWeightCache.set(content, weight)
+
+  return weight
+}
+
+function partHeightWeight(part: unknown, measure: (parts: readonly unknown[]) => number): number {
+  if (!isRecord(part)) {
+    return 1
+  }
+
+  if (part.type === 'reasoning') {
+    return COLLAPSED_ROW_WEIGHT
+  }
+
+  if (part.type === 'image' || part.type === 'file') {
+    return CARD_WEIGHT
+  }
+
+  if (part.type !== 'tool-call') {
+    return measure([part])
+  }
+
+  const toolName = typeof part.toolName === 'string' ? part.toolName : ''
+
+  if (isSilentTool(toolName)) {
+    return 0
+  }
+
+  // Virtualized turns are settled history where file-edit tool calls fold into
+  // the turn's summary row rather than mounting a full diff panel.
+  if (!isCardTool(toolName) || isFileEditTool(toolName)) {
+    return COLLAPSED_ROW_WEIGHT
+  }
+
+  return CARD_WEIGHT
+}
+
+/** Estimate the visual height weight of a settled turn for `contain-intrinsic-size`,
+ *  keeping `messagePaintWeight` unchanged for the DOM render budget: folded file edits
+ *  count as one collapsed row, image/file attachments count as a fixed card, and
+ *  inline base64 data URLs do not contribute characters. */
+export function messageHeightWeight(content: unknown): number {
+  if (!Array.isArray(content)) {
+    return 1
+  }
+
+  const cached = heightWeightCache.get(content)
+
+  if (cached !== undefined) {
+    return cached
+  }
+
+  let remaining = MAX_MEASURED_MESSAGE_CHARS
+
+  const measure = (parts: readonly unknown[]) => {
+    const characters = payloadCharacters(parts, remaining, true)
+    remaining -= characters
+
+    return parts.length + Math.ceil(characters / RENDER_WEIGHT_CHARS)
+  }
+
+  let weight = 0
+
+  for (const part of content) {
+    weight += partHeightWeight(part, measure)
+  }
+
+  weight = Math.max(1, weight)
+  heightWeightCache.set(content, weight)
 
   return weight
 }

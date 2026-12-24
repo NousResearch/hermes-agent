@@ -95,7 +95,9 @@ def build_skill_nodes(skill_roots: list[tuple[str, Path]]) -> dict[str, SkillNod
             if EXCLUDED_SKILL_DIRS.intersection(skill_md.relative_to(root).parts):
                 continue
             try:
-                text = skill_md.read_text(encoding="utf-8-sig")[:4000]
+                # errors="replace": the skill readers accept stray non-UTF-8 bytes, and a strict read
+                # raises UnicodeDecodeError (a ValueError), losing the whole graph over one file.
+                text = skill_md.read_text(encoding="utf-8-sig", errors="replace")[:4000]
             except OSError:
                 continue
             try:

@@ -157,6 +157,38 @@ describe.skipIf(process.platform !== 'linux')('unpacking a downloaded update ahe
     expect(builds()).toEqual([keyFor('0.26.0'), 'older', 'other-app', 'running'])
   })
 
+  it('drops a replaced update even when the new one cannot be unpacked', async () => {
+    const { download, host, builds } = installed()
+    const first = download('0.25.0')
+    await stageDownloadedPayload(first, host)
+    fs.rmSync(first)
+
+    await stageDownloadedPayload(download('0.26.0', { extract: 'exit 9' }), host)
+
+    expect(builds()).toEqual([])
+  })
+
+  it('keeps the copy behind the CLI links when its upgrade was cut short', async () => {
+    const { download, host, store, builds, usedCopy } = installed()
+    usedCopy('unfinished', 0)
+    const marker = path.join(store, 'unfinished', 'complete.json')
+    fs.writeFileSync(
+      marker,
+      JSON.stringify({ key: 'unfinished', staged: true, appImagePath: '/apps/removed.AppImage' })
+    )
+    const command = path.join(store, 'unfinished', 'agent-payload', 'bin', 'hermes')
+    fs.mkdirSync(path.dirname(command))
+    fs.writeFileSync(command, '')
+    const link = path.join(host.home!, '.local', 'bin', 'hermes')
+    fs.mkdirSync(path.dirname(link), { recursive: true })
+    fs.symlinkSync(command, link)
+
+    await stageDownloadedPayload(download('0.25.0'), host)
+
+    expect(builds()).toEqual([keyFor('0.25.0'), 'unfinished'])
+    expect(fs.readlinkSync(link)).toBe(command)
+  })
+
   it('gives up without evicting anything when the disk is short', async () => {
     const { download, host, builds, usedCopy, logs } = installed()
     usedCopy('running', 0)
@@ -181,7 +213,7 @@ describe.skipIf(process.platform !== 'linux')('unpacking a downloaded update ahe
   })
 
   it('does nothing for an app started without FUSE, whose update will not use a copy', async () => {
-    const { download, host, builds, root } = installed()
+    const { download, host, builds, root, logs } = installed()
 
     await stageDownloadedPayload(download('0.25.0'), {
       ...host,
@@ -190,5 +222,6 @@ describe.skipIf(process.platform !== 'linux')('unpacking a downloaded update ahe
 
     expect(builds()).toEqual([])
     expect(fs.existsSync(path.join(root, 'mounted'))).toBe(false)
+    expect(logs.join('\n')).toMatch(/without FUSE/)
   })
 })

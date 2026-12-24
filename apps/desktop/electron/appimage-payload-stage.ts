@@ -2,7 +2,6 @@
  * Unpack a downloaded update while this version keeps running, so Restart to update only has to switch
  * to it. Best effort: the update's own first launch unpacks whatever is not ready.
  */
-import { spawn } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -17,22 +16,14 @@ import {
   releasePayloadCopy,
   servedFromFuse
 } from './appimage-payload'
+import { spawnTiedRuntime } from './appimage-runtime'
 import type { InstallStamp } from './install-stamp'
 
 const MOUNT_TIMEOUT_MS = 15_000
 
-// The runtime keeps the mount until it is told to stop. Reading stdin ties that to this process: its end
-// of the pipe closes on unmount and also when it dies. Without its own stdout the shell leaves the
-// runtime as the only writer, so a failed mount ends the stream instead of leaving it silent.
-const MOUNT_SCRIPT = '"$0" --appimage-mount & mount=$!; exec >&-; read -r _; kill "$mount"; wait "$mount"'
-
 async function mountAppImage(appimage: string): Promise<{ dir: string; unmount: () => Promise<void> }> {
-  const child = spawn('nice', ['-n', '19', '/bin/sh', '-c', MOUNT_SCRIPT, appimage], {
-    stdio: ['pipe', 'pipe', 'ignore']
-  })
-
-  // Ending the pipe of a runtime that is already gone must not surface as an uncaught error.
-  child.stdin.on('error', () => undefined)
+  const child = spawnTiedRuntime(appimage, ['--appimage-mount'])
+  child.stderr.resume()
 
   const closed = new Promise<void>(resolve => {
     child.once('error', () => resolve())
@@ -70,6 +61,8 @@ async function unpackUpdate(appimage: string, host: PayloadStageHost): Promise<v
 
   // Started without FUSE, the update will be too, and then it runs its payload in place.
   if (!servedFromFuse(host.resourcesPath ?? process.resourcesPath, await readMountinfo())) {
+    log('[payload] not unpacking the update ahead of its restart: Hermes was started without FUSE')
+
     return
   }
 
@@ -103,11 +96,12 @@ async function unpackUpdate(appimage: string, host: PayloadStageHost): Promise<v
       background: true
     }
 
+    // First, so a replaced update never sits beside its successor, whether or not this one unpacks.
+    await collectStalePayloadCopies(copy, true)
     const build = await preparePayloadCopy(copy)
 
     if (build) {
       releasePayloadCopy(build)
-      await collectStalePayloadCopies(copy, true)
     }
   } finally {
     await unmount()

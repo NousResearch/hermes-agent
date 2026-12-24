@@ -13,6 +13,7 @@ import { promisify } from 'node:util'
 
 import { packagedReleaseChannel } from './app-version'
 import { mountTypeFor, payloadCopyKey } from './appimage-payload-shared.mjs'
+import { spawnTiedRuntime } from './appimage-runtime'
 import { hasBundleCliLinks, removeBundleCliLinks } from './cli-provision'
 import { INSTALL_STAMP, type InstallStamp } from './install-stamp'
 import { ownAppImage } from './relaunch-target'
@@ -184,20 +185,18 @@ const copyTree = (from: string, to: string): Promise<void> =>
 
 function appImageExtract(appimage: string, cwd: string, background: boolean): Promise<void> {
   return new Promise((resolve, reject) => {
-    const command: string[] = [appimage, '--appimage-extract', `resources/${PAYLOAD_DIR}/*`]
-    const [file, ...args]: string[] = background ? ['nice', '-n', '19', ...command] : command
-    const child = spawn(file, args, { cwd, stdio: ['ignore', 'ignore', 'pipe'] })
-    const stop = (): void => void child.kill()
-    let stderr = ''
+    const args: string[] = ['--appimage-extract', `resources/${PAYLOAD_DIR}/*`]
+    const child = background
+      ? spawnTiedRuntime(appimage, args, cwd)
+      : spawn(appimage, args, { cwd, stdio: ['ignore', 'ignore', 'pipe'] })
 
-    process.once('exit', stop)
+    let stderr = ''
+    child.stdout?.resume()
     child.stderr.on('data', (chunk: Buffer) => void (stderr = `${stderr}${chunk}`.slice(-2000)))
     child.on('error', reject)
-    child.on('close', (code: number | null) => {
-      process.removeListener('exit', stop)
-
-      return code === 0 ? resolve() : reject(new Error(`--appimage-extract exited ${code}: ${stderr.trim()}`))
-    })
+    child.on('close', (code: number | null) =>
+      code === 0 ? resolve() : reject(new Error(`--appimage-extract exited ${code}: ${stderr.trim()}`))
+    )
   })
 }
 
@@ -524,10 +523,18 @@ async function abandonedPartials({ plan, isAlive = pidAlive }: CleanupHost): Pro
     .map(entry => path.join(plan.root, entry.name))
 }
 
+function hasCliLinksInto(dir: string, binDir: string): boolean {
+  try {
+    return [dir, fs.realpathSync(dir)].some(at => hasBundleCliLinks(path.join(at, PAYLOAD_DIR), binDir))
+  } catch {
+    return true
+  }
+}
+
 /** Other builds' copies that may go unless something still uses them (see collectStalePayloadCopies). */
 async function expendableBuilds(host: CleanupHost, keepPrevious: boolean): Promise<string[]> {
   const { root, key } = host.plan
-  const builds: { dir: string; used: number; staged: boolean }[] = []
+  const builds: { dir: string; used: number; unused: boolean }[] = []
 
   for (const entry of await fs.promises.readdir(root, { withFileTypes: true })) {
     const dir: string = path.join(root, entry.name)
@@ -536,19 +543,20 @@ async function expendableBuilds(host: CleanupHost, keepPrevious: boolean): Promi
       continue
     }
 
-    const staged: boolean = await isCompletedBuildStaged(dir)
-    const waiting: boolean = staged && (keepPrevious || Boolean(host.background)) && (await awaitsItsUpdate(dir))
+    // An upgrade that failed after switching the CLI links is still marked staged, but it is in use.
+    const unused: boolean = (await isCompletedBuildStaged(dir)) && !hasCliLinksInto(dir, host.binDir)
+    const waiting: boolean = unused && (keepPrevious || Boolean(host.background)) && (await awaitsItsUpdate(dir))
 
-    if (waiting || (host.background && !staged)) {
+    if (waiting || (host.background && !unused)) {
       continue
     }
 
-    builds.push({ dir, used: await lastUsed(dir), staged })
+    builds.push({ dir, used: await lastUsed(dir), unused })
   }
 
   builds.sort((a, b) => b.used - a.used)
 
-  const previous = keepPrevious ? builds.find(build => !build.staged) : undefined
+  const previous = keepPrevious ? builds.find(build => !build.unused) : undefined
 
   return builds.filter(build => build !== previous).map(build => build.dir)
 }
@@ -635,22 +643,10 @@ export async function collectStalePayloadCopies(host: CleanupHost, keepPrevious:
       continue
     }
 
-    if (host.preserveCliLinked) {
-      let linked = true
+    if (host.preserveCliLinked && hasCliLinksInto(dir, host.binDir)) {
+      host.log(`[payload] keeping ${dir}: a CLI link points into it`)
 
-      try {
-        linked =
-          hasBundleCliLinks(path.join(dir, PAYLOAD_DIR), host.binDir) ||
-          (real !== dir && hasBundleCliLinks(path.join(real, PAYLOAD_DIR), host.binDir))
-      } catch {
-        linked = true
-      }
-
-      if (linked) {
-        host.log(`[payload] keeping ${dir}: a CLI link points into it`)
-
-        continue
-      }
+      continue
     }
 
     removeBundleCliLinks(path.join(dir, PAYLOAD_DIR), host.binDir)

@@ -49,6 +49,7 @@ import {
   setBusy,
   setMessages
 } from '@/store/session'
+import { recordSessionSubmitScope } from '@/store/session-live-source'
 import {
   $sessionStates,
   $sessionTiles,
@@ -165,7 +166,8 @@ async function mountBackgroundSync(
   cache: ReturnType<typeof setup>['cache'],
   { activeConnectionId, focused = null }: { activeConnectionId: string; focused?: null | string }
 ) {
-  const requestGateway = createSessionRpcDispatcher({ ...cache, ambientRequest: vi.fn() })
+  const ambientRequest = async () => ({ sessions: [] }) as never
+  const requestGateway = createSessionRpcDispatcher({ ...cache, ambientRequest })
   renderHook(() =>
     useBackgroundSync({
       activeConnectionId,
@@ -212,6 +214,8 @@ afterEach(() => {
   $unreadFinishedMarkers.set({})
   $sessionSeenCounts.set({})
   $unreadFinishedSessionIds.set([])
+  // Submit records outlive all of the above; one that names no gateway forgets the last.
+  recordSessionSubmitScope(id, { connectionId: '', profile: '' })
 })
 
 it.each(['normal', 'reconnected', 'snapshot only', 'bound only'])('keeps Working through tool writes: %s', mode => {
@@ -486,6 +490,49 @@ it.each([
   own.mockResolvedValue({ sessions: [] })
   await pollAgain()
   check('own gateway answered', 'unread')
+})
+
+it.each(['submitted', 'polled'])(
+  'asks this device about a %s local turn, not a remote primary of the same name',
+  async known => {
+    const { cache, check } = setup()
+    const working = { sessions: [{ id, session_key: id, status: 'working' as const }] }
+    const remote = vi.fn(async () => ({ sessions: [] }))
+    const local = vi.fn(async (connectionId: unknown, _profile: unknown, method: unknown) =>
+      connectionId === 'local' && method === 'session.active_list' ? working : { sessions: [] }
+    )
+    testOverrides.requestGatewayForAgent = local
+    act(() => {
+      setPrimaryGateway({ connectionState: 'open', request: remote } as never, 'default')
+      setPrimaryGatewayConnectionId('homelab', 'remote')
+      $selectedStoredSessionId.set(null)
+      // No event has named the turn's gateway yet: only its own submit, or one poll, has.
+      if (known === 'submitted') {
+        recordSessionSubmitScope(id, { connectionId: 'local', profile: 'default' })
+        cache.updateSessionState(id, state => ({ ...state, busy: true }), id)
+      } else {
+        rehydrateLiveSessionStatuses(working, Date.now(), 'default', $sessionStates.get(), 'local')
+      }
+    })
+    check('running', 'working', known === 'polled')
+    act(() => reconcileBusyStatesOnReconnect({ connectionId: 'homelab', primary: true }))
+    check('remote reconnect', 'idle', known === 'polled')
+
+    await mountBackgroundSync(cache, { activeConnectionId: 'homelab' })
+    check('own gateway answered', 'working', known === 'polled')
+    expect(local).toHaveBeenCalledWith('local', 'default', 'session.active_list', {})
+  }
+)
+
+it.each([
+  ['local', null],
+  [null, 'local']
+])('reaps a vanished local turn when the polls name the gateway %s, then %s', (before, after) => {
+  const { check, poll } = setup()
+  poll('working', undefined, before)
+  check('listed', 'working', true)
+  poll('absent', undefined, after)
+  check('gone', 'unread', true)
 })
 
 it('does not reap a runtime rebound to another busy chat before an empty poll', () => {

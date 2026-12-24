@@ -1,4 +1,4 @@
-import { backendScopeKey, JsonRpcGatewayError } from '@hermes/shared'
+import { backendScopeKey, JsonRpcGatewayError, registryBackendScopeKey } from '@hermes/shared'
 import { useStore } from '@nanostores/react'
 import { type MutableRefObject, useCallback, useEffect, useRef } from 'react'
 
@@ -1049,11 +1049,12 @@ export function rehydrateLiveSessionStatuses(
   connectionId: null | string = null,
   parkedOnly = false
 ): void {
-  const scope = backendScopeKey(connectionId, profileKey)
+  const backend = backendScopeKey(connectionId, profileKey)
+  const scope = registryBackendScopeKey(connectionId, profileKey)
   const ownsParked = ownsParkedReconnect(scope)
   const ownsSnapshot = (runtimeId: string, storedId: string) =>
     matchesLiveSnapshot(runtimeId, scope) && matchesParkedReconnect(runtimeId, storedId, ownsParked)
-  const previouslyLive = liveRuntimeIdsByScope.get(scope)
+  const previouslyLive = liveRuntimeIdsByScope.get(backend)
   const seen = new Map<string, string>()
   const workingStoredIds = new Set<string>()
 
@@ -1130,11 +1131,11 @@ export function rehydrateLiveSessionStatuses(
   }
 
   if (parkedOnly) {
-    // The skipped rows are unknown, not gone. Keep them for this scope's next full read to judge.
-    liveRuntimeIdsByScope.set(scope, new Map([...(previouslyLive ?? []), ...seen]))
+    // The skipped rows are unknown, not gone. Keep them for this backend's next full read to judge.
+    liveRuntimeIdsByScope.set(backend, new Map([...(previouslyLive ?? []), ...seen]))
   } else {
     reapVanishedRuntimes(previouslyLive, seen, ownsSnapshot, stateAtRequest)
-    liveRuntimeIdsByScope.set(scope, seen)
+    liveRuntimeIdsByScope.set(backend, seen)
   }
 
   // A turn that started just before the drop may never have been polled.

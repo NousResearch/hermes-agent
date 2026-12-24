@@ -20,25 +20,22 @@ const submitScopeByRuntimeId = new Map<string, string>()
 
 const LOCAL_SCOPE_PREFIX = backendScopePrefix(LOCAL_CONNECTION_ID)
 
-function liveSource(runtimeId: string) {
-  const scope = sessionEventScopeFor(runtimeId) ?? submitScopeByRuntimeId.get(runtimeId)
+const liveSource = (runtimeId: string) => sessionEventScopeFor(runtimeId) ?? submitScopeByRuntimeId.get(runtimeId)
 
-  // The local gateway is named with and without its id; both are one backend.
-  return scope?.startsWith(LOCAL_SCOPE_PREFIX) ? scope.slice(LOCAL_SCOPE_PREFIX.length) : scope
-}
+// The local gateway is named with and without its id; both are one backend.
+// For comparing only: a request needs the id, or a remote primary serving a
+// profile of the same name answers for this device.
+const backendOf = (scope: string) =>
+  scope.startsWith(LOCAL_SCOPE_PREFIX) ? scope.slice(LOCAL_SCOPE_PREFIX.length) : scope
 
-export function matchesLiveSnapshot(runtimeId: string, scope: string): boolean {
-  const owner = liveSource(runtimeId) ?? liveSnapshotScope($sessionStates.get()[runtimeId])
+const ranOn = (owner: string | undefined, scope: string) => !owner || backendOf(owner) === backendOf(scope)
 
-  return !owner || owner === scope
-}
+export const matchesLiveSnapshot = (runtimeId: string, scope: string) =>
+  ranOn(liveSource(runtimeId) ?? liveSnapshotScope($sessionStates.get()[runtimeId]), scope)
 
-function parkedSource({ runtimeId, snapshotScope }: ParkedReconnect) {
-  return liveSource(runtimeId) ?? snapshotScope
-}
+const parkedSource = ({ runtimeId, snapshotScope }: ParkedReconnect) => liveSource(runtimeId) ?? snapshotScope
 
-export const ownsParkedReconnect = (scope: string) => (parked: ParkedReconnect) =>
-  (parkedSource(parked) ?? scope) === scope
+export const ownsParkedReconnect = (scope: string) => (parked: ParkedReconnect) => ranOn(parkedSource(parked), scope)
 
 export function coldLiveSnapshot(runtimeId: string) {
   const state = $sessionStates.get()[runtimeId]
@@ -56,7 +53,7 @@ function ownerForScope(scope: string): SessionOwnerRoute | string {
     : { connectionId: scope.slice('conn:'.length, separator), profile: scope.slice(separator + 2) }
 }
 
-/** Whom to ask about the turns a reconnect parked, by scope. A turn no event,
+/** Whom to ask about the turns a reconnect parked, by backend. A turn no event,
  *  submit or poll attributed names nobody: any gateway's next list settles it. */
 export function parkedReconnectOwners(): Map<string, SessionOwnerRoute | string> {
   const owners = new Map<string, SessionOwnerRoute | string>()
@@ -65,7 +62,7 @@ export function parkedReconnectOwners(): Map<string, SessionOwnerRoute | string>
     const scope = parkedSource(parked)
 
     if (scope) {
-      owners.set(scope, runtimeSessionOwner(parked.runtimeId) ?? ownerForScope(scope))
+      owners.set(backendOf(scope), runtimeSessionOwner(parked.runtimeId) ?? ownerForScope(scope))
     }
   }
 
@@ -75,9 +72,8 @@ export function parkedReconnectOwners(): Map<string, SessionOwnerRoute | string>
 /** Record the registry backend a submit sends `runtimeId`'s turn on, so the
  *  turn is that backend's from the moment it shows busy, not only once its
  *  first event lands. A route a create just published outranks `sent` (the
- *  destination captured before that create). Only a registry route is
- *  recorded: the local primary's events are untagged, so its turns already
- *  read as local. */
+ *  destination captured before that create). A primary with no registry id
+ *  names nobody. */
 export function recordSessionSubmitScope(runtimeId: string, sent: { connectionId: string; profile: string }): void {
   const owner = knownOwnerForSession(runtimeId)
   const source = isSessionOwnerRoute(owner) ? owner : sent
@@ -90,7 +86,7 @@ export function recordSessionSubmitScope(runtimeId: string, sent: { connectionId
     }
   }
 
-  if (!connectionId || connectionId === LOCAL_CONNECTION_ID) {
+  if (!connectionId) {
     submitScopeByRuntimeId.delete(runtimeId)
 
     return

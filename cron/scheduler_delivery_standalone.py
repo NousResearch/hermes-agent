@@ -139,10 +139,7 @@ def _queue_for_live_reconnect(t: _TargetDelivery, content: str, media_files: lis
         record_obligation(
             obligation_id=obligation_id, session_key=session_key, platform=t.platform_name,
             chat_id=str(t.chat_id), thread_id=t.thread_id, content=content,
-            # The cron run link lets a successful redelivery settle the run that booked failed.
-            routing_metadata={"profile": profiles.get_active_profile_name(),
-                              "cron_job_id": str(t.job.get("id") or ""),
-                              "cron_execution_id": str(t.job.get("execution_id") or "")},
+            routing_metadata={"profile": profiles.get_active_profile_name()},
             adapter_profile=getattr(getattr(t.transport, "adapter", None), "_owner_profile", None))
         queued = True  # Startup can recover the pending row even if the retry stamp fails.
         mark_failed(obligation_id, str(t.live_error))
@@ -170,7 +167,22 @@ def _queue_for_live_reconnect(t: _TargetDelivery, content: str, media_files: lis
         note += f" ({len(media_files)} attachment(s) not queued)"
     logger.warning("Job '%s': %s", t.job.get("id"), note)
     delivery_errors.append(note)
+    if t.owed is not None and not media_files:
+        t.owed[obligation_id] = len(delivery_errors) - t.errors_before
     return True
+
+
+def _book_owed_redeliveries(job: dict, owed: dict, errors: int) -> None:
+    """Link the run to its queued texts, so their arrival clears its delivery failure. Only when
+    they account for every error of the run: a target refused for good or a lost attachment stays
+    failed whatever arrives later. A delivery-failure notice carries its run's id but is not its output."""
+    if not owed or sum(owed.values()) != errors or job.get("_delivery_failure_notice"):
+        return
+    try:
+        from cron.executions import book_owed_redeliveries
+        book_owed_redeliveries(str(job.get("execution_id") or ""), owed)
+    except Exception:
+        logger.warning("Job '%s': could not link the run to its queued text", job.get("id"), exc_info=True)
 
 
 # Late-bound (see module docstring): the facade imports this module, so these load after it.

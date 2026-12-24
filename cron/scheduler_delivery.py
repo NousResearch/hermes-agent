@@ -1181,6 +1181,8 @@ class _TargetDelivery:
     standalone_in_flight: bool = False  # the standalone send may have delivered (timeout, lost answer, partial)
     run_session_id: Optional[str] = None  # the agent run's own session when this send is its answer (#165500)
     shared_routes: bool = False
+    owed: Optional[dict] = None  # run-wide: queued obligation id -> errors it accounts for
+    errors_before: int = 0  # the run's delivery errors when this target started
 
     @property
     def is_relay(self) -> bool:
@@ -1566,16 +1568,12 @@ def _deliver_via_live_adapter(
         adapter_ok, timed_out, delivered_message_id = True, False, None
         if not text_to_send and not media_files:
             # Fail closed so the run reports the empty payload.
-            _note_target_error(
-                job, f"live adapter send skipped (empty text and no media) for {t.where}",
-                target_errors)
+            _note_target_error(job, f"live adapter send skipped (empty text and no media) for {t.where}", target_errors)
             adapter_ok = False
         elif text_to_send:
             adapter_ok, timed_out, delivered_message_id = _live_send_text(
-                t, text_to_send, route_thread_id, route_metadata,
-                target_errors=target_errors, delivery_errors=delivery_errors,
-                unverified_targets=unverified_targets,
-            )
+                t, text_to_send, route_thread_id, route_metadata, target_errors=target_errors,
+                delivery_errors=delivery_errors, unverified_targets=unverified_targets)
 
         # Match the text send's DM-topic routing (#22773). After a confirmation timeout the
         # contended loop would also stall each media send for 30s (#38922): assume the text
@@ -1660,8 +1658,7 @@ def _deliver_standalone(
     # Thread seeding only happens on the live lane, so no thread_seeded gate applies here.
     _maybe_mirror_cron_delivery(
         job, t.platform_name, t.chat_id, t.mirror_text, thread_id=t.thread_id,
-        user_id=t.origin_user_id,
-        enabled=t.mirror_this_target)
+        user_id=t.origin_user_id, enabled=t.mirror_this_target)
     return True
 
 
@@ -1921,6 +1918,7 @@ def _deliver_result(
     for error in skipped:
         logger.warning("Job '%s': %s", job["id"], error)
     delivery_errors = list(skipped)
+    owed: dict = {}
     reached = 0  # targets that received the text (bot chat / room / local count when error-free)
     suppressed_targets = 0  # local: `job` is snapshotted into durable deferred records mid-loop
     for target in targets:
@@ -1967,6 +1965,7 @@ def _deliver_result(
             mirror_enabled=mirror_enabled, mirror_text=mirror_text, delivery_errors=delivery_errors)
         if t is None:
             continue
+        t.owed, t.errors_before = owed, len(delivery_errors)
         t.force_document = "[[as_document]]" in content  # the job output, never the wrapped job name
         t.run_session_id = None if for_failure else job.get("_run_session_id")  # a notice is not the run's text
         target_errors: list = []
@@ -1982,6 +1981,7 @@ def _deliver_result(
     else:
         delivery_errors.extend(policy_drop_errors)
     job["_delivery_reached_none"] = bool(delivery_errors) and not reached
+    _book_owed_redeliveries(job, owed, len(delivery_errors))
     _record_delivery_verification(job, unverified_targets)
     return "; ".join(delivery_errors) if delivery_errors else None
 
@@ -1995,6 +1995,5 @@ from cron import scheduler_delivery_origin as _origin
 from cron.scheduler_delivery_media import _send_media_via_adapter
 from cron import scheduler_preflight as _preflight
 from cron import scheduler_script as _script
-from cron.scheduler_delivery_standalone import (
-    _queue_for_live_reconnect, _standalone_send)
+from cron.scheduler_delivery_standalone import _book_owed_redeliveries, _queue_for_live_reconnect, _standalone_send
 from cron import scheduler_delivery_unloaded as _unloaded

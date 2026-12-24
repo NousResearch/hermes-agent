@@ -1,119 +1,103 @@
-"""A redelivered cron obligation settles the cron run that booked delivery_failed (#175701).
+"""A cron text the platform refused, then took from the delivery ledger, is booked delivered (#175701)."""
 
-The live-adapter rejection lane records the obligation (carrying the run's job and execution ids
-in its routing metadata) and books the run NOT DELIVERED. When the gateway ledger later
-redelivers the obligation successfully, the cron books (queue row, execution ledger, job record,
-incident) must follow the delivered outcome.
-"""
-from unittest.mock import AsyncMock, MagicMock
+import asyncio
+import threading
+import time
+from types import SimpleNamespace
 
 import pytest
 
 from gateway import delivery_ledger as dl
-from gateway.config import Platform
+from gateway.config import Platform, PlatformConfig
+from gateway.platforms.base import SendResult
 from gateway.run import GatewayRunner
 from persistence_assembly import profile_scope
 
 
-@pytest.fixture(autouse=True)
-def _fresh_ledger(tmp_path, monkeypatch):
-    home = tmp_path / ".hermes"
-    home.mkdir()
-    monkeypatch.setattr(dl, "_scope", lambda: profile_scope(home=home))
+class _Adapter:
+    """Refuses every send while ``down``; the chat ``refused`` never takes one."""
+
+    platform = Platform.TELEGRAM
+    _owner_profile = None
+    down = True
+
+    async def send(self, chat_id, content, metadata=None, **_kw):
+        if chat_id == "refused":
+            return SendResult(success=False, error="chat not found", retryable=False)
+        if self.down:
+            return SendResult(success=False, error="send_path_degraded", retryable=True)
+        return SendResult(success=True, message_id="1")
+
+
+@pytest.fixture
+def cron(tmp_path, monkeypatch):
+    """The real run bookkeeping, queue drain, ledger and replay around that adapter."""
+    from cron import delivery_queue, executions, incidents, jobs, scheduler
+    from gateway.outbound import send as outbound
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setattr(dl, "_scope", lambda: profile_scope(home=tmp_path))
     monkeypatch.setattr(dl, "ledger_enabled", lambda config=None: True)
+    monkeypatch.setattr("gateway.config.load_gateway_config", lambda: SimpleNamespace(
+        platforms={Platform.TELEGRAM: PlatformConfig(enabled=True, token="t")}, get_home_channel=lambda p: None))
 
+    async def standalone(*_a, **_kw):
+        return {"error": "cannot connect to host", "retryable": True}
 
-def _record(oid="ob-1", session_key="cron:discord:123", **kw):
-    dl.record_obligation(
-        obligation_id=oid, session_key=session_key, platform=kw.get("platform", "discord"),
-        chat_id=kw.get("chat_id", "123"), thread_id=kw.get("thread_id"),
-        content=kw.get("content", "the report"),
-        **({"routing_metadata": kw["routing_metadata"]} if "routing_metadata" in kw else {}),
-    )
-
-
-def _adapter():
-    adapter = MagicMock()
-    adapter.platform = Platform.DISCORD
-    adapter.send = AsyncMock(return_value=MagicMock(success=True, error=""))
-    return adapter
-
-
-def _runner(adapter):
+    monkeypatch.setattr(outbound, "_send_pinned_to_platform", standalone)
+    adapter = _Adapter()
     runner = object.__new__(GatewayRunner)
-    runner.adapters = {Platform.DISCORD: adapter}
-    runner._profile_adapters = {}
+    runner.adapters, runner._profile_adapters, runner.session_store = {Platform.TELEGRAM: adapter}, {}, None
     runner._active_profile_name = lambda: "default"
-    runner.session_store = None
-    return runner
+    loop = asyncio.new_event_loop()
+    threading.Thread(target=loop.run_forever, daemon=True).start()
+
+    def run_job(job, text):
+        run = executions.create_execution(job["id"], source="builtin")["id"]
+        delivery_queue.enqueue(run, dict(job, execution_id=run), text)
+        jobs.mark_job_run(job["id"], True, status="delivery_queued", execution_id=run)
+        executions.finish_execution(run, success=True, delivery_outcome="queued")
+        scheduler.drain_delivery_queue(runner.adapters, loop)
+        return run
+
+    def replay():
+        claimed = dl.sweep_failed_for_runtime("telegram", now=time.time() + 3600)
+        assert claimed
+        asyncio.run_coroutine_threadsafe(runner._redeliver_claimed_obligations(claimed), loop).result(60)
+
+    def books(job, run):
+        saved = jobs.get_job(job["id"])
+        incident = next(row for row in incidents.list_incidents() if row["job_id"] == job["id"])
+        return (saved["last_status"], bool(saved["last_delivery_error"]), executions.get_execution(run)["delivery_outcome"],
+                delivery_queue.get_status(run)["status"], incident["state"] == "resolved")
+
+    yield SimpleNamespace(create=jobs.create_job, adapter=adapter, run_job=run_job, replay=replay, books=books)
+    loop.call_soon_threadsafe(loop.stop)
 
 
-def _failed_run(tmp_path, monkeypatch):
-    """A run booked delivery_failed by the live-reject lane, with its incident alerted."""
-    from cron import delivery_queue, executions, incidents, jobs
-
-    cron_home = tmp_path / "cron-home"
-    cron_home.mkdir()
-    monkeypatch.setenv("HERMES_HOME", str(cron_home))
-    job = jobs.create_job(prompt="p", schedule="every 1h", deliver="discord:123")
-    run = executions.create_execution(job["id"], source="builtin")
-    executions.finish_execution(run["id"], success=True, delivery_outcome="failed")
-    jobs.mark_job_run(job["id"], True, delivery_error=(
-        "live adapter delivery to discord:123 failed: send_path_degraded; queued text for "
-        "discord:123 for redelivery once the live adapter reconnects"), execution_id=run["id"])
-    delivery_queue.enqueue(run["id"], job, "the report")
-    assert delivery_queue.drain(
-        lambda queued_job, content, for_failure: "live adapter send failed") == 1
-    incident = next(row for row in incidents.list_incidents() if row["job_id"] == job["id"])
-    incidents.set_incident_state(incident["id"], "alerted")
-    return job["id"], run["id"], incident["id"]
+FAILED = ("delivery_failed", True, "failed", "failed", False)
+DELIVERED = ("ok", False, "delivered", "delivered", True)
 
 
-class TestCronLinkInRoutingSnapshot:
-    def test_the_snapshot_keeps_the_cron_run_link(self):
-        _record(routing_metadata={"profile": "default", "cron_job_id": "job-1",
-                                  "cron_execution_id": "exec-1", "authorization": "secret"})
-        dl.mark_failed("ob-1", "send_path_degraded")
+def test_a_run_is_delivered_once_its_queued_text_arrives(cron):
+    job = cron.create(prompt="p", schedule="every 1h", deliver="telegram:1")
+    run = cron.run_job(job, "the report")
+    assert cron.books(job, run) == FAILED
+    cron.replay()  # still down
+    assert cron.books(job, run) == FAILED
+    cron.adapter.down = False
+    cron.replay()
+    assert cron.books(job, run) == DELIVERED
 
-        claimed = dl.sweep_failed_for_runtime("discord")
 
-        assert claimed[0]["routing_metadata"] == {
-            "profile": "default", "cron_job_id": "job-1", "cron_execution_id": "exec-1"}
-
-
-class TestRedeliveredCronObligation:
-    @pytest.mark.asyncio
-    async def test_a_redelivered_cron_obligation_settles_the_failed_run(self, tmp_path, monkeypatch):
-        from cron import delivery_queue, executions, incidents, jobs
-
-        job_id, execution_id, incident_id = _failed_run(tmp_path, monkeypatch)
-        _record(routing_metadata={"profile": "default", "cron_job_id": job_id,
-                                  "cron_execution_id": execution_id})
-        dl.mark_failed("ob-1", "send_path_degraded")
-
-        claimed = dl.sweep_failed_for_runtime("discord")
-        assert await _runner(_adapter())._redeliver_claimed_obligations(claimed) == 1
-
-        saved = jobs.get_job(job_id)
-        assert (saved["last_status"], saved["last_delivery_error"]) == ("ok", None)
-        assert executions.get_execution(execution_id)["delivery_outcome"] == "delivered"
-        assert delivery_queue.get_status(execution_id)["status"] == "delivered"
-        assert incidents.get_incident(incident_id)["state"] == "resolved"
-
-    @pytest.mark.asyncio
-    async def test_a_failed_redelivery_leaves_the_run_delivery_failed(self, tmp_path, monkeypatch):
-        from cron import delivery_queue, executions, jobs
-
-        job_id, execution_id, _incident_id = _failed_run(tmp_path, monkeypatch)
-        _record(routing_metadata={"profile": "default", "cron_job_id": job_id,
-                                  "cron_execution_id": execution_id})
-        dl.mark_failed("ob-1", "send_path_degraded")
-        adapter = _adapter()
-        adapter.send = AsyncMock(return_value=MagicMock(success=False, error="still down"))
-
-        claimed = dl.sweep_failed_for_runtime("discord")
-        assert await _runner(adapter)._redeliver_claimed_obligations(claimed) == 0
-
-        assert jobs.get_job(job_id)["last_status"] == "delivery_failed"
-        assert executions.get_execution(execution_id)["delivery_outcome"] == "failed"
-        assert delivery_queue.get_status(execution_id)["status"] == "failed"
+def test_an_arrived_text_clears_no_other_failure(cron):
+    partial = cron.create(prompt="p", schedule="every 1h", deliver="telegram:1,telegram:refused")
+    partial_run = cron.run_job(partial, "for two chats")
+    job = cron.create(prompt="p", schedule="every 1h", deliver="telegram:2")
+    first = cron.run_job(job, "monday")
+    refused = cron.run_job(dict(job, deliver="telegram:refused"), "tuesday")
+    cron.adapter.down = False
+    cron.replay()
+    assert cron.books(partial, partial_run) == FAILED  # one chat never got it
+    assert cron.books(job, refused) == FAILED
+    assert cron.books(job, first)[2:4] == ("delivered", "delivered")  # the run whose text arrived

@@ -17,7 +17,7 @@ import uuid
 from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict, Iterator, List, Optional
+from typing import Any, Dict, Iterable, Iterator, List, Optional
 
 from hermes_constants import get_hermes_home
 from hermes_time import now as _hermes_now
@@ -103,6 +103,9 @@ def _initialize_schema(conn: sqlite3.Connection) -> None:
         "CREATE INDEX IF NOT EXISTS idx_executions_status_claimed "
         "ON executions(status, claimed_at DESC, id DESC)"
     )
+    # Queued texts a failed delivery still owes: the ones the gateway's delivery ledger sends later.
+    conn.execute("CREATE TABLE IF NOT EXISTS owed_redeliveries "
+                 "(obligation_id TEXT, execution_id TEXT, PRIMARY KEY (obligation_id, execution_id))")
     add_column_if_missing(conn, "executions", "delivery_outcome", "delivery_outcome TEXT")
     add_column_if_missing(conn, "executions", "scheduled_instant", "scheduled_instant TEXT")
     add_column_if_missing(conn, "executions", "progress_at", "progress_at TEXT")
@@ -479,17 +482,44 @@ def settle_delivery_outcome(execution_id: str, outcome: str) -> bool:
     return cur.rowcount == 1
 
 
-def settle_redelivered_outcome(execution_id: str) -> bool:
-    """Replace a run's ``failed`` delivery outcome with ``delivered`` after the gateway ledger
-    redelivered the payload the live adapter had rejected (#175701). Like a queued handoff's
-    settle, only the delivery outcome is rewritten and only a ``failed`` one can settle."""
+def book_owed_redeliveries(execution_id: str, obligation_ids: Iterable[str]) -> None:
+    """Link a run to the queued texts whose arrival completes its failed delivery (#175701)."""
     with _transaction() as conn:
-        cur = conn.execute(
-            "UPDATE executions SET delivery_outcome='delivered' "
-            "WHERE id=? AND delivery_outcome='failed'",
-            (str(execution_id),),
-        )
-    return cur.rowcount == 1
+        conn.execute("DELETE FROM owed_redeliveries WHERE execution_id NOT IN (SELECT id FROM executions)")
+        conn.executemany(
+            "INSERT OR IGNORE INTO owed_redeliveries SELECT ?, id FROM executions WHERE id=?",
+            [(obligation_id, str(execution_id)) for obligation_id in obligation_ids])
+
+
+def settle_owed_redelivery(obligation_id: str) -> list[dict[str, Any]]:
+    """*obligation_id* reached its chat: the runs that owed nothing else become ``delivered``.
+    Returns those runs. Two runs with the same text share one obligation, so both can settle."""
+    settled = []
+    with _transaction() as conn:
+        runs = conn.execute("SELECT execution_id FROM owed_redeliveries WHERE obligation_id=?",
+                            (obligation_id,)).fetchall()
+        conn.execute("DELETE FROM owed_redeliveries WHERE obligation_id=?", (obligation_id,))
+        for (execution_id,) in runs:
+            cur = conn.execute(
+                """UPDATE executions SET delivery_outcome='delivered'
+                   WHERE id=? AND delivery_outcome='failed'
+                     AND NOT EXISTS (SELECT 1 FROM owed_redeliveries WHERE execution_id=executions.id)""",
+                (execution_id,))
+            if cur.rowcount and (run := _fetch(conn, execution_id)):
+                settled.append(run)
+    return settled
+
+
+def latest_send_execution_id(job_id: str) -> Optional[str]:
+    """The job's latest attempt that had something to send: silent ticks and a run still in
+    flight say nothing about the delivery failure an earlier attempt left on the job."""
+    with _transaction() as conn:
+        row = conn.execute(
+            """SELECT id FROM executions
+               WHERE job_id=? AND delivery_outcome NOT IN ('suppressed','suppressed_acked')
+               ORDER BY julianday(claimed_at) DESC, claimed_at DESC, id DESC LIMIT 1""",
+            (str(job_id),)).fetchone()
+    return row["id"] if row is not None else None
 
 
 _OWNER_GONE_REASON = (

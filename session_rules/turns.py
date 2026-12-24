@@ -920,7 +920,9 @@ def carrier_restates_inflight_request(message: Any) -> bool:
     (marker + replay) in its prior context; a request quoted inside the summary does not count."""
     if not _is_context_summary_message(message):
         return False
-    _, boundary, remainder = _content_text_for_contains(message.get("content")).rpartition(_SUMMARY_END_MARKER)
+    # The writer puts the boundary on its own line. The restated request can quote it inline.
+    text = _content_text_for_contains(message.get("content"))
+    _, boundary, remainder = text.rpartition("\n" + _SUMMARY_END_MARKER)
     rest = remainder.lstrip()
     return bool(boundary and rest.startswith(_INFLIGHT_TASK_REPLAY_HEADER)
                 and rest.removeprefix(_INFLIGHT_TASK_REPLAY_HEADER).strip())

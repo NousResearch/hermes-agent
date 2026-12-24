@@ -230,6 +230,22 @@ def test_a_tail_that_fits_the_budget_still_anchors_the_active_request() -> None:
     )
 
 
+def test_request_quoting_the_end_marker_survives_a_second_compaction(compressor):
+    """An inline quote in the request must not move the boundary past the replay header."""
+    from agent.context_compressor import SUMMARY_PREFIX
+
+    ask = f"Find the log line containing `{_SUMMARY_END_MARKER}` and explain it."
+    messages = _oversized_active_turn(ask)
+    for cycle in range(2):
+        if cycle:
+            for index in range(10, 20):
+                messages.extend(_tool_group(index))
+        with patch.object(compressor, "_generate_summary", return_value=SUMMARY_PREFIX + "\n## Goal\nRead logs."):
+            messages = compressor.compress(messages, current_tokens=90_000, force=True)
+        replay = _INFLIGHT_TASK_REPLAY_HEADER + "\n" + ask
+        assert sum(str(row["content"]).count(replay) for row in messages if row["role"] == "user") == 1, cycle
+
+
 def test_active_request_survives_repeated_compaction_and_restart(tmp_path) -> None:
     # Fallback compaction (no LLM summary) + SQLite reload between cycles:
     # the active request must be recognized from persisted content alone.

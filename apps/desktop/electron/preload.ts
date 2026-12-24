@@ -3,7 +3,7 @@ import { contextBridge, ipcRenderer, webFrame, webUtils } from 'electron'
 import { unwrapCloudSignInIpc } from '../../shared/src/cloud-signin-ipc'
 
 import type { DesktopDefaultProfileChange, DesktopProfileRoute } from './desktop-profile'
-import type { LaunchFacts } from './feature-flags'
+import type { LaunchFacts, RemoteLaunchTarget } from './feature-flags'
 import type { GatewayServiceBridge, GatewayServiceStatus } from './gateway-service-types'
 import type { HudModifierApi, HudModifierStatus } from './hud-modifier-types'
 import type { UserDeviceBridge } from './user-device/bridge-types'
@@ -20,24 +20,12 @@ const translucencySupport = ipcRenderer.sendSync('hermes:translucency:support')
 const hudWindowing = ipcRenderer.sendSync('hermes:hud:windowing')
 const hudNativeDrag = hudWindowing?.nativeDrag === true
 
-interface PreloadRemoteLaunchTarget {
-  connectionId: null | string
-  baseUrl: string
-  remoteKind: 'cloud' | 'ssh' | 'url'
-  authMode: 'oauth' | 'ssh' | 'token'
-  remoteHost?: string
-  sshPort?: number
-  profile: string
-  identityFingerprint: string
-  isCloud?: boolean
-}
-
-const REMOTE_KINDS = new Set<PreloadRemoteLaunchTarget['remoteKind']>(['cloud', 'ssh', 'url'])
-const REMOTE_AUTH_MODES = new Set<PreloadRemoteLaunchTarget['authMode']>(['oauth', 'ssh', 'token'])
+const REMOTE_KINDS = new Set<RemoteLaunchTarget['remoteKind']>(['cloud', 'ssh', 'url'])
+const REMOTE_AUTH_MODES = new Set<RemoteLaunchTarget['authMode']>(['oauth', 'ssh', 'token'])
 const nonEmptyString = (value: unknown): value is string => typeof value === 'string' && value.length > 0
 const validSshPort = (value: unknown): value is number => typeof value === 'number' && Number.isInteger(value) && value > 0
 
-function sanitizeRemoteLaunch(value: unknown): null | PreloadRemoteLaunchTarget {
+function sanitizeRemoteLaunch(value: unknown): null | RemoteLaunchTarget {
   if (!value || typeof value !== 'object') {
     return null
   }
@@ -45,22 +33,22 @@ function sanitizeRemoteLaunch(value: unknown): null | PreloadRemoteLaunchTarget 
   const raw = value as Record<string, unknown>
   const validConnectionId = raw.connectionId === null || typeof raw.connectionId === 'string'
   const validKinds =
-    REMOTE_KINDS.has(raw.remoteKind as PreloadRemoteLaunchTarget['remoteKind']) &&
-    REMOTE_AUTH_MODES.has(raw.authMode as PreloadRemoteLaunchTarget['authMode'])
+    REMOTE_KINDS.has(raw.remoteKind as RemoteLaunchTarget['remoteKind']) &&
+    REMOTE_AUTH_MODES.has(raw.authMode as RemoteLaunchTarget['authMode'])
 
   if (typeof raw.baseUrl !== 'string' || !nonEmptyString(raw.profile) || !nonEmptyString(raw.identityFingerprint) || !validConnectionId || !validKinds) {
     return null
   }
 
   return {
-    authMode: raw.authMode as PreloadRemoteLaunchTarget['authMode'],
+    authMode: raw.authMode as RemoteLaunchTarget['authMode'],
     baseUrl: raw.baseUrl,
     connectionId: raw.connectionId as null | string,
     identityFingerprint: raw.identityFingerprint,
     ...(raw.isCloud === true ? { isCloud: true } : {}),
     profile: raw.profile,
     ...(nonEmptyString(raw.remoteHost) ? { remoteHost: raw.remoteHost } : {}),
-    remoteKind: raw.remoteKind as PreloadRemoteLaunchTarget['remoteKind'],
+    remoteKind: raw.remoteKind as RemoteLaunchTarget['remoteKind'],
     ...(validSshPort(raw.sshPort) ? { sshPort: raw.sshPort } : {})
   }
 }

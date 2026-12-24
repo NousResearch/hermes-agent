@@ -5,6 +5,7 @@ import type { TranslucencyState } from '@hermes/shared/translucency'
 import type { ChallengeOutcome } from '../electron/challenge-window'
 import type { CloudMachinesBridge } from '../electron/cloud-machines-types'
 import type { ScreenshotApi } from '../electron/command-screenshot-types'
+import type { RemoteLaunchTarget } from '../electron/feature-flags'
 import type { GatewayServiceBridge } from '../electron/gateway-service-types'
 import type { HudModifierApi } from '../electron/hud-modifier-types'
 import type { MachineProfile } from '../electron/machine-profile'
@@ -509,17 +510,7 @@ declare global {
        *  that connection is to another machine. */
       localProfile?: null | string
       /** Secret-free descriptor of the remote primary this window will dial, when credentials are stored. */
-      remoteLaunch?: null | {
-        connectionId: null | string
-        baseUrl: string
-        remoteKind: 'cloud' | 'ssh' | 'url'
-        authMode: 'oauth' | 'ssh' | 'token'
-        remoteHost?: string
-        sshPort?: number
-        profile: string
-        identityFingerprint: string
-        isCloud?: boolean
-      }
+      remoteLaunch?: null | RemoteLaunchTarget
       /** Sanitized local `display.skin`, available before any gateway connects. */
       localSkin?: { profile: string; skin: HermesSkin } | null
       /** This machine's shared UI preferences store (#145213): preload IPC natively,

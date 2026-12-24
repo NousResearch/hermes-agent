@@ -141,7 +141,9 @@ export class AppImageStrategy implements UpdaterStrategy {
     }
 
     const preparedVersion =
-      result.isUpdateAvailable && this.prepared?.version === result.updateInfo.version ? this.prepared.version : undefined
+      result.isUpdateAvailable && this.prepared?.version === result.updateInfo.version
+        ? this.prepared.version
+        : undefined
 
     return {
       info: result.updateInfo,

@@ -55,14 +55,7 @@ export function observeInstanceReady(): () => void {
   // would be dropped, so the consent answer is read once the turn of the event loop settles.
   const onGate = $desktopMetricsGate.listen(() => queueMicrotask(noteInstanceReady))
 
-  const stores = [
-    $finishedTaskChats,
-    $gatewayState,
-    $newcomer,
-    $onboardingPhase,
-    $recordsIaMetrics,
-    $setupGuidePhase
-  ]
+  const stores = [$finishedTaskChats, $gatewayState, $newcomer, $onboardingPhase, $recordsIaMetrics, $setupGuidePhase]
 
   const stops = [onGate, ...stores.map(store => store.listen(noteInstanceReady))]
 

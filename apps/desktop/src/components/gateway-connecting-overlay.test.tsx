@@ -70,8 +70,7 @@ const SUBTITLE = 'It opens here as soon as your agent is ready. This can take a 
 
 // The loading screen's display line marks it as up; match it by its own text so the recovery
 // overlay's copy never reads as a false positive.
-const loadingShown = () =>
-  screen.queryByText(DESKTOP_HEADLINE) !== null || screen.queryByText(WEBAPP_HEADLINE) !== null
+const loadingShown = () => screen.queryByText(DESKTOP_HEADLINE) !== null || screen.queryByText(WEBAPP_HEADLINE) !== null
 
 const isRecoveryShown = () =>
   Boolean(
@@ -81,68 +80,100 @@ const isRecoveryShown = () =>
   )
 
 describe('connecting overlay vs recovery surface', () => {
-  it.each([true, false])('only a slow remote-only boot offers an early retry or another address (Light=%s)', async light => {
-    vi.useFakeTimers()
-    const resetBootstrap = vi.fn().mockResolvedValue({ ok: true })
-    const retry = vi.fn()
-    const unregister = registerBootRetry(retry)
-    vi.stubGlobal('hermesDesktop', {
-      remoteOnlyBackend: light,
-      cloud: { status: async () => ({ signedIn: true }), discover: async () => ({ agents: [] }) },
-      getConnectionConfig: async () => ({ envOverride: false }),
-      resetBootstrap
-    })
-    try {
-      $desktopBoot.set({ ...$desktopBoot.get(), running: true, visible: true, progress: 24, phase: 'backend.remote' })
-      const { container } = render(<><GatewayConnectingOverlay /><FirstRunRemoteSetupHost /></>)
-      expect(isRecoveryShown()).toBe(false)
-      await act(async () => { await vi.advanceTimersByTimeAsync(6000) })
-      expect(isRecoveryShown()).toBe(light)
-      if (light) {
-        fireEvent.click(screen.getByRole('button', { name: en.install.connectExistingTitle }))
-        expect(screen.getByRole('button', { name: en.install.testConnection })).toBeTruthy()
-        await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Sign in with Nous Portal' })) })
-        expect(screen.getByText('No cloud machines yet')).toBeTruthy()
-        expect(screen.queryByRole('button', { name: en.install.testConnection })).toBeNull()
-        const toggle = screen.getByRole('button', { name: 'Switch account' })
-        fireEvent.keyDown(toggle, { key: 'Enter' })
-        // A body portal can receive clicks even while hidden behind the setup overlay.
-        const item = within(container).getByRole('menuitem', { name: 'Sign in to another account' })
-        fireEvent.keyDown(item, { key: 'Escape' })
-        await act(async () => { await vi.advanceTimersByTimeAsync(0) })
-        expect(toggle.ownerDocument.activeElement).toBe(toggle)
-        fireEvent.click(screen.getByRole('button', { name: en.common.back }))
-        expect(screen.getByRole('button', { name: en.install.testConnection })).toBeTruthy()
-        fireEvent.click(screen.getByRole('button', { name: en.install.backToSetup }))
-        await act(async () => { fireEvent.click(screen.getByRole('button', { name: en.boot.failure.retry })) })
-        expect(resetBootstrap).toHaveBeenCalledOnce()
-        expect(retry).toHaveBeenCalledOnce()
-        await act(async () => { await vi.advanceTimersByTimeAsync(6000) })
-        await act(async () => { fireEvent.click(screen.getByRole('button', { name: en.boot.failure.retry })) })
-        expect(retry).toHaveBeenCalledTimes(2)
+  it.each([true, false])(
+    'only a slow remote-only boot offers an early retry or another address (Light=%s)',
+    async light => {
+      vi.useFakeTimers()
+      const resetBootstrap = vi.fn().mockResolvedValue({ ok: true })
+      const retry = vi.fn()
+      const unregister = registerBootRetry(retry)
+      vi.stubGlobal('hermesDesktop', {
+        remoteOnlyBackend: light,
+        cloud: { status: async () => ({ signedIn: true }), discover: async () => ({ agents: [] }) },
+        getConnectionConfig: async () => ({ envOverride: false }),
+        resetBootstrap
+      })
+      try {
+        $desktopBoot.set({ ...$desktopBoot.get(), running: true, visible: true, progress: 24, phase: 'backend.remote' })
+        const { container } = render(
+          <>
+            <GatewayConnectingOverlay />
+            <FirstRunRemoteSetupHost />
+          </>
+        )
+        expect(isRecoveryShown()).toBe(false)
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(6000)
+        })
+        expect(isRecoveryShown()).toBe(light)
+        if (light) {
+          fireEvent.click(screen.getByRole('button', { name: en.install.connectExistingTitle }))
+          expect(screen.getByRole('button', { name: en.install.testConnection })).toBeTruthy()
+          await act(async () => {
+            fireEvent.click(screen.getByRole('button', { name: 'Sign in with Nous Portal' }))
+          })
+          expect(screen.getByText('No cloud machines yet')).toBeTruthy()
+          expect(screen.queryByRole('button', { name: en.install.testConnection })).toBeNull()
+          const toggle = screen.getByRole('button', { name: 'Switch account' })
+          fireEvent.keyDown(toggle, { key: 'Enter' })
+          // A body portal can receive clicks even while hidden behind the setup overlay.
+          const item = within(container).getByRole('menuitem', { name: 'Sign in to another account' })
+          fireEvent.keyDown(item, { key: 'Escape' })
+          await act(async () => {
+            await vi.advanceTimersByTimeAsync(0)
+          })
+          expect(toggle.ownerDocument.activeElement).toBe(toggle)
+          fireEvent.click(screen.getByRole('button', { name: en.common.back }))
+          expect(screen.getByRole('button', { name: en.install.testConnection })).toBeTruthy()
+          fireEvent.click(screen.getByRole('button', { name: en.install.backToSetup }))
+          await act(async () => {
+            fireEvent.click(screen.getByRole('button', { name: en.boot.failure.retry }))
+          })
+          expect(resetBootstrap).toHaveBeenCalledOnce()
+          expect(retry).toHaveBeenCalledOnce()
+          await act(async () => {
+            await vi.advanceTimersByTimeAsync(6000)
+          })
+          await act(async () => {
+            fireEvent.click(screen.getByRole('button', { name: en.boot.failure.retry }))
+          })
+          expect(retry).toHaveBeenCalledTimes(2)
+        }
+      } finally {
+        unregister()
+        $firstRunRemoteSetupOpen.set(false)
+        vi.useRealTimers()
       }
-    } finally {
-      unregister()
-      $firstRunRemoteSetupOpen.set(false)
-      vi.useRealTimers()
     }
-  })
+  )
 
   it.each<[string, boolean, (button: HTMLElement) => void]>([
     ['click', true, button => fireEvent.pointerDown(button)],
     ['Enter', true, button => fireEvent.keyDown(button, { key: 'Enter' })],
-    ['Tab then Space', true, button => {
-      fireEvent.keyDown(window.document.body, { key: 'Tab' })
-      button.focus()
-      fireEvent.keyDown(button, { key: ' ' })
-    }],
-    ['typing before Retry', false, button => {
-      fireEvent.keyDown(window.document.body, { key: 't' })
-      fireEvent.pointerDown(button)
-    }],
-    ['another address', false, () => {
-      fireEvent.pointerDown(screen.getByRole('button', { name: en.install.connectExistingTitle }))
-    }],
+    [
+      'Tab then Space',
+      true,
+      button => {
+        fireEvent.keyDown(window.document.body, { key: 'Tab' })
+        button.focus()
+        fireEvent.keyDown(button, { key: ' ' })
+      }
+    ],
+    [
+      'typing before Retry',
+      false,
+      button => {
+        fireEvent.keyDown(window.document.body, { key: 't' })
+        fireEvent.pointerDown(button)
+      }
+    ],
+    [
+      'another address',
+      false,
+      () => {
+        fireEvent.pointerDown(screen.getByRole('button', { name: en.install.connectExistingTitle }))
+      }
+    ],
     ['shortcut on Retry', false, button => fireEvent.keyDown(button, { key: 'Enter', ctrlKey: true })]
   ])('slow Light boot: %s leaves restore eligible = %s', async (_action, restore, input) => {
     vi.useFakeTimers()

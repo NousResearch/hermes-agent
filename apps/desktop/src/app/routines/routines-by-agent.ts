@@ -3,12 +3,7 @@ import { useStore } from '@nanostores/react'
 import { $apiRequestScope } from '@/api/client'
 import type { CronJob } from '@/hermes'
 import { agentSidebarKey } from '@/store/agent-sidebar-preferences'
-import {
-  $cronJobs,
-  $cronJobsLoadFailure,
-  $cronJobsSnapshotScope,
-  isCronAuthError
-} from '@/store/cron'
+import { $cronJobs, $cronJobsLoadFailure, $cronJobsSnapshotScope, isCronAuthError } from '@/store/cron'
 import { activeGatewayConnectionId } from '@/store/gateway'
 
 import { compareRoutines } from './routine-model'
@@ -82,7 +77,8 @@ export function useAgentRoutinesState(owner: { connectionId?: null | string; pro
 
   // An owner on the ambient source is on the connection the snapshot was read from.
   const connectionId = owner.connectionId ?? (snapshotScope.split('\u0000')[0] || null)
-  const agentJobs = routinesByAgent(jobs, snapshotScope).get(agentSidebarKey({ connectionId, profile: owner.profile })) ?? []
+  const agentJobs =
+    routinesByAgent(jobs, snapshotScope).get(agentSidebarKey({ connectionId, profile: owner.profile })) ?? []
   const failed = agentJobs.length === 0 && cronScopeMatchesOwner(failure?.scope ?? '', owner, requestScope.connectionId)
   const authFailed = failed && isCronAuthError(failure?.error)
 

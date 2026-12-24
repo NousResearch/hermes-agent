@@ -669,9 +669,8 @@ it('retains painted history across replay gaps larger than five REST pages', asy
 })
 
 it('keeps a replay gap idle when error or idle session.info ends the turn during REST', async () => {
-  const { captureSettleWatermark, noteTurnSettled, settledRunning, turnSettledSince, turnSettledSinceAnyView } = await import(
-    './use-session-actions/settled-turns'
-  )
+  const { captureSettleWatermark, noteTurnSettled, settledRunning, turnSettledSince, turnSettledSinceAnyView } =
+    await import('./use-session-actions/settled-turns')
   const { renderMessageStream } = await import('./use-message-stream/test-harness')
 
   // Preserves prior paintedAt when an off-screen settle (error / idle session.info) lands later.
@@ -694,10 +693,32 @@ it('keeps a replay gap idle when error or idle session.info ends the turn during
   // Real `error` event and identified idle `session.info` (carrying execution_generation) advance the fence;
   // an unidentified legacy idle `session.info` (no execution_generation) must not override resumed running: true.
   for (const scenario of [
-    { expectedBusy: false, initial: { awaitingResponse: true, busy: true, turnLive: true }, terminal: { type: 'error' as const, payload: { message: 'provider timeout' } } },
-    { expectedBusy: false, initial: { awaitingResponse: true, busy: true, turnLive: true }, terminal: { type: 'session.info' as const, payload: { execution_generation: 2, running: false, stored_session_id: storedId } } },
-    { expectedBusy: false, initial: { awaitingResponse: false, busy: false, turnLive: false }, terminal: { type: 'session.info' as const, payload: { execution_generation: 2, running: false, stored_session_id: storedId } } },
-    { expectedBusy: true, initial: { awaitingResponse: false, busy: false, turnLive: false }, terminal: { type: 'session.info' as const, payload: { running: false, stored_session_id: storedId } } }
+    {
+      expectedBusy: false,
+      initial: { awaitingResponse: true, busy: true, turnLive: true },
+      terminal: { type: 'error' as const, payload: { message: 'provider timeout' } }
+    },
+    {
+      expectedBusy: false,
+      initial: { awaitingResponse: true, busy: true, turnLive: true },
+      terminal: {
+        type: 'session.info' as const,
+        payload: { execution_generation: 2, running: false, stored_session_id: storedId }
+      }
+    },
+    {
+      expectedBusy: false,
+      initial: { awaitingResponse: false, busy: false, turnLive: false },
+      terminal: {
+        type: 'session.info' as const,
+        payload: { execution_generation: 2, running: false, stored_session_id: storedId }
+      }
+    },
+    {
+      expectedBusy: true,
+      initial: { awaitingResponse: false, busy: false, turnLive: false },
+      terminal: { type: 'session.info' as const, payload: { running: false, stored_session_id: storedId } }
+    }
   ]) {
     const stream = renderMessageStream(null, {
       states: new Map([
@@ -737,7 +758,9 @@ it('keeps a replay gap idle when error or idle session.info ends the turn during
 it('propagates older-page overlap read failures during replay-gap recovery instead of dropping painted history', async () => {
   const { extendRefreshPageToOverlap } = await import('@/app/chat/transcript-backfill-overlap')
   const painted: ChatMessage[] = [{ id: '1-user', parts: [{ type: 'text', text: 'first' }], role: 'user', rowId: 1 }]
-  const newest: ChatMessage[] = [{ id: '200-assistant', parts: [{ type: 'text', text: 'latest' }], role: 'assistant', rowId: 200 }]
+  const newest: ChatMessage[] = [
+    { id: '200-assistant', parts: [{ type: 'text', text: 'latest' }], role: 'assistant', rowId: 200 }
+  ]
 
   await expect(
     extendRefreshPageToOverlap(

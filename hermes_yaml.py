@@ -12,7 +12,7 @@ from typing import Any, IO, overload
 from ruamel.yaml import YAML
 from ruamel.yaml.emitter import RoundTripEmitter
 from ruamel.yaml.error import YAMLError
-from ruamel.yaml.events import MappingEndEvent
+from ruamel.yaml.events import MappingEndEvent, SequenceEndEvent
 from ruamel.yaml.resolver import VersionedResolver
 
 
@@ -149,11 +149,77 @@ class _RoundTripEmitter(RoundTripEmitter):
     break is skipped and two items fuse: ``- {}`` / ``- false`` / ``- 1`` reloads as
     ``[{}, 'false - 1']`` on a no-op save. The line break is written, so the flag is spent."""
 
+    _after_block_scalar_indent: int | None = None
+
     def expect_first_flow_mapping_key(self) -> None:
         closes_empty = isinstance(self.event, MappingEndEvent)
         super().expect_first_flow_mapping_key()
         if closes_empty and self.flow_level == 0:
             self.no_newline = False
+
+    def write_literal(self, text: Any, comment: Any = None) -> None:
+        self._after_block_scalar_indent = self.indent
+        super().write_literal(text, comment=comment)
+
+    def write_folded(self, text: Any, comment: Any = None) -> None:
+        self._after_block_scalar_indent = self.indent
+        super().write_folded(text, comment=comment)
+
+    def _dedent_post_block_comment(self, event: Any) -> None:
+        """Comment lines filed on the next key/end event after ``|``/``>`` text must also start
+        left of the block text, or they read back as more of it (e.g. after deleting an inline key
+        below ``|``, or deleting an anchor whose last key is an empty ``|``)."""
+        min_indent = self._after_block_scalar_indent
+        if min_indent is None:
+            return
+        comments = event.comment and event.comment[1]
+        if not comments:
+            if not isinstance(event, (MappingEndEvent, SequenceEndEvent)):
+                self._after_block_scalar_indent = None
+            return
+        target = max(0, min_indent - 2)
+        for token in comments:
+            value = token.value
+            if "#" not in value:
+                continue
+            self._after_block_scalar_indent = None
+            if value.startswith("\n"):
+                lines = value.splitlines(keepends=True)
+                for idx, line in enumerate(lines):
+                    stripped = line.lstrip(" ")
+                    if stripped.startswith("#"):
+                        if len(line) - len(stripped) >= min_indent:
+                            lines[idx] = " " * target + stripped
+                            token.value = "".join(lines)
+                        return
+            else:
+                stripped = value.lstrip(" ")
+                if stripped.startswith("#"):
+                    mark = token.start_mark
+                    col = (mark.column if mark is not None else 0) + len(value) - len(stripped)
+                    if col >= min_indent:
+                        if mark is not None:
+                            mark.column = target
+                        token.value = stripped
+                    return
+        if not isinstance(event, (MappingEndEvent, SequenceEndEvent)):
+            self._after_block_scalar_indent = None
+
+    def expect_block_mapping_key(self, first: Any = False) -> None:
+        self._dedent_post_block_comment(self.event)
+        super().expect_block_mapping_key(first=first)
+
+    def expect_block_sequence_item(self, first: bool = False) -> None:
+        self._dedent_post_block_comment(self.event)
+        super().expect_block_sequence_item(first=first)
+
+    def write_pre_comment(self, event: Any) -> bool:
+        """Writing a pre-key comment/blank line emits a line break, so spend ``no_newline`` to keep
+        the following key from fusing onto the previous line (e.g. in a replaced list-item map)."""
+        wrote = super().write_pre_comment(event)
+        if wrote and self.flow_level == 0 and self.column == 0:
+            self.no_newline = False
+        return wrote
 
     def write_post_comment(self, event: Any) -> bool:
         """Comment lines under ``|``/``>`` text start left of it, or they read back as more text. ruamel
@@ -163,6 +229,8 @@ class _RoundTripEmitter(RoundTripEmitter):
             excess = len(token.value.partition("#")[0].rpartition("\n")[2]) - self.indent
             if excess >= 0:
                 token.value = re.sub(rf"(?m)^ {{1,{excess + 2}}}", "", token.value)
+            if "#" in token.value:
+                self._after_block_scalar_indent = None
         return super().write_post_comment(event)
 
 
@@ -173,7 +241,7 @@ def _move_comments_above_empty_values(node: Any) -> None:
     ``delegation:`` options sat above the one key a migration removed). Every round-trip writer
     reaches the dump, so the lines move here, after the value and its own comment, as written."""
     from ruamel.yaml.comments import CommentedMap, CommentedSeq
-    from ruamel.yaml.error import CommentMark
+    from ruamel.yaml.error import StreamMark
     from ruamel.yaml.tokens import CommentToken
 
     if isinstance(node, CommentedSeq):
@@ -195,7 +263,7 @@ def _move_comments_above_empty_values(node: Any) -> None:
             if value.ca.comment:
                 value.ca.comment[1] = None  # the same lines, shared with the emptied node
         if slots[2] is None:
-            slots[2] = CommentToken("\n" + above, CommentMark(0), None)
+            slots[2] = CommentToken("\n" + above, StreamMark(None, 0, 0, 0), None)
         else:
             own, _, after = slots[2].value.partition("\n")
             slots[2].value = own + "\n" + above + after

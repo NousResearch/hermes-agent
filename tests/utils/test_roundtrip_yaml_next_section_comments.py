@@ -13,6 +13,7 @@ import pytest
 import hermes_yaml as yaml
 
 from utils import atomic_roundtrip_yaml_save, atomic_roundtrip_yaml_update
+from utils.files import atomic_roundtrip_yaml_patch
 
 EXAMPLE = Path(__file__).resolve().parents[2] / "cli-config.yaml.example"
 
@@ -288,6 +289,256 @@ def test_editing_an_alias_leaves_the_anchors_comment_in_place(tmp_path, anchor):
     assert path.read_text(encoding="utf-8") == f"{anchor}# after a\nm: 1\nc: *x\n"
     atomic_roundtrip_yaml_update(path, "d", 1)
     assert path.read_text(encoding="utf-8") == f"{anchor}# after a\nm: 1\nc: *x\nd: 1\n"
+
+
+@pytest.mark.parametrize("writer", ["update", "save"])
+def test_indented_comment_on_next_key_below_block_text_stays_a_comment(tmp_path, writer):
+    path = tmp_path / "config.yaml"
+    doc_two = "p: |\n  hi\nq: []\n  # c1\nr: 1\nz: 2\n"
+    path.write_text(doc_two, encoding="utf-8")
+    _delete(path, "r", writer)
+    after = _delete(path, "q", writer)
+    assert yaml.safe_load(after) == {"p": "hi\n", "z": 2}
+    assert after.count("# c1") == 1, after
+    assert after.index("hi") < after.index("# c1") < after.index("z: 2"), after
+
+    doc_blank = "p: |\n  hi\nq: []\n\n  # c1\nr: 1\nz: 2\n"
+    path.write_text(doc_blank, encoding="utf-8")
+    _delete(path, "r", writer)
+    after = _delete(path, "q", writer)
+    assert yaml.safe_load(after) == {"p": "hi\n", "z": 2}
+    assert after.count("# c1") == 1, after
+
+
+def test_indented_comment_after_non_adjacent_key_keeps_indentation(tmp_path):
+    path = tmp_path / "config.yaml"
+    doc = "p: |\n  hi\nb: 2\n  # indented under b\nc: 3\n"
+    path.write_text(doc, encoding="utf-8")
+    atomic_roundtrip_yaml_update(path, "d", 4)
+    assert path.read_text(encoding="utf-8") == f"{doc}d: 4\n"
+
+
+@pytest.mark.parametrize("writer", ["update", "patch", "save"])
+def test_deleting_key_after_list_item_anchor_alias_keeps_anchor_eol(tmp_path, writer):
+    path = tmp_path / "config.yaml"
+    doc = "k0:\n  - &A hello  # anchor_eol\nk1: *A\n\nk2: 2\n"
+    path.write_text(doc, encoding="utf-8")
+    if writer == "update":
+        atomic_roundtrip_yaml_update(path, "k2", None)
+    elif writer == "patch":
+        atomic_roundtrip_yaml_patch(path, unset_keys=["k2"])
+    else:
+        atomic_roundtrip_yaml_save(path, {"k0": ["hello"], "k1": "hello"})
+    after = path.read_text(encoding="utf-8")
+    assert "# anchor_eol" in after, after
+    assert after.index("&A hello  # anchor_eol") < after.index("k1: *A"), after
+
+
+@pytest.mark.parametrize(
+    ("doc", "new_k1", "new_k0"),
+    [
+        pytest.param(
+            "k0: &A [a, b]  # anchor_eol\n# after_anchor\nm: 1\nk1: *A\n# after_alias\nk2: 2\n",
+            ["z"],
+            ["z"],
+            id="flow-list",
+        ),
+        pytest.param(
+            "k0: &A {x: 1}  # anchor_eol\n# after_anchor\nm: 1\nk1: *A\n# after_alias\nk2: 2\n",
+            {"y": 2},
+            {"y": 2},
+            id="flow-map",
+        ),
+    ],
+)
+def test_deleting_or_setting_flow_alias_keeps_anchor_comments_unshared(tmp_path, doc, new_k1, new_k0):
+    path = tmp_path / "config.yaml"
+    state = yaml.safe_load(doc)
+
+    for writer in ("update", "patch", "save"):
+        path.write_text(doc, encoding="utf-8")
+        if writer == "update":
+            atomic_roundtrip_yaml_update(path, "k1", None)
+        elif writer == "patch":
+            atomic_roundtrip_yaml_patch(path, unset_keys=["k1"])
+        else:
+            atomic_roundtrip_yaml_save(path, {k: v for k, v in state.items() if k != "k1"})
+        after = path.read_text(encoding="utf-8")
+        assert after.count("# anchor_eol") == 1, after
+        assert after.count("# after_anchor") == 1, after
+        assert after.index("# after_anchor") < after.index("m: 1") < after.index("# after_alias"), after
+
+    path.write_text(doc, encoding="utf-8")
+    atomic_roundtrip_yaml_update(path, "k1", new_k1)
+    after = path.read_text(encoding="utf-8")
+    assert after.count("# anchor_eol") == 1, after
+    assert after.count("# after_anchor") == 1, after
+    assert after.index("# after_anchor") < after.index("m: 1") < after.index("k1:") < after.index("# after_alias"), after
+
+    path.write_text(doc, encoding="utf-8")
+    atomic_roundtrip_yaml_save(path, {**state, "k1": new_k1})
+    after = path.read_text(encoding="utf-8")
+    assert after.count("# anchor_eol") == 1, after
+    assert after.count("# after_anchor") == 1, after
+    assert after.index("# after_anchor") < after.index("m: 1") < after.index("k1:") < after.index("# after_alias"), after
+
+    path.write_text(doc, encoding="utf-8")
+    atomic_roundtrip_yaml_save(path, {**state, "k0": new_k0})
+    after = path.read_text(encoding="utf-8")
+    assert after.count("# anchor_eol") == 1, after
+    assert after.count("# after_anchor") == 1, after
+    assert after.index("# after_anchor") < after.index("m: 1") < after.index("k1:") < after.index("# after_alias"), after
+
+
+def test_comment_between_anchor_key_and_first_item_and_after_alias(tmp_path):
+    path = tmp_path / "config.yaml"
+    doc = "k0: &A\n# c2\n  - 1\nk1: *A\n# between\nm: 1\nz: 2\n"
+
+    path.write_text(doc, encoding="utf-8")
+    atomic_roundtrip_yaml_update(path, "k1", None)
+    assert path.read_text(encoding="utf-8") == "k0:\n# c2\n  - 1\n# between\nm: 1\nz: 2\n"
+
+    path.write_text(doc, encoding="utf-8")
+    atomic_roundtrip_yaml_update(path, "k1", [9])
+    assert path.read_text(encoding="utf-8") == "k0:\n# c2\n  - 1\nk1:\n  - 9\n# between\nm: 1\nz: 2\n"
+
+    path.write_text(doc, encoding="utf-8")
+    atomic_roundtrip_yaml_save(path, {"k0": [1], "k1": [9], "m": 1, "z": 2})
+    assert path.read_text(encoding="utf-8") == "k0:\n# c2\n  - 1\nk1:\n  - 9\n# between\nm: 1\nz: 2\n"
+
+    path.write_text(doc, encoding="utf-8")
+    atomic_roundtrip_yaml_save(path, {"k0": [9], "k1": [1], "m": 1, "z": 2})
+    assert path.read_text(encoding="utf-8") == "k0:\n# c2\n  - 9\nk1:\n  - 1\n# between\nm: 1\nz: 2\n"
+
+    path.write_text(doc, encoding="utf-8")
+    atomic_roundtrip_yaml_update(path, "m", None)
+    assert path.read_text(encoding="utf-8") == "k0: &A\n# c2\n  - 1\nk1: *A\n# between\nz: 2\n"
+
+    path.write_text("a: &x\n  - 1\nb: *x\n# between\nm: 1\nz: 2\n", encoding="utf-8")
+    atomic_roundtrip_yaml_update(path, "m", None)
+    assert path.read_text(encoding="utf-8") == "a: &x\n  - 1\nb: *x\n# between\nz: 2\n"
+
+
+def test_setting_scalar_alias_does_not_duplicate_anchor_comments(tmp_path):
+    path = tmp_path / "config.yaml"
+    doc = "k0: &A hello  # anchor_eol\n# after_anchor\nm: 1\nk1: *A\n# after_alias\nk2: 2\n"
+    path.write_text(doc, encoding="utf-8")
+    atomic_roundtrip_yaml_save(path, {"k0": "hello", "m": 1, "k1": "bye", "k2": 2})
+    after = path.read_text(encoding="utf-8")
+    assert after.count("# anchor_eol") == 1, after
+    assert after.count("# after_anchor") == 1, after
+    assert after.index("# after_anchor") < after.index("m: 1") < after.index("k1: bye") < after.index("# after_alias"), after
+
+
+@pytest.mark.parametrize("writer", ["update", "save"])
+def test_empty_last_list_item_eol_comment_stays_with_list_on_append(tmp_path, writer):
+    path = tmp_path / "config.yaml"
+    path.write_text("k1:\n  - v1\n  -  # item_eol\n", encoding="utf-8")
+    if writer == "update":
+        atomic_roundtrip_yaml_update(path, "k2", 2)
+    else:
+        atomic_roundtrip_yaml_save(path, {"k1": ["v1", None], "k2": 2})
+    after = path.read_text(encoding="utf-8")
+    assert "# item_eol" in after, after
+    assert after.index("# item_eol") < after.index("k2: 2"), after
+
+
+def test_deleting_anchor_ending_in_empty_block_scalar_keeps_alias_eol_comment(tmp_path):
+    path = tmp_path / "config.yaml"
+    path.write_text("k3: &A1\n  k4: |\n# c6\nk6: *A1  # c7\n", encoding="utf-8")
+    atomic_roundtrip_yaml_patch(path, unset_keys=["k3"])
+    after = path.read_text(encoding="utf-8")
+    assert yaml.safe_load(after) == {"k6": {"k4": ""}}
+    assert "# c6" in after and "# c7" in after, after
+
+
+def test_replacing_all_keys_in_list_item_map_after_empty_block_scalar_parses(tmp_path):
+    path = tmp_path / "config.yaml"
+    path.write_text('k6: \n\n-\n  k7: "v8"\n\n  k9: >\n', encoding="utf-8")
+    want = {"k6": [{"n13": "n14", "n15": ["n13"]}]}
+    atomic_roundtrip_yaml_save(path, want)
+    assert yaml.safe_load(path.read_text(encoding="utf-8")) == want
+
+
+def test_diverging_block_map_alias_does_not_duplicate_anchor_comments(tmp_path):
+    path = tmp_path / "config.yaml"
+    path.write_text("k0: &A\n  k4: |\n# after_anchor\nm: 1\nk1: *A\nk2: 2\n", encoding="utf-8")
+    want = {"k0": {"k4": ""}, "m": 1, "k1": {"z": 9}, "k2": 2}
+    atomic_roundtrip_yaml_save(path, want)
+    after = path.read_text(encoding="utf-8")
+    assert yaml.safe_load(after) == want
+    assert after.count("# after_anchor") == 1, after
+
+
+def test_deleting_block_scalar_anchor_with_surviving_alias_does_not_duplicate_comment(tmp_path):
+    path = tmp_path / "config.yaml"
+    path.write_text("k1: |\n  t2\nk3: &A1 |\n  t4\n# c3\nk5: *A1\n", encoding="utf-8")
+    atomic_roundtrip_yaml_patch(path, unset_keys=["k3"])
+    after = path.read_text(encoding="utf-8")
+    assert yaml.safe_load(after) == {"k1": "t2\n", "k5": "t4\n"}
+    assert after.count("# c3") == 1, after
+
+
+def test_synthetic_comment_token_does_not_crash_alias_merge_comments(tmp_path):
+    path = tmp_path / "config.yaml"
+    doc = "k1: &A1 v2  # c1\nk3:  # c3\n  - []\n  -\n    # c5: 1\n    - *A1\n    - *A1\nk4: >-\n  t5\n# c6: 1\nk6: *A1\n"
+    path.write_text(doc, encoding="utf-8")
+    atomic_roundtrip_yaml_update(path, "k4", None)
+    after = path.read_text(encoding="utf-8")
+    assert yaml.safe_load(after) == {"k1": "v2", "k3": [[], ["v2", "v2"]], "k6": "v2"}
+    assert "# c6: 1" in after, after
+
+
+@pytest.mark.parametrize(
+    ("doc", "state"),
+    [
+        pytest.param(
+            "k0_0: &A1 {x: 1}  # eol2\nk0_2:  # eol4\n  - *A1\n  - \n",
+            {"k0_0": "new", "k0_2": [{"x": 1}, None]},
+            id="diverged-flow-map-alias-with-null-sibling",
+        ),
+        pytest.param(
+            "k0_0: &A1 {x: 1}  # eol1\nk0_1: *A1\nk0_2:  # eol3\n  - *A1\n  - {z: 1}\n",
+            {"k0_0": [], "k0_1": {"x": ["z"]}, "k0_2": [{"x": ["z"]}, {"z": 1}]},
+            id="diverged-flow-map-alias-with-flow-sibling",
+        ),
+    ],
+)
+def test_diverging_flow_map_alias_inside_block_list_saves_cleanly(tmp_path, doc, state):
+    path = tmp_path / "config.yaml"
+    path.write_text(doc, encoding="utf-8")
+    atomic_roundtrip_yaml_save(path, state)
+    after = path.read_text(encoding="utf-8")
+    assert yaml.safe_load(after) == state
+    eol = "# eol2" if "# eol2" in doc else "# eol1"
+    assert after.count(eol) == 1, after
+
+
+def test_deleting_anchor_shared_across_containers_or_lists_does_not_duplicate_comment(tmp_path):
+    path = tmp_path / "config.yaml"
+
+    path.write_text("outer:\n  k1: &A1 |\n    t4\n  # after_k1\n  m: 1\nother:\n  k2: *A1\n", encoding="utf-8")
+    atomic_roundtrip_yaml_update(path, "outer.k1", None)
+    after = path.read_text(encoding="utf-8")
+    assert yaml.safe_load(after) == {"outer": {"m": 1}, "other": {"k2": "t4\n"}}
+    assert after.count("# after_k1") == 1, after
+
+    path.write_text("k0: &A |-\n  txt\n# after_A\nouter:\n  k1: v1\n  k2:\n    - *A\n  k3: 1\n", encoding="utf-8")
+    atomic_roundtrip_yaml_save(path, {"outer": {"k1": "v1", "k3": 1}})
+    after = path.read_text(encoding="utf-8")
+    assert yaml.safe_load(after) == {"outer": {"k1": "v1", "k3": 1}}
+    assert after.count("# after_A") == 1, after
+
+
+@pytest.mark.parametrize("new_value", [["z"], "new"])
+def test_replacing_anchor_does_not_duplicate_comments_onto_alias(tmp_path, new_value):
+    path = tmp_path / "config.yaml"
+    path.write_text("k0: &A [1, 2]  # anchor_eol\n# after_anchor\nm: 1\nk1: *A\n", encoding="utf-8")
+    atomic_roundtrip_yaml_update(path, "k0", new_value)
+    after = path.read_text(encoding="utf-8")
+    assert yaml.safe_load(after) == {"k0": new_value, "m": 1, "k1": [1, 2]}
+    assert after.count("# anchor_eol") == 1, after
+    assert after.count("# after_anchor") == 1, after
 
 
 def test_comments_of_two_edits_in_one_save_keep_their_order(tmp_path):

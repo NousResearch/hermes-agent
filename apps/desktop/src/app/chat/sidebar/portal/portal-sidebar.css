@@ -1232,6 +1232,20 @@ button.portal-section-title:hover {
   opacity: 0;
 }
 
+/* With a pointer, a Pinned row's hidden agent name gives its width back to the title. The hidden age
+   keeps its box: that is the space the action stands on. */
+@media (hover: hover) and (pointer: fine) {
+  .portal-session-item[data-actions]:is(
+      :hover,
+      :has(:focus-visible),
+      [data-state='open'],
+      :has(.portal-row-action[data-state='open'])
+    ):not(:has(.portal-session-source-badge:is(:hover, :focus-visible, [data-state='open'])))
+    :is(.portal-session-meta-agent, .portal-session-meta-sep) {
+    display: none;
+  }
+}
+
 @media (hover: none), (pointer: coarse) {
   .portal-sidebar .portal-row-action {
     opacity: 1;

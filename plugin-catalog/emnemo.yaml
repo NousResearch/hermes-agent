@@ -1,0 +1,52 @@
+name: emnemo
+title: emnemo
+repo: https://github.com/toarchkumar/mnemo
+sha: 8eb9ce13d740c778e5973def0bf5922348721233
+subdir: integrations/hermes
+version: "0.32.2"
+description: >-
+  Encrypted, single-file local memory & decision provenance provider with built-in 384-dim CPU
+  embeddings and zero cloud API keys (`mnemo-engine==0.32.2`, Apache-2.0). Exposes `emnemo_recall`,
+  `emnemo_remember`, `emnemo_why`, and `emnemo_forget` tools, profile-scoped capture and recall,
+  and live inspection or Obsidian/GitHub Markdown wiki mirroring (`mnemo render --wiki`) while
+  Hermes runs. Disclosure — whole conversations (every user and assistant turn via `sync_turn`)
+  are stored encrypted in the `.mnemo` brain by default for primary sessions (non-primary contexts
+  `subagent`, `cron`, `flush` skip durable writes automatically; secrets are redacted before
+  storage). By default stores one AES-256-GCM encrypted `.mnemo` brain (and an optional
+  profile-scoped `0o600` `.key` fallback when `MNEMO_PASSPHRASE`, `MNEMO_KEY`, and OS keychain are
+  unavailable) under `$HERMES_HOME/emnemo/`, or at a user-configured custom `db_path` /
+  `MNEMO_HERMES_DB` (in which case the brain and optional `0o600` `.key` file live at/beside that
+  configured path, still refusing git checkouts by default unless `allow_git_keyfile` is enabled).
+  Profile secrets and config are resolved strictly via Hermes's `agent.secret_scope.get_secret`
+  (zero direct `.env` file reads, never falling back to process-wide `os.environ` inside Hermes,
+  including keychain-only native opens via `allow_env=False`). Zero cloud LLM API keys, zero
+  background daemon, zero telemetry, zero self-updater, and zero network calls after the one-time
+  SHA-256-verified built-in CPU embedding model download (`Snowflake/snowflake-arctic-embed-xs`).
+maintainer: toarchkumar
+tier: community
+category: memory
+requires_hermes: ">=0.19.0"
+docs_url: https://github.com/toarchkumar/mnemo/blob/8eb9ce13d740c778e5973def0bf5922348721233/integrations/hermes/README.md
+image: https://raw.githubusercontent.com/toarchkumar/mnemo/8eb9ce13d740c778e5973def0bf5922348721233/docs/img/social-preview.png
+readme: true
+platforms: [linux, macos, windows]
+capabilities:
+  provides_tools:
+    - emnemo_recall
+    - emnemo_remember
+    - emnemo_why
+    - emnemo_forget
+  provides_hooks:
+    - prefetch
+    - queue_prefetch
+    - recall_status
+    - sync_turn
+    - on_pre_compress
+    - on_session_switch
+    - on_session_end
+    - on_memory_write
+  provides_middleware: []
+  requires_env: []
+known_issues:
+  - Set `memory.provider: emnemo` in `~/.hermes/config.yaml` (or run `hermes memory setup`) after installing.
+  - First run downloads the 91 MB SHA-256-verified local embedding model once into the user cache; subsequent runs are 100% offline.

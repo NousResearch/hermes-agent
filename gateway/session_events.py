@@ -272,14 +272,17 @@ class SessionEvents:
     def since(self, epoch, sequence, *, max_bytes=None, reload_over=REPLAY_MAX_BYTES):
         """The frames after the cursor. *max_bytes*: at most about that much, with ``more`` telling the
         reader to ask again from the last seq it got (a big window must not travel as one frame).
-        Past *reload_over* (default ``REPLAY_MAX_BYTES``) the reader is told to reload, whether or not
-        it pages: whole tool results are far larger here than in the transcript, whose previews are cut."""
+        When the caller opts into paging (``max_bytes`` is set) and the unseen window exceeds
+        *reload_over* (default ``REPLAY_MAX_BYTES``) without open text deltas or terminal output, the
+        reader is told to reload instead. Callers omitting ``max_bytes`` keep full replay up to the
+        ring's normal retention caps."""
         with self.lock:
             current_epoch, latest = self.watermark()
             over_reload_cap = False
-            if epoch == current_epoch and sequence <= latest and reload_over is not None:
+            effective_reload = reload_over if max_bytes is not None else None
+            if epoch == current_epoch and sequence <= latest and effective_reload is not None:
                 pending_bytes, has_unrestorable = event_replay.reload_state(self._key, sequence)
-                over_reload_cap = pending_bytes > reload_over and not has_unrestorable
+                over_reload_cap = pending_bytes > effective_reload and not has_unrestorable
             missing = epoch != current_epoch or sequence > latest or over_reload_cap
             frames, more = [], False
             if not missing:

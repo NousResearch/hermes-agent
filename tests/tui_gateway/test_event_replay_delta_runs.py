@@ -138,3 +138,17 @@ def test_unseen_bytes_counts_only_unseen_suffix_and_json_escaping():
         offset += 1024
     _stamp("tail", "message.delta", {"text": "y" * 100, "turn_id": "t1", "segment": 0, "offset": offset})
     assert event_replay.unseen_bytes("tail", last_seen) < 1024
+
+
+def test_rendered_is_joined_only_when_every_chunk_in_the_run_has_it():
+    _stamp("mixed", "message.delta", {"text": "hello ", "rendered": "<b>hello </b>", "turn_id": "t1", "segment": 0, "offset": 0})
+    _stamp("mixed", "message.delta", {"text": "world", "turn_id": "t1", "segment": 0, "offset": 6})
+    [mixed] = event_replay.events_since("mixed", 0)
+    assert mixed["payload"]["text"] == "hello world"
+    assert "rendered" not in mixed["payload"]
+
+    _stamp("full", "message.delta", {"text": "a", "rendered": "<i>a</i>", "turn_id": "t1", "segment": 0, "offset": 0})
+    _stamp("full", "message.delta", {"text": "b", "rendered": "<i>b</i>", "turn_id": "t1", "segment": 0, "offset": 1})
+    [full] = event_replay.events_since("full", 0)
+    assert full["payload"]["text"] == "ab"
+    assert full["payload"]["rendered"] == "<i>a</i><i>b</i>"

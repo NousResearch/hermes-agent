@@ -157,7 +157,7 @@ def catch_up(key: str, fresh: list) -> tuple[int, dict] | None:
     field_name = TEXT_FIELDS[params["type"]]
     payload[field_name] = "".join(text for _seq, text, _rendered, _offset in fresh)
     rendered = [r for _seq, _text, r, _offset in fresh if r is not None]
-    if rendered:
+    if len(rendered) == len(fresh):
         payload["rendered"] = "".join(rendered)
     if fresh[0][3] is not None:
         payload["offset"] = fresh[0][3]

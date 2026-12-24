@@ -134,8 +134,8 @@ def test_a_resume_that_overtakes_the_next_page_neither_loses_nor_repeats():
     assert client.log == _uninterrupted(frames)
 
 
-def test_a_window_larger_than_the_transcript_is_a_reload_for_old_and_new_clients(monkeypatch):
-    """24 file reads are over a megabyte here and a few KB in the transcript (its previews are cut)."""
+def test_a_window_larger_than_the_transcript_reloads_only_for_paging_callers(monkeypatch):
+    """24 file reads are over a megabyte; paging callers reload, while callers without max_bytes keep full replay."""
     stream = SessionEvents()
     for index in range(24):
         stream.publish(SID, {"tool_id": str(index), "result": "x" * 50_000}, event_type="tool.complete")
@@ -143,16 +143,23 @@ def test_a_window_larger_than_the_transcript_is_a_reload_for_old_and_new_clients
     assert len(stream.since(epoch, latest - 2, max_bytes=200_000)["events"]) == 2, "only what is unseen counts"
     assert len(stream.since(epoch, latest - 2)["events"]) == 2, "only what is unseen counts for non-paging"
 
+    unpaged = stream.since(epoch, 0)
+    assert not unpaged["snapshot_required"] and not unpaged["truncated"] and len(unpaged["events"]) == 24
+    assert "more" not in unpaged
+
+    _connection_unpaged, answer_unpaged = _hello(monkeypatch, {SID: stream}, watermarks={SID: 0}, session_epochs={SID: epoch})
+    [window_unpaged] = answer_unpaged["per_session_replay"]
+    assert not window_unpaged["snapshot_required"] and len(window_unpaged["events"]) == 24 and "more" not in window_unpaged
+    assert [req["id"] for req in answer_unpaged["open_requests"]] == [f"ask-{SID}"]
+
     monkeypatch.setattr(event_replay, "read_since", lambda *_a: pytest.fail("decoded an oversized replay"))
     paged = stream.since(epoch, 0, max_bytes=64_000)
     assert paged["snapshot_required"] and paged["truncated"] and paged["events"] == [] and paged["more"] is False
-    unpaged = stream.since(epoch, 0)
-    assert unpaged["snapshot_required"] and unpaged["truncated"] and unpaged["events"] == []
-    assert "more" not in unpaged
 
-    connection, answer = _hello(monkeypatch, {SID: stream}, watermarks={SID: 0}, session_epochs={SID: epoch})
+    connection, answer = _hello(monkeypatch, {SID: stream}, watermarks={SID: 0}, session_epochs={SID: epoch},
+                                replay_budget_bytes=64_000)
     [window] = answer["per_session_replay"]
-    assert window["snapshot_required"] and window["events"] == [] and "more" not in window
+    assert window["snapshot_required"] and window["events"] == [] and window["more"] is False
     assert SID not in connection.replay_cursors
     assert [req["id"] for req in answer["open_requests"]] == [f"ask-{SID}"]
 
@@ -238,10 +245,12 @@ def test_open_reply_or_reasoning_after_large_tools_is_not_dropped_by_reload_cap(
         assert window["events"][-1]["type"] == delta_type
         assert window["events"][-1]["payload"]["text"] == "still streaming"
 
-    # Once message.complete closes the turn, the transcript can restore everything so reload fires again.
+    # Once message.complete closes the turn, paging callers reload at 256 KiB while non-paging callers get full replay.
     stream.publish(SID, {"text": "still streaming"}, event_type="message.complete")
-    closed_window = stream.since(epoch, 0)
-    assert closed_window["snapshot_required"] and closed_window["events"] == []
+    closed_paged = stream.since(epoch, 0, max_bytes=1_000_000)
+    assert closed_paged["snapshot_required"] and closed_paged["events"] == [] and closed_paged["more"] is False
+    closed_unpaged = stream.since(epoch, 0)
+    assert not closed_unpaged["snapshot_required"] and len(closed_unpaged["events"]) == 7
 
 
 def test_large_terminal_output_burst_replays_intact_past_reload_cap():
@@ -285,5 +294,27 @@ def test_short_unseen_suffix_of_large_run_and_escaped_closed_turn_reload_thresho
         offset += 1024
     esc.publish(SID, {"text": "ok"}, event_type="message.complete")
     plain.publish(SID, {"text": "ok"}, event_type="message.complete")
-    assert esc.since(esc.watermark()[0], 0)["snapshot_required"] is True
-    assert plain.since(plain.watermark()[0], 0)["snapshot_required"] is False
+    assert esc.since(esc.watermark()[0], 0, max_bytes=1_000_000)["snapshot_required"] is True
+    assert plain.since(plain.watermark()[0], 0, max_bytes=1_000_000)["snapshot_required"] is False
+    # Non-paging callers without max_bytes still get the full replay above 256 KiB.
+    assert esc.since(esc.watermark()[0], 0)["snapshot_required"] is False
+
+
+def test_non_paging_caller_matches_full_content_at_every_drop_point_above_256kib():
+    # 30 × 12 KiB chunks (~360 KiB) mid-reply, plus a 26 × 10 KiB reply dropped at seq 25.
+    segments, frames = TurnSegments(), []
+    frames.append(("message.start", stamp_reply_frame(segments, "message.start", {})))
+    for i in range(30):
+        frames.append(("message.delta", stamp_reply_frame(segments, "message.delta", {"text": f"{i:02d}:" + "a" * 12_285})))
+    whole = _uninterrupted(frames)
+    for dropped in range(1, len(frames) + 1):
+        stream, client = SessionEvents(), Client()
+        stream.observers.add(client.write)
+        _publish(stream, frames[:dropped])
+        stream.observers.clear()
+        _publish(stream, frames[dropped:])
+        window = stream.since(client.epoch, client.seen)
+        assert not window["snapshot_required"] and not window["truncated"] and "more" not in window
+        for params in window["events"]:
+            client.apply(params)
+        assert client.log == whole, dropped

@@ -15,7 +15,7 @@ from persistence_assembly import profile_scope
 
 
 class _Adapter:
-    """Refuses every send while ``down``; the chat ``refused`` never takes one."""
+    """Refuses every send while ``down``; the chat ``refused`` never takes one; ``-1009`` lost its topic."""
 
     platform = Platform.TELEGRAM
     _owner_profile = None
@@ -26,7 +26,7 @@ class _Adapter:
             return SendResult(success=False, error="chat not found", retryable=False)
         if self.down:
             return SendResult(success=False, error="send_path_degraded", retryable=True)
-        return SendResult(success=True, message_id="1")
+        return SendResult(success=True, message_id="1", raw_response={"thread_fallback": chat_id == "-1009"})
 
 
 @pytest.fixture
@@ -101,3 +101,50 @@ def test_an_arrived_text_clears_no_other_failure(cron):
     assert cron.books(partial, partial_run) == FAILED  # one chat never got it
     assert cron.books(job, refused) == FAILED
     assert cron.books(job, first)[2:4] == ("delivered", "delivered")  # the run whose text arrived
+
+
+def test_a_parked_bot_chat_or_a_lost_topic_is_not_a_delivery(cron, monkeypatch):
+    from cron import scheduler_delivery
+
+    def parked(job, _content, _chat_id, **_kw):
+        job.setdefault("_bot_chat_delivery_receipts", {})["bot-chat:(own)"] = {"status": "queued"}
+        return "bot chat is busy"
+
+    monkeypatch.setattr(scheduler_delivery, "_deliver_to_bot_chat", parked)
+    both = cron.create(prompt="p", schedule="every 1h", deliver="bot-chat,telegram:1")
+    both_run = cron.run_job(both, "for the bot chat too")
+    moved = cron.create(prompt="p", schedule="every 1h", deliver="telegram:-1009:77")
+    moved_run = cron.run_job(moved, "for a topic")
+    cron.adapter.down = False
+    cron.replay()
+    assert cron.books(both, both_run) == FAILED
+    assert cron.books(moved, moved_run) == FAILED
+
+
+def test_a_newer_run_without_an_outcome_keeps_its_failure(cron, monkeypatch):
+    from cron import executions, jobs
+
+    job = cron.create(prompt="p", schedule="every 1h", deliver="telegram:1")
+    run = cron.run_job(job, "monday")
+    with_job = jobs._with_job
+
+    def interrupted_first(*args, **kw):
+        """A newer run is claimed and cut off right before the settlement takes the job lock."""
+        monkeypatch.setattr(jobs, "_with_job", with_job)
+        executions.create_execution(job["id"], source="builtin")
+        jobs.update_job(job["id"], {"last_delivery_error": "tuesday was cut off"})
+        return with_job(*args, **kw)
+
+    monkeypatch.setattr(jobs, "_with_job", interrupted_first)
+    cron.adapter.down = False
+    cron.replay()
+    assert jobs.get_job(job["id"])["last_delivery_error"] == "tuesday was cut off"
+    assert cron.books(job, run) == ("delivery_failed", True, "delivered", "delivered", False)
+
+
+def test_runs_with_the_same_text_do_not_settle_each_other(cron):
+    job = cron.create(prompt="p", schedule="every 1h", deliver="telegram:1")
+    first, second = cron.run_job(job, "disk is full"), cron.run_job(job, "disk is full")
+    cron.adapter.down = False
+    cron.replay()
+    assert cron.books(job, first) == cron.books(job, second) == FAILED

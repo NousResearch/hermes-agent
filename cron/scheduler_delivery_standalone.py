@@ -167,22 +167,14 @@ def _queue_for_live_reconnect(t: _TargetDelivery, content: str, media_files: lis
         note += f" ({len(media_files)} attachment(s) not queued)"
     logger.warning("Job '%s': %s", t.job.get("id"), note)
     delivery_errors.append(note)
-    if t.owed is not None and not media_files:
-        t.owed[obligation_id] = len(delivery_errors) - t.errors_before
+    if t.completes_run and not media_files:
+        # Its arrival clears the run's delivery failure (cron.delivery_outcome.settle_redelivered).
+        try:
+            from cron.executions import book_owed_redelivery
+            book_owed_redelivery(str(t.job.get("execution_id") or ""), obligation_id)
+        except Exception:
+            logger.warning("Job '%s': could not link the run to its queued text", t.job.get("id"), exc_info=True)
     return True
-
-
-def _book_owed_redeliveries(job: dict, owed: dict, errors: int) -> None:
-    """Link the run to its queued texts, so their arrival clears its delivery failure. Only when
-    they account for every error of the run: a target refused for good or a lost attachment stays
-    failed whatever arrives later. A delivery-failure notice carries its run's id but is not its output."""
-    if not owed or sum(owed.values()) != errors or job.get("_delivery_failure_notice"):
-        return
-    try:
-        from cron.executions import book_owed_redeliveries
-        book_owed_redeliveries(str(job.get("execution_id") or ""), owed)
-    except Exception:
-        logger.warning("Job '%s': could not link the run to its queued text", job.get("id"), exc_info=True)
 
 
 # Late-bound (see module docstring): the facade imports this module, so these load after it.

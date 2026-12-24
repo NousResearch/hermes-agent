@@ -1181,8 +1181,7 @@ class _TargetDelivery:
     standalone_in_flight: bool = False  # the standalone send may have delivered (timeout, lost answer, partial)
     run_session_id: Optional[str] = None  # the agent run's own session when this send is its answer (#165500)
     shared_routes: bool = False
-    owed: Optional[dict] = None  # run-wide: queued obligation id -> errors it accounts for
-    errors_before: int = 0  # the run's delivery errors when this target started
+    completes_run: bool = False  # the run's only destination, nothing else lost: its text is the whole delivery
 
     @property
     def is_relay(self) -> bool:
@@ -1918,7 +1917,6 @@ def _deliver_result(
     for error in skipped:
         logger.warning("Job '%s': %s", job["id"], error)
     delivery_errors = list(skipped)
-    owed: dict = {}
     reached = 0  # targets that received the text (bot chat / room / local count when error-free)
     suppressed_targets = 0  # local: `job` is snapshotted into durable deferred records mid-loop
     for target in targets:
@@ -1965,7 +1963,9 @@ def _deliver_result(
             mirror_enabled=mirror_enabled, mirror_text=mirror_text, delivery_errors=delivery_errors)
         if t is None:
             continue
-        t.owed, t.errors_before = owed, len(delivery_errors)
+        # A delivery-failure notice carries its run's id but is not the run's output.
+        t.completes_run = (len(targets) == 1 and not delivery_errors and not policy_drop_errors
+                           and not job.get("_delivery_failure_notice"))
         t.force_document = "[[as_document]]" in content  # the job output, never the wrapped job name
         t.run_session_id = None if for_failure else job.get("_run_session_id")  # a notice is not the run's text
         target_errors: list = []
@@ -1981,7 +1981,6 @@ def _deliver_result(
     else:
         delivery_errors.extend(policy_drop_errors)
     job["_delivery_reached_none"] = bool(delivery_errors) and not reached
-    _book_owed_redeliveries(job, owed, len(delivery_errors))
     _record_delivery_verification(job, unverified_targets)
     return "; ".join(delivery_errors) if delivery_errors else None
 
@@ -1995,5 +1994,6 @@ from cron import scheduler_delivery_origin as _origin
 from cron.scheduler_delivery_media import _send_media_via_adapter
 from cron import scheduler_preflight as _preflight
 from cron import scheduler_script as _script
-from cron.scheduler_delivery_standalone import _book_owed_redeliveries, _queue_for_live_reconnect, _standalone_send
+from cron.scheduler_delivery_standalone import (
+    _queue_for_live_reconnect, _standalone_send)
 from cron import scheduler_delivery_unloaded as _unloaded

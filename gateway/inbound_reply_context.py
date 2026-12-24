@@ -58,7 +58,10 @@ def record_replayed_cron(row: dict, result: Any) -> None:
         home = get_profile_dir(profile) if profile and profile != "custom" else get_process_hermes_home()
         with _profile_runtime_scope(home, hydrate_secrets=False):
             record_cron_delivery(row["platform"], row["chat_id"], row["content"].strip(), result)
-            if getattr(result, "success", False):
+            # Outside its deleted topic is not where the job sends (the direct send books that as an error).
+            raw = getattr(result, "raw_response", None)
+            misrouted = row.get("thread_id") and isinstance(raw, dict) and raw.get("thread_fallback")
+            if getattr(result, "success", False) and not misrouted:
                 with _log_suppressed(logging.WARNING, "cron redelivery write-back failed", exc_info=True):
                     settle_redelivered(row["obligation_id"])
 

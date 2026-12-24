@@ -223,7 +223,14 @@ def _context_compressor_lines(agent, ctx, used: int) -> list[str]:
     from agent.context_breakdown import context_display_source
     mark = "~" if context_display_source(ctx) != "provider_usage" else ""
     threshold = _n(ctx, "threshold_tokens")
+    context_length = _n(ctx, "context_length")
     threshold_pct = f"{_n(ctx, 'threshold_percent') * 100:.0f}"
+    if threshold > 0 and context_length > 0:
+        # Report the effective share of the window: an absolute threshold cap can lower
+        # threshold_tokens below the configured percentage, and showing that percentage
+        # next to the capped number reads as a contradiction (e.g. 90,000 (75%) in a
+        # 131,072-token window is really 69%).
+        threshold_pct = f"{threshold / context_length * 100:.0f}"
     if threshold > 0:
         if used >= threshold:
             lines.append(t("gateway.context.over_threshold", threshold=_fmt(threshold),

@@ -736,3 +736,82 @@ async def test_context_all_appends_expanded_listings():
     assert "hermes-agent" in result
     # Expanded view drops the hint
     assert "Use /context all" not in result
+
+
+@pytest.mark.asyncio
+async def test_context_threshold_percent_reflects_absolute_threshold_cap():
+    """A capped threshold_tokens displays its real share of the window, not the configured ratio."""
+    session_entry = SessionEntry(
+        session_key=build_session_key(_make_source()),
+        session_id="sess-7",
+        created_at=datetime.now(),
+        updated_at=datetime.now(),
+        platform=Platform.TELEGRAM,
+        chat_type="dm",
+    )
+    runner = _make_runner(session_entry)
+    agent = _stub_agent(context_compressor=SimpleNamespace(
+        last_prompt_tokens=15_404,
+        context_length=131_072,
+        threshold_tokens=90_000,
+        threshold_percent=0.75,
+        compression_count=0,
+    ))
+    runner._running_agents[session_entry.session_key] = agent
+
+    result = await runner._handle_context_command(_make_event("/context"))
+
+    assert "Auto-compresses at: 90,000 (69%)" in result
+    assert "75%" not in result
+
+
+@pytest.mark.asyncio
+async def test_context_over_threshold_percent_reflects_absolute_threshold_cap():
+    """The over-threshold warning uses the same effective percentage."""
+    session_entry = SessionEntry(
+        session_key=build_session_key(_make_source()),
+        session_id="sess-8",
+        created_at=datetime.now(),
+        updated_at=datetime.now(),
+        platform=Platform.TELEGRAM,
+        chat_type="dm",
+    )
+    runner = _make_runner(session_entry)
+    agent = _stub_agent(context_compressor=SimpleNamespace(
+        last_prompt_tokens=95_000,
+        context_length=131_072,
+        threshold_tokens=90_000,
+        threshold_percent=0.75,
+        compression_count=0,
+    ))
+    runner._running_agents[session_entry.session_key] = agent
+
+    result = await runner._handle_context_command(_make_event("/context"))
+
+    assert "Over auto-compression threshold (90,000, 69%)" in result
+
+
+@pytest.mark.asyncio
+async def test_context_threshold_percent_falls_back_without_context_length():
+    """With no window on the compressor, the configured threshold percent is still shown."""
+    session_entry = SessionEntry(
+        session_key=build_session_key(_make_source()),
+        session_id="sess-9",
+        created_at=datetime.now(),
+        updated_at=datetime.now(),
+        platform=Platform.TELEGRAM,
+        chat_type="dm",
+    )
+    runner = _make_runner(session_entry)
+    agent = _stub_agent(context_compressor=SimpleNamespace(
+        last_prompt_tokens=15_404,
+        context_length=0,
+        threshold_tokens=90_000,
+        threshold_percent=0.6,
+        compression_count=0,
+    ))
+    runner._running_agents[session_entry.session_key] = agent
+
+    result = await runner._handle_context_command(_make_event("/context"))
+
+    assert "Auto-compresses at: 90,000 (60%)" in result

@@ -80,9 +80,11 @@ def _strip_quotes(command: str) -> str:
     Heredocs are masked FIRST: their delimiter may itself be quoted
     (``<<'EOF'``). ``strip_inert_heredoc_bodies`` is conservative — only a
     quoted, terminated delimiter on a simple opener fed to a known non-shell
-    consumer is masked, so a real background operator can't hide in one.
+    consumer (an interpreter, or with ``mask_text_tools`` a text tool such as
+    ``gh issue create`` or ``git commit``) is masked, so a real background
+    operator can't hide in one.
     """
-    result = strip_inert_heredoc_bodies(command)
+    result = strip_inert_heredoc_bodies(command, mask_text_tools=True)
     result = re.sub(r"'[^']*'", "''", result)
     result = re.sub(r'"(?:[^"\\]|\\.)*"', '""', result)
     return re.sub(r"`[^`]*`", "``", result)

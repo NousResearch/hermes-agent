@@ -9,6 +9,7 @@ item re-read, so the origins checked and the secret resolved come from one snaps
 A plugin backend's failure arrives as ``PluginBackendError`` (fixed text, see
 ``agent/vault_backends/plugin.py``) and becomes a typed refusal; built-in backends behave as before.
 """
+from urllib.parse import urlsplit
 import json
 from functools import wraps
 
@@ -32,6 +33,62 @@ def saved_origins(meta) -> list[str]:
     return list(meta.allowed_origins) or ([str(meta.origin)] if meta.origin else [])
 
 
+# Shared suffixes a credential must never be widened across (a saved ``https://co.kr`` would otherwise
+# cover every ``*.co.kr`` site). Not a full public-suffix list: saved origins are chosen by the user at
+# save time, so this only guards obvious mistakes. Anything here stays exact-match only.
+_SHARED_SUFFIXES = frozenset({
+    "co.kr", "or.kr", "go.kr", "ne.kr", "re.kr", "ac.kr", "pe.kr",
+    "co.uk", "org.uk", "ac.uk", "gov.uk", "com.au", "net.au", "org.au", "co.jp", "ne.jp", "or.jp",
+    "com.br", "com.cn", "com.tw", "com.hk", "com.sg", "co.in", "co.nz", "co.za", "com.mx",
+    "github.io", "gitlab.io", "pages.dev", "vercel.app", "netlify.app", "herokuapp.com",
+    "appspot.com", "web.app", "firebaseapp.com", "azurewebsites.net", "cloudfront.net",
+    "blogspot.com", "workers.dev", "fly.dev", "onrender.com",
+})
+
+
+def _split_origin(origin: str):
+    parts = urlsplit(origin)
+    try:
+        port = parts.port
+    except ValueError:
+        return None
+    return (parts.scheme or "").lower(), (parts.hostname or "").lower(), port
+
+
+def origin_allowed(page_origin: str, allowed: list[str], kind: str, *, subdomains: bool = True) -> bool:
+    """Whether a secret saved for ``allowed`` may be filled on ``page_origin``.
+
+    Exact origin match always qualifies. A login (password / one-time code) saved for a domain also
+    fills on its subdomains -- a credential saved for ``https://hyundai.com`` fills on
+    ``https://account.hyundai.com`` -- because sites routinely move sign-in to an ``account.``/``login.``
+    host. The widening is deliberately narrow: https only, same port, the page host must end in
+    ``"." + saved host`` (so ``evilhyundai.com`` and ``hyundai.com.evil.com`` never match), the saved host
+    must be a multi-label DNS name (not an IP, not a bare TLD, not a shared hosting/public suffix), and
+    only the parent->child direction is allowed. Cards and addresses stay exact-origin only, and so do
+    password-manager items that carry their own website list (``subdomains=False``): the manager already
+    says exactly where they belong.
+    """
+    if page_origin in allowed:
+        return True
+    if not subdomains or kind not in ("login", "otp"):
+        return False
+    page = _split_origin(page_origin)
+    if page is None or page[0] != "https":
+        return False
+    for saved_origin in allowed:
+        saved = _split_origin(saved_origin)
+        if saved is None or saved[0] != "https" or saved[2] != page[2]:
+            continue
+        host = saved[1]
+        if not host or host.startswith("[") or "." not in host or host.replace(".", "").isdigit():
+            continue
+        if host in _SHARED_SUFFIXES:
+            continue
+        if page[1].endswith("." + host):
+            return True
+    return False
+
+
 def snapshot_refusal(backend, handle, meta, page_origin):
     """Inside ``fill_context``: ``None`` when the item still binds ``page_origin``, else the refusal.
     Only a backend with its own context is re-read (the built-in managers' metadata read is a full
@@ -41,7 +98,8 @@ def snapshot_refusal(backend, handle, meta, page_origin):
     if type(backend).fill_context is LoginBackend.fill_context:
         return None
     fresh = backend.get_meta(handle)
-    if fresh is not None and fresh.kind == meta.kind and page_origin in saved_origins(fresh):
+    if fresh is not None and fresh.kind == meta.kind and origin_allowed(page_origin, saved_origins(fresh), fresh.kind,
+                          subdomains=not fresh.allowed_origins):
         return None
     return {"success": False, "error_type": "origin_mismatch",
             "error": (f"Refused: the saved item changed before the fill and no longer binds {page_origin}. "

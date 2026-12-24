@@ -421,6 +421,13 @@ class RealProfileSettingsUnreadable(RuntimeError):
     """The saved choice is unknown. That is not "no choice": following the defaults could browse as someone else."""
 
 
+class RealProfileSettingsChanged(RealProfileSettingsUnreadable):
+    """They were saved while a call was using them. No browser failed, so none may stand in: the call is retried."""
+
+    def __init__(self) -> None:
+        super().__init__("the browser settings changed just now. Retry.")
+
+
 def real_profile_choice() -> RealProfileChoice:
     """``browser.real_profile_browser`` and ``browser.real_profile_pin`` from ONE read of the config: Settings saves
     both together, and half of each save would name a profile nobody picked. Callers read it once and pass it on.
@@ -820,6 +827,7 @@ def _unavailable_auth_dbs_error(browser: str, failed: dict[str, str]) -> str:
 
 
 _SNAPSHOT_DONE_MARKER = ".hermes-snapshot-complete"
+_SNAPSHOT_PARTIAL_MARKER = ".hermes-snapshot-partial"  # outranks the done marker, where that one could not be removed
 # Prefix stamped on the "profile is locked" error so the calling layer can recognize the
 # needs-the-browser-closed condition and surface the close-with-approval flow.
 _PROFILE_LOCKED_PREFIX = "[profile-locked] "
@@ -1031,7 +1039,9 @@ def _snapshot_source(copy_dir: str) -> str | None:
             source = fh.read().strip() or None
     except (FileNotFoundError, NotADirectoryError):
         return None
-    return None if source and _emptied(copy_dir) else source
+    if source and (os.path.lexists(os.path.join(copy_dir, _SNAPSHOT_PARTIAL_MARKER)) or _emptied(copy_dir)):
+        return None
+    return source
 
 
 def _emptied(copy_dir: str) -> bool:
@@ -1055,6 +1065,8 @@ def _unknown_copy_error(exc: OSError) -> str:
 
 def _mark_snapshot_complete(copy_dir: str, source_profile: str) -> None:
     """Swap the done marker in whole: one cut short would read as another profile's copy, to be rebuilt."""
+    with contextlib.suppress(FileNotFoundError):
+        os.unlink(os.path.join(copy_dir, _SNAPSHOT_PARTIAL_MARKER))
     marker = os.path.join(copy_dir, _SNAPSHOT_DONE_MARKER)
     with open(marker + ".tmp", "w", encoding="utf-8") as fh:
         fh.write(source_profile)
@@ -1144,26 +1156,40 @@ def snapshot_real_profile(browser: str, src: str | None = None, choice: RealProf
     return dst, None
 
 
-def delete_real_profile_snapshot(path: str, unwanted: Callable[[], bool], *, even_in_use: bool = False) -> bool:
+def delete_real_profile_snapshot(path: str, unwanted: Callable[[], bool]) -> bool:
     """Delete a copy if ``unwanted()`` still says so, asked last thing before it goes; False when it no longer does.
     The copy is first moved aside whole, so it is never found half deleted. One that can't be moved (Windows: a file
-    in it is open) raises OSError untouched; ``even_in_use`` deletes what it can and leaves it marked incomplete."""
+    in it is open) is marked partial, then loses all that can go: a held file must not keep the logins beside it."""
     if not unwanted():
         return False
+    if os.path.islink(path):  # moved elsewhere and linked back: what lies outside the store is not ours to delete
+        logger.warning("real-profile: removed the link %s; the copy it points to (%s) is still there",
+                       path, os.path.realpath(path))
+        os.unlink(path)
+        return True
     aside = os.path.join(os.path.dirname(path), f".deleting-{uuid.uuid4().hex}")
     try:
         os.rename(path, aside)
     except OSError:
-        if not even_in_use:
-            raise
-        aside = path
-        try:
-            _unmark_snapshot(path)
-        except OSError:  # held open: it can still be emptied, and an empty marker names no profile
-            with contextlib.suppress(OSError):
-                os.truncate(os.path.join(path, _SNAPSHOT_DONE_MARKER), 0)
-    shutil.rmtree(aside, ignore_errors=True)
+        _delete_in_place(path)
+    else:
+        shutil.rmtree(aside, ignore_errors=True)
     return True
+
+
+def _delete_in_place(copy_dir: str) -> None:
+    """Delete what can be deleted of a copy with files held open, the done marker maybe among them. The partial marker
+    comes first and goes last; when it can't be written this raises OSError with nothing deleted."""
+    partial = Path(copy_dir, _SNAPSHOT_PARTIAL_MARKER)
+    partial.touch()
+    for entry in Path(copy_dir).iterdir():
+        if entry.is_dir() and not entry.is_symlink():
+            shutil.rmtree(entry, ignore_errors=True)
+        elif entry != partial:
+            with contextlib.suppress(OSError):
+                entry.unlink()
+    if os.listdir(copy_dir) == [partial.name]:
+        shutil.rmtree(copy_dir, ignore_errors=True)
 
 
 def cleanup_real_profile_snapshots() -> bool:
@@ -1176,9 +1202,18 @@ def cleanup_real_profile_snapshots() -> bool:
     root = get_hermes_home() / "browser-profile"
     if not root.is_dir():
         return True
-    for path in stale_real_profile_snapshots():
-        if not delete_real_profile_snapshot(path, off, even_in_use=True):
-            return False
+    for _attempt in range(2):  # a file held only for a moment is gone the second time
+        for entry in sorted(root.iterdir()):
+            try:
+                if entry.is_dir():
+                    if not delete_real_profile_snapshot(str(entry), off):
+                        return False
+                elif not off():
+                    return False
+                else:
+                    entry.unlink()
+            except OSError as exc:  # the others still go; this one on the next call
+                logger.debug("real-profile: could not remove %s: %s", entry, exc)
     with contextlib.suppress(OSError):  # not a tree delete: a copy made since then is wanted
         root.rmdir()
     logger.info("real-profile: removed snapshots in %s (consent off)", root)

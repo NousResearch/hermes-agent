@@ -143,6 +143,77 @@ def refuse_unresolved_model(task, workspace: str, board: str | None) -> None:
     raise RuntimeError(message)
 
 
+def unresolved_profile_skills(profile, skills):
+    """Skill names among ``skills`` that do NOT resolve under the assignee
+    profile's skill tree (operator-disabled counts as unresolved: ``-s``
+    preload refuses to force-load those). ``None`` = cannot tell — the
+    profile has no home, or the tree failed to read: every caller fails open
+    and lets the launch itself decide. Reads exactly what a session launch
+    reads (``build_preloaded_skills_prompt``), bound to the assignee's scope,
+    so the two can never disagree."""
+    from hermes_cli import kanban_db_dispatch as dispatch
+    from hermes_cli.profiles import normalize_profile_name, resolve_profile_env
+
+    try:
+        home = resolve_profile_env(normalize_profile_name(str(profile)))
+    except FileNotFoundError:
+        return None
+    try:
+        with dispatch._worker_profile_scope(home):
+            from agent.skill_commands import build_preloaded_skills_prompt
+            _, _loaded, missing = build_preloaded_skills_prompt(list(skills))
+    except Exception:  # health: allow BLE001 -- unreadable skill tree: the launch decides; logged
+        logger.debug("kanban skill preflight for profile %s skipped", profile, exc_info=True)
+        return None
+    return list(missing)
+
+
+def guard_launch_skills(conn, claimed, lane, result, *, board, failure_limit) -> bool:
+    """The claim-side preflight a doomed card must not survive: injects the review
+    lane's ``sdlc-review``, then names every listed skill unresolved in the
+    assignee's profile on a visible ``worker_skill_missing`` card event. When
+    NONE resolve — the exact launch the owner-gateway refuses with
+    ``AuthorityRefusal('unknown_skill')``, whose only board evidence used to be
+    ``[kanban-worker-exit] rc=1`` after 3 dispatcher retries — records a
+    named ``spawn_failed`` failure instead of spawning; the circuit breaker
+    blocks the card with the reason already on it. A partial miss still
+    spawns: the launch loads what resolves and warns, as the CLI does.
+    Returns True = do not spawn this tick."""
+    if lane == "review":
+        # Force-load sdlc-review; the kanban lifecycle is already in every
+        # worker's system prompt via KANBAN_GUIDANCE.
+        claimed.skills = list(dict.fromkeys([*(claimed.skills or []), "sdlc-review"]))
+    skills = list(claimed.skills or [])
+    if not skills:
+        return False
+    unresolved = unresolved_profile_skills(claimed.assignee or "", skills)
+    if not unresolved:  # None = cannot tell (fail open); [] = every tag resolves
+        return False
+    fatal = len(unresolved) >= len(skills)
+    from hermes_cli import kanban_db as _kbd
+    payload = {"skills": sorted(unresolved), "fatal": fatal}
+    with _kbd.write_txn(conn):
+        seen = conn.execute(
+            "SELECT 1 FROM task_events WHERE task_id = ? AND kind = 'worker_skill_missing' AND payload = ? LIMIT 1",
+            (claimed.id, _kbd._json_or_null(payload)),
+        ).fetchone()
+        if seen is None:
+            _kbd._append_event(conn, claimed.id, "worker_skill_missing", payload)
+    if not fatal:
+        return False
+    from hermes_cli import kanban_db_dispatch as dispatch
+    named = ", ".join(sorted(unresolved))
+    unblock = f"hermes kanban{(f' --board {board}' if board else '')} unblock {claimed.id}"
+    if dispatch._record_task_failure(
+        conn, claimed.id,
+        f"card skills {named} resolve to none of profile {claimed.assignee}'s installed skills; "
+        f"re-tag the card or install the skill, then `{unblock}`",
+        outcome="spawn_failed", failure_limit=failure_limit, release_claim=True, end_run=True,
+    ):
+        result.auto_blocked.append(claimed.id)
+    return True
+
+
 def missing_model_detail(profile, home):
     """The refusal text: the card's own remedy first (the owner clips ``detail`` at 160 characters),
     then the profile's, with the assignee's root spelled out rather than in one shell's syntax."""

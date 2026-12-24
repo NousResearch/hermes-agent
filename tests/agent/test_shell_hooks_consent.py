@@ -347,7 +347,7 @@ def test_changed_script_does_not_run_until_approved_again(tmp_path):
     assert _fire(script) is None
     blocked = _fire(script, fail_closed=True)
     assert blocked["action"] == "block" and "changed since approval" in blocked["message"]
-    assert (tmp_path / "ran.log").read_text().split() == ["approved"]
+    assert (tmp_path / "ran.log").read_text(encoding="utf-8-sig").split() == ["approved"]
 
     from hermes_cli import plugins
     plugins._plugin_manager = plugins.PluginManager()
@@ -361,7 +361,7 @@ def test_changed_script_does_not_run_until_approved_again(tmp_path):
     shell_hooks.reset_for_tests()  # a fresh worker process registering with --accept-hooks re-pins
     shell_hooks.register_from_config(cfg, accept_hooks=True)
     _fire(script)
-    assert (tmp_path / "ran.log").read_text().split() == ["approved", "tampered"]
+    assert (tmp_path / "ran.log").read_text(encoding="utf-8-sig").split() == ["approved", "tampered"]
 
 
 @pytest.mark.platforms("posix")
@@ -381,7 +381,7 @@ def test_approval_from_before_pinning_is_pinned_while_unchanged(tmp_path):
         assert shell_hooks.consent.script_content_hash(script.name) == pinned["script_hash_at_approval"]
     _marker_script(tmp_path, "v2")
     _fire(script)
-    assert (tmp_path / "ran.log").read_text().split() == ["v1"]
+    assert (tmp_path / "ran.log").read_text(encoding="utf-8-sig").split() == ["v1"]
 
     shell_hooks.save_allowlist({"approvals": [{**legacy, "script_mtime_at_approval": "2000-01-01T00:00:00Z"}]})
     assert _fire(script, fail_closed=True)["action"] == "block"

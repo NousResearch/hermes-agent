@@ -728,12 +728,18 @@ export class HermesGateway extends JsonRpcGatewayClient {
     return undefined
   }
 
-  private localChatOwners(method: string, sid: unknown): Set<string> | undefined {
+  // The verbs above, plus every edit fenced by the chat's revision: only an attach on this socket
+  // teaches that revision, and only an attached chat has a live owner to edit.
+  private attachesSession(method: string, params: Record<string, unknown>): boolean {
+    return ATTACH_REQUIRED.has(method) || this.protocol.editsSession(method, params)
+  }
+
+  private localChatOwners(method: string, sid: unknown, params: Record<string, unknown>): Set<string> | undefined {
     if (typeof sid !== 'string' || this.dialTarget()?.mode !== 'local') {
       return undefined
     }
 
-    if (!ATTACH_REQUIRED.has(method) && !PARENT_ATTACH_REQUIRED.has(method) &&
+    if (!this.attachesSession(method, params) && !PARENT_ATTACH_REQUIRED.has(method) &&
         method !== 'session.resume' && method !== 'session.activate') {
       return undefined
     }
@@ -749,7 +755,7 @@ export class HermesGateway extends JsonRpcGatewayClient {
     sid: unknown,
     params: Record<string, unknown>
   ): Record<string, unknown> {
-    const owners = this.localChatOwners(method, sid)
+    const owners = this.localChatOwners(method, sid, params)
     const attached = this.sessionProfiles.get(String(sid ?? ''))
     const profiles = owners && attached ? new Set([...owners, ...attached]) : owners ?? attached
 
@@ -1243,7 +1249,7 @@ export class HermesGateway extends JsonRpcGatewayClient {
     const parent = this.attachParent(method, params)
 
     return Boolean(
-      (sid && ATTACH_REQUIRED.has(method) && !this.isAttached(sid, params.profile)) ||
+      (sid && this.attachesSession(method, params) && !this.isAttached(sid, params.profile)) ||
         (parent && !this.isAttached(parent, params.profile))
     )
   }
@@ -1253,7 +1259,7 @@ export class HermesGateway extends JsonRpcGatewayClient {
     let next = params
     const sid = typeof params.session_id === 'string' ? params.session_id : null
 
-    if (sid && ATTACH_REQUIRED.has(method)) {
+    if (sid && this.attachesSession(method, params)) {
       const owner = this.resumedAs.get(resumedOwnerKey(sid, params.profile))
 
       if (owner) {
@@ -1296,7 +1302,7 @@ export class HermesGateway extends JsonRpcGatewayClient {
         signal
       )
 
-    if (sid && ATTACH_REQUIRED.has(method) && !this.isAttached(sid, params.profile)) {
+    if (sid && this.attachesSession(method, params) && !this.isAttached(sid, params.profile)) {
       await resume(sid)
     }
 

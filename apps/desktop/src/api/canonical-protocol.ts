@@ -376,6 +376,16 @@ export class CanonicalDesktopProtocol {
       && (reason === 'revision_conflict' || reason === 'stale_generation')
   }
 
+  // An edit of the chat `session_id` names that travels as `session.mutate` at its cached fences.
+  editsSession(method: string, params: Record<string, unknown>): boolean {
+    if (method === 'slash.exec') { return slashMutation(String(params.command ?? '')) !== null }
+
+    if (method === 'config.set' && params.key === 'model') { return pickerModelMutation(params.value) !== null }
+
+    return method === 'session.branch' || (MUTATION_METHODS.has(method) && !BRANCH_METHODS.has(method)) ||
+      policyEdit(method, params)?.session !== undefined
+  }
+
   // Wire method for a prepared request: composer metadata, branch and the
   // typed `/model <name>` / `/branch [title]` / `/compress [focus]` directives
   // and the dedicated compress action all travel as canonical `session.mutate`;

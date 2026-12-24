@@ -1,0 +1,14 @@
+name: agent-pay-plugin
+repo: https://github.com/clinkbillcom/agent-pay-plugin
+sha: 697b194e55ef004880279983a08a1fd72d81b3ee
+description: "Connect Hermes to Clink's remote MCP server (Streamable HTTP at https://api.clink.ai/mcp, OAuth 2.1 sign-in) to discover products, check orders and complete purchases only within an explicit purchase authorization; bundles the clink-payment skill. Network calls go to the Clink API and OAuth grants read/write access to wallet, order and payment data."
+maintainer: Clink
+tier: community
+category: tools
+title: Clink
+version: "1.0.1"
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

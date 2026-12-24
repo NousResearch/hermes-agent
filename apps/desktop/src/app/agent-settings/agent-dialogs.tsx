@@ -20,6 +20,7 @@ import { CreateProfileDialog } from '../profiles/create-profile-dialog'
 import { DeleteProfileDialog } from '../profiles/delete-profile-dialog'
 import { RenameProfileDialog } from '../profiles/rename-profile-dialog'
 import { PROFILES_ROUTE } from '../routes'
+import { settingsScopeLabel } from '../settings/profile-scope'
 
 import { type AgentRouteOwner, agentSettingsKey } from './data'
 import { agentMachine, forgetViewedAgent } from './landing'
@@ -163,12 +164,13 @@ export function AgentDialog({ target, onClose, onRenamed }: AgentDialogProps) {
   return target.kind === 'rename' ? (
     <RenameProfileDialog
       currentName={owner.profile}
-      displayName={profileLabel(profile)}
+      displayName={settingsScopeLabel(profile)}
       isDefault={profile.is_default}
       onClose={onClose}
       onRenamed={async name => {
-        // Following the agent first: the page under the old name is already gone.
-        if (!profile.is_default) {
+        // Following the agent first: the page under the old name is already gone. A display-name
+        // edit keeps the id, so there is nothing to follow.
+        if (!profile.is_default && name !== owner.profile) {
           await onRenamed?.(name)
         }
 

@@ -555,12 +555,12 @@ it('lists a renamed agent once, under its new name, as soon as the rename lands'
   await waitFor(() => expect($profiles.get().map(row => row.name)).toEqual(['default', 'scholar']))
 })
 
-it('renames the default agent from the name it has, not the bot title that masks it', async () => {
+it('renames the default agent from the name it shows: the save moves its bot title along', async () => {
   profilesBackend([profileRow('default', { display_name: 'Home', bot_title: 'Concierge' })])
   mountWithRoute('/settings?agentProfile=default&connection=beta&panel=settings&tab=agent:general')
   fireEvent.click(await screen.findByRole('button', { name: /^Rename: / }))
 
-  expect((screen.getByLabelText(en.profiles.displayNameLabel) as HTMLInputElement).value).toBe('Home')
+  expect((screen.getByLabelText(en.profiles.displayNameLabel) as HTMLInputElement).value).toBe('Concierge')
 })
 
 it('opens a link naming this machine as "local" in place, without the Open agent gate', async () => {

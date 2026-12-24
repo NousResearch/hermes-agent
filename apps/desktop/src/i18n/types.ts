@@ -2837,6 +2837,9 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     renameDescPrefix: string
     renameDescSuffix: string
     newNameLabel: string
+    displayNameNamedDesc: string
+    displayNameInstead: string
+    renameIdInstead: string
     renaming: string
     created: string
     renamed: string

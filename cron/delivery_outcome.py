@@ -35,7 +35,9 @@ _LEDGER_OUTCOME = {
 
 def _settle_job_record(job_id: str, execution_id: str, delivery_error: Optional[str]) -> bool:
     """Stamp the outcome onto the job only while *execution_id* is still its current run:
-    the ledger's latest attempt for the job AND the job's latest recorded completion."""
+    the ledger's latest attempt for the job AND the job's latest recorded completion. A
+    ``delivery_failed`` booking re-derives from the outcome too, so a redelivered obligation
+    settles the job to ``ok`` (see :func:`settle_redelivered_obligation`)."""
     from cron.executions import latest_execution
     from cron.jobs import _with_job, save_jobs
     from cron.jobs_error_text import sanitize_persisted_error
@@ -52,7 +54,7 @@ def _settle_job_record(job_id: str, execution_id: str, delivery_error: Optional[
         if not completions or completions[-1] != execution_id:
             return False
         status = job.get("last_status")
-        if status == "delivery_queued":
+        if status in ("delivery_queued", "delivery_failed"):
             status = "delivery_failed" if delivery_error else "ok"
         if (status, delivery_error) == (job.get("last_status"), job.get("last_delivery_error")):
             return True
@@ -338,3 +340,25 @@ def settle_quietly(job_id: Optional[str], execution_id: Optional[str]) -> None:
         settle_queued_delivery(job_id, execution_id)
     except Exception:
         logger.warning("Cron delivery %s: outcome write-back failed", execution_id, exc_info=True)
+
+
+def settle_redelivered_obligation(job_id: Optional[str], execution_id: Optional[str]) -> bool:
+    """Write a redelivered cron obligation's success back onto the run that booked delivery_failed.
+
+    The live-adapter rejection lane (``cron.scheduler_delivery_standalone._queue_for_live_reconnect``)
+    books the run failed (queue row, execution ledger, job record, delivery incident) and hands
+    the payload to the gateway delivery ledger (#175701). Once the ledger redelivers the
+    obligation the text reached the user, so the cron books follow the delivered outcome the
+    same way a drained queued delivery settles. Every write is idempotent, and the job record
+    and incident are only touched while *execution_id* is still the job's latest run."""
+    if not job_id or not execution_id:
+        return False
+    from cron.delivery_queue import settle_redelivered
+    from cron.executions import settle_redelivered_outcome
+    from cron.incidents import resolve_delivery_incidents
+
+    settled = settle_redelivered(str(execution_id))
+    settle_redelivered_outcome(str(execution_id))
+    if _settle_job_record(str(job_id), str(execution_id), None):
+        resolve_delivery_incidents(str(job_id))
+    return settled

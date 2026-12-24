@@ -43,18 +43,37 @@ def _member_roster(room: Mapping[str, Any], homes: Mapping[str, Path]) -> list[d
     return roster
 
 
+def _message_source(event: Mapping[str, Any]) -> str:
+    """Who wrote a room message: ``user`` (the human), ``member`` (a member reply) or ``scheduled``
+    (a scheduler-authored post, which the log also files as ``message.user``)."""
+    if event["kind"] != "message.user":
+        return "member"
+    from gateway.hosted_room_context import scheduled_post_kind
+
+    return "scheduled" if scheduled_post_kind(event.get("actor")) is not None else "user"
+
+
 def _recent_messages(
     store: Persistence, placement: HostedPlacement, room: Mapping[str, Any], before_seq: int,
 ) -> list[dict[str, str]]:
-    """The last few user/member messages anywhere in the room before the routed one."""
+    """The last few user/member messages anywhere in the room before the routed one, each with its
+    source: ``user`` (the human), ``member`` (a member reply) or ``scheduled`` (an automated post)."""
     page = hosted_rooms.read_events(
         store, placement=placement, room_id=room["room_id"], since_seq=max(0, before_seq - 64), limit=64)
     names = {str(m["member_id"]): str(m.get("display_name") or m["handle"]) for m in room.get("members") or ()}
     rows = [event for event in page.get("events") or () if int(event["seq"]) < before_seq
             and event["kind"] in {"message.user", "message.member"}]
-    return [{"author": "user" if event["kind"] == "message.user"
-             else names.get(str(event["payload"].get("member_id")), "member"),
-             "text": str(event["payload"].get("text") or "")} for event in rows[-router.ROUTER_RECENT_MESSAGES:]]
+    recent = []
+    for event in rows[-router.ROUTER_RECENT_MESSAGES:]:
+        source = _message_source(event)
+        if source == "user":
+            author = "user"
+        elif source == "scheduled":
+            author = "scheduled"
+        else:
+            author = names.get(str(event["payload"].get("member_id")), "member")
+        recent.append({"author": author, "source": source, "text": str(event["payload"].get("text") or "")})
+    return recent
 
 
 def _router_handles(room: Mapping[str, Any], homes: Mapping[str, Path]) -> dict[str, str]:

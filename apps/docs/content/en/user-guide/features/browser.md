@@ -104,7 +104,8 @@ and it works on headless servers with no desktop browser at all.
 - **One browser per session**, with a fresh, throwaway profile by default: the
   agent starts logged into nothing, and nothing persists after the session.
 - **Headless by default.** Set `browser.headed: true` for a visible window (see
-  [below](#headed-mode-visible-browser-window)).
+  [below](#headed-mode-visible-browser-window)). A headless browser is muted; a
+  visible window plays sound.
 - **Automatic cleanup.** The browser is closed after `browser.inactivity_timeout`
   seconds idle (default 120), when Hermes exits, and by an orphan sweep if a
   process crashed.

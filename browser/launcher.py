@@ -287,7 +287,9 @@ def build_chromium_argv(executable: str, user_data_dir: str, *, packaged: bool, 
         if sys.platform == "darwin":
             argv += _MACOS_PACKAGED_ONLY_FLAGS
     if not headed:
-        argv.append("--headless=new")
+        # Headless Chromium still plays to the speakers, from a page nobody can see, pause or close.
+        # A visible window keeps its sound: the person can, and may have asked for it.
+        argv += ["--headless=new", "--mute-audio"]
     configured = _configured_chromium_args()
     if sandbox_bypass and needs_chromium_sandbox_bypass():
         argv += [flag for flag in CHROMIUM_SANDBOX_BYPASS_ARGS if flag not in configured]

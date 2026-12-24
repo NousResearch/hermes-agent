@@ -311,8 +311,12 @@ class TestListenerOnlyMove:
         (f"printf '{_RECORD}:100644'", False),
         (f"printf 'garbage 100644\\0{_ACCEPT}\\0'", False),
         (f"printf '{_RECORD.replace('a' * 40, 'a')}'", False),
+        (f"printf '{_RECORD.replace('a' * 40, 'a' * 41)}'", False),
+        (f"printf '{_RECORD.replace('a' * 40, 'a' * 64)}'", False),
+        (f"printf '{_RECORD.replace('a' * 40, 'a' * 64).replace('b' * 40, 'b' * 64)}'", False),
     ], ids=["one-edit", "no-git", "git-fails", "git-hangs", "empty", "answers-then-fails", "truncated",
-            "trailing-record", "garbage-header", "short-object-id"])
+            "trailing-record", "garbage-header", "short-object-id", "long-object-id", "mixed-object-ids",
+            "other-object-format"])
     @pytest.mark.platforms("posix")
     def test_only_a_whole_git_answer_clears_the_skew(self, booted_checkout, tmp_path, monkeypatch, git_script, proven):
         _commit(booted_checkout, {_ACCEPT: "V = 2\n"})

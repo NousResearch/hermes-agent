@@ -26,6 +26,7 @@ from pathlib import Path, PurePosixPath
 from typing import Optional
 
 from agent.file_safety import is_project_env_basename
+from hermes_cli.home_data_layout import GATEWAY_CONNECTION_STORE_RE
 from gateway.platforms.base import (
     _MEDIA_DELIVERY_DENIED_HOME_SUBPATHS, _MEDIA_DELIVERY_DENIED_PREFIXES, _ROOT_CREDENTIAL_PATHS)
 
@@ -68,6 +69,8 @@ def _is_denied(target: PurePosixPath, remote_home: Optional[str]) -> bool:
     # The sandbox's own home may be a denied system prefix (/root); its credential subpaths are
     # separate, more specific entries — same exception as _path_under_denied_prefix.
     if any(_under(p) for p in _DENIED_PREFIXES if p != home):
+        return True
+    if target.parent.name == ".hermes" and GATEWAY_CONNECTION_STORE_RE.fullmatch(target.name.casefold()):
         return True
     if home is not None:
         return any(_under(home / rel) for rel in _DENIED_HOME_RELATIVE)

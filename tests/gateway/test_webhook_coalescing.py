@@ -172,7 +172,8 @@ async def _gateway_life(monkeypatch, deliveries, *, stopping=False, refusals=(),
     answers = [json.loads((await adapter._handle_webhook(
         _mock_request(_payload(7, action), delivery_id=delivery_id))).text).get("status")
         for delivery_id, action in deliveries]
-    await async_wait_until(lambda: len(admitted) >= runs and not adapter._background_tasks, what="the owed groups admitted")
+    await async_wait_until(lambda: len(admitted) >= runs and not waiting_refusals and not adapter._background_tasks,
+                           what="the owed groups admitted")
     if stopping:
         async def refuse(_adapter, _event):
             raise AuthorityRefusal("not_found")
@@ -191,7 +192,9 @@ def test_acknowledged_events_run_once_on_the_next_start(monkeypatch, stopping, d
     assert (answers, admitted) == (["coalesced", "coalesced"], [])
 
     clock = time.time
-    monkeypatch.setattr(time, "time", lambda: clock() + down_for)
+    monkeypatch.setattr(time, "time", lambda: clock() + 31)
+    assert asyncio.run(_gateway_life(monkeypatch, [], refusals=["storage_unavailable"])) == ([], [])  # killed once refused
+    monkeypatch.setattr(time, "time", lambda: clock() + 31 + down_for)
     monkeypatch.setattr(webhook_coalesce, "RETRY_SECONDS", 0)
     # An overdue group is due inside connect(), before the runner has registered the listener.
     answers, admitted = asyncio.run(_gateway_life(monkeypatch, [("d1", "synchronize")], refusals=["profile_mismatch"], runs=1))

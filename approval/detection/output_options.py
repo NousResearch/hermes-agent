@@ -1,7 +1,8 @@
 """Argv grammar for utilities that write a file or unpack into a directory named by an option.
 
 `curl -o F URL`, `wget -O F URL`, `sort -o F x`, `tar -x -C D`, `unzip -d D z.zip` and
-`uniq in F` replace or populate their target exactly like `cmd > F` does, so the approval
+`uniq in F` replace or populate their target exactly like `cmd > F` does (so do git's read
+commands: `git log --output=F`, `git archive -o F`), so the approval
 detector gates them on the same sensitive targets as the redirect rule (arXiv:2611.29546,
 "ParseGap": every studied coding-agent checker missed these utility-mediated writes).
 
@@ -13,6 +14,8 @@ against the sensitive-target set lives with the other write rules in
 """
 
 from dataclasses import dataclass, field
+
+from approval.detection.git_options import GIT_GLOBAL_OPTIONS_WITH_VALUE
 
 
 @dataclass(frozen=True)
@@ -73,7 +76,39 @@ _GRAMMARS = {
     ),
 }
 
-OUTPUT_OPTION_TOOLS = frozenset(_GRAMMARS)
+# git's read commands write through the diff machinery's `--output`; the rest have their own option.
+_GIT_DIFF_OUTPUT = _Grammar(
+    out_long={"--output": False},
+    short_value=frozenset("nSGOL"),
+    long_value=frozenset({"--author", "--committer", "--grep", "--since", "--until", "--after", "--before",
+                          "--max-count", "--skip"}),
+)
+_GIT_GRAMMARS = {
+    **dict.fromkeys(("diff", "log", "show", "whatchanged", "reflog", "stash", "shortlog", "range-diff",
+                     "diff-tree", "diff-index", "diff-files"), _GIT_DIFF_OUTPUT),
+    "archive": _Grammar(
+        out_short={"o": False},
+        out_long={"--output": False},
+        long_value=frozenset({"--format", "--prefix", "--remote", "--exec", "--add-file"}),
+    ),
+    "format-patch": _Grammar(
+        out_short={"o": True},
+        out_long={"--output-directory": True},
+        short_value=frozenset("vSGOL"),  # -n is --numbered here, no value
+        long_value=frozenset({"--start-number", "--subject-prefix", "--suffix", "--signature", "--to", "--cc",
+                              "--in-reply-to", "--reroll-count"}),
+    ),
+}
+
+OUTPUT_OPTION_TOOLS = frozenset(_GRAMMARS) | {"git"}
+
+
+def _git_subcommand(args: list[str]) -> tuple["_Grammar | None", list[str]]:
+    """The grammar and arguments of git's subcommand, past its global options (`git -C D log ...`)."""
+    i = 0
+    while i < len(args) and args[i].startswith("-"):
+        i += 2 if args[i] in GIT_GLOBAL_OPTIONS_WITH_VALUE else 1
+    return (_GIT_GRAMMARS.get(args[i]), args[i + 1:]) if i < len(args) else (None, [])
 
 
 def _short_cluster(grammar: _Grammar, cluster: str, args: list[str], i: int, found: list) -> int:
@@ -92,7 +127,7 @@ def _short_cluster(grammar: _Grammar, cluster: str, args: list[str], i: int, fou
 
 def output_operands(tool: str, args: list[str]) -> list[tuple[str, bool]]:
     """Return ``(path, is_directory)`` for every path *tool* would write, given its argv after the name."""
-    grammar = _GRAMMARS.get(tool)
+    grammar, args = _git_subcommand(args) if tool == "git" else (_GRAMMARS.get(tool), args)
     if grammar is None:
         return []
     found: list[tuple[str, bool]] = []

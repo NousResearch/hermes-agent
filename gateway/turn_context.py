@@ -8,8 +8,12 @@ single-element lists so mutation stays visible to the outer body.
 from __future__ import annotations
 
 import threading
+import time
 from dataclasses import dataclass, field
-from typing import Any, Callable, List, Optional
+from typing import TYPE_CHECKING, Any, Callable, List, Optional
+
+if TYPE_CHECKING:
+    from gateway.job_progress import JobProgress
 
 from agent.session_activity import AwakeIdleMeter
 
@@ -22,6 +26,17 @@ def turn_abandoned(ctx) -> bool:
     """True once ``_cancel_abandoned_tasks`` closed this turn (stub contexts never are)."""
     flag = getattr(ctx, "abandoned", None)
     return isinstance(flag, threading.Event) and flag.is_set()
+
+
+def turn_budget_expired(ctx) -> bool:
+    """True once a budgeted turn's deadline passed (stub contexts never expire)."""
+    check = getattr(ctx, "budget_expired", None)
+    return callable(check) and bool(check())
+
+
+def turn_job_progress(ctx) -> Any:
+    """Active unattended job progress collector, or None for ordinary/stub contexts."""
+    return getattr(ctx, "job_progress", None)
 
 
 @dataclass
@@ -67,6 +82,8 @@ class TurnContext:
     session_id: Optional[str] = None
     session_key: Optional[str] = None
     run_generation: Optional[int] = None
+    run_budget_deadline: float | None = None
+    job_progress: JobProgress | None = None
     process_task_id: str = ""
     process_baseline: frozenset[str] = field(default_factory=frozenset)
     _interrupt_depth: int = 0
@@ -134,6 +151,47 @@ class TurnContext:
     _native_slack_task_cards: bool = False
     native_tool_start_callback: Optional[Callable] = None
     native_tool_complete_callback: Optional[Callable] = None
+
+    def arm_job(self, runner) -> None:
+        from gateway.session_finite import budgeted_job_turn, finite_turn_required
+        from gateway.session_policy import policy_for_source
+
+        if finite_turn_required() is not True or budgeted_job_turn() is False:
+            return
+        policy = policy_for_source(runner, self.source)
+        if policy and policy.budgeted_job and (budget := policy.run_budget_seconds) is not None:
+            from gateway.job_progress import JobProgress
+
+            self.job_progress = JobProgress()
+            self.run_budget_deadline = time.monotonic() + budget
+
+    def poll_timeout(self) -> float:
+        if self.run_budget_deadline is None:
+            return 5.0
+        return max(0.0, min(5.0, self.run_budget_deadline - time.monotonic()))
+
+    def budget_expired(self) -> bool:
+        return self.run_budget_deadline is not None and time.monotonic() >= self.run_budget_deadline
+
+    def reap_worker(self, worker, cleanup) -> None:
+        from agent.memory_provider import spawn_context_thread
+        from gateway.run import _abandon_timed_out_gateway_turn
+
+        spawn_context_thread(
+            _abandon_timed_out_gateway_turn,
+            kwargs={"agent_holder": self.agent_holder, **cleanup},
+            name=f"gateway-turn-reaper-{worker.task_id[:12]}",
+        ).start()
+
+    def expire_job(self, worker, cleanup) -> dict:
+        from gateway.session_finite import budget_exhausted_result
+        from gateway.session_results import record_terminal_failure
+
+        if self.job_progress is not None:
+            self.job_progress.freeze()
+        self.abandoned.set()
+        self.reap_worker(worker, cleanup)
+        return record_terminal_failure(budget_exhausted_result(self.job_progress))
 
     @property
     def _status_adapter(self) -> Any:

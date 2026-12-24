@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import logging
 from contextlib import suppress
+from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional
 
@@ -20,7 +21,7 @@ from agent.moa_accounting import has_moa_accounting, has_token_usage, positive_f
 from agent.stream_diag import api_timing_field
 from agent.usage_anchor import capture_usage_anchor, set_usage_anchor
 from agent.usage_pricing import (
-    CanonicalUsage, CostResult, estimate_usage_cost, normalize_usage, with_served_service_tier,
+    CanonicalUsage, CostResult, estimate_usage_cost, has_chat_usage_counts, normalize_usage, with_served_service_tier,
 )
 from hermes_cli.config_backend import ConfigBackendUnavailable
 from hermes_constants import PARTIAL_STREAM_STUB_ID
@@ -454,6 +455,52 @@ def _resolve_aggregator_pricing_route(
     return model, provider, base_url
 
 
+# Stream workers inherit the turn context. Delegates can inherit it too, so
+# require the actual owner before attributing a call, delta or usage report.
+job_capture: ContextVar[tuple[object, Any] | None] = ContextVar("job_capture", default=None)
+
+
+def job_progress_for(agent):
+    bound = job_capture.get()
+    return bound[1] if bound is not None and bound[0] is agent else None
+
+
+def start_job_call(agent) -> None:
+    if (progress := job_progress_for(agent)) is not None:
+        progress.start_call()
+
+
+def publish_job_usage(agent, usage, *, final: bool = False) -> None:
+    """Give a budgeted job raw provider *usage* as soon as it is known; not ``final`` while it can still grow."""
+    if usage and (progress := job_progress_for(agent)) is not None:
+        progress.usage(normalize_usage(usage, provider=agent.provider, api_mode=agent.api_mode), final=final)
+
+
+def publish_anthropic_event_usage(agent, seen: dict, event_type: str | None, event) -> None:
+    """Fold a ``message_start``/``message_delta`` report into *seen*: the delta's unset fields are null and must
+    not erase the start's input counts."""
+    if job_progress_for(agent) is None or event_type not in {"message_start", "message_delta"}:
+        return
+    from agent.relay_llm import _jsonable_dict
+    payload = _jsonable_dict(event)
+    if event_type == "message_start":
+        payload = payload.get("message") or {}
+    seen.update({key: value for key, value in (payload.get("usage") or {}).items() if value is not None})
+    publish_job_usage(agent, seen)
+
+
+def stream_chunk_usage(agent, usage):
+    """Both text and final, choice-free frames can carry cumulative usage; an empty frame reports nothing."""
+    if has_chat_usage_counts(usage):
+        publish_job_usage(agent, usage)
+    return usage
+
+
+def _record_job_usage(agent, usage):
+    if (progress := job_progress_for(agent)) is not None:
+        progress.usage(usage)
+
+
 def record_response_usage(
     agent: Any, response: Any, *, messages: list[dict[str, Any]], api_call_count: int,
     api_duration: float, compression_attempts: int, max_compression_attempts: int,
@@ -586,6 +633,7 @@ def record_response_usage(
     canonical_usage, _cost_delta, _commit_session_id, _commit_task = _commit_response_totals(
         agent, canonical_usage, cost_result, _moa_client, _moa_entries, _duck_cost, receipt_task,
     )
+    _record_job_usage(agent, aggregator_usage)  # each advisor reported its own usage as it finished
     prompt_tokens = canonical_usage.prompt_tokens
     completion_tokens = canonical_usage.output_tokens
     total_tokens = canonical_usage.total_tokens

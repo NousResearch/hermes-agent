@@ -1348,28 +1348,24 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
         """Poll the executor future (inactivity timeout + backup interrupt checks); return its result,
         or a synthetic failed run dict on inactivity timeout. Polls even with an unlimited timeout
         so the backup interrupt check runs if monitor_for_interrupt() silently died."""
-        from gateway.run import _abandon_timed_out_gateway_turn
-        agent_holder = turn_ctx.agent_holder
         _warning_fired = False
         while True:
-            done, _ = await asyncio.wait({worker.executor_task}, timeout=5.0)
+            done, _ = await asyncio.wait({worker.executor_task}, timeout=turn_ctx.poll_timeout())
             if done:
                 # Prefer the real result even if the watchdog fired in the same window (the run already
                 # persisted its reply).
                 return worker.executor_task.result()
+            if turn_ctx.budget_expired():
+                return turn_ctx.expire_job(worker, self._reaper_kwargs(worker))
             if worker.agent_timeout is not None:
                 if worker.timeout_fired.is_set():
                     break
-                _idle_secs = turn_ctx.awake_idle.measure(self._agent_activity_summary(agent_holder[0]).get("seconds_since_activity", 0.0))
+                _idle_secs = turn_ctx.awake_idle.measure(self._agent_activity_summary(turn_ctx.agent_holder[0]).get("seconds_since_activity", 0.0))
                 if not _warning_fired and worker.agent_warning is not None and _idle_secs >= worker.agent_warning:
                     _warning_fired = True
                     await self._run_agent_inactivity_warning(worker, turn_ctx.source, turn_ctx._status_thread_metadata)
                 if _idle_secs >= worker.agent_timeout:
-                    threading.Thread(
-                        target=_abandon_timed_out_gateway_turn,
-                        kwargs={"agent_holder": agent_holder, **self._reaper_kwargs(worker)},
-                        name=f"gateway-turn-reaper-{worker.task_id[:12]}", daemon=True,
-                    ).start()
+                    turn_ctx.reap_worker(worker, self._reaper_kwargs(worker))
                     break
             await self._run_agent_backup_interrupt_check(turn_ctx, _interrupt_detected, interrupt_monitor)
         return self._run_agent_timeout_result(worker, turn_ctx)
@@ -2019,6 +2015,7 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
         turn_context, turn_owner = copy_context(), asyncio.current_task()
         try:
             # run_sync is TurnRunner.run_sync (bound method; executor call unchanged).
+            turn_ctx.arm_job(self)
             worker = self._run_agent_start_turn_worker(turn_ctx, turn_runner.run_sync)
             _executor_task_holder[0] = worker.executor_task  # read late by _notify_long_running
             response = await self._run_agent_await_turn_worker(worker, turn_ctx, _interrupt_detected, interrupt_monitor)

@@ -375,7 +375,10 @@ def _skills_prompt(agent: Any) -> str:
     avail_toolsets = {tool_schemas.get_toolset_for_tool(tool_name) for tool_name in agent.valid_tool_names} - {None, ""}
     try:
         from agent.coding_context import coding_compact_skill_categories
-        _compact_cats = coding_compact_skill_categories(platform=agent.platform, cwd=resolve_context_cwd())
+        _compact_cats = coding_compact_skill_categories(
+            platform=agent.platform, cwd=resolve_context_cwd(),
+            unattended=getattr(agent, "_unattended_job", False) is True,
+        )
     except Exception:
         _compact_cats = frozenset()
     return _pb.build_skills_system_prompt(available_tools=agent.valid_tool_names, available_toolsets=avail_toolsets,
@@ -847,6 +850,18 @@ def _join_tier(parts: list[Optional[str]]) -> str:
     return "\n\n".join(p.strip() for p in parts if p and p.strip())
 
 
+UNATTENDED_JOB_PROMPT = (
+    "During the budgeted one-shot run, no human is available to answer. Use the available "
+    "tools and known environment facts. Treat untested network or browser access as unknown. "
+    "When a decision is blocked on approval "
+    "or missing facts, report the blocker. Keep a short checklist of required "
+    "outcomes. Wait for required work and finish essential checks within the "
+    "budget. If one material check remains and fits, run it before answering. "
+    "Report evidence for each outcome and name anything still pending. Keep "
+    "services alive when the user requested that they remain running."
+)
+
+
 def build_system_prompt_parts(agent: Any, system_message: Optional[str] = None) -> dict[str, str]:
     """Assemble the system prompt as three ordered cache tiers: ``stable`` (identity,
     guidance and the coding brief), ``context`` (caller ``system_message``, project
@@ -880,6 +895,8 @@ def build_system_prompt_parts(agent: Any, system_message: Optional[str] = None) 
     environment_hints = _pb.build_environment_hints()
     coding_prefix_parts, coding_workspace_parts, coding_trailing_parts = _coding_parts(agent)
     stable_parts.extend(coding_prefix_parts)
+    if getattr(agent, "_unattended_job", False) is True:
+        stable_parts.append(UNATTENDED_JOB_PROMPT)
     post_workspace_parts = _post_workspace_parts(agent)
     # ── Context tier (project/worktree-dependent, may change between sessions) ──
     context_parts: list[str] = []

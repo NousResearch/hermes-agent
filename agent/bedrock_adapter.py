@@ -1178,6 +1178,18 @@ def _persisted_reasoning_details(ordered_blocks: list[dict[str, Any]]) -> list[d
     return details
 
 
+def _converse_usage(usage_data: dict[str, int]) -> SimpleNamespace:
+    """Converse usage in OpenAI shape: its ``inputTokens`` EXCLUDES cache tokens, ``prompt_tokens`` includes them."""
+    cache_read_tokens, cache_write_tokens, output_tokens = (
+        usage_data.get(k, 0) for k in ("cacheReadInputTokens", "cacheWriteInputTokens", "outputTokens")
+    )
+    prompt_tokens = usage_data.get("inputTokens", 0) + cache_read_tokens + cache_write_tokens
+    return SimpleNamespace(
+        prompt_tokens=prompt_tokens, completion_tokens=output_tokens, total_tokens=prompt_tokens + output_tokens,
+        cache_read_input_tokens=cache_read_tokens, cache_creation_input_tokens=cache_write_tokens,
+    )
+
+
 class _ResponseParts:
     """Accumulator shared by the sync and streaming normalizers."""
 
@@ -1207,8 +1219,7 @@ class _ResponseParts:
             block["redactedContentBase64"] = encoded
 
     def build(self, ordered_blocks: list[dict[str, Any]], usage_data: dict[str, int], stop_reason: str, model: str) -> SimpleNamespace:
-        """Assemble the OpenAI-shaped response. Converse's inputTokens EXCLUDES cache read/write tokens
-        (OpenAI's prompt_tokens includes them), so they are added back. ``reasoning_details`` carries every
+        """Assemble the OpenAI-shaped response. ``reasoning_details`` carries every
         reasoning block in Anthropic shape (signed thinking included) because it is the persisted column."""
         msg = SimpleNamespace(
             role="assistant", content="\n".join(self.text_parts) if self.text_parts else None,
@@ -1218,14 +1229,7 @@ class _ResponseParts:
                 if isinstance(b.get("reasoningContent"), dict) and b["reasoningContent"].get("text")]) else None,
             bedrock_content_blocks=ordered_blocks or None,
         )
-        cache_read_tokens, cache_write_tokens, output_tokens = (
-            usage_data.get(k, 0) for k in ("cacheReadInputTokens", "cacheWriteInputTokens", "outputTokens")
-        )
-        prompt_tokens = usage_data.get("inputTokens", 0) + cache_read_tokens + cache_write_tokens
-        usage = SimpleNamespace(
-            prompt_tokens=prompt_tokens, completion_tokens=output_tokens, total_tokens=prompt_tokens + output_tokens,
-            cache_read_input_tokens=cache_read_tokens, cache_creation_input_tokens=cache_write_tokens,
-        )
+        usage = _converse_usage(usage_data)
         finish_reason = _STOP_REASON_TO_FINISH_REASON.get(stop_reason, "stop")
         if self.tool_calls and finish_reason == "stop":
             finish_reason = "tool_calls"
@@ -1266,12 +1270,13 @@ def normalize_converse_stream_events(event_stream) -> SimpleNamespace:
 
 def stream_converse_with_callbacks(
     event_stream, on_text_delta=None, on_tool_start=None, on_reasoning_delta=None,
-    on_interrupt_check=None, on_event=None,
+    on_interrupt_check=None, on_event=None, on_usage=None,
 ) -> SimpleNamespace:
     """boto3 ``converse_stream()`` response + callbacks → the ``normalize_converse_response()`` shape.
     ``on_text_delta`` only fires while no toolUse block has been seen (as on the Anthropic/chat_completions
     paths); ``on_interrupt_check`` True stops streaming; ``on_event`` fires for EVERY event before branching
-    and its exceptions are swallowed so a watchdog hook can never abort the stream.
+    and its exceptions are swallowed so a watchdog hook can never abort the stream. ``on_usage`` gets the
+    metadata usage when it arrives, before the stream closes.
 
     Blocks are keyed by the ``contentBlockIndex`` Bedrock stamps on every contentBlockStart/Delta/Stop:
     text blocks get NO contentBlockStart, so a counter keyed on starts shredded them (#108200)."""
@@ -1350,6 +1355,8 @@ def stream_converse_with_callbacks(
         elif "metadata" in event:
             meta_usage = event["metadata"].get("usage", {})
             usage_data = {key: meta_usage.get(key, 0) for key in ("inputTokens", "outputTokens", "cacheReadInputTokens", "cacheWriteInputTokens")}
+            if on_usage is not None:
+                on_usage(_converse_usage(usage_data))
     if stop_reason is None and not interrupted:
         raise EmptyStreamError("Bedrock Converse stream ended before messageStop; response is incomplete")
     flush_text()

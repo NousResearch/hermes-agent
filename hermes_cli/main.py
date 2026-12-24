@@ -256,7 +256,7 @@ import json
 import shutil
 import subprocess
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional
 
 from hermes_cli.disk_full import survives_full_disk
 from hermes_cli.main_ignored_config import run_command
@@ -1393,16 +1393,16 @@ _CHAT_PASSTHROUGH = (
 
 def cmd_chat(args):
     """Run interactive chat CLI."""
-    from hermes_cli.stream_json import stream_json_requested
-    # stream-json and the --safe-mode / --ignore-user-config bypass keep the transport client; the
-    # classic CLI (interactive, -q/-Q) is main's HermesCLI with a gateway-backed agent (gateway_agent.py).
-    if stream_json_requested(args) or _bypass_chat_launch(args):
+    from hermes_cli.main_query_file import _read_query_file, query_launch
+
+    transport, unattended = query_launch(args, bypass=_bypass_chat_launch(args))
+    if transport:
         from hermes_cli.gateway_chat_startup import launch_gateway_chat
         sys.exit(launch_gateway_chat(args))
     _apply_safe_mode(args)
     _apply_user_config_bypass(args)
     _guard_noninteractive_user_config(args)
-    use_tui = _resolve_use_tui(args)
+    use_tui = not unattended and _resolve_use_tui(args)
     if use_tui:
         _refuse_unforwarded_tui_flags(args)
 
@@ -1456,16 +1456,16 @@ def cmd_chat(args):
             **passthrough,
         )
 
-    from hermes_cli.main_query_file import _read_query_file
     _read_query_file(args)
 
     safe_mode = getattr(args, "safe_mode", False)
-    kwargs = {
+    kwargs: dict[str, Any] = {
         "model": args.model,
         "reasoning": getattr(args, "reasoning", None),
         "toolsets": args.toolsets,
         "query": args.query,
-        "oneshot": bool(getattr(args, "oneshot_exit", False)),
+        "oneshot": unattended or bool(getattr(args, "oneshot_exit", False)),
+        "unattended": unattended or None,
         "run_budget": getattr(args, "run_budget", None),
         "output_format": getattr(args, "output_format", "text"),
         "ignore_rules": getattr(args, "ignore_rules", False) or safe_mode,

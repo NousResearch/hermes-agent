@@ -1764,6 +1764,7 @@ def main(
     output_format: str = "text",
     ignore_user_config: bool = False,
     ignore_rules: bool = False,
+    unattended: bool = False,
 ):
     """
     Hermes Agent CLI - Interactive AI Assistant
@@ -1826,8 +1827,14 @@ def main(
         if not query:
             raise ValueError("--format stream-json requires -q/--query")
         quiet = True
+    if unattended and not (query or image):
+        raise ValueError("--unattended requires -q/--query")
     cli = _build_cli_from_args(model, toolsets, provider, reasoning, api_key, base_url, max_turns, run_budget,
                                verbose, compact, resume, checkpoints, pass_session_id, ignore_rules, skills)
+
+    if unattended:
+        cli._unattended_job = True
+        quiet = True
 
     # Join the background worktree creation before anything consumes TERMINAL_CWD.
     # A requested worktree whose setup failed aborts: never silently run without isolation.

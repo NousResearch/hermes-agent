@@ -226,6 +226,7 @@ class GatewaySessionAgentMixin:
             from persistence.core.errors import AuthorityRefusal
             with suppress(AuthorityRefusal):  # revoked by restart: the route no longer runs on it
                 agent._launch_api_key = launch_key(active_authority(runner), policy)
+        agent._unattended_job = getattr(ctx, "job_progress", None) is not None
         return agent
 
     def _resolve_turn_agent(self, turn_route, platform_key, combined_ephemeral, max_iterations, reasoning_config, pr):
@@ -238,6 +239,8 @@ class GatewaySessionAgentMixin:
         # built into the agent, so turning it on/off or another device attaching rebuilds it.
         device = turn_device(self)
         cache_keys = runner._extract_cache_busting_config(ctx.user_config)
+        if getattr(ctx, "job_progress", None) is not None:
+            cache_keys = {**cache_keys, "unattended_job": True}
         if device:
             cache_keys = {**cache_keys, "user_device.fingerprint": device_fingerprint(device)}
         sig = runner._agent_config_signature(

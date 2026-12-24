@@ -4,6 +4,9 @@ Split out of ``hermes_cli/main.py``.
 """
 
 import sys
+from math import isfinite
+
+from hermes_cli.stream_json import stream_json_requested
 
 
 def _read_query_file(args) -> None:
@@ -34,3 +37,18 @@ def _read_query_file(args) -> None:
     if not (args.query or "").strip():
         print(f"Error: --query-file {_qfile} is empty", file=sys.stderr)
         sys.exit(2)
+
+
+def query_launch(args, *, bypass: bool) -> tuple[bool, bool]:
+    """A fresh classic CLI query owns the job. Resume and transport clients cannot opt in."""
+    transport = stream_json_requested(args) or bypass
+    if not getattr(args, "unattended", False):
+        return transport, False
+    budget = getattr(args, "run_budget", None)
+    has_query = (getattr(args, "query", None) or "").strip() or getattr(args, "query_file", None)
+    incompatible = any(getattr(args, key, None) for key in ("resume", "continue_last", "tui", "source"))
+    if transport or incompatible or not has_query or budget is None or not isfinite(budget) or budget <= 0:
+        print("--unattended requires a fresh -q/--query-file and a finite positive --run-budget "
+              "on the classic CLI.", file=sys.stderr)
+        sys.exit(2)
+    return False, True

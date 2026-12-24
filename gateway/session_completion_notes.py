@@ -139,20 +139,76 @@ async def reopen_for_turn(authority, ref):
     await tracked_write(authority, partial(reopen, authority, ref))
 
 
+_BUDGETED_JOB_ADMISSION_PREFIX = "budgeted_job_admission:"
+
+
+async def claim_budgeted_job_turn(authority, session_id: str, row: dict) -> bool:
+    """Claim or consume a budgeted-job session's single-shot launch turn before execution.
+
+    Only the very first finite user turn claims the job (recording its ``admission_id`` in
+    ``state_meta`` and returning ``True``). Any later user turn (including ``--resume <id> -q``
+    or interactive resume) marks it ``"done"`` and returns ``False``. Background completion
+    descriptors never mutate this state.
+    """
+    if _noted_descriptor(row) is not None or 'local_automation_v1' in row['payload']:
+        return False
+    from gateway.session_persistence import authority_persistence
+    from gateway.session_policy import policy_for_source
+    from gateway.session_runtime_workers import tracked_write
+    sessions = getattr(authority, "sessions", None)
+    live = sessions.get(session_id) if isinstance(sessions, dict) else None
+    policy = policy_for_source(authority.runner, live.source) if live is not None else None
+    if not bool(getattr(policy, 'budgeted_job', False)):
+        return False
+    meta = authority_persistence(authority).state_meta
+    meta_key = _BUDGETED_JOB_ADMISSION_PREFIX + session_id
+    existing = meta.get(meta_key)
+    finite = row['payload'].get('finite') is True
+    if existing == row['admission_id'] and finite:
+        return True
+    new_val = row['admission_id'] if (existing is None and finite) else "done"
+    if live is not None and new_val != "done":
+        live.job_viewers = frozenset(live.subscribers)
+    if existing != new_val:
+        await tracked_write(authority, partial(meta.set, meta_key, new_val))
+    return new_val == row['admission_id']
+
+
+def _budgeted_job_active(authority, session_id, live, policy) -> bool:
+    """Whether a background result still belongs to the one-shot job, so it is a note and not a turn.
+    The job is over once a later user turn ran, or once its launch turn settled and someone reopened the
+    session. The client that launched it may still be attached while it exits; that is not a reopen."""
+    if not bool(getattr(policy, 'budgeted_job', False)):
+        return False
+    from gateway.session_persistence import authority_persistence
+    store = authority_persistence(authority)
+    launch = store.state_meta.get(_BUDGETED_JOB_ADMISSION_PREFIX + session_id)
+    if launch is None or launch == "done":
+        return launch is None
+    record = store.admissions.get(admission_id=launch)
+    if record is not None and record.status != 'terminal':
+        return True
+    return not any(key not in live.parked and key not in live.job_viewers for key in live.subscribers)
+
+
 async def note_if_unviewed(authority, ref, row):
     """The claimed *row*'s response when it was written as a note instead of running, else None.
     It is the FIFO head, so the note lands after every input committed before it and before every
     input committed after; the viewer check and the decision share one loop step."""
     descriptor = _noted_descriptor(row)
     from gateway.session_viewer_close import watched
+    from gateway.session_policy import policy_for_source
+    from gateway.session_runtime_workers import tracked_write
     live = authority.sessions.get(ref.session_id)
+    policy = policy_for_source(authority.runner, live.source) if live is not None else None
     if live is not None and (watched(live) or (descriptor is None and 'local_automation_v1' not in row['payload'])):
         live.unattended_wakes = 0  # someone is watching, or the user sent this: recoveries count afresh
     if descriptor is None:
         return None
-    from gateway.session_runtime_workers import tracked_write
-    if (live is None or (watched(live) and _producer(descriptor['identity']) not in _ALWAYS_NOTED)
-            or _wakes_unviewed_parent(authority, ref.session_id, live, descriptor)):
+    if live is None or (not _budgeted_job_active(authority, ref.session_id, live, policy) and (
+        (watched(live) and _producer(descriptor['identity']) not in _ALWAYS_NOTED)
+        or _wakes_unviewed_parent(authority, ref.session_id, live, descriptor)
+    )):
         # The claim left a closed row closed for a note; the turn reopens it as any first turn does, except
         # a Kanban wake's row its claim already reopened, and a finished cron run about to refuse this input.
         from gateway.session_cron import refuses_input

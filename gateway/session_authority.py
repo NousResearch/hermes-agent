@@ -150,6 +150,7 @@ class LiveSession:
     # Last-viewer detaches between losing their subscriber and recording the close (``detach``).
     detaching: int = 0
     parked: set = field(default_factory=set)  # subscriptions an archive parked (session_viewer_close.park_viewers)
+    job_viewers: frozenset = frozenset()  # subscriptions attached when a budgeted job's launch turn was claimed
     viewer_revision: int = 0  # an attach invalidates startup's prepared close, even after a live handoff
     # Set while a plugin's turn waits for the session's background work (run_plugin_injection
     # ``admission_turn_scope``): a person's input queued behind it sets it and ends that wait.

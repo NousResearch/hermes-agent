@@ -13,7 +13,7 @@ import threading
 import time
 from contextlib import suppress
 from types import SimpleNamespace
-from typing import Any, Callable, Dict, List
+from typing import TYPE_CHECKING, Any, Callable, Dict, List
 
 from agent.display import redact_tool_args_for_display
 from agent.reasoning_summaries import redact_reasoning_fields
@@ -25,6 +25,9 @@ from agent.sdk_transform_bypass import bypass_sdk_request_transform
 from agent.stream_diag import api_timed_open, api_timing_mark, buffer_connect_exhausted_notice, note_first_output
 from agent.usage_anchor import set_usage_anchor
 from persistence.workers.vocabulary import CODEX_THREAD_ID_MODEL_CONFIG_KEY
+
+if TYPE_CHECKING:
+    from agent.usage_pricing import CanonicalUsage
 
 logger = logging.getLogger(__name__)
 _codex_watchdog_state_var: contextvars.ContextVar[Any | None] = contextvars.ContextVar(
@@ -157,7 +160,31 @@ def _queue_token_counts(
         logger.debug(fail_msg, target_session_id, *fail_extra, exc)
 
 
-def _record_codex_app_server_usage(agent, turn, messages=None) -> dict[str, Any]:
+def _codex_canonical(raw: dict[str, Any]) -> CanonicalUsage:
+    """One app-server ``TokenUsageBreakdown`` in Hermes buckets."""
+    from agent.usage_pricing import CanonicalUsage
+    # ``inputTokens`` is INCLUSIVE of ``cachedInputTokens`` (same contract as the Responses API, see
+    # normalize_usage's codex_responses branch); CanonicalUsage.prompt_tokens re-adds cache_read on top of
+    # input_tokens, so the canonical input bucket must be the UNCACHED remainder or cached tokens count twice.
+    # ``cacheWriteInputTokens`` (codex-rs TokenUsageBreakdown, from Responses
+    # ``input_tokens_details.cache_write_tokens``) is inside ``inputTokens`` too; older servers omit it (0).
+    cr = _coerce_usage_int(raw.get("cachedInputTokens"))
+    cw = _coerce_usage_int(raw.get("cacheWriteInputTokens"))
+    return CanonicalUsage(
+        input_tokens=max(0, _coerce_usage_int(raw.get("inputTokens")) - cr - cw),
+        output_tokens=_coerce_usage_int(raw.get("outputTokens")),
+        cache_read_tokens=cr, cache_write_tokens=cw,
+        reasoning_tokens=_coerce_usage_int(raw.get("reasoningOutputTokens")), raw_usage=raw,
+    )
+
+
+def _report_codex_request_usage(agent, sample: dict[str, Any]) -> None:
+    from agent.turn_usage import job_progress_for
+    if (progress := job_progress_for(agent)) is not None:
+        progress.request_usage(_codex_canonical(sample))
+
+
+def _record_codex_app_server_usage(agent, turn, messages=None, *, report_job_usage: bool = True) -> dict[str, Any]:
     """Translate Codex app-server token usage into Hermes accounting. Prompt bucket = uncached + cached
     + cache-write input; a turn with no usage still counts as one API call.
     ``messages`` (the transcript mirror) lets real usage anchor the next preflight: this runtime bypasses
@@ -184,20 +211,13 @@ def _record_codex_app_server_usage(agent, turn, messages=None) -> dict[str, Any]
             session_id=commit_session_id,
         )
         return {}
-    from agent.usage_pricing import CanonicalUsage
-    # ``inputTokens`` is INCLUSIVE of ``cachedInputTokens`` (same contract as the Responses API, see
-    # normalize_usage's codex_responses branch); CanonicalUsage.prompt_tokens re-adds cache_read on top of
-    # input_tokens, so the canonical input bucket must be the UNCACHED remainder or cached tokens count twice.
-    # ``cacheWriteInputTokens`` (codex-rs TokenUsageBreakdown, from Responses
-    # ``input_tokens_details.cache_write_tokens``) is inside ``inputTokens`` too; older servers omit it (0).
-    cache_read_tokens = _coerce_usage_int(usage.get("cachedInputTokens"))
-    cache_write_tokens = _coerce_usage_int(usage.get("cacheWriteInputTokens"))
-    canonical_usage = CanonicalUsage(
-        input_tokens=max(0, _coerce_usage_int(usage.get("inputTokens")) - cache_read_tokens - cache_write_tokens),
-        output_tokens=_coerce_usage_int(usage.get("outputTokens")),
-        cache_read_tokens=cache_read_tokens, cache_write_tokens=cache_write_tokens,
-        reasoning_tokens=_coerce_usage_int(usage.get("reasoningOutputTokens")), raw_usage=usage,
-    )
+    canonical_usage = _codex_canonical(usage)
+    # A live turn already reported each sample as it arrived.
+    if report_job_usage and getattr(turn, "usage_reported_live", False) is not True:
+        raw_samples = getattr(turn, "token_usage_samples", None)
+        samples = [s for s in raw_samples if isinstance(s, dict) and s] if isinstance(raw_samples, list) else []
+        for sample in samples or [usage]:
+            _report_codex_request_usage(agent, sample)
     prompt_tokens = canonical_usage.prompt_tokens
     total_tokens = _coerce_usage_int(usage.get("totalTokens")) or canonical_usage.total_tokens
     token_counts = {f: getattr(canonical_usage, f) for f in
@@ -459,11 +479,22 @@ def make_codex_app_server_event_bridge(agent) -> Callable[[dict], None]:
                  args=("tool.completed", name, None, None),
                  kwargs={"duration": duration, "is_error": is_error, "result": result})
         args = prior[1] if prior is not None else _codex_item_to_args(item)
+        call_id = _stable_call_id(item, name)
         agent_cb("tool_complete_callback", "tool_complete_callback raised for %s", name,
-                 args=(_stable_call_id(item, name), name, _codex_display_args(name, args), result))
+                 args=(call_id, name, _codex_display_args(name, args), result))
+        from agent.turn_usage import job_progress_for
+        if (progress := job_progress_for(agent)) is not None:
+            progress.tool_item(call_id, name, args, result)
+
+    def _note_answer_text() -> None:
+        from agent.turn_usage import job_progress_for
+        if (progress := job_progress_for(agent)) is not None:
+            progress.request_output()
 
     def _fire_delta(params: dict, attr: str) -> None:
         text = _delta_text(params)
+        if text and attr == "_fire_stream_delta":
+            _note_answer_text()
         # Single-writer guard (#65991): a superseded stream must not pollute the turn's accumulated text
         # (which also feeds the interim-visible-text de-dup comparison), even when a caller reaches this
         # directly (the tool-suppressed content path) rather than through _fire_stream_delta.
@@ -472,6 +503,8 @@ def make_codex_app_server_event_bridge(agent) -> Callable[[dict], None]:
 
     def _fire_agent_message_completed(item: dict) -> None:
         text = item.get("text") or ""
+        if text and not getattr(agent, "_current_streamed_assistant_text", ""):
+            _note_answer_text()  # no deltas carried this message
         # display.show_commentary=false keeps mid-turn narration off the interim path too (codex_responses contract).
         if isinstance(text, str) and text.strip() and getattr(agent, "show_commentary", True):
             agent_cb("_emit_interim_assistant_message", "_emit_interim_assistant_message raised",
@@ -716,6 +749,7 @@ def _ensure_codex_session(agent, messages: list[dict[str, Any]] | None = None) -
         codex_bin=get_configured_codex_binary(load_config()),
         request_routing=_ServerRequestRouting(auto_approve_exec=auto_approve_requests, auto_approve_apply_patch=auto_approve_requests),
         on_event=make_codex_app_server_event_bridge(agent),
+        on_usage=functools.partial(_report_codex_request_usage, agent),
         developer_instructions=developer_instructions or None,
         model=_codex_wire_model(agent, model_provider), model_provider=model_provider,
         resume_thread_id=resume_thread_id, history_seed=history_seed,
@@ -836,6 +870,8 @@ def run_codex_app_server_turn(agent, *, user_message: str, original_user_message
     try:
         _start_codex_thread(agent)
         wire_model = _codex_wire_model(agent, getattr(agent, "_codex_session_model_provider", None))
+        from agent.turn_usage import start_job_call
+        start_job_call(agent)
         turn = agent._codex_session.run_turn(
             user_input=user_message,
             model=wire_model, reasoning_effort=_codex_turn_effort(agent, wire_model),
@@ -1501,6 +1537,9 @@ def run_codex_stream(agent, api_kwargs: dict, client: Any = None, on_first_delta
         writer_token["superseded_logged"] = False
         try:
             try:
+                if attempt > 0:
+                    from agent.turn_usage import start_job_call
+                    start_job_call(agent)
                 event_stream = relay_llm.stream(
                     dict(api_kwargs), _open_codex_stream,
                     session_id=str(getattr(agent, "session_id", "") or ""),
@@ -1550,6 +1589,8 @@ def run_codex_stream(agent, api_kwargs: dict, client: Any = None, on_first_delta
                     continue
                 _log_failure(exc)
                 raise
+            from agent.turn_usage import publish_job_usage
+            publish_job_usage(agent, final.usage)  # the drain below can outlast the job's deadline
             if not agent._interrupt_requested:
                 _drain_for_finalizer(event_stream)
             if final.status in {"incomplete", "failed"}:

@@ -23,6 +23,21 @@ _held_process_ids: Counter[str] = Counter()
 _holds_lock = threading.Lock()  # a registration and the turn's close never interleave
 _unattended_turn = ContextVar('unattended_turn', default=False)
 _hermes_launched_turn = ContextVar('hermes_launched_turn', default=False)
+_budgeted_job_turn: ContextVar[bool | None] = ContextVar('budgeted_job_turn', default=None)
+
+
+def budget_exhausted_result(progress=None):
+    """The deadline is still a failure, even when the worker produced a useful prefix."""
+    notice = "This job reached its time budget before it could finish."
+    result = {
+        "messages": [], "api_calls": 0, "tools": [], "history_offset": 0,
+        "failed": True, "completed": False, "turn_exit_reason": "run_budget_exhausted",
+    }
+    if progress is not None:
+        result.update(progress.finish())
+    prefix = result.get("final_response")
+    result["final_response"] = f"{prefix}\n\n{notice}" if prefix else notice
+    return result
 
 
 def finite_turn_required():
@@ -57,6 +72,11 @@ def unattended_turn():
     return _unattended_turn.get()
 
 
+def budgeted_job_turn() -> bool | None:
+    """True when the current admission owns the session's one-shot budgeted job, False when consumed."""
+    return _budgeted_job_turn.get()
+
+
 def hermes_launched_turn():
     """A finite turn a Hermes turn submitted (its ``chat -q`` ran under the terminal tool, or a Kanban
     worker): no person asked for it, so its remote repository writes are refused like the
@@ -85,10 +105,11 @@ def held_for_finite_turn(session_id: str) -> bool:
 
 
 @contextmanager
-def finite_turn_scope(finite, unattended=False, hermes_launched=False):
+def finite_turn_scope(finite, unattended=False, hermes_launched=False, *, budgeted_job: bool | None = None):
     token = _finite_turn.set(finite)
     unattended_token = _unattended_turn.set(bool(finite and unattended))
     launched_token = _hermes_launched_turn.set(bool(finite and hermes_launched))
+    budgeted_token = _budgeted_job_turn.set(budgeted_job)
     holds = _FiniteHolds() if finite is True else None
     holds_token = _finite_holds.set(holds)
     try:
@@ -104,6 +125,7 @@ def finite_turn_scope(finite, unattended=False, hermes_launched=False):
                     else:
                         _held_process_ids.pop(sid, None)
         _finite_holds.reset(holds_token)
+        _budgeted_job_turn.reset(budgeted_token)
         _hermes_launched_turn.reset(launched_token)
         _unattended_turn.reset(unattended_token)
         _finite_turn.reset(token)
@@ -143,13 +165,16 @@ def _may_run_unattended(connection, ref):
 
 
 async def execute_finite_admission(authority, ref, row):
+    from gateway.session_completion_notes import claim_budgeted_job_turn
     from gateway.session_ingress import execute_admission
     from gateway.session_display import display_turn_scope, submission_turn_scope
     from gateway.session_surface import execution_surface_row, surface_turn_scope
     from gateway.session_cli_turn import cli_turn_scope
     row = await execution_surface_row(authority, ref, row)
-    with finite_turn_scope(row['payload'].get('finite', False), row['payload'].get('unattended') is True,
-                           row['payload'].get('hermes_launched') is True), \
+    finite = row['payload'].get('finite', False)
+    owns_job = await claim_budgeted_job_turn(authority, ref.session_id, row)
+    with finite_turn_scope(finite, row['payload'].get('unattended') is True,
+                           row['payload'].get('hermes_launched') is True, budgeted_job=owns_job), \
             surface_turn_scope(row['payload'].get('surface_v1')), \
             display_turn_scope(row['admission_id'], row['payload'].get('display_v1')), \
             submission_turn_scope(row['admission_id'], row.get('request_id'), row.get('submission_ids')), \

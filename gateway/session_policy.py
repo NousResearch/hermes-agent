@@ -16,7 +16,7 @@ CREATE_FIELDS = frozenset({'request_id', 'source', 'cwd', 'model', 'toolsets',
                            'provider', 'base_url', 'reasoning', 'max_turns', 'ignore_rules', 'api_key', 'editor',
                            'yolo', 'safe_mode', 'ignore_user_config',
                            'skills', 'checkpoints', 'accept_hooks', 'pass_session_id', 'follow_profile_config',
-                           'service_tier', 'cwd_explicit', 'run_budget', 'verbose', 'row_cwd', 'project_id',
+                           'service_tier', 'cwd_explicit', 'run_budget', 'budgeted_job', 'verbose', 'row_cwd', 'project_id',
                            'client_env', 'client'})
 # Sections a ``follow_profile_config`` session re-reads from the owning profile's CURRENT config each
 # turn (main's Bot Chat row), credentials included: a frozen key never crosses a profile route change.
@@ -390,6 +390,10 @@ class LocalSessionPolicy:
         return json.loads(self.request_json).get('verbose', False)
 
     @property
+    def budgeted_job(self) -> bool:
+        return json.loads(self.request_json).get('budgeted_job') is True
+
+    @property
     def run_budget_seconds(self):
         """Frozen `agent.run_budget_seconds` (`--run-budget` folds into it); None = no budget."""
         from agent.agent_init import _normalize_run_budget_seconds
@@ -558,12 +562,27 @@ def build_policy(params, config, *, private_secrets=None, profile_terminal=True,
     private_editor_request(request, private_secrets)
     _extract_config_secrets(config, private_secrets)
     _extract_config_secrets(terminal, private_secrets, (None,))
-    return LocalSessionPolicy(source, SURFACES[source], cwd, model, tuple(sorted(enabled)),
-                              json.dumps(config), json.dumps(request, sort_keys=True), json.dumps(terminal),
-                              safe_mode=safe_mode, ignore_user_config=ignore_user_config,
-                              coding_posture=coding_posture, client_env_json=client_env,
-                              client_env_remote=client_env is not None and not client_local,
-                              client_env_rules_json=rules)
+    policy = LocalSessionPolicy(source, SURFACES[source], cwd, model, tuple(sorted(enabled)),
+                                json.dumps(config), json.dumps(request, sort_keys=True), json.dumps(terminal),
+                                safe_mode=safe_mode, ignore_user_config=ignore_user_config,
+                                coding_posture=coding_posture, client_env_json=client_env,
+                                client_env_remote=client_env is not None and not client_local,
+                                client_env_rules_json=rules)
+    if policy.budgeted_job:
+        _check_budgeted_job_route(policy, config)
+    return policy
+
+
+def _check_budgeted_job_route(policy, config) -> None:
+    """Refuse budgeted jobs on routes that bypass the local deadline and partial-result snapshot."""
+    from gateway.platforms._shared import get_scoped_secret
+    from gateway.session_managed_worker import policy_if_managed
+    proxy_url = (get_scoped_secret("GATEWAY_PROXY_URL") or "").strip()
+    if not proxy_url:
+        gw_cfg = config.get("gateway")
+        proxy_url = str((gw_cfg.get("proxy_url") if isinstance(gw_cfg, dict) else "") or "").strip()
+    if proxy_url or policy_if_managed(policy) is not None:
+        _refuse("budgeted_job", "is not supported with proxy or managed-worker execution")
 
 
 def terminal_uses_host_cwd(terminal):
@@ -711,7 +730,7 @@ def _apply_launch_overrides(params, config):
                     _refuse('base_url', 'must be an http(s) URL without credentials, query or fragment')
             config.setdefault('model', {})[key] = value
     bad_flag = next((flag for flag in ('ignore_rules', 'yolo', 'checkpoints', 'accept_hooks', 'pass_session_id',
-                                      'follow_profile_config', 'cwd_explicit', 'verbose')
+                                      'follow_profile_config', 'cwd_explicit', 'verbose', 'budgeted_job')
                      if flag in params and type(params[flag]) is not bool), None)
     if bad_flag:
         _refuse(bad_flag, 'must be a boolean')
@@ -733,6 +752,11 @@ def _apply_launch_overrides(params, config):
         if isinstance(value, bool) or not isinstance(value, (int, float)) or not value > 0:
             _refuse('run_budget', 'must be a positive number of seconds')
         config.setdefault('agent', {})['run_budget_seconds'] = float(value)
+    if params.get('budgeted_job') and (
+        params.get('source', 'cli') not in {'cli', 'oneshot'}
+        or 'run_budget' not in params or params['run_budget'] == float('inf')
+    ):
+        _refuse('budgeted_job', 'requires a one-shot CLI session and a finite run_budget')
     if params.get('checkpoints'):
         section = config.get('checkpoints')
         section = dict(section) if isinstance(section, dict) else {'enabled': bool(section)} if section else {}

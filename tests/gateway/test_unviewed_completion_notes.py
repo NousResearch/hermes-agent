@@ -24,6 +24,109 @@ def _no_delegations():
     delegation._reset_for_tests()
 
 
+@pytest.mark.asyncio
+async def test_budgeted_job_records_background_completion_without_another_turn(tmp_path, monkeypatch):
+    runner, authority, ref, _actor = await _local(tmp_path, monkeypatch, budgeted_job=True, run_budget=60)
+    try:
+        target = _target(runner, authority, ref)
+        authority.sessions[ref.session_id].subscribers["viewer"] = object()
+        seen = _turns(runner, authority, target)
+        await _deliver(runner, authority, ref, _PROCESS)
+        await authority._drain(ref)
+        assert seen == []
+        assert len(_notes(authority, target)) == 1
+    finally:
+        close_stores_under(authority.persistence.scope.profile_dir)
+
+
+@pytest.mark.asyncio
+async def test_budgeted_job_interactive_resume_restores_normal_followups(tmp_path, monkeypatch):
+    """P2: work from the original budgeted job is a note, while work after interactive resume runs normally."""
+    runner, authority, ref, _actor = await _local(tmp_path, monkeypatch, budgeted_job=True, run_budget=60)
+    try:
+        target = _target(runner, authority, ref)
+        authority.sessions[ref.session_id].subscribers["viewer"] = object()
+        seen = _turns(runner, authority, target)
+        # 1. Completion from the original budgeted job becomes a note.
+        await _deliver(runner, authority, ref, _PROCESS)
+        await authority._drain(ref)
+        assert seen == [] and len(_notes(authority, target)) == 1
+        # 2. User resumes the session interactively (non-finite human turn).
+        _human(authority, ref, "resume-1", "continue interactively")
+        await authority._drain(ref)
+        assert len(seen) == 1
+        # 3. Subsequent background completion runs as a normal follow-up turn.
+        await _deliver(runner, authority, ref, ('completion', 'proc_lc7_after_resume', 1700000001.0))
+        await authority._drain(ref)
+        assert len(seen) == 2 and len(_notes(authority, target)) == 1
+    finally:
+        close_stores_under(authority.persistence.scope.profile_dir)
+
+
+@pytest.mark.asyncio
+async def test_budgeted_job_finite_resume_does_not_rearm_deadline_or_suppress_followups(tmp_path, monkeypatch):
+    """P2: --resume <id> -q submits a second finite turn, which must NOT re-arm the job deadline."""
+    from gateway.session_finite import budgeted_job_turn
+
+    runner, authority, ref, _actor = await _local(tmp_path, monkeypatch, budgeted_job=True, run_budget=60)
+    try:
+        target = _target(runner, authority, ref)
+        authority.sessions[ref.session_id].subscribers["viewer"] = object()
+        armed_flags = []
+
+        async def _capture(event):
+            armed_flags.append(budgeted_job_turn())
+            return "ok"
+
+        runner._handle_message = _capture
+        # 1. Original one-shot budgeted launch turn (finite=True) owns the job.
+        authority.persistence.admissions.admit(
+            epoch=authority.epoch, principal_id="test-owner", session_id=ref.session_id,
+            request_id="launch-1", payload={"text": "run job", "finite": True},
+        )
+        await authority._drain(ref)
+        assert armed_flags == [True]
+        # 2. Resuming with ``-q`` (a second finite=True turn) consumes/ends the job and does NOT re-arm.
+        authority.persistence.admissions.admit(
+            epoch=authority.epoch, principal_id="test-owner", session_id=ref.session_id,
+            request_id="resume-q-2", payload={"text": "finish this", "finite": True},
+        )
+        await authority._drain(ref)
+        assert armed_flags == [True, False]
+        # 3. Background completion after the resumed -q turn runs normally instead of becoming a note.
+        await _deliver(runner, authority, ref, ('completion', 'proc_after_q_resume', 1700000002.0))
+        await authority._drain(ref)
+        assert len(armed_flags) == 3 and len(_notes(authority, target)) == 0
+    finally:
+        close_stores_under(authority.persistence.scope.profile_dir)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reopened", [True, False])
+async def test_settled_budgeted_job_follows_up_only_for_a_viewer_that_reopened_it(tmp_path, monkeypatch, reopened):
+    """The launching client may linger while it exits; a client attached after the launch is watching."""
+    runner, authority, ref, _actor = await _local(tmp_path, monkeypatch, budgeted_job=True, run_budget=60)
+    try:
+        target = _target(runner, authority, ref)
+        live = authority.sessions[ref.session_id]
+        live.subscribers["launcher"] = object()
+        seen = _turns(runner, authority, target)
+        authority.persistence.admissions.admit(
+            epoch=authority.epoch, principal_id="test-owner", session_id=ref.session_id,
+            request_id="launch-1", payload={"text": "run job", "finite": True},
+        )
+        await authority._drain(ref)
+        assert len(seen) == 1
+        if reopened:
+            del live.subscribers["launcher"]
+            live.subscribers["reopened"] = object()
+        await _deliver(runner, authority, ref, _PROCESS)
+        await authority._drain(ref)
+        assert (len(seen), len(_notes(authority, target))) == ((2, 0) if reopened else (1, 1))
+    finally:
+        close_stores_under(authority.persistence.scope.profile_dir)
+
+
 def _human(authority, ref, request_id, text):
     return admission_row(authority.persistence.admissions.admit(
         epoch=authority.epoch, principal_id='test-owner', session_id=ref.session_id, request_id=request_id,

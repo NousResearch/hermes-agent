@@ -70,7 +70,7 @@ describe('ArtifactPreview', () => {
     await renderArtifact(artifactId)
 
     expect((screen.getByAltText('Logo') as HTMLImageElement).src).toMatch(/^data:image\/svg\+xml/)
-    expect(document.querySelector('svg script, svg style')).toBeNull()
+    expect(window.document.querySelector('svg script, svg style')).toBeNull()
   })
 
   it('offers only the source view for code, which has nothing to render', async () => {

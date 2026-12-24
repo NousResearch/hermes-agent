@@ -120,13 +120,14 @@ describe('MarkdownTextContent remote images', () => {
     const fence = '```svg\n<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 4 4"><circle cx="2" cy="2" r="1"/></svg>\n```'
     // Positive control: ordinary chat draws the same fence.
     const ordinary = render(<MessageTextContent text={fence} />)
-    await waitFor(() => expect(ordinary.container.querySelector('circle')).toBeTruthy())
+    const drawn = 'img[src^="data:image/svg+xml"]'
+    await waitFor(() => expect(ordinary.container.querySelector(drawn)).toBeTruthy())
     ordinary.unmount()
 
     const foreign = render(<MessageTextContent media={false} previewOnly text={fence} />)
     await waitFor(() => expect(foreign.container.textContent).toContain('<circle'))
     await new Promise(resolve => setTimeout(resolve, 50))
-    expect(foreign.container.querySelector('svg circle')).toBeNull()
+    expect(foreign.container.querySelector(`${drawn}, svg circle`)).toBeNull()
   })
 })
 

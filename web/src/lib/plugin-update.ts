@@ -15,7 +15,7 @@ const severityRank = (severity: string) => {
   return rank === -1 ? SEVERITY_ORDER.length : rank;
 };
 
-/** One line per finding, worst first, capped so a native confirm stays readable. */
+/** One line per finding, worst first, capped so the question stays readable. */
 export function scanFindingLines(findings: AgentPluginScanFinding[]): string[] {
   const sorted = [...findings].sort((a, b) => severityRank(a.severity) - severityRank(b.severity));
   const lines = sorted
@@ -26,11 +26,17 @@ export function scanFindingLines(findings: AgentPluginScanFinding[]): string[] {
 
 /** Update one plugin, asking before each override the backend asks for: a catalog pin that widens the
  *  plugin, or new code the security scan rated caution. Each question is asked at most once. Resolves
- *  true when the update applied; throws on a refusal (a dangerous verdict included). */
+ *  true when the update applied, false when the caller's ``ask`` declined — nothing was applied — and
+ *  throws on a refusal (a dangerous verdict included).
+ *
+ *  ``ask`` is REQUIRED, and may be async. There is deliberately no ``window.confirm`` default: a native
+ *  dialog the browser suppresses (or a page that never passes its own prompt) turns the update button
+ *  into a click that says nothing, which is exactly the reported defect. The caller owns the prompt and
+ *  therefore the message a declining answer must show. */
 export async function runDashboardPluginUpdate(
   name: string,
   copy: PluginUpdateCopy,
-  ask: (message: string) => boolean = (message) => window.confirm(message),
+  ask: (message: string) => boolean | Promise<boolean>,
 ): Promise<boolean> {
   const options = { acceptCapabilities: false, force: false };
   for (;;) {
@@ -38,13 +44,14 @@ export async function runDashboardPluginUpdate(
     if (res.consent_required && !options.acceptCapabilities) {
       // The new pin widens the plugin; the backend changed nothing until confirmed.
       const body = [copy.consentBody(name, (res.sha ?? "").slice(0, 8)), ...(res.delta_lines ?? [])];
-      if (!ask(body.join("\n"))) return false;
+      if (!(await ask(body.join("\n")))) return false;
       options.acceptCapabilities = true;
       continue;
     }
     if (res.scan_blocked && res.scan_verdict === "caution" && !options.force) {
       const findings = res.scan_findings ?? [];
-      if (!ask([copy.scanBody(name, findings.length), ...scanFindingLines(findings)].join("\n"))) return false;
+      if (!(await ask([copy.scanBody(name, findings.length), ...scanFindingLines(findings)].join("\n"))))
+        return false;
       options.force = true;
       continue;
     }

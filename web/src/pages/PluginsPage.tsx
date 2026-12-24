@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ExternalLink, RefreshCw, Trash2, Eye, EyeOff } from "lucide-react";
 import type { Translations } from "@/i18n/types";
 import { Link } from "react-router";
@@ -1043,6 +1043,13 @@ interface PluginRowCardProps {
   t: Translations;
 }
 
+/** The update question as one readable paragraph: ``ConfirmDialog`` renders its description as plain
+ *  text (newlines collapse), so the intro and the surfaces a new pin adds are joined explicitly. */
+function updateQuestionText(message: string): string {
+  const [head = "", ...rest] = message.split("\n").filter((line) => line.trim() !== "");
+  return [head.trim(), rest.map((line) => line.trim()).join(" · ")].filter(Boolean).join(" ");
+}
+
 function PluginRowCard(props: PluginRowCardProps) {
   const {
     row,
@@ -1058,6 +1065,31 @@ function PluginRowCard(props: PluginRowCardProps) {
 
   const busy = rowBusy === row.name;
   const [confirmRemove, setConfirmRemove] = useState(false);
+  // The question an update needs answered (a catalog pin that widens the plugin, or a caution scan).
+  // It is rendered by this page, never by window.confirm: a dialog the browser suppresses used to make
+  // the update button a click that said nothing at all.
+  const [updateQuestion, setUpdateQuestion] = useState<string | null>(null);
+  const answerUpdateQuestion = useRef<((ok: boolean) => void) | null>(null);
+  const lastUpdateQuestion = useRef("");
+
+  /** Ask in the page and resolve when the user answers; the flow awaits it like any other prompt. */
+  const askInPage = (message: string) =>
+    new Promise<boolean>((resolve) => {
+      lastUpdateQuestion.current = message;
+      answerUpdateQuestion.current = resolve;
+      setUpdateQuestion(message);
+    });
+
+  const answerAsk = (ok: boolean) => {
+    const resolve = answerUpdateQuestion.current;
+    answerUpdateQuestion.current = null;
+    setUpdateQuestion(null);
+    resolve?.(ok);
+  };
+
+  // Unmounting with a question still open must not leave the awaiting update flow pending: answer it
+  // (declined, so nothing is applied — the backend changed nothing) and let the row settle.
+  useEffect(() => () => answerUpdateQuestion.current?.(false), []);
 
   const badgeTone =
     row.runtime_status === "enabled"
@@ -1163,12 +1195,33 @@ function PluginRowCard(props: PluginRowCardProps) {
                 onClick={() => {
                   void setRuntimeLoading(row.name, async () => {
                     const pp = t.pluginsPage;
-                    const applied = await runDashboardPluginUpdate(row.name, {
-                      consentBody: pp.updateConsentBody ?? en.pluginsPage.updateConsentBody!,
-                      scanBody: pp.updateScanBody ?? en.pluginsPage.updateScanBody!,
-                      scanBlocked: pp.updateScanBlocked ?? en.pluginsPage.updateScanBlocked!,
-                    });
-                    if (applied) showToast(pp.updateGit, "success");
+                    const applied = await runDashboardPluginUpdate(
+                      row.name,
+                      {
+                        consentBody: pp.updateConsentBody ?? en.pluginsPage.updateConsentBody!,
+                        scanBody: pp.updateScanBody ?? en.pluginsPage.updateScanBody!,
+                        scanBlocked: pp.updateScanBlocked ?? en.pluginsPage.updateScanBlocked!,
+                      },
+                      askInPage,
+                    );
+                    if (applied) {
+                      showToast(pp.updateGit, "success");
+                      return;
+                    }
+                    // Declined: the backend applied nothing, so the click must still say so, with the
+                    // reason it was waiting on — the surfaces the pin adds, or the scan findings. (An
+                    // exception — a dangerous scan — is toasted by setRuntimeLoading; no path leaves the
+                    // screen unchanged.)
+                    const lines = lastUpdateQuestion.current
+                      .split("\n")
+                      .map((line) => line.trim())
+                      .filter(Boolean);
+                    const [head = "", ...details] = lines;
+                    const reason = details.length
+                      ? `${row.name} — ${details.join(" · ")}`
+                      : head.replace(/:\s*$/, "");
+                    const notApplied = pp.updateNotApplied ?? en.pluginsPage.updateNotApplied!;
+                    showToast(reason ? `${notApplied} ${reason}` : notApplied, "error");
                   });
                 }}
               >
@@ -1249,6 +1302,16 @@ function PluginRowCard(props: PluginRowCardProps) {
           </p>
         ) : null}
       </CardContent>
+
+      <ConfirmDialog
+        open={updateQuestion !== null}
+        onCancel={() => answerAsk(false)}
+        onConfirm={() => answerAsk(true)}
+        title={t.pluginsPage.updateConfirmTitle ?? en.pluginsPage.updateConfirmTitle!}
+        description={updateQuestionText(updateQuestion ?? "")}
+        confirmLabel={t.common.confirm}
+        cancelLabel={t.common.cancel}
+      />
 
       <ConfirmDialog
         open={confirmRemove}

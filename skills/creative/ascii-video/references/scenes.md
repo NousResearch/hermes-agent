@@ -476,7 +476,8 @@ def render_clip(seg, features, clip_path):
     r = Renderer()
     r.set_grid(seg["grid"])
     S = r.S
-    random.seed(hash(seg["id"]) + 42)  # deterministic per scene
+    # hash() on str is salted per process (PYTHONHASHSEED), so use a stable checksum
+    random.seed(zlib.crc32(seg["id"].encode()) + 42)  # deterministic per scene
 
     # Build shader chain from config
     chain = ShaderChain()
@@ -552,11 +553,16 @@ with ProcessPoolExecutor(max_workers=N_WORKERS) as pool:
         pool.submit(render_clip, seg, features, clip_path): seg["id"]
         for seg, clip_path in zip(segments, clip_paths)
     }
+    failed = []
     for fut in as_completed(futures):
         try:
             fut.result()
         except Exception as e:
+            failed.append(futures[fut])
             log(f"ERROR {futures[fut]}: {e}")
+    if failed:
+        # a missing clip would silently shorten or break the final concat, so fail the run
+        raise RuntimeError(f"{len(failed)} scene(s) failed to render: {', '.join(map(str, failed))}")
 ```
 
 **Pickling constraint**: `ProcessPoolExecutor` serializes arguments via pickle. Module-level functions can be pickled; lambdas and closures cannot. All `fx_*` scene functions MUST be defined at module level, not as closures or class methods.

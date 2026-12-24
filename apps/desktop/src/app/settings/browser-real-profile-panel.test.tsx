@@ -513,6 +513,34 @@ describe('BrowserRealProfilePanel', () => {
     expect(screen.queryByRole('status')).toBeNull()
   })
 
+  it('looks again, once, when the profile was changed outside Settings', async () => {
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+
+    const panel = () => (
+      <QueryClientProvider client={queryClient}>
+        <BrowserRealProfilePanel />
+      </QueryClientProvider>
+    )
+
+    const toggle = () => screen.getByRole('switch', { name: 'Use My Real Browser Profile' })
+    const { rerender } = render(panel())
+    await waitFor(() => expect(toggle()).toHaveProperty('disabled', false))
+    expect(mocks.candidates).toHaveBeenCalledTimes(1)
+
+    mocks.candidates.mockResolvedValue(candidatesFixture({ pinned_profile: 'Profile 2', resolved_profile: 'Profile 2' }))
+    mocks.loadedConfig = { browser: { real_profile_pin: 'Profile 2' } }
+    rerender(panel())
+    await waitFor(() => expect(mocks.candidates).toHaveBeenCalledTimes(2))
+    await waitFor(() => expect(toggle()).toHaveProperty('disabled', false))
+
+    // An answer that keeps disagreeing is asked for once, not in a loop.
+    mocks.loadedConfig = { browser: { real_profile_pin: 'Profile 9' } }
+    rerender(panel())
+    await waitFor(() => expect(mocks.candidates).toHaveBeenCalledTimes(3))
+    await act(async () => new Promise(resolve => setTimeout(resolve, 50)))
+    expect(mocks.candidates).toHaveBeenCalledTimes(3)
+  })
+
   it('scopes the discovery fetch to the panel profile', async () => {
     // Per-profile identities are the point: the Capabilities scope selector
     // configuring another profile must read THAT profile's resolution.

@@ -69,6 +69,23 @@ def real_profile(tmp_path, monkeypatch):
         yield copy_dir
 
 
+@pytest.fixture(autouse=True)
+def _browser_installed(monkeypatch):
+    monkeypatch.setattr("hermes_cli.browser_connect.chromium_executable", lambda browser, system=None: "/usr/bin/x")
+
+
+@pytest.mark.parametrize("refusal", ["uninstalled", "engine"])
+def test_no_logins_are_listed_for_a_browser_every_launch_refuses(real_profile, monkeypatch, refusal):
+    from agent.vault_backends.browser import BrowserProfileLoginBackend
+    assert len(BrowserProfileLoginBackend().list_items()) == 1
+    if refusal == "engine":
+        monkeypatch.setattr("browser.lightpanda.using_lightpanda_engine", lambda: True)
+    else:
+        monkeypatch.setattr("hermes_cli.browser_connect.chromium_executable", lambda browser, system=None: None)
+    with patch("browser.session_real_profile.real_profile_cdp", return_value=(None, "refused")):
+        assert BrowserProfileLoginBackend().list_items() == []
+
+
 def _set_consent(on: bool):
     return patch("agent.vault_backends.base._browser_profile_enabled", return_value=on)
 

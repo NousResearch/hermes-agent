@@ -1576,8 +1576,8 @@ export interface StatusResponse {
    *  Chromium is installed there). Signed-in callers only; absent on an older backend. */
   real_browser_profile?: boolean
   /** Why `real_browser_profile` is false: no supported default Chromium, or one that has never been
-   *  launched and so has no profile to copy yet. Absent when it is true. */
-  real_browser_profile_blocker?: 'no_default_browser' | 'no_profile'
+   *  launched and so has no profile to copy yet, or a browser engine that can't load one. Absent when it is true. */
+  real_browser_profile_blocker?: 'engine' | 'no_default_browser' | 'no_profile'
   release_date: string
   version: string
 }

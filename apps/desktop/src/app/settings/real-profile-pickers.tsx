@@ -12,7 +12,7 @@ import { ListRow } from './primitives'
  *  so the option value is a marker translated at the write boundary. */
 const AUTO = '__auto__'
 
-function readStringSetting(record: Record<string, unknown> | undefined, key: string): string {
+export function readStringSetting(record: Record<string, unknown> | undefined, key: string): string {
   const value = (record?.browser as Record<string, unknown> | undefined)?.[key]
 
   return typeof value === 'string' ? value.trim() : ''

@@ -693,6 +693,64 @@ class TestRunningBrowserFollowsTheChoice:
         assert "is not installed" in info["error"]
         assert env.rp.real_profile_cdp()[0] is None
 
+    def test_no_identity_is_named_under_an_engine_that_cannot_load_a_profile(self, env, bc, monkeypatch):
+        env.choose()
+        assert env.rp.real_profile_cdp()[0]
+        monkeypatch.setattr(bc, "_real_profile_available_cache", None)
+        assert bc.real_profile_blocker() is None
+        monkeypatch.setattr("browser.lightpanda.using_lightpanda_engine", lambda: True)
+        info = bc.list_real_profile_candidates(system="Linux")
+        assert (info["resolved_browser"], info["resolved_profile"]) == (None, None)
+        assert "lightpanda" in info["error"] and "lightpanda" in env.rp.real_profile_cdp()[1]
+        assert bc.real_profile_blocker() == "engine"
+
+    def test_a_copy_emptied_when_consent_was_withdrawn_is_not_reused(self, env, bc, monkeypatch):
+        """Windows: another process holding the marker open keeps it while the logins are deleted."""
+        env.choose(real_profile_pin="Default")
+        env.rp.real_profile_cdp()
+        copy = env.store / "chrome@Default"
+        monkeypatch.setattr(bc, "_profile_is_locked", lambda *_a: True)
+        assert bc.snapshot_real_profile("chrome")[1] is None  # intact: reused while the browser is open
+
+        real_unlink, real_rmtree = os.unlink, shutil.rmtree
+
+        def unlink(path, *a, **k):
+            if str(path).endswith(bc._SNAPSHOT_DONE_MARKER):
+                raise PermissionError("in use")
+            return real_unlink(path, *a, **k)
+
+        def rmtree(path, **_k):
+            for child in Path(path).rglob("*"):
+                if child.is_file() and child.name != bc._SNAPSHOT_DONE_MARKER:
+                    real_unlink(child)
+
+        monkeypatch.setattr(bc.os, "unlink", unlink)
+        monkeypatch.setattr(bc.shutil, "rmtree", rmtree)
+        bc.cleanup_real_profile_snapshots()
+        monkeypatch.setattr(bc.shutil, "rmtree", real_rmtree)
+        assert (copy / bc._SNAPSHOT_DONE_MARKER).exists() and not (copy / "Default" / "Cookies").exists()
+
+        served, err = bc.snapshot_real_profile("chrome")
+        assert served is None and "locked" in err
+
+    def test_a_rebuild_that_cannot_remove_the_old_marker_deletes_nothing(self, env, bc, monkeypatch):
+        env.choose(real_profile_pin="Default")
+        env.rp.real_profile_cdp()
+        copy = env.store / "chrome@Default"
+        (copy / bc._SNAPSHOT_DONE_MARKER).write_text("default")  # the same directory on a case-insensitive disk
+        real_unlink = os.unlink
+
+        def unlink(path, *a, **k):
+            if str(path).endswith(bc._SNAPSHOT_DONE_MARKER):
+                raise PermissionError("in use")
+            return real_unlink(path, *a, **k)
+
+        monkeypatch.setattr(bc.os, "unlink", unlink)
+        (copy / "Default" / "site-only").write_text("x")
+        served, err = bc.snapshot_real_profile("chrome")
+        assert served is None and "in use" in err
+        assert (copy / "Default" / "site-only").exists()
+
     def test_the_browser_standing_in_for_a_refused_profile_is_a_fresh_one(self, env, monkeypatch):
         """``browser.user_data_dir`` may be signed in as somebody."""
         from browser import session

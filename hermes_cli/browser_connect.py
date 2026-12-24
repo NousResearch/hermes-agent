@@ -357,7 +357,10 @@ _real_profile_available_cache: tuple[float, str | None] | None = None
 # Why ``browser.use_real_profile`` cannot work on this machine: no supported, installed stable
 # Chromium is the default browser (a headless host, a Hermes Cloud agent), or it is but has never
 # been launched, so there is no profile directory to snapshot yet.
-RealProfileBlocker = Literal["no_default_browser", "no_profile"]
+RealProfileBlocker = Literal["no_default_browser", "no_profile", "engine"]
+
+ENGINE_CONFLICT = ("browser.engine is set to 'lightpanda', which cannot load a real Chromium profile. "
+                   "Set browser.engine to 'auto' to use real-profile browsing")
 
 
 def _installed_default_chromium() -> str | None:
@@ -385,7 +388,10 @@ def real_profile_blocker() -> RealProfileBlocker | None:
         browser = None
     if browser is None:
         return "no_default_browser"
-    return None if _readable_dir(real_profile_data_dir(browser)) else "no_profile"
+    if not _readable_dir(real_profile_data_dir(browser)):
+        return "no_profile"
+    from browser.lightpanda import using_lightpanda_engine
+    return "engine" if using_lightpanda_engine() else None
 
 
 # --- Which browser does real-profile browsing drive? ------------------------------------
@@ -534,6 +540,7 @@ def list_real_profile_candidates(system: str | None = None) -> dict:
     platform where real-profile browsing cannot work at all, and ``error`` carries the same fail-closed message the launch path
     would give (unknown pin, missing profile dir, non-Chromium default, pre-release channel).
     """
+    from browser.lightpanda import using_lightpanda_engine
     from browser.session_real_profile import running_real_profile
     system = system or platform.system()
     detected = detect_default_chromium(system)
@@ -545,6 +552,8 @@ def list_real_profile_candidates(system: str | None = None) -> dict:
         running = running_real_profile(choice)
     except RealProfileSettingsUnreadable as e:
         error, running = str(e), None
+    if using_lightpanda_engine():  # every launch is refused, whatever is chosen or still running
+        resolved, running, error = None, None, f"{ENGINE_CONFLICT}."
     if error is None:
         if resolved is None:
             error = (
@@ -1017,6 +1026,22 @@ def _mark_snapshot_complete(copy_dir: str, source_profile: str) -> None:
     os.replace(marker + ".tmp", marker)
 
 
+def _unmark_snapshot(copy_dir: str) -> None:
+    """Remove the done marker, before anything in the copy is deleted. Raises OSError when it can't be."""
+    with contextlib.suppress(FileNotFoundError):
+        os.unlink(os.path.join(copy_dir, _SNAPSHOT_DONE_MARKER))
+
+
+def _holds_sign_ins(src: str, dst: str, source_profile: str) -> bool:
+    """Whether the copy still has the files a signed-in launch needs. A marker that could not be removed outlives
+    the data when consent is turned off, so the marker alone does not say so."""
+    needed = [("Local State", "Local State")]
+    needed += [(os.path.join(source_profile, rel), os.path.join("Default", rel))
+               for rel in _AUTH_REFRESH_PROFILE_FILES if os.path.basename(rel) in _SESSION_AUTH_DBS]
+    return all(os.path.isfile(os.path.join(dst, copied))
+               for live, copied in needed if os.path.isfile(os.path.join(src, live)))
+
+
 def _reuse_snapshot(browser: str, dst: str) -> tuple[str, None]:
     """Serve the last completed snapshot as-is when the live profile is locked. Its logins are as
     fresh as that copy; the next launch with the browser closed re-syncs them. Refusing instead
@@ -1058,13 +1083,16 @@ def snapshot_real_profile(browser: str, src: str | None = None, choice: RealProf
     # hang the launch for minutes. Never trips on POSIX, where a running browser only locks the
     # password/autofill DBs, which ``_mirror_profile_auth`` skips.
     if _profile_is_locked(src, source_profile):
-        return _reuse_snapshot(browser, dst) if holds else (None, _locked_profile_error(browser))
+        usable = holds and _holds_sign_ins(src, dst, source_profile)
+        return _reuse_snapshot(browser, dst) if usable else (None, _locked_profile_error(browser))
     try:
         os.makedirs(dst, exist_ok=True)
         # Secure the snapshot dir AND its browser-profile parent on EVERY launch so a failed
         # first attempt or an older-build dir still converges to owner-only perms.
         for path in filter(None, (os.path.dirname(dst), dst)):
             _secure_snapshot(path)
+        if not holds:
+            _unmark_snapshot(dst)
         _sync_local_state(src, dst, source_profile)
         if not holds:
             _copy_profile_tree(src, dst, source_profile)
@@ -1084,8 +1112,7 @@ def snapshot_real_profile(browser: str, src: str | None = None, choice: RealProf
 def delete_real_profile_snapshot(path: str) -> None:
     """Delete a copy, its done marker first: one that is only partly deleted must never pass for complete.
     Raises OSError, with nothing else touched, when the marker can't be removed."""
-    with contextlib.suppress(FileNotFoundError):
-        os.unlink(os.path.join(path, _SNAPSHOT_DONE_MARKER))
+    _unmark_snapshot(path)
     shutil.rmtree(path, ignore_errors=True)
 
 

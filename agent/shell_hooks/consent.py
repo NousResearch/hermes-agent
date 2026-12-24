@@ -8,10 +8,12 @@ import hashlib
 import json
 import logging
 import os
+import re
 import sys
 import threading
 from contextlib import ExitStack, contextmanager, suppress
 from datetime import UTC, datetime
+from itertools import dropwhile
 from pathlib import Path
 from typing import Any, Iterator, Optional
 
@@ -177,7 +179,7 @@ def record_approval(event: str, command: str) -> None:
 def revoke(command: str) -> int:
     """Remove every allowlist entry for ``command``; returns the count. A gateway unregisters it at its
     next allowlist check (``sync_from_config``, about every 30 s) unless an opt-in approves every hook; other live
-    processes keep it until restart."""
+    processes keep it until restart, for the approved script bytes only."""
     with _locked_update_approvals() as data:
         before = len(data.get("approvals", []))
         data["approvals"] = [e for e in data.get("approvals", []) if not _entry_matches(e, None, command)]
@@ -186,8 +188,18 @@ def revoke(command: str) -> int:
 _SCRIPT_EXTENSIONS: tuple[str, ...] = (".sh", ".bash", ".zsh", ".fish", ".py", ".pyw", ".rb", ".pl", ".lua", ".js", ".mjs", ".cjs", ".ts")
 
 
+# Programs that run a file named in their arguments; any other program is itself what runs.
+_SHELLS = frozenset({"sh", "bash", "zsh", "dash", "ksh", "fish"})
+_INTERPRETERS = frozenset({"python", "pythonw", "py", "pypy", "node", "deno", "bun", "tsx", "ts-node", "ruby", "perl",
+                           "lua", "php", "rscript", "osascript", "pwsh", "powershell"})
+# Programs that start another command, and the arguments of theirs that can come before it.
+_LAUNCHERS = frozenset({"env", "nohup", "nice", "timeout", "time", "sudo", "uv"})
+_LAUNCHER_ARG_RE = re.compile(r"-|\w+=|[\d.]+[smhd]?$|run$")
+
+
 def _command_script_path(command: str) -> str:
-    """First token with a script extension, else the first path-like token, else the first token."""
+    """A guess at the script, and the file whose mtime approvals from before content pinning recorded: first
+    token with a script extension, else the first path-like token, else the first token."""
     try:
         parts = split_command_line(command) or [command]
     except ValueError:
@@ -219,31 +231,69 @@ def allowlist_entry_for(event: str, command: str) -> Optional[dict[str, Any]]:
     return next((e for e in load_allowlist().get("approvals", []) if _entry_matches(e, event, command)), None)
 
 
-def script_mtime_iso(command: str) -> Optional[str]:
-    """ISO-8601 mtime of the resolved script path, or ``None`` if missing."""
-    path = _command_script_path(command)
+def _program_name(token: str) -> str:
+    """``/usr/bin/python3.12`` -> ``python``."""
+    return re.split(r"[\\/]", token)[-1].lower().removesuffix(".exe").rstrip("0123456789.")
+
+
+def _locate_program(token: str) -> str:
+    """The file ``Popen`` runs for argv[0]: a bare name comes from PATH, not from the working directory."""
+    if "/" in token or os.sep in token or token.startswith("~"):
+        return os.path.expanduser(token)
+    found = locate_command(token).command
+    return found[0] if found else token
+
+
+def _script_operand(args: list[str], inline_flags: str) -> Optional[str]:
+    """The script an interpreter runs: its first argument that is a file; ``""`` when a flag such as ``-c``
+    or ``-m`` hands it the code instead; ``None`` when no argument is a file."""
+    for arg, following in zip(args, [*args[1:], ""]):
+        if not arg.startswith("-"):
+            if os.path.isfile(os.path.expanduser(arg)):
+                return arg
+        elif (re.fullmatch(rf"-[A-Za-z]*[{inline_flags}]", arg) and not following.startswith("-")
+              and not os.path.isfile(os.path.expanduser(following))):
+            return ""
+    return None
+
+
+def _executed_file(command: str) -> str:
+    """The file whose bytes ``command`` runs, which its approval covers: the program, or the script when the
+    program is an interpreter. Never a file it only reads or writes (``tee -a audit.log``)."""
+    guess = os.path.expanduser(_command_script_path(command))
     try:
-        mtime = os.path.getmtime(os.path.expanduser(path)) if path else None
+        parts = split_command_line(command)
+    except ValueError:
+        return guess
+    launched = False
+    while len(parts) > 1 and _program_name(parts[0]) in _LAUNCHERS:
+        parts, launched = list(dropwhile(_LAUNCHER_ARG_RE.match, parts[1:])), True
+    if not parts:
+        return guess
+    name = _program_name(parts[0])
+    if len(parts) > 1 and (name in _SHELLS or name in _INTERPRETERS):
+        script = _script_operand(parts[1:], "c" if name in _SHELLS else "cme")
+        if script is None:
+            return guess  # no such script: name the missing one, not the interpreter
+        if script:
+            return os.path.expanduser(script)
+    program = _locate_program(parts[0])
+    return guess if launched and not os.path.isfile(program) else program
+
+
+def script_mtime_iso(command: str) -> Optional[str]:
+    """ISO-8601 mtime of the file ``command`` runs, or ``None`` if missing."""
+    try:
+        mtime = os.path.getmtime(_executed_file(command))
     except OSError:
         return None
-    return None if mtime is None else datetime.fromtimestamp(mtime, tz=UTC).isoformat().replace("+00:00", "Z")
+    return datetime.fromtimestamp(mtime, tz=UTC).isoformat().replace("+00:00", "Z")
 
 
 def script_content_hash(command: str) -> Optional[str]:
-    """SHA-256 hex digest of the script file ``command`` runs, or ``None`` if missing or unreadable. A bare
-    first token (``guard.sh``) that is not a file here is looked up on PATH, as ``Popen`` runs it."""
-    path = _command_script_path(command)
-    if not path:
-        return None
-    expanded = os.path.expanduser(path)
-    if not os.path.isfile(expanded) and os.sep not in path and "/" not in path:
-        with suppress(ValueError):
-            argv = split_command_line(command)
-            if argv and argv[0] == path and (found := locate_command(path).command):
-                expanded = found[0]
+    """SHA-256 hex digest of the file ``command`` runs, or ``None`` if missing or unreadable."""
     try:
-        with open(expanded, "rb") as fh:
-            return hashlib.sha256(fh.read()).hexdigest()
+        return hashlib.sha256(Path(_executed_file(command)).read_bytes()).hexdigest()
     except OSError:
         return None
 
@@ -255,6 +305,9 @@ def script_change_since_approval(entry: Optional[dict[str, Any]], command: str) 
     if not isinstance(entry, dict):
         return None
     if "script_hash_at_approval" not in entry:
+        recorded = os.path.expanduser(_command_script_path(command))
+        if os.path.realpath(recorded) != os.path.realpath(_executed_file(command)):
+            return None  # the mtime is some other file's, such as the log a hook appends to
         mtime_at, mtime_now = entry.get("script_mtime_at_approval"), script_mtime_iso(command)
         moved = isinstance(mtime_at, str) and mtime_now is not None and mtime_now != mtime_at
         return "script modified since approval" if moved else None
@@ -264,19 +317,21 @@ def script_change_since_approval(entry: Optional[dict[str, Any]], command: str) 
     return "script unreadable since approval" if current is None else "script content changed since approval"
 
 
-def _unapproved_change(spec: ShellHookSpec) -> Optional[str]:
-    """Fire-time check: the reason this hook's script is not the approved one, else ``None``. Consent held
-    without an allowlist entry (an opt-in, a launch's --accept-hooks) has no bytes to compare."""
-    entry = allowlist_entry_for(spec.event, spec.command)
+def _unapproved_change(spec: ShellHookSpec, entry: Optional[dict[str, Any]], *, saved: bool) -> Optional[str]:
+    """Fire-time check: the reason this hook's script is not the approved one, else ``None``. ``entry`` is the
+    last allowlist entry this wired hook had; ``saved`` is False once it is gone (revoked, or the allowlist
+    is unreadable): it still says which bytes were approved, but nothing is written back. Consent that never
+    had an entry (an opt-in, a launch's --accept-hooks) has no bytes to compare."""
     if entry is None:
         return None
     reason = script_change_since_approval(entry, spec.command)
     if reason is None:
-        if "script_hash_at_approval" not in entry:
+        if saved and "script_hash_at_approval" not in entry:
             _pin_hash(spec.event, spec.command)  # an approval from before pinning, unchanged since: pin it now
         return None
     if _opt_in_in_force():  # hooks_auto_accept / --accept-hooks approve every hook, the changed one too
-        record_approval(spec.event, spec.command)
+        if saved:
+            record_approval(spec.event, spec.command)
         return None
     once = (str(allowlist_path()), spec.event, spec.command, reason)
     if once not in _change_logged:
@@ -305,10 +360,9 @@ def _opt_in_in_force() -> bool:
 
 def script_is_executable(command: str) -> bool:
     """Runnable as configured: a bare script needs X_OK, an interpreter-prefixed one only R_OK (as ``spawn_hook`` does)."""
-    path = _command_script_path(command)
-    expanded = os.path.expanduser(path)
+    path = _executed_file(command)
     try:
-        argv = split_command_line(command) if path and os.path.isfile(expanded) else None
+        argv = split_command_line(command) if os.path.isfile(path) else None
     except ValueError:
         return False
-    return argv is not None and os.access(expanded, os.X_OK if argv and argv[0] == path else os.R_OK)
+    return bool(argv) and os.access(path, os.X_OK if _locate_program(argv[0]) == path else os.R_OK)

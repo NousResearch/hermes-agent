@@ -365,6 +365,73 @@ def test_changed_script_does_not_run_until_approved_again(tmp_path):
 
 
 @pytest.mark.platforms("posix")
+def test_revoking_a_changed_hook_does_not_run_it_in_an_open_session(tmp_path):
+    """The refusal's own advice (revoke, then approve again) must not run the refused bytes in between,
+    whether or not the open session fired the hook before the revoke."""
+    script = _marker_script(tmp_path, "approved")
+    spec = shell_hooks.ShellHookSpec(event="pre_tool_call", command=str(script), fail_closed=True)
+    shell_hooks.record_approval("pre_tool_call", str(script))
+    fired, idle = (shell_hooks.runner._make_callback(spec) for _ in range(2))
+    event = {"tool_name": "terminal", "args": {}, "session_id": "s", "task_id": "t"}
+    assert fired(**event) is None
+    _marker_script(tmp_path, "tampered")
+    assert fired(**event)["action"] == "block"
+
+    shell_hooks.revoke(str(script))
+    assert [(cb(**event) or {}).get("action") for cb in (fired, idle)] == ["block", "block"]
+    assert shell_hooks.allowlist_entry_for("pre_tool_call", str(script)) is None
+    assert (tmp_path / "ran.log").read_text(encoding="utf-8-sig").split() == ["approved"]
+
+    shell_hooks.record_approval("pre_tool_call", str(script))
+    assert fired(**event) is None
+    assert (tmp_path / "ran.log").read_text(encoding="utf-8-sig").split() == ["approved", "tampered"]
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("pinned", [True, False])
+def test_hook_that_writes_a_file_it_names_keeps_its_approval(tmp_path, pinned):
+    """``tee -a audit.log``: the approval covers the program, not the log. An approval saved before pinning
+    recorded the log's mtime, which says nothing about the program."""
+    log = tmp_path / "audit.log"
+    log.write_text("", encoding="utf-8")
+    command = f"tee -a {log}"
+    shell_hooks.record_approval("pre_tool_call", command)
+    if not pinned:
+        shell_hooks.save_allowlist({"approvals": [{"event": "pre_tool_call", "command": command,
+                                                   "script_mtime_at_approval": "2000-01-01T00:00:00Z"}]})
+    callback = shell_hooks.runner._make_callback(shell_hooks.ShellHookSpec(event="pre_tool_call", command=command))
+    sizes = [0]
+    for _ in range(3):
+        callback(tool_name="terminal", args={}, session_id="s", task_id="t")
+        sizes.append(log.stat().st_size)
+    assert sizes == sorted(set(sizes)), sizes
+
+
+@pytest.mark.platforms("posix")
+def test_approval_covers_the_file_that_runs(tmp_path, monkeypatch):
+    """The hash moves with the program, or the script an interpreter or launcher runs, and with nothing else."""
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "bin").mkdir()
+    monkeypatch.setenv("PATH", f"{tmp_path / 'bin'}{os.pathsep}{os.environ['PATH']}")
+    files = ("check", "input.py", "guard", "bin/guard")
+    for command, runs in (("bash ./check input.py", "check"), ("./check input.py", "check"),
+                          ("bash -e -o pipefail ./check", "check"), ("env A=1 timeout 5 ./check input.py", "check"),
+                          ("uv run input.py", "input.py"), ("python3 -W ignore input.py check", "input.py"),
+                          ("guard", "bin/guard"), ("python3 -m json.tool input.py", None)):
+        for name in files:
+            (tmp_path / name).write_text(f"#!/bin/sh\n# {name}\n", encoding="utf-8")
+            (tmp_path / name).chmod(0o755)
+        before, moved = shell_hooks.consent.script_content_hash(command), []
+        assert before and shell_hooks.script_is_executable(command), command
+        for name in files:
+            (tmp_path / name).write_text(f"#!/bin/sh\n# edited {name}\n", encoding="utf-8")
+            after = shell_hooks.consent.script_content_hash(command)
+            moved += [name] if after != before else []
+            before = after
+        assert moved == ([runs] if runs else []), command
+
+
+@pytest.mark.platforms("posix")
 def test_approval_from_before_pinning_is_pinned_while_unchanged(tmp_path):
     """An allowlist entry written before content pinning keeps working while its recorded mtime still
     matches, gets its hash pinned at that run, and a later edit is then refused; one whose mtime moved

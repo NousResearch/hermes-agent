@@ -14,7 +14,7 @@ import logging
 import os
 from collections import OrderedDict
 from datetime import datetime
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, cast
 
 from gateway.platforms.base import BasePlatformAdapter, MessageEvent, SendResult
 from gateway.platforms.base import Platform
@@ -37,7 +37,8 @@ except ImportError:
     # nostr-sdk is an optional dependency declared in plugin.yaml. Keep the plugin
     # importable without it so check_nostr_requirements() can report the missing
     # dependency instead of failing the whole plugin import.
-    Kind = Keys = Filter = Tag = PublicKey = EventBuilder = Client = NostrSigner = gift_wrap = None
+    _missing = cast(Any, None)
+    Kind = Keys = Filter = Tag = PublicKey = EventBuilder = Client = NostrSigner = gift_wrap = _missing
 
     class HandleNotification:  # type: ignore[no-redef]
         """Stand-in base class when nostr-sdk is not installed."""
@@ -65,19 +66,19 @@ class _NotificationHandler(HandleNotification):
     task, so a slow handler never blocks the SDK loop.
     """
 
-    def __init__(self, adapter: "NostrAdapter"):
+    def __init__(self, adapter: NostrAdapter):
         self._adapter = adapter
 
-    def handle_msg(self, relay_url, msg):  # noqa: ARG002 - SDK callback signature
+    def handle_msg(self, relay_url, msg):
         # Raw relay messages are not events; we only care about events.
         return None
 
-    def handle(self, relay_url, subscription_id, event):  # noqa: ARG002
+    def handle(self, relay_url, subscription_id, event):
         adapter = self._adapter
         if not adapter._listening:
             return
         # Defer to the async event loop; failures are contained in _process_event.
-        asyncio.create_task(adapter._process_event(event))
+        adapter._spawn(adapter._process_event(event))
 
 
 class NostrAdapter(BasePlatformAdapter):
@@ -99,7 +100,19 @@ class NostrAdapter(BasePlatformAdapter):
         self.pubkey: Optional[str] = None
         self._listening = False
         self._lock_key: Optional[str] = None
-        self._seen_event_ids: "OrderedDict[str, bool]" = OrderedDict()
+        self._seen_event_ids: OrderedDict[str, bool] = OrderedDict()
+        self._tasks: set[asyncio.Task] = set()
+
+    def _spawn(self, coro) -> None:
+        """Run *coro* as a tracked task so it is not garbage-collected mid-flight."""
+        task = asyncio.create_task(coro)
+        self._tasks.add(task)
+        task.add_done_callback(self._task_done)
+
+    def _task_done(self, task: asyncio.Task) -> None:
+        self._tasks.discard(task)
+        if not task.cancelled() and (exc := task.exception()) is not None:
+            logger.error("Nostr background task failed: %s", exc)
 
     async def connect(self, *, is_reconnect: bool = False) -> bool:
         if not self.nsec:
@@ -109,10 +122,11 @@ class NostrAdapter(BasePlatformAdapter):
 
         # Prevent two profiles from using the same nsec
         try:
-            from gateway.status import acquire_scoped_lock, release_scoped_lock
+            from gateway.status import acquire_scoped_lock
             nsec_hash = hashlib.sha256(self.nsec.encode()).hexdigest()[:16]
             self._lock_key = f"nostr:{nsec_hash}"
-            if not acquire_scoped_lock("nostr", self._lock_key):
+            acquired, _existing = acquire_scoped_lock("nostr", self._lock_key)
+            if not acquired:
                 logger.error("Nostr: this nsec is already in use by another profile")
                 self._set_fatal_error("lock_conflict", "Nostr identity in use by another profile", retryable=False)
                 return False
@@ -133,7 +147,7 @@ class NostrAdapter(BasePlatformAdapter):
             await self.client.connect()
 
             self._listening = True
-            asyncio.create_task(self._listen_for_messages())
+            self._spawn(self._listen_for_messages())
 
             logger.info("Connected to Nostr relays: %s", self.relays)
             return True
@@ -146,10 +160,10 @@ class NostrAdapter(BasePlatformAdapter):
             logger.exception("Failed to connect to Nostr")
             if self._lock_key:
                 try:
-                    from gateway.status import release_scoped_lock
+                    from gateway.status_scoped_locks import release_scoped_lock
                     release_scoped_lock("nostr", self._lock_key)
                 except Exception:
-                    pass
+                    logger.debug("Failed to release Nostr scoped lock", exc_info=True)
                 self._lock_key = None
             self._set_fatal_error("connect_failed", "Failed to connect to Nostr relays", retryable=True)
             return False
@@ -158,10 +172,10 @@ class NostrAdapter(BasePlatformAdapter):
         self._listening = False
         if self._lock_key:
             try:
-                from gateway.status import release_scoped_lock
+                from gateway.status_scoped_locks import release_scoped_lock
                 release_scoped_lock("nostr", self._lock_key)
             except Exception:
-                pass
+                logger.debug("Failed to release Nostr scoped lock", exc_info=True)
             self._lock_key = None
         if self.client:
             await self.client.disconnect()
@@ -180,8 +194,8 @@ class NostrAdapter(BasePlatformAdapter):
         filter_obj = Filter().kinds([Kind(1059), Kind(44)])
         try:
             await self.client.subscribe(filter_obj)
-        except Exception as e:
-            logger.warning("Nostr subscribe failed: %s", e)
+        except Exception:
+            logger.exception("Nostr subscribe failed")
 
         handler = _NotificationHandler(self)
         try:
@@ -211,6 +225,7 @@ class NostrAdapter(BasePlatformAdapter):
             try:
                 event_id_hex = event.id().to_hex()
             except Exception:
+                logger.debug("Nostr event id unavailable", exc_info=True)
                 event_id_hex = None
             if event_id_hex is not None and not self._mark_seen(event_id_hex):
                 logger.debug("Skipping already-processed Nostr event %s", event_id_hex)
@@ -240,14 +255,13 @@ class NostrAdapter(BasePlatformAdapter):
             event_id = rumor.id().to_hex()
             created_at = rumor.created_at().as_secs()
             await self._handle_incoming_message(sender_hex, plaintext, event_id, created_at)
-        except Exception as e:
+        except Exception:
             event_id = None
             try:
                 event_id = event.id().to_hex()
             except Exception:
-                pass
-            logger.warning("Failed to unwrap/decrypt Nostr gift wrap %s: %s",
-                           event_id or "unknown", e)
+                logger.debug("Nostr gift-wrap event id unavailable", exc_info=True)
+            logger.exception("Failed to unwrap/decrypt Nostr gift wrap %s", event_id or "unknown")
 
     async def _handle_nip44_dm(self, event):
         """Decrypt a direct NIP-44 DM (kind 44)."""
@@ -261,9 +275,8 @@ class NostrAdapter(BasePlatformAdapter):
             event_id = event.id().to_hex()
             created_at = event.created_at().as_secs()
             await self._handle_incoming_message(sender_hex, plaintext, event_id, created_at)
-        except Exception as e:
-            logger.warning("Failed to decrypt Nostr NIP-44 DM %s: %s",
-                           event.id().to_hex(), e)
+        except Exception:
+            logger.exception("Failed to decrypt Nostr NIP-44 DM")
 
     async def _handle_incoming_message(self, sender_pubkey: str, content: str, event_id: str, timestamp: int):
         try:
@@ -288,7 +301,7 @@ class NostrAdapter(BasePlatformAdapter):
         chat_id: str,
         content: str,
         reply_to: Optional[str] = None,
-        metadata: Optional[Dict[str, Any]] = None
+        metadata: Optional[dict[str, Any]] = None
     ) -> SendResult:
         if not self.client or not self.keys or not self.signer:
             return SendResult(success=False, error="Not connected to Nostr relays")
@@ -309,12 +322,12 @@ class NostrAdapter(BasePlatformAdapter):
             return SendResult(success=True, message_id=output.id.to_hex())
         except Exception as e:
             logger.exception("Failed to send Nostr message: %s", e)
-            return SendResult(success=False, error=f"Failed to send message: {str(e)}")
+            return SendResult(success=False, error=f"Failed to send message: {e!s}")
 
     async def send_typing(self, chat_id: str, metadata=None) -> None:
         pass
 
-    async def send_image(self, chat_id: str, image_url: str, caption: str = "", reply_to: Optional[str] = None, metadata: Optional[Dict[str, Any]] = None) -> SendResult:
+    async def send_image(self, chat_id: str, image_url: str, caption: Optional[str] = None, reply_to: Optional[str] = None, metadata: Optional[dict[str, Any]] = None) -> SendResult:
         text = f"{caption}\n{image_url}" if caption else image_url
         return await self.send(chat_id, text, reply_to=reply_to, metadata=metadata)
 
@@ -333,8 +346,8 @@ class NostrAdapter(BasePlatformAdapter):
                 return {"name": name, "type": "user", "chat_id": chat_id, "profile": profile}
             else:
                 return {"name": chat_id, "type": "user", "chat_id": chat_id}
-        except Exception as e:
-            logger.warning("Failed to fetch profile for %s: %s", chat_id, e)
+        except Exception:
+            logger.exception("Failed to fetch profile for %s", chat_id)
             return {"name": chat_id, "type": "user", "chat_id": chat_id}
 
 
@@ -439,9 +452,9 @@ async def _standalone_send(
     message: str,
     *,
     thread_id: Optional[str] = None,
-    media_files: Optional[List[str]] = None,
+    media_files: Optional[list[str]] = None,
     force_document: bool = False,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """Open an ephemeral Nostr connection, send a NIP-44 + NIP-17 DM, disconnect.
 
     Used by ``hermes cron`` when the gateway runner is not in the same
@@ -494,7 +507,7 @@ async def _standalone_send(
 
         return {"success": True, "message_id": output.id.to_hex()}
 
-    except Exception as e:
+    except Exception as e:  # health: allow BLE001 -- cron delivery needs the error returned, not a raised crash
         return {"error": f"Nostr standalone send failed: {e}"}
 
 

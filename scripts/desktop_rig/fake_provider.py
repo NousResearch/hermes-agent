@@ -24,6 +24,10 @@ A scenario can make the model call a tool: each ``rig-tool-call: {"name": "termi
 "arguments": {...}}`` in the user's message becomes one tool call of the reply; the turn's next
 request, which carries the tool results, gets "done" as usual.
 
+Fan-out trigger: a user turn containing ``RIGFANOUT <n>`` (and a ``delegate_task`` tool on offer) gets
+one ``delegate_task`` call with ``n`` tasks ("Rig task <k>: ..."). Each child of it answers after
+``RIG_CHILD_SECONDS`` (default 4) seconds, so a scenario can shoot the card mid-run.
+
 The last user message can also script the default reply with marks (the first match wins, so a turn's
 own marks go before a ``[delegate:…]`` goal carrying the subagent's):
 
@@ -60,6 +64,8 @@ BG_NOTICE = "[IMPORTANT: Background process"
 USER_TERMINAL = re.compile(r"\[\[user-terminal: (.+?)\]\]\s*$", re.DOTALL)
 STREAM = re.compile(r"\[\[stream: (\d+)\]\]")
 TOOL_CALL_MARK = "rig-tool-call:"
+FANOUT = re.compile(r"RIGFANOUT (\d+)")
+CHILD = re.compile(r"Rig task \d+:")
 CACHE_MARK = re.compile(r"\[cache:([\d/|-]+)\]")
 UPSTREAM_MARK = re.compile(r"\[upstream:([\w .-]+)\]")
 DELEGATE_MARK = re.compile(r"\[delegate:(.+?)\]\]")
@@ -118,6 +124,21 @@ def _tool_call(msgs: list) -> tuple[dict, str | None] | None:
         return None
     time.sleep(3)
     return _call({"command": f"sleep 1 && echo step {step}"}), f"Working on step {step}."
+
+
+def _user_text(msgs: list) -> str:
+    return "\n".join(m["content"] for m in msgs if m.get("role") == "user" and isinstance(m.get("content"), str))
+
+
+def _fanout_call(req: dict, msgs: list) -> dict | None:
+    """The delegate_task call a RIGFANOUT turn makes, or None once its result is back."""
+    tools = {t.get("function", {}).get("name") for t in req.get("tools") or []}
+    match = FANOUT.search(_user_text(msgs[-1:]))
+    if "delegate_task" not in tools or not match:
+        return None
+    tasks = [{"goal": f"Rig task {k}: summarize section {k} of the report"} for k in range(int(match.group(1)))]
+    return {"index": 0, "id": "call_rig_fanout", "type": "function",
+            "function": {"name": "delegate_task", "arguments": json.dumps({"tasks": tasks})}}
 
 
 def _last_user(msgs: list) -> tuple[str, int, bool]:
@@ -215,7 +236,10 @@ class Handler(BaseHTTPRequestHandler):
         text, step, first = _last_user(msgs)
         usage = _usage(text, step)
         tools = {(t.get("function") or {}).get("name") for t in req.get("tools") or [] if isinstance(t, dict)}
-        call = _mark_tool_call(text, step, first, tools) if tools else None
+        fanout = _fanout_call(req, msgs)
+        call = fanout["function"] if fanout else _mark_tool_call(text, step, first, tools) if tools else None
+        if call is None and tools and CHILD.search(_user_text(msgs)):
+            time.sleep(float(os.environ.get("RIG_CHILD_SECONDS", "4")))
         upstream = UPSTREAM_MARK.search(text)
         extra = {"provider": upstream.group(1)} if upstream and tools else {}
         if not tools:

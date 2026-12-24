@@ -13,9 +13,11 @@ import { I18nProvider } from '@/i18n'
 import type { OnboardingContext, OnboardingFlow } from '@/store/onboarding'
 
 const submitOnboardingCode = vi.hoisted(() => vi.fn())
+const submitCliSignInCode = vi.hoisted(() => vi.fn())
 
 vi.mock('@/store/onboarding', async importOriginal => ({
   ...(await importOriginal<Record<string, unknown>>()),
+  submitCliSignInCode,
   submitOnboardingCode
 }))
 
@@ -41,10 +43,10 @@ const flow: OnboardingFlow = {
   status: 'awaiting_user'
 }
 
-function mount() {
+function mount(shown: OnboardingFlow = flow) {
   render(
     <I18nProvider configClient={null} initialLocale="en">
-      <FlowPanel ctx={ctx} flow={flow} leaving={false} onBegin={() => undefined} />
+      <FlowPanel ctx={ctx} flow={shown} leaving={false} onBegin={() => undefined} />
     </I18nProvider>
   )
 
@@ -76,4 +78,24 @@ it('leaves the legacy IME commit Enter (keyCode 229) to the IME', () => {
   fireEvent.keyDown(input, { key: 'Enter', keyCode: 229 })
 
   expect(submitOnboardingCode).not.toHaveBeenCalled()
+})
+
+it('submits the CLI sign-in code on a real Enter, never on an IME commit Enter', () => {
+  submitCliSignInCode.mockClear()
+
+  const { input } = mount({
+    code: 'abcd-1234',
+    message: null,
+    opened: 'https://example.invalid/auth',
+    provider,
+    status: 'cli_login',
+    submitting: false
+  })
+
+  fireEvent.keyDown(input, { isComposing: true, key: 'Enter' })
+  fireEvent.keyDown(input, { key: 'Enter', keyCode: 229 })
+  expect(submitCliSignInCode).not.toHaveBeenCalled()
+
+  fireEvent.keyDown(input, { key: 'Enter' })
+  expect(submitCliSignInCode).toHaveBeenCalledTimes(1)
 })

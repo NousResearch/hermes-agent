@@ -5,6 +5,7 @@ import { AgentOrb } from '@/components/ui/agent-orb'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { useI18n } from '@/i18n'
 import { ChevronDown, Search } from '@/lib/icons'
+import { isImeComposing } from '@/lib/ime'
 import { cn } from '@/lib/utils'
 import { activeGatewayConnectionId } from '@/store/gateway'
 import { $activeGatewayProfile, $profiles, normalizeProfileKey, profileLabel, refreshProfiles } from '@/store/profile'
@@ -120,7 +121,8 @@ function AgentScopeSearchList({
   const activeIndex = filtered.length > 0 ? Math.min(highlighted, filtered.length - 1) : -1
 
   function handleKeyDown(event: KeyboardEvent<HTMLInputElement>) {
-    if (!filtered.length) {
+    // The arrows and Enter of an IME composition belong to its candidate list.
+    if (!filtered.length || isImeComposing(event)) {
       return
     }
 

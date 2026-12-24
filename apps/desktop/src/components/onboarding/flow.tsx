@@ -258,7 +258,7 @@ function CliSignInPanel({ ctx, flow, title }: { ctx: OnboardingContext; flow: Cl
           <Input
             disabled={flow.submitting}
             onChange={e => setCliSignInCode(e.target.value)}
-            onKeyDown={e => e.key === 'Enter' && !e.nativeEvent.isComposing && submit()}
+            onKeyDown={e => isSubmitEnter(e) && submit()}
             placeholder={c.codePlaceholder}
             value={flow.code}
           />

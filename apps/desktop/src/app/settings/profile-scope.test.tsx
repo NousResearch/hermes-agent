@@ -180,6 +180,10 @@ describe('SettingsProfileScope', () => {
     const option = screen.getByRole('option', { name: /Research Analyst/ })
     expect(option.textContent).toContain('2 fb')
 
+    // An Enter that confirms IME candidate text only ends the composition.
+    fireEvent.keyDown(searchInput, { key: 'Enter', keyCode: 229 })
+    expect($settingsScopeOverride.get()).toBeNull()
+
     fireEvent.keyDown(searchInput, { key: 'Enter' })
     expect($settingsScopeOverride.get()).toBe('agent-18')
   })

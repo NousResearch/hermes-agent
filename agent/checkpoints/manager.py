@@ -601,6 +601,11 @@ def _git_out(args: list[str], store: Path, working_dir: str, rc: Optional[set[in
     return out if ok else ""
 
 
+def _ref_tip(store: Path, working_dir: str, ref: str) -> Optional[str]:
+    """Commit sha at ``ref``, or None when the ref does not exist (or lookup failed)."""
+    return _ref_tip_and_tree(store, working_dir, ref)[1]
+
+
 def _ref_tip_and_tree(
     store: Path, working_dir: str, ref: str,
 ) -> tuple[bool, Optional[str], Optional[str]]:

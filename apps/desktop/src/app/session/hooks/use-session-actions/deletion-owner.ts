@@ -1,6 +1,6 @@
 import type { MutableRefObject } from 'react'
 
-import { getApiRequestProfile } from '@/api/client'
+import { ambientOwnerConnectionId, getApiRequestProfile } from '@/api/client'
 import { clearLatestSessionMessagesPrefetch } from '@/api/sessions'
 import type { ClientSessionState } from '@/app/types'
 import { purgeInFlightTurnJournals } from '@/lib/inflight-turn-journal'
@@ -138,7 +138,19 @@ function captureDeletionDraft(
 }
 
 function rowOwner(row: SessionInfo): SessionOwnerScope {
-  return sessionOwnerRouteFromRow(row) ?? (row.profile?.trim() || undefined)
+  const route = sessionOwnerRouteFromRow(row)
+
+  if (route) {
+    return route
+  }
+
+  // An untagged row is the window's primary chat: it answers whatever the ambient request reaches,
+  // never "whichever route the delete happens to name". Without this an untagged row and its SSH
+  // alias (one gateway, one install id) read as different owners and each kept the other's delete
+  // from clearing its row and its pin.
+  const profile = row.profile?.trim()
+
+  return profile ? { connectionId: ambientOwnerConnectionId() || 'local', profile } : undefined
 }
 
 /** The install id a registry connection reaches, when the roster or the registry knows it. */
@@ -166,15 +178,32 @@ function installIdForConnection(connectionId: string): string | undefined {
   )
 }
 
+/** The route an owner names. A bare profile, or a route with no connection, describes the window's
+ *  ambient machine (an untagged primary row), so it resolves there before any install comparison. */
+function ownerRoute(owner: SessionOwnerScope): SessionOwnerRoute | undefined {
+  if (isSessionOwnerRoute(owner)) {
+    return owner.connectionId.trim() ? owner : { ...owner, connectionId: ambientOwnerConnectionId() || 'local' }
+  }
+
+  const profile = typeof owner === 'string' ? owner.trim() : ''
+
+  return profile ? { connectionId: ambientOwnerConnectionId() || 'local', profile } : undefined
+}
+
 /** Owner equality for deletion. Two connections saved for ONE gateway (a direct address and an
  *  SSH route sharing an install id) are the same machine, so deleting through one must also clear
- *  the other's copy. An unknown install id, or two different ones, stay strictly separate — a
- *  genuine same-id twin on another gateway must survive. */
+ *  the other's copy. An untagged row and its same-install SSH alias are one machine too. An unknown
+ *  install id, or two different ones, stay strictly separate — a genuine same-id twin on another
+ *  gateway must survive. */
 function sameDeletionOwner(left: SessionOwnerScope, right: SessionOwnerScope): boolean {
   if (sameSessionOwner(left, right)) {
     return true
   }
-  if (!isSessionOwnerRoute(left) || !isSessionOwnerRoute(right)) {
+
+  const leftRoute = ownerRoute(left)
+  const rightRoute = ownerRoute(right)
+
+  if (!leftRoute || !rightRoute) {
     return false
   }
 
@@ -182,13 +211,13 @@ function sameDeletionOwner(left: SessionOwnerScope, right: SessionOwnerScope): b
     normalizeProfileKey(a.profile) === normalizeProfileKey(b.profile) &&
     normalizeProfileKey(a.targetProfile ?? a.profile) === normalizeProfileKey(b.targetProfile ?? b.profile)
 
-  if (!sameProfile(left, right)) {
+  if (!sameProfile(leftRoute, rightRoute)) {
     return false
   }
 
-  const install = installIdForConnection(left.connectionId)
+  const install = installIdForConnection(leftRoute.connectionId)
 
-  return Boolean(install && install === installIdForConnection(right.connectionId))
+  return Boolean(install && install === installIdForConnection(rightRoute.connectionId))
 }
 
 function projectRows(): SessionInfo[] {
@@ -341,7 +370,22 @@ function ownerScopedDeletion(
 
           const current = target.get()
 
-          if (!current.some(existing => sessionMatchesStoredId(existing, row.id) && ownsRow(existing))) {
+          // `ownsRow` folds two routes to one gateway, which is right for removal but wrong here:
+          // the `direct` row restored just now would stand in for the `ssh` row's copy, and a
+          // failed delete would lose that route's row. Only the exact owner (connection +
+          // profile + id) means this particular row is already back.
+          const alreadyRestored = current.some(existing => {
+            if (!sessionMatchesStoredId(existing, row.id)) {
+              return false
+            }
+
+            const back = rowOwner(existing)
+            const removedOwner = rowOwner(row)
+
+            return back && removedOwner ? sameSessionOwner(back, removedOwner) : back === removedOwner
+          })
+
+          if (!alreadyRestored) {
             target.set([row, ...current])
           }
         }

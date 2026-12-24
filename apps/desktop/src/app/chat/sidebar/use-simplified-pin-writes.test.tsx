@@ -545,3 +545,84 @@ it('supersedes a bare local write with a local intent while a remote gateway is 
   expect(result.current.rows).toEqual([])
   expect($simplifiedPinnedRows.get().size).toBe(0)
 })
+
+it('keeps a pre-roster ssh write from settling over a newer local pin once the roster folds it', async () => {
+  let resolve!: (value: unknown) => void
+  const write = vi.spyOn(sessionsApi, 'mutateSessionHttp').mockImplementation(
+    () =>
+      new Promise(done => {
+        resolve = done
+      })
+  )
+  let folded = false
+  const installIdOf = (connectionId: string) =>
+    folded && (connectionId === 'ssh-box' || connectionId === 'local') ? 'gw-shared' : undefined
+  // `ssh-box` is this window's own gateway; the roster that folds the local route onto it has not landed.
+  $apiRequestScope.set({ connectionId: 'ssh-box', profile: 'default' })
+  const sshHit = makeSessionInfo({ id: 'shared-chat', connection_id: 'ssh-box', profile: 'default', pinned: false })
+  const { result } = renderHook(() => useSimplifiedPinWrites('local', vi.fn(), installIdOf))
+
+  let request!: Promise<void>
+  act(() => {
+    request = result.current.setPinned(sshHit, true)
+  })
+  expect(write).toHaveBeenCalledTimes(1)
+
+  // The roster lands: both routes now name one install, so the newer local intent names this chat.
+  folded = true
+  act(() => $sessionPinWriteIntent.set({ connectionId: 'local', id: sshHit.id, profile: 'default', value: false }))
+
+  await act(async () => {
+    resolve({ ok: true })
+    await request
+  })
+
+  // The superseded ssh write must settle nothing: no retained pin, no optimistic value.
+  expect($simplifiedPinnedRows.get().size).toBe(0)
+  expect(result.current.value(sshHit)).toBeUndefined()
+})
+
+it('settles an ssh unpin against the local copy once the roster folds the routes mid-PATCH', async () => {
+  vi.useFakeTimers()
+  const refresh = vi.fn()
+  let resolve!: (value: unknown) => void
+  vi.spyOn(sessionsApi, 'mutateSessionHttp').mockImplementation(
+    () =>
+      new Promise(done => {
+        resolve = done
+      })
+  )
+  const ssh = makeSessionInfo({ id: 'chat', connection_id: 'ssh', profile: 'default', pinned: true })
+  const local = makeSessionInfo({ id: 'chat', profile: 'default', pinned: true })
+  $sessions.set([ssh, local])
+  $pinnedSessionIds.set(['chat'])
+  const { result, rerender } = renderHook(
+    ({ resolveInstall }: { resolveInstall: (connectionId: string) => string | undefined }) =>
+      useSimplifiedPinWrites('local', refresh, resolveInstall),
+    { initialProps: { resolveInstall: (_connectionId: string) => undefined as string | undefined } }
+  )
+
+  let request!: Promise<void>
+  act(() => {
+    request = result.current.setPinned(ssh, false)
+  })
+
+  // The fleet roster lands while the PATCH is still out: `ssh` and `local` are one gateway.
+  rerender({
+    resolveInstall: (connectionId: string) =>
+      connectionId === 'ssh' || connectionId === 'local' ? 'gw-shared' : undefined
+  })
+
+  await act(async () => {
+    resolve({ ok: true })
+    await request
+  })
+  await act(async () => {
+    vi.advanceTimersByTime(11_000)
+  })
+
+  // The unpin settled the chat, not just the route it travelled: neither copy comes back pinned.
+  expect($sessions.get().map(session => session.pinned)).toEqual([false, false])
+  expect($pinnedSessionIds.get()).toEqual([])
+  expect(result.current.rows).toEqual([])
+})

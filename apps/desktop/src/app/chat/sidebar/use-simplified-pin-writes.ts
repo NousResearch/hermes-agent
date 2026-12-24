@@ -82,10 +82,16 @@ export function useSimplifiedPinWrites(
   refresh: () => void | Promise<void>,
   installIdOf?: (connectionId: string) => string | undefined
 ) {
-  const rowKey = useCallback((row: SessionInfo) => pinRowKey(row, installIdOf), [installIdOf])
+  // The roster can resolve `installIdOf` while a PATCH is out: the settle must read the fold that
+  // exists then, not the one the write started under, or the ssh route's unpin never reaches the
+  // local copy of the same chat. Reads through the ref also keep the key callbacks stable.
+  const installIdOfRef = useRef(installIdOf)
+  installIdOfRef.current = installIdOf
+  const rowKey = useCallback((row: SessionInfo) => pinRowKey(row, installIdOfRef.current), [])
   const intentKey = useCallback(
-    (intent: { id: string; profile: string; connectionId: string | null }) => pinIntentKey(intent, installIdOf),
-    [installIdOf]
+    (intent: { id: string; profile: string; connectionId: string | null }) =>
+      pinIntentKey(intent, installIdOfRef.current),
+    []
   )
   /** Everything held for this chat under either of its identities. `installIdOf` resolves only
    *  after the fleet roster loads, so a search-only pin kept as `connection:<conn>` must still be
@@ -107,13 +113,17 @@ export function useSimplifiedPinWrites(
   // so a connection switch re-filters a search-only pin instead of holding the old machine's row.
   const requestConnection = useAmbientOwnerConnectionId()
   const [writes, setWrites] = useState<ReadonlyMap<string, PinWrite>>(new Map())
-  const inflight = useRef(new Set<string>())
+  // Key -> the row it was started for: `installIdOf` can resolve mid-write, so an in-flight write
+  // must still be found by the fold of its row, not only by the key it started under.
+  const inflight = useRef(new Map<string, SessionInfo>())
   const superseded = useRef(new Set<string>())
   // Newer intent for a chat wins: an in-flight write to it is superseded, and its held row and optimistic value go.
   const supersede = useCallback(
     (key: string) => {
-      if (inflight.current.has(key)) {
-        superseded.current.add(key)
+      for (const [inflightKey, inflightRow] of inflight.current) {
+        if (inflightKey === key || rowKey(inflightRow) === key) {
+          superseded.current.add(inflightKey)
+        }
       }
 
       const retained = new Map($simplifiedPinnedRows.get())
@@ -141,7 +151,7 @@ export function useSimplifiedPinWrites(
         return next
       })
     },
-    [heldKeys]
+    [heldKeys, rowKey]
   )
   useEffect(
     () =>
@@ -238,7 +248,11 @@ export function useSimplifiedPinWrites(
 
     // The same chat may still be held under its pre-roster identity (`connection:<conn>`); treat it
     // as the same in-flight write instead of duplicating the PATCH under the folded key.
-    if (inflight.current.has(key) || previousKeys.some(staleKey => inflight.current.has(staleKey))) {
+    const sameWriteOut =
+      [...inflight.current].some(([inflightKey, inflightRow]) => inflightKey === key || rowKey(inflightRow) === key) ||
+      previousKeys.some(staleKey => inflight.current.has(staleKey))
+
+    if (sameWriteOut) {
       return
     }
 
@@ -249,7 +263,7 @@ export function useSimplifiedPinWrites(
     })
     // A pin or unpin of this chat made elsewhere in the app while the write is out is newer intent too. It
     // may publish no write intent (an unloaded row waits as pending), or name the owner differently.
-    const edits = capturePinEdits(row)
+    const edits = capturePinEdits(row, installIdOfRef.current)
 
     const record = captureIaRecorder()
     const previous = previousKeys
@@ -258,7 +272,7 @@ export function useSimplifiedPinWrites(
     const capturedRow = row
     const removal = captureSessionTombstoneGenerations()
     superseded.current.delete(key)
-    inflight.current.add(key)
+    inflight.current.set(key, capturedRow)
     setWrites(current => {
       const next = new Map(current)
       for (const staleKey of heldKeys(next, key)) {
@@ -314,7 +328,7 @@ export function useSimplifiedPinWrites(
       }
 
       // The local pin set follows, or a stale id there re-pins an older chat when it next loads.
-      settleRemotePinWrite(capturedRow, value, edits, installIdOf)
+      settleRemotePinWrite(capturedRow, value, edits, installIdOfRef.current)
 
       $simplifiedPinnedRows.set(retained)
       setWrites(current => {

@@ -314,6 +314,125 @@ it('deletes both connections that reach one gateway and preserves a distinct twi
   }
 })
 
+it('restores both routes to one gateway when a shared delete fails', async () => {
+  $shellChoice.set(true)
+  $fleetRoster.set({
+    sources: [
+      { connectionId: 'direct', installId: 'gw-shared', kind: 'ssh', label: 'direct', reachable: true },
+      { connectionId: 'ssh', installId: 'gw-shared', kind: 'ssh', label: 'ssh', reachable: true }
+    ],
+    agents: []
+  } as never)
+  const pending = deferred<{ ok: boolean }>()
+  vi.mocked(deleteSession).mockReturnValue(pending.promise)
+  const direct = row({ connectionId: 'direct', profile: 'default' })
+  const ssh = row({ connectionId: 'ssh', profile: 'default' })
+  setSessions([direct, ssh])
+  const view = mountDeletion({ connectionId: 'direct', profile: 'default' })
+  view.selectedStoredSessionIdRef.current = null
+  view.activeSessionIdRef.current = null
+  view.runtimeIdByStoredSessionIdRef.current.clear()
+  $sessionTiles.set([])
+  $sessionStates.set({})
+
+  try {
+    let deleting!: Promise<void>
+    act(() => {
+      deleting = view.result.current.removeSession(id, ssh)
+    })
+    await waitFor(() => expect(deleteSession).toHaveBeenCalledWith(id, { connectionId: 'ssh', profile: 'default' }))
+
+    // Removal folds the routes: one gateway, so the chat leaves both lists.
+    expect($sessions.get()).toEqual([])
+
+    await act(async () => {
+      pending.reject(new Error('delete rejected'))
+      await deleting
+    })
+
+    // Rollback restores each route's own copy: the `direct` row already back must not stand in
+    // for the `ssh` row's (exact connection + profile + id).
+    expect($sessions.get().map(restored => restored.connection_id).sort()).toEqual(['direct', 'ssh'])
+  } finally {
+    $shellChoice.set(null)
+  }
+})
+
+describe('an untagged primary row and its ssh alias are one owner', () => {
+  const fleet = () =>
+    $fleetRoster.set({
+      sources: [
+        { connectionId: 'local', installId: 'gw-shared', kind: 'local', label: 'local', reachable: true },
+        { connectionId: 'ssh', installId: 'gw-shared', kind: 'ssh', label: 'ssh', reachable: true }
+      ],
+      agents: []
+    } as never)
+  const primary = () => ({ ...row({ connectionId: 'local', profile: 'default' }), connection_id: undefined })
+  const ssh = () => row({ connectionId: 'ssh', profile: 'default' })
+
+  beforeEach(() => $shellChoice.set(true))
+  afterEach(() => $shellChoice.set(null))
+
+  it.each([
+    ['the untagged primary row', 'primary' as const],
+    ['its ssh alias', 'ssh' as const]
+  ])('clears both rows and the pin when deleting %s', async (_label, clicked) => {
+    fleet()
+    const [localRow, sshRow] = [primary(), ssh()]
+    setSessions([localRow, sshRow])
+    const view = mountDeletion({ connectionId: clicked === 'primary' ? 'local' : 'ssh', profile: 'default' })
+    view.selectedStoredSessionIdRef.current = null
+    view.activeSessionIdRef.current = null
+    view.runtimeIdByStoredSessionIdRef.current.clear()
+    $sessionTiles.set([])
+    $sessionStates.set({})
+
+    await act(() => view.result.current.removeSession(id, clicked === 'primary' ? localRow : sshRow))
+
+    expect(deleteSession).toHaveBeenCalledWith(
+      id,
+      clicked === 'primary' ? 'default' : { connectionId: 'ssh', profile: 'default' }
+    )
+    expect($sessions.get()).toEqual([])
+    expect($pinnedSessionIds.get()).toEqual([])
+  })
+
+  it.each([
+    ['the untagged primary row', 'primary' as const],
+    ['its ssh alias', 'ssh' as const]
+  ])('restores both exact rows when deleting %s fails', async (_label, clicked) => {
+    fleet()
+    const [localRow, sshRow] = [primary(), ssh()]
+    setSessions([localRow, sshRow])
+    const pending = deferred<{ ok: boolean }>()
+    vi.mocked(deleteSession).mockReturnValue(pending.promise)
+    const view = mountDeletion({ connectionId: clicked === 'primary' ? 'local' : 'ssh', profile: 'default' })
+    view.selectedStoredSessionIdRef.current = null
+    view.activeSessionIdRef.current = null
+    view.runtimeIdByStoredSessionIdRef.current.clear()
+    $sessionTiles.set([])
+    $sessionStates.set({})
+
+    let deleting!: Promise<void>
+    act(() => {
+      deleting = view.result.current.removeSession(id, clicked === 'primary' ? localRow : sshRow)
+    })
+    await waitFor(() => expect(deleteSession).toHaveBeenCalled())
+
+    // Removal folds the routes: both copies of the chat leave the list.
+    expect($sessions.get()).toEqual([])
+
+    await act(async () => {
+      pending.reject(new Error('delete rejected'))
+      await deleting
+    })
+
+    expect($sessions.get()).toHaveLength(2)
+    expect($sessions.get()).toEqual(expect.arrayContaining([localRow, sshRow]))
+    expect($pinnedSessionIds.get()).toEqual([id])
+  })
+})
+
 it.each([true, false])('cleans up a primary-local project session (listed=%s)', async listed => {
   const removed = row(ownerB)
   setSessions(listed ? [removed] : [])

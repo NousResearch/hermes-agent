@@ -176,7 +176,17 @@ function effectiveSidebarOwner(row: SessionInfo): PinOwnerTarget {
   }
 }
 
-function matchesPinOwner(edit: PinIntent, owner: PinOwnerTarget): boolean {
+/**
+ * Whether `edit` was the user's pin of the chat `owner` describes. Two routes to one gateway count
+ * as one machine when the roster folds their `installId`s: a PATCH sent over `ssh` settles the
+ * journal entry journaled for the local route, and a local toggle supersedes that write. Unknown or
+ * distinct install ids stay separate machines — only a positive shared identity widens the match.
+ */
+function matchesPinOwner(
+  edit: PinIntent,
+  owner: PinOwnerTarget,
+  installIdOf?: (connectionId: string) => string | undefined
+): boolean {
   if (edit.profile !== null) {
     const editProfile = normalizeProfileKey(edit.profile)
 
@@ -187,26 +197,48 @@ function matchesPinOwner(edit: PinIntent, owner: PinOwnerTarget): boolean {
 
   const editConnection = trimmed(edit.connectionId) || null
 
-  if (!editConnection) {
-    return edit.routeLocked ? owner.connectionId === null : true
+  // An edit that names no machine and was not frozen onto the primary route is this window's.
+  if (!editConnection && !edit.routeLocked) {
+    return true
   }
 
-  return editConnection === owner.connectionId
+  // A bare route reaches the primary machine: whatever its socket (or the ambient request) talks to.
+  const primaryOwner = primaryConnectionOwner() || ambientOwnerConnectionId() || 'local'
+  const editRoute = editConnection || primaryOwner
+  const ownerRoute = owner.connectionId || primaryOwner
+
+  if (editRoute === ownerRoute) {
+    return true
+  }
+
+  if (!installIdOf) {
+    return false
+  }
+
+  const editInstall = installIdOf(editRoute)?.trim()
+  const ownerInstall = installIdOf(ownerRoute)?.trim()
+
+  return Boolean(editInstall && editInstall === ownerInstall)
 }
 
-/** Other windows change the journal without moving this window's toggle counts. */
-export function capturePinEdits(row: SessionInfo): CapturedPinEdits {
+/** Other windows change the journal without moving this window's toggle counts. `installIdOf` folds
+ *  two routes to one gateway, so a write sent over a secondary route captures the shared pin scope
+ *  (and its journal entries) rather than reading itself as another machine's. */
+export function capturePinEdits(
+  row: SessionInfo,
+  installIdOf?: (connectionId: string) => string | undefined
+): CapturedPinEdits {
   const generation = scopeGeneration
-  const owned = ownedByPinScope(row)
+  const owned = ownedByPinScopeForInstall(row, installIdOf)
   const scope = activeGatewayScopeSuffix()
   const owner = effectiveSidebarOwner(row)
-  const matches = (edit: PinIntent) => matchesPinOwner(edit, owner)
+  const matches = (edit: PinIntent) => matchesPinOwner(edit, owner, installIdOf)
   const ids = [sessionPinId(row), row.id, ...(row._lineage_ids ?? [])]
   const toggles = ids.map(localPinToggleCount)
   const intents = readPinIntents(scope)
 
   function superseded(): boolean {
-    if (generation !== scopeGeneration || owned !== ownedByPinScope(row)) {
+    if (generation !== scopeGeneration || owned !== ownedByPinScopeForInstall(row, installIdOf)) {
       return true
     }
 
@@ -1074,7 +1106,8 @@ export function settleRemotePinWrite(
   const pinId = sessionPinId(row)
   const profile = normalizeProfileKey(row.profile)
   const intents = captured?.intents ?? readPinIntents()
-  const matches = captured?.matches ?? ((edit: PinIntent) => matchesPinOwner(edit, effectiveSidebarOwner(row)))
+  const matches =
+    captured?.matches ?? ((edit: PinIntent) => matchesPinOwner(edit, effectiveSidebarOwner(row), installIdOf))
   // Pins omit the profile: an id that resolves to a same-id chat in another
   // profile is that chat's pin, not this one's.
   const ownedHere = (id: string) => {

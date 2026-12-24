@@ -291,9 +291,12 @@ export function useKeybinds(deps: KeybindRuntimeDeps): void {
   // ⌃Tab cycles the hovered / focused zone's tab strip (chat, page, right side
   // panel, bottom tools); only a non-tabbed or sidebar-chrome target falls
   // through to the recent-session switcher. Landing on the workspace under a
-  // full page routes back to the chat (same as view.tabSlot.1).
+  // full page routes back to the chat (same as view.tabSlot.1). Once a session
+  // switch is pending (Ctrl still held, HUD not yet up), later taps keep
+  // stepping sessions: the pointer drifting over a panel mid-hold must not
+  // re-target the chord to that panel's strip.
   const cycleTab = (direction: 1 | -1) => {
-    const pane = cycleTreeTabInFocusedZone(direction)
+    const pane = switcherActive() ? null : cycleTreeTabInFocusedZone(direction)
 
     if (pane) {
       leavePageForWorkspaceChat(pane)
@@ -842,7 +845,7 @@ export function useKeybinds(deps: KeybindRuntimeDeps): void {
         }
 
         event.preventDefault()
-        markKeybindHandled(event)
+        markKeybindHandled(event, actionId)
         recordAction(actionId, 'shortcut')
 
         return

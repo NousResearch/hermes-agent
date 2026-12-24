@@ -1,6 +1,7 @@
 """Tests for hermes_cli.relaunch — unified self-relaunch utility."""
 
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -78,6 +79,26 @@ class TestBuildRelaunchArgv:
         )
         assert "--tui" not in argv
         assert argv == ["/usr/bin/hermes", "--resume", "abc"]
+
+    @pytest.mark.platforms("posix")
+    def test_source_launcher_reuses_current_interpreter_outside_checkout(self, monkeypatch, tmp_path):
+        script = Path(__file__).resolve().parents[2] / "hermes"
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setenv("PATH", str(script.parent))
+        monkeypatch.delenv("PYTHONPATH", raising=False)
+        monkeypatch.setattr(sys, "argv", [str(script), "--tui", "sessions", "browse"])
+
+        argv = relaunch_mod.build_relaunch_argv(["--resume", "abc"])
+        assert argv == [sys.executable, str(script), "--tui", "--resume", "abc"]
+
+    @pytest.mark.platforms("posix")
+    def test_shell_shim_is_executed_directly(self, monkeypatch, tmp_path):
+        shim = tmp_path / "hermes"
+        shim.write_text("#!/usr/bin/env bash\nexec /venv/bin/python /checkout/hermes \"$@\"\n")
+        shim.chmod(0o755)
+        monkeypatch.setattr(sys, "argv", [str(shim)])
+        argv = relaunch_mod.build_relaunch_argv(["--resume", "abc"], preserve_inherited=False)
+        assert argv == [str(shim), "--resume", "abc"]
 
 
 class TestRelaunch:
@@ -238,6 +259,8 @@ class TestResolveHermesBinWindowsPyGuard:
         )
 
         assert relaunch_mod.resolve_hermes_bin() is None
+        # An unrelated launcher with the same name must not be passed to Python.
+        assert relaunch_mod.build_relaunch_argv(["chat"]) == [sys.executable, "-m", "hermes_cli.main", "chat"]
 
         # A console script pinned to the running interpreter keeps the venv: still exec-able.
         pinned = tmp_path / "pinned" / "hermes"

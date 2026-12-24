@@ -245,7 +245,8 @@ class GatewayInboundMixin(
                 if is_served_bot_identity(self, source):
                     # Another profile's bot served by this same gateway (e.g. its home channel is the
                     # owner's account): our own traffic, not a stranger — no notice, code or decline.
-                    logger.debug("Ignoring message from served %s bot account %s", source.platform.value, source.user_id)
+                    logger.info("Ignoring unauthorized %s message from another account served by this gateway; "
+                                "use a separate personal account for pairing", source.platform.value)
                     return None
                 # DMs get a pairing code or a one-time decline, groups are ignored. A bot cannot pair, and
                 # answering one mid-cooldown is outbound traffic.

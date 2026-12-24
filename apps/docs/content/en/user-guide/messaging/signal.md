@@ -134,6 +134,8 @@ DM access follows the same pattern as all other Hermes platforms:
 2. **No allowlist set** → unknown users get a DM pairing code (approve via `hermes pairing approve signal CODE`)
 3. **`SIGNAL_ALLOW_ALL_USERS=true`** → anyone can message (use with caution)
 
+**Multiple profiles on one gateway:** If the sender is the Signal account of another bot on the same gateway, Hermes drops unauthorized DMs without a pairing code, decline, or owner notice. This prevents bots from replying to each other. It also applies if you type the message yourself from that account. Use a separate personal account to pair with the other bot. [Note to Self](#note-to-self-single-number-setup) on the receiving account still follows the normal access rules above.
+
 ### Group Access
 
 Group access is controlled by the `SIGNAL_GROUP_ALLOWED_USERS` env var:

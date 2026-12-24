@@ -30,20 +30,29 @@ logger = logging.getLogger("gateway.run")
 
 
 def is_served_bot_identity(runner, source) -> bool:
-    """Whether *source* was sent by an account one of this gateway's own adapters (any served
-    profile) sends as. Such a sender is never a stranger to pair, decline or report.
+    """Whether the sender is another bot served by this gateway, not the receiving account itself.
 
-    ``is_own_identity(user_id)`` is an optional adapter capability, looked up here: it answers
-    whether *user_id* is the account that adapter sends as. An adapter without it claims none."""
+    Adapters may implement ``is_own_identity(user_id)`` to identify the account they send as.
+    An adapter without this optional method claims no identities.
+    """
     platform = getattr(source, "platform", None)
     user_id = getattr(source, "user_id", None)
     if platform is None or not user_id:
         return False
-    adapter_maps = [runner._primary_adapters(), *runner._profile_adapters_map().values()]
-    for adapter in (m.get(platform) for m in adapter_maps):
+
+    def owns_sender(adapter) -> bool:
         check = getattr(adapter, "is_own_identity", None)
         # Literal True only: duck-typed/mocked adapters must not turn a stranger into "ours".
-        if callable(check) and check(user_id) is True:
+        return callable(check) and check(user_id) is True
+
+    # Note to Self keeps normal unauthorized handling even if another profile shares the account.
+    intake = runner._intake_adapter_for(source)
+    if owns_sender(intake):
+        return False
+    adapter_maps = [runner._primary_adapters(), *runner._profile_adapters_map().values()]
+    for adapters in adapter_maps:
+        adapter = adapters.get(platform)
+        if adapter is not intake and owns_sender(adapter):
             return True
     return False
 

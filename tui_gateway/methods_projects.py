@@ -391,7 +391,7 @@ _MESSAGING_SESSION_SOURCES = (
     "simplex", "buzz", "ntfy", "raft", "webhook", "api_server", "googlechat", "google_chat",
     "weixin", "wecom", "qqbot", "yuanbao", "dingtalk", "feishu",
 )
-_PROJECT_TREE_EXCLUDED_SOURCES = ["cron", "kanban", "oneshot", *_MESSAGING_SESSION_SOURCES]
+_PROJECT_TREE_EXCLUDED_SOURCES = ["cron", "kanban", "oneshot", "tool", *_MESSAGING_SESSION_SOURCES]
 
 
 def _project_tree_row(entry) -> dict:

@@ -875,20 +875,37 @@ def _resolve_profile_db(profile: str, handles: ExitStack):
     return reader
 
 
+def _read_ends(persistence, session_id: str, head: int, tail: int) -> tuple[tuple[TranscriptRow, ...], int]:
+    """``(rows, total)``: every live row when they fit in ``head + tail``, else only the two ends, so a long
+    session never loads the middle the reply drops. A store that cannot pin the reads to one generation
+    and saw a write between them is read whole instead."""
+    messages, fits = persistence.messages, head + tail
+    with messages.read_snapshot() as consistent:
+        first = messages.read_transcript(session_id, TranscriptRead(limit=fits + 1))
+        if len(first) <= fits:
+            return first, len(first)
+        last = messages.read_transcript(session_id, TranscriptRead(latest=True, limit=tail))
+        total = messages.conversation_revision(session_id).active_count
+        if consistent():
+            return first[:head] + last, total
+    rows = messages.read_transcript(session_id)
+    return (rows[:head] + rows[-tail:] if len(rows) > fits else rows), len(rows)
+
+
 def _read_session(persistence, session_id: str, head: int = 20, tail: int = 10, link_profile: str | None = None) -> str:
     """Read shape: whole session, or ``head`` + ``tail`` messages with a scroll pointer."""
     meta = _get_session_meta(persistence, session_id)
     if not meta:
         return tool_error(f"session_id not found: {session_id}", success=False)
-    rows, err = _loud(lambda: persistence.messages.read_transcript(session_id), "get_messages failed for %s: %s", "failed to load session",
-                      session_id)
+    page, err = _loud(lambda: _read_ends(persistence, session_id, head, tail), "get_messages failed for %s: %s",
+                      "failed to load session", session_id)
     if err:
         return err
-    shaped = [_shape_message(m, max_content_len=_READ_MAX_CONTENT) for m in rows]
-    total, truncated = len(shaped), len(shaped) > head + tail
+    rows, total = page
+    shaped, truncated = [_shape_message(m, max_content_len=_READ_MAX_CONTENT) for m in rows], total > head + tail
     return _ok(mode="read", session_id=session_id, link=_session_link(session_id, link_profile),
                session_meta=_session_meta_block(meta), message_count=total, truncated=truncated,
-               messages=shaped[:head] + shaped[-tail:] if truncated else shaped,
+               messages=shaped,
                **({"message": (f"Session has {total} messages; showing first {head} + last {tail}. "
                                "Pass around_message_id (any id above) to scroll the middle.")} if truncated else {}))
 

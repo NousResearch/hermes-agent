@@ -200,9 +200,11 @@ async def test_async_drain_yields_to_event_loop_between_batches():
             self._loop = loop
             self.batches = 0
             self.received: list[dict] = []
+            self.ticks_at_send: list[int] = []
 
         async def write_many_if_current_async(self, batch, is_current):
             self.batches += 1
+            self.ticks_at_send.append(ticks)
             self.received.extend(batch)
             if self.batches < 5:
                 # Synchronously refill the mailbox before returning (no await).
@@ -211,8 +213,12 @@ async def test_async_drain_yields_to_event_loop_between_batches():
 
     peer = _ImmediateWS()
     fanout = FanoutTransport(peer)
-    loop.call_soon(_ticker)
-    assert fanout.write({"batch": 1}) is True
-    await async_wait_until(lambda: peer.batches == 5, timeout=2.0, what="5 immediate batches")
-    stop = True
-    assert ticks >= 4, f"expected loop ticks between immediate batches, got {ticks}"
+    try:
+        loop.call_soon(_ticker)
+        assert fanout.write({"batch": 1}) is True
+        await async_wait_until(lambda: peer.batches == 5, timeout=2.0, what="5 immediate batches")
+    finally:
+        stop = True
+    assert all(b > a for a, b in zip(peer.ticks_at_send, peer.ticks_at_send[1:])), (
+        f"expected a loop tick between every immediate batch, got ticks_at_send={peer.ticks_at_send}"
+    )

@@ -1540,6 +1540,55 @@ body[data-scroll-locked] .portal-global-nav::before {
   -webkit-app-region: no-drag !important;
 }
 
+@property --removed-body-scroll-bar-size {
+  syntax: '<length-percentage>';
+  inherits: false;
+  initial-value: 0px;
+}
+
+/* Keep Radix DismissableLayer's inline `body.style.pointerEvents = 'none'` from
+   inheriting across every node in `#root` on modal open/close. Keep `body`
+   computed `pointer-events` at `auto`, trap `#root`'s stacking contexts below a
+   fixed `z-49` backdrop pseudo-element while any modal lock is active (including
+   modal layers without `RemoveScroll`), disable `<webview>`/`<iframe>` hit-testing
+   inside `#root`, and disable non-Radix direct-body portals unless they already
+   opt into `pointer-events: auto` on `main`. Radix's own `modal={true}`,
+   `FocusScope`, `RemoveScroll`, and `aria-hidden` stay intact. */
+body {
+  pointer-events: auto !important;
+}
+
+body[data-scroll-locked]::after,
+body[style*='pointer-events: none']::after {
+  content: '';
+  position: fixed;
+  inset: 0;
+  z-index: 49;
+  pointer-events: auto;
+  -webkit-app-region: no-drag;
+}
+
+body[data-scroll-locked] > #root,
+body[style*='pointer-events: none'] > #root {
+  isolation: isolate;
+}
+
+body[data-scroll-locked] > #root :is(webview, iframe),
+body[style*='pointer-events: none'] > #root :is(webview, iframe) {
+  pointer-events: none;
+}
+
+/* Explicit subject selectors (avoid `:not(...)` or `[data-slot=...]` so Blink does
+   not add `style` to the whole-subtree invalidation set during transcript scroll). */
+body[style*='pointer-events: none'] > .github-pr-card,
+body[style*='pointer-events: none'] > .linear-issue-card,
+body[style*='pointer-events: none'] > .portal-subagent-popover,
+body[style*='pointer-events: none'] > .discovery-spotlight,
+body[style*='pointer-events: none'] > [data-model-picker-portal],
+body[style*='pointer-events: none'] > [data-modal-inert] {
+  pointer-events: none;
+}
+
 /* Button variant styling lives entirely in the cva in components/ui/button.tsx
    (the single source of truth). Don't re-add [data-slot='button'] rules here —
    attribute selectors out-specify the Tailwind utilities and silently override
@@ -4293,7 +4342,7 @@ html[data-hud-window] [data-slot='popover-content'] {
    universal subject makes the engine restyle the whole subtree of ANY element whose inline style
    changes: a transcript scroll writes one per frame (the sticky prompt's clip), which restyled the
    entire reply under it every frame (96k elements against 37k over the same scroll). */
-body[style*='pointer-events: none'] {
+body[style*='pointer-events: none'] > [data-browser-portal-host] {
   --browser-popper-pointer-events: none;
 }
 

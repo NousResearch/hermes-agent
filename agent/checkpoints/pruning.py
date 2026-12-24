@@ -137,7 +137,7 @@ class Pruner:
         if estimate <= cap_bytes:
             return True
         refs = self._git(["for-each-ref", "--format=%(refname)", self.refs_prefix]).splitlines()
-        sizes, overhead = self._object_sizes()
+        sizes = self._object_sizes()
         # Same order and remeasure as before: twenty rounds bound the drops, twenty gc runs the
         # time, and the store is judged on a measured size after every gc.
         gc_runs = idle = 0
@@ -153,7 +153,7 @@ class Pruner:
             idle = 0
             self._rewrite(ref, commits, commits[1:], gc=False)
             dirty = True
-            estimate -= self._freed_bytes(commits[0], sizes, overhead)
+            estimate -= self._freed_bytes(commits[0], sizes)
             if estimate > cap_bytes:
                 continue
             self.reclaim()
@@ -164,44 +164,63 @@ class Pruner:
                 return True
             if gc_runs >= 20:
                 return False
-            sizes, overhead = self._object_sizes()
+            sizes = self._object_sizes()
         if dirty or self.gc_pending():
             self.reclaim()
         return self.dir_size(self.store) <= cap_bytes
 
-    def _object_sizes(self) -> tuple[dict[str, int], float]:
-        """On-disk size of every object, read once per gc, and each object's share of the files a
-        gc rewrites beside the packs (pack and reverse indexes, bitmaps, the commit-graph). Left
-        out, they made the estimate fall short, and a prune dropped more history than it needed."""
-        listing = self._git(["cat-file", "--batch-all-objects", "--batch-check=%(objectname) %(objectsize:disk)"],
+    def _object_sizes(self) -> _Sizes:
+        """On-disk size of every object, read once per gc, and what each object and each commit
+        holds in the files a gc writes beside the pack: pack and reverse indexes per object, the
+        commit-graph per commit. Left out, those made the estimate fall short, and a prune
+        dropped more history than a gc per drop would have."""
+        listing = self._git(["cat-file", "--batch-all-objects",
+                             "--batch-check=%(objectname) %(objecttype) %(objectsize:disk)"],
                             timeout=self.timeout * 3)
-        sizes = {}
+        sizes, commits = {}, set()
         for line in listing.splitlines():
-            name, _, size = line.partition(" ")
+            name, kind, size = (line.split(" ") + ["", ""])[:3]
             if not size.isdigit():
                 raise PruneError(f"unreadable checkpoint object size: {line!r}")
             sizes[name] = int(size)
+            if kind == "commit":
+                commits.add(name)
         objects = self.store / "objects"
-        files = [*(objects / "pack").iterdir(), *(objects / "info").rglob("*")]
-        extra = sum(path.stat().st_size for path in files if path.is_file() and path.suffix != ".pack")
-        return sizes, extra / max(1, len(sizes))
+        files = [path for path in [*(objects / "pack").iterdir(), *(objects / "info").rglob("*")]
+                 if path.is_file() and path.suffix != ".pack"]
+        graph = sum(path.stat().st_size for path in files if path.name.startswith(("commit-graph", "graph-")))
+        rest = sum(path.stat().st_size for path in files) - graph
+        return _Sizes(sizes, commits, rest / max(1, len(sizes)), graph / max(1, len(commits)))
 
-    def _freed_bytes(self, dropped: str, sizes: dict[str, int], overhead: float) -> int:
-        """On-disk bytes of ``dropped``'s objects that no ref reaches once its ref is rewritten
-        past it. A set difference, because ``rev-list --objects <c> --not --all`` subtracts only
-        the trees of boundary commits: the rewritten ref starts a new root, so every object the
-        kept snapshots still share would count as freed."""
+    def _freed_bytes(self, dropped: str, sizes: _Sizes) -> int:
+        """Bytes a gc frees once ``dropped``'s ref is rewritten past it: the objects no ref reaches
+        any more, as a set difference, because ``rev-list --objects <c> --not --all`` subtracts
+        only the trees of boundary commits and the rewritten ref starts a new root."""
         # A whole-store walk, as long as a gc's: give it the gc's time.
-        live = set(self._git(["rev-list", "--objects", "--no-object-names", "--all"],
-                             timeout=self.timeout * 3).split())
-        freed = set(self._git(["rev-list", "--objects", "--no-object-names", dropped]).split()) - live
-        total = 0
+        live = {line.split(" ", 1)[0] for line in
+                self._git(["rev-list", "--objects", "--all"], timeout=self.timeout * 3).splitlines()}
+        freed = {line.split(" ", 1)[0] for line in self._git(["rev-list", "--objects", dropped]).splitlines()} - live
+        total = _DROP_MARGIN
         for name in freed:
-            size = sizes.get(name)
-            if size is None:  # written since the listing: a commit an earlier drop rewrote, still loose
+            size = sizes.objects.get(name)
+            commit = name in sizes.commits or size is None  # unlisted: a commit an earlier drop rewrote
+            if size is None:
                 try:
                     size = (self.store / "objects" / name[:2] / name[2:]).stat().st_size
                 except OSError:
                     size = 0
-            total += size
-        return total + round(overhead * len(freed))
+            total += size + sizes.per_object + (sizes.per_commit if commit else 0)
+        return round(total)
+
+
+# Per drop, on top of the counted bytes: rounding and per-file trailers. An estimate that runs
+# high costs at most an early gc; one that runs low drops history the old gc per drop kept.
+_DROP_MARGIN = 128
+
+
+@dataclass(frozen=True)
+class _Sizes:
+    objects: dict[str, int]
+    commits: set[str]
+    per_object: float
+    per_commit: float

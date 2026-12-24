@@ -165,3 +165,41 @@ def test_size_prune_that_fails_after_a_drop_loses_only_that_snapshot(tmp_path, m
     assert result["errors"] > 0
     assert sum(len(manager.list_checkpoints(str(project))) for project in dirs) == 14
     assert (checkpoints._store_path(base) / GC_PENDING_NAME).exists()
+
+
+
+def test_size_prune_of_reverted_snapshots_drops_what_the_cap_needs(tmp_path):
+    """A file toggled back and forth, as a /rollback leaves it, makes every tree recur, so a drop
+    frees only its commit: about 220 bytes with its commit-graph entry. Spread over every object,
+    that entry made each drop count 137 bytes, and the prune dropped 49 snapshots where 30 were
+    enough (review on #175754). The cap is what 30 drops and one gc reach. Repacking after
+    different drops packs a few hundred bytes differently, so one extra drop is allowed for."""
+    import shutil
+
+    manager = checkpoints.CheckpointManager(enabled=True, max_total_size_mb=0)
+    for p in range(3):
+        project = tmp_path / f"toggle-{p}"
+        (project / "d").mkdir(parents=True)
+        for i in range(300):
+            (project / "d" / f"f{i}").write_bytes(os.urandom(40))
+        for s in range(20):  # the default max_snapshots
+            (project / "toggle").write_text("AB"[s % 2], encoding="utf-8")
+            manager.new_turn()
+            assert manager.ensure_checkpoint(str(project), f"s{s}")
+    store = checkpoints._store_path(get_hermes_home() / "checkpoints")
+    pruner = _pruner(store, tmp_path)
+    pruner.reclaim()
+    probe = tmp_path / "probe"
+    shutil.copytree(store, probe, symlinks=True)
+    reference = _pruner(probe, tmp_path)
+    refs = reference._git(["for-each-ref", "--format=%(refname)", reference.refs_prefix]).splitlines()
+    held = sum(len(_history(pruner, ref)) for ref in refs)
+    assert held == 60
+    for k in range(30):
+        commits = reference._commits(refs[k % 3])
+        reference._rewrite(refs[k % 3], commits, commits[1:], gc=False)
+    reference.reclaim()
+
+    assert pruner.enforce_size(checkpoints._dir_size_bytes(probe))
+    dropped = held - sum(len(_history(pruner, ref)) for ref in refs)
+    assert 30 <= dropped <= 31

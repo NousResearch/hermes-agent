@@ -260,6 +260,26 @@ async function readOwnerMediaDataUrl(path: string, via: OwnerScope, sessionId?: 
   return typeof result === 'string' ? result : result.dataUrl || ''
 }
 
+function usesNativeHostMediaReader(via: OwnerScope | undefined): boolean {
+  const nativeReader = window.hermesDesktop?.readFileDataUrl
+
+  if (!nativeReader) {
+    return false
+  }
+
+  if (via?.connectionId === LOCAL_CONNECTION_ID && hostHas('nativeHostFiles')) {
+    return true
+  }
+
+  return !(window.hermesDesktop && (via?.connectionId || via?.profile || isRemoteGateway()))
+}
+
+/** True when an automatic `resolveMediaDisplaySrc` read for `path` would use
+ *  the native host reader and skip fetching a network-mounted file. */
+export function defersAutomaticMediaPreview(path: string, owner?: OwnerScope): boolean {
+  return deferNetworkPreview(path) && usesNativeHostMediaReader(owner)
+}
+
 export async function resolveMediaDisplaySrc(
   path: string,
   owner?: OwnerScope,
@@ -291,7 +311,7 @@ export async function resolveMediaDisplaySrc(
   // endpoint has a separate fixed limit. A browser page's local connection is
   // the serving backend instead, whose bridge reads follow the foreground
   // profile; it takes the owner-pinned read below.
-  if (via?.connectionId === LOCAL_CONNECTION_ID && hostHas('nativeHostFiles') && nativeReader) {
+  if (usesNativeHostMediaReader(via) && nativeReader) {
     return readNativeHostMediaDataUrl(nativeReader, path, intent)
   }
 
@@ -305,11 +325,7 @@ export async function resolveMediaDisplaySrc(
     return gatewayMediaDataUrl(path, scopedSessionId ? { sessionId: scopedSessionId } : undefined)
   }
 
-  if (!nativeReader) {
-    return mediaExternalUrl(path)
-  }
-
-  return readNativeHostMediaDataUrl(nativeReader, path, intent)
+  return mediaExternalUrl(path)
 }
 
 export interface MediaImageDimensions {

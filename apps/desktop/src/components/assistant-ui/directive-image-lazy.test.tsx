@@ -3,7 +3,6 @@ import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { $connection } from '@/store/session'
-import { $workspaceChangeTick } from '@/store/workspace-events'
 
 import { DirectiveContent } from './directive-content'
 
@@ -50,10 +49,13 @@ function installObserver() {
 }
 
 function installBridge(readFileDataUrl: (path: string) => Promise<unknown>) {
+  const openExternal = vi.fn().mockResolvedValue(undefined)
   desktopWindow.hermesDesktop = {
-    openExternal: vi.fn().mockResolvedValue(undefined),
+    openExternal,
     readFileDataUrl
   } as unknown as Window['hermesDesktop']
+
+  return openExternal
 }
 
 afterEach(() => {
@@ -63,7 +65,7 @@ afterEach(() => {
   $connection.set(null)
 })
 
-describe('DirectiveImage lazy loading, caching, and reserved frame', () => {
+describe('DirectiveImage lazy loading, single-resolver routing, and reserved frame', () => {
   it('waits until the placeholder approaches the thread viewport before reading, without pulsing offscreen', async () => {
     installObserver()
     const read = vi.fn(async () => PNG_A)
@@ -99,43 +101,49 @@ describe('DirectiveImage lazy loading, caching, and reserved frame', () => {
     expect(wrapper?.style.width).toBe('256px')
   })
 
-  it('loads an image once across remounts and coalesces concurrent mounts, while remembering dimensions', async () => {
+  it('reads again on remount while reserving the remembered decoded frame so height does not jump', async () => {
     vi.stubGlobal('IntersectionObserver', undefined)
-    const read = vi.fn(async () => PNG_A)
+    let payload = PNG_A
+    const read = vi.fn(async () => payload)
     installBridge(read)
 
-    const first = render(
-      <>
-        <DirectiveContent text="@image:/srv/workspaces/outputs/once.png" />
-        <DirectiveContent text="@image:/srv/workspaces/outputs/once.png" />
-      </>
-    )
+    const first = render(<DirectiveContent text="@image:/srv/workspaces/outputs/remount.png" />)
+    const img = await waitFor(() => {
+      const found = first.container.querySelector<HTMLImageElement>('img')
+      expect(found?.getAttribute('src')).toBe(PNG_A)
 
-    expect(read).toHaveBeenCalledTimes(1)
-    const imgs = await waitFor(() => {
-      const found = first.container.querySelectorAll<HTMLImageElement>('img')
-      expect(found).toHaveLength(2)
-
-      return found
+      return found!
     })
-    Object.defineProperty(imgs[0], 'naturalWidth', { value: 512 })
-    Object.defineProperty(imgs[0], 'naturalHeight', { value: 288 })
-    fireEvent.load(imgs[0])
+    Object.defineProperty(img, 'naturalWidth', { value: 512 })
+    Object.defineProperty(img, 'naturalHeight', { value: 288 })
+    fireEvent.load(img)
     first.unmount()
 
-    // Even with an IntersectionObserver installed, a cached image paints synchronously without re-reading.
+    // Remount with an observer: stays deferred offscreen, reserves 341x192 (16:9) before decode,
+    // reads fresh bytes once visible, and keeps the exact same 341x192 wrapper after load.
+    payload = PNG_B
     installObserver()
-    const second = render(<DirectiveContent text="@image:/srv/workspaces/outputs/once.png" />)
+    const second = render(
+      <div data-slot="aui_thread-viewport">
+        <DirectiveContent text="@image:/srv/workspaces/outputs/remount.png" />
+      </div>
+    )
+    const placeholder = second.container.querySelector<HTMLElement>('[data-slot="aui_directive-image-placeholder"]')
+    expect(placeholder).not.toBeNull()
+    expect(placeholder?.style.width).toBe('341px')
+    expect(placeholder?.style.maxHeight).toBe('192px')
     expect(read).toHaveBeenCalledTimes(1)
-    const remountedImg = second.container.querySelector<HTMLImageElement>('img')
-    expect(remountedImg?.getAttribute('src')).toBe(PNG_A)
+
+    const observer = FakeIntersectionObserver.instances.find(inst => inst.observed.has(placeholder!))
+    act(() => observer!.trigger(placeholder!, true))
+    await waitFor(() => expect(second.container.querySelector('img')?.getAttribute('src')).toBe(PNG_B))
+    expect(read).toHaveBeenCalledTimes(2)
     const wrapper = second.container.querySelector<HTMLElement>('[data-slot="aui_directive-image"]')?.parentElement
-    // Measured 512x288 (16:9) scales to 341x192 on the next mount.
     expect(wrapper?.style.width).toBe('341px')
     expect(wrapper?.style.maxHeight).toBe('192px')
   })
 
-  it('isolates cache entries by profile and invalidates on workspace change', async () => {
+  it('reads again on profile switch without reusing another profile image', async () => {
     vi.stubGlobal('IntersectionObserver', undefined)
     let payload = PNG_A
     const read = vi.fn(async () => payload)
@@ -147,29 +155,15 @@ describe('DirectiveImage lazy loading, caching, and reserved frame', () => {
     expect(read).toHaveBeenCalledTimes(1)
     alpha.unmount()
 
-    // Different profile must not reuse alpha's cached bytes.
     payload = PNG_B
     $connection.set({ connectionId: 'local', mode: 'local', profile: 'beta' } as never)
     const beta = render(<DirectiveContent text="@image:/tmp/shared-name.png" />)
     await waitFor(() => expect(beta.container.querySelector('img')?.getAttribute('src')).toBe(PNG_B))
     expect(read).toHaveBeenCalledTimes(2)
     beta.unmount()
-
-    // Returning to alpha before a workspace change still hits alpha's cache.
-    $connection.set({ connectionId: 'local', mode: 'local', profile: 'alpha' } as never)
-    const alphaWarm = render(<DirectiveContent text="@image:/tmp/shared-name.png" />)
-    expect(alphaWarm.container.querySelector('img')?.getAttribute('src')).toBe(PNG_A)
-    expect(read).toHaveBeenCalledTimes(2)
-    alphaWarm.unmount()
-
-    // A workspace mutation invalidates cached bytes so the updated image is fetched.
-    $workspaceChangeTick.set($workspaceChangeTick.get() + 1)
-    const alphaFresh = render(<DirectiveContent text="@image:/tmp/shared-name.png" />)
-    await waitFor(() => expect(alphaFresh.container.querySelector('img')?.getAttribute('src')).toBe(PNG_B))
-    expect(read).toHaveBeenCalledTimes(3)
   })
 
-  it('keeps a mounted scoped tile pinned to its ComposerScope owner when foreground profile changes, and honors profileOnly and native local routes', async () => {
+  it('keeps a mounted scoped tile pinned to its ComposerScope owner, routes profileOnly through resolveMediaDisplaySrc even on a local foreground, and keeps explicit local native', async () => {
     vi.stubGlobal('IntersectionObserver', undefined)
     const { ComposerScopeProvider, MAIN_COMPOSER_SCOPE } = await import('@/app/chat/composer/scope')
     const api = vi.fn(async (req: { connectionId?: string; profile?: string }) =>
@@ -215,21 +209,31 @@ describe('DirectiveImage lazy loading, caching, and reserved frame', () => {
     expect(view.container.querySelector('[data-slot="aui_directive-chip"]')).toBeNull()
     expect(api).toHaveBeenCalledTimes(1)
 
-    // profileOnly omits connectionId so the profile's own route applies.
+    // profileOnly omits connectionId so the profile's own route applies — even on a local foreground.
     api.mockClear()
-    const profileOnlyView = render(
+    readFileDataUrl.mockClear()
+    $connection.set({ connectionId: 'local', mode: 'local', profile: 'default' } as never)
+    const profileOnlyLocal = render(
       <ComposerScopeProvider
-        value={{ ...MAIN_COMPOSER_SCOPE, connectionId: 'primary-1', profile: 'alpha', profileOnly: true, target: 'tile:2' }}
+        value={{ ...MAIN_COMPOSER_SCOPE, connectionId: 'local', profile: 'alpha', profileOnly: true, target: 'tile:2' }}
       >
         <DirectiveContent text="@image:/srv/profile-only.png" />
       </ComposerScopeProvider>
     )
-    await waitFor(() => expect(profileOnlyView.container.querySelector('img')?.getAttribute('src')).toBe(PNG_A))
+    await waitFor(() => expect(profileOnlyLocal.container.querySelector('img')?.getAttribute('src')).toBe(PNG_A))
     expect(api).toHaveBeenCalledTimes(1)
     expect(api.mock.calls[0]?.[0]?.connectionId).toBeUndefined()
     expect(api.mock.calls[0]?.[0]?.profile).toBe('alpha')
+    expect(readFileDataUrl).not.toHaveBeenCalled()
 
-    // Explicit local connectionId uses the native reader even while the foreground is remote.
+    // Explicit local connectionId uses the native reader (and defers network files) even while foreground is remote.
+    $connection.set({
+      baseUrl: 'https://gw.example',
+      connectionId: 'gw-1',
+      mode: 'remote',
+      profile: 'beta',
+      remoteKind: 'url'
+    } as never)
     const localView = render(
       <ComposerScopeProvider value={{ ...MAIN_COMPOSER_SCOPE, connectionId: 'local', profile: 'alpha', target: 'tile:3' }}>
         <DirectiveContent text="@image:/local/only.png" />
@@ -237,6 +241,15 @@ describe('DirectiveImage lazy loading, caching, and reserved frame', () => {
     )
     await waitFor(() => expect(localView.container.querySelector('img')?.getAttribute('src')).toBe(PNG_B))
     expect(readFileDataUrl).toHaveBeenCalledWith('/local/only.png', 'automatic')
+
+    readFileDataUrl.mockClear()
+    const networkLocalView = render(
+      <ComposerScopeProvider value={{ ...MAIN_COMPOSER_SCOPE, connectionId: 'local', profile: 'alpha', target: 'tile:4' }}>
+        <DirectiveContent text="@image:file://nas/share/secret.png" />
+      </ComposerScopeProvider>
+    )
+    expect(readFileDataUrl).not.toHaveBeenCalled()
+    expect(networkLocalView.container.querySelector('[data-slot="aui_directive-chip"]')).not.toBeNull()
 
     // A real owner change on the tile reloads from the new owner.
     api.mockClear()
@@ -250,9 +263,39 @@ describe('DirectiveImage lazy loading, caching, and reserved frame', () => {
     await waitFor(() => expect(view.container.querySelector('[data-slot="aui_directive-chip"]')).not.toBeNull())
   })
 
-  it('invalidates cached previews when a saved connection URL or SSH host is edited with the same connectionId', async () => {
+  it('reads a profile-only preview again after switching primary gateways with the same path', async () => {
     vi.stubGlobal('IntersectionObserver', undefined)
-    const { $connectionsRegistry } = await import('@/store/connection-registry-state')
+    const { ComposerScopeProvider, MAIN_COMPOSER_SCOPE } = await import('@/app/chat/composer/scope')
+    const api = vi.fn().mockResolvedValueOnce({ dataUrl: PNG_A }).mockResolvedValueOnce({ dataUrl: PNG_B })
+    desktopWindow.hermesDesktop = {
+      api,
+      openExternal: vi.fn().mockResolvedValue(undefined),
+      readFileDataUrl: vi.fn()
+    } as unknown as Window['hermesDesktop']
+
+    function open(connectionId: string) {
+      $connection.set({ connectionId, mode: 'remote', profile: 'default' } as never)
+      const scope = { ...MAIN_COMPOSER_SCOPE, connectionId, profile: 'default', profileOnly: true }
+
+      return render(
+        <ComposerScopeProvider value={scope}>
+          <DirectiveContent text="@image:/srv/result.png" />
+        </ComposerScopeProvider>
+      )
+    }
+
+    const first = open('primary-a')
+    await waitFor(() => expect(first.container.querySelector('img')?.getAttribute('src')).toBe(PNG_A))
+    first.unmount()
+
+    const second = open('primary-b')
+    await waitFor(() => expect(second.container.querySelector('img')?.getAttribute('src')).toBe(PNG_B))
+    expect(api).toHaveBeenCalledTimes(2)
+    expect(api.mock.calls[1]?.[0].connectionId).toBeUndefined()
+  })
+
+  it('reads fresh bytes on mount after a saved connection URL or SSH host is edited with the same connectionId', async () => {
+    vi.stubGlobal('IntersectionObserver', undefined)
     let payload = PNG_A
     const api = vi.fn(async () => ({ dataUrl: payload }))
     desktopWindow.hermesDesktop = {
@@ -261,88 +304,64 @@ describe('DirectiveImage lazy loading, caching, and reserved frame', () => {
       readFileDataUrl: vi.fn()
     } as unknown as Window['hermesDesktop']
 
-    try {
-      $connectionsRegistry.set({
-        connections: [
-          { id: 'gw-edit', kind: 'remote', label: 'Box', tokenPreview: null, tokenSet: false, url: 'https://host-a.example' }
-        ],
-        primary: 'gw-edit',
-        secureTokenStorage: true,
-        version: 2
-      } as never)
-      $connection.set({
-        baseUrl: 'https://host-a.example',
-        connectionId: 'gw-edit',
-        mode: 'remote',
-        profile: 'default',
-        remoteKind: 'url'
-      } as never)
+    $connection.set({
+      baseUrl: 'https://host-a.example',
+      connectionId: 'gw-edit',
+      mode: 'remote',
+      profile: 'default',
+      remoteKind: 'url'
+    } as never)
 
-      const first = render(<DirectiveContent text="@image:/srv/repoint.png" />)
-      await waitFor(() => expect(first.container.querySelector('img')?.getAttribute('src')).toBe(PNG_A))
-      expect(api).toHaveBeenCalledTimes(1)
+    const first = render(<DirectiveContent text="@image:/srv/repoint.png" />)
+    await waitFor(() => expect(first.container.querySelector('img')?.getAttribute('src')).toBe(PNG_A))
+    first.unmount()
 
-      // Repoint the same connectionId to host-b (URL edit): mounted and remounted images must re-fetch.
-      payload = PNG_B
-      act(() => {
-        $connectionsRegistry.set({
-          connections: [
-            { id: 'gw-edit', kind: 'remote', label: 'Box', tokenPreview: null, tokenSet: false, url: 'https://host-b.example' }
-          ],
-          primary: 'gw-edit',
-          secureTokenStorage: true,
-          version: 2
-        } as never)
-        $connection.set({
-          baseUrl: 'https://host-b.example',
-          connectionId: 'gw-edit',
-          mode: 'remote',
-          profile: 'default',
-          remoteKind: 'url'
-        } as never)
-      })
-      await waitFor(() => expect(first.container.querySelector('img')?.getAttribute('src')).toBe(PNG_B))
-      expect(api).toHaveBeenCalledTimes(2)
-      first.unmount()
+    payload = PNG_B
+    $connection.set({
+      baseUrl: 'https://host-b.example',
+      connectionId: 'gw-edit',
+      mode: 'remote',
+      profile: 'default',
+      remoteKind: 'url'
+    } as never)
+    const second = render(<DirectiveContent text="@image:/srv/repoint.png" />)
+    await waitFor(() => expect(second.container.querySelector('img')?.getAttribute('src')).toBe(PNG_B))
+    expect(api).toHaveBeenCalledTimes(2)
+    second.unmount()
 
-      // SSH host edit keeping the same connectionId also invalidates.
-      payload = PNG_A
-      $connection.set({
-        baseUrl: 'http://127.0.0.1:4100',
-        connectionId: 'ssh-edit',
-        mode: 'remote',
-        profile: 'default',
-        remoteHost: 'ssh-a.example',
-        remoteIdentity: 'ssh-a.example',
-        remoteKind: 'ssh'
-      } as never)
-      const sshFirst = render(<DirectiveContent text="@image:/srv/ssh.png" />)
-      await waitFor(() => expect(sshFirst.container.querySelector('img')?.getAttribute('src')).toBe(PNG_A))
-      sshFirst.unmount()
+    payload = PNG_A
+    $connection.set({
+      baseUrl: 'http://127.0.0.1:4100',
+      connectionId: 'ssh-edit',
+      mode: 'remote',
+      profile: 'default',
+      remoteHost: 'ssh-a.example',
+      remoteIdentity: 'ssh-a.example',
+      remoteKind: 'ssh'
+    } as never)
+    const sshFirst = render(<DirectiveContent text="@image:/srv/ssh.png" />)
+    await waitFor(() => expect(sshFirst.container.querySelector('img')?.getAttribute('src')).toBe(PNG_A))
+    sshFirst.unmount()
 
-      payload = PNG_B
-      $connection.set({
-        baseUrl: 'http://127.0.0.1:4100',
-        connectionId: 'ssh-edit',
-        mode: 'remote',
-        profile: 'default',
-        remoteHost: 'ssh-b.example',
-        remoteIdentity: 'ssh-b.example',
-        remoteKind: 'ssh'
-      } as never)
-      const sshSecond = render(<DirectiveContent text="@image:/srv/ssh.png" />)
-      await waitFor(() => expect(sshSecond.container.querySelector('img')?.getAttribute('src')).toBe(PNG_B))
-      expect(api).toHaveBeenCalledTimes(4)
-    } finally {
-      $connectionsRegistry.set(null)
-    }
+    payload = PNG_B
+    $connection.set({
+      baseUrl: 'http://127.0.0.1:4100',
+      connectionId: 'ssh-edit',
+      mode: 'remote',
+      profile: 'default',
+      remoteHost: 'ssh-b.example',
+      remoteIdentity: 'ssh-b.example',
+      remoteKind: 'ssh'
+    } as never)
+    const sshSecond = render(<DirectiveContent text="@image:/srv/ssh.png" />)
+    await waitFor(() => expect(sshSecond.container.querySelector('img')?.getAttribute('src')).toBe(PNG_B))
+    expect(api).toHaveBeenCalledTimes(4)
   })
 
   it.each(['image_generate', 'computer_use', 'mcp_playwright_take_screenshot'])(
-    'invalidates cached previews immediately when %s finishes without matching MUTATING_TOOL_RE',
+    'reads fresh bytes on mount when a file is overwritten after %s',
     async toolName => {
       vi.stubGlobal('IntersectionObserver', undefined)
-      const { handleToolEvent } = await import('@/app/session/hooks/use-message-stream/gateway-event/tools')
       let payload = PNG_A
       const read = vi.fn(async () => payload)
       installBridge(read)
@@ -353,19 +372,6 @@ describe('DirectiveImage lazy loading, caching, and reserved frame', () => {
       first.unmount()
 
       payload = PNG_B
-      const eventPayload = { args: { path: `/tmp/${toolName}.png` }, name: toolName, result: { ok: true } }
-      handleToolEvent({
-        deps: {},
-        event: { payload: eventPayload, session_id: '', type: 'tool.complete' },
-        explicitSid: '',
-        fromActiveSource: () => true,
-        isActiveEvent: true,
-        occurredAt: 0,
-        payload: eventPayload,
-        scheduleConfigRefresh: vi.fn(),
-        sessionId: null
-      } as never)
-
       const second = render(<DirectiveContent text={`@image:/tmp/${toolName}.png`} />)
       await waitFor(() => expect(second.container.querySelector('img')?.getAttribute('src')).toBe(PNG_B))
       expect(read).toHaveBeenCalledTimes(2)

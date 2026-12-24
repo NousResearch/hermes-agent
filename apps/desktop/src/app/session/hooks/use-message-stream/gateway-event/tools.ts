@@ -4,7 +4,6 @@ import { isPreviewableTarget, toolPreviewOutcome } from '@/components/assistant-
 import { leaveIntroOnLayout } from '@/components/onboarding/first-run/intro'
 import { toolCallOwnerMessageId } from '@/lib/chat-messages'
 import { connectorText, recordOf } from '@/lib/connector-tools'
-import { invalidateDirectiveImageCache, toolMayMutateMedia } from '@/lib/directive-image-cache'
 import { invalidateSlashCompletions } from '@/lib/slash-completion-cache'
 import { effectiveToolCall } from '@/lib/tool-media-renderers'
 import { refreshBackgroundProcesses } from '@/store/composer-status'
@@ -141,22 +140,6 @@ function noteSkillManage({ event, fromActiveSource, payload }: GatewayEventConte
   }
 }
 
-function noteWorkspaceToolChange(payload: GatewayEventContext['payload']): void {
-  if (!payload) {
-    return
-  }
-
-  const mutatesFiles = toolMayMutateFiles(payload)
-
-  if (mutatesFiles) {
-    notifyWorkspaceChanged(toolChangedPath(payload))
-  }
-
-  if (mutatesFiles || toolMayMutateMedia(payload)) {
-    invalidateDirectiveImageCache()
-  }
-}
-
 /** tool.generating / tool.start / tool.complete / subagent.*. */
 export function handleToolEvent(ctx: GatewayEventContext): boolean {
   const { deps, event, payload, sessionId, isActiveEvent, occurredAt } = ctx
@@ -260,7 +243,9 @@ export function handleToolEvent(ctx: GatewayEventContext): boolean {
     // A file-mutating tool just finished — nudge the git-mirroring surfaces
     // (coding rail, review pane, file tree) to refresh. Event-driven, not
     // polled: fires exactly when the agent touches the tree.
-    noteWorkspaceToolChange(payload)
+    if (payload && toolMayMutateFiles(payload)) {
+      notifyWorkspaceChanged(toolChangedPath(payload))
+    }
 
     return true
   }

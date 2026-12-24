@@ -2,7 +2,6 @@
 
 import type { Unstable_DirectiveSegment } from '@assistant-ui/core'
 import type { TextMessagePartComponent, TextMessagePartProps } from '@assistant-ui/react'
-import { LOCAL_CONNECTION_ID } from '@hermes/shared'
 import { useStore } from '@nanostores/react'
 import type { CSSProperties, FC } from 'react'
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
@@ -12,26 +11,18 @@ import { useSessionView } from '@/app/chat/session-view'
 import { MediaPlaybackAttachment, OpenMediaFailedNote, useOpenMediaFile } from '@/components/chat/media-attachment'
 import { ZoomableImage } from '@/components/chat/zoomable-image'
 import { useSeenOnce } from '@/hooks/use-seen-once'
-import { isReadFileErrorResult } from '@/lib/desktop-fs'
-import {
-  $directiveImageEndpointGeneration,
-  type CachedDirectiveImage,
-  getCachedDirectiveImage,
-  loadDirectiveImage
-} from '@/lib/directive-image-cache'
 import { extractEmbeddedImages } from '@/lib/embedded-images'
-import { hostHas } from '@/lib/host-capabilities'
+import { downscaleDataUrlForPreview, FALLBACK_PLACEHOLDER } from '@/lib/image-resize'
 import {
-  deferNetworkPreview,
-  gatewayMediaDataUrl,
+  defersAutomaticMediaPreview,
   getMediaImageDimensions,
   isBlockedRemoteFileMediaPath,
-  isRemoteGateway,
   type MediaImageDimensions,
   mediaImageKey,
   mediaKind,
   mediaName,
-  rememberMediaImageDimensions
+  rememberMediaImageDimensions,
+  resolveMediaDisplaySrc
 } from '@/lib/media'
 import { cn } from '@/lib/utils'
 import { $connection } from '@/store/session'
@@ -206,10 +197,8 @@ function directiveImageFrameStyle(dimensions?: MediaImageDimensions): CSSPropert
 }
 
 function createDirectiveImageState(params: {
-  cacheKey: string
   geometryKey: string
   id: string
-  initialCached: CachedDirectiveImage | undefined
   isUrl: boolean
   stateKey: string
 }) {
@@ -223,8 +212,8 @@ function createDirectiveImageState(params: {
     key: params.stateKey,
     // `src` is the bounded thumbnail painted inline; `zoomSrc` is the full-
     // resolution source the lightbox and download use (#93204).
-    src: params.isUrl ? params.id : (params.initialCached?.src ?? null),
-    zoomSrc: params.isUrl ? params.id : (params.initialCached?.zoomSrc ?? null)
+    src: params.isUrl ? params.id : (null as null | string),
+    zoomSrc: params.isUrl ? params.id : (null as null | string)
   }
 }
 
@@ -292,22 +281,6 @@ function resolveDirectiveImageOwner(
   }
 }
 
-function isDirectiveImageRemote(
-  owner: { connectionId?: string; profile?: string } | undefined,
-  profileOnly: boolean,
-  connection: ReturnType<typeof $connection.get>
-): boolean {
-  if (owner?.connectionId) {
-    return owner.connectionId !== LOCAL_CONNECTION_ID || !hostHas('nativeHostFiles')
-  }
-
-  if (profileOnly) {
-    return Boolean(connection?.mode === 'remote' || !hostHas('nativeHostFiles'))
-  }
-
-  return Boolean(connection?.mode === 'remote' || isRemoteGateway())
-}
-
 /** Image refs render as a thumbnail rather than a chip — matches how persisted
  * messages render after the backend embeds the data URL, so the UX is stable
  * across initial send and refresh. */
@@ -316,30 +289,36 @@ const DirectiveImage: FC<{ id: string; label: string }> = ({ id: refId, label })
   const scope = useComposerScope()
   const { connectionId: scopeConnectionId, profile: scopeProfile, profileOnly: rawProfileOnly } = scope
   const connection = useStore($connection)
-  const endpointGeneration = useStore($directiveImageEndpointGeneration)
   const profileOnly = Boolean(rawProfileOnly)
   const owner = useMemo(
     () => resolveDirectiveImageOwner(scopeConnectionId, scopeProfile, profileOnly),
     [profileOnly, scopeConnectionId, scopeProfile]
   )
-  const remote = isDirectiveImageRemote(owner, profileOnly, connection)
-  const deferRead = !remote && deferNetworkPreview(id)
+  const deferRead = defersAutomaticMediaPreview(id, owner)
   // `blob:` joins the direct-URL set: the object URL is already renderer-local
   // (the whole point of the OS-drop preview path), so painting it is free of
   // the IPC read the path branch would issue.
   const isUrl = /^(?:https?|data|blob):/i.test(id)
-  const bridge = window.hermesDesktop
-  const geometryKey = useMemo(
-    () => (isUrl || !id ? '' : mediaImageKey(id, profileOnly ? null : connection, owner)),
-    [connection, id, isUrl, owner, profileOnly]
+  const geometryOwner = useMemo(
+    () => (profileOnly && scopeConnectionId ? { ...owner, connectionId: scopeConnectionId } : owner),
+    [owner, profileOnly, scopeConnectionId]
   )
-  const scopePrefix = profileOnly ? 'p' : remote ? 'r' : 'l'
-  const cacheKey = geometryKey ? `${scopePrefix}:${geometryKey}` : ''
-  const stateKey = isUrl ? id : `${endpointGeneration}:${cacheKey || id}`
-  const initialCached = !isUrl && cacheKey && !deferRead ? getCachedDirectiveImage(bridge, cacheKey) : undefined
+  const geometryKey = useMemo(
+    () => (isUrl || !id ? '' : mediaImageKey(id, connection, geometryOwner)),
+    [connection, geometryOwner, id, isUrl]
+  )
+  const stateKey = isUrl
+    ? id
+    : JSON.stringify([
+        id,
+        deferRead,
+        owner?.connectionId ?? (owner ? '' : (connection?.connectionId ?? '')),
+        owner?.profile ?? (owner ? '' : (connection?.profile ?? '')),
+        profileOnly ? (scopeConnectionId ?? connection?.connectionId ?? '') : ''
+      ])
   const placeholderRef = useRef<HTMLSpanElement>(null)
 
-  const buildInitialState = () => createDirectiveImageState({ cacheKey, geometryKey, id, initialCached, isUrl, stateKey })
+  const buildInitialState = () => createDirectiveImageState({ geometryKey, id, isUrl, stateKey })
 
   const [state, setState] = useState(buildInitialState)
 
@@ -360,39 +339,41 @@ const DirectiveImage: FC<{ id: string; label: string }> = ({ id: refId, label })
     }
 
     let alive = true
-    const pending = loadDirectiveImage(bridge, cacheKey, async () => {
-      // Remote gateway: the image lives on the gateway's disk, not ours — fetch
-      // it over the authenticated API. Local: read it straight off this disk.
-      const url =
-        bridge && remote
-          ? await gatewayMediaDataUrl(id, owner ? { owner } : undefined)
-          : await bridge?.readFileDataUrl(id, 'automatic')
+    const load = window.hermesDesktop ? resolveMediaDisplaySrc(id, owner) : Promise.resolve('')
 
-      // An unreadable file (moved, pruned, out of reach) falls back to the
-      // chip rather than leaving the placeholder pulsing forever.
-      return isReadFileErrorResult(url) || !url ? null : url
-    })
+    void load
+      .then(async url => {
+        if (!alive) {
+          return
+        }
 
-    void pending.then(entry => {
-      if (!alive) {
-        return
-      }
+        // An unreadable file (moved, pruned, out of reach) falls back to the
+        // chip rather than leaving the placeholder pulsing forever.
+        if (!url) {
+          setState(current => (current.key === stateKey ? { ...current, failed: true } : current))
 
-      if (!entry) {
-        setState(current => (current.key === stateKey ? { ...current, failed: true } : current))
+          return
+        }
 
-        return
-      }
+        const thumbnail = await downscaleDataUrlForPreview(url)
 
-      setState(current =>
-        current.key === stateKey ? { ...current, src: entry.src, zoomSrc: entry.zoomSrc } : current
-      )
-    })
+        if (!alive) {
+          return
+        }
+
+        const inlineSrc = thumbnail && thumbnail !== FALLBACK_PLACEHOLDER ? thumbnail : url
+        setState(current => (current.key === stateKey ? { ...current, src: inlineSrc, zoomSrc: url } : current))
+      })
+      .catch(() => {
+        if (alive) {
+          setState(current => (current.key === stateKey ? { ...current, failed: true } : current))
+        }
+      })
 
     return () => {
       alive = false
     }
-  }, [bridge, cacheKey, id, needsLoad, owner, remote, seen, stateKey])
+  }, [id, needsLoad, owner, seen, stateKey])
 
   if (failed || deferRead) {
     // The thumbnail's stand-in: an image ref's path is usually a gateway cache path, so name the file.

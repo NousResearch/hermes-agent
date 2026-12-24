@@ -763,6 +763,72 @@ def _apply_view_policy_update(name: str, key: Any, srv: Any, new_cfg: dict[str, 
     return _commit_view_policy_update(name, key, srv, new_cfg, scope)
 
 
+def _server_is_wedged(server: Any) -> bool:
+    """True when a cached server's background run task has already exited (can never wake)."""
+    task = getattr(server, "_task", None)
+    done_fn = getattr(task, "done", None)
+    if callable(done_fn):
+        try:
+            return bool(done_fn())
+        except Exception:
+            logger.debug("MCP server wedged-task probe failed", exc_info=True)
+            return False
+    return False
+
+
+def _server_needs_enable_recovery(name: str, server: Any) -> bool:
+    """Whether an already-cached server needs teardown + fresh discovery on an explicit ``enable``."""
+    if getattr(server, "session", None) is None or _server_is_wedged(server):
+        return True
+    registered = getattr(server, "_registered_tool_names", None)
+    if getattr(server, "_was_parked", False) and not registered:
+        return True
+    advertises_fn = getattr(server, "_advertises_tools", None)
+    advertises = True
+    if callable(advertises_fn):
+        try:
+            advertises = bool(advertises_fn())
+        except Exception:
+            logger.debug("MCP server '%s': _advertises_tools probe failed", name, exc_info=True)
+            advertises = True
+    if advertises and not registered:
+        try:
+            from tools.registry import registry  # health: allow PLC0415 -- avoid registry<->mcp cycle
+            if not registry.get_tool_names_for_toolset(f"mcp-{name}"):
+                return True
+        except Exception:
+            logger.debug("MCP server '%s': registry toolset lookup failed during enable recovery", name, exc_info=True)
+            return True
+    return False
+
+
+def recover_enabled_mcp_server(name: str, *, scope: Any = None) -> bool:
+    """Make an explicit ``enable`` idempotent for a server already cached in an unhealthy state."""
+    from agent.tool_snapshot import reprobe_tool_availability  # health: allow PLC0415 -- avoid mcp<->agent startup import
+
+    if scope is None:
+        scope = _models._mcp_registry_scope()
+    with _store.lock:
+        key = _resolve_server_key(name, scope, current=False)
+        for mapping in (_store.connect_errors, _store.connect_failures, _store.connect_retry_after):
+            mapping.pop(key, None)
+            mapping.pop(name, None)
+        server = _store.servers.get(key)
+        connecting = key in _store.connecting
+    if server is None or connecting:
+        return False
+    if not _server_needs_enable_recovery(name, server):
+        return False
+    logger.info(
+        "MCP server '%s': explicit enable tearing down unhealthy/tool-less cached session for clean reconnect",
+        name,
+    )
+    shutdown_mcp_servers(scope=scope, names={name})
+    with contextlib.suppress(Exception):
+        reprobe_tool_availability()
+    return True
+
+
 def reconcile_mcp_servers_with_config() -> dict[str, list[str]]:
     from tools.mcp import handlers as _registration  # health: allow PLC0415 -- avoid registration<->runtime cycle
     from tools.mcp import transport as _config  # health: allow PLC0415 -- avoid config<->runtime cycle
@@ -816,12 +882,25 @@ def reconcile_mcp_servers_with_config() -> dict[str, list[str]]:
         except Exception:
             logger.warning("MCP server '%s': hot policy update failed; restarting server", name, exc_info=True)
             policy_needs_teardown.append(name)
-    teardown = sorted(set(stale) | set(changed) | set(policy_needs_teardown))
+    wedged = sorted(name for name in (live & wanted) if _server_is_wedged(live_by_name[name][1]))
+    teardown = sorted(set(stale) | set(changed) | set(policy_needs_teardown) | set(wedged))
     if teardown:
-        logger.info("MCP server(s) %s removed, disabled, or config changed; disconnecting", ", ".join(teardown))
+        logger.info("MCP server(s) %s removed, disabled, wedged, or config changed; disconnecting", ", ".join(teardown))
         shutdown_mcp_servers(scope=scope, names=set(teardown))
     for key in lazy:
         _discovery._forget_lazy_server(key)
+    with _store.lock:
+        parked_to_wake = [
+            _store.servers[key]
+            for name in wanted
+            if (key := _resolve_server_key(name, scope, current=False)) in _store.servers
+            and key not in _store.connecting
+            and getattr(_store.servers[key], "_was_parked", False)
+            and getattr(_store.servers[key], "session", None) is None
+            and not _discovery._connect_cooldown_active(name)
+        ]
+    for srv in parked_to_wake:
+        _signal_reconnect(srv)
     _registration.reconcile_adopter_utilities(servers, scope)
     added = _discovery._awaiting_connect(wanted, scope)
     if added:

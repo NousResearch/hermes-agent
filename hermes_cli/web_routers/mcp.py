@@ -416,6 +416,14 @@ async def set_mcp_server_enabled(name: str, body: MCPEnabledToggle, profile: Opt
                 raise HTTPException(status_code=409, detail=str(exc)) from exc
             except ValueError as exc:
                 raise HTTPException(status_code=400, detail=str(exc)) from exc
+            if enabled:
+                try:
+                    from tools.mcp.manager import discover_mcp_tools  # health: allow PLC0415 -- lazy MCP import in web route
+                    from tools.mcp.runtime import recover_enabled_mcp_server  # health: allow PLC0415 -- lazy MCP import in web route
+                    if recover_enabled_mcp_server(name):
+                        discover_mcp_tools()
+                except Exception:  # health: allow BLE001 -- best-effort recovery after persisting enabled toggle; traceback logged via _log
+                    _log.debug("MCP enable recovery skipped for %s", name, exc_info=True)
         return {"ok": True, "name": name, "enabled": enabled}
 
     return await asyncio.to_thread(_run)

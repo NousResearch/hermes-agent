@@ -26,7 +26,10 @@ import sys
 # CXX, so each compiler's own linker is rewritten with it.
 _COMPILERS = (("CC", "LDSHARED"), ("CXX", "LDCXXSHARED"))
 _GCC_FAMILY = {"clang": "gcc", "clang++": "g++"}
-_RECORDED = ("CC", "CXX", "LDSHARED", "LDCXXSHARED", "AR")
+_RECORDED = ("CC", "CXX", "LDSHARED", "LDCXXSHARED", "AR", "ANDROID_API_LEVEL")
+# Termux's Python targets API 24; an interpreter that records no level is still
+# an Android build, and maturin stamps its wheel tag from ANDROID_API_LEVEL.
+_ANDROID_API_LEVEL = "24"
 
 _MISSING_COMPILER = (
     re.compile(r"No such file or directory: '([^']+)'"),
@@ -78,13 +81,26 @@ def pinned_build_defaults(python: Path, env: Mapping[str, str]) -> dict[str, str
 
     Callers ``setdefault`` them, so a CC/CXX/AR the user set always wins. A recorded
     compiler with no gcc-family equivalent on PATH is left alone; the build then
-    fails and ``missing_compiler_remedy`` names the fix.
+    fails and ``missing_compiler_remedy`` names the fix. On Android/Termux the
+    interpreter's Android API level is exported as well: Rust extension builds
+    stamp the wheel tag from it and stop with "Failed to determine Android API
+    level" without it (#123860).
     """
     if sys.platform == "darwin":
         return {"AR": "/usr/bin/ar"}
-    if sys.platform != "linux":
+    if sys.platform == "win32":
         return {}
-    return _linux_defaults(_recorded_toolchain(str(python)), env)
+    recorded = _recorded_toolchain(str(python))
+    defaults: dict[str, str] = {}
+    # sysconfig returns the level as an int on Termux's CPython.
+    api_level = str(recorded.get("ANDROID_API_LEVEL") or "")
+    if api_level.isdigit():
+        defaults["ANDROID_API_LEVEL"] = api_level
+    elif sys.platform == "android":
+        defaults["ANDROID_API_LEVEL"] = _ANDROID_API_LEVEL
+    if sys.platform == "linux":
+        defaults.update(_linux_defaults(recorded, env))
+    return defaults
 
 
 def missing_compiler_remedy(output: str) -> str:

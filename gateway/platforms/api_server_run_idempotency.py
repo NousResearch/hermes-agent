@@ -44,6 +44,7 @@ def _encode_status(status: dict[str, Any]) -> str:
 
 
 def _decode_status(status_json: Any, *, run_id: str | None = None) -> dict[str, Any]:
+    fallback = {"run_id": run_id, "status": "unknown"} if run_id is not None else {"status": "unknown"}
     try:
         parsed = json.loads(status_json)
     except (ValueError, TypeError):
@@ -51,13 +52,22 @@ def _decode_status(status_json: Any, *, run_id: str | None = None) -> dict[str, 
             "Corrupted status_json in run_idempotency for run_id=%s; treating status as unknown",
             run_id,
         )
-        return {"run_id": run_id, "status": "unknown"} if run_id is not None else {"status": "unknown"}
+        return fallback
     if not isinstance(parsed, dict):
         logger.warning(
             "Non-object status_json in run_idempotency for run_id=%s; treating status as unknown",
             run_id,
         )
-        return {"run_id": run_id, "status": "unknown"} if run_id is not None else {"status": "unknown"}
+        return fallback
+    if not isinstance(parsed.get("status"), str):
+        logger.warning(
+            "Non-string status field in run_idempotency status_json for run_id=%s; treating status as unknown",
+            run_id,
+        )
+        normalized = {**parsed, "status": "unknown"}
+        if run_id is not None:
+            normalized.setdefault("run_id", run_id)
+        return normalized
     return parsed
 
 
@@ -225,14 +235,15 @@ class RunIdempotencyStore:
                 )
                 prune = True
             else:
-                if not isinstance(parsed, dict):
+                status_value = parsed.get("status") if isinstance(parsed, dict) else None
+                if not isinstance(parsed, dict) or not isinstance(status_value, str):
                     logger.warning(
-                        "Pruning stale run_idempotency row with non-object status_json (scope=%s, key=%s)",
+                        "Pruning stale run_idempotency row with malformed status_json (scope=%s, key=%s)",
                         stale_scope, stale_key,
                     )
                     prune = True
                 else:
-                    prune = parsed.get("status") in TERMINAL_STATUSES
+                    prune = status_value in TERMINAL_STATUSES
             if prune:
                 self._conn.execute(
                     "DELETE FROM run_idempotency WHERE scope=? AND idempotency_key=?", (stale_scope, stale_key))

@@ -38,7 +38,10 @@ def _insert_corrupt_row(
     store._conn.commit()
 
 
-@pytest.mark.parametrize("bad_json", ["{bad", "[]", "null", '"str"'])
+@pytest.mark.parametrize(
+    "bad_json",
+    ["{bad", "[]", "null", '"str"', '{"status": []}', '{"status": {"a": 1}}'],
+)
 def test_corrupt_status_json_does_not_raise_and_preserves_idempotency(tmp_path, bad_json):
     store = RunIdempotencyStore(str(tmp_path / "idem.db"))
     try:
@@ -73,7 +76,7 @@ def test_corrupt_status_json_does_not_raise_and_preserves_idempotency(tmp_path, 
         store.close()
 
 
-@pytest.mark.parametrize("bad_json", ["{bad", "[]"])
+@pytest.mark.parametrize("bad_json", ["{bad", "[]", '{"status": []}', '{"status": {"a": 1}}'])
 def test_stale_corrupt_status_json_row_is_pruned_after_retention(
     tmp_path, monkeypatch, bad_json
 ):
@@ -91,7 +94,8 @@ def test_stale_corrupt_status_json_row_is_pruned_after_retention(
 
 
 @pytest.mark.asyncio
-async def test_corrupt_status_json_http_poll_recovers_dead_owner(tmp_path):
+@pytest.mark.parametrize("bad_json", ["{bad", '{"status": []}', '{"status": {"a": 1}}'])
+async def test_corrupt_status_json_http_poll_recovers_dead_owner(tmp_path, bad_json):
     path = tmp_path / "idem.db"
     scope = hashlib.sha256(b"default\0unauthenticated-test-listener").hexdigest()
     store = RunIdempotencyStore(str(path))
@@ -102,7 +106,7 @@ async def test_corrupt_status_json_http_poll_recovers_dead_owner(tmp_path):
             key="corrupt-key",
             fingerprint="fp",
             run_id="run_corrupt_http",
-            status_json="{bad",
+            status_json=bad_json,
             owner_pid=999_999_999,
             owner_started=1,
         )

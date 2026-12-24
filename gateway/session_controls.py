@@ -1021,6 +1021,14 @@ class AuthorityConnection:
             # fields (``display_content``, ``display_kind``); ``content`` stays the stored text.
             from hermes_cli.web_routers.sessions import _project_for_display
             transcript['messages'] = await to_thread(_project_for_display, history, home=self.authority.profile_id)
+        # Every resume resets the prompt digest after the final await so the next settled
+        # session.info sends the full prompt even if a client (e.g. an older TUI resuming with
+        # an abbreviated ID) dropped an in-flight prompt update before seeing this reply.
+        resumed_live = self.authority.sessions.get(snapshot.handle.ref.session_id)
+        if resumed_live is not None:
+            with resumed_live.event_stream.lock:
+                resumed_live.event_stream.last_settled_prompt_digest = None
+                resumed_live.event_stream.prompt_digest_generation += 1
         return {'session_id': ref.session_id, 'stored_session_id': ref.session_id, **transcript, **display,
                 'running': snapshot.handle.execution_state == 'running',
                 'authority_epoch': snapshot.handle.authority_epoch,

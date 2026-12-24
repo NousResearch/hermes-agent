@@ -489,8 +489,8 @@ def publish_settled_info(turn, agent) -> None:
                 digest_gen = stream.prompt_digest_generation
                 if next_digest is not None and stream.last_settled_prompt_digest == next_digest:
                     info.pop("system_prompt", None)
-        published = turn._publish_execution("session.info", info)
-        if stream is not None and published is not False:
-            with stream.lock:
-                if stream.prompt_digest_generation == digest_gen:
+                published = turn._publish_execution("session.info", info)
+                if published is not False and stream.prompt_digest_generation == digest_gen:
                     stream.last_settled_prompt_digest = next_digest
+        else:
+            turn._publish_execution("session.info", info)

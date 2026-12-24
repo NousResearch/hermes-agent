@@ -1349,21 +1349,22 @@ def _apply_context_engine_selection(
 
 def _notify_context_engine_turn_complete(
     agent: Any, messages: list[dict[str, Any]], *, usage: Optional[dict[str, Any]] = None, logger: Any,
-    saved: bool | None = None, vetoed: bool = False, completed: bool = False, **meta: Any
+    saved: bool | None = None, vetoed: bool = False, completed: bool = False,
+    late_user_stop: bool = False, **meta: Any
 ) -> None:
     """Notify the active context engine that a user turn has finished (fail-open; the engine
     gets a copy so it cannot mutate the persisted transcript).
 
-    ``saved``/``vetoed``/``completed`` carry the actual durable post-persist outcome to the
-    host snapshot path only; they stay OUT of ``**meta`` so the legacy ``on_turn_complete``
-    hook keeps receiving exactly its historical keyword set (exact-signature third-party
-    overrides must not break)."""
+    ``saved``/``vetoed``/``completed``/``late_user_stop`` carry the actual durable post-persist
+    outcome to the host snapshot path only; they stay OUT of ``**meta`` so the legacy
+    ``on_turn_complete`` hook keeps receiving exactly its historical keyword set
+    (exact-signature third-party overrides must not break)."""
     engine = getattr(agent, "context_compressor", None)
     from agent.context_engine.host import observe_turn
     observe_turn(engine, messages, usage, turn_id=meta.get("turn_id"), task_id=meta.get("task_id"),
                  api_call_count=meta.get("api_call_count", 0), interrupted=meta.get("interrupted", False),
                  failed=meta.get("failed", False), turn_exit_reason=meta.get("turn_exit_reason"),
-                 saved=saved, vetoed=vetoed, completed=completed)
+                 saved=saved, vetoed=vetoed, completed=completed, late_user_stop=late_user_stop)
     if not engine_overrides_hook(engine, "on_turn_complete"):
         return
     try:

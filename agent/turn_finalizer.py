@@ -667,6 +667,15 @@ def _restore_unsubmitted_corrections(agent, messages, interrupted) -> None:
     take_back_undispatched_steers(agent, messages)
 
 
+def _late_user_stop_pending(agent) -> bool:
+    """Whether the user's Stop is pending right now: one that landed after the loop ended but
+    before the turn-end settlement (``_settle_leftover_steer``) clears it. Read live and
+    non-destructively — the settlement later still consumes it; this only lets the snapshot
+    eligibility see a Stop that arrived during finalization."""
+    from agent.interrupt_control import is_user_stop
+    return is_user_stop(agent)
+
+
 def finalize_turn(
     agent, *, final_response, api_call_count, interrupted, failed, messages, conversation_history,
     effective_task_id, turn_id, user_message, original_user_message, _should_review_memory,
@@ -849,10 +858,13 @@ def finalize_turn(
             interrupted=interrupted, failed=failed, turn_exit_reason=_turn_exit_reason,
             # Actual durable post-persist outcome: ``saved`` is the real
             # ``_persist_session`` result (False when the guarded persist step raised);
-            # ``vetoed``/``completed`` are this turn's explicit verdicts. Fail-closed:
-            # the engine treats anything but literal ``saved=True`` on a completed,
-            # non-failed, non-interrupted, non-vetoed turn as NOT success.
+            # ``vetoed``/``completed`` are this turn's explicit verdicts; ``late_user_stop``
+            # is the live pending-Stop read (the settlement below has not consumed it yet).
+            # Fail-closed: the engine treats anything but literal ``saved=True`` on a completed,
+            # non-failed, non-interrupted, non-vetoed, non-stopped turn with the successful
+            # text-response exit marker as NOT success.
             saved=saved, vetoed=vetoed, completed=completed,
+            late_user_stop=_late_user_stop_pending(agent),
         )
     except Exception as exc:
         logger.warning("on_turn_complete notification failed: %s", exc)

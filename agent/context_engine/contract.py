@@ -108,6 +108,16 @@ def message_snapshot(messages: Sequence[Mapping[str, object]]) -> tuple[MessageV
     return tuple(row_snapshot(message) for message in messages)
 
 
+# The successful text-response turn close (``turn_final_response``'s
+# ``text_response(finish_reason=...)``) — the only positive marker of an actual successful host
+# lifecycle. Every other exit reason fails closed as NOT eligible: the loop's initial ``unknown``,
+# a missing reason, the documented advisory abnormal exits (``empty_response_exhausted``,
+# ``local_processing_error(...)``, ``redirect_restart_limit_exceeded``,
+# ``rebuilt_restart_limit_exceeded`` — incomplete turns the loop still reports as ``completed``),
+# and recovery/budget/handoff exits.
+_SUCCESS_TURN_EXIT_PREFIX = "text_response("
+
+
 @dataclass(frozen=True, slots=True)
 class TurnSnapshot:
     """A finalized turn: its messages, usage and how it ended."""
@@ -128,20 +138,29 @@ class TurnSnapshot:
     saved: bool | None = None
     vetoed: bool = False
     completed: bool = False
+    # A user Stop that landed after the loop ended but before the turn-end settlement cleared it
+    # (read live, non-destructively, at snapshot time). The turn was stopped, not completed: the
+    # snapshot is observed before the settlement consumes the Stop, so the host pipes this in.
+    late_user_stop: bool = False
 
     @property
     def is_durable_success(self) -> bool:
         """Whether this turn's persistence is a verified success eligible for future prepare work.
 
         Fail-closed: only the literal actual ``saved is True`` on a completed turn that neither
-        failed, was interrupted, nor was vetoed qualifies. Missing/unknown ``saved`` (``None``),
-        ``False``, or any failure/interruption/veto/abnormal exit does NOT."""
+        failed, was interrupted, was vetoed, nor was stopped by a late user Stop qualifies, AND the
+        turn must carry the positive successful-lifecycle exit marker (``text_response(...)``).
+        Missing/unknown ``saved`` (``None``), ``False``, a missing/unknown exit reason, or any
+        failure/interruption/veto/late-Stop/abnormal exit does NOT — the legacy advisory
+        ``completed`` verdict alone is not proof of a successful lifecycle."""
         return (
             self.saved is True
             and self.completed is True
             and not self.failed
             and not self.interrupted
             and not self.vetoed
+            and not self.late_user_stop
+            and str(self.turn_exit_reason or "").startswith(_SUCCESS_TURN_EXIT_PREFIX)
         )
 
 

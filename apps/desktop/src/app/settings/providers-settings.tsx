@@ -904,6 +904,7 @@ function useFocusEnvKey(
 ) {
   const handledTokenRef = useRef<null | number>(null)
 
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- one-shot focus-token latch avoids re-rendering after focusing the input, not an atom mirror
   useEffect(() => {
     if (!request || !apiKeysShown || handledTokenRef.current === request.token) {
       return

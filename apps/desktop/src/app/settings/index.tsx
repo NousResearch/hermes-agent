@@ -493,7 +493,7 @@ export function SettingsView({ onClose, onConfigSaved, onMainModelChanged, statu
       params.set('tab', 'providers')
       params.set('pview', 'keys')
       params.set('key', envKey)
-      navigate({ hash, pathname, search: `?${params.toString()}` }, { replace: true })
+      void navigate({ hash, pathname, search: `?${params.toString()}` }, { replace: true })
     },
     [hash, navigate, pathname, search]
   )

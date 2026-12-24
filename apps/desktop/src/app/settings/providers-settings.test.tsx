@@ -953,44 +953,53 @@ describe('ProvidersSettings', () => {
 
   it('normalizes the gemini card as Google AI Studio API and opens it for GOOGLE_API_KEY or GEMINI_API_KEY', async () => {
     $shellChoice.set(true)
+    const originalScrollIntoView = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollIntoView')
     Element.prototype.scrollIntoView = vi.fn()
-    getEnvVars.mockResolvedValue({
-      GEMINI_API_KEY: keyVar({
-        description: 'Google AI Studio API key (alias for GOOGLE_API_KEY)',
-        provider: 'gemini',
-        provider_label: 'Gemini API key',
-        provider_primary: false
-      }),
-      GOOGLE_API_KEY: keyVar({
-        description: 'Google AI Studio API key (also recognized as GEMINI_API_KEY)',
-        provider: 'gemini',
-        provider_label: 'Gemini API key',
-        provider_primary: true,
-        url: 'https://aistudio.google.com/app/apikey'
-      }),
-      OPENROUTER_API_KEY: keyVar({
-        is_set: true,
-        provider: 'openrouter',
-        provider_label: 'OpenRouter',
-        provider_primary: true,
-        redacted_value: 'sk-or-…1234'
+    try {
+      getEnvVars.mockResolvedValue({
+        GEMINI_API_KEY: keyVar({
+          description: 'Google AI Studio API key (alias for GOOGLE_API_KEY)',
+          provider: 'gemini',
+          provider_label: 'Gemini API key',
+          provider_primary: false
+        }),
+        GOOGLE_API_KEY: keyVar({
+          description: 'Google AI Studio API key (also recognized as GEMINI_API_KEY)',
+          provider: 'gemini',
+          provider_label: 'Gemini API key',
+          provider_primary: true,
+          url: 'https://aistudio.google.com/app/apikey'
+        }),
+        OPENROUTER_API_KEY: keyVar({
+          is_set: true,
+          provider: 'openrouter',
+          provider_label: 'OpenRouter',
+          provider_primary: true,
+          redacted_value: 'sk-or-…1234'
+        })
       })
-    })
-    listOAuthProviders.mockResolvedValue({ providers: [] })
+      listOAuthProviders.mockResolvedValue({ providers: [] })
 
-    render(
-      <ProvidersSettings
-        focusEnvKey={{ envKey: 'GEMINI_API_KEY', token: 1 }}
-        onClose={vi.fn()}
-        onViewChange={vi.fn()}
-        view="keys"
-      />
-    )
+      render(
+        <ProvidersSettings
+          focusEnvKey={{ envKey: 'GEMINI_API_KEY', token: 1 }}
+          onClose={vi.fn()}
+          onViewChange={vi.fn()}
+          view="keys"
+        />
+      )
 
-    expect(await screen.findByText('Google AI Studio API')).toBeTruthy()
-    expect(screen.queryByText('Gemini API key')).toBeNull()
-    expect(screen.getByPlaceholderText('Paste Google AI Studio API key')).toBeTruthy()
-    expect(screen.queryByPlaceholderText('Paste Gemini API key key')).toBeNull()
-    await waitFor(() => expect(Element.prototype.scrollIntoView).toHaveBeenCalled())
+      expect(await screen.findByText('Google AI Studio API')).toBeTruthy()
+      expect(screen.queryByText('Gemini API key')).toBeNull()
+      expect(screen.getByPlaceholderText('Paste Google AI Studio API key')).toBeTruthy()
+      expect(screen.queryByPlaceholderText('Paste Gemini API key key')).toBeNull()
+      await waitFor(() => expect(Element.prototype.scrollIntoView).toHaveBeenCalled())
+    } finally {
+      if (originalScrollIntoView) {
+        Object.defineProperty(Element.prototype, 'scrollIntoView', originalScrollIntoView)
+      } else {
+        Reflect.deleteProperty(Element.prototype, 'scrollIntoView')
+      }
+    }
   })
 })

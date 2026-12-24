@@ -29,8 +29,8 @@ included), under the same ``exclusive_maintenance`` reservation, so nothing here
   write, applied to a staged copy of the job store before it is published, so no tick ever sees a
   runnable copy), and its first resume starts at its next future run: occurrences that fell due
   while it was paused belong to the source computer.
-* Never taken from the archive: ``shared/nous_auth.json``, ``webapp/`` (the Webapp's sign-in
-  state), ``install_id`` and lock files.
+* Never taken from the archive: the shared Portal login (``SHARED_LOGIN_STORES``), ``webapp/`` (the
+  Webapp's sign-in state), ``install_id`` and lock files.
 * Replace, not merge: in the root home and in every profile the archive carries, a file the archive
   lacks is removed (except the root's ``workspace/``, ``home/`` and non-Hermes dot-entries: HOME's,
   on Hermes Cloud), and the root's ``config.yaml``/``.env``/``auth.json`` keep only their host-owned
@@ -109,7 +109,7 @@ from hermes_cli.backup_restore import (
     _restored_file_metadata,
 )
 from hermes_cli.config import _env_write_lock, atomic_config_replace
-from hermes_cli.home_data_layout import HOME_ENV_FILES
+from hermes_cli.home_data_layout import HOME_ENV_FILES, SHARED_LOGIN_STORES
 from hermes_cli.import_record import UNFINISHED_MARKER, record_undo_point
 from hermes_cli.profiles import ProfileIdentitySettlementPending, get_profile_dir
 from hermes_cli.profiles_remove import _rmtree_make_writable, _rmtree_with_retry
@@ -145,7 +145,7 @@ HOST_CONFIG_KEYS = (
     "max_concurrent_sessions", "max_live_sessions",
 )
 
-_SHARED_NOUS_STORE = ("shared", "nous_auth.json")
+_SHARED_LOGIN_PARTS = frozenset(tuple(store.split("/")) for store in SHARED_LOGIN_STORES)
 # The machine's identity: a copy would make two installs report as one.
 _HOST_ROOT_FILES = frozenset({"install_id"})
 # The Webapp's sign-in state (its browser credential, native grants, the Portal callback): the
@@ -440,7 +440,7 @@ class KeepHostImport:
     def skips(self, parts: tuple[str, ...]) -> bool:
         """Members the destination keeps its own copy of."""
         home = _home_parts(parts)
-        return (parts[-2:] == _SHARED_NOUS_STORE or (len(parts) == 1 and parts[0] in _HOST_ROOT_FILES)
+        return (parts[-2:] in _SHARED_LOGIN_PARTS or (len(parts) == 1 and parts[0] in _HOST_ROOT_FILES)
                 or parts == (_PROFILES_MANIFEST,)
                 or (len(parts) > 1 and parts[0] in _HOST_ROOT_DIRS)
                 or (parts[-1].endswith(".lock") and home[0] not in _CONTENT_TREES))

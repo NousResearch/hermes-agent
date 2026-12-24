@@ -263,6 +263,11 @@ SIDE_AGENT_HINT = (
     "instead of trying to connect it here."
 )
 
+# A side agent has no manage_connections, so a gateway hint that names it is one it cannot follow.
+SIDE_AGENT_ACCESS_HINT = (
+    "Only the main agent can ask the user for access to this app, so report that back and do not retry."
+)
+
 CARD_HINT = (
     "This app is not connected. Call manage_connections to open a connection card for it; "
     "there is no link to show the user."

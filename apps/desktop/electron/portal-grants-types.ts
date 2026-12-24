@@ -23,5 +23,5 @@ export interface PortalGrantApproval {
   requestId: string
 }
 
-/** `signed-out`: this app has no Portal login of its own, so the person answers in the browser. */
+/** `signed-out`: this app has no Portal login that may answer, so the person answers in the browser. */
 export type PortalGrantRead = { kind: 'request'; request: PortalGrantRequest } | { kind: 'signed-out' }

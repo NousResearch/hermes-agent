@@ -111,9 +111,20 @@ export function createPortalGrants(deps: PortalGrantsDeps) {
       const id = requestIdOf(requestId)
       const token = await deps.accessToken()
 
-      return token
-        ? { kind: 'request', request: requestOf(await deps.request(url(id), { bearer: token, method: 'GET' })) }
-        : { kind: 'signed-out' }
+      if (!token) {
+        return { kind: 'signed-out' }
+      }
+
+      try {
+        return { kind: 'request', request: requestOf(await deps.request(url(id), { bearer: token, method: 'GET' })) }
+      } catch (error) {
+        // A login from before `grants:approve` cannot answer here; the person can, on the Portal's page.
+        if (readStatusCode(error) === 403) {
+          return { kind: 'signed-out' }
+        }
+
+        throw error
+      }
     },
 
     async approve(approval: unknown): Promise<PortalGrantStatus> {

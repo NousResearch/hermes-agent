@@ -48,10 +48,10 @@ test('§1 authorize URL carries exactly the contract params (client_id, S256, sc
     state: 'STATE123',
     code_challenge: 'CHALLENGE_b64url',
     code_challenge_method: 'S256',
-    scope: 'agents:read agents:connect'
+    scope: 'agents:read agents:connect grants:approve'
   })
   // The contract spells the space as %20, never '+'.
-  expect(url).toContain('scope=agents%3Aread%20agents%3Aconnect')
+  expect(url).toContain('scope=agents%3Aread%20agents%3Aconnect%20grants%3Aapprove')
   expect(url).not.toContain('+')
   // No org param from the desktop: the portal's picker owns team choice.
   expect(parsed.searchParams.has('org')).toBe(false)

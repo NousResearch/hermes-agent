@@ -8,9 +8,9 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Mapping, Optional, Sequence
 
-from tools.connectors.gateway.errors import _opt_str, render_connection_required, uncertain_outcome
+from tools.connectors.gateway.errors import SIDE_AGENT_ACCESS_HINT, _opt_str, render_connection_required, uncertain_outcome
 from tools.connectors.gateway.names import parse_connector_name
-from tools.connectors.turn import connection_surface
+from tools.connectors.turn import SIDE, connection_surface
 
 __all__ = [
     "ACCOUNT_UNREPORTED",
@@ -167,6 +167,8 @@ def render_remote_entry(planned: PlannedCall, remote: Mapping[str, Any]) -> dict
         if connector:
             payload["connector"] = connector
         hint = _opt_str(error.get("hint"))
+        if hint and "manage_connections" in hint and connection_surface() == SIDE:
+            hint = SIDE_AGENT_ACCESS_HINT
         if hint:
             payload["hint"] = hint
         details = error.get("details")

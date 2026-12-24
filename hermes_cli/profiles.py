@@ -21,7 +21,7 @@ from hermes_cli.archive_safe import (
     archive_root_dirs, make_targz, normalize_archive_parts, safe_extract_targz, write_staged_archive_file)
 from hermes_cli import config_backend as _config_backend, projects_db
 from hermes_cli.profiles_config import _migrate_profile_config_if_outdated
-from hermes_cli.home_data_layout import CREDENTIAL_STORE_DIRS, GATEWAY_CONNECTION_STORE_RE, GATEWAY_CONNECTION_STORES, HOME_ENV_FILES, HOST_MANAGED_ROOT_DIRS, PM_RUNTIME_ROOT_DIRS, SECRET_CACHE_STORES, is_proxy_token_path, provider_plugin_snapshot_dir
+from hermes_cli.home_data_layout import CREDENTIAL_STORE_DIRS, GATEWAY_CONNECTION_STORE_RE, GATEWAY_CONNECTION_STORES, HOME_ENV_FILES, HOST_MANAGED_ROOT_DIRS, PM_RUNTIME_ROOT_DIRS, SECRET_CACHE_STORES, SHARED_LOGIN_STORES, is_proxy_token_path, provider_plugin_snapshot_dir
 from hermes_cli.profiles_remove import _rmtree_make_writable, _rmtree_with_retry, delete_failed_error, delete_incomplete_message, record_delete_finished, wait_profile_unowned
 from hermes_cli.profiles_export_scrub import scrub_export_secrets as _scrub_export_secrets
 from hermes_cli.profiles_run_elsewhere import own_profile_dir_when_unlistable, without_profiles_run_elsewhere
@@ -185,6 +185,7 @@ PROFILE_CREDENTIAL_PATHS = frozenset({
     "home",                         # subprocess HOME: gh, git, ssh, npm and skill-CLI credentials
     "backups", "state-snapshots", "backend_migration", "backend_migration.json",  # update/migration store copies
     *GATEWAY_CONNECTION_STORES,     # saved gateways' session tokens + OAuth sign-ins (copies: GATEWAY_CONNECTION_STORE_RE)
+    *SHARED_LOGIN_STORES,           # the login all profiles share, and this Hermes's Portal resume key
     *_OS_CREDENTIAL_STORES,
 })
 _CREDENTIAL_PATH_PARTS = tuple(tuple(p.casefold().split("/")) for p in PROFILE_CREDENTIAL_PATHS)

@@ -378,7 +378,7 @@ def test_nous_inference_auth_logs_do_not_include_secret_values(
     )
     monkeypatch.setenv("HERMES_HOME", str(hermes_home))
 
-    def _fake_refresh_access_token(*, client, portal_base_url, client_id, refresh_token, scope=None):
+    def _fake_refresh_access_token(*, client, portal_base_url, client_id, refresh_token, scope=None, access_token=None):
         del client, portal_base_url, client_id, refresh_token
         return {
             "access_token": refreshed_token,
@@ -910,10 +910,9 @@ def test_refresh_token_exchange_sends_refresh_token_header():
     assert payload["refresh_token"] == "refresh-2"
     assert client.kwargs is not None
     assert client.kwargs["headers"]["x-nous-refresh-token"] == "refresh-1"
-    assert client.kwargs["data"] == {
-        "grant_type": "refresh_token",
-        "client_id": "hermes-cli",
-    }
+    sent = client.kwargs["data"]
+    assert (sent["grant_type"], sent["client_id"]) == ("refresh_token", "hermes-cli")
+    assert "refresh-1" not in sent.values()
 
 
 # =============================================================================
@@ -1115,7 +1114,7 @@ class TestStalePortalBaseUrlMigration:
         refresh_calls = []
 
         def _fake_refresh_access_token(
-            *, client, portal_base_url, client_id, refresh_token, scope=None,
+            *, client, portal_base_url, client_id, refresh_token, scope=None, access_token=None,
         ):
             del client, client_id, refresh_token
             refresh_calls.append(portal_base_url)

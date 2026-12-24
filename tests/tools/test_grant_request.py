@@ -12,6 +12,7 @@ from tools.connectors.gateway import config as gateway_config
 from tools.connectors.grants import permissions_from, request_access
 from tools.connectors.portal.client import PortalConnectorClient
 from tools.connectors.tool import manage_connections
+from tools.managed_gateway_identity import connector_headers
 
 ACCOUNT = "sid.private@example.com"
 
@@ -27,8 +28,8 @@ class Reply:
 
 
 class Portal:
-    def __init__(self, *, exists=True, broken=False):
-        self.exists, self.broken = exists, broken
+    def __init__(self, *, exists=True, broken=False, quiet=False):
+        self.exists, self.broken, self.quiet = exists, broken, quiet
         self.status, self.created, self.calls = "pending", None, []
 
     def request(self, method, url, *, headers=None, json=None, timeout=None):
@@ -40,6 +41,8 @@ class Portal:
             return Reply(500, {"error": {"code": "BOOM", "message": f"no grant for {ACCOUNT}"}})
         if not self.exists:
             return Reply(404, {"error": "not_found"})
+        if self.quiet:
+            return Reply(429, {"error": "ask_again_later"})
         if (method, path) == ("POST", "/api/v1/grants/requests"):
             self.created = json
             return Reply(200, {"request_id": "gr_1", "approve_url": "https://portal.test/grants/gr_1",
@@ -122,10 +125,10 @@ def test_what_the_portal_says_about_an_account_when_it_fails_stays_out_of_the_an
     assert ACCOUNT not in result and ACCOUNT not in caplog.text
 
 
-@pytest.mark.parametrize("access, asked", [
+@pytest.mark.parametrize("permissions, asked", [
     (None, ["read"]), (["write"], ["write"]), (["watch"], ["read", "watch"]), (["delete", "read"], ["read", "delete"])])
-def test_the_user_is_asked_for_what_the_agent_asked_and_no_more(access, asked):
-    assert permissions_from(access) == (asked, None)
+def test_the_user_is_asked_for_what_the_agent_asked_and_no_more(permissions, asked):
+    assert permissions_from(permissions) == (asked, None)
 
 
 def test_an_app_turned_off_for_this_agent_is_not_asked_for(monkeypatch):
@@ -147,7 +150,21 @@ def test_a_portal_without_grants_is_reported_in_words():
 @pytest.mark.parametrize("args, problem", [
     ({"connectors": ["gmail", "slack"]}, "one connector slug"),
     ({"connectors": [{"name": "gmail", "alias": "work"}]}, "one connector slug"),
-    ({"connectors": ["gmail"], "access": ["admin"]}, "'access' takes any of"),
+    ({"connectors": ["gmail"], "permissions": ["admin"]}, "'permissions' takes any of"),
 ])
 def test_a_request_the_user_could_not_answer_is_refused_before_it_is_sent(args, problem):
     assert problem in json.loads(manage_connections({"action": "request_access", **args}))["error"]
+
+
+def test_asking_again_right_after_not_now_tells_the_agent_to_stop():
+    result = json.loads(request_access("gmail", ["read"], None, channel=None, client=Portal(quiet=True).client()))
+    assert "Do not ask again" in result["error"]
+
+
+@pytest.mark.parametrize("pinned, sent", [("inbox-triage", "inbox-triage"), ("", "default"), ("Not a profile!", "default")])
+def test_the_request_and_the_calls_it_is_for_name_the_same_profile(monkeypatch, pinned, sent):
+    """Access is given to one profile; asking as another would leave the refused call refused."""
+    monkeypatch.setenv("HERMES_PROFILE_NAME", pinned)
+    portal = Portal()
+    request_access("gmail", ["read"], None, channel=None, client=portal.client())
+    assert (portal.created["profile"], connector_headers()["x-hermes-profile"]) == (sent, sent)

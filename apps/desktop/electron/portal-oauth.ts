@@ -19,7 +19,11 @@ import { readJsonErrorBody, readStatusCode } from './api-transport'
 import type { NativeTokenSet } from './native-oauth'
 
 export const PORTAL_CLIENT_ID = 'hermes-desktop'
-export const PORTAL_SCOPE = 'agents:read agents:connect'
+/**
+ * `grants:approve` lets this app answer agents' access requests. The Portal grants it at sign-in only: a refresh keeps
+ * the scope the login began with, so one from before this scope answers on the Portal's page until the next sign-in.
+ */
+export const PORTAL_SCOPE = 'agents:read agents:connect grants:approve'
 export const TOKEN_EXCHANGE_GRANT_TYPE = 'urn:ietf:params:oauth:grant-type:token-exchange'
 export const ACCESS_TOKEN_TYPE = 'urn:ietf:params:oauth:token-type:access_token'
 

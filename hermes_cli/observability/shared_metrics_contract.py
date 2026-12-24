@@ -1885,7 +1885,7 @@ def tool_error_class(kwargs: dict[str, Any], outcome: str | None = None) -> str:
 # a code not listed here keeps ``tool_error`` unless its family is backend.
 _CONNECTOR_CODE_CLASSES = {
     **dict.fromkeys(("CONNECTION_REQUIRED", "CONNECTION_EXPIRED"), "connection_required"),
-    "TOOL_NOT_ALLOWED": "not_allowed",
+    **dict.fromkeys(("TOOL_NOT_ALLOWED", "ACCESS_REQUIRED"), "not_allowed"),
     **dict.fromkeys(("ALIAS_REQUIRED", "ALIAS_UNKNOWN"), "alias"),
     "INVALID_ARGUMENTS": "invalid_arguments",
     # Agent-side file input refusals (``tools.connectors.gateway.wire.FILE_ERROR_FAMILIES``).

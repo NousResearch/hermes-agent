@@ -157,7 +157,7 @@ def manage_connections(
         if not gateway_config.connector_allowed(managed[0].name):
             return tool_error(f"{managed[0].name} is turned off for this agent. Only the user can turn it on "
                               "for this agent, in its Connections settings.")
-        permissions, access_error = permissions_from(args.get("access"))
+        permissions, access_error = permissions_from(args.get("permissions"))
         if access_error:
             return tool_error(access_error)
         return request_access(managed[0].name, permissions, args.get("reason"),
@@ -299,7 +299,7 @@ MANAGE_CONNECTIONS_SCHEMA: dict[str, Any] = {
                 "type": "boolean",
                 "description": "reconnect only: restart authorization even if connected (account switch).",
             },
-            "access": {
+            "permissions": {
                 "type": "array",
                 "items": {"type": "string", "enum": list(PERMISSIONS)},
                 "description": "request_access only: the least the task needs (default read).",

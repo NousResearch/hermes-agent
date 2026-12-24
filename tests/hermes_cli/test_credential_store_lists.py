@@ -1,6 +1,7 @@
 """The Bitwarden and 1Password secret caches and the Photon sidecar record are covered by every guard
 over credential stores (profile export, file tools, gateway media delivery, the dashboard Files API,
-backups), at their current location and at the one earlier releases used.
+backups), at their current location and at the one earlier releases used. So are the Portal login every
+profile shares and this Hermes's Portal resume key, except that a backup keeps them.
 
 The current paths come from the writers' own path functions, so moving a store without updating the
 guards, or dropping it from one of them, fails here. The stores sit directly in the profile home: a
@@ -25,6 +26,7 @@ def home(tmp_path, monkeypatch):
     home = tmp_path / "hermes"
     home.mkdir()
     monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.setenv("HERMES_SHARED_AUTH_DIR", str(tmp_path / "shared-store"))
     return home
 
 
@@ -38,8 +40,15 @@ def _current(home: Path) -> tuple[str, ...]:
     return tuple(p.relative_to(home).as_posix() for p in paths)
 
 
+def _shared_login() -> tuple[str, ...]:
+    from hermes_cli import auth_nous, nous_install
+
+    paths = auth_nous._nous_shared_store_path(), nous_install._store_path()
+    return tuple(f"shared/{p.name}" for p in paths)
+
+
 def _stores(home: Path) -> tuple[str, ...]:
-    return (*_current(home), *PREVIOUS_LOCATIONS)
+    return (*_current(home), *PREVIOUS_LOCATIONS, *_shared_login())
 
 
 def _touch(base: Path, rel: str) -> Path:

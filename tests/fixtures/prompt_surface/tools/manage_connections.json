@@ -3,19 +3,6 @@
   "name": "manage_connections",
   "parameters": {
     "properties": {
-      "access": {
-        "description": "request_access only: the least the task needs (default read).",
-        "items": {
-          "enum": [
-            "read",
-            "write",
-            "delete",
-            "watch"
-          ],
-          "type": "string"
-        },
-        "type": "array"
-      },
       "action": {
         "default": "status",
         "description": "status checks hosted connectors and/or plain MCP servers; connect, reconnect, display, rename and request_access take hosted slugs; install, enable, disable, remove and authorize take mcp:true targets.",
@@ -134,6 +121,19 @@
           "mcp"
         ],
         "type": "string"
+      },
+      "permissions": {
+        "description": "request_access only: the least the task needs (default read).",
+        "items": {
+          "enum": [
+            "read",
+            "write",
+            "delete",
+            "watch"
+          ],
+          "type": "string"
+        },
+        "type": "array"
       },
       "query": {
         "description": "status only: case-insensitive substring filter on server/connector name.",

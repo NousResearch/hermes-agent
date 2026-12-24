@@ -31,6 +31,7 @@ _BASE = {"session_id": "s1", "task_id": "t1", "turn_id": "turn-1", "api_request_
     ("CONNECTION_REQUIRED", "product", "connection_required"),
     ("CONNECTION_EXPIRED", "product", "connection_required"),
     ("TOOL_NOT_ALLOWED", "product", "not_allowed"),
+    ("ACCESS_REQUIRED", "product", "not_allowed"),
     ("ALIAS_REQUIRED", "product", "alias"),
     ("ALIAS_UNKNOWN", "product", "alias"),
     ("INVALID_ARGUMENTS", "product", "invalid_arguments"),

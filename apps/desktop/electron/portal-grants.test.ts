@@ -61,6 +61,12 @@ describe('portal grants', () => {
     expect(calls).toEqual([])
   })
 
+  it('leaves the answer to the browser when the login may not approve', async () => {
+    expect(await portal({ token: 'login from before grants:approve' }).grants.read('gr_1')).toEqual({
+      kind: 'signed-out'
+    })
+  })
+
   it('reports the answer that stands when someone else answered first', async () => {
     expect(await portal({ answered: true }).grants.approve(approval)).toBe('denied')
   })

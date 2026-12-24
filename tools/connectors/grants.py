@@ -12,12 +12,13 @@ import logging
 from collections.abc import Callable
 from typing import Any
 
-from hermes_cli.profiles import current_profile_name
 from tools.cards.grant import GRANT, GrantData, Permission
 from tools.cards.model import CardAnswer, CardState
 from tools.cards.run import Card, CardChannel, run_card
-from tools.connectors.gateway.errors import GatewayAuthError, GatewayUnavailable, ToolGatewayError
+from tools.connectors.effects import forget_accounts
+from tools.connectors.gateway.errors import GatewayAuthError, GatewayUnavailable, RateLimited, ToolGatewayError
 from tools.connectors.portal.client import PortalConnectorClient
+from tools.managed_gateway_identity import calling_profile
 from tools.registry import tool_error
 
 logger = logging.getLogger(__name__)
@@ -28,6 +29,8 @@ WAIT_SECONDS = 600.0
 POLL_SECONDS = 3.0
 
 _NOT_AVAILABLE = "This Nous Portal cannot take access requests yet. Tell the user; do not retry."
+_ASKED_TOO_SOON = ("The user said not now a few minutes ago, or has too many of these requests waiting. "
+                   "Do not ask again unless they bring it up.")
 
 _NOTES = {
     CardState.done: "The user allowed it. Retry the call that was refused.",
@@ -44,10 +47,12 @@ def request_access(connector: str, permissions: list[Permission], reason: str | 
     client = client or PortalConnectorClient()
     reason = " ".join((reason or "").split())[:MAX_REASON_CHARS] or None
     try:
-        request = client.request_grant(connector, profile=current_profile_name("default") or "default",
+        request = client.request_grant(connector, profile=calling_profile(),
                                        permissions={p: p in permissions for p in PERMISSIONS}, reason=reason)
     except GatewayUnavailable:
         return tool_error(_NOT_AVAILABLE)
+    except RateLimited:
+        return tool_error(_ASKED_TOO_SOON)
     except ToolGatewayError as exc:
         # The Portal's own words stay out of the result: they could name an account.
         logger.warning("access request for %s was not created: %s (HTTP %s)", connector, type(exc).__name__, exc.status)
@@ -92,6 +97,7 @@ def _look(client: PortalConnectorClient, card: Card[GrantData]) -> None:
         return
     match status:
         case "approved":
+            forget_accounts([card.data.connector])  # the next call may run as the account just allowed
             card.change(state=CardState.done, outcome=f"{card.data.app}: access allowed")
         case "denied":
             card.change(state=CardState.declined, outcome=f"{card.data.app}: access not allowed")
@@ -102,9 +108,9 @@ def _look(client: PortalConnectorClient, card: Card[GrantData]) -> None:
 
 
 def permissions_from(raw: Any) -> tuple[list[Permission], str | None]:
-    """The ``access`` argument as permissions, or what is wrong with it."""
+    """The ``permissions`` argument, or what is wrong with it."""
     names = raw if isinstance(raw, list) else [raw] if raw else ["read"]
     if not set(map(str, names)) <= set(PERMISSIONS):
-        return [], f"'access' takes any of {', '.join(PERMISSIONS)}."
+        return [], f"'permissions' takes any of {', '.join(PERMISSIONS)}."
     # An event carries what it is about, so watch needs read.
     return [p for p in PERMISSIONS if p in names or (p == "read" and "watch" in names)], None

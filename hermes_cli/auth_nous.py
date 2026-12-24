@@ -22,6 +22,7 @@ from urllib.parse import urlparse
 from agent.proxy_bypass import is_loopback_host
 from hermes_cli import hosting
 from hermes_cli.auth_codex import _pool_entries
+from hermes_cli.auth_error_copy import oauth_error_code
 from hermes_cli.auth_constants import (
     _decode_jwt_claims, AUTH_LOCK_TIMEOUT_SECONDS, AuthError, DEFAULT_NOUS_CLIENT_ID,
     DEFAULT_NOUS_INFERENCE_URL, DEFAULT_NOUS_PORTAL_URL, DEFAULT_NOUS_SCOPE, DEFAULT_NOUS_WELCOME_URL,
@@ -30,6 +31,7 @@ from hermes_cli.auth_constants import (
     NOUS_INVOKE_JWT_MIN_TTL_SECONDS, WELCOME_CLAIM_FLAG, _nous_err, httpx)
 from hermes_cli.guest_handoff import drain, note_replacement, result_lines
 from hermes_cli.auth_store_read import read_store_text
+from hermes_cli.nous_install import install_fields, keep_install_key
 
 if TYPE_CHECKING:  # annotation-only; the runtime import would be a cycle
     from hermes_cli.auth import ProviderConfig
@@ -841,21 +843,24 @@ def _try_import_shared_nous_state(*, timeout_seconds: float = 15.0) -> Optional[
 
 def _refresh_access_token(
     *, client: httpx.Client, portal_base_url: str, client_id: str, refresh_token: str,
-    scope: Optional[str] = None,
+    scope: Optional[str] = None, access_token: Optional[str] = None,
 ) -> dict[str, Any]:
     response = client.post(
         f"{portal_base_url}/api/oauth/token",
         headers={"x-nous-refresh-token": refresh_token},
-        data={"grant_type": "refresh_token", "client_id": client_id, **({"scope": scope} if scope else {})})
-    if scope and response.status_code == 400 and _oauth_error_code(response) == "invalid_scope":
+        data={"grant_type": "refresh_token", "client_id": client_id, **({"scope": scope} if scope else {}),
+              **install_fields(portal_base_url, access_token)})
+    if scope and response.status_code == 400 and oauth_error_code(response) == "invalid_scope":
         # A Portal that will not widen a refresh (RFC 6749 §6) refuses the scope without redeeming
         # the token: refresh as before; the login keeps the scope it has.
         return _refresh_access_token(
-            client=client, portal_base_url=portal_base_url, client_id=client_id, refresh_token=refresh_token)
+            client=client, portal_base_url=portal_base_url, client_id=client_id, refresh_token=refresh_token,
+            access_token=access_token)
     if response.status_code == 200:
         payload = response.json()
         if "access_token" not in payload:
             raise _nous_err("Refresh response missing access_token", "invalid_token", relogin=True)
+        keep_install_key(portal_base_url, payload)
         return payload
     if 500 <= response.status_code <= 599:
         raise AuthError(
@@ -914,14 +919,6 @@ def _refresh_access_token(
     raise _nous_err(description, code, relogin=relogin)
 
 
-def _oauth_error_code(response: httpx.Response) -> Optional[str]:
-    try:
-        body = response.json()
-    except ValueError:
-        return None
-    return body.get("error") if isinstance(body, dict) and isinstance(body.get("error"), str) else None
-
-
 def _refresh_nous_or_quarantine(
     *, client: httpx.Client, auth_store: dict[str, Any], state: dict[str, Any],
     portal_base_url: str, client_id: str, refresh_token: str, reason: str,
@@ -931,7 +928,8 @@ def _refresh_nous_or_quarantine(
     try:
         return _refresh_access_token(
             client=client, portal_base_url=portal_base_url, client_id=client_id,
-            refresh_token=refresh_token, scope=nous_refresh_scope(state.get("scope")))
+            refresh_token=refresh_token, scope=nous_refresh_scope(state.get("scope")),
+            access_token=state.get("access_token"))
     except AuthError as exc:
         if _is_terminal_nous_refresh_error(exc):
             _quarantine_nous_oauth_state(state, exc, reason=reason)
@@ -1124,7 +1122,7 @@ def refresh_nous_oauth_from_state(
             refreshed = _refresh_access_token(
                 client=client, portal_base_url=state["portal_base_url"],
                 client_id=state["client_id"], refresh_token=refresh_token_value,
-                scope=nous_refresh_scope(state.get("scope")))
+                scope=nous_refresh_scope(state.get("scope")), access_token=state.get("access_token"))
             _apply_nous_refreshed_tokens(
                 state, refreshed, refresh_token_value,
                 inference_base_url=_healed_nous_inference_url(refreshed))

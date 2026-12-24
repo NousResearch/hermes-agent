@@ -149,6 +149,27 @@ def test_rebind_editor_mcp_refuses_corrupt_names_or_missing_scope(base_policy):
     assert exc_info.value.field == 'editor_mcp_json'
 
 
+@pytest.mark.parametrize('operation', ['attach', 'install'])
+def test_non_ascii_fingerprint_is_refused(base_policy, operation):
+    pol = _policy(base_policy, json.dumps({'scope': 's', 'fingerprint': 'é'}))
+    auth = _authority(pol)
+    with pytest.raises(AuthorityRefusal) as exc_info:
+        if operation == 'attach':
+            local_mcp.attach_editor_mcp(auth, pol, [])
+        else:
+            local_mcp.install_editor_mcp(auth, 'sid-1', [])
+    assert exc_info.value.reason == 'storage_unavailable'
+    assert exc_info.value.field == 'editor_mcp_json'
+
+
+def test_unencodable_scope_is_refused_on_rebind(base_policy):
+    pol = replace(_policy(base_policy, json.dumps({'scope': '\ud800'})), toolsets=('mcp-editor_x',))
+    with pytest.raises(AuthorityRefusal) as exc_info:
+        local_mcp.rebind_editor_mcp(_authority(pol), 'sid-1', pol, [])
+    assert exc_info.value.reason == 'storage_unavailable'
+    assert exc_info.value.field == 'editor_mcp_json'
+
+
 def test_valid_none_and_empty_paths_unchanged(base_policy):
     pol = _policy(base_policy, None)
     auth = _authority(pol)

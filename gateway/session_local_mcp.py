@@ -64,6 +64,15 @@ def _parse_editor_mcp_json(raw, *, required: tuple[str, ...] = ()) -> dict | Non
             raise _editor_mcp_refused(f'the stored editor MCP manifest field {key!r} is not a string')
         if key == 'schemas' and not isinstance(value, dict):
             raise _editor_mcp_refused("the stored editor MCP manifest field 'schemas' is not an object")
+    # JSON strings can include lone surrogates. Refuse values that the scope
+    # encoder or the ASCII-only fingerprint comparison cannot consume.
+    for key, encoding in (('scope', 'utf-8'), ('fingerprint', 'ascii')):
+        value = data.get(key)
+        if isinstance(value, str):
+            try:
+                value.encode(encoding)
+            except UnicodeEncodeError as exc:
+                raise _editor_mcp_refused(f'the stored editor MCP manifest field {key!r} is not valid {encoding}') from exc
     if 'names' in data:
         names = data['names']
         if not isinstance(names, dict) or not all(isinstance(k, str) and isinstance(v, str) for k, v in names.items()):

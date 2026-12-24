@@ -1,4 +1,5 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import type * as React from 'react'
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuTrigger } from './context-menu'
@@ -33,7 +34,7 @@ describe('MenuBackdropScrim for top-level DropdownMenu', () => {
     expect(globalThis.document.body.className).toBe('')
     expect(globalThis.document.body.style.pointerEvents).toBe('')
     expect(globalThis.document.body.hasAttribute('data-scroll-locked')).toBe(false)
-    expect(container.getAttribute('aria-hidden')).toBeNull()
+    expect(container.getAttribute('aria-hidden')).toBe('true')
 
     // Radix DismissableLayer attaches its document pointerdown listener after a macrotask.
     await new Promise(resolve => window.setTimeout(resolve, 0))
@@ -197,5 +198,114 @@ describe('MenuBackdropScrim for top-level DropdownMenu', () => {
     expect(screen.queryByRole('menu')).toBeNull()
     await waitFor(() => expect(globalThis.document.activeElement).toBe(opener))
     opener.remove()
+  })
+
+  it('hides background siblings with aria-hidden while preserving aria-live regions and restores on close', async () => {
+    const { container } = render(
+      <>
+        <div data-testid="bg-root">
+          <span>Background</span>
+          <div aria-live="polite" data-testid="live-region">
+            Status
+          </div>
+        </div>
+        <div data-testid="bg-sibling">Other</div>
+        <DropdownMenu>
+          <DropdownMenuTrigger>Open</DropdownMenuTrigger>
+          <DropdownMenuContent>
+            <DropdownMenuItem>Item</DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
+      </>
+    )
+    const bgSibling = screen.getByTestId('bg-sibling')
+    const liveRegion = screen.getByTestId('live-region')
+    const bgText = screen.getByText('Background')
+
+    fireEvent.pointerDown(screen.getByRole('button', { name: 'Open' }))
+    const menu = await screen.findByRole('menu')
+    expect(bgSibling.getAttribute('aria-hidden')).toBe('true')
+    expect(bgText.getAttribute('aria-hidden')).toBe('true')
+    expect(liveRegion.getAttribute('aria-hidden')).toBeNull()
+    expect(menu.closest('[aria-hidden="true"]')).toBeNull()
+    expect(container).toBeDefined()
+
+    fireEvent.keyDown(menu, { key: 'Escape' })
+    await waitFor(() => expect(screen.queryByRole('menu')).toBeNull())
+    expect(bgSibling.getAttribute('aria-hidden')).toBeNull()
+    expect(bgText.getAttribute('aria-hidden')).toBeNull()
+  })
+
+  it('keeps native modal lock when DropdownMenuContent uses an explicit non-body portalContainer outside dialog context', async () => {
+    const host = globalThis.document.createElement('div')
+    globalThis.document.body.append(host)
+    render(
+      <DropdownMenu open portalContainer={host}>
+        <DropdownMenuTrigger>Open</DropdownMenuTrigger>
+        <DropdownMenuContent portalContainer={host}>
+          <DropdownMenuItem>Inside dialog</DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
+    )
+
+    await screen.findByRole('menu')
+    expect(globalThis.document.querySelector('[data-slot="menu-backdrop-scrim"]')).toBeNull()
+    expect(globalThis.document.body.hasAttribute('data-hermes-drag-lock')).toBe(false)
+    expect(globalThis.document.body.style.pointerEvents).toBe('none')
+    host.remove()
+  })
+
+  it('places ContextMenu scrim below --z-modal-popover and cycles Tab across multiple focusables', async () => {
+    const { cycleContainerTabFocus } = await import('./menu-scrim')
+    render(
+      <ContextMenu>
+        <ContextMenuTrigger>
+          <div>Target</div>
+        </ContextMenuTrigger>
+        <ContextMenuContent>
+          <ContextMenuItem>Action</ContextMenuItem>
+        </ContextMenuContent>
+      </ContextMenu>
+    )
+    fireEvent.contextMenu(screen.getByText('Target'))
+    const menu = await screen.findByRole('menu')
+    const scrim = globalThis.document.querySelector('[data-slot="menu-backdrop-scrim"]')!
+    expect(scrim.className).toContain('z-[calc(var(--z-modal-popover)-1)]')
+
+    fireEvent.keyDown(menu, { key: 'Escape' })
+    await waitFor(() => expect(screen.queryByRole('menu')).toBeNull())
+
+    const box = globalThis.document.createElement('div')
+    const input = globalThis.document.createElement('input')
+    const btn = globalThis.document.createElement('button')
+    box.append(input, btn)
+    globalThis.document.body.append(box)
+    input.focus()
+
+    let prevented = false
+    cycleContainerTabFocus({
+      currentTarget: box,
+      defaultPrevented: false,
+      key: 'Tab',
+      preventDefault: () => {
+        prevented = true
+      },
+      shiftKey: false
+    } as unknown as React.KeyboardEvent<HTMLElement>)
+    expect(prevented).toBe(false)
+
+    btn.focus()
+    cycleContainerTabFocus({
+      currentTarget: box,
+      defaultPrevented: false,
+      key: 'Tab',
+      preventDefault: () => {
+        prevented = true
+      },
+      shiftKey: false
+    } as unknown as React.KeyboardEvent<HTMLElement>)
+    expect(prevented).toBe(true)
+    expect(globalThis.document.activeElement).toBe(input)
+    box.remove()
   })
 })

@@ -4,17 +4,83 @@ import { cn } from '@/lib/utils'
 
 /** True when an ancestor `DropdownMenu` or `ContextMenu` handles modal
  *  dismissal via `MenuBackdropScrim` instead of Radix's `modal={true}`
- *  (which mutates `document.body.style.pointerEvents`, sets `data-scroll-locked`,
- *  and toggles `aria-hidden` on `#root` — forcing full-document style recalcs
- *  on every open and close). */
+ *  (which mutates `document.body.style.pointerEvents` and sets
+ *  `data-scroll-locked`, forcing full-document style recalcs on open/close). */
 export const MenuModalContext = React.createContext(false)
+
+/** Allows a descendant menu content node with an explicit non-body
+ *  `portalContainer` (e.g. inside a dialog outside `DialogPortalContainerContext`)
+ *  to request Radix's native modal lock from its owning root. */
+export const MenuHostedContainerContext = React.createContext<((hosted: boolean) => void) | null>(null)
 
 // Use a dedicated data-* attribute rather than a `class` on `body`: CSS rules
 // like `[class~='not-prose'] *` put `class` in Blink's whole-subtree attribute
 // invalidation set, so toggling even an unused class on `body` restyles every
 // element in the document (~3,400 elements / 64ms vs ~44 elements / 2ms).
 const DRAG_LOCK_ATTR = 'data-hermes-drag-lock'
+const ARIA_HIDDEN_MARKER = 'data-hermes-aria-hidden'
 const dragLockCounts = new WeakMap<Document, number>()
+const ariaHiddenCounts = new WeakMap<Element, number>()
+const ariaHiddenOriginals = new WeakMap<Element, string | null>()
+const activeScrimFocusStack: HTMLElement[] = []
+let reclaimSuspendedUntilMicrotask = false
+
+/** Briefly pauses `useReclaimScrimFocus` across the current synchronous turn
+ *  (e.g. inside `onOpenChange(false)` before `releaseTypingFocus()` hands focus
+ *  back to the opener) so closing an overlay does not yank focus back into the
+ *  exiting surface before React commits `open={false}`. */
+export function suspendScrimFocusReclaim(): void {
+  if (reclaimSuspendedUntilMicrotask) {
+    return
+  }
+
+  reclaimSuspendedUntilMicrotask = true
+  queueMicrotask(() => {
+    reclaimSuspendedUntilMicrotask = false
+  })
+}
+
+const SKIP_ARIA_HIDDEN_TAGS = new Set(['LINK', 'SCRIPT', 'STYLE', 'TEMPLATE'])
+const LIVE_REGION_SELECTOR = '[aria-live], [role="status"], [role="alert"]'
+const FOCUSABLE_SELECTOR =
+  'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+const ALLOWED_NESTED_LAYER_SELECTOR =
+  '[data-radix-popper-content-wrapper], [data-radix-menu-content], [role="dialog"], [role="alertdialog"]'
+
+/** True when a native Radix modal `Dialog` or `Sheet` currently holds `body`
+ *  scroll-lock or `pointer-events: none`. Scrim-backed overlays opened above an
+ *  active native modal stay `modal={true}` so their pointer events and wheel
+ *  scrolling are not intercepted by the underlying modal's `RemoveScroll` lock. */
+export function isModalLayerActive(): boolean {
+  if (typeof document === 'undefined' || !document.body) {
+    return false
+  }
+
+  return document.body.hasAttribute('data-scroll-locked') || document.body.style.pointerEvents === 'none'
+}
+
+/** Latches whether a scrim-backed overlay should use `modal={false}` +
+ *  `MenuBackdropScrim` (vs Radix's native `modal={true}`) each time `open`
+ *  transitions to `true`, so closing an underlying modal mid-flight does not
+ *  flip `modal` underneath Radix. */
+export function useScrimModalMode(modal: boolean, open: boolean | undefined, forceNative = false): boolean {
+  const [latched, setLatched] = React.useState(() => modal && !forceNative && !isModalLayerActive())
+  const [prevOpen, setPrevOpen] = React.useState(open)
+
+  if (open !== prevOpen) {
+    setPrevOpen(open)
+
+    if (open) {
+      setLatched(modal && !forceNative && !isModalLayerActive())
+    }
+  }
+
+  if (!modal || forceNative) {
+    return false
+  }
+
+  return open === undefined ? !isModalLayerActive() : latched
+}
 
 function acquireDragLock(doc: Document): () => void {
   const next = (dragLockCounts.get(doc) ?? 0) + 1
@@ -56,20 +122,268 @@ export function useMenuDragLock(active: boolean) {
   }, [active])
 }
 
-/** Transparent full-viewport scrim placed directly behind a modal menu's
- *  content inside its portal. Catches outside pointerdown (letting Radix's
- *  `DismissableLayer` dismiss without firing clicks/hover underneath) and blocks
- *  wheel/touch scroll on background panes, without mutating `body` or `#root`. */
+function collectKeepSets(body: HTMLElement, contentNode: HTMLElement) {
+  const keep = new Set<Element>([contentNode])
+  const ancestors = new Set<Element>()
+  const markAncestors = (node: Element) => {
+    let parent = node.parentElement
+
+    while (parent && parent !== body) {
+      ancestors.add(parent)
+      keep.add(parent)
+      parent = parent.parentElement
+    }
+  }
+
+  markAncestors(contentNode)
+
+  for (const live of body.querySelectorAll(LIVE_REGION_SELECTOR)) {
+    keep.add(live)
+    markAncestors(live)
+  }
+
+  return { ancestors, keep }
+}
+
+function releaseHiddenNodes(nodes: Element[]) {
+  for (const node of nodes) {
+    const next = (ariaHiddenCounts.get(node) ?? 1) - 1
+
+    if (next > 0) {
+      ariaHiddenCounts.set(node, next)
+      continue
+    }
+
+    ariaHiddenCounts.delete(node)
+    const original = ariaHiddenOriginals.get(node) ?? null
+    ariaHiddenOriginals.delete(node)
+    node.removeAttribute(ARIA_HIDDEN_MARKER)
+
+    if (!node.hasAttribute('data-aria-hidden')) {
+      if (original === null) {
+        node.removeAttribute('aria-hidden')
+      } else {
+        node.setAttribute('aria-hidden', original)
+      }
+    }
+  }
+}
+
+function hideSiblingsFromAssistiveTech(contentNode: HTMLElement): () => void {
+  const body = contentNode.ownerDocument.body
+
+  if (!body || !body.contains(contentNode)) {
+    return () => undefined
+  }
+
+  const { ancestors, keep } = collectKeepSets(body, contentNode)
+  const hidden: Element[] = []
+
+  const walk = (parent: Element) => {
+    for (const child of Array.from(parent.children)) {
+      if (SKIP_ARIA_HIDDEN_TAGS.has(child.tagName)) {
+        continue
+      }
+
+      if (keep.has(child)) {
+        if (ancestors.has(child)) {
+          walk(child)
+        }
+
+        continue
+      }
+
+      const count = ariaHiddenCounts.get(child) ?? 0
+
+      if (count === 0) {
+        if (child.getAttribute('aria-hidden') === 'true') {
+          continue
+        }
+
+        ariaHiddenOriginals.set(child, child.getAttribute('aria-hidden'))
+        child.setAttribute('aria-hidden', 'true')
+        child.setAttribute(ARIA_HIDDEN_MARKER, 'true')
+      }
+
+      ariaHiddenCounts.set(child, count + 1)
+      hidden.push(child)
+    }
+  }
+
+  walk(body)
+
+  let released = false
+
+  return () => {
+    if (!released) {
+      released = true
+      releaseHiddenNodes(hidden)
+    }
+  }
+}
+
+/** Hides background DOM siblings from screen readers via ref-counted
+ *  `aria-hidden="true"` (preserving `[aria-live]`, `role="status"`, and
+ *  `role="alert"` regions, matching Radix's `hideOthers`) without triggering
+ *  Radix's `body.style.pointerEvents` or `data-scroll-locked` mutations. */
+export function useHideSiblingsFromScreenReaders(active: boolean, contentNode: HTMLElement | null) {
+  React.useLayoutEffect(() => {
+    if (!active || !contentNode) {
+      return undefined
+    }
+
+    return hideSiblingsFromAssistiveTech(contentNode)
+  }, [active, contentNode])
+}
+
+/** Actively reclaims focus when background code (e.g. a delayed composer focus
+ *  retry) pulls focus outside the topmost open scrim-backed overlay, while
+ *  respecting nested overlays and native modal dialogs. */
+export function useReclaimScrimFocus(active: boolean, contentNode: HTMLElement | null) {
+  React.useLayoutEffect(() => {
+    if (!active || !contentNode) {
+      return undefined
+    }
+
+    const doc = contentNode.ownerDocument
+    activeScrimFocusStack.push(contentNode)
+    let lastInside: HTMLElement | null =
+      doc.activeElement instanceof HTMLElement && contentNode.contains(doc.activeElement)
+        ? doc.activeElement
+        : null
+
+    const onFocusIn = (event: FocusEvent) => {
+      const target = event.target
+
+      if (!(target instanceof HTMLElement) || contentNode.getAttribute('data-state') === 'closed') {
+        return
+      }
+
+      if (contentNode.contains(target)) {
+        lastInside = target
+
+        return
+      }
+
+      if (
+        reclaimSuspendedUntilMicrotask ||
+        activeScrimFocusStack[activeScrimFocusStack.length - 1] !== contentNode ||
+        isModalLayerActive() ||
+        target.closest(ALLOWED_NESTED_LAYER_SELECTOR)
+      ) {
+        return
+      }
+
+      const restoreTarget =
+        lastInside && lastInside.isConnected && contentNode.contains(lastInside) ? lastInside : contentNode
+
+      if (restoreTarget.isConnected) {
+        restoreTarget.focus({ preventScroll: true })
+      }
+    }
+
+    doc.addEventListener('focusin', onFocusIn, true)
+
+    return () => {
+      doc.removeEventListener('focusin', onFocusIn, true)
+      const index = activeScrimFocusStack.lastIndexOf(contentNode)
+
+      if (index >= 0) {
+        activeScrimFocusStack.splice(index, 1)
+      }
+    }
+  }, [active, contentNode])
+}
+
+/** Cycles `Tab` / `Shift+Tab` inside a scrim-backed dialog container while
+ *  allowing natural movement between interior focusable controls (e.g. buttons
+ *  on CommandPalette subpages). */
+export function cycleContainerTabFocus(event: React.KeyboardEvent<HTMLElement>) {
+  if (event.defaultPrevented || event.key !== 'Tab') {
+    return
+  }
+
+  const focusables = [...event.currentTarget.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)].filter(
+    el => !el.closest('[hidden], [inert], [aria-hidden="true"]')
+  )
+
+  if (focusables.length === 0) {
+    event.preventDefault()
+
+    return
+  }
+
+  const first = focusables[0]!
+  const last = focusables[focusables.length - 1]!
+  const active = event.currentTarget.ownerDocument.activeElement
+
+  if (event.shiftKey && (active === first || !event.currentTarget.contains(active))) {
+    event.preventDefault()
+    last.focus()
+  } else if (!event.shiftKey && (active === last || !event.currentTarget.contains(active))) {
+    event.preventDefault()
+    first.focus()
+  }
+}
+
+export function preventScrimOutsideFocus(event: Event) {
+  event.preventDefault()
+}
+
+export function preventScrimSecondaryPointerOutside(event: {
+  detail: { originalEvent: { button: number; ctrlKey: boolean } }
+  preventDefault: () => void
+}) {
+  const { button, ctrlKey } = event.detail.originalEvent
+
+  if (button === 2 || (button === 0 && ctrlKey)) {
+    event.preventDefault()
+  }
+}
+
+/** Shared Radix `DialogPrimitive.Content` guards when backed by `MenuBackdropScrim`. */
+export const SCRIM_DIALOG_CONTENT_PROPS = {
+  'aria-modal': 'true' as const,
+  onFocusOutside: preventScrimOutsideFocus,
+  onKeyDown: cycleContainerTabFocus,
+  onPointerDownOutside: preventScrimSecondaryPointerOutside
+}
+
+/** Transparent full-viewport scrim placed directly behind a modal menu or
+ *  dialog's content inside its portal. Catches outside pointerdown (letting
+ *  Radix's `DismissableLayer` dismiss without firing clicks/hover underneath)
+ *  and blocks wheel/touch scroll on background panes. Forwards `ref` and
+ *  `data-state` so Radix `Presence` can run state-driven exit animations. */
 export function MenuBackdropScrim({
   className,
-  dataSlot = 'menu-backdrop-scrim'
-}: { className?: string; dataSlot?: string } = {}) {
-  const ref = React.useRef<HTMLDivElement>(null)
+  dataSlot = 'menu-backdrop-scrim',
+  dataState,
+  ref
+}: {
+  className?: string
+  dataSlot?: string
+  dataState?: 'closed' | 'open'
+  ref?: React.Ref<HTMLDivElement>
+} = {}) {
+  const nodeRef = React.useRef<HTMLDivElement | null>(null)
+
+  const attachRef = React.useCallback(
+    (node: HTMLDivElement | null) => {
+      nodeRef.current = node
+
+      if (typeof ref === 'function') {
+        ref(node)
+      } else if (ref) {
+        ;(ref as React.MutableRefObject<HTMLDivElement | null>).current = node
+      }
+    },
+    [ref]
+  )
 
   useMenuDragLock(true)
 
   React.useEffect(() => {
-    const node = ref.current
+    const node = nodeRef.current
 
     if (!node) {
       return undefined
@@ -96,9 +410,10 @@ export function MenuBackdropScrim({
         className
       )}
       data-slot={dataSlot}
+      data-state={dataState}
       onContextMenu={event => event.preventDefault()}
       onPointerDown={event => event.preventDefault()}
-      ref={ref}
+      ref={attachRef}
     />
   )
 }

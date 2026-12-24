@@ -1630,104 +1630,22 @@ export function useBackgroundSync({
       return
     }
 
-    const PROJECTS_FOCUS_COOLDOWN_MS = 60_000
-    const PROJECTS_VISIBLE_BACKSTOP_MS = 5 * 60_000
-    const initialSyncAt = Date.now()
-    let lastListSyncAt = initialSyncAt
-    let lastTreeSyncAt = initialSyncAt
-    let backstopTimer: null | ReturnType<typeof setTimeout> = null
-
-    const scheduleBackstop = () => {
-      if (backstopTimer !== null) {
-        clearTimeout(backstopTimer)
-        backstopTimer = null
-      }
-
-      if (typeof window === 'undefined' || typeof document === 'undefined') {
-        return
-      }
-
-      const oldestSyncAt = Math.min(lastListSyncAt, lastTreeSyncAt)
-      const delay = Math.max(0, oldestSyncAt + PROJECTS_VISIBLE_BACKSTOP_MS - Date.now())
-
-      backstopTimer = setTimeout(() => {
-        backstopTimer = null
-
-        if (document.visibilityState !== 'hidden') {
-          syncDue(PROJECTS_VISIBLE_BACKSTOP_MS)
-        }
-      }, delay)
-    }
-
-    const runProjectsSync = (syncList: boolean, syncTree: boolean) => {
-      const now = Date.now()
-
-      if (syncList) {
-        lastListSyncAt = now
-        void refreshProjects()
-      }
-
-      if (syncTree) {
-        lastTreeSyncAt = now
-        void refreshProjectTree()
-      }
-
-      scheduleBackstop()
-    }
-
-    const syncDue = (intervalMs: number) => {
-      const cutoff = Date.now() - intervalMs
-      const needList = lastListSyncAt <= cutoff
-      const needTree = lastTreeSyncAt <= cutoff
-
-      if (needList || needTree) {
-        runProjectsSync(needList, needTree)
-      } else if (backstopTimer === null) {
-        scheduleBackstop()
-      }
-    }
-
-    const onReturn = () => {
-      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
-        return
-      }
-
-      syncDue(PROJECTS_FOCUS_COOLDOWN_MS)
-    }
-
-    if (typeof window !== 'undefined' && typeof document !== 'undefined') {
-      window.addEventListener('focus', onReturn)
-      document.addEventListener('visibilitychange', onReturn)
-      scheduleBackstop()
-    }
-
-    const unsubProjects = $projectsChangeTick.listen(tick => {
+    return $projectsChangeTick.listen(tick => {
       if (tick <= 0) {
         return
       }
 
       const notice = projectsChangeNoticeForTick(tick)
       const treeScope = $profileScope.get() === ALL_PROFILES ? 'all' : activeGatewayProfile
-      const syncList = projectsNoticeMatchesOwner(notice, activeConnectionId, activeGatewayProfile)
-      const syncTree = projectsNoticeMatchesOwner(notice, activeConnectionId, treeScope)
 
-      if (syncList || syncTree) {
-        runProjectsSync(syncList, syncTree)
+      if (projectsNoticeMatchesOwner(notice, activeConnectionId, activeGatewayProfile)) {
+        void refreshProjects()
+      }
+
+      if (projectsNoticeMatchesOwner(notice, activeConnectionId, treeScope)) {
+        void refreshProjectTree()
       }
     })
-
-    return () => {
-      unsubProjects()
-
-      if (backstopTimer !== null) {
-        clearTimeout(backstopTimer)
-      }
-
-      if (typeof window !== 'undefined' && typeof document !== 'undefined') {
-        window.removeEventListener('focus', onReturn)
-        document.removeEventListener('visibilitychange', onReturn)
-      }
-    }
   }, [activeConnectionId, activeGatewayProfile, gatewayState])
 
   // Preserve the pre-existing messaging behavior: refresh once when a

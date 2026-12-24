@@ -845,6 +845,12 @@
   }
 
   body {
+    /* Match react-remove-scroll-bar's lock baseline so opening/closing Radix modal layers does
+       not flip body from static to relative or introduce a new inherited custom property across
+       the whole document. */
+    position: relative;
+    overscroll-behavior: contain;
+    --removed-body-scroll-bar-size: 0px;
     margin: 0;
     background: var(--ui-chat-surface-background);
     color: var(--dt-foreground);
@@ -1514,10 +1520,23 @@
    hit-tests window-drag regions before the page sees the click, so a press on
    a drag strip (the empty part of a tab bar, the titlebar band) moved the
    window and never reached the layer's outside-click dismiss: the menu stayed
-   open. Nothing drags the window while such a layer is up. */
-body[data-scroll-locked] *,
-body[data-scroll-locked] *::before,
-body[data-scroll-locked] *::after {
+   open. Nothing drags the window while such a layer is up.
+
+   Scoped to the actual drag-region selectors instead of `* / *::before / *::after`
+   so toggling `data-scroll-locked` does not invalidate style for every element in
+   the document. Uses class selectors (not `[data-slot='...']`) so Blink does not
+   mark every `[data-slot]` element dirty on attribute-name invalidation. Guarded
+   against drift by `styles-scroll-lock.test.ts`. */
+body[data-scroll-locked] .\[-webkit-app-region\:drag\],
+body[data-scroll-locked] .portal-sidebar-head,
+body[data-scroll-locked] .portal-nav-header,
+body[data-scroll-locked] .portal-session-tab-cluster,
+body[data-scroll-locked] .portal-simple-panel-toggle-wrap,
+body[data-scroll-locked] .portal-overview[data-top-drag]::before,
+body[data-scroll-locked] [data-overlay-surface][data-page-surface]:not([data-in-tile]) > div > [data-glass-raised]::before,
+body[data-scroll-locked] [data-tree-group][data-zone-page][data-window-top]:not([data-zone-header])::before,
+body[data-scroll-locked] [data-contrib-shell]::before,
+body[data-scroll-locked] .portal-global-nav::before {
   -webkit-app-region: no-drag !important;
 }
 

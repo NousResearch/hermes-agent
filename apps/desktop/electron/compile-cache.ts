@@ -1,13 +1,15 @@
 import { enableCompileCache } from 'node:module'
 import path from 'node:path'
 
-import { resolveDesktopUserData } from './data-paths'
+import { PRODUCT_IDENTITY, type ProductIdentity, resolveIdentityUserData } from './product-identity'
 
-/** Enable Node's on-disk V8 bytecode cache for main-process modules inside userData.
+/** Enable Node's on-disk V8 bytecode cache for main-process modules inside the
+ *  product's final userData folder (shared with applyDesktopIdentity).
  *  Node keys entries by runtime version, architecture, and source hash, so updates
  *  recompile changed chunks automatically, and honors NODE_DISABLE_COMPILE_CACHE=1. */
 export function enableMainCompileCache(
-  getUserDataDir: () => string,
+  app: { getPath(name: 'appData' | 'userData'): string },
+  identity: Readonly<ProductIdentity> = PRODUCT_IDENTITY,
   env: NodeJS.ProcessEnv = process.env,
   enable: ((cacheDir?: string) => unknown) | undefined = enableCompileCache
 ): string | null {
@@ -16,10 +18,9 @@ export function enableMainCompileCache(
   }
 
   try {
-    const override = env.HERMES_DESKTOP_USER_DATA_DIR?.trim()
-    const baseDir = override ? path.resolve(override) : ((d => (d ? resolveDesktopUserData(d, env) : ''))(getUserDataDir()))
+    const baseDir = resolveIdentityUserData(app, identity, env)
 
-    if (!baseDir) {
+    if (!baseDir || !path.isAbsolute(baseDir)) {
       return null
     }
 

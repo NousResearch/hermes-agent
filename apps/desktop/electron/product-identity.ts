@@ -25,6 +25,32 @@ export const PRODUCT_IDENTITY: Readonly<ProductIdentity> =
     ? Object.freeze(nodeCreateRequire(import.meta.url)('../product-identity.cjs') as ProductIdentity)
     : Object.freeze(__HERMES_PRODUCT_IDENTITY__)
 
+export function isSeparateIdentity(identity: Readonly<ProductIdentity>): boolean {
+  return identity.light || Boolean(identity.token) || identity.appNamePascal !== identity.artifactNamePascal
+}
+
+/** Shared userData derivation for both applyDesktopIdentity and early compile-cache setup. */
+export function resolveIdentityUserData(
+  app: { getPath(name: 'appData' | 'userData'): string },
+  identity: Readonly<ProductIdentity> = PRODUCT_IDENTITY,
+  env: NodeJS.ProcessEnv = {}
+): string {
+  // An isolated Windows launch can supply userData without a resolvable appData folder.
+  if (env.HERMES_DESKTOP_USER_DATA_DIR) {
+    return resolveDesktopUserData(env.HERMES_DESKTOP_USER_DATA_DIR, env)
+  }
+
+  let base: string
+  if (isSeparateIdentity(identity)) {
+    const appData = app.getPath('appData')
+    base = appData && identity.appNamePascal ? path.join(appData, identity.appNamePascal) : ''
+  } else {
+    base = app.getPath('userData')
+  }
+
+  return base ? resolveDesktopUserData(base, env) : ''
+}
+
 /** Pin before the first userData lookup and single-instance lock. Electron's
  * later display-name changes must not redirect an installed build's state.
  * Stable full Desktop and Store share the historical directory. Light
@@ -39,16 +65,13 @@ export function applyDesktopIdentity(
   identity: Readonly<ProductIdentity> = PRODUCT_IDENTITY,
   env: NodeJS.ProcessEnv = {}
 ): string | null {
-  const separate: boolean =
-    identity.light || Boolean(identity.token) || identity.appNamePascal !== identity.artifactNamePascal
+  const separate = isSeparateIdentity(identity)
   if (separate || env.HERMES_DESKTOP_USER_DATA_DIR || env.HERMES_DATA_DIR_SUFFIX) {
-    // An isolated Windows launch can supply userData without a resolvable appData folder.
-    const base: string =
-      env.HERMES_DESKTOP_USER_DATA_DIR ||
-      (separate ? path.join(app.getPath('appData'), identity.appNamePascal) : app.getPath('userData'))
-    const userData: string = resolveDesktopUserData(base, env)
-    mkdirSync(userData, { recursive: true })
-    app.setPath('userData', userData)
+    const userData = resolveIdentityUserData(app, identity, env)
+    if (userData) {
+      mkdirSync(userData, { recursive: true })
+      app.setPath('userData', userData)
+    }
   }
 
   if (!separate) {

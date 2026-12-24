@@ -82,6 +82,6 @@ if (args) {
     process.once(signal, () => child.kill(signal))
   }
 } else {
-  enableMainCompileCache(() => app.getPath('userData'))
+  enableMainCompileCache(app)
   await import('./main')
 }

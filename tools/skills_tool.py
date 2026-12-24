@@ -342,11 +342,11 @@ def _memo_parse(kind: str, path: Path, text: str, compute):
 
 # Declared-name stat cache: {path_str: (stamp, identity, frontmatter_block, name, published_at)}.
 # skill_view's lookup otherwise opens and reads every SKILL.md under every root on every call just to
-# check its `name:`. An entry answers only while the file's (dev, ino, mtime_ns, ctime_ns, size) and
-# the reader and parser identity still match, the entry is younger than _NAME_STAT_TTL_S, and the file
-# is settled on a trusted filesystem (see _settled_stamp). The block answers ``may_declare_name`` (a
-# pure function of the header); ``name`` is the parse of the whole text, _UNPARSED until a lookup
-# needed it. Cleared by clear_skills_cache().
+# check its `name:`. An entry answers only while the file's (mount_generation, dev, ino, mtime_ns,
+# ctime_ns, size) and the reader and parser identity still match, the entry is younger than
+# _NAME_STAT_TTL_S, and the file is settled on a trusted filesystem (see _settled_stamp). The block
+# answers ``may_declare_name`` (a pure function of the header); ``name`` is the parse of the whole
+# text, _UNPARSED until a lookup needed it. Cleared by clear_skills_cache().
 _NAME_STAT_CACHE: dict = {}
 _NAME_STAT_CACHE_MAX = 4096
 _NAME_BLOCK_MAX_CHARS = 64 * 1024
@@ -362,20 +362,18 @@ _LOCAL_POSIX_FILESYSTEMS = frozenset(
 # {(mount_generation, st_dev): trusted}. The generation comes from the kernel's mount-change signal,
 # so a mount or unmount (which can hand a st_dev to another filesystem) retires every verdict, and
 # a resolution that raced one lands under a retired generation nobody asks for. Without the signal
-# (not Linux, /proc unreadable) nothing is kept: every stat resolves. Cleared by clear_skills_cache().
+# (not Linux, /proc unreadable) no stamp is trusted (see _settled_stamp). Cleared by
+# clear_skills_cache().
 _DEVICE_STAMPS_TRUSTED: dict = {}
 _DEVICE_STAMPS_MAX = 256
 _MOUNT_WATCH = MountTableWatch()
 
 
-def _device_stamps_trusted(path: str, st_dev: int, before_stat: Optional[int]) -> bool:
+def _device_stamps_trusted(path: str, st_dev: int, before_stat: int) -> bool:
     """Whether *st_dev* (holding *path*) is an allowlisted local POSIX filesystem. *before_stat* is
     the mount generation read before the ``os.stat`` that reported *st_dev*: a change across the
-    stat means the stamp may describe the old mount, so it is not trusted this time. With no
-    mount-change signal the verdict is resolved per call and never kept."""
+    stat (or the signal lost) means the stamp may describe the old mount, so it is not trusted."""
     generation = _MOUNT_WATCH.generation()
-    if generation is None:
-        return _resolve_trust(path, st_dev)
     if generation != before_stat:
         return False
     key = (generation, st_dev)
@@ -395,20 +393,16 @@ def _device_stamps_trusted(path: str, st_dev: int, before_stat: Optional[int]) -
     return trusted
 
 
-def _resolve_trust(path: str, st_dev: int) -> bool:
-    """One uncached verdict; an unreadable mount table is untrusted."""
-    try:
-        return filesystem_type(path, st_dev) in _LOCAL_POSIX_FILESYSTEMS
-    except OSError:
-        return False
-
-
 def _settled_stamp(path: str) -> Optional[tuple]:
-    """``(dev, ino, mtime_ns, ctime_ns, size)`` of *path* when its stamp can vouch for its contents:
-    not Windows (ctime is creation time there), on an allowlisted local POSIX filesystem, and
-    unchanged for _SETTLE_NS (a same-size rewrite inside one coarse timestamp tick keeps the stamp).
-    None means "read the file"."""
+    """``(mount_generation, dev, ino, mtime_ns, ctime_ns, size)`` of *path* when its stamp can vouch
+    for its contents: not Windows (ctime is creation time there), a mount-change signal on this host
+    (identical metadata on a remounted filesystem says nothing about its contents, and only the
+    generation tells the two mounts apart), on an allowlisted local POSIX filesystem, and unchanged
+    for _SETTLE_NS (a same-size rewrite inside one coarse timestamp tick keeps the stamp). None means
+    "read the file"."""
     before_stat = _MOUNT_WATCH.generation()
+    if before_stat is None:
+        return None
     try:
         st = os.stat(path)
     except OSError:
@@ -419,7 +413,7 @@ def _settled_stamp(path: str) -> Optional[tuple]:
         return None
     if time.time_ns() - max(st.st_mtime_ns, st.st_ctime_ns) < _SETTLE_NS:
         return None
-    return (st.st_dev, st.st_ino, st.st_mtime_ns, st.st_ctime_ns, st.st_size)
+    return (before_stat, st.st_dev, st.st_ino, st.st_mtime_ns, st.st_ctime_ns, st.st_size)
 
 
 def _declared_skill_name(skill_md: Path, wanted: str | None = None):

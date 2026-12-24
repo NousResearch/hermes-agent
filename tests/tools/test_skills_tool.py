@@ -1362,9 +1362,10 @@ class TestDeclaredNameStatCache:
         assert (skills_tool_module._declared_skill_name(skill_md) == "omega") is fresh
         assert (skills_tool_module._settled_stamp(str(skill_md)) is None) is fresh
 
-    @pytest.fixture
+    @pytest.fixture(autouse=True)
     def mount_watch(self, monkeypatch):
-        """The kernel's mount-change generation, driven by the test (a real remount needs privilege)."""
+        """The kernel's mount-change generation, driven by the test (a real remount needs privilege;
+        macOS has no signal at all)."""
         class Watch:
             value: int | None = 1
 
@@ -1422,12 +1423,24 @@ class TestDeclaredNameStatCache:
         assert self._trusted(7) and self._trusted(7)
         assert mount_table["calls"] == [7, 7, 7]
 
-    def test_no_mount_signal_resolves_on_every_stat(self, mount_watch, mount_table):
+    @pytest.mark.platforms("posix")
+    def test_no_mount_signal_vouches_for_no_stamp(self, tmp_path, monkeypatch, mount_watch, counting_reader):
+        """Without a mount-change signal nothing tells a remounted copy from the original, so no
+        stamp vouches for its file and every lookup reads it."""
+        skill_md = self._skill(tmp_path, "alias-dir", "alpha")
+        self._advance_clock(monkeypatch)
         mount_watch.value = None
-        assert self._trusted(7, None) and self._trusted(7, None)
-        mount_table["type"] = "vfat"
-        assert not self._trusted(7, None)
-        assert mount_table["calls"] == [7, 7, 7]
+        assert skills_tool_module._settled_stamp(str(skill_md)) is None
+        assert [skills_tool_module._declared_skill_name(skill_md) for _ in range(2)] == ["alpha"] * 2
+        assert counting_reader == {"alias-dir": 2}
+        mount_watch.value = 1  # control: the same file is cached once the signal exists
+        assert [skills_tool_module._declared_skill_name(skill_md) for _ in range(2)] == ["alpha"] * 2
+        assert counting_reader == {"alias-dir": 3}
+
+    def test_signal_lost_after_the_stat_is_not_trusted(self, mount_watch, mount_table):
+        mount_watch.value = None
+        assert not self._trusted(7, 1)
+        assert mount_table["calls"] == []
 
     def test_device_resolution_racing_a_clear_is_not_kept(self, mount_watch, monkeypatch):
         calls: list[int] = []
@@ -1443,16 +1456,18 @@ class TestDeclaredNameStatCache:
         assert calls == [9, 9]
 
     @pytest.mark.platforms("posix")
+    @pytest.mark.parametrize("new_fs", ["vfat", "ext4"])
     def test_remount_onto_the_same_st_dev_is_seen_by_the_next_lookup(
-            self, tmp_path, monkeypatch, mount_watch, local_filesystem):
-        """The #175757 follow-up: ext4 replaced by FAT on the same st_dev, then an mtime-restoring
-        same-size rename. The renamed skill answers under its new name with no clear_skills_cache()."""
+            self, tmp_path, monkeypatch, mount_watch, local_filesystem, new_fs):
+        """The #175757 follow-up: ext4 replaced on the same st_dev by FAT (an mtime-restoring
+        same-size rename) or by another ext4 image whose SKILL.md kept ino, timestamps and size. The
+        renamed skill answers under its new name with no clear_skills_cache()."""
         skill_md = self._skill(tmp_path, "alias-dir", "alpha")
         self._advance_clock(monkeypatch)
         self._frozen_stamp(monkeypatch, skill_md)
         assert skills_tool_module._declared_skill_name(skill_md) == "alpha"
         assert skills_tool_module._declared_skill_name(skill_md) == "alpha"  # cached on ext4
-        local_filesystem["type"] = "vfat"
+        local_filesystem["type"] = new_fs
         mount_watch.value = 2
         skill_md.write_text(skill_md.read_text(encoding="utf-8").replace("alpha", "omega"), encoding="utf-8")
         assert skills_tool_module._declared_skill_name(skill_md, "omega") == "omega"

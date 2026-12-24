@@ -14,6 +14,7 @@ import os
 import select
 import sys
 import threading
+import weakref
 
 _MOUNTINFO = "/proc/self/mountinfo"
 
@@ -29,12 +30,15 @@ class MountTableWatch:
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
+        self._fork_reset = False
         self._pid: int | None = None
         self._fd: int | None = None
         self._poller = None
         self._generation = 0
 
     def generation(self) -> int | None:
+        if not self._fork_reset:
+            self._install_fork_reset()  # before the first acquisition: every holder implies the hook
         with self._lock:
             if self._pid != os.getpid():
                 self._reopen()
@@ -48,6 +52,20 @@ class MountTableWatch:
             if changed:
                 self._generation += 1
             return self._generation
+
+    def _install_fork_reset(self) -> None:
+        """A fork can copy the lock held by a thread that does not exist in the child; give the
+        child a fresh one so its first call reaches the pid check and reopens. Racing first calls
+        may both register: a second reset is harmless."""
+        if hasattr(os, "register_at_fork"):  # Windows has no fork
+            ref = weakref.ref(self)
+
+            def reset() -> None:
+                if (watch := ref()) is not None:
+                    watch._lock = threading.Lock()
+
+            os.register_at_fork(after_in_child=reset)
+        self._fork_reset = True
 
     def _reopen(self) -> None:
         if self._fd is not None:

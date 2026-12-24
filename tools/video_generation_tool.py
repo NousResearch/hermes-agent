@@ -111,13 +111,16 @@ def check_video_generation_requirements() -> bool:
 
 
 def _resolve_active_provider():
-    """Active provider or None; a miss forces a discovery refresh (sessions older than the plugin install)."""
+    """Active provider or None; refreshes plugins only if the plugin tree changed on disk."""
     try:
         registry_mod, ensure_discovered = _discovered_registry()
         provider = registry_mod.get_active_provider()
         if provider is None:
-            ensure_discovered(force=True)
-            provider = registry_mod.get_active_provider()
+            from hermes_cli.plugins import get_plugin_manager
+            manager = get_plugin_manager()
+            if manager._discovered and manager.tree_changed():
+                ensure_discovered(force=True)
+                provider = registry_mod.get_active_provider()
         return provider
     except Exception as exc:
         logger.debug("video_gen provider resolution failed: %s", exc)

@@ -201,3 +201,49 @@ def test_reference_lists_end_frame_and_camera_are_advertised_only_when_declared(
     assert (props["reference_image_urls"]["maxItems"], props["reference_image_urls"]["minItems"]) == (7, 1)
     assert props["reference_video_urls"]["maxItems"] == 3 and "reference_audio_urls" not in props
     assert props["camera_motion"]["enum"] == ["dolly_in", "static"] and "end_image_url" in props
+
+
+class TestResolveActiveProviderPluginReload:
+    """_resolve_active_provider must only force-reload plugins when the plugin tree changed on disk."""
+
+    def test_no_force_reload_when_tree_unchanged(self, monkeypatch):
+        from types import SimpleNamespace
+        from unittest.mock import MagicMock
+        import hermes_cli.plugins as plugins_mod
+        from tools import video_generation_tool as vgt
+
+        ensure_mock = MagicMock()
+        manager = SimpleNamespace(_discovered=True, tree_changed=lambda: False)
+        monkeypatch.setattr(plugins_mod, "get_plugin_manager", lambda: manager)
+        monkeypatch.setattr(
+            vgt, "_discovered_registry",
+            lambda: (SimpleNamespace(get_active_provider=lambda: None), ensure_mock),
+        )
+
+        assert vgt._resolve_active_provider() is None
+        ensure_mock.assert_not_called()
+
+    def test_force_reloads_once_when_tree_changed(self, monkeypatch):
+        from types import SimpleNamespace
+        from unittest.mock import MagicMock
+        import hermes_cli.plugins as plugins_mod
+        from tools import video_generation_tool as vgt
+
+        provider = _BothModalitiesProvider()
+        calls = []
+
+        def fake_get_active():
+            calls.append("get")
+            return None if len(calls) == 1 else provider
+
+        ensure_mock = MagicMock()
+        manager = SimpleNamespace(_discovered=True, tree_changed=lambda: True)
+        monkeypatch.setattr(plugins_mod, "get_plugin_manager", lambda: manager)
+        monkeypatch.setattr(
+            vgt, "_discovered_registry",
+            lambda: (SimpleNamespace(get_active_provider=fake_get_active), ensure_mock),
+        )
+
+        assert vgt._resolve_active_provider() is provider
+        ensure_mock.assert_called_once_with(force=True)
+        assert len(calls) == 2

@@ -60,6 +60,36 @@ const HIGHLIGHT_CLASS = 'find-hit'
 const ACTIVE_ATTR = 'data-find-active'
 const ROOT_ATTR = 'data-find-root'
 
+const escapeRegExp = (value: string): string => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+
+/**
+ * Case-insensitive matcher that reports indices into the ORIGINAL string.
+ *
+ * Never derive match offsets from `value.toLowerCase()`: lowercasing is not
+ * length-preserving. Turkish `'İ'.toLowerCase()` is two code units
+ * (`i` + U+0307), so `indexOf` on the lowered copy lands PAST the real
+ * character in the original. The walker then wrapped an empty slice and left
+ * the true occurrence unwrapped, `hasUnmarkedMatch` reported that leftover
+ * forever, and the re-apply loop spun — tens of thousands of `<mark>` nodes,
+ * ~1.8 s frames, GBs of heap, then a SIGTRAP renderer crash. A `giu` regex
+ * matches the source text directly, so `match.index` and `match[0].length`
+ * are always consistent with the string we slice.
+ */
+const buildMatcher = (query: string): null | RegExp => {
+  if (!query) {
+    return null
+  }
+
+  const source = escapeRegExp(query)
+
+  try {
+    return new RegExp(source, 'giu')
+  } catch {
+    // Lone surrogates and other non-Unicode patterns: fall back without `u`.
+    return new RegExp(source, 'gi')
+  }
+}
+
 // ── Re-render watch ─────────────────────────────────────────────────────────
 // The transcript is React-owned and re-renders under us (streaming markdown,
 // message append). React doesn't know about our `<mark>`s, so a render that
@@ -78,6 +108,17 @@ let lastActiveOrdinal = 0
 let applying = false
 let pending = false
 let scheduled = false
+
+// Runaway guard. Our own writes (mark insert, normalize) re-arm the watcher,
+// so a pass that cannot converge keeps scheduling itself: 100% CPU, a <mark>
+// per pass, heap climbing until the renderer dies (SIGTRAP). A healthy stream
+// re-renders tens of times per second at most; hundreds of passes inside one
+// second without converging is a bug, and a frozen app is worse than stale
+// highlights. Past the limit we stop watching and leave the marks as they are.
+const REAPPLY_SPREE_LIMIT = 200
+const REAPPLY_SPREE_WINDOW_MS = 1000
+let reapplySpree = 0
+let reapplySpreeStartedAt = 0
 
 /**
  * The element the open FindBar should search. Captured at bar-open time and
@@ -206,12 +247,20 @@ function isElementInHiddenPane(element: Element): boolean {
  */
 function highlightMatches(root: Element, query: string): HTMLElement[] {
   const marks: HTMLElement[] = []
-  const lowerQuery = query.toLowerCase()
+  const matcher = buildMatcher(query)
 
-  if (!lowerQuery) {
+  if (!matcher) {
     return marks
   }
 
+  highlightInto(root, matcher, marks)
+
+  return marks
+}
+
+/** Recursive walk for {@link highlightMatches}. One matcher serves the whole
+ *  pass, and it is always run against the ORIGINAL text so indices line up. */
+function highlightInto(root: Element, matcher: RegExp, marks: HTMLElement[]): void {
   let current: Node | null = root.firstChild
   let textNode: Text | null = null
 
@@ -232,9 +281,7 @@ function highlightMatches(root: Element, query: string): HTMLElement[] {
       }
 
       // Recurse into the element's descendants.
-      const inner = highlightMatches(el, query)
-
-      marks.push(...inner)
+      highlightInto(el, matcher, marks)
       current = el.nextSibling
 
       continue
@@ -262,16 +309,17 @@ function highlightMatches(root: Element, query: string): HTMLElement[] {
     const continueFrom = textNode.nextSibling
 
     while (true) {
-      const lower = nodeValue.toLowerCase()
-      const idx = lower.indexOf(lowerQuery)
+      matcher.lastIndex = 0
+      const found = matcher.exec(nodeValue)
 
-      if (idx === -1) {
+      if (!found || found[0].length === 0) {
         break
       }
 
+      const idx = found.index
+      const matchText = found[0]
       const before = nodeValue.slice(0, idx)
-      const matchText = nodeValue.slice(idx, idx + lowerQuery.length)
-      const after = nodeValue.slice(idx + lowerQuery.length)
+      const after = nodeValue.slice(idx + matchText.length)
       const parent = textNode.parentNode
 
       if (!parent) {
@@ -325,8 +373,6 @@ function highlightMatches(root: Element, query: string): HTMLElement[] {
       current = continueFrom
     }
   }
-
-  return marks
 }
 
 /** Elements we never want to descend into during a search. Mirrors the
@@ -346,6 +392,15 @@ function shouldSkipElement(el: Element): boolean {
     return true
   }
 
+  // A draft inside an editor is not searchable content. Wrapping marks in a
+  // contenteditable diverges the editor's document model from the DOM; its
+  // next commit rewrites the region, which re-arms the watcher (a re-wrap
+  // storm on every keystroke). Skip editors on both sides so the walker and
+  // hasUnmarkedMatch keep agreeing.
+  if (el.closest('[data-slot="composer-rich-input"], [contenteditable=""], [contenteditable="true"]')) {
+    return true
+  }
+
   return false
 }
 
@@ -358,9 +413,9 @@ function shouldSkipElement(el: Element): boolean {
  * unwrapped, and stepping on that set would never highlight them.
  */
 function hasUnmarkedMatch(root: Element, query: string): boolean {
-  const lowerQuery = query.toLowerCase()
+  const matcher = buildMatcher(query)
 
-  if (!lowerQuery) {
+  if (!matcher) {
     return false
   }
 
@@ -374,7 +429,9 @@ function hasUnmarkedMatch(root: Element, query: string): boolean {
       continue
     }
 
-    if (node.nodeValue?.toLowerCase().includes(lowerQuery)) {
+    matcher.lastIndex = 0
+
+    if (matcher.test(node.nodeValue ?? '')) {
       return true
     }
   }
@@ -445,6 +502,10 @@ const DEFAULT_RESULT: ScopedFindResult = { count: 0, activeOrdinal: 0 }
  * without a nanostores harness — the store wires it up.
  */
 export function performScopedFind(root: Element, query: string, options: ScopedFindOptions): ScopedFindResult {
+  // A user-driven query or step starts with a fresh convergence budget.
+  reapplySpree = 0
+  reapplySpreeStartedAt = 0
+
   if (!query) {
     clearHighlights(root)
     setActiveMark(null)
@@ -583,6 +644,23 @@ function scheduleReapply(): void {
     // Nothing to repair: every occurrence is still wrapped (React only
     // touched a region that doesn't match the query).
     if (!hasUnmarkedMatch(scopeRoot, activeQuery)) {
+      return
+    }
+
+    const now = performance.now()
+
+    if (now - reapplySpreeStartedAt > REAPPLY_SPREE_WINDOW_MS) {
+      reapplySpreeStartedAt = now
+      reapplySpree = 0
+    }
+
+    reapplySpree += 1
+
+    if (reapplySpree > REAPPLY_SPREE_LIMIT) {
+      // A pass that leaves an unmarked occurrence behind (matcher disagreement,
+      // hostile DOM) would loop forever. Stop watching instead of freezing.
+      stopObserver()
+
       return
     }
 

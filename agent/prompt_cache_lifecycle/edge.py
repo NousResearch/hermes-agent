@@ -3,11 +3,14 @@
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, Optional
 
 if TYPE_CHECKING:
     from agent.prompt_cache_lifecycle.warmer import PromptCacheWarmer
+
+logger = logging.getLogger(__name__)
 
 #: A chat is compacted only once its context is at least this share of the compaction threshold.
 COMPACT_CONTEXT_FRACTION = 0.5
@@ -51,6 +54,53 @@ def human_paced(agent: Any) -> bool:
     if finite_turn_required() is True:  # a finite admission (chat -q, -z) runs one task, nobody comes back
         return False
     return session_source_for(getattr(agent, "platform", None)) not in MACHINE_PACED_SOURCES
+
+
+class SessionRetired(Exception):
+    """An automatic compaction found its session archived, so no summary was requested."""
+
+
+def session_retired(agent: Any) -> bool:
+    """Skip paid idle work while the session is archived. Read the owning profile on each check."""
+    from agent.runtime_session_store import RuntimeSessionStore, WorkerRPC
+    from persistence.core.errors import PersistenceError
+    from persistence_assembly import Persistence, open_persistence_reader
+
+    session_id = getattr(agent, "session_id", None)
+    if not session_id:
+        return False
+    db = getattr(agent, "_session_db", None)
+    store = db if isinstance(db, Persistence) else getattr(agent, "persistence", None)
+    try:
+        if isinstance(store, Persistence):
+            try:
+                return _store_session_archived(store, session_id)
+            except RuntimeError as exc:
+                if isinstance(exc, PersistenceError):
+                    raise  # The store refused the read (e.g. its file was replaced).
+                # A closed handle still names its profile. A reader cannot reopen its writer.
+                home = store.scope.profile_dir
+        elif isinstance(db, RuntimeSessionStore) and isinstance(db.rpc, WorkerRPC):
+            home = db.rpc.home
+        else:
+            read = getattr(db, "get_session", None)
+            row = read(session_id) if callable(read) else None
+            return bool(row and row.get("archived"))
+        with open_persistence_reader(home, patience_s=0.05) as reader:
+            return _store_session_archived(reader, session_id)
+    except Exception:  # health: allow BLE001 -- unknown archive status preserves live-session behaviour
+        logger.debug("Session archive status unavailable during prompt-cache lifecycle")
+        return False
+
+
+def _store_session_archived(store: Any, session_id: str) -> bool:
+    # The picker projection avoids joining prompt text or waiting for queued token writes.
+    row = store.sessions.list_row(session_id)
+    if row is not None and not row.archived and row.ended_at is not None:
+        tip = store.lineage.tip(session_id)
+        if tip != session_id:
+            row = store.sessions.list_row(tip)
+    return bool(row and row.archived)
 
 
 def _context_tokens(agent: Any) -> int:
@@ -151,6 +201,8 @@ def _compaction_reason(agent: Any, warmer: PromptCacheWarmer, releasing: bool, n
     if releasing:
         spent = replace(spent, due_at=min(spent.due_at, now))
     reason = _session_gate(agent) or _window_gate(agent, spent, now)
+    if reason is None and session_retired(agent):
+        reason = "archived"
     if reason is None and not _grew_enough(agent):  # last: the estimate walks the transcript
         reason = "no_growth"
     return reason or "due"

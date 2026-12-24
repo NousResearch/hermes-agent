@@ -123,6 +123,27 @@ def test_a_job_queued_behind_busy_slots_never_compacts_a_chat_closed_meanwhile(s
     assert agent.calls == [] and len(session["history"]) == 8 and session["running"] is False
 
 
+def test_archive_after_release_claim_skips_summary_and_closes_chat(server, monkeypatch):
+    from persistence.conversation.sessions import NewSession
+    from persistence_assembly import open_persistence, profile_scope
+
+    closed = []
+    monkeypatch.setattr(server, "_close_session_by_id", lambda sid, **kwargs: closed.append(sid))
+    agent = _Agent()
+    session = _session(agent)
+    monkeypatch.setattr(server, "_sessions", {"s": session})
+
+    with open_persistence(profile_scope(), eager=True) as store:
+        store.sessions.create(NewSession(session_id=agent.session_id, source="tui"))
+        agent._session_db = agent.persistence = store
+        agent._prompt_cache_warmer.on_claim = lambda: store.sessions.set_archived(agent.session_id, True)
+        server._compact_then_close("s", session, end_reason="idle_timeout").result(timeout=10)
+
+    assert agent._prompt_cache_warmer.claims == [True]
+    assert agent.calls == [] and len(session["history"]) == 8
+    assert closed == ["s"]
+
+
 def test_due_sessions_past_the_workers_wait_in_the_queue_not_on_threads(server, monkeypatch):
     """Kshitij #6: the ticker never starts a thread per due chat; at most the worker bound exist."""
     gate = threading.Event()

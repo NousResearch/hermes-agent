@@ -193,6 +193,35 @@ describe('MermaidRenderer', () => {
     expect(svg).not.toContain('javascript:')
   })
 
+  it('never goes back to the source once drawn: on a remount and through a theme repaint', async () => {
+    const code = 'flowchart LR\n  Keep --> Place'
+    const first = render(<MermaidRenderer code={code} />)
+
+    await waitFor(() => expect(first.container.querySelector('img')).not.toBeNull())
+    first.unmount()
+
+    // A reopened chat mounts the block again: drawn in the very first commit.
+    const { container } = render(<MermaidRenderer code={code} />)
+    expect(container.querySelector('img')).not.toBeNull()
+
+    let sourceShown = false
+
+    const watcher = new MutationObserver(() => {
+      sourceShown ||= container.querySelector('pre') !== null
+    })
+
+    watcher.observe(container, { childList: true, subtree: true })
+    const before = container.querySelector('img')?.src
+
+    await act(async () => {
+      window.document.documentElement.style.setProperty('--dt-font-sans', 'Steady Sans')
+    })
+
+    await waitFor(() => expect(container.querySelector('img')?.src).not.toBe(before))
+    watcher.disconnect()
+    expect(sourceShown).toBe(false)
+  })
+
   it('shows the source when Pele cannot draw the diagram', async () => {
     const code = 'flowchart TD\n  A -->'
     const { container } = render(<MermaidRenderer code={code} />)

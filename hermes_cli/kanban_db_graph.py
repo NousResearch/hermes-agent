@@ -1,9 +1,42 @@
-"""Task graph initialization and atomic decomposition persistence."""
+"""Kanban dependency checks, graph initialization and atomic decomposition."""
 from __future__ import annotations
 
 import sqlite3
 import time
+from collections import deque
 from typing import Any, Optional
+
+
+def link_cycle_path(conn: sqlite3.Connection, parent_id: str, child_id: str) -> list[str]:
+    """Return the proposed edge followed by a shortest path back, or an empty list."""
+    queue = deque([child_id])
+    previous = {child_id: parent_id}
+    while queue:
+        node = queue.popleft()
+        if node == parent_id:
+            path = [node]
+            while path[-1] != child_id:
+                path.append(previous[path[-1]])
+            return [parent_id, *reversed(path)]
+        # Stable tie-break when several paths have the same length.
+        for row in conn.execute(
+            "SELECT child_id FROM task_links WHERE parent_id = ? ORDER BY child_id", (node,)
+        ):
+            child = row[0]
+            if child not in previous:
+                previous[child] = node
+                queue.append(child)
+    return []
+
+
+def format_cycle_path(path: list[str]) -> str:
+    """Keep both ends of a long cycle visible in a command or tool error."""
+    side = 6
+    omitted = len(path) - 2 * side
+    if omitted > 0:
+        path = [*path[:side], f"... ({omitted} omitted) ...", *path[-side:]]
+    return " -> ".join(path)
+
 
 def inherit_creator_origin(
     conn: sqlite3.Connection, task_id: str, creator_task_id: Optional[str], *,

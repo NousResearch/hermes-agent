@@ -4,12 +4,12 @@ import { useEffect, useMemo, useState } from 'react'
 
 import { CopyButton } from '@/components/ui/copy-button'
 import { PreviewDocumentFrame } from '@/components/ui/preview-document-frame'
+import { SvgImage } from '@/components/ui/svg-image'
 import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
 import { artifactDownloadName, type ArtifactKind } from '@/lib/artifact-detect'
 import { downloadTextFile } from '@/lib/download-text'
 import { ChevronLeft, ChevronRight, Download, ExternalLink } from '@/lib/icons'
-import { svgImageSrc } from '@/lib/svg-image'
 import { $artifactRegistry, $artifactVersionSelection, findArtifact, selectArtifactVersion } from '@/store/artifacts'
 import { notifyError } from '@/store/notifications'
 import type { PreviewTarget } from '@/store/preview'
@@ -79,15 +79,13 @@ async function openHtmlInBrowser(content: string): Promise<void> {
  * HTML runs in an `<iframe sandbox="allow-scripts">` — scripts execute in an
  * opaque origin with no same-origin access, no top navigation, no popups, no
  * form submission out of the frame. The parent app is unreachable. SVG is an
- * <img>, like the inline ```svg embed (see svgImageSrc).
+ * <img>, like the inline ```svg embed (see SvgImage).
  */
 function ArtifactLiveView({ content, kind, title }: { content: string; kind: ArtifactKind; title: string }) {
-  const svgSrc = useMemo(() => (kind === 'svg' ? svgImageSrc(content) : null), [content, kind])
-
   if (kind === 'svg') {
     return (
       <div className="grid h-full place-items-center overflow-auto bg-background p-4">
-        {svgSrc && <img alt={title} className="h-auto max-h-full w-auto max-w-full" src={svgSrc} />}
+        <SvgImage alt={title} className="h-auto max-h-full w-auto max-w-full" svg={content} />
       </div>
     )
   }

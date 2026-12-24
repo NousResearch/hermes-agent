@@ -12,7 +12,9 @@ settles the same way, and that chat is told in place that the turn was stopped a
 paused FIFO there only looked dead: the one way out (``/discard``) was a command most chat users
 never learn, while every later message was saved and never answered (#164405, #166028). The person
 keeps the decision the fence protected: nothing re-runs, and they can send the request again.
-Desktop, TUI and API turns keep the pause, where Retry / Discard live beside the lost turn.
+Desktop, TUI and API turns keep the pause, where Retry / Discard live beside the lost turn. An API
+server whose only client is an automation (an orchestrator that retries on its own) declares it with
+``API_SERVER_UNATTENDED``: its turns have nobody to ask either, so they settle like a cron run.
 
 Such a row settles through the same fenced resolution a person's Discard uses
 (``admissions.resolve_unknown``): terminal ``interrupted``, never requeued or replayed, with a
@@ -21,6 +23,7 @@ Hermes transcript notice committed in the same transaction. No second recovery s
 from __future__ import annotations
 
 import logging
+import os
 from functools import partial
 
 from persistence.authority.vocabulary import CRON_PRINCIPAL_ID
@@ -28,10 +31,18 @@ from persistence.authority.vocabulary import CRON_PRINCIPAL_ID
 logger = logging.getLogger(__name__)
 
 
+def api_server_unattended() -> bool:
+    """``API_SERVER_UNATTENDED``: this API server's only client is an automation, so a lost API turn
+    has nobody to ask either. Off by default: an API client may be a person (Desktop, a dashboard)."""
+    return os.getenv('API_SERVER_UNATTENDED', '').strip().lower() in ('1', 'true', 'yes')
+
+
 def is_unattended(row) -> bool:
     """True for an admission no person submitted (so nobody can be asked to resend it)."""
     principal = row.get('principal_id') or ''
     if principal == CRON_PRINCIPAL_ID or principal.startswith('automation:'):
+        return True
+    if principal == 'api' and api_server_unattended():
         return True
     payload = row.get('payload') or {}
     native = payload.get('native_text_v1') or {}

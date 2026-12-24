@@ -11,6 +11,7 @@ import { app, ipcMain } from 'electron'
 import nodePty from 'node-pty'
 
 import { resolveTerminalConnection, resolveTerminalConnectionForSender } from './connection-apply'
+import { oneShotRun, oneShotShellArgs } from './project-commands'
 import { ensureSpawnHelperExecutable } from './spawn-helper-perms'
 import { buildInteractiveSshArgs } from './ssh-connection'
 import {
@@ -154,6 +155,14 @@ export function registerTerminalIpc({
     const shellPath = ['/bin/zsh', '/bin/bash', '/bin/sh'].find(candidate => isExecutableFile(candidate))
 
     return posixShellSpec(shellPath || '/bin/sh')
+  }
+
+  function isDirectory(cwd) {
+    try {
+      return Boolean(cwd) && fs.statSync(path.resolve(String(cwd))).isDirectory()
+    } catch {
+      return false
+    }
   }
 
   function safeTerminalCwd(cwd) {
@@ -335,6 +344,26 @@ export function registerTerminalIpc({
     }
   }
 
+  // What a local tab spawns: the interactive shell, or (a reviewed project command) that shell
+  // running one command. A preset names its folder, so a missing one refuses instead of
+  // falling back to home.
+  function localSpawnPlan(payload) {
+    const shell = terminalShellCommand()
+    const run = payload?.run === undefined ? undefined : oneShotRun(payload.run)
+
+    if (run === null) {
+      throw new Error('Project command is empty or malformed')
+    }
+
+    if (run && !isDirectory(payload?.cwd)) {
+      throw new Error(`Folder not found: ${String(payload?.cwd || '')}`)
+    }
+
+    const args = run ? oneShotShellArgs(shell, run.command) : shell.args
+
+    return { args, command: shell.command, cwd: safeTerminalCwd(payload?.cwd), name: shell.name, run }
+  }
+
   // The tab's recorded gateway decides the host; only a tab that recorded none
   // follows the window-backend route.
   async function resolveStartTarget(
@@ -370,8 +399,7 @@ export function registerTerminalIpc({
     ensureNodePtySpawnHelper()
 
     const id = crypto.randomUUID()
-    const { args, command, name } = terminalShellCommand()
-    const cwd = safeTerminalCwd(payload?.cwd)
+    const { args, command, cwd, name, run } = localSpawnPlan(payload)
     const cols = Math.max(2, Number.parseInt(String(payload?.cols || 80), 10) || 80)
     const rows = Math.max(2, Number.parseInt(String(payload?.rows || 24), 10) || 24)
 
@@ -379,9 +407,12 @@ export function registerTerminalIpc({
     const resolved = await resolveStartTarget(owner, event.sender.id)
 
     // Removed gateway, or one with no shell transport: report it instead of
-    // spawning a local shell the tab would label with the remote's name.
-    if ('unavailable' in resolved) {
-      return { connectionId: owner?.connectionId ?? null, cwd: null, id: '', shell: '', unavailable: resolved.unavailable }
+    // spawning a local shell the tab would label with the remote's name. A
+    // preset runs only on This device, where its file was reviewed.
+    if ('unavailable' in resolved || (run && resolved.sshTarget)) {
+      const unavailable = 'unavailable' in resolved ? resolved.unavailable : 'no-shell'
+
+      return { connectionId: owner?.connectionId ?? null, cwd: null, id: '', shell: '', unavailable }
     }
 
     const { sshTarget } = resolved
@@ -398,7 +429,13 @@ export function registerTerminalIpc({
           buildInteractiveSshArgs(sshTarget.ssh, String(payload?.cwd || '').trim(), undefined, remoteCommand),
           { cols, cwd: app.getPath('home'), env: terminalShellEnv(), name: 'xterm-256color', rows }
         )
-      : nodePty.spawn(command, args, { cols, cwd, env: terminalShellEnv(), name: 'xterm-256color', rows })
+      : nodePty.spawn(command, args, {
+          cols,
+          cwd,
+          env: { ...terminalShellEnv(), ...run?.env },
+          name: 'xterm-256color',
+          rows
+        })
 
     const send = (suffix, payload) => {
       if (event.sender.isDestroyed()) {

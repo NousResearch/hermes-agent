@@ -1,10 +1,11 @@
 import type { Terminal } from '@xterm/xterm'
 import type { RefObject } from 'react'
 
-import type { HermesTerminalSession } from '@/global'
+import type { HermesTerminalExit, HermesTerminalSession } from '@/global'
 import { translateNow } from '@/i18n'
 import { hostHas } from '@/lib/host-capabilities'
 
+import { recordProjectCommandResult } from './project-commands'
 import { defaultTerminalGateway, runsElsewhere, terminalGatewayOf } from './terminal-gateway'
 import { $terminals, adoptTerminalGateway, markTerminalPersistent, removeExitedTerminal } from './terminals'
 
@@ -28,6 +29,8 @@ const TERMINAL_UNAVAILABLE_KEYS = {
   'too-old': 'rightSidebar.terminalGatewayTooOldBody',
   unresolved: 'rightSidebar.terminalGatewayUnresolvedBody'
 } as const
+
+const exitLabel = (exit: HermesTerminalExit) => String(exit.code ?? exit.signal ?? '?')
 
 // True once the page/app is tearing down (Cmd+Q, Alt+F4, window close, reload).
 // App quit kills the PTYs from the main process, which fires onExit in the
@@ -162,7 +165,15 @@ export function createSessionAttemptController(
 
     void terminalApi
       // Prefer the last observed cwd so retry/relaunch stays in the same directory.
-      .start({ cols: term.cols, cwd: resolveCwd(), restoreKey: id, resumeOnly, rows: term.rows, ...gateway })
+      .start({
+        cols: term.cols,
+        cwd: tab?.run ? tab.cwd : resolveCwd(),
+        restoreKey: id,
+        resumeOnly,
+        rows: term.rows,
+        ...gateway,
+        ...(tab?.run ? { run: { command: tab.run.command, env: tab.run.env } } : {})
+      })
       .then(async session => {
         // No registry to pick from (Webapp, early boot): main routed it.
         if (!gateway && session.connectionId) {
@@ -232,6 +243,15 @@ export function createSessionAttemptController(
 
             if (exit.signal === 'disconnected') {
               armRetry(`\r\n${translateNow('rightSidebar.terminalDisconnectedBody')}`)
+
+              return
+            }
+
+            // A project command keeps its output and records how it ended.
+            if (tab?.run) {
+              recordProjectCommandResult(tab.run.resultKey, exit)
+              setStatus('closed')
+              term.write(`\r\n${translateNow('rightSidebar.projectCommands.exited', tab.run.label, exitLabel(exit))}\r\n`)
 
               return
             }

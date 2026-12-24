@@ -26,6 +26,7 @@ import { ruPluginUpdateAll } from './ru_plugin_update_all'
 import { ruPluginSettings, ruPluginsTab } from './ru_plugins'
 import { RU_NOUN, RU_PLURAL } from './ru_plural'
 import { ruPreviewWeb } from './ru_preview_web'
+import { ruProjectCommands } from './ru_project_commands'
 import { ruProjects } from './ru_projects'
 import { ruReportExport } from './ru_report_export'
 import { ruSharedMetrics } from './ru_shared_metrics'
@@ -3905,6 +3906,7 @@ export const ruOverrides = {
     terminalCloseOthers: 'Закрыть другие',
     terminalCloseAll: 'Закрыть все',
     terminalNewOn: 'Новый терминал на…',
+    projectCommands: ruProjectCommands,
     terminalGatewayRemoved: 'Удалённый шлюз',
     terminalGatewayRemovedBody:
       'Шлюз, на котором работал этот терминал, удалён, поэтому его нельзя открыть снова. Закройте эту вкладку.',

@@ -55,6 +55,7 @@ export function runInTerminal(command: string, connectionId: string, profile?: n
     .find(
       term =>
         term.kind === 'user' &&
+        !term.run &&
         !term.gatewayRemoved &&
         term.connectionId === connectionId &&
         (term.profile ?? undefined) === gateway.profile

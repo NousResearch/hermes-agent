@@ -372,7 +372,8 @@ async def test_a_running_compress_holds_only_its_own_chat(rig):
 
 @pytest.mark.asyncio
 async def test_frames_of_the_compressing_chat_keep_their_order(rig):
-    """Changes to that chat wait for the summary and run in the order they were sent."""
+    """Changes to that chat wait for the summary and run in the order they were sent. Reopening it
+    overtakes the running summary, never a change that is already queued."""
     sock, gates, started, log = rig
     gates["session.mutate"] = release = asyncio.Event()
     started["session.mutate"] = summary_started = asyncio.Event()
@@ -380,6 +381,8 @@ async def test_frames_of_the_compressing_chat_keep_their_order(rig):
     try:
         sock.inbound.put_nowait(_frame("compress", "session.mutate", "A", operation="compress"))
         await asyncio.wait_for(summary_started.wait(), timeout=10)
+        sock.inbound.put_nowait(_frame("reopen-A", "session.resume", "A"))
+        await _answered(sock, "reopen-A")
         sock.inbound.put_nowait(_frame("send-A", "prompt.submit", "A"))
         sock.inbound.put_nowait(_frame("rename-A", "session.mutate", "A", operation="rename"))
         sock.inbound.put_nowait(_frame("resume-A", "session.resume", "A"))
@@ -389,7 +392,7 @@ async def test_frames_of_the_compressing_chat_keep_their_order(rig):
         release.set()
         await _answered(sock, "resume-A")
         order = [frame["id"] for frame in sock.sent if str(frame.get("id")).endswith("-A") or frame.get("id") == "compress"]
-        assert order == ["compress", "send-A", "rename-A", "resume-A"]
+        assert order == ["reopen-A", "compress", "send-A", "rename-A", "resume-A"]
     finally:
         release.set()
         sock.inbound.put_nowait(None)

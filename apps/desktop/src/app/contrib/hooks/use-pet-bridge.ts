@@ -3,28 +3,43 @@ import { useEffect, useRef } from 'react'
 import { setPetActivity } from '@/store/pet'
 import { setPetScale } from '@/store/pet-gallery'
 import { setPetOverlayOpenAppHandler, setPetOverlayScaleHandler, setPetOverlaySubmitHandler } from '@/store/pet-overlay'
+import { $activeGatewayProfile, normalizeProfileKey } from '@/store/profile'
 import { $sessions } from '@/store/session'
 import { $attentionSessionIds, $workingSessionIds } from '@/store/session-states'
 import { isAuxiliaryWindow } from '@/store/windows'
 
 import type { GatewayRequester } from '../types'
 
-/**
- * Mirror "any open session is running the agent" into the pet's `busy` flag.
- *
- * `toolRunning` / `reasoning` are set only inside the per-session message-stream
- * hook (`use-message-stream/gateway-event.ts`), which is mounted for the
- * foreground session alone — so a background session running tools left the pet
- * stuck in `idle` (#84282). `$workingSessionIds` is a store-level computed over
- * every session's authoritative `busy` state (the same cross-session source
- * `$attentionSessionIds` provides for the `waiting` pose), so it stays live
- * regardless of which session is rendered. `derivePetState` maps `busy` to the
- * `run` pose, so any working session — foreground or background — now animates
- * the pet, while the foreground stream's finer `toolRunning` / `reasoning`
- * signals still refine run-vs-review for the visible session.
- */
+/** Session ids that belong to the currently active profile. The pet only ever
+ *  renders the active profile's mascot, so its animation state must be derived
+ *  from that profile's sessions alone — otherwise a background profile thinking
+ *  would animate the foreground profile's pet (cross-profile leakage). */
+function activeProfileSessionIds(): Set<string> | null {
+  const sessions = $sessions.get()
+  if (sessions.length === 0) {
+    // No session/profile metadata available (legacy single-profile or unit
+    // tests) — don't filter, preserving the original "any session" behavior.
+    return null
+  }
+  const active = normalizeProfileKey($activeGatewayProfile.get())
+  const ids = new Set<string>()
+  for (const s of sessions) {
+    if (normalizeProfileKey(s.profile ?? 'default') === active) {
+      ids.add(s.id)
+    }
+  }
+  // If no sessions matched (e.g. profile field absent on all rows), fall back
+  // to unfiltered so we never silently disable the pet.
+  if (ids.size === 0) return null
+  return ids
+}
+
 export function syncPetBusyFromSessions(): void {
-  setPetActivity({ busy: $workingSessionIds.get().length > 0 })
+  const activeIds = activeProfileSessionIds()
+  const working = activeIds
+    ? $workingSessionIds.get().filter(id => activeIds.has(id))
+    : $workingSessionIds.get()
+  setPetActivity({ busy: working.length > 0 })
 }
 
 interface PetBridgeParams {
@@ -75,20 +90,50 @@ export function usePetBridge({ requestGateway, resumeSession, submitText }: PetB
   }, [])
 
   // Mirror "a session is blocked on the user" (clarify/approval) into the pet's
-  // awaitingInput flag so it shows the `waiting` pose.
+  // awaitingInput flag so it shows the `waiting` pose. Filtered to the active
+  // profile so a background profile awaiting input doesn't animate this pet.
   useEffect(() => {
-    const sync = () => setPetActivity({ awaitingInput: $attentionSessionIds.get().length > 0 })
+    const sync = () => {
+      const activeIds = activeProfileSessionIds()
+      const attention = activeIds
+        ? $attentionSessionIds.get().filter(id => activeIds.has(id))
+        : $attentionSessionIds.get()
+      setPetActivity({ awaitingInput: attention.length > 0 })
+    }
 
     sync()
 
-    return $attentionSessionIds.listen(sync)
+    const unsubs = [
+      $attentionSessionIds.listen(sync),
+      $activeGatewayProfile.listen(sync),
+      $sessions.listen(sync),
+    ]
+
+    return () => {
+      for (const u of unsubs) u()
+    }
   }, [])
 
   // Mirror "any session is running the agent" into the pet's busy flag so the
   // pet reacts to background sessions too, not just the foreground one (#84282).
+  // Filtered to the active profile so a background profile thinking doesn't
+  // animate the foreground profile's pet (cross-profile independence).
   useEffect(() => {
     syncPetBusyFromSessions()
 
-    return $workingSessionIds.listen(syncPetBusyFromSessions)
+    const unsubs = [
+      $workingSessionIds.listen(syncPetBusyFromSessions),
+      $activeGatewayProfile.listen(() => {
+        // Reset finer animation flags carried over from the previous profile,
+        // then recompute busy for the newly active profile.
+        setPetActivity({ toolRunning: false, reasoning: false })
+        syncPetBusyFromSessions()
+      }),
+      $sessions.listen(syncPetBusyFromSessions),
+    ]
+
+    return () => {
+      for (const u of unsubs) u()
+    }
   }, [])
 }

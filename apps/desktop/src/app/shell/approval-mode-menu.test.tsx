@@ -10,9 +10,12 @@ import { StatusbarControls } from '@/app/shell/statusbar-controls'
 import { group, split } from '@/components/pane-shell/tree/model'
 import { $activeTreeGroup, $hiddenTreePanes, $layoutTree } from '@/components/pane-shell/tree/store'
 import { registry } from '@/contrib/registry'
+import { createClientSessionState } from '@/lib/chat-runtime'
 import { $approvalModes } from '@/store/approval-mode'
 import type * as Gateway from '@/store/gateway'
+import { $activeSessionId } from '@/store/session'
 import { $focusedTreePaneId } from '@/store/session-focus'
+import { $sessionStates, writeSessionState } from '@/store/session-states'
 import { providePortalPresentation } from '@/store/shell-presentation'
 import { stubMenuDomApis, stubResizeObserver } from '@/test/jsdom'
 
@@ -64,6 +67,38 @@ function Harness({
 }
 
 describe('approval mode statusbar item', () => {
+  it.each([
+    ['smart', 'Smart', 'YOLO'],
+    ['manual', 'Manual', 'YOLO'],
+    ['off', 'Off', 'Off']
+  ])('follows restored and live YOLO state without changing profile mode %s', async (value, normal, bypass) => {
+    const requestGateway = vi.fn(async () => ({ value }))
+    const previous = $sessionStates.get()
+    const active = $activeSessionId.get()
+
+    try {
+      $sessionStates.set({ a: { ...createClientSessionState('one'), yolo: true }, b: createClientSessionState('two') })
+      $activeSessionId.set('a')
+      render(<Harness requestGateway={requestGateway} />)
+      await screen.findByRole('button', { name: bypass })
+      act(() => $activeSessionId.set('b'))
+      expect(screen.getByRole('button', { name: normal })).toBeTruthy()
+      act(() => {
+        writeSessionState('b', state => ({ ...state, yolo: true }))
+      })
+      expect(screen.getByRole('button', { name: bypass })).toBeTruthy()
+      act(() => {
+        writeSessionState('b', state => ({ ...state, yolo: false }))
+      })
+      expect(screen.getByRole('button', { name: normal })).toBeTruthy()
+      expect(requestGateway).toHaveBeenCalledTimes(1)
+    } finally {
+      cleanup()
+      $activeSessionId.set(active)
+      $sessionStates.set(previous)
+    }
+  })
+
   it('scopes the hint to workspaces that declare per-profile approvals without extra mode reads', async () => {
     const previousTree = $layoutTree.get()
     const previousGroup = $activeTreeGroup.get()

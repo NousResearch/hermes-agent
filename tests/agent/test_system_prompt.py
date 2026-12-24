@@ -992,3 +992,12 @@ class TestSessionReadsThroughTheStorageInterface:
             assert agent._session_db.method_calls == []
         finally:
             handle.close()
+
+
+def test_kanban_guidance_lets_a_single_profile_board_assign_follow_ups():
+    """Out-of-scope work gets a card, and where one profile does everything that card is its own."""
+    from agent.prompt_builder import KANBAN_GUIDANCE
+
+    assert "Do not assign follow-up work to yourself" not in KANBAN_GUIDANCE
+    assert "on a board with a single profile, that is your own" in KANBAN_GUIDANCE
+    assert "is yours to do in this run" in KANBAN_GUIDANCE

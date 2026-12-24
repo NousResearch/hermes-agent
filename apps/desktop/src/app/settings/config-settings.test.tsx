@@ -125,7 +125,11 @@ function renderConfigSettings(
           activeSectionId={activeSectionId}
           importInputRef={importInputRef}
           onConfigSaved={onConfigSaved}
-          subpage={activeSectionId === 'safety' ? 'checkpoints' : undefined}
+          subpage={
+            activeSectionId === 'safety'
+              ? (new URLSearchParams(route.split('?')[1] ?? '').get('page') ?? 'checkpoints')
+              : undefined
+          }
         />
       </QueryClientProvider>
     </MemoryRouter>
@@ -469,10 +473,40 @@ describe.each([false, true])('ConfigSettings autosave, simplified mode %s', simp
     await vi.waitFor(() => expect(saveHermesConfig).toHaveBeenCalled())
     expect($autoSpeakReplies.get()).toBe(false)
   })
+
+  it.each([
+    ['conversation', 'Call Voice Providers Directly', { readAloud: false, shortcut: true }],
+    ['transcription', 'Speech To Text', { readAloud: false, shortcut: false }],
+    ['speech', 'Read Responses Aloud', { readAloud: true, shortcut: false }]
+  ] as const)(
+    'Settings → Voice files the Desktop rows on their own tab, not above every tab (%s)',
+    async (page, tabRow, expected) => {
+      getHermesConfigRecord.mockResolvedValue({ voice: { auto_tts: false } })
+      getHermesConfigSchema.mockResolvedValue({
+        fields: {
+          'stt.enabled': { type: 'boolean' },
+          'voice.auto_tts': { type: 'boolean' },
+          'voice.client_direct': { type: 'boolean' }
+        }
+      })
+
+      render(
+        <MemoryRouter>
+          <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+            <ConfigSettings activeSectionId="voice" importInputRef={createRef<HTMLInputElement>()} subpage={page} />
+          </QueryClientProvider>
+        </MemoryRouter>
+      )
+
+      // Wait for the tab's own schema rows, so an absent Desktop row is absent, not still loading.
+      await screen.findByRole('switch', { name: tabRow })
+      expect(Boolean(screen.queryByRole('switch', { name: 'Read replies aloud in this app' }))).toBe(expected.readAloud)
+      expect(Boolean(screen.queryByText('Voice recording shortcut'))).toBe(expected.shortcut)
+    }
+  )
 })
 
-const voiceProviderRow = () =>
-  globalThis.document.querySelector('[data-tour="field-tts.provider"]')?.textContent ?? ''
+const voiceProviderRow = () => globalThis.document.querySelector('[data-tour="field-tts.provider"]')?.textContent ?? ''
 
 it('adopts an externally saved voice config into a clean draft', async () => {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
@@ -543,9 +577,7 @@ it('cancels an in-flight config refetch before mirroring an autosave', async () 
     toggle.click()
     await vi.advanceTimersByTimeAsync(700)
     await vi.waitFor(() => expect(saveHermesConfig).toHaveBeenCalledTimes(1))
-    await vi.waitFor(() =>
-      expect(cancel).toHaveBeenCalledWith({ queryKey: hermesConfigKey('default'), exact: true })
-    )
+    await vi.waitFor(() => expect(cancel).toHaveBeenCalledWith({ queryKey: hermesConfigKey('default'), exact: true }))
 
     // The stale response lands after the save; it must not undo the edit.
     stale.resolve({ tts: { provider: 'edge' }, stt: { enabled: true } })
@@ -563,20 +595,34 @@ it('lands a ?field deep link inside the folded Advanced even when the config loa
   const pending = Promise.withResolvers<Record<string, unknown>>()
   getHermesConfigRecord.mockReturnValue(pending.promise)
 
-  renderConfigSettings('safety', undefined, '/?tab=safety&page=checkpoints&field=checkpoints.enabled')
+  renderConfigSettings('safety', undefined, '/?tab=safety&page=approvals&field=approvals.timeout')
 
   // The row cannot exist before the config record arrives; the deep link keeps
   // polling instead of being dropped by a single read on first paint.
   await new Promise(resolve => setTimeout(resolve, 120))
-  pending.resolve({ checkpoints: { enabled: false } })
+  pending.resolve({ approvals: { timeout: 300 } })
 
   await waitFor(() => expect(screen.getByTestId('field-link').textContent).toBe(''))
   await waitFor(() => {
-    const target = globalThis.document.getElementById('setting-field-checkpoints.enabled')
+    const target = globalThis.document.getElementById('setting-field-approvals.timeout')
 
     expect(target?.closest('details')?.open).toBe(true)
     expect(target?.classList.contains('setting-field-highlight')).toBe(true)
   })
+})
+
+it('lands a ?field deep link on a promoted safety field outside any fold', async () => {
+  $shellChoice.set(true)
+  Object.defineProperty(Element.prototype, 'scrollIntoView', { configurable: true, value: vi.fn() })
+  getHermesConfigRecord.mockResolvedValue({ checkpoints: { enabled: false } })
+
+  renderConfigSettings('safety', undefined, '/?tab=safety&page=checkpoints&field=checkpoints.enabled')
+
+  await waitFor(() => expect(screen.getByTestId('field-link').textContent).toBe(''))
+  const target = globalThis.document.getElementById('setting-field-checkpoints.enabled')
+
+  expect(target).toBeTruthy()
+  expect(target?.closest('details')).toBeNull()
 })
 
 it('keeps a pending agent edit pinned when the global settings scope changes', async () => {
@@ -664,6 +710,61 @@ it("asks the owning agent's gateway what the terminal.backend row can run, befor
   await waitFor(() => expect(getTerminalBackends).toHaveBeenCalled())
   const scopes = getTerminalBackends.mock.calls.map(([scope]) => scope)
   expect(scopes).toEqual(scopes.map(() => owner))
+})
+
+it("shows GPT-Live's key and cost note beside an agent page's voice mode, as app Settings → Voice does", async () => {
+  $shellChoice.set(true)
+  getHermesConfigRecord.mockResolvedValue({ voice: { voice_chat_mode: 'chained' } })
+  getHermesConfigSchema.mockResolvedValue({
+    fields: { 'voice.voice_chat_mode': { options: ['chained', 'gpt-live'], type: 'select' } }
+  })
+
+  render(
+    <MemoryRouter>
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+        <ConfigSettings activeSectionId="voice" agentLayout importInputRef={createRef<HTMLInputElement>()} />
+      </QueryClientProvider>
+    </MemoryRouter>
+  )
+
+  const row = await waitFor(() => {
+    const found = window.document.querySelector('[data-tour="field-voice.voice_chat_mode"]')
+    expect(found).not.toBeNull()
+
+    return found as HTMLElement
+  })
+
+  expect(row.textContent).toContain('OpenAI API key')
+})
+
+it("an agent page's five voice modes are a dropdown that names each engine once", async () => {
+  $shellChoice.set(true)
+  getHermesConfigRecord.mockResolvedValue({ voice: { voice_chat_mode: 'grok-live' } })
+  getHermesConfigSchema.mockResolvedValue({
+    fields: {
+      'voice.voice_chat_mode': { options: ['auto', 'chained', 'gpt-live', 'grok-live', 'gemini-live'], type: 'select' }
+    }
+  })
+
+  render(
+    <MemoryRouter>
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+        <ConfigSettings activeSectionId="voice" agentLayout importInputRef={createRef<HTMLInputElement>()} />
+      </QueryClientProvider>
+    </MemoryRouter>
+  )
+
+  const row = await waitFor(() => {
+    const found = window.document.querySelector('[data-tour="field-voice.voice_chat_mode"]')
+    expect(found).not.toBeNull()
+
+    return found as HTMLElement
+  })
+
+  // Five segments overflowed the row and were drawn over the description.
+  expect(row.querySelector('[data-slot="segmented-control"]')).toBeNull()
+  expect(within(row).getByRole('combobox').textContent).toBe('Grok Voice')
+  expect(row.textContent).not.toContain('Grok-Live')
 })
 
 it('does not publish a completed save after its owner editor unmounts', async () => {
@@ -767,7 +868,7 @@ it.each([false, true])(
   }
 )
 
-it('exposes all five Advanced subpages as tabs in the redesigned global page', async () => {
+it('opens an Advanced subpage from its tab in the redesigned global page', async () => {
   $shellChoice.set(true)
   getHermesConfigRecord.mockResolvedValue({ agent: { max_turns: 42 } })
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
@@ -786,16 +887,7 @@ it('exposes all five Advanced subpages as tabs in the redesigned global page', a
     </MemoryRouter>
   )
 
-  const tabs = await screen.findAllByRole('tab')
-  expect(tabs.map(tab => tab.textContent)).toEqual([
-    'Desktop & startup',
-    'Agent limits',
-    'Tool access',
-    'Terminal backend',
-    'Output limits'
-  ])
-
-  fireEvent.click(screen.getByRole('tab', { name: 'Agent limits' }))
+  fireEvent.click(await screen.findByRole('tab', { name: 'Agent limits' }))
   await waitFor(() => expect(screen.getByTestId('location').textContent).toContain('page=runtime'))
 })
 
@@ -881,7 +973,11 @@ describe('Advanced sub-view tabs', () => {
     const advanced = renderConfigSettings('advanced')
 
     expect(await screen.findByRole('tablist', { name: 'Advanced' })).toBeTruthy()
-    expect(within(advanced.container).getAllByRole('tab').map(tab => tab.textContent)).toContain('Agent limits')
+    expect(
+      within(advanced.container)
+        .getAllByRole('tab')
+        .map(tab => tab.textContent)
+    ).toContain('Agent limits')
     advanced.unmount()
 
     getHermesConfigRecord.mockResolvedValue({ checkpoints: { enabled: false } })

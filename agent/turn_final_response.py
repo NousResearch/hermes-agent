@@ -11,8 +11,9 @@ from dataclasses import dataclass
 import logging
 from typing import Any, Callable, Dict, Literal, Optional
 
+from agent import turn_retry_receipt
 from agent.message_metadata import append_message
-from agent.reasoning_promotion import answer_in_reasoning_capability
+from agent.reasoning_promotion import answer_in_reasoning_capability, is_signed_thinking_block
 from agent.repetition_guard import STOP_PATH_MIN_CHARS, is_runaway_repetition
 from agent.stream_delivery import publish_held_final_row, settle_handoff_hold
 from agent.turn_failure_copy import stamp_failure
@@ -21,6 +22,7 @@ from agent.turn_empty_response import (
 )
 from agent.turn_stop_gates import apply_stop_gates
 from agent.turn_truncation import partial_result, repetition_copy
+from agent.usage_anchor import release_discarded_reply
 from session_rules.turns import _MERGED_PRIOR_CONTEXT_HEADER, classify_summary_content
 
 _REPETITION_STOPPED = repetition_copy(
@@ -114,11 +116,10 @@ def _promoted_reasoning_answer(agent: Any, assistant_message: Any, finish_reason
         finish_reason == "stop"
         and not assistant_message.tool_calls
         and (_content is None or (isinstance(_content, str) and not _content.strip()))
+        and not assistant_message.reasoning_promotion_veto
         and not any(
-            isinstance(d, dict) and (
-                (d.get("type") in ("thinking", "redacted_thinking") and (d.get("signature") or d.get("data")))
-                or str(d.get("type") or "").endswith(".native_assistant")
-            )
+            is_signed_thinking_block(d)
+            or (isinstance(d, dict) and str(d.get("type") or "").endswith(".native_assistant"))
             for d in getattr(assistant_message, "reasoning_details", None) or ()
         )
         and answer_in_reasoning_capability(agent)
@@ -213,6 +214,7 @@ def finish_text_response(
     # empty-response warnings on the final response path.
     agent._mute_post_response = False
     if (_echo := _handoff_echo_action(agent, final_response)) == "retry":
+        release_discarded_reply(agent, messages)
         final_response = None
         return _verdict("continue")
     if _echo == "empty":
@@ -237,6 +239,7 @@ def finish_text_response(
     agent._empty_content_retries = 0
     agent._thinking_prefill_retries = 0
     agent._clear_status_buffer()
+    turn_retry_receipt.resolve(agent, "provider_delay", turn_retry_receipt.REPAIRED)
 
     if marker_verdict := _recover_marker_reply(
             agent, final_response, _verdict, truncated_parts=truncated_response_parts, promoted=_promoted):
@@ -416,6 +419,7 @@ def finish_text_response(
         conversation_history=conversation_history,
         pending_verification_response=_pending_verification_response,
         pending_verification_response_previewed=_pending_verification_response_previewed,
+        effective_task_id=effective_task_id,
     )
     _pending_verification_response = _sg.pending_verification_response
     _pending_verification_response_previewed = _sg.pending_verification_response_previewed

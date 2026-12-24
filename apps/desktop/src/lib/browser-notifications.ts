@@ -349,6 +349,9 @@ export function installBrowserNotifications(base: string, profile: () => null | 
 
 export interface BrowserNotifyPayload {
   body?: string
+  /** Key shared by notifications that say ONE thing (a full disk behind N failing sessions):
+   *  the OS entry it tags is replaced in place instead of stacking one per event. */
+  coalesceKey?: string
   connectionId?: null | string
   focusSessionId?: string
   kind?: string
@@ -427,8 +430,10 @@ function buildNotificationOptions(
       tab: thisTab()
     },
     // One OS entry per (connectionId, profile, sessionId)+kind: a replayed event
-    // replaces, never stacks, while local and relayed sessions never collide.
-    tag: `hermes:${payload.kind ?? ''}:${scopeTag}`
+    // replaces, never stacks, while local and relayed sessions never collide. A
+    // coalesced emitter (a full disk behind N sessions) names its own key, so every
+    // repeat lands on that one entry.
+    tag: payload.coalesceKey ? `hermes:${payload.coalesceKey}` : `hermes:${payload.kind ?? ''}:${scopeTag}`
   }
 
   return { focusOwner, options }

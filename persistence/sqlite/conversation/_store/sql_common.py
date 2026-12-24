@@ -3,7 +3,10 @@
 
 from __future__ import annotations
 
+from typing import Optional
+
 from persistence.conversation.messages import QUEUED_PROMPT_METADATA_KEY
+from persistence.conversation.search import SenderScope
 from persistence.sqlite._schema_ddl import (
     _BRANCH_CHILD_SQL, _RESET_CHILD_SQL, _non_continuation_child_sql, _sql_json_extract, _sql_literal,
 )
@@ -12,17 +15,30 @@ from persistence.sqlite.conversation._store.rules import (
 )
 from session_rules.turns import (
     LEGACY_SUMMARY_PREFIX, SKILL_EXCERPT_JOINT, SUMMARY_PREFIX, _MERGED_PRIOR_CONTEXT_HEADER, _MERGED_SUMMARY_DELIMITER,
-    _SUMMARY_END_MARKER,
+    _INFLIGHT_TASK_REPLAY_HEADER, _SUMMARY_END_MARKER,
 )
 
 
 # Session preview = head of the first user message (shown when a session has no title).  A /skill invocation
 # embeds the whole skill body, so scaffolded rows take a wider excerpt (whole message under budget, else head +
 # tail where the typed instruction lands) and ``_shape_preview`` recovers the typed command from it.
-_PREVIEW_HEAD_CHARS = 63
+# A request compaction re-states opens with the replay frame, which ``_shape_preview`` drops: read past it.
+_PREVIEW_HEAD_CHARS = 64 + len(_INFLIGHT_TASK_REPLAY_HEADER)
 
 
 _PREVIEW_SCAFFOLD_WINDOW = 400
+
+
+def sender_scope_sql(scope: Optional[SenderScope], alias: str = "s") -> tuple[str, list]:
+    """``SenderScope`` as a predicate on the sessions row ``alias`` (same rule as ``SenderScope.admits``); ``None``
+    matches every row. A blank scope ``user_id`` matches nothing; a row with no stored ``user_id`` never equals one."""
+    if scope is None:
+        return "1", []
+    if not scope.user_id:
+        return "0", []
+    dm = f" OR {alias}.chat_type = 'dm'" if scope.include_dms else ""
+    return (f"({alias}.source = ? AND {alias}.user_id = ? AND ({alias}.chat_id = ?{dm}))",
+            [scope.source, scope.user_id, scope.chat_id])
 
 
 def escape_like(text: str) -> str:
@@ -144,6 +160,35 @@ _DELEGATE_CHILD_SQL = (f"((COALESCE({_sql_json_extract('{a}.model_config', '$._d
     " OR COALESCE({a}.created_source, '') = 'subagent')"
     f" AND {_sql_json_extract('{a}.model_config', '$._reset_from')} IS NULL"
     f" AND {_sql_json_extract('{a}.model_config', '$._chat_adopted')} IS NULL)")
+
+
+# A worker run's own segment, however an older row records it: ``created_source`` is unset on a row from
+# before schema history 29 (nothing backfills it), and the peer stamp may have relabelled ``source``. A row a chat
+# adopted is the chat's conversation: its continuation carries ``_chat_adopted``, its new workers do not.
+_WORKER_PARENT_SQL = ("((COALESCE(parent.created_source, '') = 'subagent' OR COALESCE(parent.source, '') = 'subagent'"
+    f" OR COALESCE({_sql_json_extract('parent.model_config', '$._delegate_from')}, '') <> '')"
+    f" AND {_sql_json_extract('parent.model_config', '$._chat_adopted')} IS NULL)")
+# A chat's continuation is never a row its subagent created; a worker's own segments continue each other
+# (compression copies ``created_source`` from the parent, so a subagent parent's continuation is one too).
+_CHAT_WORKER_EDGE_SQL = f"(NOT {_WORKER_PARENT_SQL} AND {_DELEGATE_CHILD_SQL.format(a='child')})"
+_SUBAGENT_CHILD_CLAUSE = f"AND NOT {_CHAT_WORKER_EDGE_SQL}"
+
+# Reopening must also protect ended continuations carrying inherited markers. The parent-relative
+# filter rules out direct forks first; any remaining branch or delegate marker names an earlier row.
+_PUBLISHED_CONTINUATION_SQL = f"""
+    SELECT 1 FROM sessions parent JOIN sessions child ON child.parent_session_id = parent.id
+    WHERE parent.id = ?
+      {_non_continuation_child_sql('child.', 'parent.id')}
+      AND (NOT {_CHAT_WORKER_EDGE_SQL}
+           OR COALESCE({_sql_json_extract('child.model_config', '$._delegate_from')}, '') <> ''
+           OR COALESCE({_sql_json_extract('child.model_config', '$._branched_from')}, '') <> '')
+    LIMIT 1"""
+
+# The resume walk (``resolve_resume_session_id``) joins no parent and has no compression gate, so the same rule reads
+# the parent in a subquery: a subagent-created row continues only a worker segment that ended by compression.
+_RESUME_SUBAGENT_CHILD_CLAUSE = (f"AND NOT ({_DELEGATE_CHILD_SQL.format(a='child')} AND NOT EXISTS ("
+    "SELECT 1 FROM sessions parent WHERE parent.id = child.parent_session_id AND parent.end_reason = 'compression'"
+    f" AND {_WORKER_PARENT_SQL}))")
 
 
 # Picker-visible rows: roots + branch/reset children (not subagent runs or compression continuations).

@@ -53,6 +53,20 @@ _READ_POOL_PROCESS_MAX = 24
 # writer connections cannot be rationed the way read connections can).
 _HANDLES_PER_PATH_WARN = 4
 
+# Long-read side readers (``persistence.sqlite.long_read``) allowed open at once on one file. They sit outside the
+# pooled permits: a side reader is a whole read-only holder with its own pool, opened so a long read never queues on
+# the writer mutex, and it must not starve the shared holder's ordinary readers of their permits.
+_LONG_READS_PER_PATH = 4
+
+# Descriptors one WAL side reader opens: the database file and its ``-wal`` (the ``-shm`` mapping is shared with the
+# file's other connections in the process).
+_LONG_READ_FDS = 2
+
+# Side readers admitted on any file whose open has not finished yet. Their descriptors are not in the fd count yet, so
+# each admission keeps room for them too; admissions run one at a time under the lock, each on a fresh count.
+_long_read_admission_lock = threading.Lock()
+_long_reads_opening = 0
+
 # Descriptors kept in reserve for everything that is NOT this module (httpx
 # sockets, terminal pipes, log files): the EMFILE SQLite pushes over surfaces elsewhere.
 # The ceilings above bound Hermes's SQLite descriptors, which is only ever part of the fd table. The #98573
@@ -155,10 +169,11 @@ def _fd_soft_limit() -> Optional[int]:
     return int(soft)
 
 
-def _fd_headroom_ok() -> bool:
-    """Can the process spare a descriptor for a new read connection? Fails OPEN
-    when unmeasurable (refusing every read would be a self-inflicted convoy);
-    fails CLOSED only on evidence (measured shortfall or a starved probe)."""
+def _fd_headroom_ok(*, need: int = 1, fresh: bool = False) -> bool:
+    """Can the process open ``need`` more descriptors (one: a new read connection)
+    and keep the reserve? Fails OPEN when unmeasurable (refusing every read would
+    be a self-inflicted convoy); fails CLOSED only on evidence (measured shortfall
+    or a starved probe). ``fresh`` recounts instead of answering from the cache."""
     soft = _fd_soft_limit()
     if soft is None:
         return True
@@ -166,14 +181,14 @@ def _fd_headroom_ok() -> bool:
     now = time.monotonic()
     with _fd_usage_lock:
         stamp, cached = _fd_usage_cache
-        fresh = cached is not None and (now - stamp) < _FD_USAGE_CACHE_SECONDS
-    if not fresh:
+        cache_valid = not fresh and cached is not None and (now - stamp) < _FD_USAGE_CACHE_SECONDS
+    if not cache_valid:
         cached = _open_fd_count()
         with _fd_usage_lock:
             _fd_usage_cache = (now, cached)
     if cached is None:
         return True
-    return cached >= 0 and (soft - cached) > _FD_HEADROOM_RESERVE
+    return cached >= 0 and soft - cached - need >= _FD_HEADROOM_RESERVE
 
 
 def _reclaim_idle_read_conn_anywhere() -> bool:
@@ -211,6 +226,7 @@ class _PathReadBudget:
         # Weak: a holder dropped without close() must not pin peers' budget.
         self._members: weakref.WeakSet[StoreHolder] = weakref.WeakSet()
         self._duplicate_handles_warned = False
+        self._long_reads = 0
 
     def notify_slot_returned(self) -> None:
         notify_slot_returned()
@@ -335,6 +351,41 @@ class _PathReadBudget:
             self.path, st["reads"], st["peak_in_use"], st["cap"], st["waits"], st["wait_s_total"],
             st["wait_s_max"], st["waits_unserved"], st["writer_reads"],
         )
+
+    def admit_long_read(self) -> bool:
+        """Take one of the file's ``_LONG_READS_PER_PATH`` side-reader slots, counted as opening, when one is free and
+        a fresh descriptor count leaves room above the reserve for this reader and every side reader still opening on
+        any file (``_LONG_READ_FDS`` each; an idle pooled connection is closed first when it does not). False, holding
+        nothing, otherwise. Takes no pooled permit. After True the caller calls ``long_read_opened`` once its open has
+        finished or failed, and ``release_long_read`` once the reader is closed."""
+        global _long_reads_opening
+        with _long_read_admission_lock:
+            with self._lock:
+                if self._long_reads >= _LONG_READS_PER_PATH:
+                    return False
+            need = _LONG_READ_FDS * (1 + _long_reads_opening)
+            if not (_fd_headroom_ok(need=need, fresh=True) or (
+                    _reclaim_idle_read_conn_anywhere() and _fd_headroom_ok(need=need, fresh=True))):
+                return False
+            with self._lock:
+                self._long_reads += 1
+            _long_reads_opening += 1
+        return True
+
+    def long_read_opened(self) -> None:
+        """An admitted side reader's open finished or failed: its descriptors are in the count from now on."""
+        global _long_reads_opening
+        with _long_read_admission_lock:
+            _long_reads_opening -= 1
+
+    def release_long_read(self) -> None:
+        with self._lock:
+            self._long_reads -= 1
+
+    def long_reads(self) -> int:
+        """Side-reader slots held on this file now."""
+        with self._lock:
+            return self._long_reads
 
     def reclaim_idle(self, exclude: "Optional[StoreHolder]" = None) -> bool:
         """Close one idle pooled connection held by a member; True if one went.

@@ -51,16 +51,6 @@ def test_rest_history_separates_public_commentary_without_changing_source():
     assert row["reasoning"] == "Private summary.\n\nI will inspect the files."
 
 
-def test_gateway_history_uses_same_display_projection():
-    row = _row()
-    projected = _history_to_messages([row])[0]
-
-    assert projected["display_commentary"] == ["I will inspect the files."]
-    assert projected["display_reasoning"] == "Private summary."
-    assert projected["codex_message_items"] == row["codex_message_items"]
-    assert row["reasoning"].endswith("I will inspect the files.")
-
-
 def test_rest_history_shows_a_steer_as_the_users_own_words():
     from agent.prompt_builder import steer_user_row
 
@@ -127,12 +117,10 @@ def test_owner_profile_settings_apply_to_rest_and_rpc(monkeypatch, tmp_path, dis
 
 
 class _WireRow:
-    """Transcript row stand-in: ``as_wire_row`` answers the stored dict, as ``TranscriptRow`` does, and a
-    transcript page's row carries its ``display_position``."""
+    """Transcript row stand-in: ``as_wire_row`` answers the stored dict, as ``TranscriptRow`` does."""
 
-    def __init__(self, row, display_position=None):
+    def __init__(self, row):
         self._row = row
-        self.display_position = display_position
 
     def as_wire_row(self):
         return dict(self._row)
@@ -148,13 +136,14 @@ class _FakeStore:
 
         page = PromptPage(messages=(_WireRow(row),), row_id=1, limit=120, returned=1, offset=0, total=1,
                           has_older=False, has_newer=False)
-        transcript_page = TranscriptPage(rows=(_WireRow(row, 1),), has_more=False, next_cursor=None)
+        transcript_page = TranscriptPage(rows=(_WireRow(row),), has_more=False, next_cursor=None)
         self.sessions = SimpleNamespace(resolve_id=lambda sid: sid, get=lambda sid: SimpleNamespace(profile_name=None))
         self.bindings = SimpleNamespace(binding_marks=lambda sid: SimpleNamespace(policy=False))
         self.lineage = SimpleNamespace(resolve_resume_target=lambda sid: sid)
         self.messages = SimpleNamespace(read_transcript=lambda *args, **kwargs: (_WireRow(row),),
                                         read_transcript_page=lambda *args, **kwargs: transcript_page,
-                                        read_prompt_page=lambda *args, **kwargs: page)
+                                        read_prompt_page=lambda *args, **kwargs: page,
+                                        display_index_complete=lambda sid: True)
 
 
 def test_rest_pages_bind_the_history_owner_for_messages_and_around(

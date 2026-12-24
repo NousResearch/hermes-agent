@@ -68,6 +68,7 @@ import { KeybindSettings } from './keybind-settings'
 import { KEYS_VIEWS, KeysSettings, type KeysView } from './keys-settings'
 import { movedSettingsTabRedirect } from './moved-tabs'
 import { NotificationsSettings } from './notifications-settings'
+import { SettingsPageHeaderActionsHost, SettingsPageHeaderSlot } from './page-header-slot'
 import {
   PAGE_SCOPED_PARAMS,
   PLUGINS_NAV_ICON,
@@ -80,6 +81,7 @@ import { PROVIDER_VIEWS, ProvidersSettings, type ProviderView } from './provider
 import { redesignSettingsLabels, settingsNavigationPresentation } from './redesign-navigation'
 import { redesignNavigationCopy } from './redesign-navigation-copy'
 import { SessionsSettings } from './sessions-settings'
+import { globalSettingsPage } from './settings-back'
 import { SettingsHome } from './settings-home'
 import { SettingsSubpageHeader } from './subpage-navigation'
 import { resolveSettingsSubpage, settingsSubpageIcon, settingsSubpages } from './subpages'
@@ -146,11 +148,6 @@ function settingsHeroArt(
   }
 
   return view === 'billing' && (billingView === 'overview' || !canViewPlans) ? 'stream' : undefined
-}
-
-/** The rail's Settings destination is the home: /settings with no tab, or an explicit `tab=home`. */
-function showsSettingsHome(simplified: boolean, requestedTab: string | null): boolean {
-  return simplified && (requestedTab === null || requestedTab === 'home')
 }
 
 /** Home draws no hero band; every detail page keeps the one it had. */
@@ -353,6 +350,16 @@ function ClassicCommandCenterTabRedirect({ simplified, view }: { simplified: boo
   return null
 }
 
+function useSettingsNavigation(simplified: boolean, search: string) {
+  const navigate = useNavigate()
+  const page = simplified ? globalSettingsPage(search) : null
+
+  return {
+    showsHome: page === 'home',
+    onBack: page === 'detail' ? () => void navigate(SETTINGS_ROUTE, { replace: true }) : page === 'home' ? null : undefined
+  }
+}
+
 export function SettingsView({ onClose, onConfigSaved, onMainModelChanged, statusItems }: SettingsPageProps) {
   const simplified = usePortalShell()
   const scopeProfile = useStore($settingsScopeProfile)
@@ -363,9 +370,7 @@ export function SettingsView({ onClose, onConfigSaved, onMainModelChanged, statu
   const { hash, pathname, search } = useLocation()
   useSettingsTypeToSearch()
 
-  // Every `?tab=<section>` URL keeps rendering its detail page untouched.
-  const requestedTab = new URLSearchParams(search).get('tab')
-  const showsHome = showsSettingsHome(simplified, requestedTab)
+  const { showsHome, onBack } = useSettingsNavigation(simplified, search)
 
   const openAgentSettings = () => {
     const query = new URLSearchParams({ agentProfile: scopeProfile, panel: 'settings' })
@@ -826,6 +831,7 @@ export function SettingsView({ onClose, onConfigSaved, onMainModelChanged, statu
       closeLabel={t.settings.closeSettings}
       edgeBadge={simplified ? undefined : <SettingsSearchPill />}
       hideClose={simplified}
+      onBack={onBack}
       onClose={onClose}
     >
       <OverlaySplitLayout>
@@ -842,19 +848,24 @@ export function SettingsView({ onClose, onConfigSaved, onMainModelChanged, statu
           <SettingsSurface home={showsHome}>
             <SettingsBreadcrumbContext.Provider value>
               <SystemStatusItemsContext.Provider value={statusItems}>
-                {headerGroup && (
-                  <SettingsSubpageHeader
-                    child={headerChild}
-                    description={pageDescription}
-                    group={headerGroup}
-                    groupNavigable={headerGroupNavigable}
-                  />
-                )}
-                {needsSubpageRedirect ? (
-                  <Navigate replace to={{ hash, pathname, search: `?${subpageSearch}` }} />
-                ) : (
-                  activeSettingsContent
-                )}
+                {/* The frame owns the H1; a page mounts its own actions into the header slot it
+                    renders here (HADESK-627). */}
+                <SettingsPageHeaderActionsHost>
+                  {headerGroup && (
+                    <SettingsSubpageHeader
+                      child={headerChild}
+                      description={pageDescription}
+                      group={headerGroup}
+                      groupNavigable={headerGroupNavigable}
+                      trailing={<SettingsPageHeaderSlot />}
+                    />
+                  )}
+                  {needsSubpageRedirect ? (
+                    <Navigate replace to={{ hash, pathname, search: `?${subpageSearch}` }} />
+                  ) : (
+                    activeSettingsContent
+                  )}
+                </SettingsPageHeaderActionsHost>
               </SystemStatusItemsContext.Provider>
             </SettingsBreadcrumbContext.Provider>
           </SettingsSurface>

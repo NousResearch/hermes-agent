@@ -14,12 +14,15 @@ import shutil
 import ssl
 import stat
 import subprocess
+import sys
 import tempfile
+import threading
 import time
 import urllib.error
 import urllib.request
 import xml.etree.ElementTree as ET
 import zipfile
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from pathlib import Path, PureWindowsPath
 from typing import TYPE_CHECKING, Callable, Iterable
@@ -627,6 +630,12 @@ _DOWNLOAD_READ_TIMEOUT = 60.0
 _DOWNLOAD_MAX_ATTEMPTS = 4
 _DIGEST_MISMATCH_MAX_ATTEMPTS = 2
 _RETRYABLE_HTTP_STATUSES = frozenset({408, 429, 500, 502, 503, 504, 520, 521, 522, 523, 524})
+_RANGE_DOWNLOAD_MIN_SIZE = 32 * 1024 * 1024
+_RANGE_PART_SIZE = 32 * 1024 * 1024
+_RANGE_WORKERS = 6
+_MATERIALIZE_WORKERS = 4
+_CONTENT_RANGE_RE = re.compile(r"^bytes (\d+)-(\d+)/(\d+)$", re.IGNORECASE)
+_CDN_CACHE_FILL_STATUSES = frozenset({"MISS", "EXPIRED", "REVALIDATED", "UPDATING"})
 
 
 class _RetryableTransferError(Exception):
@@ -637,6 +646,45 @@ class _RetryableTransferError(Exception):
 
 class _CompleteMismatchError(ValueError):
     pass
+
+
+class _RangeFallbackError(Exception):
+    pass
+
+
+class _RangeCancelledError(Exception):
+    pass
+
+
+def _cdn_cache_fill_status(headers) -> str | None:
+    status = (_header_lookup(headers, "CF-Cache-Status") or "").strip().upper()
+    if status in _CDN_CACHE_FILL_STATUSES:
+        return status
+    if status == "HIT":
+        age = (_header_lookup(headers, "Age") or "").strip()
+        if age.isdigit() and int(age) == 0:
+            return "HIT (Age: 0)"
+    return None
+
+
+_RANGE_FALLBACK_EXC_TYPES = (
+    _RangeFallbackError,
+    _RetryableTransferError,
+    urllib.error.HTTPError,
+    TimeoutError,
+    http.client.HTTPException,
+    OSError,
+)
+
+
+def _is_range_fallback_error(exc: BaseException) -> bool:
+    if isinstance(exc, (_RangeFallbackError, _RetryableTransferError)):
+        return True
+    if _is_tls_verification_error(exc):
+        return False
+    if isinstance(exc, urllib.error.HTTPError):
+        return exc.code == 416 or exc.code in _RETRYABLE_HTTP_STATUSES
+    return isinstance(exc, (TimeoutError, http.client.HTTPException, OSError))
 
 
 def _parse_content_length(headers) -> int | None:
@@ -728,11 +776,14 @@ def _retry_public_read(
     *,
     attempts: int = _DOWNLOAD_MAX_ATTEMPTS,
     complete_mismatch_attempts: int = _DIGEST_MISMATCH_MAX_ATTEMPTS,
+    cancel: threading.Event | None = None,
 ) -> None:
     from scripts.releases.progress import log
 
     complete_mismatches = 0
     for attempt in range(1, attempts + 1):
+        if cancel is not None and cancel.is_set():
+            raise _RangeCancelledError()
         try:
             action()
             return
@@ -745,6 +796,8 @@ def _retry_public_read(
             if attempt == attempts:
                 raise (exc.final_error or exc.__cause__ or exc) from None
             reason = str(exc)
+        if cancel is not None and cancel.is_set():
+            raise _RangeCancelledError()
         delay = float(2 ** (attempt - 1))
         log(f"  ! attempt {attempt}/{attempts} failed for {label}: {reason}; retrying in {delay:.0f}s")
         time.sleep(delay)
@@ -800,6 +853,227 @@ def _existing_regular_file_mode(target: Path) -> int | None:
     return st.st_mode & 0o777
 
 
+def _header_lookup(headers, name: str) -> str | None:
+    if headers is None:
+        return None
+    raw = headers.get(name)
+    if raw is None and isinstance(headers, dict):
+        lower = name.lower()
+        for key, value in headers.items():
+            if key.lower() == lower:
+                return str(value)
+    return str(raw) if raw is not None else None
+
+
+def _parse_content_range(headers) -> tuple[int, int, int] | None:
+    raw = _header_lookup(headers, "Content-Range")
+    match = _CONTENT_RANGE_RE.fullmatch(raw.strip()) if raw else None
+    if not match:
+        return None
+    return int(match.group(1)), int(match.group(2)), int(match.group(3))
+
+
+def _read_exact_range(response, expected_bytes: int, *, cancel: threading.Event | None = None) -> bytes:
+    parts: list[bytes] = []
+    bytes_read = 0
+    while chunk := _read_public_response(response, _DOWNLOAD_CHUNK_SIZE, bytes_read=bytes_read):
+        if cancel is not None and cancel.is_set():
+            raise _RangeCancelledError()
+        bytes_read += len(chunk)
+        if bytes_read > expected_bytes:
+            raise _CompleteMismatchError(f"range exceeded expected {expected_bytes} bytes")
+        parts.append(chunk)
+    if bytes_read != expected_bytes:
+        raise _RetryableTransferError(
+            f"truncated range read ({bytes_read}/{expected_bytes} bytes)",
+            final_error=http.client.IncompleteRead(b"", expected_bytes - bytes_read),
+        )
+    return b"".join(parts)
+
+
+def _fetch_range_part(
+    url: str,
+    start: int,
+    end: int,
+    *,
+    etag: str | None,
+    timeout: float,
+    cancel: threading.Event,
+) -> bytes:
+    expected_len = end - start + 1
+    headers = {"Range": f"bytes={start}-{end}"}
+    if etag and not etag.startswith("W/"):
+        headers["If-Range"] = etag
+    result: list[bytes] = []
+
+    def fetch_once() -> None:
+        if cancel.is_set():
+            raise _RangeCancelledError()
+        request = urllib.request.Request(url, headers=headers)
+        try:
+            with _open_public_response(request, timeout=timeout, label="Artifact") as response:
+                status = getattr(response, "status", getattr(response, "code", 200))
+                parsed = _parse_content_range(response.headers) if status == 206 else None
+                if parsed is None or parsed[0] != start or parsed[1] != end:
+                    raise _RetryableTransferError(f"unexpected range response HTTP {status}")
+                result[:] = [_read_exact_range(response, expected_len, cancel=cancel)]
+        except urllib.error.HTTPError as exc:
+            if exc.code == 416:
+                exc.close()
+                raise _RangeFallbackError("HTTP 416") from None
+            raise
+
+    try:
+        _retry_public_read(f"range {start}-{end}", fetch_once, cancel=cancel)
+    except _RANGE_FALLBACK_EXC_TYPES as exc:
+        if _is_range_fallback_error(exc):
+            raise _RangeFallbackError(str(exc)) from None
+        raise
+    return result[0]
+
+
+def _finish_staged_stream(
+    response,
+    target: Path,
+    relative: Path,
+    *,
+    expected_sha256: str,
+    expected_size: int | None,
+) -> None:
+    content_length = _parse_content_length(response.headers)
+    chunked = _is_chunked_response(response)
+    if expected_size is not None and content_length is not None and content_length > expected_size:
+        raise _CompleteMismatchError(
+            f"Artifact digest mismatch: {relative} "
+            f"(Content-Length {content_length} exceeds expected {expected_size} bytes)"
+        )
+    # Stage inside a private 0700 sibling directory so open("wb") inherits the parent's
+    # creation policy (umask + default ACLs) without exposing unverified bytes.
+    with tempfile.TemporaryDirectory(dir=target.parent, prefix=f".{target.name}.") as stage_dir:
+        staged = Path(stage_dir) / target.name
+        with staged.open("wb") as output:
+            bytes_read, actual_sha = _stream_response_to_file(
+                response, output, relative, expected_size=expected_size,
+            )
+            truncated_vs_header = content_length is not None and bytes_read < content_length
+            size_mismatch = expected_size is not None and bytes_read != expected_size
+            verified = not (truncated_vs_header or size_mismatch or actual_sha != expected_sha256)
+            if verified:
+                existing_mode = _existing_regular_file_mode(target)
+                if existing_mode is not None and hasattr(os, "fchmod"):
+                    os.fchmod(output.fileno(), existing_mode)
+        if verified:
+            staged.replace(target)
+            return
+        detail = _format_mismatch_detail(
+            relative,
+            bytes_read=bytes_read,
+            expected_size=expected_size,
+            content_length=content_length,
+            actual_sha=actual_sha,
+            expected_sha=expected_sha256,
+        )
+        # Premature EOF (below Content-Length, or wrong size on a close-delimited stream)
+        # indicates a dropped stream; a complete body mismatch retries once then fails fast.
+        if truncated_vs_header or (size_mismatch and content_length is None and not chunked):
+            expected_total = expected_size if expected_size is not None else content_length
+            raise _RetryableTransferError(
+                f"truncated read ({bytes_read}/{expected_total} bytes)",
+                final_error=ValueError(detail),
+            )
+        raise _CompleteMismatchError(detail)
+
+
+def _download_verified_artifact_ranged_once(
+    url: str,
+    target: Path,
+    relative: Path,
+    *,
+    expected_sha256: str,
+    expected_size: int,
+    timeout: float,
+) -> None:
+    part_size = max(1, _RANGE_PART_SIZE)
+    first_end = min(part_size - 1, expected_size - 1)
+    request = urllib.request.Request(url, headers={"Range": f"bytes=0-{first_end}"})
+    try:
+        with _open_public_response(request, timeout=timeout, label="Artifact") as response:
+            status = getattr(response, "status", getattr(response, "code", 200))
+            if status == 200:
+                _finish_staged_stream(
+                    response, target, relative, expected_sha256=expected_sha256, expected_size=expected_size,
+                )
+                return
+            parsed = _parse_content_range(response.headers) if status == 206 else None
+            if status != 206 or parsed is None or parsed[0] != 0 or parsed[2] != expected_size:
+                raise _RangeFallbackError(f"unusable range probe response HTTP {status}")
+            if parsed[1] == expected_size - 1:
+                _finish_staged_stream(
+                    response, target, relative, expected_sha256=expected_sha256, expected_size=expected_size,
+                )
+                return
+            if parsed[1] > expected_size - 1:
+                raise _RangeFallbackError(f"invalid Content-Range end {parsed[1]} for size {expected_size}")
+            # Cloudflare edge populates MISS/REVALIDATED/Age:0 objects sequentially from byte 0,
+            # stalling high-offset Range bodies until the fill catches up.
+            if cache_status := _cdn_cache_fill_status(response.headers):
+                raise _RangeFallbackError(f"CF-Cache-Status: {cache_status}")
+            first_chunk = _read_exact_range(response, parsed[1] - parsed[0] + 1)
+            etag = _header_lookup(response.headers, "ETag")
+    except _RANGE_FALLBACK_EXC_TYPES as exc:
+        if _is_range_fallback_error(exc):
+            raise _RangeFallbackError(str(exc)) from None
+        raise
+
+    ranges = [
+        (start, min(start + part_size - 1, expected_size - 1))
+        for start in range(len(first_chunk), expected_size, part_size)
+    ]
+    with tempfile.TemporaryDirectory(dir=target.parent, prefix=f".{target.name}.") as stage_dir:
+        staged = Path(stage_dir) / target.name
+        write_lock = threading.Lock()
+        cancel = threading.Event()
+        with staged.open("w+b") as output:
+            output.truncate(expected_size)
+            output.seek(0)
+            output.write(first_chunk)
+
+            def fetch_and_write(bounds: tuple[int, int]) -> None:
+                start, end = bounds
+                try:
+                    data = _fetch_range_part(url, start, end, etag=etag, timeout=timeout, cancel=cancel)
+                    with write_lock:
+                        output.seek(start)
+                        output.write(data)
+                except BaseException:
+                    cancel.set()
+                    raise
+
+            workers = min(_RANGE_WORKERS, len(ranges))
+            with ThreadPoolExecutor(max_workers=workers) as pool:
+                futures = [pool.submit(fetch_and_write, bounds) for bounds in ranges]
+                for future in as_completed(futures):
+                    try:
+                        future.result()
+                    except _RangeCancelledError:
+                        continue
+            existing_mode = _existing_regular_file_mode(target)
+            if existing_mode is not None and hasattr(os, "fchmod"):
+                os.fchmod(output.fileno(), existing_mode)
+        actual_sha = sha256_file(staged)
+        if actual_sha != expected_sha256:
+            detail = _format_mismatch_detail(
+                relative,
+                bytes_read=staged.stat().st_size,
+                expected_size=expected_size,
+                content_length=expected_size,
+                actual_sha=actual_sha,
+                expected_sha=expected_sha256,
+            )
+            raise _CompleteMismatchError(detail)
+        staged.replace(target)
+
+
 def _download_verified_artifact_once(
     url: str,
     target: Path,
@@ -808,50 +1082,52 @@ def _download_verified_artifact_once(
     expected_sha256: str,
     expected_size: int | None,
     timeout: float,
+    use_ranges: list[bool] | None = None,
 ) -> None:
+    ranged_enabled = True if use_ranges is None else use_ranges[0]
+    if ranged_enabled and expected_size is not None and expected_size >= _RANGE_DOWNLOAD_MIN_SIZE:
+        try:
+            _download_verified_artifact_ranged_once(
+                url, target, relative, expected_sha256=expected_sha256, expected_size=expected_size, timeout=timeout,
+            )
+            return
+        except _RangeFallbackError as exc:
+            if use_ranges is not None:
+                use_ranges[0] = False
+            print(f"[release-artifacts] ranged download fallback for {relative} ({exc}); using full GET",
+                  file=sys.stderr, flush=True)
     with _open_public_response(url, timeout=timeout, label="Artifact") as response:
-        content_length = _parse_content_length(response.headers)
-        chunked = _is_chunked_response(response)
-        if expected_size is not None and content_length is not None and content_length > expected_size:
-            raise _CompleteMismatchError(
-                f"Artifact digest mismatch: {relative} "
-                f"(Content-Length {content_length} exceeds expected {expected_size} bytes)"
-            )
-        # Stage inside a private 0700 sibling directory so open("wb") inherits the parent's
-        # creation policy (umask + default ACLs) without exposing unverified bytes.
-        with tempfile.TemporaryDirectory(dir=target.parent, prefix=f".{target.name}.") as stage_dir:
-            staged = Path(stage_dir) / target.name
-            with staged.open("wb") as output:
-                bytes_read, actual_sha = _stream_response_to_file(
-                    response, output, relative, expected_size=expected_size,
-                )
-                truncated_vs_header = content_length is not None and bytes_read < content_length
-                size_mismatch = expected_size is not None and bytes_read != expected_size
-                verified = not (truncated_vs_header or size_mismatch or actual_sha != expected_sha256)
-                if verified:
-                    existing_mode = _existing_regular_file_mode(target)
-                    if existing_mode is not None and hasattr(os, "fchmod"):
-                        os.fchmod(output.fileno(), existing_mode)
-            if verified:
-                staged.replace(target)
-                return
-            detail = _format_mismatch_detail(
-                relative,
-                bytes_read=bytes_read,
-                expected_size=expected_size,
-                content_length=content_length,
-                actual_sha=actual_sha,
-                expected_sha=expected_sha256,
-            )
-            # Premature EOF (below Content-Length, or wrong size on a close-delimited stream)
-            # indicates a dropped stream; a complete body mismatch retries once then fails fast.
-            if truncated_vs_header or (size_mismatch and content_length is None and not chunked):
-                expected_total = expected_size if expected_size is not None else content_length
-                raise _RetryableTransferError(
-                    f"truncated read ({bytes_read}/{expected_total} bytes)",
-                    final_error=ValueError(detail),
-                )
-            raise _CompleteMismatchError(detail)
+        _finish_staged_stream(
+            response, target, relative, expected_sha256=expected_sha256, expected_size=expected_size,
+        )
+
+
+def _reuse_verified_local(
+    verified_root: Path,
+    target: Path,
+    relative: Path,
+    *,
+    expected_sha256: str,
+    expected_size: int | None,
+) -> bool:
+    source = verified_root / relative
+    if not source.is_file() or source.is_symlink():
+        return False
+    if expected_size is not None and source.stat().st_size != expected_size:
+        return False
+    if sha256_file(source) != expected_sha256:
+        return False
+    target.parent.mkdir(parents=True, exist_ok=True)
+    if source.resolve() == target.resolve():
+        return True
+    with tempfile.TemporaryDirectory(dir=target.parent, prefix=f".{target.name}.") as stage_dir:
+        staged = Path(stage_dir) / target.name
+        try:
+            os.link(source, staged)
+        except OSError:
+            shutil.copy2(source, staged)
+        staged.replace(target)
+    return True
 
 
 def _download_verified_artifact(
@@ -865,17 +1141,40 @@ def _download_verified_artifact(
     timeout: float = _DOWNLOAD_READ_TIMEOUT,
 ) -> None:
     target.parent.mkdir(parents=True, exist_ok=True)
+    use_ranges = [True]
     _retry_public_read(
         str(relative),
         lambda: _download_verified_artifact_once(
-            url, target, relative, expected_sha256=expected_sha256, expected_size=expected_size, timeout=timeout,
+            url,
+            target,
+            relative,
+            expected_sha256=expected_sha256,
+            expected_size=expected_size,
+            timeout=timeout,
+            use_ranges=use_ranges,
         ),
         attempts=attempts,
     )
 
 
-def materialize(manifest: dict, root: Path, *, public_base: str, store_only: bool = False,
-                metadata_only: bool = False, only: Iterable[str] | None = None) -> None:
+def _validated_materialize_plan(manifest: dict, selected: list[dict], public_base: str) -> list[tuple[dict, Path, int | None]]:
+    plan: list[tuple[dict, Path, int | None]] = []
+    base = public_base.rstrip("/")
+    for item in selected:
+        relative = Path(item["path"])
+        if relative.is_absolute() or ".." in relative.parts or any(c in item["path"] for c in "\\:%?#") or item["path"].startswith("/") or "//" in item["path"]:
+            raise ValueError("Invalid artifact path")
+        expected = f"{base}/releases/tag/{manifest['archive']}/{relative.as_posix()}"
+        if item["url"] != expected or not re.fullmatch(r"[a-f0-9]{64}", item["sha256"]):
+            raise ValueError("Invalid artifact URL or digest")
+        expected_size = item.get("size")
+        if expected_size is not None and (type(expected_size) is not int or expected_size < 0):
+            raise ValueError("Invalid artifact size")
+        plan.append((item, relative, expected_size))
+    return plan
+
+
+def _validated_candidate_files(manifest: dict, public_base: str) -> list[dict]:
     validate_candidates(manifest, manifest["tag"], manifest["commit"], public_base,
                         archive=manifest["archive"])
     files = manifest.get("files", [])
@@ -884,6 +1183,49 @@ def materialize(manifest: dict, root: Path, *, public_base: str, store_only: boo
     by_url = {item["url"]: item["sha256"] for item in files}
     if any(by_url.get(row["artifact"]["url"]) != row["artifact"]["sha256"] for row in manifest["packages"]):
         raise ValueError("Package receipts differ from candidate file receipts")
+    return files
+
+
+def _materialize_validated(manifest: dict, selected: list[dict], root: Path, *,
+                           public_base: str, verified_root: Path | None = None) -> None:
+    plan = _validated_materialize_plan(manifest, selected, public_base)
+    from scripts.releases.progress import log
+
+    total = sum(item.get("size", 0) for item, _, _ in plan)
+    log(f"Materializing {len(plan)} candidate files ({total / 1e9:.1f} GB) into {root}")
+
+    def fetch_entry(entry: tuple[int, dict, Path, int | None]) -> None:
+        number, item, relative, expected_size = entry
+        if verified_root is not None and _reuse_verified_local(
+            verified_root, root / relative, relative,
+            expected_sha256=item["sha256"], expected_size=expected_size,
+        ):
+            log(f"  [{number}/{len(plan)}] {item['path']} ({item.get('size', 0) / 1e6:.0f} MB, reused verified)")
+            return
+        log(f"  [{number}/{len(plan)}] {item['path']} ({item.get('size', 0) / 1e6:.0f} MB)")
+        _download_verified_artifact(
+            item["url"],
+            root / relative,
+            relative,
+            expected_sha256=item["sha256"],
+            expected_size=expected_size,
+        )
+
+    numbered = [(number, item, relative, expected_size) for number, (item, relative, expected_size) in enumerate(plan, start=1)]
+    if len(numbered) <= 1:
+        for entry in numbered:
+            fetch_entry(entry)
+        return
+    workers = min(_MATERIALIZE_WORKERS, len(numbered))
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        for future in [pool.submit(fetch_entry, entry) for entry in numbered]:
+            future.result()
+
+
+def materialize(manifest: dict, root: Path, *, public_base: str, store_only: bool = False,
+                metadata_only: bool = False, only: Iterable[str] | None = None,
+                verified_root: Path | None = None) -> None:
+    files = _validated_candidate_files(manifest, public_base)
     selected = [item for item in files if item["path"].startswith("Store-") and item["path"].endswith(".msixbundle")] if store_only else files
     if metadata_only:
         selected = [item for item in selected if not item["path"].endswith(PACKAGE_SUFFIXES)]
@@ -894,28 +1236,25 @@ def materialize(manifest: dict, root: Path, *, public_base: str, store_only: boo
             raise ValueError("Requested candidate files are not in the manifest")
     if store_only and len(selected) != 1:
         raise ValueError("Expected one Store candidate")
-    from scripts.releases.progress import log
+    _materialize_validated(manifest, selected, root, public_base=public_base, verified_root=verified_root)
 
-    total = sum(item.get("size", 0) for item in selected)
-    log(f"Materializing {len(selected)} candidate files ({total / 1e9:.1f} GB) into {root}")
-    for number, item in enumerate(selected, start=1):
-        log(f"  [{number}/{len(selected)}] {item['path']} ({item.get('size', 0) / 1e6:.0f} MB)")
-        relative = Path(item["path"])
-        if relative.is_absolute() or ".." in relative.parts or any(c in item["path"] for c in "\\:%?#") or item["path"].startswith("/") or "//" in item["path"]:
-            raise ValueError("Invalid artifact path")
-        expected = f"{public_base.rstrip('/')}/releases/tag/{manifest['archive']}/{relative.as_posix()}"
-        if item["url"] != expected or not re.fullmatch(r"[a-f0-9]{64}", item["sha256"]):
-            raise ValueError("Invalid artifact URL or digest")
-        expected_size = item.get("size")
-        if expected_size is not None and (type(expected_size) is not int or expected_size < 0):
-            raise ValueError("Invalid artifact size")
-        _download_verified_artifact(
-            item["url"],
-            root / relative,
-            relative,
-            expected_sha256=item["sha256"],
-            expected_size=expected_size,
-        )
+
+def _verify_publish_packages_head(manifest: dict, items: list[dict], public_base: str) -> None:
+    if not items:
+        return
+    plan = _validated_materialize_plan(manifest, items, public_base)
+
+    def check(entry: tuple[dict, Path, int | None]) -> None:
+        _item, relative, expected_size = entry
+        assert expected_size is not None  # Caller only routes sized items through HEAD verification.
+        _verify_public_head_size(public_base, f"releases/tag/{manifest['archive']}/{relative.as_posix()}", expected_size)
+
+    if len(plan) == 1:
+        check(plan[0])
+        return
+    with ThreadPoolExecutor(max_workers=min(_MATERIALIZE_WORKERS, len(plan))) as pool:
+        for future in [pool.submit(check, entry) for entry in plan]:
+            future.result()
 
 
 def publish(manifest: dict, root: Path, public_base: str) -> None:
@@ -923,13 +1262,38 @@ def publish(manifest: dict, root: Path, public_base: str) -> None:
     from scripts.releases.r2 import put
 
     channel = release_channel(manifest["tag"])
-    materialize(manifest, root, public_base=public_base)
+    files = _validated_candidate_files(manifest, public_base)
     windows = [row for row in manifest["packages"] if row["platform"] == "windows"]
+    windows_paths: set[str] = set()
+    universal: str | None = None
+    per_arch: dict[str, str] = {}
     if windows:
-        paths = {item["url"]: item["path"] for item in manifest["files"]}
+        paths = {item["url"]: item["path"] for item in files}
         (universal,) = {paths[row["artifact"]["url"]] for row in windows}
+        windows_paths.add(universal)
+        _, per_arch = select_windows_bundles(item["path"] for item in files)
+        for row in windows:
+            if row["arch"] in per_arch:
+                windows_paths.add(per_arch[row["arch"]])
+    to_materialize: list[dict] = []
+    head_only: list[dict] = []
+    for item in files:
+        path = item["path"]
+        needs_body = (
+            not path.endswith(PACKAGE_SUFFIXES)
+            or path.startswith("apt/")
+            or path in windows_paths
+            or item.get("size") is None
+        )
+        if needs_body:
+            to_materialize.append(item)
+        else:
+            head_only.append(item)
+    _materialize_validated(manifest, to_materialize, root, public_base=public_base)
+    _verify_publish_packages_head(manifest, head_only, public_base)
+    if windows:
+        assert universal is not None
         validate_windows_bundle(root / universal, windows)
-        _, per_arch = select_windows_bundles(item["path"] for item in manifest["files"])
         for row in windows:
             if row["arch"] in per_arch:
                 validate_windows_arch_bundle(root / per_arch[row["arch"]], row)
@@ -1368,7 +1732,7 @@ class StableDownloads:
         _verify_public_bytes(self.public_base, page_key, self.page_bytes)
 
 
-def promote(manifest: dict, root: Path, public_base: str) -> None:
+def promote(manifest: dict, root: Path, public_base: str, *, verified_root: Path | None = None) -> None:
     """Point the release's channel at an accepted candidate: the Windows App Installer feed, the
     merged macOS feed, the stable macOS DMG alias and downloads page, the VM-verified Windows
     .msixbundle aliases, and the Termux APT indexes. ``release_channel`` picks stable or canary."""
@@ -1377,7 +1741,7 @@ def promote(manifest: dict, root: Path, public_base: str) -> None:
     channel = release_channel(manifest["tag"])
     # Feeds need the per-arch feed legs and APT indexes, not the packages: those are
     # bound by the accepted candidate's sha256 receipts.
-    materialize(manifest, root, public_base=public_base, metadata_only=True)
+    materialize(manifest, root, public_base=public_base, metadata_only=True, verified_root=verified_root)
     windows = next(r for r in manifest["packages"] if r["platform"] == "windows")
     uri = f"{public_base.rstrip('/')}/releases/win32/{channel}/{channel}.appinstaller"
     appinstaller = root / f"{channel}.appinstaller"
@@ -1411,7 +1775,7 @@ def promote(manifest: dict, root: Path, public_base: str) -> None:
         # re-checked against their receipt digest before they are copied.
         paths = {item["url"]: item["path"] for item in manifest["files"]}
         bundle_name = paths[windows["artifact"]["url"]]
-        materialize(manifest, root, public_base=public_base, only={bundle_name})
+        materialize(manifest, root, public_base=public_base, only={bundle_name}, verified_root=verified_root)
         publish_canary_appinstaller(root, tag=manifest["tag"], variant="bundled", bundle=root / bundle_name,
                                     identity=windows["identity"], publisher=windows["publisher"],
                                     version=windows["version"], public_base=public_base)

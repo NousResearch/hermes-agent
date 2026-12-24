@@ -179,21 +179,6 @@ describe('order-echo guard (#92508)', () => {
     // back from them and no backfill may arm.
     expect(transcriptTailState('s1')).toMatchObject({ nextOffset: 10, possiblyTruncated: false })
   })
-
-  it("never adopts a page stamped with the order it really served ('oldest')", () => {
-    recordTranscriptTail('s1', {
-      messages: Array.from({ length: 10 }, (_, i) => ({ id: `m${i}` })),
-      pagination: { limit: 10, offset: 0, order: 'oldest', returned: 10 }
-    } as never)
-
-    expect(transcriptTailState('s1')).toMatchObject({ nextOffset: 10, possiblyTruncated: false })
-  })
-
-  it('still arms a real tail when the page echoes order=latest', () => {
-    recordTranscriptTail('s1', page(10))
-
-    expect(transcriptTailState('s1')).toMatchObject({ nextOffset: 10, possiblyTruncated: true })
-  })
 })
 
 describe('cursor-based tail bookkeeping', () => {
@@ -318,39 +303,5 @@ describe('cursor-based tail bookkeeping', () => {
     })
     resetRefresh.commit(range(61, 300), range(500, 619))
     expect(transcriptTailState('s1')).toMatchObject({ nextCursor: 'cursor-500', nextOffset: 120 })
-  })
-})
-
-describe('transcript tail depth after a compaction', () => {
-  beforeEach(() => {
-    $transcriptTailBySessionId.set({})
-  })
-
-  it('measures how far back a page reaches by place, not by id', () => {
-    const latest = { has_more: true, limit: 2, offset: 0, order: 'latest' as const }
-
-    // The deeper page holds the carried opening prompt: row 500 at the first place.
-    recordTranscriptTail('s1', {
-      messages: [
-        { content: 'U1', display_position: 1, id: 500, role: 'user' as const },
-        { content: 'A1', id: 501, role: 'assistant' as const }
-      ],
-      pagination: { ...latest, next_cursor: 'cursor-1', returned: 2 }
-    })
-
-    // A refresh reads rows 400..401: older ids, but later in the transcript. The
-    // graft keeps the window's prefix, so the deeper cursor stays.
-    const refresh = createTranscriptTailRefresh()
-    refresh.sink.capture('s1', {
-      messages: [
-        { content: 'U5', id: 400, role: 'user' as const },
-        { content: 'A5', id: 401, role: 'assistant' as const }
-      ],
-      pagination: { ...latest, next_cursor: 'cursor-400', returned: 2 }
-    })
-    const window = [{ rowId: 500, rowPosition: 1 }, { rowId: 501 }]
-    refresh.commit(window, [...window, { rowId: 400 }, { rowId: 401 }])
-
-    expect(transcriptTailState('s1')).toMatchObject({ nextCursor: 'cursor-1', oldestPosition: 1 })
   })
 })

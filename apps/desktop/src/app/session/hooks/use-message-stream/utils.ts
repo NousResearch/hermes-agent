@@ -1,4 +1,4 @@
-import { type ChatMessage, chatMessageText, type GatewayEventPayload, textPart } from '@/lib/chat-messages'
+import { type ChatMessage, chatMessageText, type GatewayEventPayload, isTurnPrompt, textPart } from '@/lib/chat-messages'
 import { normalizePersonalityValue } from '@/lib/chat-runtime'
 import type { ErrorSurface } from '@/lib/error-surface'
 import { isTodoToolName } from '@/lib/todos'
@@ -296,7 +296,7 @@ export function isContentPolicyRefusal(
  * exactly what a stored row from an older backend does.
  */
 export function replaceTurnWithContentRefused(messages: ChatMessage[], occurredAt: number): ChatMessage[] {
-  const userIndex = messages.findLastIndex(message => message.role === 'user')
+  const userIndex = messages.findLastIndex(isTurnPrompt)
 
   if (userIndex < 0) {
     return messages
@@ -311,8 +311,7 @@ export function replaceTurnWithContentRefused(messages: ChatMessage[], occurredA
     timestamp: prompt.timestamp ?? occurredAt,
     completedAt: occurredAt,
     contentRefused: {},
-    ...(prompt.rowId !== undefined ? { rowId: prompt.rowId } : {}),
-    ...(prompt.rowPosition !== undefined ? { rowPosition: prompt.rowPosition } : {})
+    ...(prompt.rowId !== undefined ? { rowId: prompt.rowId } : {})
   }
 
   return [...messages.slice(0, userIndex), refused]

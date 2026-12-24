@@ -7,6 +7,7 @@ import logging
 import asyncio
 import base64
 import copy
+import contextlib
 import hashlib
 import json
 import os
@@ -57,8 +58,23 @@ def _provider_model_key(agent: Any) -> tuple[str, str]:
     )
 
 
+def _reset_computer_use_dedup(agent: Any, tool_name: str = "computer_use") -> None:
+    """The model did not get a screenshot: the next identical capture must deliver it again."""
+    if tool_name != "computer_use":
+        return
+    with contextlib.suppress(Exception):
+        from tools.computer_use.tool import reset_screenshot_dedup
+        if agent.session_id:
+            reset_screenshot_dedup(agent.session_id)
+
+
 class VisionMessagePrepMixin:
     """Vision probes + image-part fallbacks for outgoing messages (see module docstring)."""
+
+    _anthropic_image_fallback_cache: dict[str, str]
+
+    # Per-agent route-scoped cache of shrunk inline image data URLs (populated on 413/400 recovery).
+    _shrunk_image_cache: Optional[Any] = None
 
     @staticmethod
     def _content_has_image_parts(content: Any) -> bool:
@@ -106,7 +122,24 @@ class VisionMessagePrepMixin:
         is_data_url = vision_source.startswith("data:")
         cleanup_path: Optional[Path] = None
         if is_data_url:
-            vision_source, cleanup_path = self._materialize_data_url_for_vision(vision_source)
+            try:
+                vision_source, cleanup_path = self._materialize_data_url_for_vision(vision_source)
+            except (OSError, ValueError):
+                # Keep the note: describing the image later would change a message already sent and break
+                # prompt caching. Even strerror can contain private paths.
+                note = f"[The {role_label} attached an image. Image analysis failed locally: could not prepare the inline image.]"
+                self._anthropic_image_fallback_cache[cache_key] = note
+                return note
+            if not vision_source:
+                # Only the size guard returns an empty source. It counts base64; people see file size (3/4).
+                limit_mib = VisionMessagePrepMixin._MAX_DATA_URL_BASE64_BYTES * 3 // 4 // 1024 ** 2
+                note = (
+                    f"[The {role_label} attached an image, but it is over the {limit_mib} MiB limit for describing "
+                    "inline images, so it was not described. It was not rejected as corrupt; if its contents "
+                    "matter, ask for a smaller copy.]"
+                )
+                self._anthropic_image_fallback_cache[cache_key] = note
+                return note
 
         try:
             from tools.vision_tools import vision_analyze_tool
@@ -188,7 +221,9 @@ class VisionMessagePrepMixin:
 
     def _prepare_messages_for_non_vision_model(self, api_messages: list) -> list:
         """Replace native image parts with cached vision_analyze text when the active model lacks vision;
-        vision-capable models pass through unchanged (the provider adapter handles image parts natively)."""
+        vision-capable models pass through unchanged (the provider adapter handles image parts natively).
+        Audio and video groups first go through the route's audio policy (``agent.audio_eviction_policy``)."""
+        api_messages = self._prepare_audio_for_route(api_messages)
         if not any(
             isinstance(msg, dict) and self._content_has_image_parts(msg.get("content")) for msg in api_messages
         ) or self._model_supports_vision():
@@ -201,6 +236,12 @@ class VisionMessagePrepMixin:
                     msg.get("content"), str(msg.get("role", "user") or "user")
                 )
         return transformed
+
+    def _prepare_audio_for_route(self, api_messages: list) -> list:
+        """Audio parts the active route can carry: markers when it takes no audio (fallback, model
+        switch, resumed session), else the oldest clips retired past the request's audio budget."""
+        from agent.audio_eviction_policy import prepare_audio_for_route
+        return prepare_audio_for_route(self, api_messages)
 
     # Same transform for the Anthropic route (callers/tests patch this name independently).
     _prepare_anthropic_messages_for_api = _prepare_messages_for_non_vision_model
@@ -224,6 +265,7 @@ class VisionMessagePrepMixin:
                     "content — sending text summary",
                     tool_name, getattr(self, "provider", ""),
                 )
+                _reset_computer_use_dedup(self, tool_name)
                 return _multimodal_text_summary(result)
             key = _provider_model_key(self)
             if key in (getattr(self, "_no_list_tool_content_models", None) or ()):
@@ -232,11 +274,13 @@ class VisionMessagePrepMixin:
                     "content this session — sending text summary",
                     tool_name, key[0], key[1],
                 )
+                _reset_computer_use_dedup(self, tool_name)
                 return _multimodal_text_summary(result)
             return content
 
         summary = _multimodal_text_summary(result)
         if tool_name == "computer_use":
+            _reset_computer_use_dedup(self, tool_name)
             return json.dumps({
                 "error": (
                     "computer_use returned screenshot/image content, but the active "
@@ -292,6 +336,8 @@ class VisionMessagePrepMixin:
             )
             changed = True
 
+        if changed:
+            _reset_computer_use_dedup(self)
         return changed
 
     def _anthropic_preserve_dots(self) -> bool:

@@ -11,7 +11,7 @@ import logging
 import os
 import sys
 import tempfile
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, nullcontext
 from contextvars import ContextVar
 from pathlib import Path
 from typing import Any, Callable, Optional
@@ -420,9 +420,9 @@ def interactive_scan_decision(console, verb: str) -> Callable[[Any], bool]:
     """The terminal ``[y/N]`` that accepts a caution verdict, shared by install and update (*verb*)."""
     def decide(scan_result) -> bool:
         from hermes_cli.plugins_install_scan import format_scan_report
-        console.print()
-        console.print("[yellow]⚠ Security scan flagged this plugin:[/yellow]")
-        console.print(format_scan_report(scan_result))
+        console.print(emoji=False)
+        console.print("[yellow]⚠ Security scan flagged this plugin:[/yellow]", emoji=False)
+        console.print(format_scan_report(scan_result), markup=False, emoji=False)  # quotes the scanned tree
         return _pc()._is_tty() and _pc()._ask_yes(f"  {verb} anyway? Only continue if you trust the source. [y/N]: ")
     return decide
 
@@ -468,6 +468,19 @@ def _clone_at_reviewed_commit(tmp_clone: Path, git_url: str, requested_revision:
     return head
 
 
+def _reviewed_link_pin(catalog: Optional[dict], record: dict, clone: Path) -> dict:
+    """``{"reviewed_pin": <pin>}`` for a pinned repo-link clone of a catalog entry checked out AT that
+    entry's reviewed pin (an annotated tag peeled in *clone*), else ``{}``. The link itself is computed on
+    every read; this one installer-recorded fact keeps the install following the catalog after its pin
+    moves, as ``install <name> --ref <pin>`` does, instead of reading as a deliberate off-pin hold."""
+    from hermes_cli.plugins_cmd_catalog import same_source_catalog
+    same = None if catalog or not record["pinned"] else same_source_catalog(str(record["source"]))
+    pin = str((same or {}).get("pin") or "")
+    git_exe = _pc()._resolve_git_executable() if pin else None
+    peeled = _pc()._git_resolve_commit(clone, git_exe, pin) if git_exe else pin
+    return {"reviewed_pin": pin} if pin and record["revision"] in (pin, peeled) else {}
+
+
 def _install_plugin_core(
     identifier: str,
     *,
@@ -485,6 +498,7 @@ def _install_plugin_core(
     before_swap=None,
     app_title: Optional[str] = None,
     inspected_sha: Optional[str] = None,
+    capability_consent: Optional[dict] = None,
 ) -> tuple[Path, dict, str]:
     """Clone a Git plugin and atomically record its source and exact revision.
 
@@ -535,6 +549,9 @@ def _install_plugin_core(
         tmp_target = _pc()._resolve_subdir_within(tmp_clone, subdir) if subdir else tmp_clone
         _ensure_tree_readable(tmp_target, plugins_dir)
         manifest = _read_manifest_for_install(tmp_target)
+        if capability_consent is not None:
+            from hermes_cli.plugin_capabilities import validate_install_consent
+            validate_install_consent(manifest, installed_revision, capability_consent)
         plugin_name = manifest.get("name") or (
             subdir.rstrip("/").rsplit("/", 1)[-1] if subdir else _pc()._repo_name_from_url(git_url))
         if not allow_removed:  # every install surface lands here, before any dependency is resolved
@@ -613,6 +630,7 @@ def _install_plugin_core(
             "revision": installed_revision,
             "source": source,
         }
+        record.update(_reviewed_link_pin(catalog, record, tmp_clone))
         # Saved update_url tag (settled: claims vs provenance): the
         # manifest's update_url is COPIED into the row at install. Check
         # time compares manifest vs tag; a mismatch is needs-fixing and
@@ -749,8 +767,6 @@ def cmd_install(
     setup): the catalog line, questions, warnings, errors and the outcome print, the catalog
     description, clone line and default "Installed" panel do not.
     """
-    from rich.markup import escape
-
     from hermes_cli import plugins_cmd_catalog as catalog
     console = _pc()._console()
     entry, identifier = _announce_source(identifier, console, brief=brief)
@@ -786,13 +802,16 @@ def cmd_install(
     from pm.workspace import enabled_plugin_dirs
 
     was_active = {path.resolve() for path in enabled_plugin_dirs()}
+    from hermes_cli.observability.shared_metrics.install_origin import install_origin
+
     try:
-        target, installed_manifest, installed_name = recorded_install(
-            _install, catalog_name=entry.name if entry is not None else None, identifier=identifier)
+        with install_origin("user"):  # `hermes plugins install` (or setup's import step): a person asked
+            target, installed_manifest, installed_name = recorded_install(
+                _install, catalog_name=entry.name if entry is not None else None, identifier=identifier)
     except _pc().PluginOperationError as e:
         # The message quotes plugin and catalog text (findings, a reviewed reason): never parsed as markup.
         _pc()._fail(console, f"[red]{'Blocked' if isinstance(e, _pc().PluginScanBlocked) else 'Error'}:[/red] "
-                             f"{escape(str(e))}")
+                             f"{e.as_markup()}", emoji=False)
     if not _pc()._looks_like_plugin_dir(target):
         console.print(
             f"[yellow]Warning:[/yellow] {installed_name} doesn't contain plugin.yaml, "
@@ -978,7 +997,7 @@ def _resolve_source(identifier: str, catalog_name: Optional[str]) -> tuple:
 
 def _place_tree(entry, identifier: str, *, force: bool, ref: Optional[str], assume_deps_consent: bool,
                 step: Callable[[InstallPhase], None], inspected_sha: Optional[str] = None,
-                scan_notes: Optional[list] = None) -> tuple | dict:
+                scan_notes: Optional[list] = None, capability_consent: Optional[dict] = None) -> tuple | dict:
     """``(target, manifest, installed_name)`` of the tree to enable, or the error result. A catalog
     entry already on disk and not enabled (an earlier enable was refused) is used as it is, unless
     an approved *ref* names another commit; a fresh install clones at *ref* when set, else the pin.
@@ -990,15 +1009,22 @@ def _place_tree(entry, identifier: str, *, force: bool, ref: Optional[str], assu
     inspected_sha = None if ref else inspected_sha
     on_disk = _catalog_install_on_disk(entry.name, ref, inspected_sha) if entry is not None and not force else None
     if on_disk is not None:
+        if capability_consent is not None:
+            from hermes_cli.plugin_capabilities import validate_install_consent
+            try:
+                validate_install_consent(on_disk[1], _installed_revision_for_consent(on_disk[0], on_disk[2]),
+                                         capability_consent)
+            except _pc().PluginSourceMoved as exc:
+                return {"ok": False, "error": str(exc), "source_moved": True}
         return on_disk
 
     def _install() -> tuple:
         if entry is not None:
             return catalog.install_catalog_entry(entry, force=force, ref=ref, allow_removed=False,
                                                  assume_deps_consent=assume_deps_consent, inspected_sha=inspected_sha,
-                                                 scan_notes=scan_notes)
+                                                 scan_notes=scan_notes, capability_consent=capability_consent)
         return _pc()._install_plugin_core(identifier, force=force, ref=ref, assume_deps_consent=assume_deps_consent,
-                                          inspected_sha=inspected_sha)
+                                          inspected_sha=inspected_sha, capability_consent=capability_consent)
 
     step(InstallPhase.downloading)
     try:
@@ -1045,7 +1071,7 @@ def dashboard_install_plugin(
     identifier: str, *, force: bool, enable: bool, catalog_name: Optional[str] = None,
     ref: Optional[str] = None, assume_deps_consent: Optional[bool] = None,
     on_step: Optional[Callable[[InstallPhase], None]] = None, inspected_sha: Optional[str] = None,
-    unattended: bool = False,
+    unattended: bool = False, capability_consent: Optional[dict] = None,
 ) -> dict[str, Any]:
     """Non-interactive install for the dashboard/TUI. *catalog_name* installs a curated entry at its
     pinned SHA (identifier may be empty); *ref* pins either source to one full commit SHA (same
@@ -1069,11 +1095,57 @@ def dashboard_install_plugin(
     entry, identifier, warnings, error = _resolve_source(identifier, catalog_name)
     if error is not None:
         return error
-    placed = _place_tree(entry, identifier, force=force, ref=ref, assume_deps_consent=assume_deps_consent, step=step,
-                         inspected_sha=inspected_sha, scan_notes=warnings)
+    from hermes_cli.observability.shared_metrics.install_origin import install_origin
+
+    # A click (dashboard, Desktop, TUI) is a user's install; an unattended one is named by its caller.
+    with nullcontext() if unattended else install_origin("user"):
+        placed = _place_tree(entry, identifier, force=force, ref=ref, assume_deps_consent=assume_deps_consent,
+                             step=step, inspected_sha=inspected_sha, scan_notes=warnings,
+                             capability_consent=capability_consent)
     if isinstance(placed, dict):
         return placed
+    target, _, _ = placed
+    from hermes_cli.plugins_auto_update import plugin_update_lock
+    with plugin_update_lock(target) if capability_consent is not None else nullcontext():
+        return _finish_dashboard_install(placed, entry=entry, warnings=warnings, step=step,
+                                         enable=enable, unattended=unattended, capability_consent=capability_consent)
+
+
+def _installed_revision_for_consent(target: Path, installed_name: str) -> str:
+    """Installed commit SHA for consent re-validation under ``plugin_update_lock``.
+
+    Full-repo checkouts hold their own ``.git``; subdirectory installs publish only the subdirectory
+    and record their commit in ``.install-metadata.json``. Requiring ``(target / ".git").exists()``
+    stops ``git rev-parse HEAD`` from walking up to an unrelated ancestor repo.
+    """
+    if (target / ".git").exists():
+        git_exe = _pc()._resolve_git_executable()
+        if not git_exe:
+            return ""
+        try:
+            return _pc()._git_head_revision(target, git_exe)
+        except _pc().PluginOperationError:
+            return ""
+    meta = _pc()._read_install_metadata()
+    record = meta.get(installed_name) or meta.get(target.name)
+    revision = record.get("revision") if isinstance(record, dict) else None
+    return revision.strip().lower() if isinstance(revision, str) else ""
+
+
+def _finish_dashboard_install(placed: tuple, *, entry, warnings: list, step, enable: bool,
+                              unattended: bool, capability_consent: Optional[dict]) -> dict[str, Any]:
+    """Re-read the published tree under the existing update lock through consent and activation."""
     target, installed_manifest, installed_name = placed
+    if capability_consent is not None:
+        from hermes_cli.plugin_capabilities import pending_capabilities, record_consent, validate_install_consent
+        installed_manifest = _pc()._read_manifest(target)
+        installed_sha = _installed_revision_for_consent(target, installed_name)
+        try:
+            validate_install_consent(installed_manifest, installed_sha, capability_consent)
+        except _pc().PluginSourceMoved as exc:
+            return {"ok": False, "error": str(exc), "source_moved": True}
+        declared = _pc()._declared_capabilities_from_manifest(installed_manifest, installed_name)
+        record_consent(installed_name, pending_capabilities(installed_name, declared), declared)
     deps = _pc()._python_dependency_summary(target, warnings)
     needs_python_sync = False
     if deps:

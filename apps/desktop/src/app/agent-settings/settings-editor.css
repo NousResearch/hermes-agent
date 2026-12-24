@@ -102,11 +102,13 @@
 }
 /* Embedded editors size to their content: a grid item with min-height 0 would shrink under the
    body's scroll height and paint over the next section. */
-.agent-settings-body [data-slot='settings-content'] {
+:is(.agent-settings-body, .agent-page-scroll) [data-slot='settings-content'] {
+  flex: none;
   min-height: auto;
   overflow: visible;
 }
-.agent-settings-body [data-slot='settings-content'] > div {
+:is(.agent-settings-body, .agent-page-scroll) [data-slot='settings-content'] > div {
+  flex: none;
   height: auto;
   overflow: visible;
   padding: 0;
@@ -351,6 +353,26 @@
   }
 }
 
+/* With a photo the row carries four actions (artwork, pet, upload, remove: ~35rem), which no longer
+   fit beside a 12rem label below ~48rem. Stay stacked and start-aligned there, so Remove photo never
+   drops onto a second right-aligned line (HADESK-394). */
+@container (min-width: 42rem) and (max-width: 47.99rem) {
+  .agent-avatar-setting[data-photo] [data-slot='settings-row']:not([data-wide]) > div {
+    grid-template-columns: minmax(0, 1fr);
+    align-items: start;
+  }
+  .agent-avatar-setting[data-photo]
+    [data-slot='settings-row']:not([data-wide])
+    > div
+    > div:last-child:not(:first-child) {
+    justify-self: stretch;
+    justify-content: flex-start;
+  }
+  .agent-avatar-setting[data-photo] .agent-avatar-setting-actions {
+    justify-content: flex-start;
+  }
+}
+
 .agent-avatar-picker-panel {
   padding: 0 0 0.75rem;
 }
@@ -369,7 +391,6 @@
 }
 /* Tools › Advanced (895:23456): key rows and the toolset config fields sit directly on the
    disclosure, under their group labels, not on a second card inside it. */
-.agent-settings-body .global-settings-disclosure-body .credential-keys-card,
 .agent-settings-body .global-settings-disclosure-body [data-slot='settings-content'] > div > .grid {
   padding: 0;
   border: 0;

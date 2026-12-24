@@ -110,8 +110,6 @@ class MessageReadsMixin(MessageBase):
         keep = _IN_VIEW[request.view]
         lineage_root = SessionId(ids[0])
         next_cursor: Optional[TranscriptCursor] = None
-        # Each served row's position: the key the page is ordered by, as a before_cursor naming the row carries it.
-        position: dict[int, int] = {}
 
         if len(ids) > 1:
             display = request.view is TranscriptView.DISPLAY
@@ -131,7 +129,6 @@ class MessageReadsMixin(MessageBase):
                 page, has_more = chosen[start:end], start > 0
             else:
                 page, has_more = _page_with_more(chosen, limit=request.limit, offset=request.offset, latest=request.latest)
-            position = {r.id: int(sort_positions.get(r.id, r.id)) for _s, r in page}
             if request.latest and has_more and page:
                 oldest_id = page[0][1].id
                 next_cursor = TranscriptCursor.for_lineage(
@@ -152,7 +149,6 @@ class MessageReadsMixin(MessageBase):
             else:
                 page_slots, has_more = _page_with_more(slots, limit=request.limit, offset=request.offset, latest=request.latest)
             page = [pair for _slot, pair in page_slots]
-            position = {row.id: int(slot) for slot, (_sid, row) in page_slots}
             if request.latest and has_more and page_slots:
                 durable_map = self._durable_ids(pairs, slots)  # type: ignore[attr-defined]
                 slot, (_sid, oldest_row) = page_slots[0]
@@ -170,7 +166,6 @@ class MessageReadsMixin(MessageBase):
                 and (cursor is None or p[1].id < int(cursor.durable_id))
             ]
             page, has_more = _page_with_more(chosen, limit=request.limit, offset=request.offset, latest=request.latest)
-            position = {r.id: int(r.id) for _s, r in page}
             if request.latest and has_more and page:
                 oldest_id = page[0][1].id
                 next_cursor = TranscriptCursor.for_lineage(
@@ -188,7 +183,6 @@ class MessageReadsMixin(MessageBase):
                 limit=request.tool_preview_chars,
                 extra_whole_tool_names=request.extra_whole_tool_names,
             )
-        rows = tuple(replace(row, display_position=position[int(row.id)]) for row in rows)
         return TranscriptPage(rows=rows, has_more=has_more, next_cursor=next_cursor)
 
     def active_message_ids(self, session_id: SessionId) -> tuple[MessageId, ...]:
@@ -234,14 +228,30 @@ class MessageReadsMixin(MessageBase):
                                             include_row_ids=request.include_row_ids, include_summary_markers=request.repair_alternation))
 
     def read_resume_conversations(self, session_id: SessionId) -> ResumeConversations:
+        return self._read_resume(session_id, with_ancestor_prefix=False)
+
+    def read_resume_with_prefix(self, session_id: SessionId) -> ResumeConversations:
+        return self._read_resume(session_id, with_ancestor_prefix=True)
+
+    def _read_resume(self, session_id: SessionId, *, with_ancestor_prefix: bool) -> ResumeConversations:
         scope = self._backend.scope
         pairs = self._pairs(scope, resume_lineage(self._backend, scope, str(session_id)))
         # The model projection is the tip's working context: active rows, without the gateway's session_meta bookkeeping row.
         model = [row for sid, row in pairs if sid == str(session_id) and row.visibility is RowVisibility.ACTIVE and row.message.role != "session_meta"]
-        display = [row for _sid, row in dedupe_display(pairs)]
+        deduped = dedupe_display(pairs)
+        display = [row for _sid, row in deduped]
+        prefix: Optional[tuple[ConversationMessage, ...]] = None
+        if with_ancestor_prefix:
+            ancestor_ids = {row.id for sid, row in deduped if sid != str(session_id)}
+            if ancestor_ids:
+                dicts = conversation_dicts(display, include_lineage=True, repair_alternation=False, include_row_ids=True, include_summary_markers=False)
+                prefix = _messages([{k: v for k, v in m.items() if k != "_row_id"} for m in dicts if m.get("_row_id") in ancestor_ids])
+            else:
+                prefix = ()
         return ResumeConversations(
             model=_messages(conversation_dicts(model, include_lineage=False, repair_alternation=True, include_row_ids=True, include_summary_markers=True)),
-            display=_messages(conversation_dicts(display, include_lineage=True, repair_alternation=False, include_row_ids=True, include_summary_markers=False)))
+            display=_messages(conversation_dicts(display, include_lineage=True, repair_alternation=False, include_row_ids=True, include_summary_markers=False)),
+            ancestor_prefix=prefix)
 
     def assert_resume_safe(self, session_id: SessionId, *, max_messages: int, tip_only: bool = False) -> int:
         scope = self._backend.scope

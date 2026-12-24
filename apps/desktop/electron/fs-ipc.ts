@@ -13,6 +13,7 @@ import { PLUGIN_CATALOG_NAME_RE } from '../../shared/src/desktop-plugin-files'
 import { realSaveTarget, writeTextFileSafe } from './atomic-text-write'
 import { platformDefaultHermesHome } from './data-paths'
 import {
+  adoptDesktopHalf,
   DESKTOP_PLUGINS_DIR,
   ensureDir,
   migrateProfileScopedDesktopPlugins,
@@ -33,6 +34,8 @@ export interface FsIpcDeps {
   resolveRequestedPathForIpc: (value: string, options: { purpose: string }) => string
   directoryExists: (value: string) => boolean
   resolveGitBinary: () => string | null
+  /** Ready the Git this build carries, if any; false when there is none to run. */
+  unpackGit?: () => Promise<boolean>
 }
 
 export function registerFsIpc({
@@ -42,7 +45,8 @@ export function registerFsIpc({
   expandUserPath,
   resolveRequestedPathForIpc,
   directoryExists,
-  resolveGitBinary
+  resolveGitBinary,
+  unpackGit
 }: FsIpcDeps) {
   ipcMain.handle('hermes:fs:readDir', async (_event, dirPath) => readDirForIpc(dirPath))
 
@@ -55,6 +59,10 @@ export function registerFsIpc({
     // App windows only: preview guests and webviews never hear about grants.
     broadcastChange: change => {
       for (const window of BrowserWindow.getAllWindows()) {
+        if (window.isDestroyed() || window.webContents.isDestroyed()) {
+          continue
+        }
+
         window.webContents.send('hermes:pluginFiles:changed', change)
       }
     },
@@ -167,6 +175,20 @@ export function registerFsIpc({
     return reconcileDesktopHalvesReport(hermesHome, root, isLaunchedProfile)
   })
 
+  // "Use vX in the app": make the app's one copy of a package the desktop half from that agent's
+  // installed package. The user's explicit pick; later reconciles keep following it.
+  ipcMain.handle('hermes:fs:adoptDesktopHalf', async (_event, payload) => {
+    const root = await ensureDir(path.join(hermesHome, DESKTOP_PLUGINS_DIR))
+
+    return adoptDesktopHalf(
+      hermesHome,
+      root,
+      String(payload?.profile ?? ''),
+      String(payload?.name ?? ''),
+      isLaunchedProfile
+    )
+  })
+
   // The LOCAL logs root (`<HERMES_HOME>/logs`, profile-aware) — the error
   // card's "Open Logs" action reveals agent.log/gateway.log without the user
   // knowing where HERMES_HOME lives. Same Electron-local resolution as the
@@ -183,11 +205,17 @@ export function registerFsIpc({
       return { ok: false, error: 'identifier is required', agent: false, desktop: false, warnings: [] }
     }
 
-    const { probePluginRepo } = await import('./desktop-plugin-install')
+    const { installedGit, probePluginRepo } = await import('./desktop-plugin-install')
 
-    return probePluginRepo(resolveGitBinary(), identifier, {
-      ref: typeof payload?.ref === 'string' ? payload.ref : undefined
-    })
+    const probe = async () =>
+      probePluginRepo(await installedGit(resolveGitBinary()), identifier, {
+        ref: typeof payload?.ref === 'string' ? payload.ref : undefined
+      })
+
+    const result = await probe()
+
+    // Only for a source that cannot be read without Git: unpacking it can take minutes.
+    return result.unavailable && (await unpackGit?.()) ? probe() : result
   })
 
   ipcMain.handle('hermes:plugin:installDesktop', async (_event, payload) => {
@@ -198,9 +226,9 @@ export function registerFsIpc({
     }
 
     const catalogName = typeof payload?.catalogName === 'string' ? payload.catalogName.trim() : ''
-    const { installDesktopPluginFromGit } = await import('./desktop-plugin-install')
+    const { installDesktopPluginFromGit, installedGit } = await import('./desktop-plugin-install')
 
-    return installDesktopPluginFromGit(resolveGitBinary(), identifier, await desktopPluginsRoot(), {
+    return installDesktopPluginFromGit(await installedGit(resolveGitBinary()), identifier, await desktopPluginsRoot(), {
       force: Boolean(payload?.force),
       sha: typeof payload?.sha === 'string' ? payload.sha : undefined,
       // Recorded on disk as the plugin's catalog entry: only a name the catalog could carry.
@@ -255,7 +283,7 @@ export function registerFsIpc({
 
     const text = String(content ?? '')
 
-    if (text.length > 1_000_000) {
+    if (Buffer.byteLength(text, 'utf8') > 8 * 1024 * 1024) {
       throw new Error('Content too large')
     }
 

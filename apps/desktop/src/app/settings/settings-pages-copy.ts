@@ -1,4 +1,5 @@
-import { type BundledLocale, isBundledLocale, useI18n } from '@/i18n'
+import { type BundledLocale, useI18n } from '@/i18n'
+import { redesignCopy } from '@/i18n/redesign-copy'
 import { RU_PLURAL } from '@/i18n/ru_plural'
 import { hostHas } from '@/lib/host-capabilities'
 
@@ -7,7 +8,6 @@ import { hostHas } from '@/lib/host-capabilities'
 export interface SettingsPagesCopy {
   archive: string
   newSessions: string
-  version: string
   intro: { account: string; gateways: string; sessions: string; about: string }
   /** Device-scoped pages, worded for where this renderer runs (Figma web note 832:2953). */
   hostIntro: { notifications: HostWording; keybinds: HostWording }
@@ -33,14 +33,11 @@ export interface SettingsPagesCopy {
     agents: (count: number) => string
   }
   about: {
-    app: string
-    agentThisComputer: string
-    connectedMachine: string
     whatsNew: string
     checkForUpdates: string
     detailsDesc: string
   }
-  keybinds: { bindings: string; all: string; allDesc: string; reset: string }
+  keybinds: { bindings: string; reset: string }
   /** `browserAlerts` names the alerts group in a browser tab (856:4096); the app keeps its own. */
   notifications: { advancedDesc: string; browserAlerts: string; completionSound: string }
   account: { planCredits: string }
@@ -76,7 +73,6 @@ const COPY: Record<BundledLocale, SettingsPagesCopy> = {
   en: {
     archive: 'Archive',
     newSessions: 'New chats',
-    version: 'Version',
     hostIntro: {
       notifications: {
         browser: 'Alerts from this browser when Hermes needs you while the tab is in the background.',
@@ -110,21 +106,16 @@ const COPY: Record<BundledLocale, SettingsPagesCopy> = {
       saved: 'Saved connections',
       savedDesc: 'Every machine running Hermes that this app can reach.',
       manage: 'Manage',
-      advancedDesc: 'Remote updates, startup and diagnostics',
+      advancedDesc: 'Remote updates and diagnostics',
       agents: count => (count === 1 ? '1 agent' : `${count} agents`)
     },
     about: {
-      app: 'Desktop app',
-      agentThisComputer: 'Hermes agent (this computer)',
-      connectedMachine: 'Connected machine',
       whatsNew: 'What’s new',
       checkForUpdates: 'Check for updates',
       detailsDesc: 'Build, runtime and install details'
     },
     keybinds: {
       bindings: 'Key bindings',
-      all: 'All shortcuts',
-      allDesc: 'The full, editable list of key bindings.',
       reset: 'Reset shortcuts to defaults'
     },
     notifications: {
@@ -166,7 +157,6 @@ const COPY: Record<BundledLocale, SettingsPagesCopy> = {
   fr: {
     archive: 'Archives',
     newSessions: 'Nouvelles discussions',
-    version: 'Version',
     hostIntro: {
       notifications: {
         browser: 'Alertes de ce navigateur quand Hermes a besoin de vous et que l’onglet est en arrière-plan.',
@@ -201,21 +191,16 @@ const COPY: Record<BundledLocale, SettingsPagesCopy> = {
       saved: 'Connexions enregistrées',
       savedDesc: 'Chaque machine exécutant Hermes que cette app peut joindre.',
       manage: 'Gérer',
-      advancedDesc: 'Mises à jour distantes, démarrage et diagnostics',
+      advancedDesc: 'Mises à jour distantes et diagnostics',
       agents: count => (count < 2 ? `${count} agent` : `${count} agents`)
     },
     about: {
-      app: 'Application de bureau',
-      agentThisComputer: 'Agent Hermes (cet ordinateur)',
-      connectedMachine: 'Machine connectée',
       whatsNew: 'Nouveautés',
       checkForUpdates: 'Rechercher des mises à jour',
       detailsDesc: 'Détails de build, d’exécution et d’installation'
     },
     keybinds: {
       bindings: 'Raccourcis',
-      all: 'Tous les raccourcis',
-      allDesc: 'La liste complète et modifiable des raccourcis.',
       reset: 'Rétablir les raccourcis par défaut'
     },
     notifications: {
@@ -257,7 +242,6 @@ const COPY: Record<BundledLocale, SettingsPagesCopy> = {
   de: {
     archive: 'Archiv',
     newSessions: 'Neue Chats',
-    version: 'Version',
     hostIntro: {
       notifications: {
         browser: 'Hinweise von diesem Browser, wenn Hermes dich braucht und der Tab im Hintergrund ist.',
@@ -291,21 +275,16 @@ const COPY: Record<BundledLocale, SettingsPagesCopy> = {
       saved: 'Gespeicherte Verbindungen',
       savedDesc: 'Jeder Rechner mit Hermes, den diese App erreicht.',
       manage: 'Verwalten',
-      advancedDesc: 'Remote-Updates, Start und Diagnose',
+      advancedDesc: 'Remote-Updates und Diagnose',
       agents: count => `${count} ${count === 1 ? 'Agent' : 'Agents'}`
     },
     about: {
-      app: 'Desktop-App',
-      agentThisComputer: 'Hermes-Agent (dieser Computer)',
-      connectedMachine: 'Verbundener Rechner',
       whatsNew: 'Neuigkeiten',
       checkForUpdates: 'Nach Updates suchen',
       detailsDesc: 'Build-, Laufzeit- und Installationsdetails'
     },
     keybinds: {
       bindings: 'Tastenbelegung',
-      all: 'Alle Tastenkürzel',
-      allDesc: 'Die vollständige, bearbeitbare Liste der Tastenkürzel.',
       reset: 'Tastenkürzel zurücksetzen'
     },
     notifications: {
@@ -344,7 +323,6 @@ const COPY: Record<BundledLocale, SettingsPagesCopy> = {
   es: {
     archive: 'Archivo',
     newSessions: 'Chats nuevos',
-    version: 'Versión',
     hostIntro: {
       notifications: {
         browser: 'Avisos de este navegador cuando Hermes te necesita y la pestaña está en segundo plano.',
@@ -378,21 +356,16 @@ const COPY: Record<BundledLocale, SettingsPagesCopy> = {
       saved: 'Conexiones guardadas',
       savedDesc: 'Cada máquina con Hermes que esta app puede alcanzar.',
       manage: 'Gestionar',
-      advancedDesc: 'Actualizaciones remotas, inicio y diagnóstico',
+      advancedDesc: 'Actualizaciones remotas y diagnóstico',
       agents: count => (count === 1 ? '1 agente' : `${count} agentes`)
     },
     about: {
-      app: 'Aplicación de escritorio',
-      agentThisComputer: 'Agente Hermes (este equipo)',
-      connectedMachine: 'Máquina conectada',
       whatsNew: 'Novedades',
       checkForUpdates: 'Buscar actualizaciones',
       detailsDesc: 'Detalles de compilación, ejecución e instalación'
     },
     keybinds: {
       bindings: 'Atajos',
-      all: 'Todos los atajos',
-      allDesc: 'La lista completa y editable de atajos.',
       reset: 'Restablecer atajos predeterminados'
     },
     notifications: {
@@ -431,7 +404,6 @@ const COPY: Record<BundledLocale, SettingsPagesCopy> = {
   ja: {
     archive: 'アーカイブ',
     newSessions: '新しいチャット',
-    version: 'バージョン',
     hostIntro: {
       notifications: {
         browser: 'タブがバックグラウンドのときに Hermes が呼びかける、このブラウザーの通知です。',
@@ -465,21 +437,16 @@ const COPY: Record<BundledLocale, SettingsPagesCopy> = {
       saved: '保存済みの接続',
       savedDesc: 'このアプリが接続できる、Hermes が動作しているすべてのマシン。',
       manage: '管理',
-      advancedDesc: 'リモート更新、起動、診断',
+      advancedDesc: 'リモート更新と診断',
       agents: count => `${count} エージェント`
     },
     about: {
-      app: 'デスクトップアプリ',
-      agentThisComputer: 'Hermes エージェント（このコンピューター）',
-      connectedMachine: '接続先マシン',
       whatsNew: '新機能',
       checkForUpdates: 'アップデートを確認',
       detailsDesc: 'ビルド、ランタイム、インストールの詳細'
     },
     keybinds: {
       bindings: 'キー割り当て',
-      all: 'すべてのショートカット',
-      allDesc: '編集できるキー割り当ての一覧。',
       reset: 'ショートカットを既定に戻す'
     },
     notifications: { advancedDesc: 'あまり使わない通知', browserAlerts: 'ブラウザー通知', completionSound: '完了音' },
@@ -514,7 +481,6 @@ const COPY: Record<BundledLocale, SettingsPagesCopy> = {
   zh: {
     archive: '归档',
     newSessions: '新对话',
-    version: '版本',
     hostIntro: {
       notifications: {
         browser: '标签页在后台、Hermes 需要你时，由此浏览器发出的提醒。',
@@ -547,21 +513,16 @@ const COPY: Record<BundledLocale, SettingsPagesCopy> = {
       saved: '已保存的连接',
       savedDesc: '此应用能连接的每台运行 Hermes 的机器。',
       manage: '管理',
-      advancedDesc: '远程更新、启动和诊断',
+      advancedDesc: '远程更新和诊断',
       agents: count => `${count} 个代理`
     },
     about: {
-      app: '桌面应用',
-      agentThisComputer: 'Hermes 智能体（本机）',
-      connectedMachine: '已连接的机器',
       whatsNew: '新功能',
       checkForUpdates: '检查更新',
       detailsDesc: '构建、运行时和安装详情'
     },
     keybinds: {
       bindings: '按键绑定',
-      all: '全部快捷键',
-      allDesc: '完整且可编辑的按键绑定列表。',
       reset: '恢复默认快捷键'
     },
     notifications: { advancedDesc: '不常用的提醒', browserAlerts: '浏览器通知', completionSound: '完成提示音' },
@@ -596,7 +557,6 @@ const COPY: Record<BundledLocale, SettingsPagesCopy> = {
   'zh-hant': {
     archive: '封存',
     newSessions: '新對話',
-    version: '版本',
     hostIntro: {
       notifications: {
         browser: '分頁在背景、Hermes 需要你時，由此瀏覽器發出的提醒。',
@@ -629,21 +589,16 @@ const COPY: Record<BundledLocale, SettingsPagesCopy> = {
       saved: '已儲存的連線',
       savedDesc: '此 App 能連線的每台執行 Hermes 的機器。',
       manage: '管理',
-      advancedDesc: '遠端更新、啟動與診斷',
+      advancedDesc: '遠端更新與診斷',
       agents: count => `${count} 個代理`
     },
     about: {
-      app: '桌面應用程式',
-      agentThisComputer: 'Hermes 代理程式（本機）',
-      connectedMachine: '已連線的機器',
       whatsNew: '新功能',
       checkForUpdates: '檢查更新',
       detailsDesc: '建置、執行環境與安裝詳細資料'
     },
     keybinds: {
       bindings: '按鍵綁定',
-      all: '所有快速鍵',
-      allDesc: '完整且可編輯的按鍵綁定清單。',
       reset: '還原預設快速鍵'
     },
     notifications: { advancedDesc: '較少用的提醒', browserAlerts: '瀏覽器通知', completionSound: '完成提示音' },
@@ -678,7 +633,6 @@ const COPY: Record<BundledLocale, SettingsPagesCopy> = {
   ru: {
     archive: 'Архив',
     newSessions: 'Новые чаты',
-    version: 'Версия',
     hostIntro: {
       notifications: {
         browser: 'Оповещения этого браузера, когда Hermes нужен ваш ответ, а вкладка в фоне.',
@@ -711,21 +665,16 @@ const COPY: Record<BundledLocale, SettingsPagesCopy> = {
       saved: 'Сохранённые подключения',
       savedDesc: 'Все компьютеры с Hermes, доступные этому приложению.',
       manage: 'Управлять',
-      advancedDesc: 'Удалённые обновления, запуск и диагностика',
+      advancedDesc: 'Удалённые обновления и диагностика',
       agents: count => `${count} ${RU_PLURAL(count, 'агент', 'агента', 'агентов')}`
     },
     about: {
-      app: 'Настольное приложение',
-      agentThisComputer: 'Агент Hermes (этот компьютер)',
-      connectedMachine: 'Подключённый компьютер',
       whatsNew: 'Что нового',
       checkForUpdates: 'Проверить обновления',
       detailsDesc: 'Сборка, среда выполнения и установка'
     },
     keybinds: {
       bindings: 'Сочетания клавиш',
-      all: 'Все сочетания',
-      allDesc: 'Полный редактируемый список сочетаний клавиш.',
       reset: 'Сбросить сочетания по умолчанию'
     },
     notifications: {
@@ -767,7 +716,6 @@ const COPY: Record<BundledLocale, SettingsPagesCopy> = {
   ar: {
     archive: 'الأرشيف',
     newSessions: 'المحادثات الجديدة',
-    version: 'الإصدار',
     hostIntro: {
       notifications: {
         browser: 'تنبيهات من هذا المتصفح عندما يحتاجك Hermes والتبويب في الخلفية.',
@@ -800,21 +748,16 @@ const COPY: Record<BundledLocale, SettingsPagesCopy> = {
       saved: 'الاتصالات المحفوظة',
       savedDesc: 'كل جهاز يشغّل Hermes يمكن لهذا التطبيق الوصول إليه.',
       manage: 'إدارة',
-      advancedDesc: 'التحديثات عن بُعد وبدء التشغيل والتشخيص',
+      advancedDesc: 'التحديثات عن بُعد والتشخيص',
       agents: count => `${count} ${count === 1 ? 'وكيل' : 'وكلاء'}`
     },
     about: {
-      app: 'تطبيق سطح المكتب',
-      agentThisComputer: 'وكيل Hermes (هذا الكمبيوتر)',
-      connectedMachine: 'الجهاز المتصل',
       whatsNew: 'الجديد',
       checkForUpdates: 'التحقق من التحديثات',
       detailsDesc: 'تفاصيل البناء وبيئة التشغيل والتثبيت'
     },
     keybinds: {
       bindings: 'اختصارات المفاتيح',
-      all: 'كل الاختصارات',
-      allDesc: 'القائمة الكاملة القابلة للتعديل لاختصارات المفاتيح.',
       reset: 'إعادة الاختصارات إلى الافتراضي'
     },
     notifications: {
@@ -852,9 +795,7 @@ const COPY: Record<BundledLocale, SettingsPagesCopy> = {
   }
 }
 
-export function settingsPagesCopy(locale: string): SettingsPagesCopy {
-  return COPY[isBundledLocale(locale) ? locale : 'en']
-}
+export const settingsPagesCopy = redesignCopy('settingsPages', COPY)
 
 export function useSettingsPagesCopy(): SettingsPagesCopy {
   return settingsPagesCopy(useI18n().locale)

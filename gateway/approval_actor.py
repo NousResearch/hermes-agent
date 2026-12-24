@@ -83,9 +83,8 @@ def _refusal(authority: dict, actor_id: Any, admin_ids: Any, extra: Any, command
         # ``_refusal`` returns a refusal name, not a bool: None means allowed.
         if commands == ("deny",) and admitted:
             return None if actor else _NO_REQUESTER
-        if actor and "*" not in approvers and (
-            actor in approvers or actor in policy.admin_user_ids
-        ):
+        # Explicit admins still qualify under a wildcard (the documented contract).
+        if actor and (actor in policy.admin_user_ids or ("*" not in approvers and actor in approvers)):
             return None
         return _NO_REQUESTER
     if "*" in approvers:
@@ -97,6 +96,43 @@ def _refusal(authority: dict, actor_id: Any, admin_ids: Any, extra: Any, command
     if actor and (actor == requester or actor in approvers or actor in policy.admin_user_ids):
         return None
     return str(authority.get("requester_name") or requester or _NO_REQUESTER)
+
+
+def is_request_scoped(authority: Any) -> bool:
+    """True for an approval raised in a chat several people share (not a DM) under a narrowed
+    ``approvals.approvers`` (or ``approvers_only``): its card names who may answer, and with
+    ``approvals.shared_chat_always: false`` it offers no permanent grant. A blank chat type (relay
+    frames, host surfaces) is not treated as shared."""
+    from gateway.slash_access import _DM_CHAT_TYPES, _coerce_id_list
+
+    if not isinstance(authority, dict):
+        return False
+    if str(authority.get("chat_type") or "").strip().lower() in _DM_CHAT_TYPES:
+        return False
+    return authority.get("approvers_only") is True or "*" not in _coerce_id_list(authority.get("approvers"))
+
+
+def audience_line(authority: Any) -> str:
+    """The card line naming who may answer a request-scoped approval (:func:`is_request_scoped`), in
+    the words :func:`may_answer` enforces; empty otherwise, so default cards stay unchanged."""
+    from agent.i18n import t
+
+    if not is_request_scoped(authority):
+        return ""
+    if authority.get("approvers_only") is True:
+        return t("gateway.exec_approval.audience_reviewer")
+    requester = str(authority.get("requester_name") or authority.get("requester_id") or "")
+    if requester:
+        return t("gateway.exec_approval.audience_requester", requester=requester)
+    return t("gateway.exec_approval.audience_listed")
+
+
+def request_audience_line(session_key: str, request_id: Optional[str]) -> str:
+    """:func:`audience_line` for the pending approval *request_id* (its pinned authority)."""
+    from approval.gate import list_gateway_approval_authority
+
+    entry = next((e for e in list_gateway_approval_authority(session_key) if request_id and e.get("request_id") == request_id), None)
+    return audience_line(entry)
 
 
 def approval_commands(choice: Optional[str] = None) -> tuple[str, ...]:
@@ -189,19 +225,20 @@ def _authority_refusal(authority: Any, actor_id: Any, admin_ids: Any, extra: Any
 def slash_confirm_refusal(session_key: str, confirm_id: str, actor_id: Any, *, admin_ids: Any = (),
                           extra: Any = None, admitted: bool = True) -> Optional[str]:
     """:func:`approval_refusal` for the slash-command confirmation (``/reload mcp``) a click or typed
-    reply would resolve: the same rule, read from the pending confirm, with the confirmed command as
-    the slash floor (answering runs it). Nothing pending (or another confirm id) is never refused: the
-    resolver reports it as before."""
+    reply would resolve: the same rule, read from the pending confirm, with the confirmed invocation's
+    permission keys (``invocation_keys``) as the slash floor (answering runs it). Nothing pending (or
+    another confirm id) is never refused: the resolver reports it as before."""
     from hermes_cli.commands import resolve_command
     from approval.slash_confirm import get_pending
+    from gateway.slash_access import invocation_keys
 
     pending = get_pending(session_key) or {}
     if pending.get("confirm_id") != confirm_id:
         return None
-    command = str(pending.get("command") or "")
-    cmd_def = resolve_command(command)
+    name, _, args = str(pending.get("command") or "").partition(" ")
+    cmd_def = resolve_command(name)
     return _authority_refusal(pending.get("authority"), actor_id, admin_ids, extra,
-                              (cmd_def.name if cmd_def else command.lstrip("/"),), admitted)
+                              invocation_keys(cmd_def.name, args) if cmd_def else (name.lstrip("/"),), admitted)
 
 
 def clarify_refusal(clarify_id: str, actor_id: Any, *, admin_ids: Any = (),

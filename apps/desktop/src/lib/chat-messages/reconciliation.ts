@@ -1,6 +1,5 @@
 import { attachmentTolerantUserText, sameAttachmentTurn } from './attachment-turn'
 import { chatMessageText } from './parts'
-import { transcriptOrder } from './transcript-order'
 import type { ChatMessage, ChatMessagePart } from './types'
 
 const validTimelineBoundary = (value: unknown): value is number =>
@@ -437,40 +436,34 @@ function mergeStoredAssistantErrors(nextMessages: ChatMessage[], currentMessages
 const normalizedMessageText = (message: ChatMessage): string => chatMessageText(message).replace(/\s+/g, ' ').trim()
 
 /**
- * Older preserved runs (#120978): a kept run whose stored rows ALL come before
- * every hydrated row in the transcript belongs EARLIER in the transcript —
+ * Older-rowId preserved runs (#120978): a kept run whose rows ALL carry
+ * rowIds older than every hydrated rowId belongs EARLIER in the transcript —
  * the windowed page simply starts past them. Appending at the tail paints
  * them below the newest turn; splice them in front of the first hydrated row
- * after the whole run instead. Runs that do not qualify (rowId-less
- * optimistic rows, rows interleaved with the hydrated page) keep the
- * trailing behavior (#118002). Order is `transcriptOrder`, not the row id: a
- * compaction re-saves earlier messages under newer ids.
+ * newer than the whole run instead. Runs that do not qualify (rowId-less
+ * optimistic rows, rowIds interleaved with the hydrated page) keep the
+ * trailing behavior (#118002).
  */
 export function spliceOlderPreservedRows(merged: ChatMessage[], preserved: ChatMessage[]): ChatMessage[] {
   if (!preserved.length) {
     return merged
   }
 
-  const keptOrders = preserved.map(transcriptOrder)
+  const keptRowIds = preserved.map(row => row.rowId)
 
-  if (keptOrders.some(order => order === undefined)) {
+  if (keptRowIds.some(id => id === undefined)) {
     return [...merged, ...preserved]
   }
 
-  const maxKept = Math.max(...(keptOrders as number[]))
+  const maxKept = Math.max(...(keptRowIds as number[]))
+  const hydratedRowIds = merged.flatMap(row => (row.rowId !== undefined ? [row.rowId] : []))
 
-  const hydratedOrders = merged.flatMap(row => {
-    const order = transcriptOrder(row)
-
-    return order !== undefined ? [order] : []
-  })
-
-  if (!hydratedOrders.length || hydratedOrders.some(order => order <= maxKept)) {
+  if (!hydratedRowIds.length || hydratedRowIds.some(id => id <= maxKept)) {
     return [...merged, ...preserved]
   }
 
   const out = [...merged]
-  const at = out.findIndex(row => (transcriptOrder(row) ?? -Infinity) > maxKept)
+  const at = out.findIndex(row => (row.rowId ?? -Infinity) > maxKept)
 
   out.splice(at === -1 ? out.length : at, 0, ...preserved)
 
@@ -770,7 +763,7 @@ export function preserveLocalAssistantErrors(
  * `rowId`, so no page read can bring one of these back.
  */
 export function isLocalSystemNotice(message: ChatMessage): boolean {
-  return message.role === 'system' && message.rowId === undefined
+  return message.role === 'system' && message.rowId === undefined && !message.asyncResultKind
 }
 
 /** Index in `messages` of the row `held` is, by id or stored row. */

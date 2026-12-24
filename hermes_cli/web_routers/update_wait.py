@@ -11,21 +11,23 @@ from __future__ import annotations
 import contextlib
 import logging
 import re
-import sqlite3
 import threading
 import time
 from pathlib import Path
 from typing import Any, Callable, Optional
-from urllib.parse import quote
 
-from hermes_cli.sqlite_safe_read import connect_tracked
 from hermes_constants import get_default_hermes_root, get_hermes_home
+from persistence.core.errors import PersistenceError
 from persistence.core.keys import profile_from_session_key_namespace
+from persistence_assembly import open_persistence_reader
 
 _log = logging.getLogger("hermes_cli.web_server")
 
 _WAITING_REMAINING_RE = re.compile(r"^\s*⏳\s+still waiting for idle\s+—\s+(\d+)s left\b")
 _WAITING_BUDGET_RE = re.compile(r"^\s*⏳\s+Waiting up to (\d+)s for in-flight turns\b")
+_WAITING_UNBOUNDED_RE = re.compile(
+    r"^\s*⏳\s+(?:Waiting without a time limit for in-flight turns|still waiting for idle — no time limit)\b"
+)
 _HEARTBEAT_START_RE = re.compile(r"^\s*⏳\s+still waiting for idle\b")
 _HEARTBEAT_CONT_RE = re.compile(
     r"^\s+(?:waiting on \d+ active work unit|•|\(|a chat turn waiting on|finish or kill the work above)"
@@ -101,28 +103,15 @@ def _lookup_session_metadata(
     db_path = profile_home / "state.db"
     if not db_path.is_file():
         return session_id, None
-    uri = f"file:{quote(str(db_path))}?mode=ro"
     try:
-        with contextlib.closing(connect_tracked(uri, tracking_path=db_path, uri=True, timeout=0.5)) as conn:
-            row = None
-            if session_id:
-                row = conn.execute(
-                    "SELECT id, title FROM sessions WHERE id = ? LIMIT 1",
-                    (session_id,),
-                ).fetchone()
-            if row is None and session_key:
-                row = conn.execute(
-                    "SELECT id, title FROM sessions WHERE session_key = ? "
-                    "ORDER BY COALESCE(last_activity_at, started_at) DESC LIMIT 1",
-                    (session_key,),
-                ).fetchone()
-            if row is not None:
-                found_id = str(row[0]) if row[0] else session_id
-                found_title = str(row[1]).strip() if row[1] else None
-                return found_id, found_title or None
-    except (sqlite3.Error, OSError):
+        with open_persistence_reader(db_path, patience_s=0.5, record_init_error=False) as store:
+            ref = store.sessions.title_by_id_or_key(session_id=session_id, session_key=session_key)
+    except (PersistenceError, ValueError):  # ValueError: the profile's config names an unknown persistence provider
         return session_id, None
-    return session_id, None
+    if ref is None:
+        return session_id, None
+    title = str(ref.title).strip() if ref.title else None
+    return (str(ref.session_id) if ref.session_id else session_id), title or None
 
 
 def _cron_title(job_id: Optional[str], home: Path) -> Optional[str]:
@@ -422,6 +411,10 @@ def detect_update_wait_state(
             past_pause = True
             in_wait = False
             continue
+        if _WAITING_UNBOUNDED_RE.match(line):
+            in_wait = True
+            remaining_s = None
+            continue
         rem = _WAITING_REMAINING_RE.match(line)
         if rem:
             in_wait = True
@@ -442,19 +435,19 @@ def detect_update_wait_state(
     }
 
 
-def _verified_pause_targets(action_id: Optional[str]) -> list[Path]:
-    """Return homes of gateways recorded by *action_id* whose live PID still matches."""
+def _verified_pause_targets(action_id: Optional[str]) -> list[tuple[Path, bool]]:
+    """Return (home, wait-only) for this action's targets whose live PID still matches."""
     from gateway.control_socket import identify_gateway
     from hermes_cli.update_cancel_gate import read_pause_targets
 
-    verified: list[Path] = []
+    verified: list[tuple[Path, bool]] = []
     for target in read_pause_targets(action_id):
         home = Path(target["home"])
         expected_pid = target["pid"]
         with contextlib.suppress(Exception):
             ident = identify_gateway(home, timeout=2.0)
             if isinstance(ident, dict) and ident.get("pid") == expected_pid:
-                verified.append(home)
+                verified.append((home, target.get("wait_only") is True))
     return verified
 
 
@@ -475,7 +468,7 @@ def claim_action_cancel(action_id: str) -> bool:
 
 
 def escalate_running_update_force(action_id: Optional[str] = None) -> bool:
-    """Force-stop only gateway identities this updater run actually asked to pause.
+    """Escalate only verified pause or read-only wait targets belonging to this update.
 
     Claims ``"forced"`` on the atomic per-action gate BEFORE sending any gateway force RPC,
     making Force and Cancel strictly mutually exclusive at admission even if a gateway force
@@ -494,7 +487,12 @@ def escalate_running_update_force(action_id: Optional[str] = None) -> bool:
             return False
 
         escalated = False
-        for home in targets:
+        for home, wait_only in targets:
+            if wait_only:
+                # Windows hasn't armed a restart. The updater observes Force on the gate and
+                # records custody before sending the only stop, even if the RPC answers late.
+                escalated = True
+                continue
             with contextlib.suppress(Exception):
                 ack = pause_gateway_for_update(home, force=True, only_if_draining=True, timeout=5.0)
                 if isinstance(ack, dict) and not ack.get("not_draining") and (ack.get("pausing") or ack.get("force")):

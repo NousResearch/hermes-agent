@@ -2936,6 +2936,7 @@ cli:
       usage: "Использование: /backup export [профиль] [-o output.tar.gz]"
       exported: "✓ «{name}» экспортирован в {path}"
       share_hint: "Поделитесь: другой пользователь выполняет /backup import или `hermes profile import <архив>`."
+      left_out: "Эти ссылки пропущены, так как ведут за пределы каталога агента:"
     import:
       usage: "Использование: /backup import <архив.tar.gz> [--name <имя>]"
       imported: "✓ Профиль «{name}» импортирован в {path}"

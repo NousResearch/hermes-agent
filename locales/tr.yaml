@@ -2936,6 +2936,7 @@ cli:
       usage: "Kullanım: /backup export [profil] [-o çıktı.tar.gz]"
       exported: "✓ '{name}' şuraya dışa aktarıldı: {path}"
       share_hint: "Paylaşın: diğer kullanıcı /backup import veya `hermes profile import <arşiv>` komutunu çalıştırır."
+      left_out: "Şu bağlantılar, aracının dizininin dışını gösterdiği için dışarıda bırakıldı:"
     import:
       usage: "Kullanım: /backup import <arşiv.tar.gz> [--name <ad>]"
       imported: "✓ '{name}' profili şuraya içe aktarıldı: {path}"

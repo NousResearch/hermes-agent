@@ -2936,6 +2936,7 @@ cli:
       usage: "用法：/backup export [profile] [-o output.tar.gz]"
       exported: "✓ 已將「{name}」匯出至 {path}"
       share_hint: "分享方式：對方執行 /backup import 或 `hermes profile import <archive>`。"
+      left_out: "以下連結指向代理目錄之外，已略過："
     import:
       usage: "用法：/backup import <archive.tar.gz> [--name <name>]"
       imported: "✓ 已匯入設定檔「{name}」至 {path}"

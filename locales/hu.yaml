@@ -2953,6 +2953,7 @@ cli:
       usage: "Használat: /backup export [profil] [-o output.tar.gz]"
       exported: "✓ '{name}' exportálva ide: {path}"
       share_hint: "Megosztás: a másik felhasználó a /backup import vagy a `hermes profile import <archive>` parancsot futtatja."
+      left_out: "Ezek a hivatkozások kimaradtak, mert az ügynök könyvtárán kívülre mutatnak:"
     import:
       usage: "Használat: /backup import <archive.tar.gz> [--name <név>]"
       imported: "✓ A(z) '{name}' profil importálva ide: {path}"

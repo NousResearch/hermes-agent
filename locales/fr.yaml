@@ -3209,6 +3209,7 @@ cli:
       usage: "Usage : /backup export [profil] [-o sortie.tar.gz]"
       exported: "✓ '{name}' exporté vers {path}"
       share_hint: "Partagez-le : l'autre utilisateur lance /backup import ou `hermes profile import <archive>`."
+      left_out: "Ces liens, qui pointent hors du répertoire de l'agent, ont été omis :"
     import:
       usage: "Usage : /backup import <archive.tar.gz> [--name <nom>]"
       imported: "✓ Profil '{name}' importé dans {path}"

@@ -2111,16 +2111,16 @@ def _export_credential_entries(directory: str, contents: list) -> set:
     return {entry for entry in contents for store in _EXPORT_CREDENTIAL_PARTS
             if entry == store[-1] and parts[len(parts) + 1 - len(store):] == store[:-1]}
 
-def export_profile(name: str, output_path: str, extra_files: Optional[dict[str, str]] = None) -> Path:
-    """Export a profile to a tar.gz archive; credential files are excluded and staged text is
-    force-redacted first. Returns the output file path."""
+def export_profile(name: str, output_path: str, extra_files: Optional[dict[str, str]] = None,
+                   left_out: Optional[list[str]] = None) -> Path:
+    """Export a profile to a tar.gz archive (credential files excluded, staged text force-redacted); return its
+    path. Links that leave the profile, which import refuses, go to ``left_out`` as ``path -> target`` instead."""
     import tempfile
     canon, profile_dir = _existing_profile_dir(name)
     base = str(Path(output_path)).removesuffix(".tar.gz").removesuffix(".tgz")  # writer appends .tar.gz
 
-    # The default profile IS ~/.hermes (dir name ".hermes"), so both paths stage a filtered
-    # copy under a temp dir named after the canonical id: root allow-list for default,
-    # credential exclusion for named profiles.
+    # The default profile IS ~/.hermes (dir name ".hermes"), so both stage a filtered copy named after
+    # the canonical id: root allow-list for default, credential exclusion for named profiles.
     def _ignore_credentials(directory: str, contents: list) -> set:
         ignored = _non_exportable_entries(directory, contents)
         ignored.update(_export_credential_entries(directory, contents))
@@ -2137,7 +2137,7 @@ def export_profile(name: str, output_path: str, extra_files: Optional[dict[str, 
         for rel, content in (extra_files or {}).items():
             write_staged_archive_file(staged, rel, content)
         _scrub_export_secrets(staged)
-        return Path(make_targz(base, tmpdir, canon, link_source=profile_dir))  # import refuses absolute links
+        return Path(make_targz(base, tmpdir, canon, link_source=profile_dir, left_out=left_out))  # import refuses absolute links
 
 
 def import_profile(archive_path: str, name: Optional[str] = None) -> Path:

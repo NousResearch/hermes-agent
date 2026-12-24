@@ -2936,6 +2936,7 @@ cli:
       usage: "Úsáid: /backup export [profile] [-o output.tar.gz]"
       exported: "✓ Easpórtáladh '{name}' go {path}"
       share_hint: "Roinn é: ritheann an t-úsáideoir eile /backup import nó `hermes profile import <archive>`."
+      left_out: "Fágadh na naisc seo ar lár, mar go ndíríonn siad lasmuigh d'eolaire an ghníomhaire:"
     import:
       usage: "Úsáid: /backup import <archive.tar.gz> [--name <name>]"
       imported: "✓ Iompórtáladh an phróifíl '{name}' ag {path}"

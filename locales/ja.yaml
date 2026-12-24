@@ -2936,6 +2936,7 @@ cli:
       usage: "使い方: /backup export [profile] [-o output.tar.gz]"
       exported: "✓ '{name}' を {path} にエクスポートしました"
       share_hint: "共有するには: 相手のユーザーが /backup import または `hermes profile import <archive>` を実行します。"
+      left_out: "エージェントのディレクトリの外を指しているため、次のリンクは除外しました:"
     import:
       usage: "使い方: /backup import <archive.tar.gz> [--name <name>]"
       imported: "✓ プロファイル '{name}' を {path} にインポートしました"

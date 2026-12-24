@@ -2936,6 +2936,7 @@ cli:
       usage: "الاستخدام: /backup export [profile] [-o output.tar.gz]"
       exported: "✓ تم تصدير '{name}' إلى {path}"
       share_hint: "للمشاركة: يشغّل المستخدم الآخر /backup import أو `hermes profile import <archive>`."
+      left_out: "استُبعدت هذه الروابط لأنها تشير إلى خارج مجلد الوكيل:"
     import:
       usage: "الاستخدام: /backup import <archive.tar.gz> [--name <name>]"
       imported: "✓ تم استيراد الملف التعريفي '{name}' في {path}"

@@ -2936,6 +2936,7 @@ cli:
       usage: "사용법: /backup export [profile] [-o output.tar.gz]"
       exported: "✓ '{name}'을(를) {path}(으)로 내보냈어요"
       share_hint: "공유하기: 상대방이 /backup import 또는 `hermes profile import <archive>`를 실행하면 돼요."
+      left_out: "에이전트 디렉터리 밖을 가리키는 다음 링크는 제외했어요:"
     import:
       usage: "사용법: /backup import <archive.tar.gz> [--name <name>]"
       imported: "✓ 프로필 '{name}'을(를) {path}에 가져왔어요"

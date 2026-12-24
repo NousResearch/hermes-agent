@@ -331,6 +331,8 @@ hermes profile export <name> [options]
 
 Exports an agent as a compressed tar.gz archive — a portable snapshot you can back up, move to another machine, or hand to someone else. `auth.json`, `.env` and the other credential stores are always excluded; see [what an export file contains](../user-guide/profile-distributions.md#what-an-export-file-contains).
 
+Symlinks that stay inside the agent's directory are kept. Any that point outside it (a skill linked from a shared folder, for example) are left out and listed after the export, because `hermes profile import` refuses them. To ship what such a link points at, replace the link with a copy and export again.
+
 Also available in chat as [`/backup export`](./slash-commands.md), and in the desktop app via **⌘K → Export agent…** or an agent square's right-click menu. A desktop export additionally stages `desktop.json` (skin, light/dark mode, custom themes, rail color, window layout) into the archive.
 
 | Argument / Option | Description |

@@ -2936,6 +2936,7 @@ cli:
       usage: "Gebruik: /backup export [profiel] [-o output.tar.gz]"
       exported: "✓ '{name}' uitgevoer na {path}"
       share_hint: "Deel dit: die ander gebruiker voer /backup import of `hermes profile import <archive>` uit."
+      left_out: "Hierdie skakels, wat buite die agent se gids wys, is weggelaat:"
     import:
       usage: "Gebruik: /backup import <archive.tar.gz> [--name <name>]"
       imported: "✓ Profiel '{name}' ingevoer by {path}"

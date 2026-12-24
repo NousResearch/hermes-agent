@@ -2936,6 +2936,7 @@ cli:
       usage: "Uso: /backup export [perfil] [-o salida.tar.gz]"
       exported: "✓ '{name}' exportado a {path}"
       share_hint: "Compártelo: la otra persona ejecuta /backup import o `hermes profile import <archive>`."
+      left_out: "Se omitieron estos enlaces, que apuntan fuera del directorio del agente:"
     import:
       usage: "Uso: /backup import <archivo.tar.gz> [--name <nombre>]"
       imported: "✓ Perfil '{name}' importado en {path}"

@@ -487,7 +487,8 @@ def build_tree(
         for folder in p.get("folders") or [] if (path := _field(folder, "path"))}
 
     def _auto_flags(root_key: str) -> dict[str, Any]:
-        # Exact folder only: archiving a broad parent folder must not hide the repos inside it.
+        # Exact folder only: archiving a broad parent folder must not hide the repos inside it,
+        # so a chat in a subfolder keeps its own unmarked auto project.
         return {"isAuto": True, **({"inArchivedProject": True} if root_key in archived_folders else {})}
 
     active_by_id = {p["id"]: p for p in active_projects if p.get("id")}

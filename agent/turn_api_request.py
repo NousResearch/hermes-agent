@@ -127,7 +127,11 @@ def build_planned_kwargs(agent, api_messages, tools_for_api):
 
 
 class RequestDeferred(Exception):
-    """A main-turn request that no longer fits while its session's background compression runs."""
+    """A main-turn request that no longer fits after deferring compression."""
+
+    def __init__(self, session_id: str, *, reason: str = "lock") -> None:
+        super().__init__(session_id)
+        self.reason = reason
 
 
 def build_request_payload(
@@ -194,8 +198,9 @@ def build_request_payload(
     if deferred_pressure is not None:
         if not one_shot_cap:  # middleware may lower the cap of this request only
             note_output_reserve(agent, max(planned_reserve, _output_reserve(agent, api_kwargs)))
-        if _deferred_marker_active(agent) and not deferred_request_fits(agent, api_kwargs, deferred_pressure):
-            raise RequestDeferred(agent.session_id)
+        reason = _deferred_guard_reason(agent)
+        if reason and not deferred_request_fits(agent, api_kwargs, deferred_pressure):
+            raise RequestDeferred(agent.session_id, reason=reason)
     from agent.prompt_cache_clock import record_attempt_sent
     record_attempt_sent(agent, api_kwargs)
     return ApiRequestBuild(
@@ -254,15 +259,15 @@ def build_api_request(
     return built
 
 
-def _deferred_marker_active(agent: Any) -> bool:
+def _deferred_guard_reason(agent: Any) -> str | None:
     """This session's deferral, and only while the compression that justified it still runs
     (or this retry cycle still owes its prepared-deferral wire fit check)."""
     from agent.compression_lock_attestation import deferred_session
 
     marker = deferred_session.get()
     if marker is not None and marker.session_id == agent.session_id and marker.active():
-        return True
-    return has_deferred_prepared_guard(agent)
+        return "lock"
+    return "prepared" if has_deferred_prepared_guard(agent) else None
 
 
 # Wire-body keys that carry input: Chat/Anthropic, Responses, Bedrock Converse.
@@ -330,7 +335,7 @@ def handle_refused_api_attempt(agent: Any, state: Any, exc: BaseException) -> di
     if isinstance(exc, RequestDeferred):
         refund_unsent_api_attempt(agent, state)
         agent._persist_session(state.messages, state.conversation_history)
-        return _compression_deferred_result(agent, state.messages, state.api_call_count)
+        return _compression_deferred_result(agent, state.messages, state.api_call_count, reason=exc.reason)
     if isinstance(exc, SdkMiddlewareError):
         state.failed = True
 

@@ -214,7 +214,8 @@ class TestResumeOpensTheTargetOnTheGateway:
     anything changes. A real store, so the switch takes its gateway path (a ``MagicMock`` store is not
     a ``GatewaySessionStore`` and skips it); the gateway double admits or refuses ``session.resume``."""
 
-    def _switch(self, refusal=None):
+    def _switch(self, refusal=None, *, target_info=None, stored=None):
+        from hermes_cli.gateway_agent import GatewayAgent
         from hermes_cli.gateway_client import GatewayRPCError
         from hermes_cli.gateway_connection import GatewayConnection
         from hermes_cli.gateway_session_store import GatewaySessionStore
@@ -227,21 +228,29 @@ class TestResumeOpensTheTargetOnTheGateway:
                 raise GatewayRPCError(refusal)
             if method == "session.resume":
                 sid = params["session_id"]
-                return {"stored_session_id": sid, "subscription_id": f"sub-{sid}", "info": {}}
+                info = target_info if sid == "target" and target_info else {}
+                return {"stored_session_id": sid, "subscription_id": f"sub-{sid}", "info": info,
+                        "revision": 3, "execution_generation": 3}
             return {}
 
         conn = GatewayConnection()
         conn.start = lambda *_a, **_k: None
+        conn.call = gateway
         store = GatewaySessionStore(conn)
-        store.call = gateway
         store._reader = MagicMock()
-        store._reader.get_session.return_value = {"id": "target", "title": "T"}
+        store._reader.get_session.return_value = {"id": "target", "title": "T", **(stored or {})}
         store._reader.resolve_resume_session_id.return_value = "target"
         store._reader.get_resume_conversations.return_value = ([], [])
         store.attach("current_session")
         calls.clear()
         cli_obj = _make_cli()
         cli_obj._session_db = store
+        if stored:
+            cli_obj.model, cli_obj.provider = "ambient", "custom:ambient"
+            cli_obj.base_url, cli_obj.api_key, cli_obj.api_mode = "https://ambient.example/v1", "", "chat_completions"
+            cli_obj.agent = GatewayAgent(session_db=store, session_id=cli_obj.session_id,
+                                         model=cli_obj.model, provider=cli_obj.provider)
+            cli_obj._console_print = lambda text: None
         with (
             patch("hermes_cli.main._resolve_session_by_name_or_id", return_value="target"),
             patch("cli._cprint") as mock_cprint,
@@ -249,6 +258,50 @@ class TestResumeOpensTheTargetOnTheGateway:
             cli_obj._handle_resume_command("/resume target")
         printed = " ".join(str(call) for call in mock_cprint.call_args_list)
         return cli_obj, conn, calls, printed
+
+    @pytest.mark.parametrize("previous_model", ["shared", "previous"])
+    def test_resume_does_not_commit_the_last_turn_over_the_owner_pick(self, previous_model, monkeypatch):
+        # The owner committed a pick since the last turn. Its nested route is still in SQLite.
+        info = {"model": "shared", "provider": "custom:chosen"}
+        previous = {"model": previous_model, "provider": "custom:previous", "base_url": "https://previous.example/v1"}
+        stored = {"model": "shared", "model_config": {"provider": "custom:chosen", "gateway_runtime": previous}}
+        monkeypatch.setattr("hermes_cli.runtime_provider.resolve_runtime_provider", lambda **kw: {
+            "base_url": f"https://{kw['requested'].removeprefix('custom:')}.example/v1", "api_key": "test-only"})
+
+        cli, _, calls, _ = self._switch(target_info=info, stored=stored)
+
+        assert not [p for method, p in calls if method == "session.mutate"]
+        assert (cli.model, cli.provider, cli.requested_provider) == ("shared", "custom:chosen", "custom:chosen")
+        assert cli.agent is not None
+        assert (cli.agent.model, cli.agent.provider) == ("shared", "custom:chosen")
+        assert cli.base_url == "https://chosen.example/v1"
+
+    @pytest.mark.parametrize("row_model", ["MiniMax-M2.5", None], ids=["ambient-route", "no-row-model"])
+    def test_resume_uses_the_attached_pick_when_the_row_alone_would_be_a_noop(self, row_model, monkeypatch):
+        info = {"model": "MiniMax-M2.5", "provider": "opencode-go"}
+        stored = {"model": row_model}
+        if row_model:
+            previous = {"model": "ambient", "provider": "custom:ambient", "api_mode": "chat_completions"}
+            stored["model_config"] = {"provider": info["provider"], "gateway_runtime": previous}
+        monkeypatch.setattr("hermes_cli.runtime_provider.resolve_runtime_provider", lambda **kw: {
+            "base_url": "https://opencode.ai/zen/go", "api_key": "test-only"})
+
+        cli, _, calls, _ = self._switch(target_info=info, stored=stored)
+
+        assert (cli.model, cli.provider, cli.api_mode) == ("MiniMax-M2.5", "opencode-go", "anthropic_messages")
+        assert cli.base_url == "https://opencode.ai/zen/go"
+        assert cli.agent is not None
+        assert (cli.agent.model, cli.agent.provider) == (cli.model, cli.provider)
+        assert not [p for method, p in calls if method == "session.mutate"]
+
+    def test_partial_attach_never_turns_a_row_read_into_a_model_pick(self):
+        # A history mount can lack a live route. Keep the local row fallback read-only.
+        stored = {"model": "saved", "model_config": {"provider": "custom:ambient"}}
+        cli, _, calls, _ = self._switch(target_info={}, stored=stored)
+
+        assert not [p for method, p in calls if method == "session.mutate"]
+        assert cli.agent is not None
+        assert cli.model == cli.agent.model == "saved"
 
     def test_an_openable_target_is_subscribed_and_the_old_session_detached(self):
         cli_obj, conn, calls, _ = self._switch()

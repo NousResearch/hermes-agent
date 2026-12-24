@@ -43,6 +43,21 @@ def record_cron_delivery(platform: Any, chat_id: Any, text: str, send_result: An
     rich_sent_store.record_marker(_chat_key(platform, chat_id), ids, _CRON_MARKER, text.splitlines()[0])
 
 
+def _settle_redelivered_cron(row: dict) -> None:
+    """A replay whose send succeeded proves the cron obligation reached the user: settle the
+    run that booked ``delivery_failed`` in the cron books of the profile home we are scoped to
+    (#175701). An obligation recorded without a run link (a script job) is left alone."""
+    routing = row.get("routing_metadata") or {}
+    job_id, execution_id = routing.get("cron_job_id"), routing.get("cron_execution_id")
+    if not (job_id and execution_id):
+        return
+    from cron.delivery_outcome import settle_redelivered_obligation
+    from gateway.run_shutdown import _log_suppressed
+
+    with _log_suppressed(logging.WARNING, "cron redelivery settlement failed", exc_info=True):
+        settle_redelivered_obligation(str(job_id), str(execution_id))
+
+
 def record_replayed_cron(row: dict, result: Any) -> None:
     # A satellite can borrow the primary adapter; its replies read the job owner's index.
     from gateway.run import _profile_runtime_scope
@@ -57,6 +72,8 @@ def record_replayed_cron(row: dict, result: Any) -> None:
         home = get_profile_dir(profile) if profile and profile != "custom" else get_process_hermes_home()
         with _profile_runtime_scope(home, hydrate_secrets=False):
             record_cron_delivery(row["platform"], row["chat_id"], row["content"].strip(), result)
+            if getattr(result, "success", False):
+                _settle_redelivered_cron(row)
 
 
 async def recording_cron_delivery(send: Awaitable, record: Callable[..., Any]) -> Any:

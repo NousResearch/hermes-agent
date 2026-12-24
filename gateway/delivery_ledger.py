@@ -298,9 +298,14 @@ def release_runtime_claim(obligation_id: str, error: str = "") -> bool:
             obligation_id=obligation_id, error=error, owner=OwnerStamp(pid=pid, started_at=started))
 
 
+# Routing discriminators, plus the cron run a redelivered cron obligation settles back onto
+# (cron.delivery_outcome.settle_redelivered_obligation) - never arbitrary outbound metadata.
+_ROUTING_SNAPSHOT_KEYS = ("scope_id", "user_id", "profile", "cron_job_id", "cron_execution_id")
+
+
 def _routing_snapshot(metadata: Optional[dict]) -> dict[str, str]:
-    """Persist only the routing discriminators, never arbitrary outbound metadata."""
-    return {key: value for key in ("scope_id", "user_id", "profile")
+    """Persist only the routing discriminators and the cron-run link, never arbitrary metadata."""
+    return {key: value for key in _ROUTING_SNAPSHOT_KEYS
             if isinstance(value := (metadata or {}).get(key), str) and value.strip()}
 
 

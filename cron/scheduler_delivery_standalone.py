@@ -139,7 +139,10 @@ def _queue_for_live_reconnect(t: _TargetDelivery, content: str, media_files: lis
         record_obligation(
             obligation_id=obligation_id, session_key=session_key, platform=t.platform_name,
             chat_id=str(t.chat_id), thread_id=t.thread_id, content=content,
-            routing_metadata={"profile": profiles.get_active_profile_name()},
+            # The cron run link lets a successful redelivery settle the run that booked failed.
+            routing_metadata={"profile": profiles.get_active_profile_name(),
+                              "cron_job_id": str(t.job.get("id") or ""),
+                              "cron_execution_id": str(t.job.get("execution_id") or "")},
             adapter_profile=getattr(getattr(t.transport, "adapter", None), "_owner_profile", None))
         queued = True  # Startup can recover the pending row even if the retry stamp fails.
         mark_failed(obligation_id, str(t.live_error))

@@ -479,6 +479,19 @@ def settle_delivery_outcome(execution_id: str, outcome: str) -> bool:
     return cur.rowcount == 1
 
 
+def settle_redelivered_outcome(execution_id: str) -> bool:
+    """Replace a run's ``failed`` delivery outcome with ``delivered`` after the gateway ledger
+    redelivered the payload the live adapter had rejected (#175701). Like a queued handoff's
+    settle, only the delivery outcome is rewritten and only a ``failed`` one can settle."""
+    with _transaction() as conn:
+        cur = conn.execute(
+            "UPDATE executions SET delivery_outcome='delivered' "
+            "WHERE id=? AND delivery_outcome='failed'",
+            (str(execution_id),),
+        )
+    return cur.rowcount == 1
+
+
 _OWNER_GONE_REASON = (
     "Scheduler restarted after this execution's owner exited before a durable "
     "terminal state; whether side effects ran is unknown."

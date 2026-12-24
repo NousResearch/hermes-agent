@@ -5,6 +5,7 @@ import { $gateway } from '@/store/gateway'
 import { $activeGatewayProfile } from '@/store/profile'
 import { $connection, $gatewayState } from '@/store/session'
 
+import './pt-registration'
 import { syncBackendLocalePacks } from './backend-packs'
 import { I18nProvider } from './context'
 import { unregisterAppLocaleSource } from './registry'

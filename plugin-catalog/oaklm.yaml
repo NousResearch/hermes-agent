@@ -1,0 +1,18 @@
+name: oaklm
+repo: https://github.com/oaklm/hermes-oaklm
+sha: c4b11a7913dfd9f6ac5f96aff7b329686adbd2af
+title: "OakLM models"
+description: "Run Hermes on DeepSeek, GLM, Qwen and Nemotron models through OakLM's OpenAI-compatible API, paid by the token from prepaid credit or with a 30-day plan. Text only, up to 8,192 tokens per reply. Disclosure: registers one model provider and nothing else. Hermes sends prompts, conversation history, tool definitions, tool results and your OAKLM_API_KEY to https://api.oaklm.com/v1 (or OAKLM_BASE_URL when you set it) and reads the model list there. OakLM passes requests to third-party model providers, which may keep content under their own policies. OakLM stores no prompts or replies and keeps request metadata such as model, time, status and token counts. Usage is charged to your OakLM account. The plugin reads and writes no files, has no telemetry and never updates itself. Submitted by OakLM, the service's owner."
+maintainer: OakLM
+tier: community
+category: models
+requires_hermes: ">=1.1.0"
+docs_url: https://github.com/oaklm/hermes-oaklm#readme
+version: "1.0.0"
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env:
+    - OAKLM_API_KEY

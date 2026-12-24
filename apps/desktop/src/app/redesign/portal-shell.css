@@ -2110,13 +2110,13 @@ html[data-hermes-desktop-host='browser'][data-shell='portal'][data-portal-safe-a
   text-transform: none;
 }
 
-:root[data-shell='portal'] [data-slot='bot_chat_empty'] .wordmark > :not([aria-hidden]) {
+:root[data-shell='portal'] [data-slot='bot_chat_empty'] .wordmark > .fit-text-visible {
   display: inline;
   flex-grow: 0;
   container-type: normal;
 }
 
-:root[data-shell='portal'] [data-slot='bot_chat_empty'] .wordmark > :not([aria-hidden]) > * {
+:root[data-shell='portal'] [data-slot='bot_chat_empty'] .wordmark > .fit-text-visible > * {
   display: inline;
   inline-size: auto;
   font-size: inherit;
@@ -2124,7 +2124,7 @@ html[data-hermes-desktop-host='browser'][data-shell='portal'][data-portal-safe-a
   white-space: normal;
 }
 
-:root[data-shell='portal'] [data-slot='bot_chat_empty'] .wordmark > [aria-hidden] {
+:root[data-shell='portal'] [data-slot='bot_chat_empty'] .wordmark > .fit-text-measure {
   display: none;
 }
 

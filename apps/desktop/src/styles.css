@@ -2250,11 +2250,11 @@ body.guest-pointer-lock :is(webview, iframe) {
   transition: translate 0.6s cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 
-.fit-text > [aria-hidden] {
+.fit-text > .fit-text-measure {
   visibility: hidden;
 }
 
-.fit-text > :not([aria-hidden]) {
+.fit-text > .fit-text-visible {
   flex-grow: 1;
   container-type: inline-size;
 
@@ -2262,7 +2262,7 @@ body.guest-pointer-lock :is(webview, iframe) {
   --fit-available-space: var(--fit-captured-length);
 }
 
-.fit-text > :not([aria-hidden]) > * {
+.fit-text > .fit-text-visible > * {
   --fit-support-sentinel: inherit;
   --fit-captured-length: 100cqi;
   --fit-ratio: tan(atan2(var(--fit-available-space), var(--fit-available-space) - var(--fit-captured-length)));
@@ -2277,7 +2277,7 @@ body.guest-pointer-lock :is(webview, iframe) {
 }
 
 @container (inline-size > 0) {
-  .fit-text > :not([aria-hidden]) > * {
+  .fit-text > .fit-text-visible > * {
     white-space: nowrap;
   }
 }

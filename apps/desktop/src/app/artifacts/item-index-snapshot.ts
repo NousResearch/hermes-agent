@@ -9,9 +9,11 @@
  */
 import { artifactIdentity, type ArtifactKind, type ArtifactRecord } from './artifact-utils'
 
-/** v2: only what the agent made is indexed (#164214); a v1 snapshot holds read paths, so it is
- *  discarded once and rebuilt. */
-export const ITEM_INDEX_VERSION = 2
+/** v3: records for local files whose file the gateway reports as gone are dropped while the
+ *  transcript is read (`dropMissingLocalFiles`); a v2 snapshot can still hold them, so it is
+ *  discarded once and rebuilt. v2: only what the agent made is indexed (#164214); a v1 snapshot
+ *  holds read paths, so it is discarded once and rebuilt. */
+export const ITEM_INDEX_VERSION = 3
 
 /** Most chats one owner's snapshot keeps: the Library's 30-chat window plus chats the items panel
  *  indexed on demand or that streamed in this window. */

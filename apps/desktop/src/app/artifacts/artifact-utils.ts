@@ -1,5 +1,7 @@
 import { fileUrlToNativePath } from '@hermes/shared'
 
+import { hermesApi } from '@/api/client'
+import { BrowserApiError } from '@/lib/browser-transport'
 import { mediaTagValues } from '@/lib/chat-messages/parts'
 import {
   downloadGatewayMediaFile,
@@ -615,6 +617,45 @@ type SessionMessagePageLoader = (
   page: { limit: number; offset: number }
 ) => Promise<Pick<SessionMessagesResponse, 'messages' | 'pagination'>>
 
+/** A record naming a local file: an absolute POSIX path. `file://` URLs and `~`/relative paths
+ *  stay out — deciding those needs path resolution the renderer leaves to the gateway. */
+export function isLocalFileArtifact(artifact: ArtifactRecord): boolean {
+  return (artifact.kind === 'file' || artifact.kind === 'image') && artifact.value.startsWith('/')
+}
+
+/** Ask the gateway whether the file behind a local record still exists. Only a definite 404
+ *  drops it; transport failures, a missing route or any other error keep the record, so a
+ *  temporarily unreachable backend can never empty the Library. */
+async function localFileExists(artifact: ArtifactRecord): Promise<boolean> {
+  const query = new URLSearchParams({ path: artifact.value })
+
+  if (artifact.sessionId) {
+    query.set('session_id', artifact.sessionId)
+  }
+
+  try {
+    await hermesApi<unknown>({ path: `/api/fs/stat?${query.toString()}` })
+
+    return true
+  } catch (error) {
+    return !(error instanceof BrowserApiError && error.status === 404)
+  }
+}
+
+/** Drop records for local files the gateway reports as gone: a transcript keeps saying the agent
+ *  wrote a file long after cache pruning, temp-dir sweeps or a moved workspace removed it. */
+export async function dropMissingLocalFiles(artifacts: ArtifactRecord[]): Promise<ArtifactRecord[]> {
+  if (!artifacts.some(isLocalFileArtifact)) {
+    return artifacts
+  }
+
+  const keep = await Promise.all(
+    artifacts.map(artifact => (isLocalFileArtifact(artifact) ? localFileExists(artifact) : true))
+  )
+
+  return artifacts.filter((_, index) => keep[index])
+}
+
 export async function loadArtifactsForSessions(
   sessions: SessionInfo[],
   loadPage: SessionMessagePageLoader,
@@ -732,7 +773,7 @@ async function scanSessionPages(
   }
 
   return {
-    artifacts: Array.from(found.values()),
+    artifacts: await dropMissingLocalFiles(Array.from(found.values())),
     ...(sawPagination && lastRowId !== undefined ? { indexedCount: offset, lastRowId } : {})
   }
 }

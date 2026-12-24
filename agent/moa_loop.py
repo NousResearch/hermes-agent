@@ -680,6 +680,9 @@ def _run_references_parallel(
     futures: dict[Any, int] = {}
     # Propagate the turn's contextvars (approval callbacks, Nous conversation tag).
     from tools.context import propagate_context_to_thread
+    from agent.turn_usage import job_progress_for, start_job_call
+    # None for a delegate: it inherits the parent's context, but its advisors are not the parent's calls.
+    job_progress = job_progress_for(agent)
     completed = 0
     executor = ThreadPoolExecutor(max_workers=min(_MAX_REFERENCE_WORKERS, total))
     interrupted = False
@@ -691,7 +694,10 @@ def _run_references_parallel(
         nonlocal completed
         for future in done:
             idx = futures[future]
-            results[idx] = future.result()
+            results[idx] = outcome = future.result()
+            usage = getattr(outcome[2], "usage", None)
+            if job_progress is not None and isinstance(usage, CanonicalUsage) and has_token_usage(usage):
+                job_progress.record_reported(usage)
             completed += 1
             # Each completion is fan-out progress the main loop cannot see: the
             # fan-out blocks it, so stamp the turn's activity clock here (non-streaming
@@ -708,9 +714,7 @@ def _run_references_parallel(
             if slot.get("provider") == "moa":
                 results[idx] = _placeholder_output(slot, "[skipped: MoA presets cannot recursively reference MoA]")
                 continue
-            from agent.turn_usage import job_capture
-            if (bound := job_capture.get()) is not None:
-                bound[1].start_call()
+            start_job_call(agent)
             futures[
                 executor.submit(
                     propagate_context_to_thread(_run_reference),

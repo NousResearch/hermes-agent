@@ -367,26 +367,3 @@ def test_branch_drops_budgeted_job_and_cli_rejects_unattended_without_query():
     assert "budgeted_job" not in _json.loads(child["request_json"])
     with pytest.raises(ValueError, match="--unattended requires -q/--query"):
         cli.main(unattended=True, run_budget=30)
-
-
-def test_moa_advisor_usage_reports_to_job_progress():
-    """P2: MoA advisor calls count as requests and report tokens into JobProgress before timeout."""
-    from agent.turn_usage import book_moa_advisor_usage, job_capture
-    from agent.usage_pricing import CanonicalUsage
-
-    agent = SimpleNamespace(
-        session_id="s1", _session_db=None, _session_db_created=False, _session_reset_epoch=0,
-        session_prompt_tokens=0, session_completion_tokens=0, session_total_tokens=0,
-        session_input_tokens=0, session_output_tokens=0, session_cache_read_tokens=0,
-        session_cache_write_tokens=0, session_reasoning_tokens=0,
-        session_estimated_cost_usd=0.0, session_cost_status="unknown", session_cost_source="none",
-    )
-    progress = JobProgress()
-    tok = job_capture.set((agent, progress))
-    try:
-        progress.start_call()
-        book_moa_advisor_usage(agent, CanonicalUsage(input_tokens=30, output_tokens=19, request_count=1), None, session_id="s1")
-        fin = progress.finish()
-    finally:
-        job_capture.reset(tok)
-    assert fin["api_calls"] == 1 and fin["total_tokens"] == 49 and fin["usage_incomplete"] is False

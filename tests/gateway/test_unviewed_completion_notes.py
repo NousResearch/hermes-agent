@@ -101,6 +101,32 @@ async def test_budgeted_job_finite_resume_does_not_rearm_deadline_or_suppress_fo
         close_stores_under(authority.persistence.scope.profile_dir)
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reopened", [True, False])
+async def test_settled_budgeted_job_follows_up_only_for_a_viewer_that_reopened_it(tmp_path, monkeypatch, reopened):
+    """The launching client may linger while it exits; a client attached after the launch is watching."""
+    runner, authority, ref, _actor = await _local(tmp_path, monkeypatch, budgeted_job=True, run_budget=60)
+    try:
+        target = _target(runner, authority, ref)
+        live = authority.sessions[ref.session_id]
+        live.subscribers["launcher"] = object()
+        seen = _turns(runner, authority, target)
+        authority.persistence.admissions.admit(
+            epoch=authority.epoch, principal_id="test-owner", session_id=ref.session_id,
+            request_id="launch-1", payload={"text": "run job", "finite": True},
+        )
+        await authority._drain(ref)
+        assert len(seen) == 1
+        if reopened:
+            del live.subscribers["launcher"]
+            live.subscribers["reopened"] = object()
+        await _deliver(runner, authority, ref, _PROCESS)
+        await authority._drain(ref)
+        assert (len(seen), len(_notes(authority, target))) == ((2, 0) if reopened else (1, 1))
+    finally:
+        close_stores_under(authority.persistence.scope.profile_dir)
+
+
 def _human(authority, ref, request_id, text):
     return admission_row(authority.persistence.admissions.admit(
         epoch=authority.epoch, principal_id='test-owner', session_id=ref.session_id, request_id=request_id,

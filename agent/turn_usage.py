@@ -21,7 +21,7 @@ from agent.moa_accounting import has_moa_accounting, has_token_usage, positive_f
 from agent.stream_diag import api_timing_field
 from agent.usage_anchor import capture_usage_anchor, set_usage_anchor
 from agent.usage_pricing import (
-    CanonicalUsage, CostResult, estimate_usage_cost, normalize_usage, with_served_service_tier,
+    CanonicalUsage, CostResult, estimate_usage_cost, has_chat_usage_counts, normalize_usage, with_served_service_tier,
 )
 from hermes_cli.config_backend import ConfigBackendUnavailable
 from hermes_constants import PARTIAL_STREAM_STUB_ID
@@ -280,8 +280,6 @@ def book_moa_advisor_usage(
                         completion_tokens=usage.output_tokens,
                         total_tokens=usage.total_tokens,
                     )
-                    if (progress := job_progress_for(agent)) is not None:
-                        progress.record_reported(usage)
                 if cost_delta is not None:
                     agent.session_estimated_cost_usd += cost_delta
                     agent.session_cost_status = cost_status
@@ -472,10 +470,27 @@ def start_job_call(agent) -> None:
         progress.start_call()
 
 
-def stream_chunk_usage(agent, usage):
-    """Both text and final, choice-free frames can carry cumulative usage."""
+def publish_job_usage(agent, usage, *, final: bool = False) -> None:
+    """Give a budgeted job raw provider *usage* as soon as it is known; not ``final`` while it can still grow."""
     if usage and (progress := job_progress_for(agent)) is not None:
-        progress.usage(normalize_usage(usage, provider=agent.provider, api_mode=agent.api_mode), final=False)
+        progress.usage(normalize_usage(usage, provider=agent.provider, api_mode=agent.api_mode), final=final)
+
+
+def publish_anthropic_event_usage(agent, seen: dict, event) -> None:
+    """Fold a ``message_start``/``message_delta`` report into *seen*: the delta's unset fields are null and must
+    not erase the start's input counts."""
+    if job_progress_for(agent) is None or getattr(event, "type", None) not in {"message_start", "message_delta"}:
+        return
+    from agent.relay_llm import _jsonable_dict
+    usage = getattr(event, "usage", None) or getattr(getattr(event, "message", None), "usage", None)
+    seen.update({key: value for key, value in _jsonable_dict(usage).items() if value is not None})
+    publish_job_usage(agent, seen)
+
+
+def stream_chunk_usage(agent, usage):
+    """Both text and final, choice-free frames can carry cumulative usage; an empty frame reports nothing."""
+    if has_chat_usage_counts(usage):
+        publish_job_usage(agent, usage)
     return usage
 
 
@@ -616,7 +631,7 @@ def record_response_usage(
     canonical_usage, _cost_delta, _commit_session_id, _commit_task = _commit_response_totals(
         agent, canonical_usage, cost_result, _moa_client, _moa_entries, _duck_cost, receipt_task,
     )
-    _record_job_usage(agent, canonical_usage)
+    _record_job_usage(agent, aggregator_usage)  # each advisor reported its own usage as it finished
     prompt_tokens = canonical_usage.prompt_tokens
     completion_tokens = canonical_usage.output_tokens
     total_tokens = canonical_usage.total_tokens

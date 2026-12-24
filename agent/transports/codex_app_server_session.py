@@ -55,6 +55,7 @@ class TurnResult:
     submitted_user_text: Optional[str] = None
     token_usage_last: Optional[dict[str, Any]] = None
     token_usage_samples: list[dict[str, Any]] = field(default_factory=list)
+    usage_reported_live: bool = False  # every sample already went to ``on_usage``
     _last_usage_total: Optional[dict[str, Any]] = field(default=None, repr=False)
     model_context_window: Optional[int] = None
     compacted: bool = False
@@ -215,6 +216,7 @@ class CodexAppServerSession:
         codex_home: Optional[str] = None, permission_profile: Optional[str] = None,
         approval_callback: Optional[Callable[..., str]] = None,
         on_event: Optional[Callable[[dict], None]] = None,
+        on_usage: Optional[Callable[[dict[str, Any]], None]] = None,
         request_routing: Optional[_ServerRequestRouting] = None,
         client_factory: Optional[Callable[..., CodexAppServerClient]] = None,
         model: Optional[str] = None, model_provider: Optional[str] = None,
@@ -247,6 +249,7 @@ class CodexAppServerSession:
         )
         self._approval_callback = approval_callback
         self._on_event = on_event  # Display hook (kawaii spinner ticks etc.)
+        self._on_usage = on_usage  # Each distinct per-request usage sample, as it arrives
         self._routing = request_routing or _ServerRequestRouting()
         self._client_factory = client_factory or CodexAppServerClient
 
@@ -444,7 +447,15 @@ class CodexAppServerSession:
                 self._on_event(note)
             except Exception:  # pragma: no cover - display callback
                 logger.debug("on_event callback raised", exc_info=True)
+        seen = len(result.token_usage_samples)
         _apply_accounting_notification(result, note)
+        if self._on_usage is not None:
+            result.usage_reported_live = True
+            for sample in result.token_usage_samples[seen:]:
+                try:
+                    self._on_usage(sample)
+                except Exception:  # pragma: no cover - accounting callback
+                    logger.debug("on_usage callback raised", exc_info=True)
         self._track_pending_file_change(note)
         projection = projector.project(note)
         if projection.messages:

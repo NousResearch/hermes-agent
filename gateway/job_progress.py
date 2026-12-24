@@ -24,6 +24,9 @@ class JobProgress:
         self._reported = CanonicalUsage(request_count=0)
         self._current: CanonicalUsage | None = None
         self._final_reports = 0
+        # Requests nobody announces with start_call (Codex app-server runs several per turn).
+        self._request_reported = False
+        self._tool_landed = False
 
     def run(self, agent, message, **kwargs):
         token = job_capture.set((agent, self))
@@ -38,6 +41,7 @@ class JobProgress:
                 return
             self._calls += 1
             self._text = []
+            self._request_reported = self._tool_landed = False
             if self._current is not None:
                 self._reported += self._current
                 self._current = None
@@ -46,7 +50,9 @@ class JobProgress:
         # Streaming counters are cumulative. The normalized final report supersedes them.
         with self._lock:
             if not self._closed:
-                self._current = value
+                # An empty report never erases counts the same request already streamed.
+                if value.total_tokens or self._current is None:
+                    self._current = value
                 if final:
                     self._final_reports += 1
 
@@ -56,6 +62,27 @@ class JobProgress:
             if not self._closed:
                 self._reported += value
                 self._final_reports += max(1, int(value.request_count or 1))
+
+    def _next_request(self) -> None:
+        self._calls += 1
+        self._request_reported = self._tool_landed = False
+
+    def request_output(self) -> None:
+        """Answer text arrived: after a tool result or a usage report it belongs to a new request."""
+        with self._lock:
+            if not self._closed and (self._request_reported or self._tool_landed):
+                self._next_request()
+
+    def request_usage(self, value: CanonicalUsage) -> None:
+        """One request's own usage. Never clears text: the answer may already be streaming."""
+        with self._lock:
+            if self._closed:
+                return
+            if self._request_reported:
+                self._next_request()
+            self._request_reported = True
+            self._reported += value
+            self._final_reports += 1
 
     def delta(self, text: str) -> None:
         with self._lock:
@@ -136,6 +163,7 @@ class JobProgress:
             if not self._closed:
                 self._messages.extend(pair)
                 self._text = []
+                self._tool_landed = True
 
     def freeze(self) -> None:
         # Never wait on cleanup, storage or redaction under this lock.

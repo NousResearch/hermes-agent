@@ -167,16 +167,28 @@ async def claim_budgeted_job_turn(authority, session_id: str, row: dict) -> bool
     if existing == row['admission_id'] and finite:
         return True
     new_val = row['admission_id'] if (existing is None and finite) else "done"
+    if live is not None and new_val != "done":
+        live.job_viewers = frozenset(live.subscribers)
     if existing != new_val:
         await tracked_write(authority, partial(meta.set, meta_key, new_val))
     return new_val == row['admission_id']
 
 
-def _budgeted_job_active(authority, session_id, policy) -> bool:
+def _budgeted_job_active(authority, session_id, live, policy) -> bool:
+    """Whether a background result still belongs to the one-shot job, so it is a note and not a turn.
+    The job is over once a later user turn ran, or once its launch turn settled and someone reopened the
+    session. The client that launched it may still be attached while it exits; that is not a reopen."""
     if not bool(getattr(policy, 'budgeted_job', False)):
         return False
     from gateway.session_persistence import authority_persistence
-    return authority_persistence(authority).state_meta.get(_BUDGETED_JOB_ADMISSION_PREFIX + session_id) != "done"
+    store = authority_persistence(authority)
+    launch = store.state_meta.get(_BUDGETED_JOB_ADMISSION_PREFIX + session_id)
+    if launch is None or launch == "done":
+        return launch is None
+    record = store.admissions.get(admission_id=launch)
+    if record is not None and record.status != 'terminal':
+        return True
+    return not any(key not in live.parked and key not in live.job_viewers for key in live.subscribers)
 
 
 async def note_if_unviewed(authority, ref, row):
@@ -193,7 +205,7 @@ async def note_if_unviewed(authority, ref, row):
         live.unattended_wakes = 0  # someone is watching, or the user sent this: recoveries count afresh
     if descriptor is None:
         return None
-    if live is None or (not _budgeted_job_active(authority, ref.session_id, policy) and (
+    if live is None or (not _budgeted_job_active(authority, ref.session_id, live, policy) and (
         (watched(live) and _producer(descriptor['identity']) not in _ALWAYS_NOTED)
         or _wakes_unviewed_parent(authority, ref.session_id, live, descriptor)
     )):

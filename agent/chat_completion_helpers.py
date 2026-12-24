@@ -35,12 +35,13 @@ from agent.sdk_transform_bypass import bypass_chat_sdk_request_transform
 from agent.errors import EmptyStreamError
 from agent.chat_completion_local import _streams_llamacpp, stale_giveup
 from agent.chat_completion_headers import _chat_completion_capturing_headers
+from agent.chat_completion_summary import _summary_text
 from agent.chat_completion_stream_monitor import ProbeReceiptKey, ReceiptKey, StreamingWaitMonitor, StreamLifetimeExceeded
 from agent.transports.chat_completions import is_router_timeout_shim, router_timeout_shim_may_follow
 from agent.fast_mode import effective_request_overrides
 from agent.reasoning_effort import clamp_config_to_levels
 from agent.turn_context import substitute_api_content
-from agent.turn_usage import start_job_call, stream_chunk_usage
+from agent.turn_usage import publish_anthropic_event_usage, publish_job_usage, start_job_call, stream_chunk_usage
 from agent.wire_projection import project_tool_calls
 from agent.request_compat import apply_stream_policy, request_compat_inputs, resolve_request_compat
 # Never fingerprint a remote endpoint: Ollama-compat routes misidentify and 401 without a key (#89863).
@@ -2144,19 +2145,6 @@ def _managed_summary_call(agent, api_request_id: str, request, callback, *, retr
     )
 
 
-def _summary_text(agent, response, **normalize_kwargs) -> str:
-    if is_router_timeout_shim(response):
-        # Router failure in a 200 envelope (#68396): an empty summary takes the retry slot.
-        logger.warning("Iteration summary returned a router timeout shim; retrying")
-        return ""
-    normalized = agent._get_transport().normalize_response(response, **normalize_kwargs)
-    if normalized.tool_calls:
-        # No summary path executes tool calls; log so a tool-only response that falls into the
-        # empty-summary retry is diagnosable.
-        logger.warning("Iteration summary emitted tool calls; discarding them")
-    return (normalized.content or "").strip()
-
-
 def _codex_summary_attempt(agent, api_messages: list, api_request_id: str):
     def _attempt(retry_count: int) -> str:
         from agent.transports.video_read import frames_only
@@ -2549,7 +2537,8 @@ class _BedrockStream:
                     on_text_delta=self._after_first(agent._fire_stream_delta) if agent._has_stream_consumers() else None,
                     on_tool_start=self._after_first(agent._fire_tool_gen_started),
                     on_reasoning_delta=self._after_first(agent._fire_reasoning_delta) if wants_reasoning else None,
-                    on_interrupt_check=lambda: agent._interrupt_requested, on_event=_stamp_event)
+                    on_interrupt_check=lambda: agent._interrupt_requested, on_event=_stamp_event,
+                    on_usage=lambda usage: publish_job_usage(agent, usage))
             except EmptyStreamError:
                 # IAM-denied fallback: no stream events, but converse() already completed.
                 if stream.final_response is None:
@@ -3340,6 +3329,7 @@ class _StreamingCall(StreamingWaitMonitor):
         # No message_stop -> EmptyStreamError; saw_stream_event only picks the message.
         saw_stream_event = False
         saw_message_stop = False
+        usage_seen: dict[str, Any] = {}
         self.last_chunk_time["t"] = time.time()
         _diag = self._new_diag()
         self._writer_token = self._attempt_stream_response = None
@@ -3381,6 +3371,7 @@ class _StreamingCall(StreamingWaitMonitor):
                 if self.agent._interrupt_requested:
                     break
                 event_type = getattr(event, "type", None)
+                publish_anthropic_event_usage(self.agent, usage_seen, event)
                 if event_type == "message_stop":
                     saw_message_stop = True
                 elif event_type == "message_delta":

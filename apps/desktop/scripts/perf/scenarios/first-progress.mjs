@@ -27,7 +27,7 @@
 
 import { SELECTORS, sleep, typeIntoComposer } from '../lib/cdp.mjs'
 import { assertComposerHolds, waitForComposerReady } from '../lib/composer-ready.mjs'
-import { waitIdle } from '../lib/idle.mjs'
+import { handBack, ownerWire, readOwner, settleOwnedTurn } from '../lib/owned-turn.mjs'
 import { progressTimeline } from '../lib/progress.mjs'
 import { summarize } from '../lib/stats.mjs'
 import { completionAt, newRunId, turnId } from '../lib/turn-log.mjs'
@@ -250,10 +250,13 @@ async function redial(cdp, { holdMs = 0, answer = '', turnTag = '' } = {}) {
 async function turn(cdp, { prompt, evidence, answer, providerLog, timeoutMs, readyTimeoutMs }, turnId) {
   const readiness = await waitForComposerReady(cdp, { timeoutMs: readyTimeoutMs })
   const baseTurns = await cdp.eval(`document.querySelectorAll(${JSON.stringify(SELECTORS.turnPair)}).length`)
-  const text = `[turn:${turnId}] ${prompt}`
+  const tag = `[turn:${turnId}]`
+  const text = `${tag} ${prompt}`
   await typeIntoComposer(cdp, text, { cps: 120 })
   await assertComposerHolds(cdp, text)
   await cdp.eval(recorder(baseTurns, { evidence, answer }))
+  // which session this prompt goes to, from the app's own prompt.submit (lib/owned-turn.mjs)
+  await cdp.eval(ownerWire(tag))
   let frames = null
   let settled = false
   let submitAt
@@ -291,6 +294,12 @@ async function turn(cdp, { prompt, evidence, answer, providerLog, timeoutMs, rea
 
   if (!settled) {
     throw new Error(`turn ${turnId} did not settle within ${timeoutMs} ms (answer painted and the chat idle); its timeline is incomplete`)
+  }
+
+  const submits = (await cdp.eval(readOwner(tag)))?.submits ?? 0
+
+  if (submits !== 1) {
+    throw new Error(`turn ${turnId} reached prompt.submit ${submits} times; one Enter must submit it exactly once`)
   }
 
   return {
@@ -334,6 +343,8 @@ export default {
     const prompt = opts.prompt ?? REPLAY.prompt
     const answer = opts.answer ?? REPLAY.answer
     const turnOpts = { prompt, evidence, answer, providerLog: opts['provider-log'], timeoutMs: Number(opts.timeoutMs ?? 60000), readyTimeoutMs: Number(opts['ready-timeout-ms'] ?? 30000) }
+    // after a failure: how long the turn may settle on its own, then how long its Stop may take
+    const cleanupOpts = { graceMs: Number(opts['cleanup-ms'] ?? 90000), stopWaitMs: Number(opts['stop-wait-ms'] ?? 30000) }
 
     if (fixtures[0] !== 'cold') {
       throw new Error('fixtures must start with cold: each round opens a new chat first')
@@ -390,8 +401,9 @@ export default {
 
           byFixture[fixture].push(timeline)
         } catch (error) {
-          await waitIdle(cdp, 90000) // hand back an idle app whatever failed; the original error escapes
-          throw error
+          // hand back an idle app whatever failed: wait, then stop this turn's own work if it is still
+          // live; the original error escapes only once idle, else an explicit cleanup failure does
+          throw handBack(error, await settleOwnedTurn(cdp, `[turn:${id}]`, cleanupOpts))
         } finally {
           if (stalled) {
             // the held socket must never outlive its turn, also when the turn or its log read threw

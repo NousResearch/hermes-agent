@@ -30,6 +30,7 @@
 import { SELECTORS, sleep } from '../lib/cdp.mjs'
 import { assertComposerHolds, waitForComposerReady } from '../lib/composer-ready.mjs'
 import { waitIdle } from '../lib/idle.mjs'
+import { handBack, ownerWire, settleOwnedTurn } from '../lib/owned-turn.mjs'
 import { frameHistogram, percentile } from '../lib/stats.mjs'
 import { completionAt, newRunId } from '../lib/turn-log.mjs'
 
@@ -105,6 +106,8 @@ async function seedChats(cdp, token, { readyTimeoutMs }) {
   const hashB = await cdp.eval('location.hash')
 
   await newChat(cdp)
+  // chat A is this run's long turn: bind its session from the app's own prompt.submit (lib/owned-turn.mjs)
+  await cdp.eval(ownerWire(`[${titleA}]`))
   const sentAt = Date.now()
   await send(cdp, `[${titleA}] ${TOOL_HEAVY_PROMPT}`, { readyTimeoutMs })
   await waitFor(cdp, `location.hash !== ${JSON.stringify(hashB)} && location.hash.length > 3`, 30000, 'chat A routed')
@@ -349,22 +352,27 @@ async function measure(cdp, mode, ctx) {
   }
 }
 
-// A mode hands back an idle app on every exit path (lib/idle.mjs): chat A's turn settles a few seconds
-// after its last frame, and a failure anywhere (a mid-run action, the post-measurement provider-log
-// read) would otherwise return with it live. The original error is the one that escapes.
+// A mode hands back an idle app on every exit path (lib/owned-turn.mjs): chat A's turn settles a few
+// seconds after its last frame, and a failure anywhere (a mid-run action, the post-measurement
+// provider-log read) would otherwise return with it live. If it outlives the wait, chat A (this run's
+// own turn, brought back to the front) is stopped; the original error escapes only once the app is
+// idle, otherwise an explicit cleanup failure does.
 async function runMode(cdp, mode, opts) {
+  const run = { token: busyToken(mode), seeded: null }
+
   try {
-    return await measureMode(cdp, mode, opts)
+    return await measureMode(cdp, mode, opts, run)
   } catch (error) {
-    await waitIdle(cdp, 90000)
-    throw error
+    const focus = run.seeded ? () => switchTo(cdp, run.seeded.titleA, run.seeded.hashA) : undefined
+    throw handBack(error, await settleOwnedTurn(cdp, `[turn:${run.token}]`, { focus }))
   }
 }
 
-async function measureMode(cdp, mode, opts) {
+async function measureMode(cdp, mode, opts, run) {
   const busy = mode === 'busy'
-  const token = busyToken(mode)
+  const token = run.token
   const seeded = await seedChats(cdp, token, opts)
+  run.seeded = seeded
 
   if (busy) {
     await waitFor(cdp, threadHas('def step_3'), 60000, 'code block streaming after the tool calls')

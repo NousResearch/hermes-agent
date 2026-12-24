@@ -10,6 +10,7 @@ import { progressTimeline } from './perf/lib/progress.mjs'
 import { brokenState, busyToken, missingLoad, send, streamDoneAt, writesShown } from './perf/scenarios/busy-workspace.mjs'
 import firstProgress, { classifyPair, firstProgressRunId, generationDoneAt, holdGate, turnGap } from './perf/scenarios/first-progress.mjs'
 import { turnId } from './perf/lib/turn-log.mjs'
+import { cleanupAction, handBack, ownedSession } from './perf/lib/owned-turn.mjs'
 import { makeTerminalReader } from '../src/app/right-sidebar/terminal/buffer.ts'
 
 const SUBMIT = 1_000_000
@@ -430,9 +431,14 @@ describe('first-progress attribution: the user echo is acknowledgement only', ()
 describe('first-progress turn exits', () => {
   // A scripted renderer for run(): every turn starts working at Enter; the chat goes idle only after
   // `idleAfterPolls` idle checks (the live turn outlives the timeout). It logs the order of events.
-  function page({ settles, idleAfterPolls = 3 }) {
-    const p = { events: [], working: false, polls: 0, enters: 0, draft: 0 }
+  // `owner`: what the app's prompt.submit for the turn said (null = never seen); `active`: the chat in
+  // front; `stopWorks`: whether its Stop (Escape in the composer) ends the turn.
+  function page({ settles, idleAfterPolls = 3, owner = { submits: 1, sessions: ['s1'] }, active = 's1', stopWorks = true, foreignAfterStop = false }) {
+    const p = { events: [], working: false, polls: 0, enters: 0, draft: 0, escapes: 0, stoppedWhileFront: [] }
     p.eval = async expr => {
+      if (expr.includes('window.__PERF_OWNERS__.tags[')) return owner
+      if (expr.includes('$activeSessionId.get() !==')) return active === 's1' && p.working
+      if (expr.includes('$activeSessionId.get(), busy:')) return { active, busy: p.working && !p.foreign }
       if (expr.includes('freshDraftKey()') && !expr.includes('async')) return `d${p.draft}`
       if (expr.includes('freshDraftKey()')) { p.draft += 1; return true }
       if (expr.includes('sessionsSettled')) return { connected: true, sessionsSettled: true, splash: null, composer: true, inert: false, focused: true }
@@ -440,7 +446,7 @@ describe('first-progress turn exits', () => {
       if (expr.includes('querySelectorAll') && expr.endsWith('.length')) return 0
       if (expr.includes('session-states')) {
         p.events.push('idle-check')
-        if (p.working && ++p.polls >= idleAfterPolls) p.working = false
+        if (p.working && !p.foreign && ++p.polls >= idleAfterPolls) p.working = false
         return !p.working
       }
       if (expr.includes('.stop(); return')) {
@@ -456,6 +462,11 @@ describe('first-progress turn exits', () => {
     p.send = async (method, params) => {
       if (method === 'Input.dispatchKeyEvent' && params.key === 'Enter' && params.type === 'keyDown') {
         p.enters += 1; p.working = true; p.polls = 0; p.submitAt = Date.now(); p.events.push('enter')
+      }
+      if (method === 'Input.dispatchKeyEvent' && params.key === 'Escape' && params.type === 'keyDown') {
+        p.escapes += 1; p.events.push('stop'); p.stoppedWhileFront.push(active)
+        if (foreignAfterStop) p.foreign = true // the owned turn ends, other work stays live
+        else if (stopWorks) p.working = false
       }
     }
     return p
@@ -484,6 +495,73 @@ describe('first-progress turn exits', () => {
     expect(p.enters).toBe(1)
     expect(workingAtReject).toBe(false)
   }, 20000)
+
+  // Astra r3 #1: the live turn outlives the deadline AND the cleanup allowance (a long stream).
+  const never = Number.POSITIVE_INFINITY
+  const longRun = { fixtures: 'cold,warm', rounds: 1, timeoutMs: 300, 'cleanup-ms': 300, 'stop-wait-ms': 1500, 'provider-log': log }
+
+  it('a turn outliving the cleanup allowance is stopped once, as its own session, and rejected only once idle', async () => {
+    const p = page({ settles: false, idleAfterPolls: never })
+    let caught = null
+    await expect(firstProgress.run(p, longRun).catch(e => { caught = { e, working: p.working }; throw e }))
+      .rejects.toThrow(/did not settle within 300 ms/)
+
+    expect(caught.working).toBe(false)
+    expect(caught.e.cleanup).toMatchObject({ idle: true, stopped: true, session: 's1' })
+    expect([p.enters, p.escapes, p.stoppedWhileFront]).toEqual([1, 1, ['s1']])
+    expect(p.events.indexOf('stop')).toBeGreaterThan(p.events.indexOf('recorder-stopped'))
+  }, 20000)
+
+  it('when Stop does not end it, the failure says explicitly that the app is not idle', async () => {
+    const p = page({ settles: false, idleAfterPolls: never, stopWorks: false })
+    const e = await firstProgress.run(p, longRun).catch(err => err)
+
+    expect(e.message).toMatch(/^cleanup failed, the app is NOT idle: the owned turn was stopped but still reads mid-turn/)
+    expect(e.message).toMatch(/Original failure: turn \S+ did not settle within 300 ms/)
+    expect(e.cause.message).toMatch(/did not settle within 300 ms/)
+    expect([p.enters, p.escapes]).toEqual([1, 1])
+  }, 20000)
+
+  it('other work still live after the owned turn stops is left running and reported', async () => {
+    const p = page({ settles: false, idleAfterPolls: never, foreignAfterStop: true })
+    const e = await firstProgress.run(p, longRun).catch(err => err)
+
+    expect(e.message).toMatch(/other work \(not this run's\) is still live/)
+    expect([p.enters, p.escapes]).toEqual([1, 1])
+  }, 20000)
+
+  it.each([
+    ['another chat is in front', { active: 'x9' }, /not the one in front/],
+    ['the prompt never reached prompt.submit', { owner: null }, /no prompt.submit carrying this turn's tag/],
+    ['the tag went to two sessions', { owner: { submits: 2, sessions: ['s1', 's2'] } }, /ambiguous/]
+  ])('never presses Stop when %s', async (_, extra, reason) => {
+    const p = page({ settles: false, idleAfterPolls: never, ...extra })
+    const e = await firstProgress.run(p, longRun).catch(err => err)
+
+    expect(e.message).toMatch(/^cleanup failed, the app is NOT idle/)
+    expect(e.message).toMatch(reason)
+    expect([p.enters, p.escapes]).toEqual([1, 0])
+  }, 20000)
+
+  it('a settled turn submitted twice is rejected (after idle), never measured', async () => {
+    const p = page({ settles: true, owner: { submits: 2, sessions: ['s1'] } })
+    await expect(firstProgress.run(p, { fixtures: 'cold,warm', rounds: 1, timeoutMs: 5000 }))
+      .rejects.toThrow(/reached prompt.submit 2 times/)
+    expect([p.enters, p.escapes]).toEqual([1, 0])
+  }, 20000)
+
+  it('ownedSession and cleanupAction decide from the wire and the chat in front only', () => {
+    expect(ownedSession(null).session).toBeNull()
+    expect(ownedSession({ submits: 1, sessions: ['s1'] })).toEqual({ session: 's1', reason: null })
+    expect(ownedSession({ submits: 2, sessions: ['s1', 's2'] }).session).toBeNull()
+    expect(cleanupAction({ session: 's1', reason: null, active: 's1', busy: true })).toEqual({ stop: 's1', reason: null })
+    expect(cleanupAction({ session: 's1', reason: null, active: 's2', busy: true }).stop).toBeNull()
+    expect(cleanupAction({ session: 's1', reason: null, active: 's1', busy: false }).stop).toBeNull()
+    expect(cleanupAction({ session: null, reason: 'unknown', active: 's1', busy: true })).toEqual({ stop: null, reason: 'unknown' })
+    const original = new Error('boom')
+    expect(handBack(original, { idle: true })).toBe(original)
+    expect(handBack(original, { idle: false, reason: 'r' }).message).toBe('cleanup failed, the app is NOT idle: r. Original failure: boom')
+  })
 
   it('turnGap names the missing piece', () => {
     expect(turnGap({ turn: 't', evidence_ms: 1, final_ms: 2, settled_ms: 3, generation_ms: null }, true)).toMatch(/no model completion/)

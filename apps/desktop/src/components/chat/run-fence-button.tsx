@@ -15,7 +15,7 @@ export function RunFenceButton({ className, code }: { className?: string; code: 
   const { t } = useI18n()
   const copy = t.assistant.tool
   const view = useSessionView()
-  const { connectionId, profile } = useComposerScope()
+  const { connectionId, profile, profileOnly } = useComposerScope()
   const [open, setOpen] = useState(false)
   const command = code.trim()
 
@@ -41,7 +41,8 @@ export function RunFenceButton({ className, code }: { className?: string; code: 
           dismissOnConfirm
           onClose={() => setOpen(false)}
           onConfirm={async () => {
-            const chat = { connectionId, cwd: view.$cwd.get(), profile }
+            // `profileOnly`: that connection is only the primary shown for the profile, not a known owner.
+            const chat = { connectionId: profileOnly ? null : connectionId, cwd: view.$cwd.get(), profile }
             // Loaded on use: the terminal store stays out of the chat's code-fence chunk.
             const { runInNewTerminal } = await import('@/app/right-sidebar/terminal/run-in-terminal')
 

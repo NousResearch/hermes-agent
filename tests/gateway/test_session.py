@@ -311,6 +311,24 @@ class TestSessionStoreRewriteTranscript:
         assert reloaded[1]["content"] == "hi"
 
 
+@pytest.mark.parametrize("order", [("a", "b"), ("b", "a")])
+def test_shared_session_id_resolves_to_the_bound_turns_route(tmp_path, order):
+    """Two profiles routing one session id: the admitted turn reads its own, not the first listed."""
+    from types import SimpleNamespace
+    from gateway.session_context import clear_session_vars, set_session_vars
+
+    store = SessionStore(sessions_dir=tmp_path, config=GatewayConfig())
+    keys = {name: f"agent:{name}:local:dm:shared" for name in order}
+    store._entries = {key: SimpleNamespace(session_id="shared", session_key=key) for key in keys.values()}
+
+    for name in order:
+        tokens = set_session_vars(session_key=keys[name])
+        try:
+            assert store._owner_key_for_session_id("shared") == keys[name]
+        finally:
+            clear_session_vars(tokens)
+
+
 class TestSessionStoreSwitchSession:
     """Regression coverage for gateway /resume session switching semantics."""
 

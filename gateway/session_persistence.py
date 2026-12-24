@@ -300,13 +300,20 @@ class SessionPersistenceMixin(SessionStoreHost):
     def _owner_key_for_session_id(self, session_id: Optional[str]) -> Optional[str]:
         """The routing key that owns *session_id*, or None. The published index is authoritative;
         ``_session_owner_hints`` covers the window where ownership is proven but routing not yet
-        published. Deliberately lock-free: several callers already hold ``_lock``."""
+        published. Profiles restored from one another can route the same id: the bound turn's own
+        key then wins over index order. Deliberately lock-free: several callers already hold
+        ``_lock``."""
         if not session_id:
             return None
         try:
-            for entry in list(self._entries.values()):
-                if entry.session_id == session_id:
-                    return entry.session_key
+            keys = [entry.session_key for entry in list(self._entries.values()) if entry.session_id == session_id]
+            if keys:
+                if len(keys) > 1:
+                    from gateway.session_context import get_session_env
+                    bound = get_session_env("HERMES_SESSION_KEY", "")
+                    if bound in keys:
+                        return bound
+                return keys[0]
         except Exception:
             pass  # bare stores / foreign entry objects in suites
         return self._state.session_owner_hints.get(session_id)

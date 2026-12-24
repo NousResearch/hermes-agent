@@ -741,10 +741,23 @@ def _prompts_from(persistence, session_id: str, anchors: list[tuple[str, int]]):
     return page.entries, found, page.has_more
 
 
+def _discovery_rows(kept: list[int], live: set[int], end: int) -> tuple[set[int], set[int]]:
+    """Share the detailed preview budget across matches, then fill in shorter rows in order."""
+    listed = set(kept)
+    budget = _ORDER_AFTER_TOTAL
+    for step in range(1, _ORDER_AFTER + 1):
+        for i in kept:
+            if budget and i + step < end and i + step not in listed | live:
+                listed.add(i + step)
+                budget -= 1
+    brief = set(islice((i for i in range(kept[0], end) if i not in listed | live), _ORDER_BRIEF))
+    return listed, brief
+
+
 def _user_messages_in_order(persistence, session_id: str, anchors: list[tuple[str, int]], current_session_id: str | None,
-                            after: int) -> Optional[dict[str, Any]]:
+                            *, opened: bool = False) -> Optional[dict[str, Any]]:
     """The user messages at *anchors* (``(session_id, row id)``) and the user messages following them, in the order they
-    were sent: up to *after* after each, then short lines. Order and identity come from the session timeline (one entry per
+    were sent: short previews on discovery, longer consecutive messages on explicit scroll. Order and identity come from the session timeline (one entry per
     message), never from row ids: compaction stores a kept message again under a newer id. Every user message left out after
     the first anchor is counted, with the message's first id, which later compactions keep, to continue from."""
     if not anchors:
@@ -772,13 +785,9 @@ def _user_messages_in_order(persistence, session_id: str, anchors: list[tuple[st
     if end - 1 in live and entries[-1].row_id == persistence.messages.latest_row_id(current_session_id):
         end -= 1  # the message being answered now
     kept = places[-_ORDER_MATCHES:]
-    listed, budget = set(kept), _ORDER_AFTER_TOTAL
-    for step in range(1, after + 1):
-        for i in kept:
-            if budget and i + step < end and i + step not in listed | live:
-                listed.add(i + step)
-                budget -= 1
-    brief = set(islice((i for i in range(kept[0], end) if i not in listed | live), _ORDER_BRIEF))
+    listed, brief = (set(kept), set()) if opened else _discovery_rows(kept, live, end)
+    # On scroll, fill consecutive rows by redacted length. Never skip a long row to fit a shorter one.
+    room, remaining = 8000, _ORDER_AFTER_TOTAL + _ORDER_BRIEF
     out: list[dict[str, Any]] = []
     run: list[int] = []
 
@@ -792,9 +801,21 @@ def _user_messages_in_order(persistence, session_id: str, anchors: list[tuple[st
             run.append(i)
             continue
         close_run()
-        if i in listed or i in brief:
-            head, tail = (600, 400) if i in places else (200, 120) if i in listed else (120, 0)
+        words = ""
+        if opened and i not in places and remaining:
             words = text(i)
+            room -= min(len(words), 2000)
+            if room < 0:
+                remaining = 0
+            else:
+                remaining -= 1
+                listed.add(i)
+        if i in listed or i in brief:
+            if opened and i not in places:
+                head, tail = 1300, 700
+            else:
+                words = text(i)
+                head, tail = (600, 400) if i in places else (200, 120) if i in listed else (120, 0)
             cut = len(words) - head - tail
             out.append({"id": entries[i].first_row_id, "content": words if cut <= 0 else words[:head] + "…" if not tail
                         else f"{words[:head]}\n[… {cut} chars omitted …]\n{words[-tail:]}"})
@@ -907,7 +928,7 @@ def _discover(persistence, query: str, role_filter: Optional[list[str]], limit: 
                     persistence, hit.session_id or root, [
                         (r.session_id, r.message_id) for r in raw_results
                         if r.role == "user" and _resolve_lineage(persistence, r.session_id) == root],
-                    current_session_id, _ORDER_AFTER), None, "ordered user messages failed for %s", hit.message_id)):
+                    current_session_id), None, "ordered user messages failed for %s", hit.message_id)):
                 entry["user_messages_in_order"] = ordered
             results.append(entry)
     for entry in results:
@@ -1216,7 +1237,7 @@ def _scroll(persistence, session_id: str, around_message_id: int, window: int = 
         return tool_error(f"around_message_id {around_message_id} not in session_id {session_id}", success=False)
     if scope is None and any(m.id == around_message_id and m.role == "user" for m in messages) and (ordered := _quiet(
             lambda: _user_messages_in_order(persistence, session_id, [(session_id, around_message_id)], current_session_id,
-                                            _ORDER_AFTER_TOTAL), None, "ordered user messages failed for %s", around_message_id)):
+                                            opened=True), None, "ordered user messages failed for %s", around_message_id)):
         extra["user_messages_in_order"] = ordered
     return _ok(
         mode="scroll", session_id=session_id, around_message_id=around_message_id,

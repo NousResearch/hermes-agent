@@ -61,7 +61,7 @@ written to disk gets its own ledger with `--report <dir>` (stored privately in
 ## How to Run
 
 ```bash
-S=~/.hermes/skills/research/grounded-citations/scripts/sources.py
+S="${HERMES_HOME:-$HOME/.hermes}/skills/research/grounded-citations/scripts/sources.py"
 
 python "$S" reset                                  # start a clean ledger
 python "$S" add https://example.com/a --title "A"  # prints: [1]

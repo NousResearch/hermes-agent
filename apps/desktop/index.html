@@ -58,6 +58,15 @@
     </style>
   </head>
   <body>
+    <!-- Pre-mounted inactive Radix focus guard (adopted by src/lib/radix-focus-guards.tsx)
+         so opening/closing the first menu or dialog never inserts a node before #root
+         (which invalidates style for the entire document subtree). -->
+    <span
+      aria-hidden="true"
+      data-radix-focus-guard=""
+      style="outline: none; opacity: 0; position: fixed; pointer-events: none"
+      tabindex="-1"
+    ></span>
     <div id="root" class="scrollbar-dt"></div>
     <script type="module" src="/src/entry.ts"></script>
   </body>

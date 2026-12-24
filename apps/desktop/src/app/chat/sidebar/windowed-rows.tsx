@@ -1,5 +1,6 @@
 import {
   elementScroll,
+  measureElement,
   observeElementOffset,
   observeElementRect,
   type Rect,
@@ -117,6 +118,7 @@ export function WindowedRows({
     getScrollElement: () => scroller,
     // jsdom and the first paint have no scroller yet; the real rect takes over on first observe.
     initialRect: { height: 800, width: 300 },
+    measureElement: measureVisibleRow,
     observeElementRect: observeVisibleRect,
     observeElementOffset: observeScrollTop,
     overscan: OVERSCAN_ROWS,
@@ -180,11 +182,24 @@ function insideWindowedRows(record: MutationRecord) {
   return Boolean(target?.closest('[data-slot="windowed-rows"]'))
 }
 
-// A hidden scroller reports 0×0: the sidebar is display:none while a full-page route (Connections,
-// Library, Scheduled) is open. Accepting that reading drops every row, and since the scroller is
-// sized by its content it stays 0×0 after the sidebar returns — no later resize reports the real
-// height, so the list stays empty until it remounts. Keep the last visible viewport instead; the
-// next non-empty reading takes over.
+// Keep the last row heights while the sidebar is display:none so the list returns at the same offset.
+function measureVisibleRow<T extends Element>(
+  element: Element,
+  entry: ResizeObserverEntry | undefined,
+  instance: Virtualizer<T, Element>
+) {
+  const height = measureElement(element, entry, instance)
+
+  if (height !== 0 || element.getClientRects().length > 0) {
+    return height
+  }
+
+  const index = instance.indexFromElement(element)
+
+  return instance.itemSizeCache.get(instance.options.getItemKey(index)) ?? instance.options.estimateSize(index)
+}
+
+// Dropping all rows when the sidebar hides leaves the content-sized viewport stuck at zero height.
 function observeVisibleRect<T extends Element>(instance: Virtualizer<T, Element>, cb: (rect: Rect) => void) {
   return observeElementRect(instance, rect => {
     if (rect.width === 0 || rect.height === 0) {
@@ -195,16 +210,28 @@ function observeVisibleRect<T extends Element>(instance: Virtualizer<T, Element>
   })
 }
 
-// Read the shared scroller's scrollTop on attach so crossing WINDOW_ROWS_AT never resets it to 0.
+// Seed the offset on attach so crossing WINDOW_ROWS_AT keeps the shared scroller's position.
 function observeScrollTop<T extends Element>(
   instance: Virtualizer<T, Element>,
   cb: (offset: number, isScrolling: boolean) => void
 ) {
-  if (instance.scrollElement) {
-    cb(instance.scrollElement.scrollTop, false)
+  const scroller = instance.scrollElement
+
+  if (!scroller) {
+    return
   }
 
-  return observeElementOffset(instance, cb)
+  let lastOffset = scroller.scrollTop
+  cb(lastOffset, false)
+
+  return observeElementOffset(instance, (offset, isScrolling) => {
+    // The scroll-end timer can read 0 after the sidebar loses its layout box.
+    if (offset !== 0 || scroller.getClientRects().length > 0) {
+      lastOffset = offset
+    }
+
+    cb(lastOffset, isScrolling)
+  })
 }
 
 // Skip no-op scrollTo writes so attaching a windowed list never interrupts active scrolling.

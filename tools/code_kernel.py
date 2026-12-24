@@ -43,6 +43,7 @@ from hermes_cli._subprocess_compat import agent_job_prefix
 from tools.code_execution_rpc import RpcLog, dispatch_sandbox_call
 from tools.context import prompt_callback_accessors
 from tools.results import truncation_notice
+from tools.code_output_advice import saved_output_advice
 from tools.terminal_tool_result import _cwd_fallback_note
 
 logger = logging.getLogger(__name__)
@@ -1115,8 +1116,8 @@ def _cell_result(kernel: SessionKernel, key: tuple, status: str, payload: dict[s
         if published:
             result["stdout_spill_path"] = published
             result["warning"] = (
-                f"Cell stdout exceeded the inline cap; head shown. FULL output saved to {published} "
-                f'; page it with read_file(path="{published}", offset=...) instead of re-running. '
+                f"Cell stdout exceeded the inline cap; head shown. FULL output saved to {published} ; "
+                f"{saved_output_advice(published)} "
                 "(Kernel state persists: printing a narrower slice next call is often cheaper.)"
             )
         elif result.get("stdout_spill_path"):

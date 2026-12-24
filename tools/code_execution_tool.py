@@ -35,6 +35,7 @@ from tools.code_execution_rpc import (
     RpcLog, _execute_checked, _private_dirs_cmd, _remote_write, _rpc_poll_loop, tool_errors_since,
 )
 from tools.results import head_tail_split, truncation_notice
+from tools.code_output_advice import saved_output_advice
 
 logger = logging.getLogger(__name__)
 
@@ -75,8 +76,8 @@ def _truncate_stdout_text(stdout_text: str, env: Any = None) -> tuple[str, dict[
     if spill_path:
         metadata["stdout_spill_path"] = spill_path
         metadata["warning"] = ("execute_code stdout was truncated (head/tail shown); the "
-                               f"script did run. FULL output saved to {spill_path} — page it "
-                               f'with read_file(path="{spill_path}", offset=...) instead of re-running.')
+                               f"script did run. FULL output saved to {spill_path} — "
+                               + saved_output_advice(spill_path, stdout_text))
     return text, metadata
 
 

@@ -121,13 +121,100 @@ def test_bare_json_is_a_fallback_only_when_no_block_matched():
 def test_malformed_and_empty_input_never_raises():
     assert extract_tool_calls_from_text("") == ([], "")
     assert extract_tool_calls_from_text(None) == ([], "")
+    # Malformed / non-tool-call wrapper blocks are not consumed, so surrounding prose is never deleted.
     calls, cleaned = extract_tool_calls_from_text("<tool_call>{not json}</tool_call>plain")
     assert calls == []
-    assert cleaned == "plain"
-    # Well-formed JSON that isn't a tool call is ignored, text preserved.
+    assert cleaned == "<tool_call>{not json}</tool_call>plain"
+    # Well-formed JSON that isn't a tool call is ignored and left intact.
     calls, cleaned = extract_tool_calls_from_text('<tool_call>{"function": 5}</tool_call>hi')
     assert calls == []
-    assert cleaned == "hi"
+    assert cleaned == '<tool_call>{"function": 5}</tool_call>hi'
+
+
+def test_tool_call_arguments_containing_closing_tag_are_not_truncated():
+    # Case A: '}' + closing wrapper tag inside a JSON string (id before type).
+    arg = json.dumps({"old_string": "a}</tool_call>b", "new_string": "c"})
+    payload = json.dumps(
+        {"id": "c1", "type": "function", "function": {"name": "patch", "arguments": arg}}
+    )
+    calls, cleaned = extract_tool_calls_from_text(f"<tool_call>{payload}</tool_call>")
+    assert len(calls) == 1
+    assert calls[0].id == "c1"
+    assert calls[0].function.name == "patch"
+    assert json.loads(calls[0].function.arguments) == {
+        "old_string": "a}</tool_call>b",
+        "new_string": "c",
+    }
+    assert cleaned == ""
+
+
+def test_tool_call_with_type_before_id_and_embedded_closing_tag():
+    # Case B: identical payload with 'type' before 'id' must not drop the call or leak trailing JSON.
+    arg = json.dumps({"old_string": "a}</tool_call>b", "new_string": "c"})
+    payload = json.dumps(
+        {"type": "function", "id": "c1", "function": {"name": "patch", "arguments": arg}}
+    )
+    calls, cleaned = extract_tool_calls_from_text(f"<tool_call>{payload}</tool_call>")
+    assert len(calls) == 1
+    assert calls[0].id == "c1"
+    assert calls[0].function.name == "patch"
+    assert json.loads(calls[0].function.arguments) == {
+        "old_string": "a}</tool_call>b",
+        "new_string": "c",
+    }
+    assert cleaned == ""
+
+
+def test_tool_call_with_nested_double_braces_and_bare_json_fallback():
+    # Case C: nested '}}' after '}' + closing tag inside a JSON string (both wrapped and bare JSON).
+    arg = json.dumps({"old_string": "x}</tool_call>y}}z", "new_string": "w"})
+    wrapped_payload = json.dumps(
+        {"id": "c2", "type": "function", "function": {"name": "patch", "arguments": arg}}
+    )
+    calls, cleaned = extract_tool_calls_from_text(f"<tool_call>{wrapped_payload}</tool_call>")
+    assert len(calls) == 1
+    assert calls[0].id == "c2"
+    assert json.loads(calls[0].function.arguments) == {
+        "old_string": "x}</tool_call>y}}z",
+        "new_string": "w",
+    }
+    assert cleaned == ""
+
+    # Bare-JSON fallback also handles nested '}}' and arbitrary key order ('type' before 'id').
+    bare_payload = json.dumps(
+        {"type": "function", "id": "c3", "function": {"name": "patch", "arguments": arg}}
+    )
+    calls, cleaned = extract_tool_calls_from_text(f"before {bare_payload} after")
+    assert len(calls) == 1
+    assert calls[0].id == "c3"
+    assert json.loads(calls[0].function.arguments) == {
+        "old_string": "x}</tool_call>y}}z",
+        "new_string": "w",
+    }
+    assert cleaned == "before\nafter"
+
+
+def test_prose_mentioning_wrapper_syntax_is_preserved():
+    # Case D: plain prose mentioning the wrapper syntax pair must not be silently deleted.
+    prose = "Note: wrap JSON in <tool_call>{...}</tool_call> and wait for the result."
+    calls, cleaned = extract_tool_calls_from_text(prose)
+    assert calls == []
+    assert cleaned == prose
+
+    # Prose placeholder followed by a real tool call preserves the prose and extracts the real call.
+    real = '<tool_call>{"id": "c4", "type": "function", "function": {"name": "todo", "arguments": "{}"}}</tool_call>'
+    calls, cleaned = extract_tool_calls_from_text(f"{prose}\n{real}")
+    assert [c.id for c in calls] == ["c4"]
+    assert cleaned == prose
+
+
+def test_legacy_regex_constants_remain_exported():
+    import agent.acp_openai_bridge as bridge
+
+    assert "TOOL_CALL_BLOCK_RE" in bridge.__all__
+    assert "TOOL_CALL_JSON_RE" in bridge.__all__
+    assert bridge.TOOL_CALL_BLOCK_RE is not None
+    assert bridge.TOOL_CALL_JSON_RE is not None
 
 
 # ── streaming shape ──────────────────────────────────────────────────────────

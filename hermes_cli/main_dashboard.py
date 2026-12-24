@@ -1176,6 +1176,32 @@ def _open_attached_dashboard(record, origin: str, url: str, profile: str, *, no_
         print(f"  {link}", file=out)
 
 
+def _dashboard_preflight(args, headless: bool, ssh_owner_nonce: str, token_file: str | None) -> None:
+    """Resolve where this launch belongs, then check the port it would need to bind."""
+    _attach_to_host_backend(args, headless)
+    _route_named_profile_dashboard(args, headless, ssh_owner_nonce, token_file or "")
+    _refuse_occupied_dashboard_port(args, headless)
+
+
+def _refuse_occupied_dashboard_port(args, headless: bool) -> None:
+    """After the attach/routing decisions, refuse a bind conflict before loading the runtime."""
+    if not args.port or _is_desktop_owned_backend():
+        return  # Keep ephemeral ports and Desktop's own startup/handshake unchanged.
+    from hermes_cli.web_server_lifecycle import _port_bind_conflict, _report_port_in_use
+
+    if not _port_bind_conflict(args.host, args.port):
+        return
+    code = _report_port_in_use(args.host, args.port, headless=headless)
+    from gateway.restart import launchd_job_label
+
+    if (getattr(args, "external_supervisor", False) or launchd_job_label()
+            or os.environ.get("HERMES_SUPERVISED_CHILD") or os.environ.get("HERMES_S6_SUPERVISED_CHILD")):
+        # A supervisor may restart even on EX_CONFIG. Emit diagnostics now, then pace
+        # respawns without doing runtime work or interfering with the existing listener.
+        time.sleep(30)
+    raise SystemExit(code)
+
+
 def _route_named_profile_dashboard(
     args, _headless_backend: bool, _ssh_owner_nonce: str, _token_file: str) -> None:
     """Route a named-profile launch to the single MACHINE dashboard (per-request ``?profile=`` scoping

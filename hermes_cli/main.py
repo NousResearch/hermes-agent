@@ -590,7 +590,7 @@ from hermes_cli.main_platform_setup import (
 )
 from hermes_cli.process_identity import is_desktop_owned_backend as _is_desktop_owned_backend
 from hermes_cli.main_dashboard import (
-    _attach_to_host_backend,
+    _dashboard_preflight,
     _finalize_update_output,
     _find_stale_dashboard_pids,
     _install_hangup_protection,
@@ -601,7 +601,6 @@ from hermes_cli.main_dashboard import (
     _read_ssh_session_token_file,
     _report_dashboard_status,
     _resolve_dashboard_web_dist,
-    _route_named_profile_dashboard,
 )
 from hermes_cli.main_dashboard import (  # frozen updater surface: update_cmd*.py resolve these via _m()
     _respawn_dashboard_processes,
@@ -2307,8 +2306,7 @@ def cmd_dashboard(args):
     _ssh_owner_nonce = _dashboard_validate_serve_args(args, _headless_backend, _token_file)
     _dashboard_sanitize_desktop_env(_headless_backend)
 
-    _attach_to_host_backend(args, _headless_backend)
-    _route_named_profile_dashboard(args, _headless_backend, _ssh_owner_nonce, _token_file)
+    _dashboard_preflight(args, _headless_backend, _ssh_owner_nonce, _token_file)
 
     # Final process/profile policy: after dashboard routing (a named-profile re-exec could leak its higher
     # limit into the machine dashboard, whose lower policy cannot undo it), before the web server import,

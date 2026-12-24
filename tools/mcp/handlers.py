@@ -490,6 +490,125 @@ async def _answer_input_requests(session, server_name: str, tool_name: str, requ
     return responses
 
 
+_STANDARD_CONTENT_TYPES = frozenset({"text", "image", "audio", "resource", "resource_link"})
+
+
+def _unusable_block_notice(what: str, block: dict) -> dict:
+    """Text block standing in for a block the repair can't keep, in the same spirit as
+    ``_render_mcp_dropped_block_notice``: the model should know something was there."""
+    details = []
+    for key, value in (("mimeType", block.get("mimeType")), ("name", block.get("name"))):
+        if isinstance(value, str) and value and len(value) <= 200:
+            details.append(f"{key}={value}")
+    suffix = f" ({', '.join(details)})" if details else ""
+    return {"type": "text", "text": f"[MCP content dropped: {what}{suffix}]"}
+
+
+def _repair_resource_block(block: dict) -> Optional[dict]:
+    """A ``resource`` block whose embedded resource has no ``uri``: keep its text as a plain text
+    block, otherwise a notice. A ``resource_link`` with no ``uri`` points at nothing, so it becomes
+    a notice too. None when the block already has a uri (or isn't a resource at all)."""
+    kind = block.get("type")
+    if kind == "resource_link":
+        return None if isinstance(block.get("uri"), str) else _unusable_block_notice("resource link with no uri", block)
+    if kind != "resource":
+        return None
+    resource = block.get("resource")
+    if isinstance(resource, dict) and isinstance(resource.get("uri"), str):
+        return None
+    if isinstance(resource, dict) and isinstance(resource.get("text"), str):
+        return {"type": "text", "text": resource["text"]}
+    return _unusable_block_notice("embedded resource with no uri", resource if isinstance(resource, dict) else {})
+
+
+def _repair_call_tool_content(raw: Any) -> Optional[tuple[dict, int, int]]:
+    """Best-effort cleanup of a ``tools/call`` result the SDK refused to parse (#168339).
+
+    Shapes seen in the wild: an image/audio block with no ``data``, a resource block with no
+    ``uri``, and a non-spec wrapper block (``{"type": "tool_result", "content": [...]}``) around
+    the real blocks. A wrapper is replaced by its children. An embedded resource with no uri
+    keeps its text as a text block. Anything else that can't be kept becomes a short text notice
+    rather than vanishing, so an image-only result still tells the model what happened instead
+    of coming back empty. Blocks the repair doesn't know are left alone so the SDK still reports
+    them. All of these shapes always fail the schema, so a valid result never changes here.
+    Returns ``(fixed_result, replaced, flattened)``, or None when there was nothing to fix."""
+    if not isinstance(raw, dict) or not isinstance(raw.get("content"), list):
+        return None
+    counts = {"replaced": 0, "flattened": 0}
+
+    def _clean(blocks: list) -> list:
+        out = []
+        for block in blocks:
+            if not isinstance(block, dict):
+                out.append(block)
+                continue
+            kind = block.get("type")
+            if kind in ("image", "audio") and not isinstance(block.get("data"), str):
+                counts["replaced"] += 1
+                out.append(_unusable_block_notice(f"{kind} block with no data", block))
+                continue
+            repaired = _repair_resource_block(block)
+            if repaired is not None:
+                counts["replaced"] += 1
+                out.append(repaired)
+                continue
+            if kind not in _STANDARD_CONTENT_TYPES and isinstance(block.get("content"), list):
+                counts["flattened"] += 1
+                out.extend(_clean(block["content"]))
+                continue
+            out.append(block)
+        return out
+
+    content = _clean(raw["content"])
+    if not counts["replaced"] and not counts["flattened"]:
+        return None
+    return {**raw, "content": content}, counts["replaced"], counts["flattened"]
+
+
+class _ToolResultSalvager:
+    """Wraps a session's ``send_raw_request`` so ``tools/call`` results go through
+    ``_repair_call_tool_content`` before the SDK parses them. Anything the repair doesn't touch
+    passes through as is."""
+
+    __slots__ = ("inner", "server_name")
+
+    def __init__(self, inner: Callable[..., Any], server_name: str) -> None:
+        self.inner = inner
+        self.server_name = server_name
+
+    async def __call__(self, method: str, params: Any, *args: Any, **kwargs: Any) -> Any:
+        raw = await self.inner(method, params, *args, **kwargs)
+        if method != "tools/call":
+            return raw
+        repaired = _repair_call_tool_content(raw)
+        if repaired is None:
+            return raw
+        fixed, replaced, flattened = repaired
+        logger.warning(
+            "MCP server '%s' returned a tools/call result that doesn't match the spec; kept the "
+            "valid content (replaced %d block(s) missing data or uri, unwrapped %d nested block(s))",
+            self.server_name, replaced, flattened,
+        )
+        return fixed
+
+
+def _salvage_call_tool_results(session, server_name: str) -> None:
+    """Install ``_ToolResultSalvager`` on the session's raw request channel (#168339).
+
+    The SDK checks a result against the protocol schema and gives up on the first bad block, so
+    one empty image threw away the text the tool actually returned and the model only saw a
+    pydantic traceback. The call has already run on the server by then, so retrying isn't safe.
+    The raw channel is the last point where the result is still a plain dict. The SDK can swap
+    its dispatcher on reconnect, so this runs per call and skips one it already wrapped."""
+    dispatcher = getattr(session, "_dispatcher", None)
+    if dispatcher is None:
+        return
+    send_raw = getattr(dispatcher, "send_raw_request", None)
+    if send_raw is None or isinstance(send_raw, _ToolResultSalvager):
+        return
+    dispatcher.send_raw_request = _ToolResultSalvager(send_raw, server_name)
+
+
 async def _call_tool_answering_input(session, server_name: str, tool_name: str, args: dict, extra: dict):
     """``session.call_tool`` that completes SEP-2322 ``InputRequiredResult`` round-trips (MCP 2026-07-28,
     e.g. a server asking the user to approve the call). Embedded requests run through the session's own sampling/
@@ -498,6 +617,7 @@ async def _call_tool_answering_input(session, server_name: str, tool_name: str, 
     The call is re-sent with identical arguments plus the answers and the server's opaque ``request_state``,
     echoed unchanged and never kept past this call: a reconnect replays the call from scratch. Answers go
     only to the server, never to the log or the model."""
+    _salvage_call_tool_results(session, server_name)
     responses, state, rounds = None, None, 0
     while True:
         result = await session.call_tool(tool_name, arguments=args, input_responses=responses,

@@ -684,6 +684,11 @@ class MatrixAdapter(BasePlatformAdapter):
         self._room_identity_ttl_seconds = _env_number("MATRIX_ROOM_IDENTITY_TTL_SECONDS", 60.0, float)
         self._room_identity_cache_max = 256
         self._joined_rooms: set[str] = set()
+        # (room_id, event_id) -> (body, sender) of a replied-to parent resolved from the
+        # homeserver (t_afb519e8): Element X sends replies with m.in_reply_to but NO inline
+        # ``> <@user> quote`` fallback, so the parent must be fetched to keep reply context.
+        self._reply_parent_cache: dict[tuple[str, str], tuple[Optional[str], Optional[str]]] = {}
+        self._reply_parent_cache_max = 256
         from collections import deque
         self._processed_events: deque = deque(maxlen=1000)  # event dedup, newest kept
         self._processed_events_set: set = set()
@@ -1997,10 +2002,69 @@ class MatrixAdapter(BasePlatformAdapter):
         if reply_to and body.startswith("> "):
             reply_to_text, reply_to_author_id = _extract_reply_fallback(body)
             body = _strip_reply_fallback(body)
+        if reply_to and not reply_to_text:
+            # Element X (2026-12-09, t_afb519e8) sends replies with m.in_reply_to and NO
+            # plain-text fallback quote, so the pill parse above yields nothing and the
+            # prompt pointer (which requires reply_to_text AND reply_to_message_id)
+            # never rendered — replies reached the model as bare text. Resolve the
+            # parent event from the homeserver (same-room fetch, cached) instead.
+            reply_to_text, reply_to_author_id = await self._fetch_reply_parent(room_id, reply_to)
+        if reply_to and reply_to_author_id:
             # Resolve the replied-to author's display name (falls back to localpart).
-            if reply_to_author_id:
-                reply_to_author_name = await self._get_display_name(room_id, reply_to_author_id)
+            reply_to_author_name = await self._get_display_name(room_id, reply_to_author_id)
         return body, reply_to, reply_to_text, reply_to_author_id, reply_to_author_name
+
+    async def _fetch_reply_parent(
+        self, room_id: str, event_id: str
+    ) -> tuple[Optional[str], Optional[str]]:
+        """``(body, sender)`` of the replied-to event *event_id*, from a bounded cache or a
+        homeserver fetch; ``(None, None)`` when unrecoverable (fetch failure, non-text
+        content, redaction). Only the SAME room is ever queried, so a quote can never
+        cross rooms. Fetch failures are not cached: a reply is rare, and a transient
+        homeserver error should resolve on the next reply to the same parent."""
+        cache_key = (room_id, event_id)
+        cached = self._reply_parent_cache.get(cache_key)
+        if cached is not None:
+            return cached
+        if self._client is None:
+            return (None, None)
+        try:
+            # Same dual shape as the TTS reaction fetch: a full mautrix Client exposes
+            # get_event; a bare HTTPAPI needs the raw endpoint.
+            if hasattr(self._client, "get_event"):
+                event = await self._client.get_event(RoomID(room_id), EventID(event_id))
+            else:
+                api = getattr(self._client, "api", self._client)
+                event = await api.request("GET", f"/_matrix/client/v3/rooms/{room_id}/event/{event_id}")
+        except Exception as exc:
+            logger.debug("Matrix: reply parent fetch failed for %s in %s: %s", event_id, room_id, exc)
+            return (None, None)
+        # mautrix's full Client (the get_event branch) deserialises the parent into a TYPED event
+        # whose ``content`` is a TextMessageEventContent object, not a dict — the raw HTTPAPI
+        # branch returns plain JSON where it IS a dict. Handle both shapes (same contract as
+        # _handle_tts_reaction's fetch): the live probe (t_afb519e8, 2026-12-09) showed the
+        # dict-only gate returning (None, None) on the Client path, so Element X replies with
+        # no inline quote reached the model as bare text even with the fetch in place.
+        if isinstance(event, dict):
+            content = event.get("content") or {}
+            sender = event.get("sender")
+        else:
+            content = getattr(event, "content", None)
+            sender = getattr(event, "sender", None)
+        raw_body = content.get("body") if isinstance(content, dict) else getattr(content, "body", None)
+        if not isinstance(raw_body, str) or not raw_body.strip():
+            return (None, None)
+        # The parent may itself be a reply with its own fallback quote: keep its reply
+        # text only, mirroring what the inline-fallback path captures.
+        text = _strip_reply_fallback(raw_body).strip()
+        if not text:
+            return (None, None)
+        result = (text, str(sender) if sender else None)
+        cache = self._reply_parent_cache
+        if len(cache) >= self._reply_parent_cache_max:
+            cache.pop(next(iter(cache)))
+        cache[cache_key] = result
+        return result
 
     async def _build_inbound_event(
         self, room_id: str, sender: str, event_id: str, body: str, source_content: dict, relates_to: dict,

@@ -74,7 +74,7 @@ async def recording_cron_delivery(send: Awaitable, record: Callable[..., Any]) -
     return result
 
 
-def reply_pointer(reply_text: str, *, own_message: bool = False, replied_to: Optional[tuple] = None) -> str:
+def reply_pointer(reply_text: str, *, own_message: bool = False, replied_to: Optional[tuple] = None, author: Optional[str] = None) -> str:
     """The prefix line for a reply to *reply_text*; cron deliveries are framed as reference-only.
     ``replied_to`` = ``(platform, chat_id, message_id)`` finds a later chunk of a split delivery.
     A quoted bot message sent before its tool-call markup was stripped (#61217) has the markup
@@ -95,4 +95,19 @@ def reply_pointer(reply_text: str, *, own_message: bool = False, replied_to: Opt
             f'act on it only if the message below asks): "{reply_text}"]'
         )
     who = " your previous message" if own_message else ""
-    return f'[Replying to{who}: "{reply_text}"]'
+    # Reply-linkage binding (2026-11-29, t_25e5e177): a capture turn must be able to bind a user's
+    # answer to the exact question message it replies to — quoted text alone disambiguates poorly
+    # when several cards' questions share one room (Carl's #intake incident). Surface the
+    # replied-to event id as an anchor; agent/context_compressor.py's _GATEWAY_REPLY_POINTER_RE
+    # tolerates the "(event …)" span so the pointer still never counts as the user's request.
+    # t_afb519e8 (2026-12-09): name the replied-to AUTHOR in the anchor paren. Element X
+    # replies carry no inline quote, so the pointer is the only place the model learns
+    # WHO was replied to; "(event …)" tolerance in _GATEWAY_REPLY_POINTER_RE covers the
+    # extra ", from <name>" span (author names may not contain ')' or newline).
+    anchor = f" (event {replied_to[2]}" if replied_to and replied_to[2] else ""
+    if anchor and author and not own_message:
+        anchor += f", from {author}"
+    anchor += ")" if anchor else ""
+    if anchor and not own_message:
+        who = " an earlier message"
+    return f'[Replying to{who}{anchor}: "{reply_text}"]'

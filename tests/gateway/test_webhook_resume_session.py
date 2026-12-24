@@ -1,8 +1,10 @@
 """A route with ``resume_session`` runs internal turns (delegation or process completion, wake) in the delivery's
 closed session and finalizes it again. Without it the turn gets a new session; a reset session stays closed.
 A reset landing while the turn is being claimed survives.
-A close lost to a restart is made up by boot recovery, and a head still waiting to be claimed reopens nothing."""
+A close lost to a restart is made up by boot recovery, and a head still waiting to be claimed reopens nothing.
+A head cancelled between the reopen and its claim leaves the session closed."""
 import asyncio
+from functools import partial
 import json
 import os
 from pathlib import Path
@@ -19,7 +21,7 @@ SECRET = 'owned-hook-secret'
                                            ('resume', 'process'),
                                            ('default', 'delegation'), ('reset', 'wake'),
                                            ('lost_close', 'wake'), ('busy', 'wake'),
-                                           ('raced', 'wake')])
+                                           ('raced', 'wake'), ('cancelled', 'wake')])
 def test_internal_turn_after_webhook_complete(tmp_path, mode, producer):
     result = subprocess.run([sys.executable, __file__, mode, producer],
         env=dict(os.environ, HERMES_HOME=str(tmp_path)), capture_output=True, text=True, timeout=120, check=False)
@@ -97,6 +99,16 @@ async def probe(peer, mode, producer):
             async def lost(*args):
                 pass
             webhook_ingress.close_resumed_webhook = lost
+        if mode == 'cancelled':
+            # The head is cancelled after the session is reopened for it and before its claim.
+            real_resume = webhook_ingress.resume_closed_webhook
+
+            async def then_cancelled(owner, ref, live, first):
+                await real_resume(owner, ref, live, first)
+                if first is not None:
+                    await asyncio.to_thread(partial(owner.persistence.admissions.cancel, epoch=owner.epoch,
+                                                    admission_id=first['admission_id']))
+            webhook_ingress.resume_closed_webhook = then_cancelled
         if mode == 'raced':
             # A reset lands after the closed stamp was read and before the session is reopened.
             sessions = authority.persistence.sessions
@@ -130,6 +142,12 @@ async def probe(peer, mode, producer):
                 assert await runner._deliver_completion_notification(f'AVISO {turn}', event) is True
             else:
                 await deliver_wake(adapter, text=f'AVISO {turn}', source=entry.origin)
+            if mode == 'cancelled':
+                await async_wait_until(lambda: len(rows()) == 2 and all(r.status == 'terminal' for r in rows()),
+                                       timeout=25, what='the wake to be cancelled')
+                await closed(original)
+                assert len(peer.requests) == seen
+                break
             if mode in ('reset', 'raced'):
                 # The pinned session was closed by a reset: the wake settles without a model call.
                 await async_wait_until(lambda: len(rows()) == 2 and all(r.status == 'terminal' for r in rows()),

@@ -1664,9 +1664,10 @@ class SessionAuthority:
                 # waits queued, as main's pending slot did; /stop and /new still cancel it.
                 return 'classic_busy', first
             self._require_admission_open()
-            from gateway.platforms.webhook_ingress import resume_closed_webhook
+            from gateway.platforms.webhook_ingress import close_unclaimed_webhook, resume_closed_webhook
             await resume_closed_webhook(self, ref, live, first)
             row = await claim_ready(self, store, ref, live, prepared, batch)
+            await close_unclaimed_webhook(self, ref, live, row, first)
             # Input scheduled while this claim's transaction ran may postdate its read: re-read
             # instead of letting the drain exit idle over a committed admission.
             return (False if row is None and live.rescan else row), first

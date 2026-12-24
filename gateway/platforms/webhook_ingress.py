@@ -7,7 +7,9 @@ from copy import deepcopy
 from dataclasses import asdict
 from functools import partial
 
+from gateway.config import Platform
 from gateway.platforms.api_server_store import authority_store
+from gateway.session_runtime_workers import tracked_write
 from persistence import STORE_FAILURES, AuthorityRefusal
 
 logger = logging.getLogger(__name__)
@@ -410,7 +412,6 @@ def _route_resumes(authority, source):
 
 def _resumes(authority, row, source):
     """``row`` is an internal turn (completion, wake) on a route that opted into ``resume_session``."""
-    from gateway.config import Platform
     if (source is None or source.platform != Platform.WEBHOOK
             or not row['payload'].get('native_text_v1', {}).get('automation')):
         return False
@@ -422,7 +423,6 @@ async def resume_closed_webhook(authority, ref, live, first):
     its history. Only ``webhook_complete`` is undone: a reset or any other end stays closed."""
     if first is None or not _resumes(authority, first, live.source):
         return
-    from gateway.session_runtime_workers import tracked_write
     store = authority_store(authority)
 
     def reopen():
@@ -439,16 +439,23 @@ async def resume_closed_webhook(authority, ref, live, first):
     await tracked_write(authority, reopen, runner=store.aio.call)
 
 
+def _last_claimed(admissions, sid):
+    """The settled admission whose generation *sid* holds: the only receipt finalization accepts."""
+    claimed = [r for r in admissions.list(session_id=sid, pending_only=False)
+               if r.status == 'terminal' and r.generation is not None]
+    return max(claimed, key=lambda r: r.generation or 0, default=None)
+
+
 async def close_resumed_webhook(authority, ref, row):
-    """Finalize a ``resume_session`` route's session again once an internal turn on it settles; the
-    store keeps it open while admissions are pending. Never raises into the drain."""
+    """Finalize a ``resume_session`` route's session again once internal turn *row* settles, or is
+    dropped before its claim; the store keeps it open while admissions are pending. Never raises into
+    the drain."""
     live = authority.sessions.get(ref.session_id)
     if live is None or not _resumes(authority, row, live.source):
         return
-    from gateway.session_runtime_workers import tracked_write
 
     def close(store):
-        record = store.admissions.get(admission_id=row['admission_id'])
+        record = _last_claimed(store.admissions, ref.session_id)
         if record is not None:
             finalize_webhook(authority, authority._receipt(asdict(record)))
     try:
@@ -456,6 +463,12 @@ async def close_resumed_webhook(authority, ref, row):
         await tracked_write(authority, partial(close, store), runner=store.aio.call)
     except (*STORE_FAILURES, AuthorityRefusal):
         logger.warning("Could not close resumed webhook session %s", ref.session_id, exc_info=True)
+
+
+async def close_unclaimed_webhook(authority, ref, live, claimed, first):
+    """The head the session was reopened for can be dropped before its claim, so no turn closes it."""
+    if not claimed and first is not None and _resumes(authority, first, live.source):
+        await close_resumed_webhook(authority, ref, first)
 
 
 async def recover_webhook_finalizations(authority):
@@ -482,9 +495,7 @@ async def recover_webhook_finalizations(authority):
             # On a ``resume_session`` route a later internal turn may own the generation (its close lost
             # to a restart): finalize on that turn's receipt, the delivery's own would be refused.
             if _route_resumes(authority, entry.origin):
-                claimed = [r for r in admissions.list(session_id=sid, pending_only=False)
-                           if r.status == 'terminal' and r.generation is not None]
-                last = max(claimed, key=lambda r: r.generation or 0, default=None)
+                last = _last_claimed(admissions, sid)
                 if last is not None and _resumes(authority, asdict(last), entry.origin):
                     row = asdict(last)
             results[sid] = 'finalized' if finalize_webhook(

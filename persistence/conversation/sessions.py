@@ -524,6 +524,8 @@ class SessionQuery:
 
     sources: Optional[tuple[str, ...]] = None
     exclude_sources: tuple[str, ...] = ()
+    #: Leave out one-shot runs, except those a person pinned, titled or continued (a second typed prompt).
+    exclude_oneshot_runs: bool = False
     cwd_prefix: Optional[str] = None
     include_children: bool = False
     min_message_count: int = 0
@@ -548,6 +550,8 @@ class SessionCountQuery:
 
     sources: Optional[tuple[str, ...]] = None
     exclude_sources: tuple[str, ...] = ()
+    #: Leave out one-shot runs, except those a person pinned, titled or continued (a second typed prompt).
+    exclude_oneshot_runs: bool = False
     cwd_prefix: Optional[str] = None
     min_message_count: int = 0
     include_archived: bool = False

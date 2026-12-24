@@ -485,14 +485,14 @@ def _open_session_db_for_profile(profile: Optional[str], *, read_only: bool):
 
 def _listing_filters(*, source=None, sources=None, exclude_sources=None, cwd_prefix=None, min_message_count: int = 0,
                      include_archived: bool = False, archived_only: bool = False,
-                     include_subagents: bool = False) -> dict:
+                     include_subagents: bool = False, exclude_oneshot_runs: bool = False) -> dict:
     """The filter fields ``SessionQuery`` and ``SessionCountQuery`` share for the dashboard's listing filters;
     ``source`` wins over ``sources``."""
     return dict(
         sources=(source,) if source else (tuple(sources) if sources else None),
         exclude_sources=tuple(exclude_sources or ()), cwd_prefix=cwd_prefix, min_message_count=min_message_count,
         include_archived=include_archived, archived_only=archived_only, include_subagents=include_subagents,
-        include_hidden=False)
+        include_hidden=False, exclude_oneshot_runs=exclude_oneshot_runs)
 
 
 def _session_count(store, **filters) -> int:

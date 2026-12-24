@@ -50,16 +50,13 @@ def subagent_listing_scope(
 
 
 def hide_internal_sources(exclude_sources: list[str] | None, *, chosen: bool) -> list[str]:
-    """``exclude_sources`` plus the ``INTERNAL_LISTING_SOURCES`` a conversation list leaves out (#172287).
+    """``exclude_sources`` plus the worker sources a conversation list leaves out (#172287). One-shot runs
+    are dropped row by row instead (``SessionQuery.exclude_oneshot_runs``): a person can make a chat of one.
 
     ``chosen``: the request sent its own exclusions. Kanban workers are then its call, because the
-    mobile apps list them behind their "Kanban workers" filter; one-shot and tool runs stay out.
+    mobile apps list them behind their "Kanban workers" filter; tool runs stay out.
     """
-    from persistence.conversation.sessions import INTERNAL_LISTING_SOURCES
-
-    excluded = list(exclude_sources or [])
-    return excluded + [s for s in INTERNAL_LISTING_SOURCES
-                       if s not in excluded and not (chosen and s == "kanban")]
+    return [*(exclude_sources or []), "tool", *([] if chosen else ["kanban"])]
 
 
 def parse_session_listing_parts(parts: list[str]) -> tuple[bool, bool, str, str | None]:

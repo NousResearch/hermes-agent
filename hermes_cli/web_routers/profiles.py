@@ -643,10 +643,12 @@ def get_profiles_sessions(
             include_subagents, exclude = subagent_listing_scope(
                 home, source=filters["source"], sources=filters["sources"],
                 exclude_sources=filters["exclude_sources"])
-            if not (filters["source"] or filters["sources"] or include_internal
-                    or filters["archived_only"] or row_filter.search):
+            hide_runs = not (filters["source"] or filters["sources"] or include_internal
+                             or filters["archived_only"] or row_filter.search)
+            if hide_runs:
                 exclude = hide_internal_sources(exclude, chosen=bool(filters["exclude_sources"]))
-            scoped = {**filters, "exclude_sources": exclude, "include_subagents": include_subagents}
+            scoped = {**filters, "exclude_sources": exclude, "include_subagents": include_subagents,
+                      "exclude_oneshot_runs": hide_runs}
             rows = _session_rows(
                 store, limit=None if row_filter.active else per_profile, offset=0,
                 order_by_last_active=order == "recent",

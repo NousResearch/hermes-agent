@@ -13,6 +13,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from persistence import AuthorityRefusal, Conflict, PermanentStoreError, RetiredSessionError, SessionId, UnknownExecution
+from persistence.conversation.messages import NewMessage
 from persistence.conversation.sessions import (
     CANONICAL_BOT_CHAT_TITLE,
     MAX_TITLE_LENGTH,
@@ -798,6 +799,20 @@ def test_list_archived_and_hidden_switches(backend, scope_a):
     assert "sess-li-arch" in _ids(backend, scope_a, SessionQuery(include_archived=True))
     assert _ids(backend, scope_a, SessionQuery(archived_only=True)) == {"sess-li-arch"}
     assert "sess-li-hid" in _ids(backend, scope_a, SessionQuery(include_hidden=True))
+
+
+def test_list_oneshot_run_filter(backend, scope_a):
+    sessions, messages = backend.open(scope_a).sessions, backend.open(scope_a).messages
+    for sid in ("run", "pinned", "named", "continued"):
+        sessions.create(_new(sid, source="oneshot"))
+        messages.append(SessionId(sid), NewMessage(role="user", content="hi"))
+    sessions.set_auto_title(SessionId("run"), "Greeting", source=TitleSource.LLM)
+    sessions.set_pinned(SessionId("pinned"), True)
+    sessions.set_title(SessionId("named"), "my plan")
+    messages.append(SessionId("continued"), NewMessage(role="user", content="and then?"))
+    # CONTRACT: exclude_oneshot_runs leaves out a one-shot run unless a person pinned, titled or continued it; counts agree.
+    assert _ids(backend, scope_a, SessionQuery(exclude_oneshot_runs=True)) == {"pinned", "named", "continued"}
+    assert sessions.count_sessions(SessionCountQuery(exclude_oneshot_runs=True)) == 3
 
 
 def test_list_source_filters(backend, scope_a):

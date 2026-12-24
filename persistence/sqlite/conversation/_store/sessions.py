@@ -134,12 +134,18 @@ _LINEAGE_MESSAGE_FLOOR_SQL = f"""(s.message_count >= ? OR (? <= 1 AND {_voice_ch
     SELECT 1 FROM _lin JOIN sessions _lin_s ON _lin_s.id = _lin.id WHERE _lin_s.message_count >= ?)))"""
 
 
+# A one-shot run a person made a chat of: pinned, titled by them, or continued with a second typed prompt.
+_NOT_A_BARE_ONESHOT_SQL = """(s.source != 'oneshot' OR s.pinned = 1 OR s.title_source = 'user' OR (
+    SELECT COUNT(DISTINCT m.message_uid) FROM messages m WHERE m.session_id = s.id AND m.role = 'user'
+      AND m.display_kind IS NULL AND m._compressed_summary = 0) > 1)"""
+
+
 def _session_filter_where(
     *, exclude_children: bool = False, source: str | None = None, sources: list[str] | None = None,
     session_key: str | None = None, exclude_sources: list[str] | None = None, cwd_prefix: str | None = None,
     min_message_count: int = 0, archived_only: bool = False, include_archived: bool = False,
     include_subagents: bool = False, local_created_sources: Sequence[str] | None = None,
-    workspace_key: str | None = None, include_hidden: bool = True,
+    workspace_key: str | None = None, include_hidden: bool = True, exclude_oneshot_runs: bool = False,
 ) -> tuple[list[str], list[Any]]:
     """Shared ``sessions s`` WHERE builder so counts line up with listed rows. ``exclude_children``
     hides sub-agent runs and compression continuations but keeps branch/reset children
@@ -172,6 +178,8 @@ def _session_filter_where(
         if values:
             where.append(clause)
             params.extend(values)
+    if exclude_oneshot_runs:
+        where.append(_NOT_A_BARE_ONESHOT_SQL)
     if archived_only:
         where.append("s.archived = 1")
     elif not include_archived:
@@ -1317,7 +1325,7 @@ def list_sessions_rich(
     id_query: str | None = None, search_query: str | None = None, compact_rows: bool = False,
     include_pinned: bool = False, session_key: str | None = None, include_hidden: bool = False,
     include_subagents: bool = False, local_created_sources: Sequence[str] | None = None,
-    workspace_key: str | None = None, include_preview: bool = True,
+    workspace_key: str | None = None, include_preview: bool = True, exclude_oneshot_runs: bool = False,
 ) -> list[dict[str, Any]]:
     """List sessions with preview and ``last_active`` in one query. ``order_by_last_active`` sorts
     by the chain TIP via a recursive CTE (the only path honouring ``id_query`` / ``search_query``);
@@ -1331,6 +1339,7 @@ def list_sessions_rich(
         exclude_sources=exclude_sources, cwd_prefix=cwd_prefix, min_message_count=min_message_count,
         archived_only=archived_only, include_archived=include_archived, include_subagents=include_subagents,
         local_created_sources=local_created_sources, workspace_key=workspace_key, include_hidden=include_hidden,
+        exclude_oneshot_runs=exclude_oneshot_runs,
     )
     heads = {}
     from persistence.sqlite.conversation._store.local import exclude_superseded_segments
@@ -1443,6 +1452,7 @@ def list_sessions_rich(
             min_message_count=min_message_count, archived_only=False, include_archived=True,
             include_subagents=include_subagents, local_created_sources=local_created_sources,
             workspace_key=workspace_key, include_hidden=include_hidden or archived_only,
+            exclude_oneshot_runs=exclude_oneshot_runs,
         )
         if heads:
             exclude_superseded_segments(holder, pinned_clauses, pinned_params)
@@ -1612,7 +1622,7 @@ def session_count(
     holder: StoreHolder, source: str | None = None, sources: list[str] | None = None, cwd_prefix: str | None = None,
     min_message_count: int = 0, include_archived: bool = False, archived_only: bool = False,
     exclude_children: bool = False, exclude_sources: list[str] | None = None, include_subagents: bool = False,
-    local_created_sources: Sequence[str] | None = None, include_hidden: bool = True,
+    local_created_sources: Sequence[str] | None = None, include_hidden: bool = True, exclude_oneshot_runs: bool = False,
 ) -> int:
     """Count sessions with list_sessions_rich's filters so a paired "load more" total matches."""
     where_clauses, params = _session_filter_where(
@@ -1620,6 +1630,7 @@ def session_count(
         exclude_sources=exclude_sources, cwd_prefix=cwd_prefix, min_message_count=min_message_count,
         archived_only=archived_only, include_archived=include_archived, include_subagents=include_subagents,
         local_created_sources=local_created_sources, include_hidden=include_hidden,
+        exclude_oneshot_runs=exclude_oneshot_runs,
     )
     if exclude_children:
         from persistence.sqlite.conversation._store.local import exclude_superseded_segments

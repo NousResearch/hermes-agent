@@ -854,7 +854,7 @@ Directories a fresh Chat-tab session may start in: the agent's projects (with fo
 
 ### GET /api/sessions
 
-Returns the 20 most recent sessions with metadata (model, token counts, timestamps, preview). One-shot, kanban and tool runs are left out unless `source`/`sources` names one, `archived=only` is set or `include_internal=1` asks for every source. A request that sends its own `exclude_sources` keeps kanban runs unless it lists them.
+Returns the 20 most recent sessions with metadata (model, token counts, timestamps, preview). One-shot runs (except those you pinned, titled or continued), kanban and tool runs are left out unless `source`/`sources` names one, `archived=only` is set or `include_internal=1` asks for every source. A request that sends its own `exclude_sources` keeps kanban runs unless it lists them.
 
 ### GET /api/config
 

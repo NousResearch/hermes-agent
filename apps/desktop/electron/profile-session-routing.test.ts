@@ -1315,8 +1315,9 @@ test('splice: registry rows dedupe by id and extend per-profile totals', () => {
 })
 
 test('finds the remote owner profile for a hint-less session read (#85834)', async () => {
-  const owner = await findRemoteOwnerProfileForSession('sess-remote', ['vps-a', 'vps-b'], async profile => {
-    if (profile === 'vps-b') {
+  const owner = await findRemoteOwnerProfileForSession('sess-remote', ['vps-a', 'vps-b'], async (profile, params) => {
+    // The owner may hold it as a one-shot, kanban or tool run, which a default list leaves out.
+    if (profile === 'vps-b' && params.get('include_internal') === '1') {
       return { sessions: [{ id: 'sess-remote' }] } as never
     }
 

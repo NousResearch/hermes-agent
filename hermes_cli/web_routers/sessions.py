@@ -369,7 +369,7 @@ def get_sessions(
     a long-running chat stays on page one after it auto-compresses onto a fresh
     id.  Rows omit ``system_prompt`` / ``model_config`` unless ``full=1``.
 
-    One-shot, kanban and tool runs are left out (``hide_internal_sources``) unless
+    One-shot (never pinned, titled or continued), kanban and tool runs are left out unless
     ``source``/``sources`` names one or ``include_internal=1`` asks for every source.
     ``archived=only`` keeps them: that list is where a run is restored or deleted.
     """
@@ -393,13 +393,14 @@ def get_sessions(
                 home, source=source or None, sources=source_list or None,
                 exclude_sources=_csv(exclude_sources) or None)
             # After the subagent scope: it reads an empty exclusion list as the recents shape.
-            if not (source or source_list or include_internal or archived_only):
+            hide_runs = not (source or source_list or include_internal or archived_only)
+            if hide_runs:
                 exclude_list = hide_internal_sources(exclude_list, chosen=bool(_csv(exclude_sources)))
             scope = dict(
                 source=source or None, sources=source_list or None,
                 exclude_sources=exclude_list or None, cwd_prefix=(cwd_prefix or None),
                 min_message_count=min_message_count, include_archived=include_archived,
-                archived_only=archived_only, include_subagents=include_subagents)
+                archived_only=archived_only, include_subagents=include_subagents, exclude_oneshot_runs=hide_runs)
             sessions = _session_rows(
                 store,
                 limit=limit,

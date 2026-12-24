@@ -200,6 +200,48 @@ it('collapses to 80px and expands back to remembered width via `[` shortcut (HAD
   expect(nav.style.width).toBe('200px')
 })
 
+it('previews a theme rail mark without replacing the sidebar control', () => {
+  const path = 'M12 2L22 22H2Z'
+  const theme: DesktopTheme = { ...midnightTheme, name: 'summit', railMark: { path } }
+  const dispose = registry.register({ area: THEMES_AREA, data: theme, id: 'summit' })
+  const icon = registry.register({
+    area: THEMES_AREA,
+    data: { ...theme, name: 'portrait', railMark: 'app-icon' },
+    id: 'portrait'
+  })
+  let appearance: ReturnType<typeof useTheme>
+  function Probe() {
+    appearance = useTheme()
+    return <SimplifiedGlobalNav onNavigate={vi.fn()} />
+  }
+  try {
+    render(
+      <MemoryRouter>
+        <ThemeProvider>
+          <RootTooltipProvider>
+            <Probe />
+          </RootTooltipProvider>
+        </ThemeProvider>
+      </MemoryRouter>
+    )
+    const badge = screen.getByRole('button', { name: 'Collapse sidebar' })
+    const original = badge.innerHTML
+    act(() => appearance.previewTheme('summit', 'dark'))
+    expect(badge.querySelector('svg[aria-hidden] path')?.getAttribute('d')).toBe(path)
+    expect(screen.getByRole('button', { name: 'Collapse sidebar' })).toBe(badge)
+    fireEvent.click(badge)
+    expect(badge.getAttribute('aria-expanded')).toBe('false')
+    act(() => appearance.previewTheme('portrait', 'dark'))
+    expect(badge.querySelector('img')?.getAttribute('src')).toContain('nous-girl')
+    act(() => appearance.clearThemePreview())
+    expect(badge.innerHTML).toBe(original)
+  } finally {
+    cleanup()
+    icon()
+    dispose()
+  }
+})
+
 it('toggles the rail from the wing badge, which names and announces its state', () => {
   globalThis.document.documentElement.setAttribute('data-renderer-animations-paused', 'true')
   mount('/')
@@ -244,48 +286,6 @@ it('settles a released drag on its target width in the same frame', () => {
 
   expect(nav.style.width).toBe('240px')
   expect($globalNavDragWidth.get()).toBeNull()
-})
-
-it('previews a theme rail mark without replacing the sidebar control', () => {
-  const path = 'M12 2L22 22H2Z'
-  const theme: DesktopTheme = { ...midnightTheme, name: 'summit', railMark: { path } }
-  const dispose = registry.register({ area: THEMES_AREA, data: theme, id: 'summit' })
-  const icon = registry.register({
-    area: THEMES_AREA,
-    data: { ...theme, name: 'portrait', railMark: 'app-icon' },
-    id: 'portrait'
-  })
-  let appearance: ReturnType<typeof useTheme>
-  function Probe() {
-    appearance = useTheme()
-    return <SimplifiedGlobalNav onNavigate={vi.fn()} />
-  }
-  try {
-    render(
-      <MemoryRouter>
-        <ThemeProvider>
-          <RootTooltipProvider>
-            <Probe />
-          </RootTooltipProvider>
-        </ThemeProvider>
-      </MemoryRouter>
-    )
-    const badge = screen.getByRole('button', { name: 'Collapse sidebar' })
-    const original = badge.innerHTML
-    act(() => appearance.previewTheme('summit', 'dark'))
-    expect(badge.querySelector('svg[aria-hidden] path')?.getAttribute('d')).toBe(path)
-    expect(screen.getByRole('button', { name: 'Collapse sidebar' })).toBe(badge)
-    fireEvent.click(badge)
-    expect(badge.getAttribute('aria-expanded')).toBe('false')
-    act(() => appearance.previewTheme('portrait', 'dark'))
-    expect(badge.querySelector('img')?.getAttribute('src')).toContain('nous-girl')
-    act(() => appearance.clearThemePreview())
-    expect(badge.innerHTML).toBe(original)
-  } finally {
-    cleanup()
-    icon()
-    dispose()
-  }
 })
 
 it('leaves the wing badge decorative in compact, where there is no remembered width to open', () => {

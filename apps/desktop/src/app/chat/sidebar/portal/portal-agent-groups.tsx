@@ -29,6 +29,7 @@ import { isBotPinned } from '@/plugins/hermes-bots/hidden-bots'
 import { useBots } from '@/plugins/hermes-bots/i18n'
 import { screenBotOwnFirst } from '@/plugins/hermes-bots/screen-portal'
 import type { RosterRow } from '@/plugins/hermes-bots/types'
+import { reorderBotSection } from '@/plugins/hermes-bots/user-sections'
 import { $hiddenSidebarAgents, agentSidebarKey } from '@/store/agent-sidebar-preferences'
 import { $activeConnectionId } from '@/store/connections'
 import { recordAction } from '@/store/desktop-metrics'
@@ -65,11 +66,7 @@ import { ProfileGroupHeaderSlot } from '../gateway-groups'
 import { useHiddenAgentCopy } from '../hidden-agent-copy'
 import { SimplifiedBotChatRow, useBotModeLoaded } from '../simplified-bot-chat-row'
 import { SimplifiedGatewayHeader } from '../simplified-gateway-header'
-import {
-  newChatOpensNewTab,
-  newSessionSplitTarget,
-  startSimplifiedAgentSession
-} from '../simplified-new-session-model'
+import { newChatOpensNewTab, newSessionSplitTarget, startSimplifiedAgentSession } from '../simplified-new-session-model'
 import { sessionRowKey } from '../simplified-session-identity'
 import {
   agentKey,
@@ -138,7 +135,10 @@ function AgentNewChatButton({ agent, ...props }: ComponentProps<typeof Button> &
   )
 }
 
-interface AgentCardProps extends Pick<PortalAgentGroupsProps, 'onNewSessionSplit' | 'onToggle' | 'onOpenAgent' | 'pending'> {
+interface AgentCardProps extends Pick<
+  PortalAgentGroupsProps,
+  'onNewSessionSplit' | 'onToggle' | 'onOpenAgent' | 'pending'
+> {
   agent: SimplifiedAgent
   /** The agent key the focused chat belongs to: each card asks it for itself, so a click
    *  re-renders the card it leaves and the card it lands on, not the whole list. */
@@ -184,6 +184,7 @@ const pressOrigins = new WeakMap<Element, Element>()
 /** Custom MIME types keep our reorders from claiming a chat row's drag-to-pin. */
 const AGENT_DRAG_TYPE = 'application/x-hermes-portal-agent'
 const MACHINE_DRAG_TYPE = 'application/x-hermes-portal-machine'
+const SECTION_DRAG_TYPE = 'application/x-hermes-portal-section'
 
 /** Blink starts a native drag at 3–4px, so a press may become one before the pointer leaves the
  *  button. A drag that never travels further is still the click that folds the machine. */
@@ -192,6 +193,14 @@ const MACHINE_CLICK_SLOP = 4
 interface MachineDragOrigin {
   dragging: boolean
   machineKey: string
+  travelled: number
+  x: number
+  y: number
+}
+
+interface SectionDragOrigin {
+  dragging: boolean
+  key: string
   travelled: number
   x: number
   y: number
@@ -249,7 +258,8 @@ function AgentCard({
   const headingRef = useRevealWhenSelected<HTMLDivElement>(selected)
   const hydratingConnections = useStore($hydratingSecondaryConnections)
   const toggleLabel = `${open ? t.common.collapse : t.common.expand}: ${agent.label}`
-  const hydrating = chats.value === 0 && !chats.more && Boolean(agent.connectionId && hydratingConnections.has(agent.connectionId))
+  const hydrating =
+    chats.value === 0 && !chats.more && Boolean(agent.connectionId && hydratingConnections.has(agent.connectionId))
   const collapsedLive = useCollapsedLiveSummary(open, collapsedSessions)
   const rollupSpoken = formatCollapsedRollupSpoken(collapsedLive.summary, t.sidebar.row)
   const collapsedRollup = collapsedLive.summary.dominant ? (
@@ -402,11 +412,7 @@ function AgentCard({
           )}
         </div>
       </PortalAgentContextMenu>
-      <PortalDisclosure
-        className="portal-agent-body-clip"
-        open={open}
-        ownerSelector=".portal-agent-collapse"
-      >
+      <PortalDisclosure className="portal-agent-body-clip" open={open} ownerSelector=".portal-agent-collapse">
         {() => (
           <>
             <ProfileGroupHeaderSlot
@@ -614,7 +620,11 @@ function agentOrderFor(
 
       // The card's own verbs are not a drag handle (nor the arrow's slot, which takes the press while a
       // search holds the arrow disabled).
-      if (target.closest('.portal-agent-menu-trigger, .portal-agent-new, .portal-agent-collapse, .portal-agent-collapse-hold')) {
+      if (
+        target.closest(
+          '.portal-agent-menu-trigger, .portal-agent-new, .portal-agent-collapse, .portal-agent-collapse-hold'
+        )
+      ) {
         event.preventDefault()
 
         return
@@ -676,6 +686,10 @@ export function PortalAgentGroups(props: PortalAgentGroupsProps) {
   const [dragOverMachine, setDragOverMachine] = useState<null | string>(null)
   const [dragAgent, setDragAgent] = useState<null | { key: string; machineKey: string }>(null)
   const [dragOverAgent, setDragOverAgent] = useState<null | string>(null)
+  const [armedSection, setArmedSection] = useState<null | string>(null)
+  const sectionDragOrigin = useRef<SectionDragOrigin | null>(null)
+  const [dragSection, setDragSection] = useState<null | { id: string; machineKey: string }>(null)
+  const [dragOverSection, setDragOverSection] = useState<null | string>(null)
 
   // A release or cancel outside the row must still disarm it, or the next press would start a drag.
   useEffect(() => {
@@ -698,6 +712,26 @@ export function PortalAgentGroups(props: PortalAgentGroupsProps) {
       window.removeEventListener('pointerup', disarmed)
     }
   }, [armedMachine])
+
+  useEffect(() => {
+    if (!armedSection) {
+      return
+    }
+
+    const disarmed = () => {
+      if (!sectionDragOrigin.current?.dragging) {
+        setArmedSection(null)
+      }
+    }
+
+    window.addEventListener('pointercancel', disarmed)
+    window.addEventListener('pointerup', disarmed)
+
+    return () => {
+      window.removeEventListener('pointercancel', disarmed)
+      window.removeEventListener('pointerup', disarmed)
+    }
+  }, [armedSection])
 
   // The page flags and counts are keyed by profile alone and come from the machine the list was read
   // from: they say nothing about a same-named profile on another machine.
@@ -753,8 +787,7 @@ export function PortalAgentGroups(props: PortalAgentGroupsProps) {
   const machineKeys = orderedGroups
     .filter(
       ([, entry]) =>
-        entry.agents.length > 0 ||
-        (!query && (entry.total === 0 || (Boolean(props.filtering) && entry.visible > 0)))
+        entry.agents.length > 0 || (!query && (entry.total === 0 || (Boolean(props.filtering) && entry.visible > 0)))
     )
     .map(([key]) => key)
   const shownMachines = new Set(machineKeys)
@@ -840,16 +873,153 @@ export function PortalAgentGroups(props: PortalAgentGroupsProps) {
       return group.map(agent => renderCard(agent, machineKey, group, machineKey, deviceOpen))
     }
 
+    const customSectionCount = blocks.filter(block => block.id !== null).length
+
     return blocks.map(block => {
       const id = JSON.stringify(['section', connectionId, block.id])
       const open = Boolean(query) || (props.expanded[id] ?? true)
+      const sectionId = block.id
+      const canReorder = Boolean(sectionId) && !query && customSectionCount > 1
+      const sectionDragKey = sectionId ? `${machineKey}:${sectionId}` : null
+      const sameMachineSection = Boolean(sectionId && dragSection?.machineKey === machineKey)
+      const sectionDragging = Boolean(sameMachineSection && dragSection?.id === sectionId)
+      const sectionDropHover = Boolean(sameMachineSection && dragOverSection === sectionDragKey && !sectionDragging)
 
       return (
         <div
           aria-label={block.name || b.sections.unassigned}
-          className="portal-agent-section"
+          className={cn('portal-agent-section', canReorder && DROP_TARGET, sectionDragging && DRAGGING)}
+          data-drop-hover={sectionDropHover ? 'true' : undefined}
           data-open={open}
+          draggable={Boolean(canReorder && sectionDragKey && armedSection === sectionDragKey)}
           key={block.key}
+          onDragEnd={() => {
+            if (!canReorder) {
+              return
+            }
+
+            const origin = sectionDragOrigin.current
+            const foldsRow = !query && Boolean(origin?.dragging && origin.travelled <= MACHINE_CLICK_SLOP)
+
+            sectionDragOrigin.current = null
+            setArmedSection(null)
+            setDragSection(null)
+            setDragOverSection(null)
+
+            if (foldsRow) {
+              props.onToggle(id, open)
+            }
+          }}
+          onDragLeave={event => {
+            if (!sectionDragKey) {
+              return
+            }
+
+            if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+              setDragOverSection(current => (current === sectionDragKey ? null : current))
+            }
+          }}
+          onDragOver={event => {
+            if (
+              !canReorder ||
+              !sectionDragKey ||
+              !sameMachineSection ||
+              sectionDragging ||
+              !event.dataTransfer.types.includes(SECTION_DRAG_TYPE)
+            ) {
+              return
+            }
+
+            event.preventDefault()
+            event.stopPropagation()
+            setDragOverSection(sectionDragKey)
+          }}
+          onDragStart={event => {
+            const origin = sectionDragOrigin.current
+
+            if (
+              !canReorder ||
+              !sectionId ||
+              !sectionDragKey ||
+              armedSection !== sectionDragKey ||
+              origin?.key !== sectionDragKey
+            ) {
+              return
+            }
+
+            origin.dragging = true
+
+            if (Number.isFinite(event.clientX) && Number.isFinite(event.clientY)) {
+              origin.travelled = Math.max(
+                origin.travelled,
+                Math.hypot(event.clientX - origin.x, event.clientY - origin.y)
+              )
+            }
+
+            event.stopPropagation()
+            event.dataTransfer.effectAllowed = 'move'
+            event.dataTransfer.setData(SECTION_DRAG_TYPE, sectionId)
+            setDragSection({ id: sectionId, machineKey })
+          }}
+          onDrop={event => {
+            if (
+              !canReorder ||
+              !sectionId ||
+              !sameMachineSection ||
+              !dragSection ||
+              !event.dataTransfer.types.includes(SECTION_DRAG_TYPE)
+            ) {
+              return
+            }
+
+            event.preventDefault()
+            event.stopPropagation()
+            reorderBotSection(dragSection.id, sectionId)
+            sectionDragOrigin.current = null
+            setArmedSection(null)
+            setDragSection(null)
+            setDragOverSection(null)
+          }}
+          onPointerDown={(event: PointerEvent<HTMLDivElement>) => {
+            if (
+              !canReorder ||
+              !sectionDragKey ||
+              event.button !== 0 ||
+              !(event.target as HTMLElement).closest('.portal-section-header')
+            ) {
+              sectionDragOrigin.current = null
+              setArmedSection(null)
+
+              return
+            }
+
+            sectionDragOrigin.current = {
+              dragging: false,
+              key: sectionDragKey,
+              travelled: 0,
+              x: event.clientX,
+              y: event.clientY
+            }
+            setArmedSection(sectionDragKey)
+          }}
+          onPointerMove={(event: PointerEvent<HTMLDivElement>) => {
+            const origin = sectionDragOrigin.current
+
+            if (sectionDragKey && origin?.key === sectionDragKey && !origin.dragging) {
+              origin.travelled = Math.max(
+                origin.travelled,
+                Math.hypot(event.clientX - origin.x, event.clientY - origin.y)
+              )
+            }
+          }}
+          onPointerUp={() => {
+            if (sectionDragOrigin.current?.dragging) {
+              return
+            }
+
+            sectionDragOrigin.current = null
+            setArmedSection(current => (current === sectionDragKey ? null : current))
+          }}
           role="group"
         >
           <PortalSectionHeader
@@ -1008,11 +1178,7 @@ export function PortalAgentGroups(props: PortalAgentGroupsProps) {
                 onToggle={query ? undefined : () => props.onToggle(gatewayId, open)}
                 open={open}
               />
-              <PortalDisclosure
-                className="portal-machine-agents-clip"
-                open={open}
-                ownerSelector=".portal-machine-row"
-              >
+              <PortalDisclosure className="portal-machine-agents-clip" open={open} ownerSelector=".portal-machine-row">
                 {() => (
                   <div className="portal-machine-agents">
                     {group.length > 0 ? (

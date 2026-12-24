@@ -235,3 +235,101 @@ def test_generated_file_helper_can_follow_the_returned_cursor(tmp_path):
     assert end["content"] == "2|last word"
     assert end["text"] == "last word"
     assert "next_read" not in end
+
+
+def test_url_on_another_line_does_not_unmask_env_or_yaml_secrets(tmp_path, monkeypatch):
+    """P1: a URL on line 1 must not disable assignment redaction on later lines."""
+    env_text = (
+        "API_BASE_URL=https://api.example.com/v1?token=callback_query_ok\n"
+        "db_password=Xy9!mK2pQ7zR4wV8\n"
+        "service.secret = Jk8#nP3qW6tZ2bM9\n"
+        f"LONG_BLOB={'x' * 2200}\n"
+    )
+    env_file = tmp_path / ".env"
+    env_file.write_text(env_text, encoding="utf-8")
+    monkeypatch.setattr(tool, "_denied_or_directory_listing", lambda *a: None)
+    first = json.loads(tool.read_file_tool(str(env_file), offset=2, limit=3, task_id="p1-env"))
+    assert "Xy9!mK2pQ7zR4wV8" not in first["content"]
+    assert "Jk8#nP3qW6tZ2bM9" not in first["content"]
+    col = json.loads(tool.read_file_tool(str(env_file), offset=2, limit=1, column_offset=1, task_id="p1-env-col"))
+    assert "Xy9!mK2pQ7zR4wV8" not in col["content"]
+    url_col = json.loads(tool.read_file_tool(str(env_file), offset=1, limit=1, column_offset=1, task_id="p1-env-url"))
+    assert "https://api.example.com/v1?token=callback_query_ok" in url_col["content"]
+
+    cfg_dir = tmp_path / ".hermes"
+    cfg_dir.mkdir()
+    cfg_file = cfg_dir / "config.yaml"
+    cfg_file.write_text(
+        "base_url: https://api.example.com/v1?key=keep_me_query\n"
+        "service_password: Zm7$vL4rT9pX2cK8\n"
+        f"note: {'y' * 2200}\n",
+        encoding="utf-8",
+    )
+    cfg_page = json.loads(tool.read_file_tool(str(cfg_file), offset=2, limit=2, task_id="p1-cfg"))
+    assert "Zm7$vL4rT9pX2cK8" not in cfg_page["content"]
+    cfg_col = json.loads(tool.read_file_tool(str(cfg_file), offset=2, limit=1, column_offset=1, task_id="p1-cfg-col"))
+    assert "Zm7$vL4rT9pX2cK8" not in cfg_col["content"]
+    # Confirm other callers keep URL query parameters intact while masking non-URL lines.
+    mixed = "callback: https://api.example.com/cb?token=roundtrip_ok\nservice_password: Zm7$vL4rT9pX2cK8\n"
+    for fn in (
+        redact.redact_sensitive_text,
+        redact.redact_terminal_output,
+        redact.redact_for_egress,
+    ):
+        out = fn(mixed) if fn is not redact.redact_terminal_output else fn(mixed, "cat .env")
+        assert "token=roundtrip_ok" in out
+        assert "Zm7$vL4rT9pX2cK8" not in out
+    assert "Zm7$vL4rT9pX2cK8" not in redact.redact_derived_text(mixed)
+    assert "token=roundtrip_ok" in redact.redact_code_output(mixed)
+
+
+def test_placeholder_cursor_fields_do_not_break_ordinary_reads(tmp_path):
+    """P2: zero/empty/default placeholder cursor args behave like omitted args."""
+    path = tmp_path / "plain.txt"
+    path.write_text("first\nsecond\n", encoding="utf-8")
+    for idx, kwargs in enumerate((
+        {"column_offset": 0},
+        {"column_offset": 1},
+        {"file_version": ""},
+        {"column_offset": 0, "file_version": ""},
+        {"column_offset": "null"},
+    )):
+        res = json.loads(tool.read_file_tool(str(path), task_id=f"p2-placeholders-{idx}", **kwargs))
+        assert "error" not in res, (kwargs, res)
+        assert "1|first\n2|second" in res["content"]
+    # Explicit column_offset=1 with limit=1 and empty file_version restarts the line cleanly.
+    restart = json.loads(tool.read_file_tool(str(path), offset=1, limit=1, column_offset=1, file_version="", task_id="p2-restart"))
+    assert restart["content"] == "1|first"
+    # Empty file_version past column 1 is still rejected.
+    bad = json.loads(tool.read_file_tool(str(path), offset=1, limit=1, column_offset=2, file_version="", task_id="p2-bad"))
+    assert "error" in bad
+
+
+def test_repeated_column_reads_hit_consecutive_read_loop_guard(tmp_path):
+    """P2: repeating the same next_read warns on call 3 and blocks on call 4."""
+    path = tmp_path / "loop.txt"
+    cursor = preview(path, "a" * 2100 + "tail")["next_read"]
+    r1 = json.loads(tool.read_file_tool(task_id="columns-a", **cursor))
+    r2 = json.loads(tool.read_file_tool(task_id="columns-a", **cursor))
+    r3 = json.loads(tool.read_file_tool(task_id="columns-a", **cursor))
+    r4 = json.loads(tool.read_file_tool(task_id="columns-a", **cursor))
+    assert "_warning" not in r1 and "_warning" not in r2
+    assert "_warning" in r3
+    assert "BLOCKED:" in r4.get("error", "")
+
+
+def test_continuation_backend_failure_preserves_clipped_preview(tmp_path, monkeypatch):
+    """P2: an error while preparing next_read falls back to the already-read clipped preview."""
+    path = tmp_path / "drop.txt"
+    path.write_text("a" * 2200 + "\n", encoding="utf-8")
+
+    def boom(self, target, max_bytes):
+        raise OSError("shell spawn failed")
+
+    monkeypatch.setattr(tool.ShellFileOperations, "read_text_for_continuation", boom)
+    res = json.loads(tool.read_file_tool(str(path), task_id="p2-drop"))
+    assert "error" not in res
+    assert "1|aaaa" in res["content"]
+    assert "next_read" not in res
+    explicit = json.loads(tool.read_file_tool(str(path), offset=1, limit=1, column_offset=1, task_id="p2-drop-col"))
+    assert "error" in explicit

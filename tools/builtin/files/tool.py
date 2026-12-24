@@ -737,7 +737,10 @@ def _column_page(
     offset: int, limit: int, task_id: str, snapshot: tuple | None = None, version: str | None = None,
 ) -> tuple[list[str], str]:
     """Return complete redacted lines and a version covering the original and visible text."""
-    data, error = file_ops.read_text_for_continuation(target, _COLUMN_READ_MAX_BYTES)
+    try:
+        data, error = file_ops.read_text_for_continuation(target, _COLUMN_READ_MAX_BYTES)
+    except Exception:  # health: allow BLE001 -- backend failures must preserve an already-read preview
+        return [], "Could not read file for column pagination."
     if data is None:
         return [], error or "Could not read file for column pagination."
     if snapshot and hashlib.sha256(data).digest() != snapshot[-1]:
@@ -816,6 +819,21 @@ def _read_file_columns(
         fragment["text"] = piece
     if after <= len(content):
         fragment["next_read"] = _column_cursor(path, line, after, digest)
+    with _read_tracker_lock:
+        count = _bump_consecutive(_task_data(task_id), ("read_columns", path, line, column, hash(piece)))
+    if count >= 4:
+        return tool_error(
+            f"BLOCKED: You have read this exact file region {count} times in a row. "
+            "No content is returned for this repeated request. "
+            "STOP re-reading and proceed with your task.",
+            path=path,
+            already_read=count,
+            **{GUARDRAIL_REFUSAL_KEY: True})
+    if count >= 3:
+        fragment["_warning"] = (
+            f"You have read this exact file region {count} times consecutively. "
+            "Use the content returned by this read. "
+            "If you are stuck in a loop, stop reading and proceed with writing or responding.")
     return json.dumps(fragment, ensure_ascii=False)
 
 
@@ -864,6 +882,20 @@ def _read_page_hints(result: ReadResult, result_dict: dict, limit: int) -> None:
             "to keep context usage efficient."))
 
 
+def _normalize_column_cursor(
+    column_offset: int | None, file_version: str | None, tail: int | None, limit: int,
+) -> tuple[int | None, str | None]:
+    """Treat blank/zero-filled optional cursor fields as omitted on ordinary line reads."""
+    if file_version == "":
+        file_version = None
+    if file_version is None and (
+        column_offset == "null"
+        or (type(column_offset) is int and (column_offset == 0 or (column_offset == 1 and (tail or limit != 1))))
+    ):
+        column_offset = None
+    return column_offset, file_version
+
+
 def read_file_tool(
     path: str, offset: int = 1, limit: int = DEFAULT_READ_LIMIT, task_id: str = "default",
     *, column_offset: int | None = None, file_version: str | None = None,
@@ -879,6 +911,7 @@ def read_file_tool(
         raw_offset = offset
         offset, limit = normalize_read_pagination(offset, limit)
         tail, limit = tail_request(raw_offset, limit)
+        column_offset, file_version = _normalize_column_cursor(column_offset, file_version, tail, limit)
 
         if column_offset is not None and (
             tail or type(column_offset) is not int or column_offset < 1 or limit != 1

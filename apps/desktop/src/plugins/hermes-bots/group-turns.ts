@@ -14,12 +14,10 @@ import { $groupChats, $groupClarify, appendGroupChatEntry, updateGroupChat } fro
 import type { GroupChatRoom } from './group-chat'
 import {
   failedTurnBoundaryRow,
-  getSyncedExternalGroupDisplayCount,
   groupTranscriptRowText,
   isCanonicalGroupResume,
   isGroupResumeMessagesOmitted,
   mirrorExternalGroupWrites,
-  recordSyncedExternalGroupCount,
   syntheticGroupUserRow
 } from './group-external-writes'
 import {
@@ -1111,10 +1109,13 @@ function clearGroupTurnMarker(group: string, member: GroupMember, turn: string) 
 function summarizeGroupPollSnapshot(state: GroupSessionSnapshot | null, before: number) {
   const messages = Array.isArray(state?.messages) ? state.messages : []
   const messagesOmitted = isGroupResumeMessagesOmitted(state)
-  const count = messagesOmitted && typeof state?.message_count === 'number' ? state.message_count : messages.length
-  const maybeGrew = count > before || (messagesOmitted && typeof state?.message_count !== 'number')
+  // On canonical gateways, `message_count` counts only active rows, whereas
+  // `before` is the full displayed transcript length (which keeps archived
+  // rows after history compression). When `messagesOmitted` is true we fetch
+  // the full transcript once the turn settles instead of gating on the count.
+  const maybeGrew = messagesOmitted || messages.length > before
 
-  return { count, maybeGrew, messages, messagesOmitted }
+  return { maybeGrew, messages, messagesOmitted }
 }
 
 async function resolveSettledPollReply(
@@ -1125,8 +1126,7 @@ async function resolveSettledPollReply(
   before: number,
   failedThisTurn: boolean,
   messages: GroupTurnTranscriptMessage[],
-  messagesOmitted: boolean,
-  maybeGrew: boolean
+  messagesOmitted: boolean
 ): Promise<
   | { kind: 'dead' }
   | { failedNotice: null | string; kind: 'none' }
@@ -1135,7 +1135,7 @@ async function resolveSettledPollReply(
 > {
   let resolvedMessages = messages
 
-  if (messagesOmitted && maybeGrew && !failedThisTurn) {
+  if (messagesOmitted && !failedThisTurn) {
     let full: GroupSessionSnapshot | null
 
     try {
@@ -1237,8 +1237,8 @@ async function pollGroupMemberTurn(context: GroupTurnPollContext): Promise<null 
     const died = failedThisTurn || (failure !== null && maybeGrew)
 
     if ((maybeGrew || died) && done) {
-      // Poll ticks stay lightweight while the member runs; fetch the messages
-      // once the turn settles and looks like it produced a new row.
+      // Poll ticks stay lightweight while the member runs; fetch the full
+      // transcript once the turn settles so compressed histories never stall.
       const outcome = await resolveSettledPollReply(
         member,
         stored,
@@ -1247,8 +1247,7 @@ async function pollGroupMemberTurn(context: GroupTurnPollContext): Promise<null 
         before,
         failedThisTurn,
         messages,
-        messagesOmitted,
-        maybeGrew
+        messagesOmitted
       )
 
       if (outcome.kind === 'dead') {
@@ -1315,9 +1314,6 @@ async function pollGroupMemberTurn(context: GroupTurnPollContext): Promise<null 
 }
 
 function tryReuseInitialBaselineSnapshot(
-  group: string,
-  sessionKey: string,
-  storedId: null | string,
   initialSnapshot: GroupSessionSnapshot | undefined,
   initialCanonical: boolean,
   initialOmittedCount: number | undefined,
@@ -1336,10 +1332,6 @@ function tryReuseInitialBaselineSnapshot(
   }
 
   if (initialCanonical && initialOmittedCount === 0) {
-    if (storedId) {
-      recordSyncedExternalGroupCount(group, sessionKey, storedId, 0, 0)
-    }
-
     return {
       before: 0,
       leftover: retainedGroupTurnKey(initialSnapshot),
@@ -1348,27 +1340,13 @@ function tryReuseInitialBaselineSnapshot(
     }
   }
 
-  if (initialCanonical && storedId && initialOmittedCount !== undefined) {
-    const syncedDisplay = getSyncedExternalGroupDisplayCount(group, sessionKey, storedId, initialOmittedCount)
-
-    if (syncedDisplay !== undefined) {
-      // Omit `messages` (undefined, not `[]`) so `mirrorExternalGroupWrites` does not reset the cursor to 0.
-      return {
-        before: syncedDisplay,
-        leftover: retainedGroupTurnKey(initialSnapshot),
-        runtimeIds,
-        snapshot: { ...initialSnapshot, messages: undefined }
-      }
-    }
-  }
-
   return null
 }
 
 async function prepareGroupTurnBaseline(
-  group: string,
+  _group: string,
   member: GroupMember,
-  thread: string,
+  _thread: string,
   runtime: string,
   stored: GroupMemberSessionHandle['stored'],
   fresh?: boolean,
@@ -1391,15 +1369,10 @@ async function prepareGroupTurnBaseline(
     runtimeIds.add(initialSnapshot.session_id)
   }
 
-  const sessionKey = groupSessionKey(thread, member)
-  const storedId = typeof stored === 'string' && stored ? stored : null
   const initialCanonical = isCanonicalGroupResume(initialSnapshot)
   const initialOmittedCount =
     typeof initialSnapshot?.message_count === 'number' ? initialSnapshot.message_count : undefined
   const reused = tryReuseInitialBaselineSnapshot(
-    group,
-    sessionKey,
-    storedId,
     initialSnapshot,
     initialCanonical,
     initialOmittedCount,
@@ -1422,10 +1395,6 @@ async function prepareGroupTurnBaseline(
 
     if (pre?.session_id) {
       runtimeIds.add(pre.session_id)
-    }
-
-    if (initialCanonical && storedId && initialOmittedCount !== undefined && Array.isArray(pre?.messages)) {
-      recordSyncedExternalGroupCount(group, sessionKey, storedId, initialOmittedCount, pre.messages.length)
     }
   } catch {
     /* lazy session — zero messages */
@@ -1567,19 +1536,6 @@ function resolveStrandedTargetSession(
   return { sessionKey, stored, targetSessionId }
 }
 
-function recordHarvestedExternalCount(
-  canonical: boolean,
-  stored: GroupMemberSessionHandle['stored'],
-  group: string,
-  sessionKey: string,
-  omittedCount: number | undefined,
-  displayCount: number
-): void {
-  if (canonical && typeof stored === 'string' && stored && omittedCount !== undefined) {
-    recordSyncedExternalGroupCount(group, sessionKey, stored, omittedCount, displayCount)
-  }
-}
-
 async function resolveStrandedHarvestMessages(
   group: string,
   member: GroupMember,
@@ -1647,7 +1603,7 @@ export async function harvestStrandedGroupReply(group: string, member: GroupMemb
     // The marker's own thread owns the session the reply is stranded in —
     // the harvest must not resume a sibling thread's transcript and post
     // its answer here.
-    const { sessionKey, stored, targetSessionId } = resolveStrandedTargetSession(
+    const { targetSessionId } = resolveStrandedTargetSession(
       room,
       group,
       strandedThread,
@@ -1780,7 +1736,6 @@ export async function harvestStrandedGroupReply(group: string, member: GroupMemb
     // #93813: whatever else reached the session while the turn was stranded
     // follows the late reply into the room.
     mirrorExternalGroupWrites(group, member, strandedThread, messages)
-    recordHarvestedExternalCount(canonical, stored, group, sessionKey, omittedCount, messages.length)
   } finally {
     binding.dispose()
   }

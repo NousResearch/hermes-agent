@@ -1718,7 +1718,84 @@ describe('group image attachments', () => {
     expect(fullAfterSubmit.length).toBeLessThanOrEqual(1)
   })
 
-  it('omits messages during busy stranded harvest, preserves marker on full-read failure, and skips baseline resume when already synced', async () => {
+  it('fetches the settled reply when canonical omitted message_count stays below displayed baseline after compression', async () => {
+    const room = await loadRoom()
+    const transcript = Array.from({ length: 100 }, (_, i) => ({
+      content: i % 2 === 0 ? `u-${i}` : `a-${i}`,
+      role: i % 2 === 0 ? 'user' : 'assistant'
+    }))
+    let submitted = false
+    let pollsAfterSubmit = 0
+    const origRequest = host.request as (...args: any[]) => Promise<any>
+    host.request = async (method: string, params: any, ...rest: any[]) => {
+      if (method === 'session.resume') {
+        const omit = params?.omit_messages === true
+
+        if (submitted && omit) {
+          pollsAfterSubmit += 1
+
+          if (pollsAfterSubmit === 1) {
+            return {
+              info: { desktop_protocol: 'hermes-gateway-v1' },
+              message_count: 20,
+              messages: [],
+              messages_omitted: true,
+              running: true,
+              session_id: 'rt-comp',
+              session_key: 'sid-comp'
+            }
+          }
+
+          if (transcript.length === 100) {
+            transcript.push(
+              { content: roomPrompt('RoomComp'), role: 'user' },
+              { content: 'compressed-reply', role: 'assistant' }
+            )
+          }
+
+          return {
+            info: { desktop_protocol: 'hermes-gateway-v1' },
+            message_count: 22,
+            messages: [],
+            messages_omitted: true,
+            running: false,
+            session_id: 'rt-comp',
+            session_key: 'sid-comp'
+          }
+        }
+
+        return {
+          info: { desktop_protocol: 'hermes-gateway-v1' },
+          message_count: submitted ? 22 : 20,
+          messages: omit ? [] : transcript.map(m => ({ ...m })),
+          messages_omitted: omit,
+          running: false,
+          session_id: 'rt-comp',
+          session_key: 'sid-comp'
+        }
+      }
+
+      if (method === 'prompt.submit') {
+        submitted = true
+
+        return { ok: true, session_id: 'rt-comp', turn_id: 'turn-comp' }
+      }
+
+      return origRequest(method, params, ...rest)
+    }
+
+    room.chat.updateGroupChat('RoomComp', current => {
+      current.externalCursors = { helper: 100 }
+      current.sessions = { helper: 'sid-comp' }
+
+      return current
+    })
+
+    const reply = await room.turns.runGroupChatMemberTurn('RoomComp', LOCAL_MEMBER, 'do work', 't-comp', [])
+    expect(reply).toBe('compressed-reply')
+  })
+
+  it('omits messages during busy stranded harvest and preserves marker on full-read failure', async () => {
     const room = await loadRoom()
     const ext = await import('./group-external-writes')
     const transcript = Array.from({ length: 2000 }, (_, i) => ({
@@ -1784,7 +1861,7 @@ describe('group image attachments', () => {
     expect(resumes[0].omit).toBe(true)
     expect(room.chat.$groupChats.get().Strand2k.stranded?.helper).toBe(2000)
 
-    // 3) Retry succeeds: fetches full once, posts exact late reply, clears marker, and caches synced count.
+    // 3) Retry succeeds: fetches full once, posts exact late reply, and clears marker.
     failFull = false
     resumes.length = 0
     await room.turns.harvestStrandedGroupReply('Strand2k', LOCAL_MEMBER)
@@ -1793,9 +1870,11 @@ describe('group image attachments', () => {
     expect(room.chat.$groupChats.get().Strand2k.stranded?.helper).toBeUndefined()
     expect(log(room, 'Strand2k').at(-1)?.text).toBe('late-2k-answer')
 
-    // 4) Subsequent sweep on unchanged canonical 2,002-message session sends 0 full resumes.
+    // 4) Subsequent idle sweep re-reads when compression shrinks active count back to 2,002.
     resumes.length = 0
+    transcript.push({ content: 'after-harvest-q', role: 'user' }, { content: 'after-harvest-a', role: 'assistant' })
     await ext.sweepExternalGroupWrites('Strand2k', [LOCAL_MEMBER])
-    expect(resumes.map(r => r.omit)).toEqual([true])
+    expect(resumes.map(r => r.omit)).toEqual([true, false])
+    expect(log(room, 'Strand2k').at(-1)?.text).toBe('after-harvest-a')
   })
 })

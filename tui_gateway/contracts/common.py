@@ -171,7 +171,8 @@ class ToolLabel(Payload):
 class TranscriptMessage(OpenModel):
     """One transcript row as the gateway PROJECTS it for renderers (``session_history._project_history``):
     ``text``, display-only ``timestamp`` / ``display_kind`` / ``display_metadata``, the durable ``row_id``
-    rewind targets, and for tool rows raw ``content``, ``tool_call_id``, ``name``, ``context`` and ``args``.
+    rewind targets, and for tool rows raw ``content``, ``tool_call_id``, ``name``, ``context`` and ``args``,
+    with ``not_run`` on a ``terminal`` row whose command was denied or blocked.
     Assistant detail sidecars (``reasoning``, …) ride as extra keys."""
 
     role: str
@@ -186,6 +187,7 @@ class TranscriptMessage(OpenModel):
     context: str | None = None
     args: dict[str, JsonValue] | None = None
     labels: list[ToolLabel] | None = None
+    not_run: bool | None = None
     reasoning: str | None = None
 
 

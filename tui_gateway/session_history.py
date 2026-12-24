@@ -357,6 +357,7 @@ def _history_to_messages(history: list[dict], *, profile_home=None, image_urls: 
     """``image_urls=False`` is the ``inline_images=false`` projection (#116511): image parts render ``[image]``
     so a remote client's history read stays kilobytes instead of re-transmitting every stored attachment."""
     from agent.history_commentary import project_history_commentary
+    from session_rules.tool_outcomes import is_refused_tool_result
     from session_rules.turns import withheld_prompt_text
     from tui_gateway.display_bounds import bounded_display_metadata, bounded_display_text
 
@@ -404,6 +405,7 @@ def _history_to_messages(history: list[dict], *, profile_home=None, image_urls: 
                              **({"content": m.get("content")} if name in {"write_file", "patch", "skill_manage", "clarify"} else {}),
                              **{key: m[key] for key in ("tool_call_id", "timestamp", "display_metadata")
                                 if m.get(key) is not None},
+                             **({"not_run": True} if name == "terminal" and is_refused_tool_result(m) else {}),
                              **({"args": args} if args else {}), **({"labels": labels} if labels else {})})
             continue
         # Verified native images already projected as refs; bound every remaining inline payload

@@ -16,7 +16,7 @@ describe('copy scopes', () => {
     ])
   })
 
-  it('cmd: terminal commands of the latest command-running turn only', () => {
+  it('cmd: terminal commands that ran in the latest command-running turn only', () => {
     const cmds = latestCommands([
       { role: 'user', text: 'old' },
       { args: { command: 'echo stale' }, name: 'terminal', role: 'tool' },
@@ -24,8 +24,10 @@ describe('copy scopes', () => {
       { args: { path: 'x' }, name: 'read_file', role: 'tool' },
       { args: { command: 'make test' }, name: 'terminal', role: 'tool' },
       { args: { command: 'git status' }, name: 'terminal', role: 'tool' },
+      { args: { command: 'rm -rf build' }, name: 'terminal', not_run: true, role: 'tool' },
       { role: 'assistant', text: 'done' },
-      { role: 'user', text: 'thanks' }
+      { role: 'user', text: 'clean up' },
+      { args: { command: 'rm -rf dist' }, name: 'terminal', not_run: true, role: 'tool' }
     ])
 
     expect(cmds.map(c => c.text)).toEqual(['make test', 'git status'])

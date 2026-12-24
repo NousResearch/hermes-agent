@@ -86,34 +86,27 @@ function hiddenCalls() {
   >
 }
 
-const disposers: Array<() => void> = []
+/** Start the scheduler the plugin starts and let its first pass settle. The
+ *  sweep is scheduled on a macrotask, then runs as an unawaited promise
+ *  chain — three turns is well past what its resolved awaits need. */
+async function runSweep() {
+  const { startHideSweepScheduler } = await import('./session-sweep')
 
-/** Start the scheduler the plugin starts and let its first pass settle.
- *  Pass `includeTitleSweep: true` (default) to also advance past the 60 s quiet
- *  window so the one-time legacy title sweep runs. */
-async function runSweep(includeTitleSweep = true) {
-  const { startHideSweepScheduler, TITLE_SWEEP_QUIET_MS } = await import('./session-sweep')
+  startHideSweepScheduler({})
 
-  startHideSweepScheduler({ onDispose: fn => disposers.push(fn) })
-  await vi.advanceTimersByTimeAsync(0)
-
-  if (includeTitleSweep) {
-    // Advance clock to fire the 60 s quiet sweep while restoring Date back to 1_000_000
-    // so the age fixtures below (written against 1000 s) stay exact.
-    await vi.advanceTimersByTimeAsync(TITLE_SWEEP_QUIET_MS)
+  for (let turn = 0; turn < 3; turn += 1) {
+    await new Promise(resolve => setTimeout(resolve, 0))
   }
-
-  await Promise.resolve()
 }
 
 beforeEach(() => {
   vi.resetModules()
   vi.clearAllMocks()
-  disposers.length = 0
-  // Subtract TITLE_SWEEP_QUIET_MS so after advancing 60 s for the quiet title sweep,
-  // `Date.now() / 1000` equals 1000 s (what the age fixtures below are written against).
-  vi.useFakeTimers()
-  vi.setSystemTime(1_000_000 - 60_000)
+  // Date only: the scheduler's own setTimeout must stay real so runSweep can
+  // simply wait for it. 1_000_000ms puts `Date.now() / 1000` at 1000s, which
+  // is what the age fixtures below are written against.
+  vi.useFakeTimers({ toFake: ['Date'] })
+  vi.setSystemTime(1_000_000)
   groupChats.value = {}
   lastRoster.value = []
   hostMock.listPersistedSessions.mockResolvedValue({ sessions: [] })
@@ -123,11 +116,56 @@ beforeEach(() => {
 })
 
 afterEach(() => {
-  while (disposers.length) {
-    disposers.pop()?.()
-  }
-
   vi.useRealTimers()
+})
+
+describe('regression guards (no profile-completion memory or row-loop abort)', () => {
+  it('rechecks a profile when a pre-reconnect listing finishes after gateway open', async () => {
+    lastRoster.value = [{ name: 'alpha' } as RosterRow]
+    let release!: () => void
+    hostMock.listPersistedSessions
+      .mockImplementationOnce(async () => {
+        await new Promise<void>(resolve => {
+          release = resolve
+        })
+
+        return { sessions: [] }
+      })
+      .mockResolvedValue({ sessions: [{ id: 'late', started_at: 1, title: 'Bot Chat' }] })
+
+    await runSweep()
+    expect(hostMock.listPersistedSessions).toHaveBeenCalledTimes(1)
+    const [onGateway] = hostMock.state.gateway.listen.mock.calls[0] as unknown as [(state: string) => void]
+    onGateway('closed')
+    onGateway('open')
+    release()
+
+    for (let turn = 0; turn < 5; turn += 1) {
+      await new Promise(resolve => setTimeout(resolve, 0))
+    }
+
+    expect(hostMock.listPersistedSessions).toHaveBeenCalledTimes(2)
+    expect(hiddenCalls().map(([, options]) => options.sessionId)).toEqual(['late'])
+  })
+
+  it('continues hiding remaining eligible rows when one hide rejects', async () => {
+    lastRoster.value = [{ name: 'alpha' } as RosterRow]
+    hostMock.listPersistedSessions.mockResolvedValue({
+      sessions: [
+        { id: 'bad', started_at: 1, title: 'Group: room' },
+        { id: 'ok-1', started_at: 1, title: 'Group: room' },
+        { id: 'ok-2', started_at: 1, title: 'Group: room' }
+      ]
+    })
+    hostMock.setPersistedSessionHidden
+      .mockRejectedValueOnce(new Error('HTTP 404'))
+      .mockResolvedValueOnce(undefined)
+      .mockResolvedValueOnce(undefined)
+
+    await runSweep()
+
+    expect(hiddenCalls().map(([, options]) => options.sessionId)).toEqual(['bad', 'ok-1', 'ok-2'])
+  })
 })
 
 describe('the id half: group room member sessions', () => {
@@ -345,110 +383,6 @@ describe('the title half: each roster bot’s own profile listing', () => {
       ])
     } finally {
       delete (hostMock.state as { connectionId?: { get: () => string } }).connectionId
-    }
-  })
-
-  it('defers the title sweep until 60 s quiet, runs profiles sequentially, remembers each (connection, profile), and skips during replies or switches', async () => {
-    const { startHideSweepScheduler, TITLE_SWEEP_QUIET_MS } = await import('./session-sweep')
-    const store = new Map<string, unknown>()
-    const storage = { get: <T,>(k: string, fallback: T) => (store.has(k) ? (store.get(k) as T) : fallback), set: (k: string, v: unknown) => store.set(k, v) }
-    const makeAtom = <T,>(initial: T) => {
-      let value = initial
-      const listeners = new Set<(next: T) => void>()
-
-      return {
-        get: () => value,
-        listen: (fn: (next: T) => void) => {
-          listeners.add(fn)
-
-          return () => listeners.delete(fn)
-        },
-        set: (next: T) => {
-          value = next
-          for (const fn of listeners) {
-            fn(value)
-          }
-        }
-      }
-    }
-    const busy = makeAtom(false)
-    const activeSessionId = makeAtom<null | string>('rt-1')
-    const gateway = makeAtom('open')
-    const extraState = hostMock.state as Record<string, unknown>
-    extraState.busy = busy
-    extraState.activeSessionId = activeSessionId
-    extraState.gateway = gateway
-
-    groupChats.value = { Core: { sessions: { alpha: 'room-known' } } }
-    lastRoster.value = [{ name: 'alpha' }, { name: 'beta' }] as RosterRow[]
-
-    let releaseAlpha!: () => void
-    const alphaStarted = new Promise<void>(resolve => {
-      hostMock.listPersistedSessions.mockImplementationOnce(async () => {
-        resolve()
-        await new Promise<void>(done => { releaseAlpha = done })
-
-        return { sessions: [] }
-      })
-    })
-    hostMock.listPersistedSessions.mockResolvedValue({ sessions: [] })
-
-    try {
-      startHideSweepScheduler({ onDispose: fn => disposers.push(fn), storage })
-      await vi.advanceTimersByTimeAsync(0)
-      // Known-id hides run immediately; title sweep has not started.
-      expect(hiddenCalls().map(([, o]) => o.sessionId)).toEqual(['room-known'])
-      expect(hostMock.listPersistedSessions).not.toHaveBeenCalled()
-
-      // A chat switch at 30 s resets the 60 s quiet window.
-      await vi.advanceTimersByTimeAsync(30_000)
-      activeSessionId.set('rt-2')
-      await vi.advanceTimersByTimeAsync(59_000)
-      expect(hostMock.listPersistedSessions).not.toHaveBeenCalled()
-
-      // Wait the final second -> only the first profile starts (sequential, not parallel).
-      await vi.advanceTimersByTimeAsync(1_000)
-      await alphaStarted
-      expect(hostMock.listPersistedSessions).toHaveBeenCalledTimes(1)
-
-      // Start a reply while alpha is in flight -> beta must wait until 60 s quiet after the reply ends.
-      busy.set(true)
-      releaseAlpha()
-      await vi.advanceTimersByTimeAsync(0)
-      expect(hostMock.listPersistedSessions).toHaveBeenCalledTimes(1)
-
-      await vi.advanceTimersByTimeAsync(TITLE_SWEEP_QUIET_MS)
-      expect(hostMock.listPersistedSessions).toHaveBeenCalledTimes(1)
-
-      busy.set(false)
-      await vi.advanceTimersByTimeAsync(TITLE_SWEEP_QUIET_MS)
-      expect(hostMock.listPersistedSessions).toHaveBeenCalledTimes(2)
-
-      // Activity on the same connection does not re-list already-swept profiles.
-      hostMock.listPersistedSessions.mockClear()
-      activeSessionId.set('rt-3')
-      await vi.advanceTimersByTimeAsync(TITLE_SWEEP_QUIET_MS)
-      expect(hostMock.listPersistedSessions).not.toHaveBeenCalled()
-
-      // Gateway reconnect clears scheduler-local swept keys so newly created Bot Chats are discovered.
-      gateway.set('closed')
-      gateway.set('open')
-      await vi.advanceTimersByTimeAsync(TITLE_SWEEP_QUIET_MS)
-      expect(hostMock.listPersistedSessions).toHaveBeenCalledTimes(2)
-
-      // Fresh scheduler start (plugin reload) starts with an empty swept set even with the same storage.
-      hostMock.listPersistedSessions.mockClear()
-      disposers.forEach(dispose => dispose())
-      disposers.length = 0
-      vi.resetModules()
-      const fresh = await import('./session-sweep')
-      fresh.startHideSweepScheduler({ onDispose: fn => disposers.push(fn), storage })
-      await vi.advanceTimersByTimeAsync(TITLE_SWEEP_QUIET_MS)
-      expect(hostMock.listPersistedSessions).toHaveBeenCalledTimes(2)
-    } finally {
-      delete extraState.busy
-      delete extraState.activeSessionId
-      extraState.gateway = { listen: vi.fn(() => () => undefined) }
     }
   })
 })

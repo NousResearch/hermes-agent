@@ -4,9 +4,6 @@ import { atom } from 'nanostores'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 const gatewayState = atom<'closed' | 'open'>('closed')
-const activeSessionId = atom<null | string>(null)
-const focusedSessionId = atom<null | string>(null)
-const focusedStoredSessionId = atom<null | string>(null)
 
 const listPersistedSessions = vi.fn(async (_route: unknown, options: { profile: string }) => ({
   sessions: [{ id: `${options.profile}-bot`, profile: options.profile, started_at: 1, title: 'Bot Chat' }]
@@ -37,9 +34,6 @@ vi.mock('@hermes/plugin-sdk', async importOriginal => {
       setPersistedSessionHidden,
       state: {
         ...sdk.host.state,
-        activeSessionId,
-        focusedSessionId,
-        focusedStoredSessionId,
         gateway: gatewayState,
         profile: atom('default')
       }
@@ -48,9 +42,7 @@ vi.mock('@hermes/plugin-sdk', async importOriginal => {
 })
 
 const { createPluginContext } = await import('@/contrib/plugin')
-const { $lastRoster } = await import('./data')
 const { default: plugin } = await import('./plugin')
-const { TITLE_SWEEP_QUIET_MS } = await import('./session-sweep')
 
 const flushSweep = async () => {
   await vi.advanceTimersByTimeAsync(0)
@@ -59,58 +51,52 @@ const flushSweep = async () => {
 
 afterEach(() => {
   gatewayState.set('closed')
-  activeSessionId.set(null)
-  focusedSessionId.set(null)
-  focusedStoredSessionId.set(null)
-  $lastRoster.set([])
-  window.localStorage.clear()
   vi.clearAllMocks()
   vi.useRealTimers()
 })
 
 describe('Bot Mode hidden-session reconciliation lifecycle', () => {
-  it('runs the title sweep after 60 s quiet, ignores last_active roster churn and loaded-tile drafts, re-runs after reconnect, and stops with disposal', async () => {
+  it('uses persisted REST on load/reconnect and stops with plugin disposal', async () => {
     vi.useFakeTimers()
     const disposers: Array<() => void> = []
-
-    // Loaded session tile in focus beside a fresh primary draft must not block cleanup.
-    focusedStoredSessionId.set('tile-stored-1')
-    focusedSessionId.set('tile-rt-1')
-    activeSessionId.set(null)
 
     plugin.register(createPluginContext(plugin.id, dispose => disposers.push(dispose)))
 
     gatewayState.set('open')
     await flushSweep()
-    // Does not run on immediate load before the quiet window elapses.
-    expect(listPersistedSessions).not.toHaveBeenCalled()
+    gatewayState.set('closed')
+    gatewayState.set('open')
+    await flushSweep()
+    gatewayState.set('closed')
+    gatewayState.set('open')
+    await flushSweep()
 
-    // Background last_active churn on the same roster identities must not reset the 60 s quiet timer.
-    $lastRoster.set([{ last_active: 1, name: 'alpha' } as never])
-    await vi.advanceTimersByTimeAsync(TITLE_SWEEP_QUIET_MS / 2)
-    $lastRoster.set([{ last_active: 2, name: 'alpha' } as never])
-    await vi.advanceTimersByTimeAsync(TITLE_SWEEP_QUIET_MS / 2)
-    expect(listPersistedSessions.mock.calls.map(([, options]) => options.profile)).toEqual(['alpha'])
-    expect(setPersistedSessionHidden).toHaveBeenCalledTimes(1)
-    expect(setPersistedSessionHidden.mock.calls.map(([, options]) => options)).toEqual([
-      expect.objectContaining({ hidden: true, profile: 'alpha', sessionId: 'alpha-bot' })
+    expect(listPersistedSessions).toHaveBeenCalledTimes(6)
+    expect(listPersistedSessions.mock.calls.map(([, options]) => options.profile)).toEqual([
+      'alpha',
+      'beta',
+      'alpha',
+      'beta',
+      'alpha',
+      'beta'
     ])
+    expect(setPersistedSessionHidden).toHaveBeenCalledTimes(6)
+    expect(setPersistedSessionHidden.mock.calls.map(([, options]) => options)).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ hidden: true, profile: 'alpha', sessionId: 'alpha-bot' }),
+        expect.objectContaining({ hidden: true, profile: 'beta', sessionId: 'beta-bot' })
+      ])
+    )
     expect(request.mock.calls.some(([method]) => method === 'session.list' || method === 'session.set_hidden')).toBe(
       false
     )
-
-    // Subsequent reconnect clears scheduler-local swept keys so newly created Bot Chats are hidden.
-    gatewayState.set('closed')
-    gatewayState.set('open')
-    await vi.advanceTimersByTimeAsync(TITLE_SWEEP_QUIET_MS)
-    expect(listPersistedSessions).toHaveBeenCalledTimes(2)
 
     disposers.forEach(dispose => dispose())
     const readsAtDispose = listPersistedSessions.mock.calls.length
 
     gatewayState.set('closed')
     gatewayState.set('open')
-    await vi.advanceTimersByTimeAsync(TITLE_SWEEP_QUIET_MS)
+    await flushSweep()
 
     expect(listPersistedSessions).toHaveBeenCalledTimes(readsAtDispose)
   })

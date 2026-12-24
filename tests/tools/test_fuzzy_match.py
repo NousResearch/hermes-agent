@@ -137,6 +137,33 @@ class TestWrappedProse:
         assert err is None and count == 2
         assert out == prefix + "Updated." + middle + "Updated." + suffix
 
+    @pytest.mark.parametrize("nl", ["\n", "\r\n", "\r"])
+    @pytest.mark.parametrize("shape", ["replace", "v4a"])
+    def test_a_blank_line_the_edit_does_not_show_is_never_deleted(self, tmp_path, monkeypatch, nl, shape):
+        """A blank line is structure, not wrapping. An edit that left one out (V4A models strip the
+        blank context line's lone space) matched across it, deleted it and reported success."""
+        import json
+
+        from tools.builtin.files.tool import patch_tool
+
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path / ".hermes"))
+        target = tmp_path / "conf.ini"
+        original = nl.join(["[db]", "host = a", "", "port = 1", "user = u", ""]).encode()
+        target.write_bytes(original)
+        args = ({"path": str(target), "old_string": "[db]\nhost = a\nport = 1", "new_string": "[db]\nhost = a\nport = 2"}
+                if shape == "replace" else
+                {"patch": f"*** Begin Patch\n*** Update File: {target}\n@@\n [db]\n host = a\n\n-port = 1\n+port = 2\n*** End Patch"})
+        json.loads(patch_tool(**args))
+        assert target.read_bytes() in (original, original.replace(b"port = 1", b"port = 2"))
+
+
+@pytest.mark.parametrize("replace_all", [False, True])
+def test_missing_blank_line_cannot_redirect_edit_to_another_section(replace_all):
+    original = "[worker1]\nthreads = 4\n\ntimeout = 30\n\n[worker2]\nthreads = 4\ntimeout = 30\n"
+    old = "[worker1]\nthreads = 4\ntimeout = 30"
+    out, count, _, error = fuzzy_find_and_replace(original, old, old.replace("30", "60"), replace_all=replace_all)
+    assert error and count == 0 and out == original
+
 
 class TestIndentDifference:
     def test_different_indentation(self):

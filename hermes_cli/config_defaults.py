@@ -1,3 +1,4 @@
+# health: allow FILE_LINES -- pure-data DEFAULT_CONFIG: checkpoints.trust_stat_cache is one key plus its user-facing comment
 """Default configuration data for Hermes Agent: DEFAULT_CONFIG and OPTIONAL_ENV_VARS.
 
 Pure-data leaf module — must not import from hermes_cli.config. Comments are the user-facing
@@ -486,6 +487,11 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "max_total_size_mb": 500,
         # Skip files larger than this (MB) when staging (datasets, model weights). 0 = no filter.
         "max_file_size_mb": 10,
+        # Keep git's index stat cache between checkpoints so staging only re-hashes files whose
+        # size/mtime/ctime changed (much faster on large trees). Off by default because a same-size
+        # rewrite that restores the old mtime (cp -p, archive extraction, re-stamping builds) can
+        # then be missed -- on Windows at any time, since the indexed ctime is the creation time.
+        "trust_stat_cache": False,
         # Background sweep (CLI helper thread / gateway housekeeping tick, at most once per
         # min_interval_hours; never on the startup path — its git gc can block for tens of seconds):
         # deletes projects whose last_touch is older than retention_days, GCs the shared store when

@@ -95,6 +95,53 @@ def test_repository_progress_reaches_terminal_before_newline(tmp_path, verbose):
         assert text.endswith("checkout: 100%\n")
 
 
+def test_fresh_pinned_clone_downloads_its_files_with_progress(tmp_path):
+    # A blobless checkout fetches file contents through git's lazy fetch, which
+    # prints nothing through a pipe. The checkout must find them already fetched
+    # by a step that shows progress, so it is run here with lazy fetch forbidden.
+    def git(cwd: Path, *args: str) -> str:
+        return subprocess.run(["git", "-C", str(cwd), *args], check=True, capture_output=True,
+                              text=True, encoding="utf-8", errors="replace").stdout.strip()
+
+    origin = tmp_path / "origin.git"
+    source = tmp_path / "source"
+    subprocess.run(["git", "init", "--bare", "-b", "main", str(origin)], check=True, capture_output=True)
+    source.mkdir()
+    git(source, "init", "-b", "main")
+    git(source, "config", "user.email", "fixture@example.invalid")
+    git(source, "config", "user.name", "Fixture")
+    (source / "docs").mkdir()
+    for name in ("README", "docs/guide.txt"):
+        (source / name).write_text(f"{name} contents\n", encoding="utf-8")
+    git(source, "add", ".")
+    git(source, "commit", "-m", "pinned")
+    pin = git(source, "rev-parse", "HEAD")
+    (source / "README").write_text("newer tip\n", encoding="utf-8")
+    git(source, "commit", "-am", "tip")
+    git(source, "push", origin.as_posix(), "main")
+    git(origin, "config", "uploadpack.allowFilter", "true")
+    git(origin, "config", "uploadpack.allowAnySHA1InWant", "true")
+
+    destination = tmp_path / "install"
+    script = (f"export HERMES_REPO_URL={shlex.quote(origin.as_uri())} GIT_PROGRESS_DELAY=0\n"
+              f"source {shlex.quote(INSTALL_SH.as_posix())} --manifest --commit {pin} "
+              f"--dir {shlex.quote(destination.as_posix())}\n")
+    script += r"""
+        sleep() { :; }
+        git() {
+            case " $* " in *" checkout "*) GIT_NO_LAZY_FETCH=1 command git "$@"; return ;; esac
+            command git "$@"
+        }
+        stage_repository
+    """
+    _terminal_output(tmp_path, script)
+    assert (destination / "docs/guide.txt").read_text(encoding="utf-8") == "docs/guide.txt contents\n"
+    assert (destination / "README").read_text(encoding="utf-8") == "README contents\n"
+    log = (tmp_path / "home/logs/install.log").read_text(encoding="utf-8")
+    download = log.split("==> Downloading files (attempt 1 of 2)", 1)[1].split("==> Checking out", 1)[0]
+    assert "Receiving objects: 100%" in download, log
+
+
 def test_terminal_run_keeps_output_in_the_log_and_shows_it_only_on_failure(tmp_path):
     screen, log = _on_terminal(tmp_path / "ok", 0)
     assert "noisy" not in screen and "rc=0" in screen

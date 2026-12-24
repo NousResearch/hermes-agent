@@ -722,7 +722,11 @@ export const itApp = {
       turnErrorTitle: 'Il turno non è riuscito',
       backgroundDoneTitle: 'Attività in background completata',
       backgroundFailedTitle: 'Attività in background non riuscita',
-      creditsTitle: 'Crediti'
+      creditsTitle: 'Crediti',
+      scheduleTitle: 'Hermes vuole pianificare un’attività',
+      scheduleTitleNamed: (session: string) => `Hermes vuole pianificare un’attività: ${session}`,
+      scheduleEditTitle: 'Hermes vuole modificare un’attività pianificata',
+      scheduleEditTitleNamed: (session: string) => `Hermes vuole modificare un’attività pianificata: ${session}`
     },
     configIssues: {
       title: 'Problemi in config.yaml',
@@ -1972,7 +1976,12 @@ export const itApp = {
     copiedOutput: 'Copiato!',
     copyOutput: 'Copia output',
     reloadRetry: 'Ricarica e riprova',
-    openLogs: 'Apri i log'
+    openLogs: 'Apri i log',
+    chooseCloudAgents: 'Seleziona uno o più agenti. Il primo che selezioni si apre subito.',
+    runLocally: 'Esegui Hermes su questo computer',
+    fullDesktopDownload: 'Scarica l’app desktop completa.',
+    remoteAccessOff: 'All’inizio gli agenti remoti non hanno accesso a questo computer.',
+    changeCloudAccount: 'Usa un altro account o team'
   },
   onboarding: itOnboarding,
 } satisfies TranslationOverrides

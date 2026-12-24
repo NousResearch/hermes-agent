@@ -868,6 +868,18 @@ Lascia vuoto per conservare il ${mode} predefinito.`,
           pending: 'Cercare nella cronologia delle chat',
         },
       },
+      cronRow: {
+              running: 'Impostazione di una routine',
+              leftOutUnnamed: 'Esclusa una routine',
+              done: { create: (name: string) => `Impostata «${name}»` },
+              unnamed: {
+                create: 'Impostata una routine',
+                update: 'Aggiornata una routine',
+                remove: 'Rimossa una routine',
+                pause: 'Messa in pausa una routine',
+                resume: 'Ripresa una routine'
+              }
+            },
     },
     mcpSetup: {
       reloadFailed: 'Server salvato, ma il ricaricamento degli strumenti MCP non è riuscito: verranno caricati nella prossima chat',

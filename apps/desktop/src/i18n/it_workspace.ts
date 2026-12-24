@@ -933,7 +933,9 @@ export const itWorkspace = {
     steerRanSeparatelyTitle: 'Inviata come messaggio a sé',
     steerRanSeparatelyBody: 'La connessione è caduta prima che Hermes inserisse la correzione nel turno in corso, quindi la coda l’ha eseguita come turno a sé. È stata consegnata e non viene inviata di nuovo: la risposta è nella chat.',
     steerRanSeparatelyFailedTitle: 'Inviata come messaggio a sé, ma non riuscita',
-    steerRanSeparatelyFailedBody: 'La connessione è caduta prima che Hermes inserisse la correzione nel turno in corso, quindi la coda l’ha eseguita come turno a sé, che è terminato con un errore. È stata consegnata e non viene inviata di nuovo: l’errore è nella chat.'
+    steerRanSeparatelyFailedBody: 'La connessione è caduta prima che Hermes inserisse la correzione nel turno in corso, quindi la coda l’ha eseguita come turno a sé, che è terminato con un errore. È stata consegnata e non viene inviata di nuovo: l’errore è nella chat.',
+    queuedAutomatic: (count: number) => `${count} ${count === 1 ? 'automatico' : 'automatici'}`,
+    queueAutomaticNote: 'Automatico, non inviato da te'
   },
   statusStack: {
     hideStack: 'Nascondi lo stack di stato',

@@ -754,6 +754,26 @@ export const itAssistant = {
                 unknown: 'Non indicata'
               },
               source: { verified: 'verificato', configured: 'configurato', unknown: 'sconosciuto' }
+            },
+      schedule: {
+              title: 'Pianificare questa attività?',
+              allowSession: 'Consenti per questa chat',
+              alwaysAllowMenu: 'Consenti sempre le nuove attività…',
+              alwaysTitle: 'Consentire sempre le nuove attività?',
+              alwaysDescription:
+                'Le attività suggerite da Hermes che inviano messaggi solo a te verranno salvate senza chiedere prima. Per quelle che pubblicano altrove, e per ogni modifica a un’attività, la conferma viene ancora chiesta. Per tornare a riceverla sempre, rimuovi cron_create da command_allowlist in config.yaml.',
+              timedOutSystemLine:
+                'Tempo di approvazione scaduto: l’attività non è stata creata. Chiedi a Hermes di riprovare o aumenta il limite in Impostazioni → Sicurezza → Tempo di approvazione.',
+              editTitle: 'Modificare questa attività?',
+              editTimedOutSystemLine:
+                'Tempo di approvazione scaduto: l’attività non è stata modificata. Chiedi a Hermes di riprovare o aumenta il limite in Impostazioni → Sicurezza → Tempo di approvazione.',
+              batchTitle: 'Pianificare queste attività?',
+              batchSelected: (kept: number, total: number) => `${kept} di ${total} selezionate`,
+              batchNone: 'Seleziona almeno un’attività da consentire',
+              savedJob: (name: string) => `«${name}» salvata`,
+              undo: 'Annulla',
+              undone: 'Rimossa',
+              undoFailed: 'Impossibile rimuovere'
             }
     },
     clarify: itClarify,
@@ -1028,6 +1048,28 @@ export const itAssistant = {
               unknown: 'Esito sconosciuto',
               unknownDetail:
                 'Non è arrivata risposta, quindi l’azione potrebbe essere già avvenuta nell’app. Se modifica qualcosa lì, controlla prima di riprovare.'
+            },
+      cronRow: {
+              savedNotScheduled: 'Salvata ma non pianificata',
+              running: 'Pianificazione di un’attività',
+              leftOut: (name: string) => `Esclusa «${name}»`,
+              leftOutUnnamed: 'Esclusa un’attività',
+              proposed: (name: string) => `Proposta «${name}»`,
+              proposedUnnamed: 'Proposta un’attività',
+              done: {
+                create: (name: string) => `Pianificata «${name}»`,
+                update: (name: string) => `Aggiornata «${name}»`,
+                remove: (name: string) => `Rimossa «${name}»`,
+                pause: (name: string) => `Messa in pausa «${name}»`,
+                resume: (name: string) => `Ripresa «${name}»`
+              },
+              unnamed: {
+                create: 'Pianificata un’attività',
+                update: 'Aggiornata un’attività',
+                remove: 'Rimossa un’attività',
+                pause: 'Messa in pausa un’attività',
+                resume: 'Ripresa un’attività'
+              }
             }
     }
   },

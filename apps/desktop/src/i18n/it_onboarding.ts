@@ -124,5 +124,7 @@ export const itOnboarding: TranslationOverrides['onboarding'] = {
     signInAgain: 'Accedi di nuovo',
     remove: label => `Rimuovi ${label}`,
     removeDetail: 'Hermes smette di usare questo account e dimentica il suo accesso su questo computer. L’account in sé non cambia.'
-  }
+  },
+  defaultReadyDesc: 'Puoi cambiare il modello predefinito adesso o in qualsiasi momento dal composer.',
+  defaultUnchangedDesc: 'Il modello predefinito non è cambiato. I nuovi modelli sono pronti nel selettore dei modelli.'
 }

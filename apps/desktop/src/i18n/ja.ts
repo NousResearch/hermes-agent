@@ -1378,7 +1378,8 @@ export const jaOverrides = {
       sshErrPlatform:
         'サポートされていないリモートプラットフォームです。Hermes Desktop の SSH モードは Linux、macOS、Windows のリモートホストに対応しています。',
       sshRetryPaused: (seconds: number) => `再試行を ${seconds} 秒間停止しています。`,
-      sshErrTimeout: 'SSH 接続がタイムアウトしました。ホストが到達不能、またはスリープ中の可能性があります。',
+      sshErrTimeout:
+        'SSH 接続がタイムアウトしました。ホストが到達不能、またはスリープ中の可能性があります。SSH 鍵の使用に承認が必要な場合は、承認待ちのリクエストがないか確認してください。',
       sshErrUpdateRequired: 'Desktop SSH で接続する前に、リモートホストの Hermes を更新してください。',
       sshErrInteractiveAuth:
         'Tailscale SSH では対話的なブラウザー確認が必要です。ターミナルで `ssh <host> true` を実行して確認を完了し、再試行してください。Hermes は SSH を非対話的に実行します。',

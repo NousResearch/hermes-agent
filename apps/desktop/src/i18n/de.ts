@@ -2069,7 +2069,8 @@ export const deOverrides = {
       sshErrPlatform:
         'Nicht unterstützte Remote-Plattform. Der Desktop-SSH-Modus von Hermes unterstützt Linux-, macOS- und Windows-Remote-Hosts.',
       sshRetryPaused: (seconds: number) => `Erneuter Versuch für ${seconds} Sek. pausiert.`,
-      sshErrTimeout: 'SSH-Verbindung ist ausgelaufen. Der Host ist möglicherweise nicht erreichbar oder schläft.',
+      sshErrTimeout:
+        'SSH-Verbindung ist ausgelaufen. Der Host ist möglicherweise nicht erreichbar oder schläft. Falls Ihr SSH-Schlüssel eine Freigabe erfordert, prüfen Sie, ob eine Anfrage aussteht.',
       sshErrUpdateRequired: 'Aktualisieren Sie Hermes auf dem Remote-Host, bevor Sie sich mit Desktop-SSH verbinden.',
       sshErrInteractiveAuth:
         'Tailscale SSH erfordert eine interaktive Browser-Prüfung. Führen Sie im Terminal `ssh <host> true` aus, schließen Sie die Prüfung ab und versuchen Sie es erneut – Hermes führt SSH nicht interaktiv aus.',

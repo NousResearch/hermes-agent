@@ -2075,7 +2075,8 @@ export const frOverrides = {
       sshErrPlatform:
         'Plateforme distante non prise en charge. Le mode SSH de Hermes Desktop supporte les hôtes distants Linux, macOS et Windows.',
       sshRetryPaused: (seconds: number) => `Nouvelle tentative suspendue pendant ${seconds} s.`,
-      sshErrTimeout: "Expiration de la connexion SSH. L'hôte peut être inaccessible ou en veille.",
+      sshErrTimeout:
+        "Expiration de la connexion SSH. L'hôte peut être inaccessible ou en veille. Si votre clé SSH nécessite une approbation, vérifiez si une demande est en attente.",
       sshErrUpdateRequired: "Mettez à jour Hermes sur l'hôte distant avant de vous connecter avec Desktop SSH.",
       sshErrInteractiveAuth:
         'Tailscale SSH exige une vérification interactive dans le navigateur. Exécutez `ssh <host> true` dans le terminal, terminez la vérification, puis réessayez — Hermes exécute SSH de façon non interactive.',

@@ -673,6 +673,23 @@ test('SSH probe never creates or closes a ControlMaster', async () => {
   assert.ok(!args.some(value => /Control(?:Master|Path|Persist)/.test(value)))
 })
 
+const browserCheck = 'To authenticate, visit: https://login.tailscale.com/a/example-one-time-check'
+
+test('no-mux: a pending browser check is reported from the only probe, without its one-time URL', async () => {
+  // A second attempt would time out and hide the original diagnosis (#173825).
+  const spawnFn = scriptedSpawn([{ hang: true, stderr: browserCheck }, { hang: true }])
+  const logs: string[] = []
+  const conn = new SshConnection(
+    { host: 'box', user: 'me' },
+    { spawnFn, mux: false, connectTimeoutMs: 25, rememberLog: line => logs.push(line) }
+  )
+
+  await assert.rejects(conn.open(), { kind: SSH_ERROR.INTERACTIVE_AUTH })
+  assert.equal(spawnFn.calls.length, 1)
+  assert.ok(logs.some(line => line.includes(`failed (kind=${SSH_ERROR.INTERACTIVE_AUTH},`)))
+  assert.doesNotMatch(logs.join('\n'), /example-one-time-check/)
+})
+
 test('no-mux: open() reports the first auth failure without a second probe', async () => {
   const spawnFn = scriptedSpawn([
     { code: 255, stderr: 'me@box: Permission denied (publickey).' },

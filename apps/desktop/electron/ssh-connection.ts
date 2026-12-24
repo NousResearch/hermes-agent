@@ -885,7 +885,10 @@ class SshConnection {
 
     if (err?.kind !== 'superseded') {
       const code = raw && typeof raw === 'object' && 'code' in raw ? String(raw.code) : '?'
-      const stderr = String(sshCloseStderr(raw)).trim().slice(-500) || '(empty)'
+      // A browser challenge can include a one-time URL even when ssh exits immediately.
+      const stderr = err.kind === SSH_ERROR.INTERACTIVE_AUTH
+        ? '(interactive check required)'
+        : String(sshCloseStderr(raw)).trim().slice(-500) || '(empty)'
 
       this._logLine(
         `connect to ${target(this.user, this.host)}:${this.port} failed ` +

@@ -2065,7 +2065,8 @@ export const esOverrides = {
       sshErrPlatform:
         'Plataforma remota no compatible. El modo SSH de Hermes Desktop admite hosts remotos Linux, macOS y Windows.',
       sshRetryPaused: (seconds: number) => `Reintento en pausa durante ${seconds} s.`,
-      sshErrTimeout: 'La conexión SSH agotó el tiempo de espera. Es posible que el host no responda o esté en reposo.',
+      sshErrTimeout:
+        'La conexión SSH agotó el tiempo de espera. Es posible que el host no responda o esté en reposo. Si tu clave SSH requiere aprobación, comprueba si hay una solicitud pendiente.',
       sshErrUpdateRequired: 'Actualiza Hermes en el host remoto antes de conectarte con Desktop SSH.',
       sshErrInteractiveAuth:
         'Tailscale SSH requiere una comprobación interactiva del navegador. Ejecuta `ssh <host> true` en la terminal, completa la comprobación y vuelve a intentarlo; Hermes ejecuta SSH de forma no interactiva.',

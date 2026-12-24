@@ -8,7 +8,8 @@ Muse Code's Write tool, which flags when a new file nearly duplicates an existin
 Advisory only: the write always proceeds; the hint rides on the success result. Runs only for
 the local environment (the host filesystem is the write target there) and only for files that
 did not exist before the write. Same-directory, same-extension siblings within a size band are
-compared as line multisets (linear), never with a sequence diff (quadratic on repeated lines).
+compared as multisets of non-blank lines (linear), never with a sequence diff (quadratic on repeated
+lines). Blank lines are formatting: they count neither as shared content nor toward the total.
 """
 
 from __future__ import annotations
@@ -46,12 +47,17 @@ def _is_credential_path(path: str) -> bool:
             or bool(get_read_block_error(path)) or _is_secret_file_arg(path))
 
 
+def _content_lines(text: str) -> list[str]:
+    """The lines of *text* that hold something other than whitespace, unchanged."""
+    return [line for line in text.splitlines() if line.strip()]
+
+
 def find_near_duplicate(resolved: str, new_content: str) -> tuple[str, float, int] | None:
     """``(sibling_name, similarity, shared_lines)`` for the most similar same-extension sibling of a
     NOT-yet-existing ``resolved`` path when it clears the floor; else None. Pure host-filesystem logic."""
     if not resolved or os.path.lexists(resolved) or not (_MIN_CHARS <= len(new_content) <= _MAX_CHARS):
         return None
-    new_lines = new_content.splitlines()
+    new_lines = _content_lines(new_content)
     if len(new_lines) < _MIN_LINES:
         return None
     directory, name = os.path.split(resolved)
@@ -89,7 +95,7 @@ def find_near_duplicate(resolved: str, new_content: str) -> tuple[str, float, in
             continue
         if b"\x00" in raw:
             continue
-        old_lines = raw.decode("utf-8", errors="replace").splitlines()
+        old_lines = _content_lines(raw.decode("utf-8", errors="replace"))
         if not old_lines:
             continue
         shared = sum((Counter(old_lines) & new_counter).values())
@@ -112,6 +118,6 @@ def near_duplicate_hint(file_ops, resolved: str | None, new_content: str) -> str
     sibling, ratio, shared = match
     return (
         f"New file {os.path.basename(resolved)!r} is {ratio:.0%} line-identical to existing sibling {sibling!r} "
-        f"({shared:,} shared lines). If this was meant to replace or extend that file, edit it with patch instead "
+        f"({shared:,} shared non-blank lines). If this was meant to replace or extend that file, edit it with patch instead "
         "of leaving a parallel copy; if both files are intended, ignore this."
     )

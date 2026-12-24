@@ -28,6 +28,15 @@ def test_new_file_that_copies_a_sibling_is_flagged_and_a_fresh_one_is_not(tmp_pa
     # An EXISTING target is an overwrite, not a new copy: never flagged here.
     assert find_near_duplicate(str(tmp_path / "utils.py"), copy) is None
 
+    # Blank lines are not shared content: 90 of them around 10 unrelated lines is no copy, while the
+    # same layout around the same 10 lines still is, and only those 10 are counted.
+    def spaced(word: str) -> str:
+        return "\n" * 45 + "  \n" * 45 + "".join(f"{word} = {i}  # padding padding\n" for i in range(10))
+
+    (tmp_path / "blank.cfg").write_text(spaced("alpha"), encoding="utf-8")
+    assert find_near_duplicate(str(tmp_path / "blank2.cfg"), spaced("bravo")) is None
+    assert find_near_duplicate(str(tmp_path / "blank2.cfg"), spaced("alpha")) == ("blank.cfg", 1.0, 10)
+
     # Credentials are never compared against or named, by file name or by folder.
     for cred in ("server.key", "credentials.json"):
         (tmp_path / cred).write_text(original, encoding="utf-8")

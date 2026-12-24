@@ -179,3 +179,72 @@ def test_read_never_mixes_two_generations_of_a_session(tmp_path, own_reader):
             with patch.object(type(store.messages), "read_transcript", racing):
                 raced = session_search(session_id="long", persistence=store)
             assert raced in (before, session_search(session_id="long", persistence=store))
+
+
+def _read_while_writer_holds(db, checkout):
+    """session_search on a writable store whose writer mutex another thread takes right after the session lookup and
+    holds until the transcript is first read (or 3 s pass): the reply, and whether the call waited on the writer before
+    reading the transcript."""
+    import threading
+
+    import tools.session_search_tool as tool
+
+    holder, messages = raw_holder(db), db.messages
+    held, reached, waited = threading.Event(), threading.Event(), threading.Event()
+    read, lookup = type(messages).read_transcript, tool._get_session_meta
+
+    def hold_writer():
+        with holder._lock:
+            held.set()
+            if not reached.wait(3):
+                waited.set()
+
+    writer = threading.Thread(target=hold_writer, daemon=True)
+
+    def looked_up(*a, **kw):
+        meta = lookup(*a, **kw)
+        writer.start()
+        assert held.wait(10)
+        return meta
+
+    def reading(self, *a, **kw):
+        reached.set()
+        return read(self, *a, **kw)
+
+    with patch.object(holder, "_checkout_read_conn", side_effect=lambda: checkout(reached.is_set())), \
+            patch.object(tool, "_get_session_meta", looked_up), \
+            patch.object(type(messages), "read_transcript", reading):
+        try:
+            out = session_search(session_id="long", persistence=db)
+        finally:
+            reached.set()
+            writer.join(10)
+    return out, waited.is_set()
+
+
+@pytest.mark.parametrize("pool", ["saturated", "freed_during_the_write"])
+def test_read_without_a_free_reader_never_waits_on_the_writer_first(tmp_path, pool):
+    """No pooled reader free when the read starts: no wait on the writer mutex before the single transcript read,
+    which keeps its own pool wait (taking a reader freed meanwhile) and its writer timeout."""
+    with open_persistence(profile_scope(home=tmp_path), eager=True) as db:
+        _long_session(db)
+        expected = session_search(session_id="long", persistence=db)
+        real = raw_holder(db)._checkout_read_conn
+
+        def checkout(transcript_read_started):  # a reader frees once the snapshot has found none
+            return real() if pool == "freed_during_the_write" and transcript_read_started else None
+        out, waited = _read_while_writer_holds(db, checkout)
+    assert not waited, "the read waited on the writer mutex before reading the transcript"
+    if pool == "freed_during_the_write":
+        assert out == expected
+
+
+def test_read_on_a_store_without_a_read_pool_never_waits_on_the_writer_first(tmp_path):
+    with open_persistence(profile_scope(home=tmp_path), eager=True) as db:
+        _long_session(db)
+        expected = session_search(session_id="long", persistence=db)
+        with patch.object(raw_holder(db), "_wal_active", False):
+            real = raw_holder(db)._checkout_read_conn
+            out, waited = _read_while_writer_holds(db, lambda _started: real())
+    assert not waited, "the read waited on the writer mutex before reading the transcript"
+    assert out == expected

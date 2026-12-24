@@ -308,6 +308,7 @@ class PluginManager(PluginLoaderMixin, PluginDispatchMixin, PluginLedgerMixin):
         # load deadlines, replacement_coordinator transactions, platform_registry, or user callbacks).
         self._registration_lock = threading.RLock()
         self._inflight_loads: dict[str, set[PluginContext]] = {}
+        self._plugin_unload_gen: dict[str, int] = {}
         self._platform_auto_rearm: dict[str, tuple[int, float]] = {}
         self._discovered: bool = False
         # Set once a sweep has finished: ``_discovered`` flips when one starts (re-entrancy guard).

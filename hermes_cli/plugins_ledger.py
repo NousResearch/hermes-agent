@@ -85,6 +85,7 @@ class PluginLedgerMixin:
     _unload_generation: int
     _registration_lock: threading.RLock
     _inflight_loads: dict[str, set[Any]]
+    _plugin_unload_gen: dict[str, int]
     _platform_auto_rearm: dict[str, tuple[int, float]]
 
     def _track_registration(
@@ -298,6 +299,11 @@ class PluginLedgerMixin:
                 target_keys = set(self._ownership_ledger) | set(self._plugins) | set(self._inflight_loads)
             else:
                 target_keys = self._unload_target_keys(self._resolve_plugin_key(plugin))
+                # Bump per-plugin unload epoch atomically BEFORE releasing _registration_lock so a
+                # deferred loader that already passed its pre-load check cannot enter or commit after
+                # targeted unload started (even while unload is busy in _dispose_registrations).
+                for key in target_keys:
+                    self._plugin_unload_gen[key] = self._plugin_unload_gen.get(key, 0) + 1
             inflight_ctxs = [
                 ctx for key in target_keys for ctx in list(self._inflight_loads.get(key, ()))
             ]

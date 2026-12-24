@@ -1238,3 +1238,70 @@ def test_targeted_unload_drops_platform_rearmer_from_registry(tmp_path, monkeypa
         probe.gate.set()
         _cleanup_manager(manager, platform)
 
+
+@pytest.mark.parametrize("succeed", [True, False])
+def test_targeted_unload_between_loader_check_and_phase1_leaves_nothing_live(
+    tmp_path, monkeypatch, succeed
+):
+    """If targeted unload starts after _loader's cancelled check but before Phase 1 records ctx as
+    in flight (and is busy disposing an earlier handle), the deferred load must not publish a live
+    platform, active handles, or a stale _plugins record whether it succeeds or fails."""
+    from gateway.platform_registry import platform_registry
+
+    home = tmp_path / f"home_unload_vs_{succeed}"
+    _write_home(home, timeout=1.5)
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    platform = f"unloadvs_{int(succeed)}"
+    body = (
+        "def register(ctx):\n"
+        f"    ctx.register_platform({platform!r}, 'U', lambda config: object(), lambda: True)\n"
+        if succeed
+        else "def register(ctx):\n    raise RuntimeError('boom')\n"
+    )
+    manifest = _write_platform_plugin(home, platform, body)
+    manager = _make_manager(home)
+    disposing = threading.Event()
+    loaded_done = threading.Event()
+    passed = threading.Event()
+
+    def slow_release() -> None:
+        disposing.set()
+        loaded_done.wait(3.0)
+
+    orig_load = manager._load_plugin_scoped
+
+    def paused_load(*args, **kwargs):
+        passed.set()
+        disposing.wait(2.0)
+        try:
+            return orig_load(*args, **kwargs)
+        finally:
+            loaded_done.set()
+
+    t_load = threading.Thread(target=lambda: platform_registry.get(platform), daemon=True)
+    t_unload = threading.Thread(target=lambda: manager.unload(f"{platform}-platform"), daemon=True)
+    try:
+        manager._register_deferred_platform(manifest)
+        manager._track_registration(manifest, "callback", "slow", slow_release)
+        monkeypatch.setattr(manager, "_load_plugin_scoped", paused_load)
+        t_load.start()
+        assert passed.wait(2.0)
+        t_unload.start()
+        t_load.join(5.0)
+        t_unload.join(5.0)
+        assert not t_load.is_alive() and not t_unload.is_alive()
+        assert disposing.is_set(), "overlap with targeted unload dispose was not forced"
+        assert f"{platform}-platform" not in manager._plugins
+        assert platform_registry.get(platform) is None
+        active_handles = [
+            r.kind for r in manager._ownership_ledger.get(f"{platform}-platform", ()) if r.active
+        ]
+        assert active_handles == []
+    finally:
+        disposing.set()
+        loaded_done.set()
+        t_load.join(2.0)
+        t_unload.join(2.0)
+        if not t_load.is_alive() and not t_unload.is_alive():
+            _cleanup_manager(manager, platform)
+

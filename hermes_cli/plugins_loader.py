@@ -59,10 +59,11 @@ _PLUGIN_HOST_CREATE_LOCK = threading.Lock()
 _IN_PLUGIN_LOAD: contextvars.ContextVar[Optional[list[PluginContext]]] = contextvars.ContextVar(
     "hermes_plugin_load_scope", default=None,
 )
-# Deferred platform cancellation probe bound by _lease_deferred_platform._loader around _load_plugin_scoped.
-_DEFERRED_LOAD_CANCEL: contextvars.ContextVar[Optional[Callable[[], bool]]] = contextvars.ContextVar(
-    "hermes_deferred_load_cancel", default=None,
-)
+# Deferred platform cancellation context bound by _lease_deferred_platform._loader around
+# _load_plugin_scoped: (is_cancelled_fn, expected_global_unload_gen, expected_plugin_unload_gen).
+_DEFERRED_LOAD_STATE: contextvars.ContextVar[
+    Optional[tuple[Callable[[], bool], int, int]]
+] = contextvars.ContextVar("hermes_deferred_load_state", default=None)
 
 
 _RLOCK_OWNER_RE = re.compile(r"\bowner=(-?\d+)\b")
@@ -514,6 +515,7 @@ class PluginLoaderMixin:
     _plugins_reloaded_listeners: list[Callable]
     _registration_lock: threading.RLock
     _inflight_loads: dict[str, set[Any]]
+    _plugin_unload_gen: dict[str, int]
     _platform_auto_rearm: dict[str, tuple[int, float]]
     if TYPE_CHECKING:  # attributes/methods owned by PluginManager / sibling mixins
         scope_key: str
@@ -740,18 +742,23 @@ class PluginLoaderMixin:
                     acquired = self._acquire_discovery_for_deferred_load(platform_name, scope)
                     try:
                         cancelled = platform_registry.is_deferred_load_cancelled(platform_name, scope=scope)
+                        with self._registration_lock:
+                            expected_global_gen = self._unload_generation
+                            expected_plugin_gen = self._plugin_unload_gen.get(lookup_key, 0)
                     finally:
                         if acquired:
                             self._discovery_lock.release()
                     if cancelled:
                         return
-                    token = _DEFERRED_LOAD_CANCEL.set(
-                        lambda: platform_registry.is_deferred_load_cancelled(platform_name, scope=scope)
-                    )
+                    token = _DEFERRED_LOAD_STATE.set((
+                        lambda: platform_registry.is_deferred_load_cancelled(platform_name, scope=scope),
+                        expected_global_gen,
+                        expected_plugin_gen,
+                    ))
                     try:
                         self._load_plugin_scoped(_manifest)
                     finally:
-                        _DEFERRED_LOAD_CANCEL.reset(token)
+                        _DEFERRED_LOAD_STATE.reset(token)
 
             previous = platform_registry.snapshot_registration(platform_name, scope=scope)
             platform_registry.register_deferred(
@@ -935,7 +942,8 @@ class PluginLoaderMixin:
         if manifest.portable:
             self._load_portable_plugin(manifest, loaded)
             return
-        cancel_check = _DEFERRED_LOAD_CANCEL.get()
+        deferred_state = _DEFERRED_LOAD_STATE.get()
+        cancel_check = deferred_state[0] if deferred_state is not None else None
         # Version gate: skip cleanly (no import, no traceback) on a version mismatch.
         reason = hermes_fit_error(manifest)
         if reason:
@@ -946,16 +954,28 @@ class PluginLoaderMixin:
             warn_if_override(manifest)  # skipped, not failed: the remedy line still names the copy
             if cancel_check is None or not cancel_check():
                 with self._registration_lock:
-                    self._plugins[plugin_key] = loaded
+                    if deferred_state is None or (
+                        self._unload_generation == deferred_state[1]
+                        and self._plugin_unload_gen.get(plugin_key, 0) == deferred_state[2]
+                    ):
+                        self._plugins[plugin_key] = loaded
             return
         if cancel_check is not None and cancel_check():
             return
         module_name = self._policy_module_name(manifest)
         with self._registration_lock:
+            if deferred_state is not None and (
+                self._unload_generation != deferred_state[1]
+                or self._plugin_unload_gen.get(plugin_key, 0) != deferred_state[2]
+            ):
+                return
             # Handles belonging to this plugin before this attempt (deferred lease, predeclared tools);
             # disposed on failure (not on unload cancellation, where unload already swept them).
             prior_regs = tuple(self._ownership_ledger.get(plugin_key, ()))
-            unload_gen = self._unload_generation
+            unload_gen = deferred_state[1] if deferred_state is not None else self._unload_generation
+            plugin_unload_gen = (
+                deferred_state[2] if deferred_state is not None else self._plugin_unload_gen.get(plugin_key, 0)
+            )
             predeclared_module = self._predeclared_modules.pop(plugin_key, None)
             ctx = PluginContext(manifest, self)
             self._inflight_loads.setdefault(plugin_key, set()).add(ctx)
@@ -1024,7 +1044,8 @@ class PluginLoaderMixin:
         finally:
             _ACTIVE_LOAD_CTX.reset(load_token)
         self._finish_plugin_load(
-            manifest, loaded, plugin_key, ctx, prior_regs, unload_gen, cancel_check, registered, caught,
+            manifest, loaded, plugin_key, ctx, prior_regs, unload_gen, plugin_unload_gen,
+            cancel_check, registered, caught,
         )
 
     def _discard_inflight_ctx(self, plugin_key: str, ctx: Any) -> None:
@@ -1046,8 +1067,8 @@ class PluginLoaderMixin:
 
     def _finish_plugin_load(
         self, manifest: PluginManifest, loaded: LoadedPlugin, plugin_key: str, ctx: Any,
-        prior_regs: tuple[Any, ...], unload_gen: int, cancel_check: Optional[Callable[[], bool]],
-        registered: bool, caught: Optional[BaseException],
+        prior_regs: tuple[Any, ...], unload_gen: int, plugin_unload_gen: int,
+        cancel_check: Optional[Callable[[], bool]], registered: bool, caught: Optional[BaseException],
     ) -> None:
         """Phase 3 commit/failure under leaf _registration_lock (never _discovery_lock, never holding
         _registration_lock across external locks, disposals, or callbacks)."""
@@ -1060,6 +1081,7 @@ class PluginLoaderMixin:
             cancelled = (
                 ctx._cancelled_by_unload
                 or self._unload_generation != unload_gen
+                or self._plugin_unload_gen.get(plugin_key, 0) != plugin_unload_gen
                 or deferred_cancelled
             )
             if cancelled:
@@ -1115,7 +1137,11 @@ class PluginLoaderMixin:
             # ordering so waiters polling loaded.load_failed observe the override remedy line too.
             with self._registration_lock:
                 self._discard_inflight_ctx(plugin_key, ctx)
-                if not ctx._cancelled_by_unload and self._unload_generation == unload_gen:
+                if (
+                    not ctx._cancelled_by_unload
+                    and self._unload_generation == unload_gen
+                    and self._plugin_unload_gen.get(plugin_key, 0) == plugin_unload_gen
+                ):
                     self._plugins[plugin_key] = loaded
 
     @staticmethod

@@ -11,12 +11,15 @@ from Hermes at import time and touches the harness only through the helpers modu
 from __future__ import annotations
 
 import base64
+import contextlib
 import hashlib
 import io
 import json
 import logging
 import os
+import re
 import tempfile
+import uuid
 from typing import Any, Callable, Optional
 
 # A png that has not arrived by then will not: a visible tab answers in well under a second, a hidden
@@ -24,6 +27,8 @@ from typing import Any, Callable, Optional
 PNG_DEADLINE_S = 10.0
 JPEG_DEADLINE_S = 60.0
 _HARNESS_MODULE = "browser_harness.helpers"
+SHOT_PREFIX = "browser_exec_"
+SHOT_NAME = re.compile(r"browser_exec_[0-9a-f]{32}\.png")
 _log = logging.getLogger("hermes_browser_use_shot")
 
 
@@ -33,6 +38,43 @@ def _default_shot_path() -> str:
         return str(_ipc._TMP / "shot.png")
     except (ImportError, AttributeError):
         return os.path.join(tempfile.gettempdir(), "shot.png")
+
+
+def _png_bytes(data: bytes, fmt: str, max_dim: Optional[int]) -> bytes:
+    """The capture as png, shrunk to *max_dim* per side when larger."""
+    if fmt == "png" and not max_dim:
+        return data
+    from PIL import Image  # health: allow PLC0415 -- as in _write_shot: Pillow loads only for a jpeg or a resize
+    with Image.open(io.BytesIO(data)) as img:
+        if fmt == "png" and not (max_dim and max(img.size) > max_dim):
+            return data
+        if max_dim and max(img.size) > max_dim:
+            img.thumbnail((max_dim, max_dim))
+        out = io.BytesIO()
+        img.save(out, format="PNG")
+    return out.getvalue()
+
+
+def _publish(png: bytes, shot_dir: str, shot_log: str) -> str:
+    """Save *png* as a new uniquely named file in *shot_dir*, where it appears only once complete, and
+    list its name in *shot_log*, which browser_exec reads back to know which files this call made. The
+    file is staged beside *shot_log*, in a folder no sandbox mounts or syncs."""
+    name = f"{SHOT_PREFIX}{uuid.uuid4().hex}.png"
+    staged = os.path.join(os.path.dirname(shot_log), name)
+    final = os.path.join(shot_dir, name)
+    try:
+        with open(staged, "wb") as f:
+            f.write(png)
+        os.replace(staged, final)
+    finally:
+        with contextlib.suppress(OSError):
+            os.remove(staged)
+    try:
+        with open(shot_log, "a", encoding="utf-8") as log:
+            log.write(name + "\n")
+    except OSError as e:  # the capture exists; it only goes unlisted
+        _log.warning("capture_screenshot: could not list %s: %s", final, e)
+    return final
 
 
 def _bring_to_front_if_hidden(cdp: Callable[..., Any], current_tab: Callable[[], dict]) -> None:
@@ -60,14 +102,17 @@ def _write_shot(data: bytes, path: str, fmt: str) -> None:
 
 
 def make_capture_screenshot(cdp: Callable[..., Any], current_tab: Callable[[], dict],
-                            activate_hidden: Callable[[], bool] = lambda: False) -> Callable[..., str]:
+                            activate_hidden: Callable[[], bool] = lambda: False,
+                            shot_dir: Optional[str] = None, shot_log: Optional[str] = None) -> Callable[..., str]:
     """``activate_hidden()`` is true only on a browser no human watches (cloud): on the user's own or
     connected Chrome, activating the agent's tab would switch the tab they are looking at. Every backend
-    keeps the bounded png attempt and the jpeg fallback."""
+    keeps the bounded png attempt and the jpeg fallback. A capture with no path gets its own file in
+    *shot_dir* when there is one, listed in *shot_log*: the harness's temp dir is out of reach of gateway delivery,
+    ``vision_analyze`` on a remote backend and the sandbox's cache mount, and every capture there is
+    the same ``shot.png``."""
     def capture_screenshot(path=None, full=False, max_dim=None):
-        """Save a PNG of the current viewport. Set max_dim=1800 on a 2x display to keep the file under
-        the 2000px-per-side limit some image-aware LLMs enforce."""
-        path = os.fspath(path or _default_shot_path())  # a pathlib.Path works too
+        """Save a PNG of the current viewport and return its path. Set max_dim=1800 on a 2x display to keep
+        the file under the 2000px-per-side limit some image-aware LLMs enforce."""
         if activate_hidden():
             _bring_to_front_if_hidden(cdp, current_tab)
         fmt = "png"
@@ -83,13 +128,25 @@ def make_capture_screenshot(cdp: Callable[..., Any], current_tab: Callable[[], d
                 raise RuntimeError(
                     f"Page.captureScreenshot timed out (png after {PNG_DEADLINE_S:g}s, "
                     f"jpeg after {JPEG_DEADLINE_S:g}s)") from e
-        _write_shot(base64.b64decode(r["data"]), path, fmt)
+        data = base64.b64decode(r["data"])
+        if not path and shot_dir and shot_log:
+            png = _png_bytes(data, fmt, max_dim)
+            try:
+                return _publish(png, shot_dir, shot_log)
+            except OSError as e:  # an unwritable or vanished cache must not lose the capture
+                _log.warning("capture_screenshot: image cache unavailable, using the harness temp dir: %s", e)
+            path = _default_shot_path()
+            with open(path, "wb") as f:
+                f.write(png)
+            return path
+        path = os.fspath(path or _default_shot_path())  # a pathlib.Path works too
+        _write_shot(data, path, fmt)
         if max_dim:
             from PIL import Image
-            img = Image.open(path)
-            if max(img.size) > max_dim:
-                img.thumbnail((max_dim, max_dim))
-                img.save(path)
+            with Image.open(path) as img:
+                if max(img.size) > max_dim:
+                    img.thumbnail((max_dim, max_dim))
+                    img.save(path)
         return path
     return capture_screenshot
 
@@ -237,12 +294,14 @@ def make_cdp(cdp: Callable[..., Any], log_path: str) -> Callable[..., Any]:
     return tracked_cdp
 
 
-def install(helpers: Any, activate: str = ACTIVATE_NEVER) -> None:
+def install(helpers: Any, activate: str = ACTIVATE_NEVER, shot_dir: Optional[str] = None,
+            shot_log: Optional[str] = None) -> None:
     """Rebind the helpers on the ``browser_harness.helpers`` module before ``browser_harness.run`` star-imports
     them, so the agent's code, the harness's step tracer and recorder all see these. Activation is for
     browsers no human is watching (cloud): there a background tab only costs throttling and blank
     screenshots, so new tabs and hidden tabs being captured are brought to the front; on a user's own
-    Chrome the harness deliberately leaves the visible tab alone. ``activate`` is an ``ACTIVATE_*`` mode."""
+    Chrome the harness deliberately leaves the visible tab alone. ``activate`` is an ``ACTIVATE_*`` mode;
+    ``shot_dir`` is where a capture with no path goes, listed in ``shot_log`` (``make_capture_screenshot``)."""
     log_path = os.environ.get(CREATED_TARGETS_ENV, "")
     if log_path and callable(getattr(helpers, "cdp", None)):
         helpers.cdp = make_cdp(helpers.cdp, log_path)
@@ -251,7 +310,8 @@ def install(helpers: Any, activate: str = ACTIVATE_NEVER) -> None:
     check = _activation_check(activate)
     if _is_harness_helper(helpers.capture_screenshot):
         helpers.capture_screenshot = make_capture_screenshot(helpers.cdp, helpers.current_tab,
-                                                             activate_hidden=check)
+                                                             activate_hidden=check, shot_dir=shot_dir,
+                                                             shot_log=shot_log)
     if activate != ACTIVATE_NEVER and _is_harness_helper(helpers.new_tab):
         helpers.new_tab = make_new_tab(helpers.new_tab, helpers.cdp, activate=check)
 
@@ -259,7 +319,8 @@ def install(helpers: Any, activate: str = ACTIVATE_NEVER) -> None:
 _HARNESS_MODULE_ARGS = ["-m", "browser_harness.run"]
 
 
-def harness_command(cmd: list[str], activate: str, pins: Optional[dict[str, Optional[str]]] = None) -> list[str]:
+def harness_command(cmd: list[str], activate: str, pins: Optional[dict[str, Optional[str]]] = None,
+                    shot_dir: Optional[str] = None, shot_log: Optional[str] = None) -> list[str]:
     """``python -m browser_harness.run`` as a launcher that installs these helpers first. The model's code
     still arrives untouched on stdin (no preamble shifting its traceback line numbers). This file is loaded
     by path: the harness interpreter has no Hermes checkout on sys.path. ``pins`` (``WorkspaceSnapshot.digests()``)
@@ -269,4 +330,5 @@ def harness_command(cmd: list[str], activate: str, pins: Optional[dict[str, Opti
         return cmd
     # health: allow PLC0415 -- this file also loads inside the harness interpreter, which has no Hermes to import
     from browser import harness_launcher
-    return [cmd[0], "-c", harness_launcher.bootstrap("run", os.path.abspath(__file__), activate, pins)]
+    return [cmd[0], "-c", harness_launcher.bootstrap("run", os.path.abspath(__file__), activate, pins, shot_dir,
+                                                     shot_log)]

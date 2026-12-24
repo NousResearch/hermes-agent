@@ -47,10 +47,12 @@ def bootstrap(entry: str, *args: object) -> str:
     )
 
 
-def run(shot_path: str, activate: str, pins: Pins) -> None:
+def run(shot_path: str, activate: str, pins: Pins, shot_dir: Optional[str] = None,
+        shot_log: Optional[str] = None) -> None:
     """The harness process of one browser_exec call. The harness reads ``agent_helpers.py`` and ``.env`` after it
     starts, so a file swapped after browser_exec's own compare is caught here, on the bytes it actually loads
-    (#157913). ``activate`` is an ``ACTIVATE_*`` mode of the screenshot module at ``shot_path``."""
+    (#157913). ``activate`` is an ``ACTIVATE_*`` mode of the screenshot module at ``shot_path``; ``shot_dir`` and
+    ``shot_log`` are where that module saves and lists a capture with no path."""
     read: set[str] = set()
     as_approved = _approval_check(pins, read)
     _helpers_from_source(as_approved, lambda: _require_read(pins, read))
@@ -65,7 +67,7 @@ def run(shot_path: str, activate: str, pins: Pins) -> None:
     import browser_harness.helpers
     import browser_harness.admin
     _require_read(pins, read)
-    shot.install(browser_harness.helpers, activate=activate)
+    shot.install(browser_harness.helpers, activate=activate, shot_dir=shot_dir, shot_log=shot_log)
     runpy.run_module("browser_harness.run", run_name="__main__", alter_sys=True)
 
 

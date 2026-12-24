@@ -269,4 +269,92 @@ describe('a paged reconnect replay', () => {
     socket2.frame({ id: 'srq-live-first', method: 'clarify.ask', params: { session_id: 'screen' } })
     expect(delivered.filter(d => d.id === 'srq-live-first')).toHaveLength(1)
   })
+
+  it.each([false, true])('re-delivers still-open question on session.resume/activate while hiding stale page repeats (replay_paging=%s)', async paging => {
+    const { client, socket } = await dropped(paging ? { replay_paging: true } : {})
+    let attached = false
+    const settled: string[] = []
+    let shown = 0
+    const off = client.onRequest(req => {
+      if (req.id !== 'srq-open') {
+        return
+      }
+      shown += 1
+      req.respond({ answer: attached ? 'accepted' : 'too-early' })
+      if (attached) {
+        settled.push(req.id)
+      }
+    })
+
+    // Hello delivers srq-open before session.resume attaches the viewer; early write is not accepted.
+    socket.frame({
+      id: socket.of('client.hello')[0].id,
+      result: {
+        open_requests: [{ id: 'srq-open', method: 'clarify.ask', params: { session_id: 'screen' } }],
+        per_session_replay: paging
+          ? [page('screen', [delta('screen', 2, '2')], true, 4)]
+          : [page('screen', [delta('screen', 2, '2')], false, 2)]
+      }
+    })
+    await vi.waitFor(() => expect(shown).toBe(1))
+    expect(settled).toEqual([])
+
+    // Stale repeat from follow-up session.events.since (new server) or live frame stays hidden.
+    if (paging) {
+      await vi.waitFor(() => expect(socket.of('session.events.since')).toHaveLength(1))
+      socket.frame({
+        id: socket.of('session.events.since')[0].id,
+        result: {
+          ...page('screen', [delta('screen', 3, '3')], false, 4),
+          open_requests: [{ id: 'srq-open', method: 'clarify.ask', params: { session_id: 'screen' } }]
+        }
+      })
+    } else {
+      const since = client.request('session.events.since', { session_id: 'screen', since_seq: 2 })
+      await vi.waitFor(() => expect(socket.of('session.events.since')).toHaveLength(1))
+      socket.frame({
+        id: socket.of('session.events.since')[0].id,
+        result: {
+          ...page('screen', [], false, 2),
+          open_requests: [{ id: 'srq-open', method: 'clarify.ask', params: { session_id: 'screen' } }]
+        }
+      })
+      await since
+    }
+    socket.frame({ id: 'srq-open', method: 'clarify.ask', params: { session_id: 'screen' } })
+    expect(shown).toBe(1)
+
+    // Authoritative session.resume still reports srq-open: re-delivered and answerable.
+    attached = true
+    const resumed = client.request('session.resume', { session_id: 'screen' })
+    await vi.waitFor(() => expect(socket.of('session.resume').length).toBeGreaterThanOrEqual(1))
+    socket.frame({
+      id: socket.of('session.resume').at(-1)!.id,
+      result: { open_requests: [{ id: 'srq-open', method: 'clarify.ask', params: { session_id: 'screen' } }] }
+    })
+    await resumed
+    expect(shown).toBe(2)
+    expect(settled).toEqual(['srq-open'])
+    const responses = socket.sent.filter(f => (f as unknown as { id?: string; result?: unknown }).id === 'srq-open' && 'result' in f)
+    expect(responses).toHaveLength(2)
+
+    // No-handler fail before attach is also cleared when session.activate reports it still open.
+    off()
+    let shownNoHandler = 0
+    socket.frame({ id: 'srq-nh', method: 'clarify.ask', params: { session_id: 'screen' } })
+    client.onRequest(req => {
+      if (req.id === 'srq-nh') {
+        shownNoHandler += 1
+        req.respond({ answer: 'ok' })
+      }
+    })
+    const activated = client.request('session.activate', { session_id: 'screen' })
+    await vi.waitFor(() => expect(socket.of('session.activate')).toHaveLength(1))
+    socket.frame({
+      id: socket.of('session.activate')[0].id,
+      result: { open_requests: [{ id: 'srq-nh', method: 'clarify.ask', params: { session_id: 'screen' } }] }
+    })
+    await activated
+    expect(shownNoHandler).toBe(1)
+  })
 })

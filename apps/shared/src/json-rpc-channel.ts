@@ -235,6 +235,7 @@ export interface HelloHandshakeResult {
 export type HeartbeatLiveness = 'any-inbound' | 'response'
 
 interface PendingCall {
+  method: string
   reject: (error: Error) => void
   resolve: (value: unknown) => void
   timer?: ReturnType<typeof setTimeout>
@@ -523,6 +524,7 @@ export class JsonRpcRequestChannel {
       }
 
       const pending: PendingCall = {
+        method,
         resolve: value => {
           detachAbort()
           resolve(value as T)
@@ -685,7 +687,7 @@ export class JsonRpcRequestChannel {
     return false
   }
 
-  private deliverOpenRequests(result: unknown): void {
+  private deliverOpenRequests(result: unknown, authoritative = false): void {
     const open = (result as { open_requests?: unknown } | null)?.open_requests
 
     if (!Array.isArray(open)) {
@@ -694,6 +696,11 @@ export class JsonRpcRequestChannel {
 
     for (const entry of open as Array<{ id?: unknown; method?: unknown; params?: unknown }>) {
       if (typeof entry?.id === 'string' && typeof entry.method === 'string') {
+        if (authoritative) {
+          // A socket write is not acceptance: when attach still lists a request open, allow re-delivery.
+          this.answeredRequests.delete(entry.id)
+        }
+
         const params = entry.params && typeof entry.params === 'object' ? (entry.params as ServerRequestParams) : {}
         this.deliverRequest(entry.id, entry.method, params, true)
       }
@@ -744,7 +751,7 @@ export class JsonRpcRequestChannel {
     // the event replay ring (they are not events), so they are re-
     // delivered here, before the caller sees the result, over the very
     // socket that owns them.
-    this.deliverOpenRequests(frame.result)
+    this.deliverOpenRequests(frame.result, call.method === 'session.resume' || call.method === 'session.activate')
     call.resolve(frame.result)
   }
 

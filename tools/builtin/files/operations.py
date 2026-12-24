@@ -29,6 +29,7 @@ from tools import results as _results
 from tools.user_device.routes import current_machine_shell
 from tools.builtin.files.binary import has_binary_extension
 from agent.file_safety import get_write_denied_error
+from agent.redaction.placeholders import placeholder_refusal
 from tools.builtin.files.models import (
     ExecuteResult, PatchResult, ReadResult, SearchResult, WriteResult,
     _UTF8_BOM, _detect_line_ending, _has_bom, _normalize_line_endings,
@@ -1758,7 +1759,7 @@ class ShellFileOperations(FileOperations):
     def write_file(self, path: str, content: str, pre_content: Optional[str] = None) -> WriteResult:
         """Write content atomically, creating parent directories as needed.
 
-        Order: deny list → lone-surrogate refusal → fail-closed syntax gate on the
+        Order: deny list → lone-surrogate refusal → redaction-placeholder refusal → fail-closed syntax gate on the
         CANDIDATE content (JSON/YAML/TOML) → one compound on-disk probe
         (pre-content when wanted, CRLF, BOM; see ``_probe_write_target``) →
         JSON NaN/Infinity refusal when the write introduces one → CRLF/BOM
@@ -1776,6 +1777,10 @@ class ShellFileOperations(FileOperations):
         refused = self._reject_unencodable(path, content)
         if refused is not None:
             return refused
+        # The patch modes pass pre_content and have checked their own input; the rest of the file is
+        # already on disk, so a placeholder-shaped string there must not block an unrelated edit.
+        if pre_content is None and (placeholder := placeholder_refusal("content", content)):
+            return WriteResult(error=placeholder)
         ext = os.path.splitext(path)[1].lower()
         refused = self._fail_closed_syntax_error(path, ext, content)
         if refused is not None:
@@ -1878,6 +1883,9 @@ class ShellFileOperations(FileOperations):
         denied = get_write_denied_error(path)
         if denied:
             return PatchResult(error=denied)
+        for argument, text in (("old_string", old_string), ("new_string", new_string)):
+            if placeholder := placeholder_refusal(argument, text):
+                return PatchResult(error=placeholder)
         data, failed = self._read_exact_bytes(path)
         if data is None:
             return PatchResult(error=(failed.cwd_error if failed is not None else None) or f"Failed to read file: {path}")
@@ -1915,6 +1923,8 @@ class ShellFileOperations(FileOperations):
     def patch_v4a(self, patch_content: str) -> PatchResult:
         """Apply a V4A format patch (``*** Begin Patch`` / ``*** Update File:`` /
         ``@@ hint @@`` hunks / ``*** End Patch``)."""
+        if placeholder := placeholder_refusal("the patch", patch_content):
+            return PatchResult(error=placeholder)
         operations, parse_error = parse_v4a_patch(patch_content)
         if parse_error:
             return PatchResult(error=f"Failed to parse patch: {parse_error}")

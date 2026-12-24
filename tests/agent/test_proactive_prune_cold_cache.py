@@ -181,6 +181,24 @@ def _recording_prune(result_for):
     return prune, calls
 
 
+def test_prefix_opt_in_is_independent_of_cache_keyword():
+    seen = []
+
+    def plugin(messages, current_tokens=None, *, protect_prefix=0):
+        seen.append(protect_prefix)
+        return messages, 0
+
+    def legacy(messages, current_tokens=None, **kwargs):
+        assert "protect_prefix" not in kwargs
+        seen.append(kwargs["cold_cache"])
+        return messages, 0
+
+    with patch("agent.codex_responses_adapter.reasoning_prefix_length", return_value=3):
+        for prune in (plugin, legacy):
+            run_proactive_prune(_site_agent(prune, cold=False), _history(3, big=set()), 123, "t")
+    assert seen == [3, False]
+
+
 def test_legacy_engine_signature_gets_no_cold_kwarg():
     seen = []
 
@@ -258,18 +276,19 @@ def test_turn_start_compaction_runs_the_cold_prune():
     cold.assert_called_once_with(agent, out, "t")
 
 
-def _bound(db, sid="s1"):
-    c = _shipped()
+def _bound(db, sid="s1", **settings):
+    c = _shipped(**settings)
     real = hasattr(db, "scope")  # a storage interface handle is also the compressor's interface
     c.bind_session_state(session_db=db, session_id=sid, persistence=db if real else None)
     return c
 
 
+@pytest.mark.parametrize("cold", [True, False], ids=["cold", "warm"])
 @pytest.mark.parametrize(("issuer", "large_suffix"), [
     ("codex_backend", True), ("codex_backend", False), ("xai_responses", True),
 ])
-def test_cold_prune_preserves_only_the_replayed_reasoning_prefix(tmp_path, monkeypatch, issuer, large_suffix):
-    """An expired prompt cache does not retire reasoning replay (#175224)."""
+def test_prune_preserves_only_the_replayed_reasoning_prefix(tmp_path, monkeypatch, issuer, large_suffix, cold):
+    """Reasoning replay is independent of prompt cache lifetime (#175224)."""
     from agent.transports.codex import ResponsesApiTransport
 
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
@@ -285,19 +304,22 @@ def test_cold_prune_preserves_only_the_replayed_reasoning_prefix(tmp_path, monke
         seed_messages(db, "s1", *history)
         saved = conversation(db, "s1", _WITH_ROW_IDS)
         monkeypatch.setattr(__name__ + "._ROUTE", ("openai-codex", "https://chatgpt.com/backend-api/codex", model))
-        agent = _site_agent(None, cold=True)
+        agent = _site_agent(None, cold=cold)
         agent.api_mode = "codex_responses"
         agent.request_overrides = {}
-        agent.context_compressor = _bound(db)
-        out = _outcome(*_with_turn(saved))
+        agent.context_compressor = _bound(db) if cold else _bound(db, proactive_prune_tokens=1_000)
+        out = _outcome(*_with_turn(saved)) if cold else _outcome(saved, -1)
         transport = ResponsesApiTransport()
 
         def wire():
             return transport.build_kwargs(model, out.messages, is_codex_backend=True, base_url=agent.base_url)["input"]
 
         before = wire()
-        with patch("agent.turn_context._preflight_request_tokens", return_value=100_000):
-            turn_start_cold_prune(agent, out, None)
+        if cold:
+            with patch("agent.turn_context._preflight_request_tokens", return_value=100_000):
+                turn_start_cold_prune(agent, out, None)
+        else:
+            out.messages = run_proactive_prune(agent, saved, 100_000, "t")
         after = wire()
         stored = conversation(db, "s1", _WITH_ROW_IDS)
         if large_suffix:

@@ -407,17 +407,22 @@ def compress_after_tool_results(
     return _verdict(False)
 
 
-def _prune_cache_kwargs(agent: Any, prune: Any, messages: list) -> dict[str, Any]:
-    if not accepts_keyword_argument(prune, "cold_cache"):
-        return {}
-    from agent.prompt_cache_clock import prompt_cache_is_cold
+def _prune_cache_kwargs(agent: Any, prune: Any, messages: list, current_tokens: int) -> dict[str, Any]:
+    kwargs: dict[str, Any] = {}
+    if accepts_keyword_argument(prune, "cold_cache"):
+        from agent.prompt_cache_clock import prompt_cache_is_cold
 
-    cold = prompt_cache_is_cold(agent)
-    if cold and accepts_keyword_argument(prune, "protect_prefix", explicit=True):
+        kwargs["cold_cache"] = prompt_cache_is_cold(agent)
+    if accepts_keyword_argument(prune, "protect_prefix", explicit=True):
         from agent.codex_responses_adapter import reasoning_prefix_length
+        from agent.context_compressor_prune import ProactivePruneMixin
 
-        return {"cold_cache": True, "protect_prefix": reasoning_prefix_length(agent, messages)}
-    return {"cold_cache": cold}
+        # Avoid scanning history on every tool round when the built-in warm trigger is off.
+        if (not kwargs.get("cold_cache") and getattr(prune, "__func__", None) is ProactivePruneMixin.prune_tool_results_only
+                and not prune.__self__.would_proactively_prune(current_tokens)):
+            return kwargs
+        kwargs["protect_prefix"] = reasoning_prefix_length(agent, messages)
+    return kwargs
 
 
 def _proactive_tool_result_prune(
@@ -453,7 +458,7 @@ def _proactive_tool_result_prune(
     if isinstance(turn_start, int) and accepts_keyword_argument(prune, "turn_start"):
         kwargs["turn_start"] = turn_start  # the running turn is never shortened
     try:
-        kwargs.update(_prune_cache_kwargs(agent, prune, messages))
+        kwargs.update(_prune_cache_kwargs(agent, prune, messages, current_tokens))
         pruned_msgs, pruned_n = prune(messages, **kwargs)
     except Exception:
         logger.debug("proactive tool-result prune failed; skipping", exc_info=True)

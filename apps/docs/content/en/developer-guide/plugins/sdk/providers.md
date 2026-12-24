@@ -83,10 +83,10 @@ ContextEngine.compress(messages: list[dict[str, Any]], current_tokens: Optional[
 
 ### ContextEngine.prune_tool_results_only [#context-engine-prune-tool-results-only]
 
-Deterministically trim old tool-result payloads without an LLM call.
+Deterministically trim old tool-result payloads without an LLM call. Declare `protect_prefix` explicitly to receive the number of leading messages that must remain unchanged for reasoning replay, whether the prompt cache is warm or cold. Exclude these rows from archive writes and reclaim counts. A value of zero protects no prefix.
 
 ```python
-ContextEngine.prune_tool_results_only(messages: list[dict[str, Any]], current_tokens: int | None = None, *, cold_cache: bool = False, turn_start: int | None = None) -> tuple[list[dict[str, Any]], int]
+ContextEngine.prune_tool_results_only(messages: list[dict[str, Any]], current_tokens: int | None = None, *, cold_cache: bool = False, turn_start: int | None = None, protect_prefix: int = 0) -> tuple[list[dict[str, Any]], int]
 ```
 
 ### ContextEngine.select_context [#context-engine-select-context]

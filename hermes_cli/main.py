@@ -39,23 +39,21 @@ import os
 import re
 import sys
 
-# Inline path math so ``python hermes_cli/main.py`` (script mode: sys.path[0]
-# is hermes_cli/, not the repo root) can import hermes_cli._startup_fast.
+# Script mode needs the repo root to import hermes_cli._startup_fast.
 _bootstrap_root = os.path.realpath(os.path.join(os.path.dirname(__file__), os.pardir))
 if _bootstrap_root not in sys.path:
     sys.path.insert(0, _bootstrap_root)
 from hermes_cli import _startup_fast
 import itertools
 
-# A literal ``~``/``$VAR`` in HERMES_HOME (fish, or any quoted value) must become absolute
-# before the first reader — otherwise it resolves against cwd and scaffolds <cwd>/~/.hermes.
-_startup_fast.normalize_hermes_home_env()
+_startup_fast.normalize_hermes_home_env()  # Expand quoted ~/ and $VAR before the first reader.
+# Keep temporary prompts out of session, logging and plugin startup.
+if sys.argv[1:2] == ["temp"]:
+    from hermes_cli.subcommands.temp import main as _temp_main
+    raise SystemExit(_temp_main(sys.argv[2:]))
 
-# Startup-liveness watchdog: for gateway runs, arm BEFORE the heavy import
-# graph below — an import-time deadlock (native-extension init, contended
-# import lock) is exactly the "wedged before the event loop, no logs, live
-# PID" class it exists for. ``hermes_startup_watchdog`` is stdlib-only so it
-# cannot itself wedge. The match requires the ADJACENT pair ``gateway run``
+# Arm the stdlib-only gateway watchdog BEFORE heavy imports: a deadlock
+# here leaves a live PID but no logs. Match the ADJACENT pair ``gateway run``
 # (wherever global flags like ``-p <profile>`` put it) so unrelated commands
 # mentioning both words never arm a 300s hard-exit timer. Foreground runs arm
 # too — a pre-loop wedge is just as dead without a supervisor; GatewayRunner

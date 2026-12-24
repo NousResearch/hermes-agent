@@ -2,9 +2,10 @@
 
 Mistral answers HTTP 400 for any level a model does not implement, and the accepted set is
 NOT the OpenAI ladder: ``mistral-large`` rejects ``none`` and ``low``, ``mistral-medium`` /
-``mistral-small`` reject ``medium`` and ``low``, GLM ids reject ``none``/``medium``, and the
-non-reasoning families (codestral, ministral, voxtral, ...) reject the field's presence at
-all. These tests pin each family's wire decision without going live.
+``mistral-small`` reject ``medium`` and ``low``, GLM ids reject ``none``/``medium``, Mistral 5
+Flash/Nano take ``low``/``high``/``max``, and the non-reasoning families (codestral, ministral,
+voxtral, ...) reject the field's presence at all. These tests pin each family's wire decision
+without going live.
 """
 
 from __future__ import annotations
@@ -44,7 +45,8 @@ def test_live_model_listing_stays_the_base_class_default(mistral_profile):
     assert mistral_profile.models_url == ""
     assert mistral_profile.supports_model_listing is True
     assert mistral_profile.fallback_models == (
-        "mistral-large-latest", "mistral-medium-latest", "mistral-small-latest", "codestral-latest",
+        "mistral-large-latest", "mistral-medium-latest", "mistral-small-latest",
+        "mistral-5-flash", "mistral-5-nano", "codestral-latest",
         "deepseek-v4-1-flash-1017", "zai-glm-5-3",
     )
 
@@ -89,6 +91,19 @@ def test_default_reasoning_config_is_unset(mistral_profile):
         ("zai-glm-5-3", "xhigh", "max"),
         ("zai-glm-5-3", "ultra", "max"),
         ("glm-5-2", "xhigh", "max"),
+        # Mistral 5 Flash / Nano: low/high/max only (no none or medium).
+        ("mistral-5-flash", "none", "low"),
+        ("mistral-5-flash", "low", "low"),
+        ("mistral-5-flash", "medium", "low"),
+        ("mistral-5-flash", "high", "high"),
+        ("mistral-5-flash", "xhigh", "max"),
+        ("mistral-5-flash", "ultra", "max"),
+        ("mistral-5-nano", "none", "low"),
+        ("mistral-5-nano", "medium", "low"),
+        ("mistral-5-nano", "high", "high"),
+        ("mistral-5-nano", "xhigh", "max"),
+        ("mistral-5-0-flash", "high", "high"),
+        ("mistral-5-0-nano", "none", "low"),
         # Hosted DeepSeek: none/low/high.
         ("deepseek-v4-1-flash-1017", "none", "none"),
         ("deepseek-v4-1-flash-1017", "low", "low"),
@@ -112,6 +127,8 @@ def test_family_effort_mapping(mistral_profile, model, effort, expected):
         ("mistral-medium-latest", "none"),
         ("mistral-small-latest", "none"),
         ("mistral-vibe-cli-latest", "none"),
+        ("mistral-5-flash", "low"),
+        ("mistral-5-nano", "low"),
         ("zai-glm-5-3", "low"),
         ("deepseek-v4-1-flash-1017", "none"),
     ],
@@ -158,7 +175,8 @@ def test_unknown_model_uses_the_medium_small_default(mistral_profile, model, eff
 
 @pytest.mark.parametrize(
     "model",
-    ["mistralai/mistral-large-latest", "MISTRALAI/MISTRAL-SMALL-LATEST", "mistral/mistral-large-latest"],
+    ["mistralai/mistral-large-latest", "MISTRALAI/MISTRAL-SMALL-LATEST", "mistral/mistral-large-latest",
+     "mistralai/mistral-5-flash", "MISTRALAI/MISTRAL-5-0-NANO"],
 )
 def test_vendor_prefixed_ids_match_their_family(mistral_profile, model):
     _, top_level = mistral_profile.build_api_kwargs_extras(
@@ -180,7 +198,7 @@ def test_vendor_prefix_keeps_the_family_floor(mistral_profile):
     [None, {}, {"enabled": True}, {"enabled": True, "effort": ""}, {"enabled": True, "effort": "   "}],
 )
 def test_nothing_requested_omits_the_field(mistral_profile, reasoning_config):
-    for model in ("mistral-large-latest", "mistral-small-latest", "zai-glm-5-3", "codestral-latest"):
+    for model in ("mistral-large-latest", "mistral-small-latest", "mistral-5-flash", "zai-glm-5-3", "codestral-latest"):
         extra_body, top_level = mistral_profile.build_api_kwargs_extras(
             reasoning_config=reasoning_config, model=model,
         )

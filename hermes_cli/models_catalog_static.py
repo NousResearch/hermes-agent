@@ -273,7 +273,8 @@ _PROVIDER_MODELS: dict[str, list[str]] = _CuratedCatalog({
     # Offline floor only: the profile lists live from api.mistral.ai/v1/models and models.dev is
     # preferred here, so new Mistral ids appear without touching this row.
     "mistral": [
-        "mistral-large-latest", "mistral-medium-latest", "mistral-small-latest", "codestral-latest",
+        "mistral-large-latest", "mistral-medium-latest", "mistral-small-latest",
+        "mistral-5-flash", "mistral-5-nano", "codestral-latest",
         "deepseek-v4-1-flash-1017", "zai-glm-5-3",
     ],
     "xiaomi": [

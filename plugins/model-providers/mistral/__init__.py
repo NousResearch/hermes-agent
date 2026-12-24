@@ -19,9 +19,11 @@ from providers.base import ProviderProfile
 _LARGE_EFFORTS: tuple[str, ...] = ("medium", "high")
 _MEDIUM_SMALL_EFFORTS: tuple[str, ...] = ("none", "high")
 _GLM_EFFORTS: tuple[str, ...] = ("low", "high", "max")
-# GLM's top tier is ``max``; the nearest-weaker clamp has no ``xhigh`` rung and would
-# silently demote an explicitly top-tier request to ``high``.
-_GLM_OVERRIDES: dict[str, str] = {"xhigh": "max"}
+# Mistral 5 Flash / Nano: low/high/max, default high.
+_MISTRAL5_EFFORTS: tuple[str, ...] = ("low", "high", "max")
+# GLM and Mistral 5 top out at ``max``; the nearest-weaker clamp has no ``xhigh`` rung and
+# would silently demote an explicitly top-tier request to ``high``.
+_MAX_OVERRIDES: dict[str, str] = {"xhigh": "max"}
 _DEEPSEEK_EFFORTS: tuple[str, ...] = ("none", "low", "high")
 
 # Families with no reasoning knob: sending the field at all is an HTTP 400.
@@ -34,6 +36,8 @@ _NON_REASONING_PREFIXES: tuple[str, ...] = (
 _MEDIUM_SMALL_PREFIXES: tuple[str, ...] = (
     "mistral-medium", "mistral-small", "magistral", "mistral-vibe-cli",
 )
+# Mistral 5 Flash / Nano and their dated ``-5-0-`` aliases.
+_MISTRAL5_PREFIXES: tuple[str, ...] = ("mistral-5-",)
 
 
 def mistral_supported_efforts(model: str | None) -> tuple[str, ...] | None:
@@ -53,6 +57,8 @@ def mistral_supported_efforts(model: str | None) -> tuple[str, ...] | None:
         return _DEEPSEEK_EFFORTS
     if m == "mistral-large-latest" or m.startswith("mistral-large-4"):
         return _LARGE_EFFORTS
+    if m.startswith(_MISTRAL5_PREFIXES):
+        return _MISTRAL5_EFFORTS
     if m.startswith(_MEDIUM_SMALL_PREFIXES):
         return _MEDIUM_SMALL_EFFORTS
     if m.startswith("mistral-large"):  # dated ids (mistral-large-2407, -2411): no effort field
@@ -82,9 +88,10 @@ class MistralProfile(ProviderProfile):
             return {}, {}
         if disabled or effort == "none":
             return {}, {"reasoning_effort": "none" if "none" in supported else supported[0]}
-        # The overrides only map xhigh → max, a level just GLM's set has, so they are inert
-        # for every other family (an unmapped request falls through to the normal clamp).
-        clamped = clamp_effort(effort, supported, _GLM_OVERRIDES)
+        # The overrides only map xhigh → max, a level just the max-top families give, so
+        # they are inert for every other family (an unmapped request falls through to the
+        # normal clamp).
+        clamped = clamp_effort(effort, supported, _MAX_OVERRIDES)
         return ({}, {"reasoning_effort": clamped}) if clamped in supported else ({}, {})
 
     def default_reasoning_config(self, model: str | None = None) -> dict | None:
@@ -100,7 +107,8 @@ mistral = MistralProfile(
     auth_type="api_key", default_aux_model="mistral-small-latest",
     # Offline picker floor only: live model listing stays the base class' GET /v1/models.
     fallback_models=(
-        "mistral-large-latest", "mistral-medium-latest", "mistral-small-latest", "codestral-latest",
+        "mistral-large-latest", "mistral-medium-latest", "mistral-small-latest",
+        "mistral-5-flash", "mistral-5-nano", "codestral-latest",
         "deepseek-v4-1-flash-1017", "zai-glm-5-3",
     ),
 )

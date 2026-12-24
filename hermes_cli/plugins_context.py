@@ -329,8 +329,17 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
         self, kind: str, key: str, release: Callable[[], None | bool], *, persistent: bool = False,
     ) -> PluginRegistration:
         """Record host-owned cleanup for a registration (``persistent``: see ``_track_registration``)."""
+        from hermes_cli.plugins_ledger import _ACTIVE_LOAD_CTX
+
         def dispose() -> None:
             release()
+
+        if _ACTIVE_LOAD_CTX.get() is None:
+            token = _ACTIVE_LOAD_CTX.set(self)
+            try:
+                return self._manager._track_registration(self.manifest, kind, key, dispose, persistent=persistent)
+            finally:
+                _ACTIVE_LOAD_CTX.reset(token)
         return self._manager._track_registration(self.manifest, kind, key, dispose, persistent=persistent)
 
     def _track_replacement(
@@ -526,6 +535,8 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
         task = loop.create_task(coro, name=task_name)
         handle = self._track("background_task", task_name, lambda: task.done() or task.cancel())
         task.add_done_callback(lambda _t: handle.dispose())
+        if self._load_abandoned:
+            handle.dispose()
         _facade().logger.debug("Plugin %s spawned supervised task: %s", self.manifest.name, task_name)
         return task
 

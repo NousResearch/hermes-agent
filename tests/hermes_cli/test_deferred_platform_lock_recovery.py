@@ -1065,3 +1065,176 @@ def test_stale_abandoned_registrar_returning_after_reload_keeps_new_generation(
         if not gen1_thread.is_alive():
             _cleanup_manager(manager, platform)
 
+
+def test_failed_deferred_load_cancels_spawned_background_task(tmp_path, monkeypatch):
+    """A background task created via ctx.spawn_task() before register() raises must be cancelled
+    and removed from the ownership ledger on load failure."""
+    from gateway.platform_registry import platform_registry
+
+    home = tmp_path / "home_spawn_fail"
+    _write_home(home, timeout=1.5)
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    platform = "spawnfail"
+    probe_name, probe = _install_probe(monkeypatch, platform, loop=None)
+    manifest = _write_platform_plugin(
+        home,
+        platform,
+        f"import asyncio, {probe_name} as probe\n\n"
+        "def register(ctx):\n"
+        "    async def forever():\n"
+        "        await asyncio.sleep(60)\n"
+        "    async def _spawn():\n"
+        "        ctx.spawn_task(forever(), name='bg')\n"
+        "    fut = asyncio.run_coroutine_threadsafe(_spawn(), probe.loop)\n"
+        "    fut.result(1.0)\n"
+        "    raise RuntimeError('boom')\n",
+    )
+    manager = _make_manager(home)
+
+    async def _exercise():
+        probe.loop = asyncio.get_running_loop()
+        await asyncio.to_thread(platform_registry.get, platform)
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+        live = sum(
+            1 for task in asyncio.all_tasks() if task is not asyncio.current_task() and not task.done()
+        )
+        left = [r.kind for r in manager._ownership_ledger.get(f"{platform}-platform", ())]
+        return live, left, manager._plugins[f"{platform}-platform"].error
+
+    try:
+        manager._register_deferred_platform(manifest)
+        live, left, err = asyncio.run(_exercise())
+        assert live == 0, f"background task survived failed load ({live} still live)"
+        assert left == [], f"ledger still holds {left}"
+        assert "boom" in str(err)
+    finally:
+        _cleanup_manager(manager, platform)
+
+
+def test_hung_abandoned_worker_in_profile_a_does_not_block_profile_b_recovery(
+    tmp_path, monkeypatch
+):
+    """Two profiles sharing the same bundled plugin key must track abandoned workers per scope so
+    profile A's hung worker does not stop profile B from recovering once B's worker exits."""
+    from gateway.platform_registry import PlatformEntry, platform_registry
+
+    platform = "sharedkey"
+    home_a = tmp_path / "multi_a"
+    home_b = tmp_path / "multi_b"
+    _write_home(home_a, timeout=0.25)
+    _write_home(home_b, timeout=0.25)
+    gate_a = threading.Event()
+    gate_b = threading.Event()
+    probe_a_name, _ = _install_probe(monkeypatch, "shared_a", started=threading.Event(), gate=gate_a)
+    probe_b_name, probe_b = _install_probe(monkeypatch, "shared_b", started=threading.Event(), gate=gate_b)
+    man_a = _write_platform_plugin(home_a, platform, _always_blocking_source(probe_a_name))
+    man_b = _write_platform_plugin(home_b, platform, _blocking_then_register_source(probe_b_name, platform))
+    mgr_a = _make_manager(home_a)
+    mgr_b = _make_manager(home_b)
+    try:
+        monkeypatch.setenv("HERMES_HOME", str(home_a))
+        mgr_a._register_deferred_platform(man_a)
+        assert platform_registry.get(platform) is None
+
+        monkeypatch.setenv("HERMES_HOME", str(home_b))
+        mgr_b._register_deferred_platform(man_b)
+        assert platform_registry.get(platform) is None
+        gate_b.set()
+        deadline = time.monotonic() + 3.0
+        while time.monotonic() < deadline:
+            if not any(
+                t.is_alive() and getattr(t, "_hermes_scope_key", None) == mgr_b.scope_key
+                for t in _load_workers(platform)
+            ):
+                break
+            time.sleep(0.02)
+
+        # Profile A's abandoned worker is still alive, yet Profile B must recover immediately.
+        assert any(
+            t.is_alive() and getattr(t, "_hermes_scope_key", None) == mgr_a.scope_key
+            for t in _load_workers(platform)
+        )
+        recovered = platform_registry.get(platform)
+        assert isinstance(recovered, PlatformEntry) and recovered.name == platform
+        assert probe_b.loads == 2
+    finally:
+        gate_a.set()
+        gate_b.set()
+        _join_load_workers()
+        mgr_a.unload()
+        mgr_b.unload()
+        platform_registry.unregister(platform, scope=mgr_a.scope_key)
+        platform_registry.unregister(platform, scope=mgr_b.scope_key)
+        platform_registry.forget_failed_loads(mgr_a.scope_key)
+        platform_registry.forget_failed_loads(mgr_b.scope_key)
+
+
+def test_abandoned_loader_cap_refusal_does_not_burn_auto_rearm_budget(tmp_path, monkeypatch):
+    """When all _MAX_ABANDONED_LOADERS slots are occupied, refusing platform y must not consume its
+    auto-rearm attempts so the very first lookup after the hung workers exit recovers y."""
+    from gateway.platform_registry import PlatformEntry, platform_registry
+    from hermes_cli import plugins_loader
+
+    home = tmp_path / "home_slotcap"
+    _write_home(home, timeout=0.25)
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    platform = "slotcap_y"
+    manifest = _write_platform_plugin(
+        home,
+        platform,
+        "def register(ctx):\n"
+        f"    ctx.register_platform({platform!r}, 'Y', lambda config: object(), lambda: True)\n",
+    )
+    stop = threading.Event()
+    hung = [
+        threading.Thread(target=stop.wait, daemon=True, name=f"plugin-load:cap_dummy_{i}")
+        for i in range(plugins_loader._MAX_ABANDONED_LOADERS)
+    ]
+    manager = _make_manager(home)
+    try:
+        for t in hung:
+            t.start()
+        monkeypatch.setattr(plugins_loader, "_ABANDONED_LOADERS", list(hung))
+        manager._register_deferred_platform(manifest)
+        for _ in range(3):
+            assert platform_registry.get(platform) is None
+        assert manager._platform_auto_rearm.get(f"{platform}-platform", (0, 0.0))[0] == 0
+
+        stop.set()
+        _join_threads(hung, 2.0)
+        entry = platform_registry.get(platform)
+        assert isinstance(entry, PlatformEntry) and entry.name == platform
+    finally:
+        stop.set()
+        _join_threads(hung, 2.0)
+        _cleanup_manager(manager, platform)
+
+
+def test_targeted_unload_drops_platform_rearmer_from_registry(tmp_path, monkeypatch):
+    """Targeted unload of a failed platform plugin must drop its rearmer closure from platform_registry."""
+    from gateway.platform_registry import platform_registry
+
+    home = tmp_path / "home_drop_rearmer"
+    _write_home(home, timeout=0.25)
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    platform = "drop_rearmer_plat"
+    probe_name, probe = _install_probe(
+        monkeypatch, platform, started=threading.Event(), gate=threading.Event()
+    )
+    manifest = _write_platform_plugin(home, platform, _always_blocking_source(probe_name))
+    manager = _make_manager(home)
+    try:
+        manager._register_deferred_platform(manifest)
+        assert platform_registry.get(platform) is None
+        assert (manager.scope_key, platform) in platform_registry._rearmers
+
+        probe.gate.set()
+        _wait_workers_exit(platform)
+        assert manager.unload(manifest) is True
+        assert (manager.scope_key, platform) not in platform_registry._rearmers
+        assert (manager.scope_key, platform) not in platform_registry._failed_loads
+    finally:
+        probe.gate.set()
+        _cleanup_manager(manager, platform)
+

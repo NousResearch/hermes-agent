@@ -65,12 +65,37 @@ _DEFERRED_LOAD_CANCEL: contextvars.ContextVar[Optional[Callable[[], bool]]] = co
 )
 
 
-def _has_live_abandoned_loader(plugin_key: str) -> bool:
-    """True when an abandoned deadline worker for *plugin_key* is still running; prunes exited ones."""
+_RLOCK_OWNER_RE = re.compile(r"\bowner=(-?\d+)\b")
+
+
+def _rlock_owner(lock: Any) -> Optional[int]:
+    """Owning thread ident of a CPython ``threading.RLock`` (or None when unlocked/unknown)."""
+    match = _RLOCK_OWNER_RE.search(repr(lock))
+    if match is None:
+        return None
+    owner = int(match.group(1))
+    return owner if owner != 0 else None
+
+
+def _has_live_abandoned_loader(plugin_key: str, scope_key: Optional[str] = None) -> bool:
+    """True when an abandoned deadline worker for *plugin_key* (in *scope_key*, or an unscoped worker)
+    is still running; prunes exited workers. Scoping prevents one profile's hung worker from blocking
+    another profile's recovery under multiplex (#175013)."""
     thread_name = f"{_LOADER_THREAD_PREFIX}{plugin_key}"
     with _ABANDONED_LOADERS_LOCK:
         _ABANDONED_LOADERS[:] = [t for t in _ABANDONED_LOADERS if t.is_alive()]
-        return any(t.name == thread_name for t in _ABANDONED_LOADERS)
+        return any(
+            t.name == thread_name
+            and (scope_key is None or getattr(t, "_hermes_scope_key", None) in (None, scope_key))
+            for t in _ABANDONED_LOADERS
+        )
+
+
+def _abandoned_loader_slots_full() -> bool:
+    """True when the process-wide abandoned loader cap is full; prunes exited workers."""
+    with _ABANDONED_LOADERS_LOCK:
+        _ABANDONED_LOADERS[:] = [t for t in _ABANDONED_LOADERS if t.is_alive()]
+        return len(_ABANDONED_LOADERS) >= _MAX_ABANDONED_LOADERS
 
 
 class PluginLoadTimeout(Exception):
@@ -158,6 +183,9 @@ def run_with_load_deadline(plugin_key: str, ctx: PluginContext, fn: Callable[[],
     worker = threading.Thread(
         target=contextvars.copy_context().run, args=(_worker,), name=f"{_LOADER_THREAD_PREFIX}{plugin_key}", daemon=True,
     )
+    scope_key = getattr(getattr(ctx, "_manager", None), "scope_key", None)
+    if scope_key is not None:
+        worker._hermes_scope_key = scope_key  # ty: ignore[unresolved-attribute] -- per-profile abandoned-worker tag
     worker.start()
     worker.join(timeout)
     if worker.is_alive():
@@ -488,6 +516,7 @@ class PluginLoaderMixin:
     _inflight_loads: dict[str, set[Any]]
     _platform_auto_rearm: dict[str, tuple[int, float]]
     if TYPE_CHECKING:  # attributes/methods owned by PluginManager / sibling mixins
+        scope_key: str
         _discovery_lock: Any
         _plugins: dict[str, LoadedPlugin]
         _ownership_ledger: dict[str, list[Any]]
@@ -622,7 +651,7 @@ class PluginLoaderMixin:
                 failed, _get_disabled_plugins(), _get_enabled_plugins(),
                 plugin_keys).action not in ("defer", "load"):
             return None
-        if _has_live_abandoned_loader(manifest_key(failed)):
+        if _has_live_abandoned_loader(manifest_key(failed), scope_key=self.scope_key):
             return None  # its hung import is still running: another retry only leaks a thread
         return failed
 
@@ -654,7 +683,7 @@ class PluginLoaderMixin:
             return False
         with self._discovery_lock, _plugin_home_scope(home):
             failed = self._eligible_failed_platform_manifest(platform_name, timed_out_only=True)
-            if failed is None:
+            if failed is None or _abandoned_loader_slots_full():
                 return False
             key = manifest_key(failed)
             with self._registration_lock:
@@ -681,7 +710,7 @@ class PluginLoaderMixin:
         if self._discovery_lock.acquire(blocking=False):
             return True
         while True:
-            owner = getattr(self._discovery_lock, "owner", None)
+            owner = _rlock_owner(self._discovery_lock)
             if owner is not None and platform_registry.is_inflight_waiter(platform_name, owner, scope=scope):
                 return False
             if self._discovery_lock.acquire(timeout=0.01):
@@ -980,6 +1009,7 @@ class PluginLoaderMixin:
 
         registered = False
         caught: Optional[BaseException] = None
+        load_token = _ACTIVE_LOAD_CTX.set(ctx)
         try:
             registered = bool(run_with_load_deadline(plugin_key, ctx, _import_and_register))
         except (Exception, SystemExit) as exc:  # health: allow BLE001 -- plugin load boundary; _finish_plugin_load logs and disposes
@@ -991,18 +1021,24 @@ class PluginLoaderMixin:
         except BaseException:
             self._finish_cancelled_load(plugin_key, ctx)
             raise
+        finally:
+            _ACTIVE_LOAD_CTX.reset(load_token)
         self._finish_plugin_load(
             manifest, loaded, plugin_key, ctx, prior_regs, unload_gen, cancel_check, registered, caught,
         )
 
+    def _discard_inflight_ctx(self, plugin_key: str, ctx: Any) -> None:
+        """Remove *ctx* from ``_inflight_loads``; caller holds ``_registration_lock``."""
+        active = self._inflight_loads.get(plugin_key)
+        if active is not None:
+            active.discard(ctx)
+            if not active:
+                self._inflight_loads.pop(plugin_key, None)
+
     def _finish_cancelled_load(self, plugin_key: str, ctx: Any) -> None:
         """Unregister an in-flight load context and dispose only handles created by *ctx*."""
         with self._registration_lock:
-            active = self._inflight_loads.get(plugin_key)
-            if active is not None:
-                active.discard(ctx)
-                if not active:
-                    self._inflight_loads.pop(plugin_key, None)
+            self._discard_inflight_ctx(plugin_key, ctx)
             ctx._staged.clear()
             stray = [r for r in ctx._owned_handles if r.active]
             self._forget_registrations(stray)
@@ -1021,17 +1057,13 @@ class PluginLoaderMixin:
         publish_success = False
         remove_subscriptions = False
         with self._registration_lock:
-            active = self._inflight_loads.get(plugin_key)
-            if active is not None:
-                active.discard(ctx)
-                if not active:
-                    self._inflight_loads.pop(plugin_key, None)
             cancelled = (
                 ctx._cancelled_by_unload
                 or self._unload_generation != unload_gen
                 or deferred_cancelled
             )
             if cancelled:
+                self._discard_inflight_ctx(plugin_key, ctx)
                 ctx._staged.clear()
                 # Dispose only handles created by THIS ctx — never a newer generation's handles.
                 dispose_handles = [r for r in ctx._owned_handles if r.active]
@@ -1050,14 +1082,15 @@ class PluginLoaderMixin:
                 # The failure path swept this plugin's whole ledger (not just the registration slice), so
                 # discovery-time pre-registrations are gone too (#78050).
                 self._predeclared_tools.pop(plugin_key, None)
-                self._plugins[plugin_key] = loaded
             elif registered:
+                self._discard_inflight_ctx(plugin_key, ctx)
                 self._attribute_registrations(loaded, plugin_key, ctx._owned_handles)
                 loaded.enabled = True
                 self._platform_auto_rearm.pop(plugin_key, None)
                 self._plugins[plugin_key] = loaded
                 publish_success = True
             else:
+                self._discard_inflight_ctx(plugin_key, ctx)
                 self._predeclared_tools.pop(plugin_key, None)
                 self._plugins[plugin_key] = loaded
         if publish_success:
@@ -1078,6 +1111,12 @@ class PluginLoaderMixin:
             from hermes_cli.plugins_overrides import warn_if_override
 
             warn_if_override(manifest)  # a user copy of a bundled plugin: the remedy, on every attempt path
+            # Publish the failed LoadedPlugin AFTER both warnings have been emitted, matching main's
+            # ordering so waiters polling loaded.load_failed observe the override remedy line too.
+            with self._registration_lock:
+                self._discard_inflight_ctx(plugin_key, ctx)
+                if not ctx._cancelled_by_unload and self._unload_generation == unload_gen:
+                    self._plugins[plugin_key] = loaded
 
     @staticmethod
     def _is_manifest_only_language_pack(manifest: PluginManifest) -> bool:

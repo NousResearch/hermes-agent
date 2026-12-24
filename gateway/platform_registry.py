@@ -588,13 +588,23 @@ class PlatformRegistry:
             entries[entry.name] = entry
             logger.debug("Registered platform adapter: %s (%s)", entry.name, entry.source)
 
-    def forget_failed_loads(self, scope: Optional[str]) -> None:
-        """Drop *scope*'s failed-load records: a force reload re-decides which of that profile's plugins
-        exist, and one disabled or removed since its import failed must stop holding back YAML cleanup.
-        Other profiles' records stay: their plugins were not reloaded."""
+    def forget_failed_loads(self, scope: Optional[str], *, names: Optional[set[str]] = None) -> None:
+        """Drop *scope*'s failed-load and rearmer records (all of them, or only *names* on targeted
+        unload): a force reload or targeted unload re-decides which of that profile's plugins exist,
+        and one disabled or removed since its import failed must stop holding back YAML cleanup or
+        retaining a rearmer closure. Other profiles' records stay: their plugins were not reloaded."""
         with self._lock:
-            self._failed_loads = {key for key in self._failed_loads if key[0] != scope}
-            self._rearmers = {key: fn for key, fn in self._rearmers.items() if key[0] != scope}
+            if names is None:
+                self._failed_loads = {key for key in self._failed_loads if key[0] != scope}
+                self._rearmers = {key: fn for key, fn in self._rearmers.items() if key[0] != scope}
+            else:
+                self._failed_loads = {
+                    key for key in self._failed_loads if not (key[0] == scope and key[1] in names)
+                }
+                self._rearmers = {
+                    key: fn for key, fn in self._rearmers.items()
+                    if not (key[0] == scope and key[1] in names)
+                }
 
     def unregister(self, name: str, *, scope: Optional[str] = None) -> bool:
         """Remove a platform entry. Returns True if it existed."""

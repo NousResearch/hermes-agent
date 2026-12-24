@@ -79,6 +79,7 @@ class PluginRegistration:
 
 
 class PluginLedgerMixin:
+    scope_key: str
     _hooks: dict[str, list[Callable]]
     _hook_owners: dict[tuple[str, int], str]
     _unload_generation: int
@@ -329,10 +330,20 @@ class PluginLedgerMixin:
         if unload_all:
             self._reset_after_unload_all(registrations)
         else:
+            unloaded_platforms: set[str] = set()
             with self._registration_lock:
                 for key in target_keys:
-                    self._plugins.pop(key, None)
+                    loaded = self._plugins.pop(key, None)
                     self._platform_auto_rearm.pop(key, None)
+                    if loaded is not None and loaded.manifest.kind == "platform":
+                        name = loaded.manifest.name or ""
+                        unloaded_platforms.add(
+                            name[: -len("-platform")] if name.endswith("-platform")
+                            else (Path(loaded.manifest.path).name if loaded.manifest.path else name)
+                        )
+            if unloaded_platforms:
+                from gateway.platform_registry import platform_registry
+                platform_registry.forget_failed_loads(self.scope_key, names=unloaded_platforms)
         return found
 
     def _unload_target_keys(self, requested: str) -> set[str]:

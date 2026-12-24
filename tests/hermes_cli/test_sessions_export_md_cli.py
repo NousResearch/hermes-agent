@@ -97,6 +97,9 @@ def test_sessions_export_redact_scrubs_secrets(monkeypatch, tmp_path):
     ["--format", "trace", "--source", "desktop"],
     ["--format", "jsonl", "--only", "user-prompts", "--source", "desktop"],
     ["--format", "md", "--only", "user-prompts", "--session-id", "keep-me"],
+    ["--format", "html", "--source", "desktop"],
+    ["--format", "trace", "--session-id", "keep-me"],
+    ["--format", "qmd", "--only", "user-prompts", "--session-id", "keep-me"],
 ])
 @pytest.mark.parametrize("dry_run", [False, True])
 def test_sessions_export_refuses_delete_after_verified_where_it_cannot_delete(monkeypatch, tmp_path, capsys,

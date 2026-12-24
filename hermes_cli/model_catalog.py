@@ -1,95 +1,96 @@
 """Remote model catalog fetcher.
 
-The Hermes docs site hosts a JSON manifest of curated models for providers
-we want to update without shipping a release (currently OpenRouter and
-Nous Portal). This module fetches, validates, and caches that manifest,
-falling back to the in-repo hardcoded lists when the network is unavailable.
-
-Pipeline
---------
-1. ``get_catalog()`` — returns a parsed manifest dict.
-   - Checks in-process cache (invalidated by TTL).
-   - Reads disk cache at ``~/.hermes/cache/model_catalog.json``.
-   - Fetches the master URL if disk cache is stale or missing.
-   - On any fetch failure, keeps using the stale cache (or empty dict).
-
-2. ``get_curated_openrouter_models()`` / ``get_curated_nous_models()`` —
-   thin accessors returning the shapes existing callers expect. Each
-   falls back to the in-repo hardcoded list on any lookup failure.
-
-Schema (version 1)
-------------------
-::
-
-    {
-      "version": 1,
-      "updated_at": "2026-04-25T22:00:00Z",
-      "metadata": {...},                # free-form
-      "providers": {
-        "openrouter": {
-          "metadata": {...},            # free-form
-          "models": [
-            {"id": "vendor/model", "description": "recommended",
-             "metadata": {...}}          # free-form, model-level
-          ]
-        },
-        "nous": {...}
-      }
-    }
-
-Unknown fields are ignored — extra metadata can be added at either level
-without bumping ``version``. ``version`` bumps are reserved for
-breaking changes (renaming ``providers``, changing ``models`` shape).
+``get_catalog()`` returns the parsed manifest: in-process cache (TTL) → disk cache at
+``~/.hermes/cache/model_catalog.json`` → master URL fetch. A stale copy is served at once and
+revalidated off-thread with ``If-None-Match`` (the ETag is bound to the cached body by hash);
+any fetch failure keeps the stale copy (or ``{}``), and the URL is not retried for
+``FETCH_RETRY_DELAY_SECONDS``. ``get_curated_openrouter_models()`` / ``get_curated_nous_models()`` are thin accessors
+whose callers fall back to the in-repo lists on ``None``.
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import threading
 import time
 import urllib.error
 import urllib.request
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from hermes_cli import __version__ as _HERMES_VERSION
-from utils import atomic_replace
+from hermes_cli.version_info import hermes_user_agent
+from utils import atomic_json_write
 
 logger = logging.getLogger(__name__)
 
-# ---------------------------------------------------------------------------
-# Constants
-# ---------------------------------------------------------------------------
-
-DEFAULT_CATALOG_URL = (
-    "https://hermes-agent.nousresearch.com/docs/api/model-catalog.json"
-)
-# Fallback fetch chain. The Docusaurus site is served through Vercel, which
-# occasionally returns HTTP 403 + x-vercel-mitigated: challenge for non-
-# browser clients (urllib, curl). When that happens the disk cache goes
-# stale and new model releases never reach the picker. The raw GitHub URL
-# is the same manifest published from the same repo and is not bot-gated,
-# so we fall through to it whenever the primary URL fails.
+# deploy-site.yml mirrors the docs feed here (CDN77 over R2) after every Pages deploy.
+DEFAULT_CATALOG_URL = "https://hermes-assets.nousresearch.com/api/model-catalog.json"
+# The docs URL is the same bytes; the docs site sits behind Vercel, which occasionally 403s
+# non-browser clients (bot challenge), and the raw GitHub copies are not bot-gated.
+# Order matters: the manifest lives in the docs app's public tree, so its raw
+# path is preferred; the legacy website/static path stays last because
+# released clients fetch it and a web redirect cannot repair a raw path.
+# scripts/build_model_catalog.py keeps the two byte-identical.
 DEFAULT_CATALOG_FALLBACK_URLS: tuple[str, ...] = (
+    "https://hermes-agent.nousresearch.com/docs/api/model-catalog.json",
+    "https://raw.githubusercontent.com/NousResearch/hermes-agent/main/apps/docs/public/api/model-catalog.json",
     "https://raw.githubusercontent.com/NousResearch/hermes-agent/main/website/static/api/model-catalog.json",
 )
-DEFAULT_TTL_HOURS = 1
+DEFAULT_TTL_MINUTES = 20
+# Legacy key, honoured only when the user set it explicitly; ``ttl_minutes`` is the shipped default.
+DEFAULT_TTL_HOURS = DEFAULT_TTL_MINUTES / 60.0
 DEFAULT_FETCH_TIMEOUT = 8.0
+# After a failed fetch the same URL is not retried in this process for this long: an offline user
+# would otherwise wait out the timeout (primary + 3 fallback URLs, ~32 s) on every cold picker build,
+# or start another background attempt on every stale open. Same window as the models.dev registry's
+# failure backoff.
+FETCH_RETRY_DELAY_SECONDS = 300.0
 SUPPORTED_SCHEMA_VERSION = 1
 
-_HERMES_USER_AGENT = f"hermes-cli/{_HERMES_VERSION}"
-
-# In-process cache to avoid repeated disk + parse work across multiple
-# calls within the same session. Invalidated by TTL against the disk file's
-# mtime, so calling code never has to think about this.
+# In-process cache, invalidated against the disk file's path + mtime and TTL. The path matters:
+# under a multiplexed gateway each profile has its own ``<home>/cache/model_catalog.json``, and
+# mtime alone cannot tell two profiles' files apart.
 _catalog_cache: dict[str, Any] | None = None
 _catalog_cache_source_mtime: float = 0.0
+_catalog_cache_source_path: str = ""
+# ``monotonic()`` deadline before which a failed fetch is not retried (see FETCH_RETRY_DELAY_SECONDS),
+# keyed by (profile home key, "manifest" | "override", URL): one gateway process serves many profiles,
+# and a dead override must not skip the manifest's fallback chain when both share a URL. Pickers and
+# the background refresh thread touch it concurrently, hence the lock.
+_fetch_retry_after: dict[tuple[str, str, str], float] = {}
+_fetch_retry_lock = threading.Lock()
 
 
-# ---------------------------------------------------------------------------
-# Config
-# ---------------------------------------------------------------------------
+def _backoff_key(kind: str, url: str) -> tuple[str, str, str]:
+    from hermes_constants import hermes_home_key
+    return (hermes_home_key(), kind, url)
+
+
+def _backing_off(kind: str, url: str) -> bool:
+    key = _backoff_key(kind, url)
+    with _fetch_retry_lock:
+        return time.monotonic() < _fetch_retry_after.get(key, 0.0)
+
+
+def _note_fetch_result(kind: str, url: str, ok: bool) -> None:
+    key = _backoff_key(kind, url)
+    with _fetch_retry_lock:
+        if ok:
+            _fetch_retry_after.pop(key, None)
+        else:
+            _fetch_retry_after[key] = time.monotonic() + FETCH_RETRY_DELAY_SECONDS
+
+
+def clear_fetch_backoff() -> None:
+    """Forget the active profile's fetch failures so an explicit refresh retries every URL."""
+    from hermes_constants import hermes_home_key
+    home = hermes_home_key()
+    with _fetch_retry_lock:
+        for key in [k for k in _fetch_retry_after if k[0] == home]:
+            del _fetch_retry_after[key]
 
 
 def _load_catalog_config() -> dict[str, Any]:
@@ -99,79 +100,159 @@ def _load_catalog_config() -> dict[str, Any]:
         cfg = load_config() or {}
     except Exception:
         cfg = {}
-
     raw = cfg.get("model_catalog")
     if not isinstance(raw, dict):
         raw = {}
 
+    # ``ttl_hours`` (legacy) is honoured only when ``ttl_minutes`` is still at its default —
+    # load_config() deep-merges the default in, so "present" alone doesn't mean "user-set".
+    ttl_minutes = raw.get("ttl_minutes")
+    try:
+        ttl_minutes = float(ttl_minutes) if ttl_minutes not in (None, "") else DEFAULT_TTL_MINUTES
+    except (TypeError, ValueError):
+        ttl_minutes = DEFAULT_TTL_MINUTES
+    if ttl_minutes == DEFAULT_TTL_MINUTES and raw.get("ttl_hours"):
+        try:
+            ttl_minutes = float(raw["ttl_hours"]) * 60.0
+        except (TypeError, ValueError):
+            pass
+    if ttl_minutes <= 0:
+        ttl_minutes = DEFAULT_TTL_MINUTES
+
     return {
         "enabled": bool(raw.get("enabled", True)),
         "url": str(raw.get("url") or DEFAULT_CATALOG_URL),
-        "ttl_hours": float(raw.get("ttl_hours") or DEFAULT_TTL_HOURS),
-        "providers": raw.get("providers") if isinstance(raw.get("providers"), dict) else {},
-    }
+        "ttl_hours": ttl_minutes / 60.0,
+        "providers": raw.get("providers") if isinstance(raw.get("providers"), dict) else {}}
 
 
 def _cache_path() -> Path:
-    """Return the disk cache path. Import lazily so tests can monkeypatch home."""
+    """Disk cache path; imported lazily so tests can monkeypatch home."""
     from hermes_constants import get_hermes_home
     return get_hermes_home() / "cache" / "model_catalog.json"
 
 
-# ---------------------------------------------------------------------------
-# Fetch + validate + cache
-# ---------------------------------------------------------------------------
-
-
-def _fetch_manifest(url: str, timeout: float) -> dict[str, Any] | None:
-    """HTTP GET the manifest URL and return a parsed dict, or None on failure."""
+def manifest_written_at() -> float:
+    """mtime of the cached manifest (0 when there is none): lists derived from it record this to
+    notice a replaced manifest."""
     try:
-        req = urllib.request.Request(
-            url,
-            headers={
-                "Accept": "application/json",
-                "User-Agent": _HERMES_USER_AGENT,
-            },
-        )
+        return _cache_path().stat().st_mtime
+    except OSError:
+        return 0.0
+
+
+def _confirmed_path() -> Path:
+    return _cache_path().with_suffix(".confirmed.json")
+
+
+@dataclass(frozen=True)
+class Changed:
+    """A 200: a validated manifest, the ETag that came with it ("" when none) and the URL that served it."""
+    body: dict[str, Any]
+    etag: str
+    url: str
+
+
+@dataclass(frozen=True)
+class Unchanged:
+    """A 304: the cached manifest is still the URL's current one."""
+
+
+@dataclass(frozen=True)
+class Failed:
+    """A network error, an error status or a manifest that failed validation."""
+
+
+FetchOutcome = Changed | Unchanged | Failed
+UNCHANGED = Unchanged()
+FAILED = Failed()
+
+
+@dataclass(frozen=True)
+class _Validator:
+    url: str
+    etag: str
+    at: float
+
+
+@dataclass(frozen=True)
+class _DiskCopy:
+    body: dict[str, Any]
+    mtime: float
+    validator: _Validator | None
+
+
+def _body_hash(body: dict[str, Any]) -> str:
+    return hashlib.sha256(json.dumps(body, sort_keys=True).encode()).hexdigest()
+
+
+def _read_validator(body: dict[str, Any]) -> _Validator | None:
+    # The two files can be replaced independently, including by a different Hermes process.
+    try:
+        raw = json.loads(_confirmed_path().read_text(encoding="utf-8-sig"))
+        if not isinstance(raw, dict) or raw.get("sha256") != _body_hash(body):
+            return None
+        if not isinstance(raw.get("url"), str) or not isinstance(raw.get("etag"), str):
+            return None
+        return _Validator(raw["url"], raw["etag"], float(raw["at"]))
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def _write_confirmed(body: dict[str, Any], url: str, etag: str) -> None:
+    try:
+        atomic_json_write(_confirmed_path(), {
+            "url": url, "etag": etag, "at": time.time(), "sha256": _body_hash(body),
+        })
+    except OSError as exc:
+        logger.info("model catalog confirmation write failed: %s", exc)
+
+
+def _fetch_manifest(url: str, timeout: float, etag: str = "") -> FetchOutcome:
+    """HTTP GET the manifest URL, conditional on ``etag`` when one is given."""
+    headers = {"Accept": "application/json", "User-Agent": hermes_user_agent()}
+    if etag:
+        headers["If-None-Match"] = etag
+    try:
+        req = urllib.request.Request(url, headers=headers)
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             data = json.loads(resp.read().decode())
-    except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, OSError) as exc:
+            new_etag = resp.headers.get("ETag") or ""
+    except urllib.error.HTTPError as exc:
+        # urllib raises on 304 like on any non-2xx status.
+        if exc.code == 304 and etag:
+            return UNCHANGED
         logger.info("model catalog fetch failed (%s): %s", url, exc)
-        return None
+        return FAILED
+    except (OSError, ValueError) as exc:
+        logger.info("model catalog fetch failed (%s): %s", url, exc)
+        return FAILED
     except Exception as exc:  # pragma: no cover — defensive
         logger.info("model catalog fetch errored (%s): %s", url, exc)
-        return None
-
+        return FAILED
     if not _validate_manifest(data):
         logger.info("model catalog at %s failed schema validation", url)
-        return None
-
-    return data
+        return FAILED
+    return Changed(body=data, etag=new_etag, url=url)
 
 
 def _fetch_manifest_with_fallback(
-    primary_url: str,
-    timeout: float,
-    fallback_urls: tuple[str, ...] = DEFAULT_CATALOG_FALLBACK_URLS,
-) -> dict[str, Any] | None:
-    """Try ``primary_url`` first, then walk ``fallback_urls``.
-
-    Returns the first manifest that fetches and validates, or None when
-    every URL fails. Skips fallback URLs identical to the primary so an
-    operator who configured the catalog URL to point at the raw GitHub
-    copy doesn't double-fetch.
-    """
-    data = _fetch_manifest(primary_url, timeout)
-    if data is not None:
-        return data
-    for url in fallback_urls:
-        if not url or url == primary_url:
-            continue
-        data = _fetch_manifest(url, timeout)
-        if data is not None:
-            logger.info("model catalog primary URL failed; using fallback %s", url)
-            return data
-    return None
+    primary_url: str, timeout: float, fallback_urls: tuple[str, ...] = DEFAULT_CATALOG_FALLBACK_URLS,
+    validator: _Validator | None = None,
+) -> FetchOutcome:
+    """First answer from ``primary_url`` then ``fallback_urls`` (skipping any equal to the primary so a
+    raw-GitHub-configured operator doesn't double-fetch) that is not a failure. A 304 ends the chain like
+    a 200 does. ``validator``'s ETag is sent only to the URL that issued it: each host has its own."""
+    for url in (primary_url, *(u for u in fallback_urls if u and u != primary_url)):
+        etag = validator.etag if validator is not None and validator.url == url else ""
+        match _fetch_manifest(url, timeout, etag):
+            case Failed():
+                continue
+            case outcome:
+                if url != primary_url:
+                    logger.info("model catalog primary URL failed; using fallback %s", url)
+                return outcome
+    return FAILED
 
 
 def _validate_manifest(data: Any) -> bool:
@@ -180,9 +261,7 @@ def _validate_manifest(data: Any) -> bool:
         return False
     version = data.get("version")
     if not isinstance(version, int) or version > SUPPORTED_SCHEMA_VERSION:
-        # Future schema version we don't understand — refuse rather than
-        # guess. Older schemas (version < 1) aren't supported either.
-        return False
+        return False  # future schema we don't understand — refuse rather than guess
     providers = data.get("providers")
     if not isinstance(providers, dict):
         return False
@@ -192,142 +271,159 @@ def _validate_manifest(data: Any) -> bool:
         models = pblock.get("models")
         if not isinstance(models, list):
             return False
-        for m in models:
-            if not isinstance(m, dict):
-                return False
-            if not isinstance(m.get("id"), str) or not m["id"].strip():
-                return False
+        if not all(isinstance(m, dict) and isinstance(m.get("id"), str) and m["id"].strip() for m in models):
+            return False
     return True
 
 
-def _read_disk_cache() -> tuple[dict[str, Any] | None, float]:
-    """Return ``(data_or_none, mtime)``. mtime is 0 if file is missing."""
+def _read_disk_cache() -> _DiskCopy | None:
+    """The cached manifest with its validator, or None when missing or invalid."""
     path = _cache_path()
     try:
         mtime = path.stat().st_mtime
-    except (OSError, FileNotFoundError):
-        return (None, 0.0)
-    try:
-        with open(path, encoding="utf-8") as fh:
+        with open(path, encoding="utf-8-sig") as fh:
             data = json.load(fh)
-    except (OSError, json.JSONDecodeError):
-        return (None, 0.0)
-    if not _validate_manifest(data):
-        return (None, 0.0)
-    return (data, mtime)
+    except (OSError, ValueError):
+        return None
+    return _DiskCopy(data, mtime, _read_validator(data)) if _validate_manifest(data) else None
 
 
 def _write_disk_cache(data: dict[str, Any]) -> None:
-    path = _cache_path()
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_suffix(path.suffix + ".tmp")
-        with open(tmp, "w", encoding="utf-8") as fh:
-            json.dump(data, fh, indent=2)
-            fh.write("\n")
-        atomic_replace(tmp, path)
+        atomic_json_write(_cache_path(), data)
     except OSError as exc:
         logger.info("model catalog cache write failed: %s", exc)
 
 
-# Stale-while-revalidate machinery: at most one background manifest refresh
-# in flight per process. The refreshed manifest lands on disk; the NEXT
-# get_catalog() call picks it up via the mtime check.
+def _revalidate(url: str, timeout: float, copy: _DiskCopy | None,
+                fallback_urls: tuple[str, ...] = DEFAULT_CATALOG_FALLBACK_URLS) -> FetchOutcome:
+    """A deploy can rotate the ETag without changing the list. Only a new body should wake pickers."""
+    outcome = _fetch_manifest_with_fallback(url, timeout, fallback_urls, copy.validator if copy else None)
+    match outcome:
+        case Changed(body=body, etag=etag, url=source):
+            if copy is None or body != copy.body:
+                _write_disk_cache(body)
+            _write_confirmed(body, source, etag)
+        case Unchanged() if copy and copy.validator:
+            _write_confirmed(copy.body, copy.validator.url, copy.validator.etag)
+    _note_fetch_result("manifest", url, not isinstance(outcome, Failed))
+    return outcome
+
+
+def _is_fresh(url: str, ttl_seconds: float, copy: _DiskCopy) -> bool:
+    """Only a source in the active fallback chain can confirm this copy. Untagged seeds use mtime."""
+    if copy.validator is None:
+        return time.time() - copy.mtime < ttl_seconds
+    return (copy.validator.url in (url, *DEFAULT_CATALOG_FALLBACK_URLS)
+            and time.time() - copy.validator.at < ttl_seconds)
+
+
+# One profile's refresh must not suppress another profile or a newly configured URL.
 _catalog_swr_lock = threading.Lock()
-_catalog_swr_inflight = False
+_catalog_swr_inflight: dict[tuple[Path, str], threading.Thread] = {}
 
 
-def _spawn_catalog_swr_refresh(url: str) -> None:
-    """Refresh the catalog manifest off-thread (fire-and-forget, deduped)."""
-    global _catalog_swr_inflight
+def _spawn_catalog_swr_refresh(url: str) -> threading.Thread | None:
+    """Revalidate the catalog manifest off-thread, deduped per cache path and URL. Returns the refresh thread
+    (the one already running, when there is one), or None while the URL is backing off."""
+    inflight_key = (_cache_path(), url)
     with _catalog_swr_lock:
-        if _catalog_swr_inflight:
-            return
-        _catalog_swr_inflight = True
+        if (running := _catalog_swr_inflight.get(inflight_key)) is not None:
+            return running
+        if _backing_off("manifest", url):
+            return None
 
-    def _refresh() -> None:
-        global _catalog_swr_inflight
-        try:
-            fetched = _fetch_manifest_with_fallback(url, DEFAULT_FETCH_TIMEOUT)
-            if fetched is not None:
-                _write_disk_cache(fetched)
-        except Exception:
-            logger.debug("catalog SWR refresh failed", exc_info=True)
-        finally:
-            with _catalog_swr_lock:
-                _catalog_swr_inflight = False
+        def _refresh() -> None:
+            try:
+                copy = _read_disk_cache()
+                _revalidate(url, DEFAULT_FETCH_TIMEOUT, copy)
+            except Exception:
+                logger.debug("catalog SWR refresh failed", exc_info=True)
+            finally:
+                with _catalog_swr_lock:
+                    _catalog_swr_inflight.pop(inflight_key, None)
 
-    threading.Thread(target=_refresh, daemon=True, name="model-catalog-swr").start()
+        from agent.memory_provider import spawn_context_thread
+
+        # The picker may be serving a profile scoped by the HERMES_HOME ContextVar (tui_gateway
+        # ``_profile_scoped``), so the worker must write THAT profile's cache file.
+        thread = spawn_context_thread(_refresh, name="model-catalog-swr")
+        _catalog_swr_inflight[inflight_key] = thread
+        thread.start()
+        return thread
 
 
-# ---------------------------------------------------------------------------
-# Public API
-# ---------------------------------------------------------------------------
+def _remember(data: dict[str, Any], mtime: float) -> dict[str, Any]:
+    global _catalog_cache, _catalog_cache_source_mtime, _catalog_cache_source_path
+    _catalog_cache, _catalog_cache_source_mtime = data, mtime
+    _catalog_cache_source_path = str(_cache_path())
+    return data
+
+
+def _in_process_catalog() -> dict[str, Any] | None:
+    """The in-process copy when it mirrors the ACTIVE profile's cache file, else None."""
+    if _catalog_cache is not None and _catalog_cache_source_path == str(_cache_path()):
+        return _catalog_cache
+    return None
 
 
 def get_catalog(*, force_refresh: bool = False) -> dict[str, Any]:
-    """Return the parsed model catalog manifest, or an empty dict on failure.
-
-    Callers should treat a missing provider/model as "use the in-repo fallback"
-    — never raise from this function so the CLI keeps working offline.
-    """
-    global _catalog_cache, _catalog_cache_source_mtime
-
+    """Parsed model catalog manifest, or ``{}`` on failure — never raises, so the CLI works offline
+    (callers treat a missing provider/model as "use the in-repo fallback")."""
     cfg = _load_catalog_config()
     if not cfg["enabled"]:
         return {}
-
     ttl_seconds = max(0.0, cfg["ttl_hours"] * 3600.0)
+    copy = _read_disk_cache()
 
-    disk_data, disk_mtime = _read_disk_cache()
-    now = time.time()
-    disk_fresh = disk_data is not None and (now - disk_mtime) < ttl_seconds
+    if not force_refresh and copy is not None:
+        disk_fresh = _is_fresh(cfg["url"], ttl_seconds, copy)
+        cached = _in_process_catalog()
+        if disk_fresh and cached is not None and copy.mtime == _catalog_cache_source_mtime:
+            return cached
+        if not disk_fresh:
+            # Stale-while-revalidate: serve the expired disk copy now and revalidate off-thread so the
+            # /model picker (which calls this on every open) never blocks on the manifest fetch.
+            # Only a cold cache (no disk copy at all) still blocks.
+            _spawn_catalog_swr_refresh(cfg["url"])
+        return _remember(copy.body, copy.mtime)
 
-    # In-process cache hit: disk hasn't changed since we loaded it and still fresh.
-    if (
-        not force_refresh
-        and _catalog_cache is not None
-        and disk_data is not None
-        and disk_mtime == _catalog_cache_source_mtime
-        and disk_fresh
-    ):
-        return _catalog_cache
-
-    # Disk is fresh enough — use it without a network hit.
-    if not force_refresh and disk_fresh and disk_data is not None:
-        _catalog_cache = disk_data
-        _catalog_cache_source_mtime = disk_mtime
-        return disk_data
-
-    # Stale-while-revalidate: an expired disk copy is served immediately and
-    # refreshed off-thread, so interactive surfaces (the /model picker calls
-    # this via get_curated_nous_model_ids on every open) never block on the
-    # manifest fetch. Only a cold cache (no disk copy at all) still blocks.
-    if not force_refresh and disk_data is not None:
-        _catalog_cache = disk_data
-        _catalog_cache_source_mtime = disk_mtime
-        _spawn_catalog_swr_refresh(cfg["url"])
-        return disk_data
-
-    # Need to (re)fetch. If it fails, fall back to any stale disk copy.
-    fetched = _fetch_manifest_with_fallback(cfg["url"], DEFAULT_FETCH_TIMEOUT)
-    if fetched is not None:
-        _write_disk_cache(fetched)
-        new_disk_data, new_mtime = _read_disk_cache()
-        if new_disk_data is not None:
-            _catalog_cache = new_disk_data
-            _catalog_cache_source_mtime = new_mtime
-            return new_disk_data
-        _catalog_cache = fetched
-        _catalog_cache_source_mtime = now
-        return fetched
-
-    if disk_data is not None:
-        _catalog_cache = disk_data
-        _catalog_cache_source_mtime = disk_mtime
-        return disk_data
-
+    if not force_refresh and copy is None and _backing_off("manifest", cfg["url"]):
+        return {}
+    outcome = _revalidate(cfg["url"], DEFAULT_FETCH_TIMEOUT, copy)
+    if (new_copy := _read_disk_cache()) is not None:
+        return _remember(new_copy.body, new_copy.mtime)
+    if isinstance(outcome, Changed):  # the cache write failed; serve what was fetched
+        return _remember(outcome.body, time.time())
     return {}
+
+
+def revalidate_if_stale(wait: float) -> None:
+    """For a picker that cannot update in place: when the cached manifest is stale, give its
+    conditional request up to ``wait`` seconds before the picker draws. A slower answer still lands on
+    disk for the next open. A cold or fresh cache is left to :func:`get_catalog`."""
+    cfg = _load_catalog_config()
+    if not cfg["enabled"]:
+        return
+    copy = _read_disk_cache()
+    if copy is None or _is_fresh(cfg["url"], max(0.0, cfg["ttl_hours"] * 3600.0), copy):
+        return
+    if (refresh := _spawn_catalog_swr_refresh(cfg["url"])) is not None:
+        refresh.join(wait)
+
+
+def refresh_interval_seconds() -> float:
+    """Return the configured catalog TTL in seconds (also the OpenRouter curated list's disk TTL)."""
+    return max(60.0, _load_catalog_config()["ttl_hours"] * 3600.0)
+
+
+def refresh_catalogs() -> bool:
+    """The explicit refresh behind ``/model --refresh``, ``hermes model --refresh`` and ``model.options
+    {refresh: true}``: drop every cached provider list and fetch backoff, then revalidate the manifest
+    now (a 304 still counts as fresh). Blocking."""
+    from hermes_cli.models import clear_provider_models_cache
+    clear_provider_models_cache()
+    return bool(get_catalog(force_refresh=True))
 
 
 def _fetch_provider_override(provider: str) -> dict[str, Any] | None:
@@ -341,131 +437,92 @@ def _fetch_provider_override(provider: str) -> dict[str, Any] | None:
     override_url = provider_cfg.get("url")
     if not isinstance(override_url, str) or not override_url.strip():
         return None
-    # Override fetches skip the disk cache because they're usually
-    # third-party self-hosted. Re-request on every call but with a short
-    # timeout so they don't block the picker.
-    return _fetch_manifest(override_url.strip(), DEFAULT_FETCH_TIMEOUT)
+    # Overrides are usually third-party self-hosted: skip the disk cache, re-request every call
+    # (except during a failure backoff; the caller then falls back to the main manifest).
+    override_url = override_url.strip()
+    if _backing_off("override", override_url):
+        return None
+    outcome = _fetch_manifest(override_url, DEFAULT_FETCH_TIMEOUT)
+    _note_fetch_result("override", override_url, isinstance(outcome, Changed))
+    return outcome.body if isinstance(outcome, Changed) else None
+
+
+def _block_of(manifest: dict[str, Any] | None, provider: str) -> dict[str, Any] | None:
+    block = (manifest or {}).get("providers", {}).get(provider)
+    return block if isinstance(block, dict) else None
 
 
 def _get_provider_block(provider: str) -> dict[str, Any] | None:
     """Return the provider's manifest block, respecting per-provider overrides."""
-    override = _fetch_provider_override(provider)
-    if override is not None:
-        block = override.get("providers", {}).get(provider)
-        if isinstance(block, dict):
-            return block
+    return _block_of(_fetch_provider_override(provider), provider) or _block_of(get_catalog(), provider)
 
-    catalog = get_catalog()
-    if not catalog:
-        return None
-    block = catalog.get("providers", {}).get(provider)
-    return block if isinstance(block, dict) else None
+
+def _block_ids(block: dict[str, Any] | None) -> list[tuple[str, dict[str, Any]]]:
+    """``(id, entry)`` for every model entry of ``block`` with a non-empty id."""
+    models = (block or {}).get("models", [])
+    return [(mid, m) for m in models if isinstance(m, dict) and (mid := str(m.get("id") or "").strip())]
 
 
 def get_curated_openrouter_models() -> list[tuple[str, str]] | None:
-    """Return OpenRouter's curated ``[(id, description), ...]`` from the manifest.
-
-    Returns ``None`` when the manifest is unavailable, so callers can fall
-    back to their hardcoded list.
-    """
-    block = _get_provider_block("openrouter")
-    if not block:
-        return None
-    out: list[tuple[str, str]] = []
-    for m in block.get("models", []):
-        mid = str(m.get("id") or "").strip()
-        if not mid:
-            continue
-        desc = str(m.get("description") or "")
-        out.append((mid, desc))
-    return out or None
+    """OpenRouter's curated ``[(id, description), ...]`` from the manifest."""
+    rows = _block_ids(_get_provider_block("openrouter"))
+    return [(mid, str(m.get("description") or "")) for mid, m in rows] or None
 
 
 def get_curated_nous_models() -> list[str] | None:
-    """Return Nous Portal's curated list of model ids from the manifest.
-
-    Returns ``None`` when the manifest is unavailable.
-    """
-    block = _get_provider_block("nous")
-    if not block:
-        return None
-    out: list[str] = []
-    for m in block.get("models", []):
-        mid = str(m.get("id") or "").strip()
-        if mid:
-            out.append(mid)
-    return out or None
+    """Nous Portal's curated model ids from the manifest."""
+    return [mid for mid, _ in _block_ids(_get_provider_block("nous"))] or None
 
 
 def _default_model_from_block(block: dict[str, Any] | None) -> str | None:
-    """Return the id of the model entry labeled ``"default": true``, or None."""
-    if not isinstance(block, dict):
-        return None
-    for m in block.get("models", []):
-        if isinstance(m, dict) and m.get("default"):
-            mid = str(m.get("id") or "").strip()
-            if mid:
-                return mid
-    return None
+    """Id of the model entry labeled ``"default": true``, or None."""
+    return next((mid for mid, m in _block_ids(block) if m.get("default")), None)
 
 
 def get_default_model_from_cache(provider: str) -> str | None:
-    """Return the catalog's labeled default model for ``provider`` — cache only.
-
-    The manifest marks exactly one model entry per provider with
-    ``"default": true``; that entry is the model Hermes silently lands on when
-    the user never picked one. This accessor reads ONLY the in-process copy or
-    the disk cache — it NEVER triggers a network fetch, so it is safe on hot
-    resolution paths (agent build, gateway session setup) that must stay
-    network-free. The cache is kept fresh by the picker/`hermes update` paths;
-    when no cached manifest exists (fresh install, offline), returns None and
-    the caller falls back to the in-repo constant.
-    """
-    if _catalog_cache is not None:
-        block = _catalog_cache.get("providers", {}).get(provider)
-        found = _default_model_from_block(block)
-        if found:
-            return found
-    disk_data, _mtime = _read_disk_cache()
-    if disk_data is not None:
-        block = disk_data.get("providers", {}).get(provider)
-        return _default_model_from_block(block)
-    return None
+    """The manifest's labeled default for ``provider`` (the model Hermes silently lands on when the
+    user never picked one) — in-process then disk cache only, never a fetch."""
+    cached = _in_process_catalog()
+    found = _default_model_from_block(_block_of(cached, provider)) if cached is not None else None
+    if found:
+        return found
+    copy = _read_disk_cache()
+    return _default_model_from_block(_block_of(copy.body, provider)) if copy is not None else None
 
 
-def seed_cache_from_checkout(project_root: "Path | str") -> bool:
-    """Overwrite the disk cache with the catalog shipped in a local checkout.
+def seed_cache_from_checkout(project_root: Path | str) -> bool:
+    """Overwrite the disk cache with the checkout's model-catalog manifest.
 
-    ``hermes update`` pulls the latest repo, so the freshly-pulled
-    ``website/static/api/model-catalog.json`` IS the newest catalog — no
-    network round-trip needed. Copying it straight over the disk cache keeps
-    the model picker current even when the remote manifest fetch is bot-gated
-    or the Portal hiccups.
-
-    Reads the shipped manifest, validates it against the schema, and writes it
-    to ``~/.hermes/cache/model_catalog.json`` via the same atomic writer the
-    network path uses. Returns ``True`` on success, ``False`` if the file is
-    missing, malformed, or fails validation (caller should treat a ``False``
-    as non-fatal — the network fetch path still applies on the next picker
-    open).
-    """
-    src = Path(project_root) / "website" / "static" / "api" / "model-catalog.json"
-    try:
-        with open(src, encoding="utf-8") as fh:
-            data = json.load(fh)
-    except (OSError, json.JSONDecodeError) as exc:
-        logger.debug("model catalog seed from checkout skipped (%s): %s", src, exc)
-        return False
-    if not _validate_manifest(data):
-        logger.debug("model catalog seed from checkout skipped: invalid manifest at %s", src)
-        return False
-    _write_disk_cache(data)
-    reset_cache()  # drop the in-process copy so the next read picks up the seed
-    return True
+    After ``hermes update`` that file IS the newest catalog, so the picker stays current even
+    when the remote fetch is bot-gated. The docs app's copy at
+    ``apps/docs/public/api/model-catalog.json`` is preferred; the legacy copy at
+    ``website/static/api/model-catalog.json`` (kept for the raw URL released clients fetch)
+    still seeds pre-relocation checkouts. Validated, then written via the same atomic writer."""
+    for rel in (
+        ("apps", "docs", "public", "api", "model-catalog.json"),
+        ("website", "static", "api", "model-catalog.json"),
+    ):
+        src = Path(project_root).joinpath(*rel)
+        try:
+            with open(src, encoding="utf-8-sig") as fh:
+                data = json.load(fh)
+        except (OSError, ValueError) as exc:
+            logger.debug("model catalog seed from checkout skipped (%s): %s", src, exc)
+            continue
+        if not _validate_manifest(data):
+            logger.debug("model catalog seed from checkout skipped: invalid manifest at %s", src)
+            continue
+        _write_disk_cache(data)
+        reset_cache()  # drop the in-process copy so the next read picks up the seed
+        return True
+    return False
 
 
 def reset_cache() -> None:
-    """Clear the in-process cache. Used by tests and ``hermes model --refresh``."""
-    global _catalog_cache, _catalog_cache_source_mtime
+    """Clear the in-process cache and fetch-failure backoff. Used by tests and ``hermes model --refresh``."""
+    global _catalog_cache, _catalog_cache_source_mtime, _catalog_cache_source_path
+    with _fetch_retry_lock:
+        _fetch_retry_after.clear()
     _catalog_cache = None
     _catalog_cache_source_mtime = 0.0
+    _catalog_cache_source_path = ""

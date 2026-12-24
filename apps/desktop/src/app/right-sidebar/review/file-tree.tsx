@@ -20,7 +20,14 @@ import { isDesktopFsRemoteMode } from '@/lib/desktop-fs'
 import { displayPath } from '@/lib/display-path'
 import { normalizeOrLocalPreviewTarget } from '@/lib/local-preview'
 import { cn } from '@/lib/utils'
-import { $renamingPath, copyFilePath, revealFile, toRelativePath } from '@/store/file-actions'
+import {
+  $renamingPath,
+  copyFilePath,
+  downloadRemoteFile,
+  revealFile,
+  shouldOfferRemoteFileDownload,
+  toRelativePath
+} from '@/store/file-actions'
 import { $sidebarWorkspaceNodeOpen, revealFileInTree, toggleWorkspaceNodeCollapsed } from '@/store/layout'
 import { notifyError } from '@/store/notifications'
 import { openPreview } from '@/store/preview'
@@ -53,7 +60,8 @@ import {
 const INDENT = 12
 
 // Per git status letter: a tinted diff codicon so the file's nature reads at a
-// glance (added / modified / deleted / renamed / untracked).
+// glance (added / modified / deleted / renamed / untracked). These are the diff palette, not
+// status roles.
 const STATUS_GLYPH: Record<string, { icon: string; tone: string }> = {
   A: { icon: 'diff-added', tone: 'text-(--ui-green)' },
   C: { icon: 'diff-added', tone: 'text-(--ui-green)' },
@@ -136,7 +144,7 @@ export function ReviewFileTree() {
   const [animate, setAnimate] = useState(false)
   const armed = useRef(false)
 
-  // eslint-disable-next-line no-restricted-syntax -- legitimate non-atom ref write (see eslint rule comment)
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- legitimate non-atom ref write (see eslint rule comment)
   useEffect(() => {
     if (!open) {
       armed.current = false
@@ -144,7 +152,7 @@ export function ReviewFileTree() {
     }
   }, [open])
 
-  // eslint-disable-next-line no-restricted-syntax -- legitimate non-atom ref write (see eslint rule comment)
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- legitimate non-atom ref write (see eslint rule comment)
   useEffect(() => {
     if (open && !loading && !armed.current) {
       armed.current = true
@@ -354,7 +362,7 @@ function ReviewFileRow({ node, depth }: { node: ReviewTreeNode; depth: number })
         const preview = await normalizeOrLocalPreviewTarget(dragPath)
 
         if (preview) {
-          openPreview(preview, 'file-browser')
+          openPreview(preview)
         }
       } catch (error) {
         notifyError(error, t.rightSidebar.previewUnavailable)
@@ -513,6 +521,12 @@ function ReviewFileContextMenu({
           <ContextMenuItem onSelect={() => void copyFilePath(toRelativePath(dragPath, cwd))}>
             {m.copyRelativePath}
           </ContextMenuItem>
+        )}
+        {shouldOfferRemoteFileDownload(false) && (
+          <>
+            <ContextMenuSeparator />
+            <ContextMenuItem onSelect={() => void downloadRemoteFile(dragPath)}>{m.download}</ContextMenuItem>
+          </>
         )}
       </ContextMenuContent>
     </ContextMenu>

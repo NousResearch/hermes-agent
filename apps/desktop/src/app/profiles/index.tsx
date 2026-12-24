@@ -1,6 +1,6 @@
 import { useStore } from '@nanostores/react'
 import type * as React from 'react'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import { CodeEditor } from '@/components/chat/code-editor'
 import { PageLoader } from '@/components/page-loader'
@@ -10,12 +10,15 @@ import { getProfileSoul, type ProfileInfo, updateProfileSoul } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { displayPath } from '@/lib/display-path'
 import { AlertTriangle, Save } from '@/lib/icons'
+import { lazyView } from '@/lib/lazy-view'
 import { resolveProfileColor } from '@/lib/profile-color'
 import { normalize } from '@/lib/text'
 import { notify, notifyError } from '@/store/notifications'
-import { $profileColors, refreshProfiles } from '@/store/profile'
+import { $profileColors, profileLabel, refreshProfiles } from '@/store/profile'
+import { usePortalShell } from '@/store/shell-variant'
 
 import { useRefreshHotkey } from '../hooks/use-refresh-hotkey'
+import { AgentsFrameFallback } from '../overlays/page-frame-fallback'
 import {
   Panel,
   PanelAddButton,
@@ -34,12 +37,28 @@ import {
 import { CreateProfileDialog } from './create-profile-dialog'
 import { DeleteProfileDialog } from './delete-profile-dialog'
 import { RenameProfileDialog } from './rename-profile-dialog'
+import { UnfinishedDeletesNotice } from './unfinished-deletes'
 
 interface ProfilesViewProps {
   onClose: () => void
 }
 
+const AgentDirectory = lazyView(async () => (await import('../agent-settings/directory')).AgentDirectory)
+
+/** The rail warms this chunk too, so Agents paints without a second Suspense wait. */
+export const preloadAgentDirectory = AgentDirectory.preload
+
 export function ProfilesView({ onClose }: ProfilesViewProps) {
+  return usePortalShell() ? (
+    <Suspense fallback={<AgentsFrameFallback onClose={onClose} />}>
+      <AgentDirectory onClose={onClose} />
+    </Suspense>
+  ) : (
+    <ProfileManager onClose={onClose} />
+  )
+}
+
+function ProfileManager({ onClose }: ProfilesViewProps) {
   const { t } = useI18n()
   const p = t.profiles
   const [profiles, setProfiles] = useState<null | ProfileInfo[]>(null)
@@ -103,15 +122,19 @@ export function ProfilesView({ onClose }: ProfilesViewProps) {
   )
 
   return (
-    <Panel closeLabel={p.close} onClose={onClose}>
+    <Panel closeLabel={p.close} hideClose onClose={onClose}>
       {!profiles ? (
         <PageLoader label={p.loading} />
       ) : profiles.length === 0 ? (
         <PanelEmpty
           action={
-            <Button onClick={() => setCreateOpen(true)} size="sm">
-              {p.newProfile}
-            </Button>
+            // An isolated backend can list no profiles yet still hold an unfinished delete.
+            <div className="grid justify-items-center gap-3">
+              <UnfinishedDeletesNotice className="max-w-sm text-left" />
+              <Button onClick={() => setCreateOpen(true)} size="sm">
+                {p.newProfile}
+              </Button>
+            </div>
           }
           description={p.createDesc}
           icon="organization"
@@ -133,7 +156,9 @@ export function ProfilesView({ onClose }: ProfilesViewProps) {
                   key={profile.name}
                   menuItems={
                     profile.is_default
-                      ? []
+                      ? // Renaming the default profile sets a presentation-only
+                        // display name (the canonical id stays "default").
+                        [{ icon: 'edit', label: p.renameMenu, onSelect: () => setPendingRename(profile) }]
                       : [
                           { icon: 'edit', label: p.renameMenu, onSelect: () => setPendingRename(profile) },
                           {
@@ -148,6 +173,7 @@ export function ProfilesView({ onClose }: ProfilesViewProps) {
                   profile={profile}
                 />
               ))}
+              <UnfinishedDeletesNotice className="my-1" />
               <PanelAddButton label={p.newProfile} onClick={() => setCreateOpen(true)} />
             </PanelList>
 
@@ -162,6 +188,7 @@ export function ProfilesView({ onClose }: ProfilesViewProps) {
 
       <RenameProfileDialog
         currentName={pendingRename?.name ?? ''}
+        isDefault={pendingRename?.is_default ?? false}
         onClose={() => setPendingRename(null)}
         onRenamed={selectAndRefresh}
         open={pendingRename !== null}
@@ -212,10 +239,10 @@ function ProfileRow({
         />
       }
       menuItems={menuItems}
-      menuLabel={profile.name}
+      menuLabel={profileLabel(profile)}
       onSelect={onSelect}
       rowKey={profile.name}
-      title={profile.name}
+      title={profileLabel(profile)}
     />
   )
 }
@@ -229,7 +256,7 @@ function ProfileDetail({ profile }: { profile: ProfileInfo }) {
       <header className="space-y-3">
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-2">
-            <h3 className="text-[0.95rem] font-semibold tracking-tight text-foreground">{profile.name}</h3>
+            <h3 className="text-[0.95rem] font-semibold tracking-tight text-foreground">{profileLabel(profile)}</h3>
             {profile.is_default && <PanelPill tone="good">{p.defaultBadge}</PanelPill>}
             {profile.has_env && <PanelPill tone="muted">.env</PanelPill>}
           </div>
@@ -269,18 +296,20 @@ function SoulEditor({ profileName }: { profileName: string }) {
   const p = t.profiles
   const [content, setContent] = useState('')
   const [original, setOriginal] = useState('')
+  const [missing, setMissing] = useState(false)
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<null | string>(null)
   const requestRef = useRef<string>(profileName)
 
-  // eslint-disable-next-line no-restricted-syntax -- legitimate non-atom ref write (see eslint rule comment)
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- legitimate non-atom ref write (see eslint rule comment)
   useEffect(() => {
     requestRef.current = profileName
     setLoading(true)
     setError(null)
     setContent('')
     setOriginal('')
+    setMissing(false)
 
     void (async () => {
       try {
@@ -289,6 +318,7 @@ function SoulEditor({ profileName }: { profileName: string }) {
         if (requestRef.current === profileName) {
           setContent(soul.content)
           setOriginal(soul.content)
+          setMissing(soul.exists === false)
         }
       } catch (err) {
         if (requestRef.current === profileName) {
@@ -311,6 +341,7 @@ function SoulEditor({ profileName }: { profileName: string }) {
     try {
       await updateProfileSoul(profileName, content)
       setOriginal(content)
+      setMissing(false)
       notify({ kind: 'success', title: p.soulSaved, message: profileName })
     } catch (err) {
       setError(err instanceof Error ? err.message : p.failedSaveSoul)
@@ -324,7 +355,7 @@ function SoulEditor({ profileName }: { profileName: string }) {
       <div className="flex flex-wrap items-baseline justify-between gap-2">
         <div>
           <PanelSectionLabel className="text-[0.7rem] tracking-[0.14em]">SOUL.md</PanelSectionLabel>
-          <p className="text-xs text-muted-foreground">{p.soulDesc}</p>
+          <p className="text-xs text-muted-foreground">{missing ? p.soulMissing : p.soulDesc}</p>
         </div>
         {dirty && <span className="text-[0.65rem] text-muted-foreground">{p.unsavedChanges}</span>}
       </div>

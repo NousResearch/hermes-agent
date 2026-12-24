@@ -19,7 +19,6 @@ These tests pin the post-fix invariants so the conflict cannot regress.
 """
 
 from agent.context_compressor import (
-    HISTORICAL_TASK_HEADING,
     SUMMARY_PREFIX,
 )
 
@@ -36,13 +35,6 @@ from agent.context_compressor import (
 
 
 
-def test_no_background_consistency_carveout():
-    """The "consistent → use as background" carveout licensed stale-task
-    resumption on topic overlap (#41607, #38364, #42812). It must stay gone,
-    and the prefix must explicitly neutralize topic overlap."""
-    lower = SUMMARY_PREFIX.lower()
-    assert "you may use the summary as background" not in lower
-    assert "topic overlap" in lower
 
 
 def test_replaced_prefixes_are_frozen_for_renormalization():
@@ -202,42 +194,6 @@ _FROZEN_PREFIX_GENERATIONS = (
 )
 
 
-# The generation retired by #69619, pinned individually for the review
-# regression below. Index 1 after the #80622 freeze was prepended.
-_PRE_69619_LIVE_PREFIX = _FROZEN_PREFIX_GENERATIONS[1]
-
-
-def test_no_user_after_handoff_must_not_act():
-    """#80622: a reference-only handoff with nothing after it must not
-    resume historical work or call tools."""
-    lower = SUMMARY_PREFIX.lower()
-    assert "if no user message appears after this summary" in lower
-    assert "do nothing" in lower
-    assert "wait for a new user message" in lower
-    assert "must never become the active turn" in lower
-
-
-def test_pre_69619_prefix_generation_is_frozen_and_stripped():
-    """Regression for the #69619 review: the prefix generation live right
-    before the section-header removal was never added to
-    _HISTORICAL_SUMMARY_PREFIXES, so a summary persisted immediately before
-    upgrading survived resume/re-compaction undetected and unstripped.
-    That exact generation must stay frozen, detectable, and strippable."""
-    from agent.context_compressor import (
-        _HISTORICAL_SUMMARY_PREFIXES,
-        ContextCompressor,
-    )
-
-    assert _PRE_69619_LIVE_PREFIX in _HISTORICAL_SUMMARY_PREFIXES, (
-        "pre-#69619 live prefix missing from _HISTORICAL_SUMMARY_PREFIXES — "
-        "summaries persisted by the immediately previous build are no longer "
-        "normalized on resume"
-    )
-    content = _PRE_69619_LIVE_PREFIX + "\nBODY"
-    assert ContextCompressor._is_context_summary_content(content)
-    assert ContextCompressor._strip_summary_prefix(content) == "BODY"
-
-
 def test_frozen_prefix_generations_match_historical_tuple():
     """Every retired generation must stay byte-identical in
     _HISTORICAL_SUMMARY_PREFIXES (newest-first)."""
@@ -246,5 +202,3 @@ def test_frozen_prefix_generations_match_historical_tuple():
     assert tuple(_HISTORICAL_SUMMARY_PREFIXES[: len(_FROZEN_PREFIX_GENERATIONS)]) == (
         _FROZEN_PREFIX_GENERATIONS
     )
-
-

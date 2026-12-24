@@ -263,7 +263,10 @@ export function DesktopOnboardingOverlay({
     }
 
     setLeaving(true)
-    window.setTimeout(() => void confirmOnboardingModel(ctx), ONBOARDING_EXIT_MS)
+    window.setTimeout(() => {
+      // The overlay stays mounted between provider setups, even when it renders null.
+      void confirmOnboardingModel(ctx).finally(() => setLeaving(false))
+    }, ONBOARDING_EXIT_MS)
   }
 
   // The free-tier intro's three doors share one exit: consume the notice, play

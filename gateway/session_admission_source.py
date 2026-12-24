@@ -36,6 +36,27 @@ def current_admission_source() -> AdmissionSource | None:
     return _admission_source.get()
 
 
+def bound_admission_source(agent) -> AdmissionSource | None:
+    """The capture the CURRENT execution may deliver, or ``None`` (fail closed).
+
+    The active admission scope witness — the immutable binding ``admission_source_scope`` made
+    for this execution — is the only authority a final event or a policy read may act on; the
+    agent's projected ``_admission_source`` attribute is a per-turn convenience copy, never
+    proof. A projection is honoured only while an admission scope is ACTIVE and the projection
+    is the very record the scope bound. An absent scope (an unbound finalization, a reused
+    agent after its admission scope exited), a stale projection, a mismatched projection or no
+    projection at all all deny — even if an old attribute remains on the agent. This is the
+    policy-safe access path: a pure mode helper over an arbitrary record is not proof of the
+    current admission."""
+    scoped = _admission_source.get()
+    if scoped is None:
+        return None
+    projected = getattr(agent, "_admission_source", None)
+    if projected is None or projected != scoped:
+        return None
+    return scoped
+
+
 def capture_admission_source(authority, ref, row) -> AdmissionSource | None:
     """The capture of claimed *row*, built at the boundary of its execution — or ``None`` when the
     row does not belong to this execution (fail closed).

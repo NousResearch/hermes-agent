@@ -963,11 +963,14 @@ def finalize_turn(
         from agent.context_engine.admission import with_route_identity
         from agent.context_engine.contract import TurnSnapshot
         from agent.context_engine.host import confirm_turn_finalization
-        # One-turn binding: the projected capture is CONSUMED here, so it can never
-        # linger into a later unbound or reused finalization on the same agent (the admission
-        # contextvar resets with its scope, but this attribute did not — a turn with no new
-        # surface projection would otherwise re-attach an earlier admission's record).
-        admission_capture = getattr(agent, "_admission_source", None)
+        # Current-execution binding: the final event reads the capture through the
+        # policy-safe access path — the ACTIVE admission scope witness is the authority, and
+        # the projected mutable attribute alone is never proof. An absent, stale, mismatched
+        # or unproven binding denies (None -> legacy inline, no job) even if an old projection
+        # remains on the agent. The projection is still consumed here (one-turn binding),
+        # and the unsupported-version denial stays in ``with_route_identity`` below.
+        from gateway.session_admission_source import bound_admission_source
+        admission_capture = bound_admission_source(agent)
         agent._admission_source = None
         confirm_turn_finalization(
             getattr(agent, "context_compressor", None), turn_id=turn_id,

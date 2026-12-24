@@ -16,6 +16,7 @@ from agent.context_engine import AdmissionSource, ContextEngine, SourceMode, Tur
 from agent.context_engine.admission import with_route_identity
 from agent.context_engine.host import confirm_turn_finalization
 from agent.turn_finalizer import finalize_turn
+from gateway.session_admission_source import admission_source_scope
 
 _SUCCESS_EXIT = "text_response(finish_reason=stop)"
 
@@ -230,8 +231,12 @@ def test_real_finalize_turn_binds_the_projected_capture(monkeypatch) -> None:
     engine = _FinalizeEngine()
     agent = _StubAgent(engine)
     agent.api_mode = "chat_completions"
-    agent._admission_source = _capture()
-    _run(agent)
+    # The projection is delivered only inside the ACTIVE admission scope — the
+    # native authority witness (``admission_source_scope``), not the mutable attribute alone.
+    capture = _capture()
+    with admission_source_scope(capture):
+        agent._admission_source = capture  # the arm_surface_turn projection shape
+        _run(agent)
     # The post-settlement confirmation carries the proven metadata + the turn's actual route.
     event = engine.finalized[0]
     assert event.admission is not None
@@ -258,11 +263,13 @@ def test_consecutive_turns_bind_only_their_own_admission(monkeypatch) -> None:
     monkeypatch.setattr("hermes_cli.plugins.invoke_hook", lambda *_a, **_kw: [])
     engine = _FinalizeEngine()
     agent = _StubAgent(engine)
-    # Turn 1: a proven admission. Turn 2: the projection reassigns unconditionally (None — no
-    # admission proved one): the stale record is never replayed, no cross-turn leak.
-    agent._admission_source = _capture(admission_id="adm-1", ordinal=7)
-    _run(agent, turn_id="turn-1")
-    agent._admission_source = None
+    # Turn 1: a proven admission inside the ACTIVE scope (the witness, not the
+    # attribute, is the authority). Turn 2: unbound — no scope, no projection: the stale
+    # record is never replayed, no cross-turn leak.
+    capture = _capture(admission_id="adm-1", ordinal=7)
+    with admission_source_scope(capture):
+        agent._admission_source = capture
+        _run(agent, turn_id="turn-1")
     _run(agent, turn_id="turn-2")
     assert engine.finalized[0].admission is not None
     assert engine.finalized[0].admission.admission_id == "adm-1"

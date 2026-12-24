@@ -62,6 +62,31 @@ def member_roster(authority, *, siblings=True):
     return homes, refused
 
 
+def configured_member_homes(home):
+    """name -> home of a gateway on *home*, for a writer with no live authority (a cron post): *home*'s
+    own profile and the ``hosted_rooms.profiles`` entries ``member_roster`` keeps, read from *home*'s
+    config. The gateway's served siblings are unknown here; a sibling without an entry is the caller's
+    installed default (``profiles/<name>``), which is where a served sibling lives."""
+    from gateway.run import _load_gateway_config
+    from gateway.session_authorities import served_profile_name
+    from hermes_constants import hermes_home_key
+    home = Path(home)
+    own = served_profile_name(home)
+    served, seated = {own: home}, {hermes_home_key(home): own}
+    section = _load_gateway_config(home / 'config.yaml').get('hosted_rooms')
+    profiles = section.get('profiles') if isinstance(section, dict) else section
+    homes = dict(served)
+    for name, value in (profiles if isinstance(profiles, dict) else {}).items():
+        if name == own:
+            continue
+        target, reason, _detail = _config_entry(name, value, served, seated)
+        if target is not None:
+            homes[name] = target
+            if reason is None:
+                seated.setdefault(hermes_home_key(target), name)
+    return homes
+
+
 def refuse_unseatable(members, refused):
     """Raise the named refusal for the first local member whose profile *refused* names;
     ``validate_roster`` names every other roster problem."""

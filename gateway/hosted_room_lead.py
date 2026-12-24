@@ -48,11 +48,11 @@ def lead_member(room: DiscussionRoom, context: Mapping[str, str]) -> DiscussionM
 def routes_through_lead(discussion: _ValidatedEvent, room: DiscussionRoom, events: Sequence[_ValidatedEvent]) -> bool:
     """A human message that opens a new thread and addresses nobody goes to the lead first."""
     from gateway.hosted_room_context import scheduled_post_kind
-    from gateway.hosted_room_discussion import resolve_mentions
+    from gateway.hosted_room_discussion import addressed_members
 
     if scheduled_post_kind(discussion.actor) is not None:
         return False
-    if resolve_mentions((str(discussion.payload["text"]),), room.members, default_all=False):
+    if addressed_members(discussion.payload, room.members, default_all=False):
         return False
     thread_id = discussion.payload["thread_id"]
     return not any(

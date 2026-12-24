@@ -238,6 +238,13 @@ API, ACP, cron, agent chat). What an existing install sees on its first update:
 
 ### Rolling back to an older release
 
+**Group chat title mentions:** A gateway that supports current Bot title tags can record
+recipient information that older gateways cannot read. After a title tag has been used,
+rolling the owning gateway back, or promoting an older replica, can stop the affected
+discussion with an `unknown fields` error. Other discussions may still work. Update the
+owning gateway again to resume the affected discussion. See [Bot Mode: title mentions and
+older Hermes versions](../user-guide/bot-mode.md).
+
 An older release cannot run on a `state.db` the gateway runtime has written. Each place
 that could do it refuses instead of corrupting history:
 

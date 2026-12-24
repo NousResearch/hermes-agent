@@ -5,9 +5,10 @@ import { Fragment, type ReactNode, useEffect, useMemo, useRef, useState } from '
 import { type CanonicalGroupAttachment, CanonicalGroupAttachments, fetchCanonicalGroupAttachment } from './canonical-group-attachments'
 import { useCanonicalGroupLabels } from './canonical-group-labels'
 import { ASSIGNMENT_EVENT_KIND, CanonicalGroupAssignmentRow } from './canonical-group-lead'
+import { canonicalMentionHandles, canonicalMentionSpans, recordedTitleMentions } from './canonical-group-mentions'
 import { CanonicalGroupContinuedRow, CanonicalGroupPausedRow, type CanonicalGroupPausedRowProps, CanonicalGroupRoutedRow, CONTINUED_EVENT_KIND, isBoundedActivity, pausedDiscussions, ROUTED_EVENT_KIND } from './canonical-group-routed'
 import type { CanonicalGroupBinding, CanonicalRoomMember } from './canonical-groups'
-import { groupMentionText } from './group-mention-text'
+import { mentionTextDecorator } from './group-mention-text'
 import type { GroupReasonMessages } from './group-reason-locales'
 import { groupReasonText } from './group-reason-text'
 import { type RoomHandoff, roomHandoffs, type RoomLogEvent } from './group-room-status'
@@ -213,14 +214,25 @@ export function CanonicalGroupHistory({ avatarFor, binding, events, members = []
 
   const roster = new Map([...historical, ...members].map(member => [member.member_id, member]))
   const attributedMembers = [...roster.values()]
+  // Styles what the room's gateway routed: handles and broadcasts, plus the title mentions it recorded on
+  // a message when it was written, so a rename never restyles (or unstyles) an earlier message.
   const mentionText = useMemo(() => {
     if (!members.length) {return undefined}
 
-    return groupMentionText(
-      members.map(member => ({ name: member.handle || member.profile || member.member_id })),
-      { mentionBot: b.group.mentionBot, mentionEveryone: b.group.mentionEveryone, mentionUser: labels.you }
-    )
-  }, [b.group.mentionBot, b.group.mentionEveryone, labels.you, members])
+    const handles = canonicalMentionHandles(members)
+    const mentionLabels = { mentionBot: b.group.mentionBot, mentionEveryone: b.group.mentionEveryone, mentionUser: labels.you }
+    const decorate = (titles: string[]) => mentionTextDecorator(text => canonicalMentionSpans(text, handles, titles), mentionLabels)
+    const handlesOnly = decorate([])
+    const byEvent = new Map<number, ReturnType<typeof decorate>>()
+
+    for (const event of events) {
+      const titles = recordedTitleMentions(event.payload)
+
+      if (titles.length) {byEvent.set(event.seq, decorate(titles))}
+    }
+
+    return (event: CanonicalGroupEvent) => byEvent.get(event.seq) ?? handlesOnly
+  }, [b.group.mentionBot, b.group.mentionEveryone, events, labels.you, members])
   const maxContinues = pause?.maxContinues
   const pauses = useMemo(() => typeof maxContinues === 'number' ? pausedDiscussions(events, maxContinues) : undefined, [events, maxContinues])
   const toolRecords = useMemo(() => ToolRecordRows ? toolRecordsByMessage(events) : undefined, [events])
@@ -258,7 +270,7 @@ export function CanonicalGroupHistory({ avatarFor, binding, events, members = []
         : event.kind === CONTINUED_EVENT_KIND ? <CanonicalGroupContinuedRow />
           : pause && pauses && isBoundedActivity(event)
             ? <CanonicalGroupPausedRow busy={pause.busy} event={event} onContinue={pause.onContinue} onStop={pause.onStop} paused={pauses.get(event.seq) ?? { count: 0, actionable: false }} stopping={pause.stopping} />
-            : <HistoryRow avatarFor={avatarFor} binding={binding} decorateText={mentionText} disabled={disabled || !downloads} event={event} notices={notices} onReply={onReply} roster={roster} tools={event.event_id ? toolRecords?.get(event.event_id) : undefined} />}
+            : <HistoryRow avatarFor={avatarFor} binding={binding} decorateText={mentionText?.(event)} disabled={disabled || !downloads} event={event} notices={notices} onReply={onReply} roster={roster} tools={event.event_id ? toolRecords?.get(event.event_id) : undefined} />}
     {handoffsAfter.get(event.seq)?.map(handoff =>
       <RoomActivityRow key={`handoff:${event.seq}:${handoff.to}`}>{fill(labels.handoff, { from: nameOf(handoff.from), to: nameOf(handoff.to) })}</RoomActivityRow>)}
   </Fragment>)}</>

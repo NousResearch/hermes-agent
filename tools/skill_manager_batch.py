@@ -11,6 +11,7 @@ import logging
 import os
 import posixpath
 import shutil
+import stat
 import tempfile
 from pathlib import Path
 
@@ -233,13 +234,83 @@ def _remove_created(post_dir, dir_pre_existed, written):
             os.rmdir(directory)
 
 
+def _is_junction(path):
+    """A Windows folder junction. ``is_symlink()`` is False for one and ``os.walk`` goes through it."""
+    return getattr(os.lstat(path), "st_reparse_tag", 0) == getattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", -1)
+
+
+def _is_real_dir(path):
+    return stat.S_ISDIR(os.lstat(path).st_mode) and not _is_junction(path)
+
+
+def _restore_in_place(snap, target):
+    """Make the contents of ``target`` match ``snap`` (None: empty) without moving ``target`` itself.
+    A link is kept, removed or recreated, never entered. Restores all it can; returns what it could not."""
+    failed = []
+    saved = set(os.listdir(snap)) if snap is not None else set()
+    # Extras first: on a case-insensitive disk an extra can be a saved file under another spelling.
+    for name in (*(set(os.listdir(target)) - saved), *saved):
+        live = target / name
+        try:
+            failed += _restore_entry(snap / name, live) if name in saved else _remove_entry(live)
+        except OSError as exc:
+            if name in saved or os.path.lexists(live):
+                failed.append(f"{live}: {exc}")
+    return failed
+
+
+def _remove_entry(live):
+    if not _is_real_dir(live):
+        live.unlink()  # A link goes, what it points to stays.
+        return []
+    failed = _restore_in_place(None, live)
+    try:
+        live.rmdir()
+    except OSError:
+        # Empty but in use as a working directory: nothing of the batch is left in it.
+        if not failed and os.listdir(live):
+            raise
+    return failed
+
+
+def _restore_entry(saved, live):
+    present = os.path.lexists(live)
+    if saved.is_symlink():
+        if present and live.is_symlink() and os.readlink(live) == os.readlink(saved):
+            return []
+    elif saved.is_dir():
+        # The snapshot holds a copy of what a junction points to; the junction itself was not edited.
+        if present and _is_junction(live):
+            return []
+        if present and _is_real_dir(live):
+            return _restore_in_place(saved, live)
+    elif present and stat.S_ISREG(os.lstat(live).st_mode):
+        if live.read_bytes() != saved.read_bytes():
+            atomic_write_bytes(live, saved.read_bytes(), mode=stat.S_IMODE(saved.stat().st_mode), preserve_owner=True)
+        return []
+    if present and (failed := _remove_entry(live)):
+        return failed
+    if saved.is_symlink() or not saved.is_dir():
+        if os.path.lexists(live):  # An emptied folder still in use.
+            raise OSError("a folder in use is in its place")
+        if saved.is_symlink():
+            os.symlink(os.readlink(saved), live, target_is_directory=saved.is_dir())
+        else:
+            shutil.copy2(saved, live)
+        return []
+    live.mkdir(exist_ok=True)
+    shutil.copystat(saved, live)
+    return _restore_in_place(saved, live)
+
+
 def _restore_existing(directory, claim, snap, external):
-    """Stage the slow copy beside its destination. Only the final rename needs provider exclusion."""
+    """Stage the slow copy beside its destination. Only the final rename (or, when the folder
+    can't be moved, the in-place restore) needs provider exclusion."""
     target = directory.resolve() if _is_path_redirect(directory) else directory
     holder = Path(tempfile.mkdtemp(prefix=f".{target.name}.rollback-", dir=target.parent))
     # Use the index-excluded swap directory for both copies, including during slow I/O.
     aside = holder / DIST_SWAP_DIR / "previous"
-    published = False
+    published, failed = False, []
     try:
         aside.parent.mkdir()
         staged = aside.parent / "staged"
@@ -247,15 +318,22 @@ def _restore_existing(directory, claim, snap, external):
         with skill_file_lock(provenance.lock_path()):
             if _provider_changed(claim, directory):
                 return False
-            target.rename(aside)
             try:
-                staged.rename(target)
-                published = True
-            except OSError:
-                aside.rename(target)
-                raise
+                target.rename(aside)
+            except PermissionError:
+                # Windows refuses to move a folder while a process works in it or has a file in it open.
+                failed = _restore_in_place(snap, target)
+            else:
+                try:
+                    staged.rename(target)
+                    published = True
+                except OSError:
+                    aside.rename(target)
+                    raise
             if external is not None:
                 _restore_external_bytes(external)
+        if failed:
+            raise OSError("could not restore " + ", ".join(failed))
         return True
     finally:
         # Never discard the previous directory when even the recovery rename failed.
@@ -401,6 +479,7 @@ def _skill_manage_batch(operations, default_name: str | None = None, task_id: st
                     logger.exception("skill_manage batch operation raised; undoing the batch")
                     parsed = {"success": False, "error": f"{type(exc).__name__}: {exc}"}
                 if not parsed.get("success"):
+                    rollback_failed = True  # An interrupt inside _rollback must not delete the snapshots.
                     note, rollback_failed = _rollback(snapshots, results, [f for f, _ in pending], claims)
                     pending.clear()
                     fail = {  # key order is wire-visible

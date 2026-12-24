@@ -1,0 +1,493 @@
+import { Terminal } from '@xterm/xterm'
+import { mkdtempSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+
+import { describe, expect, it, vi } from 'vitest'
+
+import { waitForComposerReady } from './perf/lib/composer-ready.mjs'
+import { progressTimeline } from './perf/lib/progress.mjs'
+import { brokenState, busyToken, missingLoad, send, streamDoneAt, writesShown } from './perf/scenarios/busy-workspace.mjs'
+import firstProgress, { classifyPair, firstProgressRunId, generationDoneAt, holdGate, turnGap } from './perf/scenarios/first-progress.mjs'
+import { turnId } from './perf/lib/turn-log.mjs'
+import { makeTerminalReader } from '../src/app/right-sidebar/terminal/buffer.ts'
+
+const SUBMIT = 1_000_000
+
+// One in-page classified sample: shown / evidence / final / working.
+const frame = (dt, shown, { evidence = false, final = false, working = true } = {}) => ({
+  at: SUBMIT + dt,
+  shown,
+  evidence,
+  final,
+  working
+})
+
+describe('first useful progress timeline', () => {
+  it('counts the echo and a "Waiting for" placeholder as acknowledgement, never as evidence', () => {
+    const t = progressTimeline(
+      [
+        frame(-40, false, { working: false }),
+        frame(120, true),
+        frame(3300, true, { evidence: true }),
+        frame(6400, true, { evidence: true, final: true }),
+        frame(6550, true, { evidence: true, final: true, working: false })
+      ],
+      { submitAt: SUBMIT }
+    )
+
+    expect(t).toMatchObject({ ack_ms: 120, evidence_ms: 3300, final_ms: 6400, settled_ms: 6550, blank_episodes: 0 })
+  })
+
+  it('reports a finished answer that reaches the screen late as paint lag, apart from generation', () => {
+    const t = progressTimeline(
+      [frame(100, true), frame(4900, true, { evidence: true, final: true, working: false })],
+      { submitAt: SUBMIT, generationDoneAt: SUBMIT + 2500 }
+    )
+
+    expect(t).toMatchObject({ evidence_ms: 4900, generation_ms: 2500, final_ms: 4900, paint_lag_ms: 2400 })
+  })
+
+  it('keeps the signed paint lag beside the floored one, so a log offset is never read as zero', () => {
+    const t = progressTimeline(
+      [frame(100, true), frame(3000, true, { evidence: true, final: true, working: false })],
+      { submitAt: SUBMIT, generationDoneAt: SUBMIT + 3050 }
+    )
+
+    expect(t).toMatchObject({ final_ms: 3000, generation_ms: 3050, paint_lag_ms: 0, paint_lag_raw_ms: -50 })
+  })
+
+  it('measures how long the acknowledged turn stayed blank, not just how often it vanished', () => {
+    const t = progressTimeline(
+      [
+        frame(100, true),
+        frame(900, false),
+        frame(1900, true),
+        frame(2000, false),
+        frame(2040, true),
+        frame(3000, true, { evidence: true, final: true, working: false })
+      ],
+      { submitAt: SUBMIT }
+    )
+
+    expect(t).toMatchObject({ blank_episodes: 2, blank_ms: 1040 })
+  })
+
+  it("takes the model's completion from this turn's own log line, never another run's earlier one", () => {
+    const log = join(mkdtempSync(join(tmpdir(), 'perf-progress-')), 'requests.jsonl')
+    const line = (turn, doneT) => JSON.stringify({ replay: 'answer', turn, done_t: doneT })
+    // Another leg's turn finished first, after this turn was submitted.
+    writeFileSync(log, [line('other-leg', 1001.5), line('mine', 1003), ''].join('\n'))
+
+    expect(generationDoneAt(log, 'mine')).toBe(1_003_000)
+    expect(generationDoneAt(log, 'absent')).toBeNull()
+  })
+
+  it('takes the latest completion when the same turn is logged again, as a retried answer is', () => {
+    const log = join(mkdtempSync(join(tmpdir(), 'perf-progress-')), 'requests.jsonl')
+    const line = (turn, doneT) => JSON.stringify({ replay: 'answer', turn, done_t: doneT })
+    // A, B, A, C five times over: turn A is answered again each cycle, each time later.
+    const cycles = Array.from({ length: 5 }, (_, i) => [
+      line('A', 1000 + 10 * i), line('B', 1001 + 10 * i), line('A', 1002 + 10 * i), line('C', 1003 + 10 * i)
+    ]).flat()
+    writeFileSync(log, [...cycles, ''].join('\n'))
+
+    expect(generationDoneAt(log, 'A')).toBe(1_042_000)
+    expect(generationDoneAt(log, 'C')).toBe(1_043_000)
+  })
+
+  it("busy-workspace takes its stream's latest completion too, never another kind of line", () => {
+    const log = join(mkdtempSync(join(tmpdir(), 'perf-progress-')), 'requests.jsonl')
+    const line = (turn, replay, doneT) => JSON.stringify({ replay, turn, done_t: doneT })
+    writeFileSync(log, [line('busy1', 'long-code', 1000), line('busy1', 'heavy-tool', 1001), line('other', 'long-code', 1002),
+      line('busy1', 'long-code', 1003), line('busy1', 'heavy-tool', 1004), ''].join('\n'))
+
+    expect(streamDoneAt(log, 'busy1')).toBe(1_003_000)
+    expect(streamDoneAt(log, 'absent')).toBeNull()
+  })
+})
+
+describe('busy workspace run validity', () => {
+  const lines = { written: 40, lines: [40, 40], seen: [40, 40] }
+  const busyRun = (overrides = {}) => ({
+    draft_exact: [true, true],
+    dropped_edits: 0,
+    active_chat_is_a: [true, true],
+    pinned_before: true,
+    pinned_after: [true, true],
+    agent_terminals: 2,
+    terminal_lines_while_typing: lines,
+    terminal_lines_at_end: lines,
+    terminal_lines_drained: lines,
+    tool_rows_in_a: 4,
+    stream_overlapped: { typing: true, switch_away: true, switch_back: true, profile_away: true, profile_back: true, review_reopen: true },
+    ...overrides
+  })
+
+  it('rejects a busy run whose Review reopen ended after the stream, or whose draft changed after Review', () => {
+    expect(missingLoad(busyRun())).toEqual([])
+    expect(brokenState('busy', busyRun())).toEqual([])
+
+    const lateReview = busyRun({ stream_overlapped: { ...busyRun().stream_overlapped, review_reopen: false } })
+    expect(missingLoad(lateReview).join()).toMatch(/finished before every action ended/)
+
+    const lostAfterReview = busyRun({ draft_exact: [true, false], dropped_edits: 3, pinned_after: [true, false] })
+    expect(brokenState('busy', lostAfterReview)).toEqual([
+      'busy: draft changed after Review (3 chars lost)',
+      'busy: transcript scroll pin lost after Review'
+    ])
+  })
+})
+
+// A page that answers the readiness probe from a script of states and records the keys it receives.
+const scriptedPage = states => {
+  let i = 0
+  const keys = []
+
+  return {
+    keys,
+    eval: async () => states[Math.min(i++, states.length - 1)],
+    send: async (method, params) => {
+      if (method === 'Input.dispatchKeyEvent' && params.type === 'keyDown') {
+        keys.push(params.key)
+      }
+    }
+  }
+}
+
+const readyState = { connected: true, sessionsSettled: true, splash: null, composer: true, inert: false, focused: true }
+const fakeClock = () => {
+  let t = 0
+
+  return { now: () => t, pause: async ms => void (t += ms) }
+}
+
+describe('composer readiness gate', () => {
+  it('closes a Discovery splash and waits for real composer focus before typing', async () => {
+    const page = scriptedPage([
+      { ...readyState, connected: false, focused: false },
+      { ...readyState, splash: 'first-time', inert: true, focused: false },
+      readyState,
+      readyState
+    ])
+
+    const result = await waitForComposerReady(page, { timeoutMs: 5000, ...fakeClock() })
+
+    expect(page.keys).toEqual(['Escape'])
+    expect(result.splashes_closed).toEqual(['first-time'])
+  })
+
+  it('fails within its bound and names what was missing', async () => {
+    const page = scriptedPage([{ ...readyState, focused: false }])
+
+    await expect(waitForComposerReady(page, { timeoutMs: 1000, ...fakeClock() })).rejects.toThrow(
+      /composer not ready after 1000 ms: .*"focused":false/
+    )
+  })
+})
+
+describe('busy workspace background delivery', () => {
+  // Real xterm with the agent terminal's 1,000-row scrollback in a narrow pane: each write wraps, so
+  // old writes are evicted long before 540 have arrived. Sampled every 40 writes (2 s at 50 ms).
+  async function deliver(cols, { drop = null } = {}) {
+    const term = new Terminal({ allowProposedApi: true, cols, rows: 24, scrollback: 1000 })
+    const read = makeTerminalReader(term)
+    const seen = new Set()
+    let held = 0
+
+    for (let n = 1; n <= 540; n++) {
+      if (n !== drop) {
+        await new Promise(resolve => term.write(`background result ${n} ${'x'.repeat(60)}\r\n`, resolve))
+      }
+
+      if (n % 40 === 0 || n === 540) {
+        const found = writesShown(read({ start: 0, count: 100000 }).text)
+        found.forEach(x => seen.add(x))
+        held = found.length
+      }
+    }
+
+    term.dispose()
+
+    return { written: 540, lines: [held, held], seen: [seen.size, seen.size] }
+  }
+
+  const run = drained => ({
+    agent_terminals: 2,
+    terminal_lines_while_typing: drained,
+    terminal_lines_at_end: drained,
+    terminal_lines_drained: drained,
+    tool_rows_in_a: 4,
+    stream_overlapped: { typing: true }
+  })
+
+  it.each([50, 40, 16])('counts every write once it was shown, though scrollback evicted it (%i columns)', async cols => {
+    const drained = await deliver(cols)
+
+    expect(drained.lines[0]).toBeLessThan(540) // evicted: the old held-lines check failed this run
+    expect(drained.seen).toEqual([540, 540])
+    expect(missingLoad(run(drained))).toEqual([])
+  })
+
+  it('still fails a run where one write never arrived', async () => {
+    const drained = await deliver(40, { drop: 300 })
+
+    expect(drained.seen).toEqual([539, 539])
+    expect(missingLoad(run(drained)).join()).toMatch(/background output lost/)
+  })
+})
+
+describe('busy workspace typing gate', () => {
+  // A fresh home: the Discovery splash holds focus until Escape; text typed before lands nowhere.
+  const splashPage = () => {
+    const page = { splash: true, composer: '', keys: [] }
+    page.eval = async expr => {
+      if (expr.includes('sessionsSettled')) {
+        return { connected: true, sessionsSettled: true, splash: page.splash ? 'first-time' : null, composer: true,
+          inert: page.splash, focused: !page.splash }
+      }
+
+      if (expr.includes('holds:')) {
+        const tail = JSON.parse(expr.match(/includes\((".*?")\)/)[1])
+
+        return { holds: page.composer.includes(tail), composerLength: page.composer.length, activeElement: null, splash: null }
+      }
+
+      return true
+    }
+    page.send = async (method, params) => {
+      if (method === 'Input.insertText' && !page.splash) page.composer += params.text
+      if (method === 'Input.dispatchKeyEvent' && params.type === 'keyDown') {
+        page.keys.push({ key: params.key, composer: page.composer })
+        if (params.key === 'Escape') page.splash = false
+      }
+    }
+
+    return page
+  }
+
+  it('closes the splash before typing and submits only what the composer holds', async () => {
+    const page = splashPage()
+
+    await send(page, 'busy B run1', { readyTimeoutMs: 5000 })
+
+    expect(page.keys).toEqual([{ key: 'Escape', composer: '' }, { key: 'Enter', composer: 'busy B run1' }])
+  })
+})
+
+describe('stalled fixture hold trigger', () => {
+  const event = (type, session, payload) => JSON.stringify({ jsonrpc: '2.0', method: 'event', params: { type, session_id: session, payload } })
+  const ANSWER = 'REPLAY-ANSWER the tool-first replay finished and the result is ready.'
+  const TAG = '[turn:fpmjju5zwb1a2b3c4d-2]'
+  const submit = (session, tag = TAG) =>
+    JSON.stringify({ jsonrpc: '2.0', id: 9, method: 'prompt.submit', params: { session_id: session, text: `${tag} time a tool-first turn`, submission_id: 'u1' } })
+  // the measured session S: tool row, then its answer split across deltas, then complete
+  const own = [event('tool.start', 'S', { name: 'terminal' }), event('tool.complete', 'S', { name: 'terminal' }),
+    event('message.delta', 'S', { text: 'REPLAY-ANSWER the tool-first replay fin' }),
+    event('message.delta', 'S', { text: 'ished and the result is ready.' }), event('message.complete', 'S', { text: ANSWER })]
+  const run = (gate, inbound) => inbound.map(f => gate.received(f))
+
+  it.each([
+    ['a global sessions.changed (session_id "")', event('sessions.changed', '')],
+    ['another session\'s event', event('message.start', 'F', {})],
+    ['another session\'s answer naming the marker', event('message.delta', 'F', { text: ANSWER })],
+    ['a session.active_list reply previewing an old answer', JSON.stringify({ jsonrpc: '2.0', id: 7, result: { sessions: [{ id: 'old', preview: ANSWER }] } })]
+  ])('binds the measured session from its own submit, whatever arrives first: %s', (_, first) => {
+    const gate = holdGate(ANSWER, TAG)
+    gate.sent(submit('S'))
+
+    expect(run(gate, [first, ...own])).toEqual([false, false, false, false, true, true])
+    expect(gate.state).toMatchObject({ session: 'S', fired: true })
+  })
+
+  it('fires on the answer, independent of the evidence markers (a tool-only --evidence changes nothing)', () => {
+    // C9 passed evidence[last] ("sleep 2" with --evidence 'sleep 2') as the trigger; the gate now takes the answer
+    const gate = holdGate(ANSWER, TAG)
+    gate.sent(submit('S'))
+
+    expect(run(gate, own).indexOf(true)).toBe(3)
+  })
+
+  // Shapes recorded on the real wire (finish/p11/out-c10-wire/wire11.json): the app sends
+  // prompt.history.add with the same text just before prompt.submit.
+  const historyAdd = JSON.stringify({ jsonrpc: '2.0', id: 62, method: 'prompt.history.add', params: { profile: 'default', text: `${TAG} time a tool-first turn` } })
+  const realSubmit = JSON.stringify({ jsonrpc: '2.0', id: 66, method: 'prompt.submit',
+    params: { session_id: 'S', text: `${TAG} time a tool-first turn [replay:tool-first]`, submission_id: 'd5a8', profile: 'default', clarify_batch: true, surface: 'desktop' } })
+
+  it.each([
+    ['the real prompt.history.add', historyAdd],
+    ['another method naming a session and the tag directly', JSON.stringify({ jsonrpc: '2.0', id: 3, method: 'session.title', params: { session_id: 'D', text: TAG } })],
+    ['another method nesting a session and the tag', JSON.stringify({ jsonrpc: '2.0', id: 4, method: 'session.note', params: { meta: { session_id: 'D', text: TAG } } })],
+    ['a prompt.submit whose session and tag sit only in a nested object', JSON.stringify({ jsonrpc: '2.0', id: 5, method: 'prompt.submit', params: { session_id: 'D', text: 'other turn', meta: { session_id: 'D2', text: TAG } } })]
+  ])('binds from the prompt.submit request only, ignoring a decoy sent before it: %s', (_, decoy) => {
+    const gate = holdGate(ANSWER, TAG)
+    gate.sent(decoy)
+    expect(gate.state.session).toBeNull()
+    gate.sent(realSubmit)
+
+    expect(gate.state.session).toBe('S')
+    expect(run(gate, own)).toEqual([false, false, false, true, true])
+  })
+
+  it('never fires, and says so, when no outbound frame named this turn', () => {
+    const gate = holdGate(ANSWER, TAG)
+    gate.sent(submit('S', '[turn:another-run-1]'))
+
+    expect(run(gate, own)).toEqual([false, false, false, false, false])
+    expect(gate.state).toMatchObject({ session: null, fired: false })
+  })
+})
+
+describe('turn ids across legs sharing one provider log', () => {
+  const NOW = 1_766_570_000_123
+  const TURN_TAG = /^[A-Za-z0-9_-]{1,64}$/
+
+  it('mints distinct ids for runs started in the same millisecond, and each run reads its own completion', () => {
+    const spy = vi.spyOn(Date, 'now').mockReturnValue(NOW)
+    let a, b, busyA, busyB
+
+    try {
+      a = turnId(firstProgressRunId(), 1)
+      b = turnId(firstProgressRunId(), 1)
+      busyA = busyToken('busy')
+      busyB = busyToken('busy')
+    } finally {
+      spy.mockRestore()
+    }
+
+    expect(a).not.toBe(b)
+    expect(busyA).not.toBe(busyB)
+    for (const id of [a, b, busyA, busyB]) expect(id).toMatch(TURN_TAG)
+
+    // A finishes, B finishes before A reads; A's answer is then retried (same id, latest line wins)
+    const log = join(mkdtempSync(join(tmpdir(), 'perf-progress-')), 'requests.jsonl')
+    const line = (turn, replay, doneT) => JSON.stringify({ turn, replay, done_t: doneT })
+    writeFileSync(log, [line(a, 'answer', 100), line(busyA, 'long-code', 200), line(b, 'answer', 101.5), line(busyB, 'long-code', 203),
+      line(a, 'answer', 100.25), ''].join('\n'))
+
+    expect(generationDoneAt(log, a)).toBe(100_250)
+    expect(generationDoneAt(log, b)).toBe(101_500)
+    expect(streamDoneAt(log, busyA)).toBe(200_000)
+    expect(streamDoneAt(log, busyB)).toBe(203_000)
+  })
+
+  it('reports a malformed provider log instead of reading around it', () => {
+    const log = join(mkdtempSync(join(tmpdir(), 'perf-progress-')), 'requests.jsonl')
+    writeFileSync(log, '{"turn": "x", "replay": "answer", "done_t": 1}\n{"broken": \n')
+
+    expect(() => generationDoneAt(log, 'x')).toThrow(SyntaxError)
+  })
+
+  it('reads around a line the provider is still writing, but not around a complete malformed one', () => {
+    const log = join(mkdtempSync(join(tmpdir(), 'perf-progress-')), 'requests.jsonl')
+    const done = JSON.stringify({ turn: 'x', replay: 'answer', done_t: 1 })
+    // the provider is mid-append: the next line's prefix is on disk, its rest and newline are not
+    writeFileSync(log, `${done}\n{"t": 179`)
+    expect(generationDoneAt(log, 'x')).toBe(1_000)
+    expect(streamDoneAt(log, 'x')).toBeNull()
+
+    // once a line is complete it is judged: a malformed one still throws
+    writeFileSync(log, `${done}\n{"t": 179\n`)
+    expect(() => generationDoneAt(log, 'x')).toThrow(SyntaxError)
+  })
+})
+
+describe('first-progress attribution: the user echo is acknowledgement only', () => {
+  const USER = '[data-slot="aui_user-message-root"]'
+  const ANSWER = 'REPLAY-ANSWER the tool-first replay finished and the result is ready.'
+  // A minimal element: innerText is what it paints; children are elements.
+  const el = (slot, innerText, children = []) => ({
+    slot, children,
+    get innerText() { return children.length ? children.map(c => c.innerText).join('\n') : innerText },
+    matches: sel => sel === USER && slot === 'user',
+    querySelector(sel) { return children.find(c => c.matches(sel) || c.querySelector(sel)) ?? null }
+  })
+  const echo = el('user', `[turn:fpmz0a1b2c3d4-1] Reply exactly: ${ANSWER} [replay:tool-first]`)
+  const pairAt = parts => el('pair', '', [echo, ...parts])
+  const tool = el('tool', 'terminal  sleep 2')
+  const reply = el('assistant', ANSWER)
+  const opts = { evidence: ['sleep 2'], answer: ANSWER, userSelector: USER }
+
+  it('classifies echo, tool and answer in paint order from the work only', () => {
+    const steps = [pairAt([]), pairAt([tool]), pairAt([tool, reply])].map(p => classifyPair(p, opts))
+    expect(steps).toEqual([
+      { shown: true, evidence: false, final: false },
+      { shown: true, evidence: true, final: false },
+      { shown: true, evidence: true, final: true }
+    ])
+
+    const submitAt = 1_000
+    const frames = steps.map((c, i) => ({ at: submitAt + [200, 900, 3700][i], ...c, working: i < 2 }))
+    const t = progressTimeline(frames, { submitAt, generationDoneAt: submitAt + 3650 })
+    expect(t).toMatchObject({ ack_ms: 200, evidence_ms: 900, final_ms: 3700, paint_lag_raw_ms: 50 })
+  })
+
+  it('never takes the generated turn tag in the echo as evidence', () => {
+    expect(classifyPair(pairAt([]), { ...opts, evidence: ['turn:fp'] })).toEqual({ shown: true, evidence: false, final: false })
+  })
+})
+
+describe('first-progress turn exits', () => {
+  // A scripted renderer for run(): every turn starts working at Enter; the chat goes idle only after
+  // `idleAfterPolls` idle checks (the live turn outlives the timeout). It logs the order of events.
+  function page({ settles, idleAfterPolls = 3 }) {
+    const p = { events: [], working: false, polls: 0, enters: 0, draft: 0 }
+    p.eval = async expr => {
+      if (expr.includes('freshDraftKey()') && !expr.includes('async')) return `d${p.draft}`
+      if (expr.includes('freshDraftKey()')) { p.draft += 1; return true }
+      if (expr.includes('sessionsSettled')) return { connected: true, sessionsSettled: true, splash: null, composer: true, inert: false, focused: true }
+      if (expr.includes('holds:')) return { holds: true, composerLength: 1, activeElement: null, splash: null }
+      if (expr.includes('querySelectorAll') && expr.endsWith('.length')) return 0
+      if (expr.includes('session-states')) {
+        p.events.push('idle-check')
+        if (p.working && ++p.polls >= idleAfterPolls) p.working = false
+        return !p.working
+      }
+      if (expr.includes('.stop(); return')) {
+        p.events.push('recorder-stopped')
+        const at = p.submitAt
+        return settles ? [{ at: at + 100, shown: true, evidence: false, final: false, working: true },
+          { at: at + 300, shown: true, evidence: true, final: false, working: true },
+          { at: at + 500, shown: true, evidence: true, final: true, working: false }] : [{ at: at + 100, shown: true, evidence: false, final: false, working: true }]
+      }
+      if (expr.includes('const f = window.__FIRST_PROGRESS__.frames')) return { n: 3, done: settles }
+      return true
+    }
+    p.send = async (method, params) => {
+      if (method === 'Input.dispatchKeyEvent' && params.key === 'Enter' && params.type === 'keyDown') {
+        p.enters += 1; p.working = true; p.polls = 0; p.submitAt = Date.now(); p.events.push('enter')
+      }
+    }
+    return p
+  }
+  const log = join(mkdtempSync(join(tmpdir(), 'perf-progress-')), 'requests.jsonl')
+  writeFileSync(log, '')
+
+  it('a turn that misses its deadline while live is rejected after idle, with no next prompt submitted', async () => {
+    const p = page({ settles: false })
+    let workingAtReject = null
+    await expect(firstProgress.run(p, { fixtures: 'cold,warm', rounds: 1, timeoutMs: 400, 'provider-log': log })
+      .catch(e => { workingAtReject = p.working; throw e })).rejects.toThrow(/did not settle within 400 ms/)
+
+    expect(p.enters).toBe(1)
+    expect(workingAtReject).toBe(false)
+    expect(p.events.indexOf('recorder-stopped')).toBeGreaterThan(p.events.indexOf('enter'))
+    expect(p.events.lastIndexOf('idle-check')).toBeGreaterThan(p.events.indexOf('recorder-stopped'))
+  }, 20000)
+
+  it('a settled turn whose log has no completion yet (a clean partial read) is also rejected only after idle', async () => {
+    const p = page({ settles: true })
+    let workingAtReject = null
+    await expect(firstProgress.run(p, { fixtures: 'cold,warm', rounds: 1, timeoutMs: 5000, 'provider-log': log })
+      .catch(e => { workingAtReject = p.working; throw e })).rejects.toThrow(/no model completion logged for turn/)
+
+    expect(p.enters).toBe(1)
+    expect(workingAtReject).toBe(false)
+  }, 20000)
+
+  it('turnGap names the missing piece', () => {
+    expect(turnGap({ turn: 't', evidence_ms: 1, final_ms: 2, settled_ms: 3, generation_ms: null }, true)).toMatch(/no model completion/)
+    expect(turnGap({ turn: 't', evidence_ms: 1, final_ms: null, settled_ms: 3, generation_ms: 1 }, true)).toMatch(/no evidence\/answer\/settled/)
+    expect(turnGap({ turn: 't', evidence_ms: 1, final_ms: 2, settled_ms: 3, generation_ms: null }, false)).toBeNull()
+  })
+})

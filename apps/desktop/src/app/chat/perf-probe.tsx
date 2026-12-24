@@ -52,7 +52,10 @@ declare global {
       /** Mount files + multiple xterms for the synthetic right-pane scenario. */
       /** `open: false` seeds the terminals closed, so a caller can time the open itself. */
       rightPaneSetup: (opts: { cwd: string; open?: boolean; terminals?: number }) => {
+        /** The last agent terminal's process id (kept for existing callers). */
         procId: string
+        /** Every agent terminal's process id, in tab order. */
+        procIds: string[]
         terminalIds: string[]
       }
       rightPaneGit: (path: string, kind?: 'added' | 'conflicted' | 'modified') => void
@@ -254,16 +257,19 @@ if (typeof window !== 'undefined' && !window.__PERF_DRIVE__) {
 
       setCurrentCwdTransient(cwd)
       const terminalIds = [createTerminal(cwd)]
-      let procId = ''
+      const procIds: string[] = []
 
       for (let index = 1; index < Math.max(1, terminals); index += 1) {
-        procId = `right-pane-perf-${Date.now()}-${index}`
+        const procId = `right-pane-perf-${Date.now()}-${index}`
         const id = ensureAgentTerminal(procId, `perf output ${index}`)
 
         if (id) {
+          procIds.push(procId)
           terminalIds.push(id)
         }
       }
+
+      const procId = procIds.at(-1) ?? ''
 
       if (procId) {
         selectTerminal(terminalIds.at(-1) ?? terminalIds[0])
@@ -272,7 +278,7 @@ if (typeof window !== 'undefined' && !window.__PERF_DRIVE__) {
       // ensureAgentTerminal opens the terminal too: set the final state last.
       setTerminalTakeover(open)
 
-      return { procId, terminalIds }
+      return { procId, procIds, terminalIds }
     },
     rightPaneWrite: (procId, chunk) => writeAgentTerminalChunk(procId, chunk),
     loadTranscript: (turns = 200) => {

@@ -24,6 +24,16 @@ A scenario can make the model call a tool: each ``rig-tool-call: {"name": "termi
 "arguments": {...}}`` in the user's message becomes one tool call of the reply; the turn's next
 request, which carries the tool results, gets "done" as usual.
 
+Tool-first replay: a user message containing ``[replay:tool-first]`` first gets a ``terminal``
+call running ``sleep 2``, then (once the tool result comes back) a streamed answer starting with
+``REPLAY-ANSWER``. That answer's log line carries ``done_t``, when the last chunk carrying answer
+text was written (not the later stop chunk), so a timing scenario can tell generation apart from
+what the window painted. A message containing ``[replay:long-code]`` gets a long fenced code block
+streamed over ~30 s (a busy workspace load); ``[replay:tool-heavy]`` first runs four quick
+``terminal`` calls, then streams that code block. A ``[turn:<id>]`` tag in the user message is
+logged as ``turn`` on every replay line, so a scenario matches its own turn's completion even when
+several runs share one log.
+
 Fan-out trigger: a user turn containing ``RIGFANOUT <n>`` (and a ``delegate_task`` tool on offer) gets
 one ``delegate_task`` call with ``n`` tasks ("Rig task <k>: ..."). Each child of it answers after
 ``RIG_CHILD_SECONDS`` (default 4) seconds, so a scenario can shoot the card mid-run.
@@ -66,6 +76,17 @@ STREAM = re.compile(r"\[\[stream: (\d+)\]\]")
 STEPS = re.compile(r"\[\[steps: (.+?)\]\]", re.DOTALL)
 STEP = re.compile(r"\s*(?:\{(?P<thought>[^}]*)\})?\s*(?P<text>[^>]*?)\s*(?:>(?P<commands>.*))?$", re.DOTALL)
 TOOL_CALL_MARK = "rig-tool-call:"
+REPLAY_MARKER = "[replay:tool-first]"
+REPLAY_COMMAND = "sleep 2"
+REPLAY_ANSWER = "REPLAY-ANSWER the tool-first replay finished and the result is ready."
+LONG_CODE_MARKER = "[replay:long-code]"
+TOOL_HEAVY_MARKER = "[replay:tool-heavy]"
+TOOL_HEAVY_CALLS = 4
+TURN_TAG = re.compile(r"\[turn:([A-Za-z0-9_-]{1,64})\]")
+LONG_CODE = "```python\n" + "".join(
+    f"def step_{i}(value: int) -> int:\n    return value * {i} + {i % 7}  # line {i}\n\n" for i in range(220)
+) + "```\nLONG-CODE-END"
+USAGE = {"prompt_tokens": 10, "completion_tokens": 1, "total_tokens": 11}
 FANOUT = re.compile(r"RIGFANOUT (\d+)")
 CHILD = re.compile(r"Rig task \d+:")
 CACHE_MARK = re.compile(r"\[cache:([\d/|-]+)\]")
@@ -126,6 +147,46 @@ def _tool_call(msgs: list) -> tuple[dict, str | None] | None:
         return None
     time.sleep(3)
     return _call({"command": f"sleep 1 && echo step {step}"}), f"Working on step {step}."
+
+
+def _replay_step(req: dict, msgs: list) -> str | None:
+    """``tool`` for a replay's first main-turn request, ``answer`` once its tool result is back."""
+    users = [i for i, m in enumerate(msgs) if m.get("role") == "user"]
+    if not (req.get("tools") and req.get("stream") and users):
+        return None
+    last = _text(msgs[users[-1]])
+    if TOOL_HEAVY_MARKER in last:
+        results = sum(1 for m in msgs[users[-1]:] if m.get("role") == "tool")
+        return "heavy-tool" if results < TOOL_HEAVY_CALLS else "long-code"
+    if LONG_CODE_MARKER in last:
+        return "long-code"
+    if REPLAY_MARKER not in last:
+        return None
+    return "answer" if msgs[-1].get("role") == "tool" else "tool"
+
+
+def _turn(msgs: list) -> str | None:
+    users = [m for m in msgs if m.get("role") == "user"]
+    match = TURN_TAG.search(_text(users[-1])) if users else None
+    return match.group(1) if match else None
+
+
+def _chunk(delta: dict, finish: str | None = None, **extra) -> dict:
+    base = {"id": "x", "object": "chat.completion.chunk", "created": 0, "model": MODEL}
+    return dict(base, choices=[{"index": 0, "delta": delta, "finish_reason": finish}], **extra)
+
+
+def _replay_chunks(step: str) -> list[dict]:
+    if step in ("tool", "heavy-tool"):
+        command = REPLAY_COMMAND if step == "tool" else "echo tool-heavy step"
+        return [_chunk({"role": "assistant", "tool_calls": [dict(_call({"command": command}), index=0)]}),
+                _chunk({}, "tool_calls", usage=USAGE)]
+    if step == "long-code":
+        pieces = [LONG_CODE[i:i + 24] for i in range(0, len(LONG_CODE), 24)]
+        return [_chunk({"role": "assistant", "content": p}) for p in pieces] + [_chunk({}, "stop", usage=USAGE)]
+    words = REPLAY_ANSWER.split(" ")
+    pieces = [w if i == 0 else f" {w}" for i, w in enumerate(words)]
+    return [_chunk({"role": "assistant", "content": p}) for p in pieces] + [_chunk({}, "stop", usage=USAGE)]
 
 
 def _user_text(msgs: list) -> str:
@@ -209,6 +270,29 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _stream_slowly(self, chunks: list[dict], delay: float) -> float:
+        """Stream ``chunks`` one per ``delay``; return when the last one carrying output was written.
+
+        That is when the complete answer (or tool call) reached the client. The trailing stop chunk
+        and ``[DONE]`` carry nothing the user can see, so they never move the completion time.
+        """
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Connection", "close")
+        self.end_headers()
+        finished = time.time()
+        for chunk in chunks:
+            time.sleep(delay)
+            self.wfile.write(f"data: {json.dumps(chunk)}\n\n".encode())
+            self.wfile.flush()
+            delta = chunk["choices"][0]["delta"]
+            if delta.get("content") or delta.get("tool_calls"):
+                finished = time.time()
+        self.wfile.write(b"data: [DONE]\n\n")
+        self.wfile.flush()
+        self.close_connection = True
+        return finished
+
     def do_GET(self) -> None:
         self._send("application/json", json.dumps({"object": "list", "data": [{"id": MODEL, "object": "model"}]}).encode())
 
@@ -217,15 +301,25 @@ class Handler(BaseHTTPRequestHandler):
         req = json.loads(raw or b"{}")
         msgs = req.get("messages") or [{}]
         calls = scripted_tool_calls(msgs)
+        entry = {"t": time.time(), "path": self.path, "messages": len(msgs), "last_role": msgs[-1].get("role"),
+                 "tools": bool(req.get("tools")), "tool_calls": len(calls)}
+        # Dispatch precedence: rig-tool-call, then the replay markers (a streamed request with tools only;
+        # streamed and logged with done_t before any [[slow]] delay, with the fixed usage), then [[slow]],
+        # [[steps]], the tool loops, [[stream]], RIGFANOUT, the [delegate:..]] / [tool] marks and the default
+        # reply, which reads the [cache:..] / [usage:none] / [upstream:..] marks or summarizes a tool-less call.
+        replay = None if calls else _replay_step(req, msgs)
+        if replay:
+            done_t = self._stream_slowly(_replay_chunks(replay), 0.05)
+            entry.update(replay=replay, done_t=done_t, turn=_turn(msgs))
         with open(LOG, "a", encoding="utf-8") as log:
-            log.write(json.dumps({"t": time.time(), "path": self.path, "messages": len(msgs),
-                                  "last_role": msgs[-1].get("role"), "tools": bool(req.get("tools")),
-                                  "tool_calls": len(calls)}) + "\n")
+            log.write(json.dumps(entry) + "\n")
+        if replay:
+            return None
         last_user = next((m for m in reversed(msgs) if m.get("role") == "user"), {})
         slow = SLOW.search(_text(last_user))
         if slow:
             time.sleep(int(slow.group(1)))
-        usage = {"prompt_tokens": 10, "completion_tokens": 1, "total_tokens": 11}
+        usage = USAGE
         if calls:
             return self._tool_reply(req, calls, None, usage)
         script = scripted_step(msgs)

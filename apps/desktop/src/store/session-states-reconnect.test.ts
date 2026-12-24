@@ -20,6 +20,7 @@ import {
   $workingSessionIds,
   clearAllSessionStates,
   liveSessionScopes,
+  parkedReconnects,
   publishSessionState,
   reconcileBusyStatesOnReconnect,
   recordSessionEventScope,
@@ -253,6 +254,16 @@ describe('reconcileBusyStatesOnReconnect', () => {
 
     publishSessionState('rt1', { ...$sessionStates.get().rt1, busy: false })
     expect($unreadFinishedSessionIds.get()).toContain('s1')
+  })
+
+  it('parks a turn without its transcript, which the cache limit could not reach here', () => {
+    const messages = [{ id: 'm1', role: 'user' as const, parts: [{ type: 'text' as const, text: 'long history' }] }]
+    publishSessionState('rt1', state({ busy: true, messages }))
+
+    reconcileBusyStatesOnReconnect()
+
+    expect([...parkedReconnects.keys()]).toEqual(['s1'])
+    expect(JSON.stringify([...parkedReconnects.values()])).not.toContain('long history')
   })
 
   // Only a PRIMARY downgrade parks its completion for a session.active_list

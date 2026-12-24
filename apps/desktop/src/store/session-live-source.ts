@@ -1,12 +1,12 @@
 import { backendScopePrefix, LOCAL_CONNECTION_ID, registryBackendScopeKey } from '@hermes/shared'
 
-import type { ClientSessionState } from '@/app/types'
-
 import { $sessions, lineageAliases } from './session'
 import { isSessionOwnerRoute, type SessionOwnerRoute } from './session-request-router'
+import { liveSnapshotScope } from './session-runtime-owners'
 import {
   $sessionStates,
   knownOwnerForSession,
+  type ParkedReconnect,
   parkedReconnects,
   runtimeSessionOwner,
   sessionEventScopeFor
@@ -18,10 +18,6 @@ import {
 // not move.
 const submitScopeByRuntimeId = new Map<string, string>()
 
-// A poll can precede the first event. Keep its provenance on that exact
-// projection, not on the reusable runtime id or in the RPC owner ledger.
-const snapshotScopes = new WeakMap<ClientSessionState, string>()
-
 const LOCAL_SCOPE_PREFIX = backendScopePrefix(LOCAL_CONNECTION_ID)
 
 function liveSource(runtimeId: string) {
@@ -31,23 +27,22 @@ function liveSource(runtimeId: string) {
   return scope?.startsWith(LOCAL_SCOPE_PREFIX) ? scope.slice(LOCAL_SCOPE_PREFIX.length) : scope
 }
 
-export function matchesLiveSnapshot(
-  runtimeId: string,
-  scope: string,
-  state: ClientSessionState | undefined = $sessionStates.get()[runtimeId]
-): boolean {
-  const owner = liveSource(runtimeId) ?? (state ? snapshotScopes.get(state) : undefined)
+export function matchesLiveSnapshot(runtimeId: string, scope: string): boolean {
+  const owner = liveSource(runtimeId) ?? liveSnapshotScope($sessionStates.get()[runtimeId])
 
   return !owner || owner === scope
 }
 
-export function noteLiveSnapshot(state: ClientSessionState, scope: string): void {
-  snapshotScopes.set(state, scope)
+function parkedSource({ runtimeId, snapshotScope }: ParkedReconnect) {
+  return liveSource(runtimeId) ?? snapshotScope
 }
+
+export const ownsParkedReconnect = (scope: string) => (parked: ParkedReconnect) =>
+  (parkedSource(parked) ?? scope) === scope
 
 export function coldLiveSnapshot(runtimeId: string) {
   const state = $sessionStates.get()[runtimeId]
-  const scope = state?.busy && snapshotScopes.get(state)
+  const scope = state?.busy && liveSnapshotScope(state)
 
   return scope && matchesLiveSnapshot(runtimeId, scope) ? state : undefined
 }
@@ -66,11 +61,11 @@ function ownerForScope(scope: string): SessionOwnerRoute | string {
 export function parkedReconnectOwners(): Map<string, SessionOwnerRoute | string> {
   const owners = new Map<string, SessionOwnerRoute | string>()
 
-  for (const { parked, runtimeId } of parkedReconnects.values()) {
-    const scope = liveSource(runtimeId) ?? snapshotScopes.get(parked)
+  for (const parked of parkedReconnects.values()) {
+    const scope = parkedSource(parked)
 
     if (scope) {
-      owners.set(scope, runtimeSessionOwner(runtimeId) ?? ownerForScope(scope))
+      owners.set(scope, runtimeSessionOwner(parked.runtimeId) ?? ownerForScope(scope))
     }
   }
 

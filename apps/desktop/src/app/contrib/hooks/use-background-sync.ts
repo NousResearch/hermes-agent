@@ -63,12 +63,13 @@ import {
   setCurrentCwd
 } from '@/store/session'
 import { $focusedStoredSessionId } from '@/store/session-focus'
-import { matchesLiveSnapshot, noteLiveSnapshot, parkedReconnectOwners } from '@/store/session-live-source'
+import { matchesLiveSnapshot, ownsParkedReconnect, parkedReconnectOwners } from '@/store/session-live-source'
 import {
   requestForSessionProfile,
   type SessionOwnerRoute,
   type SessionOwnerScope
 } from '@/store/session-request-router'
+import { noteLiveSnapshot } from '@/store/session-runtime-owners'
 import {
   $sessionStates,
   $sessionTiles,
@@ -1049,7 +1050,7 @@ export function rehydrateLiveSessionStatuses(
   parkedOnly = false
 ): void {
   const scope = backendScopeKey(connectionId, profileKey)
-  const ownsParked = (id: string, parked?: ClientSessionState) => matchesLiveSnapshot(id, scope, parked)
+  const ownsParked = ownsParkedReconnect(scope)
   const ownsSnapshot = (runtimeId: string, storedId: string) =>
     matchesLiveSnapshot(runtimeId, scope) && matchesParkedReconnect(runtimeId, storedId, ownsParked)
   const previouslyLive = liveRuntimeIdsByScope.get(scope)

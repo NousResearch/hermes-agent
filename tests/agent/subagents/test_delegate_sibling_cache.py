@@ -5,8 +5,11 @@ the first byte that differs. A child's task context used to sit in its system pr
 tools on OpenAI-family models) under a per-child scope, so siblings shared nothing.
 """
 
+import json
 import os
+import threading
 from pathlib import Path
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -39,11 +42,10 @@ def test_siblings_send_one_system_prompt_and_get_their_context_in_the_user_turn(
     assert "The parent is fixing the gateway." in second["messages"][1]["content"]
 
 
-def test_schema_correction_turn_carries_the_contract_even_after_a_compaction():
+@pytest.mark.parametrize("read_on_retry", [False, True], ids=["text-only", "extra-read"])
+def test_schema_correction_turn_carries_the_contract_even_after_a_compaction(read_on_retry):
     """The contract lives in the first user turn. The one correction turn continues that conversation
     and pastes the contract again, because a long first turn is compacted before the retry is sent."""
-    import json
-
     from persistence_assembly import open_persistence, profile_scope
     from run_agent import AIAgent
     from tests.e2e.core.history._helpers import NO_BACKGROUND_REVIEW, OFFLINE_CONFIG
@@ -52,13 +54,22 @@ def test_schema_correction_turn_carries_the_contract_even_after_a_compaction():
 
     home = Path(os.environ["HERMES_HOME"])
     schema = {"type": "object", "properties": {"count": {"type": "integer"}}, "required": ["count"]}
-    (home / "big.txt").write_text("filler line for the transcript\n" * 400)
-    # The provider's reported prompt size drives compaction, so the fake reports a real one.
-    with FakeLLMServer([], prompt_tokens_fn=lambda body: len(json.dumps(body)) // 4) as srv:
+    paths = [home / f"part-{i}.txt" for i in range(10)]
+    retry_path = home / "correction.txt"
+    for path in paths:
+        path.write_text(f"{path.name} filler for the transcript\n" * 400)
+
+    def prompt_tokens(body):
+        return len(json.dumps(body)) // 4
+
+    with FakeLLMServer([], prompt_tokens_fn=prompt_tokens) as srv:
         write_hermes_home(home, srv.base_url, extra_config=OFFLINE_CONFIG + NO_BACKGROUND_REVIEW
                           + "compression:\n  threshold_tokens: 12000\n")
-        srv.push(*[ToolCall("read_file", {"path": str(home / "big.txt"), "offset": 1 + i}) for i in range(10)],
-                 Text("there are three"), Text('{"count": 3}'))
+        srv.push(*(ToolCall("read_file", {"path": str(path)}) for path in paths), Text("there are three"))
+        if read_on_retry:
+            retry_path.write_text("count: 3")
+            srv.push(ToolCall("read_file", {"path": str(retry_path)}))
+        srv.push(Text('{"count": 3}'))
         db = open_persistence(profile_scope(home=home))
         parent = AIAgent(provider="custom", base_url=srv.base_url, api_key="sk-fake-e2e", model="fake-model",
                          session_db=db, persistence=db, session_id="parent", quiet_mode=True, platform="cli")
@@ -68,11 +79,70 @@ def test_schema_correction_turn_carries_the_contract_even_after_a_compaction():
         parent.close()
         requests = srv.main_requests()
 
-    correction = requests[-1]
-    assert entry["schema_valid"] is True
-    assert len(correction["messages"]) < len(requests[-2]["messages"]), "the retry was expected to compact"
+    # Compression can shrink the request without removing message rows.
+    before, correction = requests[len(paths):len(paths) + 2]
+    assert entry["schema_valid"] is True and entry["schema_retries"] == 1
+    assert prompt_tokens(correction) < prompt_tokens(before), "the retry was expected to compact"
     assert "OUTPUT CONTRACT" in correction["messages"][-1]["content"] and '"count"' in correction["messages"][-1]["content"]
-    assert len(entry["tool_trace"]) == 10
+    trace = entry["tool_trace"]
+    assert len(trace) == (11 if read_on_retry else 10)
+    expected = paths + ([retry_path] if read_on_retry else [])
+    assert [item["input_summary"]["targets"]["path"] for item in trace] == [str(path) for path in expected]
+    assert all(item["tool"] == "read_file" and item["status"] == "ok" and item["result_bytes"] > 0 for item in trace)
+    assert "filler for the transcript" not in json.dumps(trace)
+
+
+def test_continued_child_without_tool_rounds_uses_the_returned_transcript():
+    """A runtime reporting only through its transcript must not lose calls made after resume."""
+    from agent.subagents.spawn import _run_single_child
+    from tests.tools.test_delegate import _make_mock_parent
+
+    def read(call_id, path):
+        fn = {"name": "read_file", "arguments": json.dumps({"path": path})}
+        return [{"role": "assistant", "tool_calls": [{"id": call_id, "function": fn}]},
+                {"role": "tool", "tool_call_id": call_id, "content": "ok"}]
+
+    history = read("previous", "previous.txt")
+    child = MagicMock(_credential_pool=None, _delegate_role="leaf", session_id="continued-child",
+                      _delegate_continue_history=history)
+    child.run_conversation.return_value = {
+        "final_response": "done", "completed": True, "api_calls": 1, "messages": history + read("new", "new.txt"),
+    }
+    entry = _run_single_child(0, "continue", child, _make_mock_parent())
+    assert [row["input_summary"]["targets"]["path"] for row in entry["tool_trace"]] == ["previous.txt", "new.txt"]
+
+
+def test_parallel_children_keep_separate_tool_traces(fake_llm, tmp_path):
+    from agent.subagents.spawn import delegate_task
+    from run_agent import AIAgent
+    from tests.fakes.fake_llm_provider import Text, ToolCall
+
+    paths = [tmp_path / "left.txt", tmp_path / "right.txt"]
+    for path in paths:
+        path.write_text(path.name)
+    both_read = threading.Barrier(2, timeout=15)
+
+    def respond(request):
+        messages = request["body"]["messages"]
+        if any(m["role"] == "tool" for m in messages):
+            # Neither child can finish before both have recorded their own call.
+            both_read.wait()
+            return Text("done")
+        task = next(m["content"] for m in messages if m["role"] == "user")
+        path = next(path for path in paths if path.name in task)
+        return ToolCall("read_file", {"path": str(path)})
+
+    fake_llm.reset(script=respond)
+    parent = AIAgent(provider="custom", base_url=fake_llm.base_url, api_key="sk-fake-e2e", model="fake-model",
+                     quiet_mode=True, platform="cli", skip_context_files=True, skip_memory=True)
+    try:
+        tasks = [{"goal": f"Read {path.name}"} for path in paths]
+        results = json.loads(delegate_task(tasks=tasks, parent_agent=parent))["results"]
+    finally:
+        parent.close()
+    for result, path in zip(results, paths, strict=True):
+        assert result["status"] == "completed"
+        assert [row["input_summary"]["targets"]["path"] for row in result["tool_trace"]] == [str(path)]
 
 
 def test_a_shared_brief_is_one_cacheable_prefix_for_every_sibling():

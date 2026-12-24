@@ -9,6 +9,74 @@ import { isScrollbarThumbDragging, onScrollbarThumbDragEnd } from './use-thread-
 export const estimateGroupIntrinsicHeightPx = (weight: number): number =>
   Math.max(120, Math.min(30_000, Math.round(weight * 75)))
 
+/** Subscribe to a single scrollbar-thumb release on `el`, unsubscribing as soon
+ *  as it fires so stale callbacks never linger across later drags. */
+export function onceScrollbarThumbDragEnd(el: HTMLElement, onEnd: () => void): () => void {
+  let stop: (() => void) | null = null
+  stop = onScrollbarThumbDragEnd(el, () => {
+    const unsubscribe = stop
+    stop = null
+    unsubscribe?.()
+    onEnd()
+  })
+
+  return () => {
+    const unsubscribe = stop
+    stop = null
+    unsubscribe?.()
+  }
+}
+
+interface PrependRestoreOptions {
+  applyRestoreRef: RefObject<(() => void) | null>
+  el: HTMLElement
+  loadSettledRef: RefObject<boolean>
+  restoreFromBottom: number
+  restoreFromBottomRef: RefObject<number | null>
+}
+
+/** Apply a prepend scroll-anchor immediately, or defer until thumb release if
+ *  the user is dragging (applying only when scrollTop stayed still so a real
+ *  drag is never yanked back). */
+export function applyOrDeferPrependRestore({
+  applyRestoreRef,
+  el,
+  loadSettledRef,
+  restoreFromBottom,
+  restoreFromBottomRef
+}: PrependRestoreOptions): (() => void) | undefined {
+  const apply = () => {
+    if (applyRestoreRef.current) {
+      applyRestoreRef.current()
+    } else {
+      el.scrollTop = el.scrollHeight - restoreFromBottom
+    }
+  }
+
+  if (isScrollbarThumbDragging(el)) {
+    const scrollTopAtPrepend = el.scrollTop
+
+    return onceScrollbarThumbDragEnd(el, () => {
+      if (restoreFromBottomRef.current !== restoreFromBottom) {
+        return
+      }
+
+      if (el.scrollTop === scrollTopAtPrepend) {
+        apply()
+      }
+
+      restoreFromBottomRef.current = null
+      loadSettledRef.current = true
+    })
+  }
+
+  apply()
+  restoreFromBottomRef.current = null
+  loadSettledRef.current = true
+
+  return undefined
+}
+
 interface ThreadBackfillOptions {
   anchorBeforePrepend: () => void
   hasGroups: boolean
@@ -49,7 +117,7 @@ export function useThreadBackfill({
 
       if (isScrollbarThumbDragging(scroller) && scroller) {
         stopThumbDrag?.()
-        stopThumbDrag = onScrollbarThumbDragEnd(scroller, () => {
+        stopThumbDrag = onceScrollbarThumbDragEnd(scroller, () => {
           stopThumbDrag = null
           rafId = requestAnimationFrame(step)
         })

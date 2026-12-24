@@ -78,6 +78,14 @@ OBSERVED = [
      FailoverReason.model_not_found, False, True),
     ("budget-exceeded-422", "custom", _sdk_status(422, BUDGET_EXCEEDED_422),
      FailoverReason.billing, False, True),
+    ("budget-exceeded-12h-422", "custom", _sdk_status(422, {"error": {
+        "message": "ExceededBudget: Key over 12h budget. Spend=3.4, Limit=3.0",
+        "type": "budget_exceeded", "param": None, "code": "422"}}),
+     FailoverReason.billing, False, True),
+    ("litellm-team-budget-422", "custom", _sdk_status(422, {"error": {
+        "message": "Budget has been exceeded! Team=core Current cost: 52.1, Max budget: 50.0",
+        "type": "budget_exceeded", "param": None, "code": "422"}}),
+     FailoverReason.billing, False, True),
 ]
 
 

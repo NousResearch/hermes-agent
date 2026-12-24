@@ -205,14 +205,16 @@ def _rewrite_v4a_patch_paths_for_host(patch: str, path_to_resolved: dict, path_t
         else f"{m.group(1)}{_res(m.group(2), entry=True)} -> {_res(m.group(3), entry=True)}", patch)
 
 
-def _is_blocked_device(filepath: str, base_dir: str | PurePath | None = None) -> bool:
+def _is_blocked_device(
+    filepath: str, base_dir: str | PurePath | None = None, task_id: str = "default",
+) -> bool:
     """True if the path (literal, any symlink hop, or final realpath) is a blocked device.
 
     Literal first so /dev/stdin is caught before resolving to a terminal path;
     every symlink hop is checked so an alias cannot bypass the guard.
     """
     from terminal_backends.hosted_scope import hosted_scope
-    expanded = _expand_tilde(filepath)
+    expanded = _expand_tilde(filepath, task_id)
     if base_dir is not None and not os.path.isabs(expanded):
         expanded = os.path.join(os.fspath(base_dir), expanded)
     normalized = os.path.normpath(expanded)
@@ -220,6 +222,8 @@ def _is_blocked_device(filepath: str, base_dir: str | PurePath | None = None) ->
         return True
     if hosted_scope() is not None:
         return False  # a sandbox path: its symlinks are not this host's to follow
+    # For a remote plugin backend's literal ``~`` path, the host symlink/realpath checks below probe
+    # a harmless non-existent relative path under process cwd.
 
     seen: set[str] = set()
     current = normalized
@@ -716,7 +720,7 @@ def read_file_tool(path: str, offset: int = 1, limit: int = DEFAULT_READ_LIMIT, 
         path = _hosted_tilde(path, task_id)  # a hosted read sends the path as given: ``~`` is the sandbox's home
 
         device_base, unanchored = _read_device_base(path, task_id)
-        if _is_blocked_device(path, base_dir=device_base):
+        if _is_blocked_device(path, base_dir=device_base, task_id=task_id):
             return tool_error(
                 f"Cannot read '{path}': this is a device file that would "
                 "block or produce infinite output.")

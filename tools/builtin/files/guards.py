@@ -26,7 +26,7 @@ from tools.builtin.files.binary import (
     is_sqlite_sidecar,
 )
 from terminal_backends.workspace_paths import (
-    _expand_tilde, _resolve_path_for_task, _ssh_path_escapes_home, _terminal_env_type_for_task)
+    _expand_tilde, _is_remote_backend, _resolve_path_for_task, _ssh_path_escapes_home, _terminal_env_type_for_task)
 from tools.builtin.files.tracking import _file_version
 import itertools
 
@@ -131,9 +131,11 @@ def _check_sensitive_path(filepath: str, task_id: str = "default") -> str | None
     except ValueError as exc:  # a hosted ``~`` the sandbox gives no meaning to
         return f"Refusing to write to {filepath}: {exc}"
     candidates = (_resolved_or_raw(filepath, task_id), os.path.normpath(expanded))
-    if _ssh_path_escapes_home(candidates[0]) and _terminal_env_type_for_task(task_id) == "ssh":
+    if _ssh_path_escapes_home(candidates[0]) and (
+        _terminal_env_type_for_task(task_id) == "ssh" or _is_remote_backend(task_id)
+    ):
         return (
-            f"Refusing to write to {filepath}: it climbs above the SSH home and the remote "
+            f"Refusing to write to {filepath}: it climbs above the remote home and the remote "
             "home could not be detected, so its target cannot be checked. Pass an absolute path.")
     if any(is_pseudo_filesystem_write_path(c) for c in candidates):
         return (f"Refusing to write to device or kernel pseudo-filesystem path: {filepath}\n"

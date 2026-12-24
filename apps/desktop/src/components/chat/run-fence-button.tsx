@@ -44,6 +44,7 @@ export function RunFenceButton({ className, code }: { className?: string; code: 
             }
           }}
           open
+          safeDefault
           title={copy.runInTerminal}
         >
           <pre className="max-h-[40vh] overflow-auto whitespace-pre-wrap break-all rounded-md bg-(--ui-bg-editor) px-3 py-2 font-mono text-xs text-foreground/90">

@@ -329,6 +329,7 @@ export class JsonRpcRequestChannel {
   private deviceDeclarations: Promise<void> = Promise.resolve()
   /** Settles once the bound generation's `client.capabilities` handshake completes (never rejects). */
   private capabilitiesReady: Promise<void> | null = null
+  private backendReplayPaging = false
   private readonly requestHandlers: ServerRequestHandler[] = []
   private readonly options: Required<
     Omit<
@@ -439,6 +440,7 @@ export class JsonRpcRequestChannel {
     this.backendDeviceProfiles = false
     this.backendDeviceConnections = false
     this.backendDeviceAllowlist = false
+    this.backendReplayPaging = false
     this.capabilitiesReady = null
 
     // First on the socket, before the owner's own requests: the backend reads frames in order, and its
@@ -462,8 +464,14 @@ export class JsonRpcRequestChannel {
     this.backendDeviceConnections = false
     this.backendDeviceAllowlist = false
     this.announcedTo = null
+    this.backendReplayPaging = false
     this.capabilitiesReady = null
     this.rejectAllPending(error)
+  }
+
+  /** The bound backend takes a size limit on a reconnect replay (`gateway.ready.replay_paging`). */
+  get replayPaging(): boolean {
+    return this.backendReplayPaging
   }
 
   /** True while `transport` is the bound generation (owners gate stale socket callbacks on this). */
@@ -794,6 +802,7 @@ export class JsonRpcRequestChannel {
    */
   private handshake(ready: GatewayEvent<'gateway.ready'>): void {
     this.backendReplySurface = ready.payload?.reply_surface === true
+    this.backendReplayPaging = (ready.payload as { replay_paging?: boolean | null } | undefined)?.replay_paging === true
     const transport = this.transport
     const hello = this.options.helloHandshake
 

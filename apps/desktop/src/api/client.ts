@@ -204,6 +204,7 @@ export class HermesGateway extends JsonRpcGatewayClient {
   // Frames of an ambiguous (session, epoch) parked until its owner probes settle.
   private readonly parkedFrames = new Map<string, Array<() => void>>()
   private connectionGeneration = 0
+  private lastOpened: string | undefined
 
   override onRequest(handler: ServerRequestHandler): () => void {
     this.promptHandlers.add(handler)
@@ -682,6 +683,11 @@ export class HermesGateway extends JsonRpcGatewayClient {
   // naming the segment go to that owner (the id the subscription is keyed by).
   private resumedAs = new Map<string, string>()
 
+  /** The chat opened last is the one on screen as far as the socket knows. */
+  protected override replayFirst(): string | undefined {
+    return this.lastOpened
+  }
+
   protected override resolveHelloReplayProfile(
     sessionId: string,
     epoch: string | undefined
@@ -951,6 +957,7 @@ export class HermesGateway extends JsonRpcGatewayClient {
       }
 
       if (method === 'session.resume' || method === 'session.create' || method === 'session.activate') {
+        this.lastOpened = (settled as { session_id?: string }).session_id
         this.confirmLocalOwner(requested, prepared.profile, settled as { session_id?: string })
         this.adoptAttachedSnapshot(
           settled as { session_id?: string; prompts?: Array<Record<string, unknown>> },

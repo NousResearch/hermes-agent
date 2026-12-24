@@ -442,3 +442,31 @@ def test_a_shareable_first_holder_does_not_hide_two_exclusive_holders(home):
     findings = gm.duplicate_credential_lines([(name, cfg) for name in homes], homes)
 
     assert len(findings) == 1 and "Profiles 'alpha' and 'beta'" in findings[0]
+
+
+def test_a_shared_provider_key_imports_no_bundled_adapter(home):
+    """``hermes profile list`` compares every profile with the default. A key no adapter names costs no adapter
+    import, and a shared bot token is still reported."""
+    from gateway.platform_registry import platform_registry
+    from hermes_cli.profiles import get_profile_dir
+    profile_dir = get_profile_dir("worker")
+    profile_dir.mkdir(parents=True)
+    (profile_dir / ".env").write_text("OPENAI_API_KEY=sk-model-key\n", encoding="utf-8")
+
+    assert shared_channel_credentials(profile_dir, home) == []
+    assert {"discord", "slack"} <= set(platform_registry.pending_names())
+
+    (profile_dir / ".env").write_text(_SOURCE_ENV, encoding="utf-8")
+    assert {"discord", "telegram"} <= set(shared_channel_credentials(profile_dir, home))
+    assert "slack" in platform_registry.pending_names()
+
+
+def test_bundled_adapters_spell_their_credential_names(home):
+    """What the shortcut above rests on: a bundled adapter writes each credential name it declares in its own files."""
+    from gateway.platform_registry import platform_registry
+    from hermes_cli.plugins import get_bundled_plugins_dir
+    from hermes_cli.profile_channels import _bundled_adapter_spells, credential_env_keys
+    bundled = {d.name for d in (get_bundled_plugins_dir() / "platforms").iterdir() if (d / "plugin.yaml").is_file()}
+    keys = {key: platform for key, platform in credential_env_keys().items() if platform in bundled}
+    assert keys and not platform_registry.pending_names()
+    assert [key for key, platform in keys.items() if not _bundled_adapter_spells(platform, frozenset({key}))] == []

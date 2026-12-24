@@ -536,6 +536,21 @@ def _clip(text: str, n: int, ellipsis: str) -> str:
     return text[:n] + (ellipsis if len(text) > n else "")
 
 
+_SKILL_DIR_TOKEN = "${HERMES_SKILL_DIR}"
+
+
+def _expanded_skill_dir_note(skill_dir: Path, before: str, after: str) -> str:
+    """Advisory when a SKILL.md write swapped the portable token for this machine's path, which is what
+    copying text out of ``skill_view`` does. A deliberate literal path sends the same bytes, so the write
+    is reported, never rewritten."""
+    path_re = re.compile(re.escape(str(skill_dir)) + r"(?=$|[\s/\\`'\"])")
+    lost = before.count(_SKILL_DIR_TOKEN) - after.count(_SKILL_DIR_TOKEN)
+    if lost <= 0 or len(path_re.findall(after)) <= len(path_re.findall(before)):
+        return ""
+    return (f"Saved as requested. A local path appears to replace {_SKILL_DIR_TOKEN} in SKILL.md. "
+            "The path may break if the skill moves. Unless it was intentional, restore the variable.")
+
+
 # --- Core actions -------------------------------------------------------------
 
 def _create_skill(name: str, content: str, category: str | None = None) -> dict[str, Any]:
@@ -590,11 +605,17 @@ def _edit_skill(name: str, content: str, *, skill_dir: Optional[Path] = None) ->
         if skill_dir is None:
             return _err(_skill_not_found_error(name))
     # SKILL.md always exists here (_find_skill or a verified catalog entry), so a blocked scan restores it.
+    before = ""
+    if str(skill_dir) in content:
+        with suppress(OSError):
+            before = (skill_dir / "SKILL.md").read_text(encoding="utf-8-sig", errors="replace")
     if guard := _guarded_write(name, skill_dir, skill_dir / "SKILL.md", "edit", "SKILL.md", content):
         return guard
     result = {
         "success": True, "message": f"Skill '{name}' updated (full rewrite).",
         "path": str(skill_dir), "_change": {"description": _description_preview(content)}}
+    if note := _expanded_skill_dir_note(skill_dir, before, content):
+        result["path_note"] = note
     return _add_description_prompt_preview(result, content)
 
 
@@ -631,6 +652,10 @@ def _patch_skill(name: str, old_string: str, new_string: str, file_path: str | N
         with suppress(Exception):
             from tools.builtin.files.fuzzy import format_no_match_hint
             match_error += format_no_match_hint(match_error, match_count, old_string, content)
+        if not file_path and str(skill_dir) in old_string and (
+                old_string.replace(str(skill_dir), _SKILL_DIR_TOKEN) in content):
+            match_error += (f" SKILL.md stores {_SKILL_DIR_TOKEN} where skill_view shows the local path: use the "
+                            "token in old_string, and in new_string unless a literal path is intended.")
         return _err(match_error) | {"file_preview": _clip(content, 500, "...")}
     if err := _validate_content_size(new_content, label=target_label):
         return _err(err)
@@ -648,6 +673,8 @@ def _patch_skill(name: str, old_string: str, new_string: str, file_path: str | N
             "Use skill_view to check the edited passage and the lines around it.")
     if correction_notes:
         result["note"] = "\n".join(correction_notes)
+    if not file_path and (note := _expanded_skill_dir_note(skill_dir, content, new_content)):
+        result["path_note"] = note
     # SKILL.md grows by patches, not by creates: surface findings on the patch that crosses a line
     # (oversized-body, incident-log-shape) — a clean patch attaches nothing and stays quiet.
     if not file_path:

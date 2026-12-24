@@ -26,7 +26,7 @@ from session_rules.timestamps import strip_leading_timestamp_prefixes
 from session_rules.tool_result_order import (
     drop_stray_tool_results, order_tool_results_by_call, prune_unanswered_tool_calls,
 )
-from session_rules.user_provenance import EXTRA_RUNTIME_USER_PREFIXES, MERGED_TURN_PREFIX, MERGED_TURN_PROVENANCE, MERGED_TURN_SPANS, UserRowProvenance, classify_user_row_provenance, reconcile_merged_display_identity, record_merged_provenance
+from session_rules.user_provenance import EXTRA_RUNTIME_USER_PREFIXES, MERGED_TURN_PREFIX, MERGED_TURN_SPANS, UserRowProvenance, classify_user_row_provenance, reconcile_merged_display_identity, can_fold_user_sources
 
 logger = logging.getLogger(__name__)
 
@@ -577,12 +577,19 @@ def _has_compressed_summary_metadata(message: Any) -> bool:
     return isinstance(message, dict) and bool(message.get(COMPRESSED_SUMMARY_METADATA_KEY))
 
 
+_LEGACY_BACKGROUND_NOTICE = re.compile(
+    r"\[IMPORTANT: [0-9]+ background (?:process results arrived while this session was busy\."
+    r"|processes completed(?: for this session)?\.|subagent delegations completed for this session\.)"
+    r"|\[Background process \S+ heartbeat #\S+ — still running after "
+)
+
+
 def is_runtime_user_text(content: Any) -> bool:
     """Return True if *content* (optionally prefixed with gateway timestamps) is runtime scaffolding text."""
     text = strip_leading_timestamp_prefixes(_content_text_for_contains(content).lstrip()).strip()
     if not text:
         return False
-    return text in {
+    return _LEGACY_BACKGROUND_NOTICE.match(text) is not None or text in {
         COMPRESSION_CONTINUATION_USER_CONTENT, _LEGACY_COMPRESSION_CONTINUATION_USER_CONTENT,
         MAX_ITERATIONS_SUMMARY_REQUEST, _CODEX_INCOMPLETE_NUDGE, _CODEX_ACK_CONTINUATION_NUDGE,
         _DEGENERATE_FINAL_NUDGE, _DROPPED_TOOLCALL_NUDGE_CONTENT, _EMPTY_TOOL_RESPONSE_NUDGE,
@@ -1664,16 +1671,16 @@ def _merge_consecutive_users(messages: list[dict]) -> tuple[list[dict], int]:
             # row keeps observed=True, so replay would fold the addressed text into the group context.
             and _plain_text(prev.get("content", "")) and _plain_text(msg.get("content", ""))
             and bool(prev.get("observed")) == bool(msg.get("observed"))
+            and can_fold_user_sources(prev, msg)
         ):
             prev_content, new_content = prev.get("content", ""), msg.get("content", "")
             merged_content = (
                 (prev_content + "\n\n" + new_content) if prev_content and new_content else (prev_content or new_content)
             )
-            # Which constituent text is whose, by uid and producer provenance (read before merge rewrites either dict).
+            # Which constituent text is whose, by uid (read before merge rewrites either dict).
             from session_rules.turn_spans import constituents
             layout = (constituents(prev, prev_content) if prev_content else []) + (
                 constituents(msg, new_content) if new_content else [])
-            record_merged_provenance(prev, prev_content, msg, new_content)
             if any(u for u, _ in layout):
                 prev[MERGED_TURN_SPANS] = layout
             else:

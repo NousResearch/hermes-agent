@@ -126,7 +126,9 @@ async def test_local_lineage_transitions_preserve_owner_or_roll_back(tmp_path, m
     seed_session(db, 'unrelated-fork', 'gui', parent_session_id='compressed-again',
                  model_config={'_branched_from': 'compressed-again'}, chat_id=live.source.chat_id,
                  user_id=actor.subject, session_key=live.route)
-    with pytest.raises(AuthorityRefusal, match='storage_unavailable'):
+    # The fork is seeded without a receipt row: the absent-receipt refusal is
+    # receipt_missing (see persistence/sqlite/authority/_local.py), not storage_unavailable.
+    with pytest.raises(AuthorityRefusal, match='receipt_missing'):
         await restarted.attach(actor, SessionRef('fixture', 'unrelated-fork'))
     # Copying the receipt onto a fork does not turn it into the canonical owner.
     db.state_meta.set(policy_key('unrelated-fork'), db.state_meta.get(policy_key(ref.session_id)))

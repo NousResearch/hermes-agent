@@ -475,7 +475,7 @@ The client your `create_client` returns receives `command` and `args` in `client
 
 #### The public ACP client: `agent.acp_client.ACPClient`
 
-For an agent CLI that speaks the [Agent Client Protocol](https://agentclientprotocol.com) on stdio, return an `ACPClient` (or a subclass) from `create_client` instead of writing your own shim. It is an OpenAI-client facade (`client.chat.completions.create(...)`, streaming included) that starts one short-lived ACP session per request, applies the requested model over ACP (`session/set_config_option`, else `session/set_model`), forwards Hermes' tools as a prompt-level bridge, answers `fs/read_text_file` / `fs/write_text_file` inside the session cwd with Hermes' file-safety rules, cancels permission requests, and lists the session's models with `list_models(timeout_seconds=...)`. It already declares both `HERMES_SKIP_*` attributes.
+For an agent CLI that speaks the [Agent Client Protocol](https://agentclientprotocol.com) on stdio, return an `ACPClient` (or a subclass) from `create_client` instead of writing your own shim. It is an OpenAI-client facade (`client.chat.completions.create(...)`, streaming included) that starts one short-lived ACP session per request, applies the requested model over ACP (`session/set_config_option`, else `session/set_model`), forwards Hermes' tools as a prompt-level bridge, answers `fs/read_text_file` / `fs/write_text_file` inside the session cwd with Hermes' file-safety rules, cancels permission requests by default (`permission_response` selects an offered `allow_once` option only when `permission_env_var` names an env var set to `allow-once`), and lists the session's models with `list_models(timeout_seconds=...)`. It already declares both `HERMES_SKIP_*` attributes.
 
 ```python
 from agent.acp_client import ACPClient
@@ -485,6 +485,7 @@ class MyAgentClient(ACPClient):
     default_args = ("--acp",)
     command_env_vars = ("MYAGENT_ACP_COMMAND",)
     args_env_var = "MYAGENT_ACP_ARGS"
+    permission_env_var = "MYAGENT_ACP_PERMISSION"  # optional: "allow-once" answers allow_once requests
     marker_base_url = "acp://myagent"
     placeholder_model = "myagent-acp"      # "session default": never sent as a model selection
     label = "MyAgent ACP"                  # product name in errors and logs
@@ -494,6 +495,9 @@ class MyAgentClient(ACPClient):
         return False
 
     def early_exit_error(self, stderr_text):  # optional: friendlier error for a known crash banner
+        return None
+
+    def permission_response(self, params):  # optional: answer session/request_permission; default cancels
         return None
 
 class MyAgentProfile(ProviderProfile):

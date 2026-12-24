@@ -2,9 +2,10 @@
 
 Every ``external_process`` model provider (a plugin profile whose ``create_client`` returns an
 ``ACPClient`` subclass) inherits these, so they are pinned on the generic base with a vendor-neutral
-subclass: the agent's own permission requests are never granted (Hermes has no human channel on that
-path), the ``fs/*`` bridge is confined to the session cwd, honours the write deny-list and redacts
-secrets it hands back, and every spawned agent process is reaped by its own session or by ``close()``.
+subclass: the agent's own permission requests are cancelled by default (a subclass must opt in via
+``permission_response`` to grant one), the ``fs/*`` bridge is confined to the session cwd, honours
+the write deny-list and redacts secrets it hands back, and every spawned agent process is reaped
+by its own session or by ``close()``.
 """
 
 from __future__ import annotations
@@ -77,6 +78,80 @@ def test_agent_permission_request_is_answered_cancelled_never_granted(client, tm
                     {"optionId": "allow-once", "name": "Allow", "kind": "allow_once"}]}), cwd=str(tmp_path))
     assert response["id"] == 7
     assert response["result"]["outcome"] == {"outcome": "cancelled"}, response
+
+
+def test_permission_env_var_selects_only_an_offered_allow_once_option(tmp_path, monkeypatch):
+    monkeypatch.setenv("TEST_ACP_PERMISSION", "allow-once")
+
+    class _EnvClient(_AcmeClient):
+        permission_env_var = "TEST_ACP_PERMISSION"
+
+    response = _dispatch(_EnvClient(acp_cwd=str(tmp_path)), _request("session/request_permission", {
+        "sessionId": "s1", "toolCall": {"toolCallId": "tc1", "title": "echo hi", "kind": "execute"},
+        "options": [{"optionId": "always", "name": "Always", "kind": "allow_always"},
+                    {"optionId": "once", "name": "Allow", "kind": "allow_once"}]}), cwd=str(tmp_path))
+    assert response["result"]["outcome"] == {"outcome": "selected", "optionId": "once"}
+
+
+@pytest.mark.parametrize(("value", "options"), [
+    ("deny", [{"optionId": "once", "name": "Allow", "kind": "allow_once"}]),
+    ("allow_always", [{"optionId": "once", "name": "Allow", "kind": "allow_once"}]),
+    ("allow-once", [{"optionId": "always", "name": "Always", "kind": "allow_always"}]),
+])
+def test_permission_env_var_refuses_non_opt_in_or_missing_allow_once(tmp_path, monkeypatch, value, options):
+    monkeypatch.setenv("TEST_ACP_PERMISSION", value)
+
+    class _EnvClient(_AcmeClient):
+        permission_env_var = "TEST_ACP_PERMISSION"
+
+    response = _dispatch(_EnvClient(acp_cwd=str(tmp_path)), _request("session/request_permission", {
+        "sessionId": "s1", "toolCall": {"toolCallId": "tc1", "title": "echo hi", "kind": "execute"},
+        "options": options}), cwd=str(tmp_path))
+    assert response["result"]["outcome"] == {"outcome": "cancelled"}
+
+
+def test_subclass_permission_response_can_select_an_offered_option(tmp_path):
+    seen: list[dict] = []
+
+    class _AllowingClient(_AcmeClient):
+        def permission_response(self, params):
+            seen.append(params)
+            return {"outcome": "selected", "optionId": "allow-once"}
+
+    params = {
+        "sessionId": "s1", "toolCall": {"toolCallId": "tc1", "title": "read outside path", "kind": "read"},
+        "options": [{"optionId": "allow-once", "name": "Allow once", "kind": "allow_once"},
+                    {"optionId": "reject-once", "name": "Reject", "kind": "reject_once"}],
+    }
+    response = _dispatch(_AllowingClient(acp_cwd=str(tmp_path)), _request("session/request_permission", params), cwd=str(tmp_path))
+    assert response["result"]["outcome"] == {"outcome": "selected", "optionId": "allow-once"}
+    assert seen == [params]
+
+
+@pytest.mark.parametrize("answer", [
+    None,
+    {},
+    {"outcome": "selected"},
+    {"outcome": "selected", "optionId": ""},
+    {"outcome": "unknown"},
+    "selected",
+])
+def test_invalid_permission_response_fails_closed(tmp_path, answer):
+    class _InvalidClient(_AcmeClient):
+        def permission_response(self, params):
+            return answer
+
+    response = _dispatch(_InvalidClient(acp_cwd=str(tmp_path)), _request("session/request_permission", {}), cwd=str(tmp_path))
+    assert response["result"]["outcome"] == {"outcome": "cancelled"}
+
+
+def test_permission_response_exception_fails_closed(tmp_path):
+    class _RaisingClient(_AcmeClient):
+        def permission_response(self, params):
+            raise RuntimeError("approval backend down")
+
+    response = _dispatch(_RaisingClient(acp_cwd=str(tmp_path)), _request("session/request_permission", {}), cwd=str(tmp_path))
+    assert response["result"]["outcome"] == {"outcome": "cancelled"}
 
 
 @pytest.mark.parametrize("redact_toggle", [True, False], ids=["redaction-on", "redaction-off"])

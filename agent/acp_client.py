@@ -8,8 +8,8 @@ collects text chunks, and returns the minimal OpenAI-client shape.
 Subclasses customise the launch defaults and vendor quirks through class attributes
 (``default_command``, ``default_args``, ``command_env_vars``, ``args_env_var``,
 ``marker_base_url``, ``placeholder_model``, ``label``, ``missing_command_hint``,
-``unsupported_transport_hint``) and two hooks (:meth:`ACPClient.model_entry_disabled`,
-:meth:`ACPClient.early_exit_error`).
+``unsupported_transport_hint``) and three hooks (:meth:`ACPClient.model_entry_disabled`,
+:meth:`ACPClient.early_exit_error`, :meth:`ACPClient.permission_response`).
 """
 
 from __future__ import annotations
@@ -299,6 +299,9 @@ class ACPClient:
     default_args: tuple[str, ...] = ()
     command_env_vars: tuple[str, ...] = ()
     args_env_var: str = ""
+    #: Env var opting into answering native permission requests: only ``allow-once`` selects the
+    #: request's offered ``allow_once`` option; anything else (including unset) cancels.
+    permission_env_var: str = ""
     #: ``base_url`` reported when none is passed (an ``acp://`` marker, never dialled).
     marker_base_url: str = "acp://agent"
     #: Model id meaning "the session default": never sent as a model selection.
@@ -320,6 +323,29 @@ class ACPClient:
 
     def early_exit_error(self, stderr_text: str) -> str | None:
         """Error message for a CLI that exited before answering, or None for the generic one."""
+        return None
+
+    def permission_response(self, params: dict[str, Any]) -> dict[str, Any] | None:
+        """ACP permission outcome for an agent's ``session/request_permission``, or None to cancel.
+
+        Return an ACP ``RequestPermissionOutcome`` such as ``{"outcome": "selected",
+        "optionId": "<offered id>"}`` or ``{"outcome": "cancelled"}``. ``params`` is the raw
+        request (``toolCall``, ``options``, ...). By default every request is cancelled: Hermes
+        has no human approval channel on this path. When ``permission_env_var`` names an
+        environment variable set to exactly ``allow-once``, the request's offered
+        ``allow_once`` option is selected; ``allow_always`` options are never selected, and a
+        request without an ``allow_once`` option still cancels. Subclasses may override.
+        Raising or returning an invalid outcome also cancels (fail closed).
+        """
+        policy = os.getenv(self.permission_env_var, "").strip().lower() if self.permission_env_var else ""
+        if policy != "allow-once":
+            return None
+        options = params.get("options") if isinstance(params, dict) else None
+        for option in options if isinstance(options, list) else []:
+            if isinstance(option, dict) and option.get("kind") == "allow_once":
+                option_id = option.get("optionId")
+                if isinstance(option_id, str) and option_id.strip():
+                    return {"outcome": "selected", "optionId": option_id}
         return None
 
     def _resolve_command(self) -> str:
@@ -571,7 +597,20 @@ class ACPClient:
             return True
         message_id = msg.get("id")
         if method == "session/request_permission":
-            response = _jsonrpc_result(message_id, {"outcome": {"outcome": "cancelled"}})
+            params = msg.get("params")
+            outcome = None
+            try:
+                outcome = self.permission_response(params if isinstance(params, dict) else {})
+            except Exception as exc:
+                logger.warning("%s permission_response failed; cancelling permission request: %s", self.label, exc)
+            valid = (
+                isinstance(outcome, dict)
+                and outcome.get("outcome") in ("selected", "cancelled")
+                and (outcome.get("outcome") != "selected" or isinstance(outcome.get("optionId"), str) and outcome["optionId"])
+            )
+            if not valid:
+                outcome = {"outcome": "cancelled"}
+            response = _jsonrpc_result(message_id, {"outcome": outcome})
         elif method in _FS_HANDLERS:
             if not allow_file_requests:
                 response = _jsonrpc_error(message_id, -32601, "File access is unavailable during model discovery.")

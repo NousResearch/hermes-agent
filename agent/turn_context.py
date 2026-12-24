@@ -1915,8 +1915,9 @@ def build_api_messages(
 
     # Rows rebuilt from the session DB carry ``[screenshot]`` lines: re-attach the newest retained
     # images on this wire copy (vision.replay_recent_images; native image input only).
-    from agent.image_replay import replay_for_agent
+    from agent.image_replay import replay_for_agent, replay_newest_clips
     replay_for_agent(agent, api_messages)
+    replay_newest_clips(agent, api_messages)  # and the newest message's audio files and videos
 
     # Reuse route-scoped image shrinks from an earlier 413/400 recovery on this agent so later
     # tool iterations and replayed turns keep a stable prompt-cache prefix without re-rejecting.

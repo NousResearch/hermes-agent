@@ -11,7 +11,8 @@ requests repeat the same history and the provider's prompt cache holds. It chang
 clip needs the room and earlier ones hold over a quarter of it, those go back to frames together.
 
 Request bodies are capped (Nous Portal: 10 MB), so a clip over its share, or not an MP4, is re-encoded once to
-fit. A clip that cannot fit at a watchable bitrate stays as frames.
+fit. A clip that cannot fit at a watchable bitrate stays as frames. The encode is kept beside the retained
+attachment: encoding again gives other bytes, and an agent built for a later turn must repeat the first ones.
 """
 
 from __future__ import annotations
@@ -27,7 +28,7 @@ import tempfile
 from pathlib import Path
 from typing import Any, NamedTuple, Optional
 
-from utils import base_url_host_matches
+from utils import atomic_write_bytes, base_url_host_matches
 
 logger = logging.getLogger(__name__)
 
@@ -152,6 +153,7 @@ def _mp4_within(path: str, cap: int) -> Optional[bytes]:
     """The clip as an MP4 of at most *cap* bytes: the file itself when it already is one, else one
     re-encode. None when it is gone, unreadable, not a video, or too long to fit."""
     from agent.media_input import MediaUnavailable, _check_readable, _probe
+    from gateway.session_ingress_media import kept_encode_path
 
     p = Path(path)
     try:
@@ -161,7 +163,14 @@ def _mp4_within(path: str, cap: int) -> Optional[bytes]:
             return None
         if p.suffix.lower() == ".mp4" and p.stat().st_size <= cap:
             return p.read_bytes()
-        return _shrink(p, cap, probe.duration, probe.has_audio)
+        kept = kept_encode_path(p)
+        if kept and kept.is_file() and kept.stat().st_size <= cap:
+            return kept.read_bytes()
+        data = _shrink(p, cap, probe.duration, probe.has_audio)
+        if data and kept:
+            with contextlib.suppress(OSError):
+                atomic_write_bytes(kept, data, mode=0o600)
+        return data
     except (MediaUnavailable, OSError, subprocess.SubprocessError) as exc:
         logger.info("video kept as frames: %s", type(exc).__name__)
         return None
@@ -214,6 +223,7 @@ def inherit_videos(fork: Any, parent: Any) -> None:
     """A fork replaying *parent*'s history sends the same clips the same way (same prompt-cache prefix)."""
     fork._videos_sent = {route: dict(sent) for route, sent in (getattr(parent, "_videos_sent", None) or {}).items()}
     fork._video_refused_by = set(getattr(parent, "_video_refused_by", None) or ())
+    fork._clip_replay = dict(getattr(parent, "_clip_replay", None) or {})  # image_replay: clips of rebuilt rows
 
 
 __all__ = ["attach_native_videos", "inherit_videos", "recover_video_refused", "route_takes_video"]

@@ -1250,3 +1250,93 @@ def test_standalone_async_sdk_failure_loop_exit(tmp_path, monkeypatch):
         release.set()
     _wait_wire_cleanup_drained()
     assert len(partial) == 1 and partial[0].is_closed
+
+
+def test_cleanup_launch_revoked_late_worker_does_not_close_or_release(monkeypatch):
+    from agent import approval_local_route as route_mod
+    import agent.memory_provider as memory_provider
+
+    _wait_wire_cleanup_drained()
+    baseline = route_mod._approval_cleanup_snapshot()
+    slot = route_mod._reserve_cleanup_slot()
+    releases, closes, threads = [], [], []
+    real_release = route_mod._release_cleanup_slot
+
+    def record_release(token):
+        releases.append(token)
+        real_release(token)
+
+    class Client:
+        def close(self):
+            closes.append("close")
+
+    class RevokedThread(threading.Thread):
+        def start(self):
+            raise KeyboardInterrupt("injected before native launch")
+
+    def spawn(fn, name=None, args=()):
+        thread = RevokedThread(target=fn, args=args, name=name, daemon=True)
+        threads.append(thread)
+        return thread
+
+    monkeypatch.setattr(route_mod, "_release_cleanup_slot", record_release)
+    monkeypatch.setattr(memory_provider, "spawn_context_thread", spawn)
+    with pytest.raises(KeyboardInterrupt):
+        route_mod._start_sync_cleanup(Client(), slot)
+    # startup revoked the launch: one release, untracked, nothing closed
+    assert releases == [slot]
+    assert route_mod._approval_cleanup_snapshot() == baseline
+    # the late worker still runs after revocation: it must not close or release again
+    assert len(threads) == 1
+    threads[0]._target(*threads[0]._args)
+    assert closes == []
+    assert releases == [slot]
+    assert route_mod._approval_cleanup_snapshot() == baseline
+
+
+def test_cleanup_launch_running_worker_owns_the_release(monkeypatch):
+    from agent import approval_local_route as route_mod
+    import agent.memory_provider as memory_provider
+
+    _wait_wire_cleanup_drained()
+    baseline = route_mod._approval_cleanup_snapshot()
+    slot = route_mod._reserve_cleanup_slot()
+    claimed, finish = threading.Event(), threading.Event()
+    releases, closes = [], []
+    real_release = route_mod._release_cleanup_slot
+
+    def record_release(token):
+        releases.append(token)
+        real_release(token)
+
+    class Client:
+        def close(self):
+            closes.append("close")
+            claimed.set()
+            assert finish.wait(4)
+
+    class InterruptingThread(threading.Thread):
+        def start(self):
+            super().start()
+            assert claimed.wait(4)
+            raise KeyboardInterrupt("injected after native launch")
+
+    def spawn(fn, name=None, args=()):
+        return InterruptingThread(target=fn, args=args, name=name, daemon=True)
+
+    monkeypatch.setattr(route_mod, "_release_cleanup_slot", record_release)
+    monkeypatch.setattr(memory_provider, "spawn_context_thread", spawn)
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            route_mod._start_sync_cleanup(Client(), slot)
+        # the worker claimed the launch before the startup exception: it owns the release
+        assert releases == []
+        snapshot = route_mod._approval_cleanup_snapshot()
+        assert snapshot["active"] == baseline["active"] + 1
+        assert snapshot["threads"] == baseline["threads"] + 1
+    finally:
+        finish.set()
+    _wait_wire_cleanup_drained()
+    assert closes == ["close"]
+    assert releases == [slot]
+    assert route_mod._approval_cleanup_snapshot() == baseline

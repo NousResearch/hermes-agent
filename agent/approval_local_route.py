@@ -625,7 +625,23 @@ def _release_cleanup_slot(slot: object) -> None:
         _cleanup_slots.discard(slot)
 
 
-def _cleanup_thread_entry(client: Any, async_mode: bool, slot: object) -> None:
+class _CleanupLaunch:
+    """Per-launch ownership state: pending -> running (worker) or revoked (startup failure)."""
+
+    __slots__ = ("state",)
+
+    def __init__(self) -> None:
+        self.state = "pending"
+
+
+def _cleanup_thread_entry(client: Any, async_mode: bool, slot: object, launch: Optional[_CleanupLaunch] = None) -> None:
+    if launch is not None:
+        with _CLEANUP_LOCK:
+            if launch.state != "pending":
+                # Startup revoked this launch before the worker claimed it: no close, no release.
+                _cleanup_threads.discard(threading.current_thread())
+                return
+            launch.state = "running"
     try:
         if async_mode:
             asyncio.run(_aclose_approval_client(client))
@@ -643,8 +659,9 @@ def _cleanup_thread_entry(client: Any, async_mode: bool, slot: object) -> None:
 def _start_sync_cleanup(client: Any, slot: object, *, join_grace: float = 0.0, async_mode: bool = False) -> None:
     """Consume the client's existing cleanup reservation."""
     thread = None
+    launch = _CleanupLaunch()
     try:
-        args = (client, async_mode, slot)
+        args = (client, async_mode, slot, launch)
         try:
             from agent.memory_provider import spawn_context_thread
         except ImportError:
@@ -658,11 +675,16 @@ def _start_sync_cleanup(client: Any, slot: object, *, join_grace: float = 0.0, a
             _cleanup_threads.add(thread)
         thread.start()
     except BaseException:
-        if thread is not None and thread.ident is not None:
-            raise  # already started; only the cleanup thread may release
+        revoked = False
         with _CLEANUP_LOCK:
-            _cleanup_threads.discard(thread)
-        _release_cleanup_slot(slot)
+            if launch.state == "pending":
+                launch.state = "revoked"
+                if thread is not None:
+                    _cleanup_threads.discard(thread)
+                revoked = True
+        # A running worker owns the release; a revoked launch releases here exactly once.
+        if revoked:
+            _release_cleanup_slot(slot)
         raise
     if join_grace > 0:
         thread.join(timeout=max(0.0, join_grace))

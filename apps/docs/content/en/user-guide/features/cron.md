@@ -875,8 +875,11 @@ goes to the chat that created the job, as `origin` did.
 `deliver: inbox` explicitly, by itself, including when switching an agent job to script-only.
 The profile's gateway drains successful, non-silent stdout into a finished Inbox conversation
 without calling a model. Until that gateway runs, delivery can remain queued. Print only the
-report to stdout; use stderr for diagnostics. Empty output, `[SILENT]`, a closed wake gate and
-failed scripts create no item. Failures stay local unless you configure a separate non-Inbox
+report to stdout; use stderr for diagnostics. Empty output, a closed wake gate and failed scripts
+create no item. The same silence rules as for agent jobs apply: for example, `[SILENT]` at the
+start of stdout suppresses the whole report, as does `SILENT` or `NO_REPLY` alone on the first
+or last nonblank line. Mentioning a marker mid-sentence does not suppress the report.
+Failures stay local unless you configure a separate non-Inbox
 `failure_deliver`. Reports never fall back to the creating chat. Replying starts normal agent use.
 
 **Continuing.** Open an item and reply from the Desktop or the Web app. A run that finished becomes

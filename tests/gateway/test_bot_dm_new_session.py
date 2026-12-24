@@ -107,6 +107,30 @@ async def test_a_full_length_duplicate_title_is_cut_to_fit_and_still_runs(headle
     assert {s for s, _, _ in headless.executed} == {one['session_id'], two['session_id']}
 
 
+@pytest.mark.parametrize('lost_races, expected', [(1, 'Release review'), (3, None)])
+@pytest.mark.asyncio
+async def test_a_lost_title_race_retries_and_never_strands_the_hand_off(headless, monkeypatch, lost_races, expected):
+    """A rename elsewhere can take the title between the check and the write: the next free title is
+    tried; after three losses the hand-off still runs, untitled, in its new session."""
+    import gateway.session_local_title as titles
+    real, losses = titles.title_new_session, []
+
+    def racing(authority, ref, title):
+        if len(losses) < lost_races:
+            losses.append(title)
+            raise AuthorityRefusal('admission_conflict')
+        return real(authority, ref, title)
+
+    monkeypatch.setattr(titles, 'title_new_session', racing)
+    db = headless.authority.persistence
+    ack = await _send(headless, '9', new_session='Release review')
+    assert session_row(db, ack['session_id'])['title'] == expected
+    assert ack.get('session_title') == expected
+    await async_wait_until(lambda: headless.executed, timeout=10, interval=.05)
+    assert [s for s, _, _ in headless.executed] == [ack['session_id']]
+    assert db.sessions.get_by_title('Bot Chat') is None
+
+
 @pytest.mark.asyncio
 async def test_concurrent_sends_of_one_delivery_make_one_session_and_one_turn(headless):
     import asyncio

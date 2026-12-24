@@ -58,6 +58,19 @@ def test_the_door_is_asked_for_a_new_session_and_the_ack_names_it(tmp_path, monk
     assert intent["new_session"] == "Release review"
 
 
+def test_an_untitled_new_session_is_still_reported_as_a_new_session(tmp_path, monkeypatch):
+    """The owner lost every title race: no ``session_title`` comes back. The ack must not tell the
+    sender the work went to the Bot Chat."""
+    home, authority, _calls = _setup(tmp_path, monkeypatch)
+    from bots import live_delivery as live
+    monkeypatch.setattr(live, "authority_delivery", lambda h, p: {**authority(h, p), "session_id": "local-new"})
+    result = json.loads(message_agent_tool(target="researcher", message="brief", new_session="Release review",
+                                           agent=_FakeAgent(home, title="Team Planning", platform="desktop")))
+    assert result["status"] == "queued" and result["session_id"] == "local-new", result
+    assert "session_title" not in result
+    assert "Bot Chat" not in result["detail"] and "new session" in result["detail"], result["detail"]
+
+
 def test_without_new_session_the_dm_still_goes_to_the_pinned_bot_chat(tmp_path, monkeypatch):
     home, authority, _calls = _setup(tmp_path, monkeypatch)
     result = json.loads(message_agent_tool(target="researcher", message="quick question",

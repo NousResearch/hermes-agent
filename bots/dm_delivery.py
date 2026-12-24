@@ -707,7 +707,7 @@ def _start_delivery(argv: list[str], content: str, label: str, *, stdin_file: bo
                 _unlink_dm_file(dm_file)
                 return json.dumps(_with_new_session(_with_target_state(dict(
                     status=record["status"], delivery_id=record["delivery_id"], to=label, expects_reply=False,
-                    detail=_NOTIFY_ONLY_DETAIL), record, label), record, label))
+                    detail=_NOTIFY_ONLY_DETAIL), record, label), record, label, new_session))
             command = _delivery_command(argv, dm_file, stdin_file=False, profile_home=profile_home, author=author)
             notification = json.loads(_spawn_delivery(command, label, delivery_id=record["delivery_id"],
                                                       task_id=task_id, agent=agent, wake=wake))
@@ -722,7 +722,7 @@ def _start_delivery(argv: list[str], content: str, label: str, *, stdin_file: bo
                     # Same runner, same stdout-borne reply (#101142): a non-push sender must get
                     # the poll instruction here too, not 'finish your turn'.
                     result["detail"] = f"Durably queued for the live Bot Chat owner. Do NOT resend. {notification['detail']}"
-            return json.dumps(_with_new_session(_with_target_state(result, record, label), record, label))
+            return json.dumps(_with_new_session(_with_target_state(result, record, label), record, label, new_session))
     try:
         command = _delivery_command(argv, dm_file, stdin_file=stdin_file, profile_home=profile_home, author=author)
     except BaseException:
@@ -751,13 +751,18 @@ def _with_target_state(result: dict, record: dict, label: str) -> dict:
     return result
 
 
-def _with_new_session(result: dict, record: dict, label: str) -> dict:
-    """Name the new session a ``new_session`` hand-off opened, so the sender can tell its user."""
+def _with_new_session(result: dict, record: dict, label: str, new_session: Optional[str] = None) -> dict:
+    """Name the new session a ``new_session`` hand-off opened, so the sender can tell its user.
+    Untitled (a lost title race), it is still a new session, never the Bot Chat."""
+    if not new_session:
+        return result
+    detail = (result["detail"].replace("for the live Bot Chat owner", f"in a new session of {label}")
+              .replace("in its own Bot Chat", "in that new session"))
     title = record.get("session_title")
-    if title:
-        result.update(session_id=record.get("session_id", ""), session_title=title)
-        result["detail"] = (result["detail"].replace("for the live Bot Chat owner", f"in a new session of {label}")
-                            + f" The new session is titled {title!r}: tell your user its name.")
+    result.update(session_id=record.get("session_id", ""), **({"session_title": title} if title else {}))
+    result["detail"] = detail + (f" The new session is titled {title!r}: tell your user its name." if title else
+                                 " The new session has no title yet: tell your user it is a new session of "
+                                 f"{label}.")
     return result
 
 

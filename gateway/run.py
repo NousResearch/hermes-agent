@@ -1749,6 +1749,44 @@ async def _discover_gateway_mcp_tools(config: object) -> None:
                 logger.info("MCP tool discovery finished for profile '%s' in %.2fs", profile_name, time.monotonic() - started)
 
 
+def _plugin_platform_configured(platform: "Platform", platform_config: "PlatformConfig") -> bool:
+    """The credential verdict for a PLUGIN-registered *platform*, from its own ``PlatformEntry``.
+
+    ``_platform_has_bot_credential`` only knows the built-in ``.token``/``.api_key`` convention. A left-core
+    platform re-registered by a catalog plugin (Telegram, Discord, …) keeps its built-in token name — so it
+    is NOT skipped by the ``platform not in PLATFORM_TOKEN_ENV_NAMES`` branch — but often carries its
+    credential outside ``.token`` (``extra`` / a plugin-specific field), so ``.token`` reads empty and the
+    multiplexed credential gate evicts a fully-configured secondary bot. It is never built/connected, so it
+    never lands in ``_profile_adapters``/``_profile_bot_platforms`` and cron reports
+    ``platform '<p>' not configured/enabled``. Delegate to the plugin's own verdict, mirroring
+    ``GatewayConfig._is_platform_connected``. Returns False for a built-in (unregistered) platform, so the
+    caller keeps the existing ``.token``-based behavior for it."""
+    try:
+        from hermes_cli.plugins import discover_plugins
+        discover_plugins()
+    except Exception:
+        pass
+    try:
+        from gateway.platform_registry import platform_registry
+        entry = platform_registry.get(platform.value)
+    except Exception:
+        entry = None
+    if entry is None:
+        return False
+    if entry.config_connected_fn is not None:
+        try:
+            return bool(entry.config_connected_fn(platform_config))
+        except Exception:
+            return False
+    check = entry.is_connected if entry.is_connected is not None else entry.validate_config
+    if check is None:
+        return True
+    try:
+        return bool(check(platform_config))
+    except Exception:
+        return False
+
+
 def _platform_has_bot_credential(platform: "Platform", platform_config: "PlatformConfig") -> bool:
     """Return True when a token-authenticated platform has a usable bot credential; platforms not using
     ``PlatformConfig.token`` (Signal session paths, port-binding HTTP adapters) always return True."""
@@ -1764,6 +1802,14 @@ def _platform_has_bot_credential(platform: "Platform", platform_config: "Platfor
         value = getattr(platform_config, attr, None) or ""
         if isinstance(value, str) and value.strip():
             return True
+    # A left-core platform re-registered by a plugin keeps its built-in token name but may carry its
+    # credential outside ``.token``; ask the plugin's own verdict before evicting it (native platforms
+    # are not plugin-registered, so this is a no-op for them — see ``_plugin_platform_configured``).
+    # Exclude Matrix: it has its own built-in password-auth gate below (reads ``extra`` only, never env)
+    # that must keep governing a plugin-registered Matrix too, or an env-reading plugin verdict would
+    # resurrect the incomplete-config eviction bug #64674 exists to evict. WhatsApp is handled above.
+    if platform is not Platform.MATRIX and _plugin_platform_configured(platform, platform_config):
+        return True
     # Matrix also authenticates by password; a token-only check would evict a reconnectable config from
     # the retry queue. Read ONLY extra (build_config() copies env there): env fallback = every config OK.
     # Those credentials land in ``extra`` rather than ``.token``, so a token-only check reads a perfectly

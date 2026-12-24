@@ -289,7 +289,7 @@ async def test_forward_to_owner_survives_stalled_loopback_gateway_without_ping_t
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('request_json', ['{bad', '[]'])
+@pytest.mark.parametrize('request_json', ['{bad', '[]', 'null'])
 async def test_forward_refuses_a_session_whose_stored_request_json_is_corrupt(tmp_path, monkeypatch, request_json):
     from gateway.config import GatewayConfig
     from gateway.session import SessionStore

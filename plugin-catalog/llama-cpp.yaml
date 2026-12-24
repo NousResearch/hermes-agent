@@ -1,31 +1,28 @@
 name: llama-cpp
 repo: https://github.com/Lazzdaycod/hermes-lang-it
-sha: db9b769f28ef899d061c402ecccb9c8d9f276385
+sha: 1a78451f5403843af1513dad02ca3d3a7efa9cec
 subdir: plugins/llama-cpp
 title: llama.cpp GPU Manager
 description: >-
   Desktop page + FastAPI backend for the Hermes-managed llama.cpp runtime. It
   detects the GPU architecture (NVIDIA compute capability, AMD gfx bucket) and
-  lists local GGUF models, edits and applies per-model presets, loads/unloads
-  the active model, and benchmarks generation and prefill tok/s with a
-  leaderboard that records the preset and the build used. It also registers the
-  llama_server_status agent tool. Catalog build — the management controls
-  (update, stop/restart, build select/delete, restore) are not included to
-  comply with the catalog policy; use Settings → Local models for those
-  actions, or install the full version from Lazzdaycod/hermes-lang-it (main).
-  Disclosure — it reads and writes inside $HERMES_HOME (runtimes/llamacpp);
-  POST /apply with set_active sets model.default through Hermes's own
-  save_config; version checks read public GitHub release metadata anonymously
-  (no token is read or written). Benchmarks
-  call only the local server. Local endpoint discovery probes /models without
-  credentials; no api_key is read from config.yaml. No telemetry, no
-  credentials in the UI.
+  lists local GGUF models and per-model presets. Catalog build — runtime
+  actions (load/unload, apply/reload, benchmark) are not included because
+  they would require reading the managed runtime credential; use Settings →
+  Local models or the full version in Lazzdaycod/hermes-lang-it (main).
+  Management controls (update, stop/restart, build select/delete, restore)
+  are also not included to comply with the catalog policy.
+  Disclosure — it reads inside $HERMES_HOME (runtimes/llamacpp) and does not
+  write presets, start/stop servers or expose /apply, /load, /unload or
+  /bench; version checks read public GitHub release metadata anonymously (no
+  token is read or written). It registers the llama_server_status agent tool.
+
 maintainer: Lazzdaycod
 tier: community
 category: desktop
 requires_hermes: ">=0.23.0"
 docs_url: https://github.com/Lazzdaycod/hermes-lang-it/tree/main/plugins/llama-cpp
-version: "1.2.2"
+version: "1.2.3"
 platforms: []
 capabilities:
   provides_tools: [llama_server_status]
